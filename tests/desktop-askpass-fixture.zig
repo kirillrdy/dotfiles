@@ -84,15 +84,15 @@ fn check(init: std.process.Init, root: []const u8, mode: askpass.Mode, accepted:
     var reply = Response{ .dialog = dialog, .accepted = accepted, .trigger = trigger };
     _ = mainloop.timeout(init.io, 25, &reply, Response.send);
     dialog.run();
-    const path = try std.fmt.allocPrint(std.heap.page_allocator, "{s}/answer", .{root});
-    defer std.heap.page_allocator.free(path);
+    const path = try std.fmt.allocPrint(init.gpa, "{s}/answer", .{root});
+    defer init.gpa.free(path);
     const file = try std.Io.Dir.cwd().createFile(init.io, path, .{});
     {
         defer file.close(init.io);
         try std.testing.expectEqual(status, try dialog.writeAnswer(init.io, file));
     }
-    const answer = try std.Io.Dir.cwd().readFileAlloc(init.io, path, std.heap.page_allocator, .limited(4096));
-    defer std.heap.page_allocator.free(answer);
+    const answer = try std.Io.Dir.cwd().readFileAlloc(init.io, path, init.gpa, .limited(4096));
+    defer init.gpa.free(answer);
     try std.testing.expectEqualStrings(expected, answer);
     if (dialog.entry) |entry| {
         try std.testing.expectEqualStrings("", entry.buffer.value());
@@ -102,7 +102,7 @@ fn check(init: std.process.Init, root: []const u8, mode: askpass.Mode, accepted:
 pub fn main(init: std.process.Init) !void {
     // Clipboard ownership keeps the shared connection after the last dialog closes.
     defer @import("desktop").window.deinit();
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
     const args = try init.minimal.args.toSlice(arena.allocator());
     try checkEditing(init);

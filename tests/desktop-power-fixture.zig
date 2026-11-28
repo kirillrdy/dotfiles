@@ -24,7 +24,7 @@ const Fixture = struct {
 };
 test "integration: power profiles apply, persist, restore and roll back in private sysfs trees" {
     if (!@import("options").integration_tests) return error.SkipZigTest;
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const root = try @import("../desktop-paths.zig").createTemporaryDirectory(a, "desktop-power-");

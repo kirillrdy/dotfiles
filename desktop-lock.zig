@@ -23,8 +23,8 @@ fn secretsCall(a: std.mem.Allocator, member: []const u8, args: anytype, timeout_
 fn screenLocked(a: std.mem.Allocator, locked: bool) void {
     secretsCall(a, "SetScreenLocked", .{locked}, 3000);
 }
-fn unlockSecrets(password: []const u8) void {
-    secretsCall(std.heap.page_allocator, "LoginUnlock", .{dbus.Bytes{ .value = password }}, 30000);
+fn unlockSecrets(allocator: std.mem.Allocator, password: []const u8) void {
+    secretsCall(allocator, "LoginUnlock", .{dbus.Bytes{ .value = password }}, 30000);
 }
 const LoginClient = login_client.Client(State);
 const Output = LoginClient.Output;
@@ -144,7 +144,7 @@ const State = struct {
         const success = self.authenticator(self.user, &password.bytes);
         if (success) {
             screenLocked(self.client.allocator, false);
-            unlockSecrets(password.slice());
+            unlockSecrets(self.client.allocator, password.slice());
         }
         return success;
     }

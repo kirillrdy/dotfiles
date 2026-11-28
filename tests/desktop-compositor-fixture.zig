@@ -8,7 +8,7 @@ fn changed(data: ?*anyopaque) void {
     count.* += 1;
 }
 pub fn main(init: std.process.Init) !void {
-    const args = try init.minimal.args.toSlice(std.heap.page_allocator);
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len < 2) return error.ExpectedOperation;
     var changes: usize = 0;
     const client = try capture.Client.create(init.gpa, init.io, &changes, &changed);

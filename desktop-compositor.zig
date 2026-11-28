@@ -138,6 +138,7 @@ const Buffer = struct {
 
 /// A wl_region: rectangles added and subtracted in order.
 const Region = struct {
+    allocator: std.mem.Allocator,
     ops: std.ArrayList(Op) = .empty,
 
     const Op = struct { rect: Rect, add: bool };
@@ -152,17 +153,17 @@ const Region = struct {
     }
 
     fn handle(self: *Region, _: ws.wl_region, request: ws.wl_region.Request) void {
-        const a = std.heap.smp_allocator;
         switch (request) {
             .destroy => {},
-            .add => |r| self.ops.append(a, .{ .rect = .{ .x = r.x, .y = r.y, .width = r.width, .height = r.height }, .add = true }) catch {},
-            .subtract => |r| self.ops.append(a, .{ .rect = .{ .x = r.x, .y = r.y, .width = r.width, .height = r.height }, .add = false }) catch {},
+            .add => |r| self.ops.append(self.allocator, .{ .rect = .{ .x = r.x, .y = r.y, .width = r.width, .height = r.height }, .add = true }) catch {},
+            .subtract => |r| self.ops.append(self.allocator, .{ .rect = .{ .x = r.x, .y = r.y, .width = r.width, .height = r.height }, .add = false }) catch {},
         }
     }
 
     fn destroyed(self: *Region, _: ws.wl_region) void {
-        self.ops.deinit(std.heap.smp_allocator);
-        std.heap.smp_allocator.destroy(self);
+        const allocator = self.allocator;
+        self.ops.deinit(allocator);
+        allocator.destroy(self);
     }
 };
 
@@ -431,8 +432,8 @@ const Surface = struct {
             },
             .set_input_region => |args| {
                 // The region is copied now; later changes to it do not apply.
-                if (self.pending_input) |ops| std.heap.smp_allocator.free(ops);
-                self.pending_input = if (args.region) |region| (if (region.data(Region)) |value| std.heap.smp_allocator.dupe(Region.Op, value.ops.items) catch null else null) else null;
+                if (self.pending_input) |ops| self.comp.a.free(ops);
+                self.pending_input = if (args.region) |region| (if (region.data(Region)) |value| self.comp.a.dupe(Region.Op, value.ops.items) catch null else null) else null;
                 self.pending_input_set = true;
             },
             .set_opaque_region => {},
@@ -518,7 +519,7 @@ const Surface = struct {
         self.transform = self.pending_transform;
         if (self.pending_input_set) {
             self.pending_input_set = false;
-            if (self.input) |ops| std.heap.smp_allocator.free(ops);
+            if (self.input) |ops| self.comp.a.free(ops);
             self.input = self.pending_input;
             self.pending_input = null;
         }
@@ -574,8 +575,8 @@ const Surface = struct {
         if (self.subsurface) |sub| sub.surfaceGone();
         if (self.layer) |layer| layer.surfaceGone();
         if (self.lock_surface) |lock_surface| lock_surface.surfaceGone();
-        if (self.input) |ops| std.heap.smp_allocator.free(ops);
-        if (self.pending_input) |ops| std.heap.smp_allocator.free(ops);
+        if (self.input) |ops| comp.a.free(ops);
+        if (self.pending_input) |ops| comp.a.free(ops);
         comp.seat.surfaceGone(self);
         if (self.ime_popup) |popup| popup.surface = null;
         for (comp.ime.texts.items) |text| if (text.entered == self) {
@@ -744,6 +745,7 @@ const Subsurface = struct {
 // ------------------------------------------------------------------ xdg-shell
 
 const Positioner = struct {
+    allocator: std.mem.Allocator,
     width: i32 = 0,
     height: i32 = 0,
     anchor_rect: Rect = .{},
@@ -776,7 +778,7 @@ const Positioner = struct {
     }
 
     fn destroyed(self: *Positioner, _: ws.xdg_positioner) void {
-        std.heap.smp_allocator.destroy(self);
+        self.allocator.destroy(self);
     }
 
     /// The popup rectangle relative to the parent's window geometry, before constraints.
@@ -2061,7 +2063,7 @@ fn completeKeymap(a: std.mem.Allocator, text: []const u8) !?[]u8 {
 }
 
 /// A sealed, read-only keymap file for clients.
-fn keymapFile(text: []const u8) ?Keymap {
+fn keymapFile(allocator: std.mem.Allocator, text: []const u8) ?Keymap {
     const fd_rc = linux.memfd_create("desktop-keymap", linux.MFD.CLOEXEC | linux.MFD.ALLOW_SEALING);
     if (linux.errno(fd_rc) != .SUCCESS) return null;
     const fd: linux.fd_t = @intCast(fd_rc);
@@ -2080,7 +2082,7 @@ fn keymapFile(text: []const u8) ?Keymap {
         written += @intCast(count);
     }
     _ = linux.fcntl(fd, linux.F.ADD_SEALS, linux.F.SEAL_SEAL | linux.F.SEAL_SHRINK | linux.F.SEAL_GROW | linux.F.SEAL_WRITE);
-    return .{ .fd = fd, .size = @intCast(size), .map = xkb.Keymap.parse(std.heap.smp_allocator, text) catch null };
+    return .{ .fd = fd, .size = @intCast(size), .map = xkb.Keymap.parse(allocator, text) catch null };
 }
 
 /// Reads a client keymap and returns one clients can parse, taking ownership of `fd`.
@@ -2094,11 +2096,11 @@ fn clientKeymap(a: std.mem.Allocator, fd: wire.Fd, size: u32) Keymap {
     const bytes: [*]const u8 = @ptrCast(memory);
     const text = std.mem.sliceTo(bytes[0..size], 0);
     const completed = (completeKeymap(a, text) catch null) orelse {
-        original.map = xkb.Keymap.parse(std.heap.smp_allocator, text) catch null;
+        original.map = xkb.Keymap.parse(a, text) catch null;
         return original;
     };
     defer a.free(completed);
-    const file = keymapFile(completed) orelse return original;
+    const file = keymapFile(a, completed) orelse return original;
     _ = linux.close(fd);
     return file;
 }
@@ -2284,7 +2286,7 @@ const Seat = struct {
     held: [256]u32 = @splat(0),
 
     fn init(self: *Seat) !void {
-        self.default_keymap = self.configuredKeymap() orelse keymapFile(keymap_text) orelse return error.Keymap;
+        self.default_keymap = self.configuredKeymap() orelse keymapFile(self.comp.a, keymap_text) orelse return error.Keymap;
         self.active_keymap = self.default_keymap;
     }
 
@@ -2304,7 +2306,7 @@ const Seat = struct {
             if (linux.errno(count) != .SUCCESS or count == 0) break;
             text.appendSlice(self.comp.a, chunk[0..@intCast(count)]) catch return null;
         }
-        const keymap = keymapFile(text.items) orelse {
+        const keymap = keymapFile(self.comp.a, text.items) orelse {
             std.log.warn("compositor: {s} is not a keymap; using the built-in us layout", .{path});
             return null;
         };
@@ -2891,17 +2893,19 @@ const HeadManager = struct {
 
         fn gone(self: *ModeObject, _: ws.zwlr_output_mode_v1) void {
             const head = self.head;
+            const allocator = head.allocator;
             removeItem(*ModeObject, &head.modes, self);
             head.live -= 1;
-            std.heap.smp_allocator.destroy(self);
+            allocator.destroy(self);
             if (head.head == null and head.live == 0) {
-                head.modes.deinit(std.heap.smp_allocator);
-                std.heap.smp_allocator.destroy(head);
+                head.modes.deinit(allocator);
+                allocator.destroy(head);
             }
         }
     };
 
     const Head = struct {
+        allocator: std.mem.Allocator,
         owner: ?*HeadManager,
         output: *Output,
         head: ?ws.zwlr_output_head_v1 = null,
@@ -2912,11 +2916,12 @@ const HeadManager = struct {
         fn request(_: *Head, _: ws.zwlr_output_head_v1, _: ws.zwlr_output_head_v1.Request) void {}
 
         fn gone(self: *Head, _: ws.zwlr_output_head_v1) void {
+            const allocator = self.allocator;
             self.head = null;
             if (self.owner) |owner| removeItem(*Head, &owner.heads, self);
             if (self.live == 0) {
-                self.modes.deinit(std.heap.smp_allocator);
-                std.heap.smp_allocator.destroy(self);
+                self.modes.deinit(allocator);
+                allocator.destroy(self);
             }
         }
 
@@ -2941,13 +2946,13 @@ const HeadManager = struct {
                 if (known) continue;
                 const resource = head.sendMode();
                 if (!resource.alive()) continue;
-                const mode = std.heap.smp_allocator.create(ModeObject) catch {
+                const mode = self.allocator.create(ModeObject) catch {
                     resource.destroyResource();
                     continue;
                 };
                 mode.* = .{ .head = self, .resource = resource, .size = entry.size, .refresh = entry.refresh };
-                self.modes.append(std.heap.smp_allocator, mode) catch {
-                    std.heap.smp_allocator.destroy(mode);
+                self.modes.append(self.allocator, mode) catch {
+                    self.allocator.destroy(mode);
                     resource.destroyResource();
                     continue;
                 };
@@ -2984,8 +2989,8 @@ const HeadManager = struct {
     fn announce(self: *HeadManager, output: *Output) void {
         const resource = self.manager.sendHead();
         if (!resource.alive()) return;
-        const head = std.heap.smp_allocator.create(Head) catch return resource.destroyResource();
-        head.* = .{ .owner = self, .output = output, .head = resource };
+        const head = self.comp.a.create(Head) catch return resource.destroyResource();
+        head.* = .{ .allocator = self.comp.a, .owner = self, .output = output, .head = resource };
         resource.setHandler(Head, head, Head.request, Head.gone);
         self.heads.append(self.comp.a, head) catch {};
         resource.sendName(output.name());
@@ -4958,8 +4963,8 @@ const Compositor = struct {
                 args.id.setHandler(Surface, surface, Surface.handle, Surface.destroyed);
             },
             .create_region => |args| {
-                const region = std.heap.smp_allocator.create(Region) catch return;
-                region.* = .{};
+                const region = self.a.create(Region) catch return;
+                region.* = .{ .allocator = self.a };
                 args.id.setHandler(Region, region, Region.handle, Region.destroyed);
             },
             .release => {},
@@ -5061,8 +5066,8 @@ const Compositor = struct {
         switch (request) {
             .destroy, .pong => {},
             .create_positioner => |args| {
-                const positioner = std.heap.smp_allocator.create(Positioner) catch return;
-                positioner.* = .{};
+                const positioner = self.a.create(Positioner) catch return;
+                positioner.* = .{ .allocator = self.a };
                 args.id.setHandler(Positioner, positioner, Positioner.handle, Positioner.destroyed);
             },
             .get_xdg_surface => |args| {
@@ -6516,7 +6521,7 @@ const Drm = struct {
         }
     }
 
-    const Framebuffer = struct { card: *kms.Card, id: u32 };
+    const Framebuffer = struct { allocator: std.mem.Allocator, card: *kms.Card, id: u32 };
 
     /// The framebuffer of a GBM buffer, registered on first use and removed with it.
     fn framebuffer(self: *Drm, bo: *Gl.GbmBo) ?u32 {
@@ -6533,19 +6538,20 @@ const Drm = struct {
             std.log.warn("compositor: the display rejected a {d}x{d} buffer with layout {x}", .{ Gl.gbm_bo_get_width(bo), Gl.gbm_bo_get_height(bo), Gl.gbm_bo_get_modifier(bo) });
             return null;
         };
-        const entry = std.heap.smp_allocator.create(Framebuffer) catch {
+        const entry = self.comp.a.create(Framebuffer) catch {
             self.card.removeFramebuffer(id);
             return null;
         };
-        entry.* = .{ .card = self.card, .id = id };
+        entry.* = .{ .allocator = self.comp.a, .card = self.card, .id = id };
         Gl.gbm_bo_set_user_data(bo, entry, releaseFramebuffer);
         return id;
     }
 
     fn releaseFramebuffer(_: *Gl.GbmBo, data: ?*anyopaque) callconv(.c) void {
         const entry: *Framebuffer = @ptrCast(@alignCast(data orelse return));
+        const allocator = entry.allocator;
         entry.card.removeFramebuffer(entry.id);
-        std.heap.smp_allocator.destroy(entry);
+        allocator.destroy(entry);
     }
 
     // ---------------------------------------------------------- Cursor
@@ -7752,7 +7758,7 @@ test "native compositor relays text input to an input method and its keyboard gr
     grab.listen(Method, &method_state, Method.grab);
     try ime.conn.roundtrip();
     const virtual = app.keyboards.?.create_virtual_keyboard(app.seat.?);
-    const keymap = keymapFile(keymap_text).?;
+    const keymap = keymapFile(std.testing.allocator, keymap_text).?;
     defer keymap.deinit();
     virtual.keymap(1, keymap.fd, keymap.size);
     virtual.key(0, 30, 1);
@@ -7787,7 +7793,7 @@ test "popups flip, slide and shrink into the output as their positioner allows" 
     const CA = ws.xdg_positioner.ConstraintAdjustment;
     const bounds: Rect = .{ .x = 0, .y = 0, .width = 1000, .height = 600 };
     // A submenu to the right of an item near the right edge opens to its left.
-    var menu: Positioner = .{ .width = 200, .height = 100, .anchor_rect = .{ .x = 850, .y = 100, .width = 100, .height = 20 }, .anchor = A.top_right, .gravity = G.bottom_right, .adjustment = CA.flip_x | CA.slide_y };
+    var menu: Positioner = .{ .allocator = std.testing.allocator, .width = 200, .height = 100, .anchor_rect = .{ .x = 850, .y = 100, .width = 100, .height = 20 }, .anchor = A.top_right, .gravity = G.bottom_right, .adjustment = CA.flip_x | CA.slide_y };
     const flipped = menu.constrain(menu.place(), bounds);
     try std.testing.expectEqual(@as(i32, 650), flipped.x);
     try std.testing.expectEqual(@as(i32, 100), flipped.y);
@@ -7795,7 +7801,7 @@ test "popups flip, slide and shrink into the output as their positioner allows" 
     menu.adjustment = CA.slide_x;
     try std.testing.expectEqual(@as(i32, 800), menu.constrain(menu.place(), bounds).x);
     // A list taller than the output shrinks to fit below its anchor.
-    var list: Positioner = .{ .width = 300, .height = 900, .anchor_rect = .{ .x = 100, .y = 50, .width = 100, .height = 20 }, .anchor = A.bottom_left, .gravity = G.bottom_right, .adjustment = CA.resize_y };
+    var list: Positioner = .{ .allocator = std.testing.allocator, .width = 300, .height = 900, .anchor_rect = .{ .x = 100, .y = 50, .width = 100, .height = 20 }, .anchor = A.bottom_left, .gravity = G.bottom_right, .adjustment = CA.resize_y };
     const shrunk = list.constrain(list.place(), bounds);
     try std.testing.expectEqual(@as(i32, 70), shrunk.y);
     try std.testing.expectEqual(@as(i32, 530), shrunk.height);
@@ -7996,7 +8002,7 @@ test "outputs redraw the damage of the frames a reused buffer missed" {
 }
 
 test "keyboards switch layouts on the keymap's group keys" {
-    const keymap = keymapFile(@import("xkb-reference").us_ru) orelse return error.Keymap;
+    const keymap = keymapFile(std.testing.allocator, @import("xkb-reference").us_ru) orelse return error.Keymap;
     defer keymap.deinit();
     const map = keymap.map orelse return error.Keymap;
     try std.testing.expectEqual(@as(u32, 2), map.groupCount());

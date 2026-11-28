@@ -5,7 +5,7 @@ fn authenticate(_: [*:0]const u8, password: [*:0]const u8) bool {
     return success;
 }
 pub fn main(init: std.process.Init) !void {
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
     const args = try init.minimal.args.toSlice(arena.allocator());
     const start: usize = if (args.len > 1 and std.mem.eql(u8, args[1], "lock")) 2 else 1;

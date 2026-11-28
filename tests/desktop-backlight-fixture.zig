@@ -48,7 +48,7 @@ const Completion = struct {
     }
 };
 pub fn main(init: std.process.Init) !void {
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
     const args = try init.minimal.args.toSlice(arena.allocator());
     const root = std.c.getenv("DESKTOP_BACKLIGHT_FIXTURE_ROOT") orelse return error.ExpectedFixtureRoot;
@@ -105,7 +105,7 @@ fn quit(_: void) bool {
 }
 
 fn runOsd(init: std.process.Init, backend: backlight.Backend) !void {
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
     const args = try init.minimal.args.toSlice(arena.allocator());
     const serve = (args.len == 2 or args.len == 3) and std.mem.eql(u8, args[1], "serve");
@@ -119,7 +119,7 @@ fn runOsd(init: std.process.Init, backend: backlight.Backend) !void {
     const bus = try loop.acquire(init.gpa, init.io, .session);
     defer loop.release(bus);
     if (try bus.connection.requestName(osd_name, 4) != 1) return loop.forwardCommand(init.gpa, "desktop-osd", osd_name, osd_path, forwarded);
-    var introspection = try dbus.Introspection.parse(std.heap.page_allocator, loop.commandXml(osd_name));
+    var introspection = try dbus.Introspection.parse(init.gpa, loop.commandXml(osd_name));
     defer introspection.deinit();
     var server = osd.Server.init(init.gpa, init.io);
     server.backlight_backend = backend;

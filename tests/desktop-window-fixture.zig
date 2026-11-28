@@ -42,8 +42,8 @@ const State = struct {
 };
 pub fn main(init: std.process.Init) !void {
     defer desktop.form.host.deinit();
-    const args = try init.minimal.args.toSlice(std.heap.page_allocator);
-    defer std.heap.page_allocator.free(args);
+    const args = try init.minimal.args.toSlice(init.gpa);
+    defer init.gpa.free(args);
     if (args.len == 2 and std.mem.eql(u8, args[1], "forms")) return forms(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "consent")) return consent(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "frames")) return frames(init);

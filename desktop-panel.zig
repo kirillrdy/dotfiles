@@ -20,9 +20,9 @@ const Slot = struct {
     width: f64 = 0,
 };
 
-fn spawnAsync(command: [:0]const u8) void {
+fn spawnAsync(allocator: std.mem.Allocator, command: [:0]const u8) void {
     if (command.len == 0) return;
-    @import("desktop-quick-settings.zig").spawnCommandLine(std.heap.page_allocator, command);
+    @import("desktop-quick-settings.zig").spawnCommandLine(allocator, command);
 }
 
 const Panel = struct {
@@ -271,7 +271,7 @@ const Panel = struct {
         const global_x = self.output.x + @as(i32, @intFromFloat(@round(slot.x + slot.width / 2)));
         const global_y = self.output.y + @as(i32, @intCast(self.app.config.height));
         if (slot.on_click) |command| {
-            spawnAsync(command);
+            spawnAsync(self.app.allocator, command);
             return;
         }
         if (m.status != 0) {
@@ -297,7 +297,7 @@ const Panel = struct {
             self.toggleUsage(m, global_x, global_y) catch |err| std.log.err("usage popup: {s}", .{@errorName(err)});
             return;
         }
-        if (m.view.hit(x - slot.x, y)) |item_idx| spawnAsync(m.view.items[item_idx].command.value);
+        if (m.view.hit(x - slot.x, y)) |item_idx| spawnAsync(self.app.allocator, m.view.items[item_idx].command.value);
     }
 
     fn usageVisible(self: *const Panel) bool {

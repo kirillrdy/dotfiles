@@ -36,7 +36,7 @@ pub const Keyboard = struct {
         if (self.map) |map| map.deinit();
         self.* = .{};
     }
-    pub fn load(self: *Keyboard, fd: c_int, format: u32, size: u32) void {
+    pub fn load(self: *Keyboard, allocator: std.mem.Allocator, fd: c_int, format: u32, size: u32) void {
         defer _ = linux.close(fd);
         self.deinit();
         if (format != 1 or size == 0 or size > 16 * 1024 * 1024) return;
@@ -47,7 +47,7 @@ pub const Keyboard = struct {
         defer _ = linux.munmap(memory, size);
         const bytes: [*]const u8 = @ptrCast(memory);
         if (bytes[size - 1] != 0) return;
-        const map = xkb.Keymap.parse(std.heap.page_allocator, bytes[0 .. size - 1]) catch return;
+        const map = xkb.Keymap.parse(allocator, bytes[0 .. size - 1]) catch return;
         self.map = map;
         self.state = .{ .keymap = map };
         var locale: []const u8 = "C";
@@ -59,7 +59,7 @@ pub const Keyboard = struct {
             }
         }
         const directory: []const u8 = if (std.c.getenv("XLOCALEDIR")) |value| std.mem.span(value) else runtime.xlocale_dir orelse "/usr/share/X11/locale";
-        const table = xkb.ComposeTable.load(std.heap.page_allocator, directory, locale) orelse return;
+        const table = xkb.ComposeTable.load(allocator, directory, locale) orelse return;
         self.table = table;
         self.compose = .{ .table = table };
     }
@@ -126,7 +126,7 @@ test "native XKB input follows modifiers, composes accents and suppresses contro
     try std.testing.expectEqual(@as(usize, @intCast(keymap.len + 1)), linux.write(fd, keymap.ptr, keymap.len + 1));
     var keyboard: Keyboard = .{};
     defer keyboard.deinit();
-    keyboard.load(fd, 1, @intCast(keymap.len + 1));
+    keyboard.load(std.testing.allocator, fd, 1, @intCast(keymap.len + 1));
     try std.testing.expect(keyboard.state != null);
     try std.testing.expect(keyboard.compose != null);
     var buffer: [128]u8 = @splat(0);

@@ -173,7 +173,7 @@ pub const Seat = struct {
         switch (event) {
             .keymap => |value| {
                 self.stopRepeat();
-                self.xkb.load(value.fd, value.format, value.size);
+                self.xkb.load(self.client.allocator, value.fd, value.format, value.size);
             },
             .enter => |value| {
                 self.leaveKeyboard();

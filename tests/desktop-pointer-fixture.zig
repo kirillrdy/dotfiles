@@ -16,7 +16,7 @@ fn milliseconds(io: std.Io) u32 {
     return @truncate(@as(u64, @intCast(@divTrunc(std.Io.Clock.awake.now(io).toMicroseconds(), 1000))));
 }
 pub fn main(init: std.process.Init) !void {
-    const connection = wire.Connection.connect(std.heap.page_allocator) catch return error.NoWaylandDisplay;
+    const connection = wire.Connection.connect(init.gpa) catch return error.NoWaylandDisplay;
     defer connection.deinit();
     const display: wl.wl_display = .{ .proxy = connection.display() };
     const registry = display.get_registry();

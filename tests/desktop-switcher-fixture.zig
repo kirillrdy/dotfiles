@@ -31,8 +31,8 @@ const State = struct {
 };
 
 pub fn main(init: std.process.Init) !void {
-    const a = std.heap.page_allocator;
-    const args = try init.minimal.args.toSlice(a);
+    const allocator = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(allocator);
     if (args.len != 3) return error.InvalidArguments;
     var state: State = .{ .io = init.io, .title = args[2] };
     const client = try wire.Client.createInteractive(init.gpa, init.io, .{ .added = &State.output, .removed = &State.output }, &state);

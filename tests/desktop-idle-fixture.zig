@@ -14,7 +14,7 @@ fn toggleAudio(_: void) bool {
     return true;
 }
 pub fn main(init: std.process.Init) !void {
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
     const args = try init.minimal.args.toSlice(arena.allocator());
     const session = args.len == 4 and std.mem.eql(u8, args[3], "--session");

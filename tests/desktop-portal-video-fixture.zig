@@ -44,7 +44,7 @@ const Consumer = struct {
     const events: p.pw_stream_events = .{ .version = p.PW_VERSION_STREAM_EVENTS, .state_changed = &state, .process = &process };
 };
 pub fn main(init: std.process.Init) !void {
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
     const args = try init.minimal.args.toSlice(arena.allocator());
     if (args.len != 4) return error.ExpectedNodeAndDimensions;

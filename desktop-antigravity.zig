@@ -177,7 +177,7 @@ fn secret(a: std.mem.Allocator) ![]const u8 {
 }
 
 pub fn read(a: std.mem.Allocator, io: std.Io) usage.Report {
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const report = fetch(arena.allocator(), io) catch |err| switch (err) {
         error.NoToken => unavailable("Sign in with agy to see account usage"),

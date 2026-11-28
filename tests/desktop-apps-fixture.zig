@@ -15,7 +15,7 @@ fn firstName(launcher: *apps.Launcher) [*c]const u8 {
     return launcher.first().?.name;
 }
 pub fn main(init: std.process.Init) !void {
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
     const a = arena.allocator();
     const args = try init.minimal.args.toSlice(a);
@@ -205,12 +205,12 @@ pub fn main(init: std.process.Init) !void {
         const scale = host.surface.?.output.scale;
         const width = host.surface.?.width * scale;
         const height = host.surface.?.height * scale;
-        const pixels = std.heap.page_allocator.alloc(u32, width * height) catch @panic("out of memory");
-        defer std.heap.page_allocator.free(pixels);
+        const pixels = init.gpa.alloc(u32, width * height) catch @panic("out of memory");
+        defer init.gpa.free(pixels);
         @memset(pixels, 0);
         apps.Host.draw(host, .{ .pixels = pixels, .width = width, .height = height });
-        const encoded = @import("desktop").png.encode(std.heap.page_allocator, .{ .pixels = std.mem.sliceAsBytes(pixels), .width = width, .height = height, .stride = width * 4, .alpha = true }) catch @panic("PNG encoding failed");
-        defer std.heap.page_allocator.free(encoded);
+        const encoded = @import("desktop").png.encode(init.gpa, .{ .pixels = std.mem.sliceAsBytes(pixels), .width = width, .height = height, .stride = width * 4, .alpha = true }) catch @panic("PNG encoding failed");
+        defer init.gpa.free(encoded);
         try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = path, .data = encoded });
     }
     std.debug.print("desktop-apps: discovery, Unicode search, IME, paging, keyboard selection, terminal argv and launch lifecycle passed\n", .{});

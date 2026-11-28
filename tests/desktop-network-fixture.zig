@@ -9,11 +9,12 @@ var complete = false;
 var success = false;
 var watching = false;
 var fixture_io: std.Io = undefined;
+var fixture_allocator: std.mem.Allocator = undefined;
 fn changed(_: ?*anyopaque, client: *network.Client) void {
     if (!watching) return;
     const state = client.state();
-    const output = std.json.Stringify.valueAlloc(std.heap.page_allocator, .{ .available = state.available, .hardware = state.hardware_enabled, .strength = if (state.access_points.items.len > 0) state.access_points.items[0].strength else @as(u8, 0), .profiles = state.profiles.items.len }, .{}) catch unreachable;
-    defer std.heap.page_allocator.free(output);
+    const output = std.json.Stringify.valueAlloc(fixture_allocator, .{ .available = state.available, .hardware = state.hardware_enabled, .strength = if (state.access_points.items.len > 0) state.access_points.items[0].strength else @as(u8, 0), .profiles = state.profiles.items.len }, .{}) catch unreachable;
+    defer fixture_allocator.free(output);
     std.Io.File.stdout().writeStreamingAll(fixture_io, output) catch return;
     std.Io.File.stdout().writeStreamingAll(fixture_io, "\n") catch return;
 }
@@ -31,8 +32,9 @@ fn settle() void {
 }
 pub fn main(init: std.process.Init) !void {
     fixture_io = init.io;
-    const args = try init.minimal.args.toSlice(std.heap.page_allocator);
-    defer std.heap.page_allocator.free(args);
+    fixture_allocator = init.gpa;
+    const args = try init.minimal.args.toSlice(init.gpa);
+    defer init.gpa.free(args);
     const client = try network.Client.create(init.gpa, init.io, &changed, null);
     defer {
         client.destroy();
@@ -51,8 +53,8 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     if (std.mem.eql(u8, args[1], "state")) {
-        const output = try std.json.Stringify.valueAlloc(std.heap.page_allocator, .{ .available = state.available, .wifi = state.wifi_enabled, .hardware = state.hardware_enabled, .aps = state.access_points.items, .devices = state.devices.items, .profiles = state.profiles.items.len, .icon = state.indicator().icon }, .{});
-        defer std.heap.page_allocator.free(output);
+        const output = try std.json.Stringify.valueAlloc(init.gpa, .{ .available = state.available, .wifi = state.wifi_enabled, .hardware = state.hardware_enabled, .aps = state.access_points.items, .devices = state.devices.items, .profiles = state.profiles.items.len, .icon = state.indicator().icon }, .{});
+        defer init.gpa.free(output);
         try std.Io.File.stdout().writeStreamingAll(init.io, output);
         return;
     }
@@ -63,7 +65,7 @@ pub fn main(init: std.process.Init) !void {
         for (window.ui.items.items) |item| try std.testing.expect(item.kind != .choice);
         // Duplicate and hidden APs must not produce extra rows. Row paths must
         // survive replacement of the snapshot while keyboard focus is restored.
-        const allocator = std.heap.page_allocator;
+        const allocator = init.arena.allocator();
         const temporary_path = try allocator.dupeSentinel(u8, state.access_points.items[0].path, 0);
         var points: [3]network.AccessPoint = @splat(state.access_points.items[0]);
         points[0].path = temporary_path;

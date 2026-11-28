@@ -54,9 +54,11 @@ const Dirs = struct {
     special: [@typeInfo(Special).@"enum".field_names.len]?[:0]const u8,
 };
 
+var dirs_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+
 fn loadDirs() Dirs {
     // Process-lifetime strings, like GLib's.
-    const a = std.heap.page_allocator;
+    const a = dirs_arena.allocator();
     const user = std.c.getpwuid(linux.getuid());
     const home_dir = nonEmpty("HOME") orelse if (user) |pw| blk: {
         const dir = std.mem.span(pw.dir orelse "/");
