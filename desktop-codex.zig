@@ -1,6 +1,5 @@
 //! Codex allowance data using the existing login. Credentials stay in memory.
 const std = @import("std");
-const http = @import("desktop-http.zig");
 const usage = @import("desktop-usage.zig");
 
 fn unavailable(message: []const u8) usage.Report {
@@ -35,7 +34,7 @@ fn fetch(a: std.mem.Allocator, io: std.Io) !usage.Report {
         try usage.bearerHeader(a, token),
         .{ .name = "ChatGPT-Account-Id", .value = account },
     };
-    const response = try http.get(a, io, .{
+    const response = try usage.fetch(a, io, .{
         .url = "https://chatgpt.com/backend-api/wham/usage",
         .headers = headers[0..if (account.len > 0) 2 else 1],
     });

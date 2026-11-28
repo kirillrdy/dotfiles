@@ -1,8 +1,89 @@
-//! Two-window (5h, 7d) allowance usage shared by the Codex and Claude panel
-//! indicators. Providers parse their service's response into a `Report`;
+//! Allowance usage shared by the Codex, Claude, and Antigravity panel indicators.
+//! Providers parse their service's response into a `Report`;
 //! `update` renders it as remaining budget for the panel and popup.
 const std = @import("std");
 const panel = @import("desktop-panel-data.zig");
+
+const FetchResponse = struct {
+    status: std.http.Status,
+    body: []u8,
+    /// Seconds from a numeric Retry-After header; HTTP-date values are ignored.
+    retry_after: ?u32 = null,
+};
+const FetchOptions = struct {
+    url: []const u8,
+    headers: []const std.http.Header = &.{},
+    timeout: std.Io.Duration = .fromSeconds(10),
+    max_bytes: usize = 1024 * 1024,
+    use_proxy: bool = true,
+    user_agent: []const u8 = "codex-cli",
+    /// Sent as a POST body when set; otherwise the request is a bodiless GET.
+    body: ?[]const u8 = null,
+};
+
+pub fn fetch(a: std.mem.Allocator, io: std.Io, options: FetchOptions) !FetchResponse {
+    const Result = union(enum) { response: anyerror!FetchResponse, timeout: std.Io.Cancelable!void };
+    var buffer: [2]Result = undefined;
+    var pending = std.Io.Select(Result).init(io, &buffer);
+    // A response can finish at the same time as the deadline. Drain and free
+    // any unclaimed result after canceling, before the caller's allocator dies.
+    defer while (pending.cancel()) |result| switch (result) {
+        .response => |value| if (value) |response| a.free(response.body) else |_| {},
+        .timeout => {},
+    };
+    try pending.concurrent(.timeout, std.Io.sleep, .{ io, options.timeout, .awake });
+    try pending.concurrent(.response, fetchResponse, .{ a, io, options });
+    return switch (try pending.await()) {
+        .response => |response| response,
+        .timeout => |result| blk: {
+            try result;
+            break :blk error.Timeout;
+        },
+    };
+}
+
+fn fetchResponse(a: std.mem.Allocator, io: std.Io, options: FetchOptions) !FetchResponse {
+    var proxy_arena = std.heap.ArenaAllocator.init(a);
+    defer proxy_arena.deinit();
+    var client = std.http.Client{ .allocator = a, .io = io };
+    defer client.deinit();
+    if (options.use_proxy) {
+        const environ = std.process.Environ{ .block = .{ .slice = std.mem.span(std.c.environ) } };
+        var env = try environ.createMap(a);
+        defer env.deinit();
+        try client.initDefaultProxies(proxy_arena.allocator(), &env);
+    }
+    const uri = try std.Uri.parse(options.url);
+    var req = try client.request(if (options.body == null) .GET else .POST, uri, .{
+        .redirect_behavior = .unhandled,
+        .keep_alive = false,
+        .headers = .{
+            .user_agent = .{ .override = options.user_agent },
+            .accept_encoding = .{ .override = "identity" },
+        },
+        // Redirects are disabled, so credentials remain on the original URL.
+        .extra_headers = options.headers,
+    });
+    defer req.deinit();
+    if (options.body) |body| {
+        req.transfer_encoding = .{ .content_length = body.len };
+        var body_writer = try req.sendBodyUnflushed(&.{});
+        try body_writer.writer.writeAll(body);
+        try body_writer.end();
+        try req.connection.?.flush();
+    } else try req.sendBodiless();
+    var response = try req.receiveHead(&.{});
+    if (response.head.content_encoding != .identity) return error.UnsupportedEncoding;
+    // Head bytes are only valid until the body reader takes over the buffer.
+    var retry_after: ?u32 = null;
+    var headers = response.head.iterateHeaders();
+    while (headers.next()) |header| {
+        if (std.ascii.eqlIgnoreCase(header.name, "retry-after")) retry_after = std.fmt.parseInt(u32, std.mem.trim(u8, header.value, " \t"), 10) catch null;
+    }
+    var transfer_buffer: [4096]u8 = undefined;
+    const body = try response.reader(&transfer_buffer).allocRemaining(a, .limited(options.max_bytes));
+    return .{ .status = response.head.status, .body = body, .retry_after = retry_after };
+}
 
 pub const Window = struct { used: f64, reset_at: ?i64 = null };
 pub const Report = struct {
@@ -129,4 +210,154 @@ test "pace marks the remaining share expected from even usage until the reset" {
     // The demo has 54% left with 45% expected (ahead) and 93% left with ~62% expected.
     try std.testing.expectApproxEqAbs(@as(f64, 45), result.windows[0].pace.?, 1e-9);
     try std.testing.expect(std.mem.indexOf(u8, result.tooltip, "9 points ahead of pace") != null);
+}
+
+const Fixture = struct {
+    server: std.Io.net.Server,
+    response: []const u8,
+    stall: bool = false,
+    check_headers: bool = false,
+    expected_payload: ?[]const u8 = null,
+
+    fn init(response: []const u8) !Fixture {
+        const address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+        return .{ .server = try address.listen(std.testing.io, .{ .mode = .stream }), .response = response };
+    }
+    fn serve(self: *Fixture) !void {
+        const io = std.testing.io;
+        const stream = try self.server.accept(io);
+        defer stream.close(io);
+        var buffer: [4096]u8 = undefined;
+        var reader = stream.reader(io, &buffer);
+        const request_line = try reader.interface.takeDelimiterInclusive('\n');
+        if (self.expected_payload != null) try std.testing.expect(std.mem.startsWith(u8, request_line, "POST "));
+        var bearer = false;
+        var account = false;
+        var user_agent = false;
+        while (true) {
+            const line = try reader.interface.takeDelimiterInclusive('\n');
+            if (std.mem.eql(u8, line, "\r\n")) break;
+            bearer = bearer or std.mem.indexOf(u8, line, "Bearer fixture-token") != null;
+            account = account or std.mem.indexOf(u8, line, "fixture-account") != null;
+            user_agent = user_agent or std.mem.indexOf(u8, line, "codex-cli") != null;
+        }
+        if (self.check_headers) try std.testing.expect(bearer and account and user_agent);
+        if (self.expected_payload) |payload| {
+            try std.testing.expectEqualStrings(payload, try reader.interface.take(payload.len));
+        }
+        if (self.stall) try io.sleep(.fromSeconds(30), .awake);
+        var writer = stream.writer(io, &buffer);
+        try writer.interface.writeAll(self.response);
+        try writer.interface.flush();
+    }
+    fn url(self: *Fixture) ![]u8 {
+        return std.fmt.allocPrint(std.testing.allocator, "http://127.0.0.1:{d}/usage", .{self.server.socket.address.getPort()});
+    }
+};
+
+test "integration: HTTP sends auth headers and reads bounded chunked responses" {
+    if (!@import("options").integration_tests) return error.SkipZigTest;
+    const io = std.testing.io;
+    const a = std.testing.allocator;
+    var fixture = try Fixture.init("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\ntest\r\n0\r\n\r\n");
+    defer fixture.server.deinit(io);
+    fixture.check_headers = true;
+    var worker = try io.concurrent(Fixture.serve, .{&fixture});
+    defer worker.cancel(io) catch {};
+    const url = try fixture.url();
+    defer a.free(url);
+    const response = try fetch(a, io, .{ .url = url, .use_proxy = false, .max_bytes = 4, .headers = &.{
+        .{ .name = "Authorization", .value = "Bearer fixture-token" },
+        .{ .name = "ChatGPT-Account-Id", .value = "fixture-account" },
+    } });
+    defer a.free(response.body);
+    try std.testing.expectEqual(.ok, response.status);
+    try std.testing.expectEqualStrings("test", response.body);
+    try worker.await(io);
+}
+
+test "integration: HTTP returns login failures and does not follow redirects" {
+    if (!@import("options").integration_tests) return error.SkipZigTest;
+    const io = std.testing.io;
+    const a = std.testing.allocator;
+    for ([_][]const u8{
+        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/credential-leak\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    }, [_]std.http.Status{ .forbidden, .found }) |reply, status| {
+        var fixture = try Fixture.init(reply);
+        defer fixture.server.deinit(io);
+        var worker = try io.concurrent(Fixture.serve, .{&fixture});
+        defer worker.cancel(io) catch {};
+        const url = try fixture.url();
+        defer a.free(url);
+        const response = try fetch(a, io, .{ .url = url, .use_proxy = false });
+        defer a.free(response.body);
+        try std.testing.expectEqual(status, response.status);
+        try worker.await(io);
+    }
+}
+
+test "integration: HTTP rejects oversized responses" {
+    if (!@import("options").integration_tests) return error.SkipZigTest;
+    const io = std.testing.io;
+    const a = std.testing.allocator;
+    var fixture = try Fixture.init("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\n12345");
+    defer fixture.server.deinit(io);
+    var worker = try io.concurrent(Fixture.serve, .{&fixture});
+    defer worker.cancel(io) catch {};
+    const url = try fixture.url();
+    defer a.free(url);
+    try std.testing.expectError(error.StreamTooLong, fetch(a, io, .{ .url = url, .use_proxy = false, .max_bytes = 4 }));
+    try worker.await(io);
+}
+
+test "integration: HTTP sends POST payloads and reads Retry-After" {
+    if (!@import("options").integration_tests) return error.SkipZigTest;
+    const io = std.testing.io;
+    const a = std.testing.allocator;
+    var fixture = try Fixture.init("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    defer fixture.server.deinit(io);
+    const payload = "{\"project\":\"fixture\"}";
+    fixture.expected_payload = payload;
+    var worker = try io.concurrent(Fixture.serve, .{&fixture});
+    defer worker.cancel(io) catch {};
+    const url = try fixture.url();
+    defer a.free(url);
+    const response = try fetch(a, io, .{ .url = url, .use_proxy = false, .body = payload });
+    defer a.free(response.body);
+    try std.testing.expectEqual(.too_many_requests, response.status);
+    try std.testing.expectEqual(@as(?u32, 60), response.retry_after);
+    try worker.await(io);
+}
+
+test "integration: HTTP deadline cancels a server that never responds" {
+    if (!@import("options").integration_tests) return error.SkipZigTest;
+    const io = std.testing.io;
+    const a = std.testing.allocator;
+    var fixture = try Fixture.init("");
+    defer fixture.server.deinit(io);
+    fixture.stall = true;
+    var worker = try io.concurrent(Fixture.serve, .{&fixture});
+    defer worker.cancel(io) catch {};
+    const url = try fixture.url();
+    defer a.free(url);
+    try std.testing.expectError(error.Timeout, fetch(a, io, .{ .url = url, .use_proxy = false, .timeout = .fromMilliseconds(100) }));
+}
+
+test "integration: HTTP deadline cancels a connection stalled in the accept queue" {
+    if (!@import("options").integration_tests) return error.SkipZigTest;
+    const io = std.testing.io;
+    const a = std.testing.allocator;
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+    var server = try address.listen(io, .{ .mode = .stream, .kernel_backlog = 0 });
+    defer server.deinit(io);
+    const queued = try server.socket.address.connect(io, .{ .mode = .stream });
+    defer queued.close(io);
+
+    // Linux holds one pending connection at backlog zero. Further connects stall.
+    const url = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}/usage", .{server.socket.address.getPort()});
+    defer a.free(url);
+    const started = std.Io.Clock.awake.now(io);
+    try std.testing.expectError(error.Timeout, fetch(a, io, .{ .url = url, .use_proxy = false, .timeout = .fromMilliseconds(100) }));
+    try std.testing.expect(started.untilNow(io, .awake).toSeconds() < 5);
 }

@@ -1,7 +1,6 @@
 //! Claude allowance data using Claude Code's existing OAuth login. The token is
 //! only read; Claude Code itself owns refreshing and rotating it.
 const std = @import("std");
-const http = @import("desktop-http.zig");
 const usage = @import("desktop-usage.zig");
 
 /// Parses RFC 3339 timestamps such as 2025-11-04T04:59:59.943648+00:00.
@@ -98,7 +97,7 @@ fn fetch(a: std.mem.Allocator, io: std.Io) !usage.Report {
         try usage.bearerHeader(a, token),
         .{ .name = "anthropic-beta", .value = "oauth-2025-04-20" },
     };
-    const response = try http.get(a, io, .{
+    const response = try usage.fetch(a, io, .{
         .url = "https://api.anthropic.com/api/oauth/usage",
         .headers = &headers,
         .user_agent = "claude-code",

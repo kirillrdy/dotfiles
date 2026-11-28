@@ -213,7 +213,6 @@ test {
     _ = @import("desktop-idle.zig");
     _ = @import("desktop-osd.zig");
     _ = @import("desktop-settings.zig");
-    _ = @import("desktop-http.zig");
     _ = @import("desktop-lock-auth.zig");
     _ = @import("desktop-wayland-client.zig");
     _ = @import("tests/desktop-dbus-bus.zig");

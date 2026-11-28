@@ -4,7 +4,6 @@
 //! before the report is returned.
 const std = @import("std");
 const dbus = @import("dbus");
-const http = @import("desktop-http.zig");
 const usage = @import("desktop-usage.zig");
 const claude = @import("desktop-claude.zig");
 
@@ -204,14 +203,14 @@ fn fetch(a: std.mem.Allocator, io: std.Io) !usage.Report {
         .{ .name = "Authorization", .value = try std.fmt.allocPrint(a, "Bearer {s}", .{token}) },
         .{ .name = "Content-Type", .value = "application/json" },
     };
-    const response = try http.get(a, io, .{
+    const response = try usage.fetch(a, io, .{
         .url = "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
         .headers = &headers,
         .body = body,
-        .timeout = .fromSeconds(10),
         // Cloud Code gates the Gemini Models summary group on the Hub client family.
         .user_agent = "antigravity/hub/2.9.1 linux/amd64",
     });
+    defer a.free(response.body);
     const status = @backingInt(response.status);
     if (status == 401 or status == 403) return unavailable("Antigravity login needs refreshing; run agy");
     if (status != 200) return unavailable(try std.fmt.allocPrint(a, "Antigravity usage service returned HTTP {d}", .{status}));
