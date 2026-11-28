@@ -4,8 +4,8 @@
 //! before the report is returned.
 const std = @import("std");
 const dbus = @import("dbus");
+const datetime = @import("desktop-datetime.zig");
 const usage = @import("desktop-usage.zig");
-const claude = @import("desktop-claude.zig");
 
 const name = "Antigravity";
 
@@ -104,7 +104,7 @@ pub fn parseUsage(data: std.json.Value) [2]?usage.Window {
             if (gemini_only and !isGemini(group, bucket)) continue;
             if (usage.jsonGet(bucket, "disabled") == .bool and usage.jsonGet(bucket, "disabled").bool) continue;
             const fraction = usage.jsonNumber(usage.jsonGet(bucket, "remainingFraction")) orelse continue;
-            const window: usage.Window = .{ .used = (1 - std.math.clamp(fraction, 0, 1)) * 100, .reset_at = claude.parseTimestamp(usage.jsonString(usage.jsonGet(bucket, "resetTime"))) };
+            const window: usage.Window = .{ .used = (1 - std.math.clamp(fraction, 0, 1)) * 100, .reset_at = datetime.parseTimestamp(usage.jsonString(usage.jsonGet(bucket, "resetTime"))) };
             if (slot(bucket)) |i| {
                 windows[i] = tighter(windows[i], window);
                 continue;
@@ -138,7 +138,7 @@ pub fn parseToken(a: std.mem.Allocator, raw: []const u8, now: i64) !union(enum) 
     const access = usage.jsonString(usage.jsonGet(token, "access_token"));
     const value = if (access.len > 0) access else usage.jsonString(usage.jsonGet(token, "accessToken"));
     if (value.len == 0) return error.NoToken;
-    if (claude.parseTimestamp(usage.jsonString(usage.jsonGet(token, "expiry")))) |expiry| if (expiry <= now) return .expired;
+    if (datetime.parseTimestamp(usage.jsonString(usage.jsonGet(token, "expiry")))) |expiry| if (expiry <= now) return .expired;
     return .{ .token = value };
 }
 

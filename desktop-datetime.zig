@@ -9,6 +9,35 @@ const linux = std.os.linux;
 
 const seconds_per_day = std.time.s_per_day;
 
+/// Parses an RFC 3339 timestamp into Unix seconds, discarding fractional seconds.
+pub fn parseTimestamp(s: []const u8) ?i64 {
+    if (s.len < 20 or s[4] != '-' or s[7] != '-' or (s[10] != 'T' and s[10] != ' ') or s[13] != ':' or s[16] != ':') return null;
+    const year = std.fmt.parseInt(i32, s[0..4], 10) catch return null;
+    const month = std.fmt.parseInt(u8, s[5..7], 10) catch return null;
+    const day = std.fmt.parseInt(u8, s[8..10], 10) catch return null;
+    const hour = std.fmt.parseInt(u8, s[11..13], 10) catch return null;
+    const minute = std.fmt.parseInt(u8, s[14..16], 10) catch return null;
+    const second = std.fmt.parseInt(u8, s[17..19], 10) catch return null;
+    if (month < 1 or month > 12 or day < 1 or day > 31 or hour > 23 or minute > 59 or second > 60) return null;
+    var rest = s[19..];
+    if (rest.len > 0 and rest[0] == '.') {
+        var i: usize = 1;
+        while (i < rest.len and std.ascii.isDigit(rest[i])) i += 1;
+        if (i == 1) return null;
+        rest = rest[i..];
+    }
+    var offset: i64 = 0;
+    if (rest.len == 1 and (rest[0] == 'Z' or rest[0] == 'z')) {} else if (rest.len == 6 and (rest[0] == '+' or rest[0] == '-') and rest[3] == ':') {
+        const oh = std.fmt.parseInt(u8, rest[1..3], 10) catch return null;
+        const om = std.fmt.parseInt(u8, rest[4..6], 10) catch return null;
+        if (oh > 23 or om > 59) return null;
+        offset = (@as(i64, oh) * 60 + om) * 60;
+        if (rest[0] == '-') offset = -offset;
+    } else return null;
+    const days = daysFromCivil(year, month, day);
+    return days * seconds_per_day + @as(i64, hour) * 3600 + @as(i64, minute) * 60 + second - offset;
+}
+
 pub const DateTime = struct {
     /// Days since 1970-01-01 in local time.
     days: i64,
@@ -414,6 +443,14 @@ fn loadLocalZone() Zone {
 
 /// The process's local zone, loaded once like libc's and GLib's.
 const localZone = @import("desktop-paths.zig").Lazy(Zone, loadLocalZone).get;
+
+test "parse RFC 3339 timestamps as Unix seconds" {
+    try std.testing.expectEqual(@as(?i64, 1762232399), parseTimestamp("2025-11-04T04:59:59.943648+00:00"));
+    try std.testing.expectEqual(@as(?i64, 1762232399), parseTimestamp("2025-11-04T04:59:59Z"));
+    try std.testing.expectEqual(@as(?i64, 1762232399), parseTimestamp("2025-11-04T15:59:59+11:00"));
+    try std.testing.expectEqual(@as(?i64, 951782400), parseTimestamp("2000-02-29T00:00:00Z"));
+    for ([_][]const u8{ "", "2025-11-04", "2025-13-04T04:59:59Z", "2025-11-04T04:59:59", "2025-11-04T04:59:59.Z", "2025-11-04T04:59:59+0000" }) |value| try std.testing.expectEqual(@as(?i64, null), parseTimestamp(value));
+}
 
 test "calendar arithmetic clamps months and crosses leap days and years" {
     const leap = try DateTime.local(2024, 2, 29, 12, 0, 0);

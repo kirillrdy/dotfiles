@@ -231,13 +231,6 @@ test "integration: monitor updates retain their sampled values across later samp
     try equal(original, first.monitors.?[0].values[0]);
     try expect(second.monitors.?[0].values[0] != original);
 }
-test "Claude parses RFC 3339 reset timestamps" {
-    try equal(@as(?i64, 1762232399), claude.parseTimestamp("2025-11-04T04:59:59.943648+00:00"));
-    try equal(@as(?i64, 1762232399), claude.parseTimestamp("2025-11-04T04:59:59Z"));
-    try equal(@as(?i64, 1762232399), claude.parseTimestamp("2025-11-04T15:59:59+11:00"));
-    try equal(@as(?i64, 951782400), claude.parseTimestamp("2000-02-29T00:00:00Z"));
-    for ([_][]const u8{ "", "2025-11-04", "2025-13-04T04:59:59Z", "2025-11-04T04:59:59", "2025-11-04T04:59:59.Z", "2025-11-04T04:59:59+0000" }) |value| try equal(@as(?i64, null), claude.parseTimestamp(value));
-}
 test "Claude maps five-hour and weekly utilization onto the shared windows" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

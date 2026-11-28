@@ -1,43 +1,8 @@
 //! Claude allowance data using Claude Code's existing OAuth login. The token is
 //! only read; Claude Code itself owns refreshing and rotating it.
 const std = @import("std");
+const datetime = @import("desktop-datetime.zig");
 const usage = @import("desktop-usage.zig");
-
-/// Parses RFC 3339 timestamps such as 2025-11-04T04:59:59.943648+00:00.
-pub fn parseTimestamp(s: []const u8) ?i64 {
-    if (s.len < 20 or s[4] != '-' or s[7] != '-' or (s[10] != 'T' and s[10] != ' ') or s[13] != ':' or s[16] != ':') return null;
-    const year = std.fmt.parseInt(i64, s[0..4], 10) catch return null;
-    const month = std.fmt.parseInt(u8, s[5..7], 10) catch return null;
-    const day = std.fmt.parseInt(u8, s[8..10], 10) catch return null;
-    const hour = std.fmt.parseInt(u8, s[11..13], 10) catch return null;
-    const minute = std.fmt.parseInt(u8, s[14..16], 10) catch return null;
-    const second = std.fmt.parseInt(u8, s[17..19], 10) catch return null;
-    if (month < 1 or month > 12 or day < 1 or day > 31 or hour > 23 or minute > 59 or second > 60) return null;
-    var rest = s[19..];
-    if (rest.len > 0 and rest[0] == '.') {
-        var i: usize = 1;
-        while (i < rest.len and std.ascii.isDigit(rest[i])) i += 1;
-        if (i == 1) return null;
-        rest = rest[i..];
-    }
-    var offset: i64 = 0;
-    if (rest.len == 1 and (rest[0] == 'Z' or rest[0] == 'z')) {} else if (rest.len == 6 and (rest[0] == '+' or rest[0] == '-') and rest[3] == ':') {
-        const oh = std.fmt.parseInt(u8, rest[1..3], 10) catch return null;
-        const om = std.fmt.parseInt(u8, rest[4..6], 10) catch return null;
-        if (oh > 23 or om > 59) return null;
-        offset = (@as(i64, oh) * 60 + om) * 60;
-        if (rest[0] == '-') offset = -offset;
-    } else return null;
-    // Days from civil (Howard Hinnant), proleptic Gregorian calendar.
-    const y = if (month <= 2) year - 1 else year;
-    const era = @divFloor(y, 400);
-    const yoe = y - era * 400;
-    const mp: i64 = if (month > 2) month - 3 else month + 9;
-    const doy = @divFloor(153 * mp + 2, 5) + day - 1;
-    const doe = yoe * 365 + @divFloor(yoe, 4) - @divFloor(yoe, 100) + doy;
-    const days = era * 146097 + doe - 719468;
-    return days * 86400 + @as(i64, hour) * 3600 + @as(i64, minute) * 60 + second - offset;
-}
 
 /// Reads the OAuth usage response. A null window means no usage has started it
 /// yet; at least one window object is required so an unexpected response is
@@ -50,7 +15,7 @@ pub fn parseUsage(data: std.json.Value) [2]?usage.Window {
         const source = usage.jsonGet(data, key);
         const utilization = usage.jsonGet(source, "utilization");
         const used = if (source == .null or (source == .object and utilization == .null)) 0 else usage.jsonNumber(utilization) orelse continue;
-        window.* = .{ .used = used, .reset_at = parseTimestamp(usage.jsonString(usage.jsonGet(source, "resets_at"))) };
+        window.* = .{ .used = used, .reset_at = datetime.parseTimestamp(usage.jsonString(usage.jsonGet(source, "resets_at"))) };
     }
     return windows;
 }
