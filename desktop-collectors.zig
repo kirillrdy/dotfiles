@@ -1,4 +1,4 @@
-//! Shared collectors: blocking device/API queries run in GLib workers, never the UI thread.
+//! Shared collectors: blocking device and API queries run on background threads.
 const std = @import("std");
 const mainloop = @import("desktop-loop.zig");
 const data = @import("desktop-panel-data.zig");
@@ -7,6 +7,8 @@ const battery = @import("desktop-battery.zig");
 const panel = @import("desktop-panel.zig");
 const kinds = [_][]const u8{ "monitors", "status", "disk", "codex", "claude", "antigravity" };
 const intervals = [_]u32{ 1, 10, 10, 240, 240, 240 }; // Half-second ticks.
+const usage_timeout_seconds = 15;
+const usage_timeout_message = "Usage refresh timed out";
 
 pub const Service = struct {
     allocator: std.mem.Allocator,
@@ -32,7 +34,11 @@ pub const Service = struct {
         if (self.dead) return;
         for (&self.sources, kinds) |*source, name| if (std.mem.eql(u8, kind, name)) {
             source.remaining = 0;
-            if (!source.busy) source.launch();
+            if (!source.busy) {
+                source.launch();
+            } else if (source.usage_error.len != 0) {
+                source.publish(name);
+            }
         };
     }
 
@@ -40,7 +46,7 @@ pub const Service = struct {
         const revision = self.panel.revision();
         for (&self.sources, kinds) |*source, kind| {
             // Initialize new panels without repeatedly repainting unchanged data.
-            if (revision != self.revision) if (source.cached != null) source.publish(kind);
+            if (revision != self.revision) source.publish(kind);
             if (source.remaining > 0) source.remaining -= 1;
             if (source.remaining == 0 and !source.busy) source.launch();
         }
@@ -59,6 +65,7 @@ pub const Service = struct {
         self.devices.unsubscribe(&self.subscription);
         if (self.timer != 0) _ = mainloop.remove(self.io, self.timer);
         for (&self.sources) |*source| {
+            source.clearDeadline();
             while (source.busy) _ = mainloop.iteration(self.io, true);
             if (source.cached) |output| output.destroy();
         }
@@ -69,12 +76,18 @@ const Source = struct {
     index: usize,
     remaining: u32 = 0,
     busy: bool = false,
+    usage_deadline: u32 = 0,
+    usage_error: []const u8 = "",
     cached: ?*Output = null,
     monitor: ?data.Monitor = null, // Accessed only by this source's worker.
 
     fn publish(self: *Source, kind: []const u8) void {
-        const output = self.cached orelse return;
-        var update = output.value;
+        const placeholder = [_]data.Item{.{ .icon = data.usageIcon(kind), .text = "—" }};
+        var update = if (self.cached) |output| output.value else if (self.usage_error.len != 0) data.Update{ .items = &placeholder } else return;
+        if (self.usage_error.len != 0) {
+            update.tooltip = self.usage_error;
+            update.@"error" = self.usage_error;
+        }
         var arena = std.heap.ArenaAllocator.init(self.owner.allocator);
         defer arena.deinit();
         const alloc = arena.allocator();
@@ -88,7 +101,25 @@ const Source = struct {
     fn launch(self: *Source) void {
         self.busy = true;
         self.remaining = intervals[self.index];
+        if (data.isUsage(kinds[self.index])) {
+            self.usage_error = "";
+            self.usage_deadline = mainloop.timeoutSeconds(self.owner.io, usage_timeout_seconds, self, usageTimedOut);
+        }
         mainloop.background(self.owner.io, self, work, done);
+    }
+
+    fn clearDeadline(self: *Source) void {
+        if (self.usage_deadline == 0) return;
+        _ = mainloop.remove(self.owner.io, self.usage_deadline);
+        self.usage_deadline = 0;
+    }
+
+    fn usageTimedOut(self: *Source) bool {
+        self.usage_deadline = 0;
+        self.usage_error = usage_timeout_message;
+        // Keep one worker per source. A late result can still update the panel.
+        if (!self.owner.dead) self.publish(kinds[self.index]);
+        return false;
     }
 
     fn work(self: *Source) ?*Output {
@@ -113,12 +144,17 @@ const Source = struct {
     }
 
     fn done(self: *Source, output: ?*Output) void {
+        self.clearDeadline();
+        self.busy = false;
+        const kind = kinds[self.index];
         if (output) |out| {
             if (self.cached) |old| old.destroy();
             self.cached = out;
-            if (!self.owner.dead) self.publish(kinds[self.index]);
+            self.usage_error = "";
+        } else if (data.isUsage(kind) and self.usage_error.len == 0) {
+            self.usage_error = "Usage refresh failed";
         }
-        self.busy = false;
+        if (!self.owner.dead and (output != null or self.usage_error.len != 0)) self.publish(kind);
     }
 };
 const Output = struct {
@@ -130,3 +166,31 @@ const Output = struct {
         self.allocator.destroy(self);
     }
 };
+
+test "a stalled usage refresh reports its timeout and accepts a late result" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    var panels: panel.Service = undefined;
+    panels.app.panels = .empty;
+    var service: Service = .{ .allocator = allocator, .io = io, .panel = &panels, .devices = undefined };
+    for (&service.sources, 0..) |*source, index| source.* = .{ .owner = &service, .index = index };
+    const source = &service.sources[kinds.len - 1];
+    source.busy = true;
+    source.usage_deadline = mainloop.timeout(io, 0, source, Source.usageTimedOut);
+    defer source.clearDeadline();
+
+    _ = mainloop.iteration(io, false);
+    try std.testing.expectEqualStrings(usage_timeout_message, source.usage_error);
+    try std.testing.expectEqual(@as(u32, 0), source.usage_deadline);
+    service.refresh("antigravity");
+    try std.testing.expect(source.busy);
+    try std.testing.expectEqualStrings(usage_timeout_message, source.usage_error);
+
+    const output = try allocator.create(Output);
+    output.* = .{ .allocator = allocator, .arena = std.heap.ArenaAllocator.init(allocator), .value = .{} };
+    source.done(output);
+    defer source.cached.?.destroy();
+    try std.testing.expect(!source.busy);
+    try std.testing.expectEqualStrings("", source.usage_error);
+    try std.testing.expectEqual(output, source.cached.?);
+}

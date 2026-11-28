@@ -207,6 +207,7 @@ test {
     _ = @import("desktop-watch.zig");
     _ = @import("desktop-unicode.zig");
     _ = @import("desktop-loop.zig");
+    _ = @import("desktop-collectors.zig");
     _ = @import("desktop-greeter-view.zig");
     _ = @import("desktop-greeter.zig");
     _ = @import("desktop-dm.zig");

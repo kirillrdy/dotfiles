@@ -182,6 +182,7 @@ pub fn read(a: std.mem.Allocator, io: std.Io) usage.Report {
     const report = fetch(arena.allocator(), io) catch |err| switch (err) {
         error.NoToken => unavailable("Sign in with agy to see account usage"),
         error.Locked => unavailable("Unlock the keyring to see Antigravity usage"),
+        error.Timeout => unavailable("Antigravity usage request timed out"),
         else => unavailable("Antigravity usage is unavailable; check login and network"),
     };
     var copy = report;

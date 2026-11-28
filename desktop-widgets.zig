@@ -319,11 +319,12 @@ fn history_ready(data: ?*anyopaque, reply: dbus.Reply) void {
 pub fn usage_refresh(m: *Module) void {
     const source = std.mem.span(m.source);
     if (m.dead != 0 or !m.usage.enabled or !panel_data.isUsage(source)) return;
+    const refresh = refresh_source orelse return;
     m.usage.enabled = false;
     m.usage.checked.set(m.allocator, "Refreshing…");
     if (m.usage_menu) |menu| menu.redraw();
     if (m.on_redraw) |cb| cb(m.redraw_context);
-    if (refresh_source) |refresh| refresh(source);
+    refresh(source);
 }
 pub fn make_usage_menu(m: *Module) callconv(.c) void {
     m.usage_menu = UsagePopup.create(m) catch @panic("cannot create usage popup");
