@@ -232,7 +232,16 @@ fn select_power(m: *Module, id: [*c]const u8) void {
         set_power_message(m, "Power profile helper unavailable");
         return;
     }
-    const argv = [_][:0]const u8{ pkexec.?, helper.?, "power", "set", std.mem.span(id) };
+    var arena = std.heap.ArenaAllocator.init(m.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const argv = [_][:0]const u8{
+        a.dupeSentinel(u8, pkexec.?, 0) catch return,
+        a.dupeSentinel(u8, helper.?, 0) catch return,
+        "power",
+        "set",
+        std.mem.span(id),
+    };
     m.power_process = Process.spawn(m.allocator, m.io, &argv, .{ .capture_stderr = true, .silence_stdout = true }, &power_set_ready, m) catch {
         set_power_message(m, "Could not start the power profile helper");
         return;

@@ -213,8 +213,7 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, args[1], "feedback") and args.len == 3) {
         var player = audio.Feedback{ .allocator = init.gpa, .io = init.io };
         defer player.deinit();
-        const path = try arena.allocator().dupeSentinel(u8, args[2], 0);
-        player.play(path);
+        player.play(args[2]);
         assert(player.playing());
         const start_time = std.Io.Clock.awake.now(init.io).toMicroseconds();
         while (std.Io.Clock.awake.now(init.io).toMicroseconds() < start_time + 600_000) pump(init.io);

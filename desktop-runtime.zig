@@ -4,20 +4,16 @@ const std = @import("std");
 const options = @import("options");
 const libc = @import("desktop-libc.zig");
 
-fn terminated(comptime value: ?[]const u8) ?[:0]const u8 {
-    return if (value) |text| std.fmt.comptimePrint("{s}", .{text}) else null;
-}
-
 /// Values of DESKTOP_RUNTIME_* when the package was built.
-pub const sound_file = terminated(options.SOUND_FILE);
-pub const codex_icon = terminated(options.CODEX_ICON);
+pub const sound_file: []const u8 = options.SOUND_FILE;
+pub const codex_icon: ?[]const u8 = options.CODEX_ICON;
 /// The X11 locale directory holding Compose files.
-pub const xlocale_dir = terminated(options.XLOCALE_DIR);
+pub const xlocale_dir: ?[]const u8 = options.XLOCALE_DIR;
 /// This executable, for starting its other commands.
-pub const executable: [:0]const u8 = terminated(options.POWER_HELPER) orelse "desktop-zig";
+pub const executable: []const u8 = options.POWER_HELPER orelse "desktop-zig";
 /// The power profile helper runs through pkexec; fixtures substitute both.
-pub var power_helper = terminated(options.POWER_HELPER);
-pub var power_pkexec = terminated(options.POWER_PKEXEC);
+pub var power_helper: ?[]const u8 = options.POWER_HELPER;
+pub var power_pkexec: ?[]const u8 = options.POWER_PKEXEC;
 
 /// Prepends package data directories to XDG_DATA_DIRS, which launched
 /// applications also read.

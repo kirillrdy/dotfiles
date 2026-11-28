@@ -29,7 +29,7 @@ pub const Sound = struct {
     pub fn create(a: std.mem.Allocator, window: *host.Window, context: ?*anyopaque, navigate: *const fn (?*anyopaque, native.Control) void) !*Sound {
         const self = try a.create(Sound);
         self.* = .{ .allocator = a, .feedback = .{ .allocator = a, .io = window.io }, .window = window, .navigation_context = context, .navigate = navigate, .cancel = mainloop.Cancellable.create(window.io) };
-        self.view.test_enabled = @import("desktop-runtime.zig").sound_file != null;
+        self.view.test_enabled = @import("desktop-runtime.zig").sound_file.len > 0;
         self.service = audio.Service.create(a, window.io, &changed, self) catch null;
         self.refresh() catch self.renderFailure();
         return self;
@@ -192,7 +192,7 @@ pub const Sound = struct {
                 return;
             },
             .test_sound => {
-                if (@import("desktop-runtime.zig").sound_file) |path| self.feedback.play(path.ptr);
+                self.feedback.play(@import("desktop-runtime.zig").sound_file);
                 return;
             },
             else => {},

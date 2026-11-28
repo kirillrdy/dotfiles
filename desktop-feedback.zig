@@ -3,7 +3,6 @@
 //! client, so the sink links it without a converter in this process; the
 //! sound is resampled to the graph rate as it plays.
 const std = @import("std");
-const linux = std.os.linux;
 const spa = @import("desktop-spa.zig");
 const Pod = @import("desktop-audio-pod.zig");
 const pipewire = @import("desktop-pipewire-node.zig");
@@ -62,24 +61,10 @@ pub const Feedback = struct {
         };
     }
 
-    pub fn play(self: *Feedback, path: [*:0]const u8) void {
+    pub fn play(self: *Feedback, path: []const u8) void {
         if (self.playing()) return;
         self.deinit();
-        const fd_rc = linux.open(path, .{ .CLOEXEC = true, .NONBLOCK = true }, 0);
-        if (linux.errno(fd_rc) != .SUCCESS) return;
-        const fd: linux.fd_t = @intCast(fd_rc);
-        defer _ = linux.close(fd);
-        const scratch = self.allocator.alloc(u8, 4 * 1024 * 1024 + 1) catch return;
-        defer self.allocator.free(scratch);
-        var length: usize = 0;
-        while (length < scratch.len) {
-            const count = linux.read(fd, scratch[length..].ptr, scratch.len - length);
-            if (linux.errno(count) != .SUCCESS) return;
-            if (count == 0) break;
-            length += @intCast(count);
-        }
-        if (length == scratch.len) return;
-        const bytes = self.allocator.dupe(u8, scratch[0..length]) catch return;
+        const bytes = std.Io.Dir.cwd().readFileAlloc(self.io, path, self.allocator, .limited(4 * 1024 * 1024)) catch return;
         self.wave = Wave.parse(bytes) catch {
             self.allocator.free(bytes);
             return;

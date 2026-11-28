@@ -696,7 +696,10 @@ pub const Controls = struct {
 
     fn screenshot(self: *Controls) bool {
         if (!self.dead) {
-            @import("desktop-command.zig").launch(self.allocator, self.io, "Screenshot", &.{ @import("desktop-runtime.zig").executable, "screenshot" });
+            if (self.allocator.dupeSentinel(u8, @import("desktop-runtime.zig").executable, 0)) |exe| {
+                defer self.allocator.free(exe);
+                @import("desktop-command.zig").launch(self.allocator, self.io, "Screenshot", &.{ exe, "screenshot" });
+            } else |_| {}
         }
         self.release();
         return false;

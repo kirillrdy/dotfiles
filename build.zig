@@ -107,7 +107,8 @@ pub fn build(b: *std.Build) void {
     const integration_tests = b.option(bool, "integration-tests", "Include system and Wayland integration tests") orelse false;
     const options = b.addOptions();
     options.addOption(bool, "integration_tests", integration_tests);
-    for ([_][]const u8{ "POWER_HELPER", "POWER_PKEXEC", "SOUND_FILE", "CODEX_ICON", "DATA_DIRS", "XLOCALE_DIR" }) |name| {
+    options.addOption([]const u8, "SOUND_FILE", b.graph.environ_map.get("DESKTOP_RUNTIME_SOUND_FILE") orelse "");
+    for ([_][]const u8{ "POWER_HELPER", "POWER_PKEXEC", "CODEX_ICON", "DATA_DIRS", "XLOCALE_DIR" }) |name| {
         options.addOption(?[]const u8, name, b.graph.environ_map.get(b.fmt("DESKTOP_RUNTIME_{s}", .{name})));
     }
     desktop.addOptions("options", options);

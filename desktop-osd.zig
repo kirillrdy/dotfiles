@@ -214,8 +214,7 @@ pub const Server = struct {
     }
 
     fn feedback(self: *Server) void {
-        const path = @import("desktop-runtime.zig").sound_file orelse return;
-        self.feedback_player.play(path.ptr);
+        self.feedback_player.play(@import("desktop-runtime.zig").sound_file);
     }
 
     pub fn deinit(self: *Server) void {
