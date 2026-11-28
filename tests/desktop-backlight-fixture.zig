@@ -5,7 +5,6 @@ const backlight = @import("desktop").backlight;
 const osd = @import("desktop").osd;
 const quick = @import("desktop").quick;
 const assert = std.debug.assert;
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 const pump = @import("fixture-util.zig").pump;
 fn waitControls(io: std.Io, controls: *quick.Controls) void {
     const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 8_000_000;
@@ -45,7 +44,7 @@ fn controlsTest(init: std.process.Init, backend: backlight.Backend, empty: bool,
 const Completion = struct {
     result: ?backlight.Result = null,
     fn done(data: ?*anyopaque, result: backlight.Result) void {
-        cast(Completion, data).result = result;
+        @as(*Completion, @ptrCast(@alignCast(data))).result = result;
     }
 };
 pub fn main(init: std.process.Init) !void {

@@ -6,7 +6,6 @@ const std = @import("std");
 const mainloop = @import("desktop-loop.zig");
 const audio = @import("desktop-audio.zig");
 const backlight = @import("desktop-backlight.zig");
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 
 pub const Kind = view.Kind;
 pub const Work = struct { kind: Kind, delta: i16 = 0 };
@@ -54,7 +53,7 @@ const Overlay = struct {
         return self;
     }
     fn draw(data: ?*anyopaque, buffer: native.Pixels) void {
-        const self = cast(Overlay, data);
+        const self: *Overlay = @ptrCast(@alignCast(data));
         view.paint(buffer, self.surface.output.scale, self.theme.*, self.kind, self.state.percent, self.state.muted);
     }
     fn show(self: *Overlay, kind: Kind, state: State) void {
@@ -111,7 +110,7 @@ pub const Server = struct {
     }
 
     fn added(data: ?*anyopaque, output: *native.Output) void {
-        const self = cast(Server, data);
+        const self: *Server = @ptrCast(@alignCast(data));
         if (self.dead) return;
         const overlay = Overlay.create(output, &self.theme) catch |err| {
             std.log.err("desktop-osd: {s}", .{@errorName(err)});
@@ -121,13 +120,13 @@ pub const Server = struct {
         if (self.hide_timer != 0) overlay.show(self.last_kind, self.last_state);
     }
     fn changed(data: ?*anyopaque, output: *native.Output) void {
-        const self = cast(Server, data);
+        const self: *Server = @ptrCast(@alignCast(data));
         for (self.overlays.items) |overlay| if (overlay.surface.output == output) {
             overlay.surface.setBottomMargin(@divTrunc(output.height() * 6, 100));
         };
     }
     fn removed(data: ?*anyopaque, output: *native.Output) void {
-        const self = cast(Server, data);
+        const self: *Server = @ptrCast(@alignCast(data));
         for (self.overlays.items, 0..) |overlay, i| if (overlay.surface.output == output) {
             _ = self.overlays.orderedRemove(i);
             overlay.destroy();
@@ -169,7 +168,7 @@ pub const Server = struct {
     }
     fn audioChanged(_: ?*anyopaque, _: *audio.Service) void {}
     fn audioDone(ptr: ?*anyopaque, result: audio.Result) void {
-        const self = cast(Server, ptr);
+        const self: *Server = @ptrCast(@alignCast(ptr));
         self.audio_busy = false;
         self.cancel.?.unref();
         self.cancel = null;
@@ -182,7 +181,7 @@ pub const Server = struct {
     }
 
     fn brightnessDone(data: ?*anyopaque, result: backlight.Result) void {
-        const self = cast(Server, data);
+        const self: *Server = @ptrCast(@alignCast(data));
         self.brightness_busy = false;
         self.cancel.?.unref();
         self.cancel = null;

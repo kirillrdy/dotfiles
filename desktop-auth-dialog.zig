@@ -7,7 +7,6 @@ pub const password = @import("desktop-password-entry.zig");
 pub const Mode = native.Mode;
 pub const host = @import("desktop-window.zig");
 const wire = host.wire;
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 pub const Dialog = struct {
     allocator: std.mem.Allocator,
     window: *host.Window,
@@ -164,7 +163,7 @@ pub const Dialog = struct {
         }
     }
     fn changed(ptr: ?*anyopaque) void {
-        const self = cast(Dialog, ptr);
+        const self: *Dialog = @ptrCast(@alignCast(ptr));
         self.window.redraw();
         self.syncInput();
     }
@@ -185,7 +184,7 @@ pub const Dialog = struct {
         changed(self);
     }
     fn focusChanged(ptr: ?*anyopaque, _: *wire.Surface, focused: bool) void {
-        const self = cast(Dialog, ptr);
+        const self: *Dialog = @ptrCast(@alignCast(ptr));
         if (self.entry) |entry| entry.focus(focused and self.enabled and self.view.focus == .entry);
         if (self.confirmation) |entry| entry.focus(focused and self.enabled and self.view.focus == .confirmation);
         if (!focused) self.view.pressed = .none;
@@ -195,7 +194,7 @@ pub const Dialog = struct {
         self.offset = std.math.clamp(self.offset, 0, @as(f64, @floatFromInt(self.view.height -| surface.height)));
     }
     fn draw(ptr: ?*anyopaque, target: wire.Pixels) void {
-        const self = cast(Dialog, ptr);
+        const self: *Dialog = @ptrCast(@alignCast(ptr));
         self.paint(target) catch {
             self.failed = true;
             self.respond(false);
@@ -252,29 +251,29 @@ pub const Dialog = struct {
         changed(self);
     }
     fn button(ptr: ?*anyopaque, _: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
-        if (code == 0x110) cast(Dialog, ptr).pointerButton(pressed, x, y);
+        if (code == 0x110) @as(*Dialog, @ptrCast(@alignCast(ptr))).pointerButton(pressed, x, y);
     }
     fn motion(ptr: ?*anyopaque, _: *wire.Surface, x: f64, y: f64) void {
-        const self = cast(Dialog, ptr);
+        const self: *Dialog = @ptrCast(@alignCast(ptr));
         self.view.hover = self.view.hit(x, y + self.offset);
         if (self.entry) |entry| if (entry.dragging) entry.point(x, true);
         if (self.confirmation) |entry| if (entry.dragging) entry.point(x, true);
         changed(self);
     }
     fn leave(ptr: ?*anyopaque, _: *wire.Surface) void {
-        const self = cast(Dialog, ptr);
+        const self: *Dialog = @ptrCast(@alignCast(ptr));
         self.view.hover = .none;
         changed(self);
     }
     fn scroll(ptr: ?*anyopaque, _: *wire.Surface, axis: u32, delta: f64) void {
-        const self = cast(Dialog, ptr);
+        const self: *Dialog = @ptrCast(@alignCast(ptr));
         if (axis != 0) return;
         self.offset += delta * 3;
         self.clamp();
         changed(self);
     }
     fn key(ptr: ?*anyopaque, _: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
-        const self = cast(Dialog, ptr);
+        const self: *Dialog = @ptrCast(@alignCast(ptr));
         if (!pressed or self.response != null) return true;
         if (self.focusedEntry()) |entry| {
             if (symbol != 0xff09 and symbol != 0xfe20 and symbol != 0xff1b and symbol != 0xff0d and symbol != 0xff8d) return if (self.enabled) entry.key(symbol, modifiers) else true;
@@ -282,25 +281,25 @@ pub const Dialog = struct {
         return self.handleKey(symbol, modifiers);
     }
     fn commit(ptr: ?*anyopaque, _: *wire.Surface, value: []const u8) void {
-        const self = cast(Dialog, ptr);
+        const self: *Dialog = @ptrCast(@alignCast(ptr));
         if (self.enabled and self.response == null) if (self.focusedEntry()) |entry| entry.insert(value) catch {};
     }
     fn preedit(ptr: ?*anyopaque, _: *wire.Surface, value: []const u8, _: i32) void {
-        const self = cast(Dialog, ptr);
+        const self: *Dialog = @ptrCast(@alignCast(ptr));
         if (self.enabled and self.response == null) if (self.focusedEntry()) |entry| entry.setPreedit(value);
     }
     fn surrounding(ptr: ?*anyopaque, _: *wire.Surface) ?@import("desktop-input.zig").TextState {
-        const self = cast(Dialog, ptr);
+        const self: *Dialog = @ptrCast(@alignCast(ptr));
         if (!self.enabled) return null;
         const entry = self.focusedEntry() orelse return null;
         const rect = entry.location;
         return .{ .text = "", .cursor = 0, .anchor = 0, .private = true, .rect = .{ .x = rect.x, .y = rect.y - @as(i32, @intFromFloat(self.offset)), .width = rect.width, .height = rect.height } };
     }
     fn closed(ptr: ?*anyopaque) void {
-        cast(Dialog, ptr).respond(false);
+        @as(*Dialog, @ptrCast(@alignCast(ptr))).respond(false);
     }
     fn closeRequested(ptr: ?*anyopaque) void {
-        cast(Dialog, ptr).respond(false);
+        @as(*Dialog, @ptrCast(@alignCast(ptr))).respond(false);
     }
     pub fn handleKey(self: *Dialog, symbol: u32, modifiers: keyboard.Modifiers) bool {
         self.view.keyboard_focus = true;
@@ -404,7 +403,7 @@ pub const Dialog = struct {
         while (!done) _ = mainloop.iteration(self.window.io, true);
     }
     fn runCompleted(ptr: ?*anyopaque, _: bool) void {
-        cast(bool, ptr).* = true;
+        @as(*bool, @ptrCast(@alignCast(ptr))).* = true;
     }
     pub fn writeAnswer(self: *Dialog, io: std.Io, output: std.Io.File) !u8 {
         defer self.clear();

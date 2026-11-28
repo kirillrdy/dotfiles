@@ -6,7 +6,6 @@ const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
 const paths = @import("desktop-paths.zig");
 const mime = @import("desktop-mime.zig");
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 
 pub const Entry = struct {
     name: [:0]const u8,

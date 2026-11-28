@@ -3,7 +3,6 @@ const std = @import("std");
 const mainloop = @import("desktop-loop.zig");
 const Registry = @import("desktop-audio-registry.zig").Registry;
 // Test builds account for service state and asynchronous callback allocations.
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 pub const Class = enum { output, input, playback, recording };
 pub const State = struct { percent: f64, muted: bool = false };
 pub const Node = struct {
@@ -99,7 +98,7 @@ pub const Service = struct {
         self.registry = Registry.create(self.allocator, self.io, &changed, self) catch null;
     }
     fn changed(data: ?*anyopaque) void {
-        cast(Service, data).schedule();
+        @as(*Service, @ptrCast(@alignCast(data))).schedule();
     }
     fn schedule(self: *Service) void {
         if (!self.stopped and self.idle == 0) self.idle = mainloop.timeout(self.io, 0, self, updated);

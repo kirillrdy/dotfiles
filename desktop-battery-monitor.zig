@@ -13,13 +13,6 @@ const iface = name ++ ".Device";
 const login = "org.freedesktop.login1";
 const login_path = "/org/freedesktop/login1";
 const login_iface = login ++ ".Manager";
-fn cast(comptime T: type, ptr: anytype) *T {
-    return @ptrCast(@alignCast(ptr));
-}
-fn eq(a: []const u8, b: []const u8) bool {
-    return std.mem.eql(u8, a, b);
-}
-
 pub const Policy = struct {
     since: ?i64 = null,
     done: bool = false,
@@ -84,36 +77,36 @@ const Server = struct {
 
     fn property(self: *Server, object: []const u8, key: []const u8, arena: std.mem.Allocator) ?dbus.Value {
         const value = self.state;
-        if (eq(object, root)) {
-            if (eq(key, "DaemonVersion")) return .{ .string = "desktop-zig-0.1.0" };
-            if (eq(key, "OnBattery")) return .{ .boolean = value.on_battery };
-            if (eq(key, "LidIsPresent")) return .{ .boolean = self.lid.present };
-            if (eq(key, "LidIsClosed")) return .{ .boolean = self.lid.closed };
+        if (std.mem.eql(u8, object, root)) {
+            if (std.mem.eql(u8, key, "DaemonVersion")) return .{ .string = "desktop-zig-0.1.0" };
+            if (std.mem.eql(u8, key, "OnBattery")) return .{ .boolean = value.on_battery };
+            if (std.mem.eql(u8, key, "LidIsPresent")) return .{ .boolean = self.lid.present };
+            if (std.mem.eql(u8, key, "LidIsClosed")) return .{ .boolean = self.lid.closed };
             return null;
         }
-        if (eq(key, "NativePath")) return .{ .string = self.options.source.backend.root };
-        if (eq(key, "Vendor") or eq(key, "Serial")) return .{ .string = "" };
-        if (eq(key, "Model")) return .{ .string = "System batteries" };
-        if (eq(key, "UpdateTime")) return .{ .uint64 = self.update_time };
-        if (eq(key, "Type")) return .{ .uint32 = 2 };
-        if (eq(key, "State")) return .{ .uint32 = value.state };
-        if (eq(key, "Technology")) return .{ .uint32 = 0 };
-        if (eq(key, "WarningLevel")) return .{ .uint32 = @backingInt(value.warning()) };
-        if (eq(key, "PowerSupply") or eq(key, "IsRechargeable")) return .{ .boolean = true };
-        if (eq(key, "HasHistory") or eq(key, "HasStatistics") or eq(key, "Online")) return .{ .boolean = false };
-        if (eq(key, "IsPresent")) return .{ .boolean = if (eq(object, display)) value.visible() else value.present };
-        if (eq(key, "ChargeThresholdEnabled")) return .{ .boolean = value.charge_threshold };
-        if (eq(key, "TimeToEmpty")) return .{ .int64 = value.time_to_empty };
-        if (eq(key, "TimeToFull")) return .{ .int64 = value.time_to_full };
-        if (eq(key, "Energy")) return .{ .double = value.energy };
-        if (eq(key, "EnergyFull")) return .{ .double = value.energy_full };
-        if (eq(key, "EnergyFullDesign")) return .{ .double = value.energy_full_design };
-        if (eq(key, "Capacity")) return .{ .double = value.capacity };
-        if (eq(key, "EnergyRate")) return .{ .double = value.energy_rate };
-        if (eq(key, "Percentage")) return .{ .double = if (value.visible()) value.percent else 0 };
-        if (eq(key, "EnergyEmpty") or eq(key, "Voltage") or eq(key, "Temperature") or eq(key, "Luminosity")) return .{ .double = 0 };
-        if (eq(key, "ChargeCycles")) return .{ .int32 = -1 };
-        if (eq(key, "IconName")) {
+        if (std.mem.eql(u8, key, "NativePath")) return .{ .string = self.options.source.backend.root };
+        if (std.mem.eql(u8, key, "Vendor") or std.mem.eql(u8, key, "Serial")) return .{ .string = "" };
+        if (std.mem.eql(u8, key, "Model")) return .{ .string = "System batteries" };
+        if (std.mem.eql(u8, key, "UpdateTime")) return .{ .uint64 = self.update_time };
+        if (std.mem.eql(u8, key, "Type")) return .{ .uint32 = 2 };
+        if (std.mem.eql(u8, key, "State")) return .{ .uint32 = value.state };
+        if (std.mem.eql(u8, key, "Technology")) return .{ .uint32 = 0 };
+        if (std.mem.eql(u8, key, "WarningLevel")) return .{ .uint32 = @backingInt(value.warning()) };
+        if (std.mem.eql(u8, key, "PowerSupply") or std.mem.eql(u8, key, "IsRechargeable")) return .{ .boolean = true };
+        if (std.mem.eql(u8, key, "HasHistory") or std.mem.eql(u8, key, "HasStatistics") or std.mem.eql(u8, key, "Online")) return .{ .boolean = false };
+        if (std.mem.eql(u8, key, "IsPresent")) return .{ .boolean = if (std.mem.eql(u8, object, display)) value.visible() else value.present };
+        if (std.mem.eql(u8, key, "ChargeThresholdEnabled")) return .{ .boolean = value.charge_threshold };
+        if (std.mem.eql(u8, key, "TimeToEmpty")) return .{ .int64 = value.time_to_empty };
+        if (std.mem.eql(u8, key, "TimeToFull")) return .{ .int64 = value.time_to_full };
+        if (std.mem.eql(u8, key, "Energy")) return .{ .double = value.energy };
+        if (std.mem.eql(u8, key, "EnergyFull")) return .{ .double = value.energy_full };
+        if (std.mem.eql(u8, key, "EnergyFullDesign")) return .{ .double = value.energy_full_design };
+        if (std.mem.eql(u8, key, "Capacity")) return .{ .double = value.capacity };
+        if (std.mem.eql(u8, key, "EnergyRate")) return .{ .double = value.energy_rate };
+        if (std.mem.eql(u8, key, "Percentage")) return .{ .double = if (value.visible()) value.percent else 0 };
+        if (std.mem.eql(u8, key, "EnergyEmpty") or std.mem.eql(u8, key, "Voltage") or std.mem.eql(u8, key, "Temperature") or std.mem.eql(u8, key, "Luminosity")) return .{ .double = 0 };
+        if (std.mem.eql(u8, key, "ChargeCycles")) return .{ .int32 = -1 };
+        if (std.mem.eql(u8, key, "IconName")) {
             var buffer: [100]u8 = undefined;
             const icon = value.icon(&buffer) catch return null;
             return .{ .string = arena.dupe(u8, icon) catch return null };
@@ -121,26 +114,26 @@ const Server = struct {
         return null;
     }
     fn getProperty(context: ?*anyopaque, path: []const u8, _: []const u8, key: []const u8, arena: std.mem.Allocator) ?dbus.Value {
-        return cast(Server, context).property(path, key, arena);
+        return @as(*Server, @ptrCast(@alignCast(context))).property(path, key, arena);
     }
     fn methodCall(context: ?*anyopaque, message: *const dbus.Message) void {
-        const self = cast(Server, context);
+        const self: *Server = @ptrCast(@alignCast(context));
         const member = message.member orelse "";
         const connection = self.connection;
-        if (eq(member, "Refresh")) {
+        if (std.mem.eql(u8, member, "Refresh")) {
             self.service.?.refresh();
             connection.reply(message, .{}) catch {};
-        } else if (eq(member, "GetDisplayDevice")) {
+        } else if (std.mem.eql(u8, member, "GetDisplayDevice")) {
             connection.reply(message, .{dbus.ObjectPath{ .value = display }}) catch {};
-        } else if (eq(member, "GetCriticalAction")) {
+        } else if (std.mem.eql(u8, member, "GetCriticalAction")) {
             Job.start(self, message) catch connection.replyError(message, "org.freedesktop.UPower.Error.LimitsExceeded", "Too many requests") catch {};
         } else {
-            const devices: []const dbus.ObjectPath = if (eq(member, "EnumerateDevices") and self.state.present) &.{.{ .value = device }} else &.{};
+            const devices: []const dbus.ObjectPath = if (std.mem.eql(u8, member, "EnumerateDevices") and self.state.present) &.{.{ .value = device }} else &.{};
             connection.reply(message, .{devices}) catch {};
         }
     }
     fn changed(data: ?*anyopaque, value: battery.State) void {
-        const self = cast(Server, data);
+        const self: *Server = @ptrCast(@alignCast(data));
         if (self.stopping) return;
         const was_present = self.state.present;
         self.state = value;
@@ -242,7 +235,7 @@ const Job = struct {
         self.call(capabilities[self.index], .{}, 3000);
     }
     fn completed(data: ?*anyopaque, reply: dbus.Reply) void {
-        const self = cast(Job, data);
+        const self: *Job = @ptrCast(@alignCast(data));
         self.serial = 0;
         if (!self.current()) return self.finish(false);
         const message = switch (reply) {
@@ -255,7 +248,7 @@ const Job = struct {
         };
         if (self.stage == .action) return self.finish(true);
         const status = message.read(struct { []const u8 }) catch .{""};
-        if (eq(status[0], "yes")) {
+        if (std.mem.eql(u8, status[0], "yes")) {
             if (self.invocation != null) return self.finish(true);
             // Re-read AC and every battery after capability negotiation, before acting.
             mainloop.background(self.server.io, self, validateWork, validated);

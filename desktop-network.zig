@@ -11,11 +11,9 @@ const wireless_iface = device_iface ++ ".Wireless";
 const ap_iface = name ++ ".AccessPoint";
 const profile_iface = name ++ ".Settings.Connection";
 const active_iface = name ++ ".Connection.Active";
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 fn z(a: std.mem.Allocator, value: []const u8) [:0]u8 {
     return a.dupeSentinel(u8, value, 0) catch @panic("out of memory");
 }
-fn eq(a: []const u8, b: []const u8) bool { return std.mem.eql(u8, a, b); }
 /// An interface's cached properties, as mirrored from NetworkManager's ObjectManager.
 const Proxy = objects.Interface;
 fn text(a: std.mem.Allocator, proxy: *const Proxy, key: []const u8) [:0]u8 {
@@ -126,20 +124,20 @@ pub const State = struct {
         self.active.deinit(a);
     }
     pub fn ap(self: *const State, path: []const u8) ?AccessPoint {
-        for (self.access_points.items) |p| if (eq(p.path, path)) return p;
+        for (self.access_points.items) |p| if (std.mem.eql(u8, p.path, path)) return p;
         return null;
     }
     pub fn profile(self: *const State, path: []const u8) ?Profile {
-        for (self.profiles.items) |p| if (eq(p.path, path)) return p;
+        for (self.profiles.items) |p| if (std.mem.eql(u8, p.path, path)) return p;
         return null;
     }
     pub fn connectionName(self: *const State, active: []const u8) []const u8 {
-        for (self.active.items) |v| if (eq(v.path, active)) return v.title;
+        for (self.active.items) |v| if (std.mem.eql(u8, v.path, active)) return v.title;
         return "";
     }
     pub fn indicator(self: *const State) Indicator {
         if (!self.available) return .{ .icon = "network-offline-symbolic", .title = "NetworkManager unavailable" };
-        for (self.active.items) |v| if (eq(v.path, self.primary) and eq(v.kind, "802-3-ethernet")) return .{ .icon = "network-wired-symbolic", .title = v.title };
+        for (self.active.items) |v| if (std.mem.eql(u8, v.path, self.primary) and std.mem.eql(u8, v.kind, "802-3-ethernet")) return .{ .icon = "network-wired-symbolic", .title = v.title };
         for (self.access_points.items) |p| if (p.connected) return .{ .icon = wifiIcon(p.strength), .title = p.title, .strength = p.strength };
         for (self.devices.items) |d| if (d.kind == 1 and d.state == 100) return .{ .icon = "network-wired-symbolic", .title = self.connectionName(d.active) };
         return .{ .icon = "network-wireless-offline-symbolic", .title = if (!self.hardware_enabled) "Wi-Fi blocked by hardware switch" else if (!self.wifi_enabled) "Wi-Fi disabled" else "Network disconnected" };
@@ -258,14 +256,14 @@ pub const Service = struct {
         return true;
     }
     fn event(ptr: ?*anyopaque, change: objects.Event) void {
-        const self = cast(Service, ptr);
+        const self: *Service = @ptrCast(@alignCast(ptr));
         switch (change) {
             .owner => {
                 self.epoch += 1;
                 self.clearRecords();
             },
             .objects, .properties => {},
-            .signal => |signal| if (eq(signal.member, "Updated")) if (self.record(signal.path)) |r| {
+            .signal => |signal| if (std.mem.eql(u8, signal.member, "Updated")) if (self.record(signal.path)) |r| {
                 r.dirty = true;
             },
         }
@@ -299,7 +297,7 @@ pub const Service = struct {
         return (self.manager orelse return null).interface(path, iface);
     }
     fn record(self: *Service, path: []const u8) ?*Record {
-        for (self.records.items) |r| if (eq(r.path, path)) return r;
+        for (self.records.items) |r| if (std.mem.eql(u8, r.path, path)) return r;
         return null;
     }
     fn fetch(self: *Service, r: *Record, proxy: *const Proxy) void {
@@ -325,7 +323,7 @@ pub const Service = struct {
         };
     }
     fn fetched(ptr: ?*anyopaque, reply: dbus.Reply) void {
-        const task = cast(Fetch, ptr);
+        const task: *Fetch = @ptrCast(@alignCast(ptr));
         const self = task.service;
         for (self.fetches.items, 0..) |item, i| if (item == task) {
             _ = self.fetches.swapRemove(i);
@@ -395,7 +393,7 @@ pub const Service = struct {
             if (r.settings) |base| {
                 var active = false;
                 for (self.state.active.items) |v| {
-                    if (eq(v.profile, r.path)) active = true;
+                    if (std.mem.eql(u8, v.profile, r.path)) active = true;
                 }
                 self.state.profiles.append(self.allocator, .{ .path = z(self.allocator, r.path), .uuid = z(self.allocator, base.text("connection", "uuid")), .title = z(self.allocator, base.text("connection", "id")), .kind = z(self.allocator, base.text("connection", "type")), .ssid = self.allocator.dupe(u8, base.bytes("802-11-wireless", "ssid")) catch @panic("out of memory"), .active = active, .base = base.ref(), .version = r.version }) catch @panic("out of memory");
             }
@@ -428,7 +426,7 @@ pub const Service = struct {
                 else => "",
             };
             const raw = self.allocator.dupe(u8, ssid) catch @panic("out of memory");
-            self.state.access_points.append(self.allocator, .{ .path = z(self.allocator, path), .device = z(self.allocator, device.path), .ssid = raw, .title = ssidTitle(self.allocator, raw) catch @panic("out of memory"), .strength = @intCast(@min(100, number(proxy, "Strength"))), .security = security(number(proxy, "Flags"), number(proxy, "WpaFlags"), number(proxy, "RsnFlags")), .connected = device.state == 100 and eq(current, path) }) catch @panic("out of memory");
+            self.state.access_points.append(self.allocator, .{ .path = z(self.allocator, path), .device = z(self.allocator, device.path), .ssid = raw, .title = ssidTitle(self.allocator, raw) catch @panic("out of memory"), .strength = @intCast(@min(100, number(proxy, "Strength"))), .security = security(number(proxy, "Flags"), number(proxy, "WpaFlags"), number(proxy, "RsnFlags")), .connected = device.state == 100 and std.mem.eql(u8, current, path) }) catch @panic("out of memory");
         }
     }
 };
@@ -515,7 +513,7 @@ pub const Client = struct {
 };
 pub const secret_groups = [_][:0]const u8{ "802-11-wireless-security", "802-1x", "vpn", "gsm", "cdma", "pppoe", "wireguard", "macsec" };
 pub fn secretProperty(key: []const u8) bool {
-    return std.mem.indexOf(u8, key, "password") != null or std.mem.indexOf(u8, key, "private-key") != null or eq(key, "psk") or std.mem.startsWith(u8, key, "wep-key") or eq(key, "secrets") or eq(key, "pin") or eq(key, "peers") or eq(key, "mka-cak");
+    return std.mem.indexOf(u8, key, "password") != null or std.mem.indexOf(u8, key, "private-key") != null or std.mem.eql(u8, key, "psk") or std.mem.startsWith(u8, key, "wep-key") or std.mem.eql(u8, key, "secrets") or std.mem.eql(u8, key, "pin") or std.mem.eql(u8, key, "peers") or std.mem.eql(u8, key, "mka-cak");
 }
 fn hasSecrets(settings: *Settings) bool {
     for (secret_groups) |group_key| {
@@ -537,7 +535,7 @@ fn entryKey(item: dbus.Value) ?[]const u8 {
     };
 }
 fn dictionaryHas(items: []const dbus.Value, key: []const u8) bool {
-    for (items) |item| if (entryKey(item)) |found| if (eq(found, key)) return true;
+    for (items) |item| if (entryKey(item)) |found| if (std.mem.eql(u8, found, key)) return true;
     return false;
 }
 /// `patch`'s entries over `base`'s, for dictionaries with string keys.
@@ -561,7 +559,7 @@ fn mergePeers(arena: std.mem.Allocator, base: dbus.Value, patch: dbus.Value) !db
     for (items, patch.array.items) |*out, peer| {
         out.* = peer;
         const key = publicKey(peer) orelse continue;
-        for (base.array.items) |old| if (publicKey(old)) |old_key| if (eq(old_key, key)) {
+        for (base.array.items) |old| if (publicKey(old)) |old_key| if (std.mem.eql(u8, old_key, key)) {
             out.* = try overlayDictionary(arena, old, peer);
             break;
         };
@@ -573,7 +571,7 @@ fn sameType(x: dbus.Value, y: dbus.Value, signature: []const u8) bool {
     var y_buffer: [256]u8 = undefined;
     const x_signature = x.signatureInto(&x_buffer) catch return false;
     const y_signature = y.signatureInto(&y_buffer) catch return false;
-    return eq(x_signature, y_signature) and eq(x_signature, signature);
+    return std.mem.eql(u8, x_signature, y_signature) and std.mem.eql(u8, x_signature, signature);
 }
 /// Overlay complete setting groups without losing unedited or unknown keys.
 pub fn mergeSettings(a: std.mem.Allocator, base: *Settings, patch: *Settings) !*Settings {
@@ -595,8 +593,8 @@ pub fn mergeSettings(a: std.mem.Allocator, base: *Settings, patch: *Settings) !*
         for (fresh.properties.items) |property| {
             var value = property.value;
             if (old) |o| if (o.get(property.key)) |previous| {
-                if (eq(property.key, "secrets") and sameType(previous, value, "a{ss}")) value = try overlayDictionary(scratch.allocator(), previous, value);
-                if (eq(fresh.name, "wireguard") and eq(property.key, "peers") and sameType(previous, value, "aa{sv}")) value = try mergePeers(scratch.allocator(), previous, value);
+                if (std.mem.eql(u8, property.key, "secrets") and sameType(previous, value, "a{ss}")) value = try overlayDictionary(scratch.allocator(), previous, value);
+                if (std.mem.eql(u8, fresh.name, "wireguard") and std.mem.eql(u8, property.key, "peers") and sameType(previous, value, "aa{sv}")) value = try mergePeers(scratch.allocator(), previous, value);
             };
             try out.put(fresh.name, property.key, value);
         }
@@ -647,7 +645,7 @@ const Call = struct {
         self.send(path, iface, method, .{wire} ++ rest);
     }
     fn done(ptr: ?*anyopaque, result: dbus.Reply) void {
-        const self = cast(Call, ptr);
+        const self: *Call = @ptrCast(@alignCast(ptr));
         self.pending -= 1;
         const message = switch (result) {
             .ok => |message| message,
@@ -723,7 +721,7 @@ const Call = struct {
             self.finish(.{ .failure = "NetworkManager disconnected" });
             return;
         }
-        for (self.client.state().active.items) |v| if (eq(v.path, self.active.?)) {
+        for (self.client.state().active.items) |v| if (std.mem.eql(u8, v.path, self.active.?)) {
             self.active_seen = true;
             if (v.state == 2) self.finish(.success) else if (v.state == 4) self.finish(.{ .failure = "Connection failed. Check credentials and network availability." });
             return;
@@ -780,7 +778,7 @@ const Call = struct {
         } else self.sendSettings(root ++ "/Settings", name ++ ".Settings", "AddConnection", self.save_settings.?, .{});
     }
     fn device(self: *Call, kind: u32, wanted: ?[]const u8) !Device {
-        for (self.client.state().devices.items) |d| if (d.kind == kind and d.managed and (wanted == null or eq(d.path, wanted.?))) return d;
+        for (self.client.state().devices.items) |d| if (d.kind == kind and d.managed and (wanted == null or std.mem.eql(u8, d.path, wanted.?))) return d;
         return error.NoCompatibleNetworkDevice;
     }
     fn begin(self: *Call, action: Action) !void {
@@ -816,25 +814,25 @@ const Call = struct {
                 self.send(p.path, profile_iface, "Delete", .{});
             },
             .deactivate => |path| {
-                for (state.active.items) |v| if (eq(v.profile, path)) self.send(root, name, "DeactivateConnection", .{dbus.ObjectPath{ .value = v.path }});
+                for (state.active.items) |v| if (std.mem.eql(u8, v.profile, path)) self.send(root, name, "DeactivateConnection", .{dbus.ObjectPath{ .value = v.path }});
             },
             .activate => |path| {
                 const p = state.profile(path) orelse return error.NetworkProfileUnavailable;
-                const device_path: []const u8 = if (eq(p.kind, "802-11-wireless")) (try self.device(2, null)).path else if (eq(p.kind, "802-3-ethernet")) (try self.device(1, null)).path else "/";
+                const device_path: []const u8 = if (std.mem.eql(u8, p.kind, "802-11-wireless")) (try self.device(2, null)).path else if (std.mem.eql(u8, p.kind, "802-3-ethernet")) (try self.device(1, null)).path else "/";
                 self.activation = true;
                 self.send(root, name, "ActivateConnection", .{ dbus.ObjectPath{ .value = p.path }, dbus.ObjectPath{ .value = device_path }, dbus.ObjectPath{ .value = "/" } });
             },
             .connect => |request| {
                 if (request.ssid.len == 0 or request.ssid.len > 32) return error.InvalidSSIDLength;
                 var ap: ?AccessPoint = if (request.access_point) |path| state.ap(path) else null;
-                if (ap == null) for (state.access_points.items) |candidate| if (eq(candidate.ssid, request.ssid)) {
+                if (ap == null) for (state.access_points.items) |candidate| if (std.mem.eql(u8, candidate.ssid, request.ssid)) {
                     ap = candidate;
                     break;
                 };
                 const d = try self.device(2, if (ap) |p| p.device else null);
                 const specific: []const u8 = if (ap) |p| p.path else "/";
                 var profile: ?Profile = null;
-                for (state.profiles.items) |p| if (eq(p.kind, "802-11-wireless") and eq(p.ssid, request.ssid)) {
+                for (state.profiles.items) |p| if (std.mem.eql(u8, p.kind, "802-11-wireless") and std.mem.eql(u8, p.ssid, request.ssid)) {
                     profile = p;
                     break;
                 };
@@ -867,15 +865,15 @@ fn connectionSettings(a: std.mem.Allocator, request: Connect, mode: Security, pr
     errdefer out.unref();
     if (profile) |p| {
         const km = p.base.text("802-11-wireless-security", "key-mgmt");
-        const enterprise = eq(km, "wpa-eap") or eq(km, "wpa-eap-suite-b-192") or eq(km, "ieee8021x");
+        const enterprise = std.mem.eql(u8, km, "wpa-eap") or std.mem.eql(u8, km, "wpa-eap-suite-b-192") or std.mem.eql(u8, km, "ieee8021x");
         const target = if (enterprise) "802-1x" else "802-11-wireless-security";
         if (p.base.group(target) == null) return error.NetworkProfileSecurityUnavailable;
-        const secret = if (enterprise) "password" else if (eq(km, "none")) "wep-key0" else "psk";
+        const secret = if (enterprise) "password" else if (std.mem.eql(u8, km, "none")) "wep-key0" else "psk";
         // The profile's own settings, with the entered secret replacing the stored one.
         for (p.base.groups.items) |item| {
             _ = try out.ensureGroup(item.name);
             for (item.properties.items) |property| {
-                if (eq(item.name, target) and eq(property.key, secret)) continue;
+                if (std.mem.eql(u8, item.name, target) and std.mem.eql(u8, property.key, secret)) continue;
                 try out.put(item.name, property.key, property.value);
             }
         }
@@ -973,7 +971,7 @@ test "connection edits preserve VPN credentials and WireGuard peer secrets" {
     const secrets = combined.get("vpn", "secrets").?;
     const lookup = struct {
         fn string(dictionary: dbus.Value, key: []const u8) []const u8 {
-            for (dictionary.array.items) |item| if (eq(item.dict_entry[0].string, key)) return item.dict_entry[1].string;
+            for (dictionary.array.items) |item| if (std.mem.eql(u8, item.dict_entry[0].string, key)) return item.dict_entry[1].string;
             return "";
         }
     };

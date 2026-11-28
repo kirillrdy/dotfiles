@@ -14,7 +14,6 @@ pub const native = @import("desktop-panel-view.zig");
 const dbus = @import("dbus");
 const loop = @import("desktop-dbus-loop.zig");
 const notifications: dbus.Connection.Call = .{ .destination = "org.freedesktop.Notifications", .path = "/org/freedesktop/Notifications", .interface = "org.dotfiles.Notifications", .member = "" };
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 pub const Options = struct {
     name: [:0]const u8 = "",
     kind: [:0]const u8 = "indicator",
@@ -97,13 +96,13 @@ pub const UsagePopup = struct {
         self.popup.redraw();
     }
     fn dismiss(ptr: ?*anyopaque) void {
-        cast(UsagePopup, ptr).hide();
+        @as(*UsagePopup, @ptrCast(@alignCast(ptr))).hide();
     }
     fn resized(ptr: ?*anyopaque) void {
-        cast(UsagePopup, ptr).redraw();
+        @as(*UsagePopup, @ptrCast(@alignCast(ptr))).redraw();
     }
     fn draw(ptr: ?*anyopaque, target: wire.Pixels) void {
-        const self = cast(UsagePopup, ptr);
+        const self: *UsagePopup = @ptrCast(@alignCast(ptr));
         self.paint(target) catch |err| {
             std.log.err("Usage paint: {s}", .{@errorName(err)});
             self.popup.requestHide();
@@ -120,7 +119,7 @@ pub const UsagePopup = struct {
         return self.module.usage.refreshRect().contains(local.x, local.y);
     }
     fn button(ptr: ?*anyopaque, _: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
-        const self = cast(UsagePopup, ptr);
+        const self: *UsagePopup = @ptrCast(@alignCast(ptr));
         if (!self.popup.visible or self.popup.close_idle != 0 or code != 272) return;
         if (pressed and !self.popup.contains(x, y)) {
             self.popup.requestHide();
@@ -139,7 +138,7 @@ pub const UsagePopup = struct {
         self.redraw();
     }
     fn motion(ptr: ?*anyopaque, _: *wire.Surface, x: f64, y: f64) void {
-        const self = cast(UsagePopup, ptr);
+        const self: *UsagePopup = @ptrCast(@alignCast(ptr));
         if (!self.popup.visible or self.popup.close_idle != 0) return;
         const hovered = self.onRefresh(x, y);
         if (self.module.usage.hovered != hovered) {
@@ -148,12 +147,12 @@ pub const UsagePopup = struct {
         }
     }
     fn leave(ptr: ?*anyopaque, _: *wire.Surface) void {
-        const self = cast(UsagePopup, ptr);
+        const self: *UsagePopup = @ptrCast(@alignCast(ptr));
         self.module.usage.hovered = false;
         self.redraw();
     }
     fn key(ptr: ?*anyopaque, _: *wire.Surface, symbol: u32, _: u32, pressed: bool) bool {
-        return !pressed or cast(UsagePopup, ptr).handleKey(symbol);
+        return !pressed or @as(*UsagePopup, @ptrCast(@alignCast(ptr))).handleKey(symbol);
     }
     pub fn handleKey(self: *UsagePopup, symbol: u32) bool {
         if (!self.popup.visible or self.popup.close_idle != 0) return true;
@@ -201,7 +200,7 @@ fn set_power_message(m: *Module, message: [*c]const u8) void {
     if (m.quick) |controls| controls.setMessage(std.mem.span(message));
 }
 fn native_profile_selected(data: ?*anyopaque, index: usize) void {
-    if (index < 3) select_power(cast(Module, data), power_ids[index]);
+    if (index < 3) select_power(@as(*Module, @ptrCast(@alignCast(data))), power_ids[index]);
 }
 pub fn power_set_ready(data: ?*anyopaque, result: *const @import("desktop-process.zig").Result) void {
     const m: *Module = @ptrCast(@alignCast(data));

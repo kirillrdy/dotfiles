@@ -8,11 +8,9 @@ const network = @import("desktop-network.zig");
 const Settings = network.Settings;
 const presentation = @import("desktop-network-editor-view.zig");
 const raster = @import("desktop-raster.zig");
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 fn z(a: std.mem.Allocator, s: []const u8) [:0]u8 {
     return a.dupeSentinel(u8, s, 0) catch @panic("out of memory");
 }
-fn eq(a: []const u8, b: []const u8) bool { return std.mem.eql(u8, a, b); }
 fn text(w: *native.Item) [:0]const u8 {
     return w.value();
 }
@@ -80,18 +78,18 @@ pub const Row = struct {
     fn value(self: *Row, arena: std.mem.Allocator) !?dbus.Value {
         if (self.remove.checked) return null;
         if (self.preserve_original) return self.original.?;
-        if (eq(self.kind, "b")) return .{ .boolean = self.widget.checked };
+        if (std.mem.eql(u8, self.kind, "b")) return .{ .boolean = self.widget.checked };
         const entered = text(self.widget);
         // Preserve the original representation, including unrecognised address attributes.
-        if (self.original) |v| if (eq(entered, self.initial)) return v;
+        if (self.original) |v| if (std.mem.eql(u8, entered, self.initial)) return v;
         if (entered.len == 0) return null;
-        if (eq(self.kind, "s")) return .{ .string = try arena.dupe(u8, entered) };
+        if (std.mem.eql(u8, self.kind, "s")) return .{ .string = try arena.dupe(u8, entered) };
         if (self.bytes_as_text) {
             if (entered.len > 32) return error.InvalidSSIDLength;
             return .{ .bytes = try arena.dupe(u8, entered) };
         }
-        if (self.addresses_as_text) return try parseAddresses(arena, entered, eq(self.group, "ipv6"));
-        if (eq(self.kind, "as")) {
+        if (self.addresses_as_text) return try parseAddresses(arena, entered, std.mem.eql(u8, self.group, "ipv6"));
+        if (std.mem.eql(u8, self.kind, "as")) {
             var items: std.ArrayList(dbus.Value) = .empty;
             var parts = std.mem.tokenizeAny(u8, entered, ", \t\n");
             while (parts.next()) |part| try items.append(arena, .{ .string = try arena.dupe(u8, part) });
@@ -179,7 +177,7 @@ pub const Editor = struct {
         self.* = .{ .allocator = a, .window = window, .ui = ui, .message = undefined, .save_button = undefined, .cancel = mainloop.Cancellable.create(io), .path = if (profile) |p| z(a, p.path) else null, .version = if (profile) |p| p.version else 0, .client = network.Client.create(a, io, &changed, self) catch @panic("out of memory"), .base = base, .property_group = undefined, .property_key = undefined, .property_type = undefined };
         // Known fields first; every other property remains editable below them.
         for (fields) |field| {
-            if (base.group(field.group) != null or eq(field.group, "connection")) self.addRow(field, base.get(field.group, field.key));
+            if (base.group(field.group) != null or std.mem.eql(u8, field.group, "connection")) self.addRow(field, base.get(field.group, field.key));
         }
         for ([_][:0]const u8{ "ipv4", "ipv6" }) |section| for (ip_fields) |field| self.addRow(.{ .group = section, .key = field.key, .title = field.title, .kind = field.kind, .hint = field.hint }, base.get(section, field.key));
         for (base.groups.items) |group| for (group.properties.items) |property| {
@@ -235,7 +233,7 @@ pub const Editor = struct {
         ui.setOptions(self.view.security, &.{
             .{ .id = "", .label = "None" }, .{ .id = "wpa-psk", .label = "WPA & WPA2 Personal" }, .{ .id = "sae", .label = "WPA3 Personal" }, .{ .id = "wpa-eap", .label = "WPA & WPA2 Enterprise" }, .{ .id = "owe", .label = "Enhanced Open" }, .{ .id = "none", .label = "WEP" },
         }, false) catch @panic("out of memory");
-        if (profile) |snapshot| for (self.client.state().access_points.items) |ap| if (eq(ap.ssid, snapshot.ssid)) {
+        if (profile) |snapshot| for (self.client.state().access_points.items) |ap| if (std.mem.eql(u8, ap.ssid, snapshot.ssid)) {
             self.view.strength = ap.strength;
             break;
         };
@@ -252,22 +250,22 @@ pub const Editor = struct {
         return self;
     }
     pub fn row(self: *Editor, group: []const u8, key: []const u8) ?*Row {
-        for (self.rows.items) |*r| if (eq(r.group, group) and eq(r.key, key)) return r;
+        for (self.rows.items) |*r| if (std.mem.eql(u8, r.group, group) and std.mem.eql(u8, r.key, key)) return r;
         return null;
     }
     fn layout(ui: *native.Form) void {
-        cast(Editor, ui.context).view.layout(ui);
+        @as(*Editor, @ptrCast(@alignCast(ui.context))).view.layout(ui);
     }
     fn paint(ui: *native.Form, target: raster.Buffer, scale: u32) !void {
-        try cast(Editor, ui.context).view.paint(ui, target, scale);
+        try @as(*Editor, @ptrCast(@alignCast(ui.context))).view.paint(ui, target, scale);
     }
     fn scroll(ptr: ?*anyopaque, delta: f64) void {
-        const self = cast(Editor, ptr);
+        const self: *Editor = @ptrCast(@alignCast(ptr));
         self.view.offset = std.math.clamp(self.view.offset + delta, 0, self.view.maxOffset());
         self.ui.relayout();
     }
     fn reveal(ptr: ?*anyopaque, id: usize) void {
-        const self = cast(Editor, ptr);
+        const self: *Editor = @ptrCast(@alignCast(ptr));
         const r = self.ui.get(id).bounds;
         if (r.y == 6 or r.y == 46) return;
         if (r.y < 100) self.view.offset = @max(0, self.view.offset + r.y - 100);
@@ -280,12 +278,12 @@ pub const Editor = struct {
         for (self.rows.items) |r| self.presented_fields.append(self.allocator, .{ .id = r.widget.id, .remove = r.remove.id, .group = r.group, .key = r.key, .page = presentation.section(r.group, r.key) }) catch @panic("out of memory");
         self.view.fields = self.presented_fields.items;
         self.ui.get(self.view.dot1x).checked = false;
-        for (self.rows.items) |r| if (eq(r.group, "802-1x") and !r.remove.checked and (r.original != null or r.widget.value().len > 0)) {
+        for (self.rows.items) |r| if (std.mem.eql(u8, r.group, "802-1x") and !r.remove.checked and (r.original != null or r.widget.value().len > 0)) {
             self.ui.get(self.view.dot1x).checked = true;
             break;
         };
         const kind = if (self.row("connection", "type")) |r| r.widget.value() else "";
-        self.ui.get(self.view.tabs[4]).enabled = eq(kind, "802-11-wireless") or eq(kind, "802-3-ethernet");
+        self.ui.get(self.view.tabs[4]).enabled = std.mem.eql(u8, kind, "802-11-wireless") or std.mem.eql(u8, kind, "802-3-ethernet");
         for ([_]struct { id: usize, group: []const u8, key: []const u8 }{
             .{ .id = self.view.kind, .group = "connection", .key = "type" }, .{ .id = self.view.ipv4, .group = "ipv4", .key = "method" }, .{ .id = self.view.ipv6, .group = "ipv6", .key = "method" }, .{ .id = self.view.security, .group = "802-11-wireless-security", .key = "key-mgmt" },
         }) |control| {
@@ -295,17 +293,17 @@ pub const Editor = struct {
     fn addRow(self: *Editor, field: Field, original: ?dbus.Value) void {
         var kind_buffer: [256]u8 = undefined;
         const kind: []const u8 = if (original) |v| v.signatureInto(&kind_buffer) catch field.kind else field.kind;
-        const widget = self.ui.get(self.ui.add(if (eq(kind, "b")) .toggle else .entry, field.title, field.hint, network.secretProperty(field.key) and !std.mem.endsWith(u8, field.key, "-flags")) catch @panic("out of memory"));
+        const widget = self.ui.get(self.ui.add(if (std.mem.eql(u8, kind, "b")) .toggle else .entry, field.title, field.hint, network.secretProperty(field.key) and !std.mem.endsWith(u8, field.key, "-flags")) catch @panic("out of memory"));
         const default_label = std.fmt.allocPrintSentinel(self.allocator, "Use default · {s}", .{field.key}, 0) catch @panic("out of memory");
         defer self.allocator.free(default_label);
         const remove = self.ui.get(self.ui.add(.toggle, default_label, "", false) catch @panic("out of memory"));
-        remove.checked = original == null and eq(kind, "b");
+        remove.checked = original == null and std.mem.eql(u8, kind, "b");
         var initial: [:0]u8 = z(self.allocator, "");
         var preserve_original = false;
-        var byte_text = eq(field.key, "ssid");
-        var address_text = eq(field.key, "address-data");
+        var byte_text = std.mem.eql(u8, field.key, "ssid");
+        var address_text = std.mem.eql(u8, field.key, "address-data");
         if (original) |v| {
-            if (eq(kind, "b")) widget.checked = v.boolean else {
+            if (std.mem.eql(u8, kind, "b")) widget.checked = v.boolean else {
                 self.allocator.free(initial);
                 initial = self.initialText(v, kind, &byte_text, &address_text);
                 self.ui.setText(widget.id, initial) catch {
@@ -320,14 +318,14 @@ pub const Editor = struct {
     }
     /// How a loaded value is shown: plain text for common forms, the GVariant text format otherwise.
     fn initialText(self: *Editor, v: dbus.Value, kind: []const u8, byte_text: *bool, address_text: *bool) [:0]u8 {
-        if (eq(kind, "s")) return z(self.allocator, v.string);
-        if (byte_text.* and !eq(kind, "ay")) byte_text.* = false;
-        if (address_text.* and !eq(kind, "aa{sv}")) address_text.* = false;
+        if (std.mem.eql(u8, kind, "s")) return z(self.allocator, v.string);
+        if (byte_text.* and !std.mem.eql(u8, kind, "ay")) byte_text.* = false;
+        if (address_text.* and !std.mem.eql(u8, kind, "aa{sv}")) address_text.* = false;
         if (byte_text.*) {
             const bytes = v.bytes;
             if (std.unicode.utf8ValidateSlice(bytes) and std.mem.indexOfScalar(u8, bytes, 0) == null) return z(self.allocator, bytes);
             byte_text.* = false;
-        } else if (eq(kind, "as")) {
+        } else if (std.mem.eql(u8, kind, "as")) {
             var list: std.ArrayList(u8) = .empty;
             defer list.deinit(self.allocator);
             for (v.array.items, 0..) |item, i| {
@@ -355,15 +353,15 @@ pub const Editor = struct {
         return z(self.allocator, printed);
     }
     fn fieldChanged(ptr: ?*anyopaque, id: usize) void {
-        const self = cast(Editor, ptr);
+        const self: *Editor = @ptrCast(@alignCast(ptr));
         if (self.closed or self.saving) return;
         if (id == self.view.dot1x) {
             const enabled = self.ui.get(id).checked;
             if (enabled) for (fields) |field| {
-                if (eq(field.group, "802-1x") and self.row(field.group, field.key) == null) self.addRow(field, null);
+                if (std.mem.eql(u8, field.group, "802-1x") and self.row(field.group, field.key) == null) self.addRow(field, null);
             };
             if (enabled) if (self.row("802-1x", "eap")) |r| if (r.widget.value().len == 0) self.ui.setText(r.widget.id, "tls") catch {};
-            for (self.rows.items) |*r| if (eq(r.group, "802-1x")) {
+            for (self.rows.items) |*r| if (std.mem.eql(u8, r.group, "802-1x")) {
                 r.remove.checked = !enabled;
             };
             self.rebuildPresentation();
@@ -377,22 +375,22 @@ pub const Editor = struct {
             const key: []const u8 = if (id == self.view.kind) "type" else if (id == self.view.security) "key-mgmt" else "method";
             if (self.row(group, key) == null) self.addRow(.{ .group = "802-11-wireless-security", .key = "key-mgmt", .title = "Security", .kind = "s" }, null);
             if (id == self.view.security and value.len == 0) for (self.rows.items) |*r| {
-                if (eq(r.group, "802-11-wireless-security") or eq(r.group, "802-1x")) {
+                if (std.mem.eql(u8, r.group, "802-11-wireless-security") or std.mem.eql(u8, r.group, "802-1x")) {
                     if (r.widget.entry) |entry| if (!entry.echo) entry.clear();
                     r.remove.checked = true;
                 }
             };
             if (id == self.view.security and value.len > 0) {
                 for (fields) |field| {
-                    const personal = eq(value, "wpa-psk") or eq(value, "sae");
-                    const enterprise = eq(value, "wpa-eap");
-                    if (((personal and eq(field.group, "802-11-wireless-security") and eq(field.key, "psk")) or (enterprise and eq(field.group, "802-1x"))) and self.row(field.group, field.key) == null) self.addRow(field, null);
+                    const personal = std.mem.eql(u8, value, "wpa-psk") or std.mem.eql(u8, value, "sae");
+                    const enterprise = std.mem.eql(u8, value, "wpa-eap");
+                    if (((personal and std.mem.eql(u8, field.group, "802-11-wireless-security") and std.mem.eql(u8, field.key, "psk")) or (enterprise and std.mem.eql(u8, field.group, "802-1x"))) and self.row(field.group, field.key) == null) self.addRow(field, null);
                 }
-                if (eq(value, "none") and self.row("802-11-wireless-security", "wep-key0") == null) self.addRow(.{ .group = "802-11-wireless-security", .key = "wep-key0", .title = "WEP Password", .kind = "s" }, null);
+                if (std.mem.eql(u8, value, "none") and self.row("802-11-wireless-security", "wep-key0") == null) self.addRow(.{ .group = "802-11-wireless-security", .key = "wep-key0", .title = "WEP Password", .kind = "s" }, null);
             }
             self.setValue(group, key, value) catch {};
             if (id == self.view.security and value.len == 0) for (self.rows.items) |*r| {
-                if (eq(r.group, "802-11-wireless-security") or eq(r.group, "802-1x")) r.remove.checked = true;
+                if (std.mem.eql(u8, r.group, "802-11-wireless-security") or std.mem.eql(u8, r.group, "802-1x")) r.remove.checked = true;
             };
             self.view.offset = 0;
             self.rebuildPresentation();
@@ -406,7 +404,7 @@ pub const Editor = struct {
         if (kind_row.widget.id == id) self.kindChanged();
     }
     fn action(ptr: ?*anyopaque, id: usize) void {
-        const self = cast(Editor, ptr);
+        const self: *Editor = @ptrCast(@alignCast(ptr));
         for (self.view.tabs, presentation.pages) |tab, page| if (id == tab) {
             self.view.page = page;
             self.view.offset = 0;
@@ -420,7 +418,7 @@ pub const Editor = struct {
             return;
         }
         const title = self.ui.get(id).title;
-        if (eq(title, "Save")) self.save() else if (eq(title, "Cancel")) self.ui.close() else if (eq(title, "Add property")) self.addProperty();
+        if (std.mem.eql(u8, title, "Save")) self.save() else if (std.mem.eql(u8, title, "Cancel")) self.ui.close() else if (std.mem.eql(u8, title, "Add property")) self.addProperty();
     }
     pub fn setValue(self: *Editor, group: []const u8, key: []const u8, value: [:0]const u8) !void {
         const field = self.row(group, key) orelse return error.UnknownProperty;
@@ -432,8 +430,8 @@ pub const Editor = struct {
         const kind_row = self.row("connection", "type") orelse return;
         const kind = text(kind_row.widget);
         for (fields) |field| {
-            const wifi = eq(kind, "802-11-wireless") and (eq(field.group, "802-11-wireless-security") or eq(field.group, "802-1x"));
-            if ((eq(field.group, kind) or wifi) and self.row(field.group, field.key) == null) self.addRow(field, null);
+            const wifi = std.mem.eql(u8, kind, "802-11-wireless") and (std.mem.eql(u8, field.group, "802-11-wireless-security") or std.mem.eql(u8, field.group, "802-1x"));
+            if ((std.mem.eql(u8, field.group, kind) or wifi) and self.row(field.group, field.key) == null) self.addRow(field, null);
         }
         self.rebuildPresentation();
         self.ui.relayout();
@@ -457,7 +455,7 @@ pub const Editor = struct {
         var scratch = std.heap.ArenaAllocator.init(self.allocator);
         defer scratch.deinit();
         for (self.rows.items) |*r| {
-            const modern: ?[]const u8 = if (eq(r.key, "dns")) "dns-data" else if (eq(r.key, "addresses")) "address-data" else if (eq(r.key, "routes")) "route-data" else null;
+            const modern: ?[]const u8 = if (std.mem.eql(u8, r.key, "dns")) "dns-data" else if (std.mem.eql(u8, r.key, "addresses")) "address-data" else if (std.mem.eql(u8, r.key, "routes")) "route-data" else null;
             if (modern) |key| if (self.row(r.group, key)) |replacement| {
                 if (text(replacement.widget).len != 0 and !replacement.remove.checked) continue;
             };
@@ -491,7 +489,7 @@ pub const Editor = struct {
         self.client.perform(.{ .save = .{ .path = self.path, .settings = settings, .version = self.version } }, self.cancel, &saved, self);
     }
     fn saved(ptr: ?*anyopaque, result: network.Result) void {
-        const self = cast(Editor, ptr);
+        const self: *Editor = @ptrCast(@alignCast(ptr));
         defer self.unref();
         self.saving = false;
         if (self.closed) return;
@@ -504,7 +502,7 @@ pub const Editor = struct {
     }
     fn changed(_: ?*anyopaque, _: *network.Client) void {}
     fn destroyed(ptr: ?*anyopaque) void {
-        const self = cast(Editor, ptr);
+        const self: *Editor = @ptrCast(@alignCast(ptr));
         self.closed = true;
         self.cancel.cancel();
         self.unref();

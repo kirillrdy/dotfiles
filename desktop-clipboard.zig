@@ -4,9 +4,6 @@ const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
 const wl = @import("wayland-client");
 const input = @import("desktop-input.zig");
-fn cast(comptime T: type, ptr: anytype) *T {
-    return @ptrCast(@alignCast(ptr));
-}
 const capacity = 4096;
 const utf8: [:0]const u8 = "text/plain;charset=utf-8";
 pub const Callback = *const fn (?*anyopaque, ?[]const u8) void;

@@ -6,9 +6,6 @@ const icons = @import("desktop").icons;
 const keyboard = @import("desktop").keyboard;
 const mainloop = @import("desktop").mainloop;
 const assert = std.debug.assert;
-fn cast(comptime T: type, ptr: anytype) *T {
-    return @ptrCast(@alignCast(ptr));
-}
 const fixture_util = @import("fixture-util.zig");
 const eq = fixture_util.assertEq;
 fn pump(io: std.Io) void {

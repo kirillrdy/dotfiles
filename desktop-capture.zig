@@ -8,9 +8,6 @@ const decode = @import("desktop-decode.zig");
 const icons = @import("desktop-icons.zig");
 const mainloop = @import("desktop-loop.zig");
 pub const Image = @import("desktop-image.zig").Image;
-fn cast(comptime T: type, ptr: anytype) *T {
-    return @ptrCast(@alignCast(ptr));
-}
 const formats = wl.wl_shm.Format;
 pub const Rect = struct { x: f64 = 0, y: f64 = 0, w: f64 = 1, h: f64 = 1 };
 pub const Workspace = struct { name: [128:0]u8 = @splat(0) };
@@ -538,7 +535,7 @@ test "overview snapshots track focus stacking changes without changing picker or
     const State = struct {
         changes: usize = 0,
         fn change(data: ?*anyopaque) void {
-            cast(@This(), data).changes += 1;
+            @as(*@This(), @ptrCast(@alignCast(data))).changes += 1;
         }
     };
     var state: State = .{};
@@ -570,7 +567,7 @@ test "thumbnail workers publish owned pixels and discard captures detached on hi
     const State = struct {
         changed: bool = false,
         fn change(data: ?*anyopaque) void {
-            cast(@This(), data).changed = true;
+            @as(*@This(), @ptrCast(@alignCast(data))).changed = true;
         }
     };
     var state: State = .{};

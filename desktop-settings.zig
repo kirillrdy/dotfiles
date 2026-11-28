@@ -12,8 +12,6 @@ const network_view = @import("desktop-network-view.zig");
 const wire = native.host.wire;
 const input = @import("desktop-input.zig");
 const raster = @import("desktop-raster.zig");
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
-fn eq(a: []const u8, b: []const u8) bool { return std.mem.eql(u8, a, b); }
 fn z(a: std.mem.Allocator, value: []const u8) [:0]u8 {
     return a.dupeSentinel(u8, value, 0) catch @panic("out of memory");
 }
@@ -108,18 +106,18 @@ pub const Settings = struct {
         return .{ .context = self.ui, .events = self.form_input, .layout = &layoutNetwork, .paint = &paintNetwork };
     }
     fn layoutNetwork(ui: *native.Form) void {
-        const self = cast(Settings, ui.context);
+        const self: *Settings = @ptrCast(@alignCast(ui.context));
         self.view.layout(ui);
     }
     fn paintNetwork(ui: *native.Form, target: raster.Buffer, scale: u32) !void {
-        const self = cast(Settings, ui.context);
+        const self: *Settings = @ptrCast(@alignCast(ui.context));
         try self.view.paint(ui, target, scale);
     }
     fn paintSound(ui: *native.Form, target: raster.Buffer, _: u32) !void {
-        try cast(Settings, ui.context).sound.?.paint(target);
+        try @as(*Settings, @ptrCast(@alignCast(ui.context))).sound.?.paint(target);
     }
     fn deactivateSound(ptr: ?*anyopaque) void {
-        cast(Sound, ptr).deactivate();
+        @as(*Sound, @ptrCast(@alignCast(ptr))).deactivate();
     }
     pub fn selectMode(self: *Settings, mode: Mode) void {
         if (self.closed) return;
@@ -147,7 +145,7 @@ pub const Settings = struct {
         self.ui.relayout();
     }
     fn navigateSound(ptr: ?*anyopaque, control: SoundControl) void {
-        const self = cast(Settings, ptr);
+        const self: *Settings = @ptrCast(@alignCast(ptr));
         switch (control) {
             .wifi_nav => self.showPage(.wifi),
             .network_nav => self.showPage(.network),
@@ -186,15 +184,16 @@ pub const Settings = struct {
         return self.page.events.symbol.?(self.page.context, surface, symbol, modifiers, pressed);
     }
     fn owner(ptr: ?*anyopaque) *Settings {
-        return cast(Settings, cast(native.Form, ptr).context);
+        const form: *native.Form = @ptrCast(@alignCast(ptr));
+        return @ptrCast(@alignCast(form.context));
     }
     fn scroll(ptr: ?*anyopaque, delta: f64) void {
-        const self = cast(Settings, ptr);
+        const self: *Settings = @ptrCast(@alignCast(ptr));
         self.view.offset = std.math.clamp(self.view.offset + delta, 0, self.view.maxOffset());
         self.ui.relayout();
     }
     fn reveal(ptr: ?*anyopaque, id: usize) void {
-        const self = cast(Settings, ptr);
+        const self: *Settings = @ptrCast(@alignCast(ptr));
         const r = self.ui.get(id).bounds;
         if (r.x < self.view.frame.sidebar or r.y == 6 or id == self.view.close) return;
         if (r.y < 54) self.view.offset = @max(0, self.view.offset + r.y - 54);
@@ -202,7 +201,7 @@ pub const Settings = struct {
         self.ui.relayout();
     }
     fn shortcut(ptr: ?*anyopaque, symbol: u32, modifiers: u32) bool {
-        const self = cast(Settings, ptr);
+        const self: *Settings = @ptrCast(@alignCast(ptr));
         if (symbol == 0xffc2) {
             self.refresh();
             return true;
@@ -262,7 +261,7 @@ pub const Settings = struct {
         self.allocator.destroy(self);
     }
     fn destroyed(ptr: ?*anyopaque) void {
-        const self = cast(Settings, ptr);
+        const self: *Settings = @ptrCast(@alignCast(ptr));
         self.closed = true;
         if (self.sound) |sound| sound.shutdown();
         self.audio_cancel.cancel();
@@ -280,7 +279,7 @@ pub const Settings = struct {
         }
     }
     fn networkChanged(ptr: ?*anyopaque, client: *network.Client) void {
-        const self = cast(Settings, ptr);
+        const self: *Settings = @ptrCast(@alignCast(ptr));
         if (!self.closed) self.renderNetwork(client.state());
     }
     fn networkAction(self: *Settings, command: network.Action) void {
@@ -295,7 +294,7 @@ pub const Settings = struct {
         client.perform(command, self.audio_cancel, &networkDone, self);
     }
     fn networkDone(ptr: ?*anyopaque, result: network.Result) void {
-        const self = cast(Settings, ptr);
+        const self: *Settings = @ptrCast(@alignCast(ptr));
         self.network_operations -= 1;
         if (self.closed) return;
         self.setMessage(if (result == .success) "" else result.failure);
@@ -320,7 +319,7 @@ pub const Settings = struct {
             self.ui.updating = false;
             self.view.rows = self.rows.items;
             self.ui.relayout();
-            if (focused_path) |path| for (self.rows.items) |row| if (eq(row.key, path)) {
+            if (focused_path) |path| for (self.rows.items) |row| if (std.mem.eql(u8, row.key, path)) {
                 self.ui.focusItem(switch (focused_part) {
                     .row => row.item,
                     .details => row.details,
@@ -366,7 +365,7 @@ pub const Settings = struct {
                 seen.put(ap.ssid, {}) catch @panic("out of memory");
                 if (!matches(ap.title, query)) continue;
                 var profile: ?[:0]const u8 = null;
-                for (state.profiles.items) |saved| if (eq(saved.ssid, ap.ssid) and eq(saved.kind, "802-11-wireless")) {
+                for (state.profiles.items) |saved| if (std.mem.eql(u8, saved.ssid, ap.ssid) and std.mem.eql(u8, saved.kind, "802-11-wireless")) {
                     profile = saved.path;
                     break;
                 };
@@ -374,22 +373,22 @@ pub const Settings = struct {
             }
         } else if (self.view.page == .saved) {
             for (state.profiles.items) |profile| {
-                if (!eq(profile.kind, "802-11-wireless")) continue;
+                if (!std.mem.eql(u8, profile.kind, "802-11-wireless")) continue;
                 if (!matches(profile.title, query)) continue;
                 self.addNetworkRow(profile.title, .{ .item = 0, .details = 0, .key = profile.path, .profile = profile.path, .kind = .profile, .icon = "network-wireless-symbolic", .subtitle = if (profile.active) "Connected" else "", .connected = profile.active });
             }
         } else if (self.view.page == .network) {
             for (state.devices.items) |device| {
-                if (device.kind == 2 or device.kind == 32 or eq(device.interface, "lo")) continue;
+                if (device.kind == 2 or device.kind == 32 or std.mem.eql(u8, device.interface, "lo")) continue;
                 var profile: ?[:0]const u8 = null;
-                for (state.profiles.items) |saved| if (eq(saved.kind, "802-3-ethernet")) {
+                for (state.profiles.items) |saved| if (std.mem.eql(u8, saved.kind, "802-3-ethernet")) {
                     profile = saved.path;
                     break;
                 };
                 self.addNetworkRow(if (device.kind == 1) "Wired" else device.interface, .{ .item = 0, .details = 0, .key = device.path, .profile = profile, .kind = .device, .icon = "network-wired-symbolic", .subtitle = network.deviceState(device.state), .connected = device.state == 100 });
             }
             for (state.profiles.items) |profile| {
-                if (eq(profile.kind, "802-11-wireless") or eq(profile.kind, "802-3-ethernet")) continue;
+                if (std.mem.eql(u8, profile.kind, "802-11-wireless") or std.mem.eql(u8, profile.kind, "802-3-ethernet")) continue;
                 self.addNetworkRow(profile.title, .{ .item = 0, .details = 0, .key = profile.path, .profile = profile.path, .kind = .profile, .icon = "network-vpn-symbolic", .subtitle = if (profile.active) "Connected" else "Not connected", .connected = profile.active });
             }
         }
@@ -404,7 +403,7 @@ pub const Settings = struct {
         return std.ascii.lessThanIgnoreCase(self.ui.get(left.item).title, self.ui.get(right.item).title);
     }
     fn fieldChanged(ptr: ?*anyopaque, id: usize) void {
-        const self = cast(Settings, ptr);
+        const self: *Settings = @ptrCast(@alignCast(ptr));
         if (self.closed) return;
         if (id == self.view.wifi) {
             self.networkAction(.{ .wifi = self.ui.get(id).checked });
@@ -437,7 +436,7 @@ pub const Settings = struct {
         if (accepted) self.networkAction(.{ .forget = owned_key });
     }
     fn action(ptr: ?*anyopaque, id: usize) void {
-        const self = cast(Settings, ptr);
+        const self: *Settings = @ptrCast(@alignCast(ptr));
         if (id == self.view.sound_nav) {
             self.selectMode(.sound);
             return;
@@ -510,7 +509,7 @@ pub const Settings = struct {
     fn connectAccessPoint(self: *Settings, path: [:0]const u8) void {
         const client = self.network_client orelse return;
         const ap = client.state().ap(path) orelse return;
-        for (client.state().profiles.items) |profile| if (eq(profile.kind, "802-11-wireless") and eq(profile.ssid, ap.ssid)) {
+        for (client.state().profiles.items) |profile| if (std.mem.eql(u8, profile.kind, "802-11-wireless") and std.mem.eql(u8, profile.ssid, ap.ssid)) {
             self.networkAction(.{ .connect = .{ .ssid = ap.ssid, .access_point = ap.path } });
             return;
         };

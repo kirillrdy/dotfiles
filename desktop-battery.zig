@@ -95,9 +95,6 @@ pub const Device = struct {
     time_full: i64 = 0,
     threshold: bool = false,
 };
-fn eq(a: []const u8, b: []const u8) bool {
-    return std.mem.eql(u8, a, b);
-}
 fn validName(name: []const u8) bool {
     return name.len > 0 and name.len < 256 and name[0] != '.' and std.mem.indexOfAny(u8, name, "/\x00") == null;
 }
@@ -147,15 +144,15 @@ pub const Backend = struct {
     }
     pub fn readDevice(self: Backend, name: []const u8) ?Device {
         var buffer: [128]u8 = undefined;
-        if (!eq(self.attribute(name, "type", &buffer) orelse "", "Battery")) return null;
-        if (eq(self.attribute(name, "scope", &buffer) orelse "", "Device")) return null;
+        if (!std.mem.eql(u8, self.attribute(name, "type", &buffer) orelse "", "Battery")) return null;
+        if (std.mem.eql(u8, self.attribute(name, "scope", &buffer) orelse "", "Device")) return null;
         if (self.attribute(name, "present", &buffer)) |present| {
-            if (eq(present, "0")) return null;
-            if (!eq(present, "1")) return Device{};
+            if (std.mem.eql(u8, present, "0")) return null;
+            if (!std.mem.eql(u8, present, "1")) return Device{};
         }
         var result = Device{};
         const status = self.attribute(name, "status", &buffer) orelse "";
-        result.state = if (eq(status, "Charging")) 1 else if (eq(status, "Discharging")) 2 else if (eq(status, "Full")) 4 else if (eq(status, "Not charging")) 5 else 0;
+        result.state = if (std.mem.eql(u8, status, "Charging")) 1 else if (std.mem.eql(u8, status, "Discharging")) 2 else if (std.mem.eql(u8, status, "Full")) 4 else if (std.mem.eql(u8, status, "Not charging")) 5 else 0;
         const voltage = self.positive(name, "voltage_min_design") orelse self.positive(name, "voltage_now");
         const voltage_now = self.positive(name, "voltage_now") orelse voltage;
         const current = self.number(name, "current_now") orelse self.number(name, "current_avg");
@@ -214,10 +211,10 @@ pub const Backend = struct {
             if (!validName(name)) continue;
             var buffer: [128]u8 = undefined;
             const kind = self.attribute(name, "type", &buffer) orelse continue;
-            if (eq(kind, "Battery")) {
+            if (std.mem.eql(u8, kind, "Battery")) {
                 if (self.readDevice(name)) |device| total.add(device);
             } else {
-                if (eq(self.attribute(name, "scope", &buffer) orelse "", "Device")) continue;
+                if (std.mem.eql(u8, self.attribute(name, "scope", &buffer) orelse "", "Device")) continue;
                 if (self.number(name, "online")) |value| {
                     if (value == 1) online = true else if (value == 0 and online == null) online = false;
                 }
@@ -302,7 +299,7 @@ pub const Options = struct {
 pub fn powerSupplyEvent(payload: []const u8, sender_pid: u32) bool {
     if (sender_pid != 0 or payload.len == 0 or payload[payload.len - 1] != 0) return false;
     var fields = std.mem.splitScalar(u8, payload, 0);
-    while (fields.next()) |field| if (eq(field, "SUBSYSTEM=power_supply")) return true;
+    while (fields.next()) |field| if (std.mem.eql(u8, field, "SUBSYSTEM=power_supply")) return true;
     return false;
 }
 

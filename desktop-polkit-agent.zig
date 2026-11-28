@@ -12,9 +12,6 @@ const authority_path = "/org/freedesktop/PolicyKit1/Authority";
 const agent = name ++ ".AuthenticationAgent";
 const path = "/org/dotfiles/PolicyKit1/AuthenticationAgent";
 const xml = "<node><interface name='" ++ agent ++ "'><method name='BeginAuthentication'><arg type='s' direction='in'/><arg type='s' direction='in'/><arg type='s' direction='in'/><arg type='a{ss}' direction='in'/><arg type='s' direction='in'/><arg type='a(sa{sv})' direction='in'/></method><method name='CancelAuthentication'><arg type='s' direction='in'/></method></interface></node>";
-fn cast(comptime T: type, ptr: anytype) *T {
-    return @ptrCast(@alignCast(ptr));
-}
 const Details = dbus.Dict([]const u8, dbus.Value);
 /// A polkit subject or identity: a kind with typed details, `(sa{sv})`.
 const Identity = struct { []const u8, Details };
@@ -166,7 +163,7 @@ const State = struct {
         self.cancelling = false;
     }
     fn ownerChanged(data: ?*anyopaque, message: *const dbus.Message) void {
-        const self = cast(State, data);
+        const self: *State = @ptrCast(@alignCast(data));
         const change = message.read(struct { []const u8, []const u8, []const u8 }) catch return;
         if (self.owner) |current| if (std.mem.eql(u8, current, change[2])) return;
         self.registered = false;
@@ -183,7 +180,7 @@ const State = struct {
         self.source.connection.replyError(message, name ++ ".Error.Failed", text) catch {};
     }
     fn method(data: ?*anyopaque, message: *const dbus.Message) void {
-        const self = cast(State, data);
+        const self: *State = @ptrCast(@alignCast(data));
         const connection = self.source.connection;
         const sender = message.sender orelse "";
         if (!self.registered or self.owner == null or !std.mem.eql(u8, sender, self.owner.?)) return self.replyError(message, "Only the registered PolicyKit authority may authenticate");
@@ -422,7 +419,7 @@ const Auth = struct {
         return true;
     }
     fn response(data: ?*anyopaque, accepted: bool) void {
-        const self = cast(Auth, data);
+        const self: *Auth = @ptrCast(@alignCast(data));
         if (!accepted) {
             self.complete(false, true, "Authentication cancelled");
             return;

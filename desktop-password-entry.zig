@@ -5,10 +5,6 @@ const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
-fn cast(comptime T: type, ptr: anytype) *T {
-    return @ptrCast(@alignCast(ptr));
-}
-
 pub const Buffer = struct {
     pub const capacity = 4096;
     bytes: [capacity:0]u8 = @splat(0),
@@ -317,7 +313,7 @@ pub const Entry = struct {
         device.paste(&pasted, request);
     }
     fn pasted(data: ?*anyopaque, value_to_insert: ?[]const u8) void {
-        const request = cast(Paste, data);
+        const request: *Paste = @ptrCast(@alignCast(data));
         const self = request.entry;
         defer self.release();
         defer self.allocator.destroy(request);

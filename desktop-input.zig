@@ -4,7 +4,6 @@ const mainloop = @import("desktop-loop.zig");
 const wl = @import("wayland-client");
 const native = @import("desktop-surface.zig");
 const keyboard = @import("desktop-keyboard.zig");
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 
 pub const TextState = struct { text: [:0]const u8, cursor: u32, anchor: u32, rect: @import("desktop-raster.zig").IntRect, private: bool = false };
 
@@ -383,15 +382,15 @@ test "native text input applies in-flight edits, rejects old focus and ignores a
         deletions: u32 = 0,
         fn paint(_: ?*anyopaque, _: native.Pixels) void {}
         fn commit(data: ?*anyopaque, _: *native.Surface, value: []const u8) void {
-            const self = cast(@This(), data);
+            const self: *@This() = @ptrCast(@alignCast(data));
             self.commits += value.len;
         }
         fn preedit(data: ?*anyopaque, _: *native.Surface, value: []const u8, _: i32) void {
-            const self = cast(@This(), data);
+            const self: *@This() = @ptrCast(@alignCast(data));
             self.composition += value.len;
         }
         fn delete(data: ?*anyopaque, _: *native.Surface, before: u32, after: u32) void {
-            cast(@This(), data).deletions += before + after;
+            @as(*@This(), @ptrCast(@alignCast(data))).deletions += before + after;
         }
     };
     var state: State = .{};

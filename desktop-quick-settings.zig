@@ -17,7 +17,6 @@ const native = @import("desktop-quick-settings-view.zig");
 pub const Target = native.Target;
 const power_backend = @import("desktop-power.zig");
 // Test builds account for service state and asynchronous callback allocations.
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 const Settings = @import("desktop-gsettings.zig").Settings;
 fn settings(a: std.mem.Allocator, io: std.Io, schema: []const u8) ?*Settings {
     return gsettings.Settings.open(a, io, schema, null);
@@ -193,7 +192,7 @@ pub const Controls = struct {
         return false;
     }
     fn draw(ptr: ?*anyopaque, target: wire.Pixels) void {
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         if (self.dead) return;
         self.paint(target) catch |err| std.log.err("quick-settings render: {s}", .{@errorName(err)});
     }
@@ -222,7 +221,7 @@ pub const Controls = struct {
     }
     fn button(ptr: ?*anyopaque, _: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
         if (code != 272) return;
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         if (!self.popup.visible or self.popup.close_idle != 0) return;
         if (pressed and !self.popup.contains(x, y)) {
             self.requestHide();
@@ -242,7 +241,7 @@ pub const Controls = struct {
         }
     }
     fn motion(ptr: ?*anyopaque, _: *wire.Surface, x: f64, y: f64) void {
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         if (!self.popup.visible or self.popup.close_idle != 0) return;
         const previous_hover = self.view.hover;
         const tooltip_was_visible = self.tooltip.visible;
@@ -276,13 +275,13 @@ pub const Controls = struct {
         if (tooltip_was_visible and previous_hover == self.view.hover) self.redraw();
     }
     fn leave(ptr: ?*anyopaque, _: *wire.Surface) void {
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         self.view.hover = .none;
         self.tooltip.hide(self.io);
         self.redraw();
     }
     fn key(ptr: ?*anyopaque, _: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
-        return !pressed or cast(Controls, ptr).handleKey(symbol, modifiers);
+        return !pressed or @as(*Controls, @ptrCast(@alignCast(ptr))).handleKey(symbol, modifiers);
     }
     pub fn handleKey(self: *Controls, symbol: u32, modifiers: u32) bool {
         if (self.dead or self.popup.close_idle != 0) return false;
@@ -313,7 +312,7 @@ pub const Controls = struct {
         return true;
     }
     fn scroll(ptr: ?*anyopaque, _: *wire.Surface, axis: u32, amount: f64) void {
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         if (!self.popup.visible or self.popup.close_idle != 0 or axis != 0 or !self.popup.contains(self.tooltip.x, self.tooltip.y)) return;
         const local = self.popup.point(self.tooltip.x, self.tooltip.y);
         const target = self.view.hit(local.x, local.y);
@@ -380,7 +379,7 @@ pub const Controls = struct {
         if (self.dnd_until != 0 and unixNow(self.io) >= self.dnd_until) self.setDnd(false, null);
     }
     fn preferencesChanged(ptr: ?*anyopaque, _: []const u8) void {
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         if (!self.dead) self.syncPreferences();
     }
 
@@ -422,7 +421,7 @@ pub const Controls = struct {
         dialog.response_context = self;
     }
     fn dialogProfile(ptr: ?*anyopaque, index: usize) void {
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         self.selectProfile(index);
     }
     fn closeDialog(self: *Controls) void {
@@ -438,7 +437,7 @@ pub const Controls = struct {
         self.release();
     }
     fn powerSettingsClosed(ptr: ?*anyopaque, _: bool) void {
-        cast(Controls, ptr).closeDialog();
+        @as(*Controls, @ptrCast(@alignCast(ptr))).closeDialog();
     }
 
     fn launch(self: *Controls, command: [:0]const u8) void {
@@ -468,10 +467,10 @@ pub const Controls = struct {
         self.popup.requestHide();
     }
     fn dismiss(ptr: ?*anyopaque) void {
-        cast(Controls, ptr).hide();
+        @as(*Controls, @ptrCast(@alignCast(ptr))).hide();
     }
     fn resized(ptr: ?*anyopaque) void {
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         self.popup.place(self.view.width, self.view.height);
         self.redraw();
     }
@@ -508,7 +507,7 @@ pub const Controls = struct {
         self.backlight_backend.start(self.allocator, if (wanted) |value| .{ .set = value } else .read, self.cancel, &brightnessDone, self);
     }
     fn brightnessDone(ptr: ?*anyopaque, result: backlight.Result) void {
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         self.brightness_busy = false;
         if (!self.dead) {
             var reread = false;
@@ -539,7 +538,7 @@ pub const Controls = struct {
         session.perform(self.allocator, action, self.cancel, &sessionDone, self);
     }
     fn sessionDone(ptr: ?*anyopaque, result: session.Result) void {
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         defer self.release();
         self.session_busy = false;
         if (self.dead) return;
@@ -552,7 +551,7 @@ pub const Controls = struct {
         }
     }
     fn deviceChanged(ptr: ?*anyopaque, service: *devices.Service, event: devices.Event) void {
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         if (self.dead) return;
         switch (event) {
             .audio => if (service.audio_service) |backend| audioChanged(self, backend),
@@ -567,7 +566,7 @@ pub const Controls = struct {
         client.perform(action, self.cancel, &networkDone, self);
     }
     fn networkDone(ptr: ?*anyopaque, result: network_backend.Result) void {
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         defer self.release();
         if (self.dead) return;
         switch (result) {
@@ -614,7 +613,7 @@ pub const Controls = struct {
         self.view.model.network_count = 0;
     }
     fn audioChanged(ptr: ?*anyopaque, service: *audio.Service) void {
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         if (self.dead) return;
         if (service.state(.output)) |state| {
             if (self.volume_timer == 0 and self.view.pressed != .volume) self.view.model.volume = state.percent;
@@ -629,7 +628,7 @@ pub const Controls = struct {
         service.apply(.output, change, self.cancel, &audioDone, self);
     }
     fn audioDone(ptr: ?*anyopaque, result: audio.Result) void {
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         defer self.release();
         if (self.dead) return;
         switch (result) {
@@ -642,7 +641,7 @@ pub const Controls = struct {
         self.battery_service = battery_backend.Service.createWithOptions(self.allocator, self.io, options, &batteryChanged, self) catch null;
     }
     fn batteryChanged(ptr: ?*anyopaque, state: battery_backend.State) void {
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         if (self.dead) return;
         if (state.visible()) {
             var buffer: [100]u8 = undefined;
@@ -680,7 +679,7 @@ pub const Controls = struct {
         dialog.response_context = self;
     }
     fn networkConfirmed(ptr: ?*anyopaque, accepted: bool) void {
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         const dialog = self.dialog.?;
         const ssid = self.dialog_value.?;
         if (!self.dead and accepted) {
@@ -766,7 +765,7 @@ pub const Controls = struct {
         return true;
     }
     fn confirmed(ptr: ?*anyopaque, accepted: bool) void {
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         if (accepted and !self.dead) if (self.end_session) |action| self.sessionAction(action);
         self.closeDialog();
     }

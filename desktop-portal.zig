@@ -25,12 +25,6 @@ const idle_portal_xml =
     "<method name=\"IdleInhibited\"><arg type=\"b\" name=\"inhibited\" direction=\"out\"/></method>" ++
     "<signal name=\"IdleInhibitedChanged\"><arg type=\"b\" name=\"inhibited\"/></signal>" ++
     "</interface></node>";
-fn cast(comptime T: type, ptr: anytype) *T {
-    return @ptrCast(@alignCast(ptr));
-}
-fn eq(a: []const u8, b: []const u8) bool {
-    return std.mem.eql(u8, a, b);
-}
 const portal_options = @import("desktop-portal-options.zig");
 const Dict = portal_options.Dict;
 const dictionary = portal_options.fromValue;
@@ -101,7 +95,7 @@ const Server = struct {
     }
     fn start(self: *Server) !void {
         for (self.introspection.interfaces) |*item| {
-            if (eq(item.name, public ++ "Request") or eq(item.name, public ++ "Session")) continue;
+            if (std.mem.eql(u8, item.name, public ++ "Request") or std.mem.eql(u8, item.name, public ++ "Session")) continue;
             try self.registrations.append(self.allocator, try self.connection.exportObject(path, item, &methodCall, &getProperty, self));
         }
         self.idle_introspection = try dbus.Introspection.parse(self.allocator, idle_portal_xml);
@@ -134,12 +128,12 @@ const Server = struct {
         var index: usize = 0;
         while (index < self.requests.items.len) {
             const request = self.requests.items[index];
-            if (owner == null or eq(request.owner, owner.?)) request.close();
+            if (owner == null or std.mem.eql(u8, request.owner, owner.?)) request.close();
             if (index < self.requests.items.len and self.requests.items[index] == request) index += 1;
         }
     }
     fn getClient(self: *Server, sender: []const u8) !*Client {
-        for (self.clients.items) |item| if (eq(item.sender, sender)) return item;
+        for (self.clients.items) |item| if (std.mem.eql(u8, item.sender, sender)) return item;
         if (self.clients.items.len >= 128) return error.TooManyClients;
         const reply = self.connection.callBlocking(.{ .destination = bus, .path = bus_path, .interface = bus, .member = "GetConnectionUnixProcessID" }, .{sender}, 1000) catch return error.UnknownClient;
         defer reply.deinit();
@@ -175,7 +169,7 @@ const Server = struct {
         return item;
     }
     fn session(self: *Server, handle: []const u8, sender: []const u8) ?*Session {
-        for (self.sessions.items) |item| if (eq(item.handle, handle) and eq(item.owner, sender)) return item;
+        for (self.sessions.items) |item| if (std.mem.eql(u8, item.handle, handle) and std.mem.eql(u8, item.owner, sender)) return item;
         return null;
     }
     fn closeSession(self: *Server, item: *Session) void {
@@ -228,7 +222,7 @@ const Server = struct {
         return item;
     }
     fn ownerChanged(data: ?*anyopaque, message: *const dbus.Message) void {
-        const self = cast(Server, data);
+        const self: *Server = @ptrCast(@alignCast(data));
         const args = message.read(struct { []const u8, []const u8, []const u8 }) catch return;
         const name = args[0];
         if (args[2].len != 0) return;
@@ -237,16 +231,16 @@ const Server = struct {
         var i: usize = 0;
         while (i < self.sessions.items.len) {
             const item = self.sessions.items[i];
-            if (eq(item.owner, name)) self.closeSession(item) else i += 1;
+            if (std.mem.eql(u8, item.owner, name)) self.closeSession(item) else i += 1;
         }
-        for (self.clients.items, 0..) |client_info, index| if (eq(client_info.sender, name)) {
+        for (self.clients.items, 0..) |client_info, index| if (std.mem.eql(u8, client_info.sender, name)) {
             _ = self.clients.swapRemove(index);
             client_info.destroy();
             break;
         };
     }
     fn networkChanged(data: ?*anyopaque) void {
-        const self = cast(Server, data);
+        const self: *Server = @ptrCast(@alignCast(data));
         self.connection.emit(path, public ++ "NetworkMonitor", "changed", .{}) catch {};
     }
 };
@@ -278,7 +272,7 @@ const Request = struct {
     fn create(server: *Server, client_info: *Client, interface: []const u8, method: []const u8, options: Dict, kind: Kind) !*Request {
         if (server.requests.items.len >= 128) return error.TooManyRequests;
         var count: usize = 0;
-        for (server.requests.items) |item| if (eq(item.owner, client_info.sender)) {
+        for (server.requests.items) |item| if (std.mem.eql(u8, item.owner, client_info.sender)) {
             count += 1;
         };
         if (count >= 32) return error.TooManyClientRequests;
@@ -300,7 +294,7 @@ const Request = struct {
         const suffix = if (token) |value| value.string else try std.fmt.allocPrint(alloc, "request{d}", .{server.serial});
         if (!validToken(suffix)) return error.InvalidHandleToken;
         item.handle = try std.fmt.allocPrintSentinel(alloc, "/org/freedesktop/portal/desktop/request/{s}/{s}", .{ client_info.component, suffix }, 0);
-        for (server.requests.items) |existing| if (eq(existing.handle, item.handle)) return error.DuplicateHandle;
+        for (server.requests.items) |existing| if (std.mem.eql(u8, existing.handle, item.handle)) return error.DuplicateHandle;
         if (kind != .direct) {
             item.registration = server.connection.exportObject(item.handle, server.info(public ++ "Request"), &closeRequest, null, item) catch 0;
             if (item.registration == 0) return error.RequestRegistrationFailed;
@@ -370,7 +364,7 @@ const Request = struct {
         defer self.destroy();
         const session_info = self.server.session(self.session_handle.?, self.owner) orelse return false;
         const handle = [_]Dict.Entry{.{ .key = "session_handle", .value = .{ .string = session_info.handle } }};
-        if (eq(self.method, "CreateSession")) {
+        if (std.mem.eql(u8, self.method, "CreateSession")) {
             session_info.state = .created;
             self.respond(0, .{ .entries = &handle });
         } else {
@@ -380,7 +374,7 @@ const Request = struct {
         return false;
     }
     fn picked(data: ?*anyopaque, chosen: ?Capture.Picked, _: bool) void {
-        const self = cast(Request, data);
+        const self: *Request = @ptrCast(@alignCast(data));
         const session_info = self.server.session(self.session_handle.?, self.owner) orelse return;
         if (chosen) |output| {
             session_info.width = output.width;
@@ -396,7 +390,7 @@ const Request = struct {
         }
     }
     fn streamReady(data: ?*anyopaque, node: ?u32) void {
-        const session_info = cast(Session, data);
+        const session_info: *Session = @ptrCast(@alignCast(data));
         const server = session_info.server;
         if (node) |id| {
             const request = session_info.pending orelse return;
@@ -427,12 +421,12 @@ const Request = struct {
         }
     }
     fn dialogFinished(data: ?*anyopaque, code: u32, results: Dict) void {
-        const self = cast(Request, data);
+        const self: *Request = @ptrCast(@alignCast(data));
         self.respond(code, results);
         self.destroy();
     }
     fn inhibitorFinished(data: ?*anyopaque, reply: dbus.Reply) void {
-        const self = cast(Request, data);
+        const self: *Request = @ptrCast(@alignCast(data));
         if (!self.closed and !self.server.quitting) switch (reply) {
             .ok => |message| if (message.read(struct { dbus.Fd })) |args| {
                 // The reply owns its descriptor; keep a duplicate for the lifetime of the inhibition.
@@ -448,7 +442,7 @@ const Request = struct {
         self.destroy();
     }
     fn networkFinished(data: ?*anyopaque, ok: bool) void {
-        const self = cast(Request, data);
+        const self: *Request = @ptrCast(@alignCast(data));
         self.reach = null;
         defer self.destroy();
         const connection = self.server.connection;
@@ -458,7 +452,7 @@ const Request = struct {
         }
     }
     fn uriFinished(data: ?*anyopaque, ok: bool) void {
-        const self = cast(Request, data);
+        const self: *Request = @ptrCast(@alignCast(data));
         defer self.destroy();
         self.respond(if (ok) 0 else 2, portal_options.empty);
     }
@@ -474,13 +468,13 @@ fn cstring(message: *const dbus.Message, value: dbus.Value) ![:0]const u8 {
 }
 fn screencast(server: *Server, client_info: *Client, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
     const options = try dictionary(message.arena, args[args.len - 1]);
-    const session_info = if (eq(method, "CreateSession")) try server.createSession(client_info, options) else server.session(args[0].object_path, client_info.sender) orelse return error.InvalidSession;
-    errdefer if (eq(method, "CreateSession")) server.closeSession(session_info);
-    if (!eq(method, "CreateSession")) {
-        const needed: State = if (eq(method, "SelectSources")) .created else .selected;
+    const session_info = if (std.mem.eql(u8, method, "CreateSession")) try server.createSession(client_info, options) else server.session(args[0].object_path, client_info.sender) orelse return error.InvalidSession;
+    errdefer if (std.mem.eql(u8, method, "CreateSession")) server.closeSession(session_info);
+    if (!std.mem.eql(u8, method, "CreateSession")) {
+        const needed: State = if (std.mem.eql(u8, method, "SelectSources")) .created else .selected;
         if (session_info.state != needed) return error.InvalidSessionState;
     }
-    if (eq(method, "SelectSources")) {
+    if (std.mem.eql(u8, method, "SelectSources")) {
         if (option(options, "types")) |types| if (types != .uint32 or types.uint32 & 1 == 0) return error.UnsupportedSourceTypes;
         if (option(options, "cursor_mode")) |cursor| {
             if (cursor != .uint32) return error.InvalidCursorMode;
@@ -493,11 +487,11 @@ fn screencast(server: *Server, client_info: *Client, method: []const u8, args: [
     errdefer request.destroy();
     request.session_handle = try request.arena.allocator().dupeSentinel(u8, session_info.handle, 0);
     session_info.pending = request;
-    if (eq(method, "Start")) {
+    if (std.mem.eql(u8, method, "Start")) {
         request.picker = try Capture.Picker.create(server.allocator, server.io, client_info.app, try cstring(message, args[1]), "Share your screen", false, &Request.picked, request);
         session_info.state = .starting;
     } else {
-        session_info.state = if (eq(method, "CreateSession")) .creating else .selecting;
+        session_info.state = if (std.mem.eql(u8, method, "CreateSession")) .creating else .selecting;
         request.idle = mainloop.idle(request.server.io, request, Request.nativeFinished);
     }
     replyHandle(server, message, request.handle);
@@ -542,7 +536,7 @@ fn openRemote(server: *Server, client_info: *Client, args: []const dbus.Value, m
     server.connection.reply(message, .{dbus.Fd{ .value = fd }}) catch {};
 }
 fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
-    if (eq(method, "SchemeSupported")) {
+    if (std.mem.eql(u8, method, "SchemeSupported")) {
         const app = appinfo.defaultForScheme(server.allocator, args[0].string);
         defer if (app) |value| value.unref();
         server.connection.reply(message, .{app != null}) catch {};
@@ -552,7 +546,7 @@ fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []co
     const request = try Request.create(server, client_info, "OpenURI", method, options, .uri);
     errdefer request.destroy();
     var uri: []const u8 = undefined;
-    if (eq(method, "OpenURI")) {
+    if (std.mem.eql(u8, method, "OpenURI")) {
         uri = try request.arena.allocator().dupeSentinel(u8, args[1].string, 0);
         if (std.mem.indexOfScalar(u8, uri, ':') == null) return error.InvalidUri;
     } else {
@@ -569,7 +563,7 @@ fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []co
         const target = files.readLink(arena, proc_path) catch return error.InvalidFileDescriptor;
         if (!std.mem.startsWith(u8, target, "/")) return error.InvalidFileDescriptor;
         var filename: []const u8 = target;
-        if (eq(method, "OpenDirectory") and !files.isDirectory(filename)) filename = std.fs.path.dirname(filename) orelse "/";
+        if (std.mem.eql(u8, method, "OpenDirectory") and !files.isDirectory(filename)) filename = std.fs.path.dirname(filename) orelse "/";
         uri = try files.fileUri(arena, filename);
     }
     replyHandle(server, message, request.handle);
@@ -607,7 +601,7 @@ fn inhibit(server: *Server, client_info: *Client, args: []const dbus.Value, mess
     loop.request(server.allocator, server.io, .system, .{ .destination = "org.freedesktop.login1", .path = "/org/freedesktop/login1", .interface = "org.freedesktop.login1.Manager", .member = "Inhibit" }, .{ buffer[0..used], @as([]const u8, request.app), why, "block" }, 10000, request.cancel, &Request.inhibitorFinished, request);
 }
 fn network(server: *Server, client_info: *Client, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
-    if (eq(method, "CanReach")) {
+    if (std.mem.eql(u8, method, "CanReach")) {
         const host = args[0].string;
         const number = args[1].uint32;
         if (number > 65535 or host.len == 0 or host.len > 255) return error.InvalidAddress;
@@ -628,10 +622,10 @@ fn network(server: *Server, client_info: *Client, method: []const u8, args: []co
     const metered = false;
     const connectivity: u32 = if (server.network) |monitor| @backingInt(monitor.connectivity()) else @backingInt(netmon.Connectivity.full);
     const connection = server.connection;
-    if (eq(method, "GetAvailable")) return connection.reply(message, .{available});
-    if (eq(method, "GetMetered")) return connection.reply(message, .{metered});
-    if (eq(method, "GetConnectivity")) return connection.reply(message, .{connectivity});
-    if (eq(method, "GetStatus")) {
+    if (std.mem.eql(u8, method, "GetAvailable")) return connection.reply(message, .{available});
+    if (std.mem.eql(u8, method, "GetMetered")) return connection.reply(message, .{metered});
+    if (std.mem.eql(u8, method, "GetConnectivity")) return connection.reply(message, .{connectivity});
+    if (std.mem.eql(u8, method, "GetStatus")) {
         const entries = [_]Dict.Entry{ .{ .key = "available", .value = .{ .boolean = available } }, .{ .key = "metered", .value = .{ .boolean = metered } }, .{ .key = "connectivity", .value = .{ .uint32 = connectivity } } };
         return connection.reply(message, .{Dict{ .entries = &entries }});
     }
@@ -641,7 +635,7 @@ fn replyHandle(server: *Server, message: *const dbus.Message, handle: []const u8
     server.connection.reply(message, .{dbus.ObjectPath{ .value = handle }}) catch {};
 }
 fn methodCall(data: ?*anyopaque, message: *const dbus.Message) void {
-    const server = cast(Server, data);
+    const server: *Server = @ptrCast(@alignCast(data));
     // Exported methods only receive arguments matching their introspected signature.
     const args = message.values() catch return server.connection.replyError(message, "org.freedesktop.portal.Error.InvalidArgument", "InvalidArguments") catch {};
     dispatch(server, message.sender orelse "", message.interface orelse "", message.member orelse "", args, message) catch |err| {
@@ -651,7 +645,7 @@ fn methodCall(data: ?*anyopaque, message: *const dbus.Message) void {
 fn dispatch(server: *Server, sender: []const u8, interface: []const u8, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
     if (server.quitting) return error.PortalStopping;
     const client_info = try server.getClient(sender);
-    if (eq(interface, "org.freedesktop.host.portal.Registry")) {
+    if (std.mem.eql(u8, interface, "org.freedesktop.host.portal.Registry")) {
         if (client_info.registered) return error.AlreadyRegistered;
         const id = args[0].string;
         if (id.len == 0 or id.len > 255 or std.mem.indexOfScalar(u8, id, '.') == null) return error.InvalidAppId;
@@ -662,53 +656,53 @@ fn dispatch(server: *Server, sender: []const u8, interface: []const u8, method: 
     }
     if (!std.mem.startsWith(u8, interface, public)) return error.NotSupported;
     const short = interface[public.len..];
-    if (eq(short, "Account")) return userInformation(server, client_info, args, message);
-    if (eq(short, "FileChooser")) return chooseFile(server, client_info, method, args, message);
-    if (eq(short, "Settings")) return server.settings.?.call(method, message);
-    if (eq(short, "Notification")) {
+    if (std.mem.eql(u8, short, "Account")) return userInformation(server, client_info, args, message);
+    if (std.mem.eql(u8, short, "FileChooser")) return chooseFile(server, client_info, method, args, message);
+    if (std.mem.eql(u8, short, "Settings")) return server.settings.?.call(method, message);
+    if (std.mem.eql(u8, short, "Notification")) {
         const id = try cstring(message, args[0]);
-        if (eq(method, "AddNotification")) {
+        if (std.mem.eql(u8, method, "AddNotification")) {
             try server.notifications.?.add(client_info.sender, client_info.app, id, try dictionary(message.arena, args[1]));
         } else server.notifications.?.remove(client_info.sender, id);
         return server.connection.reply(message, .{});
     }
-    if (eq(short, "Email")) return composeEmail(server, client_info, args, message);
-    if (eq(short, "Inhibit")) return inhibit(server, client_info, args, message);
-    if (eq(short, "OpenURI")) return openUri(server, client_info, method, args, message);
-    if (eq(short, "NetworkMonitor")) return network(server, client_info, method, args, message);
-    if (eq(short, "ScreenCast") and eq(method, "OpenPipeWireRemote")) return openRemote(server, client_info, args, message);
-    if (eq(short, "Screenshot")) return screenshot(server, client_info, method, args, message);
-    if (eq(short, "ScreenCast")) return screencast(server, client_info, method, args, message);
+    if (std.mem.eql(u8, short, "Email")) return composeEmail(server, client_info, args, message);
+    if (std.mem.eql(u8, short, "Inhibit")) return inhibit(server, client_info, args, message);
+    if (std.mem.eql(u8, short, "OpenURI")) return openUri(server, client_info, method, args, message);
+    if (std.mem.eql(u8, short, "NetworkMonitor")) return network(server, client_info, method, args, message);
+    if (std.mem.eql(u8, short, "ScreenCast") and std.mem.eql(u8, method, "OpenPipeWireRemote")) return openRemote(server, client_info, args, message);
+    if (std.mem.eql(u8, short, "Screenshot")) return screenshot(server, client_info, method, args, message);
+    if (std.mem.eql(u8, short, "ScreenCast")) return screencast(server, client_info, method, args, message);
     return error.NotSupported;
 }
 fn getProperty(_: ?*anyopaque, _: []const u8, interface: []const u8, property: []const u8, _: std.mem.Allocator) ?dbus.Value {
     if (!std.mem.startsWith(u8, interface, public)) return null;
     const short = interface[public.len..];
-    if (eq(property, "version")) {
-        const version: u32 = if (eq(short, "Settings") or eq(short, "Screenshot")) 2 else if (eq(short, "ScreenCast") or eq(short, "FileChooser") or eq(short, "NetworkMonitor")) 3 else if (eq(short, "OpenURI")) 5 else if (eq(short, "Email")) 4 else 1;
+    if (std.mem.eql(u8, property, "version")) {
+        const version: u32 = if (std.mem.eql(u8, short, "Settings") or std.mem.eql(u8, short, "Screenshot")) 2 else if (std.mem.eql(u8, short, "ScreenCast") or std.mem.eql(u8, short, "FileChooser") or std.mem.eql(u8, short, "NetworkMonitor")) 3 else if (std.mem.eql(u8, short, "OpenURI")) 5 else if (std.mem.eql(u8, short, "Email")) 4 else 1;
         return .{ .uint32 = version };
     }
-    if (eq(short, "Notification")) return .{ .array = .{ .element = "{sv}", .items = &.{} } };
-    if (eq(short, "ScreenCast")) return .{ .uint32 = if (eq(property, "AvailableSourceTypes")) 1 else 3 };
+    if (std.mem.eql(u8, short, "Notification")) return .{ .array = .{ .element = "{sv}", .items = &.{} } };
+    if (std.mem.eql(u8, short, "ScreenCast")) return .{ .uint32 = if (std.mem.eql(u8, property, "AvailableSourceTypes")) 1 else 3 };
     return null;
 }
 fn closeRequest(data: ?*anyopaque, message: *const dbus.Message) void {
-    const request = cast(Request, data);
+    const request: *Request = @ptrCast(@alignCast(data));
     const connection = request.server.connection;
-    if (!eq(request.owner, message.sender orelse "")) return errorReply(connection, message, "Request belongs to another client");
+    if (!std.mem.eql(u8, request.owner, message.sender orelse "")) return errorReply(connection, message, "Request belongs to another client");
     request.close();
     connection.reply(message, .{}) catch {};
 }
 fn closeSessionCall(data: ?*anyopaque, message: *const dbus.Message) void {
-    const session_info = cast(Session, data);
+    const session_info: *Session = @ptrCast(@alignCast(data));
     const server = session_info.server;
-    if (!eq(session_info.owner, message.sender orelse "")) return errorReply(server.connection, message, "Session belongs to another client");
+    if (!std.mem.eql(u8, session_info.owner, message.sender orelse "")) return errorReply(server.connection, message, "Session belongs to another client");
     server.closeSession(session_info);
     server.connection.reply(message, .{}) catch {};
 }
 fn idlePortalCall(data: ?*anyopaque, message: *const dbus.Message) void {
-    const server = cast(Server, data);
-    if (eq(message.member orelse "", "IdleInhibited")) return server.connection.reply(message, .{server.idle_inhibited}) catch {};
+    const server: *Server = @ptrCast(@alignCast(data));
+    if (std.mem.eql(u8, message.member orelse "", "IdleInhibited")) return server.connection.reply(message, .{server.idle_inhibited}) catch {};
     server.connection.replyError(message, "org.freedesktop.DBus.Error.UnknownMethod", "Unknown method") catch {};
 }
 fn quit(self: *Server) bool {

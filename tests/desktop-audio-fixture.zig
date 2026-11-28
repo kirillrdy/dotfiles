@@ -7,7 +7,6 @@ const settings = @import("desktop").settings;
 const assert = std.debug.assert;
 var stopping = false;
 var watch = false;
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 fn pump(io: std.Io) void {
     audio.dispatch(io);
     mainloop.sleep(1000);
@@ -32,7 +31,7 @@ fn dump(service: *audio.Service) !void {
 const Completion = struct {
     result: ?audio.Result = null,
     fn done(ptr: ?*anyopaque, result: audio.Result) void {
-        cast(Completion, ptr).result = result;
+        @as(*Completion, @ptrCast(@alignCast(ptr))).result = result;
     }
 };
 fn apply(io: std.Io, service: *audio.Service, target: audio.Target, change: audio.Change) !audio.State {

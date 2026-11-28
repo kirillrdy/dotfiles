@@ -3,7 +3,6 @@ const std = @import("std");
 const desktop = @import("desktop");
 const mainloop = desktop.mainloop;
 const wire = desktop.window.wire;
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 const State = struct {
     painted: bool = false,
     focused: bool = false,
@@ -14,28 +13,28 @@ const State = struct {
     len: usize = 0,
     fn output(_: ?*anyopaque, _: *wire.Output) void {}
     fn paint(ptr: ?*anyopaque, pixels: wire.Pixels) void {
-        const self = cast(State, ptr);
+        const self: *State = @ptrCast(@alignCast(ptr));
         @memset(pixels.pixels, 0xff245b98);
         self.painted = true;
     }
     fn close(ptr: ?*anyopaque) void {
-        cast(State, ptr).closed = true;
+        @as(*State, @ptrCast(@alignCast(ptr))).closed = true;
     }
     fn focus(ptr: ?*anyopaque, _: *wire.Surface, active: bool) void {
-        cast(State, ptr).focused = active;
-        if (active) cast(State, ptr).focus_events += 1;
+        @as(*State, @ptrCast(@alignCast(ptr))).focused = active;
+        if (active) @as(*State, @ptrCast(@alignCast(ptr))).focus_events += 1;
     }
     fn text(ptr: ?*anyopaque, _: *wire.Surface, value: []const u8) void {
-        const self = cast(State, ptr);
+        const self: *State = @ptrCast(@alignCast(ptr));
         const n = @min(value.len, self.typed.len - self.len);
         @memcpy(self.typed[self.len..][0..n], value[0..n]);
         self.len += n;
     }
     fn symbol(ptr: ?*anyopaque, surface: *wire.Surface, sym: u32, _: u32, pressed: bool) bool {
-        cast(State, ptr).key_events += 1;
+        @as(*State, @ptrCast(@alignCast(ptr))).key_events += 1;
         if (sym == 0xff1b and pressed) {
             surface.hide();
-            cast(State, ptr).closed = true;
+            @as(*State, @ptrCast(@alignCast(ptr))).closed = true;
             return true;
         }
         return false;
@@ -76,7 +75,7 @@ fn idle(init: std.process.Init) !void {
         paints: usize = 0,
         fn output(_: ?*anyopaque, _: *wire.Output) void {}
         fn paint(ptr: ?*anyopaque, pixels: wire.Pixels) void {
-            if (ptr) |value| cast(@This(), value).paints += 1;
+            if (ptr) |value| @as(*@This(), @ptrCast(@alignCast(value))).paints += 1;
             @memset(pixels.pixels, 0xff245b98);
         }
         fn pump(io: std.Io, milliseconds: i64) !void {
@@ -124,7 +123,7 @@ fn frames(init: std.process.Init) !void {
             @memset(pixels.pixels, 0xff245b98);
         }
         fn next(ptr: ?*anyopaque, _: *wire.Surface, time: u32) bool {
-            const self = cast(@This(), ptr);
+            const self: *@This() = @ptrCast(@alignCast(ptr));
             if (self.frames == 0) self.first = time;
             self.last = time;
             self.frames += 1;
@@ -151,7 +150,7 @@ fn consent(init: std.process.Init) !void {
     const Done = struct {
         accepted: ?bool = null,
         fn completed(ptr: ?*anyopaque, accepted: bool) void {
-            cast(@This(), ptr).accepted = accepted;
+            @as(*@This(), @ptrCast(@alignCast(ptr))).accepted = accepted;
         }
     };
     var done: Done = .{};

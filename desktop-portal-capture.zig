@@ -9,9 +9,6 @@ const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
 const sc = @import("desktop-screenshot.zig");
 pub const Image = @import("desktop-image.zig").Image;
-fn cast(comptime T: type, ptr: anytype) *T {
-    return @ptrCast(@alignCast(ptr));
-}
 const portal_options = @import("desktop-portal-options.zig");
 const dbus = @import("dbus");
 const Options = portal_options.Options(error.InvalidScreenshotOptions);
@@ -161,15 +158,15 @@ pub const Picker = struct {
     }
     fn changed(_: ?*anyopaque, _: usize) void {}
     fn closed(data: ?*anyopaque) void {
-        cast(Picker, data).respond(false);
+        @as(*Picker, @ptrCast(@alignCast(data))).respond(false);
     }
     fn action(data: ?*anyopaque, id: usize) void {
-        const self = cast(Picker, data);
+        const self: *Picker = @ptrCast(@alignCast(data));
         self.respond(id == self.share);
     }
     fn shortcut(data: ?*anyopaque, symbol: u32, modifiers: u32) bool {
         if (modifiers & keyboard.alt == 0) return false;
-        const self = cast(Picker, data);
+        const self: *Picker = @ptrCast(@alignCast(data));
         switch (symbol) {
             's', 'S' => self.ui.activate(self.share),
             'a', 'A' => if (self.area) |id| self.ui.activate(id),
@@ -243,7 +240,7 @@ pub const Operation = struct {
         self.allocator.destroy(self);
     }
     fn picked(data: ?*anyopaque, output: ?Picked, area: bool) void {
-        const self = cast(Operation, data);
+        const self: *Operation = @ptrCast(@alignCast(data));
         const chosen = output orelse return self.finish(1, null);
         self.name = self.allocator.dupeSentinel(u8, chosen.name, 0) catch return self.finish(2, null);
         self.width = chosen.width;
@@ -258,7 +255,7 @@ pub const Operation = struct {
         } else self.schedule();
     }
     fn outputAdded(data: ?*anyopaque, output: *native.Output) void {
-        const self = cast(Operation, data);
+        const self: *Operation = @ptrCast(@alignCast(data));
         if (self.selection_done or self.overlay != null or !std.mem.eql(u8, std.mem.sliceTo(&output.label, 0), self.name.?)) return;
         const surface = native.Surface.createPixels(output, .{
             .namespace = "desktop-portal-selection",
@@ -276,7 +273,7 @@ pub const Operation = struct {
         };
     }
     fn outputRemoved(data: ?*anyopaque, output: *native.Output) void {
-        const self = cast(Operation, data);
+        const self: *Operation = @ptrCast(@alignCast(data));
         if (self.overlay) |surface| if (surface.output == output) {
             self.overlay = null; // Client destroys the surface after this callback.
             self.region = null;
@@ -284,12 +281,12 @@ pub const Operation = struct {
         };
     }
     fn overlayClosed(data: ?*anyopaque) void {
-        const self = cast(Operation, data);
+        const self: *Operation = @ptrCast(@alignCast(data));
         self.region = null;
         self.selection_done = true;
     }
     fn draw(data: ?*anyopaque, target: native.Pixels) void {
-        const self = cast(Operation, data);
+        const self: *Operation = @ptrCast(@alignCast(data));
         const surface = self.overlay orelse return;
         const scale = surface.buffer_scale;
         sc.paintSelectionRegion(target, scale, if (self.dragging and !self.point) self.rectangle(surface.width, surface.height) else null);
@@ -305,14 +302,14 @@ pub const Operation = struct {
         return sc.Rect.between(self.start_x, self.start_y, self.current_x, self.current_y, width, height);
     }
     fn motion(data: ?*anyopaque, surface: *native.Surface, x: f64, y: f64) void {
-        const self = cast(Operation, data);
+        const self: *Operation = @ptrCast(@alignCast(data));
         if (self.selection_done or !self.dragging) return;
         self.current_x = x;
         self.current_y = y;
         surface.redraw();
     }
     fn button(data: ?*anyopaque, surface: *native.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
-        const self = cast(Operation, data);
+        const self: *Operation = @ptrCast(@alignCast(data));
         if (self.selection_done) return;
         if (code != 272) {
             if (pressed) overlayClosed(self);
@@ -369,7 +366,7 @@ pub const Operation = struct {
         return false;
     }
     fn captured(data: ?*anyopaque, source: ?Image) void {
-        const self = cast(Operation, data);
+        const self: *Operation = @ptrCast(@alignCast(data));
         const surface = source orelse return self.finish(2, null);
         const allocator = self.allocator;
         defer surface.deinit(allocator);

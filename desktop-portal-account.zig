@@ -1,6 +1,5 @@
 //! Account information is released only after explicit consent in a native dialog.
 const std = @import("std");
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 const auth = @import("desktop-auth-dialog.zig");
 const portal_options = @import("desktop-portal-options.zig");
 const Options = portal_options.Options(error.InvalidAccountReason);
@@ -47,7 +46,7 @@ pub const Dialog = struct {
         self.allocator.destroy(self);
     }
     fn responded(data: ?*anyopaque, accepted: bool) void {
-        const self = cast(Dialog, data);
+        const self: *Dialog = @ptrCast(@alignCast(data));
         if (self.finished) return;
         self.finished = true;
         const entries = [_]portal_options.Dict.Entry{

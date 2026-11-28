@@ -2,7 +2,6 @@
 const std = @import("std");
 const keyboard = @import("desktop-keyboard.zig");
 pub const KeyEvent = struct { state: u32 = 0, keyval: u32 };
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 const wire = @import("desktop-surface.zig");
 const raster = @import("desktop-raster.zig");
 const shaping = @import("desktop-text.zig");
@@ -253,7 +252,7 @@ pub const Launcher = struct {
     }
 };
 fn inputChanged(data: ?*anyopaque) void {
-    const self = cast(Launcher, data);
+    const self: *Launcher = @ptrCast(@alignCast(data));
     const hash = std.hash.Wyhash.hash(0, self.searchText());
     if (self.search_hash != hash) {
         self.search_hash = hash;
@@ -603,7 +602,7 @@ pub const Host = struct {
         self.launcher.allocator.destroy(self);
     }
     fn added(data: ?*anyopaque, output: *wire.Output) void {
-        const self = cast(Host, data);
+        const self: *Host = @ptrCast(@alignCast(data));
         if (self.surface == null) self.surface = self.createSurface(output) catch null;
     }
     fn createSurface(self: *Host, output: *wire.Output) !*wire.Surface {
@@ -613,17 +612,17 @@ pub const Host = struct {
         return surface;
     }
     fn removed(data: ?*anyopaque, output: *wire.Output) void {
-        const self = cast(Host, data);
+        const self: *Host = @ptrCast(@alignCast(data));
         if (self.surface) |surface| if (surface.output == output) {
             self.launcher.hide();
             self.surface = null;
         };
     }
     fn closed(data: ?*anyopaque) void {
-        cast(Host, data).launcher.hide();
+        @as(*Host, @ptrCast(@alignCast(data))).launcher.hide();
     }
     pub fn draw(data: ?*anyopaque, target: wire.Pixels) void {
-        const self = cast(Host, data);
+        const self: *Host = @ptrCast(@alignCast(data));
         const scale = self.surface.?.output.scale;
         const width = target.width / scale;
         const height = target.height / scale;
@@ -642,52 +641,52 @@ pub const Host = struct {
     fn symbol(data: ?*anyopaque, _: *wire.Surface, key: u32, modifiers: u32, pressed: bool) bool {
         if (!pressed) return false;
         var event: KeyEvent = .{ .state = modifiers, .keyval = key };
-        return keyPress(cast(Host, data).launcher, &event);
+        return keyPress(@as(*Host, @ptrCast(@alignCast(data))).launcher, &event);
     }
     fn text(data: ?*anyopaque, _: *wire.Surface, value: []const u8) void {
-        cast(Host, data).launcher.text(value);
+        @as(*Host, @ptrCast(@alignCast(data))).launcher.text(value);
     }
     fn part(self: *Host, x: f64, y: f64) Part {
         return if (self.search.contains(x, y)) .search else .grid;
     }
     fn button(data: ?*anyopaque, _: *wire.Surface, code: u32, down: bool, x: f64, y: f64) void {
         if (code != 272) return;
-        const self = cast(Host, data);
+        const self: *Host = @ptrCast(@alignCast(data));
         const current = self.part(x, y);
         const rect = if (current == .search) self.search else self.grid;
         if (down) press(self.launcher, current, x - rect.x, y - rect.y, 0) else release(self.launcher, current, x - rect.x, y - rect.y);
     }
     fn motion(data: ?*anyopaque, _: *wire.Surface, x: f64, y: f64) void {
-        const self = cast(Host, data);
+        const self: *Host = @ptrCast(@alignCast(data));
         const current = if (self.launcher.search_input.?.dragging) Part.search else self.part(x, y);
         const rect = if (current == .search) self.search else self.grid;
         @import("desktop-apps.zig").motion(self.launcher, current, x - rect.x, y - rect.y);
     }
     fn leave(data: ?*anyopaque, _: *wire.Surface) void {
-        const self = cast(Host, data);
+        const self: *Host = @ptrCast(@alignCast(data));
         self.launcher.hover = null;
         self.launcher.search_hover = false;
         self.launcher.redraw();
     }
     fn focus(data: ?*anyopaque, _: *wire.Surface, value: bool) void {
-        const self = cast(Host, data);
+        const self: *Host = @ptrCast(@alignCast(data));
         self.launcher.search_input.?.focus(value and self.launcher.search_focus);
     }
     fn scroll(data: ?*anyopaque, _: *wire.Surface, _: u32, amount: f64) void {
-        @import("desktop-apps.zig").scroll(cast(Host, data).launcher, amount);
+        @import("desktop-apps.zig").scroll(@as(*Host, @ptrCast(@alignCast(data))).launcher, amount);
     }
     fn surrounding(data: ?*anyopaque, _: *wire.Surface) ?@import("desktop-input.zig").TextState {
-        const self = cast(Host, data);
+        const self: *Host = @ptrCast(@alignCast(data));
         return textState(self.launcher, self.search);
     }
     fn preedit(data: ?*anyopaque, _: *wire.Surface, value: []const u8, cursor: i32) void {
-        cast(Host, data).launcher.search_input.?.preedit(value, cursor);
+        @as(*Host, @ptrCast(@alignCast(data))).launcher.search_input.?.preedit(value, cursor);
     }
     fn commit(data: ?*anyopaque, _: *wire.Surface, value: []const u8) void {
-        cast(Host, data).launcher.search_input.?.insert(value) catch {};
+        @as(*Host, @ptrCast(@alignCast(data))).launcher.search_input.?.insert(value) catch {};
     }
     fn delete(data: ?*anyopaque, _: *wire.Surface, before: u32, after: u32) void {
-        cast(Host, data).launcher.search_input.?.deleteSurrounding(before, after);
+        @as(*Host, @ptrCast(@alignCast(data))).launcher.search_input.?.deleteSurrounding(before, after);
     }
 };
 pub fn paintPart(context: struct { *Launcher, Part }, target: raster.Buffer, scale: u32) void {
@@ -753,10 +752,10 @@ test "launcher owners can defer hiding until an exit animation completes" {
         defer_hide: bool = true,
         hidden: bool = false,
         fn requested(data: ?*anyopaque) bool {
-            return cast(@This(), data).defer_hide;
+            return @as(*@This(), @ptrCast(@alignCast(data))).defer_hide;
         }
         fn complete(data: ?*anyopaque) void {
-            cast(@This(), data).hidden = true;
+            @as(*@This(), @ptrCast(@alignCast(data))).hidden = true;
         }
     };
     var state: State = .{};

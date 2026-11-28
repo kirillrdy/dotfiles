@@ -4,7 +4,6 @@ const mainloop = @import("desktop-loop.zig");
 const wire = @import("desktop-surface.zig");
 const raster = @import("desktop-raster.zig");
 const input = @import("desktop-input.zig");
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 
 pub const Host = struct {
     allocator: std.mem.Allocator,
@@ -164,14 +163,14 @@ pub const Host = struct {
     }
     fn added(_: ?*anyopaque, _: *wire.Output) void {}
     fn removed(ptr: ?*anyopaque, output: *wire.Output) void {
-        const self = cast(Host, ptr);
+        const self: *Host = @ptrCast(@alignCast(ptr));
         if (self.surface) |surface| if (surface.output == output) {
             self.surface = null; // Client revokes the removed output's surfaces.
             if (self.visible) self.requestHide();
         };
     }
     fn changed(ptr: ?*anyopaque, output: *wire.Output) void {
-        const self = cast(Host, ptr);
+        const self: *Host = @ptrCast(@alignCast(ptr));
         if (self.surface) |surface| if (surface.output == output) self.resized(self.context);
     }
 };
@@ -235,7 +234,7 @@ test "popup dismissal coalesces and hide or destruction cancels queued callbacks
         fn paint(_: ?*anyopaque, _: wire.Pixels) void {}
         fn resized(_: ?*anyopaque) void {}
         fn dismiss(ptr: ?*anyopaque) void {
-            cast(@This(), ptr).calls += 1;
+            @as(*@This(), @ptrCast(@alignCast(ptr))).calls += 1;
         }
     };
     var owner: Owner = .{};
@@ -269,7 +268,7 @@ test "popup dismissal callback can destroy its owner" {
         fn paint(_: ?*anyopaque, _: wire.Pixels) void {}
         fn resized(_: ?*anyopaque) void {}
         fn dismiss(ptr: ?*anyopaque) void {
-            const self = cast(@This(), ptr);
+            const self: *@This() = @ptrCast(@alignCast(ptr));
             self.host.deinit();
             std.testing.allocator.destroy(self);
         }

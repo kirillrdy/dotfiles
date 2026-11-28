@@ -20,9 +20,6 @@ const screensaver_xml =
 const portal_name = "org.freedesktop.portal.Desktop";
 const portal_path = "/org/dotfiles/Portal";
 const portal_interface = "org.dotfiles.Portal";
-fn cast(comptime T: type, ptr: anytype) *T {
-    return @ptrCast(@alignCast(ptr));
-}
 const Process = @import("desktop-process.zig").Process;
 
 pub const Options = struct {
@@ -390,7 +387,7 @@ pub const Service = struct {
         self.bus = null;
     }
     fn appeared(data: ?*anyopaque, owner: []const u8) void {
-        const self = cast(Service, data);
+        const self: *Service = @ptrCast(@alignCast(data));
         self.resetOwner();
         self.owner = self.allocator.dupeSentinel(u8, owner, 0) catch @panic("out of memory");
         const connection = self.bus.?.connection;
@@ -399,14 +396,14 @@ pub const Service = struct {
         _ = self.send(self.bus.?, .{ .destination = self.owner.?, .path = login_path, .interface = "org.freedesktop.DBus.Properties", .member = "Get" }, .{ login_interface, "PreparingForSleep" }, &preparingRead);
     }
     fn vanished(data: ?*anyopaque) void {
-        cast(Service, data).resetOwner();
+        @as(*Service, @ptrCast(@alignCast(data))).resetOwner();
     }
     fn acquire(self: *Service) void {
         if (self.stopped or self.owner == null or self.inhibitor >= 0 or self.inhibit_pending or self.sleeping) return;
         self.inhibit_pending = self.send(self.bus.?, .{ .destination = self.owner.?, .path = login_path, .interface = login_interface, .member = "Inhibit" }, .{ "sleep", "desktop-zig", "Lock the session before sleep", "delay" }, &inhibited);
     }
     fn inhibited(data: ?*anyopaque, reply: dbus.Reply) void {
-        const call = cast(Call, data);
+        const call: *Call = @ptrCast(@alignCast(data));
         Service.answered(call);
         defer call.deinit();
         const self = call.service;
@@ -439,7 +436,7 @@ pub const Service = struct {
         self.inhibitor = -1;
     }
     fn preparingRead(data: ?*anyopaque, reply: dbus.Reply) void {
-        const call = cast(Call, data);
+        const call: *Call = @ptrCast(@alignCast(data));
         Service.answered(call);
         defer call.deinit();
         const message = switch (reply) {
@@ -504,7 +501,7 @@ pub const Service = struct {
         self.syncInhibition();
     }
     fn portalAppeared(data: ?*anyopaque, owner: []const u8) void {
-        const self = cast(Service, data);
+        const self: *Service = @ptrCast(@alignCast(data));
         self.resetPortal();
         self.portal_owner = self.allocator.dupeSentinel(u8, owner, 0) catch @panic("out of memory");
         const source = self.session_bus.?;
@@ -512,10 +509,10 @@ pub const Service = struct {
         _ = self.send(source, .{ .destination = self.portal_owner.?, .path = portal_path, .interface = portal_interface, .member = "IdleInhibited" }, .{}, &portalRead);
     }
     fn portalVanished(data: ?*anyopaque) void {
-        cast(Service, data).resetPortal();
+        @as(*Service, @ptrCast(@alignCast(data))).resetPortal();
     }
     fn portalRead(data: ?*anyopaque, reply: dbus.Reply) void {
-        const call = cast(Call, data);
+        const call: *Call = @ptrCast(@alignCast(data));
         Service.answered(call);
         defer call.deinit();
         const message = switch (reply) {
@@ -527,7 +524,7 @@ pub const Service = struct {
         call.service.syncInhibition();
     }
     fn portalChanged(data: ?*anyopaque, message: *const dbus.Message) void {
-        const self = cast(Service, data);
+        const self: *Service = @ptrCast(@alignCast(data));
         if (self.portal_owner == null or !std.mem.eql(u8, message.sender orelse "", self.portal_owner.?)) return;
         self.portal_inhibited = (message.read(struct { bool }) catch return)[0];
         self.syncInhibition();
@@ -585,12 +582,12 @@ pub const Service = struct {
         if (changed) self.syncInhibition();
     }
     fn sessionOwnerChanged(data: ?*anyopaque, message: *const dbus.Message) void {
-        const self = cast(Service, data);
+        const self: *Service = @ptrCast(@alignCast(data));
         const args = message.read(struct { []const u8, []const u8, []const u8 }) catch return;
         if (args[2].len == 0 and std.mem.startsWith(u8, args[0], ":")) self.removeScreenSaverSender(args[0]);
     }
     fn screensaverCall(data: ?*anyopaque, message: *const dbus.Message) void {
-        const self = cast(Service, data);
+        const self: *Service = @ptrCast(@alignCast(data));
         const connection = self.session_bus.?.connection;
         const caller = message.sender orelse "";
         const method = message.member orelse "";
@@ -612,7 +609,7 @@ pub const Service = struct {
         }
     }
     fn prepare(data: ?*anyopaque, message: *const dbus.Message) void {
-        const self = cast(Service, data);
+        const self: *Service = @ptrCast(@alignCast(data));
         self.sleep_serial +%= 1;
         self.setPreparing((message.read(struct { bool }) catch return)[0]);
     }
@@ -672,7 +669,7 @@ pub const Service = struct {
         return false;
     }
     fn exited(data: ?*anyopaque, result: *const @import("desktop-process.zig").Result) void {
-        const self = cast(Service, data);
+        const self: *Service = @ptrCast(@alignCast(data));
         defer self.unref();
         const waited = !result.cancelled;
         const successful = result.successful();

@@ -2,13 +2,12 @@
 const std = @import("std");
 const polkit = @import("desktop").polkit;
 const mainloop = @import("desktop").mainloop;
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 
 const Reply = struct {
     count: usize = 0,
     accepted: bool = false,
     fn response(data: ?*anyopaque, accepted: bool) void {
-        const self = cast(Reply, data);
+        const self: *Reply = @ptrCast(@alignCast(data));
         self.count += 1;
         self.accepted = accepted;
     }

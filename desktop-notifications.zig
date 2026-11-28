@@ -7,7 +7,6 @@ const decode = @import("desktop-decode.zig");
 const mainloop = @import("desktop-loop.zig");
 const dbus = @import("dbus");
 const loop = @import("desktop-dbus-loop.zig");
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 const path = "/org/freedesktop/Notifications";
 const name = "org.freedesktop.Notifications";
 const control = "org.dotfiles.Notifications";
@@ -81,11 +80,11 @@ const Server = struct {
         try self.client.?.start();
     }
     fn outputAdded(data: ?*anyopaque, _: *native.Output) void {
-        const self = cast(Server, data);
+        const self: *Server = @ptrCast(@alignCast(data));
         if (self.active != null and self.surface == null) self.present() catch |err| std.log.err("notification output: {s}", .{@errorName(err)});
     }
     fn outputRemoved(data: ?*anyopaque, output: *native.Output) void {
-        const self = cast(Server, data);
+        const self: *Server = @ptrCast(@alignCast(data));
         if (self.surface) |surface| if (surface.output == output) {
             surface.destroy();
             self.surface = null;
@@ -98,7 +97,7 @@ const Server = struct {
         };
     }
     fn outputChanged(data: ?*anyopaque, output: *native.Output) void {
-        const self = cast(Server, data);
+        const self: *Server = @ptrCast(@alignCast(data));
         if (self.surface) |surface| if (surface.output == output) self.layout() catch |err| std.log.err("notification layout: {s}", .{@errorName(err)});
     }
     fn present(self: *Server) !void {
@@ -137,11 +136,11 @@ const Server = struct {
         surface.redraw();
     }
     fn paint(data: ?*anyopaque, buffer: native.Pixels) void {
-        const self = cast(Server, data);
+        const self: *Server = @ptrCast(@alignCast(data));
         if (self.card) |*card| card.paint(buffer);
     }
     fn motion(data: ?*anyopaque, surface: *native.Surface, x: f64, y: f64) void {
-        const self = cast(Server, data);
+        const self: *Server = @ptrCast(@alignCast(data));
         const card = if (self.card) |*card| card else return;
         const target = card.hit(x, y);
         if (card.hover != target) {
@@ -154,7 +153,7 @@ const Server = struct {
     }
     fn button(data: ?*anyopaque, surface: *native.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
         if (code != 272) return;
-        const self = cast(Server, data);
+        const self: *Server = @ptrCast(@alignCast(data));
         const card = if (self.card) |*card| card else return;
         const target = card.hit(x, y);
         if (pressed) {
@@ -224,7 +223,7 @@ const Server = struct {
         };
     }
     fn activate(data: ?*anyopaque, id: u32, key: [:0]const u8) void {
-        const self = cast(Server, data);
+        const self: *Server = @ptrCast(@alignCast(data));
         const notice = self.find(id) orelse return;
         var exists = false;
         for (notice.actions) |action| if (std.mem.eql(u8, action.key, key)) {
@@ -245,7 +244,7 @@ const Server = struct {
         return false;
     }
     fn left(data: ?*anyopaque, surface: *native.Surface) void {
-        const self = cast(Server, data);
+        const self: *Server = @ptrCast(@alignCast(data));
         // Another seat can still be pointing at this banner.
         for (surface.client.seats.items) |seat| if (seat.pointer_focus == surface) return;
         if (self.card) |*card| {
@@ -421,7 +420,7 @@ fn imageHint(a: std.mem.Allocator, hints: Hints) ?decode.Image {
     return null;
 }
 fn method(data: ?*anyopaque, message: *const dbus.Message) void {
-    const self = cast(Server, data);
+    const self: *Server = @ptrCast(@alignCast(data));
     const connection = self.connection.?;
     const interface = message.interface orelse name;
     const member = message.member orelse "";

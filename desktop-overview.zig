@@ -15,7 +15,6 @@ const animation = @import("desktop-overview-animation.zig");
 const gsettings = @import("desktop-gsettings.zig");
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 const Rect = capture.Rect;
 const Part = enum { search, grid, stage, strip, dash, tooltip };
 const Pointer = struct { x: f64, y: f64, button: u32 = 1 };
@@ -335,7 +334,7 @@ const Overview = struct {
     }
 
     fn changed(data: ?*anyopaque) void {
-        const self = cast(Overview, data);
+        const self: *Overview = @ptrCast(@alignCast(data));
         defer self.redrawSelf();
         if (self.client) |client| {
             if (client.current != self.workspace_target) {
@@ -393,7 +392,7 @@ const Overview = struct {
         return self.transition.active(now) or !self.transition.shown or now - self.workspace_started < 250000;
     }
     fn hideRequested(data: ?*anyopaque) bool {
-        const self = cast(Overview, data);
+        const self: *Overview = @ptrCast(@alignCast(data));
         // App-grid/search transitions are separate from the window picker.
         if (self.apps_mode or self.launcher.searchText().len != 0 or self.surface == null or self.surface.?.role == null) return false;
         const now = std.Io.Clock.awake.now(self.native.io).toMicroseconds();
@@ -412,7 +411,7 @@ const Overview = struct {
         return true;
     }
     fn hidden(data: ?*anyopaque) void {
-        const self = cast(Overview, data);
+        const self: *Overview = @ptrCast(@alignCast(data));
         self.transition.setShown(false, std.Io.Clock.awake.now(self.native.io).toMicroseconds());
         self.transition.finish();
         self.hideTooltip();
@@ -431,7 +430,7 @@ const Overview = struct {
         if (self.background) |background| background.hide();
     }
     fn searchChanged(data: ?*anyopaque) void {
-        cast(Overview, data).updateMode();
+        @as(*Overview, @ptrCast(@alignCast(data))).updateMode();
     }
     fn escape(self: *Overview) void {
         if (self.launcher.searchText().len != 0) self.launcher.setSearch("") catch {} else if (self.apps_mode) {
@@ -716,20 +715,20 @@ const Overview = struct {
     /// background only renders inside the overview paint and defers its flush,
     /// so its commit travels in the same write as the overview's commit.
     fn surfaceReady(data: ?*anyopaque, _: *wire.Surface) bool {
-        const self = cast(Overview, data);
+        const self: *Overview = @ptrCast(@alignCast(data));
         const background = self.background orelse return true;
         // A background that failed to show must not hold the overview back.
         return background.configured or background.role == null;
     }
     fn backgroundReady(data: ?*anyopaque, _: *wire.Surface) bool {
-        const self = cast(Overview, data);
+        const self: *Overview = @ptrCast(@alignCast(data));
         if (self.painting) return true;
         // Configure or a buffer release: repaint both surfaces together.
         self.redrawSelf();
         return false;
     }
     fn nextFrame(data: ?*anyopaque, surface: *wire.Surface, _: u32) bool {
-        const self = cast(Overview, data);
+        const self: *Overview = @ptrCast(@alignCast(data));
         if (self.launcher.visible_window and !self.transition.shown and self.progress == 0) {
             self.launcher.hide();
             return false;
@@ -739,7 +738,7 @@ const Overview = struct {
         return self.launcher.visible_window and (self.animating or surface.buffer_scale != renderScale(data, surface));
     }
     fn renderScale(data: ?*anyopaque, surface: *wire.Surface) u32 {
-        const self = cast(Overview, data);
+        const self: *Overview = @ptrCast(@alignCast(data));
         const now = std.Io.Clock.awake.now(self.native.io).toMicroseconds();
         // Fractional outputs otherwise render at the next integer scale (for
         // example 2x buffers on a 1.625x display). Keep motion inexpensive, then
@@ -750,12 +749,12 @@ const Overview = struct {
         return surface.output.scale;
     }
     fn outputAdded(data: ?*anyopaque, output: *wire.Output) void {
-        const self = cast(Overview, data);
+        const self: *Overview = @ptrCast(@alignCast(data));
         if (self.surface == null) self.surface = self.createSurface(output) catch null;
         if (self.gpu_previews and self.background == null) self.background = self.createBackground(output) catch null;
     }
     fn outputRemoved(data: ?*anyopaque, output: *wire.Output) void {
-        const self = cast(Overview, data);
+        const self: *Overview = @ptrCast(@alignCast(data));
         const surface = self.surface orelse return;
         if (surface.output != output) return;
         self.transition.setShown(false, std.Io.Clock.awake.now(self.native.io).toMicroseconds());
@@ -770,10 +769,10 @@ const Overview = struct {
         self.background = null;
     }
     fn closed(data: ?*anyopaque) void {
-        cast(Overview, data).launcher.hide();
+        @as(*Overview, @ptrCast(@alignCast(data))).launcher.hide();
     }
     fn redraw(data: ?*anyopaque) void {
-        cast(Overview, data).redrawSelf();
+        @as(*Overview, @ptrCast(@alignCast(data))).redrawSelf();
     }
     fn redrawSelf(self: *Overview) void {
         if (self.previewsPaused(std.Io.Clock.awake.now(self.native.io).toMicroseconds())) if (self.client) |client| {
@@ -802,7 +801,7 @@ const Overview = struct {
         return handled;
     }
     fn symbol(data: ?*anyopaque, _: *wire.Surface, value: u32, modifiers: u32, pressed: bool) bool {
-        const self = cast(Overview, data);
+        const self: *Overview = @ptrCast(@alignCast(data));
         if (!self.transition.shown) {
             if (!pressed and (value == keyboard.keys.Super_L or value == keyboard.keys.Super_R)) self.present();
             return true;
@@ -812,30 +811,30 @@ const Overview = struct {
         return if (pressed) self.key(&event) else self.keyRelease(&event);
     }
     fn inputText(data: ?*anyopaque, _: *wire.Surface, value: []const u8) void {
-        const self = cast(Overview, data);
+        const self: *Overview = @ptrCast(@alignCast(data));
         if (!self.transition.shown) return;
         self.focusPart(.search);
         self.launcher.text(value);
     }
     fn inputFocus(data: ?*anyopaque, _: *wire.Surface, focused: bool) void {
-        const self = cast(Overview, data);
+        const self: *Overview = @ptrCast(@alignCast(data));
         self.launcher.search_input.?.focus(focused and self.transition.shown and self.focus_part == .search);
     }
     fn surrounding(data: ?*anyopaque, _: *wire.Surface) ?@import("desktop-input.zig").TextState {
-        const self = cast(Overview, data);
+        const self: *Overview = @ptrCast(@alignCast(data));
         if (!self.transition.shown) return null;
         return apps.textState(&self.launcher, self.search);
     }
     fn preedit(data: ?*anyopaque, _: *wire.Surface, value: []const u8, cursor: i32) void {
-        const self = cast(Overview, data);
+        const self: *Overview = @ptrCast(@alignCast(data));
         if (self.transition.shown) self.launcher.search_input.?.preedit(value, cursor);
     }
     fn commit(data: ?*anyopaque, _: *wire.Surface, value: []const u8) void {
-        const self = cast(Overview, data);
+        const self: *Overview = @ptrCast(@alignCast(data));
         if (self.transition.shown) self.launcher.search_input.?.insert(value) catch {};
     }
     fn delete(data: ?*anyopaque, _: *wire.Surface, before: u32, after: u32) void {
-        const self = cast(Overview, data);
+        const self: *Overview = @ptrCast(@alignCast(data));
         if (self.transition.shown) self.launcher.search_input.?.deleteSurrounding(before, after);
     }
     fn partRegion(self: *Overview, part: Part) apps.Region {
@@ -856,7 +855,7 @@ const Overview = struct {
         return if (self.apps_mode or self.launcher.searchText().len != 0) .grid else .stage;
     }
     fn inputLeave(data: ?*anyopaque, _: *wire.Surface) void {
-        const self = cast(Overview, data);
+        const self: *Overview = @ptrCast(@alignCast(data));
         self.pointer_part = null;
         self.hover = null;
         self.close_hover = false;
@@ -867,7 +866,7 @@ const Overview = struct {
         self.redrawSelf();
     }
     fn inputMotion(data: ?*anyopaque, _: *wire.Surface, x: f64, y: f64) void {
-        const self = cast(Overview, data);
+        const self: *Overview = @ptrCast(@alignCast(data));
         if (!self.transition.shown) return;
         const current = if (self.pressed_part) |part| part else self.partAt(x, y);
         if (self.pointer_part != current) {
@@ -890,7 +889,7 @@ const Overview = struct {
         self.redrawSelf();
     }
     fn inputButton(data: ?*anyopaque, _: *wire.Surface, code: u32, down: bool, x: f64, y: f64) void {
-        const self = cast(Overview, data);
+        const self: *Overview = @ptrCast(@alignCast(data));
         if (!self.transition.shown) return;
         const current = self.pressed_part orelse self.partAt(x, y);
         if (down) self.pressed_part = current else self.pressed_part = null;
@@ -918,7 +917,7 @@ const Overview = struct {
         self.redrawSelf();
     }
     fn inputScroll(data: ?*anyopaque, _: *wire.Surface, _: u32, amount: f64) void {
-        const self = cast(Overview, data);
+        const self: *Overview = @ptrCast(@alignCast(data));
         if (!self.transition.shown) return;
         if (self.apps_mode or self.launcher.searchText().len != 0) apps.scroll(&self.launcher, amount) else if (@abs(amount) >= 1) self.stepWorkspace(if (amount > 0) 1 else -1);
     }
@@ -961,7 +960,7 @@ const Overview = struct {
         self.launcher.page = self.launcher.selected / self.launcher.geometry.capacity();
     }
     fn paint(data: ?*anyopaque, target: wire.Pixels) void {
-        const self = cast(Overview, data);
+        const self: *Overview = @ptrCast(@alignCast(data));
         self.painting = true;
         self.progress = self.transition.value(std.Io.Clock.awake.now(self.native.io).toMicroseconds());
         self.animating = self.progress != (if (self.transition.shown) @as(f64, 1) else 0);
@@ -997,7 +996,7 @@ const Overview = struct {
         if (status > 0) apps.paintRegionOpacity(self.allocator, target, scale, .{ .y = @floatFromInt(height -| (footer + status)), .width = width, .height = status }, .{ &self.launcher, apps.Part.message }, apps.paintPart, opacity);
     }
     fn paintBackground(data: ?*anyopaque, target: wire.Pixels) void {
-        const self = cast(Overview, data);
+        const self: *Overview = @ptrCast(@alignCast(data));
         self.painting_background = true;
         defer self.painting_background = false;
         const scale = self.background.?.buffer_scale;

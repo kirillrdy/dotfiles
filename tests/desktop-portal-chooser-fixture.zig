@@ -9,7 +9,6 @@ const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectStrings = std.testing.expectEqualStrings;
 var io: std.Io = undefined;
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 const Dict = dbus.Dict([]const u8, dbus.Value);
 fn pump() void {
     while (mainloop.iteration(io, false)) {}
@@ -54,7 +53,7 @@ const Done = struct {
     code: ?u32 = null,
     result: Dict = .{ .entries = &.{} },
     fn completed(data: ?*anyopaque, code: u32, result: Dict) void {
-        const self = cast(Done, data);
+        const self: *Done = @ptrCast(@alignCast(data));
         self.code = code;
         // Results are only borrowed for the call.
         const a = self.allocator;

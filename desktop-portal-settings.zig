@@ -12,8 +12,6 @@ const schemas = [_][:0]const u8{
 };
 const appearance = "org.freedesktop.appearance";
 const fontconfig = "org.gnome.fontconfig";
-fn eq(a: []const u8, b: []const u8) bool { return std.mem.eql(u8, a, b); }
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 const Bundle = struct {
     service: *Service,
     name: [:0]const u8,
@@ -78,13 +76,13 @@ pub const Service = struct {
         self.connection.emit("/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "SettingChanged", .{ namespace, key, value }) catch {};
     }
     fn changed(data: ?*anyopaque, key: []const u8) void {
-        const bundle = cast(Bundle, data);
+        const bundle: *Bundle = @ptrCast(@alignCast(data));
         bundle.service.emit(bundle.name, key);
-        if (eq(bundle.name, "org.gnome.desktop.interface") and eq(key, "color-scheme")) bundle.service.emit(appearance, "color-scheme");
-        if (eq(bundle.name, "org.gnome.desktop.a11y.interface") and eq(key, "high-contrast")) bundle.service.emit(appearance, "contrast");
+        if (std.mem.eql(u8, bundle.name, "org.gnome.desktop.interface") and std.mem.eql(u8, key, "color-scheme")) bundle.service.emit(appearance, "color-scheme");
+        if (std.mem.eql(u8, bundle.name, "org.gnome.desktop.a11y.interface") and std.mem.eql(u8, key, "high-contrast")) bundle.service.emit(appearance, "contrast");
     }
     fn fontsChanged(data: ?*anyopaque) void {
-        const self = cast(Service, data);
+        const self: *Service = @ptrCast(@alignCast(data));
         if (self.timer == 0) self.timer = mainloop.timeout(self.io, 100, self, fontsSettled);
     }
     fn fontsSettled(self: *Service) bool {
@@ -95,25 +93,25 @@ pub const Service = struct {
     }
     /// A setting's value, allocated from `arena`; null for unknown settings.
     pub fn read(self: *Service, arena: std.mem.Allocator, namespace: []const u8, key: []const u8) !?dbus.Value {
-        if (eq(namespace, fontconfig)) return if (eq(key, "serial")) .{ .int32 = self.serial } else null;
-        if (eq(namespace, appearance)) {
-            if (eq(key, "color-scheme")) {
-                for (self.bundles.items) |bundle| if (eq(bundle.name, "org.gnome.desktop.interface") and bundle.settings.hasKey("color-scheme")) return .{ .uint32 = @intCast(bundle.settings.enumeration("color-scheme")) };
+        if (std.mem.eql(u8, namespace, fontconfig)) return if (std.mem.eql(u8, key, "serial")) .{ .int32 = self.serial } else null;
+        if (std.mem.eql(u8, namespace, appearance)) {
+            if (std.mem.eql(u8, key, "color-scheme")) {
+                for (self.bundles.items) |bundle| if (std.mem.eql(u8, bundle.name, "org.gnome.desktop.interface") and bundle.settings.hasKey("color-scheme")) return .{ .uint32 = @intCast(bundle.settings.enumeration("color-scheme")) };
                 return .{ .uint32 = 0 };
             }
-            if (eq(key, "contrast")) {
-                for (self.bundles.items) |bundle| if (eq(bundle.name, "org.gnome.desktop.a11y.interface") and bundle.settings.hasKey("high-contrast")) return .{ .uint32 = @intFromBool(bundle.settings.boolean("high-contrast")) };
+            if (std.mem.eql(u8, key, "contrast")) {
+                for (self.bundles.items) |bundle| if (std.mem.eql(u8, bundle.name, "org.gnome.desktop.a11y.interface") and bundle.settings.hasKey("high-contrast")) return .{ .uint32 = @intFromBool(bundle.settings.boolean("high-contrast")) };
                 return .{ .uint32 = 0 };
             }
             return null;
         }
-        for (self.bundles.items) |bundle| if (eq(bundle.name, namespace)) return bundle.settings.get(arena, key);
+        for (self.bundles.items) |bundle| if (std.mem.eql(u8, bundle.name, namespace)) return bundle.settings.get(arena, key);
         return null;
     }
     fn matches(namespace: []const u8, patterns: []const []const u8) bool {
         if (patterns.len == 0) return true;
         for (patterns) |pattern| {
-            if (pattern.len == 0 or eq(pattern, namespace)) return true;
+            if (pattern.len == 0 or std.mem.eql(u8, pattern, namespace)) return true;
             if (std.mem.endsWith(u8, pattern, "*") and std.mem.startsWith(u8, namespace, pattern[0 .. pattern.len - 1])) return true;
         }
         return false;
@@ -148,7 +146,7 @@ pub const Service = struct {
         const connection = self.connection;
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
-        if (eq(method, "ReadAll")) {
+        if (std.mem.eql(u8, method, "ReadAll")) {
             const patterns = (try message.read(struct { []const []const u8 }))[0];
             return connection.reply(message, .{try self.readAll(arena.allocator(), patterns)});
         }
@@ -156,7 +154,7 @@ pub const Service = struct {
         const key = args[1];
         const value = try self.read(arena.allocator(), args[0], key) orelse return connection.replyError(message, "org.freedesktop.portal.Error.NotFound", "Requested setting not found");
         // The deprecated Read wraps the value in a second variant.
-        if (eq(method, "Read")) return connection.reply(message, .{dbus.Value{ .variant = &value }});
+        if (std.mem.eql(u8, method, "Read")) return connection.reply(message, .{dbus.Value{ .variant = &value }});
         try connection.reply(message, .{value});
     }
 };

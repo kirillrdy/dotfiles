@@ -3,7 +3,6 @@ const std = @import("std");
 const desktop = @import("desktop");
 const mainloop = @import("desktop").mainloop;
 const wire = desktop.window.wire;
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 
 const State = struct {
     io: std.Io,
@@ -14,14 +13,14 @@ const State = struct {
 
     fn output(_: ?*anyopaque, _: *wire.Output) void {}
     fn paint(ptr: ?*anyopaque, pixels: wire.Pixels) void {
-        const self = cast(State, ptr);
+        const self: *State = @ptrCast(@alignCast(ptr));
         @memset(pixels.pixels, 0xff245b98 +% self.frame);
     }
     fn close(ptr: ?*anyopaque) void {
-        cast(State, ptr).closed = true;
+        @as(*State, @ptrCast(@alignCast(ptr))).closed = true;
     }
     fn focus(ptr: ?*anyopaque, _: *wire.Surface, active: bool) void {
-        const self = cast(State, ptr);
+        const self: *State = @ptrCast(@alignCast(ptr));
         if (active) @import("fixture-util.zig").printOut(self.io, "{d} {s}\n", .{ std.Io.Clock.awake.now(self.io).toMicroseconds(), self.title });
     }
     fn animate(self: *State) bool {

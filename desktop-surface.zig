@@ -7,7 +7,6 @@ const wl = @import("wayland-client");
 const wire = @import("wayland-wire");
 const input = @import("desktop-input.zig");
 const raster = @import("desktop-raster.zig");
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 
 pub const top = 1;
 pub const bottom = 2;
@@ -758,18 +757,18 @@ test "integration: frame callbacks coalesce redraws, finish animation and cancel
         sizes: u8 = 0,
         fn output(_: ?*anyopaque, _: *Output) void {}
         fn paint(data: ?*anyopaque, pixels: Pixels) void {
-            const self = cast(@This(), data);
+            const self: *@This() = @ptrCast(@alignCast(data));
             self.paints += 1;
             self.sizes |= if (pixels.width == 32) @as(u8, 1) else if (pixels.width == 64) @as(u8, 2) else 0;
             @memset(pixels.pixels, 0xff245b98);
         }
         fn next(data: ?*anyopaque, _: *Surface, _: u32) bool {
-            const self = cast(@This(), data);
+            const self: *@This() = @ptrCast(@alignCast(data));
             self.frames += 1;
             return self.frames < 4;
         }
         fn scale(data: ?*anyopaque, _: *Surface) u32 {
-            return if (cast(@This(), data).frames < 2) 1 else 2;
+            return if (@as(*@This(), @ptrCast(@alignCast(data))).frames < 2) 1 else 2;
         }
     };
     var state: State = .{};

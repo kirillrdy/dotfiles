@@ -5,7 +5,6 @@ const portal_options = @import("desktop-portal-options.zig");
 const paths = @import("desktop-paths.zig");
 const fdo = "org.freedesktop.Notifications";
 const object_path = "/org/freedesktop/Notifications";
-fn eq(a: []const u8, b: []const u8) bool { return std.mem.eql(u8, a, b); }
 const Dict = portal_options.Dict;
 const lookupValue = portal_options.lookupValue;
 /// An owned copy of a notification's `a{sv}` contents.
@@ -107,7 +106,7 @@ pub const Service = struct {
     pub fn add(self: *Service, owner: [:0]const u8, app: [:0]const u8, key: [:0]const u8, contents: Dict) !void {
         if (key.len > 512) return error.InvalidNotificationId;
         var record: ?*Notice = null;
-        for (self.notices.items) |notice| if (eq(notice.owner, owner) and eq(notice.key, key)) {
+        for (self.notices.items) |notice| if (std.mem.eql(u8, notice.owner, owner) and std.mem.eql(u8, notice.key, key)) {
             record = notice;
             break;
         };
@@ -133,7 +132,7 @@ pub const Service = struct {
         try self.sendNext(notice);
     }
     pub fn remove(self: *Service, owner: []const u8, key: []const u8) void {
-        for (self.notices.items) |notice| if (eq(notice.owner, owner) and eq(notice.key, key)) {
+        for (self.notices.items) |notice| if (std.mem.eql(u8, notice.owner, owner) and std.mem.eql(u8, notice.key, key)) {
             notice.removed = true;
             if (notice.next) |old| old.destroy();
             notice.next = null;
@@ -148,21 +147,21 @@ pub const Service = struct {
         const value = contents.get("icon", "(sv)") orelse return "";
         const kind = value.structure[0].string;
         const data = value.structure[1].variant.*;
-        if (eq(kind, "themed")) {
+        if (std.mem.eql(u8, kind, "themed")) {
             const names = switch (data) {
-                .array => |array| if (eq(array.element, "s")) array.items else return "",
+                .array => |array| if (std.mem.eql(u8, array.element, "s")) array.items else return "",
                 else => return "",
             };
             return if (names.len > 0) arena.dupe(u8, names[0].string) else "";
         }
-        if (eq(kind, "file")) {
+        if (std.mem.eql(u8, kind, "file")) {
             const uri = switch (data) {
                 .string => |text| text,
                 else => return "",
             };
             return paths.pathFromUri(arena, uri) orelse "";
         }
-        if (eq(kind, "bytes")) {
+        if (std.mem.eql(u8, kind, "bytes")) {
             const encoded = switch (data) {
                 .bytes => |bytes| bytes,
                 else => return "",
@@ -185,7 +184,7 @@ pub const Service = struct {
         const temporary = arena.allocator();
         const contents = notice.next.?;
         const level = string(contents.get("priority", "s"));
-        const urgency: u8 = if (eq(level, "urgent") or eq(level, "high")) 2 else if (eq(level, "low")) 0 else 1;
+        const urgency: u8 = if (std.mem.eql(u8, level, "urgent") or std.mem.eql(u8, level, "high")) 2 else if (std.mem.eql(u8, level, "low")) 0 else 1;
         var hints: std.ArrayList(Hints.Entry) = .empty;
         try hints.append(temporary, .{ .key = "urgency", .value = .{ .byte = urgency } });
         try hints.append(temporary, .{ .key = "desktop-entry", .value = .{ .string = notice.app } });
@@ -272,9 +271,9 @@ pub const Service = struct {
             const current = notice.current.?;
             var action: ?dbus.Value = null;
             var target: ?dbus.Value = null;
-            if (eq(action_key, "default")) {
+            if (std.mem.eql(u8, action_key, "default")) {
                 action = current.get("default-action", "s");
-                for (current.dict.entries) |entry| if (eq(entry.key, "default-action-target")) {
+                for (current.dict.entries) |entry| if (std.mem.eql(u8, entry.key, "default-action-target")) {
                     target = entry.value;
                 };
             } else if (std.mem.startsWith(u8, action_key, "button")) {
@@ -283,7 +282,7 @@ pub const Service = struct {
                 if (index >= @min(buttons.len, 16)) return;
                 const button = buttons[index];
                 action = lookupValue(button, "action", "s") orelse return;
-                for (button.array.items) |item| if (eq(item.dict_entry[0].string, "target")) {
+                for (button.array.items) |item| if (std.mem.eql(u8, item.dict_entry[0].string, "target")) {
                     target = item.dict_entry[1].variant.*;
                 };
             } else return;

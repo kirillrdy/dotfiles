@@ -5,9 +5,6 @@ const askpass = @import("desktop").askpass;
 const keyboard = @import("desktop").keyboard;
 const mainloop = @import("desktop").mainloop;
 const assert = std.debug.assert;
-fn cast(comptime T: type, ptr: anytype) *T {
-    return @ptrCast(@alignCast(ptr));
-}
 const pump = @import("fixture-util.zig").pump;
 fn checkEditing(init: std.process.Init) !void {
     const dialog = try askpass.Dialog.create(init.gpa, init.io, .password, "Synthetic clipboard and editing checks");
@@ -29,7 +26,7 @@ fn checkEditing(init: std.process.Init) !void {
         done: bool = false,
         matches: bool = false,
         fn received(data: ?*anyopaque, value: ?[]const u8) void {
-            const self = cast(@This(), data);
+            const self: *@This() = @ptrCast(@alignCast(data));
             self.done = true;
             self.matches = value != null and std.mem.eql(u8, value.?, "clipboard-guard");
         }

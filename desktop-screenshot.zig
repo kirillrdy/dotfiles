@@ -11,10 +11,6 @@ pub const png = @import("desktop-png.zig");
 const raster = @import("desktop-raster.zig");
 const fonts = @import("desktop-text.zig");
 
-fn cast(comptime T: type, ptr: anytype) *T {
-    return @ptrCast(@alignCast(ptr));
-}
-
 pub const Rect = struct {
     x: i32 = 0,
     y: i32 = 0,
@@ -398,7 +394,7 @@ pub const SelectionOverlay = struct {
             self.owner.allocator.destroy(self);
         }
         fn paint(data: ?*anyopaque, buffer: native.Pixels) void {
-            const self = cast(Layer, data);
+            const self: *Layer = @ptrCast(@alignCast(data));
             self.owner.draw(self, buffer);
         }
         fn updateLabel(self: *Layer, rect: Rect) void {
@@ -417,7 +413,7 @@ pub const SelectionOverlay = struct {
             self.label_scale = scale;
         }
         fn motion(data: ?*anyopaque, _: *native.Surface, x: f64, y: f64) void {
-            const self = cast(Layer, data);
+            const self: *Layer = @ptrCast(@alignCast(data));
             if (self.owner.done or !self.owner.dragging or self.owner.active != self) return;
             self.owner.current_x = x;
             self.owner.current_y = y;
@@ -425,7 +421,7 @@ pub const SelectionOverlay = struct {
         }
         fn button(data: ?*anyopaque, _: *native.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
             if (code != 272) return; // BTN_LEFT, independent of keyboard layout.
-            const self = cast(Layer, data);
+            const self: *Layer = @ptrCast(@alignCast(data));
             const owner = self.owner;
             if (owner.done) return;
             if (pressed) {
@@ -453,7 +449,7 @@ pub const SelectionOverlay = struct {
         }
         fn key(data: ?*anyopaque, _: *native.Surface, code: u32, pressed: bool) void {
             if (code != 1 or !pressed) return; // KEY_ESC.
-            const owner = cast(Layer, data).owner;
+            const owner = @as(*Layer, @ptrCast(@alignCast(data))).owner;
             if (owner.done) return;
             owner.dragging = false;
             owner.selected = null;
@@ -500,7 +496,7 @@ pub const SelectionOverlay = struct {
         return false;
     }
     fn added(data: ?*anyopaque, output: *native.Output) void {
-        const self = cast(SelectionOverlay, data);
+        const self: *SelectionOverlay = @ptrCast(@alignCast(data));
         if (self.done) return;
         if (self.requested) |name| if (!std.mem.eql(u8, name, std.mem.sliceTo(&output.label, 0))) return;
         const layer = Layer.create(self, output) catch |err| {
@@ -511,7 +507,7 @@ pub const SelectionOverlay = struct {
         self.layers.append(self.allocator, layer) catch @panic("out of memory");
     }
     fn removed(data: ?*anyopaque, output: *native.Output) void {
-        const self = cast(SelectionOverlay, data);
+        const self: *SelectionOverlay = @ptrCast(@alignCast(data));
         for (self.layers.items, 0..) |layer, i| if (layer.surface.output == output) {
             if (self.active == layer) {
                 self.active = null;

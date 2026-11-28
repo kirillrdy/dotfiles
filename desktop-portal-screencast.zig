@@ -7,7 +7,6 @@ const spa = @import("desktop-spa.zig");
 const Pod = @import("desktop-audio-pod.zig");
 const pipewire = @import("desktop-pipewire-node.zig");
 const Capture = @import("desktop-portal-capture.zig").Capture;
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 const Image = @import("desktop-image.zig").Image;
 pub const Stream = struct {
     allocator: std.mem.Allocator,
@@ -46,7 +45,7 @@ pub const Stream = struct {
         self.allocator.destroy(self);
     }
     fn captured(data: ?*anyopaque, image: ?Image) void {
-        const self = cast(Stream, data);
+        const self: *Stream = @ptrCast(@alignCast(data));
         const value = image orelse {
             self.failed = true;
             return;

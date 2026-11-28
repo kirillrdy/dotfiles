@@ -4,7 +4,6 @@ const keyboard = @import("desktop-keyboard.zig");
 const wire = @import("desktop-surface.zig");
 const popup = @import("desktop-popup.zig");
 pub const native = @import("desktop-date-menu-view.zig");
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 pub const Callbacks = struct {
     context: ?*anyopaque,
     clear: *const fn (?*anyopaque) void,
@@ -65,10 +64,10 @@ pub const Controls = struct {
         self.popup.requestHide();
     }
     fn dismiss(ptr: ?*anyopaque) void {
-        cast(Controls, ptr).hide();
+        @as(*Controls, @ptrCast(@alignCast(ptr))).hide();
     }
     fn resized(ptr: ?*anyopaque) void {
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         self.popup.place(self.view.width, self.view.height);
         self.redraw();
     }
@@ -133,7 +132,7 @@ pub const Controls = struct {
         return true;
     }
     fn draw(ptr: ?*anyopaque, target: wire.Pixels) void {
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         self.paint(target) catch |err| self.failed(err);
     }
     fn paint(self: *Controls, target: wire.Pixels) !void {
@@ -148,7 +147,7 @@ pub const Controls = struct {
     }
     fn button(ptr: ?*anyopaque, _: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
         if (code != 272) return;
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         if (!self.popup.visible or self.popup.close_idle != 0) return;
         if (pressed and !self.popup.contains(x, y)) {
             self.requestHide();
@@ -181,7 +180,7 @@ pub const Controls = struct {
         self.redraw();
     }
     fn motion(ptr: ?*anyopaque, _: *wire.Surface, x: f64, y: f64) void {
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         if (!self.popup.visible or self.popup.close_idle != 0) return;
         self.point(x, y);
         const previous = self.view.hover;
@@ -191,15 +190,15 @@ pub const Controls = struct {
         if (!std.meta.eql(previous, self.view.hover) or self.view.scroll != previous_scroll) self.redraw();
     }
     fn leave(ptr: ?*anyopaque, _: *wire.Surface) void {
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         self.view.hover = .none;
         self.redraw();
     }
     fn key(ptr: ?*anyopaque, _: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
-        return !pressed or cast(Controls, ptr).handleKey(symbol, modifiers);
+        return !pressed or @as(*Controls, @ptrCast(@alignCast(ptr))).handleKey(symbol, modifiers);
     }
     fn scroll(ptr: ?*anyopaque, _: *wire.Surface, axis: u32, amount: f64) void {
-        const self = cast(Controls, ptr);
+        const self: *Controls = @ptrCast(@alignCast(ptr));
         if (!self.popup.visible or self.popup.close_idle != 0 or axis != 0 or !self.view.historyRect().contains(self.pointer_x, self.pointer_y)) return;
         self.view.scrollBy(amount * 4);
         self.redraw();

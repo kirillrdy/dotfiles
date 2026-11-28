@@ -4,7 +4,6 @@ const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
 const audio = @import("desktop-audio.zig");
 pub const native = @import("desktop-sound-view.zig");
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 const host = @import("desktop-window.zig");
 const wire = host.wire;
 const Tooltip = @import("desktop-panel-view.zig").Tooltip;
@@ -75,7 +74,7 @@ pub const Sound = struct {
         self.view.message_mask = null;
     }
     fn changed(ptr: ?*anyopaque, _: *audio.Service) void {
-        const self = cast(Sound, ptr);
+        const self: *Sound = @ptrCast(@alignCast(ptr));
         if (!self.closed) self.refresh() catch self.renderFailure();
     }
     fn renderFailure(self: *Sound) void {
@@ -227,7 +226,7 @@ pub const Sound = struct {
         service.apply(target, change, self.cancel, &done, self);
     }
     fn done(ptr: ?*anyopaque, result: audio.Result) void {
-        const self = cast(Sound, ptr);
+        const self: *Sound = @ptrCast(@alignCast(ptr));
         self.operations -= 1;
         if (self.closed) return;
         switch (result) {
@@ -302,7 +301,7 @@ pub const Sound = struct {
         self.window.redraw();
     }
     pub fn button(ptr: ?*anyopaque, _: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
-        if (code == 272) cast(Sound, ptr).pointerButton(pressed, x, y);
+        if (code == 272) @as(*Sound, @ptrCast(@alignCast(ptr))).pointerButton(pressed, x, y);
     }
     fn showTooltip(self: *Sound) bool {
         self.tooltip.show();
@@ -310,7 +309,7 @@ pub const Sound = struct {
         return false;
     }
     pub fn motion(ptr: ?*anyopaque, _: *wire.Surface, x: f64, y: f64) void {
-        const self = cast(Sound, ptr);
+        const self: *Sound = @ptrCast(@alignCast(ptr));
         if (self.closed or self.window.closing) return;
         self.view.hover = self.view.hit(x, y);
         var value_buffer: [32]u8 = undefined;
@@ -332,13 +331,13 @@ pub const Sound = struct {
         self.window.redraw();
     }
     pub fn leave(ptr: ?*anyopaque, _: *wire.Surface) void {
-        const self = cast(Sound, ptr);
+        const self: *Sound = @ptrCast(@alignCast(ptr));
         self.view.hover = null;
         self.tooltip.hide(self.window.io);
         self.window.redraw();
     }
     pub fn focusChanged(ptr: ?*anyopaque, _: *wire.Surface, focused: bool) void {
-        const self = cast(Sound, ptr);
+        const self: *Sound = @ptrCast(@alignCast(ptr));
         if (!focused) {
             self.view.pressed = null;
             self.view.keyboard_focus = false;
@@ -347,7 +346,7 @@ pub const Sound = struct {
         }
     }
     pub fn key(ptr: ?*anyopaque, _: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
-        return !pressed or cast(Sound, ptr).handleKey(symbol, modifiers);
+        return !pressed or @as(*Sound, @ptrCast(@alignCast(ptr))).handleKey(symbol, modifiers);
     }
     pub fn handleKey(self: *Sound, symbol: u32, modifiers: keyboard.Modifiers) bool {
         if (self.closed or self.window.closing) return false;
@@ -395,7 +394,7 @@ pub const Sound = struct {
         return true;
     }
     pub fn scrolled(ptr: ?*anyopaque, _: *wire.Surface, axis: u32, amount: f64) void {
-        const self = cast(Sound, ptr);
+        const self: *Sound = @ptrCast(@alignCast(ptr));
         if (self.closed or self.window.closing or axis != 0) return;
         self.tooltip.hide(self.window.io);
         const delta = amount * 4;

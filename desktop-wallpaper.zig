@@ -5,7 +5,6 @@ const std = @import("std");
 const decode = @import("desktop-decode.zig");
 const Image = decode.Image;
 
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 
 fn paint(target: native.Pixels, image: Image) void {
     raster.cover(target, image.view()) catch |err| std.log.err("wallpaper render: {s}", .{@errorName(err)});
@@ -29,7 +28,7 @@ const Background = struct {
         return self;
     }
     fn draw(data: ?*anyopaque, target: native.Pixels) void {
-        paint(target, cast(Background, data).image);
+        paint(target, @as(*Background, @ptrCast(@alignCast(data))).image);
     }
     fn destroy(self: *Background) void {
         const allocator = self.surface.client.allocator;
@@ -44,7 +43,7 @@ const App = struct {
     backgrounds: std.ArrayList(*Background) = .empty,
 
     fn add(data: ?*anyopaque, output: *native.Output) void {
-        const self = cast(App, data);
+        const self: *App = @ptrCast(@alignCast(data));
         const background = Background.create(output, self.image) catch |err| {
             std.log.err("wallpaper: {s}", .{@errorName(err)});
             return;
@@ -52,7 +51,7 @@ const App = struct {
         self.backgrounds.append(self.allocator, background) catch @panic("out of memory");
     }
     fn remove(data: ?*anyopaque, output: *native.Output) void {
-        const self = cast(App, data);
+        const self: *App = @ptrCast(@alignCast(data));
         for (self.backgrounds.items, 0..) |background, i| if (background.surface.output == output) {
             _ = self.backgrounds.orderedRemove(i);
             background.destroy();

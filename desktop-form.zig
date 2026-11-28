@@ -7,7 +7,6 @@ const text = @import("desktop-text.zig");
 const input = @import("desktop-password-entry.zig");
 pub const host = @import("desktop-window.zig");
 const wire = host.wire;
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 pub const Rect = raster.Rect;
 pub const Kind = enum { heading, label, entry, toggle, button, choice };
 pub const Option = struct { id: [:0]const u8, label: [:0]const u8 };
@@ -272,7 +271,7 @@ pub const Form = struct {
         return field.selected != null;
     }
     fn entryChanged(ptr: ?*anyopaque) void {
-        const field = cast(Item, ptr);
+        const field: *Item = @ptrCast(@alignCast(ptr));
         const self = field.owner;
         if (self.closed) return;
         self.redraw();
@@ -492,13 +491,13 @@ pub const Form = struct {
         return false;
     }
     fn destroyed(ptr: ?*anyopaque) void {
-        const self = cast(Form, ptr);
+        const self: *Form = @ptrCast(@alignCast(ptr));
         self.closed = true;
         self.updateFocus();
         if (self.close_callback) |callback| callback(self.context);
     }
     fn closeRequested(ptr: ?*anyopaque) void {
-        cast(Form, ptr).close();
+        @as(*Form, @ptrCast(@alignCast(ptr))).close();
     }
     fn focusedEntry(self: *Form) ?*input.Entry {
         const id = self.focus orelse return null;
@@ -509,7 +508,7 @@ pub const Form = struct {
         for (surface.client.seats.items) |seat| if (seat.text_input) |im| if (im.surface == surface) im.update();
     }
     fn key(ptr: ?*anyopaque, _: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
-        const self = cast(Form, ptr);
+        const self: *Form = @ptrCast(@alignCast(ptr));
         self.input_modifiers = modifiers;
         if (!pressed or self.closed or self.window.blocked()) return true;
         self.dispatching = true;
@@ -528,26 +527,26 @@ pub const Form = struct {
         return false;
     }
     fn commit(ptr: ?*anyopaque, _: *wire.Surface, value: []const u8) void {
-        const self = cast(Form, ptr);
+        const self: *Form = @ptrCast(@alignCast(ptr));
         if (!self.window.blocked()) if (self.focusedEntry()) |entry| entry.insert(value) catch {};
     }
     fn preedit(ptr: ?*anyopaque, _: *wire.Surface, value: []const u8, _: i32) void {
-        const self = cast(Form, ptr);
+        const self: *Form = @ptrCast(@alignCast(ptr));
         if (self.focusedEntry()) |entry| entry.setPreedit(value);
     }
     fn surrounding(ptr: ?*anyopaque, _: *wire.Surface) ?@import("desktop-input.zig").TextState {
-        const self = cast(Form, ptr);
+        const self: *Form = @ptrCast(@alignCast(ptr));
         if (self.window.blocked()) return null;
         const entry = self.focusedEntry() orelse return null;
         const rect = entry.location;
         return .{ .text = if (entry.public_text) entry.buffer.valueZ() else "", .cursor = if (entry.public_text) @intCast(entry.buffer.cursor) else 0, .anchor = if (entry.public_text) @intCast(entry.buffer.anchor) else 0, .rect = .{ .x = rect.x, .y = rect.y - @as(i32, @intFromFloat(self.offset)), .width = rect.width, .height = rect.height }, .private = !entry.public_text };
     }
     fn deleteSurrounding(ptr: ?*anyopaque, _: *wire.Surface, before: u32, after: u32) void {
-        const self = cast(Form, ptr);
+        const self: *Form = @ptrCast(@alignCast(ptr));
         if (self.focusedEntry()) |entry| entry.deleteSurrounding(before, after);
     }
     fn focusChanged(ptr: ?*anyopaque, _: *wire.Surface, focused: bool) void {
-        const self = cast(Form, ptr);
+        const self: *Form = @ptrCast(@alignCast(ptr));
         self.keyboard_focused = focused;
         self.pressed = null;
         self.updateFocus();
@@ -615,7 +614,7 @@ pub const Form = struct {
     // A button action may destroy its form or enter a nested dialog loop.
     fn button(ptr: ?*anyopaque, surface: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
         if (code != 0x110) return;
-        const self = cast(Form, ptr);
+        const self: *Form = @ptrCast(@alignCast(ptr));
         self.dispatching = true;
         defer self.dispatching = false;
         for (surface.client.seats.items) |seat| if (seat.pointer_focus == surface) {
@@ -625,20 +624,20 @@ pub const Form = struct {
         self.pointerButton(pressed, x, y);
     }
     fn motion(ptr: ?*anyopaque, _: *wire.Surface, x: f64, y: f64) void {
-        const self = cast(Form, ptr);
+        const self: *Form = @ptrCast(@alignCast(ptr));
         const pos = self.coordinates(y);
         self.hover = self.hitSurface(x, pos.y, pos.footer);
         if (self.focusedEntry()) |entry| if (entry.dragging) entry.point(x, true);
         self.redraw();
     }
     fn leave(ptr: ?*anyopaque, _: *wire.Surface) void {
-        const self = cast(Form, ptr);
+        const self: *Form = @ptrCast(@alignCast(ptr));
         self.hover = null;
         if (self.focusedEntry()) |entry| entry.dragging = false;
         self.redraw();
     }
     fn scrollEvent(ptr: ?*anyopaque, _: *wire.Surface, axis: u32, delta: f64) void {
-        const self = cast(Form, ptr);
+        const self: *Form = @ptrCast(@alignCast(ptr));
         if (axis != 0) return;
         if (self.scrolled) |callback| callback(self.context, delta * 3) else {
             self.offset += delta * 3;
@@ -647,7 +646,7 @@ pub const Form = struct {
         }
     }
     fn draw(ptr: ?*anyopaque, target: wire.Pixels) void {
-        const self = cast(Form, ptr);
+        const self: *Form = @ptrCast(@alignCast(ptr));
         self.paintWindow(target) catch self.close();
     }
     fn resizeImage(a: std.mem.Allocator, storage: *[]u32, width: u32, height: u32) !raster.Buffer {
@@ -771,10 +770,10 @@ test "integration: native forms preserve selections, isolate passwords and navig
         edits: usize = 0,
         actions: usize = 0,
         fn changed(ptr: ?*anyopaque, _: usize) void {
-            cast(@This(), ptr).edits += 1;
+            @as(*@This(), @ptrCast(@alignCast(ptr))).edits += 1;
         }
         fn action(ptr: ?*anyopaque, _: usize) void {
-            cast(@This(), ptr).actions += 1;
+            @as(*@This(), @ptrCast(@alignCast(ptr))).actions += 1;
         }
     };
     var callbacks: Callbacks = .{};
@@ -870,7 +869,7 @@ test "integration: native form children share their parent connection and close 
         fn action(_: ?*anyopaque, _: usize) void {}
         fn changed(_: ?*anyopaque, _: usize) void {}
         fn closed(ptr: ?*anyopaque) void {
-            cast(@This(), ptr).closes += 1;
+            @as(*@This(), @ptrCast(@alignCast(ptr))).closes += 1;
         }
     };
     var owner: Owner = .{};

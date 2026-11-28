@@ -24,12 +24,6 @@ fn iface(kind: Kind) []const u8 {
         .login => "org.dotfiles.Desktop.Secrets",
     };
 }
-fn eq(a: []const u8, b: []const u8) bool {
-    return std.mem.eql(u8, a, b);
-}
-fn cast(comptime T: type, ptr: anytype) *T {
-    return @ptrCast(@alignCast(ptr));
-}
 fn now(io: std.Io) u64 {
     return @intCast(@divTrunc(std.Io.Clock.real.now(io).toMicroseconds(), 1000000));
 }
@@ -67,7 +61,7 @@ fn read(message: *const dbus.Message, comptime T: type) !T {
     return message.read(T) catch error.InvalidArgs;
 }
 fn lookup(properties: Properties, key: []const u8) ?dbus.Value {
-    for (properties.entries) |entry| if (eq(entry.key, key)) return entry.value;
+    for (properties.entries) |entry| if (std.mem.eql(u8, entry.key, key)) return entry.value;
     return null;
 }
 /// An `a{ss}` property value as attributes.
@@ -76,7 +70,7 @@ fn attributeValue(allocator: std.mem.Allocator, value: dbus.Value) ![]const Attr
         .array => |array| array,
         else => return error.InvalidArgs,
     };
-    if (!eq(array.element, "{ss}")) return error.InvalidArgs;
+    if (!std.mem.eql(u8, array.element, "{ss}")) return error.InvalidArgs;
     if (array.items.len > 256) return error.LimitsExceeded;
     const entries = try allocator.alloc(Attribute, array.items.len);
     for (entries, array.items) |*entry, item| entry.* = .{ .key = item.dict_entry[0].string, .value = item.dict_entry[1].string };
@@ -88,7 +82,7 @@ fn validateAttributes(entries: []const Attribute) !void {
     for (entries, 0..) |entry, i| {
         if (entry.key.len > 4096 or entry.value.len > 16384) return error.LimitsExceeded;
         for (entries[0..i]) |old| {
-            if (eq(old.key, entry.key)) return error.InvalidArgs;
+            if (std.mem.eql(u8, old.key, entry.key)) return error.InvalidArgs;
         }
     }
 }
@@ -122,7 +116,7 @@ const Server = struct {
     logind: ?[]const u8 = null,
     fn object(self: *Server, path: []const u8, kind: Kind) ?*Object {
         for (self.objects.items) |o| {
-            if (o.kind == kind and eq(o.path, path)) return o;
+            if (o.kind == kind and std.mem.eql(u8, o.path, path)) return o;
         }
         return null;
     }
@@ -185,14 +179,14 @@ const Server = struct {
             if (missing or (o.kind == .collection and std.mem.startsWith(u8, o.path, root ++ "/aliases/") and self.aliasId(o.path[(root ++ "/aliases/").len..]) != o.id)) self.remove(o) else i += 1;
         }
         for (self.vault.index().collections) |col| {
-            if (eq(self.objectPath(.collection, col.id), "/")) {
+            if (std.mem.eql(u8, self.objectPath(.collection, col.id), "/")) {
                 const path = try std.fmt.allocPrint(self.allocator, root ++ "/collection/c{d}", .{col.id});
                 defer self.allocator.free(path);
                 _ = try self.register(.collection, col.id, path, "");
             }
         }
         for (self.vault.index().items) |item| {
-            if (eq(self.objectPath(.item, item.id), "/")) {
+            if (std.mem.eql(u8, self.objectPath(.item, item.id), "/")) {
                 const path = try std.fmt.allocPrint(self.allocator, "{s}/i{d}", .{ self.objectPath(.collection, item.collection), item.id });
                 defer self.allocator.free(path);
                 _ = try self.register(.item, item.id, path, "");
@@ -239,7 +233,7 @@ const Server = struct {
     }
     fn aliasId(self: *Server, alias: []const u8) u64 {
         for (self.vault.index().aliases) |v| {
-            if (eq(v.name, alias)) return v.collection;
+            if (std.mem.eql(u8, v.name, alias)) return v.collection;
         }
         return 0;
     }
@@ -250,7 +244,7 @@ const Server = struct {
         }
         var out: std.ArrayList(Alias) = .empty;
         for (index.aliases) |v| {
-            if (!eq(v.name, alias)) try out.append(allocator, v);
+            if (!std.mem.eql(u8, v.name, alias)) try out.append(allocator, v);
         }
         if (id != 0) try out.append(allocator, .{ .name = alias, .collection = id });
         index.aliases = try out.toOwnedSlice(allocator);
@@ -272,7 +266,7 @@ const Server = struct {
     }
     fn session(self: *Server, path: []const u8, owner: []const u8) !*Object {
         const o = self.object(path, .session) orelse return error.NoSession;
-        if (!eq(o.owner, owner)) return error.NoSession;
+        if (!std.mem.eql(u8, o.owner, owner)) return error.NoSession;
         return o;
     }
     fn decode(self: *Server, secret: Secret, owner: []const u8, allocator: std.mem.Allocator) !struct { value: []const u8, content_type: []const u8 } {
@@ -300,7 +294,7 @@ const Server = struct {
         for (query) |q| {
             var found = false;
             for (item.attributes) |attr| {
-                if (eq(q.key, attr.key) and eq(q.value, attr.value)) {
+                if (std.mem.eql(u8, q.key, attr.key) and std.mem.eql(u8, q.value, attr.value)) {
                     found = true;
                     break;
                 }
@@ -311,7 +305,7 @@ const Server = struct {
     }
     /// A property's current value, allocated from `allocator`; null for unknown properties.
     fn property(self: *Server, o: *Object, prop: []const u8, allocator: std.mem.Allocator) !?dbus.Value {
-        if (o.kind == .service and eq(prop, "Collections")) {
+        if (o.kind == .service and std.mem.eql(u8, prop, "Collections")) {
             const collections = self.vault.index().collections;
             const paths = try allocator.alloc(dbus.Value, collections.len);
             for (paths, collections) |*path, col| path.* = .{ .object_path = self.objectPath(.collection, col.id) };
@@ -320,11 +314,11 @@ const Server = struct {
         const col = if (o.kind == .collection) self.collection(o.id) else null;
         const item = if (o.kind == .item) self.findItem(o.id) else null;
         if (col == null and item == null) return null;
-        if (eq(prop, "Locked")) return .{ .boolean = self.vault.key == null };
-        if (eq(prop, "Label")) return .{ .string = if (col) |v| v.label else item.?.label };
-        if (eq(prop, "Created")) return .{ .uint64 = if (col) |v| v.created else item.?.created };
-        if (eq(prop, "Modified")) return .{ .uint64 = if (col) |v| v.modified else item.?.modified };
-        if (item != null and eq(prop, "Attributes")) {
+        if (std.mem.eql(u8, prop, "Locked")) return .{ .boolean = self.vault.key == null };
+        if (std.mem.eql(u8, prop, "Label")) return .{ .string = if (col) |v| v.label else item.?.label };
+        if (std.mem.eql(u8, prop, "Created")) return .{ .uint64 = if (col) |v| v.created else item.?.created };
+        if (std.mem.eql(u8, prop, "Modified")) return .{ .uint64 = if (col) |v| v.modified else item.?.modified };
+        if (item != null and std.mem.eql(u8, prop, "Attributes")) {
             const entries = try allocator.alloc(dbus.Value, item.?.attributes.len);
             for (entries, item.?.attributes) |*entry, attr| {
                 const pair = try allocator.create([2]dbus.Value);
@@ -333,7 +327,7 @@ const Server = struct {
             }
             return .{ .array = .{ .element = "{ss}", .items = entries } };
         }
-        if (col != null and eq(prop, "Items")) {
+        if (col != null and std.mem.eql(u8, prop, "Items")) {
             var paths: std.ArrayList(dbus.Value) = .empty;
             for (self.vault.index().items) |v| {
                 if (v.collection == o.id) try paths.append(allocator, .{ .object_path = self.objectPath(.item, v.id) });
@@ -383,9 +377,9 @@ const Server = struct {
     }
     fn method(self: *Server, o: *Object, owner: []const u8, verb: []const u8, message: *const dbus.Message, allocator: std.mem.Allocator) !void {
         const bus = self.bus;
-        if (o.owner.len != 0 and !eq(o.owner, owner)) return error.AccessDenied;
+        if (o.owner.len != 0 and !std.mem.eql(u8, o.owner, owner)) return error.AccessDenied;
         if (o.kind == .login) {
-            if (eq(verb, "SetScreenLocked")) {
+            if (std.mem.eql(u8, verb, "SetScreenLocked")) {
                 self.screen_locked = (try read(message, struct { bool }))[0];
                 if (self.screen_locked) self.lock();
                 return bus.reply(message, .{});
@@ -403,7 +397,7 @@ const Server = struct {
             return;
         }
         if (o.kind == .prompt) {
-            if (eq(verb, "Dismiss")) {
+            if (std.mem.eql(u8, verb, "Dismiss")) {
                 try bus.reply(message, .{});
                 self.complete(o, true, .{ .string = "" });
                 return;
@@ -415,13 +409,13 @@ const Server = struct {
             };
             return bus.reply(message, .{});
         }
-        if (eq(verb, "OpenSession")) {
+        if (std.mem.eql(u8, verb, "OpenSession")) {
             var count: usize = 0;
             var owned: usize = 0;
             for (self.objects.items) |v| {
                 if (v.kind == .session) {
                     count += 1;
-                    if (eq(v.owner, owner)) owned += 1;
+                    if (std.mem.eql(u8, v.owner, owner)) owned += 1;
                 }
             }
             if (count >= 256 or owned >= 16) return error.LimitsExceeded;
@@ -430,9 +424,9 @@ const Server = struct {
             defer if (key) |*v| std.crypto.secureZero(u8, v);
             var public: [128]u8 = undefined;
             var output: dbus.Value = undefined;
-            if (eq(args[0], "plain")) {
+            if (std.mem.eql(u8, args[0], "plain")) {
                 output = .{ .string = "" };
-            } else if (eq(args[0], transport.algorithm)) {
+            } else if (std.mem.eql(u8, args[0], transport.algorithm)) {
                 const input = switch (args[1]) {
                     .bytes => |value| value,
                     else => return error.InvalidArgs,
@@ -446,15 +440,15 @@ const Server = struct {
             s.key = key;
             return bus.reply(message, .{ output, dbus.ObjectPath{ .value = s.path } });
         }
-        if (eq(verb, "ReadAlias")) {
+        if (std.mem.eql(u8, verb, "ReadAlias")) {
             const alias = (try read(message, struct { []const u8 }))[0];
             return bus.reply(message, .{dbus.ObjectPath{ .value = self.objectPath(.collection, self.aliasId(alias)) }});
         }
-        if (eq(verb, "SetAlias")) {
+        if (std.mem.eql(u8, verb, "SetAlias")) {
             if (self.vault.key == null) return error.IsLocked;
             const args = try read(message, struct { []const u8, dbus.ObjectPath });
             const target = args[1].value;
-            const id = if (eq(target, "/")) 0 else (self.object(target, .collection) orelse return error.NoSuchObject).id;
+            const id = if (std.mem.eql(u8, target, "/")) 0 else (self.object(target, .collection) orelse return error.NoSuchObject).id;
             var index = self.vault.index();
             try setAlias(allocator, &index, args[0], id);
             try self.vault.set(index, &.{});
@@ -462,7 +456,7 @@ const Server = struct {
             self.changed();
             return bus.reply(message, .{});
         }
-        if (eq(verb, "CreateCollection")) {
+        if (std.mem.eql(u8, verb, "CreateCollection")) {
             const args = try read(message, struct { Properties, []const u8 });
             const label = switch (lookup(args[0], prefix ++ "Collection.Label") orelse return error.InvalidArgs) {
                 .string => |value| value,
@@ -477,7 +471,7 @@ const Server = struct {
             const id = try self.createCollection(allocator, label, alias);
             return bus.reply(message, .{ dbus.ObjectPath{ .value = self.objectPath(.collection, id) }, dbus.ObjectPath{ .value = "/" } });
         }
-        if (eq(verb, "SearchItems")) {
+        if (std.mem.eql(u8, verb, "SearchItems")) {
             const query = (try read(message, struct { Attributes }))[0].entries;
             try validateAttributes(query);
             var found: std.ArrayList(dbus.ObjectPath) = .empty;
@@ -489,8 +483,8 @@ const Server = struct {
             // Unlocked, then locked results.
             return if (self.vault.key == null) bus.reply(message, .{ none, @as([]const dbus.ObjectPath, found.items) }) else bus.reply(message, .{ @as([]const dbus.ObjectPath, found.items), none });
         }
-        if (eq(verb, "Lock") or eq(verb, "Unlock")) {
-            const locking = eq(verb, "Lock");
+        if (std.mem.eql(u8, verb, "Lock") or std.mem.eql(u8, verb, "Unlock")) {
+            const locking = std.mem.eql(u8, verb, "Lock");
             const requested = (try read(message, struct { []const dbus.ObjectPath }))[0];
             var pending: std.ArrayList(Target) = .empty;
             var found: std.ArrayList(dbus.ObjectPath) = .empty;
@@ -506,7 +500,7 @@ const Server = struct {
             const prompt_path = if (pending.items.len == 0) "/" else (try self.newPrompt(owner, false, "", "", pending.items)).path;
             return bus.reply(message, .{ @as([]const dbus.ObjectPath, found.items), dbus.ObjectPath{ .value = prompt_path } });
         }
-        if (eq(verb, "GetSecrets")) {
+        if (std.mem.eql(u8, verb, "GetSecrets")) {
             const args = try read(message, struct { []const dbus.ObjectPath, dbus.ObjectPath });
             const s = try self.session(args[1].value, owner);
             var secrets: std.ArrayList(SecretMap.Entry) = .empty;
@@ -517,7 +511,7 @@ const Server = struct {
             return bus.reply(message, .{SecretMap{ .entries = secrets.items }});
         }
         if (self.vault.key == null) return error.IsLocked;
-        if (eq(verb, "CreateItem")) {
+        if (std.mem.eql(u8, verb, "CreateItem")) {
             var index = self.vault.index();
             if (index.items.len >= 4096) return error.LimitsExceeded;
             const args = try read(message, struct { Properties, Secret, bool });
@@ -551,11 +545,11 @@ const Server = struct {
             self.changed();
             return bus.reply(message, .{ dbus.ObjectPath{ .value = self.objectPath(.item, id) }, dbus.ObjectPath{ .value = "/" } });
         }
-        if (eq(verb, "GetSecret")) {
+        if (std.mem.eql(u8, verb, "GetSecret")) {
             const s = try self.session((try read(message, struct { dbus.ObjectPath }))[0].value, owner);
             return bus.reply(message, .{try self.encode(o.id, s, allocator)});
         }
-        if (eq(verb, "SetSecret")) {
+        if (std.mem.eql(u8, verb, "SetSecret")) {
             const decoded = try self.decode((try read(message, struct { Secret }))[0], owner, allocator);
             var index = self.vault.index();
             const item = try editEntry(Item, allocator, &index.items, o.id);
@@ -565,7 +559,7 @@ const Server = struct {
             self.signal(self.objectPath(.collection, item.collection), .collection, "ItemChanged", o.path);
             return bus.reply(message, .{});
         }
-        if (eq(verb, "Delete")) {
+        if (std.mem.eql(u8, verb, "Delete")) {
             const id = o.id;
             var index = self.vault.index();
             const collection_path = if (o.kind == .item) self.objectPath(.collection, self.findItem(id).?.collection) else root;
@@ -611,7 +605,7 @@ fn errorName(err: anyerror) []const u8 {
     };
 }
 fn methodCall(data: ?*anyopaque, message: *const dbus.Message) void {
-    const o = cast(Object, data);
+    const o: *Object = @ptrCast(@alignCast(data));
     const self = o.server;
     var arena = std.heap.ArenaAllocator.init(self.allocator);
     defer arena.deinit();
@@ -624,11 +618,11 @@ fn methodCall(data: ?*anyopaque, message: *const dbus.Message) void {
     };
 }
 fn getProperty(data: ?*anyopaque, _: []const u8, _: []const u8, prop: []const u8, arena: std.mem.Allocator) ?dbus.Value {
-    const o = cast(Object, data);
+    const o: *Object = @ptrCast(@alignCast(data));
     return o.server.property(o, prop, arena) catch null;
 }
 fn setProperty(data: ?*anyopaque, _: []const u8, _: []const u8, prop: []const u8, value: dbus.Value) ?dbus.Failure {
-    const o = cast(Object, data);
+    const o: *Object = @ptrCast(@alignCast(data));
     const self = o.server;
     setPropertyValue(o, prop, value) catch |failure| {
         return .{ .name = errorName(failure), .text = @errorName(failure) };
@@ -644,7 +638,7 @@ fn setPropertyValue(o: *Object, prop: []const u8, value: dbus.Value) !void {
     defer arena.deinit();
     const allocator = arena.allocator();
     var index = self.vault.index();
-    if (eq(prop, "Label")) {
+    if (std.mem.eql(u8, prop, "Label")) {
         const text_value = switch (value) {
             .string => |v| v,
             else => return error.InvalidArgs,
@@ -659,7 +653,7 @@ fn setPropertyValue(o: *Object, prop: []const u8, value: dbus.Value) !void {
             item.label = text_value;
             item.modified = now(self.io);
         }
-    } else if (o.kind == .item and eq(prop, "Attributes")) {
+    } else if (o.kind == .item and std.mem.eql(u8, prop, "Attributes")) {
         const item = try editEntry(Item, allocator, &index.items, o.id);
         item.attributes = try attributeValue(allocator, value);
         item.modified = now(self.io);
@@ -667,7 +661,7 @@ fn setPropertyValue(o: *Object, prop: []const u8, value: dbus.Value) !void {
     try self.vault.set(index, &.{});
 }
 fn promptResponse(data: ?*anyopaque, accepted: bool) void {
-    const o = cast(Object, data);
+    const o: *Object = @ptrCast(@alignCast(data));
     const self = o.server;
     if (!accepted or self.screen_locked or self.sleeping) {
         self.complete(o, true, .{ .string = "" });
@@ -710,30 +704,30 @@ fn promptResponse(data: ?*anyopaque, accepted: bool) void {
 fn ownerChanged(data: ?*anyopaque, message: *const dbus.Message) void {
     const args = message.read(struct { []const u8, []const u8, []const u8 }) catch return;
     if (args[2].len != 0) return;
-    const self = cast(Server, data);
+    const self: *Server = @ptrCast(@alignCast(data));
     var i: usize = 0;
     while (i < self.objects.items.len) {
         const o = self.objects.items[i];
-        if (o.owner.len != 0 and eq(o.owner, args[0])) self.remove(o) else i += 1;
+        if (o.owner.len != 0 and std.mem.eql(u8, o.owner, args[0])) self.remove(o) else i += 1;
     }
 }
 fn sessionSignal(data: ?*anyopaque, message: *const dbus.Message) void {
-    const self = cast(Server, data);
+    const self: *Server = @ptrCast(@alignCast(data));
     const member = message.member orelse "";
     const path = message.path orelse "";
-    if (eq(member, "PrepareForSleep")) {
+    if (std.mem.eql(u8, member, "PrepareForSleep")) {
         self.sleeping = (message.read(struct { bool }) catch return)[0];
         if (self.sleeping) self.lock();
-    } else if (self.logind != null and eq(self.logind.?, path)) {
-        if (eq(member, "Lock")) {
+    } else if (self.logind != null and std.mem.eql(u8, self.logind.?, path)) {
+        if (std.mem.eql(u8, member, "Lock")) {
             self.screen_locked = true;
             self.lock();
         }
-        if (eq(member, "Unlock")) self.screen_locked = false;
-        if (eq(member, "PropertiesChanged")) {
+        if (std.mem.eql(u8, member, "Unlock")) self.screen_locked = false;
+        if (std.mem.eql(u8, member, "PropertiesChanged")) {
             const args = message.read(struct { []const u8, Properties, []const []const u8 }) catch return;
-            if (!eq(args[0], "org.freedesktop.login1.Session")) return;
-            for (args[1].entries) |entry| if (eq(entry.key, "LockedHint")) switch (entry.value) {
+            if (!std.mem.eql(u8, args[0], "org.freedesktop.login1.Session")) return;
+            for (args[1].entries) |entry| if (std.mem.eql(u8, entry.key, "LockedHint")) switch (entry.value) {
                 .boolean => |locked| {
                     self.screen_locked = locked;
                     if (self.screen_locked) self.lock();
@@ -827,7 +821,7 @@ fn sourceProperty(allocator: std.mem.Allocator, bus: *dbus.Connection, owner: []
 }
 fn objectPaths(value: dbus.Value) ![]const dbus.Value {
     return switch (value) {
-        .array => |array| if (eq(array.element, "o")) array.items else error.InvalidSourceReply,
+        .array => |array| if (std.mem.eql(u8, array.element, "o")) array.items else error.InvalidSourceReply,
         else => error.InvalidSourceReply,
     };
 }
@@ -883,7 +877,7 @@ pub fn importAt(allocator: std.mem.Allocator, io: std.Io, directory: []const u8,
             const reply = try sourceCall(bus, owner, root, iface(.service), "ReadAlias", .{alias});
             defer reply.deinit();
             const target = (reply.message().read(struct { dbus.ObjectPath }) catch return error.InvalidSourceReply)[0].value;
-            if (eq(target, path)) try imported_aliases.append(scratch, .{ .name = alias, .collection = id });
+            if (std.mem.eql(u8, target, path)) try imported_aliases.append(scratch, .{ .name = alias, .collection = id });
         }
         const items = try objectPaths(try sourceProperty(scratch, bus, owner, path, .collection, "Items"));
         for (items) |item_value| {
@@ -895,7 +889,7 @@ pub fn importAt(allocator: std.mem.Allocator, io: std.Io, directory: []const u8,
             const reply = try sourceCall(bus, owner, item_path, iface(.item), "GetSecret", .{dbus.ObjectPath{ .value = session }});
             defer reply.deinit();
             const secret = (reply.message().read(struct { Secret }) catch return error.InvalidSourceSecret)[0];
-            if (secret[1].value.len != 0 or !eq(secret[0].value, session)) return error.InvalidSourceSecret;
+            if (secret[1].value.len != 0 or !std.mem.eql(u8, secret[0].value, session)) return error.InvalidSourceSecret;
             if (secret[2].value.len > 1024 * 1024) return error.LimitsExceeded;
             const item_id = index.takeId();
             try imported_items.append(scratch, .{ .id = item_id, .collection = id, .label = item_label.string, .attributes = attrs, .created = now(io), .modified = now(io) });
