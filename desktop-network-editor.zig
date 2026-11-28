@@ -1,8 +1,8 @@
-//! Native connection properties. Unknown settings round-trip without libnm.
+//! Native Ethernet and Wi-Fi connection properties. Settings the editor does not
+//! show are carried over from the loaded connection unchanged.
 const std = @import("std");
 const mainloop = @import("desktop-loop.zig");
 const dbus = @import("dbus");
-const variant_text = @import("desktop-dbus-text.zig");
 const native = @import("desktop-form.zig");
 const network = @import("desktop-network.zig");
 const Settings = network.Settings;
@@ -17,11 +17,9 @@ fn text(w: *native.Item) [:0]const u8 {
 const Field = struct { group: [:0]const u8, key: [:0]const u8, title: [:0]const u8, kind: [:0]const u8, hint: [:0]const u8 = "" };
 const fields = [_]Field{
     .{ .group = "connection", .key = "id", .title = "Connection name", .kind = "s" },
-    .{ .group = "connection", .key = "type", .title = "Connection type", .kind = "s", .hint = "802-3-ethernet, 802-11-wireless, bridge, bond, vlan, vpn, wireguard…" },
+    .{ .group = "connection", .key = "type", .title = "Connection type", .kind = "s", .hint = "802-3-ethernet or 802-11-wireless" },
     .{ .group = "connection", .key = "interface-name", .title = "Interface", .kind = "s", .hint = "Leave empty for any compatible interface" },
     .{ .group = "connection", .key = "autoconnect", .title = "Connect automatically", .kind = "b" },
-    .{ .group = "connection", .key = "controller", .title = "Bridge or bond controller", .kind = "s" },
-    .{ .group = "connection", .key = "port-type", .title = "Port type", .kind = "s", .hint = "bridge, bond, team" },
     .{ .group = "802-3-ethernet", .key = "mtu", .title = "MTU", .kind = "u", .hint = "0 for automatic" },
     .{ .group = "802-3-ethernet", .key = "cloned-mac-address", .title = "Cloned MAC address", .kind = "s" },
     .{ .group = "802-11-wireless", .key = "ssid", .title = "Wi-Fi network name", .kind = "ay" },
@@ -34,16 +32,6 @@ const fields = [_]Field{
     .{ .group = "802-1x", .key = "anonymous-identity", .title = "Anonymous identity", .kind = "s" },
     .{ .group = "802-1x", .key = "password", .title = "EAP password", .kind = "s", .hint = "Leave empty to keep the saved password" },
     .{ .group = "802-1x", .key = "phase2-auth", .title = "Inner authentication", .kind = "s", .hint = "mschapv2, pap, chap, gtc" },
-    .{ .group = "bridge", .key = "stp", .title = "Spanning Tree Protocol", .kind = "b" },
-    .{ .group = "bond", .key = "options", .title = "Bond options", .kind = "a{ss}", .hint = "{'mode': 'active-backup', 'miimon': '100'}" },
-    .{ .group = "vlan", .key = "parent", .title = "Parent interface", .kind = "s" },
-    .{ .group = "vlan", .key = "id", .title = "VLAN ID", .kind = "u" },
-    .{ .group = "vpn", .key = "service-type", .title = "VPN service", .kind = "s" },
-    .{ .group = "vpn", .key = "data", .title = "VPN options", .kind = "a{ss}", .hint = "{'gateway': 'vpn.example.com'}" },
-    .{ .group = "vpn", .key = "secrets", .title = "VPN credentials", .kind = "a{ss}" },
-    .{ .group = "wireguard", .key = "private-key", .title = "Private key", .kind = "s" },
-    .{ .group = "wireguard", .key = "listen-port", .title = "Listen port", .kind = "u" },
-    .{ .group = "wireguard", .key = "peers", .title = "Peers", .kind = "aa{sv}" },
 };
 const ip_fields = [_]struct { key: [:0]const u8, title: [:0]const u8, kind: [:0]const u8, hint: [:0]const u8 = "" }{
     .{ .key = "method", .title = "Configuration", .kind = "s", .hint = "auto, manual, link-local, shared, disabled (IPv6 also dhcp, ignore)" },
@@ -53,7 +41,6 @@ const ip_fields = [_]struct { key: [:0]const u8, title: [:0]const u8, kind: [:0]
     .{ .key = "dns-search", .title = "Search domains", .kind = "as", .hint = "Separated by commas" },
     .{ .key = "ignore-auto-dns", .title = "Ignore automatic DNS", .kind = "b" },
     .{ .key = "never-default", .title = "Use only for resources on this network", .kind = "b" },
-    .{ .key = "route-data", .title = "Routes", .kind = "aa{sv}", .hint = "[{'dest': <'10.0.0.0'>, 'prefix': <uint32 8>, 'next-hop': <'192.168.1.1'>}]" },
     .{ .key = "ignore-auto-routes", .title = "Ignore automatic routes", .kind = "b" },
 };
 pub const Row = struct {
@@ -61,13 +48,13 @@ pub const Row = struct {
     key: [:0]u8,
     kind: [:0]u8,
     widget: *native.Item,
-    remove: *native.Item,
+    /// Leaves the property at NetworkManager's default.
+    cleared: bool = false,
     /// The loaded value, borrowed from the editor's base settings.
     original: ?dbus.Value,
     initial: [:0]u8,
+    /// The original value has no text form here and is kept as it was.
     preserve_original: bool = false,
-    bytes_as_text: bool = false,
-    addresses_as_text: bool = false,
     fn deinit(self: *Row, a: std.mem.Allocator) void {
         a.free(self.group);
         a.free(self.key);
@@ -76,29 +63,24 @@ pub const Row = struct {
     }
     /// The row's value, allocated from `arena`; null leaves the property at its default.
     fn value(self: *Row, arena: std.mem.Allocator) !?dbus.Value {
-        if (self.remove.checked) return null;
+        if (self.cleared) return null;
         if (self.preserve_original) return self.original.?;
         if (std.mem.eql(u8, self.kind, "b")) return .{ .boolean = self.widget.checked };
         const entered = text(self.widget);
-        // Preserve the original representation, including unrecognised address attributes.
+        // Preserve the original representation when the text is unchanged.
         if (self.original) |v| if (std.mem.eql(u8, entered, self.initial)) return v;
         if (entered.len == 0) return null;
         if (std.mem.eql(u8, self.kind, "s")) return .{ .string = try arena.dupe(u8, entered) };
-        if (self.bytes_as_text) {
+        if (std.mem.eql(u8, self.kind, "u")) return .{ .uint32 = std.fmt.parseInt(u32, std.mem.trim(u8, entered, " "), 10) catch return error.InvalidNumber };
+        if (std.mem.eql(u8, self.kind, "ay")) {
             if (entered.len > 32) return error.InvalidSSIDLength;
             return .{ .bytes = try arena.dupe(u8, entered) };
         }
-        if (self.addresses_as_text) return try parseAddresses(arena, entered, std.mem.eql(u8, self.group, "ipv6"));
-        if (std.mem.eql(u8, self.kind, "as")) {
-            var items: std.ArrayList(dbus.Value) = .empty;
-            var parts = std.mem.tokenizeAny(u8, entered, ", \t\n");
-            while (parts.next()) |part| try items.append(arena, .{ .string = try arena.dupe(u8, part) });
-            return .{ .array = .{ .element = "s", .items = items.items } };
-        }
-        return variant_text.parse(arena, self.kind, entered) catch |err| switch (err) {
-            error.OutOfMemory => error.OutOfMemory,
-            error.InvalidText => error.InvalidPropertyValue,
-        };
+        if (std.mem.eql(u8, self.kind, "aa{sv}")) return try parseAddresses(arena, entered, std.mem.eql(u8, self.group, "ipv6"));
+        var items: std.ArrayList(dbus.Value) = .empty;
+        var parts = std.mem.tokenizeAny(u8, entered, ", \t\n");
+        while (parts.next()) |part| try items.append(arena, .{ .string = try arena.dupe(u8, part) });
+        return .{ .array = .{ .element = "s", .items = items.items } };
     }
 };
 /// Parses "address/prefix, ..." into NetworkManager's `aa{sv}` address data.
@@ -145,9 +127,6 @@ pub const Editor = struct {
     refs: usize = 1,
     closed: bool = false,
     saving: bool = false,
-    property_group: *native.Item,
-    property_key: *native.Item,
-    property_type: *native.Item,
     view: presentation.View = .{},
     presented_fields: std.ArrayList(presentation.Field) = .empty,
     pub fn create(parent: *native.host.Window, io: std.Io, profile: ?network.Profile) *Editor {
@@ -174,29 +153,11 @@ pub const Editor = struct {
         window.parent = parent;
         // Rows borrow their original values from these settings for the editor's lifetime.
         const base = if (initial) |value| value.ref() else if (profile) |p| p.base.ref() else template(a, io, null) catch @panic("out of memory");
-        self.* = .{ .allocator = a, .window = window, .ui = ui, .message = undefined, .save_button = undefined, .cancel = mainloop.Cancellable.create(io), .path = if (profile) |p| z(a, p.path) else null, .version = if (profile) |p| p.version else 0, .client = network.Client.create(a, io, &changed, self) catch @panic("out of memory"), .base = base, .property_group = undefined, .property_key = undefined, .property_type = undefined };
-        // Known fields first; every other property remains editable below them.
+        self.* = .{ .allocator = a, .window = window, .ui = ui, .message = undefined, .save_button = undefined, .cancel = mainloop.Cancellable.create(io), .path = if (profile) |p| z(a, p.path) else null, .version = if (profile) |p| p.version else 0, .client = network.Client.create(a, io, &changed, self) catch @panic("out of memory"), .base = base };
         for (fields) |field| {
             if (base.group(field.group) != null or std.mem.eql(u8, field.group, "connection")) self.addRow(field, base.get(field.group, field.key));
         }
         for ([_][:0]const u8{ "ipv4", "ipv6" }) |section| for (ip_fields) |field| self.addRow(.{ .group = section, .key = field.key, .title = field.title, .kind = field.kind, .hint = field.hint }, base.get(section, field.key));
-        for (base.groups.items) |group| for (group.properties.items) |property| {
-            if (self.row(group.name, property.key) != null) continue;
-            var buffer: [256]u8 = undefined;
-            const kind = property.value.signatureInto(&buffer) catch continue;
-            const group_name = z(a, group.name);
-            defer a.free(group_name);
-            const key_name = z(a, property.key);
-            defer a.free(key_name);
-            const kind_name = z(a, kind);
-            defer a.free(kind_name);
-            self.addRow(.{ .group = group_name, .key = key_name, .title = key_name, .kind = kind_name }, property.value);
-        };
-        _ = ui.add(.heading, "Additional connection properties", "", false) catch @panic("out of memory");
-        self.property_group = ui.get(ui.add(.entry, "Section", "e.g. ipv4, vlan, 802-1x", false) catch @panic("out of memory"));
-        self.property_key = ui.get(ui.add(.entry, "Property", "e.g. mtu, parent, identity", false) catch @panic("out of memory"));
-        self.property_type = ui.get(ui.add(.entry, "Value type", "s: text, b: boolean, u: unsigned integer, as: text list", false) catch @panic("out of memory"));
-        const add_property = ui.add(.button, "Add property", "", false) catch @panic("out of memory");
         self.message = ui.get(ui.addPinned(.label, "") catch @panic("out of memory"));
         self.save_button = ui.get(ui.addPinned(.button, "Apply") catch @panic("out of memory"));
         const cancel_button = ui.get(ui.addPinned(.button, "Cancel") catch @panic("out of memory"));
@@ -206,10 +167,6 @@ pub const Editor = struct {
             .cancel = cancel_button.id,
             .apply = self.save_button.id,
             .message = self.message.id,
-            .property_group = self.property_group.id,
-            .property_key = self.property_key.id,
-            .property_type = self.property_type.id,
-            .add_property = add_property,
             .connected = if (profile) |p| p.active else false,
             .kind = ui.add(.choice, "Connection Type", "", false) catch @panic("out of memory"),
             .ipv4 = ui.add(.choice, "IPv4 Method", "", false) catch @panic("out of memory"),
@@ -222,7 +179,7 @@ pub const Editor = struct {
             ui.get(id.*).always_enabled = true;
         }
         ui.setOptions(self.view.kind, &.{
-            .{ .id = "802-3-ethernet", .label = "Ethernet" }, .{ .id = "802-11-wireless", .label = "Wi-Fi" }, .{ .id = "bridge", .label = "Bridge" }, .{ .id = "bond", .label = "Bond" }, .{ .id = "vlan", .label = "VLAN" }, .{ .id = "vpn", .label = "VPN" }, .{ .id = "wireguard", .label = "WireGuard" },
+            .{ .id = "802-3-ethernet", .label = "Ethernet" }, .{ .id = "802-11-wireless", .label = "Wi-Fi" },
         }, false) catch @panic("out of memory");
         ui.setOptions(self.view.ipv4, &.{
             .{ .id = "auto", .label = "Automatic (DHCP)" }, .{ .id = "manual", .label = "Manual" }, .{ .id = "link-local", .label = "Link-Local Only" }, .{ .id = "shared", .label = "Shared to Other Computers" }, .{ .id = "disabled", .label = "Disabled" },
@@ -275,10 +232,10 @@ pub const Editor = struct {
     fn rebuildPresentation(self: *Editor) void {
         self.view.fields = &.{};
         self.presented_fields.clearRetainingCapacity();
-        for (self.rows.items) |r| self.presented_fields.append(self.allocator, .{ .id = r.widget.id, .remove = r.remove.id, .group = r.group, .key = r.key, .page = presentation.section(r.group, r.key) }) catch @panic("out of memory");
+        for (self.rows.items) |r| self.presented_fields.append(self.allocator, .{ .id = r.widget.id, .group = r.group, .key = r.key, .page = presentation.section(r.group) }) catch @panic("out of memory");
         self.view.fields = self.presented_fields.items;
         self.ui.get(self.view.dot1x).checked = false;
-        for (self.rows.items) |r| if (std.mem.eql(u8, r.group, "802-1x") and !r.remove.checked and (r.original != null or r.widget.value().len > 0)) {
+        for (self.rows.items) |r| if (std.mem.eql(u8, r.group, "802-1x") and !r.cleared and (r.original != null or r.widget.value().len > 0)) {
             self.ui.get(self.view.dot1x).checked = true;
             break;
         };
@@ -294,63 +251,50 @@ pub const Editor = struct {
         var kind_buffer: [256]u8 = undefined;
         const kind: []const u8 = if (original) |v| v.signatureInto(&kind_buffer) catch field.kind else field.kind;
         const widget = self.ui.get(self.ui.add(if (std.mem.eql(u8, kind, "b")) .toggle else .entry, field.title, field.hint, network.secretProperty(field.key) and !std.mem.endsWith(u8, field.key, "-flags")) catch @panic("out of memory"));
-        const default_label = std.fmt.allocPrintSentinel(self.allocator, "Use default · {s}", .{field.key}, 0) catch @panic("out of memory");
-        defer self.allocator.free(default_label);
-        const remove = self.ui.get(self.ui.add(.toggle, default_label, "", false) catch @panic("out of memory"));
-        remove.checked = original == null and std.mem.eql(u8, kind, "b");
         var initial: [:0]u8 = z(self.allocator, "");
         var preserve_original = false;
-        var byte_text = std.mem.eql(u8, field.key, "ssid");
-        var address_text = std.mem.eql(u8, field.key, "address-data");
         if (original) |v| {
-            if (std.mem.eql(u8, kind, "b")) widget.checked = v.boolean else {
+            if (std.mem.eql(u8, kind, "b")) widget.checked = v.boolean else if (self.initialText(v, field.key, kind)) |shown| {
                 self.allocator.free(initial);
-                initial = self.initialText(v, kind, &byte_text, &address_text);
+                initial = shown;
                 self.ui.setText(widget.id, initial) catch {
-                    // Arbitrary values must still round-trip losslessly.
                     preserve_original = true;
-                    self.ui.setText(widget.id, "[Original value preserved; too large or multiline to edit]") catch {};
-                    widget.enabled = false;
                 };
+            } else preserve_original = true;
+            if (preserve_original) {
+                // Values without an editable text form are saved unchanged.
+                self.ui.setText(widget.id, "[Original value kept; not editable here]") catch {};
+                widget.enabled = false;
             }
         }
-        self.rows.append(self.allocator, .{ .group = z(self.allocator, field.group), .key = z(self.allocator, field.key), .kind = z(self.allocator, kind), .widget = widget, .remove = remove, .original = original, .initial = initial, .preserve_original = preserve_original, .bytes_as_text = byte_text, .addresses_as_text = address_text }) catch @panic("out of memory");
+        self.rows.append(self.allocator, .{ .group = z(self.allocator, field.group), .key = z(self.allocator, field.key), .kind = z(self.allocator, kind), .widget = widget, .cleared = original == null and std.mem.eql(u8, kind, "b"), .original = original, .initial = initial, .preserve_original = preserve_original }) catch @panic("out of memory");
     }
-    /// How a loaded value is shown: plain text for common forms, the GVariant text format otherwise.
-    fn initialText(self: *Editor, v: dbus.Value, kind: []const u8, byte_text: *bool, address_text: *bool) [:0]u8 {
-        if (std.mem.eql(u8, kind, "s")) return z(self.allocator, v.string);
-        if (byte_text.* and !std.mem.eql(u8, kind, "ay")) byte_text.* = false;
-        if (address_text.* and !std.mem.eql(u8, kind, "aa{sv}")) address_text.* = false;
-        if (byte_text.*) {
-            const bytes = v.bytes;
-            if (std.unicode.utf8ValidateSlice(bytes) and std.mem.indexOfScalar(u8, bytes, 0) == null) return z(self.allocator, bytes);
-            byte_text.* = false;
+    /// A loaded value as editable text, or null when it has no plain text form.
+    fn initialText(self: *Editor, v: dbus.Value, key: []const u8, kind: []const u8) ?[:0]u8 {
+        var list: std.ArrayList(u8) = .empty;
+        defer list.deinit(self.allocator);
+        if (std.mem.eql(u8, kind, "s")) {
+            list.appendSlice(self.allocator, v.string) catch @panic("out of memory");
+        } else if (std.mem.eql(u8, kind, "u")) {
+            list.print(self.allocator, "{d}", .{v.uint32}) catch @panic("out of memory");
+        } else if (std.mem.eql(u8, kind, "ay") and std.mem.eql(u8, key, "ssid")) {
+            if (!std.unicode.utf8ValidateSlice(v.bytes) or std.mem.indexOfScalar(u8, v.bytes, 0) != null) return null;
+            list.appendSlice(self.allocator, v.bytes) catch @panic("out of memory");
         } else if (std.mem.eql(u8, kind, "as")) {
-            var list: std.ArrayList(u8) = .empty;
-            defer list.deinit(self.allocator);
             for (v.array.items, 0..) |item, i| {
                 if (i != 0) list.appendSlice(self.allocator, ", ") catch @panic("out of memory");
                 list.appendSlice(self.allocator, item.string) catch @panic("out of memory");
             }
-            return z(self.allocator, list.items);
-        } else if (address_text.*) {
-            var list: std.ArrayList(u8) = .empty;
-            defer list.deinit(self.allocator);
+        } else if (std.mem.eql(u8, kind, "aa{sv}") and std.mem.eql(u8, key, "address-data")) {
             for (v.array.items, 0..) |address, i| {
                 // Only plain address/prefix pairs are shown as text; anything else stays exact.
-                const ip = lookupString(address, "address");
-                const prefix = lookupUint(address, "prefix");
-                if (ip == null or prefix == null or address.array.items.len != 2) {
-                    address_text.* = false;
-                    break;
-                }
-                list.print(self.allocator, "{s}{s}/{d}", .{ if (i == 0) "" else ", ", ip.?, prefix.? }) catch @panic("out of memory");
+                const ip = lookupString(address, "address") orelse return null;
+                const prefix = lookupUint(address, "prefix") orelse return null;
+                if (address.array.items.len != 2) return null;
+                list.print(self.allocator, "{s}{s}/{d}", .{ if (i == 0) "" else ", ", ip, prefix }) catch @panic("out of memory");
             }
-            if (address_text.*) return z(self.allocator, list.items);
-        }
-        const printed = variant_text.print(self.allocator, v) catch @panic("out of memory");
-        defer self.allocator.free(printed);
-        return z(self.allocator, printed);
+        } else return null;
+        return z(self.allocator, list.items);
     }
     fn fieldChanged(ptr: ?*anyopaque, id: usize) void {
         const self: *Editor = @ptrCast(@alignCast(ptr));
@@ -362,7 +306,7 @@ pub const Editor = struct {
             };
             if (enabled) if (self.row("802-1x", "eap")) |r| if (r.widget.value().len == 0) self.ui.setText(r.widget.id, "tls") catch {};
             for (self.rows.items) |*r| if (std.mem.eql(u8, r.group, "802-1x")) {
-                r.remove.checked = !enabled;
+                r.cleared = !enabled;
             };
             self.rebuildPresentation();
             self.ui.relayout();
@@ -377,7 +321,7 @@ pub const Editor = struct {
             if (id == self.view.security and value.len == 0) for (self.rows.items) |*r| {
                 if (std.mem.eql(u8, r.group, "802-11-wireless-security") or std.mem.eql(u8, r.group, "802-1x")) {
                     if (r.widget.entry) |entry| if (!entry.echo) entry.clear();
-                    r.remove.checked = true;
+                    r.cleared = true;
                 }
             };
             if (id == self.view.security and value.len > 0) {
@@ -390,7 +334,7 @@ pub const Editor = struct {
             }
             self.setValue(group, key, value) catch {};
             if (id == self.view.security and value.len == 0) for (self.rows.items) |*r| {
-                if (std.mem.eql(u8, r.group, "802-11-wireless-security") or std.mem.eql(u8, r.group, "802-1x")) r.remove.checked = true;
+                if (std.mem.eql(u8, r.group, "802-11-wireless-security") or std.mem.eql(u8, r.group, "802-1x")) r.cleared = true;
             };
             self.view.offset = 0;
             self.rebuildPresentation();
@@ -398,7 +342,7 @@ pub const Editor = struct {
             return;
         }
         for (self.rows.items) |*r| if (r.widget.id == id) {
-            r.remove.checked = false;
+            r.cleared = false;
         };
         const kind_row = self.row("connection", "type") orelse return;
         if (kind_row.widget.id == id) self.kindChanged();
@@ -418,7 +362,7 @@ pub const Editor = struct {
             return;
         }
         const title = self.ui.get(id).title;
-        if (std.mem.eql(u8, title, "Save")) self.save() else if (std.mem.eql(u8, title, "Cancel")) self.ui.close() else if (std.mem.eql(u8, title, "Add property")) self.addProperty();
+        if (std.mem.eql(u8, title, "Save")) self.save() else if (std.mem.eql(u8, title, "Cancel")) self.ui.close();
     }
     pub fn setValue(self: *Editor, group: []const u8, key: []const u8, value: [:0]const u8) !void {
         const field = self.row(group, key) orelse return error.UnknownProperty;
@@ -436,29 +380,14 @@ pub const Editor = struct {
         self.rebuildPresentation();
         self.ui.relayout();
     }
-    fn addProperty(self: *Editor) void {
-        const group = text(self.property_group);
-        const key = text(self.property_key);
-        const kind = text(self.property_type);
-        if (group.len == 0 or key.len == 0 or !dbus.isSingleType(kind) or self.row(group, key) != null) {
-            self.setMessage("Enter a new section, property and valid value type.");
-            return;
-        }
-        self.addRow(.{ .group = group, .key = key, .title = key, .kind = kind }, null);
-        self.rebuildPresentation();
-        self.ui.relayout();
-    }
-    /// The edited settings; the caller owns the returned reference.
+    /// The edited settings; the caller owns the returned reference. Properties
+    /// without a row are copied from the loaded connection.
     pub fn values(self: *Editor) !*Settings {
         const out = try Settings.create(self.allocator);
         errdefer out.unref();
         var scratch = std.heap.ArenaAllocator.init(self.allocator);
         defer scratch.deinit();
         for (self.rows.items) |*r| {
-            const modern: ?[]const u8 = if (std.mem.eql(u8, r.key, "dns")) "dns-data" else if (std.mem.eql(u8, r.key, "addresses")) "address-data" else if (std.mem.eql(u8, r.key, "routes")) "route-data" else null;
-            if (modern) |key| if (self.row(r.group, key)) |replacement| {
-                if (text(replacement.widget).len != 0 and !replacement.remove.checked) continue;
-            };
             const value = r.value(scratch.allocator()) catch |err| {
                 const message = std.fmt.allocPrintSentinel(self.allocator, "{s} · {s}: {s}", .{ r.group, r.key, @errorName(err) }, 0) catch @panic("out of memory");
                 defer self.allocator.free(message);
@@ -467,6 +396,13 @@ pub const Editor = struct {
             } orelse continue;
             try out.put(r.group, r.key, value);
         }
+        for (self.base.groups.items) |group| for (group.properties.items) |property| {
+            if (self.row(group.name, property.key) != null) continue;
+            // NetworkManager also reports deprecated forms; an edited modern form replaces them.
+            const modern: ?[]const u8 = if (std.mem.eql(u8, property.key, "dns")) "dns-data" else if (std.mem.eql(u8, property.key, "addresses")) "address-data" else null;
+            if (modern) |key| if (out.get(group.name, key) != null) continue;
+            try out.put(group.name, property.key, property.value);
+        };
         // The group named by the connection type must exist, even when empty.
         if (self.row("connection", "type")) |kind_row| {
             const kind = text(kind_row.widget);

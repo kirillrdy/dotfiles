@@ -609,7 +609,6 @@ fn scriptTags(script: u32) [4]u32 {
     return out;
 }
 
-
 fn isRtlScript(script: u32) bool {
     return switch (script) {
         iso("Arab"), iso("Hebr"), iso("Syrc"), iso("Thaa"), iso("Cprt"), iso("Khar"), iso("Phnx"), iso("Nkoo"), iso("Lydi"), iso("Avst"), iso("Armi"), iso("Phli"), iso("Prti"), iso("Sarb"), iso("Orkh"), iso("Samr"), iso("Mand"), iso("Merc"), iso("Mero"), iso("Mani"), iso("Mend"), iso("Nbat"), iso("Narb"), iso("Palm"), iso("Phlp"), iso("Hatr"), iso("Oldu"), iso("Adlm"), iso("Rohg"), iso("Sogo"), iso("Sogd"), iso("Elym"), iso("Chrs"), iso("Yezi"), iso("Ougr") => true,
@@ -1549,7 +1548,6 @@ const Shaper = struct {
             if (class == 0) starter = self.buffer.items.len - 1;
         }
     }
-
 };
 
 /// An input, backtrack or lookahead sequence of a contextual rule.

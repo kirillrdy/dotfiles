@@ -3,33 +3,19 @@ const std = @import("std");
 const form = @import("desktop-form.zig");
 const raster = @import("desktop-raster.zig");
 const p = @import("desktop-preferences-view.zig");
-pub const Page = enum { details, identity, ipv4, ipv6, security, advanced };
-pub const pages = [_]Page{ .details, .identity, .ipv4, .ipv6, .security, .advanced };
-pub const titles = [_][:0]const u8{ "Details", "Identity", "IPv4", "IPv6", "Security", "Advanced" };
-pub const Field = struct { id: usize, remove: usize, group: [:0]const u8, key: [:0]const u8, page: Page };
-pub fn section(group: []const u8, key: []const u8) Page {
-    if (std.mem.eql(u8, group, "ipv4") or std.mem.eql(u8, group, "ipv6")) {
-        for ([_][]const u8{ "method", "address-data", "gateway", "dns-data", "dns-search", "ignore-auto-dns", "never-default", "ignore-auto-routes" }) |known| if (std.mem.eql(u8, key, known)) return if (std.mem.eql(u8, group, "ipv4")) .ipv4 else .ipv6;
-        return .advanced;
-    }
-    if (std.mem.eql(u8, group, "802-11-wireless-security")) {
-        for ([_][]const u8{ "key-mgmt", "psk", "wep-key0" }) |known| if (std.mem.eql(u8, key, known)) return .security;
-        return .advanced;
-    }
-    if (std.mem.eql(u8, group, "802-1x")) {
-        for ([_][]const u8{ "eap", "identity", "anonymous-identity", "password", "phase2-auth" }) |known| if (std.mem.eql(u8, key, known)) return .security;
-        return .advanced;
-    }
-    if (std.mem.eql(u8, group, "connection")) {
-        for ([_][]const u8{ "id", "type", "interface-name", "autoconnect" }) |known| if (std.mem.eql(u8, key, known)) return .identity;
-        return .advanced;
-    }
-    for ([_][]const u8{ "802-3-ethernet", "802-11-wireless", "bridge", "bond", "vlan", "vpn", "wireguard" }) |known| if (std.mem.eql(u8, group, known)) return .identity;
-    return .advanced;
+pub const Page = enum { details, identity, ipv4, ipv6, security };
+pub const pages = [_]Page{ .details, .identity, .ipv4, .ipv6, .security };
+pub const titles = [_][:0]const u8{ "Details", "Identity", "IPv4", "IPv6", "Security" };
+pub const Field = struct { id: usize, group: [:0]const u8, key: [:0]const u8, page: Page };
+pub fn section(group: []const u8) Page {
+    if (std.mem.eql(u8, group, "ipv4")) return .ipv4;
+    if (std.mem.eql(u8, group, "ipv6")) return .ipv6;
+    if (std.mem.eql(u8, group, "802-11-wireless-security") or std.mem.eql(u8, group, "802-1x")) return .security;
+    return .identity;
 }
 pub const View = struct {
     page: Page = .details,
-    tabs: [6]usize = @splat(0),
+    tabs: [pages.len]usize = @splat(0),
     cancel: usize = 0,
     apply: usize = 0,
     message: usize = 0,
@@ -38,10 +24,6 @@ pub const View = struct {
     ipv6: usize = 0,
     security: usize = 0,
     dot1x: usize = 0,
-    property_group: usize = 0,
-    property_key: usize = 0,
-    property_type: usize = 0,
-    add_property: usize = 0,
     fields: []const Field = &.{},
     offset: f64 = 0,
     extent: f64 = 0,
@@ -56,7 +38,6 @@ pub const View = struct {
         return if (self.findField(group, key)) |id| ui.get(id).value() else "";
     }
     fn shown(self: *const View, ui: *form.Form, item: Field) bool {
-        if (self.page == .advanced) return true;
         if (item.page != self.page) return false;
         if (std.mem.eql(u8, item.key, "type") and std.mem.eql(u8, item.group, "connection")) return false;
         if (std.mem.eql(u8, item.key, "method") and (item.page == .ipv4 or item.page == .ipv6)) return false;
@@ -94,7 +75,8 @@ pub const View = struct {
         p.reset(ui);
         p.place(ui, self.cancel, .{ .x = 6, .y = 6, .width = 80, .height = 34 });
         p.place(ui, self.apply, .{ .x = f.width - 86, .y = 6, .width = 80, .height = 34 });
-        for (self.tabs, 0..) |id, i| p.place(ui, id, .{ .x = @as(f64, @floatFromInt(i)) * f.width / 6, .y = 46, .width = f.width / 6, .height = 42 });
+        const tab_width = f.width / @as(f64, @floatFromInt(pages.len));
+        for (self.tabs, 0..) |id, i| p.place(ui, id, .{ .x = @as(f64, @floatFromInt(i)) * tab_width, .y = 46, .width = tab_width, .height = 42 });
         var y: f64 = 112 - self.offset;
         if (self.page == .details) {
             y += 4 * 55 + 24;
@@ -113,19 +95,6 @@ pub const View = struct {
                 const height: f64 = if (ui.get(item.id).kind == .toggle) 55 else 68;
                 p.place(ui, item.id, .{ .x = f.x, .y = y, .width = f.content_width, .height = height });
                 y += height + 1;
-                if (self.page == .advanced) {
-                    p.place(ui, item.remove, .{ .x = f.x, .y = y, .width = f.content_width, .height = 44 });
-                    y += 60;
-                }
-            }
-            if (self.page == .advanced) {
-                y += 48;
-                for ([_]usize{ self.property_group, self.property_key, self.property_type }) |id| {
-                    p.place(ui, id, .{ .x = f.x, .y = y, .width = f.content_width, .height = 68 });
-                    y += 69;
-                }
-                p.place(ui, self.add_property, .{ .x = f.x + f.content_width - 140, .y = y + 16, .width = 140, .height = 36 });
-                y += 70;
             }
         }
         self.extent = y + self.offset;
@@ -178,17 +147,6 @@ pub const View = struct {
                 if (field.bounds.y + field.bounds.height < 88 or field.bounds.y > f.height) continue;
                 try p.field(ui, canvas, item.id);
                 if (first != null and field.bounds.y > first.?.y) p.line(canvas, field.bounds.x, field.bounds.y, field.bounds.width);
-                if (self.page == .advanced) {
-                    p.fill(canvas, ui.get(item.remove).bounds, p.card, 0);
-                    try p.toggle(ui, canvas, item.remove);
-                }
-            }
-            if (self.page == .advanced) {
-                for ([_]usize{ self.property_group, self.property_key, self.property_type }) |id| {
-                    p.fill(canvas, ui.get(id).bounds, p.card, 0);
-                    try p.field(ui, canvas, id);
-                }
-                try p.button(ui, canvas, self.add_property, false, false);
             }
         }
         p.fill(canvas, .{ .x = 0, .y = 0, .width = f.width, .height = 88 }, p.background, 0);

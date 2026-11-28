@@ -124,7 +124,7 @@ pub fn main(init: std.process.Init) !void {
         properties.ui.activate(properties.view.tabs[4]);
         try std.testing.expect(properties.ui.select(properties.view.security, ""));
         properties.ui.changed(properties.ui.context, properties.view.security);
-        try std.testing.expect(properties.row("802-11-wireless-security", "key-mgmt").?.remove.checked);
+        try std.testing.expect(properties.row("802-11-wireless-security", "key-mgmt").?.cleared);
         const values = try properties.values();
         defer values.unref();
         try std.testing.expect(values.group("802-11-wireless-security") == null);
@@ -172,10 +172,11 @@ pub fn main(init: std.process.Init) !void {
         }
         try ui.setValue("connection", "id", "Native connection");
         if (is_new) {
-            try ui.setValue("connection", "type", "bridge");
-            try ui.setValue("connection", "interface-name", "fixture-br0");
-            ui.ui.activate(ui.row("bridge", "stp").?.widget.id);
-            try std.testing.expect(!ui.row("bridge", "stp").?.remove.checked);
+            try ui.setValue("connection", "type", "802-11-wireless");
+            try ui.setValue("connection", "interface-name", "fixture-wlan0");
+            try ui.setValue("802-11-wireless", "ssid", "Fixture Wi-Fi");
+            ui.ui.activate(ui.row("802-11-wireless", "hidden").?.widget.id);
+            try std.testing.expect(!ui.row("802-11-wireless", "hidden").?.cleared);
         } else {
             try ui.setValue("ipv4", "address-data", "invalid-address");
             try std.testing.expectError(error.AddressNeedsPrefix, ui.values());

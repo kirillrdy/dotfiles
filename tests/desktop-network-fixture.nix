@@ -132,9 +132,10 @@ import ./fixture.nix { inherit pkgs; } {
                   assert sum(call[0] == 'Update2' for call in server.calls) == updates_before
                   server.delay = False
                   run('new')
-                  assert server.last_added['connection']['type'] == 'bridge'
-                  assert server.last_added['connection']['interface-name'] == 'fixture-br0'
-                  assert server.last_added['bridge']['stp']
+                  assert server.last_added['connection']['type'] == '802-11-wireless'
+                  assert server.last_added['connection']['interface-name'] == 'fixture-wlan0'
+                  assert server.last_added['802-11-wireless']['ssid'] == list(b'Fixture Wi-Fi')
+                  assert server.last_added['802-11-wireless']['hidden']
                   assert server.last_added['connection']['uuid'] != 'test-uuid'
                   run('forget', PROFILE)
                   loop.quit()
