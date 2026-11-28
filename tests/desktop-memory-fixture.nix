@@ -94,7 +94,7 @@ import ./fixture.nix { inherit pkgs; } {
           print("PASS tracked allocations and owned-object finalization across repeated teardown", flush=True)
           status, output, heap = run("c-heap-lifetimes", checked_heap=True)
           assert status == 0, output[-4000:] + heap[-14000:]
-          assert "definitely lost:" in heap, heap
+          assert ("definitely lost:" in heap or "in use at exit: 0 bytes in 0 blocks" in heap), heap
           print("PASS native heap leak check for repeated service, settings and widget teardown", flush=True)
           status, output, _ = run("zig-leak-control", probe="zig")
           assert status != 0 and "leak" in output.lower(), output

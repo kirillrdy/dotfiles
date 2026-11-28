@@ -1,6 +1,5 @@
 //! Translate portal notifications directly to the shell's notification service.
 const std = @import("std");
-const util = @import("desktop-util.zig");
 const dbus = @import("dbus");
 const portal_options = @import("desktop-portal-options.zig");
 const paths = @import("desktop-paths.zig");

@@ -396,7 +396,7 @@ pub const Client = struct {
         var fds: [max_fds]Fd = undefined;
         var fd_count: usize = 0;
         errdefer for (fds[0..fd_count]) |fd| {
-            _ = std.c.close(fd);
+            _ = linux.close(fd);
         };
         var created: u32 = 0;
         const fields = @typeInfo(@TypeOf(args)).@"struct".field_names;
@@ -420,8 +420,9 @@ pub const Client = struct {
                 },
                 'h' => {
                     if (fd_count == max_fds) return error.Protocol;
-                    const copy = std.c.fcntl(value, std.c.F.DUPFD_CLOEXEC, @as(c_int, 0));
-                    if (copy < 0) return error.IoFailed;
+                    const copy_rc = linux.fcntl(value, linux.F.DUPFD_CLOEXEC, 0);
+                    if (linux.errno(copy_rc) != .SUCCESS) return error.IoFailed;
+                    const copy: linux.fd_t = @intCast(copy_rc);
                     fds[fd_count] = copy;
                     fd_count += 1;
                 },
@@ -444,25 +445,24 @@ pub const Client = struct {
             const byte_len = if (self.out_fds.items.len > max_fds and self.out.items.len > 1) 1 else self.out.items.len;
             var iov = [_]std.posix.iovec_const{.{ .base = self.out.items.ptr, .len = byte_len }};
             var control: [wire.cmsgSpace(max_fds)]u8 align(8) = @splat(0);
-            var header: std.c.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = null, .controllen = 0, .flags = 0 };
+            var header: linux.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = null, .controllen = 0, .flags = 0 };
             if (fd_count > 0) {
                 wire.writeCmsg(&control, self.out_fds.items[0..fd_count]);
                 header.control = &control;
                 header.controllen = @intCast(wire.cmsgSpace(fd_count));
             }
-            const sent = std.c.sendmsg(self.fd, &header, 0x4000 | 0x40); // MSG_NOSIGNAL | MSG_DONTWAIT
-            if (sent < 0) {
-                switch (std.c._errno().*) {
-                    4 => continue,
-                    11 => return false,
-                    else => {
-                        self.fail(error.IoFailed);
-                        self.out.clearRetainingCapacity();
-                        return true;
-                    },
-                }
+            const sent = linux.sendmsg(self.fd, &header, linux.MSG.NOSIGNAL | linux.MSG.DONTWAIT);
+            switch (linux.errno(sent)) {
+                .SUCCESS => {},
+                .INTR => continue,
+                .AGAIN => return false,
+                else => {
+                    self.fail(error.IoFailed);
+                    self.out.clearRetainingCapacity();
+                    return true;
+                },
             }
-            for (self.out_fds.items[0..fd_count]) |fd| _ = std.c.close(fd);
+            for (self.out_fds.items[0..fd_count]) |fd| _ = linux.close(fd);
             self.out_fds.replaceRange(self.server.allocator, 0, fd_count, &.{}) catch {};
             self.out.replaceRange(self.server.allocator, 0, @intCast(sent), &.{}) catch {};
         }
@@ -473,13 +473,13 @@ pub const Client = struct {
         if (self.in_len == self.in.len) return error.Protocol;
         var iov = [_]std.posix.iovec{.{ .base = self.in[self.in_len..].ptr, .len = self.in.len - self.in_len }};
         var control: [wire.cmsgSpace(max_fds)]u8 align(8) = undefined;
-        var header: std.c.msghdr = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &control, .controllen = control.len, .flags = 0 };
+        var header: linux.msghdr = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &control, .controllen = control.len, .flags = 0 };
         const received = while (true) {
-            const result = std.c.recvmsg(self.fd, &header, 0x40 | 0x40000000); // MSG_DONTWAIT | MSG_CMSG_CLOEXEC
-            if (result >= 0) break result;
-            switch (std.c._errno().*) {
-                4 => continue,
-                11 => return false,
+            const result = linux.recvmsg(self.fd, &header, linux.MSG.DONTWAIT | linux.MSG.CMSG_CLOEXEC);
+            switch (linux.errno(result)) {
+                .SUCCESS => break result,
+                .INTR => continue,
+                .AGAIN => return false,
                 else => return error.IoFailed,
             }
         };
@@ -577,7 +577,7 @@ pub const Client = struct {
         const current = self.object(id).?;
         if (current.handler) |handler| handler(current.data, &request);
         // Descriptors the handler did not take are closed.
-        for (fds[request.taken..fd_take]) |fd| _ = std.c.close(fd);
+        for (fds[request.taken..fd_take]) |fd| _ = linux.close(fd);
         if (message.destructor) {
             if (self.object(id)) |still| if (still.generation == generation) self.destroyObject(id, true);
         }
@@ -597,8 +597,8 @@ pub const Client = struct {
             self.destroyObject(server_base + @as(u32, @intCast(index)), false);
         }
         if (self.on_destroy) |callback| callback(self.data, self);
-        for (self.in_fds.items) |fd| _ = std.c.close(fd);
-        for (self.out_fds.items) |fd| _ = std.c.close(fd);
+        for (self.in_fds.items) |fd| _ = linux.close(fd);
+        for (self.out_fds.items) |fd| _ = linux.close(fd);
         self.in_fds.deinit(allocator);
         self.out_fds.deinit(allocator);
         self.out.deinit(allocator);
@@ -606,7 +606,7 @@ pub const Client = struct {
         self.server_objects.deinit(allocator);
         self.free_server_ids.deinit(allocator);
         self.registries.deinit(allocator);
-        _ = std.c.close(self.fd);
+        _ = linux.close(self.fd);
     }
 
     /// Requests disconnection after pending events are sent.
@@ -629,7 +629,7 @@ fn resourceId(value: anytype) u32 {
 fn trace(prefix: []const u8, interface: []const u8, id: u32, message: Message, body: []const u8) void {
     var line: [1024]u8 = undefined;
     const text = std.fmt.bufPrint(&line, "{s}{s}#{d}.{s} ({d} bytes)\n", .{ prefix, interface, id, message.name, body.len }) catch return;
-    _ = std.c.write(2, text.ptr, text.len);
+    _ = linux.write(2, text.ptr, text.len);
 }
 
 /// An epoll loop for the compositor thread: sockets, timers and other descriptors.
@@ -655,11 +655,11 @@ pub const Loop = struct {
 
     pub fn deinit(self: *Loop) void {
         for (self.sources.items) |source| {
-            if (source.owned) _ = std.c.close(source.fd);
+            if (source.owned) _ = linux.close(source.fd);
             self.allocator.destroy(source);
         }
         self.sources.deinit(self.allocator);
-        _ = std.c.close(self.epoll);
+        _ = linux.close(self.epoll);
     }
 
     pub fn add(self: *Loop, fd: Fd, events: u32, data: ?*anyopaque, callback: Callback) Error!*Source {
@@ -682,7 +682,7 @@ pub const Loop = struct {
         const fd = linux.timerfd_create(linux.TIMERFD_CLOCK.MONOTONIC, .{ .CLOEXEC = true, .NONBLOCK = true });
         if (linux.errno(fd) != .SUCCESS) return error.IoFailed;
         const source = self.add(@intCast(fd), linux.EPOLL.IN, data, callback) catch |err| {
-            _ = std.c.close(@intCast(fd));
+            _ = linux.close(@intCast(fd));
             return err;
         };
         source.owned = true;
@@ -705,7 +705,7 @@ pub const Loop = struct {
             _ = self.sources.swapRemove(index);
             break;
         };
-        if (source.owned) _ = std.c.close(source.fd);
+        if (source.owned) _ = linux.close(source.fd);
         self.allocator.destroy(source);
     }
 
@@ -774,12 +774,12 @@ pub const Server = struct {
         for (self.globals.items) |global| self.allocator.destroy(global);
         self.globals.deinit(self.allocator);
         if (self.listen_fd >= 0) {
-            _ = std.c.close(self.listen_fd);
-            _ = sys.unlink(&self.socket_path);
+            _ = linux.close(self.listen_fd);
+            _ = linux.unlink(&self.socket_path);
         }
         if (self.lock_fd >= 0) {
-            _ = sys.unlink(&self.lock_path);
-            _ = std.c.close(self.lock_fd);
+            _ = linux.unlink(&self.lock_path);
+            _ = linux.close(self.lock_fd);
         }
         self.loop.deinit();
         self.allocator.destroy(self);
@@ -820,21 +820,23 @@ pub const Server = struct {
 
     fn listenOn(self: *Server, runtime: []const u8, name: []const u8) Error!void {
         const lock = std.fmt.bufPrintSentinel(&self.lock_path, "{s}/{s}.lock", .{ runtime, name }, 0) catch return error.IoFailed;
-        const lock_fd = sys.open(lock, 0o2 | 0o100 | 0o2000000, @as(c_uint, 0o660)); // O_RDWR | O_CREAT | O_CLOEXEC
-        if (lock_fd < 0) return error.IoFailed;
-        errdefer _ = std.c.close(lock_fd);
-        if (sys.flock(lock_fd, 2 | 4) != 0) return error.IoFailed; // LOCK_EX | LOCK_NB
+        const lock_result = linux.open(lock, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, 0o660);
+        if (linux.errno(lock_result) != .SUCCESS) return error.IoFailed;
+        const lock_fd: linux.fd_t = @intCast(lock_result);
+        errdefer _ = linux.close(lock_fd);
+        if (linux.flock(lock_fd, std.posix.LOCK.EX | std.posix.LOCK.NB) != 0) return error.IoFailed;
         const path = std.fmt.bufPrintSentinel(&self.socket_path, "{s}/{s}", .{ runtime, name }, 0) catch return error.IoFailed;
         // A stale socket from a crashed server is removed once its lock is held.
-        _ = sys.unlink(path);
-        const fd = std.c.socket(1, 1 | 0o2000000 | 0o4000, 0); // AF_UNIX, SOCK_STREAM | CLOEXEC | NONBLOCK
-        if (fd < 0) return error.IoFailed;
-        errdefer _ = std.c.close(fd);
-        var address: wire.SockaddrUn = .{};
+        _ = linux.unlink(path);
+        const fd_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK, 0);
+        if (linux.errno(fd_rc) != .SUCCESS) return error.IoFailed;
+        const fd: linux.fd_t = @intCast(fd_rc);
+        errdefer _ = linux.close(fd);
+        var address: linux.sockaddr.un = .{ .path = @splat(0) };
         if (path.len >= address.path.len) return error.IoFailed;
         @memcpy(address.path[0..path.len], path);
-        if (sys.bind(fd, @ptrCast(&address), @sizeOf(wire.SockaddrUn)) != 0) return error.IoFailed;
-        if (sys.listen(fd, 128) != 0) return error.IoFailed;
+        if (linux.bind(fd, @ptrCast(&address), @sizeOf(linux.sockaddr.un)) != 0) return error.IoFailed;
+        if (linux.listen(fd, 128) != 0) return error.IoFailed;
         self.listen_source = try self.loop.add(fd, linux.EPOLL.IN, self, &acceptReady);
         self.listen_fd = fd;
         self.lock_fd = lock_fd;
@@ -843,10 +845,11 @@ pub const Server = struct {
     fn acceptReady(data: ?*anyopaque, _: u32) void {
         const self: *Server = @ptrCast(@alignCast(data));
         while (true) {
-            const fd = sys.accept4(self.listen_fd, null, null, 0o2000000 | 0o4000);
-            if (fd < 0) return;
+            const fd_rc = linux.accept4(self.listen_fd, null, null, linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK);
+            if (linux.errno(fd_rc) != .SUCCESS) return;
+            const fd: linux.fd_t = @intCast(fd_rc);
             _ = self.addClient(fd) catch {
-                _ = std.c.close(fd);
+                _ = linux.close(fd);
             };
         }
     }
@@ -861,7 +864,7 @@ pub const Server = struct {
         try client.objects.appendSlice(self.allocator, &.{ null, .{ .interface = &display_interface, .version = 1, .data = client, .handler = &displayRequest } });
         var credentials: extern struct { pid: i32, uid: u32, gid: u32 } = undefined;
         var length: u32 = @sizeOf(@TypeOf(credentials));
-        if (sys.getsockopt(fd, 1, 17, @ptrCast(&credentials), &length) == 0) { // SOL_SOCKET, SO_PEERCRED
+        if (linux.getsockopt(fd, linux.SOL.SOCKET, linux.SO.PEERCRED, std.mem.asBytes(&credentials), &length) == 0) {
             client.pid = credentials.pid;
             client.uid = credentials.uid;
         }
@@ -1032,9 +1035,9 @@ test "server runtime binds globals, dispatches typed requests and recycles destr
     _ = try server.createGlobal(&test_thing, 2, &state, &State.bind);
 
     var fds: [2]Fd = undefined;
-    try std.testing.expectEqual(@as(c_int, 0), socketpair(1, 1 | 0o2000000, 0, &fds));
+    try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));
     _ = try server.addClient(fds[0]);
-    defer _ = std.c.close(fds[1]);
+    defer _ = linux.close(fds[1]);
 
     // A raw client: get_registry(2), bind(name 1, "t_thing", 2, id 3), poke, make(4), destroy 4.
     var request: [256]u8 = undefined;
@@ -1080,7 +1083,7 @@ test "server runtime binds globals, dispatches typed requests and recycles destr
     Writer.message(&request, &len, 3, 0, &.{21}, "hi");
     Writer.message(&request, &len, 3, 1, &.{4}, null);
     Writer.message(&request, &len, 4, 2, &.{}, null);
-    try std.testing.expectEqual(@as(isize, @intCast(len)), std.c.write(fds[1], &request, len));
+    try std.testing.expectEqual(@as(usize, @intCast(len)), linux.write(fds[1], &request, len));
     server.dispatch(100);
     try std.testing.expectEqual(@as(u32, 21), state.pokes);
     try std.testing.expectEqualStrings("hi", std.mem.sliceTo(&state.last_label, 0));
@@ -1089,8 +1092,8 @@ test "server runtime binds globals, dispatches typed requests and recycles destr
 
     // Events: global(1, "t_thing", 2), poked(42, "ok"), delete_id(4).
     var reply: [512]u8 = undefined;
-    const got = std.c.read(fds[1], &reply, reply.len);
-    try std.testing.expect(got > 0);
+    const got = linux.read(fds[1], &reply, reply.len);
+    try std.testing.expect(linux.errno(got) == .SUCCESS and got > 0);
     var at: usize = 0;
     var seen: [3][2]u32 = undefined;
     var count: usize = 0;
@@ -1109,7 +1112,7 @@ test "server runtime binds globals, dispatches typed requests and recycles destr
     // A request on an unknown object is a protocol error that closes the client.
     len = 0;
     Writer.message(&request, &len, 9, 0, &.{1}, null);
-    _ = std.c.write(fds[1], &request, len);
+    _ = linux.write(fds[1], &request, len);
     server.dispatch(100);
     try std.testing.expectEqual(@as(usize, 0), server.clients.items.len);
 }
@@ -1119,8 +1122,8 @@ test "server disarms EPOLL.OUT once a blocked client drains" {
     const server = try Server.create(a);
     defer server.destroy();
     var fds: [2]Fd = undefined;
-    try std.testing.expectEqual(@as(c_int, 0), socketpair(1, 1 | 0o4000 | 0o2000000, 0, &fds));
-    defer _ = std.c.close(fds[1]);
+    try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0, &fds));
+    defer _ = linux.close(fds[1]);
     const client = try server.addClient(fds[0]);
     const display: Resource = .{ .client = client, .id = 1 };
 
@@ -1134,29 +1137,24 @@ test "server disarms EPOLL.OUT once a blocked client drains" {
 
     // Drain the peer socket; the next dispatch must flush remaining bytes and clear writable_wait.
     var sink: [4096]u8 = undefined;
-    while (std.c.read(fds[1], &sink, sink.len) > 0) {}
+    while (true) {
+        const count = linux.read(fds[1], &sink, sink.len);
+        if (linux.errno(count) != .SUCCESS or count == 0) break;
+    }
     server.dispatch(100);
-    while (std.c.read(fds[1], &sink, sink.len) > 0) {}
+    while (true) {
+        const count = linux.read(fds[1], &sink, sink.len);
+        if (linux.errno(count) != .SUCCESS or count == 0) break;
+    }
     server.dispatch(100);
     try std.testing.expect(!client.writable_wait);
 
     // With EPOLL.OUT disarmed and no traffic, iterate(20) must wait instead of spinning immediately.
-    var t0: std.c.timespec = undefined;
-    var t1: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(std.c.CLOCK.MONOTONIC, &t0);
+    var t0: linux.timespec = undefined;
+    var t1: linux.timespec = undefined;
+    _ = linux.clock_gettime(.MONOTONIC, &t0);
     server.loop.iterate(20);
-    _ = std.c.clock_gettime(std.c.CLOCK.MONOTONIC, &t1);
+    _ = linux.clock_gettime(.MONOTONIC, &t1);
     const elapsed_ms = (@as(i64, t1.sec) - t0.sec) * 1000 + @divTrunc(@as(i64, t1.nsec) - t0.nsec, 1_000_000);
     try std.testing.expect(elapsed_ms >= 15);
 }
-
-extern "c" fn socketpair(domain: c_int, kind: c_int, protocol: c_int, fds: *[2]Fd) c_int;
-const sys = struct {
-    extern "c" fn bind(fd: Fd, address: *const anyopaque, length: u32) c_int;
-    extern "c" fn listen(fd: Fd, backlog: c_int) c_int;
-    extern "c" fn accept4(fd: Fd, address: ?*anyopaque, length: ?*u32, flags: c_int) Fd;
-    extern "c" fn flock(fd: Fd, operation: c_int) c_int;
-    extern "c" fn unlink(path: [*:0]const u8) c_int;
-    extern "c" fn getsockopt(fd: Fd, level: c_int, name: c_int, value: *anyopaque, length: *u32) c_int;
-    extern "c" fn open(path: [*:0]const u8, flags: c_int, ...) Fd;
-};

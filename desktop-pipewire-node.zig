@@ -10,9 +10,9 @@
 //! All protocol and processing work runs on one thread per node; other
 //! threads only read its published state and ask it to start a cycle.
 const std = @import("std");
+const linux = std.os.linux;
 const spa = @import("desktop-spa.zig");
 const wire = @import("desktop-pipewire.zig");
-const libc = @import("desktop-libc.zig");
 const Pod = @import("desktop-audio-pod.zig");
 
 const invalid = spa.PW_ID_ANY;
@@ -72,13 +72,13 @@ const Mapping = struct {
         const page = std.heap.pageSize();
         const start = offset - offset % page;
         const length = std.mem.alignForward(usize, offset - start + size, page);
-        const address = libc.mmap(null, length, 3, 1, fd, @intCast(start)); // PROT_READ|PROT_WRITE, MAP_SHARED
-        if (address == null or @intFromPtr(address) == std.math.maxInt(usize)) return error.InvalidMemory;
-        const base: [*]align(std.heap.page_size_min) u8 = @ptrCast(@alignCast(address));
+        const address = linux.mmap(null, length, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, @intCast(start));
+        if (linux.errno(address) != .SUCCESS) return error.InvalidMemory;
+        const base: [*]align(std.heap.page_size_min) u8 = @ptrFromInt(address);
         return .{ .base = base[0..length], .bytes = base[offset - start ..][0..size] };
     }
     fn destroy(self: Mapping) void {
-        _ = libc.munmap(self.base.ptr, self.base.len);
+        _ = linux.munmap(self.base.ptr, self.base.len);
     }
 };
 
@@ -149,9 +149,9 @@ pub const Node = struct {
         for (properties) |entry| {
             if (std.mem.eql(u8, entry[0], "node.driver")) self.driver = std.mem.eql(u8, entry[1], "true");
         }
-        if (libc.pipe2(&self.wake, 0o2000000 | 0o4000) != 0) return error.PipeWireUnavailable; // O_CLOEXEC | O_NONBLOCK
+        if (linux.pipe2(&self.wake, .{ .CLOEXEC = true, .NONBLOCK = true }) != 0) return error.PipeWireUnavailable;
         errdefer for (self.wake) |fd| {
-            _ = libc.close(fd);
+            _ = linux.close(fd);
         };
         self.connection = wire.Connection.connect(a, &.{ .{ "application.name", "desktop-zig" }, .{ "client.api", "native" } }) catch return error.PipeWireUnavailable;
         errdefer self.connection.destroy();
@@ -165,12 +165,12 @@ pub const Node = struct {
     pub fn destroy(self: *Node) void {
         if (self.thread) |thread| {
             self.quit.store(true, .release);
-            _ = libc.write(self.wake[1], "q", 1);
+            _ = linux.write(self.wake[1], "q", 1);
             thread.join();
         }
         self.release();
         self.connection.destroy();
-        for (self.wake) |fd| _ = libc.close(fd);
+        for (self.wake) |fd| _ = linux.close(fd);
         self.arena.deinit();
         self.allocator.destroy(self);
     }
@@ -178,7 +178,7 @@ pub const Node = struct {
     /// Asks a driving node to start a graph cycle. Callable from any thread.
     pub fn trigger(self: *Node) void {
         if (self.trigger_pending.swap(true, .acq_rel)) return;
-        _ = libc.write(self.wake[1], "t", 1);
+        _ = linux.write(self.wake[1], "t", 1);
     }
 
     fn copyProperties(arena: std.mem.Allocator, properties: []const [2][]const u8) ![]const [2][]const u8 {
@@ -285,33 +285,34 @@ pub const Node = struct {
         self.leave();
         // Wait for destroy so that published state stays valid until then.
         while (true) {
-            var poll = [_]libc.pollfd{.{ .fd = self.wake[0], .events = 1, .revents = 0 }};
-            if (libc.poll(&poll, 1, -1) < 0) continue;
+            var poll = [_]linux.pollfd{.{ .fd = self.wake[0], .events = 1, .revents = 0 }};
+            if (linux.errno(linux.poll(&poll, 1, -1)) != .SUCCESS) continue;
             var byte: [16]u8 = undefined;
-            _ = libc.read(self.wake[0], &byte, byte.len);
+            _ = linux.read(self.wake[0], &byte, byte.len);
             if (self.quit.load(.acquire)) return;
         }
     }
 
     fn loop(self: *Node) !void {
         while (true) {
-            var polls = [3]libc.pollfd{
+            var polls = [3]linux.pollfd{
                 .{ .fd = self.wake[0], .events = 1, .revents = 0 },
                 .{ .fd = self.connection.fd, .events = 1, .revents = 0 },
                 .{ .fd = if (self.running) self.readfd else -1, .events = 1, .revents = 0 },
             };
-            if (libc.poll(&polls, polls.len, -1) < 0) {
-                if (std.c._errno().* == 4) continue;
-                return error.IoFailed;
+            switch (linux.errno(linux.poll(&polls, polls.len, -1))) {
+                .SUCCESS => {},
+                .INTR => continue,
+                else => return error.IoFailed,
             }
             if (polls[2].revents & 1 != 0) {
                 var count: u64 = 0;
-                if (libc.read(self.readfd, &count, 8) == 8) try self.processNode(nanoseconds());
+                if (linux.read(self.readfd, std.mem.asBytes(&count), 8) == 8) try self.processNode(nanoseconds());
             }
             if (polls[0].revents & 1 != 0) {
                 var bytes: [16]u8 = undefined;
-                const count = libc.read(self.wake[0], &bytes, bytes.len);
-                if (count > 0) for (bytes[0..@intCast(count)]) |byte| switch (byte) {
+                const count = linux.read(self.wake[0], &bytes, bytes.len);
+                if (linux.errno(count) == .SUCCESS) for (bytes[0..count]) |byte| switch (byte) {
                     'q' => {},
                     't' => {
                         self.trigger_pending.store(false, .release);
@@ -364,7 +365,7 @@ pub const Node = struct {
                 const fd = try self.connection.takeFd(try body.fd());
                 self.removeMemory(id);
                 self.memory.append(self.allocator, .{ .id = id, .fd = fd }) catch {
-                    _ = libc.close(fd);
+                    _ = linux.close(fd);
                     return error.OutOfMemory;
                 };
             },
@@ -378,7 +379,7 @@ pub const Node = struct {
             spa.PW_CLIENT_NODE_EVENT_TRANSPORT => {
                 const readfd = try self.connection.takeFd(try body.fd());
                 const writefd = self.connection.takeFd(try body.fd()) catch |err| {
-                    _ = libc.close(readfd);
+                    _ = linux.close(readfd);
                     return err;
                 };
                 self.closeTransport();
@@ -457,12 +458,12 @@ pub const Node = struct {
                 if (memory == invalid) return;
                 const fd = try self.connection.takeFd(index);
                 const map = self.mapMemory(memory, offset, size, @sizeOf(Activation), 8) catch |err| {
-                    _ = libc.close(fd);
+                    _ = linux.close(fd);
                     return err;
                 };
                 self.targets.append(self.allocator, .{ .id = id, .fd = fd, .map = map }) catch {
                     map.destroy();
-                    _ = libc.close(fd);
+                    _ = linux.close(fd);
                     return error.OutOfMemory;
                 };
             },
@@ -569,7 +570,7 @@ pub const Node = struct {
 
     fn removeMemory(self: *Node, id: u32) void {
         for (self.memory.items, 0..) |entry, index| if (entry.id == id) {
-            _ = libc.close(entry.fd);
+            _ = linux.close(entry.fd);
             _ = self.memory.swapRemove(index);
             return;
         };
@@ -578,7 +579,7 @@ pub const Node = struct {
     fn removeTarget(self: *Node, id: u32) void {
         for (self.targets.items, 0..) |target, index| if (target.id == id) {
             target.map.destroy();
-            _ = libc.close(target.fd);
+            _ = linux.close(target.fd);
             _ = self.targets.swapRemove(index);
             return;
         };
@@ -589,7 +590,7 @@ pub const Node = struct {
         if (self.activation) |map| map.destroy();
         self.activation = null;
         for ([_]*c_int{ &self.readfd, &self.writefd }) |fd| if (fd.* >= 0) {
-            _ = libc.close(fd.*);
+            _ = linux.close(fd.*);
             fd.* = -1;
         };
     }
@@ -608,7 +609,7 @@ pub const Node = struct {
             slot.* = null;
         };
         self.closeTransport();
-        for (self.memory.items) |entry| _ = libc.close(entry.fd);
+        for (self.memory.items) |entry| _ = linux.close(entry.fd);
         self.memory.deinit(self.allocator);
     }
 
@@ -616,7 +617,7 @@ pub const Node = struct {
     /// makes the server remove the node and stop scheduling it.
     fn leave(self: *Node) void {
         self.stop();
-        _ = std.c.shutdown(self.connection.fd, 2);
+        _ = linux.shutdown(self.connection.fd, linux.SHUT.RDWR);
     }
 
     fn own(self: *Node) *Activation {
@@ -638,7 +639,7 @@ pub const Node = struct {
     fn start(self: *Node) void {
         if (self.activation == null or self.running) return;
         var count: u64 = 0;
-        _ = libc.read(self.readfd, &count, 8);
+        _ = linux.read(self.readfd, std.mem.asBytes(&count), 8);
         @atomicStore(u32, &self.own().status, finished_status, .seq_cst);
         self.running = true;
         self.state.store(.streaming, .release);
@@ -718,7 +719,7 @@ pub const Node = struct {
             if (@cmpxchgStrong(u32, &peer.status, not_triggered, triggered, .seq_cst, .seq_cst) != null) continue;
             peer.signal_time = now;
             const one: u64 = 1;
-            _ = libc.write(target.fd, &one, 8);
+            _ = linux.write(target.fd, std.mem.asBytes(&one), 8);
         }
     }
 
@@ -763,8 +764,8 @@ pub const Node = struct {
 const get = Pod.word;
 
 fn nanoseconds() u64 {
-    var now: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.MONOTONIC, &now);
+    var now: linux.timespec = undefined;
+    _ = linux.clock_gettime(.MONOTONIC, &now);
     return @as(u64, @intCast(now.sec)) * std.time.ns_per_s + @as(u64, @intCast(now.nsec));
 }
 

@@ -6,6 +6,7 @@
 //! callers keep ownership of theirs; descriptors received in events belong
 //! to the handler.
 const std = @import("std");
+const linux = std.os.linux;
 
 pub const Fd = i32;
 
@@ -215,11 +216,11 @@ pub const Connection = struct {
         if (std.c.getenv("WAYLAND_SOCKET")) |value| {
             const fd = std.fmt.parseInt(Fd, std.mem.span(value), 10) catch return error.ConnectionFailed;
             _ = unsetenv("WAYLAND_SOCKET");
-            if (std.c.fcntl(fd, std.c.F.SETFD, @as(c_int, std.c.FD_CLOEXEC)) < 0) return error.ConnectionFailed;
+            if (linux.errno(linux.fcntl(fd, linux.F.SETFD, linux.FD_CLOEXEC)) != .SUCCESS) return error.ConnectionFailed;
             return fromFd(allocator, fd);
         }
         const socket_name: []const u8 = if (std.c.getenv("WAYLAND_DISPLAY")) |value| std.mem.span(value) else "wayland-0";
-        var address: SockaddrUn = .{};
+        var address: linux.sockaddr.un = .{ .path = @splat(0) };
         if (socket_name.len > 0 and socket_name[0] == '/') {
             if (socket_name.len >= address.path.len) return error.ConnectionFailed;
             @memcpy(address.path[0..socket_name.len], socket_name);
@@ -227,10 +228,11 @@ pub const Connection = struct {
             const runtime = std.mem.span(std.c.getenv("XDG_RUNTIME_DIR") orelse return error.ConnectionFailed);
             _ = std.fmt.bufPrint(&address.path, "{s}/{s}", .{ runtime, socket_name }) catch return error.ConnectionFailed;
         }
-        const fd = std.c.socket(1, 1 | 0o2000000, 0); // AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC
-        if (fd < 0) return error.ConnectionFailed;
-        errdefer _ = std.c.close(fd);
-        if (std.c.connect(fd, @ptrCast(&address), @sizeOf(SockaddrUn)) != 0) return error.ConnectionFailed;
+        const fd_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
+        if (linux.errno(fd_rc) != .SUCCESS) return error.ConnectionFailed;
+        const fd: linux.fd_t = @intCast(fd_rc);
+        errdefer _ = linux.close(fd);
+        if (linux.connect(fd, @ptrCast(&address), @sizeOf(linux.sockaddr.un)) != 0) return error.ConnectionFailed;
         return fromFd(allocator, fd);
     }
 
@@ -249,13 +251,13 @@ pub const Connection = struct {
     }
 
     pub fn deinit(self: *Connection) void {
-        for (self.in_fds.items) |fd| _ = std.c.close(fd);
-        for (self.out_fds[0..self.out_fd_count]) |fd| _ = std.c.close(fd);
+        for (self.in_fds.items) |fd| _ = linux.close(fd);
+        for (self.out_fds[0..self.out_fd_count]) |fd| _ = linux.close(fd);
         self.in_fds.deinit(self.allocator);
         self.client.deinit(self.allocator);
         self.server.deinit(self.allocator);
         self.free.deinit(self.allocator);
-        _ = std.c.close(self.fd);
+        _ = linux.close(self.fd);
         self.allocator.destroy(self);
     }
 
@@ -310,7 +312,7 @@ pub const Connection = struct {
         var fds: [max_fds]Fd = undefined;
         var fd_count: usize = 0;
         errdefer for (fds[0..fd_count]) |fd| {
-            _ = std.c.close(fd);
+            _ = linux.close(fd);
         };
         var created: u32 = 0;
         const fields = @typeInfo(@TypeOf(args)).@"struct".field_names;
@@ -334,8 +336,9 @@ pub const Connection = struct {
                 },
                 'h' => {
                     if (fd_count == max_fds) return error.Protocol;
-                    const copy = std.c.fcntl(value, std.c.F.DUPFD_CLOEXEC, @as(c_int, 0));
-                    if (copy < 0) return error.IoFailed;
+                    const copy_rc = linux.fcntl(value, linux.F.DUPFD_CLOEXEC, 0);
+                    if (linux.errno(copy_rc) != .SUCCESS) return error.IoFailed;
+                    const copy: linux.fd_t = @intCast(copy_rc);
                     fds[fd_count] = copy;
                     fd_count += 1;
                 },
@@ -361,19 +364,20 @@ pub const Connection = struct {
         while (self.out_len > 0) {
             var iov = [_]std.posix.iovec_const{.{ .base = &self.out, .len = self.out_len }};
             var control: [cmsgSpace(max_fds)]u8 align(8) = @splat(0);
-            var header: std.c.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = null, .controllen = 0, .flags = 0 };
+            var header: linux.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = null, .controllen = 0, .flags = 0 };
             if (self.out_fd_count > 0) {
                 const fds = self.out_fds[0..self.out_fd_count];
                 writeCmsg(&control, fds);
                 header.control = &control;
                 header.controllen = cmsgSpace(fds.len);
             }
-            const sent = std.c.sendmsg(self.fd, &header, 0x4000); // MSG_NOSIGNAL
-            if (sent < 0) {
-                if (std.c._errno().* == 4) continue; // EINTR
+            const sent = linux.sendmsg(self.fd, &header, linux.MSG.NOSIGNAL);
+            const syscall_error = linux.errno(sent);
+            if (syscall_error != .SUCCESS) {
+                if (syscall_error == .INTR) continue;
                 return self.broken(error.IoFailed);
             }
-            for (self.out_fds[0..self.out_fd_count]) |fd| _ = std.c.close(fd);
+            for (self.out_fds[0..self.out_fd_count]) |fd| _ = linux.close(fd);
             self.out_fd_count = 0;
             const count: usize = @intCast(sent);
             std.mem.copyForwards(u8, self.out[0 .. self.out_len - count], self.out[count..self.out_len]);
@@ -392,13 +396,13 @@ pub const Connection = struct {
         if (self.in_len == self.in.len) return self.broken(error.Protocol);
         var iov = [_]std.posix.iovec{.{ .base = self.in[self.in_len..].ptr, .len = self.in.len - self.in_len }};
         var control: [cmsgSpace(max_fds)]u8 align(8) = undefined;
-        var header: std.c.msghdr = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &control, .controllen = control.len, .flags = 0 };
+        var header: linux.msghdr = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &control, .controllen = control.len, .flags = 0 };
         const received = while (true) {
-            const result = std.c.recvmsg(self.fd, &header, 0x40 | 0x40000000); // MSG_DONTWAIT | MSG_CMSG_CLOEXEC
-            if (result >= 0) break result;
-            switch (std.c._errno().*) {
-                4 => continue,
-                11 => return false, // EAGAIN
+            const result = linux.recvmsg(self.fd, &header, linux.MSG.DONTWAIT | linux.MSG.CMSG_CLOEXEC);
+            switch (linux.errno(result)) {
+                .SUCCESS => break result,
+                .INTR => continue,
+                .AGAIN => return false,
                 else => return self.broken(error.IoFailed),
             }
         };
@@ -472,7 +476,7 @@ pub const Connection = struct {
         var incoming: Incoming = .{ .connection = self, .id = id, .opcode = opcode, .body = body, .fds = fds[0..fd_count] };
         if (target.live) if (target.handler) |handler| handler(target.data, &incoming);
         // Descriptors the handler did not decode are closed, as libwayland does.
-        for (fds[incoming.taken..fd_count]) |fd| _ = std.c.close(fd);
+        for (fds[incoming.taken..fd_count]) |fd| _ = linux.close(fd);
         if (event.destructor) self.retire(id);
     }
 
@@ -480,8 +484,8 @@ pub const Connection = struct {
     fn trace(self: *Connection, prefix: []const u8, interface: []const u8, id: u32, message: Message, body: []const u8) void {
         var line: [2048]u8 = undefined;
         var writer: std.Io.Writer = .fixed(&line);
-        var clock: std.c.timespec = undefined;
-        _ = std.c.clock_gettime(.REALTIME, &clock);
+        var clock: linux.timespec = undefined;
+        _ = linux.clock_gettime(.REALTIME, &clock);
         const now: u64 = @intCast(@as(i64, clock.sec) * 1000 + @divTrunc(@as(i64, clock.nsec), 1_000_000));
         writer.print("[{d:>7}.{d:0>3}] {s}{s}#{d}.{s}(", .{ (now / 1000) % 10_000_000, now % 1000, prefix, interface, id, message.name }) catch {};
         var at: usize = 0;
@@ -512,7 +516,7 @@ pub const Connection = struct {
             };
         }
         writer.writeAll(")\n") catch {};
-        _ = std.c.write(2, writer.buffered().ptr, writer.buffered().len);
+        _ = linux.write(2, writer.buffered().ptr, writer.buffered().len);
     }
 
     fn displayEvent(data: ?*anyopaque, incoming: *Incoming) void {
@@ -547,8 +551,11 @@ pub const Connection = struct {
         try self.flush();
         try self.dispatchPending();
         while (!try self.read()) {
-            var poll = [_]std.c.pollfd{.{ .fd = self.fd, .events = std.c.POLL.IN, .revents = 0 }};
-            if (std.c.poll(&poll, 1, -1) < 0 and std.c._errno().* != 4) return self.broken(error.IoFailed);
+            var poll = [_]linux.pollfd{.{ .fd = self.fd, .events = linux.POLL.IN, .revents = 0 }};
+            switch (linux.errno(linux.poll(&poll, 1, -1))) {
+                .SUCCESS, .INTR => {},
+                else => return self.broken(error.IoFailed),
+            }
         }
         try self.dispatchPending();
     }
@@ -558,10 +565,14 @@ pub const Connection = struct {
         try self.flush();
         try self.dispatchPending();
         if (!try self.read()) {
-            var poll = [_]std.c.pollfd{.{ .fd = self.fd, .events = std.c.POLL.IN, .revents = 0 }};
-            const ready = std.c.poll(&poll, 1, timeout_ms);
-            if (ready < 0 and std.c._errno().* != 4) return self.broken(error.IoFailed);
-            if (ready <= 0 or !try self.read()) return false;
+            var poll = [_]linux.pollfd{.{ .fd = self.fd, .events = linux.POLL.IN, .revents = 0 }};
+            const ready = linux.poll(&poll, 1, timeout_ms);
+            switch (linux.errno(ready)) {
+                .SUCCESS => {},
+                .INTR => return false,
+                else => return self.broken(error.IoFailed),
+            }
+            if (ready == 0 or !try self.read()) return false;
         }
         while (try self.read()) {}
         try self.dispatchPending();
@@ -655,7 +666,7 @@ pub fn takeFds(allocator: std.mem.Allocator, list: *std.ArrayList(Fd), control: 
 fn closeRemainingFds(bytes: []const u8) void {
     var at: usize = 0;
     while (at + 4 <= bytes.len) : (at += 4) {
-        _ = std.c.close(std.mem.readInt(i32, bytes[at..][0..4], .little));
+        _ = linux.close(std.mem.readInt(i32, bytes[at..][0..4], .little));
     }
 }
 
@@ -670,13 +681,7 @@ pub fn writeCmsg(control: []u8, fds: []const Fd) void {
     for (fds, 0..) |fd, i| std.mem.writeInt(i32, control[16 + i * 4 ..][0..4], fd, .little);
 }
 
-pub const SockaddrUn = extern struct {
-    family: u16 = 1,
-    path: [108]u8 = @splat(0),
-};
-
 extern "c" fn unsetenv(name: [*:0]const u8) c_int;
-extern "c" fn socketpair(domain: c_int, kind: c_int, protocol: c_int, fds: *[2]Fd) c_int;
 
 // ---------------------------------------------------------------- Tests
 
@@ -716,19 +721,19 @@ const Thing = struct {
 
 fn pair() ![2]Fd {
     var fds: [2]Fd = undefined;
-    if (socketpair(1, 1 | 0o2000000, 0, &fds) != 0) return error.IoFailed;
+    if (linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds) != 0) return error.IoFailed;
     return fds;
 }
 
 fn readAll(fd: Fd, buffer: []u8) !usize {
-    const n = std.c.read(fd, buffer.ptr, buffer.len);
-    if (n < 0) return error.IoFailed;
+    const n = linux.read(fd, buffer.ptr, buffer.len);
+    if (linux.errno(n) != .SUCCESS) return error.IoFailed;
     return @intCast(n);
 }
 
 test "requests encode ids, strings, arrays, fixed values and descriptors" {
     const fds = try pair();
-    defer _ = std.c.close(fds[1]);
+    defer _ = linux.close(fds[1]);
     const connection = try Connection.fromFd(std.testing.allocator, fds[0]);
     defer connection.deinit();
     const registry = connection.display().send(1, display_interface.requests[1], &test_registry, null, .{new_id});
@@ -757,7 +762,7 @@ test "requests encode ids, strings, arrays, fixed values and descriptors" {
 
 test "events decode into typed payloads with descriptors and server objects" {
     const fds = try pair();
-    defer _ = std.c.close(fds[1]);
+    defer _ = linux.close(fds[1]);
     const connection = try Connection.fromFd(std.testing.allocator, fds[0]);
     defer connection.deinit();
     const registry: Registry = .{ .proxy = connection.display().send(1, display_interface.requests[1], &test_registry, null, .{new_id}) };
@@ -809,12 +814,14 @@ test "events decode into typed payloads with descriptors and server objects" {
     };
     const bytes = std.mem.asBytes(&messages);
     var control: [cmsgSpace(1)]u8 align(8) = @splat(0);
-    const passed = std.c.dup(0);
-    defer _ = std.c.close(passed);
+    const dup_result = linux.dup(0);
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(dup_result));
+    const passed: linux.fd_t = @intCast(dup_result);
+    defer _ = linux.close(passed);
     writeCmsg(&control, &.{passed});
     var iov = [_]std.posix.iovec_const{.{ .base = bytes, .len = bytes.len }};
-    const header: std.c.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &control, .controllen = control.len, .flags = 0 };
-    try std.testing.expect(std.c.sendmsg(fds[1], &header, 0) == bytes.len);
+    const header: linux.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &control, .controllen = control.len, .flags = 0 };
+    try std.testing.expect(linux.sendmsg(fds[1], &header, 0) == bytes.len);
     try connection.readAndDispatch();
     try std.testing.expectEqual(@as(u32, 9 * 4 + 400), seen.globals);
     try std.testing.expectEqualStrings("wl_seat", seen.name[0..7]);
@@ -823,7 +830,7 @@ test "events decode into typed payloads with descriptors and server objects" {
     try std.testing.expect(!seen.label);
     try std.testing.expectEqualStrings("xyz", seen.blob[0..3]);
     try std.testing.expect(seen.fd >= 0);
-    _ = std.c.close(seen.fd);
+    _ = linux.close(seen.fd);
     try std.testing.expectEqual(@as(u32, 0xff000000), seen.child.?.proxy.id);
     try std.testing.expectEqual(@as(u32, 2), seen.child.?.proxy.version());
     try std.testing.expect(connection.object(3) == null);
@@ -834,12 +841,12 @@ test "events decode into typed payloads with descriptors and server objects" {
 
 test "protocol errors from the server stop the connection" {
     const fds = try pair();
-    defer _ = std.c.close(fds[1]);
+    defer _ = linux.close(fds[1]);
     const connection = try Connection.fromFd(std.testing.allocator, fds[0]);
     defer connection.deinit();
     const message = [_]u32{ 1, 28 << 16 | 0, 1, 3, 8, std.mem.readInt(u32, "bad ", .little), std.mem.readInt(u32, "id!\x00", .little) };
     const bytes = std.mem.sliceAsBytes(&message);
-    try std.testing.expect(std.c.write(fds[1], bytes.ptr, bytes.len) == bytes.len);
+    try std.testing.expect(linux.write(fds[1], bytes.ptr, bytes.len) == bytes.len);
     try std.testing.expectError(error.Protocol, connection.readAndDispatch());
     try std.testing.expectError(error.Protocol, connection.flush());
 }
@@ -848,6 +855,6 @@ test "a closed socket is reported" {
     const fds = try pair();
     const connection = try Connection.fromFd(std.testing.allocator, fds[0]);
     defer connection.deinit();
-    _ = std.c.close(fds[1]);
+    _ = linux.close(fds[1]);
     try std.testing.expectError(error.ConnectionClosed, connection.readAndDispatch());
 }

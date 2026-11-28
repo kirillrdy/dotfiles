@@ -25,7 +25,6 @@ const wl = @import("wayland-client");
 const wire = @import("wayland-wire");
 const helpers = @import("desktop-wayland-client.zig");
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
 const login = @import("desktop-login-ui.zig");
 const raster = @import("desktop-raster.zig");
 const kb = @import("desktop-keyboard.zig");

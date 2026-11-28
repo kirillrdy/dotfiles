@@ -1,7 +1,6 @@
 //! Leak assertions only. Requires the private desktop-memory-fixture.nix runtime.
 const std = @import("std");
 const mainloop = @import("desktop").mainloop;
-const util = @import("desktop").util;
 const audio = @import("desktop").audio;
 const network = @import("desktop").network;
 const battery = @import("desktop").battery;
@@ -13,7 +12,9 @@ const fixture_util = @import("fixture-util.zig");
 fn pump() void {
     fixture_util.pump(std.testing.io);
 }
-const env = util.env;
+fn env(name: [:0]const u8) ?[:0]const u8 {
+    return if (std.c.getenv(name)) |v| std.mem.span(v) else null;
+}
 fn fixture() !void {
     if (!std.mem.eql(u8, env("DESKTOP_MEMORY_TEST_RUN") orelse "", "1")) return error.PrivateMemoryFixtureRequired;
 }

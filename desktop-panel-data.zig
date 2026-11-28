@@ -2,7 +2,6 @@
 const std = @import("std");
 const libc = @import("desktop-libc.zig");
 const network = @import("desktop-network.zig");
-const u = @import("desktop-util.zig");
 const audio = @import("desktop-audio.zig");
 const battery = @import("desktop-battery.zig");
 const codex = @import("desktop-codex.zig");
@@ -80,9 +79,19 @@ pub fn memoryUsage(contents: []const u8) Memory {
     for ([_]u64{ used, buffers, cache }, &values) |value, *out| out.* = @as(f64, @floatFromInt(value)) * 100 / @as(f64, @floatFromInt(total));
     return .{ .values = values, .used = @as(f64, @floatFromInt(used)) / 1048576, .total = @as(f64, @floatFromInt(total)) / 1048576 };
 }
+pub fn read(a: std.mem.Allocator, io: std.Io, path: []const u8) ![]const u8 {
+    const file = try std.Io.Dir.cwd().openFile(io, path, .{});
+    defer file.close(io);
+    // procfs/sysfs files can report size zero while still returning data.
+    var reader = file.readerStreaming(io, &.{});
+    return reader.interface.allocRemaining(a, .limited(4 * 1024 * 1024)) catch |err| switch (err) {
+        error.ReadFailed => return reader.err.?,
+        else => |e| return e,
+    };
+}
 fn networkCounters(a: std.mem.Allocator, io: std.Io) ![2]u64 {
     var result = @as([2]u64, @splat(0));
-    var lines = std.mem.splitScalar(u8, try std.Io.Dir.cwd().readFileAlloc(io, "/proc/net/dev", a, .limited(4 * 1024 * 1024)), '\n');
+    var lines = std.mem.splitScalar(u8, try read(a, io, "/proc/net/dev"), '\n');
     while (lines.next()) |line| {
         const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
         std.Io.Dir.cwd().access(io, try std.fmt.allocPrint(a, "/sys/class/net/{s}/device", .{std.mem.trim(u8, line[0..colon], " \n\r\t")}), .{}) catch continue;
@@ -127,20 +136,20 @@ pub const Monitor = struct {
     tick: f64 = 0,
 
     pub fn init(a: std.mem.Allocator, io: std.Io) !Monitor {
-        return .{ .previous_cpu = cpuCounters(try std.Io.Dir.cwd().readFileAlloc(io, "/proc/stat", a, .limited(4 * 1024 * 1024))), .previous_net = try networkCounters(a, io), .started = std.Io.Clock.awake.now(io) };
+        return .{ .previous_cpu = cpuCounters(try read(a, io, "/proc/stat")), .previous_net = try networkCounters(a, io), .started = std.Io.Clock.awake.now(io) };
     }
 
     pub fn sample(self: *Monitor, a: std.mem.Allocator, io: std.Io, demo: bool) !Update {
         const now = @as(f64, @floatFromInt(self.started.untilNow(io, .awake).toNanoseconds())) / std.time.ns_per_s;
         if (demo or now - self.last[0] >= 1.5) {
-            const current = cpuCounters(try std.Io.Dir.cwd().readFileAlloc(io, "/proc/stat", a, .limited(4 * 1024 * 1024)));
+            const current = cpuCounters(try read(a, io, "/proc/stat"));
             self.cpu = if (demo) .{ 12 + 8 * @sin(self.tick / 9), 5, 0, 1, 0 } else cpuUsage(self.previous_cpu, current);
             self.previous_cpu = current;
             self.last[0] = now;
             self.sequences[0] += 1;
         }
         if (demo or now - self.last[1] >= 5) {
-            self.memory = if (demo) .{ .values = .{ 24 + 2 * @sin(self.tick / 18), 1, 32 }, .used = 7.65, .total = 31 } else memoryUsage(try std.Io.Dir.cwd().readFileAlloc(io, "/proc/meminfo", a, .limited(4 * 1024 * 1024)));
+            self.memory = if (demo) .{ .values = .{ 24 + 2 * @sin(self.tick / 18), 1, 32 }, .used = 7.65, .total = 31 } else memoryUsage(try read(a, io, "/proc/meminfo"));
             self.last[1] = now;
             self.sequences[1] += 1;
         }

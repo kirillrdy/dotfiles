@@ -2,7 +2,6 @@
 const std = @import("std");
 const polkit = @import("desktop").polkit;
 const mainloop = @import("desktop").mainloop;
-const util = @import("desktop").util;
 fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 
 const Reply = struct {

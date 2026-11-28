@@ -2,7 +2,6 @@
 const std = @import("std");
 const decode = @import("desktop-decode.zig");
 const imaging = @import("desktop-image.zig");
-const util = @import("desktop-util.zig");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
 

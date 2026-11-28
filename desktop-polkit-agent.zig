@@ -1,7 +1,7 @@
 //! Polkit D-Bus agent. The root-owned system helper performs PAM and grants auth.
 const std = @import("std");
+const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
 const libc = @import("desktop-libc.zig");
 const dbus = @import("dbus");
 const loop = @import("desktop-dbus-loop.zig");
@@ -12,7 +12,9 @@ const authority_path = "/org/freedesktop/PolicyKit1/Authority";
 const agent = name ++ ".AuthenticationAgent";
 const path = "/org/dotfiles/PolicyKit1/AuthenticationAgent";
 const xml = "<node><interface name='" ++ agent ++ "'><method name='BeginAuthentication'><arg type='s' direction='in'/><arg type='s' direction='in'/><arg type='s' direction='in'/><arg type='a{ss}' direction='in'/><arg type='s' direction='in'/><arg type='a(sa{sv})' direction='in'/></method><method name='CancelAuthentication'><arg type='s' direction='in'/></method></interface></node>";
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
+fn cast(comptime T: type, ptr: anytype) *T {
+    return @ptrCast(@alignCast(ptr));
+}
 const Details = dbus.Dict([]const u8, dbus.Value);
 /// A polkit subject or identity: a kind with typed details, `(sa{sv})`.
 const Identity = struct { []const u8, Details };
@@ -94,7 +96,7 @@ const Subject = struct {
     }
     /// The logind session ID for this process, through GetSessionByPID and the session's Id property.
     fn sessionId(connection: *dbus.Connection, out: []u8) ?usize {
-        const session = connection.callBlocking(.{ .destination = "org.freedesktop.login1", .path = "/org/freedesktop/login1", .interface = "org.freedesktop.login1.Manager", .member = "GetSessionByPID" }, .{@as(u32, @intCast(libc.getpid()))}, 1000) catch return null;
+        const session = connection.callBlocking(.{ .destination = "org.freedesktop.login1", .path = "/org/freedesktop/login1", .interface = "org.freedesktop.login1.Manager", .member = "GetSessionByPID" }, .{@as(u32, @intCast(linux.getpid()))}, 1000) catch return null;
         defer session.deinit();
         const object = session.message().read(struct { dbus.ObjectPath }) catch return null;
         const id = connection.callBlocking(.{ .destination = "org.freedesktop.login1", .path = object[0].value, .interface = "org.freedesktop.DBus.Properties", .member = "Get" }, .{ "org.freedesktop.login1.Session", "Id" }, 1000) catch return null;
@@ -115,8 +117,8 @@ const Subject = struct {
             return .{ "unix-session", .{ .entries = self.entries[0..1] } };
         }
         self.entries = .{
-            .{ .key = "pid", .value = .{ .uint32 = @intCast(libc.getpid()) } },
-            .{ .key = "uid", .value = .{ .int32 = @intCast(libc.getuid()) } },
+            .{ .key = "pid", .value = .{ .uint32 = @intCast(linux.getpid()) } },
+            .{ .key = "uid", .value = .{ .int32 = @intCast(linux.getuid()) } },
             .{ .key = "start-time", .value = .{ .uint64 = self.start_time } },
         };
         return .{ "unix-process", .{ .entries = &self.entries } };
@@ -242,13 +244,12 @@ const Auth = struct {
                     .uint32 => |uid| uid,
                     else => continue,
                 };
-                if (selected == null or value == libc.getuid()) selected = value;
+                if (selected == null or value == linux.getuid()) selected = value;
             }
         }
         const uid = selected orelse return error.UnsupportedIdentity;
-        const passwd = libc.getpwuid(uid);
-        if (passwd == null) return error.UnknownUser;
-        const username = try a.dupeSentinel(u8, std.mem.span(passwd.*.pw_name), 0);
+        const passwd = std.c.getpwuid(uid) orelse return error.UnknownUser;
+        const username = try a.dupeSentinel(u8, std.mem.span(passwd.name orelse return error.UnknownUser), 0);
         if (std.mem.indexOfAny(u8, username, "\r\n") != null) return error.InvalidUser;
         const cookie = try a.dupeSentinel(u8, args[4], 0);
         if (cookie.len == 0 or cookie.len > 4096 or std.mem.indexOfAny(u8, cookie, "\r\n") != null) return error.InvalidCookie;
@@ -274,7 +275,7 @@ const Auth = struct {
         if (self.write_source != 0) _ = mainloop.remove(self.state.io, self.write_source);
         self.source = 0;
         self.write_source = 0;
-        if (self.fd >= 0) _ = libc.close(self.fd);
+        if (self.fd >= 0) _ = linux.close(self.fd);
         self.fd = -1;
         self.input_len = 0;
         self.output_len = 0;
@@ -286,22 +287,23 @@ const Auth = struct {
         self.attempts += 1;
         self.waiting = false;
         self.dialog.?.setEnabled(false);
-        var address = std.mem.zeroes(libc.struct_sockaddr_un);
+        var address = std.mem.zeroes(linux.sockaddr.un);
         const endpoint = self.state.options.socket_path;
-        if (endpoint.len >= address.sun_path.len) {
+        if (endpoint.len >= address.path.len) {
             self.complete(false, false, "Authentication helper path is too long");
             return;
         }
-        address.sun_family = libc.AF_UNIX;
-        @memcpy(address.sun_path[0..endpoint.len], endpoint);
-        self.fd = libc.socket(libc.AF_UNIX, libc.SOCK_STREAM | libc.SOCK_CLOEXEC | @as(c_int, @intCast(std.c.SOCK.NONBLOCK)), 0);
-        if (self.fd < 0 or libc.connect(self.fd, @ptrCast(&address), @intCast(@offsetOf(libc.struct_sockaddr_un, "sun_path") + endpoint.len + 1)) != 0) {
+        address.family = linux.AF.UNIX;
+        @memcpy(address.path[0..endpoint.len], endpoint);
+        const fd = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK, 0);
+        if (linux.errno(fd) == .SUCCESS) self.fd = @intCast(fd);
+        if (self.fd < 0 or linux.connect(self.fd, @ptrCast(&address), @intCast(@offsetOf(linux.sockaddr.un, "path") + endpoint.len + 1)) != 0) {
             self.complete(false, false, "Authentication helper is unavailable");
             return;
         }
         var peer: libc.struct_ucred = undefined;
-        var size: libc.socklen_t = @sizeOf(libc.struct_ucred);
-        if (libc.getsockopt(self.fd, libc.SOL_SOCKET, libc.SO_PEERCRED, &peer, &size) != 0 or size != @sizeOf(libc.struct_ucred) or peer.uid != self.state.options.peer_uid) {
+        var size: linux.socklen_t = @sizeOf(libc.struct_ucred);
+        if (linux.getsockopt(self.fd, linux.SOL.SOCKET, linux.SO.PEERCRED, std.mem.asBytes(&peer), &size) != 0 or size != @sizeOf(libc.struct_ucred) or peer.uid != self.state.options.peer_uid) {
             self.complete(false, false, "Authentication helper has an unexpected owner");
             return;
         }
@@ -315,11 +317,11 @@ const Auth = struct {
     }
     fn flush(self: *Auth) bool {
         while (self.output_offset < self.output_len) {
-            const count = libc.send(self.fd, self.output[self.output_offset..self.output_len].ptr, self.output_len - self.output_offset, libc.MSG_NOSIGNAL);
-            if (count < 0) {
-                const err = libc.__errno_location().*;
-                if (err == libc.EINTR) continue;
-                if (err == 11) {
+            const count = linux.sendto(self.fd, self.output[self.output_offset..self.output_len].ptr, self.output_len - self.output_offset, linux.MSG.NOSIGNAL, null, 0);
+            const err = linux.errno(count);
+            if (err != .SUCCESS) {
+                if (err == .INTR) continue;
+                if (err == .AGAIN) {
                     if (self.write_source == 0) self.write_source = mainloop.watch(self.state.io, self.fd, mainloop.OUT | mainloop.ERR | mainloop.HUP, self, writable);
                     return true;
                 }
@@ -350,11 +352,11 @@ const Auth = struct {
                 self.complete(false, false, "Authentication helper sent an oversized message");
                 return false;
             }
-            const count = libc.read(self.fd, self.input[self.input_len..].ptr, self.input.len - self.input_len);
-            if (count < 0) {
-                const err = libc.__errno_location().*;
-                if (err == libc.EINTR) continue;
-                if (err == 11) return true;
+            const count = linux.read(self.fd, self.input[self.input_len..].ptr, self.input.len - self.input_len);
+            const err = linux.errno(count);
+            if (err != .SUCCESS) {
+                if (err == .INTR) continue;
+                if (err == .AGAIN) return true;
                 self.complete(false, false, "Authentication helper read failed");
                 return false;
             }

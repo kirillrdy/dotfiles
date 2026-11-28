@@ -385,14 +385,13 @@ pub const Zone = struct {
     /// The zone libc would use: $TZ as a file path, a zoneinfo name or a POSIX
     /// rule, otherwise /etc/localtime, otherwise UTC.
     pub fn load(allocator: std.mem.Allocator) Zone {
-        const env = @import("desktop-util.zig").env;
-        var value = env("TZ") orelse return loadFile(allocator, "/etc/localtime") orelse utc;
+        var value = (if (std.c.getenv("TZ")) |v| std.mem.span(v) else null) orelse return loadFile(allocator, "/etc/localtime") orelse utc;
         if (value.len > 0 and value[0] == ':') value = value[1..];
         if (value.len == 0) return utc;
         if (value[0] == '/') return loadFile(allocator, value) orelse utc;
         if (std.mem.indexOf(u8, value, "..") == null) {
             var path: [std.fs.max_path_bytes]u8 = undefined;
-            for ([_]?[]const u8{ env("TZDIR"), "/etc/zoneinfo", "/usr/share/zoneinfo" }) |directory| {
+            for ([_]?[]const u8{ if (std.c.getenv("TZDIR")) |v| std.mem.span(v) else null, "/etc/zoneinfo", "/usr/share/zoneinfo" }) |directory| {
                 const dir = directory orelse continue;
                 const full = std.fmt.bufPrint(&path, "{s}/{s}", .{ dir, value }) catch continue;
                 if (loadFile(allocator, full)) |zone| return zone;
@@ -414,7 +413,7 @@ fn loadLocalZone() Zone {
 }
 
 /// The process's local zone, loaded once like libc's and GLib's.
-const localZone = @import("desktop-util.zig").Lazy(Zone, loadLocalZone).get;
+const localZone = @import("desktop-paths.zig").Lazy(Zone, loadLocalZone).get;
 
 test "calendar arithmetic clamps months and crosses leap days and years" {
     const leap = try DateTime.local(2024, 2, 29, 12, 0, 0);
@@ -477,7 +476,7 @@ test "local time agrees with libc across the system zone database" {
         extern "c" fn unsetenv(name: [*:0]const u8) c_int;
         extern "c" fn tzset() void;
     };
-    const previous = if (libc.getenv("TZ")) |value| try std.testing.allocator.dupeSentinel(u8, std.mem.span(value), 0) else null;
+    const previous = if (std.c.getenv("TZ")) |value| try std.testing.allocator.dupeSentinel(u8, std.mem.span(value), 0) else null;
     defer {
         if (previous) |value| {
             _ = oracle.setenv("TZ", value, 1);

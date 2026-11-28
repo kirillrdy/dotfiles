@@ -1,17 +1,19 @@
 //! Wayland screenshot tool with region selection and clipboard support.
 const native = @import("desktop-surface.zig");
 const std = @import("std");
+const linux = std.os.linux;
 pub const wl = @import("wayland-client");
 const wire = @import("wayland-wire");
 const helpers = @import("desktop-wayland-client.zig");
 const libc = @import("desktop-libc.zig");
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
 pub const png = @import("desktop-png.zig");
 const raster = @import("desktop-raster.zig");
 const fonts = @import("desktop-text.zig");
 
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
+fn cast(comptime T: type, ptr: anytype) *T {
+    return @ptrCast(@alignCast(ptr));
+}
 
 pub const Rect = struct {
     x: i32 = 0,
@@ -120,9 +122,10 @@ pub const Options = struct {
 pub fn writeAll(fd: c_int, bytes: []const u8) !void {
     var remaining = bytes;
     while (remaining.len > 0) {
-        const count = libc.write(fd, remaining.ptr, remaining.len);
-        if (count < 0) {
-            if (libc.__errno_location().* == libc.EINTR) continue;
+        const count = linux.write(fd, remaining.ptr, remaining.len);
+        const syscall_error = linux.errno(count);
+        if (syscall_error != .SUCCESS) {
+            if (syscall_error == .INTR) continue;
             return error.WriteFailed;
         }
         if (count == 0) return error.WriteFailed;
@@ -130,9 +133,10 @@ pub fn writeAll(fd: c_int, bytes: []const u8) !void {
     }
 }
 fn writeFile(path: [:0]const u8, bytes: []const u8) !void {
-    const fd = libc.open(path, libc.O_WRONLY | libc.O_CREAT | libc.O_TRUNC | libc.O_CLOEXEC, @as(c_uint, 0o666));
-    if (fd < 0) return error.WriteFailed;
-    defer _ = libc.close(fd);
+    const fd_rc = linux.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o666);
+    if (linux.errno(fd_rc) != .SUCCESS) return error.WriteFailed;
+    const fd: linux.fd_t = @intCast(fd_rc);
+    defer _ = linux.close(fd);
     try writeAll(fd, bytes);
 }
 
@@ -263,7 +267,7 @@ pub const FrameCapture = struct {
     pub fn deinit(self: *FrameCapture) void {
         self.frame.destroy();
         if (self.buffer) |buffer| buffer.destroy();
-        if (self.memory) |memory| _ = libc.munmap(memory, self.length);
+        if (self.memory) |memory| _ = linux.munmap(@ptrCast(memory), self.length);
         self.buffer = null;
         self.memory = null;
     }
@@ -567,7 +571,7 @@ const ClipboardOffer = struct {
     fn sourceEvent(self: *ClipboardOffer, _: wl.zwlr_data_control_source_v1, event: wl.zwlr_data_control_source_v1.Event) void {
         switch (event) {
             .send => |value| {
-                defer _ = libc.close(value.fd);
+                defer _ = linux.close(value.fd);
                 if (std.mem.eql(u8, value.mime_type, "image/png") or std.mem.eql(u8, value.mime_type, "image/x-png")) {
                     writeAll(value.fd, self.png_data) catch {};
                 }
@@ -647,7 +651,7 @@ pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator) !void {
 
     if (options.file_path) |path| {
         if (std.mem.eql(u8, path, "-")) {
-            try writeAll(libc.STDOUT_FILENO, encoded);
+            try writeAll(linux.STDOUT_FILENO, encoded);
         } else {
             const zpath = try allocator.dupeSentinel(u8, path, 0);
             defer allocator.free(zpath);
@@ -687,7 +691,7 @@ pub fn runArgs(init: std.process.Init, args: []const []const u8) !u8 {
             const rect = selection.globalRect() orelse return 1;
             var buf: [64]u8 = undefined;
             const text = std.fmt.bufPrint(&buf, "{d},{d} {d}x{d}\n", .{ rect.x, rect.y, rect.w, rect.h }) catch return 1;
-            _ = libc.write(libc.STDOUT_FILENO, text.ptr, text.len);
+            _ = linux.write(linux.STDOUT_FILENO, text.ptr, text.len);
             return 0;
         } else {
             return 1;

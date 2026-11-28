@@ -2,6 +2,7 @@
 //! (following Inherits=) on the XCURSOR_PATH, and decodes the image whose
 //! nominal size is closest to the one asked for.
 const std = @import("std");
+const linux = std.os.linux;
 
 pub const Image = struct {
     width: u32,
@@ -125,14 +126,15 @@ fn loadDepth(allocator: std.mem.Allocator, path: []const u8, theme: []const u8, 
 }
 
 fn readFile(allocator: std.mem.Allocator, path: [*:0]const u8) ?[]u8 {
-    const fd = std.c.open(path, .{ .CLOEXEC = true });
-    if (fd < 0) return null;
-    defer _ = std.c.close(fd);
+    const fd_rc = linux.open(path, .{ .CLOEXEC = true }, 0);
+    if (linux.errno(fd_rc) != .SUCCESS) return null;
+    const fd: linux.fd_t = @intCast(fd_rc);
+    defer _ = linux.close(fd);
     var list: std.ArrayList(u8) = .empty;
     var chunk: [16384]u8 = undefined;
     while (true) {
-        const count = std.c.read(fd, &chunk, chunk.len);
-        if (count < 0) {
+        const count = linux.read(fd, &chunk, chunk.len);
+        if (linux.errno(count) != .SUCCESS) {
             list.deinit(allocator);
             return null;
         }

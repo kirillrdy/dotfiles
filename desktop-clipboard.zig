@@ -1,11 +1,12 @@
 //! Bounded asynchronous text clipboard for the desktop's data-control protocol.
 const std = @import("std");
+const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
-const libc = @import("desktop-libc.zig");
 const wl = @import("wayland-client");
 const input = @import("desktop-input.zig");
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
+fn cast(comptime T: type, ptr: anytype) *T {
+    return @ptrCast(@alignCast(ptr));
+}
 const capacity = 4096;
 const utf8: [:0]const u8 = "text/plain;charset=utf-8";
 pub const Callback = *const fn (?*anyopaque, ?[]const u8) void;
@@ -67,26 +68,26 @@ pub const Device = struct {
             return;
         };
         var fds: [2]c_int = undefined;
-        if (libc.pipe2(&fds, libc.O_CLOEXEC | libc.O_NONBLOCK) != 0) {
+        if (linux.pipe2(&fds, .{ .CLOEXEC = true, .NONBLOCK = true }) != 0) {
             callback(context, null);
             return;
         }
         const request = self.seat.client.allocator.create(Request) catch {
-            _ = libc.close(fds[0]);
-            _ = libc.close(fds[1]);
+            _ = linux.close(fds[0]);
+            _ = linux.close(fds[1]);
             callback(context, null);
             return;
         };
         request.* = .{ .device = self, .fd = fds[0], .callback = callback, .context = context };
         self.requests.append(self.seat.client.allocator, request) catch {
-            _ = libc.close(fds[0]);
-            _ = libc.close(fds[1]);
+            _ = linux.close(fds[0]);
+            _ = linux.close(fds[1]);
             self.seat.client.allocator.destroy(request);
             callback(context, null);
             return;
         };
         offer.proxy.receive(mime, fds[1]);
-        _ = libc.close(fds[1]);
+        _ = linux.close(fds[1]);
         request.source = mainloop.watch(self.seat.client.io, fds[0], mainloop.IN | mainloop.HUP | mainloop.ERR, request, Request.read);
         request.timer = mainloop.timeout(self.seat.client.io, 5000, request, Request.timeout);
         self.seat.client.flush();
@@ -155,13 +156,14 @@ const Source = struct {
         }
     }
     fn write(self: *Source, fd: c_int) void {
-        defer _ = libc.close(fd);
+        defer _ = linux.close(fd);
         // Text is bounded to PIPE_BUF, so the empty transfer pipe cannot block.
         var offset: usize = 0;
         while (offset < self.text.len) {
-            const n = libc.write(fd, self.text.ptr + offset, self.text.len - offset);
-            if (n < 0) {
-                if (libc.__errno_location().* == libc.EINTR) continue;
+            const n = linux.write(fd, self.text.ptr + offset, self.text.len - offset);
+            const syscall_error = linux.errno(n);
+            if (syscall_error != .SUCCESS) {
+                if (syscall_error == .INTR) continue;
                 return;
             }
             if (n == 0) return;
@@ -185,11 +187,11 @@ const Request = struct {
     timer: u32 = 0,
     fn read(self: *Request, fd: c_int, condition: u32) bool {
         while (true) {
-            const n = libc.read(fd, self.bytes[self.len..].ptr, self.bytes.len - self.len);
-            if (n < 0) {
-                const err = libc.__errno_location().*;
-                if (err == libc.EINTR) continue;
-                if (err == @backingInt(std.c.E.AGAIN) and condition & mainloop.ERR == 0) return true;
+            const n = linux.read(fd, self.bytes[self.len..].ptr, self.bytes.len - self.len);
+            const err = linux.errno(n);
+            if (err != .SUCCESS) {
+                if (err == .INTR) continue;
+                if (err == .AGAIN and condition & mainloop.ERR == 0) return true;
                 self.source = 0;
                 self.finish(null);
                 return false;
@@ -216,7 +218,7 @@ const Request = struct {
         const a = self.device.seat.client.allocator;
         if (self.source != 0) _ = mainloop.remove(self.device.seat.client.io, self.source);
         if (self.timer != 0) _ = mainloop.remove(self.device.seat.client.io, self.timer);
-        _ = libc.close(self.fd);
+        _ = linux.close(self.fd);
         for (self.device.requests.items, 0..) |request, index| if (request == self) {
             _ = self.device.requests.orderedRemove(index);
             break;

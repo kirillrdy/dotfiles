@@ -15,7 +15,6 @@ const animation = @import("desktop-overview-animation.zig");
 const gsettings = @import("desktop-gsettings.zig");
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
 fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 const Rect = capture.Rect;
 const Part = enum { search, grid, stage, strip, dash, tooltip };

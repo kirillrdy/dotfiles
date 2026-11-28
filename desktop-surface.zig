@@ -2,7 +2,6 @@
 //! Each client has a private connection over the Zig wire runtime, driven by GLib.
 const std = @import("std");
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
 const client_helpers = @import("desktop-wayland-client.zig");
 const wl = @import("wayland-client");
 const wire = @import("wayland-wire");

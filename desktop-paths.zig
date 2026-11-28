@@ -4,8 +4,6 @@
 //! Linux system calls directly, so it works without a std.Io instance.
 const std = @import("std");
 const linux = std.os.linux;
-const libc = @import("desktop-libc.zig");
-const util = @import("desktop-util.zig");
 
 /// The user's home directory: $HOME, else the password database, else "/".
 pub fn home() [:0]const u8 {
@@ -59,15 +57,13 @@ const Dirs = struct {
 fn loadDirs() Dirs {
     // Process-lifetime strings, like GLib's.
     const a = std.heap.page_allocator;
-    const user = libc.getpwuid(libc.getuid());
-    const passwd_field = struct {
-        fn get(value: [*c]u8) [:0]const u8 {
-            return if (value == null) "" else std.mem.span(value);
-        }
-    }.get;
-    const home_dir = nonEmpty("HOME") orelse if (user != null and passwd_field(user.*.pw_dir).len > 0) passwd_field(user.*.pw_dir) else "/";
-    const name = if (user != null) passwd_field(user.*.pw_name) else "";
-    const gecos = if (user != null) passwd_field(user.*.pw_gecos) else "";
+    const user = std.c.getpwuid(linux.getuid());
+    const home_dir = nonEmpty("HOME") orelse if (user) |pw| blk: {
+        const dir = std.mem.span(pw.dir orelse "/");
+        break :blk if (dir.len > 0) dir else "/";
+    } else "/";
+    const name = if (user) |pw| std.mem.span(pw.name orelse "") else "";
+    const gecos = if (user) |pw| std.mem.span(pw.gecos orelse "") else "";
     const full_name = std.mem.sliceTo(gecos, ',');
     const cache = nonEmpty("XDG_CACHE_HOME") orelse join(a, home_dir, ".cache");
     const config = nonEmpty("XDG_CONFIG_HOME") orelse join(a, home_dir, ".config");
@@ -89,13 +85,32 @@ fn loadDirs() Dirs {
     return result;
 }
 
-const dirs_cache = util.Lazy(Dirs, loadDirs);
+/// A value computed once on first use, from any thread.
+pub fn Lazy(comptime T: type, comptime compute: fn () T) type {
+    return struct {
+        var value: T = undefined;
+        var state = std.atomic.Value(u8).init(0);
+        pub fn get() *const T {
+            if (state.load(.acquire) == 2) return &value;
+            if (state.cmpxchgStrong(0, 1, .acquire, .monotonic) == null) {
+                value = compute();
+                state.store(2, .release);
+                return &value;
+            }
+            while (state.load(.acquire) != 2) std.atomic.spinLoopHint();
+            return &value;
+        }
+    };
+}
+
+const dirs_cache = Lazy(Dirs, loadDirs);
 fn dirs() *const Dirs {
     return dirs_cache.get();
 }
 
 fn nonEmpty(name: [:0]const u8) ?[:0]const u8 {
-    const value = util.env(name) orelse return null;
+    const raw = std.c.getenv(name) orelse return null;
+    const value = std.mem.span(raw);
     return if (value.len > 0) value else null;
 }
 
@@ -238,7 +253,7 @@ pub fn findProgram(a: std.mem.Allocator, program: []const u8) ?[:0]u8 {
         if (!isExecutable(program)) return null;
         return a.dupeSentinel(u8, program, 0) catch null;
     }
-    const search = util.env("PATH") orelse "/bin:/usr/bin:.";
+    const search = (if (std.c.getenv("PATH")) |v| std.mem.span(v) else null) orelse "/bin:/usr/bin:.";
     var directories = std.mem.splitScalar(u8, search, ':');
     while (directories.next()) |directory| {
         const candidate = std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ if (directory.len == 0) "." else directory, program }, 0) catch return null;
@@ -364,7 +379,7 @@ pub fn writeFileAtomic(a: std.mem.Allocator, path: []const u8, data: []const u8,
 /// Creates a new private directory named `prefix` plus six random characters
 /// in $TMPDIR or /tmp, like g_dir_make_tmp.
 pub fn createTemporaryDirectory(a: std.mem.Allocator, prefix: []const u8) ![:0]u8 {
-    const base = util.env("TMPDIR") orelse "/tmp";
+    const base = (if (std.c.getenv("TMPDIR")) |v| std.mem.span(v) else null) orelse "/tmp";
     const path = try std.fmt.allocPrintSentinel(a, "{s}/{s}XXXXXX", .{ std.mem.trimEnd(u8, if (base.len > 0) base else "/tmp", "/"), prefix }, 0);
     errdefer a.free(path);
     for (0..100) |_| {

@@ -1,8 +1,7 @@
 //! Native Secret Service. Bus sessions and prompts belong to their unique caller.
 const std = @import("std");
+const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
-const p = @import("desktop-libc.zig");
 const dbus = @import("dbus");
 const loop = @import("desktop-dbus-loop.zig");
 const transport = @import("desktop-secrets-transport.zig");
@@ -25,8 +24,12 @@ fn iface(kind: Kind) []const u8 {
         .login => "org.dotfiles.Desktop.Secrets",
     };
 }
-fn eq(a: []const u8, b: []const u8) bool { return std.mem.eql(u8, a, b); }
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
+fn eq(a: []const u8, b: []const u8) bool {
+    return std.mem.eql(u8, a, b);
+}
+fn cast(comptime T: type, ptr: anytype) *T {
+    return @ptrCast(@alignCast(ptr));
+}
 fn now(io: std.Io) u64 {
     return @intCast(@divTrunc(std.Io.Clock.real.now(io).toMicroseconds(), 1000000));
 }
@@ -755,7 +758,7 @@ pub fn runAt(allocator: std.mem.Allocator, io: std.Io, directory: []const u8) !v
     return runAtWithOptions(allocator, io, directory, .{});
 }
 pub fn runAtWithOptions(allocator: std.mem.Allocator, io: std.Io, directory: []const u8, options: Options) !void {
-    if (p.prctl(p.PR_SET_DUMPABLE, @as(c_ulong, 0), @as(c_ulong, 0), @as(c_ulong, 0), @as(c_ulong, 0)) != 0) return error.PrctlFailed;
+    if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
     const source = loop.acquire(allocator, io, .session) catch return error.NoSessionBus;
     defer loop.release(source);
     const bus = source.connection;
@@ -784,7 +787,7 @@ pub fn runAtWithOptions(allocator: std.mem.Allocator, io: std.Io, directory: []c
     };
     if (system) |held| {
         const connection = held.connection;
-        if (connection.callBlocking(.{ .destination = "org.freedesktop.login1", .path = "/org/freedesktop/login1", .interface = "org.freedesktop.login1.Manager", .member = "GetSessionByPID" }, .{@as(u32, @intCast(p.getpid()))}, 3000)) |reply| {
+        if (connection.callBlocking(.{ .destination = "org.freedesktop.login1", .path = "/org/freedesktop/login1", .interface = "org.freedesktop.login1.Manager", .member = "GetSessionByPID" }, .{@as(u32, @intCast(linux.getpid()))}, 3000)) |reply| {
             defer reply.deinit();
             if (reply.message().read(struct { dbus.ObjectPath })) |args| server.logind = try allocator.dupe(u8, args[0].value) else |_| {}
         } else |_| {}
@@ -911,7 +914,7 @@ pub fn importAt(allocator: std.mem.Allocator, io: std.Io, directory: []const u8,
     try saved.set(index, values.items);
 }
 pub fn runImport(allocator: std.mem.Allocator, io: std.Io) !void {
-    if (p.prctl(p.PR_SET_DUMPABLE, @as(c_ulong, 0), @as(c_ulong, 0), @as(c_ulong, 0), @as(c_ulong, 0)) != 0) return error.PrctlFailed;
+    if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
     const dialog = try createImportDialog(allocator, io);
     defer dialog.destroy();
     while (true) {

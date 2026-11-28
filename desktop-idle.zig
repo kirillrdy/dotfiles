@@ -1,10 +1,9 @@
 //! Native idle locking and logind suspend coordination. All callbacks run on the GLib context.
 const std = @import("std");
+const linux = std.os.linux;
 const wl = @import("wayland-client");
 const wire = @import("wayland-wire");
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
-const libc = @import("desktop-libc.zig");
 const dbus = @import("dbus");
 const loop = @import("desktop-dbus-loop.zig");
 const login_name = "org.freedesktop.login1";
@@ -21,7 +20,9 @@ const screensaver_xml =
 const portal_name = "org.freedesktop.portal.Desktop";
 const portal_path = "/org/dotfiles/Portal";
 const portal_interface = "org.dotfiles.Portal";
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
+fn cast(comptime T: type, ptr: anytype) *T {
+    return @ptrCast(@alignCast(ptr));
+}
 const Process = @import("desktop-process.zig").Process;
 
 pub const Options = struct {
@@ -423,7 +424,8 @@ pub const Service = struct {
         self.inhibit_pending = false;
         // The reply owns its descriptor; keep a duplicate.
         if (message.read(struct { dbus.Fd })) |args| {
-            self.inhibitor = std.c.fcntl(args[0].value, std.c.F.DUPFD_CLOEXEC, @as(c_int, 0));
+            const fd = linux.fcntl(args[0].value, linux.F.DUPFD_CLOEXEC, 0);
+            if (linux.errno(fd) == .SUCCESS) self.inhibitor = @intCast(fd);
         } else |_| {}
         if (self.inhibitor < 0) {
             std.log.warn("idle: invalid sleep inhibitor fd", .{});
@@ -433,7 +435,7 @@ pub const Service = struct {
         if (self.sleeping and self.lock_ready) self.release();
     }
     fn release(self: *Service) void {
-        if (self.inhibitor >= 0) _ = libc.close(self.inhibitor);
+        if (self.inhibitor >= 0) _ = linux.close(self.inhibitor);
         self.inhibitor = -1;
     }
     fn preparingRead(data: ?*anyopaque, reply: dbus.Reply) void {
@@ -625,7 +627,7 @@ pub const Service = struct {
     fn ensureLocked(self: *Service) void {
         if (self.stopped or self.process != null) return;
         var fds: [2]c_int = undefined;
-        if (libc.pipe2(&fds, libc.O_CLOEXEC | libc.O_NONBLOCK) != 0) {
+        if (linux.pipe2(&fds, .{ .CLOEXEC = true, .NONBLOCK = true }) != 0) {
             std.log.warn("idle: lock readiness pipe failed", .{});
             return;
         }
@@ -633,9 +635,9 @@ pub const Service = struct {
         const argv = if (self.wallpaper != null) with_wallpaper[0..] else with_wallpaper[0..4];
         // The child receives the pipe's write end as descriptor 3.
         const spawned = Process.spawn(self.allocator, self.io, argv, .{ .fds = &.{.{ .source = fds[1], .target = 3 }} }, &exited, self);
-        _ = libc.close(fds[1]);
+        _ = linux.close(fds[1]);
         self.process = spawned catch {
-            _ = libc.close(fds[0]);
+            _ = linux.close(fds[0]);
             std.log.warn("idle: could not start lock client; retaining sleep inhibitor", .{});
             return;
         };
@@ -647,7 +649,7 @@ pub const Service = struct {
     fn closeReady(self: *Service) void {
         if (self.ready_source != 0) _ = mainloop.remove(self.io, self.ready_source);
         self.ready_source = 0;
-        if (self.ready_fd >= 0) _ = libc.close(self.ready_fd);
+        if (self.ready_fd >= 0) _ = linux.close(self.ready_fd);
         self.ready_fd = -1;
         self.lock_ready = false;
     }
@@ -656,8 +658,9 @@ pub const Service = struct {
     }
     fn ready(self: *Service, _: c_int, _: u32) bool {
         var byte: u8 = 0;
-        const count = libc.read(self.ready_fd, &byte, 1);
-        if (count < 0 and (libc.__errno_location().* == 11 or libc.__errno_location().* == 4)) return true;
+        const count = linux.read(self.ready_fd, @ptrCast(&byte), 1);
+        const read_error = linux.errno(count);
+        if (read_error == .AGAIN or read_error == .INTR) return true;
         if (count == 1 and byte == '1') {
             self.lock_ready = true;
             if (self.sleeping) self.release();

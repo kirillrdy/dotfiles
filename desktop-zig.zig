@@ -1,5 +1,6 @@
 //! Session shell. Compositor-specific operations stay behind Wayland protocols.
 const std = @import("std");
+const linux = std.os.linux;
 pub const libc = @import("desktop-libc.zig");
 const panel = @import("desktop-panel.zig");
 const wallpaper = @import("desktop-wallpaper.zig");
@@ -49,7 +50,7 @@ const Session = struct {
         if (self.stopping) return error.SessionStopping;
         if (self.serving) return error.AlreadyRunning;
         if (args.len != 1 and args.len != 2 and args.len != 5) return error.InvalidServeArguments;
-        if (libc.prctl(libc.PR_SET_DUMPABLE, @as(c_ulong, 0), @as(c_ulong, 0), @as(c_ulong, 0), @as(c_ulong, 0)) != 0) return error.PrctlFailed;
+        if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
         self.image = try self.allocator.dupeSentinel(u8, args[0], 0);
         self.activities.wallpaper = self.image.?.ptr;
         var temporary = std.heap.ArenaAllocator.init(self.allocator);
@@ -239,14 +240,15 @@ pub fn main(init: std.process.Init) !void {
     }
     if (std.mem.eql(u8, args[1], "secrets-login")) {
         if (args.len != 2) return error.InvalidSecretsArguments;
-        if (libc.prctl(libc.PR_SET_DUMPABLE, @as(c_ulong, 0), @as(c_ulong, 0), @as(c_ulong, 0), @as(c_ulong, 0)) != 0) return error.PrctlFailed;
+        if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
         var password: [4097]u8 = undefined;
         defer std.crypto.secureZero(u8, &password);
         var length: usize = 0;
         while (length < password.len) {
-            const n = libc.read(0, password[length..].ptr, password.len - length);
-            if (n < 0 and libc.__errno_location().* == libc.EINTR) continue;
-            if (n < 0) return error.ReadPassword;
+            const n = linux.read(0, password[length..].ptr, password.len - length);
+            const syscall_error = linux.errno(n);
+            if (syscall_error == .INTR) continue;
+            if (syscall_error != .SUCCESS) return error.ReadPassword;
             if (n == 0) break;
             length += @intCast(n);
         }
@@ -325,7 +327,6 @@ pub const auth = @import("desktop-lock-auth.zig");
 pub const apps = @import("desktop-apps.zig");
 pub const dash_view = @import("desktop-dash-view.zig");
 pub const chooser = @import("desktop-portal-file-chooser.zig");
-pub const util = @import("desktop-util.zig");
 pub const runtime = @import("desktop-runtime.zig");
 pub const icons = @import("desktop-icons.zig");
 pub const gsettings = @import("desktop-gsettings.zig");

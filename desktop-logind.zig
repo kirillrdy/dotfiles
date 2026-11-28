@@ -2,8 +2,8 @@
 //! control of the session, opening DRM and input devices through TakeDevice,
 //! answering PauseDevice and ResumeDevice on VT switches, and switching VTs.
 const std = @import("std");
+const linux = std.os.linux;
 const dbus = @import("dbus");
-const libc = @import("desktop-libc.zig");
 
 const login = "org.freedesktop.login1";
 const manager_path = "/org/freedesktop/login1";
@@ -93,7 +93,7 @@ pub const Session = struct {
                 if (setPath(&self.path_buffer, &self.path_len, object[0].value)) return;
             } else |_| {}
         }
-        if (connection.callBlocking(.{ .destination = login, .path = manager_path, .interface = "org.freedesktop.login1.Manager", .member = "GetSessionByPID" }, .{@as(u32, @intCast(libc.getpid()))}, 2000)) |reply| {
+        if (connection.callBlocking(.{ .destination = login, .path = manager_path, .interface = "org.freedesktop.login1.Manager", .member = "GetSessionByPID" }, .{@as(u32, @intCast(linux.getpid()))}, 2000)) |reply| {
             defer reply.deinit();
             const object = try reply.message().read(struct { dbus.ObjectPath });
             if (setPath(&self.path_buffer, &self.path_len, object[0].value)) return;
@@ -126,7 +126,6 @@ pub const Session = struct {
 
     /// Opens a device node through logind; the descriptor survives VT switches as paused.
     pub fn takeDevice(self: *Session, node: [*:0]const u8) !Device {
-        const linux = std.os.linux;
         var info: linux.Statx = undefined;
         if (linux.errno(linux.statx(linux.AT.FDCWD, node, 0, .{ .TYPE = true }, &info)) != .SUCCESS) return error.NoDevice;
         const major = info.rdev_major;
@@ -135,13 +134,14 @@ pub const Session = struct {
         defer reply.deinit();
         const result = try reply.message().read(struct { dbus.Fd, bool });
         // The reply closes its descriptors; keep a copy.
-        const fd = std.c.fcntl(result[0].value, std.c.F.DUPFD_CLOEXEC, @as(c_int, 0));
-        if (fd < 0) return error.NoDevice;
+        const fd_rc = linux.fcntl(result[0].value, linux.F.DUPFD_CLOEXEC, 0);
+        if (linux.errno(fd_rc) != .SUCCESS) return error.NoDevice;
+        const fd: linux.fd_t = @intCast(fd_rc);
         return .{ .fd = fd, .major = major, .minor = minor };
     }
 
     pub fn releaseDevice(self: *Session, device: Device) void {
-        _ = std.c.close(device.fd);
+        _ = linux.close(device.fd);
         const reply = self.connection.callBlocking(.{ .destination = login, .path = self.path(), .interface = "org.freedesktop.login1.Session", .member = "ReleaseDevice" }, .{ device.major, device.minor }, 2000) catch return;
         reply.deinit();
     }
@@ -164,9 +164,10 @@ pub const Session = struct {
             }
         } else if (std.mem.eql(u8, member, "ResumeDevice")) {
             const args = message.read(struct { u32, u32, dbus.Fd }) catch return;
-            const fd = std.c.fcntl(args[2].value, std.c.F.DUPFD_CLOEXEC, @as(c_int, 0));
-            if (fd < 0) return;
-            if (self.listener.@"resume") |callback| callback(self.listener.context, args[0], args[1], fd) else _ = std.c.close(fd);
+            const fd_rc = linux.fcntl(args[2].value, linux.F.DUPFD_CLOEXEC, 0);
+            if (linux.errno(fd_rc) != .SUCCESS) return;
+            const fd: linux.fd_t = @intCast(fd_rc);
+            if (self.listener.@"resume") |callback| callback(self.listener.context, args[0], args[1], fd) else _ = linux.close(fd);
         }
     }
 

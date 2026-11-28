@@ -2,7 +2,6 @@
 const std = @import("std");
 const desktop = @import("desktop");
 const mainloop = desktop.mainloop;
-const util = desktop.util;
 
 pub fn pump(io: std.Io) void {
     while (mainloop.iteration(io, false)) {}

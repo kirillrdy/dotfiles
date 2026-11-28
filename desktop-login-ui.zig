@@ -4,7 +4,6 @@ const std = @import("std");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
 const decode = @import("desktop-decode.zig");
-const u = @import("desktop-util.zig");
 pub const SecretBuffer = @import("desktop-password-entry.zig").Buffer;
 
 pub const Status = enum { ready, authenticating, failed };

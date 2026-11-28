@@ -1,8 +1,8 @@
 //! Shared backlight discovery and asynchronous, session-authorized brightness changes.
 const std = @import("std");
+const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
 const dbus = @import("dbus");
-const libc = @import("desktop-libc.zig");
 // Test builds account for service state and asynchronous callback allocations.
 
 pub const Device = struct {
@@ -29,15 +29,16 @@ pub const Backend = struct {
     fn attribute(self: Backend, name: []const u8, field: []const u8, buffer: []u8) ![]const u8 {
         var path: [4096]u8 = undefined;
         const file = try std.fmt.bufPrintSentinel(&path, "{s}/{s}/{s}", .{ self.root, name, field }, 0);
-        const fd = libc.open(file, libc.O_RDONLY | libc.O_CLOEXEC | libc.O_NOFOLLOW);
-        if (fd < 0) return error.BacklightUnavailable;
-        defer _ = libc.close(fd);
-        var size: isize = undefined;
+        const fd_rc = linux.open(file, .{ .CLOEXEC = true, .NOFOLLOW = true }, 0);
+        if (linux.errno(fd_rc) != .SUCCESS) return error.BacklightUnavailable;
+        const fd: linux.fd_t = @intCast(fd_rc);
+        defer _ = linux.close(fd);
+        var size: usize = undefined;
         while (true) {
-            size = libc.read(fd, buffer.ptr, buffer.len);
-            if (size >= 0 or libc.__errno_location().* != 4) break;
+            size = linux.read(fd, buffer.ptr, buffer.len);
+            if (linux.errno(size) != .INTR) break;
         }
-        if (size < 0 or size == buffer.len) return error.InvalidBacklight;
+        if (linux.errno(size) != .SUCCESS or size == buffer.len) return error.InvalidBacklight;
         return std.mem.trim(u8, buffer[0..@intCast(size)], " \t\r\n");
     }
     pub fn readDevice(self: Backend, name: []const u8) !Device {
@@ -52,13 +53,13 @@ pub const Backend = struct {
         return device;
     }
     pub fn discover(self: Backend) !Device {
-        const dir = libc.opendir(self.root) orelse return error.NoBacklight;
-        defer _ = libc.closedir(dir);
+        const io = std.Io.Threaded.global_single_threaded.io();
+        var dir = std.Io.Dir.cwd().openDir(io, self.root, .{ .iterate = true }) catch return error.NoBacklight;
+        defer dir.close(io);
+        var iterator = dir.iterate();
         var selected: ?Device = null;
-        while (true) {
-            const entry = libc.readdir(dir);
-            if (entry == null) break;
-            const name = entry.*.name();
+        while (iterator.next(io) catch null) |entry| {
+            const name = entry.name;
             if (!validName(name)) continue;
             const device = self.readDevice(name) catch continue;
             if (selected == null or device.priority > selected.?.priority or (device.priority == selected.?.priority and std.mem.order(u8, name, std.mem.sliceTo(&selected.?.name, 0)) == .lt)) selected = device;

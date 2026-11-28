@@ -1,7 +1,6 @@
 //! Native Wayland calendar and notification-history popup.
 const std = @import("std");
 const keyboard = @import("desktop-keyboard.zig");
-const util = @import("desktop-util.zig");
 const wire = @import("desktop-surface.zig");
 const popup = @import("desktop-popup.zig");
 pub const native = @import("desktop-date-menu-view.zig");

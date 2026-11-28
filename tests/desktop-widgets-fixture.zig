@@ -4,7 +4,6 @@ const p = @import("desktop").widgets;
 const decode = @import("desktop").decode;
 const icons = @import("desktop").icons;
 const mainloop = @import("desktop").mainloop;
-const util = @import("desktop").util;
 const assert = std.debug.assert;
 const fixture_util = @import("fixture-util.zig");
 const eq = fixture_util.assertEq;

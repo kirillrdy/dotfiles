@@ -3,7 +3,6 @@
 //! owns refreshing it. Secrets live in a scratch arena that is wiped and freed
 //! before the report is returned.
 const std = @import("std");
-const u = @import("desktop-util.zig");
 const dbus = @import("dbus");
 const http = @import("desktop-http.zig");
 const usage = @import("desktop-usage.zig");
@@ -21,8 +20,8 @@ fn slot(bucket: std.json.Value) ?usize {
     // A protobuf Duration ("18000s"), or an object with seconds.
     const seconds: ?f64 = switch (window) {
         .string => |s| if (s.len > 1 and s[s.len - 1] == 's') std.fmt.parseFloat(f64, s[0 .. s.len - 1]) catch null else null,
-        .object => u.number(usage.jsonGet(window, "seconds")) orelse if (usage.jsonString(usage.jsonGet(window, "seconds")).len > 0) std.fmt.parseFloat(f64, usage.jsonString(usage.jsonGet(window, "seconds"))) catch null else null,
-        else => u.number(window),
+        .object => usage.jsonNumber(usage.jsonGet(window, "seconds")) orelse if (usage.jsonString(usage.jsonGet(window, "seconds")).len > 0) std.fmt.parseFloat(f64, usage.jsonString(usage.jsonGet(window, "seconds"))) catch null else null,
+        else => usage.jsonNumber(window),
     };
     if (seconds) |s| return if (s <= 86400) 0 else 1;
     // Otherwise go by the window, id or name text.
@@ -105,7 +104,7 @@ pub fn parseUsage(data: std.json.Value) [2]?usage.Window {
         for (list.array.items) |bucket| {
             if (gemini_only and !isGemini(group, bucket)) continue;
             if (usage.jsonGet(bucket, "disabled") == .bool and usage.jsonGet(bucket, "disabled").bool) continue;
-            const fraction = u.number(usage.jsonGet(bucket, "remainingFraction")) orelse continue;
+            const fraction = usage.jsonNumber(usage.jsonGet(bucket, "remainingFraction")) orelse continue;
             const window: usage.Window = .{ .used = (1 - std.math.clamp(fraction, 0, 1)) * 100, .reset_at = claude.parseTimestamp(usage.jsonString(usage.jsonGet(bucket, "resetTime"))) };
             if (slot(bucket)) |i| {
                 windows[i] = tighter(windows[i], window);
@@ -198,7 +197,7 @@ fn fetch(a: std.mem.Allocator, io: std.Io) !usage.Report {
     };
     // Never pass authorization through process arguments or log HTTP headers.
     if (std.mem.indexOfAny(u8, token, "\r\n") != null) return error.InvalidToken;
-    const home = u.env("HOME") orelse return error.NoHome;
+    const home = (if (std.c.getenv("HOME")) |v| std.mem.span(v) else null) orelse return error.NoHome;
     const project = std.mem.trim(u8, std.Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(a, "{s}/.gemini/antigravity-cli/cache/default_project_id.txt", .{home}), a, .limited(4 * 1024 * 1024)) catch "", " \n\r\t");
     const body = if (project.len > 0 and std.mem.indexOfAny(u8, project, "\"\\") == null) try std.fmt.allocPrint(a, "{{\"project\":\"{s}\"}}", .{project}) else "{}";
     const headers = [_]std.http.Header{

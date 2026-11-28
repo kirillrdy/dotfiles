@@ -8,7 +8,6 @@ const wire = @import("desktop-surface.zig");
 const quick = @import("desktop-quick-settings.zig");
 pub const date_menu = @import("desktop-date-menu.zig");
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
 const DateTime = @import("desktop-datetime.zig").DateTime;
 const Process = @import("desktop-process.zig").Process;
 pub const native = @import("desktop-panel-view.zig");

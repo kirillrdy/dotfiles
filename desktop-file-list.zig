@@ -4,7 +4,6 @@
 const std = @import("std");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
 const paths = @import("desktop-paths.zig");
 const mime = @import("desktop-mime.zig");
 fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }

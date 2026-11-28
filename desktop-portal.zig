@@ -1,7 +1,7 @@
 //! Native portal broker, dialogs and capture for host desktop applications.
 const std = @import("std");
+const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
 const libc = @import("desktop-libc.zig");
 const netmon = @import("desktop-netmon.zig");
 const appinfo = @import("desktop-appinfo.zig");
@@ -25,8 +25,12 @@ const idle_portal_xml =
     "<method name=\"IdleInhibited\"><arg type=\"b\" name=\"inhibited\" direction=\"out\"/></method>" ++
     "<signal name=\"IdleInhibitedChanged\"><arg type=\"b\" name=\"inhibited\"/></signal>" ++
     "</interface></node>";
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
-fn eq(a: []const u8, b: []const u8) bool { return std.mem.eql(u8, a, b); }
+fn cast(comptime T: type, ptr: anytype) *T {
+    return @ptrCast(@alignCast(ptr));
+}
+fn eq(a: []const u8, b: []const u8) bool {
+    return std.mem.eql(u8, a, b);
+}
 const portal_options = @import("desktop-portal-options.zig");
 const Dict = portal_options.Dict;
 const dictionary = portal_options.fromValue;
@@ -142,12 +146,13 @@ const Server = struct {
         const pid = (reply.message().read(struct { u32 }) catch return error.UnknownClient)[0];
         var buffer: [128]u8 = undefined;
         const flatpak = try std.fmt.bufPrintSentinel(&buffer, "/proc/{d}/root/.flatpak-info", .{pid}, 0);
-        const fd = libc.open(flatpak, libc.O_RDONLY);
-        if (fd >= 0) {
-            _ = libc.close(fd);
+        const opened = linux.open(flatpak, .{}, 0);
+        const open_error = linux.errno(opened);
+        if (open_error == .SUCCESS) {
+            _ = linux.close(@intCast(opened));
             return error.SandboxedClientUnsupported;
         }
-        if (libc.__errno_location().* != libc.ENOENT) return error.CannotIdentifyClient;
+        if (open_error != .NOENT) return error.CannotIdentifyClient;
         const environ = try std.fmt.bufPrintSentinel(&buffer, "/proc/{d}/environ", .{pid}, 0);
         const contents = @import("desktop-paths.zig").readFile(self.allocator, environ, 1 << 20) catch return error.CannotIdentifyClient;
         defer self.allocator.free(contents);
@@ -327,7 +332,7 @@ const Request = struct {
             self.inhibit_idle = false;
             self.server.updateIdleInhibition();
             if (self.inhibitor_fd >= 0) {
-                _ = libc.close(self.inhibitor_fd);
+                _ = linux.close(self.inhibitor_fd);
                 self.destroy();
             }
             return;
@@ -431,8 +436,11 @@ const Request = struct {
         if (!self.closed and !self.server.quitting) switch (reply) {
             .ok => |message| if (message.read(struct { dbus.Fd })) |args| {
                 // The reply owns its descriptor; keep a duplicate for the lifetime of the inhibition.
-                self.inhibitor_fd = std.c.fcntl(args[0].value, std.c.F.DUPFD_CLOEXEC, @as(c_int, 0));
-                if (self.inhibitor_fd >= 0) return;
+                const fd = linux.fcntl(args[0].value, linux.F.DUPFD_CLOEXEC, 0);
+                if (linux.errno(fd) == .SUCCESS) {
+                    self.inhibitor_fd = @intCast(fd);
+                    return;
+                }
             } else |_| {},
             .failed => {},
         };
@@ -522,14 +530,15 @@ fn openRemote(server: *Server, client_info: *Client, args: []const dbus.Value, m
     // rejected before dispatch rather than receiving an unrestricted remote.
     const runtime = std.c.getenv("XDG_RUNTIME_DIR") orelse return error.NoRuntimeDirectory;
     const remote: [*c]const u8 = std.c.getenv("PIPEWIRE_REMOTE") orelse @as([*c]const u8, "pipewire-0");
-    var address = std.mem.zeroes(libc.struct_sockaddr_un);
-    address.sun_family = libc.AF_UNIX;
-    const socket_path = if (std.mem.startsWith(u8, std.mem.span(remote), "/")) try std.fmt.bufPrint(&address.sun_path, "{s}", .{remote}) else try std.fmt.bufPrint(&address.sun_path, "{s}/{s}", .{ runtime, remote });
-    if (socket_path.len >= address.sun_path.len) return error.SocketPathTooLong;
-    const fd = libc.socket(libc.AF_UNIX, libc.SOCK_STREAM | libc.SOCK_CLOEXEC, 0);
-    if (fd < 0) return error.PipeWireUnavailable;
-    defer _ = libc.close(fd);
-    if (libc.connect(fd, @ptrCast(&address), @intCast(@offsetOf(libc.struct_sockaddr_un, "sun_path") + socket_path.len + 1)) != 0) return error.PipeWireUnavailable;
+    var address = std.mem.zeroes(linux.sockaddr.un);
+    address.family = linux.AF.UNIX;
+    const socket_path = if (std.mem.startsWith(u8, std.mem.span(remote), "/")) try std.fmt.bufPrint(&address.path, "{s}", .{remote}) else try std.fmt.bufPrint(&address.path, "{s}/{s}", .{ runtime, remote });
+    if (socket_path.len >= address.path.len) return error.SocketPathTooLong;
+    const fd_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
+    if (linux.errno(fd_rc) != .SUCCESS) return error.PipeWireUnavailable;
+    const fd: linux.fd_t = @intCast(fd_rc);
+    defer _ = linux.close(fd);
+    if (linux.connect(fd, @ptrCast(&address), @intCast(@offsetOf(linux.sockaddr.un, "path") + socket_path.len + 1)) != 0) return error.PipeWireUnavailable;
     server.connection.reply(message, .{dbus.Fd{ .value = fd }}) catch {};
 }
 fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
@@ -550,9 +559,10 @@ fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []co
         // The handle carries the descriptor number; the message owns it, so work on a duplicate.
         const passed = args[1].fd;
         if (std.mem.indexOfScalar(i32, message.fds, passed) == null) return error.InvalidFileDescriptor;
-        const fd = std.c.fcntl(passed, std.c.F.DUPFD_CLOEXEC, @as(c_int, 0));
-        if (fd < 0) return error.InvalidFileDescriptor;
-        defer _ = libc.close(fd);
+        const fd_rc = linux.fcntl(passed, linux.F.DUPFD_CLOEXEC, 0);
+        if (linux.errno(fd_rc) != .SUCCESS) return error.InvalidFileDescriptor;
+        const fd: linux.fd_t = @intCast(fd_rc);
+        defer _ = linux.close(fd);
         const proc_path = try std.fmt.allocPrintSentinel(request.arena.allocator(), "/proc/self/fd/{d}", .{fd}, 0);
         const files = @import("desktop-paths.zig");
         const arena = request.arena.allocator();

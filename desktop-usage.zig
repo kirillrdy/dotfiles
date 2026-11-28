@@ -2,7 +2,6 @@
 //! indicators. Providers parse their service's response into a `Report`;
 //! `update` renders it as remaining budget for the panel and popup.
 const std = @import("std");
-const u = @import("desktop-util.zig");
 const panel = @import("desktop-panel-data.zig");
 
 pub const Window = struct { used: f64, reset_at: ?i64 = null };
@@ -29,8 +28,16 @@ pub fn bearerHeader(a: std.mem.Allocator, token: []const u8) !std.http.Header {
 
 /// Accepts JSON epoch seconds within a range that converts and formats safely.
 pub fn stamp(value: std.json.Value) ?i64 {
-    const n = u.number(value) orelse return null;
+    const n = jsonNumber(value) orelse return null;
     return if (@abs(n) < 1e12) @intFromFloat(n) else null;
+}
+pub fn jsonNumber(v: std.json.Value) ?f64 {
+    const n: f64 = switch (v) {
+        .integer => |n| @floatFromInt(n),
+        .float => |n| n,
+        else => return null,
+    };
+    return if (std.math.isFinite(n)) n else null;
 }
 pub fn jsonGet(o: std.json.Value, key: []const u8) std.json.Value {
     return if (o == .object) o.object.get(key) orelse .null else .null;
@@ -40,6 +47,11 @@ pub fn jsonString(v: std.json.Value) []const u8 {
 }
 pub fn parseJson(a: std.mem.Allocator, s: []const u8) !std.json.Value {
     return (try std.json.parseFromSlice(std.json.Value, a, s, .{ .allocate = .alloc_always })).value;
+}
+pub fn localTime(a: std.mem.Allocator, unix_time: i64, comptime format: [:0]const u8) ![]const u8 {
+    const value = @import("desktop-datetime.zig").DateTime.fromUnix(unix_time) catch return error.InvalidTime;
+    var buffer: [128]u8 = undefined;
+    return a.dupe(u8, value.format(&buffer, format) catch return error.InvalidTime);
 }
 
 pub fn resetText(a: std.mem.Allocator, reset_at: ?i64, now: i64) ![]const u8 {
@@ -80,17 +92,17 @@ pub fn update(a: std.mem.Allocator, report: Report, icon: []const u8, now: i64) 
         window.* = .{ .percent = left, .reset = try resetText(a, w.reset_at, now), .pace = expected };
         if (i == 0) items[0].text = try std.fmt.allocPrint(a, "{d:.0}%", .{left});
         try tooltip.appendSlice(try std.fmt.allocPrint(a, "\n{s}: {d:.0}% remaining", .{ label, left }));
-        if (w.reset_at) |reset| try tooltip.appendSlice(u.localTime(a, reset, ", resets %a %H:%M") catch "");
+        if (w.reset_at) |reset| try tooltip.appendSlice(localTime(a, reset, ", resets %a %H:%M") catch "");
         if (expected) |target| {
             const difference = left - target;
             try tooltip.appendSlice(if (@round(difference) == 0) "\n    on pace" else try std.fmt.allocPrint(a, "\n    {d:.0} points {s} pace", .{ @abs(difference), if (difference > 0) "ahead of" else "behind" }));
         }
     }
-    var checked = try u.localTime(a, report.checked orelse now, "Checked: %H:%M:%S");
+    var checked = try localTime(a, report.checked orelse now, "Checked: %H:%M:%S");
     if (report.retry_at) |retry_at| {
-        const retry = try u.localTime(a, retry_at, "%H:%M");
+        const retry = try localTime(a, retry_at, "%H:%M");
         try tooltip.appendSlice(try std.fmt.allocPrint(a, "\nRate limited; retrying at {s}", .{retry}));
-        checked = try std.fmt.allocPrint(a, "Checked {s} · retry {s}", .{ try u.localTime(a, report.checked orelse now, "%H:%M"), retry });
+        checked = try std.fmt.allocPrint(a, "Checked {s} · retry {s}", .{ try localTime(a, report.checked orelse now, "%H:%M"), retry });
     }
     return .{ .items = items, .tooltip = try tooltip.toOwnedSlice(), .windows = windows, .checked = checked };
 }

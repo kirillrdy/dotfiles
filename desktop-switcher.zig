@@ -2,7 +2,6 @@
 const std = @import("std");
 const decode = @import("desktop-decode.zig");
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
 const native = @import("desktop-surface.zig");
 const capture = @import("desktop-capture.zig");
 const raster = @import("desktop-raster.zig");

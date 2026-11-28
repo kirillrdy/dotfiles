@@ -2,7 +2,6 @@
 const std = @import("std");
 const settings = @import("desktop").settings;
 const mainloop = @import("desktop").mainloop;
-const util = @import("desktop").util;
 fn pageInput(ui: *settings.Settings) !void {
     const surface = ui.window.surface.?;
     const events = surface.input;

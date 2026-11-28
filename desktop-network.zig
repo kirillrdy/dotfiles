@@ -1,7 +1,6 @@
 //! Shared, event-driven NetworkManager state and asynchronous actions on the system bus.
 const std = @import("std");
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
 const dbus = @import("dbus");
 const loop = @import("desktop-dbus-loop.zig");
 const objects = @import("desktop-dbus-objects.zig");

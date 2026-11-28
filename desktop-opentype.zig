@@ -3,8 +3,8 @@
 //! variations (fvar, avar, gvar and CFF2 blends). Outlines come out in font
 //! units with y pointing up.
 const std = @import("std");
+const linux = std.os.linux;
 const path = @import("desktop-path.zig");
-const libc = @import("desktop-libc.zig");
 
 pub const Error = error{ InvalidFont, Unsupported, OutOfMemory };
 
@@ -13,21 +13,20 @@ pub const Mapped = struct {
     bytes: []const u8,
 
     pub fn open(file: [:0]const u8) ?Mapped {
-        const linux = std.os.linux;
         const opened = linux.openat(linux.AT.FDCWD, file, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
         if (linux.errno(opened) != .SUCCESS) return null;
         const fd: i32 = @intCast(opened);
         defer _ = linux.close(fd);
         const end = linux.lseek(fd, 0, linux.SEEK.END);
         if (linux.errno(end) != .SUCCESS or end < 12 or end > 1 << 30) return null;
-        const memory = libc.mmap(null, end, libc.PROT_READ, libc.MAP_SHARED, fd, 0);
-        if (memory == null or memory == libc.MAP_FAILED) return null;
-        const start: [*]const u8 = @ptrCast(memory.?);
+        const memory_rc = linux.mmap(null, end, .{ .READ = true }, .{ .TYPE = .SHARED }, fd, 0);
+        if (linux.errno(memory_rc) != .SUCCESS) return null;
+        const start: [*]const u8 = @ptrFromInt(memory_rc);
         return .{ .bytes = start[0..end] };
     }
 
     pub fn close(self: Mapped) void {
-        _ = libc.munmap(@ptrCast(@constCast(self.bytes.ptr)), self.bytes.len);
+        _ = linux.munmap(self.bytes.ptr, self.bytes.len);
     }
 
     /// The number of faces: a collection's count, else one.

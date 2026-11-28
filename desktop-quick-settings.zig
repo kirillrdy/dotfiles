@@ -3,7 +3,6 @@ const std = @import("std");
 const gsettings = @import("desktop-gsettings.zig");
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
 const wire = @import("desktop-surface.zig");
 const popup = @import("desktop-popup.zig");
 const Tooltip = @import("desktop-panel-view.zig").Tooltip;

@@ -158,9 +158,10 @@ test "integration: timeline points signal, export and import on every GPU" {
     var name_buffer: [32]u8 = undefined;
     for (128..136) |minor| {
         const path = std.fmt.bufPrintSentinel(&name_buffer, "/dev/dri/renderD{d}", .{minor}, 0) catch unreachable;
-        const device = std.c.open(path, .{ .ACCMODE = .RDWR, .CLOEXEC = true });
-        if (device < 0) continue;
-        defer _ = std.c.close(device);
+        const device_rc = linux.open(path, .{ .ACCMODE = .RDWR, .CLOEXEC = true }, 0);
+        if (linux.errno(device_rc) != .SUCCESS) continue;
+        const device: linux.fd_t = @intCast(device_rc);
+        defer _ = linux.close(device);
         if (!supported(device)) {
             std.debug.print("{s}: no timeline syncobjs\n", .{path});
             continue;
@@ -171,7 +172,7 @@ test "integration: timeline points signal, export and import on every GPU" {
         var shared: Handle = .{ .handle = client.handle };
         try std.testing.expect(call(device, ioctl.handle_to_fd, &shared));
         const imported = Timeline.import(device, shared.fd) orelse return error.Import;
-        _ = std.c.close(shared.fd);
+        _ = linux.close(shared.fd);
         defer imported.destroy();
         // An unsubmitted acquire point is not waited on forever.
         try std.testing.expect(!imported.waitSubmitted(1, 10 * std.time.ns_per_ms));
@@ -179,7 +180,7 @@ test "integration: timeline points signal, export and import on every GPU" {
         try std.testing.expect(imported.waitSubmitted(1, std.time.ns_per_s));
         // Its fence, as the renderer waits on it, signals a release point.
         const fence = imported.exportPoint(1) orelse return error.Export;
-        defer _ = std.c.close(fence);
+        defer _ = linux.close(fence);
         try std.testing.expect(imported.importPoint(2, fence));
         try std.testing.expect(client.waitSignalled(2, std.time.ns_per_s));
         std.debug.print("{s}: timeline points work\n", .{path});

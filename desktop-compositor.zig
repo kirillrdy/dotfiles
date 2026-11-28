@@ -6,12 +6,12 @@
 //! Shared-memory buffers are copied on commit and released at once, so clients
 //! may reuse them immediately.
 const std = @import("std");
+const linux = std.os.linux;
 const wire = @import("wayland-server-wire");
 const ws = @import("wayland-server");
 const raster = @import("desktop-raster.zig");
 const Xcursor = @import("desktop-xcursor.zig");
 const Gl = @import("desktop-gl.zig");
-const util = @import("desktop-util.zig");
 const libc = @import("desktop-libc.zig");
 const keymap_text = @import("default-keymap").text;
 const xkb = @import("desktop-xkb.zig");
@@ -58,15 +58,17 @@ const Pool = struct {
     fn unref(self: *Pool) void {
         self.refs -= 1;
         if (self.refs != 0) return;
-        if (self.map.len > 0) _ = libc.munmap(@constCast(self.map.ptr), self.map.len);
-        _ = std.c.close(self.fd);
+        if (self.map.len > 0) _ = linux.munmap(self.map.ptr, self.map.len);
+        _ = linux.close(self.fd);
         self.comp.a.destroy(self);
     }
 
     fn remap(self: *Pool, size: usize) bool {
-        const memory = libc.mmap(null, size, libc.PROT_READ, libc.MAP_SHARED, self.fd, 0) orelse return false;
+        const memory_rc = linux.mmap(null, size, .{ .READ = true }, .{ .TYPE = .SHARED }, self.fd, 0);
+        if (linux.errno(memory_rc) != .SUCCESS) return false;
+        const memory: [*]u8 = @ptrFromInt(memory_rc);
         if (@intFromPtr(memory) == std.math.maxInt(usize)) return false;
-        if (self.map.len > 0) _ = libc.munmap(@constCast(self.map.ptr), self.map.len);
+        if (self.map.len > 0) _ = linux.munmap(self.map.ptr, self.map.len);
         self.map = @as([*]const u8, @ptrCast(memory))[0..size];
         return true;
     }
@@ -106,9 +108,10 @@ const Buffer = struct {
         if (self.bytes() == null) return false;
         const size = self.offset + self.stride * self.height;
         const pool = self.pool orelse return false;
-        const memory = libc.mmap(null, size, libc.PROT_READ | libc.PROT_WRITE, libc.MAP_SHARED, pool.fd, 0) orelse return false;
-        if (memory == libc.MAP_FAILED) return false;
-        defer _ = libc.munmap(memory, size);
+        const memory_rc = linux.mmap(null, size, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, pool.fd, 0);
+        if (linux.errno(memory_rc) != .SUCCESS) return false;
+        const memory: [*]u8 = @ptrFromInt(memory_rc);
+        defer _ = linux.munmap(memory, size);
         const target: [*]u8 = @ptrCast(memory);
         for (0..self.height) |row| {
             const line = target[self.offset + row * self.stride ..][0 .. self.width * 4];
@@ -149,7 +152,7 @@ const Region = struct {
     }
 
     fn handle(self: *Region, _: ws.wl_region, request: ws.wl_region.Request) void {
-        const a = std.heap.c_allocator;
+        const a = std.heap.smp_allocator;
         switch (request) {
             .destroy => {},
             .add => |r| self.ops.append(a, .{ .rect = .{ .x = r.x, .y = r.y, .width = r.width, .height = r.height }, .add = true }) catch {},
@@ -158,8 +161,8 @@ const Region = struct {
     }
 
     fn destroyed(self: *Region, _: ws.wl_region) void {
-        self.ops.deinit(std.heap.c_allocator);
-        std.heap.c_allocator.destroy(self);
+        self.ops.deinit(std.heap.smp_allocator);
+        std.heap.smp_allocator.destroy(self);
     }
 };
 
@@ -305,7 +308,7 @@ const Surface = struct {
     /// Turns the acquire point into a fence for the GPU to wait on.
     fn useAcquirePoint(self: *Surface, point: SyncPoint) void {
         defer point.timeline.unref();
-        if (self.acquire_fence >= 0) _ = std.c.close(self.acquire_fence);
+        if (self.acquire_fence >= 0) _ = linux.close(self.acquire_fence);
         self.acquire_fence = -1;
         const timeline = point.timeline.timeline;
         // Clients normally submit before committing; bound the wait so a stalled client cannot freeze the compositor.
@@ -428,8 +431,8 @@ const Surface = struct {
             },
             .set_input_region => |args| {
                 // The region is copied now; later changes to it do not apply.
-                if (self.pending_input) |ops| std.heap.c_allocator.free(ops);
-                self.pending_input = if (args.region) |region| (if (region.data(Region)) |value| std.heap.c_allocator.dupe(Region.Op, value.ops.items) catch null else null) else null;
+                if (self.pending_input) |ops| std.heap.smp_allocator.free(ops);
+                self.pending_input = if (args.region) |region| (if (region.data(Region)) |value| std.heap.smp_allocator.dupe(Region.Op, value.ops.items) catch null else null) else null;
                 self.pending_input_set = true;
             },
             .set_opaque_region => {},
@@ -515,7 +518,7 @@ const Surface = struct {
         self.transform = self.pending_transform;
         if (self.pending_input_set) {
             self.pending_input_set = false;
-            if (self.input) |ops| std.heap.c_allocator.free(ops);
+            if (self.input) |ops| std.heap.smp_allocator.free(ops);
             self.input = self.pending_input;
             self.pending_input = null;
         }
@@ -571,8 +574,8 @@ const Surface = struct {
         if (self.subsurface) |sub| sub.surfaceGone();
         if (self.layer) |layer| layer.surfaceGone();
         if (self.lock_surface) |lock_surface| lock_surface.surfaceGone();
-        if (self.input) |ops| std.heap.c_allocator.free(ops);
-        if (self.pending_input) |ops| std.heap.c_allocator.free(ops);
+        if (self.input) |ops| std.heap.smp_allocator.free(ops);
+        if (self.pending_input) |ops| std.heap.smp_allocator.free(ops);
         comp.seat.surfaceGone(self);
         if (self.ime_popup) |popup| popup.surface = null;
         for (comp.ime.texts.items) |text| if (text.entered == self) {
@@ -607,7 +610,7 @@ const Surface = struct {
         self.pending_frames.deinit(comp.a);
         if (self.texture != 0) if (comp.drm) |backend| if (backend.renderer) |renderer| renderer.deleteTexture(self.texture);
         self.releaseHeld();
-        if (self.acquire_fence >= 0) _ = std.c.close(self.acquire_fence);
+        if (self.acquire_fence >= 0) _ = linux.close(self.acquire_fence);
         if (self.sync) |sync| sync.surface = null;
         comp.a.free(self.pixels);
         comp.dragSurfaceGone(self);
@@ -773,7 +776,7 @@ const Positioner = struct {
     }
 
     fn destroyed(self: *Positioner, _: ws.xdg_positioner) void {
-        std.heap.c_allocator.destroy(self);
+        std.heap.smp_allocator.destroy(self);
     }
 
     /// The popup rectangle relative to the parent's window geometry, before constraints.
@@ -2059,42 +2062,44 @@ fn completeKeymap(a: std.mem.Allocator, text: []const u8) !?[]u8 {
 
 /// A sealed, read-only keymap file for clients.
 fn keymapFile(text: []const u8) ?Keymap {
-    const fd = libc.memfd_create("desktop-keymap", 0x0001 | 0x0002); // MFD_CLOEXEC | MFD_ALLOW_SEALING
-    if (fd < 0) return null;
+    const fd_rc = linux.memfd_create("desktop-keymap", linux.MFD.CLOEXEC | linux.MFD.ALLOW_SEALING);
+    if (linux.errno(fd_rc) != .SUCCESS) return null;
+    const fd: linux.fd_t = @intCast(fd_rc);
     const size = text.len + 1;
-    if (libc.ftruncate(fd, @intCast(size)) != 0) {
-        _ = std.c.close(fd);
+    if (linux.ftruncate(fd, @intCast(size)) != 0) {
+        _ = linux.close(fd);
         return null;
     }
     var written: usize = 0;
     while (written < text.len) {
-        const count = std.c.write(fd, text[written..].ptr, text.len - written);
-        if (count <= 0) {
-            _ = std.c.close(fd);
+        const count = linux.write(fd, text[written..].ptr, text.len - written);
+        if (linux.errno(count) != .SUCCESS or count == 0) {
+            _ = linux.close(fd);
             return null;
         }
         written += @intCast(count);
     }
-    _ = std.c.fcntl(fd, 1033, @as(c_int, 0x0001 | 0x0002 | 0x0004 | 0x0008)); // F_ADD_SEALS: SEAL, SHRINK, GROW, WRITE
-    return .{ .fd = fd, .size = @intCast(size), .map = xkb.Keymap.parse(std.heap.c_allocator, text) catch null };
+    _ = linux.fcntl(fd, linux.F.ADD_SEALS, linux.F.SEAL_SEAL | linux.F.SEAL_SHRINK | linux.F.SEAL_GROW | linux.F.SEAL_WRITE);
+    return .{ .fd = fd, .size = @intCast(size), .map = xkb.Keymap.parse(std.heap.smp_allocator, text) catch null };
 }
 
 /// Reads a client keymap and returns one clients can parse, taking ownership of `fd`.
 fn clientKeymap(a: std.mem.Allocator, fd: wire.Fd, size: u32) Keymap {
     var original: Keymap = .{ .fd = fd, .size = size };
     if (size == 0 or size > 1 << 20) return original;
-    const memory = libc.mmap(null, size, libc.PROT_READ, libc.MAP_PRIVATE, fd, 0) orelse return original;
-    if (memory == libc.MAP_FAILED) return original;
-    defer _ = libc.munmap(memory, size);
+    const memory_rc = linux.mmap(null, size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0);
+    if (linux.errno(memory_rc) != .SUCCESS) return original;
+    const memory: [*]u8 = @ptrFromInt(memory_rc);
+    defer _ = linux.munmap(memory, size);
     const bytes: [*]const u8 = @ptrCast(memory);
     const text = std.mem.sliceTo(bytes[0..size], 0);
     const completed = (completeKeymap(a, text) catch null) orelse {
-        original.map = xkb.Keymap.parse(std.heap.c_allocator, text) catch null;
+        original.map = xkb.Keymap.parse(std.heap.smp_allocator, text) catch null;
         return original;
     };
     defer a.free(completed);
     const file = keymapFile(completed) orelse return original;
-    _ = std.c.close(fd);
+    _ = linux.close(fd);
     return file;
 }
 
@@ -2241,7 +2246,7 @@ const Keymap = struct {
 
     fn deinit(self: Keymap) void {
         if (self.map) |map| map.deinit();
-        if (self.fd >= 0) _ = std.c.close(self.fd);
+        if (self.fd >= 0) _ = linux.close(self.fd);
     }
 };
 
@@ -2287,15 +2292,16 @@ const Seat = struct {
     /// compiled from services.xserver.xkb when the system was built.
     fn configuredKeymap(self: *Seat) ?Keymap {
         const path: [*:0]const u8 = std.c.getenv("DESKTOP_KEYMAP") orelse "/etc/xdg/desktop-keymap.xkb";
-        const fd = std.c.open(path, .{ .CLOEXEC = true });
-        if (fd < 0) return null;
-        defer _ = std.c.close(fd);
+        const fd_rc = linux.open(path, .{ .CLOEXEC = true }, 0);
+        if (linux.errno(fd_rc) != .SUCCESS) return null;
+        const fd: linux.fd_t = @intCast(fd_rc);
+        defer _ = linux.close(fd);
         var text: std.ArrayList(u8) = .empty;
         defer text.deinit(self.comp.a);
         var chunk: [16384]u8 = undefined;
         while (text.items.len < 4 * 1024 * 1024) {
-            const count = std.c.read(fd, &chunk, chunk.len);
-            if (count <= 0) break;
+            const count = linux.read(fd, &chunk, chunk.len);
+            if (linux.errno(count) != .SUCCESS or count == 0) break;
             text.appendSlice(self.comp.a, chunk[0..@intCast(count)]) catch return null;
         }
         const keymap = keymapFile(text.items) orelse {
@@ -2887,10 +2893,10 @@ const HeadManager = struct {
             const head = self.head;
             removeItem(*ModeObject, &head.modes, self);
             head.live -= 1;
-            std.heap.c_allocator.destroy(self);
+            std.heap.smp_allocator.destroy(self);
             if (head.head == null and head.live == 0) {
-                head.modes.deinit(std.heap.c_allocator);
-                std.heap.c_allocator.destroy(head);
+                head.modes.deinit(std.heap.smp_allocator);
+                std.heap.smp_allocator.destroy(head);
             }
         }
     };
@@ -2909,8 +2915,8 @@ const HeadManager = struct {
             self.head = null;
             if (self.owner) |owner| removeItem(*Head, &owner.heads, self);
             if (self.live == 0) {
-                self.modes.deinit(std.heap.c_allocator);
-                std.heap.c_allocator.destroy(self);
+                self.modes.deinit(std.heap.smp_allocator);
+                std.heap.smp_allocator.destroy(self);
             }
         }
 
@@ -2935,13 +2941,13 @@ const HeadManager = struct {
                 if (known) continue;
                 const resource = head.sendMode();
                 if (!resource.alive()) continue;
-                const mode = std.heap.c_allocator.create(ModeObject) catch {
+                const mode = std.heap.smp_allocator.create(ModeObject) catch {
                     resource.destroyResource();
                     continue;
                 };
                 mode.* = .{ .head = self, .resource = resource, .size = entry.size, .refresh = entry.refresh };
-                self.modes.append(std.heap.c_allocator, mode) catch {
-                    std.heap.c_allocator.destroy(mode);
+                self.modes.append(std.heap.smp_allocator, mode) catch {
+                    std.heap.smp_allocator.destroy(mode);
                     resource.destroyResource();
                     continue;
                 };
@@ -2978,7 +2984,7 @@ const HeadManager = struct {
     fn announce(self: *HeadManager, output: *Output) void {
         const resource = self.manager.sendHead();
         if (!resource.alive()) return;
-        const head = std.heap.c_allocator.create(Head) catch return resource.destroyResource();
+        const head = std.heap.smp_allocator.create(Head) catch return resource.destroyResource();
         head.* = .{ .owner = self, .output = output, .head = resource };
         resource.setHandler(Head, head, Head.request, Head.gone);
         self.heads.append(self.comp.a, head) catch {};
@@ -3970,7 +3976,7 @@ const Offer = struct {
     resource: ?ws.wl_data_offer = null,
 
     fn receive(self: *Offer, mime_type: []const u8, fd: wire.Fd) void {
-        defer _ = std.c.close(fd);
+        defer _ = linux.close(fd);
         // A replaced selection no longer answers; the pipe closes empty.
         const source = self.source orelse return;
         source.send(mime_type, fd);
@@ -4300,7 +4306,7 @@ const Compositor = struct {
         self.drm = null;
         self.sync_device = -1;
         self.a.free(self.dmabuf_formats);
-        if (self.dmabuf_table >= 0) _ = std.c.close(self.dmabuf_table);
+        if (self.dmabuf_table >= 0) _ = linux.close(self.dmabuf_table);
         if (self.corner_settings) |settings| settings.close();
         for (self.cursor_cache.items) |entry| if (entry.image) |image| image.deinit(self.a);
         self.cursor_cache.deinit(self.a);
@@ -4545,7 +4551,7 @@ const Compositor = struct {
                 keysyms.e, keysyms.E => {
                     if (!mods.shift) return false;
                     // The UI thread ends a session; a bare compositor stops its loop.
-                    if (self.show_ui) _ = std.c.kill(libc.getpid(), std.c.SIG.TERM) else self.server.quit = true;
+                    if (self.show_ui) _ = linux.kill(linux.getpid(), .TERM) else self.server.quit = true;
                 },
                 keysyms.Left, keysyms.Right, keysyms.Up, keysyms.Down => if (self.focused) |toplevel| {
                     toplevel.tile = if (sym == keysyms.Left) .left else if (sym == keysyms.Right) .right else .none;
@@ -4952,7 +4958,7 @@ const Compositor = struct {
                 args.id.setHandler(Surface, surface, Surface.handle, Surface.destroyed);
             },
             .create_region => |args| {
-                const region = std.heap.c_allocator.create(Region) catch return;
+                const region = std.heap.smp_allocator.create(Region) catch return;
                 region.* = .{};
                 args.id.setHandler(Region, region, Region.handle, Region.destroyed);
             },
@@ -4994,11 +5000,11 @@ const Compositor = struct {
         switch (request) {
             .create_pool => |args| {
                 if (args.size <= 0) {
-                    _ = std.c.close(args.fd);
+                    _ = linux.close(args.fd);
                     return resource.postError(ws.wl_shm.Error.invalid_stride, "pool size must be positive", .{});
                 }
                 const pool = create(Pool, self, .{ .comp = self, .fd = args.fd, .map = &.{} }) orelse {
-                    _ = std.c.close(args.fd);
+                    _ = linux.close(args.fd);
                     return;
                 };
                 if (!pool.remap(@intCast(args.size))) {
@@ -5055,7 +5061,7 @@ const Compositor = struct {
         switch (request) {
             .destroy, .pong => {},
             .create_positioner => |args| {
-                const positioner = std.heap.c_allocator.create(Positioner) catch return;
+                const positioner = std.heap.smp_allocator.create(Positioner) catch return;
                 positioner.* = .{};
                 args.id.setHandler(Positioner, positioner, Positioner.handle, Positioner.destroyed);
             },
@@ -5490,7 +5496,7 @@ const Compositor = struct {
                 args.id.setHandler(SyncSurface, sync, SyncSurface.handle, SyncSurface.destroyed);
             },
             .import_timeline => |args| {
-                defer _ = std.c.close(args.fd);
+                defer _ = linux.close(args.fd);
                 const timeline = Syncobj.Timeline.import(self.sync_device, args.fd) orelse return resource.postError(Error.invalid_timeline, "not a DRM syncobj", .{});
                 const object = create(SyncTimeline, self, .{ .comp = self, .timeline = timeline }) orelse return timeline.destroy();
                 args.id.setHandler(SyncTimeline, object, SyncTimeline.handle, SyncTimeline.destroyed);
@@ -5504,13 +5510,14 @@ const Compositor = struct {
         errdefer self.a.free(formats);
         if (formats.len == 0 or formats.len > std.math.maxInt(u16)) return error.NoDmabufFormats;
         // The table is a sealed memfd clients map read-only.
-        const fd = libc.memfd_create("dmabuf-formats", 0x0001 | 0x0002); // CLOEXEC | ALLOW_SEALING
-        if (fd < 0) return error.NoMemory;
-        errdefer _ = std.c.close(fd);
+        const fd_rc = linux.memfd_create("dmabuf-formats", linux.MFD.CLOEXEC | linux.MFD.ALLOW_SEALING);
+        if (linux.errno(fd_rc) != .SUCCESS) return error.NoMemory;
+        const fd: linux.fd_t = @intCast(fd_rc);
+        errdefer _ = linux.close(fd);
         const bytes = std.mem.sliceAsBytes(formats);
-        if (std.c.write(fd, bytes.ptr, bytes.len) != @as(isize, @intCast(bytes.len))) return error.NoMemory;
+        if (linux.write(fd, bytes.ptr, bytes.len) != bytes.len) return error.NoMemory;
         // F_ADD_SEALS: no shrinking, growing or writing.
-        _ = std.c.fcntl(fd, 1033, @as(c_int, 0x0002 | 0x0004 | 0x0008));
+        _ = linux.fcntl(fd, linux.F.ADD_SEALS, linux.F.SEAL_SHRINK | linux.F.SEAL_GROW | linux.F.SEAL_WRITE);
         const dev: u64 = (minor & 0xff) | ((@as(u64, major) & 0xfff) << 8) | ((@as(u64, minor) & ~@as(u64, 0xff)) << 12) | ((@as(u64, major) & ~@as(u64, 0xfff)) << 32);
         self.dmabuf_device = @bitCast(dev);
         self.dmabuf_formats = formats;
@@ -6153,15 +6160,15 @@ const DmabufParams = struct {
             .destroy, .set_sampling_device => {},
             .add => |args| {
                 if (self.used) {
-                    _ = std.c.close(args.fd);
+                    _ = linux.close(args.fd);
                     return resource.postError(Error.already_used, "params already used", .{});
                 }
                 if (args.plane_idx >= self.planes.len) {
-                    _ = std.c.close(args.fd);
+                    _ = linux.close(args.fd);
                     return resource.postError(Error.plane_idx, "plane index out of range", .{});
                 }
                 if (self.planes[args.plane_idx] != null) {
-                    _ = std.c.close(args.fd);
+                    _ = linux.close(args.fd);
                     return resource.postError(Error.plane_set, "plane already set", .{});
                 }
                 self.planes[args.plane_idx] = .{ .fd = args.fd, .offset = args.offset, .stride = args.stride, .modifier = (@as(u64, args.modifier_hi) << 32) | args.modifier_lo };
@@ -6224,7 +6231,7 @@ const DmabufParams = struct {
 
     fn closePlanes(self: *DmabufParams) void {
         for (&self.planes) |*plane| if (plane.*) |value| {
-            _ = std.c.close(value.fd);
+            _ = linux.close(value.fd);
             plane.* = null;
         };
     }
@@ -6344,7 +6351,7 @@ const Drm = struct {
         for (0..16) |index| {
             const path: [*:0]const u8 = if (chosen) |value| value else std.fmt.bufPrintSentinel(&path_buffer, "/dev/dri/card{d}", .{index}, 0) catch unreachable;
             if (chosen != null and index > 0) break;
-            if (std.c.access(path, 0) != 0) continue;
+            if (linux.access(path, linux.F_OK) != 0) continue;
             const device = self.session.takeDevice(path) catch continue;
             const card = kms.Card.init(self.comp.a, device.fd) catch {
                 self.session.releaseDevice(device);
@@ -6526,7 +6533,7 @@ const Drm = struct {
             std.log.warn("compositor: the display rejected a {d}x{d} buffer with layout {x}", .{ Gl.gbm_bo_get_width(bo), Gl.gbm_bo_get_height(bo), Gl.gbm_bo_get_modifier(bo) });
             return null;
         };
-        const entry = std.heap.c_allocator.create(Framebuffer) catch {
+        const entry = std.heap.smp_allocator.create(Framebuffer) catch {
             self.card.removeFramebuffer(id);
             return null;
         };
@@ -6538,7 +6545,7 @@ const Drm = struct {
     fn releaseFramebuffer(_: *Gl.GbmBo, data: ?*anyopaque) callconv(.c) void {
         const entry: *Framebuffer = @ptrCast(@alignCast(data orelse return));
         entry.card.removeFramebuffer(entry.id);
-        std.heap.c_allocator.destroy(entry);
+        std.heap.smp_allocator.destroy(entry);
     }
 
     // ---------------------------------------------------------- Cursor
@@ -6662,7 +6669,7 @@ const Drm = struct {
         const self: *Drm = @ptrCast(@alignCast(context));
         std.log.info("compositor: session resumed device {d}:{d}", .{ major, minor });
         // The card keeps its descriptor; logind made it master again.
-        _ = std.c.close(fd);
+        _ = linux.close(fd);
         if (major != self.card_device.major or minor != self.card_device.minor) return;
         self.card.resumeWith(self.card.fd);
         setActive(self, true);
@@ -6718,8 +6725,11 @@ const Drm = struct {
         const self: *Drm = @ptrCast(@alignCast(user_data));
         const device = self.session.takeDevice(path) catch return -@as(c_int, @backingInt(std.os.linux.E.ACCES));
         // libinput expects non-blocking descriptors.
-        const current = std.c.fcntl(device.fd, std.c.F.GETFL);
-        _ = std.c.fcntl(device.fd, std.c.F.SETFL, current | @as(c_int, @bitCast(std.c.O{ .NONBLOCK = true })));
+        const current = linux.fcntl(device.fd, linux.F.GETFL, 0);
+        if (linux.errno(current) == .SUCCESS) {
+            const nonblock: u32 = @bitCast(linux.O{ .NONBLOCK = true });
+            _ = linux.fcntl(device.fd, linux.F.SETFL, current | nonblock);
+        }
         self.devices.append(self.comp.a, device) catch {};
         return device.fd;
     }
@@ -6731,7 +6741,7 @@ const Drm = struct {
             self.session.releaseDevice(device);
             return;
         };
-        _ = std.c.close(fd);
+        _ = linux.close(fd);
     }
 
     fn inputReadable(data: ?*anyopaque, _: u32) void {
@@ -6963,7 +6973,7 @@ const Nested = struct {
 
             fn free(self: *Frame) void {
                 if (self.buffer) |buffer| buffer.destroy();
-                if (self.memory) |memory| _ = libc.munmap(memory, self.length);
+                if (self.memory) |memory| _ = linux.munmap(@ptrCast(memory), self.length);
                 self.* = .{};
             }
         };
@@ -7008,12 +7018,14 @@ const Nested = struct {
         fn allocate(self: *Window, frame: *Frame, width: u32, height: u32) !void {
             const shm = self.nested.shm orelse return error.NoShm;
             const length = @as(usize, width) * height * 4;
-            const fd = libc.memfd_create("desktop-nested", 0x0001);
-            if (fd < 0) return error.NoMemory;
-            defer _ = std.c.close(fd);
-            if (libc.ftruncate(fd, @intCast(length)) != 0) return error.NoMemory;
-            const memory = libc.mmap(null, length, libc.PROT_READ | libc.PROT_WRITE, libc.MAP_SHARED, fd, 0) orelse return error.NoMemory;
-            if (memory == libc.MAP_FAILED) return error.NoMemory;
+            const fd_rc = linux.memfd_create("desktop-nested", linux.MFD.CLOEXEC);
+            if (linux.errno(fd_rc) != .SUCCESS) return error.NoMemory;
+            const fd: linux.fd_t = @intCast(fd_rc);
+            defer _ = linux.close(fd);
+            if (linux.ftruncate(fd, @intCast(length)) != 0) return error.NoMemory;
+            const memory_rc = linux.mmap(null, length, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, 0);
+            if (linux.errno(memory_rc) != .SUCCESS) return error.NoMemory;
+            const memory: [*]u8 = @ptrFromInt(memory_rc);
             const pool = shm.create_pool(fd, @intCast(length));
             const buffer = pool.create_buffer(0, @intCast(width), @intCast(height), @intCast(width * 4), wl.wl_shm.Format.xrgb8888);
             pool.destroy();
@@ -7224,7 +7236,7 @@ pub const Handle = struct {
     width: u32 = 1280,
     height: u32 = 720,
     /// For tests: a copy of the last rendered frame, guarded by `snapshot_lock`.
-    snapshot_lock: util.Mutex = .{},
+    snapshot_lock: std.Io.Mutex = .init,
     snapshot: []u32 = &.{},
     snapshot_frames: u64 = 0,
 
@@ -7242,14 +7254,14 @@ pub const Handle = struct {
         if (std.os.linux.errno(opened) != .SUCCESS) return error.CompositorPipe;
         const fd: wire.Fd = @intCast(opened);
         self.stop_fd = fd;
-        errdefer _ = std.c.close(fd);
-        if (libc.pipe2(&self.ready, libc.O_CLOEXEC) != 0) return error.CompositorPipe;
+        errdefer _ = linux.close(fd);
+        if (linux.pipe2(&self.ready, .{ .CLOEXEC = true }) != 0) return error.CompositorPipe;
         defer for (self.ready) |end| {
-            _ = std.c.close(end);
+            _ = linux.close(end);
         };
         self.thread = try std.Thread.spawn(.{}, worker, .{self});
         var status: u8 = 0;
-        _ = std.c.read(self.ready[0], @ptrCast(&status), 1);
+        _ = linux.read(self.ready[0], @ptrCast(&status), 1);
         if (self.failed) {
             self.thread.join();
             return error.CompositorStartup;
@@ -7264,20 +7276,20 @@ pub const Handle = struct {
     pub fn stop(self: *Handle) void {
         self.stopping.store(true, .release);
         const one: u64 = 1;
-        _ = std.c.write(self.stop_fd, std.mem.asBytes(&one), 8);
+        _ = linux.write(self.stop_fd, std.mem.asBytes(&one), 8);
         self.wait();
     }
 
     pub fn wait(self: *Handle) void {
         self.thread.join();
-        _ = std.c.close(self.stop_fd);
+        _ = linux.close(self.stop_fd);
         self.allocator.free(self.snapshot);
         self.allocator.destroy(self);
     }
 
     fn signal(self: *Handle) void {
         const status: u8 = 1;
-        _ = std.c.write(self.ready[1], @ptrCast(&status), 1);
+        _ = linux.write(self.ready[1], @ptrCast(&status), 1);
     }
 
     fn stopReady(data: ?*anyopaque, _: u32) void {
@@ -7327,7 +7339,7 @@ pub const Handle = struct {
             if (comp.drm) |display_backend| display_backend.idle();
         }
         // A shortcut or failure that ends the compositor also ends the UI and the session.
-        if (self.mode == .session and !self.stopping.load(.acquire)) _ = std.c.kill(libc.getpid(), std.c.SIG.TERM);
+        if (self.mode == .session and !self.stopping.load(.acquire)) _ = linux.kill(linux.getpid(), .TERM);
     }
 
     /// How many headless outputs to create; WLR_HEADLESS_OUTPUTS is honoured as with wlroots.
@@ -7337,7 +7349,7 @@ pub const Handle = struct {
     }
 
     fn publish(self: *Handle, output: *Output) void {
-        self.snapshot_lock.lock(self.io);
+        self.snapshot_lock.lockUncancelable(self.io);
         defer self.snapshot_lock.unlock(self.io);
         if (self.snapshot.len != output.pixels.len) {
             self.allocator.free(self.snapshot);
@@ -7349,7 +7361,7 @@ pub const Handle = struct {
 
     /// The pixel at (x, y) of the most recent frame, and how many frames were rendered.
     pub fn pixel(self: *Handle, x: u32, y: u32) struct { value: u32, frames: u64 } {
-        self.snapshot_lock.lock(self.io);
+        self.snapshot_lock.lockUncancelable(self.io);
         defer self.snapshot_lock.unlock(self.io);
         if (self.snapshot.len == 0) return .{ .value = 0, .frames = 0 };
         return .{ .value = self.snapshot[@as(usize, y) * self.width + x], .frames = self.snapshot_frames };
@@ -7365,9 +7377,9 @@ const TestEnv = struct {
     previous_runtime: ?[*:0]const u8 = null,
 
     fn start(self: *TestEnv, a: std.mem.Allocator, tag: []const u8) !void {
-        const dir = try std.fmt.bufPrintSentinel(&self.runtime_buf, "/tmp/desktop-native-{s}-{d}", .{ tag, libc.getpid() }, 0);
+        const dir = try std.fmt.bufPrintSentinel(&self.runtime_buf, "/tmp/desktop-native-{s}-{d}", .{ tag, linux.getpid() }, 0);
         self.runtime_len = dir.len;
-        _ = libc.mkdir(dir, 0o700);
+        _ = linux.mkdir(dir, 0o700);
         self.previous_runtime = std.c.getenv("XDG_RUNTIME_DIR");
         _ = libc.setenv("XDG_RUNTIME_DIR", dir, 1);
         self.handle = try Handle.startWith(a, std.testing.io, .headless, .headless);
@@ -7376,7 +7388,7 @@ const TestEnv = struct {
     fn stop(self: *TestEnv) void {
         self.handle.stop();
         if (self.previous_runtime) |value| _ = libc.setenv("XDG_RUNTIME_DIR", value, 1);
-        _ = libc.rmdir(self.runtime_buf[0..self.runtime_len :0]);
+        _ = linux.rmdir(self.runtime_buf[0..self.runtime_len :0]);
     }
 };
 
@@ -7449,12 +7461,16 @@ const TestClient = struct {
 
     fn shmBuffer(self: *TestClient, width: usize, height: usize, color: ?u32) !wl.wl_buffer {
         const size = width * height * 4;
-        const fd = libc.memfd_create("buffer", 0x0001);
-        defer _ = std.c.close(fd);
-        if (libc.ftruncate(fd, @intCast(size)) != 0) return error.NoMemory;
+        const opened = linux.memfd_create("buffer", linux.MFD.CLOEXEC);
+        if (linux.errno(opened) != .SUCCESS) return error.NoMemory;
+        const fd: linux.fd_t = @intCast(opened);
+        defer _ = linux.close(fd);
+        if (linux.ftruncate(fd, @intCast(size)) != 0) return error.NoMemory;
         if (color) |fill| {
-            const memory = libc.mmap(null, size, libc.PROT_READ | libc.PROT_WRITE, libc.MAP_SHARED, fd, 0).?;
-            defer _ = libc.munmap(memory, size);
+            const memory_rc = linux.mmap(null, size, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, 0);
+            try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(memory_rc));
+            const memory: [*]u8 = @ptrFromInt(memory_rc);
+            defer _ = linux.munmap(memory, size);
             @memset(@as([*]u32, @ptrCast(@alignCast(memory)))[0 .. width * height], fill);
         }
         const pool = self.shm.?.create_pool(fd, @intCast(size));
@@ -7508,7 +7524,7 @@ test "native compositor maps an xdg toplevel from shared memory and composites i
             switch (event) {
                 .keymap => |args| {
                     self.keymap_size = args.size;
-                    _ = std.c.close(args.fd);
+                    _ = linux.close(args.fd);
                 },
                 .enter => self.entered = true,
                 else => {},
@@ -7652,7 +7668,7 @@ test "native compositor relays text input to an input method and its keyboard gr
         }
         fn keyboard(self: *@This(), _: wl.wl_keyboard, event: wl.wl_keyboard.Event) void {
             switch (event) {
-                .keymap => |args| _ = std.c.close(args.fd),
+                .keymap => |args| _ = linux.close(args.fd),
                 .key => self.keys += 1,
                 else => {},
             }
@@ -7674,7 +7690,7 @@ test "native compositor relays text input to an input method and its keyboard gr
         }
         fn grab(self: *@This(), _: wl.zwp_input_method_keyboard_grab_v2, event: wl.zwp_input_method_keyboard_grab_v2.Event) void {
             switch (event) {
-                .keymap => |args| _ = std.c.close(args.fd),
+                .keymap => |args| _ = linux.close(args.fd),
                 .key => self.grabbed_keys += 1,
                 else => {},
             }
@@ -7882,7 +7898,7 @@ test "native compositor carries a drag from press to drop with negotiated action
                 .dnd_drop_performed => self.drop_performed = true,
                 .dnd_finished => self.finished = true,
                 .cancelled => self.cancelled = true,
-                .send => |args| _ = std.c.close(args.fd),
+                .send => |args| _ = linux.close(args.fd),
             }
         }
     };

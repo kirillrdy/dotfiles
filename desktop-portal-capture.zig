@@ -4,13 +4,14 @@ const form = @import("desktop-form.zig");
 const fonts = @import("desktop-text.zig");
 const raster = @import("desktop-raster.zig");
 const std = @import("std");
+const linux = std.os.linux;
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
-const libc = @import("desktop-libc.zig");
 const sc = @import("desktop-screenshot.zig");
 pub const Image = @import("desktop-image.zig").Image;
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
+fn cast(comptime T: type, ptr: anytype) *T {
+    return @ptrCast(@alignCast(ptr));
+}
 const portal_options = @import("desktop-portal-options.zig");
 const dbus = @import("dbus");
 const Options = portal_options.Options(error.InvalidScreenshotOptions);
@@ -421,13 +422,13 @@ pub const Operation = struct {
             const filename = created.path;
             defer allocator.free(filename);
             const fd = created.fd;
-            defer _ = libc.close(fd);
+            defer _ = linux.close(fd);
             sc.writeAll(fd, encoded) catch {
-                _ = libc.unlink(filename);
+                _ = linux.unlink(filename);
                 return self.finish(2, null);
             };
             const uri = files.fileUri(allocator, filename) catch {
-                _ = libc.unlink(filename);
+                _ = linux.unlink(filename);
                 return self.finish(2, null);
             };
             defer allocator.free(uri);

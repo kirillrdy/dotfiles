@@ -1,8 +1,7 @@
 //! Native Linux power-supply monitoring, shared by the panel and system power policy.
 const std = @import("std");
+const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
-const libc = @import("desktop-libc.zig");
 // Test builds account for service state and asynchronous callback allocations.
 
 pub const State = struct {
@@ -96,7 +95,9 @@ pub const Device = struct {
     time_full: i64 = 0,
     threshold: bool = false,
 };
-fn eq(a: []const u8, b: []const u8) bool { return std.mem.eql(u8, a, b); }
+fn eq(a: []const u8, b: []const u8) bool {
+    return std.mem.eql(u8, a, b);
+}
 fn validName(name: []const u8) bool {
     return name.len > 0 and name.len < 256 and name[0] != '.' and std.mem.indexOfAny(u8, name, "/\x00") == null;
 }
@@ -114,15 +115,16 @@ pub const Backend = struct {
         if (!validName(name)) return null;
         var path: [4096]u8 = undefined;
         const file = std.fmt.bufPrintSentinel(&path, "{s}/{s}/{s}", .{ self.root, name, key }, 0) catch return null;
-        const fd = libc.open(file, libc.O_RDONLY | libc.O_CLOEXEC | libc.O_NOFOLLOW);
-        if (fd < 0) return null;
-        defer _ = libc.close(fd);
-        var count: isize = undefined;
+        const fd_rc = linux.open(file, .{ .CLOEXEC = true, .NOFOLLOW = true }, 0);
+        if (linux.errno(fd_rc) != .SUCCESS) return null;
+        const fd: linux.fd_t = @intCast(fd_rc);
+        defer _ = linux.close(fd);
+        var count: usize = undefined;
         while (true) {
-            count = libc.read(fd, buffer.ptr, buffer.len);
-            if (count >= 0 or libc.__errno_location().* != libc.EINTR) break;
+            count = linux.read(fd, buffer.ptr, buffer.len);
+            if (linux.errno(count) != .INTR) break;
         }
-        if (count < 0 or count == buffer.len) return null;
+        if (linux.errno(count) != .SUCCESS or count == buffer.len) return null;
         return std.mem.trim(u8, buffer[0..@intCast(count)], " \t\r\n");
     }
     fn number(self: Backend, name: []const u8, key: []const u8) ?f64 {
@@ -201,12 +203,14 @@ pub const Backend = struct {
         return result;
     }
     pub fn read(self: Backend) State {
-        const dir = libc.opendir(self.root) orelse return .{};
-        defer _ = libc.closedir(dir);
+        const io = std.Io.Threaded.global_single_threaded.io();
+        var dir = std.Io.Dir.cwd().openDir(io, self.root, .{ .iterate = true }) catch return .{};
+        defer dir.close(io);
+        var iterator = dir.iterate();
         var total = Aggregate{};
         var online: ?bool = null;
-        while (libc.readdir(dir)) |entry| {
-            const name = entry.*.name();
+        while (iterator.next(io) catch null) |entry| {
+            const name = entry.name;
             if (!validName(name)) continue;
             var buffer: [128]u8 = undefined;
             const kind = self.attribute(name, "type", &buffer) orelse continue;
@@ -391,11 +395,12 @@ pub const Service = struct {
         return true;
     }
     fn connectEvents(self: *Service) void {
-        const fd = libc.socket(libc.AF_NETLINK, libc.SOCK_DGRAM | libc.SOCK_NONBLOCK | libc.SOCK_CLOEXEC, libc.NETLINK_KOBJECT_UEVENT);
-        if (fd < 0) return;
-        var address = libc.struct_sockaddr_nl{ .nl_family = @intCast(libc.AF_NETLINK), .nl_groups = 1 };
-        if (libc.bind(fd, @ptrCast(&address), @sizeOf(@TypeOf(address))) != 0) {
-            _ = libc.close(fd);
+        const fd_rc = linux.socket(linux.AF.NETLINK, linux.SOCK.DGRAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, linux.NETLINK.KOBJECT_UEVENT);
+        if (linux.errno(fd_rc) != .SUCCESS) return;
+        const fd: linux.fd_t = @intCast(fd_rc);
+        var address = linux.sockaddr.nl{ .pid = 0, .groups = 1 };
+        if (linux.bind(fd, @ptrCast(&address), @sizeOf(@TypeOf(address))) != 0) {
+            _ = linux.close(fd);
             return;
         }
         self.event_fd = fd;
@@ -404,7 +409,7 @@ pub const Service = struct {
     fn disconnectEvents(self: *Service) void {
         if (self.event_source != 0) _ = mainloop.remove(self.io, self.event_source);
         self.event_source = 0;
-        if (self.event_fd >= 0) _ = libc.close(self.event_fd);
+        if (self.event_fd >= 0) _ = linux.close(self.event_fd);
         self.event_fd = -1;
     }
     fn eventReady(self: *Service, _: c_int, condition: u32) bool {
@@ -416,15 +421,16 @@ pub const Service = struct {
         }
         var buffer: [8192]u8 = undefined;
         while (true) {
-            var sender = libc.struct_sockaddr_nl{};
-            var size: libc.socklen_t = @sizeOf(@TypeOf(sender));
-            const count = libc.recvfrom(self.event_fd, &buffer, buffer.len, 0, @ptrCast(&sender), &size);
-            if (count < 0) {
-                if (libc.__errno_location().* == libc.EINTR) continue;
-                if (libc.__errno_location().* == 105) self.refresh(); // ENOBUFS: recover a lost event by reading sysfs.
+            var sender = linux.sockaddr.nl{ .pid = 0, .groups = 0 };
+            var size: linux.socklen_t = @sizeOf(@TypeOf(sender));
+            const count = linux.recvfrom(self.event_fd, &buffer, buffer.len, 0, @ptrCast(&sender), &size);
+            const syscall_error = linux.errno(count);
+            if (syscall_error != .SUCCESS) {
+                if (syscall_error == .INTR) continue;
+                if (syscall_error == .NOBUFS) self.refresh(); // Recover a lost event by reading sysfs.
                 break;
             }
-            if (size >= @sizeOf(@TypeOf(sender)) and count < buffer.len and powerSupplyEvent(buffer[0..@intCast(count)], sender.nl_pid) and self.debounce == 0) self.debounce = mainloop.timeout(self.io, 100, self, eventRefresh);
+            if (size >= @sizeOf(@TypeOf(sender)) and count < buffer.len and powerSupplyEvent(buffer[0..@intCast(count)], sender.pid) and self.debounce == 0) self.debounce = mainloop.timeout(self.io, 100, self, eventRefresh);
         }
         return true;
     }

@@ -1,17 +1,18 @@
 //! Native Wayland layer-shell greeter client styled after GDM.
 //! Runs unprivileged inside an embedded compositor; sends auth/power requests to desktop-dm.
 const std = @import("std");
+const linux = std.os.linux;
 const wl = @import("wayland-client");
 const wire = @import("wayland-wire");
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
-const libc = @import("desktop-libc.zig");
 const view = @import("desktop-greeter-view.zig");
 const login = @import("desktop-login-ui.zig");
 const login_client = @import("desktop-login-client.zig");
 const raster = @import("desktop-raster.zig");
 
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
+fn cast(comptime T: type, ptr: anytype) *T {
+    return @ptrCast(@alignCast(ptr));
+}
 const SecretBuffer = login.SecretBuffer;
 
 pub const Op = enum(u8) { auth = 1, power = 2 };
@@ -39,27 +40,27 @@ fn discoverUsers(a: std.mem.Allocator) ![]DiscoveredUser {
         }
         list.deinit(a);
     }
-    libc.setpwent();
-    defer libc.endpwent();
-    while (libc.getpwent()) |pw| {
-        const uid = pw.*.pw_uid;
+    std.c.setpwent();
+    defer std.c.endpwent();
+    while (std.c.getpwent()) |pw| {
+        const uid = pw.uid;
         if (uid < 1000 or uid >= 65534) continue;
-        const name = std.mem.span(pw.*.pw_name orelse continue);
+        const name = std.mem.span(pw.name orelse continue);
         if (name.len == 0) continue;
-        const shell = if (pw.*.pw_shell) |s| std.mem.span(s) else "";
+        const shell = if (pw.shell) |s| std.mem.span(s) else "";
         if (!isLoginShell(shell)) continue;
-        const gecos = if (pw.*.pw_gecos) |g| std.mem.sliceTo(std.mem.span(g), ',') else "";
+        const gecos = if (pw.gecos) |g| std.mem.sliceTo(std.mem.span(g), ',') else "";
         const display = if (gecos.len > 0 and std.unicode.utf8ValidateSlice(gecos)) gecos else name;
         const accounts_icon = try std.fmt.allocPrintSentinel(a, "/var/lib/AccountsService/icons/{s}", .{name}, 0);
-        const home = if (pw.*.pw_dir) |d| std.mem.span(d) else "";
+        const home = if (pw.dir) |d| std.mem.span(d) else "";
         var avatar: ?[:0]u8 = null;
-        if (libc.access(accounts_icon.ptr, libc.R_OK) == 0) {
+        if (linux.access(accounts_icon.ptr, linux.R_OK) == 0) {
             avatar = accounts_icon;
         } else {
             a.free(accounts_icon);
             if (home.len > 0) {
                 const face = try std.fmt.allocPrintSentinel(a, "{s}/.face", .{home}, 0);
-                if (libc.access(face.ptr, libc.R_OK) == 0) avatar = face else a.free(face);
+                if (linux.access(face.ptr, linux.R_OK) == 0) avatar = face else a.free(face);
             }
         }
         try list.append(a, .{
@@ -385,9 +386,10 @@ const State = struct {
 pub fn writeAll(fd: c_int, bytes: []const u8) bool {
     var offset: usize = 0;
     while (offset < bytes.len) {
-        const n = libc.write(fd, bytes[offset..].ptr, bytes.len - offset);
-        if (n < 0 and libc.__errno_location().* == libc.EINTR) continue;
-        if (n <= 0) return false;
+        const n = linux.write(fd, bytes[offset..].ptr, bytes.len - offset);
+        const syscall_error = linux.errno(n);
+        if (syscall_error == .INTR) continue;
+        if (syscall_error != .SUCCESS or n == 0) return false;
         offset += @intCast(n);
     }
     return true;
@@ -396,9 +398,10 @@ pub fn writeAll(fd: c_int, bytes: []const u8) bool {
 pub fn readAll(fd: c_int, bytes: []u8) bool {
     var offset: usize = 0;
     while (offset < bytes.len) {
-        const n = libc.read(fd, bytes[offset..].ptr, bytes.len - offset);
-        if (n < 0 and libc.__errno_location().* == libc.EINTR) continue;
-        if (n <= 0) return false;
+        const n = linux.read(fd, bytes[offset..].ptr, bytes.len - offset);
+        const syscall_error = linux.errno(n);
+        if (syscall_error == .INTR) continue;
+        if (syscall_error != .SUCCESS or n == 0) return false;
         offset += @intCast(n);
     }
     return true;
@@ -425,8 +428,8 @@ fn onSignal(self: *LoginClient) bool {
 
 /// `dm_fd` is the display manager control socket, or -1 when run standalone.
 pub fn run(a: std.mem.Allocator, io: std.Io, dm_fd: c_int) !void {
-    if (libc.prctl(libc.PR_SET_DUMPABLE, @as(c_ulong, 0), @as(c_ulong, 0), @as(c_ulong, 0), @as(c_ulong, 0)) != 0) return error.PrctlFailed;
-    const own_compositor = libc.getenv("WAYLAND_DISPLAY") == null;
+    if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
+    const own_compositor = std.c.getenv("WAYLAND_DISPLAY") == null;
     var compositor: ?*@import("desktop-compositor.zig").Handle = null;
     if (own_compositor) {
         compositor = try @import("desktop-compositor.zig").Handle.start(a, io, .greeter);

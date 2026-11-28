@@ -5,13 +5,15 @@
 //!
 //! Reads are safe from any thread; watching and writing belong to the main loop.
 const std = @import("std");
+const linux = std.os.linux;
 const dbus = @import("dbus");
 const gvdb = @import("desktop-gvdb.zig");
 const gvariant = @import("desktop-gvariant.zig");
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
 const Value = dbus.Value;
-const getenv = util.env;
+fn getenv(name: [:0]const u8) ?[:0]const u8 {
+    return if (std.c.getenv(name)) |v| std.mem.span(v) else null;
+}
 
 const writer_name = "ca.desrt.dconf";
 const writer_interface = "ca.desrt.dconf.Writer";
@@ -56,7 +58,7 @@ const Store = struct {
     pending_writes: usize = 0,
     io: std.Io = undefined,
 };
-var mutex: Mutex = .{};
+var mutex: std.Io.Mutex = .init;
 var store: Store = .{};
 
 /// Releases the process-wide settings cache after all settings handles close.
@@ -66,11 +68,11 @@ pub fn deinit(io: std.Io) void {
         while (store.pending_writes != 0) _ = mainloop.iteration(io, true);
         cancel.unref();
     }
-    mutex.lock(io);
+    mutex.lockUncancelable(io);
     defer mutex.unlock(io);
     if (!store.loaded) return;
     if (store.keyfile_watch != 0) _ = mainloop.remove(io, store.keyfile_watch);
-    if (store.keyfile_fd >= 0) _ = std.c.close(store.keyfile_fd);
+    if (store.keyfile_fd >= 0) _ = linux.close(store.keyfile_fd);
     if (store.bus) |bus| {
         if (store.subscription != 0) bus.connection.unsubscribe(store.subscription);
         @import("desktop-dbus-loop.zig").release(bus);
@@ -105,7 +107,7 @@ fn load(allocator: std.mem.Allocator, io: std.Io) void {
     while (data.next()) |part| directories.append(a, std.fmt.allocPrint(a, "{s}/glib-2.0/schemas", .{part}) catch "") catch {};
     for (directories.items) |directory| {
         const path = std.fmt.allocPrint(a, "{s}/gschemas.compiled", .{directory}) catch continue;
-        const file = (gvdb.File.open(allocator, path) catch continue) orelse continue;
+        const file = (gvdb.File.open(allocator, io, path) catch continue) orelse continue;
         store.sources.append(a, file) catch file.close();
     }
     switch (store.backend) {
@@ -148,7 +150,7 @@ fn loadProfile(a: std.mem.Allocator) void {
 fn reloadDatabases() void {
     for (store.databases.items) |*database| {
         if (database.file) |file| file.close();
-        database.file = gvdb.File.open(store.arena.child_allocator, database.path) catch null;
+        database.file = gvdb.File.open(store.arena.child_allocator, store.io, database.path) catch null;
     }
 }
 
@@ -177,7 +179,7 @@ fn loadKeyfile() void {
 }
 /// Rewrites the keyfile with one value changed, atomically like g_file_set_contents.
 fn writeKeyfile(io: std.Io, path: []const u8, value: Value) !void {
-    mutex.lock(io);
+    mutex.lockUncancelable(io);
     defer mutex.unlock(io);
     const a = store.keyfile_arena.allocator();
     const text = try @import("desktop-dbus-text.zig").print(a, value);
@@ -214,54 +216,56 @@ fn writeKeyfile(io: std.Io, path: []const u8, value: Value) !void {
     defer store.arena.child_allocator.free(temporary.path);
     var written: usize = 0;
     while (written < out.items.len) {
-        const count = std.c.write(temporary.fd, out.items[written..].ptr, out.items.len - written);
-        if (count <= 0) {
-            _ = std.c.close(temporary.fd);
-            _ = std.c.unlink(temporary.path);
+        const count = linux.write(temporary.fd, out.items[written..].ptr, out.items.len - written);
+        if (linux.errno(count) != .SUCCESS or count == 0) {
+            _ = linux.close(temporary.fd);
+            _ = linux.unlink(temporary.path);
             return error.WriteFailed;
         }
         written += @intCast(count);
     }
-    _ = std.c.fsync(temporary.fd);
-    _ = std.c.close(temporary.fd);
+    _ = linux.fsync(temporary.fd);
+    _ = linux.close(temporary.fd);
     const target = try store.arena.child_allocator.dupeSentinel(u8, store.keyfile_path, 0);
     defer store.arena.child_allocator.free(target);
-    if (std.c.rename(temporary.path, target) != 0) {
-        _ = std.c.unlink(temporary.path);
+    if (linux.rename(temporary.path, target) != 0) {
+        _ = linux.unlink(temporary.path);
         return error.WriteFailed;
     }
 }
 /// Watches the keyfile's directory and reports keys whose text changed.
 fn watchKeyfile() void {
-    const linux = std.os.linux;
     const directory = std.fs.path.dirname(store.keyfile_path) orelse return;
     @import("desktop-paths.zig").makeDirectories(directory, 0o700) catch return;
     const fd: i32 = @intCast(linux.inotify_init1(linux.IN.CLOEXEC | linux.IN.NONBLOCK));
     if (fd < 0) return;
     const name = store.arena.child_allocator.dupeSentinel(u8, directory, 0) catch {
-        _ = std.c.close(fd);
+        _ = linux.close(fd);
         return;
     };
     defer store.arena.child_allocator.free(name);
     if (@as(isize, @bitCast(linux.inotify_add_watch(fd, name, linux.IN.CLOSE_WRITE | linux.IN.MOVED_TO | linux.IN.DELETE | linux.IN.CREATE))) < 0) {
-        _ = std.c.close(fd);
+        _ = linux.close(fd);
         return;
     }
     store.keyfile_watch = mainloop.watch(store.io, fd, mainloop.IN, {}, keyfileChanged);
     if (store.keyfile_watch == 0) {
-        _ = std.c.close(fd);
+        _ = linux.close(fd);
     } else {
         store.keyfile_fd = fd;
     }
 }
 fn keyfileChanged(_: void, fd: c_int, _: u32) bool {
     var buffer: [4096]u8 align(@alignOf(std.os.linux.inotify_event)) = undefined;
-    while (std.c.read(fd, &buffer, buffer.len) > 0) {}
+    while (true) {
+        const count = linux.read(fd, &buffer, buffer.len);
+        if (linux.errno(count) != .SUCCESS or count == 0) break;
+    }
     var arena: std.heap.ArenaAllocator = .init(store.arena.child_allocator);
     defer arena.deinit();
     var changed_paths: std.ArrayList([]const u8) = .empty;
     {
-        mutex.lock(store.io);
+        mutex.lockUncancelable(store.io);
         defer mutex.unlock(store.io);
         var previous: std.StringHashMapUnmanaged([]const u8) = .empty;
         var it = store.keyfile.iterator();
@@ -335,7 +339,7 @@ pub const Settings = struct {
     /// Opens an installed schema; with `required_key`, only if it has that key.
     /// The first allocator also backs the shared cache and must outlive it.
     pub fn open(allocator: std.mem.Allocator, io: std.Io, id: []const u8, required_key: ?[]const u8) ?*Settings {
-        mutex.lock(io);
+        mutex.lockUncancelable(io);
         defer mutex.unlock(io);
         load(allocator, io);
         const schema = findSchema(id) orelse return null;
@@ -360,13 +364,13 @@ pub const Settings = struct {
         return (self.schema.table.value(scratch.allocator(), key) catch null) != null;
     }
     pub fn hasKey(self: *Settings, key: []const u8) bool {
-        mutex.lock(self.io);
+        mutex.lockUncancelable(self.io);
         defer mutex.unlock(self.io);
         return self.hasKeyLocked(key);
     }
     /// The schema's keys, allocated from `arena`.
     pub fn keys(self: *Settings, arena: std.mem.Allocator) ![]const []const u8 {
-        mutex.lock(self.io);
+        mutex.lockUncancelable(self.io);
         defer mutex.unlock(self.io);
         var out: std.ArrayList([]const u8) = .empty;
         for (try self.schema.table.names(arena)) |name| {
@@ -384,7 +388,7 @@ pub const Settings = struct {
     }
     /// The key's current value, allocated from `arena`; null for unknown keys.
     pub fn get(self: *Settings, arena: std.mem.Allocator, key: []const u8) ?Value {
-        mutex.lock(self.io);
+        mutex.lockUncancelable(self.io);
         defer mutex.unlock(self.io);
         return self.getLocked(arena, key);
     }
@@ -438,7 +442,7 @@ pub const Settings = struct {
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
         const fields = blk: {
-            mutex.lock(self.io);
+            mutex.lockUncancelable(self.io);
             defer mutex.unlock(self.io);
             break :blk self.info(arena.allocator(), key) orelse return 0;
         };
@@ -464,7 +468,7 @@ pub const Settings = struct {
         defer arena.deinit();
         const path = try std.fmt.allocPrint(arena.allocator(), "{s}{s}", .{ self.path, key });
         {
-            mutex.lock(self.io);
+            mutex.lockUncancelable(self.io);
             defer mutex.unlock(self.io);
             const fields = self.info(arena.allocator(), key) orelse return error.UnknownKey;
             var expected: [256]u8 = undefined;
@@ -488,7 +492,7 @@ pub const Settings = struct {
     pub fn watch(self: *Settings, handler: Handler, context: ?*anyopaque) !void {
         self.handler = handler;
         self.context = context;
-        mutex.lock(self.io);
+        mutex.lockUncancelable(self.io);
         defer mutex.unlock(self.io);
         try store.watchers.append(store.arena.allocator(), self);
         switch (store.backend) {
@@ -498,7 +502,7 @@ pub const Settings = struct {
         }
     }
     fn unwatch(self: *Settings) void {
-        mutex.lock(self.io);
+        mutex.lockUncancelable(self.io);
         defer mutex.unlock(self.io);
         for (store.watchers.items, 0..) |item, i| if (item == self) {
             _ = store.watchers.swapRemove(i);
@@ -563,7 +567,7 @@ fn subscribe() void {
 fn changed(_: ?*anyopaque, message: *const dbus.Message) void {
     const args = message.read(struct { []const u8, []const []const u8, []const u8 }) catch return;
     {
-        mutex.lock(store.io);
+        mutex.lockUncancelable(store.io);
         defer mutex.unlock(store.io);
         reloadDatabases();
     }
@@ -573,7 +577,7 @@ fn changed(_: ?*anyopaque, message: *const dbus.Message) void {
         const path = std.fmt.bufPrint(&buffer, "{s}{s}", .{ args[0], change }) catch continue;
         {
             // The database now holds what this process wrote.
-            mutex.lock(store.io);
+            mutex.lockUncancelable(store.io);
             defer mutex.unlock(store.io);
             _ = store.values.remove(path);
         }
@@ -587,7 +591,7 @@ fn notify(path: []const u8) void {
     const Call = struct { settings: *Settings, key: []const u8 };
     var calls: std.ArrayList(Call) = .empty;
     {
-        mutex.lock(store.io);
+        mutex.lockUncancelable(store.io);
         defer mutex.unlock(store.io);
         for (store.watchers.items) |settings| {
             if (std.mem.endsWith(u8, path, "/")) {
@@ -606,7 +610,7 @@ fn notify(path: []const u8) void {
     // Handlers run unlocked; they may read settings or close their watcher.
     for (calls.items) |call| {
         const still_watching = blk: {
-            mutex.lock(store.io);
+            mutex.lockUncancelable(store.io);
             defer mutex.unlock(store.io);
             for (store.watchers.items) |item| if (item == call.settings) break :blk true;
             break :blk false;
@@ -643,8 +647,6 @@ test "settings read schema defaults and keep memory-backend writes" {
     try std.testing.expectError(error.WrongType, settings.setBoolean("color-scheme", true));
     try std.testing.expect((try settings.keys(arena.allocator())).len > 20);
 }
-
-const Mutex = @import("desktop-util.zig").Mutex;
 
 test "settings opened twice share memory-backend writes" {
     defer deinit(std.testing.io);
@@ -702,7 +704,7 @@ test "dconf writes reach the database and notify watchers" {
     try std.testing.expect(Seen.count >= 2);
     // The value now comes from the database file, not this process's pending write.
     {
-        mutex.lock(std.testing.io);
+        mutex.lockUncancelable(std.testing.io);
         defer mutex.unlock(std.testing.io);
         try std.testing.expect(store.values.count() == 0);
     }

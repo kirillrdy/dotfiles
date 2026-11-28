@@ -1,9 +1,9 @@
 //! Screenshot parsing, PNG stream encoding and overlay tests.
 const std = @import("std");
+const linux = std.os.linux;
 const screenshot = @import("desktop").screenshot;
 const wl_formats = screenshot.wl.wl_shm.Format;
 const assert = std.debug.assert;
-const libc = @import("desktop").libc;
 
 fn testGeometryParsing() !void {
     const r1 = screenshot.Rect.parse("350,280 1028x720").?;
@@ -76,9 +76,9 @@ fn roundTrip(allocator: std.mem.Allocator, image: screenshot.png.Image) !void {
     const created = try @import("desktop").paths.createTemporary(allocator, "/tmp/desktop-png-");
     const path = created.path;
     defer allocator.free(path);
-    defer _ = libc.unlink(path);
+    defer _ = linux.unlink(path);
     {
-        defer _ = libc.close(created.fd);
+        defer _ = linux.close(created.fd);
         try screenshot.writeAll(created.fd, encoded);
     }
     // Decode with the existing C library as an independent reference.

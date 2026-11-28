@@ -1,7 +1,6 @@
 //! Portal settings read directly from the desktop's GSettings schemas.
 const std = @import("std");
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
 const dbus = @import("dbus");
 const Settings = @import("desktop-gsettings.zig").Settings;
 const schemas = [_][:0]const u8{

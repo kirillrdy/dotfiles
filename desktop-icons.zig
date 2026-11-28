@@ -5,7 +5,6 @@ const decode = @import("desktop-decode.zig");
 const files = @import("desktop-paths.zig");
 const Image = decode.Image;
 const Color = @import("desktop-raster.zig").Color;
-extern "c" fn access([*:0]const u8, c_int) c_int;
 
 pub const white: Color = .{ .red = 1, .green = 1, .blue = 1, .alpha = 1 };
 pub const foreground: Color = .{ .red = 250.0 / 255.0, .green = 250.0 / 255.0, .blue = 251.0 / 255.0, .alpha = 1 };
@@ -176,7 +175,7 @@ pub const Resolver = struct {
         var buf: [4096]u8 = undefined;
         for ([_][]const u8{ ".png", ".symbolic.png", ".svg", ".xpm" }) |ext| {
             const path = std.fmt.bufPrintSentinel(&buf, "{s}/{s}/{s}/{s}{s}", .{ root, theme, dir, name, ext }, 0) catch continue;
-            if (access(path, 4) == 0) return try self.scratch.allocator().dupeSentinel(u8, path, 0);
+            if (std.os.linux.access(path, std.os.linux.R_OK) == 0) return try self.scratch.allocator().dupeSentinel(u8, path, 0);
         }
         return null;
     }

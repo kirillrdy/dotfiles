@@ -168,7 +168,7 @@ pub const Renderer = struct {
         value.* = .{ .file = file, .font = font, .shaping = undefined, .embolden = match.embolden };
         // Shaping reads tables through the face's own Font, at its final address. Its
         // cached plans outlive layouts and are freed when the renderer destroys the face.
-        value.shaping = shaper.Face.init(std.heap.c_allocator, &value.font);
+        value.shaping = shaper.Face.init(std.heap.smp_allocator, &value.font);
         owner.faces[index] = value;
         return value;
     }
@@ -188,7 +188,7 @@ pub const Renderer = struct {
         const key: GlyphKey = .{ .face = owner, .glyph = id, .size = @intFromFloat(owner.size * 64), .points = @intFromFloat(owner.points * 64), .weight = @intFromFloat(owner.weight) };
         if (self.glyphs.get(key)) |cached| return cached;
         // Outlines are rendered unhinted; faces without outlines (bitmap emoji) draw nothing.
-        const scratch = std.heap.c_allocator;
+        const scratch = std.heap.smp_allocator;
         const rendered = opentype.render(scratch, &owner.font, id, owner.coords[0..owner.font.axis_count], owner.size, owner.embolden) catch return null;
         defer scratch.free(rendered.pixels);
         const a = self.arena.?.allocator();

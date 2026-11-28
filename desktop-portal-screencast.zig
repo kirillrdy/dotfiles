@@ -3,7 +3,6 @@
 //! broker's main loop; frames are copied into PipeWire buffers on the node thread.
 const std = @import("std");
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
 const spa = @import("desktop-spa.zig");
 const Pod = @import("desktop-audio-pod.zig");
 const pipewire = @import("desktop-pipewire-node.zig");
@@ -26,7 +25,7 @@ pub const Stream = struct {
     callback: *const fn (?*anyopaque, ?u32) void,
     data: ?*anyopaque,
     /// The latest frame, shared with the node thread.
-    mutex: util.Mutex = .{},
+    mutex: std.Io.Mutex = .init,
     image: ?Image = null,
     /// Set on the node thread when a frame does not fit its buffer.
     broken: std.atomic.Value(bool) = .init(false),
@@ -57,7 +56,7 @@ pub const Stream = struct {
             self.failed = true;
             return;
         }
-        self.mutex.lock(self.io);
+        self.mutex.lockUncancelable(self.io);
         const old = self.image;
         self.image = value;
         self.mutex.unlock(self.io);
@@ -134,7 +133,7 @@ pub const Stream = struct {
     fn process(context: *anyopaque, cycle: *pipewire.Cycle) void {
         const self: *Stream = @ptrCast(@alignCast(context));
         const buffer = cycle.buffers[0] orelse return;
-        self.mutex.lock(self.io);
+        self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         const image = self.image orelse return;
         const row = self.width * 4;

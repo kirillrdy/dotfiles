@@ -1,15 +1,16 @@
 //! Live, per-window captures; no screenshots of the composed desktop.
 const std = @import("std");
+const linux = std.os.linux;
 const wl = @import("wayland-client");
 const wire = @import("wayland-wire");
 const helpers = @import("desktop-wayland-client.zig");
 const decode = @import("desktop-decode.zig");
 const icons = @import("desktop-icons.zig");
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
-const libc = @import("desktop-libc.zig");
 pub const Image = @import("desktop-image.zig").Image;
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
+fn cast(comptime T: type, ptr: anytype) *T {
+    return @ptrCast(@alignCast(ptr));
+}
 const formats = wl.wl_shm.Format;
 pub const Rect = struct { x: f64 = 0, y: f64 = 0, w: f64 = 1, h: f64 = 1 };
 pub const Workspace = struct { name: [128:0]u8 = @splat(0) };
@@ -66,7 +67,7 @@ pub const Window = struct {
     fn freeBuffer(self: *Window) void {
         if (self.buffer) |buffer| buffer.destroy();
         self.buffer = null;
-        if (self.mapped) |memory| _ = libc.munmap(memory, self.length);
+        if (self.mapped) |memory| _ = linux.munmap(@ptrCast(memory), self.length);
         self.mapped = null;
         self.length = 0;
     }
@@ -469,7 +470,7 @@ const Thumbnail = struct {
     fn destroy(self: *Thumbnail) void {
         const client = self.client;
         if (self.result) |image| image.deinit(client.allocator);
-        if (self.owns_mapping) _ = libc.munmap(@constCast(self.source.pixels.ptr), self.source.pixels.len);
+        if (self.owns_mapping) _ = linux.munmap(self.source.pixels.ptr, self.source.pixels.len);
         client.allocator.destroy(self);
         client.thumbnails -= 1;
     }
@@ -580,12 +581,14 @@ test "thumbnail workers publish owned pixels and discard captures detached on hi
         client.drainThumbnails();
         if (window.image) |image| image.deinit(std.testing.allocator);
     }
-    const fd = libc.memfd_create("thumbnail-test", libc.MFD_CLOEXEC);
-    try std.testing.expect(fd >= 0);
-    defer _ = libc.close(fd);
-    try std.testing.expect(libc.ftruncate(fd, 16) == 0);
-    const mapping = libc.mmap(null, 16, libc.PROT_READ | libc.PROT_WRITE, libc.MAP_SHARED, fd, 0);
-    try std.testing.expect(mapping != null and mapping != libc.MAP_FAILED);
+    const fd_rc = linux.memfd_create("thumbnail-test", linux.MFD.CLOEXEC);
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(fd_rc));
+    const fd: linux.fd_t = @intCast(fd_rc);
+    defer _ = linux.close(fd);
+    try std.testing.expect(linux.ftruncate(fd, 16) == 0);
+    const mapping_rc = linux.mmap(null, 16, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, 0);
+    if (linux.errno(mapping_rc) != .SUCCESS) return error.TestUnexpectedResult;
+    const mapping: [*]u8 = @ptrFromInt(mapping_rc);
     const words: [*]u32 = @ptrCast(@alignCast(mapping));
     @memset(words[0..4], 0x00604020);
     window.mapped = mapping;

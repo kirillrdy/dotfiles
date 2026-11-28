@@ -1,9 +1,9 @@
 //! Run commands from a compositor-like worker while the main loop observes exits.
 const std = @import("std");
+const linux = std.os.linux;
 const desktop = @import("desktop");
 const commands = desktop.commands;
 const mainloop = desktop.mainloop;
-const libc = desktop.libc;
 
 fn work(allocator: std.mem.Allocator, io: std.Io, binary: [:0]const u8) void {
     commands.launch(allocator, io, "Successful command", &.{ binary, "success" });
@@ -25,7 +25,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.len > 1) {
         if (std.mem.eql(u8, args[1], "failure")) std.process.exit(7);
         if (std.mem.eql(u8, args[1], "signal")) {
-            _ = libc.raise(libc.SIGTERM);
+            _ = linux.tgkill(linux.getpid(), linux.gettid(), .TERM);
             unreachable;
         }
         return;

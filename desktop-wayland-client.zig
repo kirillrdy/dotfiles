@@ -1,6 +1,6 @@
 //! Typed Wayland client bindings over the native wire runtime, plus shared helpers.
 const std = @import("std");
-const libc = @import("desktop-libc.zig");
+const linux = std.os.linux;
 pub const wire = @import("wayland-wire");
 pub const protocol = @import("wayland-client");
 
@@ -11,7 +11,7 @@ pub const ShmBuffer = struct {
 
     /// Unmaps the pixels; the caller destroys `buffer` when the compositor is done with it.
     pub fn unmap(self: ShmBuffer) void {
-        _ = libc.munmap(self.memory, self.size);
+        _ = linux.munmap(@ptrCast(self.memory), self.size);
     }
 };
 
@@ -63,17 +63,19 @@ pub fn shmBuffer(shm: protocol.wl_shm, name: [*:0]const u8, width: u32, height: 
 pub fn shmBufferLayout(shm: protocol.wl_shm, name: [*:0]const u8, size: usize, width: u32, height: u32, stride: u32, format: u32) !ShmBuffer {
     if (width == 0 or height == 0 or width > 16384 or height > 16384) return error.SharedMemory;
     if (size < @as(usize, stride) * height or size > std.math.maxInt(i32)) return error.SharedMemory;
-    const fd = libc.memfd_create(name, libc.MFD_CLOEXEC);
-    if (fd < 0) return error.SharedMemory;
-    defer _ = libc.close(fd);
-    if (libc.ftruncate(fd, @intCast(size)) != 0) return error.SharedMemory;
-    const memory = libc.mmap(null, size, libc.PROT_READ | libc.PROT_WRITE, libc.MAP_SHARED, fd, 0);
-    if (memory == libc.MAP_FAILED or memory == null) return error.SharedMemory;
+    const fd_rc = linux.memfd_create(name, linux.MFD.CLOEXEC);
+    if (linux.errno(fd_rc) != .SUCCESS) return error.SharedMemory;
+    const fd: linux.fd_t = @intCast(fd_rc);
+    defer _ = linux.close(fd);
+    if (linux.ftruncate(fd, @intCast(size)) != 0) return error.SharedMemory;
+    const memory_rc = linux.mmap(null, size, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, 0);
+    if (linux.errno(memory_rc) != .SUCCESS) return error.SharedMemory;
+    const memory: [*]u8 = @ptrFromInt(memory_rc);
     // The pool only lives long enough to carve out one buffer; the buffer keeps the memory.
     const pool = shm.create_pool(fd, @intCast(size));
     defer pool.destroy();
     const buffer = pool.create_buffer(0, @intCast(width), @intCast(height), @intCast(stride), format);
-    return .{ .buffer = buffer, .memory = @ptrCast(memory.?), .size = size };
+    return .{ .buffer = buffer, .memory = memory, .size = size };
 }
 
 /// Forces semantic analysis of every non-generic declaration below `T`.

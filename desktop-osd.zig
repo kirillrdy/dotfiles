@@ -4,7 +4,6 @@ const native = @import("desktop-surface.zig");
 const view = @import("desktop-osd-view.zig");
 const std = @import("std");
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
 const audio = @import("desktop-audio.zig");
 const backlight = @import("desktop-backlight.zig");
 fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }

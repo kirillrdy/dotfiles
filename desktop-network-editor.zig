@@ -1,7 +1,6 @@
 //! Native connection properties. Unknown settings round-trip without libnm.
 const std = @import("std");
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
 const dbus = @import("dbus");
 const variant_text = @import("desktop-dbus-text.zig");
 const native = @import("desktop-form.zig");

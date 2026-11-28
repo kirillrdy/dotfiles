@@ -1,7 +1,6 @@
 //! Test-only sysfs injection; the installed shell always uses /sys/class/backlight.
 const std = @import("std");
 const mainloop = @import("desktop").mainloop;
-const util = @import("desktop").util;
 const backlight = @import("desktop").backlight;
 const osd = @import("desktop").osd;
 const quick = @import("desktop").quick;

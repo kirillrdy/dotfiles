@@ -2,7 +2,6 @@
 const std = @import("std");
 const keyboard = @import("desktop").keyboard;
 const mainloop = @import("desktop").mainloop;
-const util = @import("desktop").util;
 const dbus = @import("desktop").dbus;
 const variant_text = @import("desktop").dbus_text;
 const Dialog = @import("desktop").chooser.Dialog;

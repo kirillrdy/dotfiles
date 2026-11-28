@@ -27,24 +27,17 @@ pub const File = struct {
     bytes: []align(8) const u8,
     allocator: ?std.mem.Allocator = null,
 
-    /// Reads a whole file; null when it cannot be opened. Uses libc so any thread can call it.
-    pub fn open(allocator: std.mem.Allocator, path: []const u8) !?File {
-        var name: [std.fs.max_path_bytes:0]u8 = undefined;
-        if (path.len >= name.len) return null;
-        @memcpy(name[0..path.len], path);
-        name[path.len] = 0;
-        const handle = std.c.fopen(&name, "rb") orelse return null;
-        defer _ = std.c.fclose(handle);
-        var bytes: std.ArrayListAligned(u8, .@"8") = .empty;
-        errdefer bytes.deinit(allocator);
-        while (true) {
-            try bytes.ensureUnusedCapacity(allocator, 64 << 10);
-            const unused = bytes.unusedCapacitySlice();
-            const count = std.c.fread(unused.ptr, 1, unused.len, handle);
-            bytes.items.len += count;
-            if (count < unused.len) break;
-        }
-        const owned = try bytes.toOwnedSlice(allocator);
+    /// Reads a whole file; null when it cannot be opened.
+    pub fn open(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !?File {
+        const dir = std.Io.Dir.cwd();
+        const handle = dir.openFile(io, path, .{}) catch return null;
+        defer handle.close(io);
+        var reader = handle.reader(io, &.{});
+        const owned = reader.interface.allocRemainingAlignedSentinel(allocator, .unlimited, .@"8", null) catch |err| switch (err) {
+            error.ReadFailed => return reader.err.?,
+            error.OutOfMemory => return error.OutOfMemory,
+            error.StreamTooLong => unreachable,
+        };
         const file: File = .{ .bytes = owned, .allocator = allocator };
         _ = file.root() catch {
             allocator.free(owned);
@@ -148,7 +141,7 @@ test "compiled schemas decode interface defaults" {
     defer arena.deinit();
     const a = arena.allocator();
     const path = try std.fmt.allocPrint(a, "{s}/gschemas.compiled", .{std.mem.span(directory)});
-    const file = try File.open(std.testing.allocator, path) orelse return error.SkipZigTest;
+    const file = try File.open(std.testing.allocator, std.testing.io, path) orelse return error.SkipZigTest;
     defer file.close();
     const schema = try (try file.root()).table("org.gnome.desktop.interface") orelse return error.SkipZigTest;
     var checked: usize = 0;

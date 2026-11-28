@@ -1,9 +1,8 @@
 //! Independent PipeWire consumer: require complete red and blue video frames.
 const std = @import("std");
+const linux = std.os.linux;
 const p = @import("pipewire");
 const Pod = @import("desktop").audio_pod;
-const util = @import("desktop").util;
-const libc = @import("desktop").libc;
 const Consumer = struct {
     stream: ?*p.pw_stream = null,
     width: u32,
@@ -31,11 +30,11 @@ const Consumer = struct {
         const blue = pixel & 255;
         if (red > 240 and blue < 10) {
             self.red += 1;
-            if (self.red == 1) _ = libc.write(1, "red\n", 4);
+            if (self.red == 1) _ = linux.write(1, "red\n", 4);
         }
         if (blue > 240 and red < 10) {
             self.blue += 1;
-            if (self.blue == 1) _ = libc.write(1, "blue\n", 5);
+            if (self.blue == 1) _ = linux.write(1, "blue\n", 5);
         }
     }
     fn state(data: ?*anyopaque, _: p.pw_stream_state, value: p.pw_stream_state, _: [*c]const u8) callconv(.c) void {

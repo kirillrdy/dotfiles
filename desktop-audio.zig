@@ -1,7 +1,6 @@
 //! Direct PipeWire audio control and event-driven discovery on the main context.
 const std = @import("std");
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
 const Registry = @import("desktop-audio-registry.zig").Registry;
 // Test builds account for service state and asynchronous callback allocations.
 fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }

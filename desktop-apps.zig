@@ -1,7 +1,6 @@
 //! Application discovery, search, selection and native Wayland hosting.
 const std = @import("std");
 const keyboard = @import("desktop-keyboard.zig");
-const util = @import("desktop-util.zig");
 pub const KeyEvent = struct { state: u32 = 0, keyval: u32 };
 fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 const wire = @import("desktop-surface.zig");

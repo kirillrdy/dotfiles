@@ -1,5 +1,6 @@
 //! Bounded HTTP requests for background desktop collectors.
 const std = @import("std");
+const linux = std.os.linux;
 
 pub const Response = struct {
     status: std.http.Status,
@@ -152,50 +153,51 @@ fn connectBounded(client: *std.http.Client, a: std.mem.Allocator, io: std.Io, ur
 }
 
 fn probeAddresses(io: std.Io, addrs: []const std.Io.net.IpAddress, timeout: std.Io.Duration) !std.Io.net.IpAddress {
-    var pollfds: [16]std.posix.pollfd = undefined;
+    var pollfds: [16]linux.pollfd = undefined;
     var indices: [16]usize = undefined;
     var poll_count: usize = 0;
     defer for (pollfds[0..poll_count]) |pfd| {
-        if (pfd.fd >= 0) _ = std.c.close(pfd.fd);
+        if (pfd.fd >= 0) _ = linux.close(pfd.fd);
     };
 
     for (addrs, 0..) |addr, idx| {
-        var storage: std.posix.sockaddr.storage = std.mem.zeroes(std.posix.sockaddr.storage);
-        const family: u32, const addr_len: std.posix.socklen_t = switch (addr) {
+        var storage: linux.sockaddr.storage = std.mem.zeroes(linux.sockaddr.storage);
+        const family: u32, const addr_len: linux.socklen_t = switch (addr) {
             .ip4 => |v4| blk: {
-                const sa: *std.posix.sockaddr.in = @ptrCast(@alignCast(&storage));
+                const sa: *linux.sockaddr.in = @ptrCast(@alignCast(&storage));
                 sa.* = .{
-                    .family = std.posix.AF.INET,
+                    .family = linux.AF.INET,
                     .port = std.mem.nativeToBig(u16, v4.port),
                     .addr = @bitCast(v4.bytes),
                 };
-                break :blk .{ std.posix.AF.INET, @sizeOf(std.posix.sockaddr.in) };
+                break :blk .{ linux.AF.INET, @sizeOf(linux.sockaddr.in) };
             },
             .ip6 => |v6| blk: {
-                const sa: *std.posix.sockaddr.in6 = @ptrCast(@alignCast(&storage));
+                const sa: *linux.sockaddr.in6 = @ptrCast(@alignCast(&storage));
                 sa.* = .{
-                    .family = std.posix.AF.INET6,
+                    .family = linux.AF.INET6,
                     .port = std.mem.nativeToBig(u16, v6.port),
                     .flowinfo = v6.flow,
                     .addr = v6.bytes,
                     .scope_id = v6.interface.index,
                 };
-                break :blk .{ std.posix.AF.INET6, @sizeOf(std.posix.sockaddr.in6) };
+                break :blk .{ linux.AF.INET6, @sizeOf(linux.sockaddr.in6) };
             },
         };
-        const fd = std.c.socket(family, std.posix.SOCK.STREAM | std.posix.SOCK.NONBLOCK | std.posix.SOCK.CLOEXEC, 0);
-        if (fd < 0) continue;
-        const rc = std.c.connect(fd, @ptrCast(&storage), addr_len);
+        const fd_rc = linux.socket(family, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0);
+        if (linux.errno(fd_rc) != .SUCCESS) continue;
+        const fd: linux.fd_t = @intCast(fd_rc);
+        const rc = linux.connect(fd, @ptrCast(&storage), addr_len);
         if (rc == 0) {
-            _ = std.c.close(fd);
+            _ = linux.close(fd);
             return addr;
         }
-        if (std.posix.errno(rc) == .INPROGRESS) {
-            pollfds[poll_count] = .{ .fd = fd, .events = std.posix.POLL.OUT, .revents = 0 };
+        if (linux.errno(rc) == .INPROGRESS) {
+            pollfds[poll_count] = .{ .fd = fd, .events = linux.POLL.OUT, .revents = 0 };
             indices[poll_count] = idx;
             poll_count += 1;
         } else {
-            _ = std.c.close(fd);
+            _ = linux.close(fd);
         }
     }
     if (poll_count == 0) return error.ConnectionRefused;
@@ -207,18 +209,19 @@ fn probeAddresses(io: std.Io, addrs: []const std.Io.net.IpAddress, timeout: std.
         const elapsed_ns = started.untilNow(io, .awake).toNanoseconds();
         if (elapsed_ns >= limit_ns) return error.Timeout;
         const remaining_ms: i32 = @intCast(@min(@as(i64, std.math.maxInt(i32)), @max(@as(i64, 1), @divTrunc(limit_ns - elapsed_ns, std.time.ns_per_ms))));
-        const rc = std.c.poll(&pollfds, @intCast(poll_count), remaining_ms);
+        const rc = linux.poll(&pollfds, @intCast(poll_count), remaining_ms);
         if (rc == 0) return error.Timeout;
-        if (rc < 0) {
-            if (std.posix.errno(rc) == .INTR) continue;
+        const syscall_error = linux.errno(rc);
+        if (syscall_error != .SUCCESS) {
+            if (syscall_error == .INTR) continue;
             return error.Unexpected;
         }
         for (pollfds[0..poll_count], indices[0..poll_count]) |*pfd, idx| {
             if (pfd.fd < 0 or pfd.revents == 0) continue;
             var so_err: c_int = 0;
-            var len: std.posix.socklen_t = @sizeOf(c_int);
-            const ok = std.c.getsockopt(pfd.fd, std.posix.SOL.SOCKET, std.posix.SO.ERROR, &so_err, &len) == 0 and so_err == 0;
-            _ = std.c.close(pfd.fd);
+            var len: linux.socklen_t = @sizeOf(c_int);
+            const ok = linux.getsockopt(pfd.fd, linux.SOL.SOCKET, linux.SO.ERROR, std.mem.asBytes(&so_err), &len) == 0 and so_err == 0;
+            _ = linux.close(pfd.fd);
             pfd.fd = -1;
             active -= 1;
             if (ok) return addrs[idx];

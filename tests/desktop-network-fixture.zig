@@ -1,7 +1,6 @@
 //! Isolated D-Bus integration driver; never run against the host system bus.
 const std = @import("std");
 const mainloop = @import("desktop").mainloop;
-const util = @import("desktop").util;
 const network = @import("desktop").network;
 const settings = @import("desktop").settings;
 const editor = @import("desktop").network_editor;

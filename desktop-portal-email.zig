@@ -1,6 +1,6 @@
 //! Compose mail through the configured mailto handler, without a portal backend.
 const std = @import("std");
-const libc = @import("desktop-libc.zig");
+const linux = std.os.linux;
 const files = @import("desktop-paths.zig");
 
 const portal_options = @import("desktop-portal-options.zig");
@@ -48,9 +48,9 @@ const Uri = struct {
     }
 };
 
-fn fileStat(fd: c_int) !std.os.linux.Statx {
-    var result: std.os.linux.Statx = undefined;
-    if (std.c.statx(fd, "", std.os.linux.AT.EMPTY_PATH, .{ .TYPE = true, .INO = true }, &result) != 0 or !result.mask.TYPE or !result.mask.INO) return error.InvalidAttachment;
+fn fileStat(fd: c_int) !linux.Statx {
+    var result: linux.Statx = undefined;
+    if (linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .TYPE = true, .INO = true }, &result) != 0 or !result.mask.TYPE or !result.mask.INO) return error.InvalidAttachment;
     return result;
 }
 
@@ -58,11 +58,12 @@ fn fileStat(fd: c_int) !std.os.linux.Statx {
 fn attachmentUri(allocator: std.mem.Allocator, descriptors: []const i32, handle: c_int) ![:0]const u8 {
     if (descriptors.len == 0) return error.MissingFileDescriptor;
     if (std.mem.indexOfScalar(i32, descriptors, handle) == null) return error.InvalidFileDescriptor;
-    const fd = std.c.fcntl(handle, std.c.F.DUPFD_CLOEXEC, @as(c_int, 0));
-    if (fd < 0) return error.InvalidFileDescriptor;
-    defer _ = libc.close(fd);
+    const fd_rc = linux.fcntl(handle, linux.F.DUPFD_CLOEXEC, 0);
+    if (linux.errno(fd_rc) != .SUCCESS) return error.InvalidFileDescriptor;
+    const fd: linux.fd_t = @intCast(fd_rc);
+    defer _ = linux.close(fd);
     const original = try fileStat(fd);
-    if (original.mode & std.c.S.IFMT != std.c.S.IFREG) return error.InvalidAttachment;
+    if (original.mode & linux.S.IFMT != linux.S.IFREG) return error.InvalidAttachment;
     var buffer: [64]u8 = undefined;
     const proc_path = try std.fmt.bufPrintSentinel(&buffer, "/proc/self/fd/{d}", .{fd}, 0);
     const filename = files.readLink(allocator, proc_path) catch return error.InvalidAttachment;
@@ -70,9 +71,10 @@ fn attachmentUri(allocator: std.mem.Allocator, descriptors: []const i32, handle:
     if (!std.mem.startsWith(u8, filename, "/")) return error.InvalidAttachment;
     // The mail client opens this path later. Require an existing readable file
     // referring to the passed descriptor, rather than an anonymous/deleted fd.
-    const reopened = libc.open(filename, libc.O_RDONLY | libc.O_CLOEXEC | libc.O_NONBLOCK);
-    if (reopened < 0) return error.InvalidAttachment;
-    defer _ = libc.close(reopened);
+    const reopened_rc = linux.open(filename, .{ .CLOEXEC = true, .NONBLOCK = true }, 0);
+    if (linux.errno(reopened_rc) != .SUCCESS) return error.InvalidAttachment;
+    const reopened: linux.fd_t = @intCast(reopened_rc);
+    defer _ = linux.close(reopened);
     const current = try fileStat(reopened);
     if (current.dev_major != original.dev_major or current.dev_minor != original.dev_minor or current.ino != original.ino) return error.InvalidAttachment;
     return files.fileUri(allocator, filename);

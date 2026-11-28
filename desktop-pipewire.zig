@@ -3,6 +3,7 @@
 //! descriptor count) followed by a SPA Struct POD. Descriptors sent with a
 //! message arrive as ancillary data and are referenced by index from its body.
 const std = @import("std");
+const linux = std.os.linux;
 const spa = @import("desktop-spa.zig");
 const Pod = @import("desktop-audio-pod.zig");
 const endian = @import("builtin").cpu.arch.endian();
@@ -37,7 +38,7 @@ pub const Connection = struct {
     /// $PIPEWIRE_RUNTIME_DIR or $XDG_RUNTIME_DIR, then says hello as a client.
     pub fn connect(a: std.mem.Allocator, properties: []const [2][]const u8) Error!*Connection {
         const name: []const u8 = if (std.c.getenv("PIPEWIRE_REMOTE")) |value| std.mem.span(value) else "pipewire-0";
-        var address: SockaddrUn = .{};
+        var address: linux.sockaddr.un = .{ .path = @splat(0) };
         if (name.len > 0 and name[0] == '/') {
             if (name.len >= address.path.len) return error.ConnectionFailed;
             @memcpy(address.path[0..name.len], name);
@@ -45,15 +46,16 @@ pub const Connection = struct {
             const runtime = std.c.getenv("PIPEWIRE_RUNTIME_DIR") orelse std.c.getenv("XDG_RUNTIME_DIR") orelse return error.ConnectionFailed;
             _ = std.fmt.bufPrint(&address.path, "{s}/{s}", .{ std.mem.span(runtime), name }) catch return error.ConnectionFailed;
         }
-        const fd = std.c.socket(1, 1 | 0o2000000, 0); // AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC
-        if (fd < 0) return error.ConnectionFailed;
-        if (std.c.connect(fd, @ptrCast(&address), @sizeOf(SockaddrUn)) != 0) {
-            _ = std.c.close(fd);
+        const fd_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
+        if (linux.errno(fd_rc) != .SUCCESS) return error.ConnectionFailed;
+        const fd: linux.fd_t = @intCast(fd_rc);
+        if (linux.connect(fd, @ptrCast(&address), @sizeOf(linux.sockaddr.un)) != 0) {
+            _ = linux.close(fd);
             return error.ConnectionFailed;
         }
         // From here the connection owns the socket.
         const self = fromFd(a, fd) catch |err| {
-            _ = std.c.close(fd);
+            _ = linux.close(fd);
             return err;
         };
         errdefer self.destroy();
@@ -79,9 +81,9 @@ pub const Connection = struct {
     }
 
     pub fn destroy(self: *Connection) void {
-        _ = std.c.close(self.fd);
+        _ = linux.close(self.fd);
         self.closeMessageFds();
-        for (self.fds.items) |fd| _ = std.c.close(fd);
+        for (self.fds.items) |fd| _ = linux.close(fd);
         self.fds.deinit(self.allocator);
         self.message_fds.deinit(self.allocator);
         self.free_ids.deinit(self.allocator);
@@ -133,9 +135,10 @@ pub const Connection = struct {
     fn write(self: *Connection, bytes: []const u8) Error!void {
         var rest = bytes;
         while (rest.len > 0) {
-            const sent = std.c.send(self.fd, rest.ptr, rest.len, 0x4000); // MSG_NOSIGNAL
-            if (sent < 0) {
-                if (std.c._errno().* == 4) continue; // EINTR
+            const sent = linux.sendto(self.fd, rest.ptr, rest.len, linux.MSG.NOSIGNAL, null, 0);
+            const syscall_error = linux.errno(sent);
+            if (syscall_error != .SUCCESS) {
+                if (syscall_error == .INTR) continue;
                 return error.IoFailed;
             }
             rest = rest[@intCast(sent)..];
@@ -153,7 +156,7 @@ pub const Connection = struct {
 
     fn closeMessageFds(self: *Connection) void {
         for (self.message_fds.items) |fd| {
-            if (fd >= 0) _ = std.c.close(fd);
+            if (fd >= 0) _ = linux.close(fd);
         }
         self.message_fds.clearRetainingCapacity();
     }
@@ -169,13 +172,14 @@ pub const Connection = struct {
             const spare = self.in.unusedCapacitySlice();
             var iov = [_]std.posix.iovec{.{ .base = spare.ptr, .len = spare.len }};
             var control: [16 + 28 * 4]u8 align(8) = undefined;
-            var header: std.c.msghdr = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &control, .controllen = control.len, .flags = 0 };
-            const received = std.c.recvmsg(self.fd, &header, 0x40 | 0x40000000); // MSG_DONTWAIT | MSG_CMSG_CLOEXEC
-            if (received < 0) switch (std.c._errno().*) {
-                4 => continue,
-                11 => return,
+            var header: linux.msghdr = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &control, .controllen = control.len, .flags = 0 };
+            const received = linux.recvmsg(self.fd, &header, linux.MSG.DONTWAIT | linux.MSG.CMSG_CLOEXEC);
+            switch (linux.errno(received)) {
+                .SUCCESS => {},
+                .INTR => continue,
+                .AGAIN => return,
                 else => return error.IoFailed,
-            };
+            }
             try self.queueFds(control[0..header.controllen]);
             // Lost descriptors would shift every later message's descriptors.
             if (header.flags & 0x8 != 0) return error.Protocol; // MSG_CTRUNC
@@ -228,10 +232,10 @@ pub const Connection = struct {
                     const fd = std.mem.readInt(i32, control[at..][0..4], endian);
                     if (failed or self.fds.items.len >= 256) {
                         failed = true;
-                        _ = std.c.close(fd);
+                        _ = linux.close(fd);
                     } else self.fds.append(self.allocator, fd) catch {
                         failed = true;
-                        _ = std.c.close(fd);
+                        _ = linux.close(fd);
                     };
                 }
             }
@@ -239,11 +243,6 @@ pub const Connection = struct {
         }
         if (failed) return error.Protocol;
     }
-};
-
-const SockaddrUn = extern struct {
-    family: u16 = 1,
-    path: [108]u8 = @splat(0),
 };
 
 const get = Pod.word;
@@ -446,7 +445,7 @@ fn podBytes(bytes: []const u8) Error![]const u8 {
 test "messages round-trip through the native framing and POD encoding" {
     const a = std.testing.allocator;
     var fds: [2]c_int = undefined;
-    try std.testing.expectEqual(@as(c_int, 0), std.c.socketpair(1, 1 | 0o2000000, 0, &fds));
+    try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));
     const client = try Connection.fromFd(a, fds[0]);
     defer client.destroy();
     const server = try Connection.fromFd(a, fds[1]);
@@ -536,22 +535,22 @@ fn sendWithFds(fd: c_int, id: u32, opcode: u8, body: []const u8, passed: []const
     for (passed, 0..) |value, index| std.mem.writeInt(i32, control[16 + 4 * index ..][0..4], value, endian);
     var iov = [_]std.posix.iovec_const{ .{ .base = &header, .len = header.len }, .{ .base = body.ptr, .len = body.len } };
     const length = if (passed.len == 0) 0 else std.mem.alignForward(usize, 16 + 4 * passed.len, 8);
-    const message: std.c.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 2, .control = if (length == 0) null else &control, .controllen = @intCast(length), .flags = 0 };
-    if (std.c.sendmsg(fd, &message, 0) != header.len + body.len) return error.IoFailed;
+    const message: linux.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 2, .control = if (length == 0) null else &control, .controllen = @intCast(length), .flags = 0 };
+    if (linux.sendmsg(fd, &message, 0) != header.len + body.len) return error.IoFailed;
 }
 
 test "descriptors belong to the message that carries them and are closed unless taken" {
     const a = std.testing.allocator;
     var fds: [2]c_int = undefined;
-    try std.testing.expectEqual(@as(c_int, 0), std.c.socketpair(1, 1 | 0o2000000, 0, &fds));
+    try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));
     const client = try Connection.fromFd(a, fds[0]);
     defer client.destroy();
     var writer: Writer = .{ .allocator = a };
     defer writer.bytes.deinit(a);
     var pipe: [2]c_int = undefined;
-    try std.testing.expectEqual(@as(c_int, 0), std.c.pipe(&pipe));
+    try std.testing.expectEqual(@as(usize, 0), linux.pipe(&pipe));
     defer for (pipe) |end| {
-        _ = std.c.close(end);
+        _ = linux.close(end);
     };
     // add_mem-like: an id and a descriptor index; then a message without descriptors.
     writer.beginStruct();
@@ -574,25 +573,25 @@ test "descriptors belong to the message that carries them and are closed unless 
     try std.testing.expectEqual(@as(usize, 2), first.fds.len);
     try std.testing.expectEqual(@as(u32, 7), try first.body.uint());
     const taken = try client.takeFd(try first.body.fd());
-    defer _ = std.c.close(taken);
+    defer _ = linux.close(taken);
     const untaken = first.fds[0];
     try std.testing.expectError(error.Protocol, client.takeFd(1));
     try std.testing.expectError(error.Protocol, client.takeFd(2));
-    try std.testing.expectEqual(@as(isize, 1), std.c.write(taken, "x", 1));
+    try std.testing.expectEqual(@as(usize, 1), linux.write(taken, "x", 1));
 
     var second = (try client.next()).?;
     try std.testing.expectEqual(@as(usize, 0), second.fds.len);
     try std.testing.expectEqual(@as(u32, 8), try second.body.uint());
     // The first message's unclaimed descriptor was closed with it.
-    try std.testing.expectEqual(@as(c_int, -1), std.c.fcntl(untaken, 1));
+    try std.testing.expectEqual(linux.E.BADF, linux.errno(linux.fcntl(untaken, linux.F.GETFD, 0)));
     try std.testing.expectError(error.Protocol, client.next());
-    _ = std.c.close(fds[1]);
+    _ = linux.close(fds[1]);
 }
 
 test "messages sent just before the server closes are still delivered" {
     const a = std.testing.allocator;
     var fds: [2]c_int = undefined;
-    try std.testing.expectEqual(@as(c_int, 0), std.c.socketpair(1, 1 | 0o2000000, 0, &fds));
+    try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));
     const client = try Connection.fromFd(a, fds[0]);
     defer client.destroy();
     const server = try Connection.fromFd(a, fds[1]);

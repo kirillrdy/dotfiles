@@ -6,6 +6,7 @@
 //! (variants). The runtime has no GLib dependency; callers drive it from any
 //! event loop through `getFd`, `readAndDispatch` and `expire`.
 const std = @import("std");
+const linux = std.os.linux;
 
 pub const Bus = enum { session, system };
 pub const ObjectPath = struct { value: []const u8 };
@@ -813,8 +814,8 @@ fn isWellKnown(name: []const u8) bool {
 pub const Error = error{ ConnectionFailed, AuthenticationFailed, ConnectionClosed, InvalidMessage, IoFailed, OutOfMemory, Timeout };
 
 fn monotonicMs() i64 {
-    var now: std.c.timespec = undefined;
-    _ = std.c.clock_gettime(.MONOTONIC, &now);
+    var now: linux.timespec = undefined;
+    _ = linux.clock_gettime(.MONOTONIC, &now);
     return @as(i64, now.sec) * 1000 + @divTrunc(@as(i64, now.nsec), 1_000_000);
 }
 
@@ -879,7 +880,7 @@ pub const Connection = struct {
         while (entries.next()) |entry| {
             const fd = connectEntry(entry) catch continue;
             const self = allocator.create(Connection) catch {
-                _ = std.c.close(fd);
+                _ = linux.close(fd);
                 return error.OutOfMemory;
             };
             self.* = .{ .allocator = allocator, .fd = fd };
@@ -906,8 +907,8 @@ pub const Connection = struct {
             self.allocator.free(item.interface);
         }
         self.exports.deinit(self.allocator);
-        for (self.in_fds.items) |fd| _ = std.c.close(fd);
-        for (self.out_fds.items) |fd| _ = std.c.close(fd);
+        for (self.in_fds.items) |fd| _ = linux.close(fd);
+        for (self.out_fds.items) |fd| _ = linux.close(fd);
         // Sent and received bytes may include secrets such as passwords.
         std.crypto.secureZero(u8, self.in.allocatedSlice());
         std.crypto.secureZero(u8, self.out.allocatedSlice());
@@ -917,7 +918,7 @@ pub const Connection = struct {
         self.out.deinit(self.allocator);
         self.out_fds.deinit(self.allocator);
         self.allocator.free(self.unique_name);
-        _ = std.c.close(self.fd);
+        _ = linux.close(self.fd);
         self.allocator.destroy(self);
     }
 
@@ -925,7 +926,7 @@ pub const Connection = struct {
         var line: [128]u8 = undefined;
         // A NUL byte precedes authentication; the uid is sent as hex-encoded decimal digits.
         var digits: [16]u8 = undefined;
-        const uid = std.fmt.bufPrint(&digits, "{d}", .{std.c.getuid()}) catch unreachable;
+        const uid = std.fmt.bufPrint(&digits, "{d}", .{linux.getuid()}) catch unreachable;
         var hex: [32]u8 = undefined;
         for (uid, 0..) |digit, i| _ = std.fmt.bufPrint(hex[i * 2 ..][0..2], "{x:0>2}", .{digit}) catch unreachable;
         const auth = std.fmt.bufPrint(&line, "\x00AUTH EXTERNAL {s}\r\n", .{hex[0 .. uid.len * 2]}) catch unreachable;
@@ -938,9 +939,10 @@ pub const Connection = struct {
     fn writeRaw(self: *Connection, bytes: []const u8) Error!void {
         var offset: usize = 0;
         while (offset < bytes.len) {
-            const n = std.c.write(self.fd, bytes[offset..].ptr, bytes.len - offset);
-            if (n < 0) {
-                if (std.c._errno().* == 4) continue;
+            const n = linux.write(self.fd, bytes[offset..].ptr, bytes.len - offset);
+            const syscall_error = linux.errno(n);
+            if (syscall_error != .SUCCESS) {
+                if (syscall_error == .INTR) continue;
                 return error.IoFailed;
             }
             offset += @intCast(n);
@@ -951,9 +953,10 @@ pub const Connection = struct {
         var len: usize = 0;
         while (len < buffer.len) {
             var byte: u8 = 0;
-            const n = std.c.read(self.fd, @ptrCast(&byte), 1);
-            if (n < 0 and std.c._errno().* == 4) continue;
-            if (n <= 0) return error.ConnectionClosed;
+            const n = linux.read(self.fd, @ptrCast(&byte), 1);
+            const syscall_error = linux.errno(n);
+            if (syscall_error == .INTR) continue;
+            if (syscall_error != .SUCCESS or n == 0) return error.ConnectionClosed;
             buffer[len] = byte;
             len += 1;
             if (len >= 2 and buffer[len - 2] == '\r' and byte == '\n') return buffer[0 .. len - 2];
@@ -979,8 +982,9 @@ pub const Connection = struct {
         defer message.deinit();
         try self.out.appendSlice(self.allocator, message.bytes.items);
         for (message.fds.items) |fd| {
-            const copy = std.c.fcntl(fd, std.c.F.DUPFD_CLOEXEC, @as(c_int, 0));
-            if (copy < 0) return error.IoFailed;
+            const copy_rc = linux.fcntl(fd, linux.F.DUPFD_CLOEXEC, 0);
+            if (linux.errno(copy_rc) != .SUCCESS) return error.IoFailed;
+            const copy: linux.fd_t = @intCast(copy_rc);
             try self.out_fds.append(self.allocator, copy);
         }
     }
@@ -1219,7 +1223,7 @@ pub const Connection = struct {
         while (self.out.items.len > 0) {
             var iov = [_]std.posix.iovec_const{.{ .base = self.out.items.ptr, .len = self.out.items.len }};
             var control: [16 + 4 * 64]u8 align(8) = @splat(0);
-            var header: std.c.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = null, .controllen = 0, .flags = 0 };
+            var header: linux.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = null, .controllen = 0, .flags = 0 };
             const fd_count = @min(self.out_fds.items.len, 64);
             if (fd_count > 0) {
                 std.mem.writeInt(usize, control[0..8], 16 + fd_count * 4, .little);
@@ -1229,13 +1233,14 @@ pub const Connection = struct {
                 header.control = &control;
                 header.controllen = std.mem.alignForward(usize, 16 + fd_count * 4, 8);
             }
-            const sent = std.c.sendmsg(self.fd, &header, 0x4000); // MSG_NOSIGNAL
-            if (sent < 0) {
-                if (std.c._errno().* == 4) continue;
+            const sent = linux.sendmsg(self.fd, &header, linux.MSG.NOSIGNAL);
+            const syscall_error = linux.errno(sent);
+            if (syscall_error != .SUCCESS) {
+                if (syscall_error == .INTR) continue;
                 self.closed = true;
                 return error.IoFailed;
             }
-            for (self.out_fds.items[0..fd_count]) |fd| _ = std.c.close(fd);
+            for (self.out_fds.items[0..fd_count]) |fd| _ = linux.close(fd);
             std.mem.copyForwards(i32, self.out_fds.items[0 .. self.out_fds.items.len - fd_count], self.out_fds.items[fd_count..]);
             self.out_fds.items.len -= fd_count;
             const count: usize = @intCast(sent);
@@ -1251,13 +1256,13 @@ pub const Connection = struct {
         const space = self.in.unusedCapacitySlice();
         var iov = [_]std.posix.iovec{.{ .base = space.ptr, .len = space.len }};
         var control: [16 + 4 * 64]u8 align(8) = undefined;
-        var header: std.c.msghdr = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &control, .controllen = control.len, .flags = 0 };
+        var header: linux.msghdr = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &control, .controllen = control.len, .flags = 0 };
         const received = while (true) {
-            const n = std.c.recvmsg(self.fd, &header, 0x40000000 | 0x40); // MSG_CMSG_CLOEXEC | MSG_DONTWAIT
-            if (n >= 0) break n;
-            switch (std.c._errno().*) {
-                4 => continue,
-                11 => return false,
+            const n = linux.recvmsg(self.fd, &header, linux.MSG.CMSG_CLOEXEC | linux.MSG.DONTWAIT);
+            switch (linux.errno(n)) {
+                .SUCCESS => break n,
+                .INTR => continue,
+                .AGAIN => return false,
                 else => {
                     self.closed = true;
                     return error.IoFailed;
@@ -1291,7 +1296,7 @@ pub const Connection = struct {
         }
         /// Closes the message's descriptors too: like a GUnixFDList, keepers must dup what they keep.
         pub fn deinit(self: *const Owned) void {
-            for (self.value.fds) |fd| _ = std.c.close(fd);
+            for (self.value.fds) |fd| _ = linux.close(fd);
             const child = self.arena.child_allocator;
             self.arena.deinit();
             child.destroy(self.arena);
@@ -1354,8 +1359,11 @@ pub const Connection = struct {
             }
             const remaining = deadline - monotonicMs();
             if (remaining <= 0) return error.Timeout;
-            var poll = [_]std.c.pollfd{.{ .fd = self.fd, .events = std.c.POLL.IN, .revents = 0 }};
-            if (std.c.poll(&poll, 1, @intCast(remaining)) < 0 and std.c._errno().* != 4) return error.IoFailed;
+            var poll = [_]linux.pollfd{.{ .fd = self.fd, .events = linux.POLL.IN, .revents = 0 }};
+            switch (linux.errno(linux.poll(&poll, 1, @intCast(remaining)))) {
+                .SUCCESS, .INTR => {},
+                else => return error.IoFailed,
+            }
             _ = try self.read();
         }
     }
@@ -1591,14 +1599,14 @@ fn connectEntry(entry: []const u8) !i32 {
         path_len = try unescape(pair[eq + 1 ..], path[@intFromBool(abstract)..]);
     }
     if (path_len == 0) return error.Unsupported;
-    const Address = extern struct { family: u16 = 1, path: [108]u8 };
-    const address: Address = .{ .path = path };
-    const fd = std.c.socket(1, 1 | 0o2000000, 0); // AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC
-    if (fd < 0) return error.IoFailed;
-    errdefer _ = std.c.close(fd);
+    const address: linux.sockaddr.un = .{ .path = path };
+    const fd_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
+    if (linux.errno(fd_rc) != .SUCCESS) return error.IoFailed;
+    const fd: linux.fd_t = @intCast(fd_rc);
+    errdefer _ = linux.close(fd);
     // Abstract names have an exact length; filesystem paths include their terminator.
-    const length: u32 = @intCast(@as(usize, 2) + @intFromBool(abstract) + path_len + @intFromBool(!abstract));
-    if (std.c.connect(fd, @ptrCast(&address), length) != 0) return error.ConnectionFailed;
+    const length: u32 = @intCast(@as(usize, @offsetOf(linux.sockaddr.un, "path")) + @intFromBool(abstract) + path_len + @intFromBool(!abstract));
+    if (linux.connect(fd, @ptrCast(&address), length) != 0) return error.ConnectionFailed;
     return fd;
 }
 

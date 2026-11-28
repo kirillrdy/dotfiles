@@ -1,5 +1,6 @@
 //! Independent ext-session-lock client. Only successful PAM authentication sends unlock.
 const std = @import("std");
+const linux = std.os.linux;
 const wl = @import("wayland-client");
 const wire = @import("wayland-wire");
 const dbus = @import("dbus");
@@ -10,7 +11,6 @@ const login = @import("desktop-login-ui.zig");
 const login_client = @import("desktop-login-client.zig");
 const SecretBuffer = login.SecretBuffer;
 const raster = @import("desktop-raster.zig");
-const u = @import("desktop-util.zig");
 
 /// Calls the session's secrets service and waits; used outside the GLib loop,
 /// including from the authentication thread, so it uses a private connection.
@@ -156,7 +156,7 @@ const State = struct {
     pub fn authenticated(self: *State) void {
         // Revoke managed readiness before the compositor processes unlock.
         if (self.ready_fd >= 0) {
-            _ = libc.close(self.ready_fd);
+            _ = linux.close(self.ready_fd);
             self.ready_fd = -1;
         }
         self.lock.?.unlock_and_destroy();
@@ -215,9 +215,9 @@ const State = struct {
                 screenLocked(self.client.allocator, true);
                 if (self.ready_fd >= 0) {
                     // Keep protecting the session if the requesting shell has exited.
-                    if (libc.write(self.ready_fd, "1", 1) != 1) std.log.warn("lock readiness receiver disconnected", .{});
+                    if (linux.write(self.ready_fd, "1", 1) != 1) std.log.warn("lock readiness receiver disconnected", .{});
                     if (!self.managed_readiness) {
-                        _ = libc.close(self.ready_fd);
+                        _ = linux.close(self.ready_fd);
                         self.ready_fd = -1;
                     }
                 }
@@ -254,46 +254,44 @@ pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, args: []const []co
     if (daemonize and ready_fd >= 0) return error.InvalidLockArguments;
     if (daemonize) {
         var fds: [2]c_int = undefined;
-        if (libc.pipe2(&fds, libc.O_CLOEXEC) != 0) return error.PipeFailed;
+        if (linux.pipe2(&fds, .{ .CLOEXEC = true }) != 0) return error.PipeFailed;
         const pid = libc.fork();
         if (pid < 0) {
-            _ = libc.close(fds[0]);
-            _ = libc.close(fds[1]);
+            _ = linux.close(fds[0]);
+            _ = linux.close(fds[1]);
             return error.ForkFailed;
         }
         if (pid > 0) {
-            _ = libc.close(fds[1]);
-            defer _ = libc.close(fds[0]);
+            _ = linux.close(fds[1]);
+            defer _ = linux.close(fds[0]);
             var byte: u8 = 0;
-            var got: isize = undefined;
+            var got: usize = undefined;
             while (true) {
-                got = libc.read(fds[0], &byte, 1);
-                if (got >= 0 or libc.__errno_location().* != 4) break;
+                got = linux.read(fds[0], @ptrCast(&byte), 1);
+                if (linux.errno(got) != .INTR) break;
             }
             if (got != 1 or byte != '1') {
-                _ = libc.waitpid(pid, null, 0);
+                var status: i32 = undefined;
+                _ = linux.waitpid(pid, &status, 0);
                 return error.LockNotAcquired;
             }
             return;
         }
-        _ = libc.close(fds[0]);
+        _ = linux.close(fds[0]);
         ready_fd = fds[1];
-        _ = libc.setsid();
+        _ = linux.setsid();
     }
     defer {
-        if (ready_fd >= 0) _ = libc.close(ready_fd);
+        if (ready_fd >= 0) _ = linux.close(ready_fd);
     }
-    if (libc.prctl(libc.PR_SET_DUMPABLE, @as(c_ulong, 0), @as(c_ulong, 0), @as(c_ulong, 0), @as(c_ulong, 0)) != 0) return error.PrctlFailed;
+    if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
     // Terminating the client leaves the compositor locked; ignore ordinary logout signals.
-    _ = libc.signal(libc.SIGTERM, @ptrFromInt(1));
-    _ = libc.signal(libc.SIGHUP, @ptrFromInt(1));
-    _ = libc.signal(@intCast(@backingInt(std.posix.SIG.PIPE)), @ptrFromInt(1));
-    _ = libc.signal(@intCast(@backingInt(std.posix.SIG.INT)), @ptrFromInt(1));
+    const ignore: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 };
+    for ([_]linux.SIG{ .TERM, .HUP, .PIPE, .INT }) |sig| _ = linux.sigaction(sig, &ignore, null);
     const password = try SecretBuffer.create();
     defer password.destroy();
-    const user = libc.getpwuid(libc.getuid());
-    if (user == null) return error.UnknownUser;
-    const username = try a.dupeSentinel(u8, std.mem.span(user.*.pw_name), 0);
+    const user = std.c.getpwuid(linux.getuid()) orelse return error.UnknownUser;
+    const username = try a.dupeSentinel(u8, std.mem.span(user.name orelse return error.UnknownUser), 0);
     defer a.free(username);
     const connection = wire.Connection.connect(a) catch return error.NoWaylandDisplay;
     defer connection.deinit();
@@ -303,7 +301,7 @@ pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, args: []const []co
     const avatar_path = try std.fmt.allocPrintSentinel(a, "/var/lib/AccountsService/icons/{s}", .{username}, 0);
     defer a.free(avatar_path);
     // GECOS starts with the full name, as GNOME's user widget shows it.
-    const gecos: []const u8 = if (user.*.pw_gecos) |field| std.mem.sliceTo(std.mem.span(field), ',') else "";
+    const gecos: []const u8 = if (user.gecos) |field| std.mem.sliceTo(std.mem.span(field), ',') else "";
     var lock_view = try view.View.init(a, .{
         .wallpaper = if (wallpaper_path) |path| path.ptr else null,
         .avatar = avatar_path.ptr,

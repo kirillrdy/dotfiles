@@ -1,13 +1,12 @@
 //! Run only through desktop-session-fixture.nix and its private system bus.
 const std = @import("std");
 const mainloop = @import("desktop").mainloop;
-const util = @import("desktop").util;
 const session = @import("desktop").session_actions;
 const quick = @import("desktop").quick;
 
 const pump = @import("fixture-util.zig").pump;
 fn env(key: [:0]const u8) []const u8 {
-    return util.env(key) orelse "";
+    return if (std.c.getenv(key)) |v| std.mem.span(v) else "";
 }
 const Completion = struct {
     count: usize = 0,

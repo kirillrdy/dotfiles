@@ -1,7 +1,6 @@
 //! Exercise real file operations against private sysfs/state trees, never /sys.
 const std = @import("std");
 const power = @import("../desktop-power.zig");
-const c = @import("../desktop-libc.zig");
 const assert = std.debug.assert;
 const Fixture = struct {
     io: std.Io,
@@ -28,10 +27,9 @@ test "integration: power profiles apply, persist, restore and roll back in priva
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var template = "/tmp/desktop-power-XXXXXX".*;
-    const root = c.mkdtemp(&template) orelse return error.TempFailed;
-    defer std.Io.Dir.cwd().deleteTree(std.testing.io, std.mem.span(root)) catch {};
-    const f = Fixture{ .io = std.testing.io, .root = std.mem.span(root), .a = a };
+    const root = try @import("../desktop-paths.zig").createTemporaryDirectory(a, "desktop-power-");
+    defer std.Io.Dir.cwd().deleteTree(std.testing.io, root) catch {};
+    const f = Fixture{ .io = std.testing.io, .root = root, .a = a };
     const state = try f.file("state");
     try std.Io.Dir.cwd().createDirPath(std.testing.io, state);
     const backend = power.Backend{ .root = f.root, .state = state };

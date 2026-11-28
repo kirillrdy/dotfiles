@@ -2,7 +2,6 @@
 const std = @import("std");
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
 const input = @import("desktop-password-entry.zig");

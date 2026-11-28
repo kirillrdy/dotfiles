@@ -5,7 +5,6 @@
 const std = @import("std");
 const linux = std.os.linux;
 const paths = @import("desktop-paths.zig");
-const util = @import("desktop-util.zig");
 
 pub const unknown = "application/octet-stream";
 pub const empty = "application/x-zerosize";
@@ -36,7 +35,7 @@ pub const Database = struct {
         const a = self.arena.allocator();
         var directories: std.ArrayList([]const u8) = .empty;
         try directories.append(a, try std.fmt.allocPrint(a, "{s}/mime", .{paths.dataHome()}));
-        const system = util.env("XDG_DATA_DIRS") orelse "";
+        const system = (if (std.c.getenv("XDG_DATA_DIRS")) |v| std.mem.span(v) else null) orelse "";
         var dirs = std.mem.splitScalar(u8, if (system.len > 0) system else "/usr/local/share/:/usr/share/", ':');
         while (dirs.next()) |dir| if (dir.len > 0) try directories.append(a, try std.fmt.allocPrint(a, "{s}/mime", .{std.mem.trimEnd(u8, dir, "/")}));
         for (directories.items) |directory| {
@@ -487,7 +486,7 @@ fn loadShared() ?*Database {
 
 /// The process's database, loaded once on first use.
 pub fn shared() ?*const Database {
-    return util.Lazy(?*Database, loadShared).get().*;
+    return @import("desktop-paths.zig").Lazy(?*Database, loadShared).get().*;
 }
 
 test "globs, magic and subclasses" {

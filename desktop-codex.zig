@@ -1,6 +1,5 @@
 //! Codex allowance data using the existing login. Credentials stay in memory.
 const std = @import("std");
-const u = @import("desktop-util.zig");
 const http = @import("desktop-http.zig");
 const usage = @import("desktop-usage.zig");
 
@@ -14,7 +13,7 @@ pub fn parseUsage(data: std.json.Value) [2]?usage.Window {
     var windows: [2]?usage.Window = .{ null, null };
     for (&windows, [_][]const u8{ "primary_window", "secondary_window" }) |*window, key| {
         const source = usage.jsonGet(limits, key);
-        const used = u.number(usage.jsonGet(source, "used_percent")) orelse continue;
+        const used = usage.jsonNumber(usage.jsonGet(source, "used_percent")) orelse continue;
         window.* = .{ .used = used, .reset_at = usage.stamp(usage.jsonGet(source, "reset_at")) };
     }
     return windows;
@@ -24,7 +23,7 @@ pub fn read(a: std.mem.Allocator, io: std.Io) usage.Report {
     return fetch(a, io) catch unavailable("Codex usage is unavailable; check login and network");
 }
 fn fetch(a: std.mem.Allocator, io: std.Io) !usage.Report {
-    const dir = u.env("CODEX_HOME") orelse try std.fmt.allocPrint(a, "{s}/.codex", .{u.env("HOME") orelse return error.NoHome});
+    const dir = (if (std.c.getenv("CODEX_HOME")) |v| std.mem.span(v) else null) orelse try std.fmt.allocPrint(a, "{s}/.codex", .{(if (std.c.getenv("HOME")) |v| std.mem.span(v) else null) orelse return error.NoHome});
     const auth = try usage.parseJson(a, try std.Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(a, "{s}/auth.json", .{dir}), a, .limited(4 * 1024 * 1024)));
     const nested = usage.jsonGet(auth, "tokens");
     const tokens = if (nested == .object) nested else auth;

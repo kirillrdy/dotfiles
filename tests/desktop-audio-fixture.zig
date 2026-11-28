@@ -1,7 +1,6 @@
 //! Native audio commands and raster control integration against an isolated PipeWire server.
 const std = @import("std");
 const mainloop = @import("desktop").mainloop;
-const util = @import("desktop").util;
 const audio = @import("desktop").audio;
 const quick = @import("desktop").quick;
 const settings = @import("desktop").settings;

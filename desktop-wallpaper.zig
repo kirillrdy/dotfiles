@@ -2,7 +2,6 @@
 const native = @import("desktop-surface.zig");
 const raster = @import("desktop-raster.zig");
 const std = @import("std");
-const util = @import("desktop-util.zig");
 const decode = @import("desktop-decode.zig");
 const Image = decode.Image;
 

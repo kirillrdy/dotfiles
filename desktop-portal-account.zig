@@ -1,6 +1,5 @@
 //! Account information is released only after explicit consent in a native dialog.
 const std = @import("std");
-const util = @import("desktop-util.zig");
 fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 const auth = @import("desktop-auth-dialog.zig");
 const portal_options = @import("desktop-portal-options.zig");

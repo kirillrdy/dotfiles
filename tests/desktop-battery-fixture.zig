@@ -1,7 +1,6 @@
 //! Test-only sysfs injection. Production always reads the fixed kernel paths.
 const std = @import("std");
 const mainloop = @import("desktop").mainloop;
-const util = @import("desktop").util;
 const battery = @import("desktop").battery;
 const quick = @import("desktop").quick;
 const data = @import("desktop").panel_data;

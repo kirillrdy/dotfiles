@@ -9,7 +9,6 @@
 //! Also here: Cancellable, and `background` for work on a worker thread.
 const std = @import("std");
 const linux = std.os.linux;
-const util = @import("desktop-util.zig");
 
 pub const IN: u32 = 1;
 pub const PRI: u32 = 2;
@@ -64,9 +63,7 @@ fn plain(comptime Context: type, comptime callback: anytype) Thunk {
 
 const allocator = std.heap.smp_allocator;
 
-const Mutex = @import("desktop-util.zig").Mutex;
-
-var mutex: Mutex = .{};
+var mutex: std.Io.Mutex = .init;
 var sources: std.ArrayList(*Source) = .empty;
 var next_id: u32 = 1;
 /// Wakes a blocked iteration when sources change or a signal arrives.
@@ -96,7 +93,7 @@ fn wake() void {
 
 fn add(io: std.Io, source: Source) u32 {
     const owned = allocator.create(Source) catch @panic("out of memory");
-    mutex.lock(io);
+    mutex.lockUncancelable(io);
     owned.* = source;
     owned.id = next_id;
     next_id +%= 1;
@@ -137,7 +134,7 @@ pub fn watch(io: std.Io, fd: c_int, events: u32, context: anytype, comptime call
 /// Calls `callback(context)` on the loop after the process receives `signum`.
 pub fn signal(io: std.Io, signum: u6, context: anytype, comptime callback: anytype) u32 {
     _ = wakeFd();
-    mutex.lock(io);
+    mutex.lockUncancelable(io);
     signal_refs[signum] += 1;
     const first = signal_refs[signum] == 1;
     mutex.unlock(io);
@@ -160,7 +157,7 @@ fn caught(sig: linux.SIG) callconv(.c) void {
 
 /// Removes a source; returns whether it existed. Safe from inside its own callback.
 pub fn remove(io: std.Io, id: u32) bool {
-    mutex.lock(io);
+    mutex.lockUncancelable(io);
     const index = for (sources.items, 0..) |source, i| {
         if (source.id == id and !source.removed) break i;
     } else {
@@ -203,7 +200,7 @@ pub fn iteration(io: std.Io, may_block: bool) bool {
     pollfds.append(allocator, .{ .fd = wake_descriptor, .events = linux.POLL.IN, .revents = 0 }) catch return false;
     owners.append(allocator, 0) catch return false;
 
-    mutex.lock(io);
+    mutex.lockUncancelable(io);
     var wait_ms: i32 = if (may_block) -1 else 0;
     const now = std.Io.Clock.awake.now(io).toMicroseconds();
     for (sources.items) |source| {
@@ -235,7 +232,7 @@ pub fn iteration(io: std.Io, may_block: bool) bool {
 
     var ready: std.ArrayList(Ready) = .empty;
     defer ready.deinit(allocator);
-    mutex.lock(io);
+    mutex.lockUncancelable(io);
     const after = std.Io.Clock.awake.now(io).toMicroseconds();
     if (poll_ok) for (pollfds.items[1..], owners.items[1..]) |entry, id| {
         if (entry.revents != 0) ready.append(allocator, .{ .id = id, .conditions = @intCast(entry.revents) }) catch {};
@@ -264,7 +261,7 @@ pub fn iteration(io: std.Io, may_block: bool) bool {
 }
 
 fn dispatch(io: std.Io, item: Ready) bool {
-    mutex.lock(io);
+    mutex.lockUncancelable(io);
     const source = for (sources.items) |candidate| {
         if (candidate.id == item.id) break candidate;
     } else {
@@ -280,7 +277,7 @@ fn dispatch(io: std.Io, item: Ready) bool {
 
     const keep = source.callback(source.data, if (source.kind == .fd) source.kind.fd.fd else -1, item.conditions);
 
-    mutex.lock(io);
+    mutex.lockUncancelable(io);
     source.in_call = false;
     var restore: ?u6 = null;
     if (source.removed or !keep) {
@@ -323,7 +320,7 @@ pub const Cancellable = struct {
 
     const Entry = struct { id: u64, call: *const fn (?*anyopaque) void, data: ?*anyopaque };
 
-    var handler_mutex: Mutex = .{};
+    var handler_mutex: std.Io.Mutex = .init;
     var next_handler: u64 = 1;
 
     pub fn create(io: std.Io) *Cancellable {
@@ -353,7 +350,7 @@ pub const Cancellable = struct {
         if (self.cancelled.swap(true, .acq_rel)) return;
         _ = self.ref();
         defer self.unref();
-        handler_mutex.lock(self.io);
+        handler_mutex.lockUncancelable(self.io);
         const copy = allocator.dupe(Entry, self.handlers.items) catch &.{};
         handler_mutex.unlock(self.io);
         defer allocator.free(copy);
@@ -372,7 +369,7 @@ pub const Cancellable = struct {
 
     /// Calls `handler(context)` on a later cancellation only.
     pub fn listen(self: *Cancellable, context: anytype, comptime handler: anytype) u64 {
-        handler_mutex.lock(self.io);
+        handler_mutex.lockUncancelable(self.io);
         defer handler_mutex.unlock(self.io);
         const id = next_handler;
         next_handler += 1;
@@ -382,7 +379,7 @@ pub const Cancellable = struct {
 
     pub fn disconnect(self: *Cancellable, id: u64) void {
         if (id == 0) return;
-        handler_mutex.lock(self.io);
+        handler_mutex.lockUncancelable(self.io);
         defer handler_mutex.unlock(self.io);
         for (self.handlers.items, 0..) |item, i| if (item.id == id) {
             _ = self.handlers.orderedRemove(i);
@@ -393,7 +390,7 @@ pub const Cancellable = struct {
     /// Calls `callback(context)` when the last reference is released; used by
     /// lifecycle tests to observe that a cancellable is freed.
     pub fn onFinalize(self: *Cancellable, context: anytype, comptime callback: anytype) void {
-        handler_mutex.lock(self.io);
+        handler_mutex.lockUncancelable(self.io);
         defer handler_mutex.unlock(self.io);
         self.finalizers.append(allocator, makeEntry(0, context, callback)) catch @panic("out of memory");
     }

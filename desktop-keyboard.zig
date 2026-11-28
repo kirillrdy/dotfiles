@@ -1,7 +1,7 @@
 //! Keymap, modifier and Compose handling shared by native Wayland clients,
 //! on the Zig XKB implementation in desktop-xkb.zig.
 const std = @import("std");
-const libc = @import("desktop-libc.zig");
+const linux = std.os.linux;
 const xkb = @import("desktop-xkb.zig");
 const runtime = @import("desktop-runtime.zig");
 
@@ -37,28 +37,29 @@ pub const Keyboard = struct {
         self.* = .{};
     }
     pub fn load(self: *Keyboard, fd: c_int, format: u32, size: u32) void {
-        defer _ = libc.close(fd);
+        defer _ = linux.close(fd);
         self.deinit();
         if (format != 1 or size == 0 or size > 16 * 1024 * 1024) return;
         // wl_keyboard v7: the keymap fd may be sealed read-only, so it is mapped privately.
-        const memory = libc.mmap(null, size, libc.PROT_READ, libc.MAP_PRIVATE, fd, 0);
-        if (memory == null or memory == libc.MAP_FAILED) return;
-        defer _ = libc.munmap(memory, size);
+        const memory_rc = linux.mmap(null, size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0);
+        if (linux.errno(memory_rc) != .SUCCESS) return;
+        const memory: [*]u8 = @ptrFromInt(memory_rc);
+        defer _ = linux.munmap(memory, size);
         const bytes: [*]const u8 = @ptrCast(memory);
         if (bytes[size - 1] != 0) return;
-        const map = xkb.Keymap.parse(std.heap.c_allocator, bytes[0 .. size - 1]) catch return;
+        const map = xkb.Keymap.parse(std.heap.page_allocator, bytes[0 .. size - 1]) catch return;
         self.map = map;
         self.state = .{ .keymap = map };
         var locale: []const u8 = "C";
         for ([_][*:0]const u8{ "LC_ALL", "LC_CTYPE", "LANG" }) |name| {
-            const value = libc.getenv(name);
-            if (value != null and value[0] != 0) {
+            const value = std.c.getenv(name) orelse continue;
+            if (value[0] != 0) {
                 locale = std.mem.span(value);
                 break;
             }
         }
-        const directory: []const u8 = if (libc.getenv("XLOCALEDIR")) |value| std.mem.span(value) else runtime.xlocale_dir orelse "/usr/share/X11/locale";
-        const table = xkb.ComposeTable.load(std.heap.c_allocator, directory, locale) orelse return;
+        const directory: []const u8 = if (std.c.getenv("XLOCALEDIR")) |value| std.mem.span(value) else runtime.xlocale_dir orelse "/usr/share/X11/locale";
+        const table = xkb.ComposeTable.load(std.heap.page_allocator, directory, locale) orelse return;
         self.table = table;
         self.compose = .{ .table = table };
     }
@@ -119,9 +120,10 @@ pub fn unicode(symbol: u32) u32 {
 test "native XKB input follows modifiers, composes accents and suppresses control text" {
     // Compiled by xkbcommon at build time (xkbcli compile-keymap --layout us --variant intl).
     const keymap = @import("xkb-reference").us_intl;
-    const fd = libc.memfd_create("native-keyboard-test", libc.MFD_CLOEXEC);
-    try std.testing.expect(fd >= 0);
-    try std.testing.expectEqual(@as(isize, @intCast(keymap.len + 1)), libc.write(fd, keymap.ptr, keymap.len + 1));
+    const fd_rc = linux.memfd_create("native-keyboard-test", linux.MFD.CLOEXEC);
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(fd_rc));
+    const fd: linux.fd_t = @intCast(fd_rc);
+    try std.testing.expectEqual(@as(usize, @intCast(keymap.len + 1)), linux.write(fd, keymap.ptr, keymap.len + 1));
     var keyboard: Keyboard = .{};
     defer keyboard.deinit();
     keyboard.load(fd, 1, @intCast(keymap.len + 1));

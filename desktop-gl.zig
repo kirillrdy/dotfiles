@@ -2,6 +2,7 @@
 //! buffers that the DRM backend scans out. Surfaces are drawn as textured
 //! quads with premultiplied alpha, as wlroots' GLES renderer draws them.
 const std = @import("std");
+const linux = std.os.linux;
 
 pub const Error = error{ NoGbm, NoEgl, NoContext, NoShaders, NoSurface, OutOfMemory };
 
@@ -337,7 +338,7 @@ pub const Renderer = struct {
     }
 
     pub fn deinit(self: *Renderer) void {
-        if (self.last_fence >= 0) _ = std.c.close(self.last_fence);
+        if (self.last_fence >= 0) _ = linux.close(self.last_fence);
         glDeleteTextures(1, @ptrCast(&self.scratch));
         glDeleteProgram(self.program);
         _ = eglMakeCurrent(self.display, null, null, null);
@@ -646,13 +647,13 @@ pub const Renderer = struct {
     /// before the commands that follow, such as sampling its buffer.
     pub fn waitFence(self: *Renderer, fd: i32) bool {
         if (self.dup_fence == null) {
-            _ = std.c.close(fd);
+            _ = linux.close(fd);
             return false;
         }
         const attributes = [_]isize{ egl.sync_native_fence_fd, fd, egl.none };
         const sync = eglCreateSync(self.display, egl.sync_native_fence, &attributes);
         if (sync == null) {
-            _ = std.c.close(fd);
+            _ = linux.close(fd);
             return false;
         }
         defer _ = eglDestroySync(self.display, sync);
@@ -674,7 +675,7 @@ pub const Renderer = struct {
         // The fence of everything sampled so far, for release points.
         const fence = self.frameFence();
         if (fence >= 0) {
-            if (self.last_fence >= 0) _ = std.c.close(self.last_fence);
+            if (self.last_fence >= 0) _ = linux.close(self.last_fence);
             self.last_fence = fence;
         }
         if (eglSwapBuffers(self.display, target.surface) == 0) return null;
@@ -767,9 +768,10 @@ test "integration: GLES draws into scanout buffers on every GPU" {
     var name_buffer: [32]u8 = undefined;
     for (128..136) |minor| {
         const path = std.fmt.bufPrintSentinel(&name_buffer, "/dev/dri/renderD{d}", .{minor}, 0) catch unreachable;
-        const fd = std.c.open(path, .{ .ACCMODE = .RDWR, .CLOEXEC = true });
-        if (fd < 0) continue;
-        defer _ = std.c.close(fd);
+        const fd_rc = linux.open(path, .{ .ACCMODE = .RDWR, .CLOEXEC = true }, 0);
+        if (linux.errno(fd_rc) != .SUCCESS) continue;
+        const fd: linux.fd_t = @intCast(fd_rc);
+        defer _ = linux.close(fd);
         const renderer = Renderer.init(a, fd) catch |err| {
             std.debug.print("{s}: no renderer ({s})\n", .{ path, @errorName(err) });
             continue;

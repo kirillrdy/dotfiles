@@ -1,7 +1,7 @@
 //! Read compositor output pixels independently of the native rendering client.
 const std = @import("std");
+const linux = std.os.linux;
 const sc = @import("../desktop-screenshot.zig");
-const libc = @import("../desktop-libc.zig");
 const mainloop = @import("../desktop-loop.zig");
 pub const Frame = struct {
     bytes: []u8,
@@ -33,6 +33,6 @@ pub fn capture() !Frame {
 pub fn pump() void {
     for (0..20) |_| {
         while (mainloop.iteration(std.testing.io, false)) {}
-        _ = libc.poll(null, 0, 10);
+        _ = linux.poll(&.{}, 0, 10);
     }
 }

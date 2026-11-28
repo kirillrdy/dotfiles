@@ -1,8 +1,8 @@
 //! Runs only against a private test bus and an unprivileged fake helper.
 const std = @import("std");
+const linux = std.os.linux;
 const polkit = @import("desktop").polkit;
 const mainloop = @import("desktop").mainloop;
-const libc = @import("desktop").libc;
 var running = true;
 fn stop(_: void) bool {
     running = false;
@@ -19,7 +19,7 @@ pub fn main(init: std.process.Init) !void {
     const endpoint = try arena.allocator().dupeSentinel(u8, args[1], 0);
     var service = try polkit.Service.initWithOptions(a, init.io, .{
         .socket_path = endpoint,
-        .peer_uid = if (args.len == 3) try std.fmt.parseInt(u32, args[2], 10) else libc.getuid(),
+        .peer_uid = if (args.len == 3) try std.fmt.parseInt(u32, args[2], 10) else linux.getuid(),
     });
     defer service.deinit();
     const signal = mainloop.signal(init.io, mainloop.SIGTERM, {}, stop);

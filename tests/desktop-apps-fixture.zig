@@ -5,9 +5,10 @@ const decode = @import("desktop").decode;
 const icons = @import("desktop").icons;
 const keyboard = @import("desktop").keyboard;
 const mainloop = @import("desktop").mainloop;
-const util = @import("desktop").util;
 const assert = std.debug.assert;
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
+fn cast(comptime T: type, ptr: anytype) *T {
+    return @ptrCast(@alignCast(ptr));
+}
 const fixture_util = @import("fixture-util.zig");
 const eq = fixture_util.assertEq;
 fn pump(io: std.Io) void {
@@ -27,7 +28,7 @@ pub fn main(init: std.process.Init) !void {
     }
     // GLib can cache XDG paths in library constructors, before main. Re-exec
     // with the isolated paths already in the environment.
-    if (std.c.getenv("DESKTOP_APPS_FIXTURE_ROOT") == null) {
+    if (init.minimal.environ.getPosix("DESKTOP_APPS_FIXTURE_ROOT") == null) {
         const root = try @import("desktop").paths.createTemporaryDirectory(a, "desktop-apps-");
         defer std.Io.Dir.cwd().deleteTree(init.io, root) catch {};
         var env = try init.minimal.environ.createMap(a);
@@ -39,7 +40,7 @@ pub fn main(init: std.process.Init) !void {
         if (term != .exited or term.exited != 0) return error.FixtureFailed;
         return;
     }
-    const base = std.c.getenv("DESKTOP_APPS_FIXTURE_ROOT").?;
+    const base = init.minimal.environ.getPosix("DESKTOP_APPS_FIXTURE_ROOT").?;
     const applications = try std.fmt.allocPrint(a, "{s}/applications", .{base});
     try std.Io.Dir.createDirAbsolute(init.io, applications, .default_dir);
     const theme = try std.fmt.allocPrint(a, "{s}/icons/hicolor", .{base});
@@ -200,7 +201,7 @@ pub fn main(init: std.process.Init) !void {
     eq((try a.dupeSentinel(u8, recorded, 0)).ptr, "launched");
 
     // Render a screenshot when explicitly requested for visual inspection.
-    if (std.c.getenv("DESKTOP_APPS_SCREENSHOT")) |path| {
+    if (init.minimal.environ.getPosix("DESKTOP_APPS_SCREENSHOT")) |path| {
         launcher.present();
         pump(init.io);
         const host = launcher.host.?;
@@ -213,9 +214,7 @@ pub fn main(init: std.process.Init) !void {
         apps.Host.draw(host, .{ .pixels = pixels, .width = width, .height = height });
         const encoded = @import("desktop").png.encode(std.heap.page_allocator, .{ .pixels = std.mem.sliceAsBytes(pixels), .width = width, .height = height, .stride = width * 4, .alpha = true }) catch @panic("PNG encoding failed");
         defer std.heap.page_allocator.free(encoded);
-        const file = std.c.fopen(path, "wb") orelse @panic("cannot write screenshot");
-        defer _ = std.c.fclose(file);
-        assert(std.c.fwrite(encoded.ptr, 1, encoded.len, file) == encoded.len);
+        try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = path, .data = encoded });
     }
     std.debug.print("desktop-apps: discovery, Unicode search, IME, paging, keyboard selection, terminal argv and launch lifecycle passed\n", .{});
 }

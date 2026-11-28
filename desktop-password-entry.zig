@@ -1,12 +1,13 @@
 //! Locked native entry. Masked responses never enter text layouts; PAM can opt into echo.
 const std = @import("std");
+const linux = std.os.linux;
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
-const libc = @import("desktop-libc.zig");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
+fn cast(comptime T: type, ptr: anytype) *T {
+    return @ptrCast(@alignCast(ptr));
+}
 
 pub const Buffer = struct {
     pub const capacity = 4096;
@@ -19,13 +20,13 @@ pub const Buffer = struct {
         // Separate pages avoid unlocking another entry's allocation on teardown.
         const self = try std.heap.page_allocator.create(Buffer);
         errdefer std.heap.page_allocator.destroy(self);
-        if (libc.mlock(self, @sizeOf(Buffer)) != 0) return error.SecretMemoryLockFailed;
+        if (linux.mlock(@ptrCast(self), @sizeOf(Buffer)) != 0) return error.SecretMemoryLockFailed;
         self.* = .{};
         return self;
     }
     pub fn destroy(self: *Buffer) void {
         std.crypto.secureZero(u8, std.mem.asBytes(self));
-        _ = libc.munlock(self, @sizeOf(Buffer));
+        _ = linux.munlock(@ptrCast(self), @sizeOf(Buffer));
         std.heap.page_allocator.destroy(self);
     }
     pub fn clear(self: *Buffer) void {

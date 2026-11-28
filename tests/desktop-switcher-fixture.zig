@@ -2,7 +2,6 @@
 const std = @import("std");
 const desktop = @import("desktop");
 const mainloop = @import("desktop").mainloop;
-const util = @import("desktop").util;
 const wire = desktop.window.wire;
 fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
 

@@ -4,7 +4,6 @@
 const std = @import("std");
 const mainloop = @import("desktop-loop.zig");
 const linux = std.os.linux;
-const util = @import("desktop-util.zig");
 
 /// Splits a command line as g_shell_parse_argv: blanks separate words, single
 /// quotes are literal, double quotes allow \ before $ ` " \ and newline, a
@@ -112,7 +111,7 @@ const Exec = struct {
         if (std.mem.indexOfScalar(u8, args[0], '/') != null) {
             try candidates.append(a, args[0]);
         } else {
-            var search = std.mem.splitScalar(u8, util.env("PATH") orelse "/bin:/usr/bin", ':');
+            var search = std.mem.splitScalar(u8, (if (std.c.getenv("PATH")) |v| std.mem.span(v) else null) orelse "/bin:/usr/bin", ':');
             while (search.next()) |dir| try candidates.append(a, try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ if (dir.len == 0) "." else dir, args[0] }, 0));
         }
         var environment: std.ArrayList(?[*:0]const u8) = .empty;

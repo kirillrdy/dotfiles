@@ -1,10 +1,9 @@
 //! System battery policy and core read-only UPower status compatibility.
 const std = @import("std");
+const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
-const util = @import("desktop-util.zig");
 const dbus = @import("dbus");
 const loop = @import("desktop-dbus-loop.zig");
-const libc = @import("desktop-libc.zig");
 const battery = @import("desktop-battery.zig");
 const name = "org.freedesktop.UPower";
 const root = "/org/freedesktop/UPower";
@@ -14,8 +13,12 @@ const iface = name ++ ".Device";
 const login = "org.freedesktop.login1";
 const login_path = "/org/freedesktop/login1";
 const login_iface = login ++ ".Manager";
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
-fn eq(a: []const u8, b: []const u8) bool { return std.mem.eql(u8, a, b); }
+fn cast(comptime T: type, ptr: anytype) *T {
+    return @ptrCast(@alignCast(ptr));
+}
+fn eq(a: []const u8, b: []const u8) bool {
+    return std.mem.eql(u8, a, b);
+}
 
 pub const Policy = struct {
     since: ?i64 = null,
@@ -41,21 +44,23 @@ pub const Options = struct {
     action_delay_us: i64 = 20 * 1000000,
 };
 const Lid = struct { present: bool = false, closed: bool = false };
-fn lidState(directory: [:0]const u8) Lid {
-    const dir = libc.opendir(directory) orelse return .{};
-    defer _ = libc.closedir(dir);
+fn lidState(io: std.Io, directory: [:0]const u8) Lid {
+    var dir = std.Io.Dir.cwd().openDir(io, directory, .{ .iterate = true }) catch return .{};
+    defer dir.close(io);
+    var iterator = dir.iterate();
     var result = Lid{};
-    while (libc.readdir(dir)) |entry| {
-        const item = entry.*.name();
+    while (iterator.next(io) catch null) |entry| {
+        const item = entry.name;
         if (item.len == 0 or item[0] == '.') continue;
         var path: [4096]u8 = undefined;
         const file = std.fmt.bufPrintSentinel(&path, "{s}/{s}/state", .{ directory, item }, 0) catch continue;
-        const fd = libc.open(file, libc.O_RDONLY | libc.O_CLOEXEC | libc.O_NOFOLLOW);
-        if (fd < 0) continue;
+        const fd_rc = linux.open(file, .{ .CLOEXEC = true, .NOFOLLOW = true }, 0);
+        if (linux.errno(fd_rc) != .SUCCESS) continue;
+        const fd: linux.fd_t = @intCast(fd_rc);
         var buffer: [64]u8 = undefined;
-        const count = libc.read(fd, &buffer, buffer.len);
-        _ = libc.close(fd);
-        if (count <= 0 or count == buffer.len) continue;
+        const count = linux.read(fd, &buffer, buffer.len);
+        _ = linux.close(fd);
+        if (linux.errno(count) != .SUCCESS or count == 0 or count == buffer.len) continue;
         const text = buffer[0..@intCast(count)];
         if (std.mem.indexOf(u8, text, "open") != null) result.present = true;
         if (std.mem.indexOf(u8, text, "closed") != null) result = .{ .present = true, .closed = true };
@@ -149,7 +154,7 @@ const Server = struct {
     fn tick(self: *Server) bool {
         self.tick_count +%= 1;
         if (self.tick_count % 4 == 0) {
-            const lid = lidState(self.options.lid_root);
+            const lid = lidState(self.io, self.options.lid_root);
             if (!std.meta.eql(lid, self.lid)) {
                 self.lid = lid;
                 self.connection.emitPropertiesChanged(root, name) catch {};
@@ -276,7 +281,7 @@ fn quit(self: *Server) bool {
     return true;
 }
 pub fn run(allocator: std.mem.Allocator, io: std.Io) !void {
-    if (libc.geteuid() != 0) return error.RequiresRoot;
+    if (linux.geteuid() != 0) return error.RequiresRoot;
     return runWithOptions(.{}, allocator, io);
 }
 pub fn runWithOptions(options: Options, allocator: std.mem.Allocator, io: std.Io) !void {
@@ -285,7 +290,7 @@ pub fn runWithOptions(options: Options, allocator: std.mem.Allocator, io: std.Io
     const source = loop.Source.open(allocator, io, .system) catch return error.NoSystemBus;
     defer source.destroy();
     const connection = source.connection;
-    var server = Server{ .allocator = allocator, .io = io, .options = options, .connection = connection, .cancel = mainloop.Cancellable.create(io), .lid = lidState(options.lid_root) };
+    var server = Server{ .allocator = allocator, .io = io, .options = options, .connection = connection, .cancel = mainloop.Cancellable.create(io), .lid = lidState(io, options.lid_root) };
     defer server.deinit();
     const manager = introspection.find(name) orelse return error.InvalidXml;
     const device_info = introspection.find(iface) orelse return error.InvalidXml;

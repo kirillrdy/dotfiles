@@ -1,12 +1,13 @@
 //! Askpass protocol tests. Uses only synthetic credentials on an isolated display.
 const std = @import("std");
+const linux = std.os.linux;
 const askpass = @import("desktop").askpass;
 const keyboard = @import("desktop").keyboard;
 const mainloop = @import("desktop").mainloop;
-const util = @import("desktop").util;
-const libc = @import("desktop").libc;
 const assert = std.debug.assert;
-fn cast(comptime T: type, ptr: anytype) *T { return @ptrCast(@alignCast(ptr)); }
+fn cast(comptime T: type, ptr: anytype) *T {
+    return @ptrCast(@alignCast(ptr));
+}
 const pump = @import("fixture-util.zig").pump;
 fn checkEditing(init: std.process.Init) !void {
     const dialog = try askpass.Dialog.create(init.gpa, init.io, .password, "Synthetic clipboard and editing checks");
@@ -69,8 +70,8 @@ const Response = struct {
                 self.dialog.pointerButton(true, rect.x + rect.width / 2, rect.y + rect.height / 2 - self.dialog.offset);
                 self.dialog.pointerButton(false, rect.x + rect.width / 2, rect.y + rect.height / 2 - self.dialog.offset);
             },
-            .term => _ = libc.raise(libc.SIGTERM),
-            .interrupt => _ = libc.raise(libc.SIGINT),
+            .term => _ = linux.tgkill(linux.getpid(), linux.gettid(), .TERM),
+            .interrupt => _ = linux.tgkill(linux.getpid(), linux.gettid(), .INT),
         }
         return false;
     }
