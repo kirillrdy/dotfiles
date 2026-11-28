@@ -28,7 +28,7 @@ pub fn get(a: std.mem.Allocator, io: std.Io, options: Options) !Response {
         .response => |value| if (value) |response| a.free(response.body) else |_| {},
         .timeout => {},
     };
-    try pending.concurrent(.timeout, deadline, .{ io, options.timeout });
+    try pending.concurrent(.timeout, std.Io.sleep, .{ io, options.timeout, .awake });
     try pending.concurrent(.response, request, .{ a, io, options });
     return switch (try pending.await()) {
         .response => |response| response,
@@ -37,10 +37,6 @@ pub fn get(a: std.mem.Allocator, io: std.Io, options: Options) !Response {
             break :blk error.Timeout;
         },
     };
-}
-
-fn deadline(io: std.Io, duration: std.Io.Duration) std.Io.Cancelable!void {
-    try io.sleep(duration, .awake);
 }
 
 fn request(a: std.mem.Allocator, io: std.Io, options: Options) !Response {
