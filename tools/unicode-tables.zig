@@ -2,11 +2,11 @@
 //! desktop-unicode.zig: lowercase and uppercase mappings, full case folding, decompositions,
 //! canonical combining classes and canonical compositions; and for
 //! desktop-shape.zig: scripts, general categories that shaping distinguishes,
-//! default ignorables, Arabic joining types and bidi mirroring.
+//! default ignorables and bidi mirroring.
 //!
 //! Usage: unicode-tables UnicodeData.txt CaseFolding.txt DerivedNormalizationProps.txt
 //!        Scripts.txt PropertyValueAliases.txt DerivedCoreProperties.txt
-//!        ArabicShaping.txt BidiMirroring.txt output.zig
+//!        BidiMirroring.txt output.zig
 const std = @import("std");
 
 const Decomposition = struct { cp: u21, compat: bool, chars: []const u21 };
@@ -16,7 +16,7 @@ pub fn main(init: std.process.Init) !void {
     const a = init.arena.allocator();
     const io = init.io;
     const args = try init.minimal.args.toSlice(a);
-    if (args.len != 10) return error.Usage;
+    if (args.len != 9) return error.Usage;
     const cwd = std.Io.Dir.cwd();
     const unicode_data = try cwd.readFileAlloc(io, args[1], a, .limited(16 << 20));
     const case_folding = try cwd.readFileAlloc(io, args[2], a, .limited(16 << 20));
@@ -24,8 +24,7 @@ pub fn main(init: std.process.Init) !void {
     const scripts = try cwd.readFileAlloc(io, args[4], a, .limited(16 << 20));
     const aliases = try cwd.readFileAlloc(io, args[5], a, .limited(16 << 20));
     const core = try cwd.readFileAlloc(io, args[6], a, .limited(16 << 20));
-    const arabic = try cwd.readFileAlloc(io, args[7], a, .limited(16 << 20));
-    const mirroring = try cwd.readFileAlloc(io, args[8], a, .limited(16 << 20));
+    const mirroring = try cwd.readFileAlloc(io, args[7], a, .limited(16 << 20));
 
     var lower: std.ArrayList([2]u21) = .empty;
     var upper: std.ArrayList([2]u21) = .empty;
@@ -158,35 +157,6 @@ pub fn main(init: std.process.Init) !void {
     }{});
     try emitRanges(a, &out, "ignorables", ignorables.items);
 
-    // Joining types U L R D C T (0..5), with the Syriac groups shaping
-    // distinguishes: Alaph 6 and Dalath/Rish 7.
-    var joining: std.ArrayList(Range) = .empty;
-    lines = std.mem.splitScalar(u8, arabic, '\n');
-    while (lines.next()) |raw| {
-        const line = raw[0 .. std.mem.indexOfScalar(u8, raw, '#') orelse raw.len];
-        var parts = std.mem.splitScalar(u8, line, ';');
-        const field = std.mem.trim(u8, parts.next() orelse continue, " ");
-        if (field.len == 0) continue;
-        const cp = try std.fmt.parseInt(u21, field, 16);
-        _ = parts.next();
-        const kind = std.mem.trim(u8, parts.next() orelse return error.InvalidData, " ");
-        const group = std.mem.trim(u8, parts.next() orelse return error.InvalidData, " ");
-        var value: u32 = switch (kind[0]) {
-            'U' => 0,
-            'L' => 1,
-            'R' => 2,
-            'D' => 3,
-            'C' => 4,
-            'T' => 5,
-            else => return error.InvalidData,
-        };
-        if (std.mem.eql(u8, group, "ALAPH")) value = 6;
-        if (std.mem.eql(u8, group, "DALATH RISH")) value = 7;
-        try appendRange(a, &joining, cp, cp, value);
-    }
-    std.mem.sort(Range, joining.items, {}, rangeLess);
-    try emitRanges(a, &out, "joining", joining.items);
-
     try out.appendSlice(a, "pub const mirrors = [_]Mapping{\n");
     lines = std.mem.splitScalar(u8, mirroring, '\n');
     while (lines.next()) |raw| {
@@ -199,7 +169,7 @@ pub fn main(init: std.process.Init) !void {
     }
     try out.appendSlice(a, "};\n");
 
-    try cwd.writeFile(io, .{ .sub_path = args[9], .data = out.items });
+    try cwd.writeFile(io, .{ .sub_path = args[8], .data = out.items });
 }
 
 fn rangeLess(_: void, x: Range, y: Range) bool {

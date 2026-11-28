@@ -91,7 +91,7 @@ pub fn build(b: *std.Build) void {
     const ucd = b.graph.environ_map.get("UNICODE_DATA_DIR") orelse "/usr/share/unicode";
     const unicode_generator = b.addExecutable(.{ .name = "unicode-tables", .root_module = b.createModule(.{ .root_source_file = b.path("tools/unicode-tables.zig"), .target = b.graph.host, .optimize = optimize }) });
     const unicode_command = b.addRunArtifact(unicode_generator);
-    for ([_][]const u8{ "UnicodeData.txt", "CaseFolding.txt", "DerivedNormalizationProps.txt", "Scripts.txt", "PropertyValueAliases.txt", "DerivedCoreProperties.txt", "ArabicShaping.txt", "BidiMirroring.txt" }) |name| unicode_command.addFileArg(.{ .cwd_relative = b.fmt("{s}/{s}", .{ ucd, name }) });
+    for ([_][]const u8{ "UnicodeData.txt", "CaseFolding.txt", "DerivedNormalizationProps.txt", "Scripts.txt", "PropertyValueAliases.txt", "DerivedCoreProperties.txt", "BidiMirroring.txt" }) |name| unicode_command.addFileArg(.{ .cwd_relative = b.fmt("{s}/{s}", .{ ucd, name }) });
     const unicode_tables = b.createModule(.{ .root_source_file = unicode_command.addOutputFileArg("unicode-tables.zig"), .target = target, .optimize = optimize });
     desktop.addImport("unicode-tables", unicode_tables);
     // Keysym names and characters, generated from xkbcommon's keysym header.

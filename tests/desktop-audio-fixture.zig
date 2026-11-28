@@ -218,7 +218,7 @@ pub fn main(init: std.process.Init) !void {
         const start_time = std.Io.Clock.awake.now(init.io).toMicroseconds();
         while (std.Io.Clock.awake.now(init.io).toMicroseconds() < start_time + 600_000) pump(init.io);
         assert(player.playing()); // The two-second stream is still delivering audio.
-        player.play(path); // Repeated volume keys keep the existing sound.
+        player.play(args[2]); // Repeated volume keys keep the existing sound.
         while (std.Io.Clock.awake.now(init.io).toMicroseconds() < start_time + 2_300_000) pump(init.io);
         assert(!player.playing());
         @import("fixture-util.zig").printOut(init.io, "PASS native event-sound playback without overlap\n", .{});

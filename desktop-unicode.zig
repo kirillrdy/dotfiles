@@ -62,18 +62,6 @@ pub fn isDefaultIgnorable(cp: u21) bool {
     return rangeValue(&tables.ignorables, cp) != null;
 }
 
-/// Arabic-style joining type, with the Syriac groups shaping treats specially.
-pub const Joining = enum(u32) { non_joining, left, right, dual, causing, transparent, alaph, dalath_rish };
-
-pub fn joining(cp: u21) Joining {
-    if (rangeValue(&tables.joining, cp)) |value| return @fromBackingInt(@intCast(value));
-    // Unlisted marks and format characters are transparent; everything else does not join.
-    return switch (category(cp)) {
-        .nonspacing_mark, .enclosing_mark, .format => .transparent,
-        else => .non_joining,
-    };
-}
-
 /// The Bidi_Mirroring_Glyph of a character, if it has one.
 pub fn mirror(cp: u21) ?u21 {
     return if (find(tables.Mapping, &tables.mirrors, cp)) |entry| entry.to else null;

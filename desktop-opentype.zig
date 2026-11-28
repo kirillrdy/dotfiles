@@ -1,7 +1,7 @@
 //! OpenType font reading without FreeType: the sfnt container and collections,
-//! character mapping, metadata, TrueType (glyf) and CFF/CFF2 outlines, and font
-//! variations (fvar, avar, gvar and CFF2 blends). Outlines come out in font
-//! units with y pointing up.
+//! character mapping, metadata, TrueType (glyf) outlines and font variations
+//! (fvar, avar and gvar). CFF-flavored fonts have no outlines here, so font
+//! discovery skips them. Outlines come out in font units with y pointing up.
 const std = @import("std");
 const linux = std.os.linux;
 const path = @import("desktop-path.zig");
@@ -97,7 +97,6 @@ pub const Font = struct {
     glyf: ?Bytes = null,
     loca: ?Bytes = null,
     gvar: ?Bytes = null,
-    cff: ?Cff = null,
     name: ?Bytes = null,
     os2: ?Bytes = null,
     head: Bytes = .{ .data = &.{} },
@@ -120,8 +119,6 @@ pub const Font = struct {
         if (version != 0x00010000 and version != tag("OTTO") and version != tag("true")) return error.Unsupported;
         var self: Font = .{ .data = file, .directory = offset };
         const count = try file.u16At(offset + 4);
-        var cff1: ?Bytes = null;
-        var cff2: ?Bytes = null;
         var fvar: ?Bytes = null;
         for (0..count) |i| {
             const record = offset + 12 + 16 * i;
@@ -134,8 +131,6 @@ pub const Font = struct {
                 tag("glyf") => self.glyf = table,
                 tag("loca") => self.loca = table,
                 tag("gvar") => self.gvar = table,
-                tag("CFF ") => cff1 = table,
-                tag("CFF2") => cff2 = table,
                 tag("name") => self.name = table,
                 tag("OS/2") => self.os2 = table,
                 tag("fvar") => fvar = table,
@@ -149,7 +144,6 @@ pub const Font = struct {
         if (self.units_per_em < 16 or self.units_per_em > 16384) return error.InvalidFont;
         self.long_loca = try self.head.i16At(50) != 0;
         if (fvar) |table| try self.readAxes(table);
-        if (cff2) |table| self.cff = try Cff.init(table, true) else if (cff1) |table| self.cff = try Cff.init(table, false);
         return self;
     }
 
@@ -168,7 +162,7 @@ pub const Font = struct {
 
     /// Whether glyphs have outlines this module can draw.
     pub fn scalable(self: *const Font) bool {
-        return (self.glyf != null and self.loca != null) or self.cff != null;
+        return self.glyf != null and self.loca != null;
     }
 
     fn selectCmap(self: *Font, table: Bytes) Error!void {
@@ -297,7 +291,6 @@ pub const Font = struct {
     /// Appends a glyph outline in font units at normalized coordinates `coords`.
     pub fn outline(self: *const Font, a: std.mem.Allocator, glyph: u32, coords: []const f32, out: *path.Path) Error!void {
         if (glyph >= self.num_glyphs) return error.InvalidFont;
-        if (self.cff) |*cff| return cff.outline(a, glyph, coords, self, out);
         if (self.glyf == null or self.loca == null) return error.Unsupported;
         var points: std.ArrayList(Point) = .empty;
         defer points.deinit(a);
@@ -873,548 +866,6 @@ fn emitQuadratic(a: std.mem.Allocator, points: []const Font.Point, ends: []const
     }
 }
 
-// ---------------------------------------------------------------- CFF
-
-const Index = struct {
-    data: Bytes,
-    count: u32,
-    off_size: u8,
-    offsets: usize,
-    objects: usize,
-    end: usize,
-
-    fn read(data: Bytes, at: usize, cff2: bool) Error!Index {
-        const count: u32 = if (cff2) try data.u32At(at) else try data.u16At(at);
-        const header: usize = if (cff2) 4 else 2;
-        if (count == 0) return .{ .data = data, .count = 0, .off_size = 1, .offsets = at + header, .objects = at + header, .end = at + header };
-        const off_size = try data.u8At(at + header);
-        if (off_size < 1 or off_size > 4) return error.InvalidFont;
-        const offsets = at + header + 1;
-        const objects = offsets + (@as(usize, count) + 1) * off_size - 1;
-        var self: Index = .{ .data = data, .count = count, .off_size = off_size, .offsets = offsets, .objects = objects, .end = 0 };
-        self.end = objects + try self.offset(count);
-        return self;
-    }
-    fn offset(self: Index, i: usize) Error!usize {
-        const at = self.offsets + i * self.off_size;
-        return switch (self.off_size) {
-            1 => try self.data.u8At(at),
-            2 => try self.data.u16At(at),
-            3 => try self.data.u24At(at),
-            else => try self.data.u32At(at),
-        };
-    }
-    fn get(self: Index, i: usize) Error![]const u8 {
-        if (i >= self.count) return error.InvalidFont;
-        const start = try self.offset(i);
-        const end = try self.offset(i + 1);
-        if (end < start) return error.InvalidFont;
-        return self.data.slice(self.objects + start, end - start);
-    }
-};
-
-/// An offset, count or index operand from untrusted font data.
-fn operandIndex(value: f64) Error!usize {
-    if (!(value >= 0 and value <= std.math.maxInt(i32))) return error.InvalidFont;
-    return @intFromFloat(value);
-}
-
-fn operandInt(value: f64) Error!i32 {
-    if (!(value >= std.math.minInt(i32) and value <= std.math.maxInt(i32))) return error.InvalidFont;
-    return @intFromFloat(value);
-}
-
-/// DICT operands and operators.
-const Dict = struct {
-    data: []const u8,
-
-    /// The operands of `op` (two-byte operators are 1200 + second byte).
-    fn get(self: Dict, op: u16, out: []f64) ?[]f64 {
-        var stack: [48]f64 = undefined;
-        var count: usize = 0;
-        var i: usize = 0;
-        while (i < self.data.len) {
-            const b = self.data[i];
-            // Bytes 0-27 are operators (vsindex 22, blend 23 and vstore 24 included).
-            if (b <= 27) {
-                var operator: u16 = b;
-                i += 1;
-                if (b == 12) {
-                    if (i >= self.data.len) return null;
-                    operator = 1200 + @as(u16, self.data[i]);
-                    i += 1;
-                }
-                if (operator == op) {
-                    const n = @min(count, out.len);
-                    @memcpy(out[0..n], stack[0..n]);
-                    return out[0..n];
-                }
-                count = 0;
-                continue;
-            }
-            const value = number(self.data, &i, true) catch return null;
-            if (count < stack.len) {
-                stack[count] = value;
-                count += 1;
-            }
-        }
-        return null;
-    }
-};
-
-/// A CFF number. DICTs add real numbers (30); charstrings add 16.16 (255).
-fn number(data: []const u8, i: *usize, dict: bool) Error!f64 {
-    const b = data[i.*];
-    i.* += 1;
-    if (b >= 32 and b <= 246) return @as(f64, @floatFromInt(@as(i32, b) - 139));
-    if (b >= 247 and b <= 250) {
-        if (i.* >= data.len) return error.InvalidFont;
-        const value = (@as(i32, b) - 247) * 256 + data[i.*] + 108;
-        i.* += 1;
-        return @floatFromInt(value);
-    }
-    if (b >= 251 and b <= 254) {
-        if (i.* >= data.len) return error.InvalidFont;
-        const value = -(@as(i32, b) - 251) * 256 - data[i.*] - 108;
-        i.* += 1;
-        return @floatFromInt(value);
-    }
-    if (b == 28) {
-        if (i.* + 2 > data.len) return error.InvalidFont;
-        const value = std.mem.readInt(i16, data[i.*..][0..2], .big);
-        i.* += 2;
-        return @floatFromInt(value);
-    }
-    if (dict and b == 29) {
-        if (i.* + 4 > data.len) return error.InvalidFont;
-        const value = std.mem.readInt(i32, data[i.*..][0..4], .big);
-        i.* += 4;
-        return @floatFromInt(value);
-    }
-    if (dict and b == 30) {
-        // Packed decimal; only its extent matters here, the value is approximated.
-        var text: [64]u8 = undefined;
-        var length: usize = 0;
-        outer: while (i.* < data.len) {
-            const byte = data[i.*];
-            i.* += 1;
-            for ([_]u8{ byte >> 4, byte & 15 }) |nibble| {
-                const piece: []const u8 = switch (nibble) {
-                    0...9 => &.{'0' + nibble},
-                    0xa => ".",
-                    0xb => "E",
-                    0xc => "E-",
-                    0xe => "-",
-                    0xf => break :outer,
-                    else => "",
-                };
-                if (length + piece.len <= text.len) {
-                    @memcpy(text[length..][0..piece.len], piece);
-                    length += piece.len;
-                }
-            }
-        }
-        return std.fmt.parseFloat(f64, text[0..length]) catch 0;
-    }
-    if (!dict and b == 255) {
-        if (i.* + 4 > data.len) return error.InvalidFont;
-        const value = std.mem.readInt(i32, data[i.*..][0..4], .big);
-        i.* += 4;
-        return @as(f64, @floatFromInt(value)) / 65536;
-    }
-    return error.InvalidFont;
-}
-
-const Cff = struct {
-    data: Bytes,
-    cff2: bool,
-    charstrings: Index,
-    global_subrs: Index,
-    /// Per font DICT: local subroutines and the default variation data index.
-    private_subrs: [64]?Index = @splat(null),
-    vsindex: [64]u16 = @splat(0),
-    fd_count: usize = 1,
-    fd_select: ?usize = null,
-    vstore: ?Bytes = null,
-
-    fn init(table: Bytes, cff2: bool) Error!Cff {
-        var top: Dict = undefined;
-        var global_at: usize = undefined;
-        if (cff2) {
-            const header = try table.u8At(2);
-            const length = try table.u16At(3);
-            top = .{ .data = try table.slice(header, length) };
-            global_at = @as(usize, header) + length;
-        } else {
-            const header = try table.u8At(2);
-            const names = try Index.read(table, header, false);
-            const tops = try Index.read(table, names.end, false);
-            if (tops.count == 0) return error.InvalidFont;
-            top = .{ .data = try tops.get(0) };
-            const strings = try Index.read(table, tops.end, false);
-            global_at = strings.end;
-        }
-        var operands: [4]f64 = undefined;
-        const charstrings_op = top.get(17, &operands) orelse return error.InvalidFont;
-        if (charstrings_op.len == 0) return error.InvalidFont;
-        const charstrings_at = try operandIndex(charstrings_op[0]);
-        var self: Cff = .{
-            .data = table,
-            .cff2 = cff2,
-            .charstrings = try Index.read(table, charstrings_at, cff2),
-            .global_subrs = try Index.read(table, global_at, cff2),
-        };
-        if (top.get(1206, &operands)) |kind| if (kind.len > 0 and kind[0] != 2) return error.Unsupported;
-        if (top.get(24, &operands)) |vstore| if (vstore.len > 0) {
-            // The vstore starts with a length before the ItemVariationStore.
-            self.vstore = try table.from(try operandIndex(vstore[0]) + 2);
-        };
-        if (top.get(1236, &operands)) |fd_array| if (fd_array.len > 0) {
-            const fds = try Index.read(table, try operandIndex(fd_array[0]), cff2);
-            self.fd_count = @min(fds.count, self.private_subrs.len);
-            for (0..self.fd_count) |i| try self.readPrivate(.{ .data = try fds.get(i) }, i);
-            if (top.get(1237, &operands)) |select| if (select.len > 0) {
-                self.fd_select = try operandIndex(select[0]);
-            };
-            return self;
-        };
-        try self.readPrivate(top, 0);
-        return self;
-    }
-
-    fn readPrivate(self: *Cff, dict: Dict, fd: usize) Error!void {
-        var operands: [4]f64 = undefined;
-        const private = dict.get(18, &operands) orelse return;
-        if (private.len < 2) return error.InvalidFont;
-        const size = try operandIndex(private[0]);
-        const at = try operandIndex(private[1]);
-        const private_dict: Dict = .{ .data = try self.data.slice(at, size) };
-        if (private_dict.get(19, &operands)) |subrs| if (subrs.len > 0) {
-            self.private_subrs[fd] = try Index.read(self.data, at + try operandIndex(subrs[0]), self.cff2);
-        };
-        if (private_dict.get(22, &operands)) |vsindex| if (vsindex.len > 0) {
-            self.vsindex[fd] = std.math.cast(u16, try operandIndex(vsindex[0])) orelse return error.InvalidFont;
-        };
-    }
-
-    fn fontDict(self: *const Cff, glyph: u32) Error!usize {
-        const at = self.fd_select orelse return 0;
-        const format = try self.data.u8At(at);
-        switch (format) {
-            0 => return try self.data.u8At(at + 1 + glyph),
-            3, 4 => {
-                const wide = format == 4;
-                const count: usize = if (wide) try self.data.u32At(at + 1) else try self.data.u16At(at + 1);
-                const ranges = at + (if (wide) @as(usize, 5) else 3);
-                const step: usize = if (wide) 6 else 3;
-                var fd: usize = 0;
-                for (0..count) |i| {
-                    const first: u32 = if (wide) try self.data.u32At(ranges + step * i) else try self.data.u16At(ranges + step * i);
-                    if (first > glyph) break;
-                    fd = if (wide) try self.data.u16At(ranges + step * i + 4) else try self.data.u8At(ranges + step * i + 2);
-                }
-                return fd;
-            },
-            else => return error.Unsupported,
-        }
-    }
-
-    fn outline(self: *const Cff, a: std.mem.Allocator, glyph: u32, coords: []const f32, font: *const Font, out: *path.Path) Error!void {
-        const fd = try self.fontDict(glyph);
-        if (fd >= self.fd_count) return error.InvalidFont;
-        var machine: Machine = .{ .cff = self, .a = a, .out = out, .local = self.private_subrs[fd], .coords = coords, .font = font };
-        try machine.setVsindex(self.vsindex[fd]);
-        try machine.run(try self.charstrings.get(glyph), 0);
-        if (machine.open) try out.close(a);
-    }
-
-    /// Region scalars of ItemVariationData `index` at `coords`.
-    fn regionScalars(self: *const Cff, index: u16, coords: []const f32, out: []f32) Error!usize {
-        const store = self.vstore orelse return 0;
-        const regions = try store.from(try store.u32At(2));
-        const data_count = try store.u16At(6);
-        if (index >= data_count) return error.InvalidFont;
-        const data = try store.from(try store.u32At(8 + 4 * @as(usize, index)));
-        const region_count = try data.u16At(4);
-        if (region_count > out.len) return error.Unsupported;
-        const axis_count = try regions.u16At(0);
-        const list_count = try regions.u16At(2);
-        for (0..region_count) |r| {
-            const region = try data.u16At(6 + 2 * r);
-            if (region >= list_count) return error.InvalidFont;
-            var scalar: f32 = 1;
-            for (0..axis_count) |axis_index| {
-                const at = 4 + (@as(usize, region) * axis_count + axis_index) * 6;
-                const start = try regions.f2dot14(at);
-                const peak = try regions.f2dot14(at + 2);
-                const end = try regions.f2dot14(at + 4);
-                const c = if (axis_index < coords.len) coords[axis_index] else 0;
-                if (start > peak or peak > end or (start < 0 and end > 0) or peak == 0) continue;
-                if (c < start or c > end) {
-                    scalar = 0;
-                    break;
-                }
-                if (c == peak) continue;
-                scalar *= if (c < peak) (c - start) / (peak - start) else (end - c) / (end - peak);
-            }
-            out[r] = scalar;
-        }
-        return region_count;
-    }
-};
-
-fn bias(count: u32) i32 {
-    return if (count < 1240) 107 else if (count < 33900) 1131 else 32768;
-}
-
-/// The Type 2 / CFF2 charstring interpreter.
-const Machine = struct {
-    cff: *const Cff,
-    a: std.mem.Allocator,
-    out: *path.Path,
-    local: ?Index,
-    coords: []const f32,
-    font: *const Font,
-    stack: [513]f64 = undefined,
-    count: usize = 0,
-    x: f64 = 0,
-    y: f64 = 0,
-    stems: usize = 0,
-    width_parsed: bool = false,
-    open: bool = false,
-    done: bool = false,
-    scalars: [64]f32 = undefined,
-    regions: usize = 0,
-
-    fn setVsindex(self: *Machine, index: u16) Error!void {
-        if (!self.cff.cff2 or self.cff.vstore == null) return;
-        self.regions = try self.cff.regionScalars(index, self.coords, &self.scalars);
-    }
-
-    fn push(self: *Machine, value: f64) Error!void {
-        if (self.count == self.stack.len) return error.InvalidFont;
-        self.stack[self.count] = value;
-        self.count += 1;
-    }
-
-    /// CFF1 charstrings may begin with an advance width before the first operator.
-    fn width(self: *Machine, expected_even: bool) void {
-        if (self.width_parsed or self.cff.cff2) return;
-        self.width_parsed = true;
-        if ((self.count % 2 == 1) == expected_even and self.count > 0) {
-            std.mem.copyForwards(f64, self.stack[0 .. self.count - 1], self.stack[1..self.count]);
-            self.count -= 1;
-        }
-    }
-
-    fn point(self: *const Machine) path.Point {
-        return .{ .x = @floatCast(self.x), .y = @floatCast(self.y) };
-    }
-
-    fn moveTo(self: *Machine, dx: f64, dy: f64) Error!void {
-        if (self.open) try self.out.close(self.a);
-        self.x += dx;
-        self.y += dy;
-        try self.out.moveTo(self.a, self.point());
-        self.open = true;
-    }
-    fn lineTo(self: *Machine, dx: f64, dy: f64) Error!void {
-        self.x += dx;
-        self.y += dy;
-        try self.out.lineTo(self.a, self.point());
-    }
-    fn curveTo(self: *Machine, dx1: f64, dy1: f64, dx2: f64, dy2: f64, dx3: f64, dy3: f64) Error!void {
-        const c1: path.Point = .{ .x = @floatCast(self.x + dx1), .y = @floatCast(self.y + dy1) };
-        const c2: path.Point = .{ .x = @floatCast(self.x + dx1 + dx2), .y = @floatCast(self.y + dy1 + dy2) };
-        self.x += dx1 + dx2 + dx3;
-        self.y += dy1 + dy2 + dy3;
-        try self.out.cubicTo(self.a, c1, c2, self.point());
-    }
-
-    fn run(self: *Machine, code: []const u8, depth: u32) Error!void {
-        if (depth > 10) return error.InvalidFont;
-        var i: usize = 0;
-        while (i < code.len and !self.done) {
-            const b = code[i];
-            if (b >= 32 or b == 28 or b == 255) {
-                try self.push(try number(code, &i, false));
-                continue;
-            }
-            i += 1;
-            const s = self.stack[0..self.count];
-            switch (b) {
-                1, 3, 18, 23 => { // hstem, vstem, hstemhm, vstemhm
-                    self.width(true);
-                    self.stems += self.count / 2;
-                    self.count = 0;
-                },
-                19, 20 => { // hintmask, cntrmask: implicit vstems, then mask bytes
-                    self.width(true);
-                    self.stems += self.count / 2;
-                    self.count = 0;
-                    i += (self.stems + 7) / 8;
-                },
-                21 => { // rmoveto
-                    self.width(true);
-                    if (self.count < 2) return error.InvalidFont;
-                    try self.moveTo(self.stack[self.count - 2], self.stack[self.count - 1]);
-                    self.count = 0;
-                },
-                22, 4 => { // hmoveto, vmoveto
-                    self.width(false);
-                    if (self.count < 1) return error.InvalidFont;
-                    const d = self.stack[self.count - 1];
-                    if (b == 22) try self.moveTo(d, 0) else try self.moveTo(0, d);
-                    self.count = 0;
-                },
-                5 => { // rlineto
-                    var k: usize = 0;
-                    while (k + 2 <= s.len) : (k += 2) try self.lineTo(s[k], s[k + 1]);
-                    self.count = 0;
-                },
-                6, 7 => { // hlineto, vlineto: alternating
-                    var horizontal = b == 6;
-                    for (s) |d| {
-                        if (horizontal) try self.lineTo(d, 0) else try self.lineTo(0, d);
-                        horizontal = !horizontal;
-                    }
-                    self.count = 0;
-                },
-                8 => { // rrcurveto
-                    var k: usize = 0;
-                    while (k + 6 <= s.len) : (k += 6) try self.curveTo(s[k], s[k + 1], s[k + 2], s[k + 3], s[k + 4], s[k + 5]);
-                    self.count = 0;
-                },
-                24 => { // rcurveline
-                    var k: usize = 0;
-                    while (k + 8 <= s.len) : (k += 6) try self.curveTo(s[k], s[k + 1], s[k + 2], s[k + 3], s[k + 4], s[k + 5]);
-                    if (k + 2 <= s.len) try self.lineTo(s[k], s[k + 1]);
-                    self.count = 0;
-                },
-                25 => { // rlinecurve
-                    var k: usize = 0;
-                    while (k + 8 <= s.len) : (k += 2) try self.lineTo(s[k], s[k + 1]);
-                    if (k + 6 <= s.len) try self.curveTo(s[k], s[k + 1], s[k + 2], s[k + 3], s[k + 4], s[k + 5]);
-                    self.count = 0;
-                },
-                26 => { // vvcurveto
-                    var k: usize = 0;
-                    var dx1: f64 = 0;
-                    if (s.len % 4 == 1) {
-                        dx1 = s[0];
-                        k = 1;
-                    }
-                    while (k + 4 <= s.len) : (k += 4) {
-                        try self.curveTo(dx1, s[k], s[k + 1], s[k + 2], 0, s[k + 3]);
-                        dx1 = 0;
-                    }
-                    self.count = 0;
-                },
-                27 => { // hhcurveto
-                    var k: usize = 0;
-                    var dy1: f64 = 0;
-                    if (s.len % 4 == 1) {
-                        dy1 = s[0];
-                        k = 1;
-                    }
-                    while (k + 4 <= s.len) : (k += 4) {
-                        try self.curveTo(s[k], dy1, s[k + 1], s[k + 2], s[k + 3], 0);
-                        dy1 = 0;
-                    }
-                    self.count = 0;
-                },
-                30, 31 => { // vhcurveto, hvcurveto: alternating tangents
-                    var k: usize = 0;
-                    var horizontal = b == 31;
-                    while (k + 4 <= s.len) : (k += 4) {
-                        const last = k + 5 == s.len;
-                        const extra = if (last) s[k + 4] else 0;
-                        if (horizontal) try self.curveTo(s[k], 0, s[k + 1], s[k + 2], extra, s[k + 3]) else try self.curveTo(0, s[k], s[k + 1], s[k + 2], s[k + 3], extra);
-                        horizontal = !horizontal;
-                    }
-                    self.count = 0;
-                },
-                10, 29 => { // callsubr, callgsubr
-                    if (self.count == 0) return error.InvalidFont;
-                    self.count -= 1;
-                    const subrs = if (b == 10) self.local orelse return error.InvalidFont else self.cff.global_subrs;
-                    const index = @as(i64, try operandInt(self.stack[self.count])) + bias(subrs.count);
-                    if (index < 0) return error.InvalidFont;
-                    try self.run(try subrs.get(@intCast(index)), depth + 1);
-                },
-                11 => return, // return
-                14 => { // endchar
-                    self.width(true);
-                    if (self.count >= 4) return error.Unsupported; // seac accented characters
-                    self.done = true;
-                    self.count = 0;
-                },
-                15 => { // vsindex (CFF2)
-                    if (self.count < 1) return error.InvalidFont;
-                    try self.setVsindex(std.math.cast(u16, try operandIndex(self.stack[self.count - 1])) orelse return error.InvalidFont);
-                    self.count = 0;
-                },
-                16 => { // blend (CFF2): n defaults, each followed by its region deltas
-                    if (self.count < 1) return error.InvalidFont;
-                    const n = try operandIndex(self.stack[self.count - 1]);
-                    self.count -= 1;
-                    const k = self.regions;
-                    if (n * (k + 1) > self.count) return error.InvalidFont;
-                    const base = self.count - n * (k + 1);
-                    for (0..n) |v| {
-                        var value = self.stack[base + v];
-                        for (0..k) |r| value += self.stack[base + n + v * k + r] * self.scalars[r];
-                        self.stack[base + v] = value;
-                    }
-                    self.count = base + n;
-                },
-                12 => {
-                    if (i >= code.len) return error.InvalidFont;
-                    const op = code[i];
-                    i += 1;
-                    switch (op) {
-                        35 => { // flex
-                            if (s.len < 12) return error.InvalidFont;
-                            try self.curveTo(s[0], s[1], s[2], s[3], s[4], s[5]);
-                            try self.curveTo(s[6], s[7], s[8], s[9], s[10], s[11]);
-                        },
-                        34 => { // hflex
-                            if (s.len < 7) return error.InvalidFont;
-                            const y0 = self.y;
-                            try self.curveTo(s[0], 0, s[1], s[2], s[3], 0);
-                            try self.curveTo(s[4], 0, s[5], y0 - self.y, s[6], 0);
-                        },
-                        36 => { // hflex1
-                            if (s.len < 9) return error.InvalidFont;
-                            const y0 = self.y;
-                            try self.curveTo(s[0], s[1], s[2], s[3], s[4], 0);
-                            try self.curveTo(s[5], 0, s[6], s[7], s[8], y0 - (self.y + s[7]));
-                        },
-                        37 => { // flex1
-                            if (s.len < 11) return error.InvalidFont;
-                            var dx: f64 = 0;
-                            var dy: f64 = 0;
-                            for (0..5) |k| {
-                                dx += s[2 * k];
-                                dy += s[2 * k + 1];
-                            }
-                            const x0 = self.x;
-                            const y0 = self.y;
-                            try self.curveTo(s[0], s[1], s[2], s[3], s[4], s[5]);
-                            const last_x = if (@abs(dx) > @abs(dy)) s[10] else x0 - (self.x + s[6] + s[8]);
-                            const last_y = if (@abs(dx) > @abs(dy)) y0 - (self.y + s[7] + s[9]) else s[10];
-                            try self.curveTo(s[6], s[7], s[8], s[9], last_x, last_y);
-                        },
-                        else => return error.Unsupported,
-                    }
-                    self.count = 0;
-                },
-                else => return error.InvalidFont,
-            }
-        }
-    }
-};
-
 test "TrueType quadratic contours imply on-curve midpoints and close" {
     const a = std.testing.allocator;
     var out: path.Path = .{};
@@ -1437,28 +888,6 @@ test "tuple scalars follow the OpenType variation algorithm" {
     try std.testing.expectEqual(@as(f32, 0), Font.tupleScalar(&.{0.8}, &.{0.5}, null));
     try std.testing.expectEqual(@as(f32, 1), Font.tupleScalar(&.{ 0.25, 1 }, &.{ 0, 1 }, null));
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), Font.tupleScalar(&.{0.75}, &.{0.5}, .{ &.{0}, &.{1} }), 1e-6);
-}
-
-test "CFF numbers decode every operand encoding" {
-    var i: usize = 0;
-    try std.testing.expectEqual(@as(f64, 0), try number(&.{139}, &i, false));
-    i = 0;
-    try std.testing.expectEqual(@as(f64, 108), try number(&.{ 247, 0 }, &i, false));
-    i = 0;
-    try std.testing.expectEqual(@as(f64, -1131), try number(&.{ 254, 255 }, &i, false));
-    i = 0;
-    try std.testing.expectEqual(@as(f64, -2), try number(&.{ 28, 0xff, 0xfe }, &i, false));
-    i = 0;
-    try std.testing.expectEqual(@as(f64, 1.5), try number(&.{ 255, 0, 1, 0x80, 0 }, &i, false));
-    i = 0;
-    try std.testing.expectApproxEqAbs(@as(f64, -2.25), try number(&.{ 30, 0xe2, 0xa2, 0x5f }, &i, true), 1e-9);
-}
-
-test "CFF offset and index operands reject values that are not small integers" {
-    try std.testing.expectEqual(@as(usize, 42), try operandIndex(42));
-    for ([_]f64{ -1, std.math.nan(f64), std.math.inf(f64), 1e12 }) |value| try std.testing.expectError(error.InvalidFont, operandIndex(value));
-    try std.testing.expectEqual(@as(i32, -107), try operandInt(-107));
-    try std.testing.expectError(error.InvalidFont, operandInt(std.math.nan(f64)));
 }
 
 test "malformed fvar axis ranges are widened instead of breaking clamping" {

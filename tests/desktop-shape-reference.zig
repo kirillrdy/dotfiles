@@ -24,8 +24,6 @@ const cases = [_]Case{
     .{ .family = "Adwaita Sans", .text = "(a) [b] {c}", .direction = .rtl },
     .{ .family = "Adwaita Mono", .text = "fn main() { return 0; } // => <= >= ===" },
     .{ .family = "Adwaita Mono", .text = "Kerning AV Te", .weight = 700, .size = 30 },
-    .{ .family = "DejaVu Sans", .text = "نافذة جديدة", .direction = .rtl },
-    .{ .family = "DejaVu Sans", .text = "لا إله (مثال) ١٢٣", .direction = .rtl },
     .{ .family = "DejaVu Sans", .text = "שלום עולם", .direction = .rtl },
     .{ .family = "DejaVu Sans", .text = "Vật lý, Tiếng Việt, ǅ, ﬁ office AVA" },
     .{ .family = "DejaVu Sans", .text = "a\u{0301}\u{0323} o\u{0308}\u{0304} q\u{0307}" },

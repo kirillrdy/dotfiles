@@ -2,7 +2,7 @@
 //! (following Inherits=) on the XCURSOR_PATH, and decodes the image whose
 //! nominal size is closest to the one asked for.
 const std = @import("std");
-const linux = std.os.linux;
+const paths = @import("desktop-paths.zig");
 
 pub const Image = struct {
     width: u32,
@@ -97,8 +97,8 @@ fn loadDepth(allocator: std.mem.Allocator, path: []const u8, theme: []const u8, 
     var dirs = std.mem.tokenizeScalar(u8, path, ':');
     while (dirs.next()) |dir| {
         var file_buffer: [std.fs.max_path_bytes]u8 = undefined;
-        const file = std.fmt.bufPrintSentinel(&file_buffer, "{s}/{s}/cursors/{s}", .{ dir, theme, name }, 0) catch continue;
-        const bytes = readFile(allocator, file) orelse continue;
+        const file = std.fmt.bufPrint(&file_buffer, "{s}/{s}/cursors/{s}", .{ dir, theme, name }) catch continue;
+        const bytes = paths.readFile(allocator, file, max_file) catch continue;
         defer allocator.free(bytes);
         if (decode(allocator, bytes, size)) |image| return image else |_| {}
     }
@@ -106,8 +106,8 @@ fn loadDepth(allocator: std.mem.Allocator, path: []const u8, theme: []const u8, 
     dirs = std.mem.tokenizeScalar(u8, path, ':');
     while (dirs.next()) |dir| {
         var file_buffer: [std.fs.max_path_bytes]u8 = undefined;
-        const file = std.fmt.bufPrintSentinel(&file_buffer, "{s}/{s}/index.theme", .{ dir, theme }, 0) catch continue;
-        const bytes = readFile(allocator, file) orelse continue;
+        const file = std.fmt.bufPrint(&file_buffer, "{s}/{s}/index.theme", .{ dir, theme }) catch continue;
+        const bytes = paths.readFile(allocator, file, max_file) catch continue;
         defer allocator.free(bytes);
         var lines = std.mem.tokenizeAny(u8, bytes, "\r\n");
         while (lines.next()) |line| {
@@ -123,35 +123,6 @@ fn loadDepth(allocator: std.mem.Allocator, path: []const u8, theme: []const u8, 
         break;
     }
     return null;
-}
-
-fn readFile(allocator: std.mem.Allocator, path: [*:0]const u8) ?[]u8 {
-    const fd_rc = linux.open(path, .{ .CLOEXEC = true }, 0);
-    if (linux.errno(fd_rc) != .SUCCESS) return null;
-    const fd: linux.fd_t = @intCast(fd_rc);
-    defer _ = linux.close(fd);
-    var list: std.ArrayList(u8) = .empty;
-    var chunk: [16384]u8 = undefined;
-    while (true) {
-        const count = linux.read(fd, &chunk, chunk.len);
-        if (linux.errno(count) != .SUCCESS) {
-            list.deinit(allocator);
-            return null;
-        }
-        if (count == 0) break;
-        list.appendSlice(allocator, chunk[0..@intCast(count)]) catch {
-            list.deinit(allocator);
-            return null;
-        };
-        if (list.items.len > max_file) {
-            list.deinit(allocator);
-            return null;
-        }
-    }
-    return list.toOwnedSlice(allocator) catch {
-        list.deinit(allocator);
-        return null;
-    };
 }
 
 fn testFile(allocator: std.mem.Allocator, sizes: []const u32) ![]u8 {

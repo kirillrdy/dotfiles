@@ -1,11 +1,11 @@
-//! OpenType text shaping in Zig, following HarfBuzz's OpenType shaper: the
-//! default shaper for Latin, Greek, Cyrillic, Hebrew, CJK and other scripts
-//! without reordering, and the Arabic shaper for joining scripts (Arabic,
-//! Syriac, N'Ko, Mongolian, ...). Characters map through cmap with
-//! normalization fallbacks, GSUB substitutes, hmtx/HVAR and GPOS position,
-//! with GDEF classes, variable-font feature variations and MVAR metrics.
-//! Indic, Khmer, Myanmar and Universal Shaping Engine reordering is not
-//! implemented: those scripts shape with the default shaper.
+//! OpenType text shaping in Zig, following HarfBuzz's default OpenType shaper
+//! for Latin, Greek, Cyrillic, Hebrew, CJK and other scripts without
+//! reordering or joining. Characters map through cmap with normalization
+//! fallbacks, GSUB substitutes, hmtx/HVAR and GPOS position, with GDEF
+//! classes, variable-font feature variations and MVAR metrics. Joining
+//! scripts (Arabic, Syriac, ...) get no positional forms, and Indic, Khmer,
+//! Myanmar and Universal Shaping Engine reordering is not implemented: those
+//! scripts shape with the default shaper.
 const std = @import("std");
 const opentype = @import("desktop-opentype.zig");
 const unicode = @import("desktop-unicode.zig");
@@ -466,25 +466,18 @@ const Layout = struct {
 
 const global_mask: u32 = 1;
 const rtlm_mask: u32 = 1 << 8;
-/// Arabic positional forms, in the order HarfBuzz applies them.
-const arabic_features = [_]*const [4]u8{ "isol", "fina", "fin2", "fin3", "medi", "med2", "init" };
 
-fn arabicMask(index: usize) u32 {
-    return @as(u32, 2) << @intCast(index);
-}
-
-const LookupRef = struct { index: u16, mask: u32, stage: u8, auto_zwj: bool };
+const LookupRef = struct { index: u16, mask: u32, stage: u8 };
 
 const Plan = struct {
     script: u32,
     direction: Direction,
     coords: [opentype.max_axes]f32 = undefined,
     coord_count: usize = 0,
-    arabic: bool = false,
     gsub: []LookupRef = &.{},
     gpos: []LookupRef = &.{},
 
-    const Spec = struct { tag: u32, mask: u32 = global_mask, stage: u8, manual_zwj: bool = false };
+    const Spec = struct { tag: u32, mask: u32 = global_mask, stage: u8 };
 
     fn create(face: *Face, script: u32, direction: Direction, coords: []const f32) !*Plan {
         const a = face.allocator;
@@ -493,7 +486,6 @@ const Plan = struct {
         self.* = .{ .script = script, .direction = direction, .coord_count = @min(coords.len, opentype.max_axes) };
         @memcpy(self.coords[0..self.coord_count], coords[0..self.coord_count]);
         const tags = scriptTags(script);
-        self.arabic = isArabicShaped(script);
 
         var specs: std.ArrayList(Spec) = .empty;
         defer specs.deinit(a);
@@ -513,22 +505,6 @@ const Plan = struct {
         } else {
             try add(&specs, a, .{ .tag = tag("rtla"), .stage = stage });
             try add(&specs, a, .{ .tag = tag("rtlm"), .mask = rtlm_mask, .stage = stage });
-        }
-        if (self.arabic) {
-            try add(&specs, a, .{ .tag = tag("stch"), .stage = stage });
-            stage += 1;
-            try add(&specs, a, .{ .tag = tag("ccmp"), .stage = stage, .manual_zwj = true });
-            try add(&specs, a, .{ .tag = tag("locl"), .stage = stage, .manual_zwj = true });
-            stage += 1;
-            for (arabic_features, 0..) |name, i| {
-                try add(&specs, a, .{ .tag = tag(name), .mask = arabicMask(i), .stage = stage, .manual_zwj = true });
-                stage += 1;
-            }
-            try add(&specs, a, .{ .tag = tag("rlig"), .stage = stage, .manual_zwj = true });
-            stage += 1;
-            try add(&specs, a, .{ .tag = tag("calt"), .stage = stage, .manual_zwj = true });
-            stage += 1;
-            for ([_]*const [4]u8{ "rclt", "liga", "clig", "mset" }) |name| try add(&specs, a, .{ .tag = tag(name), .stage = stage, .manual_zwj = true });
         }
         for ([_]*const [4]u8{ "abvm", "blwm", "ccmp", "locl", "mark", "mkmk", "rlig", "calt", "clig", "curs", "dist", "kern", "liga", "rclt" }) |name| {
             try add(&specs, a, .{ .tag = tag(name), .stage = stage });
@@ -578,7 +554,6 @@ const Plan = struct {
                 const last = &merged.items[merged.items.len - 1];
                 if (last.stage == item.stage and last.index == item.index) {
                     last.mask |= item.mask;
-                    last.auto_zwj = last.auto_zwj and item.auto_zwj;
                     continue;
                 }
             }
@@ -592,7 +567,7 @@ const Plan = struct {
         const count = table.u16At(2) catch return;
         for (0..count) |k| {
             const lookup = table.u16At(4 + 2 * k) catch return;
-            try refs.append(a, .{ .index = lookup, .mask = spec.mask, .stage = spec.stage, .auto_zwj = !spec.manual_zwj });
+            try refs.append(a, .{ .index = lookup, .mask = spec.mask, .stage = spec.stage });
         }
     }
 };
@@ -634,12 +609,6 @@ fn scriptTags(script: u32) [4]u32 {
     return out;
 }
 
-fn isArabicShaped(script: u32) bool {
-    return switch (script) {
-        iso("Arab"), iso("Syrc"), iso("Mong"), iso("Nkoo"), iso("Phag"), iso("Mand"), iso("Mani"), iso("Phlp"), iso("Adlm"), iso("Rohg"), iso("Sogd"), iso("Chrs") => true,
-        else => false,
-    };
-}
 
 fn isRtlScript(script: u32) bool {
     return switch (script) {
@@ -708,7 +677,6 @@ const Shaper = struct {
     layout: Layout = undefined,
     props: u32 = 0,
     mask: u32 = global_mask,
-    auto_zwj: bool = true,
     nesting: u8 = 0,
     /// The glyph count multiple substitutions may grow the buffer to.
     max_len: usize = 0,
@@ -749,8 +717,7 @@ const Shaper = struct {
     fn skippable(self: *const Shaper, item: Info, context: bool) bool {
         if (!self.checkProps(item, self.props)) return true;
         const ignore_zwnj = self.gpos or context;
-        const ignore_zwj = self.gpos or self.auto_zwj;
-        return item.ignored() and (ignore_zwnj or !item.zwnj) and (ignore_zwj or !item.zwj);
+        return item.ignored() and (ignore_zwnj or !item.zwnj);
     }
 
     fn next(self: *Shaper, from: usize, context: bool) ?usize {
@@ -822,7 +789,6 @@ const Shaper = struct {
         for (refs) |ref| {
             const lookup = layout.lookup(ref.index) orelse continue;
             self.mask = ref.mask;
-            self.auto_zwj = ref.auto_zwj;
             self.applyLookup(lookup);
         }
     }
@@ -1584,79 +1550,6 @@ const Shaper = struct {
         }
     }
 
-    /// Positional forms for joining scripts, from HarfBuzz's Arabic state machine.
-    fn joinArabic(self: *Shaper, text: []const u8, start: usize, end: usize) void {
-        const Action = enum(u8) { isol, fina, fin2, fin3, medi, med2, init, none };
-        const Entry = struct { prev: Action, curr: Action, next: u8 };
-        const n = Action.none;
-        const table = [7][6]Entry{
-            .{ .{ .prev = n, .curr = n, .next = 0 }, .{ .prev = n, .curr = .isol, .next = 2 }, .{ .prev = n, .curr = .isol, .next = 1 }, .{ .prev = n, .curr = .isol, .next = 2 }, .{ .prev = n, .curr = .isol, .next = 1 }, .{ .prev = n, .curr = .isol, .next = 6 } },
-            .{ .{ .prev = n, .curr = n, .next = 0 }, .{ .prev = n, .curr = .isol, .next = 2 }, .{ .prev = n, .curr = .isol, .next = 1 }, .{ .prev = n, .curr = .isol, .next = 2 }, .{ .prev = n, .curr = .fin2, .next = 5 }, .{ .prev = n, .curr = .isol, .next = 6 } },
-            .{ .{ .prev = n, .curr = n, .next = 0 }, .{ .prev = n, .curr = .isol, .next = 2 }, .{ .prev = .init, .curr = .fina, .next = 1 }, .{ .prev = .init, .curr = .fina, .next = 3 }, .{ .prev = .init, .curr = .fina, .next = 4 }, .{ .prev = .init, .curr = .fina, .next = 6 } },
-            .{ .{ .prev = n, .curr = n, .next = 0 }, .{ .prev = n, .curr = .isol, .next = 2 }, .{ .prev = .medi, .curr = .fina, .next = 1 }, .{ .prev = .medi, .curr = .fina, .next = 3 }, .{ .prev = .medi, .curr = .fina, .next = 4 }, .{ .prev = .medi, .curr = .fina, .next = 6 } },
-            .{ .{ .prev = n, .curr = n, .next = 0 }, .{ .prev = n, .curr = .isol, .next = 2 }, .{ .prev = .med2, .curr = .isol, .next = 1 }, .{ .prev = .med2, .curr = .isol, .next = 2 }, .{ .prev = .med2, .curr = .fin2, .next = 5 }, .{ .prev = .med2, .curr = .isol, .next = 6 } },
-            .{ .{ .prev = n, .curr = n, .next = 0 }, .{ .prev = n, .curr = .isol, .next = 2 }, .{ .prev = .isol, .curr = .isol, .next = 1 }, .{ .prev = .isol, .curr = .isol, .next = 2 }, .{ .prev = .isol, .curr = .fin2, .next = 5 }, .{ .prev = .isol, .curr = .isol, .next = 6 } },
-            .{ .{ .prev = n, .curr = n, .next = 0 }, .{ .prev = n, .curr = .isol, .next = 2 }, .{ .prev = n, .curr = .isol, .next = 1 }, .{ .prev = n, .curr = .isol, .next = 2 }, .{ .prev = n, .curr = .fin3, .next = 5 }, .{ .prev = n, .curr = .isol, .next = 6 } },
-        };
-        const column = struct {
-            /// Joining type as a table column, or null for transparent characters.
-            fn f(cp: u21) ?usize {
-                return switch (unicode.joining(cp)) {
-                    .non_joining => 0,
-                    .left => 1,
-                    .right => 2,
-                    .dual, .causing => 3,
-                    .alaph => 4,
-                    .dalath_rish => 5,
-                    .transparent => null,
-                };
-            }
-        }.f;
-        var state: u8 = 0;
-        // Context before the run, nearest first.
-        var at = start;
-        var seen: usize = 0;
-        while (at > 0 and seen < 5) {
-            var s = at - 1;
-            while (s > 0 and (text[s] & 0xc0) == 0x80) s -= 1;
-            const cp = std.unicode.utf8Decode(text[s..at]) catch break;
-            at = s;
-            seen += 1;
-            const col = column(cp) orelse continue;
-            state = table[state][col].next;
-            break;
-        }
-        const items = self.buffer.items;
-        var actions = self.a.alloc(Action, items.len) catch return;
-        defer self.a.free(actions);
-        @memset(actions, .none);
-        var previous: ?usize = null;
-        for (items, 0..) |item, i| {
-            const col = column(item.cp) orelse continue;
-            const entry = table[state][col];
-            if (entry.prev != .none) if (previous) |p| {
-                actions[p] = entry.prev;
-            };
-            actions[i] = entry.curr;
-            previous = i;
-            state = entry.next;
-        }
-        // Context after the run.
-        var view = std.unicode.Utf8View.initUnchecked(text[end..]).iterator();
-        seen = 0;
-        while (view.nextCodepoint()) |cp| : (seen += 1) {
-            if (seen >= 5) break;
-            const col = column(cp) orelse continue;
-            const entry = table[state][col];
-            if (entry.prev != .none) if (previous) |p| {
-                actions[p] = entry.prev;
-            };
-            break;
-        }
-        for (items, actions) |*item, action| {
-            if (action != .none) item.mask |= arabicMask(@backingInt(action));
-        }
-    }
 };
 
 /// An input, backtrack or lookahead sequence of a contextual rule.
@@ -1683,7 +1576,7 @@ fn isExtendedPictographic(cp: u21) bool {
 
 /// Shapes `text[start..end]` in `direction` at `size` pixels per em with the
 /// normalized variation coordinates `coords`. Glyphs come back in visual
-/// order. The surrounding text is context for joining scripts.
+/// order.
 pub fn shape(a: std.mem.Allocator, face: *Face, coords: []const f32, size: f64, text: []const u8, start: usize, end: usize, direction: Direction) ![]Glyph {
     if (!std.math.isFinite(size) or size <= 0 or size > 16384 or end > text.len) return error.InvalidText;
     if (start >= end) return a.alloc(Glyph, 0);
@@ -1739,7 +1632,6 @@ pub fn shape(a: std.mem.Allocator, face: *Face, coords: []const f32, size: f64, 
         if (s.hasGlyph(mirrored)) item.cp = mirrored else item.mask |= rtlm_mask;
     };
     const plan = try face.planFor(resolved_script, direction, coords);
-    if (plan.arabic) s.joinArabic(text, start, end);
 
     // Glyphs and their GDEF classes, synthesized from Unicode without them.
     const space_glyph = s.nominal(' ');
@@ -1851,10 +1743,6 @@ test "Unicode properties used for shaping" {
     try std.testing.expectEqual(iso("Arab"), unicode.script(0x0646));
     try std.testing.expectEqual(iso("Latn"), unicode.script('a'));
     try std.testing.expectEqual(iso("Zyyy"), unicode.script(' '));
-    try std.testing.expectEqual(unicode.Joining.dual, unicode.joining(0x0646));
-    try std.testing.expectEqual(unicode.Joining.right, unicode.joining(0x0627));
-    try std.testing.expectEqual(unicode.Joining.transparent, unicode.joining(0x064E));
-    try std.testing.expectEqual(unicode.Joining.non_joining, unicode.joining('a'));
     try std.testing.expectEqual(@as(?u21, ')'), unicode.mirror('('));
     try std.testing.expect(unicode.isDefaultIgnorable(0x200D));
     try std.testing.expect(!unicode.isDefaultIgnorable('a'));
