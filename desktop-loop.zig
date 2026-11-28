@@ -416,7 +416,7 @@ pub fn background(io: std.Io, context: anytype, comptime work: anytype, comptime
         result: Result = undefined,
         fn run(job: *@This()) void {
             job.result = work(job.context);
-            _ = idle(job.io, job, complete);
+            _ = timeout(job.io, 0, job, complete);
         }
         fn complete(job: *@This()) bool {
             defer allocator.destroy(job);
