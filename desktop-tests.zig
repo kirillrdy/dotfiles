@@ -184,6 +184,10 @@ test {
     _ = @import("desktop-portal-options.zig");
     _ = @import("desktop-audio.zig");
     _ = @import("desktop-audio-pod.zig");
+    _ = @import("desktop-audio-state.zig");
+    _ = @import("desktop-audio-cards.zig");
+    _ = @import("desktop-audio-session.zig");
+    _ = @import("desktop-spa-plugin.zig");
     _ = @import("desktop-battery.zig");
     _ = @import("desktop-battery-monitor.zig");
     _ = @import("desktop-backlight.zig");

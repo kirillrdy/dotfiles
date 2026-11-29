@@ -123,6 +123,8 @@ lib.mkIf enableLightDesktop {
     ${shell} power restore
   '';
   services.upower.enable = lib.mkForce false;
+  # desktop-audio-session (below) is the PipeWire session manager.
+  services.pipewire.wireplumber.enable = false;
   services.dbus.packages = [ desktopZig ];
   systemd.services.desktop-battery = {
     description = "Native battery monitoring and critical power protection";
@@ -212,6 +214,30 @@ lib.mkIf enableLightDesktop {
         RestrictAddressFamilies = [ "AF_UNIX" ];
         LimitCORE = 0;
         Environment = "WAYLAND_DISPLAY=wayland-0";
+      };
+    };
+    # Replaces WirePlumber: opens the sound cards, owns the default devices
+    # and links streams. pipewire-pulse wants it under this alias.
+    desktop-audio-session = {
+      description = "Desktop audio session manager";
+      after = [ "pipewire.service" ];
+      bindsTo = [ "pipewire.service" ];
+      wantedBy = [ "pipewire.service" ];
+      aliases = [ "pipewire-session-manager.service" ];
+      # The sound cards are opened with the daemon's own ALSA plugin.
+      environment.SPA_PLUGIN_DIR = "${config.services.pipewire.package}/lib/spa-0.2";
+      serviceConfig = {
+        ExecStart = "${shell} audio-session";
+        Restart = "on-failure";
+        Slice = "session.slice";
+        NoNewPrivileges = true;
+        LockPersonality = true;
+        MemoryDenyWriteExecute = true;
+        SystemCallArchitectures = "native";
+        RestrictAddressFamilies = [
+          "AF_UNIX"
+          "AF_NETLINK"
+        ];
       };
     };
 

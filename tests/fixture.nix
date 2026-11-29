@@ -31,16 +31,6 @@ let
     import subprocess as sp
     import time
 
-    WP_CONFIG = """
-    wireplumber.profiles = { main = {
-      monitor.alsa = disabled
-      monitor.alsa-midi = disabled
-      monitor.bluez = disabled
-      monitor.v4l2 = disabled
-      monitor.libcamera = disabled
-      support.logind = disabled
-    } }
-    """
     PW_CONFIG = """
     context.properties = { core.daemon = true core.name = pipewire-0 support.dbus = false
       default.clock.rate = 48000 default.clock.quantum = 256 }
@@ -72,14 +62,11 @@ let
     class AudioServer:
         @staticmethod
         def configure(root, config_home):
-            fragment = config_home / "wireplumber/wireplumber.conf.d"
-            fragment.mkdir(parents=True, exist_ok=True)
-            (fragment / "90-fixture.conf").write_text(WP_CONFIG)
             (root / "pipewire.conf").write_text(PW_CONFIG)
 
         def __init__(self, root, env):
             self.root, self.env = root, env
-            self.pipewire = self.wireplumber = self.pulse = None
+            self.pipewire = self.session = self.pulse = None
             self.suspended = False
             self.cached = {"volume": 50, "muted": True, "mic_muted": False}
             self.configure(root, Path(env["XDG_CONFIG_HOME"]))
@@ -103,7 +90,7 @@ let
                 assert self.pipewire.poll() is None, (self.root / "audio-pipewire.log").read_text()
                 assert time.monotonic() < deadline, "private PipeWire socket"
                 time.sleep(.02)
-            self.wireplumber = self.launch(["wireplumber"], "audio-wireplumber.log")
+            self.session = self.launch(["${desktop}/bin/desktop-zig", "audio-session"], "audio-session.log")
             while True:
                 try:
                     sink = self.command("get-volume", "@DEFAULT_AUDIO_SINK@").stdout
@@ -112,7 +99,7 @@ let
                         raise ValueError("default audio nodes are not ready")
                     break
                 except (sp.CalledProcessError, sp.TimeoutExpired, ValueError):
-                    assert self.wireplumber.poll() is None, (self.root / "audio-wireplumber.log").read_text()
+                    assert self.session.poll() is None, (self.root / "audio-session.log").read_text()
                     assert time.monotonic() < deadline, "private audio defaults"
                     time.sleep(.05)
 
@@ -142,14 +129,14 @@ let
 
         def stop(self):
             self.resume()
-            for process in (self.pulse, self.wireplumber, self.pipewire):
+            for process in (self.pulse, self.session, self.pipewire):
                 if process and process.poll() is None:
                     process.terminate()
                     try: process.wait(timeout=5)
                     except sp.TimeoutExpired:
                         process.kill()
                         process.wait()
-            self.wireplumber = self.pipewire = None
+            self.session = self.pipewire = None
     PY
     cat > "$out/backlight_mock.py" <<'PY'
     import os

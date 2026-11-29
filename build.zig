@@ -169,6 +169,9 @@ pub fn build(b: *std.Build) void {
         \\
     , &.{"libpipewire-0.3"}));
 
+    // SPA's plugin, log, loop and device interfaces, for the in-process plugin host.
+    test_module.addImport("spa-reference", bindings(b, target, optimize, "#include <spa/support/plugin.h>\n#include <spa/support/log.h>\n#include <spa/support/loop.h>\n#include <spa/monitor/device.h>\n#include <spa/monitor/event.h>\n#include <spa/utils/type.h>\n#include <spa/param/param.h>\n", &.{"libspa-0.2"}));
+
     const fixtures_module = b.createModule(.{ .root_source_file = b.path("tests/desktop-fixtures.zig"), .target = target, .optimize = optimize });
     fixtures_module.addImport("desktop", desktop);
     // The video consumer fixture uses libpipewire as an independent implementation.

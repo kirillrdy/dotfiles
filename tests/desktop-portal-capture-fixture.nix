@@ -38,7 +38,7 @@ import ./fixture.nix { inherit pkgs; } {
       gi.require_version("Gio", "2.0")
       gi.require_version("GdkPixbuf", "2.0")
       from gi.repository import Gio, GLib, GdkPixbuf
-      from audio_server import PW_CONFIG, WP_CONFIG
+      from audio_server import PW_CONFIG
       from wayland_ui import WaylandUI, VirtualKeyboard
 
       parser = argparse.ArgumentParser()
@@ -48,9 +48,8 @@ import ./fixture.nix { inherit pkgs; } {
       args = parser.parse_args()
       root = Path(tempfile.mkdtemp(prefix="desktop-portal-capture-", dir="/tmp"))
       print(f"Artifacts: {root}", flush=True)
-      for directory in ("runtime", "cache", "data", "home", "config/wireplumber/wireplumber.conf.d"):
+      for directory in ("runtime", "cache", "data", "home", "config"):
           (root / directory).mkdir(parents=True, mode=0o700, exist_ok=True)
-      (root / "config/wireplumber/wireplumber.conf.d/90-fixture.conf").write_text(WP_CONFIG)
       (root / "pipewire.conf").write_text(PW_CONFIG.replace("audio.convert.*", "video.convert.* = videoconvert/libspa-videoconvert audio.convert.*"))
       env = dict(os.environ, HOME=str(root / "home"), XDG_RUNTIME_DIR=str(root / "runtime"),
                  XDG_CONFIG_HOME=str(root / "config"), XDG_CACHE_HOME=str(root / "cache"), XDG_DATA_HOME=str(root / "data"),
@@ -178,7 +177,7 @@ import ./fixture.nix { inherit pkgs; } {
           ui = WaylandUI(env)
           pipewire = start(["pipewire", "-c", str(root / "pipewire.conf")], "pipewire.log", stdout=sp.DEVNULL)
           wait(lambda: (root / "runtime/pipewire-0").exists(), "private PipeWire")
-          wireplumber = start(["wireplumber"], "wireplumber.log", stdout=sp.DEVNULL)
+          session = start(["desktop-zig", "audio-session"], "session.log", stdout=sp.DEVNULL)
           broker = start([args.binary], "broker.log", stdout=sp.DEVNULL)
           def owned():
               return client.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", GLib.Variant("(s)", (PUB + "Desktop",)), None, 0, 1000, None).unpack()[0]

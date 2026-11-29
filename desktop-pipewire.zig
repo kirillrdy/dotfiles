@@ -211,7 +211,9 @@ pub const Connection = struct {
         self.fds.items.len -= count;
         self.consumed = 16 + size;
         // A footer POD may follow the body; only the first POD is the message.
-        return .{ .id = get(data[0..4]), .opcode = @intCast(word >> 24), .body = try Reader.init(data[16..][0..size]), .fds = self.message_fds.items };
+        // Some calls, such as metadata add_listener, have no body at all.
+        const body: Reader = if (size == 0) .{ .rest = &.{} } else try Reader.init(data[16..][0..size]);
+        return .{ .id = get(data[0..4]), .opcode = @intCast(word >> 24), .body = body, .fds = self.message_fds.items };
     }
 
     /// Queues SCM_RIGHTS descriptors. On failure, every one received is closed.

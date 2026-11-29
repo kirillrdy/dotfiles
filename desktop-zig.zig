@@ -259,6 +259,10 @@ pub fn main(init: std.process.Init) !void {
         return @import("desktop-battery-monitor.zig").run(a, io);
     }
     if (std.mem.eql(u8, args[1], "portal")) return @import("desktop-portal.zig").run(a, io);
+    if (std.mem.eql(u8, args[1], "audio-session")) {
+        if (args.len != 2) return error.InvalidAudioSessionArguments;
+        return @import("desktop-audio-session.zig").run(a, io);
+    }
     if (std.mem.eql(u8, args[1], "power")) return @import("desktop-power.zig").runArgs(init, args[1..]);
     if (std.mem.eql(u8, args[1], "askpass")) return helperStatus(try @import("desktop-askpass.zig").runArgs(init, args[1..]));
     if (std.mem.eql(u8, args[1], "screenshot")) return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, args[1..]));

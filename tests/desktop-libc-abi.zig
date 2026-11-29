@@ -12,3 +12,7 @@ test "explicit PAM declarations match the installed Linux-PAM headers" {
 test "explicit SPA and PipeWire constants match the installed PipeWire headers" {
     abi.checkDeclarations(@import("../desktop-spa.zig"), @import("pipewire"));
 }
+
+test "explicit SPA plugin interfaces match the installed SPA headers" {
+    abi.checkDeclarations(@import("../desktop-spa-support.zig"), @import("spa-reference"));
+}

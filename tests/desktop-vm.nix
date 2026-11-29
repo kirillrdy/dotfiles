@@ -40,12 +40,13 @@ pkgs.testers.runNixOSTest {
         wlr-randr
       ];
       fonts.packages = [ pkgs.dejavu_fonts ];
+      # A virtual ALSA card for the audio session to open.
+      boot.kernelModules = [ "snd-dummy" ];
       # Screenshots leave out the cursor plane; draw the cursor into frames.
       environment.sessionVariables.DESKTOP_CURSOR = "software";
       services.pipewire = {
         enable = true;
         pulse.enable = true;
-        wireplumber.enable = true;
       };
 
       # Mount controlled readings at the real kernel path inside the VM.
@@ -128,6 +129,16 @@ pkgs.testers.runNixOSTest {
         machine.succeed(user("busctl --user introspect org.freedesktop.Notifications /org/freedesktop/Notifications"))
         machine.succeed(user("busctl --user introspect org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop"))
         machine.succeed(user("busctl --user introspect org.freedesktop.secrets /org/freedesktop/secrets"))
+
+    with subtest("the audio session opens ALSA cards, picks the default sink and links streams"):
+        machine.wait_until_succeeds(user("systemctl --user is-active desktop-audio-session.service"))
+        machine.wait_until_succeeds(user("pw-dump | grep -F '\"node.name\": \"alsa_output.platform-snd_dummy'"), timeout=30)
+        machine.wait_until_succeeds(user("pw-metadata 0 default.audio.sink | grep -F alsa_output.platform-snd_dummy"))
+        machine.succeed(user("pw-dump | grep -F '\"media.class\": \"Audio/Device\"'"))
+        machine.succeed(user("systemd-run --user --unit=test-playback pw-cat --playback --raw /dev/zero"))
+        machine.wait_until_succeeds(user("pw-link -l | grep -F -e '-> alsa_output.platform-snd_dummy'"))
+        machine.succeed(user("systemctl --user stop test-playback.service"))
+        print(machine.succeed("journalctl --no-pager _SYSTEMD_USER_UNIT=desktop-audio-session.service"))
 
     with subtest("full battery below 100 percent resolves to a real rendered icon"):
         assert power_property("State") == "u 4"
