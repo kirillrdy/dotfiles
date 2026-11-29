@@ -1,5 +1,6 @@
 //! Minimal file manager: one folder as a list. Enter or a double click opens a
-//! folder in place or a file with its default application; Backspace goes up.
+//! folder in place or a file with its default application; a right click
+//! offers every application for the file; Backspace goes up.
 const std = @import("std");
 const form = @import("desktop-form.zig");
 const files = @import("desktop-file-list.zig");
@@ -14,6 +15,7 @@ const Rect = form.Rect;
 
 const header = 46;
 const row_height = 36;
+const menu_width = 240;
 // Rows past the viewport own no form controls; scrolling re-creates them.
 const window_rows = 128;
 
@@ -22,7 +24,15 @@ const Browser = struct {
     io: std.Io,
     ui: *form.Form,
     up: usize,
+    close: usize,
     rows_start: usize,
+    /// The first "open with" menu item, after the rows, while the menu is open.
+    menu_start: ?usize = null,
+    menu_apps: []*appinfo.App = &.{},
+    menu_path: ?[:0]u8 = null,
+    menu_x: f64 = 0,
+    menu_y: f64 = 0,
+    menu_rect: Rect = .{ .x = 0, .y = 0, .width = 0, .height = 0 },
     folder: [:0]u8,
     listing: ?*files.Scan = null,
     pending: ?*files.Scan = null,
@@ -89,6 +99,7 @@ const Browser = struct {
     }
 
     fn renderRows(self: *Browser) !void {
+        self.closeMenu();
         self.ui.updating = true;
         defer {
             self.ui.updating = false;
@@ -99,6 +110,52 @@ const Browser = struct {
         for (self.shown.items[self.top..@min(self.shown.items.len, self.top + window_rows)]) |index| {
             _ = try self.ui.add(.toggle, listing.entries.items[index].label, "", false);
         }
+    }
+
+    fn rowCount(self: *const Browser) usize {
+        return (self.menu_start orelse self.ui.items.items.len) - self.rows_start;
+    }
+
+    fn childPath(self: *Browser, ordinal: usize) ![:0]u8 {
+        const entry = self.listing.?.entries.items[self.shown.items[ordinal]];
+        return std.fmt.allocPrintSentinel(self.allocator, "{s}/{s}", .{ std.mem.trimEnd(u8, self.folder, "/"), entry.name }, 0);
+    }
+
+    fn openMenu(self: *Browser, ordinal: usize, x: f64, y: f64) !void {
+        const listing = self.listing orelse return;
+        const entry = listing.entries.items[self.shown.items[ordinal]];
+        self.menu_path = try self.childPath(ordinal);
+        self.menu_apps = appinfo.allFor(self.allocator, entry.content_type orelse "application/octet-stream") catch &.{};
+        self.menu_start = self.ui.items.items.len;
+        self.menu_x = x;
+        self.menu_y = y;
+        self.ui.updating = true;
+        defer {
+            self.ui.updating = false;
+            self.ui.relayout();
+        }
+        if (self.menu_apps.len == 0) _ = try self.ui.add(.label, "No applications", "", false);
+        for (self.menu_apps) |app| _ = try self.ui.add(.button, app.name, "", false);
+    }
+
+    fn closeMenu(self: *Browser) void {
+        const start = self.menu_start orelse return;
+        self.menu_start = null;
+        for (self.menu_apps) |app| app.unref();
+        if (self.menu_apps.len > 0) self.allocator.free(self.menu_apps);
+        self.menu_apps = &.{};
+        if (self.menu_path) |value| self.allocator.free(value);
+        self.menu_path = null;
+        self.ui.truncate(start);
+    }
+
+    fn launch(self: *Browser, app: *const appinfo.App) void {
+        const uri = paths.fileUri(self.allocator, self.menu_path orelse return) catch return self.fail();
+        defer self.allocator.free(uri);
+        const list = [_][]const u8{uri};
+        app.launch(self.allocator, self.io, .{ .uris = &list }, null, null) catch {
+            self.status = "Unable to start the application";
+        };
     }
 
     fn fail(self: *Browser) void {
@@ -124,10 +181,10 @@ const Browser = struct {
         const listing = self.listing orelse return;
         if (ordinal >= self.shown.items.len) return;
         const entry = listing.entries.items[self.shown.items[ordinal]];
-        const path = std.fmt.allocPrintSentinel(self.allocator, "{s}/{s}", .{ std.mem.trimEnd(u8, self.folder, "/"), entry.name }, 0) catch return self.fail();
-        defer self.allocator.free(path);
-        if (entry.directory) return self.navigate(path) catch self.fail();
-        const uri = paths.fileUri(self.allocator, path) catch return self.fail();
+        const full = self.childPath(ordinal) catch return self.fail();
+        defer self.allocator.free(full);
+        if (entry.directory) return self.navigate(full) catch self.fail();
+        const uri = paths.fileUri(self.allocator, full) catch return self.fail();
         defer self.allocator.free(uri);
         appinfo.launchDefaultForUri(self.allocator, self.io, uri, .{}, null, null) catch {
             self.status = "No application can open this file";
@@ -147,6 +204,12 @@ const Browser = struct {
         const self: *Browser = @ptrCast(@alignCast(ptr));
         const control = modifiers & keyboard.control != 0;
         const page = self.lines() -| 1;
+        if (self.menu_start != null) {
+            // The menu is mouse driven; any key dismisses it.
+            self.closeMenu();
+            self.ui.relayout();
+            return true;
+        }
         switch (symbol) {
             0xff52 => if (modifiers & keyboard.alt != 0) self.parent() else self.moveTo(self.cursor -| 1),
             0xff54 => self.moveTo(self.cursor + 1),
@@ -170,7 +233,34 @@ const Browser = struct {
 
     fn action(ptr: ?*anyopaque, id: usize) void {
         const self: *Browser = @ptrCast(@alignCast(ptr));
-        if (id == self.up) self.parent();
+        if (id == self.close) return self.ui.close();
+        if (id == self.up) return self.parent();
+        if (self.menu_start) |start| if (id >= start) {
+            if (id - start < self.menu_apps.len) self.launch(self.menu_apps[id - start]);
+            self.closeMenu();
+            self.ui.relayout();
+        };
+    }
+
+    /// A right click on a row opens the menu; any click outside it closes it.
+    fn pressed(ptr: ?*anyopaque, code: u32, id: ?usize, x: f64, y: f64) bool {
+        const self: *Browser = @ptrCast(@alignCast(ptr));
+        if (self.menu_start) |start| {
+            if (id) |item| if (item >= start) return false;
+            self.closeMenu();
+            self.ui.relayout();
+            return true;
+        }
+        if (code != 0x111) return false;
+        const item = id orelse return true;
+        if (item < self.rows_start) return true;
+        const ordinal = self.top + item - self.rows_start;
+        self.moveTo(ordinal);
+        self.openMenu(ordinal, x, y) catch {
+            self.closeMenu();
+            self.fail();
+        };
+        return true;
     }
 
     /// A click on a row moves the cursor; the toggle's own state is unused.
@@ -209,12 +299,24 @@ const Browser = struct {
         ui.height = ui.viewport_height;
         prefs.reset(ui);
         prefs.place(ui, self.up, .{ .x = 6, .y = 6, .width = 34, .height = 34 });
+        prefs.place(ui, self.close, .{ .x = width - 35, .y = 11, .width = 24, .height = 24 });
         const body: Rect = .{ .x = 0, .y = header, .width = width, .height = @max(0, height - header) };
-        for (ui.items.items[self.rows_start..], 0..) |item, i| {
-            item.visible = true;
+        for (ui.items.items[self.rows_start..][0..self.rowCount()], 0..) |item, i| {
+            // Rows under an open menu take no clicks.
+            item.visible = self.menu_start == null;
             item.bounds = .{ .x = 6, .y = header + @as(f64, @floatFromInt(i * row_height)), .width = width - 12, .height = row_height };
             item.clip = body;
         }
+        const start = self.menu_start orelse return;
+        const items = ui.items.items[start..];
+        const menu_height: f64 = @floatFromInt(items.len * row_height + 12);
+        self.menu_rect = .{
+            .x = @max(0, @min(self.menu_x, width - menu_width - 4)),
+            .y = @max(0, @min(self.menu_y, height - menu_height - 4)),
+            .width = menu_width,
+            .height = menu_height,
+        };
+        for (items, 0..) |item, i| prefs.place(ui, item.id, .{ .x = self.menu_rect.x + 6, .y = self.menu_rect.y + 6 + @as(f64, @floatFromInt(i * row_height)), .width = menu_width - 12, .height = row_height });
     }
 
     fn paint(ui: *form.Form, target: raster.Buffer, scale: u32) !void {
@@ -227,7 +329,7 @@ const Browser = struct {
         const width: f64 = @floatFromInt(ui.width);
         const height: f64 = @floatFromInt(ui.viewport_height);
         @memset(target.pixels, 0xff1d1d20);
-        if (self.listing) |listing| for (ui.items.items[self.rows_start..], 0..) |item, i| {
+        if (self.listing) |listing| for (ui.items.items[self.rows_start..][0..self.rowCount()], 0..) |item, i| {
             const r = item.bounds;
             if (r.y >= height) break;
             const ordinal = self.top + i;
@@ -243,9 +345,18 @@ const Browser = struct {
         else
             try ui.allocator.dupeSentinel(u8, self.folder, 0);
         defer ui.allocator.free(shown);
-        try prefs.text(ui, canvas, shown, .{ .x = 50, .y = 6, .width = width - 62, .height = 34 }, 14.666, true, false, 0xffffff);
+        try prefs.text(ui, canvas, shown, .{ .x = 50, .y = 6, .width = width - 98, .height = 34 }, 14.666, true, false, 0xffffff);
+        prefs.fill(canvas, ui.get(self.close).bounds, if (ui.hover == self.close) @as(u32, 0x47474b) else 0x3d3d41, 12);
+        try self.icons.paint(ui.allocator, canvas, "window-close-symbolic", width - 31, 15, 16);
         if (self.status.len > 0) {
             try prefs.text(ui, canvas, self.status, .{ .x = 24, .y = height - 52, .width = width - 48, .height = 40 }, 14.666, false, true, prefs.secondary);
+        }
+        const start = self.menu_start orelse return;
+        prefs.fill(canvas, self.menu_rect, 0x38383c, 10);
+        for (ui.items.items[start..]) |item| {
+            const r = item.bounds;
+            if (ui.hover == item.id) prefs.fill(canvas, r, 0x4b4b50, 6);
+            try prefs.title(ui, canvas, item.id, .{ .x = r.x + 12, .y = r.y, .width = r.width - 24, .height = r.height }, false, if (item.kind == .label) prefs.secondary else 0xffffff);
         }
     }
 };
@@ -260,8 +371,9 @@ pub fn runArgs(init: std.process.Init, args: []const []const u8) !u8 {
     const self = try allocator.create(Browser);
     defer allocator.destroy(self);
     const ui = try form.Form.create(allocator, init.io, "Files", self, &Browser.action, &Browser.changed);
-    self.* = .{ .allocator = allocator, .io = init.io, .ui = ui, .up = 0, .rows_start = 0, .folder = try allocator.dupeSentinel(u8, "", 0) };
+    self.* = .{ .allocator = allocator, .io = init.io, .ui = ui, .up = 0, .close = 0, .rows_start = 0, .folder = try allocator.dupeSentinel(u8, "", 0) };
     defer {
+        self.closeMenu();
         if (self.listing) |listing| listing.destroy();
         if (self.pending) |pending| pending.cancel();
         if (self.reselect) |name| allocator.free(name);
@@ -274,12 +386,14 @@ pub fn runArgs(init: std.process.Init, args: []const []const u8) !u8 {
     ui.window.surface.?.options.min_width = 320;
     ui.window.setSize(720, 560);
     self.up = try ui.add(.button, "Parent folder", "", false);
+    self.close = try ui.add(.button, "Close", "", false);
     self.rows_start = ui.items.items.len;
     ui.layout = &Browser.layout;
     ui.painter = &Browser.paint;
     ui.shortcut = &Browser.key;
     ui.scrolled = &Browser.scrolled;
     ui.double_clicked = &Browser.activated;
+    ui.pressed_hook = &Browser.pressed;
     ui.close_callback = &Browser.finished;
     if (paths.isDirectory(start)) {
         try self.navigate(start);

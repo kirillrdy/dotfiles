@@ -286,7 +286,6 @@ const Completion = struct {
     }
 };
 
-
 /// A desktop file ID without ".desktop", when it is a valid D-Bus name.
 fn busName(id: []const u8) ?[]const u8 {
     if (!std.mem.endsWith(u8, id, ".desktop")) return null;
@@ -671,45 +670,61 @@ fn masked(dirs: []const AssociationDir, dir: usize, apps: []const *App, id: []co
 /// and then each ancestor, the defaults from every mimeapps.list, then added
 /// associations and each directory's mimeinfo.cache, skipping removed ones.
 pub fn defaultFor(gpa: std.mem.Allocator, content_type: []const u8, must_support_uris: bool) ?*App {
+    const apps = allFor(gpa, content_type) catch return null;
+    defer {
+        for (apps) |app| app.unref();
+        gpa.free(apps);
+    }
+    for (apps) |app| if (!must_support_uris or app.supportsUris()) return app.ref();
+    return null;
+}
+
+/// Every application for a type, best first, as g_app_info_get_all_for_type:
+/// for the type and then each ancestor, the defaults from every mimeapps.list,
+/// then added associations and each directory's mimeinfo.cache, skipping
+/// removed ones. The caller unrefs each application and frees the slice.
+pub fn allFor(gpa: std.mem.Allocator, content_type: []const u8) ![]*App {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
     const db = @import("desktop-mime.zig").shared();
-    const types: []const []const u8 = if (db) |value| value.ancestry(a, content_type) catch return null else &.{content_type};
-    const dirs = associationDirs(a) catch return null;
-    const apps = all(gpa) catch return null;
+    const types: []const []const u8 = if (db) |value| try value.ancestry(a, content_type) else &.{content_type};
+    const dirs = try associationDirs(a);
+    const apps = try all(gpa);
     defer {
         for (apps) |app| app.unref();
         gpa.free(apps);
     }
     var blocklist: std.ArrayList([]const u8) = .empty;
+    var results: std.ArrayList([]const u8) = .empty;
     for (types) |mime| {
-        var results: std.ArrayList([]const u8) = .empty;
         for (dirs) |dir| for (dir.lists) |*file| {
-            for (associated(file, "Default Applications", mime, db)) |id| if (!contains(results.items, id)) results.append(a, id) catch return null;
+            for (associated(file, "Default Applications", mime, db)) |id| if (!contains(results.items, id)) try results.append(a, id);
         };
         for (dirs, 0..) |dir, index| {
             for (dir.lists) |*file| {
                 for (associated(file, "Added Associations", mime, db)) |id| {
-                    if (!masked(dirs, index, apps, id) and !contains(blocklist.items, id) and !contains(results.items, id)) results.append(a, id) catch return null;
+                    if (!masked(dirs, index, apps, id) and !contains(blocklist.items, id) and !contains(results.items, id)) try results.append(a, id);
                 }
                 for (associated(file, "Removed Associations", mime, db)) |id| {
-                    if (!masked(dirs, index, apps, id) and !contains(blocklist.items, id) and !contains(results.items, id)) blocklist.append(a, id) catch return null;
+                    if (!masked(dirs, index, apps, id) and !contains(blocklist.items, id) and !contains(results.items, id)) try blocklist.append(a, id);
                 }
             }
             if (dir.cache) |*cache| for (associated(cache, "MIME Cache", mime, db)) |id| {
-                if (!masked(dirs, index, apps, id) and !contains(blocklist.items, id) and !contains(results.items, id)) results.append(a, id) catch return null;
+                if (!masked(dirs, index, apps, id) and !contains(blocklist.items, id) and !contains(results.items, id)) try results.append(a, id);
             };
         }
-        for (results.items) |id| {
-            const app = for (apps) |candidate| {
-                if (std.mem.eql(u8, candidate.id, id)) break candidate;
-            } else continue;
-            if (must_support_uris and !app.supportsUris()) continue;
-            return app.ref();
-        }
     }
-    return null;
+    var found: std.ArrayList(*App) = .empty;
+    errdefer {
+        for (found.items) |app| app.unref();
+        found.deinit(gpa);
+    }
+    for (results.items) |id| for (apps) |app| if (std.mem.eql(u8, app.id, id)) {
+        try found.append(gpa, app.ref());
+        break;
+    };
+    return found.toOwnedSlice(gpa);
 }
 
 /// The handler for "x-scheme-handler/<scheme>".

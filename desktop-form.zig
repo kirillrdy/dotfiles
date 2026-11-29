@@ -82,6 +82,8 @@ pub const Form = struct {
     painter: ?*const fn (*Form, raster.Buffer, u32) anyerror!void = null,
     scrolled: ?*const fn (?*anyopaque, f64) void = null,
     double_clicked: ?*const fn (?*anyopaque, usize) void = null,
+    /// Sees every button press first, with the item under it; returning true consumes it.
+    pressed_hook: ?*const fn (?*anyopaque, u32, ?usize, f64, f64) bool = null,
     reveal: ?*const fn (?*anyopaque, usize) void = null,
     focus: ?usize = null,
     hover: ?usize = null,
@@ -613,15 +615,19 @@ pub const Form = struct {
     }
     // A button action may destroy its form or enter a nested dialog loop.
     fn button(ptr: ?*anyopaque, surface: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
-        if (code != 0x110) return;
         const self: *Form = @ptrCast(@alignCast(ptr));
+        if (code != 0x110 and self.pressed_hook == null) return;
         self.dispatching = true;
         defer self.dispatching = false;
         for (surface.client.seats.items) |seat| if (seat.pointer_focus == surface) {
             self.input_modifiers = seat.xkb.modifiers();
             break;
         };
-        self.pointerButton(pressed, x, y);
+        if (pressed and !self.closed and !self.window.closing and !self.window.blocked()) if (self.pressed_hook) |hook| {
+            const pos = self.coordinates(y);
+            if (hook(self.context, code, self.hitSurface(x, pos.y, pos.footer), x, pos.y)) return;
+        };
+        if (code == 0x110) self.pointerButton(pressed, x, y);
     }
     fn motion(ptr: ?*anyopaque, _: *wire.Surface, x: f64, y: f64) void {
         const self: *Form = @ptrCast(@alignCast(ptr));
