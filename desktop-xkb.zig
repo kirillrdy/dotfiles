@@ -18,16 +18,12 @@ pub const lock_mask: u32 = 1 << 1;
 
 /// A keysym by name, as xkbcommon accepts it: a known name, "0x…" or "U…".
 pub fn keysymFromName(name: []const u8) ?u32 {
-    var low: usize = 0;
-    var high: usize = tables.names.len;
-    while (low < high) {
-        const mid = low + (high - low) / 2;
-        switch (std.mem.order(u8, tables.names[mid].name, name)) {
-            .eq => return tables.names[mid].keysym,
-            .lt => low = mid + 1,
-            .gt => high = mid,
+    const byName = struct {
+        fn order(target: []const u8, entry: tables.Name) std.math.Order {
+            return std.mem.order(u8, target, entry.name);
         }
-    }
+    }.order;
+    if (std.sort.binarySearch(tables.Name, &tables.names, name, byName)) |index| return tables.names[index].keysym;
     if (name.len > 2 and name[0] == '0' and (name[1] == 'x' or name[1] == 'X')) return std.fmt.parseInt(u32, name[2..], 16) catch null;
     if (name.len > 1 and name[0] == 'U') {
         const cp = std.fmt.parseInt(u32, name[1..], 16) catch return null;
@@ -48,14 +44,13 @@ pub fn toUnicode(keysym: u32) u21 {
     if (keysym >= 0x10081200 and keysym <= 0x10081209) return @intCast(keysym - 0x10081200 + '0'); // XF86Numeric0..9
     if (keysym == 0x1008120a) return '*'; // XF86NumericStar
     if (keysym == 0x1008120b) return '#'; // XF86NumericPound
-    var low: usize = 0;
-    var high: usize = tables.unicode.len;
-    while (low < high) {
-        const mid = low + (high - low) / 2;
-        if (tables.unicode[mid].keysym == keysym) return tables.unicode[mid].cp;
-        if (tables.unicode[mid].keysym < keysym) low = mid + 1 else high = mid;
-    }
-    return 0;
+    const byKeysym = struct {
+        fn order(target: u32, entry: tables.Pair) std.math.Order {
+            return std.math.order(target, entry.keysym);
+        }
+    }.order;
+    const index = std.sort.binarySearch(tables.Pair, &tables.unicode, keysym, byKeysym) orelse return 0;
+    return tables.unicode[index].cp;
 }
 
 /// The keysym for a character, preferring a current legacy keysym (xkb_utf32_to_keysym).

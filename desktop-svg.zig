@@ -641,10 +641,6 @@ const named_colors = std.StaticStringMap(u32).initComptime(.{
     .{ "yellowgreen", 0x9acd32 },
 });
 
-fn hexDigit(c: u8) ?u32 {
-    return std.fmt.charToDigit(c, 16) catch null;
-}
-
 fn parseColor(text: []const u8) ?Color {
     const value = std.mem.trim(u8, text, " \t\r\n");
     if (value.len == 0) return null;
@@ -653,7 +649,7 @@ fn parseColor(text: []const u8) ?Color {
         var digits: [8]u32 = undefined;
         for (hex, 0..) |c, i| {
             if (i >= 8) return null;
-            digits[i] = hexDigit(c) orelse return null;
+            digits[i] = std.fmt.charToDigit(c, 16) catch return null;
         }
         return switch (hex.len) {
             3, 4 => .{

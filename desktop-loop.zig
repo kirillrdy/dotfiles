@@ -10,11 +10,9 @@ const std = @import("std");
 const linux = std.os.linux;
 
 pub const IN: u32 = 1;
-pub const PRI: u32 = 2;
 pub const OUT: u32 = 4;
 pub const ERR: u32 = 8;
 pub const HUP: u32 = 16;
-pub const NVAL: u32 = 32;
 pub const SIGINT: u6 = 2;
 pub const SIGTERM: u6 = 15;
 

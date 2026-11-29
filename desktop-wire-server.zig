@@ -28,7 +28,6 @@ pub const DisplayError = struct {
     pub const invalid_object: u32 = 0;
     pub const invalid_method: u32 = 1;
     pub const no_memory: u32 = 2;
-    pub const implementation: u32 = 3;
 };
 
 const Handler = *const fn (data: ?*anyopaque, request: *Request) void;

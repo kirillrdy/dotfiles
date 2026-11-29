@@ -314,29 +314,6 @@ pub fn createTemporary(a: std.mem.Allocator, prefix: []const u8) !struct { fd: s
     return error.CreateFileFailed;
 }
 
-/// Replaces a file's contents atomically and durably, as g_file_set_contents_full
-/// with consistent and durable flags: a synced temporary file is renamed over it.
-pub fn writeFileAtomic(a: std.mem.Allocator, path: []const u8, data: []const u8, mode: std.Io.File.Permissions.UnixMode) !void {
-    const io = defaultIo();
-    const prefix = try std.fmt.allocPrint(a, "{s}.", .{path});
-    defer a.free(prefix);
-    const temporary = try createTemporary(a, prefix);
-    defer a.free(temporary.path);
-    var renamed = false;
-    defer if (!renamed) {
-        std.Io.Dir.cwd().deleteFile(io, temporary.path) catch {};
-    };
-    {
-        var file: std.Io.File = .{ .handle = temporary.fd, .flags = .{ .nonblocking = false } };
-        defer file.close(io);
-        file.setPermissions(io, .fromMode(mode)) catch return error.WriteFailed;
-        file.writeStreamingAll(io, data) catch return error.WriteFailed;
-        file.sync(io) catch return error.WriteFailed;
-    }
-    std.Io.Dir.rename(std.Io.Dir.cwd(), temporary.path, std.Io.Dir.cwd(), path, io) catch return error.WriteFailed;
-    renamed = true;
-}
-
 /// Creates a new private directory named `prefix` plus six random characters
 /// in $TMPDIR or /tmp, like g_dir_make_tmp.
 pub fn createTemporaryDirectory(a: std.mem.Allocator, prefix: []const u8) ![:0]u8 {

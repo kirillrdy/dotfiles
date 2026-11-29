@@ -114,31 +114,27 @@ const Exec = struct {
             var search = std.mem.splitScalar(u8, (if (std.c.getenv("PATH")) |v| std.mem.span(v) else null) orelse "/bin:/usr/bin", ':');
             while (search.next()) |dir| try candidates.append(a, try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ if (dir.len == 0) "." else dir, args[0] }, 0));
         }
-        var environment: std.ArrayList(?[*:0]const u8) = .empty;
-        var index: usize = 0;
-        while (std.c.environ[index]) |entry| : (index += 1) {
-            const text = std.mem.span(entry);
-            const replaced = for (options.environment) |extra| {
-                const key = extra[0 .. (std.mem.indexOfScalar(u8, extra, '=') orelse extra.len) + 1];
-                if (std.mem.startsWith(u8, text, key)) break true;
-            } else false;
-            if (!replaced) try environment.append(a, entry);
+        const inherited: std.process.Environ = .{ .block = .{ .slice = std.mem.span(std.c.environ) } };
+        var environment = inherited.createMap(a) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.SpawnFailed,
+        };
+        for (options.environment) |extra| {
+            const eq = std.mem.indexOfScalar(u8, extra, '=') orelse return error.SpawnFailed;
+            try environment.put(extra[0..eq], extra[eq + 1 ..]);
         }
-        for (options.environment) |extra| try environment.append(a, extra.ptr);
+        // Room for the process ID, which the child writes over the placeholder.
+        if (options.pid_variable) |name| try environment.put(name, &@as([20]u8, @splat(' ')));
+        const envp = try environment.createPosixBlock(a, .{});
         var pid_entry: ?[]u8 = null;
-        if (options.pid_variable) |name| {
-            const entry = try a.allocSentinel(u8, name.len + 1 + 20, 0);
-            @memcpy(entry[0..name.len], name);
-            entry[name.len] = '=';
-            entry[name.len + 1] = 0;
-            try environment.append(a, entry.ptr);
-            pid_entry = entry;
-        }
-        try environment.append(a, null);
+        if (options.pid_variable) |name| for (envp.slice) |entry| {
+            const text = std.mem.span(entry.?);
+            if (text.len > name.len and std.mem.startsWith(u8, text, name) and text[name.len] == '=') pid_entry = @constCast(text);
+        };
         return .{
             .argv = argv,
             .candidates = candidates.items,
-            .envp = @ptrCast(environment.items.ptr),
+            .envp = envp.slice.ptr,
             .cwd = if (options.directory) |value| try a.dupeSentinel(u8, value, 0) else null,
             .options = options,
             .pid_entry = pid_entry,
@@ -494,6 +490,7 @@ pub const Process = struct {
     }
 };
 
+
 test "command lines split and quote like GLib" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -564,7 +561,7 @@ test "watched processes report status, standard error, descriptors and cancellat
     var reaped = false;
     while (std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
         _ = mainloop.iteration(std.testing.io, false);
-        if (linux.errno(linux.kill(sleeper_pid, @fromBackingInt(@intCast(0)))) == .SRCH) {
+        if (linux.errno(linux.kill(sleeper_pid, @enumFromInt(0))) == .SRCH) {
             reaped = true;
             break;
         }

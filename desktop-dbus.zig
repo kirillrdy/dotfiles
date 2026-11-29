@@ -1595,20 +1595,17 @@ fn connectEntry(entry: []const u8) !i32 {
 
 /// Decodes D-Bus address escapes (%xx) into `out`, leaving room for a terminator.
 fn unescape(value: []const u8, out: []u8) !usize {
-    var len: usize = 0;
-    var i: usize = 0;
-    while (i < value.len) : (len += 1) {
-        if (len + 1 >= out.len) return error.Unsupported;
-        if (value[i] == '%') {
-            if (i + 2 >= value.len) return error.Unsupported;
-            out[len] = std.fmt.parseInt(u8, value[i + 1 .. i + 3], 16) catch return error.Unsupported;
-            i += 3;
-        } else {
-            out[len] = value[i];
-            i += 1;
-        }
+    // std.Uri leaves malformed escapes as they are; D-Bus addresses reject them.
+    var len = value.len;
+    var at: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, value, at, '%')) |percent| {
+        if (percent + 2 >= value.len) return error.Unsupported;
+        _ = std.fmt.parseInt(u8, value[percent + 1 ..][0..2], 16) catch return error.Unsupported;
+        len -= 2;
+        at = percent + 3;
     }
-    return len;
+    if (len >= out.len) return error.Unsupported;
+    return std.Uri.percentDecodeBackwards(out[0..len], value).len;
 }
 
 // ---------------------------------------------------------------- Introspection

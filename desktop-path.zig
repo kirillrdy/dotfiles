@@ -171,17 +171,6 @@ pub const Path = struct {
         }
     }
 
-    /// Cairo-style circular arc from `start` to `end` radians, increasing (or decreasing when `negative`).
-    pub fn arc(self: *Path, a: std.mem.Allocator, center: Point, radius: f64, start: f64, end: f64, negative: bool) !void {
-        var delta = end - start;
-        if (negative) {
-            while (delta > 0) delta -= 2 * std.math.pi;
-        } else {
-            while (delta < 0) delta += 2 * std.math.pi;
-        }
-        try self.ellipticalArc(a, center, radius, radius, 0, start, delta);
-    }
-
     pub fn ellipse(self: *Path, a: std.mem.Allocator, center: Point, rx: f64, ry: f64) !void {
         self.current = null;
         try self.ellipticalArc(a, center, rx, ry, 0, 0, 2 * std.math.pi);
@@ -676,20 +665,6 @@ pub const Spans = struct {
     }
 };
 
-/// Appends the product of two sorted run lists, scaled by `scale`.
-pub fn intersectRuns(builder: *Builder, first: []const Spans.Run, second: []const Spans.Run, scale: f32) !void {
-    var i: usize = 0;
-    var j: usize = 0;
-    while (i < first.len and j < second.len) {
-        const r = first[i];
-        const s = second[j];
-        const start = @max(r.x, s.x);
-        const end = @min(r.x + r.len, s.x + s.len);
-        if (end > start) try builder.add(start, end - start, r.alpha * s.alpha * scale);
-        if (r.x + r.len <= s.x + s.len) i += 1 else j += 1;
-    }
-}
-
 /// Accumulates runs row by row, merging equal neighbors.
 pub const Builder = struct {
     a: std.mem.Allocator,
@@ -825,15 +800,7 @@ const Accumulator = struct {
     /// Emits the row's runs in column order and resets the touched columns.
     fn flush(self: *Accumulator, builder: *Builder) !void {
         const items = self.touched.items;
-        if (items.len < 32) {
-            var k: usize = 1;
-            while (k < items.len) : (k += 1) {
-                const value = items[k];
-                var j = k;
-                while (j > 0 and items[j - 1] > value) : (j -= 1) items[j] = items[j - 1];
-                items[j] = value;
-            }
-        } else std.sort.pdq(u32, items, {}, std.sort.asc(u32));
+        if (items.len < 32) std.sort.insertion(u32, items, {}, std.sort.asc(u32)) else std.sort.pdq(u32, items, {}, std.sort.asc(u32));
         var running: f32 = 0;
         var cursor: u32 = 0;
         for (items) |x| {

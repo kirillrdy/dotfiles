@@ -387,14 +387,14 @@ pub const Zone = struct {
             return if (tz.timetypes.len > 0) tz.timetypes[0].offset else 0;
         }
         if (t >= transitions[transitions.len - 1].ts) if (self.rule) |rule| return rule.offsetAt(t);
-        // The last transition at or before t.
-        var low: usize = 0;
-        var high: usize = transitions.len;
-        while (high - low > 1) {
-            const mid = low + (high - low) / 2;
-            if (transitions[mid].ts <= t) low = mid else high = mid;
-        }
-        return transitions[low].timetype.offset;
+        // The last transition at or before t; the first one is, as checked above.
+        const atOrBefore = struct {
+            fn predicate(instant: i64, transition: std.tz.Transition) bool {
+                return transition.ts <= instant;
+            }
+        }.predicate;
+        const after = std.sort.partitionPoint(std.tz.Transition, transitions, t, atOrBefore);
+        return transitions[after - 1].timetype.offset;
     }
 
     /// Parses TZif data; the zone owns allocations from `allocator`.

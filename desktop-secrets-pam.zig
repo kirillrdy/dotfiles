@@ -26,61 +26,61 @@ export fn pam_sm_authenticate(handle: ?*Handle, _: c_int, _: c_int, _: [*c][*c]c
 }
 fn cacheToken(allocator: std.mem.Allocator, handle: ?*Handle) c_int {
     var token: ?*const anyopaque = null;
-    if (pam.pam_get_item(handle, 6, &token) != 0 or token == null) return 25; // PAM_IGNORE; PAM_AUTHTOK
+    if (pam.pam_get_item(handle, pam.PAM_AUTHTOK, &token) != 0 or token == null) return pam.PAM_IGNORE;
     const password = std.mem.span(@as([*:0]const u8, @ptrCast(token.?)));
-    if (password.len == 0 or password.len > 4096) return 25;
-    const allocation = allocator.create(CacheAllocation) catch return 25;
+    if (password.len == 0 or password.len > 4096) return pam.PAM_IGNORE;
+    const allocation = allocator.create(CacheAllocation) catch return pam.PAM_IGNORE;
     allocation.* = .{ .allocator = allocator, .token = .{ .length = password.len, .password = @splat(0) } };
     const cached = &allocation.token;
     @memcpy(cached.password[0..password.len], password);
     if (linux.mlock(@ptrCast(allocation), @sizeOf(CacheAllocation)) != 0) {
         cleanup(handle, cached, 0);
-        return 25;
+        return pam.PAM_IGNORE;
     }
     if (pam.pam_set_data(handle, "desktop-secrets-token", cached, &cleanup) != 0) cleanup(handle, cached, 0);
-    return 25;
+    return pam.PAM_IGNORE;
 }
 export fn pam_sm_setcred(_: ?*Handle, _: c_int, _: c_int, _: [*c][*c]const u8) c_int {
-    return 25;
+    return pam.PAM_IGNORE;
 }
 export fn pam_sm_close_session(_: ?*Handle, _: c_int, _: c_int, _: [*c][*c]const u8) c_int {
-    return 25;
+    return pam.PAM_IGNORE;
 }
 export fn pam_sm_open_session(handle: ?*Handle, _: c_int, argc: c_int, argv: [*c][*c]const u8) c_int {
     return openSession(std.heap.page_allocator, handle, argc, argv);
 }
 fn openSession(allocator: std.mem.Allocator, handle: ?*Handle, argc: c_int, argv: [*c][*c]const u8) c_int {
     var raw: ?*const anyopaque = null;
-    if (pam.pam_get_data(handle, "desktop-secrets-token", &raw) != 0 or raw == null) return 25;
+    if (pam.pam_get_data(handle, "desktop-secrets-token", &raw) != 0 or raw == null) return pam.PAM_IGNORE;
     const cached: *Cached = @ptrCast(@alignCast(@constCast(raw.?)));
-    if (cached.length == 0) return 25;
+    if (cached.length == 0) return pam.PAM_IGNORE;
     defer {
         std.crypto.secureZero(u8, &cached.password);
         cached.length = 0;
     }
     var username: ?[*:0]const u8 = null;
-    if (pam.pam_get_user(handle, &username, null) != 0 or username == null) return 25;
-    const user = std.c.getpwnam(username.?) orelse return 25;
+    if (pam.pam_get_user(handle, &username, null) != 0 or username == null) return pam.PAM_IGNORE;
+    const user = std.c.getpwnam(username.?) orelse return pam.PAM_IGNORE;
     const user_id = user.uid;
     const group_id = user.gid;
-    if (user_id == 0) return 25;
+    if (user_id == 0) return pam.PAM_IGNORE;
     var helper: ?[*:0]const u8 = null;
     for (0..@intCast(@max(argc, 0))) |i| {
         const option = std.mem.span(argv[i]);
         if (std.mem.startsWith(u8, option, "helper=/")) helper = @ptrCast(argv[i] + 7);
     }
-    const executable = helper orelse return 25;
+    const executable = helper orelse return pam.PAM_IGNORE;
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const home = std.fmt.allocPrintSentinel(scratch, "HOME={s}", .{user.dir orelse return 25}, 0) catch return 25;
-    const runtime = std.fmt.allocPrintSentinel(scratch, "XDG_RUNTIME_DIR=/run/user/{d}", .{user_id}, 0) catch return 25;
-    const bus = std.fmt.allocPrintSentinel(scratch, "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{d}/bus", .{user_id}, 0) catch return 25;
-    const session = std.fmt.allocPrintSentinel(scratch, "XDG_SESSION_ID={s}", .{pam.pam_getenv(handle, "XDG_SESSION_ID") orelse ""}, 0) catch return 25;
+    const home = std.fmt.allocPrintSentinel(scratch, "HOME={s}", .{user.dir orelse return pam.PAM_IGNORE}, 0) catch return pam.PAM_IGNORE;
+    const runtime = std.fmt.allocPrintSentinel(scratch, "XDG_RUNTIME_DIR=/run/user/{d}", .{user_id}, 0) catch return pam.PAM_IGNORE;
+    const bus = std.fmt.allocPrintSentinel(scratch, "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{d}/bus", .{user_id}, 0) catch return pam.PAM_IGNORE;
+    const session = std.fmt.allocPrintSentinel(scratch, "XDG_SESSION_ID={s}", .{pam.pam_getenv(handle, "XDG_SESSION_ID") orelse ""}, 0) catch return pam.PAM_IGNORE;
     const env = [_:null]?[*:0]const u8{ home, runtime, bus, session };
     const args = [_:null]?[*:0]const u8{ executable, "secrets-login" };
     var fds: [2]c_int = undefined;
-    if (linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds) != 0) return 25;
+    if (linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds) != 0) return pam.PAM_IGNORE;
     const child = c.fork();
     if (child == 0) {
         _ = linux.close(fds[1]);
@@ -115,5 +115,5 @@ fn openSession(allocator: std.mem.Allocator, handle: ?*Handle, argc: c_int, argv
         var status: c_int = 0;
         while (linux.errno(linux.waitpid(child, &status, 0)) == .INTR) {}
     }
-    return 25;
+    return pam.PAM_IGNORE;
 }

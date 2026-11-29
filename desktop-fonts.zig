@@ -121,7 +121,7 @@ const Config = struct {
             if (index) |i| {
                 section = if (tag.closing or tag.self_closing) null else i;
             } else if (std.mem.eql(u8, tag.name, "family") and !tag.closing and !tag.self_closing) {
-                const family = try lower(self.a, try decode(self.scratch, tags.text("family")));
+                const family = try std.ascii.allocLowerString(self.a, try decode(self.scratch, tags.text("family")));
                 if (section) |i| try lists[i].append(self.a, family) else try names.append(self.scratch, family);
             }
         }
@@ -220,10 +220,6 @@ fn decode(a: std.mem.Allocator, value: []const u8) ![]const u8 {
     return out.toOwnedSlice(a);
 }
 
-fn lower(a: std.mem.Allocator, value: []const u8) ![]const u8 {
-    return std.ascii.allocLowerString(a, value);
-}
-
 // ---------------------------------------------------------------- Scanning
 
 fn scanDirectory(a: std.mem.Allocator, scratch: std.mem.Allocator, dir: []const u8, seen: *std.AutoHashMapUnmanaged(u128, void), fonts: *std.ArrayList(Font), depth: u32) void {
@@ -306,7 +302,7 @@ pub fn sort(a: std.mem.Allocator, from: *const Catalog, families: []const u8, we
     while (names.next()) |raw| {
         const name = std.mem.trim(u8, raw, " ");
         if (name.len == 0) continue;
-        const key = try lower(a, name);
+        const key = try std.ascii.allocLowerString(a, name);
         keys.append(a, key) catch |err| {
             a.free(key);
             return err;
