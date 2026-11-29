@@ -138,7 +138,7 @@
   environment.systemPackages =
     (with pkgs; [
       (if enableNvidia then btop-cuda else btop)
-      (if enableNvidia then nvtopPackages.nvidia else nvtopPackages.intel)
+      nvtop
       file
       firefox-bin
       ghostty
