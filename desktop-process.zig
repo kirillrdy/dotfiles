@@ -269,20 +269,20 @@ pub const Result = struct {
 
 pub const Done = *const fn (?*anyopaque, *const Result) void;
 
-/// A child watched on the GLib main loop. `done` runs exactly once, after the
-/// process exits and its captured output closes, or soon after `cancel`; the
-/// process is reaped and freed afterwards in either case. Processes may be
-/// started from any thread, but the returned pointer may only be used on the
-/// main loop's thread, and only until `done` runs.
+/// A child watched on the event loop via `std.Io`. `done` runs exactly once,
+/// after the process exits and its captured output closes, or soon after
+/// `cancel`. Processes may be started from any thread, but the returned pointer
+/// may only be used on the main loop's thread, and only until `done` runs.
 pub const Process = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     pid: linux.pid_t,
-    pidfd: linux.fd_t,
     stderr_fd: linux.fd_t = -1,
     output: std.ArrayList(u8) = .empty,
-    status: ?u32 = null,
+    term: ?std.process.Child.Term = null,
     delivered: bool = false,
+    wait_future: ?std.Io.Future(void) = null,
+    deliver_source: std.atomic.Value(u32) = .init(0),
     cancel_idle: c_uint = 0,
     done: Done,
     context: ?*anyopaque,
@@ -292,7 +292,7 @@ pub const Process = struct {
         defer arena.deinit();
         const exec = try Exec.prepare(arena.allocator(), args, options);
         var stderr_pipe: [2]linux.fd_t = .{ -1, -1 };
-        if (options.capture_stderr and linux.errno(linux.pipe2(&stderr_pipe, .{ .CLOEXEC = true, .NONBLOCK = true })) != .SUCCESS) return error.SpawnFailed;
+        if (options.capture_stderr and linux.errno(linux.pipe2(&stderr_pipe, .{ .CLOEXEC = true })) != .SUCCESS) return error.SpawnFailed;
         errdefer for (stderr_pipe) |fd| if (fd >= 0) {
             _ = linux.close(fd);
         };
@@ -315,27 +315,88 @@ pub const Process = struct {
         const started = awaitExec(report[0]);
         _ = linux.close(report[0]);
         started catch |err| {
-            var status: i32 = 0;
-            while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {}
+            var failed_child: std.process.Child = .{ .id = pid, .thread_handle = {}, .stdin = null, .stdout = null, .stderr = null, .request_resource_usage_statistics = false };
+            _ = failed_child.wait(io) catch {};
             return err;
         };
-        const opened = linux.pidfd_open(pid, 0);
-        if (linux.errno(opened) != .SUCCESS) return error.SpawnFailed;
-        const self = gpa.create(Process) catch |err| {
-            _ = linux.close(@intCast(opened));
-            return err;
-        };
-        self.* = .{ .allocator = gpa, .io = io, .pid = pid, .pidfd = @intCast(opened), .stderr_fd = stderr_pipe[0], .done = done, .context = context };
+        const self = try gpa.create(Process);
+        self.* = .{ .allocator = gpa, .io = io, .pid = pid, .stderr_fd = stderr_pipe[0], .done = done, .context = context };
         stderr_pipe[0] = -1;
-        // Spawning may happen on any thread; the main loop may deliver and free
-        // the process as soon as the exit watch is attached, so it goes last.
-        if (self.stderr_fd >= 0) _ = mainloop.watch(io, self.stderr_fd, mainloop.IN | mainloop.HUP | mainloop.ERR, self, readable);
-        _ = mainloop.watch(io, self.pidfd, mainloop.IN, self, exited);
+        self.wait_future = io.concurrent(waitWork, .{self}) catch |err| {
+            if (self.stderr_fd >= 0) _ = linux.close(self.stderr_fd);
+            gpa.destroy(self);
+            return switch (err) {
+                error.ConcurrencyUnavailable => error.SpawnFailed,
+            };
+        };
         return self;
     }
 
-    /// Stops watching: `done` soon receives a cancelled result. The process
-    /// keeps running and is still reaped when it exits.
+    fn readStderr(self: *Process) void {
+        const fd = self.stderr_fd;
+        if (fd < 0) return;
+        const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+        var buffer: [4096]u8 = undefined;
+        while (true) {
+            var bufs = [_][]u8{&buffer};
+            const op = self.io.operate(.{ .file_read_streaming = .{ .file = file, .data = &bufs } }) catch break;
+            const got = op.file_read_streaming catch break;
+            if (got == 0) break;
+            const room = (64 << 10) -| self.output.items.len;
+            self.output.appendSlice(self.allocator, buffer[0..@min(got, room)]) catch {};
+        }
+    }
+
+    fn waitWork(self: *Process) void {
+        var stderr_future = if (self.stderr_fd >= 0)
+            self.io.concurrent(readStderr, .{self}) catch null
+        else
+            null;
+        if (self.stderr_fd >= 0 and stderr_future == null) self.readStderr();
+        var child: std.process.Child = .{
+            .id = self.pid,
+            .thread_handle = {},
+            .stdin = null,
+            .stdout = null,
+            .stderr = null,
+            .request_resource_usage_statistics = false,
+        };
+        const term = child.wait(self.io) catch |err| switch (err) {
+            error.Canceled => {
+                if (stderr_future) |*f| f.cancel(self.io);
+                return;
+            },
+            else => std.process.Child.Term{ .unknown = 0 },
+        };
+        if (stderr_future) |*f| f.await(self.io);
+        self.term = term;
+        self.deliver_source.store(mainloop.timeout(self.io, 0, self, waitDone), .release);
+    }
+
+    fn waitDone(self: *Process) bool {
+        self.deliver_source.store(0, .release);
+        if (self.wait_future) |*f| f.await(self.io);
+        self.wait_future = null;
+        if (self.stderr_fd >= 0) {
+            _ = linux.close(self.stderr_fd);
+            self.stderr_fd = -1;
+        }
+        if (!self.delivered) {
+            const term = self.term orelse std.process.Child.Term{ .unknown = 0 };
+            const result: Result = switch (term) {
+                .exited => |code| .{ .code = code, .stderr = self.output.items },
+                .signal => |sig| .{ .code = null, .signal = @intCast(@backingInt(sig)), .stderr = self.output.items },
+                .stopped => |sig| .{ .code = null, .signal = @intCast(@backingInt(sig)), .stderr = self.output.items },
+                .unknown => |val| .{ .code = null, .signal = val, .stderr = self.output.items },
+            };
+            self.deliver(result);
+        }
+        self.destroy();
+        return false;
+    }
+
+    /// Stops watching: `done` soon receives a cancelled result. The child
+    /// keeps running independently.
     pub fn cancel(self: *Process) void {
         if (self.delivered or self.cancel_idle != 0) return;
         self.cancel_idle = mainloop.idle(self.io, self, cancelled);
@@ -343,52 +404,17 @@ pub const Process = struct {
 
     fn cancelled(self: *Process) bool {
         self.cancel_idle = 0;
-        self.deliver(.{ .code = null, .cancelled = true });
-        self.finishIfDone();
-        return false;
-    }
-
-    fn exited(self: *Process, _: c_int, _: u32) bool {
-        var status: i32 = 0;
-        while (linux.errno(linux.wait4(self.pid, &status, 0, null)) == .INTR) {}
-        self.status = @bitCast(status);
-        self.settle();
-        return false;
-    }
-
-    fn readable(self: *Process, _: c_int, _: u32) bool {
-        var buffer: [4096]u8 = undefined;
-        while (true) {
-            const got = linux.read(self.stderr_fd, &buffer, buffer.len);
-            switch (linux.errno(got)) {
-                .SUCCESS => {},
-                .INTR => continue,
-                .AGAIN => return true,
-                else => break,
-            }
-            if (got == 0) break;
-            const room = (64 << 10) -| self.output.items.len;
-            self.output.appendSlice(self.allocator, buffer[0..@min(got, room)]) catch {};
+        if (self.wait_future) |*f| f.cancel(self.io);
+        self.wait_future = null;
+        const pending = self.deliver_source.swap(0, .acq_rel);
+        if (pending != 0) _ = mainloop.remove(self.io, pending);
+        if (self.stderr_fd >= 0) {
+            _ = linux.close(self.stderr_fd);
+            self.stderr_fd = -1;
         }
-        _ = linux.close(self.stderr_fd);
-        self.stderr_fd = -1;
-        self.settle();
+        if (!self.delivered) self.deliver(.{ .code = null, .cancelled = true });
+        self.destroy();
         return false;
-    }
-
-    /// Delivers the result once the process has exited and its output closed.
-    fn settle(self: *Process) void {
-        const status = self.status orelse return;
-        if (self.stderr_fd >= 0) return;
-        if (!self.delivered) {
-            const signaled = status & 0x7f != 0;
-            self.deliver(.{
-                .code = if (signaled) null else @intCast((status >> 8) & 0xff),
-                .signal = if (signaled) status & 0x7f else null,
-                .stderr = self.output.items,
-            });
-        }
-        self.finishIfDone();
     }
 
     fn deliver(self: *Process, result: Result) void {
@@ -396,10 +422,9 @@ pub const Process = struct {
         self.done(self.context, &result);
     }
 
-    fn finishIfDone(self: *Process) void {
-        if (self.status == null or self.stderr_fd >= 0 or !self.delivered) return;
+    fn destroy(self: *Process) void {
         if (self.cancel_idle != 0) _ = mainloop.remove(self.io, self.cancel_idle);
-        _ = linux.close(self.pidfd);
+        self.cancel_idle = 0;
         self.output.deinit(self.allocator);
         self.allocator.destroy(self);
     }

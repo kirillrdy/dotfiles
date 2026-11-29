@@ -2,7 +2,6 @@
 //! timeouts, signals and sender filters on well-known names.
 const std = @import("std");
 const dbus = @import("dbus");
-const mainloop = @import("../desktop-loop.zig");
 const a = std.testing.allocator;
 const io = std.testing.io;
 
@@ -37,7 +36,7 @@ fn pump(connections: []const *dbus.Connection, done: anytype) !void {
             try connection.readAndDispatch();
             _ = connection.expire();
         }
-        mainloop.sleep(1000);
+        io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
 }
 
@@ -153,7 +152,7 @@ test "integration: native D-Bus calls, errors, timeouts and owner-filtered signa
     // Give a stray intruder signal time to arrive before counting.
     for (0..20) |_| {
         for (all) |connection| try connection.readAndDispatch();
-        mainloop.sleep(1000);
+        io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expectEqual(@as(usize, 1), state.signals);
 

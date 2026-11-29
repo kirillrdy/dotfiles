@@ -806,7 +806,7 @@ test "integration: native forms preserve selections, isolate passwords and navig
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 2_000_000;
     while (form.get(name).value().len == 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
         _ = mainloop.iteration(std.testing.io, false);
-        mainloop.sleep(1000);
+        std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expectEqualStrings("Cafe 東京", form.get(name).value());
     try std.testing.expect(!form.get(secret).entry.?.public_text);
@@ -888,7 +888,7 @@ test "integration: native form children share their parent connection and close 
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 2_000_000;
     while (owner.closes != 2 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
         _ = mainloop.iteration(std.testing.io, false);
-        mainloop.sleep(1000);
+        std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expectEqual(@as(usize, 2), owner.closes);
     try std.testing.expect(parent.closed and child.closed);

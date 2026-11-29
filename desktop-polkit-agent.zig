@@ -217,7 +217,6 @@ const Auth = struct {
     dialog: ?Dialog = null,
     fd: c_int = -1,
     source: u32 = 0,
-    write_source: u32 = 0,
     input: [16384]u8 = undefined,
     input_len: usize = 0,
     output: [8192]u8 = @splat(0),
@@ -269,9 +268,7 @@ const Auth = struct {
     }
     fn closeTransport(self: *Auth) void {
         if (self.source != 0) _ = mainloop.remove(self.state.io, self.source);
-        if (self.write_source != 0) _ = mainloop.remove(self.state.io, self.write_source);
         self.source = 0;
-        self.write_source = 0;
         if (self.fd >= 0) _ = linux.close(self.fd);
         self.fd = -1;
         self.input_len = 0;
@@ -292,7 +289,7 @@ const Auth = struct {
         }
         address.family = linux.AF.UNIX;
         @memcpy(address.path[0..endpoint.len], endpoint);
-        const fd = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK, 0);
+        const fd = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
         if (linux.errno(fd) == .SUCCESS) self.fd = @intCast(fd);
         if (self.fd < 0 or linux.connect(self.fd, @ptrCast(&address), @intCast(@offsetOf(linux.sockaddr.un, "path") + endpoint.len + 1)) != 0) {
             self.complete(false, false, "Authentication helper is unavailable");
@@ -313,35 +310,17 @@ const Auth = struct {
         if (!self.flush()) return;
     }
     fn flush(self: *Auth) bool {
-        while (self.output_offset < self.output_len) {
-            const count = linux.sendto(self.fd, self.output[self.output_offset..self.output_len].ptr, self.output_len - self.output_offset, linux.MSG.NOSIGNAL, null, 0);
-            const err = linux.errno(count);
-            if (err != .SUCCESS) {
-                if (err == .INTR) continue;
-                if (err == .AGAIN) {
-                    if (self.write_source == 0) self.write_source = mainloop.watch(self.state.io, self.fd, mainloop.OUT | mainloop.ERR | mainloop.HUP, self, writable);
-                    return true;
-                }
+        if (self.output_offset < self.output_len) {
+            const file: std.Io.File = .{ .handle = self.fd, .flags = .{ .nonblocking = false } };
+            file.writeStreamingAll(self.state.io, self.output[self.output_offset..self.output_len]) catch {
                 self.complete(false, false, "Could not contact authentication helper");
                 return false;
-            }
-            if (count == 0) {
-                self.complete(false, false, "Authentication helper disconnected");
-                return false;
-            }
-            const end = self.output_offset + @as(usize, @intCast(count));
-            std.crypto.secureZero(u8, self.output[self.output_offset..end]);
-            self.output_offset = end;
+            };
+            std.crypto.secureZero(u8, self.output[self.output_offset..self.output_len]);
         }
         self.output_offset = 0;
         self.output_len = 0;
         return true;
-    }
-    fn writable(self: *Auth, _: c_int, _: u32) bool {
-        // Remove this source before flush can finish or dispose the request.
-        self.write_source = 0;
-        if (!self.flush()) return false;
-        return false;
     }
     fn readable(self: *Auth, _: c_int, _: u32) bool {
         while (true) {
@@ -349,7 +328,7 @@ const Auth = struct {
                 self.complete(false, false, "Authentication helper sent an oversized message");
                 return false;
             }
-            const count = linux.read(self.fd, self.input[self.input_len..].ptr, self.input.len - self.input_len);
+            const count = linux.recvfrom(self.fd, self.input[self.input_len..].ptr, self.input.len - self.input_len, linux.MSG.DONTWAIT, null, null);
             const err = linux.errno(count);
             if (err != .SUCCESS) {
                 if (err == .INTR) continue;

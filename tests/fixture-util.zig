@@ -5,7 +5,7 @@ const mainloop = desktop.mainloop;
 
 pub fn pump(io: std.Io) void {
     while (mainloop.iteration(io, false)) {}
-    mainloop.sleep(1000);
+    io.sleep(.fromMilliseconds(1), .awake) catch {};
 }
 
 pub fn pumpFor(io: std.Io, duration_us: i64) void {

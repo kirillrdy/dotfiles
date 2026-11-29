@@ -595,7 +595,7 @@ test "thumbnail workers publish owned pixels and discard captures detached on hi
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 2_000_000;
     while (window.thumbnail != null and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
         while (mainloop.iteration(std.testing.io, false)) {}
-        mainloop.sleep(1000);
+        std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expect(window.thumbnail == null and state.changed);
     try std.testing.expectEqual(@as(u32, 0xff604020), std.mem.bytesAsSlice(u32, window.image.?.pixels)[0]);

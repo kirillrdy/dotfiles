@@ -139,7 +139,10 @@ pub const Service = struct {
     io: std.Io,
     process: ?*Process = null,
     ready_fd: c_int = -1,
-    ready_source: u32 = 0,
+    ready_reader: ?std.Io.Future(void) = null,
+    ready_deliver: std.atomic.Value(u32) = .init(0),
+    ready_resume: std.Io.Event = .unset,
+    ready_byte: ?u8 = null,
     lock_ready: bool = false,
 
     pub fn create(a: std.mem.Allocator, io: std.Io, options: Options) !*Service {
@@ -624,7 +627,7 @@ pub const Service = struct {
     fn ensureLocked(self: *Service) void {
         if (self.stopped or self.process != null) return;
         var fds: [2]c_int = undefined;
-        if (linux.pipe2(&fds, .{ .CLOEXEC = true, .NONBLOCK = true }) != 0) {
+        if (linux.pipe2(&fds, .{ .CLOEXEC = true }) != 0) {
             std.log.warn("idle: lock readiness pipe failed", .{});
             return;
         }
@@ -640,28 +643,54 @@ pub const Service = struct {
         };
         self.lock_ready = false;
         self.ready_fd = fds[0];
-        self.ready_source = mainloop.watch(self.io, self.ready_fd, mainloop.IN | mainloop.HUP | mainloop.ERR, self, ready);
+        self.ready_reader = self.io.concurrent(readReadyLoop, .{self}) catch null;
         self.refs += 1;
     }
     fn closeReady(self: *Service) void {
-        if (self.ready_source != 0) _ = mainloop.remove(self.io, self.ready_source);
-        self.ready_source = 0;
+        if (self.ready_reader) |*f| f.cancel(self.io);
+        self.ready_reader = null;
+        const pending = self.ready_deliver.swap(0, .acq_rel);
+        if (pending != 0) _ = mainloop.remove(self.io, pending);
         if (self.ready_fd >= 0) _ = linux.close(self.ready_fd);
         self.ready_fd = -1;
         self.lock_ready = false;
     }
     fn refreshReady(self: *Service) void {
-        if (self.ready_fd >= 0) _ = ready(self, self.ready_fd, 0);
+        _ = self;
     }
-    fn ready(self: *Service, _: c_int, _: u32) bool {
-        var byte: u8 = 0;
-        const count = linux.read(self.ready_fd, @ptrCast(&byte), 1);
-        const read_error = linux.errno(count);
-        if (read_error == .AGAIN or read_error == .INTR) return true;
-        if (count == 1 and byte == '1') {
-            self.lock_ready = true;
-            if (self.sleeping) self.release();
-            return true;
+    fn readReadyLoop(self: *Service) void {
+        const file: std.Io.File = .{ .handle = self.ready_fd, .flags = .{ .nonblocking = false } };
+        var byte: [1]u8 = undefined;
+        while (true) {
+            var bufs = [_][]u8{&byte};
+            const op = self.io.operate(.{ .file_read_streaming = .{ .file = file, .data = &bufs } }) catch |err| switch (err) {
+                error.Canceled => return,
+            };
+            const count = op.file_read_streaming catch {
+                self.ready_byte = null;
+                self.ready_deliver.store(mainloop.timeout(self.io, 0, self, onReadyByte), .release);
+                return;
+            };
+            if (count == 0) {
+                self.ready_byte = null;
+                self.ready_deliver.store(mainloop.timeout(self.io, 0, self, onReadyByte), .release);
+                return;
+            }
+            self.ready_byte = byte[0];
+            self.ready_resume.reset();
+            self.ready_deliver.store(mainloop.timeout(self.io, 0, self, onReadyByte), .release);
+            self.ready_resume.wait(self.io) catch return;
+        }
+    }
+    fn onReadyByte(self: *Service) bool {
+        self.ready_deliver.store(0, .release);
+        if (self.ready_byte) |byte| {
+            if (byte == '1') {
+                self.lock_ready = true;
+                if (self.sleeping) self.release();
+                self.ready_resume.set(self.io);
+                return false;
+            }
         }
         const was_ready = self.lock_ready;
         self.closeReady();

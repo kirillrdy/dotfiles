@@ -392,7 +392,7 @@ pub const Service = struct {
         return true;
     }
     fn connectEvents(self: *Service) void {
-        const fd_rc = linux.socket(linux.AF.NETLINK, linux.SOCK.DGRAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, linux.NETLINK.KOBJECT_UEVENT);
+        const fd_rc = linux.socket(linux.AF.NETLINK, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC, linux.NETLINK.KOBJECT_UEVENT);
         if (linux.errno(fd_rc) != .SUCCESS) return;
         const fd: linux.fd_t = @intCast(fd_rc);
         var address = linux.sockaddr.nl{ .pid = 0, .groups = 1 };
@@ -420,7 +420,7 @@ pub const Service = struct {
         while (true) {
             var sender = linux.sockaddr.nl{ .pid = 0, .groups = 0 };
             var size: linux.socklen_t = @sizeOf(@TypeOf(sender));
-            const count = linux.recvfrom(self.event_fd, &buffer, buffer.len, 0, @ptrCast(&sender), &size);
+            const count = linux.recvfrom(self.event_fd, &buffer, buffer.len, linux.MSG.DONTWAIT, @ptrCast(&sender), &size);
             const syscall_error = linux.errno(count);
             if (syscall_error != .SUCCESS) {
                 if (syscall_error == .INTR) continue;
@@ -516,7 +516,7 @@ test "disposing an in-flight sysfs scan releases ownership without publishing af
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 5000000;
     while (service.pending and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
         while (mainloop.iteration(std.testing.io, false)) {}
-        mainloop.sleep(1000);
+        std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     const pending = service.pending;
     service.unref();

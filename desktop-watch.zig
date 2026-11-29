@@ -16,7 +16,11 @@ pub const Watcher = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     fd: linux.fd_t,
-    source: c_uint = 0,
+    reader: ?std.Io.Future(void) = null,
+    resume_event: std.Io.Event = .unset,
+    deliver_source: std.atomic.Value(u32) = .init(0),
+    read_buf: [4096]u8 align(@alignOf(linux.inotify_event)) = undefined,
+    read_len: usize = 0,
     poll: c_uint = 0,
     directories: std.ArrayList(Directory) = .empty,
     changed: *const fn (?*anyopaque) void,
@@ -26,19 +30,25 @@ pub const Watcher = struct {
 
     /// `changed` runs on the main loop after directory contents change.
     pub fn create(a: std.mem.Allocator, io: std.Io, changed: *const fn (?*anyopaque) void, context: ?*anyopaque) !*Watcher {
-        const opened = linux.inotify_init1(linux.IN.NONBLOCK | linux.IN.CLOEXEC);
+        const opened = linux.inotify_init1(linux.IN.CLOEXEC);
         if (linux.errno(opened) != .SUCCESS) return error.WatchUnavailable;
         const self = a.create(Watcher) catch |err| {
             _ = linux.close(@intCast(opened));
             return err;
         };
         self.* = .{ .allocator = a, .io = io, .fd = @intCast(opened), .changed = changed, .context = context };
-        self.source = mainloop.watch(io, self.fd, mainloop.IN, self, readable);
+        self.reader = io.concurrent(readLoop, .{self}) catch |err| {
+            _ = linux.close(self.fd);
+            a.destroy(self);
+            return err;
+        };
         return self;
     }
 
     pub fn destroy(self: *Watcher) void {
-        if (self.source != 0) _ = mainloop.remove(self.io, self.source);
+        if (self.reader) |*f| f.cancel(self.io);
+        const pending = self.deliver_source.swap(0, .acq_rel);
+        if (pending != 0) _ = mainloop.remove(self.io, pending);
         if (self.poll != 0) _ = mainloop.remove(self.io, self.poll);
         _ = linux.close(self.fd);
         for (self.directories.items) |directory| self.allocator.free(directory.path);
@@ -79,33 +89,41 @@ pub const Watcher = struct {
         return false;
     }
 
-    fn readable(self: *Watcher, _: c_int, _: u32) bool {
-        var buffer: [4096]u8 align(@alignOf(linux.inotify_event)) = undefined;
-        var any = false;
+    fn readLoop(self: *Watcher) void {
+        const file: std.Io.File = .{ .handle = self.fd, .flags = .{ .nonblocking = false } };
         while (true) {
-            const got = linux.read(self.fd, &buffer, buffer.len);
-            switch (linux.errno(got)) {
-                .SUCCESS => {},
-                .INTR => continue,
-                else => break,
-            }
-            if (got == 0) break;
-            var offset: usize = 0;
-            while (offset + @sizeOf(linux.inotify_event) <= got) {
-                const event: *const linux.inotify_event = @ptrCast(@alignCast(&buffer[offset]));
-                offset += @sizeOf(linux.inotify_event) + event.len;
-                any = true;
-                // A removed directory goes back to waiting for its return.
-                if (event.mask & linux.IN.IGNORED != 0) for (self.directories.items) |*directory| {
-                    if (directory.wd == event.wd) {
-                        directory.wd = null;
-                        self.pollMissing();
-                    }
-                };
-            }
+            var bufs = [_][]u8{&self.read_buf};
+            const op = self.io.operate(.{ .file_read_streaming = .{ .file = file, .data = &bufs } }) catch |err| switch (err) {
+                error.Canceled => return,
+            };
+            const got = op.file_read_streaming catch return;
+            if (got == 0) return;
+            self.read_len = got;
+            self.resume_event.reset();
+            self.deliver_source.store(mainloop.timeout(self.io, 0, self, deliver), .release);
+            self.resume_event.wait(self.io) catch return;
         }
+    }
+
+    fn deliver(self: *Watcher) bool {
+        self.deliver_source.store(0, .release);
+        var any = false;
+        var offset: usize = 0;
+        while (offset + @sizeOf(linux.inotify_event) <= self.read_len) {
+            const event: *const linux.inotify_event = @ptrCast(@alignCast(&self.read_buf[offset]));
+            offset += @sizeOf(linux.inotify_event) + event.len;
+            any = true;
+            // A removed directory goes back to waiting for its return.
+            if (event.mask & linux.IN.IGNORED != 0) for (self.directories.items) |*directory| {
+                if (directory.wd == event.wd) {
+                    directory.wd = null;
+                    self.pollMissing();
+                }
+            };
+        }
+        self.resume_event.set(self.io);
         if (any) self.changed(self.context);
-        return true;
+        return false;
     }
 };
 
@@ -124,7 +142,7 @@ test "directory changes, deletion and late creation are reported" {
             while (self.value <= above) {
                 if (std.Io.Clock.awake.now(io).toMicroseconds() > deadline) return error.Timeout;
                 _ = mainloop.iteration(io, false);
-                std.Thread.yield() catch {};
+                io.sleep(.fromMilliseconds(1), .awake) catch {};
             }
         }
     };

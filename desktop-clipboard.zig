@@ -65,7 +65,7 @@ pub const Device = struct {
             return;
         };
         var fds: [2]c_int = undefined;
-        if (linux.pipe2(&fds, .{ .CLOEXEC = true, .NONBLOCK = true }) != 0) {
+        if (linux.pipe2(&fds, .{ .CLOEXEC = true }) != 0) {
             callback(context, null);
             return;
         }
@@ -85,7 +85,10 @@ pub const Device = struct {
         };
         offer.proxy.receive(mime, fds[1]);
         _ = linux.close(fds[1]);
-        request.source = mainloop.watch(self.seat.client.io, fds[0], mainloop.IN | mainloop.HUP | mainloop.ERR, request, Request.read);
+        request.reader = self.seat.client.io.concurrent(Request.readWork, .{request}) catch {
+            request.finish(null);
+            return;
+        };
         request.timer = mainloop.timeout(self.seat.client.io, 5000, request, Request.timeout);
         self.seat.client.flush();
     }
@@ -180,31 +183,39 @@ const Request = struct {
     context: ?*anyopaque,
     bytes: [capacity + 1]u8 = @splat(0),
     len: usize = 0,
-    source: u32 = 0,
+    ok: bool = false,
+    reader: ?std.Io.Future(void) = null,
+    deliver_source: std.atomic.Value(u32) = .init(0),
     timer: u32 = 0,
-    fn read(self: *Request, fd: c_int, condition: u32) bool {
+
+    fn readWork(self: *Request) void {
+        const io = self.device.seat.client.io;
+        const file: std.Io.File = .{ .handle = self.fd, .flags = .{ .nonblocking = false } };
         while (true) {
-            const n = linux.read(fd, self.bytes[self.len..].ptr, self.bytes.len - self.len);
-            const err = linux.errno(n);
-            if (err != .SUCCESS) {
-                if (err == .INTR) continue;
-                if (err == .AGAIN and condition & mainloop.ERR == 0) return true;
-                self.source = 0;
-                self.finish(null);
-                return false;
-            }
+            var bufs = [_][]u8{self.bytes[self.len..]};
+            const op = io.operate(.{ .file_read_streaming = .{ .file = file, .data = &bufs } }) catch |err| switch (err) {
+                error.Canceled => return,
+            };
+            const n = op.file_read_streaming catch |err| {
+                self.ok = (err == error.EndOfStream);
+                break;
+            };
             if (n == 0) {
-                self.source = 0;
-                self.finish(self.bytes[0..self.len]);
-                return false;
+                self.ok = true;
+                break;
             }
-            self.len += @intCast(n);
+            self.len += n;
             if (self.len > capacity) {
-                self.source = 0;
-                self.finish(null);
-                return false;
+                self.ok = false;
+                break;
             }
         }
+        self.deliver_source.store(mainloop.timeout(io, 0, self, deliver), .release);
+    }
+    fn deliver(self: *Request) bool {
+        self.deliver_source.store(0, .release);
+        self.finish(if (self.ok) self.bytes[0..self.len] else null);
+        return false;
     }
     fn timeout(self: *Request) bool {
         self.timer = 0;
@@ -212,9 +223,13 @@ const Request = struct {
         return false;
     }
     fn finish(self: *Request, value: ?[]const u8) void {
+        const io = self.device.seat.client.io;
         const a = self.device.seat.client.allocator;
-        if (self.source != 0) _ = mainloop.remove(self.device.seat.client.io, self.source);
-        if (self.timer != 0) _ = mainloop.remove(self.device.seat.client.io, self.timer);
+        if (self.reader) |*f| f.cancel(io);
+        self.reader = null;
+        const pending = self.deliver_source.swap(0, .acq_rel);
+        if (pending != 0) _ = mainloop.remove(io, pending);
+        if (self.timer != 0) _ = mainloop.remove(io, self.timer);
         _ = linux.close(self.fd);
         for (self.device.requests.items, 0..) |request, index| if (request == self) {
             _ = self.device.requests.orderedRemove(index);

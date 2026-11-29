@@ -9,7 +9,7 @@ var stopping = false;
 var watch = false;
 fn pump(io: std.Io) void {
     audio.dispatch(io);
-    mainloop.sleep(1000);
+    io.sleep(.fromMilliseconds(1), .awake) catch {};
 }
 fn stop(_: void) bool {
     stopping = true;

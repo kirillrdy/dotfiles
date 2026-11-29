@@ -782,7 +782,7 @@ test "integration: frame callbacks coalesce redraws, finish animation and cancel
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 2_000_000;
     while (state.paints == 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
         while (mainloop.iteration(std.testing.io, false)) {}
-        mainloop.sleep(1000);
+        std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expect(surface.frame_callback != null);
     const paints = state.paints;
@@ -791,7 +791,7 @@ test "integration: frame callbacks coalesce redraws, finish animation and cancel
     try std.testing.expect(surface.pending);
     while ((state.frames < 4 or surface.frame_callback != null or surface.pending) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
         while (mainloop.iteration(std.testing.io, false)) {}
-        mainloop.sleep(1000);
+        std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expectEqual(@as(usize, 4), state.frames);
     try std.testing.expectEqual(@as(usize, 4), state.paints);

@@ -44,7 +44,7 @@ fn checkDialogs(init: std.process.Init) !void {
     dialog.window.setSize(560, dialog.view.height);
     for (0..100) |_| {
         while (mainloop.iteration(init.io, false)) {}
-        mainloop.sleep(1000);
+        init.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expectEqual(dialog.window.surface.?.width, dialog.view.width);
     try std.testing.expect(dialog.view.entryRect().width >= 512);

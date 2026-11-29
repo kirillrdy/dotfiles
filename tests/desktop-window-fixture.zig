@@ -201,13 +201,13 @@ fn forms(init: std.process.Init) !void {
     const clipboard_deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 2_000_000;
     while ((device.source != null or device.selection == null) and std.Io.Clock.awake.now(init.io).toMicroseconds() < clipboard_deadline) {
         _ = mainloop.iteration(init.io, false);
-        mainloop.sleep(1000);
+        init.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try form.setText(field, "");
     form.get(field).entry.?.paste();
     while (device.requests.items.len != 0 and std.Io.Clock.awake.now(init.io).toMicroseconds() < clipboard_deadline) {
         _ = mainloop.iteration(init.io, false);
-        mainloop.sleep(1000);
+        init.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expectEqualStrings("Text from another client", form.get(field).value());
     const dialog = try desktop.auth_dialog.Dialog.create(allocator, init.io, .password, "Native authentication fixture");
@@ -219,14 +219,14 @@ fn forms(init: std.process.Init) !void {
     dialog.clear();
     while (device.requests.items.len != 0 and std.Io.Clock.awake.now(init.io).toMicroseconds() < clipboard_deadline) {
         _ = mainloop.iteration(init.io, false);
-        mainloop.sleep(1000);
+        init.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expectEqualStrings("", dialog.entry.?.buffer.value());
     form.show();
     const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 2_000_000;
     while (!form.window.surface.?.configured and std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) {
         _ = mainloop.iteration(init.io, false);
-        mainloop.sleep(1000);
+        init.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expect(form.window.surface.?.configured);
     form.close();

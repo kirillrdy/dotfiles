@@ -69,7 +69,7 @@ pub fn main(init: std.process.Init) !void {
         const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 100000;
         while (std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) {
             while (mainloop.iteration(init.io, false)) {}
-            mainloop.sleep(1000);
+            init.io.sleep(.fromMilliseconds(1), .awake) catch {};
         }
     }
     @import("fixture-util.zig").printOut(init.io, "desktop-settings: page switching, pointer and keyboard routing, focus, preserved fields and pending-close teardown passed\n", .{});

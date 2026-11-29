@@ -173,32 +173,33 @@ fn dispatch(self: *Session, args: []const []const u8) !void {
 
 pub fn main(init: std.process.Init) !void {
     const a = init.gpa;
+    const io = init.io;
     try @import("desktop-runtime.zig").setup(a);
     const arguments = init.arena.allocator();
     var args = try init.minimal.args.toSlice(arguments);
     var managed_session = false;
     var compositor: ?*@import("desktop-compositor.zig").Handle = null;
-    @import("desktop-icons.zig").init(a, init.io);
+    @import("desktop-icons.zig").init(a, io);
     defer {
         if (compositor) |handle| handle.stop();
-        while (mainloop.iteration(init.io, false)) {}
+        while (mainloop.iteration(io, false)) {}
         @import("desktop-switcher.zig").deinit(a);
         window.deinit();
         @import("desktop-icons.zig").deinit();
     }
-    defer if (managed_session) sessionControl(a, init.io, &.{ "systemctl", "--user", "stop", "desktop-session.target" }) catch {};
+    defer if (managed_session) sessionControl(a, io, &.{ "systemctl", "--user", "stop", "desktop-session.target" }) catch {};
     const verb: []const u8 = if (args.len >= 2) args[1] else "";
     // `session` is `compositor` started by the systemd user unit, which owns desktop-session.target.
     if (std.mem.eql(u8, verb, "compositor") or std.mem.eql(u8, verb, "session") or std.mem.eql(u8, verb, "compositor-only")) {
-        compositor = try @import("desktop-compositor.zig").Handle.start(a, init.io, if (std.mem.eql(u8, verb, "compositor-only")) .headless else .session);
+        compositor = try @import("desktop-compositor.zig").Handle.start(a, io, if (std.mem.eql(u8, verb, "compositor-only")) .headless else .session);
         if (std.mem.eql(u8, verb, "compositor-only")) {
             compositor.?.wait();
             compositor = null;
             return;
         }
         if (std.mem.eql(u8, verb, "session")) {
-            try sessionControl(a, init.io, &.{ "systemctl", "--user", "import-environment", "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", "XDG_SESSION_ID", "PATH", "DISPLAY", "XCURSOR_THEME", "XCURSOR_SIZE" });
-            try sessionControl(a, init.io, &.{ "systemctl", "--user", "start", "desktop-session.target" });
+            try sessionControl(a, io, &.{ "systemctl", "--user", "import-environment", "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", "XDG_SESSION_ID", "PATH", "DISPLAY", "XCURSOR_THEME", "XCURSOR_SIZE" });
+            try sessionControl(a, io, &.{ "systemctl", "--user", "start", "desktop-session.target" });
             managed_session = true;
         }
         const forwarded = try arguments.dupe([:0]const u8, args);
@@ -207,7 +208,7 @@ pub fn main(init: std.process.Init) !void {
     }
     const name = std.fs.path.basename(args[0]);
     // Executable aliases implement the portal and SSH askpass protocols.
-    if (std.mem.eql(u8, name, "xdg-desktop-portal")) return @import("desktop-portal.zig").run(a, init.io);
+    if (std.mem.eql(u8, name, "xdg-desktop-portal")) return @import("desktop-portal.zig").run(a, io);
     if (std.mem.eql(u8, name, "desktop-askpass")) return helperStatus(try @import("desktop-askpass.zig").runArgs(init, args));
     if (std.mem.eql(u8, name, "grim") or std.mem.eql(u8, name, "slurp")) {
         const forwarded = try arguments.dupe([]const u8, args);
@@ -221,21 +222,21 @@ pub fn main(init: std.process.Init) !void {
     }
     if (std.mem.eql(u8, args[1], "dm")) {
         if (args.len != 2) return error.InvalidDmArguments;
-        return @import("desktop-dm.zig").run(a, init.io);
+        return @import("desktop-dm.zig").run(a, io);
     }
     if (std.mem.eql(u8, args[1], "greeter")) {
         // The display manager passes the descriptor of its control socket.
         if (args.len > 3) return error.InvalidGreeterArguments;
         const dm_fd: c_int = if (args.len == 3) std.fmt.parseInt(c_int, args[2], 10) catch return error.InvalidGreeterArguments else -1;
-        return @import("desktop-greeter.zig").run(a, init.io, dm_fd);
+        return @import("desktop-greeter.zig").run(a, io, dm_fd);
     }
     if (std.mem.eql(u8, args[1], "secrets-import")) {
         if (args.len != 2) return error.InvalidSecretsArguments;
-        return @import("desktop-secrets.zig").runImport(a, init.io);
+        return @import("desktop-secrets.zig").runImport(a, io);
     }
     if (std.mem.eql(u8, args[1], "secrets")) {
         if (args.len != 2) return error.InvalidSecretsArguments;
-        return @import("desktop-secrets.zig").run(a, init.io);
+        return @import("desktop-secrets.zig").run(a, io);
     }
     if (std.mem.eql(u8, args[1], "secrets-login")) {
         if (args.len != 2) return error.InvalidSecretsArguments;
@@ -256,32 +257,32 @@ pub fn main(init: std.process.Init) !void {
     }
     if (std.mem.eql(u8, args[1], "battery-monitor")) {
         if (args.len != 2) return error.InvalidBatteryMonitorArguments;
-        return @import("desktop-battery-monitor.zig").run(a, init.io);
+        return @import("desktop-battery-monitor.zig").run(a, io);
     }
-    if (std.mem.eql(u8, args[1], "portal")) return @import("desktop-portal.zig").run(a, init.io);
+    if (std.mem.eql(u8, args[1], "portal")) return @import("desktop-portal.zig").run(a, io);
     if (std.mem.eql(u8, args[1], "power")) return @import("desktop-power.zig").runArgs(init, args[1..]);
     if (std.mem.eql(u8, args[1], "askpass")) return helperStatus(try @import("desktop-askpass.zig").runArgs(init, args[1..]));
     if (std.mem.eql(u8, args[1], "screenshot")) return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, args[1..]));
-    if (std.mem.eql(u8, args[1], "lock")) return @import("desktop-lock.zig").run(a, init.io, args[2..]);
+    if (std.mem.eql(u8, args[1], "lock")) return @import("desktop-lock.zig").run(a, io, args[2..]);
     // Every command but serve goes to the running shell.
     if (!std.mem.eql(u8, args[1], "serve")) return forward(a, args[1..]);
-    const bus = loop.acquire(a, init.io, .session) catch return error.NoSessionBus;
+    const bus = loop.acquire(a, io, .session) catch return error.NoSessionBus;
     defer loop.release(bus);
     // A second serve must not create another shell: forwarded, the running one rejects it.
     if ((bus.connection.requestName(shell_name, 4) catch return error.NoSessionBus) != 1) return forward(a, args[1..]);
     var introspection = try dbus.Introspection.parse(a, shell_xml);
     defer introspection.deinit();
-    var session = Session{ .allocator = a, .io = init.io, .bus = bus, .media = .init(a, init.io), .dialogs = .{ .allocator = a, .io = init.io } };
+    var session = Session{ .allocator = a, .io = io, .bus = bus, .media = .init(a, io), .dialogs = .{ .allocator = a, .io = io } };
     defer session.deinit();
     const exported = try bus.connection.exportObject(shell_path, &introspection.interfaces[0], &command, null, &session);
     defer bus.connection.unregister(exported);
     notifications.on_lost = &stop;
-    const term = mainloop.signal(init.io, mainloop.SIGTERM, {}, quit);
-    const interrupt = mainloop.signal(init.io, mainloop.SIGINT, {}, quit);
-    defer _ = mainloop.remove(init.io, term);
-    defer _ = mainloop.remove(init.io, interrupt);
+    const term = mainloop.signal(io, mainloop.SIGTERM, {}, quit);
+    const interrupt = mainloop.signal(io, mainloop.SIGINT, {}, quit);
+    defer _ = mainloop.remove(io, term);
+    defer _ = mainloop.remove(io, interrupt);
     try dispatch(&session, args[1..]);
-    while (running and !bus.connection.closed) _ = mainloop.iteration(init.io, true);
+    while (running and !bus.connection.closed) _ = mainloop.iteration(io, true);
     if (running) return error.SessionBusDisconnected;
     if (session.serving and !session.notices.?.isOwned()) return error.NotificationNameUnavailable;
 }

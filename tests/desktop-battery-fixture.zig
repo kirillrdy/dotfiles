@@ -87,7 +87,7 @@ pub fn main(init: std.process.Init) !void {
         const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 500000;
         while (std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) {
             while (mainloop.iteration(init.io, false)) {}
-            mainloop.sleep(1000);
+            init.io.sleep(.fromMilliseconds(1), .awake) catch {};
         }
         return;
     }
@@ -103,6 +103,6 @@ pub fn main(init: std.process.Init) !void {
     const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 250000;
     while (std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) {
         while (mainloop.iteration(init.io, false)) {}
-        mainloop.sleep(1000);
+        init.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
 }

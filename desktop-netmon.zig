@@ -179,8 +179,6 @@ pub const Monitor = struct {
         self.* = .{ .allocator = a, .io = io, .fd = fd, .changed = changed, .context = context };
         errdefer self.routes.deinit(a);
         try self.dump();
-        const flags = linux.fcntl(fd, linux.F.GETFL, 0);
-        _ = linux.fcntl(fd, linux.F.SETFL, flags | @as(usize, @as(u32, @bitCast(linux.O{ .NONBLOCK = true }))));
         self.watch = mainloop.watch(io, fd, mainloop.IN | mainloop.ERR | mainloop.HUP, self, readable);
         return self;
     }
@@ -210,17 +208,17 @@ pub const Monitor = struct {
         if (linux.errno(linux.sendto(self.fd, &request, request.len, 0, @ptrCast(&kernel), @sizeOf(linux.sockaddr.nl))) != .SUCCESS) return error.NetlinkUnavailable;
         while (true) {
             var buffer: [32 * 1024]u8 align(4) = undefined;
-            const got = try self.receive(&buffer) orelse continue;
+            const got = try self.receive(&buffer, 0) orelse continue;
             _ = try self.routes.apply(self.allocator, got);
             if (finished(got)) return;
         }
     }
 
     /// One datagram from the kernel; null for anything sent by another process.
-    fn receive(self: *Monitor, buffer: []align(4) u8) !?[]const u8 {
+    fn receive(self: *Monitor, buffer: []align(4) u8, flags: u32) !?[]const u8 {
         var source: linux.sockaddr.nl = undefined;
         var source_len: linux.socklen_t = @sizeOf(linux.sockaddr.nl);
-        const got = linux.recvfrom(self.fd, buffer.ptr, buffer.len, 0, @ptrCast(&source), &source_len);
+        const got = linux.recvfrom(self.fd, buffer.ptr, buffer.len, flags, @ptrCast(&source), &source_len);
         switch (linux.errno(got)) {
             .SUCCESS => {},
             .INTR => return null,
@@ -250,7 +248,7 @@ pub const Monitor = struct {
         }
         var buffer: [32 * 1024]u8 align(4) = undefined;
         while (true) {
-            const got = (self.receive(&buffer) catch break) orelse continue;
+            const got = (self.receive(&buffer, linux.MSG.DONTWAIT) catch break) orelse continue;
             // An allocation failure loses one update, as a full socket buffer would.
             if (self.routes.apply(self.allocator, got) catch false) self.queueChanged();
         }
