@@ -512,7 +512,7 @@ pub const Connection = struct {
             };
         }
         writer.writeAll(")\n") catch {};
-        _ = linux.write(2, writer.buffered().ptr, writer.buffered().len);
+        std.Io.File.stderr().writeStreamingAll(std.Io.Threaded.global_single_threaded.io(), writer.buffered()) catch {};
     }
 
     fn displayEvent(data: ?*anyopaque, incoming: *Incoming) void {
@@ -722,9 +722,9 @@ fn pair() ![2]Fd {
 }
 
 fn readAll(fd: Fd, buffer: []u8) !usize {
-    const n = linux.read(fd, buffer.ptr, buffer.len);
-    if (linux.errno(n) != .SUCCESS) return error.IoFailed;
-    return @intCast(n);
+    const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+    var buffers = [_][]u8{buffer};
+    return file.readStreaming(std.testing.io, &buffers) catch return error.IoFailed;
 }
 
 test "requests encode ids, strings, arrays, fixed values and descriptors" {

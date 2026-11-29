@@ -35,12 +35,11 @@ fn nullConverse(count: c_int, _: [*c][*c]const pam.pam_message, responses: [*c][
 }
 
 fn activateVt(vt: c_int) void {
-    const fd_rc = linux.open("/dev/tty0", .{ .ACCMODE = .RDWR, .CLOEXEC = true }, 0);
-    if (linux.errno(fd_rc) != .SUCCESS) return;
-    const fd: linux.fd_t = @intCast(fd_rc);
-    defer _ = linux.close(fd);
-    _ = linux.ioctl(fd, VT_ACTIVATE, @intCast(vt));
-    _ = linux.ioctl(fd, VT_WAITACTIVE, @intCast(vt));
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const tty = std.Io.Dir.cwd().openFile(io, "/dev/tty0", .{ .mode = .read_write }) catch return;
+    defer tty.close(io);
+    _ = linux.ioctl(tty.handle, VT_ACTIVATE, @intCast(vt));
+    _ = linux.ioctl(tty.handle, VT_WAITACTIVE, @intCast(vt));
 }
 
 fn attachControllingTty(tty_path: [*:0]const u8) void {

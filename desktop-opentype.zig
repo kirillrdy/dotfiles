@@ -13,13 +13,14 @@ pub const Mapped = struct {
     bytes: []const u8,
 
     pub fn open(file: [:0]const u8) ?Mapped {
-        const opened = linux.openat(linux.AT.FDCWD, file, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
-        if (linux.errno(opened) != .SUCCESS) return null;
-        const fd: i32 = @intCast(opened);
-        defer _ = linux.close(fd);
-        const end = linux.lseek(fd, 0, linux.SEEK.END);
-        if (linux.errno(end) != .SUCCESS or end < 12 or end > 1 << 30) return null;
-        const memory_rc = linux.mmap(null, end, .{ .READ = true }, .{ .TYPE = .SHARED }, fd, 0);
+        const io = std.Io.Threaded.global_single_threaded.io();
+        const opened = std.Io.Dir.cwd().openFile(io, file, .{}) catch return null;
+        defer opened.close(io);
+        const length = opened.length(io) catch return null;
+        if (length < 12 or length > 1 << 30) return null;
+        const end: usize = @intCast(length);
+        // The mapping outlives the descriptor, which std.Io.File.MemoryMap does not allow.
+        const memory_rc = linux.mmap(null, end, .{ .READ = true }, .{ .TYPE = .SHARED }, opened.handle, 0);
         if (linux.errno(memory_rc) != .SUCCESS) return null;
         const start: [*]const u8 = @ptrFromInt(memory_rc);
         return .{ .bytes = start[0..end] };

@@ -51,13 +51,13 @@ fn discoverUsers(a: std.mem.Allocator) ![]DiscoveredUser {
         const accounts_icon = try std.fmt.allocPrintSentinel(a, "/var/lib/AccountsService/icons/{s}", .{name}, 0);
         const home = if (pw.dir) |d| std.mem.span(d) else "";
         var avatar: ?[:0]u8 = null;
-        if (linux.access(accounts_icon.ptr, linux.R_OK) == 0) {
+        if (readable(accounts_icon)) {
             avatar = accounts_icon;
         } else {
             a.free(accounts_icon);
             if (home.len > 0) {
                 const face = try std.fmt.allocPrintSentinel(a, "{s}/.face", .{home}, 0);
-                if (linux.access(face.ptr, linux.R_OK) == 0) avatar = face else a.free(face);
+                if (readable(face)) avatar = face else a.free(face);
             }
         }
         try list.append(a, .{
@@ -380,27 +380,30 @@ const State = struct {
     }
 };
 
+fn defaultIo() std.Io {
+    return std.Io.Threaded.global_single_threaded.io();
+}
+
+fn handleFile(fd: c_int) std.Io.File {
+    return .{ .handle = fd, .flags = .{ .nonblocking = false } };
+}
+
 pub fn writeAll(fd: c_int, bytes: []const u8) bool {
-    var offset: usize = 0;
-    while (offset < bytes.len) {
-        const n = linux.write(fd, bytes[offset..].ptr, bytes.len - offset);
-        const syscall_error = linux.errno(n);
-        if (syscall_error == .INTR) continue;
-        if (syscall_error != .SUCCESS or n == 0) return false;
-        offset += @intCast(n);
-    }
+    handleFile(fd).writeStreamingAll(defaultIo(), bytes) catch return false;
     return true;
 }
 
 pub fn readAll(fd: c_int, bytes: []u8) bool {
     var offset: usize = 0;
     while (offset < bytes.len) {
-        const n = linux.read(fd, bytes[offset..].ptr, bytes.len - offset);
-        const syscall_error = linux.errno(n);
-        if (syscall_error == .INTR) continue;
-        if (syscall_error != .SUCCESS or n == 0) return false;
-        offset += @intCast(n);
+        var buffers = [_][]u8{bytes[offset..]};
+        offset += handleFile(fd).readStreaming(defaultIo(), &buffers) catch return false;
     }
+    return true;
+}
+
+fn readable(file_path: []const u8) bool {
+    std.Io.Dir.cwd().access(defaultIo(), file_path, .{ .read = true }) catch return false;
     return true;
 }
 

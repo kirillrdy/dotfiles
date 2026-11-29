@@ -140,13 +140,11 @@ const Server = struct {
         const pid = (reply.message().read(struct { u32 }) catch return error.UnknownClient)[0];
         var buffer: [128]u8 = undefined;
         const flatpak = try std.fmt.bufPrintSentinel(&buffer, "/proc/{d}/root/.flatpak-info", .{pid}, 0);
-        const opened = linux.open(flatpak, .{}, 0);
-        const open_error = linux.errno(opened);
-        if (open_error == .SUCCESS) {
-            _ = linux.close(@intCast(opened));
+        const io = std.Io.Threaded.global_single_threaded.io();
+        if (std.Io.Dir.cwd().openFile(io, flatpak, .{})) |file| {
+            file.close(io);
             return error.SandboxedClientUnsupported;
-        }
-        if (open_error != .NOENT) return error.CannotIdentifyClient;
+        } else |err| if (err != error.FileNotFound) return error.CannotIdentifyClient;
         const environ = try std.fmt.bufPrintSentinel(&buffer, "/proc/{d}/environ", .{pid}, 0);
         const contents = @import("desktop-paths.zig").readFile(self.allocator, environ, 1 << 20) catch return error.CannotIdentifyClient;
         defer self.allocator.free(contents);

@@ -157,10 +157,9 @@ test "integration: timeline points signal, export and import on every GPU" {
     var name_buffer: [32]u8 = undefined;
     for (128..136) |minor| {
         const path = std.fmt.bufPrintSentinel(&name_buffer, "/dev/dri/renderD{d}", .{minor}, 0) catch unreachable;
-        const device_rc = linux.open(path, .{ .ACCMODE = .RDWR, .CLOEXEC = true }, 0);
-        if (linux.errno(device_rc) != .SUCCESS) continue;
-        const device: linux.fd_t = @intCast(device_rc);
-        defer _ = linux.close(device);
+        const device_file = std.Io.Dir.cwd().openFile(std.testing.io, path, .{ .mode = .read_write }) catch continue;
+        defer device_file.close(std.testing.io);
+        const device = device_file.handle;
         if (!supported(device)) {
             std.debug.print("{s}: no timeline syncobjs\n", .{path});
             continue;

@@ -66,9 +66,9 @@ const Mapping = struct {
     fn create(fd: c_int, offset: u32, size: u32) !Mapping {
         if (size == 0) return error.InvalidMemory;
         // Mapping past the end of the file would fault (SIGBUS) on access.
-        var info: std.os.linux.Statx = undefined;
-        if (std.os.linux.errno(std.os.linux.statx(fd, "", std.os.linux.AT.EMPTY_PATH, .{ .SIZE = true }, &info)) != .SUCCESS or !info.mask.SIZE) return error.InvalidMemory;
-        if (@as(u64, offset) + size > info.size) return error.InvalidMemory;
+        const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+        const file_size = file.length(std.Io.Threaded.global_single_threaded.io()) catch return error.InvalidMemory;
+        if (@as(u64, offset) + size > file_size) return error.InvalidMemory;
         const page = std.heap.pageSize();
         const start = offset - offset % page;
         const length = std.mem.alignForward(usize, offset - start + size, page);

@@ -264,13 +264,11 @@ pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, args: []const []co
         if (pid > 0) {
             _ = linux.close(fds[1]);
             defer _ = linux.close(fds[0]);
-            var byte: u8 = 0;
-            var got: usize = undefined;
-            while (true) {
-                got = linux.read(fds[0], @ptrCast(&byte), 1);
-                if (linux.errno(got) != .INTR) break;
-            }
-            if (got != 1 or byte != '1') {
+            const ready: std.Io.File = .{ .handle = fds[0], .flags = .{ .nonblocking = false } };
+            var byte: [1]u8 = .{0};
+            var buffers = [_][]u8{&byte};
+            const got = ready.readStreaming(io, &buffers) catch 0;
+            if (got != 1 or byte[0] != '1') {
                 var status: i32 = undefined;
                 _ = linux.waitpid(pid, &status, 0);
                 return error.LockNotAcquired;

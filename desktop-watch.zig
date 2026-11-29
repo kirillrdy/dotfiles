@@ -158,13 +158,13 @@ test "directory changes, deletion and late creation are reported" {
     try watcher.watch(missing);
     const file = try std.fmt.allocPrintSentinel(a, "{s}/file", .{base}, 0);
     defer a.free(file);
-    const created = linux.openat(linux.AT.FDCWD, file, .{ .ACCMODE = .WRONLY, .CREAT = true, .CLOEXEC = true }, 0o600);
-    _ = linux.close(@intCast(created));
+    const created = try std.Io.Dir.cwd().createFile(std.testing.io, file, .{ .permissions = .fromMode(0o600) });
+    created.close(std.testing.io);
     try count.wait(std.testing.io, 0, 2);
     const before = count.value;
     try paths.makeDirectories(missing, 0o700);
     try count.wait(std.testing.io, before, 6);
-    _ = linux.unlinkat(linux.AT.FDCWD, file, 0);
-    _ = linux.unlinkat(linux.AT.FDCWD, missing, linux.AT.REMOVEDIR);
-    _ = linux.unlinkat(linux.AT.FDCWD, base, linux.AT.REMOVEDIR);
+    std.Io.Dir.cwd().deleteFile(std.testing.io, file) catch {};
+    std.Io.Dir.cwd().deleteDir(std.testing.io, missing) catch {};
+    std.Io.Dir.cwd().deleteDir(std.testing.io, base) catch {};
 }

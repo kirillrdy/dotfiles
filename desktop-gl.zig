@@ -768,10 +768,9 @@ test "integration: GLES draws into scanout buffers on every GPU" {
     var name_buffer: [32]u8 = undefined;
     for (128..136) |minor| {
         const path = std.fmt.bufPrintSentinel(&name_buffer, "/dev/dri/renderD{d}", .{minor}, 0) catch unreachable;
-        const fd_rc = linux.open(path, .{ .ACCMODE = .RDWR, .CLOEXEC = true }, 0);
-        if (linux.errno(fd_rc) != .SUCCESS) continue;
-        const fd: linux.fd_t = @intCast(fd_rc);
-        defer _ = linux.close(fd);
+        const device = std.Io.Dir.cwd().openFile(std.testing.io, path, .{ .mode = .read_write }) catch continue;
+        defer device.close(std.testing.io);
+        const fd = device.handle;
         const renderer = Renderer.init(a, fd) catch |err| {
             std.debug.print("{s}: no renderer ({s})\n", .{ path, @errorName(err) });
             continue;

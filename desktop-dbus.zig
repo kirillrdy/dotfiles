@@ -934,30 +934,20 @@ pub const Connection = struct {
         _ = try self.readLine(&line); // AGREE_UNIX_FD, or ERROR when descriptors cannot be passed.
         try self.writeRaw("BEGIN\r\n");
     }
+    fn blockingFile(self: *const Connection) std.Io.File {
+        return .{ .handle = self.fd, .flags = .{ .nonblocking = false } };
+    }
     fn writeRaw(self: *Connection, bytes: []const u8) Error!void {
-        var offset: usize = 0;
-        while (offset < bytes.len) {
-            const n = linux.write(self.fd, bytes[offset..].ptr, bytes.len - offset);
-            const syscall_error = linux.errno(n);
-            if (syscall_error != .SUCCESS) {
-                if (syscall_error == .INTR) continue;
-                return error.IoFailed;
-            }
-            offset += @intCast(n);
-        }
+        self.blockingFile().writeStreamingAll(std.Io.Threaded.global_single_threaded.io(), bytes) catch return error.IoFailed;
     }
     /// Reads one CRLF line a byte at a time so no message bytes are consumed early.
     fn readLine(self: *Connection, buffer: []u8) Error![]const u8 {
+        const io = std.Io.Threaded.global_single_threaded.io();
         var len: usize = 0;
         while (len < buffer.len) {
-            var byte: u8 = 0;
-            const n = linux.read(self.fd, @ptrCast(&byte), 1);
-            const syscall_error = linux.errno(n);
-            if (syscall_error == .INTR) continue;
-            if (syscall_error != .SUCCESS or n == 0) return error.ConnectionClosed;
-            buffer[len] = byte;
-            len += 1;
-            if (len >= 2 and buffer[len - 2] == '\r' and byte == '\n') return buffer[0 .. len - 2];
+            var buffers = [_][]u8{buffer[len..][0..1]};
+            len += self.blockingFile().readStreaming(io, &buffers) catch return error.ConnectionClosed;
+            if (len >= 2 and buffer[len - 2] == '\r' and buffer[len - 1] == '\n') return buffer[0 .. len - 2];
         }
         return error.AuthenticationFailed;
     }

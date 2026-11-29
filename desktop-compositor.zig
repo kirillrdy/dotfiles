@@ -128,8 +128,9 @@ const Buffer = struct {
         const pool = self.pool orelse return null;
         if (self.offset + size > pool.map.len) return null;
         // The file must still cover the buffer, or reading it would fault.
-        const end = std.os.linux.lseek(pool.fd, 0, std.os.linux.SEEK.END);
-        if (std.os.linux.errno(end) != .SUCCESS or end < self.offset + size) return null;
+        const file: std.Io.File = .{ .handle = pool.fd, .flags = .{ .nonblocking = false } };
+        const end = file.length(pool.comp.io) catch return null;
+        if (end < self.offset + size) return null;
         return pool.map[self.offset..][0..size];
     }
 };
@@ -2072,15 +2073,11 @@ fn keymapFile(allocator: std.mem.Allocator, text: []const u8) ?Keymap {
         _ = linux.close(fd);
         return null;
     }
-    var written: usize = 0;
-    while (written < text.len) {
-        const count = linux.write(fd, text[written..].ptr, text.len - written);
-        if (linux.errno(count) != .SUCCESS or count == 0) {
-            _ = linux.close(fd);
-            return null;
-        }
-        written += @intCast(count);
-    }
+    const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+    file.writeStreamingAll(std.Io.Threaded.global_single_threaded.io(), text) catch {
+        _ = linux.close(fd);
+        return null;
+    };
     _ = linux.fcntl(fd, linux.F.ADD_SEALS, linux.F.SEAL_SEAL | linux.F.SEAL_SHRINK | linux.F.SEAL_GROW | linux.F.SEAL_WRITE);
     return .{ .fd = fd, .size = @intCast(size), .map = xkb.Keymap.parse(allocator, text) catch null };
 }
@@ -2293,20 +2290,10 @@ const Seat = struct {
     /// The system's layout: DESKTOP_KEYMAP or /etc/xdg/desktop-keymap.xkb,
     /// compiled from services.xserver.xkb when the system was built.
     fn configuredKeymap(self: *Seat) ?Keymap {
-        const path: [*:0]const u8 = std.c.getenv("DESKTOP_KEYMAP") orelse "/etc/xdg/desktop-keymap.xkb";
-        const fd_rc = linux.open(path, .{ .CLOEXEC = true }, 0);
-        if (linux.errno(fd_rc) != .SUCCESS) return null;
-        const fd: linux.fd_t = @intCast(fd_rc);
-        defer _ = linux.close(fd);
-        var text: std.ArrayList(u8) = .empty;
-        defer text.deinit(self.comp.a);
-        var chunk: [16384]u8 = undefined;
-        while (text.items.len < 4 * 1024 * 1024) {
-            const count = linux.read(fd, &chunk, chunk.len);
-            if (linux.errno(count) != .SUCCESS or count == 0) break;
-            text.appendSlice(self.comp.a, chunk[0..@intCast(count)]) catch return null;
-        }
-        const keymap = keymapFile(self.comp.a, text.items) orelse {
+        const path: []const u8 = if (std.c.getenv("DESKTOP_KEYMAP")) |value| std.mem.span(value) else "/etc/xdg/desktop-keymap.xkb";
+        const text = std.Io.Dir.cwd().readFileAlloc(self.comp.io, path, self.comp.a, .limited(4 * 1024 * 1024)) catch return null;
+        defer self.comp.a.free(text);
+        const keymap = keymapFile(self.comp.a, text) orelse {
             std.log.warn("compositor: {s} is not a keymap; using the built-in us layout", .{path});
             return null;
         };
@@ -5516,7 +5503,8 @@ const Compositor = struct {
         const fd: linux.fd_t = @intCast(fd_rc);
         errdefer _ = linux.close(fd);
         const bytes = std.mem.sliceAsBytes(formats);
-        if (linux.write(fd, bytes.ptr, bytes.len) != bytes.len) return error.NoMemory;
+        const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+        file.writeStreamingAll(self.io, bytes) catch return error.NoMemory;
         // F_ADD_SEALS: no shrinking, growing or writing.
         _ = linux.fcntl(fd, linux.F.ADD_SEALS, linux.F.SEAL_SHRINK | linux.F.SEAL_GROW | linux.F.SEAL_WRITE);
         const dev: u64 = (minor & 0xff) | ((@as(u64, major) & 0xfff) << 8) | ((@as(u64, minor) & ~@as(u64, 0xff)) << 12) | ((@as(u64, major) & ~@as(u64, 0xfff)) << 32);
@@ -6352,7 +6340,7 @@ const Drm = struct {
         for (0..16) |index| {
             const path: [*:0]const u8 = if (chosen) |value| value else std.fmt.bufPrintSentinel(&path_buffer, "/dev/dri/card{d}", .{index}, 0) catch unreachable;
             if (chosen != null and index > 0) break;
-            if (linux.access(path, linux.F_OK) != 0) continue;
+            std.Io.Dir.cwd().access(self.comp.io, std.mem.span(path), .{}) catch continue;
             const device = self.session.takeDevice(path) catch continue;
             const card = kms.Card.init(self.comp.a, device.fd) catch {
                 self.session.releaseDevice(device);
@@ -7381,7 +7369,7 @@ const TestEnv = struct {
     fn start(self: *TestEnv, a: std.mem.Allocator, tag: []const u8) !void {
         const dir = try std.fmt.bufPrintSentinel(&self.runtime_buf, "/tmp/desktop-native-{s}-{d}", .{ tag, linux.getpid() }, 0);
         self.runtime_len = dir.len;
-        _ = linux.mkdir(dir, 0o700);
+        std.Io.Dir.cwd().createDir(std.testing.io, dir, .fromMode(0o700)) catch {};
         self.previous_runtime = std.c.getenv("XDG_RUNTIME_DIR");
         _ = libc.setenv("XDG_RUNTIME_DIR", dir, 1);
         self.handle = try Handle.startWith(a, std.testing.io, .headless, .headless);
@@ -7390,7 +7378,7 @@ const TestEnv = struct {
     fn stop(self: *TestEnv) void {
         self.handle.stop();
         if (self.previous_runtime) |value| _ = libc.setenv("XDG_RUNTIME_DIR", value, 1);
-        _ = linux.rmdir(self.runtime_buf[0..self.runtime_len :0]);
+        std.Io.Dir.cwd().deleteDir(std.testing.io, self.runtime_buf[0..self.runtime_len]) catch {};
     }
 };
 

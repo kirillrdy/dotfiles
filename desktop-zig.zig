@@ -245,12 +245,11 @@ pub fn main(init: std.process.Init) !void {
         defer std.crypto.secureZero(u8, &password);
         var length: usize = 0;
         while (length < password.len) {
-            const n = linux.read(0, password[length..].ptr, password.len - length);
-            const syscall_error = linux.errno(n);
-            if (syscall_error == .INTR) continue;
-            if (syscall_error != .SUCCESS) return error.ReadPassword;
-            if (n == 0) break;
-            length += @intCast(n);
+            var buffers = [_][]u8{password[length..]};
+            length += std.Io.File.stdin().readStreaming(io, &buffers) catch |err| switch (err) {
+                error.EndOfStream => break,
+                else => return error.ReadPassword,
+            };
         }
         if (length == 0 or length > 4096) return error.InvalidPassword;
         return @import("desktop-secrets.zig").loginUnlock(a, password[0..length]);
