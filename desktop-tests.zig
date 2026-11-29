@@ -172,6 +172,7 @@ test {
     _ = @import("desktop-decode.zig");
     _ = @import("desktop-form.zig");
     _ = @import("desktop-file-list.zig");
+    _ = @import("desktop-trash.zig");
     _ = @import("desktop-keyboard.zig");
     _ = @import("desktop-input.zig");
     _ = @import("desktop-apps-view.zig");

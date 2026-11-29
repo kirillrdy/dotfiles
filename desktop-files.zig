@@ -1,6 +1,7 @@
 //! Minimal file manager: one folder as a list. Enter or a double click opens a
 //! folder in place or a file with its default application; a right click
-//! offers every application for the file; Backspace goes up.
+//! offers every application for the file and Move to Trash; Delete trashes the
+//! file under the cursor; Backspace goes up.
 const std = @import("std");
 const form = @import("desktop-form.zig");
 const files = @import("desktop-file-list.zig");
@@ -10,7 +11,8 @@ const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
 const paths = @import("desktop-paths.zig");
 const appinfo = @import("desktop-appinfo.zig");
-const fileIcon = @import("desktop-portal-file-chooser.zig").Dialog.fileIcon;
+const trash = @import("desktop-trash.zig");
+const fileIcon =@import("desktop-portal-file-chooser.zig").Dialog.fileIcon;
 const Rect = form.Rect;
 
 const header = 46;
@@ -30,6 +32,9 @@ const Browser = struct {
     menu_start: ?usize = null,
     menu_apps: []*appinfo.App = &.{},
     menu_path: ?[:0]u8 = null,
+    /// The row the menu was opened on, and its Move to Trash item.
+    menu_ordinal: usize = 0,
+    menu_trash: usize = 0,
     menu_x: f64 = 0,
     menu_y: f64 = 0,
     menu_rect: Rect = .{ .x = 0, .y = 0, .width = 0, .height = 0 },
@@ -127,6 +132,7 @@ const Browser = struct {
         self.menu_path = try self.childPath(ordinal);
         self.menu_apps = appinfo.allFor(self.allocator, entry.content_type orelse "application/octet-stream") catch &.{};
         self.menu_start = self.ui.items.items.len;
+        self.menu_ordinal = ordinal;
         self.menu_x = x;
         self.menu_y = y;
         self.ui.updating = true;
@@ -136,6 +142,29 @@ const Browser = struct {
         }
         if (self.menu_apps.len == 0) _ = try self.ui.add(.label, "No applications", "", false);
         for (self.menu_apps) |app| _ = try self.ui.add(.button, app.name, "", false);
+        self.menu_trash = try self.ui.add(.button, "Move to Trash", "", false);
+    }
+
+    /// Moves the row to the trash and relists the folder, keeping the cursor
+    /// on the entry that takes its place.
+    fn moveToTrash(self: *Browser, ordinal: usize) void {
+        const listing = self.listing orelse return;
+        if (ordinal >= self.shown.items.len) return;
+        const full = self.childPath(ordinal) catch return self.fail();
+        defer self.allocator.free(full);
+        trash.trash(self.allocator, self.io, full) catch |err| {
+            self.status = switch (err) {
+                error.CrossDevice => "Files on this drive cannot be moved to the Trash",
+                else => "Unable to move the file to the Trash",
+            };
+            self.ui.redraw();
+            return;
+        };
+        const neighbour = if (ordinal + 1 < self.shown.items.len) ordinal + 1 else if (ordinal > 0) ordinal - 1 else null;
+        if (self.reselect) |old| self.allocator.free(old);
+        self.reselect = null;
+        if (neighbour) |n| self.reselect = self.allocator.dupe(u8, listing.entries.items[self.shown.items[n]].name) catch null;
+        self.navigate(self.folder) catch self.fail();
     }
 
     fn closeMenu(self: *Browser) void {
@@ -219,6 +248,7 @@ const Browser = struct {
             0xff57 => self.moveTo(self.shown.items.len -| 1),
             0xff0d, 0xff8d => self.open(self.cursor),
             0xff08 => self.parent(),
+            0xffff, 0xff9f => self.moveToTrash(self.cursor),
             'h', 'H' => if (control) {
                 self.hidden = !self.hidden;
                 self.rebuild() catch self.fail();
@@ -236,9 +266,12 @@ const Browser = struct {
         if (id == self.close) return self.ui.close();
         if (id == self.up) return self.parent();
         if (self.menu_start) |start| if (id >= start) {
-            if (id - start < self.menu_apps.len) self.launch(self.menu_apps[id - start]);
+            const ordinal = self.menu_ordinal;
+            const trashing = id == self.menu_trash;
+            if (!trashing and id - start < self.menu_apps.len) self.launch(self.menu_apps[id - start]);
             self.closeMenu();
             self.ui.relayout();
+            if (trashing) self.moveToTrash(ordinal);
         };
     }
 
