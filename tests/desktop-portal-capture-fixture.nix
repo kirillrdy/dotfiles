@@ -11,6 +11,7 @@ import ./fixture.nix { inherit pkgs; } {
     pkgs.wlrctl
     pkgs.pipewire
     pkgs.wireplumber
+    pkgs.wlr-randr
   ];
   env.GI_TYPELIB_PATH = "${pkgs.gdk-pixbuf}/lib/girepository-1.0";
   script =
@@ -240,7 +241,7 @@ import ./fixture.nix { inherit pkgs; } {
           move("button 0")
           assert response(handle) == (1, {}), "cancelled drag still captured pixels"
 
-          ui.run("desktop-zig", "output", "--output", "HEADLESS-1", "--scale", "2")
+          ui.run("wlr-randr", "--output", "HEADLESS-1", "--scale", "2")
           move("size 864 540")
           time.sleep(.2)
           handle = request("Screenshot", "Screenshot", "(sa{sv})", ("", {"interactive": GLib.Variant("b", True)}))
@@ -250,7 +251,7 @@ import ./fixture.nix { inherit pkgs; } {
           _, scaled = image(response(handle))
           assert abs(scaled.get_width() - width * 300 / 864) <= 2
           assert abs(scaled.get_height() - height * 200 / 540) <= 2
-          ui.run("desktop-zig", "output", "--output", "HEADLESS-1", "--scale", "1")
+          ui.run("wlr-randr", "--output", "HEADLESS-1", "--scale", "1")
           move("size 1728 1080")
           time.sleep(.2)
           print("PASS native default denial, Escape cancellation, reverse drags and scaled output coordinates", flush=True)

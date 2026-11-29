@@ -5,6 +5,7 @@ import ./fixture.nix { inherit pkgs; } {
     pkgs.dbus
     pkgs.pipewire
     pkgs.wireplumber
+    pkgs.wlr-randr
     pkgs.wtype
     pkgs.wlrctl
   ];
@@ -181,7 +182,7 @@ import ./fixture.nix { inherit pkgs; } {
           pointer = VirtualPointer(args.pointer, env=env, delay=0.08)
           try:
               for scale in (1, 2):
-                  run([args.desktop, "output", "--output", "HEADLESS-1", "--scale", str(scale)])
+                  run(["wlr-randr", "--output", "HEADLESS-1", "--scale", str(scale)])
                   preview = start([args.fixture, "preview"], f"sound-scale-{scale}.log")
                   wait(lambda: ui.window("Settings"), "native Sound window maps")
                   ui.focus("Settings")
@@ -224,7 +225,7 @@ import ./fixture.nix { inherit pkgs; } {
           finally:
               pointer.close()
               ui.keyboard.socket.close()
-              run([args.desktop, "output", "--output", "HEADLESS-1", "--scale", "1"], check=False)
+              run(["wlr-randr", "--output", "HEADLESS-1", "--scale", "1"], check=False)
           for process in (playback, recording):
               process.terminate()
               process.wait(timeout=5)

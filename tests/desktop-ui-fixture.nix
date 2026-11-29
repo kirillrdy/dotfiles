@@ -266,7 +266,7 @@ import ./fixture.nix { inherit pkgs; } {
           wait(lambda: "First" in probe("list") and "Second" in probe("list"), "windows")
           print(probe("capture"), flush=True)
           assert "workspace 0/4" in probe("list")
-          run([bin + "desktop-zig", "output", "--output", "HEADLESS-1", "--scale", "1.25"])
+          run(["wlr-randr", "--output", "HEADLESS-1", "--scale", "1.25"])
           print("output scale applied", flush=True)
           probe("move", "First", "1")
           assert "window First workspace 1" in probe("list")
@@ -623,7 +623,7 @@ import ./fixture.nix { inherit pkgs; } {
 
           identifier = notify(actions=("default", "Open"), resident=True)
           time.sleep(0.15)
-          sp.run([str(bin_dir / "desktop-zig"), "output", "--output", "HEADLESS-1", "--scale", "2"], check=True, timeout=10)
+          sp.run(["wlr-randr", "--output", "HEADLESS-1", "--scale", "2"], check=True, timeout=10)
           scaled = True
           time.sleep(0.3)
           _, _, scaled_rows = capture("scale-2")
@@ -631,7 +631,7 @@ import ./fixture.nix { inherit pkgs; } {
           pointer_command(f"size {width // 2} {height // 2}")
           click((width // 2 - 529) // 2 + 490, 28)
           wait_for(lambda: not history(), "Scaled close button")
-          sp.run([str(bin_dir / "desktop-zig"), "output", "--output", "HEADLESS-1", "--scale", "1"], check=True, timeout=10)
+          sp.run(["wlr-randr", "--output", "HEADLESS-1", "--scale", "1"], check=True, timeout=10)
           scaled = False
           service.terminate()
           assert service.wait(timeout=8) == 0
@@ -640,7 +640,7 @@ import ./fixture.nix { inherit pkgs; } {
       finally:
           client.close()
           if scaled:
-              sp.run([str(bin_dir / "desktop-zig"), "output", "--output", "HEADLESS-1", "--scale", "1"], timeout=10)
+              sp.run(["wlr-randr", "--output", "HEADLESS-1", "--scale", "1"], timeout=10)
           pointer.close()
           terminate_processes([service], timeout=8)
       PY
@@ -920,7 +920,7 @@ import ./fixture.nix { inherit pkgs; } {
           wait_until(predicate, description, timeout=10, interval=.05, on_error=alive)
 
 
-      run(str(bin_dir / "desktop-zig"), "output", "--output", "HEADLESS-1", "--scale", "1")
+      run("wlr-randr", "--output", "HEADLESS-1", "--scale", "1")
       keyboard = VirtualKeyboard(env)
       pointer = VirtualPointer(bin_dir / "desktop-pointer-fixture", env=env, delay=.07)
       with log.open("w") as output:
@@ -953,7 +953,7 @@ import ./fixture.nix { inherit pkgs; } {
           wait_for(visible, "reopening after outside dismissal")
           for scale in (2, 4, 1):
               current_scale = scale
-              run(str(bin_dir / "desktop-zig"), "output", "--output", "HEADLESS-1", "--scale", str(scale))
+              run("wlr-randr", "--output", "HEADLESS-1", "--scale", str(scale))
               wait_for(lambda: at_scale(scale), f"popup geometry at scale {scale}")
           pointer.click(1, height - 1)
           wait_for(lambda: not visible(), "outside dismissal after scaling")

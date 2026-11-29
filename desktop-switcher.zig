@@ -428,14 +428,19 @@ test "integration: native switcher preserves its role and icons across selection
     try std.testing.expect(!previews.items[0].selected and previews.items[1].selected);
     try std.testing.expectEqual(original_proxy, window.?.proxy);
     const output_name = std.mem.sliceTo(&monitor.?.label, 0);
-    const outputs = @import("desktop-output.zig");
-    defer outputs.run(std.testing.allocator, std.testing.io, &.{ "--output", output_name, "--scale", "1" }) catch {};
-    try outputs.run(std.testing.allocator, std.testing.io, &.{ "--output", output_name, "--scale", "2" });
+    const scale = struct {
+        fn set(name: []const u8, value: []const u8) !void {
+            var child = try std.process.spawn(std.testing.io, .{ .argv = &.{ "wlr-randr", "--output", name, "--scale", value }, .stdin = .ignore, .stdout = .ignore, .stderr = .inherit });
+            if (!(try child.wait(std.testing.io)).success()) return error.OutputScaleFailed;
+        }
+    }.set;
+    defer scale(output_name, "1") catch {};
+    try scale(output_name, "2");
     probe.pump();
     try std.testing.expectEqual(@as(u32, 2), asset_scale);
     try std.testing.expectEqual(original_proxy, window.?.proxy);
     try std.testing.expect(window.?.buffers[0].?.width == window.?.width * 2 or (window.?.buffers[1] != null and window.?.buffers[1].?.width == window.?.width * 2));
-    try outputs.run(std.testing.allocator, std.testing.io, &.{ "--output", output_name, "--scale", "1" });
+    try scale(output_name, "1");
     probe.pump();
     try std.testing.expectEqual(@as(u32, 1), asset_scale);
     const restored_icon = if (icons[0]) |icon| icon.pixels.ptr else null;

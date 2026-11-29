@@ -216,7 +216,7 @@ pub fn main(init: std.process.Init) !void {
         return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, forwarded));
     }
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help")) {
-        std.debug.print("Usage: desktop-zig compositor|session WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig serve WALLPAPER [PANEL_CONFIG]\n       desktop-zig overview | settings sound|network | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | refresh codex|claude|antigravity|status | ping\n       desktop-zig lock [--daemonize]\n       desktop-zig output --output NAME --scale SCALE\n       desktop-zig secrets | secrets-login | secrets-import\n       desktop-zig battery-monitor | portal | askpass|power|screenshot [ARGS...]\n", .{});
+        std.debug.print("Usage: desktop-zig compositor|session WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig serve WALLPAPER [PANEL_CONFIG]\n       desktop-zig overview | settings sound|network | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | refresh codex|claude|antigravity|status | ping\n       desktop-zig lock [--daemonize]\n       desktop-zig secrets | secrets-login | secrets-import\n       desktop-zig battery-monitor | portal | askpass|power|screenshot [ARGS...]\n", .{});
         if (args.len < 2) return error.ExpectedCommand;
         return;
     }
@@ -263,7 +263,6 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, args[1], "power")) return @import("desktop-power.zig").runArgs(init, args[1..]);
     if (std.mem.eql(u8, args[1], "askpass")) return helperStatus(try @import("desktop-askpass.zig").runArgs(init, args[1..]));
     if (std.mem.eql(u8, args[1], "screenshot")) return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, args[1..]));
-    if (std.mem.eql(u8, args[1], "output")) return @import("desktop-output.zig").run(a, init.io, args[2..]);
     if (std.mem.eql(u8, args[1], "lock")) return @import("desktop-lock.zig").run(a, init.io, args[2..]);
     // Every command but serve goes to the running shell.
     if (!std.mem.eql(u8, args[1], "serve")) return forward(a, args[1..]);
@@ -321,7 +320,6 @@ pub const quick = @import("desktop-quick-settings.zig");
 pub const panel_data = @import("desktop-panel-data.zig");
 pub const askpass = @import("desktop-askpass.zig");
 pub const screenshot = @import("desktop-screenshot.zig");
-pub const output = @import("desktop-output.zig");
 pub const lock = @import("desktop-lock.zig");
 pub const auth = @import("desktop-lock-auth.zig");
 pub const apps = @import("desktop-apps.zig");
