@@ -58,6 +58,9 @@ pub const Launcher = struct {
     arrow_pressed: ?view.PageArrow = null,
     status: [:0]u8,
     on_search: ?*const fn (?*anyopaque) void = null,
+    /// Focus an already running window of the app instead of starting another
+    /// instance, as GNOME Shell's app grid does; true when one was activated.
+    activate_running_fn: ?*const fn (?*anyopaque, *App) bool = null,
     search_context: ?*anyopaque = null,
     wheel: f64 = 0,
     wheel_time: u32 = 0,
@@ -236,6 +239,10 @@ pub const Launcher = struct {
         self.redraw();
     }
     pub fn launch(self: *Launcher, info: *App) bool {
+        if (self.activate_running_fn) |callback| if (callback(self.owner, info)) {
+            self.hide();
+            return true;
+        };
         info.launch(self.allocator, self.io, .{}, null, null) catch |err| {
             var buffer: [512]u8 = undefined;
             const reason: []const u8 = switch (err) {

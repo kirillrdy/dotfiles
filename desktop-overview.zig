@@ -96,6 +96,7 @@ const Overview = struct {
         self.launcher.hidden_fn = &hidden;
         self.launcher.hide_requested_fn = &hideRequested;
         self.launcher.on_search = &searchChanged;
+        self.launcher.activate_running_fn = &activateRunning;
         self.launcher.search_context = self;
         self.launcher.overview_search = true;
         self.client = capture.Client.create(self.allocator, io, self, &changed) catch null;
@@ -411,6 +412,18 @@ const Overview = struct {
         if (self.apps_mode) {
             self.focusPart(.grid);
         } else self.focusPart(.stage);
+    }
+    /// Raise the most recently used window of a running app, if any.
+    fn activateRunning(data: ?*anyopaque, app: *appinfo.App) bool {
+        const self: *Overview = @ptrCast(@alignCast(data));
+        const client = self.client orelse return false;
+        if (app.id.len == 0) return false;
+        var best: ?*capture.Window = null;
+        for (client.windows.items) |window| if (matchesApp(window.app_id, app.id.ptr)) {
+            if (best == null or window.stacking > best.?.stacking) best = window;
+        };
+        client.activate(best orelse return false);
+        return true;
     }
     fn activateDash(self: *Overview, index: usize) void {
         if (index >= self.dash_view.items.items.len) return;
