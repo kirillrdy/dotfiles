@@ -286,6 +286,9 @@ pub const Process = struct {
     wait_future: ?std.Io.Future(void) = null,
     deliver_source: std.atomic.Value(u32) = .init(0),
     cancel_idle: c_uint = 0,
+    reap_timer: u32 = 0,
+    /// Kept apart from `child`, whose id a cancelled wait clears.
+    pid: linux.pid_t = 0,
     done: Done,
     context: ?*anyopaque,
 
@@ -317,7 +320,7 @@ pub const Process = struct {
             _ = child.wait(io) catch {};
             return err;
         };
-        self.* = .{ .allocator = gpa, .io = io, .child = child, .stderr_file = stderr_file, .done = done, .context = context };
+        self.* = .{ .allocator = gpa, .io = io, .child = child, .stderr_file = stderr_file, .done = done, .context = context, .pid = child.id.? };
         self.wait_future = io.concurrent(waitWork, .{self}) catch |err| {
             if (self.stderr_file) |f| f.close(io);
             self.stderr_file = null;
@@ -441,8 +444,38 @@ pub const Process = struct {
         self.cancel_idle = 0;
         self.cancelled_flag.store(true, .release);
         if (!self.delivered) self.deliver(.{ .code = null, .cancelled = true });
-        // Keep `waitWork` alive so the child is still reaped on exit; `waitDone`
-        // will clean up and destroy `self` once `child.wait` returns.
+        // Stop the waiting thread: std.Io joins its threads at exit, and a
+        // cancelled child, such as a locker, may outlive this process. A loop
+        // timer reaps the child instead, so it does not stay a zombie meanwhile.
+        if (self.wait_future) |*future| future.cancel(self.io);
+        self.wait_future = null;
+        // The child may have exited first, leaving `waitDone` scheduled.
+        const pending = self.deliver_source.swap(0, .acq_rel);
+        if (pending != 0) _ = mainloop.remove(self.io, pending);
+        if (self.stderr_file) |file| {
+            file.close(self.io);
+            self.stderr_file = null;
+        }
+        if (self.term != null) {
+            self.destroy();
+            return false;
+        }
+        self.reap_timer = mainloop.timeout(self.io, reap_interval_ms, self, reap);
+        return false;
+    }
+
+    const reap_interval_ms = 100;
+
+    fn reap(self: *Process) bool {
+        var status: i32 = 0;
+        const reaped = linux.wait4(self.pid, &status, linux.W.NOHANG, null);
+        switch (linux.errno(reaped)) {
+            .SUCCESS => if (reaped == 0) return true,
+            .INTR => return true,
+            else => {},
+        }
+        self.reap_timer = 0;
+        self.destroy();
         return false;
     }
 
@@ -454,11 +487,12 @@ pub const Process = struct {
     fn destroy(self: *Process) void {
         if (self.cancel_idle != 0) _ = mainloop.remove(self.io, self.cancel_idle);
         self.cancel_idle = 0;
+        if (self.reap_timer != 0) _ = mainloop.remove(self.io, self.reap_timer);
+        self.reap_timer = 0;
         self.output.deinit(self.allocator);
         self.allocator.destroy(self);
     }
 };
-
 
 test "command lines split and quote like GLib" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -530,7 +564,7 @@ test "watched processes report status, standard error, descriptors and cancellat
     var reaped = false;
     while (std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
         _ = mainloop.iteration(std.testing.io, false);
-        if (linux.errno(linux.kill(sleeper_pid, @enumFromInt(0))) == .SRCH) {
+        if (linux.errno(linux.kill(sleeper_pid, @fromBackingInt(@intCast(0)))) == .SRCH) {
             reaped = true;
             break;
         }
