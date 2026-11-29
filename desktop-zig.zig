@@ -216,7 +216,7 @@ pub fn main(init: std.process.Init) !void {
         return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, forwarded));
     }
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help")) {
-        std.debug.print("Usage: desktop-zig compositor|session WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig serve WALLPAPER [PANEL_CONFIG]\n       desktop-zig overview | settings sound|network | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | refresh codex|claude|antigravity|status | ping\n       desktop-zig lock [--daemonize]\n       desktop-zig secrets | secrets-login | secrets-import\n       desktop-zig battery-monitor | portal | askpass|power|screenshot [ARGS...]\n", .{});
+        std.debug.print("Usage: desktop-zig compositor|session WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig serve WALLPAPER [PANEL_CONFIG]\n       desktop-zig overview | settings sound|network | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | refresh codex|claude|antigravity|status | ping\n       desktop-zig lock [--daemonize]\n       desktop-zig secrets | secrets-login | secrets-import\n       desktop-zig battery-monitor | portal | askpass|power|screenshot [ARGS...]\n       desktop-zig files [PATH]\n", .{});
         if (args.len < 2) return error.ExpectedCommand;
         return;
     }
@@ -264,6 +264,7 @@ pub fn main(init: std.process.Init) !void {
         return @import("desktop-audio-session.zig").run(a, io);
     }
     if (std.mem.eql(u8, args[1], "power")) return @import("desktop-power.zig").runArgs(init, args[1..]);
+    if (std.mem.eql(u8, args[1], "files")) return helperStatus(try @import("desktop-files.zig").runArgs(init, args[1..]));
     if (std.mem.eql(u8, args[1], "askpass")) return helperStatus(try @import("desktop-askpass.zig").runArgs(init, args[1..]));
     if (std.mem.eql(u8, args[1], "screenshot")) return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, args[1..]));
     if (std.mem.eql(u8, args[1], "lock")) return @import("desktop-lock.zig").run(a, io, args[2..]);
@@ -328,6 +329,7 @@ pub const auth = @import("desktop-lock-auth.zig");
 pub const apps = @import("desktop-apps.zig");
 pub const dash_view = @import("desktop-dash-view.zig");
 pub const chooser = @import("desktop-portal-file-chooser.zig");
+pub const file_manager = @import("desktop-files.zig");
 pub const runtime = @import("desktop-runtime.zig");
 pub const icons = @import("desktop-icons.zig");
 pub const pam = @import("desktop-pam.zig");

@@ -162,6 +162,18 @@ pkgs.stdenv.mkDerivation {
     StartupWMClass=org.dotfiles.Settings
     Terminal=false
     EOF_SETTINGS
+    cat > "$out/share/applications/org.dotfiles.Files.desktop" <<EOF_FILES
+    [Desktop Entry]
+    Type=Application
+    Name=Files
+    Comment=Browse files
+    Exec=$out/bin/desktop-zig files %f
+    Icon=system-file-manager
+    Categories=Utility;FileManager;
+    MimeType=inode/directory;
+    StartupWMClass=org.dotfiles.Files
+    Terminal=false
+    EOF_FILES
     # Keep test programs outside the desktop output.
     mkdir -p "$tests/lib"
     mv "$out/libexec/desktop-tests" "$tests/bin"

@@ -1,0 +1,295 @@
+//! Minimal file manager: one folder as a list. Enter or a double click opens a
+//! folder in place or a file with its default application; Backspace goes up.
+const std = @import("std");
+const form = @import("desktop-form.zig");
+const files = @import("desktop-file-list.zig");
+const prefs = @import("desktop-preferences-view.zig");
+const raster = @import("desktop-raster.zig");
+const keyboard = @import("desktop-keyboard.zig");
+const mainloop = @import("desktop-loop.zig");
+const paths = @import("desktop-paths.zig");
+const appinfo = @import("desktop-appinfo.zig");
+const fileIcon = @import("desktop-portal-file-chooser.zig").Dialog.fileIcon;
+const Rect = form.Rect;
+
+const header = 46;
+const row_height = 36;
+// Rows past the viewport own no form controls; scrolling re-creates them.
+const window_rows = 128;
+
+const Browser = struct {
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    ui: *form.Form,
+    up: usize,
+    rows_start: usize,
+    folder: [:0]u8,
+    listing: ?*files.Scan = null,
+    pending: ?*files.Scan = null,
+    /// Indices into the listing's entries that are shown, in order.
+    shown: std.ArrayList(usize) = .empty,
+    top: usize = 0,
+    cursor: usize = 0,
+    scroll: f64 = 0,
+    hidden: bool = false,
+    /// The child to put the cursor on once the next listing arrives.
+    reselect: ?[]u8 = null,
+    status: [:0]const u8 = "Loading…",
+    icons: prefs.Icons = .{},
+    icon_scale: u32 = 0,
+    done: bool = false,
+
+    fn navigate(self: *Browser, path: []const u8) !void {
+        const folder = try self.allocator.dupeSentinel(u8, path, 0);
+        errdefer self.allocator.free(folder);
+        const scan = try files.Scan.start(self.allocator, self.io, folder, self, &scanned);
+        if (self.pending) |previous| previous.cancel();
+        self.pending = scan;
+        self.allocator.free(self.folder);
+        self.folder = folder;
+        self.status = "Loading…";
+        self.ui.redraw();
+    }
+
+    fn scanned(ptr: ?*anyopaque, scan: *files.Scan, failure: ?anyerror) void {
+        const self: *Browser = @ptrCast(@alignCast(ptr));
+        if (self.pending != scan) return scan.destroy();
+        self.pending = null;
+        if (self.listing) |old| old.destroy();
+        self.listing = null;
+        if (failure != null) {
+            scan.destroy();
+            self.shown.clearRetainingCapacity();
+            self.renderRows() catch {};
+            self.status = "Unable to read this folder";
+            return;
+        }
+        self.listing = scan;
+        self.top = 0;
+        self.cursor = 0;
+        self.rebuild() catch self.fail();
+        if (self.reselect) |name| {
+            for (self.shown.items, 0..) |index, ordinal| if (std.mem.eql(u8, scan.entries.items[index].name, name)) {
+                self.moveTo(ordinal);
+                break;
+            };
+            self.allocator.free(name);
+            self.reselect = null;
+        }
+    }
+
+    fn rebuild(self: *Browser) !void {
+        self.shown.clearRetainingCapacity();
+        const listing = self.listing orelse return;
+        for (listing.entries.items, 0..) |entry, i| if (self.hidden or !entry.hidden) try self.shown.append(self.allocator, i);
+        self.status = if (self.shown.items.len == 0) "Folder is Empty" else "";
+        self.cursor = @min(self.cursor, self.shown.items.len -| 1);
+        self.top = @min(self.top, self.shown.items.len -| 1);
+        try self.renderRows();
+    }
+
+    fn renderRows(self: *Browser) !void {
+        self.ui.updating = true;
+        defer {
+            self.ui.updating = false;
+            self.ui.relayout();
+        }
+        self.ui.truncate(self.rows_start);
+        const listing = self.listing orelse return;
+        for (self.shown.items[self.top..@min(self.shown.items.len, self.top + window_rows)]) |index| {
+            _ = try self.ui.add(.toggle, listing.entries.items[index].label, "", false);
+        }
+    }
+
+    fn fail(self: *Browser) void {
+        self.status = "Unable to display files";
+        self.ui.redraw();
+    }
+
+    fn lines(self: *const Browser) usize {
+        return @max(1, (self.ui.viewport_height -| header) / row_height);
+    }
+
+    fn moveTo(self: *Browser, ordinal: usize) void {
+        if (self.shown.items.len == 0) return;
+        self.cursor = @min(ordinal, self.shown.items.len - 1);
+        const top = if (self.cursor < self.top) self.cursor else if (self.cursor >= self.top + self.lines()) self.cursor + 1 - self.lines() else self.top;
+        if (top != self.top) {
+            self.top = top;
+            self.renderRows() catch self.fail();
+        } else self.ui.redraw();
+    }
+
+    fn open(self: *Browser, ordinal: usize) void {
+        const listing = self.listing orelse return;
+        if (ordinal >= self.shown.items.len) return;
+        const entry = listing.entries.items[self.shown.items[ordinal]];
+        const path = std.fmt.allocPrintSentinel(self.allocator, "{s}/{s}", .{ std.mem.trimEnd(u8, self.folder, "/"), entry.name }, 0) catch return self.fail();
+        defer self.allocator.free(path);
+        if (entry.directory) return self.navigate(path) catch self.fail();
+        const uri = paths.fileUri(self.allocator, path) catch return self.fail();
+        defer self.allocator.free(uri);
+        appinfo.launchDefaultForUri(self.allocator, self.io, uri, .{}, null, null) catch {
+            self.status = "No application can open this file";
+            self.ui.redraw();
+        };
+    }
+
+    fn parent(self: *Browser) void {
+        const up = std.fs.path.dirname(self.folder) orelse return;
+        const name = self.allocator.dupe(u8, std.fs.path.basename(self.folder)) catch return self.fail();
+        if (self.reselect) |old| self.allocator.free(old);
+        self.reselect = name;
+        self.navigate(up) catch self.fail();
+    }
+
+    fn key(ptr: ?*anyopaque, symbol: u32, modifiers: u32) bool {
+        const self: *Browser = @ptrCast(@alignCast(ptr));
+        const control = modifiers & keyboard.control != 0;
+        const page = self.lines() -| 1;
+        switch (symbol) {
+            0xff52 => if (modifiers & keyboard.alt != 0) self.parent() else self.moveTo(self.cursor -| 1),
+            0xff54 => self.moveTo(self.cursor + 1),
+            0xff55 => self.moveTo(self.cursor -| page),
+            0xff56 => self.moveTo(self.cursor + page),
+            0xff50 => self.moveTo(0),
+            0xff57 => self.moveTo(self.shown.items.len -| 1),
+            0xff0d, 0xff8d => self.open(self.cursor),
+            0xff08 => self.parent(),
+            'h', 'H' => if (control) {
+                self.hidden = !self.hidden;
+                self.rebuild() catch self.fail();
+            } else return false,
+            'q', 'Q', 'w', 'W' => if (control) self.ui.close() else return false,
+            // Escape and Tab would otherwise close the window or move focus.
+            0xff1b, 0xff09, 0xfe20 => {},
+            else => return false,
+        }
+        return true;
+    }
+
+    fn action(ptr: ?*anyopaque, id: usize) void {
+        const self: *Browser = @ptrCast(@alignCast(ptr));
+        if (id == self.up) self.parent();
+    }
+
+    /// A click on a row moves the cursor; the toggle's own state is unused.
+    fn changed(ptr: ?*anyopaque, id: usize) void {
+        const self: *Browser = @ptrCast(@alignCast(ptr));
+        if (id >= self.rows_start) self.moveTo(self.top + id - self.rows_start);
+    }
+
+    fn activated(ptr: ?*anyopaque, id: usize) void {
+        const self: *Browser = @ptrCast(@alignCast(ptr));
+        if (id >= self.rows_start) self.open(self.top + id - self.rows_start);
+    }
+
+    fn scrolled(ptr: ?*anyopaque, delta: f64) void {
+        const self: *Browser = @ptrCast(@alignCast(ptr));
+        self.scroll += delta;
+        const steps = @trunc(self.scroll / row_height);
+        if (steps == 0) return;
+        self.scroll -= steps * row_height;
+        const last = self.shown.items.len -| self.lines();
+        const top: usize = @intCast(std.math.clamp(@as(i64, @intCast(self.top)) + @as(i64, @intFromFloat(steps)), 0, @as(i64, @intCast(last))));
+        if (top == self.top) return;
+        self.top = top;
+        self.cursor = std.math.clamp(self.cursor, top, top + self.lines() - 1);
+        self.renderRows() catch self.fail();
+    }
+
+    fn finished(ptr: ?*anyopaque) void {
+        @as(*Browser, @ptrCast(@alignCast(ptr))).done = true;
+    }
+
+    fn layout(ui: *form.Form) void {
+        const self: *Browser = @ptrCast(@alignCast(ui.context));
+        const width: f64 = @floatFromInt(ui.width);
+        const height: f64 = @floatFromInt(ui.viewport_height);
+        ui.height = ui.viewport_height;
+        prefs.reset(ui);
+        prefs.place(ui, self.up, .{ .x = 6, .y = 6, .width = 34, .height = 34 });
+        const body: Rect = .{ .x = 0, .y = header, .width = width, .height = @max(0, height - header) };
+        for (ui.items.items[self.rows_start..], 0..) |item, i| {
+            item.visible = true;
+            item.bounds = .{ .x = 6, .y = header + @as(f64, @floatFromInt(i * row_height)), .width = width - 12, .height = row_height };
+            item.clip = body;
+        }
+    }
+
+    fn paint(ui: *form.Form, target: raster.Buffer, scale: u32) !void {
+        const self: *Browser = @ptrCast(@alignCast(ui.context));
+        if (self.icon_scale != scale) {
+            self.icons.clear(ui.allocator);
+            self.icon_scale = scale;
+        }
+        const canvas: raster.Canvas = .{ .target = target, .scale = @floatFromInt(scale) };
+        const width: f64 = @floatFromInt(ui.width);
+        const height: f64 = @floatFromInt(ui.viewport_height);
+        @memset(target.pixels, 0xff1d1d20);
+        if (self.listing) |listing| for (ui.items.items[self.rows_start..], 0..) |item, i| {
+            const r = item.bounds;
+            if (r.y >= height) break;
+            const ordinal = self.top + i;
+            if (ordinal == self.cursor) prefs.fill(canvas, r, 0x3d3d3f, 6) else if (ui.hover == item.id) prefs.fill(canvas, r, 0x2a2a2e, 6);
+            try self.icons.paint(ui.allocator, canvas, fileIcon(listing.entries.items[self.shown.items[ordinal]]), r.x + 10, r.y + 6, 24);
+            try prefs.title(ui, canvas, item.id, .{ .x = r.x + 44, .y = r.y, .width = r.width - 52, .height = r.height }, false, 0xffffff);
+        };
+        prefs.fill(canvas, .{ .x = 0, .y = 0, .width = width, .height = header }, 0x2e2e32, 0);
+        try prefs.iconButton(&self.icons, ui, canvas, self.up, "go-up-symbolic");
+        const home = paths.home();
+        const shown = if (std.mem.startsWith(u8, self.folder, home) and (self.folder.len == home.len or self.folder[home.len] == '/'))
+            try std.fmt.allocPrintSentinel(ui.allocator, "~{s}", .{self.folder[home.len..]}, 0)
+        else
+            try ui.allocator.dupeSentinel(u8, self.folder, 0);
+        defer ui.allocator.free(shown);
+        try prefs.text(ui, canvas, shown, .{ .x = 50, .y = 6, .width = width - 62, .height = 34 }, 14.666, true, false, 0xffffff);
+        if (self.status.len > 0) {
+            try prefs.text(ui, canvas, self.status, .{ .x = 24, .y = height - 52, .width = width - 48, .height = 40 }, 14.666, false, true, prefs.secondary);
+        }
+    }
+};
+
+pub fn runArgs(init: std.process.Init, args: []const []const u8) !u8 {
+    const allocator = init.gpa;
+    const start = if (args.len > 1) blk: {
+        const argument = if (paths.pathFromUri(allocator, args[1])) |path| path else try allocator.dupeSentinel(u8, args[1], 0);
+        defer allocator.free(argument);
+        break :blk try paths.canonicalize(allocator, argument);
+    } else try allocator.dupeSentinel(u8, paths.home(), 0);
+    const self = try allocator.create(Browser);
+    defer allocator.destroy(self);
+    const ui = try form.Form.create(allocator, init.io, "Files", self, &Browser.action, &Browser.changed);
+    self.* = .{ .allocator = allocator, .io = init.io, .ui = ui, .up = 0, .rows_start = 0, .folder = try allocator.dupeSentinel(u8, "", 0) };
+    defer {
+        if (self.listing) |listing| listing.destroy();
+        if (self.pending) |pending| pending.cancel();
+        if (self.reselect) |name| allocator.free(name);
+        self.shown.deinit(allocator);
+        self.icons.deinit(allocator);
+        allocator.free(self.folder);
+        ui.deinit();
+    }
+    ui.window.surface.?.options.namespace = "org.dotfiles.Files";
+    ui.window.surface.?.options.min_width = 320;
+    ui.window.setSize(720, 560);
+    self.up = try ui.add(.button, "Parent folder", "", false);
+    self.rows_start = ui.items.items.len;
+    ui.layout = &Browser.layout;
+    ui.painter = &Browser.paint;
+    ui.shortcut = &Browser.key;
+    ui.scrolled = &Browser.scrolled;
+    ui.double_clicked = &Browser.activated;
+    ui.close_callback = &Browser.finished;
+    if (paths.isDirectory(start)) {
+        try self.navigate(start);
+    } else {
+        // A file argument shows its folder with the file under the cursor.
+        self.reselect = try allocator.dupe(u8, std.fs.path.basename(start));
+        try self.navigate(std.fs.path.dirname(start) orelse "/");
+    }
+    allocator.free(start);
+    ui.show();
+    while (!self.done) _ = mainloop.iteration(init.io, true);
+    return 0;
+}

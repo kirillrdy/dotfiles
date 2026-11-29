@@ -419,7 +419,7 @@ pub const Dialog = struct {
         self.view.count = self.visible_entries.items.len;
         try self.renderRows();
     }
-    fn fileIcon(entry: files.Entry) [:0]const u8 {
+    pub fn fileIcon(entry: files.Entry) [:0]const u8 {
         if (entry.directory) return "folder";
         const extension = std.fs.path.extension(entry.name);
         if (std.ascii.eqlIgnoreCase(extension, ".pdf") or std.ascii.eqlIgnoreCase(extension, ".md")) return "x-office-document";
