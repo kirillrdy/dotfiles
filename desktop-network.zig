@@ -946,25 +946,37 @@ test "network snapshot cleanup and connected presentation" {
 }
 
 test "connection edits preserve VPN credentials and WireGuard peer secrets" {
-    const text_format = @import("desktop-dbus-text.zig");
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const parse = struct {
-        fn settings(allocator: std.mem.Allocator, text_value: []const u8) !*Settings {
-            const value = try text_format.parse(allocator, "a{sa{sv}}", text_value);
+    const a = arena.allocator();
+    const build = struct {
+        /// An `a{ss}` dictionary.
+        fn strings(allocator: std.mem.Allocator, pairs: []const [2][]const u8) !dbus.Value {
+            const items = try allocator.alloc(dbus.Value, pairs.len);
+            for (items, pairs) |*item, pair| {
+                const entry = try allocator.create([2]dbus.Value);
+                entry.* = .{ .{ .string = pair[0] }, .{ .string = pair[1] } };
+                item.* = .{ .dict_entry = entry };
+            }
+            return .{ .array = .{ .element = "{ss}", .items = items } };
+        }
+        /// WireGuard peers (`aa{sv}`) from (public-key, other key, other value) triples.
+        fn peers(allocator: std.mem.Allocator, triples: []const [3][]const u8) !dbus.Value {
+            const items = try allocator.alloc(dbus.Value, triples.len);
+            for (items, triples) |*item, triple| item.* = try @import("desktop-portal-options.zig").toValue(allocator, &.{ .{ "public-key", .{ .string = triple[0] } }, .{ triple[1], .{ .string = triple[2] } } });
+            return .{ .array = .{ .element = "a{sv}", .items = items } };
+        }
+        fn settings(secrets: dbus.Value, peer_list: dbus.Value) !*Settings {
             const out = try Settings.create(std.testing.allocator);
             errdefer out.unref();
-            for (value.array.items) |group_entry| {
-                const group_name = group_entry.dict_entry[0].string;
-                _ = try out.ensureGroup(group_name);
-                for (group_entry.dict_entry[1].array.items) |property| try out.put(group_name, property.dict_entry[0].string, property.dict_entry[1].variant.*);
-            }
+            try out.put("vpn", "secrets", secrets);
+            try out.put("wireguard", "peers", peer_list);
             return out;
         }
     };
-    const original = try parse.settings(arena.allocator(), "{'vpn': {'secrets': <@a{ss} {'password': 'old', 'otp': 'keep'}>}, 'wireguard': {'peers': <@aa{sv} [{'public-key': <'peer-a'>, 'preshared-key': <'keep-peer-key'>}, {'public-key': <'removed-peer'>, 'preshared-key': <'discard'>}]>}}");
+    const original = try build.settings(try build.strings(a, &.{ .{ "password", "old" }, .{ "otp", "keep" } }), try build.peers(a, &.{ .{ "peer-a", "preshared-key", "keep-peer-key" }, .{ "removed-peer", "preshared-key", "discard" } }));
     defer original.unref();
-    const patch = try parse.settings(arena.allocator(), "{'vpn': {'secrets': <@a{ss} {'password': 'new'}>}, 'wireguard': {'peers': <@aa{sv} [{'public-key': <'peer-a'>, 'endpoint': <'host:51820'>}]>}}");
+    const patch = try build.settings(try build.strings(a, &.{.{ "password", "new" }}), try build.peers(a, &.{.{ "peer-a", "endpoint", "host:51820" }}));
     defer patch.unref();
     const combined = try mergeSettings(std.testing.allocator, original, patch);
     defer combined.unref();

@@ -128,33 +128,36 @@ pub fn activationToken(options: portal_options.Dict) !?[]const u8 {
     return Options.string(options, "activation_token");
 }
 
-/// Options from their GVariant text form.
-fn parse(a: std.mem.Allocator, value: []const u8) portal_options.Dict {
-    const parsed = @import("desktop-dbus-text.zig").parse(a, "a{sv}", value) catch unreachable;
-    return portal_options.fromValue(a, parsed) catch unreachable;
+fn strings(comptime items: []const []const u8) dbus.Value {
+    comptime var values: [items.len]dbus.Value = undefined;
+    inline for (items, 0..) |item, i| values[i] = .{ .string = item };
+    const final = values;
+    return .{ .array = .{ .element = "s", .items = &final } };
+}
+fn one(comptime key: []const u8, comptime value: dbus.Value) portal_options.Dict {
+    return comptime .{ .entries = &.{.{ .key = key, .value = value }} };
 }
 test "email URI escapes recipients and Unicode headers independently" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const options = parse(arena.allocator(), "{'address': <'a+b@example.org'>, 'addresses': <['local@host']>, 'cc': <['c&d@example.org']>, 'bcc': <['hidden@example.org']>, 'subject': <'日本語 &bcc=extra'>, 'body': <'first\\nsecond?body=other'>}");
+    const options: portal_options.Dict = .{ .entries = &.{
+        .{ .key = "address", .value = .{ .string = "a+b@example.org" } },
+        .{ .key = "addresses", .value = strings(&.{"local@host"}) },
+        .{ .key = "cc", .value = strings(&.{"c&d@example.org"}) },
+        .{ .key = "bcc", .value = strings(&.{"hidden@example.org"}) },
+        .{ .key = "subject", .value = .{ .string = "日本語 &bcc=extra" } },
+        .{ .key = "body", .value = .{ .string = "first\nsecond?body=other" } },
+    } };
     const uri = try composeUri(std.testing.allocator, options, &.{});
     defer std.testing.allocator.free(uri);
     try std.testing.expectEqualStrings("mailto:a%2Bb@example.org,local@host?cc=c%26d@example.org&bcc=hidden@example.org&subject=%E6%97%A5%E6%9C%AC%E8%AA%9E%20%26bcc%3Dextra&body=first%0Asecond%3Fbody%3Dother", uri);
 }
 test "email rejects invalid recipients, subjects and typed options" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    for ([_][]const u8{ "{'address': <'Name <a@b>'>}", "{'cc': <['a@b', 'bad@-host']>}", "{'bcc': <['a@host..org']>}" }) |value| {
-        const options = parse(a, value);
+    for ([_]portal_options.Dict{ one("address", .{ .string = "Name <a@b>" }), one("cc", strings(&.{ "a@b", "bad@-host" })), one("bcc", strings(&.{"a@host..org"})) }) |options| {
         try std.testing.expectError(error.InvalidEmailAddress, composeUri(std.testing.allocator, options, &.{}));
     }
-    for ([_][]const u8{ "{'subject': <'first\\nsecond'>}", "{'subject': <'first\\rsecond'>}" }) |value| {
-        const options = parse(a, value);
-        try std.testing.expectError(error.InvalidEmailSubject, composeUri(std.testing.allocator, options, &.{}));
+    inline for ([_][]const u8{ "first\nsecond", "first\rsecond" }) |subject| {
+        try std.testing.expectError(error.InvalidEmailSubject, composeUri(std.testing.allocator, one("subject", .{ .string = subject }), &.{}));
     }
-    const invalid = parse(a, "{'addresses': <'a@b'>}");
-    try std.testing.expectError(error.InvalidEmailOption, composeUri(std.testing.allocator, invalid, &.{}));
-    const missing = parse(a, "{'attachment_fds': <[handle 0]>}");
+    try std.testing.expectError(error.InvalidEmailOption, composeUri(std.testing.allocator, one("addresses", .{ .string = "a@b" }), &.{}));
+    const missing = one("attachment_fds", .{ .array = .{ .element = "h", .items = &.{.{ .fd = 0 }} } });
     try std.testing.expectError(error.MissingFileDescriptor, composeUri(std.testing.allocator, missing, &.{}));
 }

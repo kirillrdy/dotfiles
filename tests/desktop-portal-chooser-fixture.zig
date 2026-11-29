@@ -3,7 +3,6 @@ const std = @import("std");
 const keyboard = @import("desktop").keyboard;
 const mainloop = @import("desktop").mainloop;
 const dbus = @import("desktop").dbus;
-const variant_text = @import("desktop").dbus_text;
 const Dialog = @import("desktop").chooser.Dialog;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -14,12 +13,23 @@ fn pump() void {
     while (mainloop.iteration(io, false)) {}
     io.sleep(.fromMilliseconds(5), .awake) catch {};
 }
-/// A value from its GVariant text form.
-fn parse(data_allocator: std.mem.Allocator, signature: []const u8, value: []const u8) dbus.Value {
-    return variant_text.parse(data_allocator, signature, value) catch @panic("invalid fixture value");
-}
-fn print(data_allocator: std.mem.Allocator, value: dbus.Value) []const u8 {
-    return variant_text.print(data_allocator, value) catch @panic("out of memory");
+const text_filter: dbus.Value = .{ .structure = &.{ .{ .string = "Text" }, .{ .array = .{ .element = "(us)", .items = &.{.{ .structure = &.{ .{ .uint32 = 0 }, .{ .string = "*.txt" } } }} } } } };
+const image_filter: dbus.Value = .{ .structure = &.{ .{ .string = "Images" }, .{ .array = .{ .element = "(us)", .items = &.{.{ .structure = &.{ .{ .uint32 = 1 }, .{ .string = "image/png" } } }} } } } };
+const choices: dbus.Value = .{ .array = .{ .element = "(ssa(ss)s)", .items = &.{
+    .{ .structure = &.{ .{ .string = "encoding" }, .{ .string = "Encoding" }, .{ .array = .{ .element = "(ss)", .items = &.{
+        .{ .structure = &.{ .{ .string = "utf8" }, .{ .string = "UTF-8" } } },
+        .{ .structure = &.{ .{ .string = "raw" }, .{ .string = "Raw" } } },
+    } } }, .{ .string = "raw" } } },
+    .{ .structure = &.{ .{ .string = "remember" }, .{ .string = "Remember" }, .{ .array = .{ .element = "(ss)", .items = &.{} } }, .{ .string = "true" } } },
+} } };
+const chosen: dbus.Value = .{ .array = .{ .element = "(ss)", .items = &.{
+    .{ .structure = &.{ .{ .string = "encoding" }, .{ .string = "utf8" } } },
+    .{ .structure = &.{ .{ .string = "remember" }, .{ .string = "false" } } },
+} } };
+/// Options holding one entry.
+fn single(data_allocator: std.mem.Allocator, key: []const u8, value: dbus.Value) Dict {
+    const entries = data_allocator.dupe(Dict.Entry, &.{.{ .key = key, .value = value }}) catch @panic("out of memory");
+    return .{ .entries = entries };
 }
 /// Options with `current_folder` set to `root` as a nul-terminated byte string.
 const Builder = struct {
@@ -37,13 +47,6 @@ const Builder = struct {
         return .{ .entries = self.entries.items };
     }
 };
-/// Options from their `a{sv}` text form.
-fn options(data_allocator: std.mem.Allocator, value: []const u8) Dict {
-    const items = parse(data_allocator, "a{sv}", value).array.items;
-    const entries = data_allocator.alloc(Dict.Entry, items.len) catch @panic("out of memory");
-    for (entries, items) |*entry, item| entry.* = .{ .key = item.dict_entry[0].string, .value = item.dict_entry[1].variant.* };
-    return .{ .entries = entries };
-}
 fn lookup(result: Dict, key: []const u8) ?dbus.Value {
     for (result.entries) |entry| if (std.mem.eql(u8, entry.key, key)) return entry.value;
     return null;
@@ -89,7 +92,7 @@ fn checkUri(data_allocator: std.mem.Allocator, result: Dict, expected: [:0]const
     for (uris(result)) |item| {
         if (std.mem.eql(u8, uri, item.string)) found = true;
     }
-    if (!found) std.debug.print("expected URI {s}, got {s}\n", .{ uri, print(data_allocator, lookup(result, "uris").?) });
+    if (!found) std.debug.print("expected URI {s}, got {any}\n", .{ uri, lookup(result, "uris").? });
     try expect(found);
 }
 pub fn main(init: std.process.Init) !void {
@@ -116,11 +119,10 @@ pub fn main(init: std.process.Init) !void {
     _ = @import("desktop").libc.setenv("GIO_USE_VFS", "local", 1);
     {
         var b = Builder.init(data_allocator, root);
-        const current = parse(data_allocator, "(sa(us))", "('Text', [(uint32 0, '*.txt')])");
         b.put("multiple", .{ .boolean = true });
-        b.put("filters", parse(data_allocator, "a(sa(us))", "[('Text', [(uint32 0, '*.txt')]), ('Images', [(uint32 1, 'image/png')])]"));
-        b.put("current_filter", current);
-        b.put("choices", parse(data_allocator, "a(ssa(ss)s)", "[('encoding', 'Encoding', [('utf8', 'UTF-8'), ('raw', 'Raw')], 'raw'), ('remember', 'Remember', [], 'true')]"));
+        b.put("filters", .{ .array = .{ .element = "(sa(us))", .items = &.{ text_filter, image_filter } } });
+        b.put("current_filter", text_filter);
+        b.put("choices", choices);
         var done: Done = .{ .allocator = data_allocator };
         const dialog = try Dialog.create(a, io, "OpenFile", "", "Open fixture", b.dict(), &Done.completed, &done);
         defer dialog.destroy();
@@ -137,10 +139,10 @@ pub fn main(init: std.process.Init) !void {
         try expectEqual(@as(usize, 3), uris(done.result).len);
         try checkUri(data_allocator, done.result, first);
         try checkUri(data_allocator, done.result, unicode);
-        // Values are compared through their text form, as g_variant_equal compared them.
-        try expectStrings(print(data_allocator, current), print(data_allocator, lookup(done.result, "current_filter").?));
+        // Values are compared structurally, as g_variant_equal compared them.
+        try std.testing.expectEqualDeep(text_filter, lookup(done.result, "current_filter").?);
         try expect(!lookup(done.result, "writable").?.boolean);
-        try expectStrings(print(data_allocator, parse(data_allocator, "a(ss)", "[('encoding', 'utf8'), ('remember', 'false')]")), print(data_allocator, lookup(done.result, "choices").?));
+        try std.testing.expectEqualDeep(chosen, lookup(done.result, "choices").?);
     }
     {
         var b = Builder.init(data_allocator, root);
@@ -156,7 +158,7 @@ pub fn main(init: std.process.Init) !void {
     }
     {
         var b = Builder.init(data_allocator, root);
-        b.put("files", parse(data_allocator, "aay", "[b'report.txt', b'report.txt']"));
+        b.put("files", .{ .array = .{ .element = "ay", .items = &.{ .{ .bytes = "report.txt\x00" }, .{ .bytes = "report.txt\x00" } } } });
         var done: Done = .{ .allocator = data_allocator };
         const dialog = try Dialog.create(a, io, "SaveFiles", "", "Save files fixture", b.dict(), &Done.completed, &done);
         defer dialog.destroy();
@@ -172,7 +174,7 @@ pub fn main(init: std.process.Init) !void {
     }
     {
         var done: Done = .{ .allocator = data_allocator };
-        const dialog = try Dialog.create(a, io, "OpenFile", "", "Cancel fixture", options(data_allocator, "{'directory': <true>}"), &Done.completed, &done);
+        const dialog = try Dialog.create(a, io, "OpenFile", "", "Cancel fixture", single(data_allocator, "directory", .{ .boolean = true }), &Done.completed, &done);
         defer dialog.destroy();
         try expect(dialog.directory);
         dialog.cancel();
@@ -283,9 +285,9 @@ pub fn main(init: std.process.Init) !void {
     }
     {
         var done: Done = .{ .allocator = data_allocator };
-        try std.testing.expectError(error.InvalidFileName, Dialog.create(a, io, "OpenFile", "", "Invalid", options(data_allocator, "{'current_folder': <[byte 47, 116, 109, 112]>}"), &Done.completed, &done));
-        try std.testing.expectError(error.InvalidFileFilter, Dialog.create(a, io, "OpenFile", "", "Invalid", options(data_allocator, "{'filters': <[('Invalid', [(uint32 2, '*')])]>}"), &Done.completed, &done));
-        try std.testing.expectError(error.InvalidFileChoice, Dialog.create(a, io, "OpenFile", "", "Invalid", options(data_allocator, "{'choices': <[('same', 'First', @a(ss) [], 'true'), ('same', 'Second', @a(ss) [], 'false')]>}"), &Done.completed, &done));
+        try std.testing.expectError(error.InvalidFileName, Dialog.create(a, io, "OpenFile", "", "Invalid", single(data_allocator, "current_folder", .{ .bytes = "/tmp" }), &Done.completed, &done));
+        try std.testing.expectError(error.InvalidFileFilter, Dialog.create(a, io, "OpenFile", "", "Invalid", single(data_allocator, "filters", .{ .array = .{ .element = "(sa(us))", .items = &.{.{ .structure = &.{ .{ .string = "Invalid" }, .{ .array = .{ .element = "(us)", .items = &.{.{ .structure = &.{ .{ .uint32 = 2 }, .{ .string = "*" } } }} } } } }} } }), &Done.completed, &done));
+        try std.testing.expectError(error.InvalidFileChoice, Dialog.create(a, io, "OpenFile", "", "Invalid", single(data_allocator, "choices", .{ .array = .{ .element = "(ssa(ss)s)", .items = &.{ .{ .structure = &.{ .{ .string = "same" }, .{ .string = "First" }, .{ .array = .{ .element = "(ss)", .items = &.{} } }, .{ .string = "true" } } }, .{ .structure = &.{ .{ .string = "same" }, .{ .string = "Second" }, .{ .array = .{ .element = "(ss)", .items = &.{} } }, .{ .string = "false" } } } } } }), &Done.completed, &done));
     }
     // Drain cancelled asynchronous enumeration before the leak assertion.
     for (0..30) |_| pump();
