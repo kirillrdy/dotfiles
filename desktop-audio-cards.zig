@@ -354,10 +354,10 @@ pub const Card = struct {
     /// The daemon registered the exported device.
     pub fn bound(self: *Card, global: u32) void {
         self.global = global;
-        const pending = self.pending.items;
+        var pending = self.pending;
         self.pending = .empty;
-        defer self.session.allocator.free(pending);
-        for (pending) |*entry| {
+        defer pending.deinit(self.session.allocator);
+        for (pending.items) |*entry| {
             self.createNode(entry.id, entry.factory, &entry.props) catch |err| std.log.warn("{s}: cannot create node: {s}", .{ self.name(), @errorName(err) });
             entry.props.deinit();
         }
