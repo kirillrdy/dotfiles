@@ -71,6 +71,7 @@ const Source = struct {
     data: ?*anyopaque,
     removed: bool = false,
     in_call: bool = false,
+    last_iter: u64 = 0,
 };
 
 /// Converts a context (a pointer, or `{}` for none) to and from the loop's untyped slot.
@@ -105,6 +106,7 @@ var cond: std.Io.Condition = .init;
 var sources: std.ArrayList(*Source) = .empty;
 var ready_queue: std.ArrayList(Ready) = .empty;
 var next_id: u32 = 1;
+var iteration_seq: u64 = 0;
 
 var signal_pending: [65]bool = @splat(false);
 var signal_refs: [65]u32 = @splat(0);
@@ -292,39 +294,84 @@ pub fn remove(io: std.Io, id: u32) bool {
 }
 
 const Ready = struct { id: u32, conditions: u32 = 0 };
+const Claimed = struct { source: *Source, conditions: u32 = 0 };
 
-fn collectReadyLocked(now: std.Io.Timestamp, ready: *std.ArrayList(Ready)) void {
-    if (ready_queue.items.len > 0) {
-        ready.appendSlice(allocator, ready_queue.items) catch {};
-        ready_queue.clearRetainingCapacity();
-    }
+fn drainSignalsLocked() void {
     var fired: [65]bool = @splat(false);
+    var any = false;
     for (&fired, 0..) |*flag, signum| {
-        flag.* = signal_pending[signum];
-        signal_pending[signum] = false;
-    }
-    for (sources.items) |source| {
-        if (source.removed or source.in_call) continue;
-        switch (source.kind) {
-            .timeout => |value| if (value.deadline.nanoseconds <= now.nanoseconds) ready.append(allocator, .{ .id = source.id }) catch {},
-            .signal => |signum| if (fired[signum]) ready.append(allocator, .{ .id = source.id }) catch {},
-            else => {},
+        if (signal_pending[signum]) {
+            flag.* = true;
+            signal_pending[signum] = false;
+            any = true;
         }
     }
-    // Idle callbacks have the lowest priority.
-    if (ready.items.len == 0) for (sources.items) |source| {
-        if (source.kind == .idle and !source.removed and !source.in_call) ready.append(allocator, .{ .id = source.id }) catch {};
-    };
+    if (!any) return;
+    for (sources.items) |source| {
+        if (source.removed) continue;
+        if (source.kind == .signal and fired[source.kind.signal]) {
+            ready_queue.append(allocator, .{ .id = source.id }) catch {};
+        }
+    }
+}
+
+/// Pops one ready source from the shared queues and marks it `in_call` while
+/// holding `mutex`. Leaving other ready entries in `ready_queue` ensures nested
+/// `iteration()` calls inside a callback can still see and dispatch them.
+fn popNextReadyLocked(now: std.Io.Timestamp, seq: u64, allow_idle: bool) ?Claimed {
+    drainSignalsLocked();
+    var i: usize = 0;
+    while (i < ready_queue.items.len) {
+        const item = ready_queue.items[i];
+        const source = for (sources.items) |candidate| {
+            if (candidate.id == item.id) break candidate;
+        } else {
+            _ = ready_queue.orderedRemove(i);
+            continue;
+        };
+        if (source.removed) {
+            _ = ready_queue.orderedRemove(i);
+            continue;
+        }
+        if (source.in_call) {
+            i += 1;
+            continue;
+        }
+        _ = ready_queue.orderedRemove(i);
+        source.in_call = true;
+        source.last_iter = seq;
+        return .{ .source = source, .conditions = item.conditions };
+    }
+    for (sources.items) |source| {
+        if (source.removed or source.in_call or source.last_iter == seq) continue;
+        if (source.kind == .timeout and source.kind.timeout.deadline.nanoseconds <= now.nanoseconds) {
+            source.in_call = true;
+            source.last_iter = seq;
+            return .{ .source = source };
+        }
+    }
+    if (allow_idle) {
+        for (sources.items) |source| {
+            if (source.kind == .idle and !source.removed and !source.in_call and source.last_iter != seq) {
+                source.in_call = true;
+                source.last_iter = seq;
+                return .{ .source = source };
+            }
+        }
+    }
+    return null;
 }
 
 /// Waits for and dispatches ready sources once; returns whether any callback ran.
 pub fn iteration(io: std.Io, may_block: bool) bool {
-    var ready: std.ArrayList(Ready) = .empty;
-    defer ready.deinit(allocator);
-
     mutex.lockUncancelable(io);
-    collectReadyLocked(std.Io.Clock.awake.now(io), &ready);
-    if (ready.items.len == 0 and may_block) {
+    iteration_seq +%= 1;
+    if (iteration_seq == 0) iteration_seq = 1;
+    const seq = iteration_seq;
+
+    var now = std.Io.Clock.awake.now(io);
+    var next = popNextReadyLocked(now, seq, true);
+    if (next == null and may_block) {
         var earliest: ?std.Io.Timestamp = null;
         for (sources.items) |source| {
             if (source.removed or source.in_call) continue;
@@ -338,39 +385,30 @@ pub fn iteration(io: std.Io, may_block: bool) bool {
         } else {
             cond.wait(io, &mutex) catch {};
         }
-        collectReadyLocked(std.Io.Clock.awake.now(io), &ready);
+        now = std.Io.Clock.awake.now(io);
+        next = popNextReadyLocked(now, seq, true);
     }
-    mutex.unlock(io);
 
     var dispatched = false;
-    for (ready.items) |item| {
-        if (dispatch(io, item)) dispatched = true;
+    while (next) |item| {
+        const was_idle = item.source.kind == .idle;
+        mutex.unlock(io);
+        finishDispatch(io, item.source, item.conditions);
+        dispatched = true;
+        mutex.lockUncancelable(io);
+        next = popNextReadyLocked(now, seq, was_idle);
     }
+    mutex.unlock(io);
     return dispatched;
 }
 
-fn dispatch(io: std.Io, item: Ready) bool {
-    mutex.lockUncancelable(io);
-    const source = for (sources.items) |candidate| {
-        if (candidate.id == item.id) break candidate;
-    } else {
-        mutex.unlock(io);
-        return false;
-    };
-    if (source.removed or source.in_call) {
-        mutex.unlock(io);
-        return false;
-    }
-    source.in_call = true;
-    mutex.unlock(io);
-
-    const keep = source.callback(source.data, if (source.kind == .fd) source.kind.fd.fd else -1, item.conditions);
+fn finishDispatch(io: std.Io, source: *Source, conditions: u32) void {
+    const keep = source.callback(source.data, if (source.kind == .fd) source.kind.fd.fd else -1, conditions);
 
     mutex.lockUncancelable(io);
     source.in_call = false;
     var sig_cleanup: SignalCleanup = .{};
     var watcher_to_stop: ?*FdWatcher = null;
-    var watcher_to_resume: ?*FdWatcher = null;
     var destroy_source = false;
     if (source.removed or !keep) {
         if (!source.removed and source.kind == .signal) sig_cleanup = releaseSignalLocked(source.kind.signal);
@@ -383,16 +421,16 @@ fn dispatch(io: std.Io, item: Ready) bool {
         destroy_source = true;
     } else switch (source.kind) {
         .timeout => |*t| t.deadline = std.Io.Clock.awake.now(io).addDuration(t.interval),
-        .fd => |f| watcher_to_resume = f.watcher,
+        // Signal the watcher while still holding `mutex` so a concurrent `remove()`
+        // cannot observe `!source.in_call` and destroy the watcher before `set(io)`.
+        .fd => |f| f.watcher.resume_event.set(io),
         else => {},
     }
     mutex.unlock(io);
 
     sig_cleanup.finish();
-    if (watcher_to_resume) |w| w.resume_event.set(io);
     if (watcher_to_stop) |w| w.stopAndDestroy(io);
     if (destroy_source) allocator.destroy(source);
-    return true;
 }
 
 /// A reference-counted cancellation flag with callbacks: callbacks run on the
@@ -648,4 +686,57 @@ test "event loop on independent std.Io.Threaded instance" {
     var threaded: std.Io.Threaded = .init(std.heap.smp_allocator, .{});
     defer threaded.deinit();
     try exerciseLoop(threaded.io());
+}
+
+test "nested iteration dispatches another ready socket from the same batch" {
+    const io = std.testing.io;
+    var pair_a: [2]linux.fd_t = undefined;
+    var pair_b: [2]linux.fd_t = undefined;
+    try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &pair_a));
+    defer {
+        _ = linux.close(pair_a[0]);
+        _ = linux.close(pair_a[1]);
+    }
+    try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &pair_b));
+    defer {
+        _ = linux.close(pair_b[0]);
+        _ = linux.close(pair_b[1]);
+    }
+
+    const State = struct {
+        io: std.Io,
+        got_a: bool = false,
+        got_b: bool = false,
+        nested_saw_b: bool = false,
+
+        fn onA(self: *@This(), fd: c_int, _: u32) bool {
+            var byte: [1]u8 = undefined;
+            _ = linux.recvfrom(fd, &byte, 1, 0, null, null);
+            self.got_a = true;
+            // Enter a nested loop waiting for socket B, which was already ready in the same batch.
+            while (!self.got_b) _ = iteration(self.io, true);
+            self.nested_saw_b = true;
+            return false;
+        }
+
+        fn onB(self: *@This(), fd: c_int, _: u32) bool {
+            var byte: [1]u8 = undefined;
+            _ = linux.recvfrom(fd, &byte, 1, 0, null, null);
+            self.got_b = true;
+            return false;
+        }
+    };
+
+    var state: State = .{ .io = io };
+    _ = watch(io, pair_a[0], IN, &state, State.onA);
+    _ = watch(io, pair_b[0], IN, &state, State.onB);
+    // Make both sockets readable before calling iteration so both land in ready_queue.
+    _ = linux.write(pair_a[1], "a", 1);
+    _ = linux.write(pair_b[1], "b", 1);
+    io.sleep(.fromMilliseconds(20), .awake) catch {};
+
+    while (!state.got_a or !state.got_b) _ = iteration(io, true);
+    try std.testing.expect(state.got_a);
+    try std.testing.expect(state.got_b);
+    // Whichever order they fired, neither hung; if A fired first, nested loop saw B.
 }

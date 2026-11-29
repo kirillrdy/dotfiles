@@ -281,6 +281,8 @@ pub const Process = struct {
     output: std.ArrayList(u8) = .empty,
     term: ?std.process.Child.Term = null,
     delivered: bool = false,
+    cancelled_flag: std.atomic.Value(bool) = .init(false),
+    started: std.Io.Event = .unset,
     wait_future: ?std.Io.Future(void) = null,
     deliver_source: std.atomic.Value(u32) = .init(0),
     cancel_idle: c_uint = 0,
@@ -325,6 +327,8 @@ pub const Process = struct {
                 error.ConcurrencyUnavailable => error.SpawnFailed,
             };
         };
+        // Publish `wait_future` before `waitWork` can schedule `waitDone` and free `self`.
+        self.started.set(io);
         return self;
     }
 
@@ -379,12 +383,14 @@ pub const Process = struct {
             var bufs = [_][]u8{&buffer};
             const got = file.readStreaming(self.io, &bufs) catch break;
             if (got == 0) break;
+            if (self.cancelled_flag.load(.acquire)) continue;
             const room = (64 << 10) -| self.output.items.len;
             self.output.appendSlice(self.allocator, buffer[0..@min(got, room)]) catch {};
         }
     }
 
     fn waitWork(self: *Process) void {
+        self.started.waitUncancelable(self.io);
         var stderr_future = if (self.stderr_file != null)
             self.io.concurrent(readStderr, .{self}) catch null
         else
@@ -425,7 +431,7 @@ pub const Process = struct {
     }
 
     /// Stops watching: `done` soon receives a cancelled result. The child
-    /// keeps running independently.
+    /// keeps running independently and is still reaped once it exits.
     pub fn cancel(self: *Process) void {
         if (self.delivered or self.cancel_idle != 0) return;
         self.cancel_idle = mainloop.idle(self.io, self, cancelled);
@@ -433,16 +439,10 @@ pub const Process = struct {
 
     fn cancelled(self: *Process) bool {
         self.cancel_idle = 0;
-        if (self.wait_future) |*f| f.cancel(self.io);
-        self.wait_future = null;
-        const pending = self.deliver_source.swap(0, .acq_rel);
-        if (pending != 0) _ = mainloop.remove(self.io, pending);
-        if (self.stderr_file) |f| {
-            f.close(self.io);
-            self.stderr_file = null;
-        }
+        self.cancelled_flag.store(true, .release);
         if (!self.delivered) self.deliver(.{ .code = null, .cancelled = true });
-        self.destroy();
+        // Keep `waitWork` alive so the child is still reaped on exit; `waitDone`
+        // will clean up and destroy `self` once `child.wait` returns.
         return false;
     }
 
@@ -521,11 +521,47 @@ test "watched processes report status, standard error, descriptors and cancellat
 
     var stopped: Outcome = .{};
     const sleeper = try Process.spawn(a, std.testing.io, &.{ "sleep", "0.2" }, .{}, &Outcome.done, &stopped);
+    const sleeper_pid = sleeper.child.id.?;
     sleeper.cancel();
     try std.testing.expect(stopped.wait().cancelled);
-    // The cancelled child is still reaped once it exits.
+    // The cancelled child is still reaped once it exits (must not remain a zombie).
+    // kill(pid, 0) returns ESRCH only after `waitWork` reaps the child, without reaping it here.
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 2 * std.time.us_per_s;
-    while (std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) _ = mainloop.iteration(std.testing.io, false);
+    var reaped = false;
+    while (std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
+        _ = mainloop.iteration(std.testing.io, false);
+        if (linux.errno(linux.kill(sleeper_pid, @enumFromInt(0))) == .SRCH) {
+            reaped = true;
+            break;
+        }
+        std.testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
+    }
+    try std.testing.expect(reaped);
+    // Drain the pending `waitDone` cleanup callback so `std.testing.allocator` sees no leak.
+    for (0..5) |_| {
+        _ = mainloop.iteration(std.testing.io, false);
+        std.testing.io.sleep(.fromMilliseconds(5), .awake) catch {};
+    }
+
+    // Spawning fast children from a worker thread while the main loop pumps must not race on wait_future.
+    const WorkerSpawn = struct {
+        gpa: std.mem.Allocator,
+        io: std.Io,
+        count: std.atomic.Value(u32) = .init(0),
+        fn done(data: ?*anyopaque, _: *const Result) void {
+            const self: *@This() = @ptrCast(@alignCast(data));
+            _ = self.count.fetchAdd(1, .acq_rel);
+        }
+        fn run(self: *@This()) void {
+            for (0..8) |_| {
+                _ = Process.spawn(self.gpa, self.io, &.{"true"}, .{}, &done, self) catch unreachable;
+            }
+        }
+    };
+    var worker_spawn: WorkerSpawn = .{ .gpa = a, .io = std.testing.io };
+    var spawner = try std.testing.io.concurrent(WorkerSpawn.run, .{&worker_spawn});
+    while (worker_spawn.count.load(.acquire) < 8) _ = mainloop.iteration(std.testing.io, true);
+    spawner.await(std.testing.io);
 
     try std.testing.expectError(error.FileNotFound, Process.spawn(a, std.testing.io, &.{"desktop-process-test-missing-program"}, .{}, &Outcome.done, &stopped));
 }
