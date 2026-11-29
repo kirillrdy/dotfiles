@@ -664,12 +664,27 @@ pub const Session = struct {
             .source => std.mem.eql(u8, class, "Audio/Source") or std.mem.eql(u8, class, "Audio/Source/Virtual") or std.mem.eql(u8, class, "Audio/Duplex"),
         };
     }
+    /// Whether a card's node has something plugged in. Split UCM devices give
+    /// each jack its own node, and an empty headset jack outranks the built-in
+    /// microphone by priority alone.
+    fn available(self: *Session, global: *const Global) bool {
+        const device = std.fmt.parseInt(u32, global.props.get("device.id") orelse return true, 10) catch return true;
+        const index = std.fmt.parseInt(i32, global.props.get("card.profile.device") orelse return true, 10) catch return true;
+        for (self.cards.items) |card| if ((card.global orelse continue) == device) return card.available(index);
+        return true;
+    }
+    /// The user's choice or the highest priority device, preferring ones with
+    /// something plugged in.
     fn chooseDefault(self: *Session, kind: Kind) ?*Global {
-        for (self.state.chosen(kind)) |name| if (self.findNode(name)) |global| if (isDevice(global, kind)) return global;
+        return self.pickDefault(kind, true) orelse self.pickDefault(kind, false);
+    }
+    fn pickDefault(self: *Session, kind: Kind, plugged_only: bool) ?*Global {
+        for (self.state.chosen(kind)) |name| if (self.findNode(name)) |global| if (isDevice(global, kind) and (!plugged_only or self.available(global))) return global;
         var best: ?*Global = null;
         var best_priority: i64 = std.math.minInt(i64);
         for (self.globals.values()) |global| {
             if (global.kind != .node or !isDevice(global, kind)) continue;
+            if (plugged_only and !self.available(global)) continue;
             const priority = std.fmt.parseInt(i64, global.props.get("priority.session") orelse "0", 10) catch 0;
             if (priority > best_priority) {
                 best = global;
@@ -708,7 +723,7 @@ pub const Session = struct {
 
     // Linking.
 
-    fn scheduleRescan(self: *Session) void {
+    pub fn scheduleRescan(self: *Session) void {
         if (self.rescan_timer == 0) self.rescan_timer = self.loop.timeout(rescan_ms, &rescan, self);
     }
     fn rescan(data: ?*anyopaque) void {

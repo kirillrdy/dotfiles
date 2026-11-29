@@ -351,6 +351,20 @@ pub const Card = struct {
         return self.props.get("device.name") orelse "";
     }
 
+    /// Whether the node on ACP device index `device` has something plugged in,
+    /// or cannot tell, like built-in speakers and microphones.
+    pub fn available(self: *Card, device: i32) bool {
+        var params = self.routes();
+        defer self.freeParams(&params);
+        for (params.items) |bytes| {
+            const view = Pod.View.init(bytes) catch continue;
+            const route = view.object(spa.SPA_TYPE_OBJECT_ParamRoute) catch continue;
+            if (((route.property(spa.SPA_PARAM_ROUTE_device) orelse continue).integer() catch continue) != device) continue;
+            return podId(route.property(SPA_PARAM_ROUTE_available) orelse continue) != SPA_PARAM_AVAILABILITY_no;
+        }
+        return true;
+    }
+
     /// The daemon registered the exported device.
     pub fn bound(self: *Card, global: u32) void {
         self.global = global;
@@ -520,6 +534,19 @@ pub const Card = struct {
         };
     }
 
+    /// The device's current Route parameters; release with `freeParams`.
+    fn routes(self: *Card) std.ArrayList([]align(8) u8) {
+        var params: std.ArrayList([]align(8) u8) = .empty;
+        self.capture = &params;
+        _ = self.device.enumParams(0, spa.SPA_PARAM_Route, 0, std.math.maxInt(u32), null);
+        self.capture = null;
+        return params;
+    }
+    fn freeParams(self: *Card, params: *std.ArrayList([]align(8) u8)) void {
+        for (params.items) |param| self.session.allocator.free(param);
+        params.deinit(self.session.allocator);
+    }
+
     fn scheduleRouteCheck(self: *Card) void {
         if (self.route_check == 0) self.route_check = self.session.loop.timeout(0, &checkRoutes, self);
     }
@@ -530,14 +557,8 @@ pub const Card = struct {
         self.route_check = 0;
         if (self.global == null) return;
         const a = self.session.allocator;
-        var params: std.ArrayList([]align(8) u8) = .empty;
-        defer {
-            for (params.items) |param| a.free(param);
-            params.deinit(a);
-        }
-        self.capture = &params;
-        _ = self.device.enumParams(0, spa.SPA_PARAM_Route, 0, std.math.maxInt(u32), null);
-        self.capture = null;
+        var params = self.routes();
+        defer self.freeParams(&params);
         var changed = false;
         for (params.items) |bytes| {
             const view = Pod.View.init(bytes) catch continue;
@@ -573,6 +594,8 @@ pub const Card = struct {
             }
         }
         if (changed) self.session.saveState();
+        // A jack may have been plugged or unplugged: pick the defaults again.
+        self.session.scheduleRescan();
     }
 
     fn applyRoute(self: *Card, index: i32, device: i32, volumes: []const f32, mute: bool) void {
@@ -592,6 +615,8 @@ pub const Card = struct {
 
 const SPA_PARAM_ROUTE_direction = 2;
 const SPA_PARAM_ROUTE_name = 4;
+const SPA_PARAM_ROUTE_available = 7;
+const SPA_PARAM_AVAILABILITY_no = 1;
 
 test "udev records and the ALSA card list yield WirePlumber's device names" {
     const a = std.testing.allocator;
