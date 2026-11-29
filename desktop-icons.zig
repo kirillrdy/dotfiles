@@ -1,6 +1,5 @@
 //! Icon theme lookup in Zig. Images decode through desktop-decode.zig.
 const std = @import("std");
-const gsettings = @import("desktop-gsettings.zig");
 const decode = @import("desktop-decode.zig");
 const files = @import("desktop-paths.zig");
 const Image = decode.Image;
@@ -238,7 +237,6 @@ const Cache = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     resolver: ?Resolver = null,
-    settings: ?*@import("desktop-gsettings.zig").Settings = null,
 };
 var cache: ?Cache = null;
 
@@ -250,20 +248,11 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io) void {
 pub fn deinit() void {
     if (cache) |*value| {
         if (value.resolver) |*resolver| resolver.deinit();
-        if (value.settings) |settings| settings.close();
     }
     cache = null;
 }
 
-fn themeChanged(_: ?*anyopaque, key: []const u8) void {
-    if (!std.mem.eql(u8, key, "icon-theme")) return;
-    if (cache) |*value| {
-        if (value.resolver) |*resolver| resolver.deinit();
-        value.resolver = null;
-    }
-}
-
-fn makeResolver(a: std.mem.Allocator, settings: ?*@import("desktop-gsettings.zig").Settings) !Resolver {
+fn makeResolver(a: std.mem.Allocator) !Resolver {
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -277,27 +266,18 @@ fn makeResolver(a: std.mem.Allocator, settings: ?*@import("desktop-gsettings.zig
         try roots.append(alloc, try std.fmt.allocPrint(alloc, "{s}/icons", .{path}));
     };
     try roots.append(alloc, "/usr/share/pixmaps");
-    var theme: []const u8 = "Adwaita";
-    if (settings) |prefs| {
-        const name = prefs.string(alloc, "icon-theme");
-        if (validName(name)) theme = name;
-    }
-    return Resolver.init(a, roots.items, theme);
+    return Resolver.init(a, roots.items, "Adwaita");
 }
 
 pub fn load(a: std.mem.Allocator, name: [:0]const u8, size: u32, scale: u32, tint: ?Color) ?Image {
     if (size == 0 or size > 4096 or scale == 0 or scale > 8) return null;
     if (std.fs.path.isAbsolute(name)) return loadPath(a, name, size * scale, tint);
     if (cache) |*value| {
-        if (value.settings == null) if (gsettings.Settings.open(value.allocator, value.io, "org.gnome.desktop.interface", null)) |settings| {
-            value.settings = settings;
-            settings.watch(&themeChanged, null) catch {};
-        };
-        if (value.resolver == null) value.resolver = makeResolver(value.allocator, value.settings) catch return null;
+        if (value.resolver == null) value.resolver = makeResolver(value.allocator) catch return null;
         const path = (value.resolver.?.lookup(name, size, scale) catch return null) orelse return null;
         return loadPath(a, path, size * scale, tint);
     }
-    var resolver = makeResolver(a, null) catch return null;
+    var resolver = makeResolver(a) catch return null;
     defer resolver.deinit();
     const path = (resolver.lookup(name, size, scale) catch return null) orelse return null;
     return loadPath(a, path, size * scale, tint);
@@ -514,9 +494,8 @@ test "symbolic PNG palettes and icon files decode to premultiplied images" {
 test "native icon lookup renders installed Adwaita symbols at both output scales" {
     try @import("desktop-runtime.zig").setup(std.testing.allocator);
     init(std.testing.allocator, std.testing.io);
-    defer @import("desktop-gsettings.zig").deinit(std.testing.io);
     defer deinit();
-    for ([_][:0]const u8{ "view-app-grid-symbolic", "view-refresh-symbolic", "audio-volume-high-symbolic", "battery-level-50-symbolic", "dark-mode-symbolic" }) |name| {
+    for ([_][:0]const u8{ "view-app-grid-symbolic", "view-refresh-symbolic", "audio-volume-high-symbolic", "battery-level-50-symbolic" }) |name| {
         for ([_]u32{ 1, 2 }) |scale| {
             const image = load(std.testing.allocator, name, 16, scale, white) orelse return error.InstalledIconMissing;
             defer decode.free(std.testing.allocator, image);

@@ -1,27 +1,37 @@
-//! Portal settings read directly from the desktop's GSettings schemas.
+//! Portal settings: fixed GNOME appearance values matching desktop.nix, and a
+//! fontconfig serial that changes when font directories do.
 const std = @import("std");
 const mainloop = @import("desktop-loop.zig");
 const dbus = @import("dbus");
-const Settings = @import("desktop-gsettings.zig").Settings;
-const schemas = [_][:0]const u8{
-    "org.gnome.desktop.a11y",           "org.gnome.desktop.a11y.interface",
-    "org.gnome.desktop.calendar",       "org.gnome.desktop.input-sources",
-    "org.gnome.desktop.interface",      "org.gnome.desktop.peripherals.mouse",
-    "org.gnome.desktop.privacy",        "org.gnome.desktop.sound",
-    "org.gnome.desktop.wm.preferences", "org.gnome.settings-daemon.plugins.xsettings",
-};
 const appearance = "org.freedesktop.appearance";
 const fontconfig = "org.gnome.fontconfig";
-const Bundle = struct {
-    service: *Service,
-    name: [:0]const u8,
-    settings: *Settings,
+const Setting = struct { key: []const u8, value: dbus.Value };
+const Namespace = struct { name: []const u8, settings: []const Setting };
+/// What sandboxed GTK apps would otherwise read from dconf.
+const namespaces = [_]Namespace{
+    .{ .name = appearance, .settings = &.{
+        .{ .key = "color-scheme", .value = .{ .uint32 = 0 } },
+        .{ .key = "contrast", .value = .{ .uint32 = 0 } },
+    } },
+    .{ .name = "org.gnome.desktop.interface", .settings = &.{
+        .{ .key = "color-scheme", .value = .{ .string = "default" } },
+        .{ .key = "icon-theme", .value = .{ .string = "Adwaita" } },
+        .{ .key = "cursor-theme", .value = .{ .string = "Adwaita" } },
+        .{ .key = "cursor-size", .value = .{ .int32 = 24 } },
+        .{ .key = "font-name", .value = .{ .string = "Adwaita Sans 11" } },
+        .{ .key = "document-font-name", .value = .{ .string = "Adwaita Sans 11" } },
+        .{ .key = "monospace-font-name", .value = .{ .string = "Adwaita Mono 11" } },
+        .{ .key = "gtk-enable-primary-paste", .value = .{ .boolean = true } },
+        .{ .key = "enable-animations", .value = .{ .boolean = true } },
+    } },
+    .{ .name = "org.gnome.desktop.wm.preferences", .settings = &.{
+        .{ .key = "button-layout", .value = .{ .string = "appmenu:close" } },
+    } },
 };
 pub const Service = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     connection: *dbus.Connection,
-    bundles: std.ArrayList(*Bundle) = .empty,
     fonts: ?*@import("desktop-watch.zig").Watcher = null,
     serial: i32 = 0,
     timer: u32 = 0,
@@ -30,20 +40,6 @@ pub const Service = struct {
         const self = try allocator.create(Service);
         self.* = .{ .allocator = allocator, .io = io, .connection = connection };
         errdefer self.destroy();
-        for (schemas) |name| {
-            const settings = Settings.open(allocator, io, name, null) orelse continue;
-            const bundle = allocator.create(Bundle) catch |err| {
-                settings.close();
-                return err;
-            };
-            bundle.* = .{ .service = self, .name = name, .settings = settings };
-            self.bundles.append(allocator, bundle) catch |err| {
-                settings.close();
-                allocator.destroy(bundle);
-                return err;
-            };
-            try settings.watch(&changed, bundle);
-        }
         // Font changes invalidate fontconfig caches in clients.
         if (@import("desktop-watch.zig").Watcher.create(allocator, io, &fontsChanged, self)) |watcher| {
             self.fonts = watcher;
@@ -62,24 +58,7 @@ pub const Service = struct {
     pub fn destroy(self: *Service) void {
         if (self.timer != 0) _ = mainloop.remove(self.io, self.timer);
         if (self.fonts) |watcher| watcher.destroy();
-        for (self.bundles.items) |bundle| {
-            bundle.settings.close();
-            self.allocator.destroy(bundle);
-        }
-        self.bundles.deinit(self.allocator);
         self.allocator.destroy(self);
-    }
-    fn emit(self: *Service, namespace: []const u8, key: []const u8) void {
-        var arena: std.heap.ArenaAllocator = .init(self.allocator);
-        defer arena.deinit();
-        const value = (self.read(arena.allocator(), namespace, key) catch return) orelse return;
-        self.connection.emit("/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "SettingChanged", .{ namespace, key, value }) catch {};
-    }
-    fn changed(data: ?*anyopaque, key: []const u8) void {
-        const bundle: *Bundle = @ptrCast(@alignCast(data));
-        bundle.service.emit(bundle.name, key);
-        if (std.mem.eql(u8, bundle.name, "org.gnome.desktop.interface") and std.mem.eql(u8, key, "color-scheme")) bundle.service.emit(appearance, "color-scheme");
-        if (std.mem.eql(u8, bundle.name, "org.gnome.desktop.a11y.interface") and std.mem.eql(u8, key, "high-contrast")) bundle.service.emit(appearance, "contrast");
     }
     fn fontsChanged(data: ?*anyopaque) void {
         const self: *Service = @ptrCast(@alignCast(data));
@@ -88,24 +67,15 @@ pub const Service = struct {
     fn fontsSettled(self: *Service) bool {
         self.timer = 0;
         self.serial +%= 1;
-        self.emit(fontconfig, "serial");
+        self.connection.emit("/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "SettingChanged", .{ fontconfig, "serial", dbus.Value{ .int32 = self.serial } }) catch {};
         return false;
     }
-    /// A setting's value, allocated from `arena`; null for unknown settings.
-    pub fn read(self: *Service, arena: std.mem.Allocator, namespace: []const u8, key: []const u8) !?dbus.Value {
+    /// A setting's value; null for unknown settings.
+    pub fn read(self: *Service, namespace: []const u8, key: []const u8) ?dbus.Value {
         if (std.mem.eql(u8, namespace, fontconfig)) return if (std.mem.eql(u8, key, "serial")) .{ .int32 = self.serial } else null;
-        if (std.mem.eql(u8, namespace, appearance)) {
-            if (std.mem.eql(u8, key, "color-scheme")) {
-                for (self.bundles.items) |bundle| if (std.mem.eql(u8, bundle.name, "org.gnome.desktop.interface") and bundle.settings.hasKey("color-scheme")) return .{ .uint32 = @intCast(bundle.settings.enumeration("color-scheme")) };
-                return .{ .uint32 = 0 };
-            }
-            if (std.mem.eql(u8, key, "contrast")) {
-                for (self.bundles.items) |bundle| if (std.mem.eql(u8, bundle.name, "org.gnome.desktop.a11y.interface") and bundle.settings.hasKey("high-contrast")) return .{ .uint32 = @intFromBool(bundle.settings.boolean("high-contrast")) };
-                return .{ .uint32 = 0 };
-            }
-            return null;
-        }
-        for (self.bundles.items) |bundle| if (std.mem.eql(u8, bundle.name, namespace)) return bundle.settings.get(arena, key);
+        for (namespaces) |entry| if (std.mem.eql(u8, entry.name, namespace)) {
+            for (entry.settings) |setting| if (std.mem.eql(u8, setting.key, key)) return setting.value;
+        };
         return null;
     }
     fn matches(namespace: []const u8, patterns: []const []const u8) bool {
@@ -120,26 +90,18 @@ pub const Service = struct {
     const Namespaces = dbus.Dict([]const u8, Values);
     /// Every setting in the namespaces matching `patterns`, allocated from `arena`.
     pub fn readAll(self: *Service, arena: std.mem.Allocator, patterns: []const []const u8) !Namespaces {
-        var namespaces: std.ArrayList(Namespaces.Entry) = .empty;
-        for (self.bundles.items) |bundle| {
-            if (!matches(bundle.name, patterns)) continue;
-            var values: std.ArrayList(Values.Entry) = .empty;
-            for (try bundle.settings.keys(arena)) |key| {
-                const value = try self.read(arena, bundle.name, key) orelse continue;
-                try values.append(arena, .{ .key = key, .value = value });
-            }
-            try namespaces.append(arena, .{ .key = bundle.name, .value = .{ .entries = values.items } });
-        }
-        if (matches(appearance, patterns)) {
-            var values: std.ArrayList(Values.Entry) = .empty;
-            inline for (.{ "color-scheme", "contrast" }) |key| try values.append(arena, .{ .key = key, .value = (try self.read(arena, appearance, key)).? });
-            try namespaces.append(arena, .{ .key = appearance, .value = .{ .entries = values.items } });
+        var out: std.ArrayList(Namespaces.Entry) = .empty;
+        for (namespaces) |entry| {
+            if (!matches(entry.name, patterns)) continue;
+            const values = try arena.alloc(Values.Entry, entry.settings.len);
+            for (values, entry.settings) |*value, setting| value.* = .{ .key = setting.key, .value = setting.value };
+            try out.append(arena, .{ .key = entry.name, .value = .{ .entries = values } });
         }
         if (matches(fontconfig, patterns)) {
             const values = try arena.dupe(Values.Entry, &.{.{ .key = "serial", .value = .{ .int32 = self.serial } }});
-            try namespaces.append(arena, .{ .key = fontconfig, .value = .{ .entries = values } });
+            try out.append(arena, .{ .key = fontconfig, .value = .{ .entries = values } });
         }
-        return .{ .entries = namespaces.items };
+        return .{ .entries = out.items };
     }
     /// Answers Read, ReadOne and ReadAll.
     pub fn call(self: *Service, method: []const u8, message: *const dbus.Message) !void {
@@ -152,7 +114,7 @@ pub const Service = struct {
         }
         const args = try message.read(struct { []const u8, []const u8 });
         const key = args[1];
-        const value = try self.read(arena.allocator(), args[0], key) orelse return connection.replyError(message, "org.freedesktop.portal.Error.NotFound", "Requested setting not found");
+        const value = self.read(args[0], key) orelse return connection.replyError(message, "org.freedesktop.portal.Error.NotFound", "Requested setting not found");
         // The deprecated Read wraps the value in a second variant.
         if (std.mem.eql(u8, method, "Read")) return connection.reply(message, .{dbus.Value{ .variant = &value }});
         try connection.reply(message, .{value});

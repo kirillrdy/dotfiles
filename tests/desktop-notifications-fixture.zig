@@ -9,7 +9,6 @@ fn quit(_: void) bool {
 }
 pub fn main(init: std.process.Init) !void {
     desktop.icons.init(init.gpa, init.io);
-    defer desktop.gsettings.deinit(init.io);
     defer desktop.icons.deinit();
     const service = try desktop.notifications.Service.create(init.gpa, init.io);
     defer service.destroy();

@@ -185,7 +185,6 @@ pub fn main(init: std.process.Init) !void {
         @import("desktop-switcher.zig").deinit(a);
         window.deinit();
         @import("desktop-icons.zig").deinit();
-        @import("desktop-gsettings.zig").deinit(init.io);
     }
     defer if (managed_session) sessionControl(a, init.io, &.{ "systemctl", "--user", "stop", "desktop-session.target" }) catch {};
     const verb: []const u8 = if (args.len >= 2) args[1] else "";
@@ -327,7 +326,6 @@ pub const dash_view = @import("desktop-dash-view.zig");
 pub const chooser = @import("desktop-portal-file-chooser.zig");
 pub const runtime = @import("desktop-runtime.zig");
 pub const icons = @import("desktop-icons.zig");
-pub const gsettings = @import("desktop-gsettings.zig");
 pub const pam = @import("desktop-pam.zig");
 pub const form = @import("desktop-form.zig");
 pub const auth_dialog = @import("desktop-auth-dialog.zig");

@@ -73,9 +73,8 @@ pub fn main(init: std.process.Init) !void {
         try view.prepareTooltip(2, scale);
         try std.testing.expectEqual(@as(?usize, 2), view.tooltip_index);
     }
-    view.separator = 2;
     view.relayout(1280, 720);
-    try std.testing.expectEqual(@as(u32, 285), view.layout.width);
+    try std.testing.expectEqual(@as(u32, 276), view.layout.width);
     std.debug.print("desktop-dash: GNOME geometry, icon caching, hover/press/focus, checked state, navigation, tooltips and HiDPI passed\n", .{});
 }
 fn tooltipSnapshot(allocator: std.mem.Allocator, io: std.Io, screenshots: ?[]const u8, view: *native.View, scale: u32) !void {

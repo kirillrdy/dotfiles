@@ -12,7 +12,6 @@ const text = @import("desktop-text.zig");
 const view = @import("desktop-overview-view.zig");
 const picker = @import("desktop-overview-layout.zig");
 const animation = @import("desktop-overview-animation.zig");
-const gsettings = @import("desktop-gsettings.zig");
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
 const Rect = capture.Rect;
@@ -224,60 +223,26 @@ const Overview = struct {
     fn rebuildDash(self: *Overview) void {
         self.hideTooltip();
         self.dash_view.clear();
-        var favorites_arena = std.heap.ArenaAllocator.init(self.allocator);
-        defer favorites_arena.deinit();
-        var favorites: []const [:0]const u8 = &.{};
-        if (gsettings.Settings.open(self.allocator, self.native.io, "org.gnome.shell", "favorite-apps")) |settings| {
-            defer settings.close();
-            const names = settings.strings(favorites_arena.allocator(), "favorite-apps");
-            const owned: [][:0]const u8 = favorites_arena.allocator().alloc([:0]const u8, names.len) catch &.{};
-            for (owned, names) |*out, name| out.* = favorites_arena.allocator().dupeSentinel(u8, name, 0) catch "";
-            favorites = owned;
-        }
-        for (favorites) |id| {
-            const info = appinfo.lookup(self.allocator, id) orelse continue;
-            defer info.unref();
-            var running: ?*capture.Window = null;
-            if (self.client) |client| for (client.windows.items) |window| if (matchesApp(window.app_id, id.ptr)) {
-                running = window;
-                break;
-            };
-            self.appendDash(info, running);
-        }
-        var separated = favorites.len == 0;
+        // The dash lists running applications, one entry per app id.
         if (self.client) |client| for (client.windows.items, 0..) |window, i| {
-            var duplicate = false;
-            for (client.windows.items[0..i]) |previous| if (std.mem.orderZ(u8, previous.app_id, window.app_id) == .eq) {
-                duplicate = true;
-                break;
-            };
-            for (favorites) |id| if (matchesApp(window.app_id, id.ptr)) {
-                duplicate = true;
-                break;
-            };
-            if (!duplicate) {
-                if (!separated) {
-                    self.dash_view.separator = self.dash_view.items.items.len;
-                    separated = true;
-                }
-                self.appendDash(null, window);
-            }
+            const duplicate = for (client.windows.items[0..i]) |previous| {
+                if (std.mem.orderZ(u8, previous.app_id, window.app_id) == .eq) break true;
+            } else false;
+            if (!duplicate) self.appendDash(window);
         };
         self.dash_view.add("Show Applications", null, null, null) catch @panic("out of memory");
         self.dash_view.items.items[self.dash_view.items.items.len - 1].show_apps = true;
         self.dash_view.relayout(@intCast(@max(1, self.monitor.width)), @intCast(@max(1, self.monitor.height)));
         self.redrawSelf();
     }
-    fn appendDash(self: *Overview, info: ?*appinfo.App, window: ?*capture.Window) void {
-        var app = info;
-        if (app == null) if (window) |w| {
-            for (self.launcher.entries.items) |candidate| if (candidate.info.id.len > 0 and matchesApp(w.app_id, candidate.info.id.ptr)) {
-                app = candidate.info;
-                break;
-            };
+    fn appendDash(self: *Overview, window: *capture.Window) void {
+        var app: ?*appinfo.App = null;
+        for (self.launcher.entries.items) |candidate| if (candidate.info.id.len > 0 and matchesApp(window.app_id, candidate.info.id.ptr)) {
+            app = candidate.info;
+            break;
         };
-        const title: [*c]const u8 = if (app) |application| application.display_name.ptr else if (window) |w| w.title else "Application";
-        self.dash_view.add(std.mem.span(title), app, if (window) |w| @ptrCast(w.id) else null, if (window) |w| w.icon else null) catch @panic("out of memory");
+        const title: [*c]const u8 = if (app) |application| application.display_name.ptr else window.title;
+        self.dash_view.add(std.mem.span(title), app, @ptrCast(window.id), window.icon) catch @panic("out of memory");
     }
     fn hideTooltip(self: *Overview) void {
         if (self.tooltip_timer != 0) _ = mainloop.remove(self.native.io, self.tooltip_timer);

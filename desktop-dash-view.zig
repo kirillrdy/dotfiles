@@ -15,21 +15,18 @@ pub const Layout = struct {
     width: u32,
     height: u32,
     count: usize,
-    separator: ?usize,
-    pub fn init(max_width: u32, monitor_height: u32, count: usize, separator: ?usize) Layout {
+    pub fn init(max_width: u32, monitor_height: u32, count: usize) Layout {
         const n: u32 = @intCast(@max(1, count));
-        const extra: u32 = if (separator != null) 9 else 0;
-        const available_width = max_width -| (32 + extra);
+        const available_width = max_width -| 32;
         const available_height = @as(u32, @intFromFloat(@round(@as(f64, @floatFromInt(monitor_height -| 32)) * 0.16))) -| 48;
         var size: u32 = 16;
         for ([_]u32{ 16, 22, 24, 32, 48, 64 }) |candidate| {
             if (n * (candidate + 16) <= available_width and candidate <= available_height) size = candidate;
         }
-        return .{ .icon_size = size, .width = 20 + n * (size + 16) + extra, .height = size + 48, .count = count, .separator = separator };
+        return .{ .icon_size = size, .width = 20 + n * (size + 16), .height = size + 48, .count = count };
     }
     pub fn item(self: Layout, index: usize) Rect {
-        const gap: u32 = if (self.separator != null and index >= self.separator.?) 9 else 0;
-        return .{ .x = @floatFromInt(12 + index * (self.icon_size + 16) + gap), .y = 12, .width = @floatFromInt(self.icon_size + 12), .height = @floatFromInt(self.icon_size + 12) };
+        return .{ .x = @floatFromInt(12 + index * (self.icon_size + 16)), .y = 12, .width = @floatFromInt(self.icon_size + 12), .height = @floatFromInt(self.icon_size + 12) };
     }
     pub fn hit(self: Layout, x: f64, y: f64) ?usize {
         if (y < 0 or y >= self.height) return null;
@@ -76,8 +73,7 @@ pub const Item = struct {
 pub const View = struct {
     allocator: std.mem.Allocator,
     items: std.ArrayList(Item) = .empty,
-    layout: Layout = Layout.init(1728, 1080, 1, null),
-    separator: ?usize = null,
+    layout: Layout = Layout.init(1728, 1080, 1),
     hover: ?usize = null,
     pressed: ?usize = null,
     focus: usize = 0,
@@ -95,7 +91,6 @@ pub const View = struct {
     pub fn clear(self: *View) void {
         for (self.items.items) |*item| item.deinit(self.allocator);
         self.items.clearRetainingCapacity();
-        self.separator = null;
         self.hover = null;
         self.pressed = null;
         self.invalidateTooltip();
@@ -109,7 +104,7 @@ pub const View = struct {
         self.items.appendAssumeCapacity(.{ .title = owned, .window_id = id, .app = if (app) |info| info.ref() else null, .fallback = if (fallback) |image| @import("desktop-decode.zig").clone(self.allocator, image) else null, .icon = if (app) |info| info.icon else null });
     }
     pub fn relayout(self: *View, width: u32, height: u32) void {
-        self.layout = Layout.init(width, height, self.items.items.len, self.separator);
+        self.layout = Layout.init(width, height, self.items.items.len);
         self.focus = @min(self.focus, self.items.items.len -| 1);
     }
     pub fn navigate(self: *View, direction: i32) void {
@@ -153,10 +148,6 @@ pub const View = struct {
         const factor: f64 = @floatFromInt(scale);
         const canvas: raster.Canvas = .{ .target = target, .scale = factor };
         rounded(canvas, .{ .x = 0, .y = 0, .width = @floatFromInt(self.layout.width), .height = @floatFromInt(self.layout.height - 12) }, 28, 0x38383b);
-        if (self.separator) |index| {
-            const x = self.layout.item(index).x - 7;
-            canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = x, .y = 18, .width = 1, .height = @floatFromInt(self.layout.icon_size) }, .radius = 0 } }}, .{ .red = 250.0 / 255.0, .green = 250.0 / 255.0, .blue = 251.0 / 255.0, .alpha = 0.1 });
-        }
         for (self.items.items, 0..) |*item, i| {
             item.prepare(self.allocator, scale, self.layout.icon_size);
             const rect = self.layout.item(i);
@@ -180,7 +171,7 @@ pub const View = struct {
 };
 
 test "dash matches measured GNOME 50 allocation and adapts to crowded monitors" {
-    const layout = Layout.init(1280, 720, 4, null);
+    const layout = Layout.init(1280, 720, 4);
     try std.testing.expectEqual(@as(u32, 48), layout.icon_size);
     try std.testing.expectEqual(@as(u32, 276), layout.width);
     try std.testing.expectEqual(@as(u32, 96), layout.height);
@@ -188,9 +179,8 @@ test "dash matches measured GNOME 50 allocation and adapts to crowded monitors" 
     try std.testing.expectEqual(@as(f64, 204), layout.item(3).x);
     try std.testing.expectEqual(@as(?usize, 0), layout.hit(13, 13));
     try std.testing.expectEqual(@as(?usize, null), layout.hit(73, 13));
-    try std.testing.expectEqual(@as(u32, 64), Layout.init(1728, 1080, 4, null).icon_size);
-    const crowded = Layout.init(800, 1080, 18, 3);
+    try std.testing.expectEqual(@as(u32, 64), Layout.init(1728, 1080, 4).icon_size);
+    const crowded = Layout.init(800, 1080, 18);
     try std.testing.expect(crowded.width <= 800);
     try std.testing.expectEqual(@as(u32, 24), crowded.icon_size);
-    try std.testing.expectEqual(@as(?usize, null), crowded.hit(crowded.item(3).x - 5, 20));
 }

@@ -1,6 +1,5 @@
 //! Native Wayland quick-settings popup with asynchronous desktop service controls.
 const std = @import("std");
-const gsettings = @import("desktop-gsettings.zig");
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
 const wire = @import("desktop-surface.zig");
@@ -16,36 +15,10 @@ const auth = @import("desktop-auth-dialog.zig");
 const native = @import("desktop-quick-settings-view.zig");
 pub const Target = native.Target;
 const power_backend = @import("desktop-power.zig");
-// Test builds account for service state and asynchronous callback allocations.
-const Settings = @import("desktop-gsettings.zig").Settings;
-fn settings(a: std.mem.Allocator, io: std.Io, schema: []const u8) ?*Settings {
-    return gsettings.Settings.open(a, io, schema, null);
-}
-pub fn bannersEnabled(a: std.mem.Allocator, io: std.Io) bool {
-    const prefs = settings(a, io, "org.gnome.desktop.notifications") orelse return true;
-    defer prefs.close();
-    return prefs.boolean("show-banners");
-}
-/// When a timed Do Not Disturb ends, as Unix seconds in a small state file so
-/// that a restarted shell still turns banners back on.
-fn dndDeadlinePath(buffer: []u8) ?[]const u8 {
-    return std.fmt.bufPrint(buffer, "{s}/desktop/dnd-until", .{@import("desktop-paths.zig").dataHome()}) catch null;
-}
-fn loadDndDeadline(a: std.mem.Allocator) i64 {
-    var buffer: [std.fs.max_path_bytes]u8 = undefined;
-    const path = dndDeadlinePath(&buffer) orelse return 0;
-    const bytes = @import("desktop-paths.zig").readFile(a, path, 64) catch return 0;
-    defer a.free(bytes);
-    return @max(0, std.fmt.parseInt(i64, std.mem.trim(u8, bytes, " \t\r\n"), 10) catch 0);
-}
-fn saveDndDeadline(a: std.mem.Allocator, deadline: i64) void {
-    const paths = @import("desktop-paths.zig");
-    var buffer: [std.fs.max_path_bytes]u8 = undefined;
-    const path = dndDeadlinePath(&buffer) orelse return;
-    if (deadline == 0 and !paths.exists(path)) return;
-    paths.makeDirectories(std.fs.path.dirname(path).?, 0o700) catch |err| return std.log.warn("do not disturb: {s}", .{@errorName(err)});
-    var digits: [24]u8 = undefined;
-    paths.writeFileAtomic(a, path, std.fmt.bufPrint(&digits, "{d}\n", .{deadline}) catch unreachable, 0o600) catch |err| std.log.warn("do not disturb: {s}", .{@errorName(err)});
+/// Do Not Disturb lasts for the session: banners are shown again after a restart.
+var banners_enabled = true;
+pub fn bannersEnabled() bool {
+    return banners_enabled;
 }
 /// "Until 14:30", with the weekday when the deadline is not today.
 fn dndSubtitle(buffer: []u8, deadline: i64, now: i64) []const u8 {
@@ -72,8 +45,6 @@ pub const Controls = struct {
     subscription: devices.Subscriber = undefined,
     network_settings: [:0]u8,
     sound_settings: [:0]u8,
-    interface: ?*Settings,
-    notifications: ?*Settings,
     /// Unix seconds when Do Not Disturb turns itself off; 0 when untimed.
     dnd_until: i64 = 0,
     timer: u32 = 0,
@@ -128,10 +99,6 @@ pub const Controls = struct {
             .wifi => self.networkAction(.{ .wifi = !self.view.model.wifi_enabled }),
             .profile_toggle => self.selectProfile(if (self.view.model.power_state.active == .balanced) 2 else 1),
             .profile0, .profile1, .profile2 => self.selectProfile(@backingInt(target) - @backingInt(native.Target.profile0)),
-            .dark => if (self.interface) |prefs| {
-                prefs.setString("color-scheme", if (self.view.model.dark) "default" else "prefer-dark") catch {};
-                self.syncPreferences();
-            },
             .dnd => self.setDnd(!self.view.model.dnd, null),
             .dnd_menu => self.view.submenu = if (self.view.submenu == .dnd) .none else .dnd,
             .dnd0, .dnd1, .dnd2, .dnd3, .dnd_forever => {
@@ -266,7 +233,6 @@ pub const Controls = struct {
             .brightness => "Brightness",
             .network => "Wi-Fi Networks",
             .wifi => "Wi-Fi",
-            .dark => "Dark Style",
             .dnd => "Do Not Disturb",
             .dnd_menu => "Pause Notifications",
             else => null,
@@ -326,7 +292,7 @@ pub const Controls = struct {
     }
     pub fn createWithDevices(a: std.mem.Allocator, io: std.Io, network_command: [*:0]const u8, sound_command: [*:0]const u8, shared: ?*devices.Service) *Controls {
         const self = a.create(Controls) catch @panic("out of memory");
-        self.* = .{ .allocator = a, .io = io, .devices = shared orelse (devices.Service.create(a, io) catch @panic("out of memory")), .owns_devices = shared == null, .network_settings = a.dupeSentinel(u8, std.mem.span(network_command), 0) catch @panic("out of memory"), .sound_settings = a.dupeSentinel(u8, std.mem.span(sound_command), 0) catch @panic("out of memory"), .interface = settings(a, io, "org.gnome.desktop.interface"), .notifications = settings(a, io, "org.gnome.desktop.notifications"), .cancel = mainloop.Cancellable.create(io) };
+        self.* = .{ .allocator = a, .io = io, .devices = shared orelse (devices.Service.create(a, io) catch @panic("out of memory")), .owns_devices = shared == null, .network_settings = a.dupeSentinel(u8, std.mem.span(network_command), 0) catch @panic("out of memory"), .sound_settings = a.dupeSentinel(u8, std.mem.span(sound_command), 0) catch @panic("out of memory"), .cancel = mainloop.Cancellable.create(io) };
         self.popup = .{
             .allocator = a,
             .io = io,
@@ -337,9 +303,6 @@ pub const Controls = struct {
             .resized = &resized,
             .dismiss = &dismiss,
         };
-        if (self.interface) |prefs| prefs.watch(&preferencesChanged, self) catch {};
-        if (self.notifications) |prefs| prefs.watch(&preferencesChanged, self) catch {};
-        if (self.notifications != null) self.dnd_until = loadDndDeadline(a);
         self.syncPreferences();
         self.expireDnd();
         self.subscription = .{ .context = self, .changed = &deviceChanged };
@@ -349,40 +312,21 @@ pub const Controls = struct {
         return self;
     }
     fn syncPreferences(self: *Controls) void {
-        if (self.interface) |prefs| {
-            var buffer: [256]u8 = undefined;
-            var fixed: std.heap.FixedBufferAllocator = .init(&buffer);
-            self.view.model.dark = std.mem.eql(u8, prefs.string(fixed.allocator(), "color-scheme"), "prefer-dark");
-        }
-        if (self.notifications) |prefs| self.view.model.dnd = !prefs.boolean("show-banners");
-        // Banners turned back on elsewhere cancel a pending timed pause.
-        if (!self.view.model.dnd and self.dnd_until != 0) {
-            self.dnd_until = 0;
-            saveDndDeadline(self.allocator, 0);
-        }
+        self.view.model.dnd = !banners_enabled;
         var buffer: [64]u8 = undefined;
         self.view.model.dnd_subtitle.set(if (self.dnd_until != 0) dndSubtitle(&buffer, self.dnd_until, unixNow(self.io)) else "");
-        self.view.model.dark_sensitive = self.interface != null;
-        self.view.model.dnd_sensitive = self.notifications != null;
         self.redraw();
     }
     /// Turns Do Not Disturb on for `duration` seconds (null: until turned off) or off.
     fn setDnd(self: *Controls, enabled: bool, duration: ?i64) void {
-        const prefs = self.notifications orelse return;
         self.dnd_until = if (enabled) if (duration) |seconds| unixNow(self.io) + seconds else 0 else 0;
-        saveDndDeadline(self.allocator, self.dnd_until);
-        prefs.setBoolean("show-banners", !enabled) catch {};
+        banners_enabled = !enabled;
         self.syncPreferences();
     }
     /// Checked against the wall clock, so time spent suspended counts.
     fn expireDnd(self: *Controls) void {
         if (self.dnd_until != 0 and unixNow(self.io) >= self.dnd_until) self.setDnd(false, null);
     }
-    fn preferencesChanged(ptr: ?*anyopaque, _: []const u8) void {
-        const self: *Controls = @ptrCast(@alignCast(ptr));
-        if (!self.dead) self.syncPreferences();
-    }
-
     fn dialogError(self: *Controls, err: anyerror) void {
         std.log.err("quick-settings dialog: {s}", .{@errorName(err)});
         self.setMessage("Could not open dialog. Please try again.");
@@ -784,8 +728,6 @@ pub const Controls = struct {
         if (self.volume_timer != 0) _ = mainloop.remove(self.io, self.volume_timer);
         if (self.brightness_timer != 0) _ = mainloop.remove(self.io, self.brightness_timer);
         self.cancel.cancel();
-        if (self.interface) |prefs| prefs.close();
-        if (self.notifications) |prefs| prefs.close();
         self.release();
     }
     fn release(self: *Controls) void {

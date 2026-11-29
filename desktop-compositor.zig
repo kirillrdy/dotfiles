@@ -4188,7 +4188,6 @@ const Compositor = struct {
     /// A window being moved or resized with the pointer.
     grab: ?struct { toplevel: *Toplevel, edges: u32, start: [2]f64, box: Rect } = null,
     /// GNOME's enable-hot-corners setting, read in sessions.
-    corner_settings: ?*@import("desktop-gsettings.zig").Settings = null,
     /// Turns displays off while locked; set while they are off.
     blank_timer: ?*wire.Loop.Source = null,
     blanked: bool = false,
@@ -4252,7 +4251,6 @@ const Compositor = struct {
         }
         try self.seat.init();
         self.blank_timer = try self.server.loop.timer(self, &blankTimeout);
-        if (self.show_ui) self.corner_settings = @import("desktop-gsettings.zig").Settings.open(self.a, self.io, "org.gnome.desktop.interface", "enable-hot-corners");
         const server = self.server;
         try self.expose(ws.wl_compositor, 6, compositorRequest);
         try self.expose(ws.wl_subcompositor, 1, subcompositorRequest);
@@ -4312,7 +4310,6 @@ const Compositor = struct {
         self.sync_device = -1;
         self.a.free(self.dmabuf_formats);
         if (self.dmabuf_table >= 0) _ = linux.close(self.dmabuf_table);
-        if (self.corner_settings) |settings| settings.close();
         for (self.cursor_cache.items) |entry| if (entry.image) |image| image.deinit(self.a);
         self.cursor_cache.deinit(self.a);
         self.seat.deinit();
@@ -4780,8 +4777,7 @@ const Compositor = struct {
     fn cornerMotion(self: *Compositor, x: f64, y: f64, dx: f64, dy: f64, time: u32) [2]f64 {
         var next_x = x + dx;
         var next_y = y + dy;
-        const enabled = if (self.corner_settings) |settings| settings.boolean("enable-hot-corners") else true;
-        var allowed = enabled and !self.locked and !self.greeter and !self.cycling and self.grab == null and self.drag == null;
+        var allowed = !self.locked and !self.greeter and !self.cycling and self.grab == null and self.drag == null;
         var in_overview = false;
         for (self.layers.items) |layer| {
             if (!layer.mapped) continue;

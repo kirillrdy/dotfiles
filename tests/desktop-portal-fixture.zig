@@ -33,7 +33,6 @@ pub fn main(init: std.process.Init) !void {
     defer if (allocator.deinit() == .leak) @panic("portal allocation leak");
     // The portal shares this connection, so tests reach the fixture at the portal's unique name.
     desktop.icons.init(allocator.allocator(), init.io);
-    defer desktop.gsettings.deinit(init.io);
     defer desktop.icons.deinit();
     defer desktop.window.deinit();
     const source = try loop.acquire(allocator.allocator(), init.io, .session);

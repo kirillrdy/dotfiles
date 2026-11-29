@@ -222,7 +222,6 @@ test "memory: detector controls" {
 }
 
 test "memory: repeated asynchronous service and widget teardown releases ownership" {
-    defer @import("desktop").gsettings.deinit(std.testing.io);
     defer @import("desktop").window.deinit();
     try fixture();
     if (env("DESKTOP_MEMORY_LEAK_PROBE") != null) return error.SkipZigTest;

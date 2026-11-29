@@ -24,8 +24,6 @@ fn clickControl(controls: *@import("desktop").quick.Controls, target: @import("d
 pub fn main(process_init: std.process.Init) !void {
     fixture_io = process_init.io;
     const args = try process_init.minimal.args.toSlice(process_init.arena.allocator());
-    // Panels open settings through the shared cache, which outlives each handle.
-    defer @import("desktop").gsettings.deinit(process_init.io);
     // Re-exec this fixture in place of pkexec to exercise argv, async completion,
     // error reporting and disposal without authorization or real sysfs writes.
     if (args.len == 5 and std.mem.eql(u8, args[1], "--power-fixture")) {
@@ -38,7 +36,6 @@ pub fn main(process_init: std.process.Init) !void {
         }
         std.process.exit(0);
     }
-    _ = @import("desktop").libc.setenv("GSETTINGS_BACKEND", "memory", 1);
     // Resolve and decode the SVGs through the native icon loader.
     if (std.c.getenv("DESKTOP_PANEL_ICON_PATH") != null) {
         for ([_][:0]const u8{
@@ -108,30 +105,19 @@ pub fn main(process_init: std.process.Init) !void {
     assert(status.power_pending != 0);
     pumpEvents(500);
     assert(status.power_pending == 0);
-    if (controls.interface) |prefs| {
-        const before = controls.view.model.dark;
-        clickControl(controls, .dark);
-        assert(controls.view.model.dark != before);
-        var buffer: [256]u8 = undefined;
-        var fixed: std.heap.FixedBufferAllocator = .init(&buffer);
-        assert(std.mem.eql(u8, prefs.string(fixed.allocator(), "color-scheme"), if (!before) "prefer-dark" else "default"));
-    }
-    if (controls.notifications) |prefs| {
-        const before = prefs.boolean("show-banners");
-        clickControl(controls, .dnd);
-        assert(prefs.boolean("show-banners") != before);
-        prefs.setBoolean("show-banners", before) catch unreachable;
-        // A timed pause turns banners off and shows when they come back.
-        clickControl(controls, .dnd_menu);
-        assert(controls.view.submenu == .dnd);
-        clickControl(controls, .dnd1);
-        assert(controls.view.submenu == .none and !prefs.boolean("show-banners"));
-        assert(controls.dnd_until != 0 and controls.view.item(.dnd).?.subtitle.len > 0);
-        // Turning it off by hand cancels the pending deadline.
-        clickControl(controls, .dnd);
-        assert(prefs.boolean("show-banners") and controls.dnd_until == 0);
-        prefs.setBoolean("show-banners", before) catch unreachable;
-    }
+    clickControl(controls, .dnd);
+    assert(controls.view.model.dnd);
+    clickControl(controls, .dnd);
+    assert(!controls.view.model.dnd);
+    // A timed pause turns banners off and shows when they come back.
+    clickControl(controls, .dnd_menu);
+    assert(controls.view.submenu == .dnd);
+    clickControl(controls, .dnd1);
+    assert(controls.view.submenu == .none and controls.view.model.dnd);
+    assert(controls.dnd_until != 0 and controls.view.item(.dnd).?.subtitle.len > 0);
+    // Turning it off by hand cancels the pending deadline.
+    clickControl(controls, .dnd);
+    assert(!controls.view.model.dnd and controls.dnd_until == 0);
     clickControl(controls, .profiles);
     assert(controls.view.submenu == .profiles);
     clickControl(controls, .network);

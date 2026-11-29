@@ -21,7 +21,6 @@ pub const Target = enum {
     network,
     profile_toggle,
     profiles,
-    dark,
     dnd,
     profile0,
     profile1,
@@ -79,10 +78,7 @@ pub const Model = struct {
     power_state: power.State = .{},
     power_pending: bool = false,
     message: Text = .{},
-    dark: bool = false,
-    dark_sensitive: bool = false,
     dnd: bool = false,
-    dnd_sensitive: bool = false,
     /// Shown under the Do Not Disturb title while it ends on its own.
     dnd_subtitle: Text = .{},
     session_busy: bool = false,
@@ -245,10 +241,9 @@ pub const View = struct {
         }
         y += 60;
         if (self.submenu == .network or self.submenu == .profiles) y = self.menu(y, content);
-        self.add(.{ .target = .dark, .rect = .{ .x = 25, .y = y, .width = tile_width, .height = 48 }, .title = "Dark Style", .icon = "dark-mode-symbolic", .enabled = m.dark_sensitive, .active = m.dark });
-        const dnd_x = 25 + tile_width + 12;
-        self.add(.{ .target = .dnd, .rect = .{ .x = dnd_x, .y = y, .width = tile_width - 36, .height = 48 }, .title = "Do Not Disturb", .subtitle = if (m.dnd) m.dnd_subtitle.slice() else "", .icon = "notifications-disabled-symbolic", .enabled = m.dnd_sensitive, .active = m.dnd });
-        self.add(.{ .target = .dnd_menu, .rect = .{ .x = dnd_x + tile_width - 36, .y = y, .width = 36, .height = 48 }, .icon = "go-next-symbolic", .enabled = m.dnd_sensitive, .active = m.dnd });
+        const dnd_width = content;
+        self.add(.{ .target = .dnd, .rect = .{ .x = 25, .y = y, .width = dnd_width - 36, .height = 48 }, .title = "Do Not Disturb", .subtitle = if (m.dnd) m.dnd_subtitle.slice() else "", .icon = "notifications-disabled-symbolic", .active = m.dnd });
+        self.add(.{ .target = .dnd_menu, .rect = .{ .x = 25 + dnd_width - 36, .y = y, .width = 36, .height = 48 }, .icon = "go-next-symbolic", .active = m.dnd });
         y += 48;
         if (self.submenu == .dnd) y = self.menu(y + 12, content) - 12;
         if (m.message.len > 0) y += 31;
@@ -285,10 +280,10 @@ pub const View = struct {
             .dnd => {
                 const timed = self.model.dnd and self.model.dnd_subtitle.len > 0;
                 for (dnd_duration_names, 0..) |title, i| {
-                    self.add(.{ .target = @fromBackingInt(@intCast(@backingInt(Target.dnd0) + i)), .rect = .{ .x = 37, .y = row_y, .width = width - 24, .height = 36 }, .title = title, .row = true, .enabled = self.model.dnd_sensitive });
+                    self.add(.{ .target = @fromBackingInt(@intCast(@backingInt(Target.dnd0) + i)), .rect = .{ .x = 37, .y = row_y, .width = width - 24, .height = 36 }, .title = title, .row = true });
                     row_y += 36;
                 }
-                self.add(.{ .target = .dnd_forever, .rect = .{ .x = 37, .y = row_y, .width = width - 24, .height = 36 }, .title = "Until Turned Off", .row = true, .check = self.model.dnd and !timed, .enabled = self.model.dnd_sensitive });
+                self.add(.{ .target = .dnd_forever, .rect = .{ .x = 37, .y = row_y, .width = width - 24, .height = 36 }, .title = "Until Turned Off", .row = true, .check = self.model.dnd and !timed });
                 row_y += 36;
             },
             .none => unreachable,
@@ -422,7 +417,6 @@ test "quick-settings layout keeps hit regions separate and omits unavailable dev
     view.model.brightness = 30;
     view.model.battery.set("80%");
     view.model.wifi_sensitive = true;
-    view.model.dark_sensitive = true;
     view.model.power_state = .{ .active = .balanced, .available = .{ false, true, true } };
     view.layout();
     const slider_rect = view.item(.volume).?.rect;
@@ -445,7 +439,7 @@ test "quick-settings layout keeps hit regions separate and omits unavailable dev
     view.stepFocus(false);
     try std.testing.expectEqual(Target.battery, view.focus);
     view.stepFocus(true);
-    try std.testing.expectEqual(Target.dark, view.focus); // DND is unavailable.
+    try std.testing.expectEqual(Target.dnd_menu, view.focus);
     view.pressed = .brightness;
     view.focus = .brightness;
     view.model.brightness = null;
@@ -463,8 +457,6 @@ test "integration: quick-settings pixels support Unicode, menu states, scaling a
     view.model.brightness = 38;
     view.model.wifi_enabled = true;
     view.model.wifi_sensitive = true;
-    view.model.dark_sensitive = true;
-    view.model.dnd_sensitive = true;
     view.model.power_state = .{ .active = .balanced, .available = .{ true, true, true } };
     view.model.network_title.set("日本語 Wi-Fi");
     view.model.network_count = 8;
@@ -486,7 +478,7 @@ test "integration: quick-settings pixels support Unicode, menu states, scaling a
         try std.testing.expectEqual(@as(u32, 0x12345678), storage[0]);
         try std.testing.expectEqual(@as(u32, 0x12345678), storage[storage.len - 1]);
         // Pointer and focus changes reuse existing text/icon masks.
-        view.hover = .dark;
+        view.hover = .dnd;
         view.focus = .volume;
         view.keyboard_focus = true;
         var no_allocations = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });

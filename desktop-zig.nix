@@ -5,13 +5,6 @@ let
   pamLibraries = import ./desktop-pam-libs.nix { inherit pkgs; };
   inputLibraries = import ./desktop-input-libs.nix { inherit pkgs; };
   textLibraries = import ./desktop-text-libs.nix { inherit pkgs; };
-  # Keep the portal's xsettings namespace without retaining the daemon.
-  portalSettingsSchemas =
-    pkgs.runCommand "gnome-settings-daemon-${pkgs.gnome-settings-daemon.version}-gsettings-schemas" { }
-      ''
-        mkdir -p $out/share
-        cp -r ${pkgs.gnome-settings-daemon}/share/gsettings-schemas/ $out/share/
-      '';
   codexIcon = pkgs.fetchurl {
     url = "https://raw.githubusercontent.com/kevinpita/codex-usage-extension/b88a5d0b02b37e9a06b8266bd5f29fa6a5f16213/codex-icon-22.png";
     hash = "sha256-kI1mut3KtZNahi8btZNSdogSrF+Z44yXqaZ4Jxf5L+E=";
@@ -114,7 +107,7 @@ pkgs.stdenv.mkDerivation {
   DESKTOP_RUNTIME_SOUND_FILE = "${feedbackSound}";
   DESKTOP_RUNTIME_CODEX_ICON = "${codexIcon}";
   DESKTOP_RUNTIME_XLOCALE_DIR = "${textLibraries.composeData}/share/X11/locale";
-  DESKTOP_RUNTIME_DATA_DIRS = "${placeholder "out"}/share:${pkgs.adwaita-icon-theme}/share:${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${portalSettingsSchemas}/share/gsettings-schemas/gnome-settings-daemon-${pkgs.gnome-settings-daemon.version}";
+  DESKTOP_RUNTIME_DATA_DIRS = "${placeholder "out"}/share:${pkgs.adwaita-icon-theme}/share:${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}";
   buildPhase = ''
     cp -r ${zigGlobalCache} "$TMPDIR/zig-cache"
     chmod -R u+w "$TMPDIR/zig-cache"
@@ -129,8 +122,6 @@ pkgs.stdenv.mkDerivation {
   '';
   doCheck = true;
   checkPhase = ''
-    export GSETTINGS_BACKEND=memory
-    export GSETTINGS_SCHEMA_DIR=${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}/glib-2.0/schemas
     export FONTCONFIG_FILE=${
       pkgs.makeFontsConf {
         fontDirectories = [

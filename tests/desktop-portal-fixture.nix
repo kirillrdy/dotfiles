@@ -279,14 +279,12 @@ import ./fixture.nix { inherit pkgs; } {
           reply, _ = call(client, PUB + "Settings", "ReadAll", GLib.Variant("(as)", (["org.freedesktop.*"],)))
           assert set(reply.unpack()[0]) == {"org.freedesktop.appearance"}
           rejected(lambda: call(client, PUB + "Settings", "ReadOne", GLib.Variant("(ss)", ("org.gnome.desktop.interface", "does-not-exist"))), "unknown setting accepted")
-          setter = subprocess.Popen([sys.executable, "-c", "from gi.repository import Gio; s=Gio.Settings.new('org.gnome.desktop.interface'); assert s.set_string('color-scheme', 'prefer-dark'); Gio.Settings.sync()"], env=env, stdout=output, stderr=output)
-          wait(lambda: setter.poll() is not None, "settings writer exits")
-          assert setter.returncode == 0, (root / "broker.log").read_text()
-          wait(lambda: any(event == ("org.freedesktop.appearance", "color-scheme", 1) for event in settings_changed), "native appearance change pushed")
+          reply, _ = call(client, PUB + "Settings", "ReadOne", GLib.Variant("(ss)", ("org.gnome.desktop.interface", "cursor-size")))
+          assert reply.get_child_value(0).get_variant().get_int32() == 24
           (root / "data/fonts/fixture-change").write_text("font directory changed")
           wait(lambda: any(event[0] == "org.gnome.fontconfig" for event in settings_changed), "font serial invalidated")
           assert not any(entry[0] == IMP + "Settings" for entry in log), "settings still used GTK backend"
-          print("PASS native settings reads, namespace filters, appearance updates and font invalidation", flush=True)
+          print("PASS native settings reads, namespace filters, fixed GNOME values and font invalidation", flush=True)
           rejected(lambda: request("Screenshot", "Screenshot", "(sa{sv})", ("", {"handle_token": GLib.Variant("s", "bad/path")})), "invalid token accepted")
           rejected(lambda: request("Screenshot", "Screenshot", "(sa{sv})", ("", {"interactive": GLib.Variant("s", "yes")})), "invalid interactive option accepted")
           _, implicit = request("ScreenCast", "CreateSession", "(a{sv})", ({},))

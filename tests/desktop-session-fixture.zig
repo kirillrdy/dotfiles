@@ -84,7 +84,6 @@ fn checkPowerDialog(controls: *quick.Controls) !void {
 }
 
 test "session: private logind actions and quick-settings lifecycle" {
-    defer @import("desktop").gsettings.deinit(std.testing.io);
     defer @import("desktop").window.deinit();
     try std.testing.expectEqualStrings("1", env("DESKTOP_SESSION_TEST_RUN"));
     try std.testing.expect(env("DBUS_SYSTEM_BUS_ADDRESS").len != 0);
