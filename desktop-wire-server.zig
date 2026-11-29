@@ -629,7 +629,7 @@ fn resourceId(value: anytype) u32 {
 fn trace(prefix: []const u8, interface: []const u8, id: u32, message: Message, body: []const u8) void {
     var line: [1024]u8 = undefined;
     const text = std.fmt.bufPrint(&line, "{s}{s}#{d}.{s} ({d} bytes)\n", .{ prefix, interface, id, message.name, body.len }) catch return;
-    _ = linux.write(2, text.ptr, text.len);
+    std.Io.File.stderr().writeStreamingAll(std.Io.Threaded.global_single_threaded.io(), text) catch {};
 }
 
 /// An epoll loop for the compositor thread: sockets, timers and other descriptors.
@@ -773,12 +773,13 @@ pub const Server = struct {
         self.clients.deinit(self.allocator);
         for (self.globals.items) |global| self.allocator.destroy(global);
         self.globals.deinit(self.allocator);
+        const io = std.Io.Threaded.global_single_threaded.io();
         if (self.listen_fd >= 0) {
             _ = linux.close(self.listen_fd);
-            _ = linux.unlink(&self.socket_path);
+            std.Io.Dir.cwd().deleteFile(io, std.mem.sliceTo(&self.socket_path, 0)) catch {};
         }
         if (self.lock_fd >= 0) {
-            _ = linux.unlink(&self.lock_path);
+            std.Io.Dir.cwd().deleteFile(io, std.mem.sliceTo(&self.lock_path, 0)) catch {};
             _ = linux.close(self.lock_fd);
         }
         self.loop.deinit();
@@ -819,27 +820,24 @@ pub const Server = struct {
     }
 
     fn listenOn(self: *Server, runtime: []const u8, name: []const u8) Error!void {
+        const io = std.Io.Threaded.global_single_threaded.io();
         const lock = std.fmt.bufPrintSentinel(&self.lock_path, "{s}/{s}.lock", .{ runtime, name }, 0) catch return error.IoFailed;
-        const lock_result = linux.open(lock, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, 0o660);
-        if (linux.errno(lock_result) != .SUCCESS) return error.IoFailed;
-        const lock_fd: linux.fd_t = @intCast(lock_result);
-        errdefer _ = linux.close(lock_fd);
-        if (linux.flock(lock_fd, std.posix.LOCK.EX | std.posix.LOCK.NB) != 0) return error.IoFailed;
+        var lock_file = std.Io.Dir.cwd().createFile(io, lock, .{ .read = true, .truncate = false, .permissions = .fromMode(0o660) }) catch return error.IoFailed;
+        errdefer lock_file.close(io);
+        if (!(lock_file.tryLock(io, .exclusive) catch return error.IoFailed)) return error.IoFailed;
         const path = std.fmt.bufPrintSentinel(&self.socket_path, "{s}/{s}", .{ runtime, name }, 0) catch return error.IoFailed;
         // A stale socket from a crashed server is removed once its lock is held.
-        _ = linux.unlink(path);
-        const fd_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK, 0);
-        if (linux.errno(fd_rc) != .SUCCESS) return error.IoFailed;
-        const fd: linux.fd_t = @intCast(fd_rc);
+        std.Io.Dir.cwd().deleteFile(io, path) catch {};
+        const address = std.Io.net.UnixAddress.init(path) catch return error.IoFailed;
+        const net_server = address.listen(io, .{ .kernel_backlog = 128 }) catch return error.IoFailed;
+        const fd = net_server.socket.handle;
         errdefer _ = linux.close(fd);
-        var address: linux.sockaddr.un = .{ .path = @splat(0) };
-        if (path.len >= address.path.len) return error.IoFailed;
-        @memcpy(address.path[0..path.len], path);
-        if (linux.bind(fd, @ptrCast(&address), @sizeOf(linux.sockaddr.un)) != 0) return error.IoFailed;
-        if (linux.listen(fd, 128) != 0) return error.IoFailed;
+        const flags = linux.fcntl(fd, linux.F.GETFL, 0);
+        if (linux.errno(flags) != .SUCCESS) return error.IoFailed;
+        if (linux.errno(linux.fcntl(fd, linux.F.SETFL, flags | @as(u32, @bitCast(linux.O{ .NONBLOCK = true })))) != .SUCCESS) return error.IoFailed;
         self.listen_source = try self.loop.add(fd, linux.EPOLL.IN, self, &acceptReady);
         self.listen_fd = fd;
-        self.lock_fd = lock_fd;
+        self.lock_fd = lock_file.handle;
     }
 
     fn acceptReady(data: ?*anyopaque, _: u32) void {
@@ -1150,11 +1148,9 @@ test "server disarms EPOLL.OUT once a blocked client drains" {
     try std.testing.expect(!client.writable_wait);
 
     // With EPOLL.OUT disarmed and no traffic, iterate(20) must wait instead of spinning immediately.
-    var t0: linux.timespec = undefined;
-    var t1: linux.timespec = undefined;
-    _ = linux.clock_gettime(.MONOTONIC, &t0);
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const t0 = std.Io.Clock.awake.now(io);
     server.loop.iterate(20);
-    _ = linux.clock_gettime(.MONOTONIC, &t1);
-    const elapsed_ms = (@as(i64, t1.sec) - t0.sec) * 1000 + @divTrunc(@as(i64, t1.nsec) - t0.nsec, 1_000_000);
+    const elapsed_ms = t0.durationTo(std.Io.Clock.awake.now(io)).toMilliseconds();
     try std.testing.expect(elapsed_ms >= 15);
 }

@@ -524,16 +524,15 @@ fn openRemote(server: *Server, client_info: *Client, args: []const dbus.Value, m
     // rejected before dispatch rather than receiving an unrestricted remote.
     const runtime = std.c.getenv("XDG_RUNTIME_DIR") orelse return error.NoRuntimeDirectory;
     const remote: [*c]const u8 = std.c.getenv("PIPEWIRE_REMOTE") orelse @as([*c]const u8, "pipewire-0");
-    var address = std.mem.zeroes(linux.sockaddr.un);
-    address.family = linux.AF.UNIX;
-    const socket_path = if (std.mem.startsWith(u8, std.mem.span(remote), "/")) try std.fmt.bufPrint(&address.path, "{s}", .{remote}) else try std.fmt.bufPrint(&address.path, "{s}/{s}", .{ runtime, remote });
-    if (socket_path.len >= address.path.len) return error.SocketPathTooLong;
-    const fd_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
-    if (linux.errno(fd_rc) != .SUCCESS) return error.PipeWireUnavailable;
-    const fd: linux.fd_t = @intCast(fd_rc);
-    defer _ = linux.close(fd);
-    if (linux.connect(fd, @ptrCast(&address), @intCast(@offsetOf(linux.sockaddr.un, "path") + socket_path.len + 1)) != 0) return error.PipeWireUnavailable;
-    server.connection.reply(message, .{dbus.Fd{ .value = fd }}) catch {};
+    var path_buf: [std.Io.net.UnixAddress.max_len]u8 = undefined;
+    const socket_path = if (std.mem.startsWith(u8, std.mem.span(remote), "/"))
+        std.fmt.bufPrint(&path_buf, "{s}", .{remote}) catch return error.SocketPathTooLong
+    else
+        std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ runtime, remote }) catch return error.SocketPathTooLong;
+    const address = std.Io.net.UnixAddress.init(socket_path) catch return error.SocketPathTooLong;
+    var stream = address.connect(server.io) catch return error.PipeWireUnavailable;
+    defer stream.close(server.io);
+    server.connection.reply(message, .{dbus.Fd{ .value = stream.socket.handle }}) catch {};
 }
 fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
     if (std.mem.eql(u8, method, "SchemeSupported")) {

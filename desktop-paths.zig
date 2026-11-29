@@ -1,9 +1,12 @@
 //! User directories, file queries and file URIs in Zig, with the semantics the
 //! desktop previously took from GLib: XDG base directories, xdg-user-dirs,
-//! lexical path canonicalization and RFC 8089 file URIs. File access uses
-//! Linux system calls directly, so it works without a std.Io instance.
+//! lexical path canonicalization and RFC 8089 file URIs.
 const std = @import("std");
 const linux = std.os.linux;
+
+fn defaultIo() std.Io {
+    return std.Io.Threaded.global_single_threaded.io();
+}
 
 /// The user's home directory: $HOME, else the password database, else "/".
 pub fn home() [:0]const u8 {
@@ -158,13 +161,13 @@ pub const Kind = enum { missing, file, directory, other };
 
 /// The type of `path`, following symbolic links.
 pub fn kind(path: []const u8) Kind {
-    var name: [std.fs.max_path_bytes:0]u8 = undefined;
-    const z = terminate(path, &name) orelse return .missing;
-    var info: linux.Statx = undefined;
-    if (linux.errno(linux.statx(linux.AT.FDCWD, z, 0, .{ .TYPE = true }, &info)) != .SUCCESS) return .missing;
-    if (linux.S.ISDIR(info.mode)) return .directory;
-    if (linux.S.ISREG(info.mode)) return .file;
-    return .other;
+    if (path.len == 0) return .missing;
+    const stat = std.Io.Dir.cwd().statFile(defaultIo(), path, .{}) catch return .missing;
+    return switch (stat.kind) {
+        .directory => .directory,
+        .file => .file,
+        else => .other,
+    };
 }
 
 /// The device and inode a path resolves to, identifying the file however it is reached.
@@ -194,43 +197,25 @@ fn terminate(path: []const u8, buffer: *[std.fs.max_path_bytes:0]u8) ?[*:0]const
 
 /// The names in a directory, without "." and "..", in directory order.
 pub fn list(a: std.mem.Allocator, path: []const u8) ![]Listed {
-    var name: [std.fs.max_path_bytes:0]u8 = undefined;
-    const z = terminate(path, &name) orelse return error.InvalidPath;
-    const opened = linux.openat(linux.AT.FDCWD, z, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0);
-    if (linux.errno(opened) != .SUCCESS) return error.FileNotFound;
-    const fd: linux.fd_t = @intCast(opened);
-    defer _ = linux.close(fd);
+    const io = defaultIo();
+    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return error.FileNotFound;
+    defer dir.close(io);
     var entries: std.ArrayList(Listed) = .empty;
     errdefer {
         for (entries.items) |entry| a.free(entry.name);
         entries.deinit(a);
     }
-    var buffer: [16 * 1024]u8 align(8) = undefined;
-    while (true) {
-        const got = linux.getdents64(fd, &buffer, buffer.len);
-        switch (linux.errno(got)) {
-            .SUCCESS => {},
-            .INTR => continue,
-            else => return error.ReadFailed,
-        }
-        if (got == 0) break;
-        var offset: usize = 0;
-        while (offset < got) {
-            const entry: *align(1) const linux.dirent64 = @ptrCast(&buffer[offset]);
-            const raw: [*:0]const u8 = @ptrCast(&buffer[offset + @offsetOf(linux.dirent64, "name")]);
-            const entry_name = std.mem.span(raw);
-            offset += entry.reclen;
-            if (std.mem.eql(u8, entry_name, ".") or std.mem.eql(u8, entry_name, "..")) continue;
-            const kind_value: Kind = switch (entry.type) {
-                linux.DT.DIR => .directory,
-                linux.DT.REG => .file,
-                linux.DT.UNKNOWN, linux.DT.LNK => .missing,
-                else => .other,
-            };
-            const owned = try a.dupeSentinel(u8, entry_name, 0);
-            errdefer a.free(owned);
-            try entries.append(a, .{ .name = owned, .kind = kind_value, .resolved = kind_value != .missing });
-        }
+    var it = dir.iterate();
+    while (it.next(io) catch return error.ReadFailed) |entry| {
+        const kind_value: Kind = switch (entry.kind) {
+            .directory => .directory,
+            .file => .file,
+            .unknown, .sym_link => .missing,
+            else => .other,
+        };
+        const owned = try a.dupeSentinel(u8, entry.name, 0);
+        errdefer a.free(owned);
+        try entries.append(a, .{ .name = owned, .kind = kind_value, .resolved = kind_value != .missing });
     }
     return entries.toOwnedSlice(a);
 }
@@ -241,10 +226,9 @@ pub const Listed = struct { name: [:0]const u8, kind: Kind, resolved: bool };
 
 /// Whether `path` is an executable regular file, following symbolic links.
 pub fn isExecutable(path: []const u8) bool {
-    var name: [std.fs.max_path_bytes:0]u8 = undefined;
-    const z = terminate(path, &name) orelse return false;
     if (kind(path) != .file) return false;
-    return linux.errno(linux.faccessat(linux.AT.FDCWD, z, linux.X_OK, 0)) == .SUCCESS;
+    std.Io.Dir.cwd().access(defaultIo(), path, .{ .execute = true }) catch return false;
+    return true;
 }
 
 /// Finds a program as g_find_program_for_path does: a path containing a slash
@@ -268,44 +252,26 @@ pub fn findProgram(a: std.mem.Allocator, program: []const u8) ?[:0]u8 {
 /// Creates `path` and any missing parents; succeeds if it is already a directory.
 pub fn makeDirectories(path: []const u8, mode: u32) !void {
     if (path.len == 0) return error.InvalidPath;
-    var name: [std.fs.max_path_bytes:0]u8 = undefined;
-    _ = terminate(path, &name) orelse return error.InvalidPath;
-    var end: usize = 1;
-    while (end <= path.len) : (end += 1) {
-        if (end < path.len and path[end] != '/') continue;
-        if (path[end - 1] == '/') continue;
-        const saved = name[end];
-        name[end] = 0;
-        defer name[end] = saved;
-        switch (linux.errno(linux.mkdirat(linux.AT.FDCWD, &name, mode))) {
-            .SUCCESS, .EXIST => {},
-            else => return error.CreateDirectoryFailed,
-        }
-    }
+    _ = std.Io.Dir.cwd().createDirPathStatus(defaultIo(), path, .fromMode(mode)) catch return error.CreateDirectoryFailed;
     if (!isDirectory(path)) return error.CreateDirectoryFailed;
 }
 
 /// Reads a whole file, including procfs files that report a zero size.
 pub fn readFile(a: std.mem.Allocator, path: []const u8, limit: usize) ![]u8 {
-    var name: [std.fs.max_path_bytes:0]u8 = undefined;
-    const z = terminate(path, &name) orelse return error.InvalidPath;
-    const opened = linux.openat(linux.AT.FDCWD, z, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
-    if (linux.errno(opened) != .SUCCESS) return error.FileNotFound;
-    const fd: linux.fd_t = @intCast(opened);
-    defer _ = linux.close(fd);
+    const io = defaultIo();
+    var file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return error.FileNotFound;
+    defer file.close(io);
     var data: std.ArrayList(u8) = .empty;
     errdefer data.deinit(a);
     while (true) {
         if (data.items.len > limit) return error.FileTooBig;
         try data.ensureUnusedCapacity(a, 4096);
         const spare = data.unusedCapacitySlice();
-        const got = linux.read(fd, spare.ptr, spare.len);
-        switch (linux.errno(got)) {
-            .SUCCESS => {},
-            .INTR => continue,
+        var bufs = [_][]u8{spare};
+        const got = file.readStreaming(io, &bufs) catch |err| switch (err) {
+            error.EndOfStream => break,
             else => return error.ReadFailed,
-        }
-        if (got == 0) break;
+        };
         data.items.len += got;
     }
     if (data.items.len > limit) return error.FileTooBig;
@@ -314,83 +280,77 @@ pub fn readFile(a: std.mem.Allocator, path: []const u8, limit: usize) ![]u8 {
 
 /// The target of a symbolic link, such as /proc/self/exe.
 pub fn readLink(a: std.mem.Allocator, path: []const u8) ![:0]u8 {
-    var name: [std.fs.max_path_bytes:0]u8 = undefined;
-    const z = terminate(path, &name) orelse return error.InvalidPath;
     var target: [std.fs.max_path_bytes]u8 = undefined;
-    const got = linux.readlinkat(linux.AT.FDCWD, z, &target, target.len);
-    if (linux.errno(got) != .SUCCESS or got >= target.len) return error.ReadLinkFailed;
+    const got = std.Io.Dir.cwd().readLink(defaultIo(), path, &target) catch return error.ReadLinkFailed;
+    if (got >= target.len) return error.ReadLinkFailed;
     return a.dupeSentinel(u8, target[0..got], 0);
 }
 
 /// Creates a new file named `prefix` plus six random characters, readable and
 /// writable only by the user, like mkstemp. The caller closes the descriptor.
-fn fillRandomSuffix(tail: []u8) bool {
+fn fillRandomSuffix(tail: []u8) void {
     const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     var random: [6]u8 = undefined;
-    if (linux.errno(linux.getrandom(&random, random.len, 0)) != .SUCCESS) return false;
+    defaultIo().random(&random);
     for (random, tail) |byte, *slot| slot.* = alphabet[byte % alphabet.len];
-    return true;
 }
 
-pub fn createTemporary(a: std.mem.Allocator, prefix: []const u8) !struct { fd: linux.fd_t, path: [:0]u8 } {
+pub fn createTemporary(a: std.mem.Allocator, prefix: []const u8) !struct { fd: std.Io.File.Handle, path: [:0]u8 } {
+    const io = defaultIo();
     const path = try std.fmt.allocPrintSentinel(a, "{s}XXXXXX", .{prefix}, 0);
     errdefer a.free(path);
     for (0..100) |_| {
-        if (!fillRandomSuffix(path[prefix.len..])) return error.CreateFileFailed;
-        const opened = linux.openat(linux.AT.FDCWD, path, .{ .ACCMODE = .RDWR, .CREAT = true, .EXCL = true, .CLOEXEC = true }, 0o600);
-        switch (linux.errno(opened)) {
-            .SUCCESS => return .{ .fd = @intCast(opened), .path = path },
-            .EXIST => continue,
+        fillRandomSuffix(path[prefix.len..]);
+        const file = std.Io.Dir.cwd().createFile(io, path, .{
+            .read = true,
+            .exclusive = true,
+            .permissions = .fromMode(0o600),
+        }) catch |err| switch (err) {
+            error.PathAlreadyExists => continue,
             else => return error.CreateFileFailed,
-        }
+        };
+        return .{ .fd = file.handle, .path = path };
     }
     return error.CreateFileFailed;
 }
 
 /// Replaces a file's contents atomically and durably, as g_file_set_contents_full
 /// with consistent and durable flags: a synced temporary file is renamed over it.
-pub fn writeFileAtomic(a: std.mem.Allocator, path: []const u8, data: []const u8, mode: linux.mode_t) !void {
+pub fn writeFileAtomic(a: std.mem.Allocator, path: []const u8, data: []const u8, mode: std.Io.File.Permissions.UnixMode) !void {
+    const io = defaultIo();
     const prefix = try std.fmt.allocPrint(a, "{s}.", .{path});
     defer a.free(prefix);
     const temporary = try createTemporary(a, prefix);
     defer a.free(temporary.path);
     var renamed = false;
     defer if (!renamed) {
-        _ = linux.unlinkat(linux.AT.FDCWD, temporary.path, 0);
+        std.Io.Dir.cwd().deleteFile(io, temporary.path) catch {};
     };
     {
-        defer _ = linux.close(temporary.fd);
-        if (linux.errno(linux.fchmod(temporary.fd, mode)) != .SUCCESS) return error.WriteFailed;
-        var written: usize = 0;
-        while (written < data.len) {
-            const result = linux.write(temporary.fd, data[written..].ptr, data.len - written);
-            switch (linux.errno(result)) {
-                .SUCCESS => written += result,
-                .INTR => {},
-                else => return error.WriteFailed,
-            }
-        }
-        if (linux.errno(linux.fsync(temporary.fd)) != .SUCCESS) return error.WriteFailed;
+        var file: std.Io.File = .{ .handle = temporary.fd, .flags = .{ .nonblocking = false } };
+        defer file.close(io);
+        file.setPermissions(io, .fromMode(mode)) catch return error.WriteFailed;
+        file.writeStreamingAll(io, data) catch return error.WriteFailed;
+        file.sync(io) catch return error.WriteFailed;
     }
-    var name: [std.fs.max_path_bytes:0]u8 = undefined;
-    const target = terminate(path, &name) orelse return error.InvalidPath;
-    if (linux.errno(linux.renameat(linux.AT.FDCWD, temporary.path, linux.AT.FDCWD, target)) != .SUCCESS) return error.WriteFailed;
+    std.Io.Dir.rename(std.Io.Dir.cwd(), temporary.path, std.Io.Dir.cwd(), path, io) catch return error.WriteFailed;
     renamed = true;
 }
 
 /// Creates a new private directory named `prefix` plus six random characters
 /// in $TMPDIR or /tmp, like g_dir_make_tmp.
 pub fn createTemporaryDirectory(a: std.mem.Allocator, prefix: []const u8) ![:0]u8 {
+    const io = defaultIo();
     const base = (if (std.c.getenv("TMPDIR")) |v| std.mem.span(v) else null) orelse "/tmp";
     const path = try std.fmt.allocPrintSentinel(a, "{s}/{s}XXXXXX", .{ std.mem.trimEnd(u8, if (base.len > 0) base else "/tmp", "/"), prefix }, 0);
     errdefer a.free(path);
     for (0..100) |_| {
-        if (!fillRandomSuffix(path[path.len - 6 ..])) return error.CreateDirectoryFailed;
-        switch (linux.errno(linux.mkdirat(linux.AT.FDCWD, path, 0o700))) {
-            .SUCCESS => return path,
-            .EXIST => continue,
+        fillRandomSuffix(path[path.len - 6 ..]);
+        std.Io.Dir.cwd().createDir(io, path, .fromMode(0o700)) catch |err| switch (err) {
+            error.PathAlreadyExists => continue,
             else => return error.CreateDirectoryFailed,
-        }
+        };
+        return path;
     }
     return error.CreateDirectoryFailed;
 }
@@ -535,10 +495,14 @@ test "files, links, directories and temporary files" {
     try std.testing.expect(isDirectory(nested));
     const prefix = try std.fmt.allocPrint(a, "{s}/tmp-", .{base});
     defer a.free(prefix);
+    const io = defaultIo();
     const temporary = try createTemporary(a, prefix);
     defer a.free(temporary.path);
-    _ = linux.write(temporary.fd, "hello", 5);
-    _ = linux.close(temporary.fd);
+    {
+        var file: std.Io.File = .{ .handle = temporary.fd, .flags = .{ .nonblocking = false } };
+        defer file.close(io);
+        try file.writeStreamingAll(io, "hello");
+    }
     try std.testing.expectEqual(Kind.file, kind(temporary.path));
     const contents = try readFile(a, temporary.path, 1024);
     defer a.free(contents);
@@ -551,11 +515,11 @@ test "files, links, directories and temporary files" {
     defer a.free(stat);
     try std.testing.expect(stat.len > 0);
     try std.testing.expectEqual(Kind.missing, kind("/nonexistent/desktop-paths"));
-    _ = linux.unlinkat(linux.AT.FDCWD, temporary.path, 0);
+    std.Io.Dir.cwd().deleteFile(io, temporary.path) catch {};
     for ([_][]const u8{ "/a/b/c", "/a/b", "/a" }) |suffix| {
         const dir = try std.fmt.allocPrintSentinel(a, "{s}{s}", .{ base, suffix }, 0);
         defer a.free(dir);
-        _ = linux.unlinkat(linux.AT.FDCWD, dir, linux.AT.REMOVEDIR);
+        std.Io.Dir.cwd().deleteDir(io, dir) catch {};
     }
-    _ = linux.unlinkat(linux.AT.FDCWD, base, linux.AT.REMOVEDIR);
+    std.Io.Dir.cwd().deleteDir(io, base) catch {};
 }

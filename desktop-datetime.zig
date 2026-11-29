@@ -5,7 +5,6 @@
 //! A DateTime is a plain local calendar value. Day and month arithmetic keeps
 //! the wall-clock time; only conversion from an instant consults the zone.
 const std = @import("std");
-const linux = std.os.linux;
 
 const seconds_per_day = std.time.s_per_day;
 
@@ -46,10 +45,11 @@ pub const DateTime = struct {
     microsecond: u32 = 0,
 
     pub fn now() !DateTime {
-        var clock: linux.timespec = undefined;
-        if (linux.errno(linux.clock_gettime(.REALTIME, &clock)) != .SUCCESS) return error.DateUnavailable;
-        var value = try fromUnix(clock.sec);
-        value.microsecond = @intCast(@divTrunc(clock.nsec, std.time.ns_per_us));
+        const ts = std.Io.Clock.real.now(std.Io.Threaded.global_single_threaded.io());
+        const sec = @divFloor(ts.nanoseconds, std.time.ns_per_s);
+        const nsec = @mod(ts.nanoseconds, std.time.ns_per_s);
+        var value = try fromUnix(@intCast(sec));
+        value.microsecond = @intCast(@divTrunc(nsec, std.time.ns_per_us));
         return value;
     }
 

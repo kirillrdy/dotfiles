@@ -46,15 +46,14 @@ fn lidState(io: std.Io, directory: [:0]const u8) Lid {
         const item = entry.name;
         if (item.len == 0 or item[0] == '.') continue;
         var path: [4096]u8 = undefined;
-        const file = std.fmt.bufPrintSentinel(&path, "{s}/{s}/state", .{ directory, item }, 0) catch continue;
-        const fd_rc = linux.open(file, .{ .CLOEXEC = true, .NOFOLLOW = true }, 0);
-        if (linux.errno(fd_rc) != .SUCCESS) continue;
-        const fd: linux.fd_t = @intCast(fd_rc);
+        const file_path = std.fmt.bufPrint(&path, "{s}/{s}/state", .{ directory, item }) catch continue;
+        var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .follow_symlinks = false }) catch continue;
+        defer file.close(io);
         var buffer: [64]u8 = undefined;
-        const count = linux.read(fd, &buffer, buffer.len);
-        _ = linux.close(fd);
-        if (linux.errno(count) != .SUCCESS or count == 0 or count == buffer.len) continue;
-        const text = buffer[0..@intCast(count)];
+        var bufs = [_][]u8{&buffer};
+        const count = file.readStreaming(io, &bufs) catch continue;
+        if (count == 0 or count == buffer.len) continue;
+        const text = buffer[0..count];
         if (std.mem.indexOf(u8, text, "open") != null) result.present = true;
         if (std.mem.indexOf(u8, text, "closed") != null) result = .{ .present = true, .closed = true };
     }

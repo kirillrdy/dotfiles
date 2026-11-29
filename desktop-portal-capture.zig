@@ -4,7 +4,6 @@ const form = @import("desktop-form.zig");
 const fonts = @import("desktop-text.zig");
 const raster = @import("desktop-raster.zig");
 const std = @import("std");
-const linux = std.os.linux;
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
 const sc = @import("desktop-screenshot.zig");
@@ -418,14 +417,15 @@ pub const Operation = struct {
             const created = files.createTemporary(allocator, prefix) catch return self.finish(2, null);
             const filename = created.path;
             defer allocator.free(filename);
-            const fd = created.fd;
-            defer _ = linux.close(fd);
-            sc.writeAll(fd, encoded) catch {
-                _ = linux.unlink(filename);
+            const io = self.io;
+            var file: std.Io.File = .{ .handle = created.fd, .flags = .{ .nonblocking = false } };
+            defer file.close(io);
+            file.writeStreamingAll(io, encoded) catch {
+                std.Io.Dir.cwd().deleteFile(io, filename) catch {};
                 return self.finish(2, null);
             };
             const uri = files.fileUri(allocator, filename) catch {
-                _ = linux.unlink(filename);
+                std.Io.Dir.cwd().deleteFile(io, filename) catch {};
                 return self.finish(2, null);
             };
             defer allocator.free(uri);

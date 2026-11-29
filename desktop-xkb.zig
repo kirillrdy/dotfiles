@@ -6,7 +6,6 @@
 //! modifier mapping through interpret statements, and key repeat. Modifier
 //! state comes from the compositor, so key actions are not interpreted.
 const std = @import("std");
-const linux = std.os.linux;
 const tables = @import("keysym-tables");
 const unicode = @import("desktop-unicode.zig");
 
@@ -818,34 +817,8 @@ pub const ComposeTable = struct {
     };
 
     fn readAll(a: std.mem.Allocator, path: []const u8) ?[]const u8 {
-        const z = a.dupeSentinel(u8, path, 0) catch return null;
-        defer a.free(z);
-        const fd_rc = linux.open(z, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
-        if (linux.errno(fd_rc) != .SUCCESS) return null;
-        const fd: linux.fd_t = @intCast(fd_rc);
-        defer _ = linux.close(fd);
-        var data: std.ArrayList(u8) = .empty;
-        while (data.items.len < 8 * 1024 * 1024) {
-            data.ensureUnusedCapacity(a, 64 * 1024) catch {
-                data.deinit(a);
-                return null;
-            };
-            const spare = data.unusedCapacitySlice();
-            const got = linux.read(fd, spare.ptr, spare.len);
-            const syscall_error = linux.errno(got);
-            if (syscall_error != .SUCCESS) {
-                if (syscall_error == .INTR) continue;
-                data.deinit(a);
-                return null;
-            }
-            if (got == 0) return data.toOwnedSlice(a) catch {
-                data.deinit(a);
-                return null;
-            };
-            data.items.len += @intCast(got);
-        }
-        data.deinit(a);
-        return null;
+        const io = std.Io.Threaded.global_single_threaded.io();
+        return std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(8 * 1024 * 1024)) catch null;
     }
 
     fn readFile(self: *ComposeTable, path: []const u8, context: Context, depth: u32) bool {

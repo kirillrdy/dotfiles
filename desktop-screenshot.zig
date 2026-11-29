@@ -116,24 +116,15 @@ pub const Options = struct {
 
 /// Write complete PNGs to files, pipes and clipboard receivers, retrying EINTR.
 pub fn writeAll(fd: c_int, bytes: []const u8) !void {
-    var remaining = bytes;
-    while (remaining.len > 0) {
-        const count = linux.write(fd, remaining.ptr, remaining.len);
-        const syscall_error = linux.errno(count);
-        if (syscall_error != .SUCCESS) {
-            if (syscall_error == .INTR) continue;
-            return error.WriteFailed;
-        }
-        if (count == 0) return error.WriteFailed;
-        remaining = remaining[@intCast(count)..];
-    }
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+    file.writeStreamingAll(io, bytes) catch return error.WriteFailed;
 }
-fn writeFile(path: [:0]const u8, bytes: []const u8) !void {
-    const fd_rc = linux.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o666);
-    if (linux.errno(fd_rc) != .SUCCESS) return error.WriteFailed;
-    const fd: linux.fd_t = @intCast(fd_rc);
-    defer _ = linux.close(fd);
-    try writeAll(fd, bytes);
+fn writeFile(path: []const u8, bytes: []const u8) !void {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var file = std.Io.Dir.cwd().createFile(io, path, .{ .truncate = true }) catch return error.WriteFailed;
+    defer file.close(io);
+    file.writeStreamingAll(io, bytes) catch return error.WriteFailed;
 }
 
 pub const Output = struct {
@@ -647,11 +638,9 @@ pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator) !void {
 
     if (options.file_path) |path| {
         if (std.mem.eql(u8, path, "-")) {
-            try writeAll(linux.STDOUT_FILENO, encoded);
+            try writeAll(std.Io.File.stdout().handle, encoded);
         } else {
-            const zpath = try allocator.dupeSentinel(u8, path, 0);
-            defer allocator.free(zpath);
-            try writeFile(zpath, encoded);
+            try writeFile(path, encoded);
         }
     } else if (options.save_default) {
         const files = @import("desktop-paths.zig");
@@ -687,7 +676,7 @@ pub fn runArgs(init: std.process.Init, args: []const []const u8) !u8 {
             const rect = selection.globalRect() orelse return 1;
             var buf: [64]u8 = undefined;
             const text = std.fmt.bufPrint(&buf, "{d},{d} {d}x{d}\n", .{ rect.x, rect.y, rect.w, rect.h }) catch return 1;
-            _ = linux.write(linux.STDOUT_FILENO, text.ptr, text.len);
+            std.Io.File.stdout().writeStreamingAll(init.io, text) catch {};
             return 0;
         } else {
             return 1;

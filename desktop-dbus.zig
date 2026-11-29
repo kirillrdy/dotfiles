@@ -814,9 +814,7 @@ fn isWellKnown(name: []const u8) bool {
 pub const Error = error{ ConnectionFailed, AuthenticationFailed, ConnectionClosed, InvalidMessage, IoFailed, OutOfMemory, Timeout };
 
 fn monotonicMs() i64 {
-    var now: linux.timespec = undefined;
-    _ = linux.clock_gettime(.MONOTONIC, &now);
-    return @as(i64, now.sec) * 1000 + @divTrunc(@as(i64, now.nsec), 1_000_000);
+    return std.Io.Clock.awake.now(std.Io.Threaded.global_single_threaded.io()).toMilliseconds();
 }
 
 const bus_name = "org.freedesktop.DBus";
@@ -1599,15 +1597,10 @@ fn connectEntry(entry: []const u8) !i32 {
         path_len = try unescape(pair[eq + 1 ..], path[@intFromBool(abstract)..]);
     }
     if (path_len == 0) return error.Unsupported;
-    const address: linux.sockaddr.un = .{ .path = path };
-    const fd_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
-    if (linux.errno(fd_rc) != .SUCCESS) return error.IoFailed;
-    const fd: linux.fd_t = @intCast(fd_rc);
-    errdefer _ = linux.close(fd);
-    // Abstract names have an exact length; filesystem paths include their terminator.
-    const length: u32 = @intCast(@as(usize, @offsetOf(linux.sockaddr.un, "path")) + @intFromBool(abstract) + path_len + @intFromBool(!abstract));
-    if (linux.connect(fd, @ptrCast(&address), length) != 0) return error.ConnectionFailed;
-    return fd;
+    const endpoint = path[0 .. @intFromBool(abstract) + path_len];
+    const address = std.Io.net.UnixAddress.init(endpoint) catch return error.ConnectionFailed;
+    const stream = address.connect(std.Io.Threaded.global_single_threaded.io()) catch return error.ConnectionFailed;
+    return stream.socket.handle;
 }
 
 /// Decodes D-Bus address escapes (%xx) into `out`, leaving room for a terminator.

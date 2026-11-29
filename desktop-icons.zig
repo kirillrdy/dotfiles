@@ -174,7 +174,9 @@ pub const Resolver = struct {
         var buf: [4096]u8 = undefined;
         for ([_][]const u8{ ".png", ".symbolic.png", ".svg", ".xpm" }) |ext| {
             const path = std.fmt.bufPrintSentinel(&buf, "{s}/{s}/{s}/{s}{s}", .{ root, theme, dir, name, ext }, 0) catch continue;
-            if (std.os.linux.access(path, std.os.linux.R_OK) == 0) return try self.scratch.allocator().dupeSentinel(u8, path, 0);
+            if (std.Io.Dir.cwd().access(std.Io.Threaded.global_single_threaded.io(), path, .{ .read = true })) |_| {
+                return try self.scratch.allocator().dupeSentinel(u8, path, 0);
+            } else |_| {}
         }
         return null;
     }

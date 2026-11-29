@@ -110,19 +110,18 @@ pub const Backend = struct {
 
     fn attribute(self: Backend, name: []const u8, key: []const u8, buffer: []u8) ?[]const u8 {
         if (!validName(name)) return null;
+        const io = std.Io.Threaded.global_single_threaded.io();
         var path: [4096]u8 = undefined;
-        const file = std.fmt.bufPrintSentinel(&path, "{s}/{s}/{s}", .{ self.root, name, key }, 0) catch return null;
-        const fd_rc = linux.open(file, .{ .CLOEXEC = true, .NOFOLLOW = true }, 0);
-        if (linux.errno(fd_rc) != .SUCCESS) return null;
-        const fd: linux.fd_t = @intCast(fd_rc);
-        defer _ = linux.close(fd);
-        var count: usize = undefined;
-        while (true) {
-            count = linux.read(fd, buffer.ptr, buffer.len);
-            if (linux.errno(count) != .INTR) break;
-        }
-        if (linux.errno(count) != .SUCCESS or count == buffer.len) return null;
-        return std.mem.trim(u8, buffer[0..@intCast(count)], " \t\r\n");
+        const file_path = std.fmt.bufPrint(&path, "{s}/{s}/{s}", .{ self.root, name, key }) catch return null;
+        var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .follow_symlinks = false }) catch return null;
+        defer file.close(io);
+        var bufs = [_][]u8{buffer};
+        const count = file.readStreaming(io, &bufs) catch |err| switch (err) {
+            error.EndOfStream => 0,
+            else => return null,
+        };
+        if (count == buffer.len) return null;
+        return std.mem.trim(u8, buffer[0..count], " \t\r\n");
     }
     fn number(self: Backend, name: []const u8, key: []const u8) ?f64 {
         var buffer: [128]u8 = undefined;

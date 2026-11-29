@@ -38,21 +38,16 @@ pub const Connection = struct {
     /// $PIPEWIRE_RUNTIME_DIR or $XDG_RUNTIME_DIR, then says hello as a client.
     pub fn connect(a: std.mem.Allocator, properties: []const [2][]const u8) Error!*Connection {
         const name: []const u8 = if (std.c.getenv("PIPEWIRE_REMOTE")) |value| std.mem.span(value) else "pipewire-0";
-        var address: linux.sockaddr.un = .{ .path = @splat(0) };
-        if (name.len > 0 and name[0] == '/') {
-            if (name.len >= address.path.len) return error.ConnectionFailed;
-            @memcpy(address.path[0..name.len], name);
-        } else {
+        var path_buf: [std.Io.net.UnixAddress.max_len]u8 = undefined;
+        const socket_path = if (name.len > 0 and name[0] == '/')
+            name
+        else blk: {
             const runtime = std.c.getenv("PIPEWIRE_RUNTIME_DIR") orelse std.c.getenv("XDG_RUNTIME_DIR") orelse return error.ConnectionFailed;
-            _ = std.fmt.bufPrint(&address.path, "{s}/{s}", .{ std.mem.span(runtime), name }) catch return error.ConnectionFailed;
-        }
-        const fd_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
-        if (linux.errno(fd_rc) != .SUCCESS) return error.ConnectionFailed;
-        const fd: linux.fd_t = @intCast(fd_rc);
-        if (linux.connect(fd, @ptrCast(&address), @sizeOf(linux.sockaddr.un)) != 0) {
-            _ = linux.close(fd);
-            return error.ConnectionFailed;
-        }
+            break :blk std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ std.mem.span(runtime), name }) catch return error.ConnectionFailed;
+        };
+        const address = std.Io.net.UnixAddress.init(socket_path) catch return error.ConnectionFailed;
+        const stream = address.connect(std.Io.Threaded.global_single_threaded.io()) catch return error.ConnectionFailed;
+        const fd = stream.socket.handle;
         // From here the connection owns the socket.
         const self = fromFd(a, fd) catch |err| {
             _ = linux.close(fd);

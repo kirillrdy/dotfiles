@@ -220,19 +220,17 @@ pub const Connection = struct {
             return fromFd(allocator, fd);
         }
         const socket_name: []const u8 = if (std.c.getenv("WAYLAND_DISPLAY")) |value| std.mem.span(value) else "wayland-0";
-        var address: linux.sockaddr.un = .{ .path = @splat(0) };
-        if (socket_name.len > 0 and socket_name[0] == '/') {
-            if (socket_name.len >= address.path.len) return error.ConnectionFailed;
-            @memcpy(address.path[0..socket_name.len], socket_name);
-        } else {
+        var path_buf: [std.Io.net.UnixAddress.max_len]u8 = undefined;
+        const socket_path = if (socket_name.len > 0 and socket_name[0] == '/')
+            socket_name
+        else blk: {
             const runtime = std.mem.span(std.c.getenv("XDG_RUNTIME_DIR") orelse return error.ConnectionFailed);
-            _ = std.fmt.bufPrint(&address.path, "{s}/{s}", .{ runtime, socket_name }) catch return error.ConnectionFailed;
-        }
-        const fd_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
-        if (linux.errno(fd_rc) != .SUCCESS) return error.ConnectionFailed;
-        const fd: linux.fd_t = @intCast(fd_rc);
+            break :blk std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ runtime, socket_name }) catch return error.ConnectionFailed;
+        };
+        const address = std.Io.net.UnixAddress.init(socket_path) catch return error.ConnectionFailed;
+        const stream = address.connect(std.Io.Threaded.global_single_threaded.io()) catch return error.ConnectionFailed;
+        const fd = stream.socket.handle;
         errdefer _ = linux.close(fd);
-        if (linux.connect(fd, @ptrCast(&address), @sizeOf(linux.sockaddr.un)) != 0) return error.ConnectionFailed;
         return fromFd(allocator, fd);
     }
 
@@ -484,9 +482,7 @@ pub const Connection = struct {
     fn trace(self: *Connection, prefix: []const u8, interface: []const u8, id: u32, message: Message, body: []const u8) void {
         var line: [2048]u8 = undefined;
         var writer: std.Io.Writer = .fixed(&line);
-        var clock: linux.timespec = undefined;
-        _ = linux.clock_gettime(.REALTIME, &clock);
-        const now: u64 = @intCast(@as(i64, clock.sec) * 1000 + @divTrunc(@as(i64, clock.nsec), 1_000_000));
+        const now: u64 = @intCast(std.Io.Clock.real.now(std.Io.Threaded.global_single_threaded.io()).toMilliseconds());
         writer.print("[{d:>7}.{d:0>3}] {s}{s}#{d}.{s}(", .{ (now / 1000) % 10_000_000, now % 1000, prefix, interface, id, message.name }) catch {};
         var at: usize = 0;
         var first = true;

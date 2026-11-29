@@ -764,9 +764,7 @@ pub const Node = struct {
 const get = Pod.word;
 
 fn nanoseconds() u64 {
-    var now: linux.timespec = undefined;
-    _ = linux.clock_gettime(.MONOTONIC, &now);
-    return @as(u64, @intCast(now.sec)) * std.time.ns_per_s + @as(u64, @intCast(now.nsec));
+    return @intCast(std.Io.Clock.awake.now(std.Io.Threaded.global_single_threaded.io()).nanoseconds);
 }
 
 fn dictionary(message: *wire.Writer, entries: []const [2][]const u8) void {

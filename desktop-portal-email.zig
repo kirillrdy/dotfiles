@@ -71,11 +71,10 @@ fn attachmentUri(allocator: std.mem.Allocator, descriptors: []const i32, handle:
     if (!std.mem.startsWith(u8, filename, "/")) return error.InvalidAttachment;
     // The mail client opens this path later. Require an existing readable file
     // referring to the passed descriptor, rather than an anonymous/deleted fd.
-    const reopened_rc = linux.open(filename, .{ .CLOEXEC = true, .NONBLOCK = true }, 0);
-    if (linux.errno(reopened_rc) != .SUCCESS) return error.InvalidAttachment;
-    const reopened: linux.fd_t = @intCast(reopened_rc);
-    defer _ = linux.close(reopened);
-    const current = try fileStat(reopened);
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var reopened = std.Io.Dir.cwd().openFile(io, filename, .{}) catch return error.InvalidAttachment;
+    defer reopened.close(io);
+    const current = try fileStat(reopened.handle);
     if (current.dev_major != original.dev_major or current.dev_minor != original.dev_minor or current.ino != original.ino) return error.InvalidAttachment;
     return files.fileUri(allocator, filename);
 }

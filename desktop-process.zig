@@ -276,8 +276,8 @@ pub const Done = *const fn (?*anyopaque, *const Result) void;
 pub const Process = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    pid: linux.pid_t,
-    stderr_fd: linux.fd_t = -1,
+    child: std.process.Child,
+    stderr_file: ?std.Io.File = null,
     output: std.ArrayList(u8) = .empty,
     term: ?std.process.Child.Term = null,
     delivered: bool = false,
@@ -288,6 +288,47 @@ pub const Process = struct {
     context: ?*anyopaque,
 
     pub fn spawn(gpa: std.mem.Allocator, io: std.Io, args: []const [:0]const u8, options: Options, done: Done, context: ?*anyopaque) SpawnError!*Process {
+        if (args.len == 0) return error.EmptyCommand;
+        var child = if (options.fds.len == 0 and options.pid_variable == null and options.environment.len == 0) blk: {
+            const argv = try gpa.alloc([]const u8, args.len);
+            defer gpa.free(argv);
+            for (args, argv) |arg, *slot| slot.* = arg;
+            break :blk std.process.spawn(io, .{
+                .argv = argv,
+                .cwd = if (options.directory) |dir| .{ .path = dir } else .inherit,
+                .stdout = if (options.silence_stdout) .ignore else .inherit,
+                .stderr = if (options.capture_stderr) .pipe else .inherit,
+            }) catch |err| return switch (err) {
+                error.FileNotFound, error.NotDir => error.FileNotFound,
+                error.AccessDenied, error.PermissionDenied => error.AccessDenied,
+                error.OutOfMemory => error.OutOfMemory,
+                else => error.SpawnFailed,
+            };
+        } else try spawnWithLinuxOptions(gpa, io, args, options);
+
+        // Detach stderr from `child` so `child.wait` does not close it while `readStderr` drains it.
+        const stderr_file = child.stderr;
+        child.stderr = null;
+
+        const self = gpa.create(Process) catch |err| {
+            if (stderr_file) |f| f.close(io);
+            _ = child.wait(io) catch {};
+            return err;
+        };
+        self.* = .{ .allocator = gpa, .io = io, .child = child, .stderr_file = stderr_file, .done = done, .context = context };
+        self.wait_future = io.concurrent(waitWork, .{self}) catch |err| {
+            if (self.stderr_file) |f| f.close(io);
+            self.stderr_file = null;
+            _ = self.child.wait(io) catch {};
+            gpa.destroy(self);
+            return switch (err) {
+                error.ConcurrencyUnavailable => error.SpawnFailed,
+            };
+        };
+        return self;
+    }
+
+    fn spawnWithLinuxOptions(gpa: std.mem.Allocator, io: std.Io, args: []const [:0]const u8, options: Options) SpawnError!std.process.Child {
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
         const exec = try Exec.prepare(arena.allocator(), args, options);
@@ -319,28 +360,24 @@ pub const Process = struct {
             _ = failed_child.wait(io) catch {};
             return err;
         };
-        const self = try gpa.create(Process);
-        self.* = .{ .allocator = gpa, .io = io, .pid = pid, .stderr_fd = stderr_pipe[0], .done = done, .context = context };
+        const stderr_file: ?std.Io.File = if (stderr_pipe[0] >= 0) .{ .handle = stderr_pipe[0], .flags = .{ .nonblocking = false } } else null;
         stderr_pipe[0] = -1;
-        self.wait_future = io.concurrent(waitWork, .{self}) catch |err| {
-            if (self.stderr_fd >= 0) _ = linux.close(self.stderr_fd);
-            gpa.destroy(self);
-            return switch (err) {
-                error.ConcurrencyUnavailable => error.SpawnFailed,
-            };
+        return .{
+            .id = pid,
+            .thread_handle = {},
+            .stdin = null,
+            .stdout = null,
+            .stderr = stderr_file,
+            .request_resource_usage_statistics = false,
         };
-        return self;
     }
 
     fn readStderr(self: *Process) void {
-        const fd = self.stderr_fd;
-        if (fd < 0) return;
-        const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+        const file = self.stderr_file orelse return;
         var buffer: [4096]u8 = undefined;
         while (true) {
             var bufs = [_][]u8{&buffer};
-            const op = self.io.operate(.{ .file_read_streaming = .{ .file = file, .data = &bufs } }) catch break;
-            const got = op.file_read_streaming catch break;
+            const got = file.readStreaming(self.io, &bufs) catch break;
             if (got == 0) break;
             const room = (64 << 10) -| self.output.items.len;
             self.output.appendSlice(self.allocator, buffer[0..@min(got, room)]) catch {};
@@ -348,20 +385,12 @@ pub const Process = struct {
     }
 
     fn waitWork(self: *Process) void {
-        var stderr_future = if (self.stderr_fd >= 0)
+        var stderr_future = if (self.stderr_file != null)
             self.io.concurrent(readStderr, .{self}) catch null
         else
             null;
-        if (self.stderr_fd >= 0 and stderr_future == null) self.readStderr();
-        var child: std.process.Child = .{
-            .id = self.pid,
-            .thread_handle = {},
-            .stdin = null,
-            .stdout = null,
-            .stderr = null,
-            .request_resource_usage_statistics = false,
-        };
-        const term = child.wait(self.io) catch |err| switch (err) {
+        if (self.stderr_file != null and stderr_future == null) self.readStderr();
+        const term = self.child.wait(self.io) catch |err| switch (err) {
             error.Canceled => {
                 if (stderr_future) |*f| f.cancel(self.io);
                 return;
@@ -377,9 +406,9 @@ pub const Process = struct {
         self.deliver_source.store(0, .release);
         if (self.wait_future) |*f| f.await(self.io);
         self.wait_future = null;
-        if (self.stderr_fd >= 0) {
-            _ = linux.close(self.stderr_fd);
-            self.stderr_fd = -1;
+        if (self.stderr_file) |f| {
+            f.close(self.io);
+            self.stderr_file = null;
         }
         if (!self.delivered) {
             const term = self.term orelse std.process.Child.Term{ .unknown = 0 };
@@ -408,9 +437,9 @@ pub const Process = struct {
         self.wait_future = null;
         const pending = self.deliver_source.swap(0, .acq_rel);
         if (pending != 0) _ = mainloop.remove(self.io, pending);
-        if (self.stderr_fd >= 0) {
-            _ = linux.close(self.stderr_fd);
-            self.stderr_fd = -1;
+        if (self.stderr_file) |f| {
+            f.close(self.io);
+            self.stderr_file = null;
         }
         if (!self.delivered) self.deliver(.{ .code = null, .cancelled = true });
         self.destroy();

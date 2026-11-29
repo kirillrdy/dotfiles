@@ -281,20 +281,16 @@ const Auth = struct {
         self.attempts += 1;
         self.waiting = false;
         self.dialog.?.setEnabled(false);
-        var address = std.mem.zeroes(linux.sockaddr.un);
         const endpoint = self.state.options.socket_path;
-        if (endpoint.len >= address.path.len) {
+        const address = std.Io.net.UnixAddress.init(endpoint) catch {
             self.complete(false, false, "Authentication helper path is too long");
             return;
-        }
-        address.family = linux.AF.UNIX;
-        @memcpy(address.path[0..endpoint.len], endpoint);
-        const fd = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
-        if (linux.errno(fd) == .SUCCESS) self.fd = @intCast(fd);
-        if (self.fd < 0 or linux.connect(self.fd, @ptrCast(&address), @intCast(@offsetOf(linux.sockaddr.un, "path") + endpoint.len + 1)) != 0) {
+        };
+        const stream = address.connect(self.state.io) catch {
             self.complete(false, false, "Authentication helper is unavailable");
             return;
-        }
+        };
+        self.fd = stream.socket.handle;
         var peer: libc.struct_ucred = undefined;
         var size: linux.socklen_t = @sizeOf(libc.struct_ucred);
         if (linux.getsockopt(self.fd, linux.SOL.SOCKET, linux.SO.PEERCRED, std.mem.asBytes(&peer), &size) != 0 or size != @sizeOf(libc.struct_ucred) or peer.uid != self.state.options.peer_uid) {

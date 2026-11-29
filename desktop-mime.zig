@@ -3,7 +3,6 @@
 //! g_content_type_from_mime_type: weighted file name globs, magic sniffing,
 //! aliases and the subclass hierarchy.
 const std = @import("std");
-const linux = std.os.linux;
 const paths = @import("desktop-paths.zig");
 
 pub const unknown = "application/octet-stream";
@@ -362,23 +361,23 @@ pub const Database = struct {
     /// The content type GIO reports for a file: by name, then by up to the
     /// sniff length of its contents when the name is not conclusive.
     pub fn forFile(self: *const Database, path: []const u8) []const u8 {
-        var name: [std.fs.max_path_bytes:0]u8 = undefined;
-        if (path.len >= name.len) return unknown;
-        @memcpy(name[0..path.len], path);
-        name[path.len] = 0;
-        var info: linux.Statx = undefined;
-        if (linux.errno(linux.statx(linux.AT.FDCWD, &name, 0, .{ .TYPE = true, .SIZE = true }, &info)) != .SUCCESS) {
+        const io = std.Io.Threaded.global_single_threaded.io();
+        const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch {
             // A dangling link is described as the link itself.
-            if (linux.errno(linux.statx(linux.AT.FDCWD, &name, linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true }, &info)) == .SUCCESS and linux.S.ISLNK(info.mode)) return "inode/symlink";
+            const link_stat = std.Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch return unknown;
+            if (link_stat.kind == .sym_link) return "inode/symlink";
             return unknown;
+        };
+        switch (stat.kind) {
+            .directory => return "inode/directory",
+            .character_device => return "inode/chardevice",
+            .block_device => return "inode/blockdevice",
+            .named_pipe => return "inode/fifo",
+            .unix_domain_socket => return "inode/socket",
+            else => {},
         }
-        if (linux.S.ISDIR(info.mode)) return "inode/directory";
-        if (linux.S.ISCHR(info.mode)) return "inode/chardevice";
-        if (linux.S.ISBLK(info.mode)) return "inode/blockdevice";
-        if (linux.S.ISFIFO(info.mode)) return "inode/fifo";
-        if (linux.S.ISSOCK(info.mode)) return "inode/socket";
         // Empty files are never sniffed: /proc and /sys files report size zero.
-        if (info.size == 0) return empty;
+        if (stat.size == 0) return empty;
         var uncertain = false;
         const by_name = self.guess(path, null, &uncertain);
         if (!uncertain) return by_name;
@@ -390,23 +389,16 @@ pub const Database = struct {
 };
 
 fn readHead(path: []const u8, buffer: []u8) ?[]const u8 {
-    var name: [std.fs.max_path_bytes:0]u8 = undefined;
-    if (path.len >= name.len) return null;
-    @memcpy(name[0..path.len], path);
-    name[path.len] = 0;
-    const opened = linux.openat(linux.AT.FDCWD, &name, .{ .ACCMODE = .RDONLY, .CLOEXEC = true, .NONBLOCK = true }, 0);
-    if (linux.errno(opened) != .SUCCESS) return null;
-    const fd: linux.fd_t = @intCast(opened);
-    defer _ = linux.close(fd);
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return null;
+    defer file.close(io);
     var len: usize = 0;
     while (len < buffer.len) {
-        const got = linux.read(fd, buffer[len..].ptr, buffer.len - len);
-        switch (linux.errno(got)) {
-            .SUCCESS => {},
-            .INTR => continue,
+        var bufs = [_][]u8{buffer[len..]};
+        const got = file.readStreaming(io, &bufs) catch |err| switch (err) {
+            error.EndOfStream => break,
             else => return null,
-        }
-        if (got == 0) break;
+        };
         len += got;
     }
     return buffer[0..len];

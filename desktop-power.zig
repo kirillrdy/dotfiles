@@ -22,27 +22,29 @@ const Path = [1024:0]u8;
 fn path(buffer: *Path, comptime format: []const u8, args: anytype) ![:0]const u8 {
     return std.fmt.bufPrintSentinel(buffer, format, args, 0);
 }
-fn read(file: [:0]const u8, buffer: []u8) ![]const u8 {
-    const fd_rc = linux.open(file.ptr, .{ .CLOEXEC = true, .NOFOLLOW = true }, 0);
-    switch (linux.errno(fd_rc)) {
-        .SUCCESS => {},
-        .NOENT => return error.FileNotFound,
+fn read(file_path: [:0]const u8, buffer: []u8) ![]const u8 {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .follow_symlinks = false }) catch |err| switch (err) {
+        error.FileNotFound => return error.FileNotFound,
         else => return error.ReadFailed,
-    }
-    const fd: linux.fd_t = @intCast(fd_rc);
-    defer _ = linux.close(fd);
-    const n = linux.read(fd, buffer.ptr, buffer.len);
-    if (linux.errno(n) != .SUCCESS) return error.ReadFailed;
+    };
+    defer file.close(io);
+    var bufs = [_][]u8{buffer};
+    const n = file.readStreaming(io, &bufs) catch |err| switch (err) {
+        error.EndOfStream => 0,
+        else => return error.ReadFailed,
+    };
     if (n == buffer.len) return error.ValueTooLong;
-    return std.mem.trim(u8, buffer[0..@intCast(n)], " \t\r\n");
+    return std.mem.trim(u8, buffer[0..n], " \t\r\n");
 }
-fn write(file: [:0]const u8, value: []const u8) !void {
-    const fd_rc = linux.open(file.ptr, .{ .ACCMODE = .WRONLY, .CLOEXEC = true, .NOFOLLOW = true, .TRUNC = true }, 0);
-    if (linux.errno(fd_rc) != .SUCCESS) return error.WriteFailed;
-    const fd: linux.fd_t = @intCast(fd_rc);
-    defer _ = linux.close(fd);
+fn write(file_path: [:0]const u8, value: []const u8) !void {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .mode = .write_only, .follow_symlinks = false }) catch return error.WriteFailed;
+    defer file.close(io);
+    // Truncate regular files (test fixtures) while ignoring errors on sysfs attributes.
+    file.setLength(io, 0) catch {};
     // sysfs attributes expect a single write containing the complete value.
-    if (linux.write(fd, value.ptr, value.len) != value.len) return error.WriteFailed;
+    file.writeStreamingAll(io, value) catch return error.WriteFailed;
 }
 fn has(choices: []const u8, value: []const u8) bool {
     var words = std.mem.tokenizeAny(u8, choices, " \t\r\n");
@@ -179,18 +181,17 @@ pub const Backend = struct {
     }
 
     fn save(self: Backend, profile: Profile) !void {
+        const io = std.Io.Threaded.global_single_threaded.io();
         var name: Path = undefined;
         var temporary: Path = undefined;
         const destination = try path(&name, "{s}/profile", .{self.state});
         const staging = try path(&temporary, "{s}/profile.tmp", .{self.state});
-        const fd_rc = linux.open(staging.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true, .NOFOLLOW = true }, 0o644);
-        if (linux.errno(fd_rc) != .SUCCESS) return error.SaveFailed;
-        const fd: linux.fd_t = @intCast(fd_rc);
-        defer _ = linux.close(fd);
-        errdefer _ = linux.unlink(staging.ptr);
-        const value = @tagName(profile);
-        if (linux.write(fd, value.ptr, value.len) != value.len or linux.fsync(fd) != 0) return error.SaveFailed;
-        if (linux.rename(staging.ptr, destination.ptr) != 0) return error.SaveFailed;
+        var file = std.Io.Dir.cwd().createFile(io, staging, .{ .truncate = true, .permissions = .fromMode(0o644) }) catch return error.SaveFailed;
+        defer file.close(io);
+        errdefer std.Io.Dir.cwd().deleteFile(io, staging) catch {};
+        file.writeStreamingAll(io, @tagName(profile)) catch return error.SaveFailed;
+        file.sync(io) catch return error.SaveFailed;
+        std.Io.Dir.rename(std.Io.Dir.cwd(), staging, std.Io.Dir.cwd(), destination, io) catch return error.SaveFailed;
     }
 
     pub fn restore(self: Backend, a: std.mem.Allocator) !void {
@@ -211,11 +212,9 @@ pub fn runArgs(init: std.process.Init, args: []const []const u8) !void {
     const restore = args.len == 2 and std.mem.eql(u8, args[1], "restore");
     const profile: ?Profile = if (args.len == 3 and std.mem.eql(u8, args[1], "set")) try Profile.parse(args[2]) else if (restore) null else return error.InvalidArguments;
     if (linux.geteuid() != 0) return error.RootRequired;
-    const fd_rc = linux.open("/var/lib/desktop-power/lock", .{ .ACCMODE = .WRONLY, .CREAT = true, .CLOEXEC = true, .NOFOLLOW = true }, 0o600);
-    if (linux.errno(fd_rc) != .SUCCESS) return error.LockFailed;
-    const fd: linux.fd_t = @intCast(fd_rc);
-    defer _ = linux.close(fd);
-    if (linux.flock(fd, std.posix.LOCK.EX) != 0) return error.LockFailed;
+    var lock_file = std.Io.Dir.cwd().createFile(init.io, "/var/lib/desktop-power/lock", .{ .truncate = false, .permissions = .fromMode(0o600) }) catch return error.LockFailed;
+    defer lock_file.close(init.io);
+    lock_file.lock(init.io, .exclusive) catch return error.LockFailed;
     const backend = Backend{};
     if (profile) |selected| {
         try backend.apply(init.gpa, selected);

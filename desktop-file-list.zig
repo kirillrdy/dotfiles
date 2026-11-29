@@ -2,7 +2,6 @@
 //! Directories are read on a worker thread with the file information GIO's
 //! local file enumerator reported, and results are delivered on the main loop.
 const std = @import("std");
-const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
 const paths = @import("desktop-paths.zig");
 const mime = @import("desktop-mime.zig");
@@ -129,21 +128,18 @@ pub const Scan = struct {
             // A bounded model avoids unbounded allocations from huge directories.
             if (self.entries.items.len >= 65536) return error.DirectoryTooLarge;
             const full = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ std.mem.trimEnd(u8, self.path, "/"), item.name }, 0);
-            var info: linux.Statx = undefined;
-            const mask: linux.STATX = .{ .TYPE = true, .SIZE = true, .MTIME = true };
-            if (linux.errno(linux.statx(linux.AT.FDCWD, full, 0, mask, &info)) != .SUCCESS) {
+            const stat = std.Io.Dir.cwd().statFile(self.io, full, .{}) catch
                 // A dangling link is listed as the link itself.
-                if (linux.errno(linux.statx(linux.AT.FDCWD, full, linux.AT.SYMLINK_NOFOLLOW, mask, &info)) != .SUCCESS) continue;
-            }
+                (std.Io.Dir.cwd().statFile(self.io, full, .{ .follow_symlinks = false }) catch continue);
             const label = try displayName(a, item.name);
             try self.entries.append(a, .{
                 .name = item.name,
                 .label = label,
                 .content_type = if (db) |database| try a.dupeSentinel(u8, database.forFile(full), 0) else null,
-                .directory = linux.S.ISDIR(info.mode),
+                .directory = stat.kind == .directory,
                 .hidden = item.name[0] == '.' or listed(hidden_list, item.name),
-                .size = info.size,
-                .modified = @intCast(@max(0, info.mtime.sec)),
+                .size = stat.size,
+                .modified = @intCast(@max(0, stat.mtime.toSeconds())),
                 .sort_key = try @import("desktop-unicode.zig").collateKeyForFilename(a, label),
             });
         }

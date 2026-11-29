@@ -1,6 +1,5 @@
 //! Shared backlight discovery and asynchronous, session-authorized brightness changes.
 const std = @import("std");
-const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
 const dbus = @import("dbus");
 // Test builds account for service state and asynchronous callback allocations.
@@ -27,19 +26,18 @@ pub const Backend = struct {
     // Tests supply an isolated sysfs tree. Writes always go through logind, never this path.
     root: [:0]const u8 = "/sys/class/backlight",
     fn attribute(self: Backend, name: []const u8, field: []const u8, buffer: []u8) ![]const u8 {
+        const io = std.Io.Threaded.global_single_threaded.io();
         var path: [4096]u8 = undefined;
-        const file = try std.fmt.bufPrintSentinel(&path, "{s}/{s}/{s}", .{ self.root, name, field }, 0);
-        const fd_rc = linux.open(file, .{ .CLOEXEC = true, .NOFOLLOW = true }, 0);
-        if (linux.errno(fd_rc) != .SUCCESS) return error.BacklightUnavailable;
-        const fd: linux.fd_t = @intCast(fd_rc);
-        defer _ = linux.close(fd);
-        var size: usize = undefined;
-        while (true) {
-            size = linux.read(fd, buffer.ptr, buffer.len);
-            if (linux.errno(size) != .INTR) break;
-        }
-        if (linux.errno(size) != .SUCCESS or size == buffer.len) return error.InvalidBacklight;
-        return std.mem.trim(u8, buffer[0..@intCast(size)], " \t\r\n");
+        const file_path = try std.fmt.bufPrint(&path, "{s}/{s}/{s}", .{ self.root, name, field });
+        var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .follow_symlinks = false }) catch return error.BacklightUnavailable;
+        defer file.close(io);
+        var bufs = [_][]u8{buffer};
+        const size = file.readStreaming(io, &bufs) catch |err| switch (err) {
+            error.EndOfStream => 0,
+            else => return error.InvalidBacklight,
+        };
+        if (size == buffer.len) return error.InvalidBacklight;
+        return std.mem.trim(u8, buffer[0..size], " \t\r\n");
     }
     pub fn readDevice(self: Backend, name: []const u8) !Device {
         if (!validName(name)) return error.InvalidDeviceName;

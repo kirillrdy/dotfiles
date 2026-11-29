@@ -86,9 +86,8 @@ pub const Timeline = struct {
     fn wait(self: Timeline, point: u64, timeout_ns: i64, flags: u32) bool {
         var handle = self.handle;
         var value = point;
-        var now: linux.timespec = undefined;
-        _ = linux.clock_gettime(.MONOTONIC, &now);
-        const deadline = @as(i64, now.sec) * std.time.ns_per_s + now.nsec + timeout_ns;
+        const now: i64 = @intCast(std.Io.Clock.awake.now(std.Io.Threaded.global_single_threaded.io()).nanoseconds);
+        const deadline = now + timeout_ns;
         var request: TimelineWait = .{ .handles = @intFromPtr(&handle), .points = @intFromPtr(&value), .timeout_nsec = deadline, .count_handles = 1, .flags = flags };
         return call(self.device, ioctl.timeline_wait, &request);
     }
