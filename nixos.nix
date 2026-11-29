@@ -89,15 +89,12 @@
       tailscale switch "$target"
     }
   '';
-  programs.steam.enable = enableNvidia;
   services.avahi.enable = true;
   services.avahi.nssmdns4 = true;
   services.avahi.settings.publish = {
     disable-publishing = false;
     publish-addresses = true;
   };
-  services.fprintd.enable = false;
-  services.flatpak.enable = enableNvidia;
   services.gnome.tinysparql.enable = false;
   services.gnome.localsearch.enable = false;
   services.orca.enable = false;
