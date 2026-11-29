@@ -58,7 +58,6 @@ lib.mkIf enableLightDesktop {
   # The broker is also the implementation; no separate portal backend runs.
   xdg.portal.extraPortals = lib.mkForce [ desktopZig ];
   xdg.portal.config.wlroots.default = lib.mkForce [ ];
-  programs.dconf.enable = true;
   services.graphical-desktop.enable = true;
   xdg.portal.enable = true;
   services.xserver.desktopManager.runXdgAutostartIfNone = lib.mkDefault true;
@@ -162,14 +161,6 @@ lib.mkIf enableLightDesktop {
     extraConfig = "AddKeysToAgent yes";
   };
   fonts.packages = [ pkgs.adwaita-fonts ];
-  programs.dconf.profiles.user.databases = [
-    {
-      settings."org/gnome/desktop/interface" = {
-        cursor-theme = cursorTheme;
-        cursor-size = lib.gvariant.mkInt32 cursorSize;
-      };
-    }
-  ];
   systemd.user.targets.desktop-session = {
     description = "Desktop compositor session";
     bindsTo = [ "graphical-session.target" ];

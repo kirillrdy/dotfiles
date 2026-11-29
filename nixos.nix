@@ -58,7 +58,8 @@
   );
   services.displayManager.gdm.enable = !enableLightDesktop;
   services.displayManager.gdm.autoSuspend = lib.mkIf (!enableLightDesktop) false;
-  programs.dconf.profiles.user.databases = [
+  # The light desktop serves these through its settings portal instead.
+  programs.dconf.profiles.user.databases = lib.mkIf (!enableLightDesktop) [
     {
       settings = {
         "org/gnome/desktop/interface" = {
