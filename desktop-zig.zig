@@ -330,7 +330,6 @@ pub const auth = @import("desktop-lock-auth.zig");
 pub const apps = @import("desktop-apps.zig");
 pub const dash_view = @import("desktop-dash-view.zig");
 pub const chooser = @import("desktop-portal-file-chooser.zig");
-pub const file_manager = @import("desktop-files.zig");
 pub const runtime = @import("desktop-runtime.zig");
 pub const icons = @import("desktop-icons.zig");
 pub const pam = @import("desktop-pam.zig");

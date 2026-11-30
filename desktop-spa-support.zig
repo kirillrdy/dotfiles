@@ -29,12 +29,10 @@ pub const spa_handle_factory = extern struct {
     init: ?*const fn (*const spa_handle_factory, *spa_handle, ?*const spa_dict, ?[*]const spa_support, u32) callconv(.c) c_int,
     enum_interface_info: ?*const fn (*const spa_handle_factory, *?*const spa_interface_info, *u32) callconv(.c) c_int,
 };
-pub const spa_handle_factory_enum_func_t = ?*const fn (*?*const spa_handle_factory, *u32) callconv(.c) c_int;
 
 pub const SPA_LOG_LEVEL_ERROR = 1;
 pub const SPA_LOG_LEVEL_WARN = 2;
 pub const SPA_LOG_LEVEL_INFO = 3;
-pub const SPA_LOG_LEVEL_DEBUG = 4;
 pub const spa_log = extern struct { iface: spa_interface, level: c_uint };
 pub const spa_log_topic = extern struct { version: u32, topic: [*:0]const u8, level: c_uint, has_custom_level: bool };
 /// On x86_64 a va_list argument is passed as a pointer to its register save area.
@@ -100,7 +98,6 @@ pub const spa_device_methods = extern struct {
     enum_params: ?*const fn (?*anyopaque, c_int, u32, u32, u32, ?*const spa_pod) callconv(.c) c_int,
     set_param: ?*const fn (?*anyopaque, u32, u32, ?*const spa_pod) callconv(.c) c_int,
 };
-pub const SPA_VERSION_HANDLE_FACTORY = 1;
 pub const SPA_VERSION_LOG = 0;
 pub const SPA_VERSION_LOG_METHODS = 1;
 pub const SPA_VERSION_LOOP = 0;

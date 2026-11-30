@@ -680,10 +680,6 @@ const Shaper = struct {
     /// The glyph count multiple substitutions may grow the buffer to.
     max_len: usize = 0,
 
-    fn info(self: *Shaper) []Info {
-        return self.buffer.items;
-    }
-
     fn em(self: *const Shaper, value: i32) i32 {
         return @intCast((@as(i64, value) * self.mult + 32768) >> 16);
     }

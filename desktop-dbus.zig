@@ -544,12 +544,6 @@ test "object paths follow the D-Bus rules" {
     for ([_][]const u8{ "", "a", "/a/", "//a", "/a//b", "/desktop-zig", "/a.b" }) |invalid| try std.testing.expect(!isObjectPath(invalid));
 }
 
-/// Whether `signature` is exactly one complete type, such as `a{sv}`.
-pub fn isSingleType(signature: []const u8) bool {
-    if (signature.len == 0 or signature.len > 255 or signature[0] == '{') return false;
-    return (completeType(signature, 0) catch return false) == signature.len;
-}
-
 /// The end index of the single complete type starting at `start` in `code`.
 fn completeType(code: []const u8, start: usize) !usize {
     if (start >= code.len) return error.InvalidMessage;
