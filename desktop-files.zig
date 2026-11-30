@@ -1,5 +1,5 @@
-//! Minimal file manager: one folder as a list. Enter or a double click opens a
-//! folder in place or a file with its default application; a right click
+//! Minimal file manager: one folder as a grid of icons. Enter or a double click
+//! opens a folder in place or a file with its default application; a right click
 //! offers every application for the file and Move to Trash; Delete trashes the
 //! file under the cursor; Backspace goes up.
 const std = @import("std");
@@ -12,14 +12,17 @@ const mainloop = @import("desktop-loop.zig");
 const paths = @import("desktop-paths.zig");
 const appinfo = @import("desktop-appinfo.zig");
 const trash = @import("desktop-trash.zig");
-const fileIcon =@import("desktop-portal-file-chooser.zig").Dialog.fileIcon;
+const fileIcon = @import("desktop-portal-file-chooser.zig").Dialog.fileIcon;
 const Rect = form.Rect;
 
 const header = 46;
 const row_height = 36;
 const menu_width = 240;
-// Rows past the viewport own no form controls; scrolling re-creates them.
-const window_rows = 128;
+const cell_width = 112;
+const cell_height = 124;
+const icon_size = 64;
+// Cells past the viewport own no form controls; scrolling re-creates them.
+const window_cells = 1024;
 
 const Browser = struct {
     allocator: std.mem.Allocator,
@@ -43,8 +46,10 @@ const Browser = struct {
     pending: ?*files.Scan = null,
     /// Indices into the listing's entries that are shown, in order.
     shown: std.ArrayList(usize) = .empty,
+    /// The first rendered entry, the start of a grid row.
     top: usize = 0,
     cursor: usize = 0,
+    columns: usize = 1,
     scroll: f64 = 0,
     hidden: bool = false,
     /// The child to put the cursor on once the next listing arrives.
@@ -103,6 +108,10 @@ const Browser = struct {
         try self.renderRows();
     }
 
+    fn columnsFor(width: u32) usize {
+        return @max(1, (width -| 12) / cell_width);
+    }
+
     fn renderRows(self: *Browser) !void {
         self.closeMenu();
         self.ui.updating = true;
@@ -111,8 +120,10 @@ const Browser = struct {
             self.ui.relayout();
         }
         self.ui.truncate(self.rows_start);
+        self.columns = columnsFor(self.ui.width);
+        self.top -= self.top % self.columns;
         const listing = self.listing orelse return;
-        for (self.shown.items[self.top..@min(self.shown.items.len, self.top + window_rows)]) |index| {
+        for (self.shown.items[self.top..@min(self.shown.items.len, self.top + window_cells)]) |index| {
             _ = try self.ui.add(.toggle, listing.entries.items[index].label, "", false);
         }
     }
@@ -192,14 +203,18 @@ const Browser = struct {
         self.ui.redraw();
     }
 
+    /// Grid rows that fit in the window.
     fn lines(self: *const Browser) usize {
-        return @max(1, (self.ui.viewport_height -| header) / row_height);
+        return @max(1, (self.ui.viewport_height -| header) / cell_height);
     }
 
     fn moveTo(self: *Browser, ordinal: usize) void {
         if (self.shown.items.len == 0) return;
         self.cursor = @min(ordinal, self.shown.items.len - 1);
-        const top = if (self.cursor < self.top) self.cursor else if (self.cursor >= self.top + self.lines()) self.cursor + 1 - self.lines() else self.top;
+        const row = self.cursor / self.columns;
+        const first = self.top / self.columns;
+        const top_row = if (row < first) row else if (row >= first + self.lines()) row + 1 - self.lines() else first;
+        const top = top_row * self.columns;
         if (top != self.top) {
             self.top = top;
             self.renderRows() catch self.fail();
@@ -232,7 +247,9 @@ const Browser = struct {
     fn key(ptr: ?*anyopaque, symbol: u32, modifiers: u32) bool {
         const self: *Browser = @ptrCast(@alignCast(ptr));
         const control = modifiers & keyboard.control != 0;
-        const page = self.lines() -| 1;
+        const columns = self.columns;
+        const page = @max(1, self.lines() -| 1) * columns;
+        const rows = (self.shown.items.len + columns - 1) / columns;
         if (self.menu_start != null) {
             // The menu is mouse driven; any key dismisses it.
             self.closeMenu();
@@ -240,8 +257,11 @@ const Browser = struct {
             return true;
         }
         switch (symbol) {
-            0xff52 => if (modifiers & keyboard.alt != 0) self.parent() else self.moveTo(self.cursor -| 1),
-            0xff54 => self.moveTo(self.cursor + 1),
+            0xff52 => if (modifiers & keyboard.alt != 0) self.parent() else if (self.cursor >= columns) self.moveTo(self.cursor - columns),
+            // Down into a short last row lands on its last entry.
+            0xff54 => if (self.cursor / columns + 1 < rows) self.moveTo(self.cursor + columns),
+            0xff51 => self.moveTo(self.cursor -| 1),
+            0xff53 => self.moveTo(self.cursor + 1),
             0xff55 => self.moveTo(self.cursor -| page),
             0xff56 => self.moveTo(self.cursor + page),
             0xff50 => self.moveTo(0),
@@ -310,14 +330,16 @@ const Browser = struct {
     fn scrolled(ptr: ?*anyopaque, delta: f64) void {
         const self: *Browser = @ptrCast(@alignCast(ptr));
         self.scroll += delta;
-        const steps = @trunc(self.scroll / row_height);
+        const steps = @trunc(self.scroll / cell_height);
         if (steps == 0) return;
-        self.scroll -= steps * row_height;
-        const last = self.shown.items.len -| self.lines();
-        const top: usize = @intCast(std.math.clamp(@as(i64, @intCast(self.top)) + @as(i64, @intFromFloat(steps)), 0, @as(i64, @intCast(last))));
+        self.scroll -= steps * cell_height;
+        const columns = self.columns;
+        const last = ((self.shown.items.len + columns - 1) / columns) -| self.lines();
+        const row: usize = @intCast(std.math.clamp(@as(i64, @intCast(self.top / columns)) + @as(i64, @intFromFloat(steps)), 0, @as(i64, @intCast(last))));
+        const top = row * columns;
         if (top == self.top) return;
         self.top = top;
-        self.cursor = std.math.clamp(self.cursor, top, top + self.lines() - 1);
+        self.cursor = std.math.clamp(self.cursor, top, @min(top + self.lines() * columns, self.shown.items.len) -| 1);
         self.renderRows() catch self.fail();
     }
 
@@ -334,10 +356,17 @@ const Browser = struct {
         prefs.place(ui, self.up, .{ .x = 6, .y = 6, .width = 34, .height = 34 });
         prefs.place(ui, self.close, .{ .x = width - 35, .y = 11, .width = 24, .height = 24 });
         const body: Rect = .{ .x = 0, .y = header, .width = width, .height = @max(0, height - header) };
+        // A resize can leave the top mid-row until the next render realigns it.
+        self.columns = columnsFor(ui.width);
+        const columns = self.columns;
+        const slot = (width - 12) / @as(f64, @floatFromInt(columns));
         for (ui.items.items[self.rows_start..][0..self.rowCount()], 0..) |item, i| {
-            // Rows under an open menu take no clicks.
+            const index = self.top + i;
+            const row: f64 = @floatFromInt(index / columns - self.top / columns);
+            const column: f64 = @floatFromInt(index % columns);
+            // Cells under an open menu take no clicks.
             item.visible = self.menu_start == null;
-            item.bounds = .{ .x = 6, .y = header + @as(f64, @floatFromInt(i * row_height)), .width = width - 12, .height = row_height };
+            item.bounds = .{ .x = 6 + column * slot + (slot - cell_width) / 2, .y = header + 6 + row * cell_height, .width = cell_width, .height = cell_height };
             item.clip = body;
         }
         const start = self.menu_start orelse return;
@@ -357,6 +386,10 @@ const Browser = struct {
         if (self.icon_scale != scale) {
             self.icons.clear(ui.allocator);
             self.icon_scale = scale;
+            for (ui.items.items[self.rows_start..][0..self.rowCount()]) |item| if (item.title_mask) |mask| {
+                mask.deinit(ui.allocator);
+                item.title_mask = null;
+            };
         }
         const canvas: raster.Canvas = .{ .target = target, .scale = @floatFromInt(scale) };
         const width: f64 = @floatFromInt(ui.width);
@@ -366,9 +399,11 @@ const Browser = struct {
             const r = item.bounds;
             if (r.y >= height) break;
             const ordinal = self.top + i;
-            if (ordinal == self.cursor) prefs.fill(canvas, r, 0x3d3d3f, 6) else if (ui.hover == item.id) prefs.fill(canvas, r, 0x2a2a2e, 6);
-            try self.icons.paint(ui.allocator, canvas, fileIcon(listing.entries.items[self.shown.items[ordinal]]), r.x + 10, r.y + 6, 24);
-            try prefs.title(ui, canvas, item.id, .{ .x = r.x + 44, .y = r.y, .width = r.width - 52, .height = r.height }, false, 0xffffff);
+            if (ordinal == self.cursor) prefs.fill(canvas, r, 0x3d3d3f, 8) else if (ui.hover == item.id) prefs.fill(canvas, r, 0x2a2a2e, 8);
+            try self.icons.paint(ui.allocator, canvas, fileIcon(listing.entries.items[self.shown.items[ordinal]]), r.x + (r.width - icon_size) / 2, r.y + 8, icon_size);
+            // Names wrap onto two centred lines under the icon, as in Nautilus.
+            if (item.title_mask == null) item.title_mask = try ui.renderer.renderLayout(ui.allocator, item.title, .{ .size = 13.333 * canvas.scale, .dpi = 96 * canvas.scale, .width = @intFromFloat((r.width - 12) * canvas.scale), .alignment = .center, .ellipsize = true, .lines = 2, .origin = .top });
+            item.title_mask.?.paint(canvas, r.x + 6, r.y + 8 + icon_size + 6, raster.Color.rgb(0xffffff, 1));
         };
         prefs.fill(canvas, .{ .x = 0, .y = 0, .width = width, .height = header }, 0x2e2e32, 0);
         try prefs.iconButton(&self.icons, ui, canvas, self.up, "go-up-symbolic");
