@@ -1,7 +1,8 @@
-//! Antigravity allowance data using agy's OAuth file. agy owns refreshing
-//! the token. Credentials stay in a scratch arena for each report.
+//! Antigravity allowance data using agy's Google login from Secret Service.
+//! agy owns refreshing the token. Credentials stay in a scratch arena for each report.
 const std = @import("std");
 const env = @import("desktop-env");
+const dbus = @import("dbus");
 const datetime = @import("desktop-datetime.zig");
 const usage = @import("desktop-usage.zig");
 
@@ -123,9 +124,17 @@ pub fn parseUsage(data: std.json.Value) [2]?usage.Window {
 
 const Token = union(enum) { token: []const u8, expired };
 
-pub fn fileToken(a: std.mem.Allocator, io: std.Io, home: std.Io.Dir, now: i64) !Token {
-    const raw = try home.readFileAlloc(io, agy_dir ++ "/antigravity-oauth-token", a, .limited(64 * 1024));
-    const parsed = try usage.parseJson(a, raw);
+/// The keyring entry may be base64 encoded by go-keyring.
+pub fn parseToken(a: std.mem.Allocator, raw: []const u8, now: i64) !Token {
+    var text = raw;
+    const prefix = "go-keyring-base64:";
+    if (std.mem.startsWith(u8, text, prefix)) {
+        const encoded = text[prefix.len..];
+        const decoded = try a.alloc(u8, try std.base64.standard.Decoder.calcSizeForSlice(encoded));
+        try std.base64.standard.Decoder.decode(decoded, encoded);
+        text = decoded;
+    }
+    const parsed = usage.parseJson(a, text) catch return .{ .token = std.mem.trim(u8, text, " \n\r\t") };
     const nested = usage.jsonGet(parsed, "token");
     const token = if (nested == .object) nested else parsed;
     const access = usage.jsonString(usage.jsonGet(token, "access_token"));
@@ -135,11 +144,46 @@ pub fn fileToken(a: std.mem.Allocator, io: std.Io, home: std.Io.Dir, now: i64) !
     return .{ .token = value };
 }
 
+const service = "org.freedesktop.secrets";
+const root = "/org/freedesktop/secrets";
+const Secret = struct { dbus.ObjectPath, dbus.Bytes, dbus.Bytes, []const u8 };
+
+fn call(bus: *dbus.Connection, path: []const u8, interface: []const u8, member: []const u8, args: anytype) !dbus.Connection.Owned {
+    return bus.callBlocking(.{ .destination = service, .path = path, .interface = interface, .member = member }, args, 5000);
+}
+
+/// The raw keyring value for service=gemini, username=antigravity.
+fn secret(a: std.mem.Allocator) ![]const u8 {
+    const bus = dbus.Connection.open(a, .session) catch return error.NoSessionBus;
+    defer bus.close();
+    const item = blk: {
+        const attributes = dbus.Dict([]const u8, []const u8){ .entries = &.{ .{ .key = "service", .value = "gemini" }, .{ .key = "username", .value = "antigravity" } } };
+        const reply = try call(bus, root, "org.freedesktop.Secret.Service", "SearchItems", .{attributes});
+        defer reply.deinit();
+        const found = try reply.message().read(struct { []const dbus.ObjectPath, []const dbus.ObjectPath });
+        if (found[0].len == 0) return if (found[1].len > 0) error.Locked else error.NoToken;
+        break :blk try a.dupe(u8, found[0][0].value);
+    };
+    const session = blk: {
+        const reply = try call(bus, root, "org.freedesktop.Secret.Service", "OpenSession", .{ "plain", dbus.Value{ .string = "" } });
+        defer reply.deinit();
+        break :blk try a.dupe(u8, (try reply.message().read(struct { dbus.Value, dbus.ObjectPath }))[1].value);
+    };
+    defer if (call(bus, session, "org.freedesktop.Secret.Session", "Close", .{})) |reply| reply.deinit() else |_| {};
+    // Replies allocate from the scratch arena in `read`.
+    const reply = try call(bus, item, "org.freedesktop.Secret.Item", "GetSecret", .{dbus.ObjectPath{ .value = session }});
+    defer reply.deinit();
+    const value = (try reply.message().read(struct { Secret }))[0];
+    if (value[2].value.len > 64 * 1024) return error.InvalidReply;
+    return a.dupe(u8, value[2].value);
+}
+
 pub fn read(a: std.mem.Allocator, io: std.Io) usage.Report {
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const report = fetch(arena.allocator(), io) catch |err| switch (err) {
         error.NoToken => unavailable("Sign in with agy to see account usage"),
+        error.Locked => unavailable("Unlock the keyring to see Antigravity usage"),
         error.Timeout => unavailable("Antigravity usage request timed out"),
         else => unavailable("Antigravity usage is unavailable; check login and network"),
     };
@@ -152,10 +196,7 @@ fn fetch(a: std.mem.Allocator, io: std.Io) !usage.Report {
     const home_path = env.get("HOME") orelse return error.NoHome;
     const home = try std.Io.Dir.cwd().openDir(io, home_path, .{});
     defer home.close(io);
-    const credentials = fileToken(a, io, home, now) catch |err| switch (err) {
-        error.FileNotFound => return unavailable("Antigravity usage requires agy's OAuth file"),
-        else => return err,
-    };
+    const credentials = try parseToken(a, try secret(a), now);
     const token = switch (credentials) {
         .token => |value| value,
         .expired => return unavailable("Antigravity login expired; run agy to refresh it"),
