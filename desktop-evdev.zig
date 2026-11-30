@@ -195,18 +195,27 @@ pub const Interface = struct {
 
 const max_slots = 10;
 
-/// Libinput-style adaptive pointer acceleration for relative mice (1000 DPI baseline).
+/// Libinput-style adaptive pointer acceleration (1000 DPI normalized baseline).
 pub const PointerAccel = struct {
+    pub const Profile = enum { mouse, touchpad };
+
     const history_len = 16;
     const motion_timeout_us: i64 = 1_000_000;
     const max_velocity_window_us: i64 = 300_000;
     const max_velocity_diff: f64 = 1.0; // units/ms
     const default_dt_us: i64 = 10_000; // 10ms fallback after a pause
 
-    // Default libinput linear profile constants (speed = 0.0, 1000 DPI).
+    // Default libinput linear mouse profile constants (speed = 0.0, 1000 DPI).
     const threshold: f64 = 0.4; // units/ms (~10 mm/s)
     const max_accel: f64 = 2.0;
     const incline: f64 = 1.1;
+
+    // Default libinput linear touchpad profile constants (speed = 0.0, 1000 DPI).
+    pub const dpi_per_mm: f64 = 1000.0 / 25.4;
+    const tp_magic_slowdown: f64 = 0.2968;
+    const tp_threshold_mm_s: f64 = 40.0; // mm/s
+    const tp_max_accel: f64 = 3.0;
+    const tp_incline_mm_s: f64 = 0.011; // per mm/s
 
     const Sample = struct {
         dx: f64 = 0,
@@ -214,20 +223,37 @@ pub const PointerAccel = struct {
         time_us: i64 = 0,
     };
 
+    kind: Profile = .mouse,
     samples: [history_len]Sample = @splat(.{}),
     head: usize = 0,
     count: usize = 0,
     last_velocity: f64 = 0, // units/ms
 
     pub fn reset(self: *PointerAccel) void {
-        self.* = .{};
+        self.* = .{ .kind = self.kind };
     }
 
-    /// Maps input velocity (units/ms at 1000 DPI) to a unitless acceleration factor.
+    /// Maps mouse input velocity (units/ms at 1000 DPI) to a unitless acceleration factor.
     pub fn profile(speed_ms: f64) f64 {
         const s1 = @min(1.0, 0.3 + speed_ms * 10.0);
         const s2 = 1.0 + (speed_ms - threshold) * incline;
         return @min(max_accel, if (s2 > 1.0) s2 else s1);
+    }
+
+    /// Maps touchpad input velocity (units/ms at 1000 DPI) to a unitless acceleration factor,
+    /// including libinput's TP_MAGIC_SLOWDOWN scaling.
+    pub fn touchpadProfile(speed_ms: f64) f64 {
+        const speed_mm_s = speed_ms * 25.4;
+        const s1 = @min(1.0, 0.3 + speed_mm_s * 0.1);
+        const s2 = 1.0 + (speed_mm_s - tp_threshold_mm_s) * tp_incline_mm_s;
+        return @min(tp_max_accel, if (s2 > 1.0) s2 else s1) * tp_magic_slowdown;
+    }
+
+    fn evalProfile(self: *const PointerAccel, speed_ms: f64) f64 {
+        return switch (self.kind) {
+            .mouse => profile(speed_ms),
+            .touchpad => touchpadProfile(speed_ms),
+        };
     }
 
     fn velocityMs(self: *const PointerAccel, dx: f64, dy: f64, now_us: i64) f64 {
@@ -284,7 +310,7 @@ pub const PointerAccel = struct {
         const v_prev = if (timed_out) v else self.last_velocity;
         const v_mid = (v_prev + v) * 0.5;
         // Simpson's rule smoothing across velocity transitions, matching libinput.
-        const factor = (profile(v_prev) + 4.0 * profile(v_mid) + profile(v)) / 6.0;
+        const factor = (self.evalProfile(v_prev) + 4.0 * self.evalProfile(v_mid) + self.evalProfile(v)) / 6.0;
 
         self.samples[self.head] = .{ .dx = dx, .dy = dy, .time_us = now_us };
         self.head = (self.head + 1) % history_len;
@@ -350,7 +376,7 @@ pub const Device = struct {
     prev_active_fingers: u8 = 0,
     scrolling_v: bool = false,
     scrolling_h: bool = false,
-    last_motion_us: i64 = 0,
+    touch_accel: PointerAccel = .{ .kind = .touchpad },
     /// Button code actually emitted when a clickpad's BTN_LEFT is held.
     clickpad_button: ?u16 = null,
 
@@ -449,6 +475,7 @@ pub const Device = struct {
         self.st_fingers = 0;
         self.st_have_prev = false;
         self.prev_active_fingers = 0;
+        self.touch_accel.reset();
         self.endScroll(time, handler, user_data);
     }
 
@@ -481,17 +508,6 @@ pub const Device = struct {
         // Assume ~100mm touchpad width if firmware omits resolution.
         if (span > 0) return @as(f64, @floatFromInt(span)) / 100.0;
         return 40.0;
-    }
-
-    /// Adaptive pointer acceleration curve: maps raw mm/s speed to a smooth gain.
-    fn accelGain(dx_mm: f64, dy_mm: f64, dt_us: i64) f64 {
-        const dist = std.math.hypot(dx_mm, dy_mm);
-        if (dist <= 0) return 1.0;
-        const dt_s = std.math.clamp(@as(f64, @floatFromInt(dt_us)) / 1_000_000.0, 0.004, 0.1);
-        const speed = dist / dt_s; // mm/s
-        // Gentle ramp from ~0.9x at slow precision speeds up to ~2.6x at fast flicks.
-        const t = std.math.clamp((speed - 15.0) / 180.0, 0.0, 1.0);
-        return 0.9 + 1.7 * t;
     }
 
     /// Feeds one raw evdev InputEvent into the device state machine.
@@ -688,6 +704,7 @@ pub const Device = struct {
         const transition = active != self.prev_active_fingers;
         defer self.prev_active_fingers = active;
 
+        if (active != 1 or transition) self.touch_accel.reset();
         if (active != 2) self.endScroll(time, handler, user_data);
 
         if (self.is_mt) {
@@ -727,15 +744,12 @@ pub const Device = struct {
     }
 
     fn emitTouchDelta(self: *Device, active: u8, dx_mm: f64, dy_mm: f64, time: u32, now_us: i64, handler: EventHandler, user_data: ?*anyopaque) void {
-        const dt_us = if (self.last_motion_us > 0 and now_us > self.last_motion_us) now_us - self.last_motion_us else 10_000;
-        self.last_motion_us = now_us;
         if (active == 1) {
-            // Convert mm to logical pixels (~10 px/mm baseline) with adaptive acceleration.
-            const scale = 10.0 * accelGain(dx_mm, dy_mm, dt_us);
-            const dx = dx_mm * scale;
-            const dy = dy_mm * scale;
-            if (@abs(dx) > 0.01 or @abs(dy) > 0.01) {
-                handler(user_data, .{ .motion = .{ .time = time, .dx = dx, .dy = dy } });
+            if (dx_mm == 0 and dy_mm == 0) return;
+            // Normalize mm to libinput's 1000 DPI units and apply touchpad acceleration.
+            const accel = self.touch_accel.apply(dx_mm * PointerAccel.dpi_per_mm, dy_mm * PointerAccel.dpi_per_mm, now_us);
+            if (@abs(accel[0]) > 0.01 or @abs(accel[1]) > 0.01) {
+                handler(user_data, .{ .motion = .{ .time = time, .dx = accel[0], .dy = accel[1] } });
             }
         } else if (active == 2) {
             // Natural scrolling: fingers moving up (-dy) scroll content down (+axis).
@@ -1098,4 +1112,36 @@ test "multitouch touchpad emits single-finger motion, two-finger natural scroll 
     dev.processEvent(.{ .sec = 1, .usec = 40_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
     try std.testing.expectEqual(@as(usize, 5), rec.count);
     try std.testing.expect(rec.events[4].scroll.stop);
+}
+
+test "touchpad pointer acceleration matches libinput linear curve" {
+    const mm_to_units_ms = 1.0 / 25.4;
+    // Profile checkpoints (with TP_MAGIC_SLOWDOWN = 0.2968):
+    // 0 mm/s -> 0.3x, 7..40 mm/s -> 1.0x plateau, fast flick -> 3.0x cap.
+    try std.testing.expectApproxEqAbs(@as(f64, 0.3 * 0.2968), PointerAccel.touchpadProfile(0.0), 0.001);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.2968), PointerAccel.touchpadProfile(7.0 * mm_to_units_ms), 0.001);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.2968), PointerAccel.touchpadProfile(40.0 * mm_to_units_ms), 0.001);
+    try std.testing.expectApproxEqAbs(@as(f64, 3.0 * 0.2968), PointerAccel.touchpadProfile(300.0 * mm_to_units_ms), 0.001);
+
+    var accel: PointerAccel = .{ .kind = .touchpad };
+    // Very slow micro-movement (0.04mm every 20ms = 2 mm/s -> decelerated < 0.6x plateau).
+    const slow_u = 0.04 * PointerAccel.dpi_per_mm;
+    _ = accel.apply(slow_u, 0, 1_000_000);
+    const slow = accel.apply(slow_u, 0, 1_020_000);
+    const plateau_slow = slow_u * 0.2968;
+    try std.testing.expect(slow[0] > 0.3 * plateau_slow and slow[0] < 0.7 * plateau_slow);
+
+    // Steady plateau speed (0.2mm every 10ms = 20 mm/s -> 1.0x * TP_MAGIC_SLOWDOWN).
+    accel.reset();
+    const mid_u = 0.2 * PointerAccel.dpi_per_mm;
+    _ = accel.apply(mid_u, 0, 2_000_000);
+    const mid = accel.apply(mid_u, 0, 2_010_000);
+    try std.testing.expectApproxEqAbs(mid_u * 0.2968, mid[0], 0.05);
+
+    // Fast flick (3mm every 10ms = 300 mm/s -> 3.0x * TP_MAGIC_SLOWDOWN).
+    accel.reset();
+    const fast_u = 3.0 * PointerAccel.dpi_per_mm;
+    _ = accel.apply(fast_u, 0, 3_000_000);
+    const fast = accel.apply(fast_u, 0, 3_010_000);
+    try std.testing.expectApproxEqAbs(fast_u * 3.0 * 0.2968, fast[0], 0.1);
 }
