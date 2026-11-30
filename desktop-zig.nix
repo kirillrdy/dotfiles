@@ -1,8 +1,6 @@
 { pkgs }:
 let
-  glLibraries = import ./desktop-gl-libs.nix { inherit pkgs; };
   audioLibraries = import ./desktop-audio-libs.nix { inherit pkgs; };
-  pamLibraries = import ./desktop-pam-libs.nix { inherit pkgs; };
   inputLibraries = import ./desktop-input-libs.nix { inherit pkgs; };
   textLibraries = import ./desktop-text-libs.nix { inherit pkgs; };
   codexIcon = pkgs.fetchurl {
@@ -94,9 +92,9 @@ pkgs.stdenv.mkDerivation {
     # Kernel DRM headers, the reference for desktop-drm.zig and the GL tests.
     pkgs.libdrm
     # The native compositor composites with GLES through EGL on GBM buffers.
-    glLibraries
+    pkgs.libglvnd
     pkgs.libgbm
-    pamLibraries
+    pkgs.linux-pam
     # Audio and screen video use PipeWire's native protocol. Its headers are
     # test references, and an independent libpipewire consumer is a fixture.
     audioLibraries.pipewire
