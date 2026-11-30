@@ -18,6 +18,10 @@ pub const InputEvent = extern struct {
         const ms: i64 = @as(i64, self.sec) * 1000 + @divTrunc(@as(i64, self.usec), 1000);
         return @truncate(@as(u64, @bitCast(ms)));
     }
+
+    pub fn timeUs(self: InputEvent) i64 {
+        return @as(i64, self.sec) * 1_000_000 + @as(i64, self.usec);
+    }
 };
 
 pub const AbsInfo = extern struct {
@@ -48,9 +52,39 @@ pub const REL_HWHEEL_HI_RES: u16 = 0x0c;
 pub const ABS_X: u16 = 0x00;
 pub const ABS_Y: u16 = 0x01;
 pub const ABS_MT_SLOT: u16 = 0x2f;
+pub const ABS_MT_TOUCH_MAJOR: u16 = 0x30;
 pub const ABS_MT_POSITION_X: u16 = 0x35;
 pub const ABS_MT_POSITION_Y: u16 = 0x36;
+pub const ABS_MT_TOOL_TYPE: u16 = 0x37;
 pub const ABS_MT_TRACKING_ID: u16 = 0x39;
+pub const ABS_MT_PRESSURE: u16 = 0x3a;
+
+pub const MT_TOOL_FINGER: i32 = 0;
+pub const MT_TOOL_PALM: i32 = 2;
+
+pub const KEY_LEFTCTRL: u16 = 29;
+pub const KEY_LEFTSHIFT: u16 = 42;
+pub const KEY_RIGHTSHIFT: u16 = 54;
+pub const KEY_LEFTALT: u16 = 56;
+pub const KEY_CAPSLOCK: u16 = 58;
+pub const KEY_NUMLOCK: u16 = 69;
+pub const KEY_SCROLLLOCK: u16 = 70;
+pub const KEY_RIGHTCTRL: u16 = 97;
+pub const KEY_SYSRQ: u16 = 99;
+pub const KEY_RIGHTALT: u16 = 100;
+pub const KEY_MUTE: u16 = 113;
+pub const KEY_VOLUMEDOWN: u16 = 114;
+pub const KEY_VOLUMEUP: u16 = 115;
+pub const KEY_POWER: u16 = 116;
+pub const KEY_PAUSE: u16 = 119;
+pub const KEY_LEFTMETA: u16 = 125;
+pub const KEY_RIGHTMETA: u16 = 126;
+pub const KEY_COMPOSE: u16 = 127;
+pub const KEY_SLEEP: u16 = 142;
+pub const KEY_WAKEUP: u16 = 143;
+pub const KEY_BRIGHTNESSDOWN: u16 = 224;
+pub const KEY_BRIGHTNESSUP: u16 = 225;
+pub const KEY_FN: u16 = 0x1d0;
 
 pub const BTN_MOUSE: u16 = 0x110;
 pub const BTN_LEFT: u16 = 0x110;
@@ -71,6 +105,7 @@ pub const INPUT_PROP_MAX: usize = 0x1f;
 pub const INPUT_PROP_POINTER: u16 = 0x00;
 pub const INPUT_PROP_DIRECT: u16 = 0x01;
 pub const INPUT_PROP_BUTTONPAD: u16 = 0x02;
+pub const INPUT_PROP_POINTING_STICK: u16 = 0x05;
 
 pub const LED_NUML: u16 = 0x00;
 pub const LED_CAPSL: u16 = 0x01;
@@ -321,6 +356,106 @@ pub const PointerAccel = struct {
     }
 };
 
+pub const PalmState = enum {
+    none,
+    edge,
+    typing,
+    trackpoint,
+    tool_palm,
+    pressure,
+    size,
+};
+
+/// Libinput-style disable-while-typing (DWT) tracker across keyboard events.
+pub const KeyboardDwt = struct {
+    pub const timeout_short_us: i64 = 200_000;
+    pub const timeout_long_us: i64 = 500_000;
+
+    mod_mask: u8 = 0,
+    typing_keys: [4]u64 = @splat(0),
+    active_until_us: i64 = 0,
+    in_typing_burst: bool = false,
+
+    fn nonShiftModBit(code: u16) ?u8 {
+        return switch (code) {
+            KEY_LEFTCTRL => 1 << 0,
+            KEY_RIGHTCTRL => 1 << 1,
+            KEY_LEFTALT => 1 << 2,
+            KEY_RIGHTALT => 1 << 3,
+            KEY_LEFTMETA => 1 << 4,
+            KEY_RIGHTMETA => 1 << 5,
+            else => null,
+        };
+    }
+
+    fn shouldIgnoreKey(code: u16) bool {
+        if (code == 0 or code >= 256) return true;
+        return switch (code) {
+            KEY_LEFTSHIFT,
+            KEY_RIGHTSHIFT,
+            KEY_CAPSLOCK,
+            KEY_NUMLOCK,
+            KEY_SCROLLLOCK,
+            KEY_SYSRQ,
+            KEY_PAUSE,
+            KEY_POWER,
+            KEY_COMPOSE,
+            KEY_SLEEP,
+            KEY_WAKEUP,
+            KEY_MUTE,
+            KEY_VOLUMEDOWN,
+            KEY_VOLUMEUP,
+            KEY_BRIGHTNESSDOWN,
+            KEY_BRIGHTNESSUP,
+            KEY_FN,
+            => true,
+            else => false,
+        };
+    }
+
+    pub fn keysDown(self: *const KeyboardDwt) bool {
+        for (self.typing_keys) |word| if (word != 0) return true;
+        return false;
+    }
+
+    fn keyCount(self: *const KeyboardDwt) u32 {
+        var total: u32 = 0;
+        for (self.typing_keys) |word| total += @popCount(word);
+        return total;
+    }
+
+    /// Processes a keyboard EV_KEY event. Returns true if touchpad DWT state should be updated.
+    pub fn processKey(self: *KeyboardDwt, code: u16, value: i32, now_us: i64) bool {
+        if (value != 0 and value != 1) return false;
+        const pressed = value == 1;
+
+        if (nonShiftModBit(code)) |bit| {
+            if (pressed) self.mod_mask |= bit else self.mod_mask &= ~bit;
+            return false;
+        }
+        if (shouldIgnoreKey(code)) return false;
+
+        const word_idx = code >> 6;
+        const bit_mask: u64 = @as(u64, 1) << @intCast(code & 63);
+
+        if (pressed) {
+            // Non-Shift modifier combos (Ctrl+C, Alt+drag, Super+drag) do not trigger DWT.
+            if (self.mod_mask != 0) return false;
+            self.typing_keys[word_idx] |= bit_mask;
+            self.in_typing_burst = (now_us < self.active_until_us) or (self.keyCount() > 1);
+            const timeout = if (self.in_typing_burst) timeout_long_us else timeout_short_us;
+            self.active_until_us = @max(self.active_until_us, now_us + timeout);
+            return true;
+        } else {
+            if ((self.typing_keys[word_idx] & bit_mask) == 0) return false;
+            self.typing_keys[word_idx] &= ~bit_mask;
+            const timeout = if (self.in_typing_burst) timeout_long_us else timeout_short_us;
+            self.active_until_us = @max(self.active_until_us, now_us + timeout);
+            return true;
+        }
+    }
+};
+
 const TouchSlot = struct {
     tracking_id: i32 = -1,
     x: i32 = 0,
@@ -329,9 +464,18 @@ const TouchSlot = struct {
     prev_y: i32 = 0,
     have_pos: bool = false,
     have_prev: bool = false,
+    is_new: bool = false,
+    palm: PalmState = .none,
+    palm_time_us: i64 = 0,
+    tool_type: i32 = MT_TOOL_FINGER,
+    pressure: i32 = 0,
+    touch_major: i32 = 0,
 };
 
 pub const Device = struct {
+    pub const palm_edge_timeout_us: i64 = 200_000;
+    pub const trackpoint_activity_timeout_us: i64 = 300_000;
+
     fd: linux.fd_t,
     path_buf: [64]u8 = @splat(0),
     path_len: usize = 0,
@@ -339,15 +483,20 @@ pub const Device = struct {
     is_keyboard: bool = false,
     has_leds: bool = false,
     is_relative: bool = false,
+    is_pointing_stick: bool = false,
     has_hi_res_wheel: bool = false,
     has_hi_res_hwheel: bool = false,
     is_absolute: bool = false,
     is_touchpad: bool = false,
     is_mt: bool = false,
     is_buttonpad: bool = false,
+    has_mt_pressure: bool = false,
+    has_mt_touch_major: bool = false,
 
     abs_x: AbsInfo = .{},
     abs_y: AbsInfo = .{},
+    abs_pressure: AbsInfo = .{},
+    abs_touch_major: AbsInfo = .{},
 
     // Pending relative deltas within one SYN_REPORT frame.
     rel_dx: i32 = 0,
@@ -367,6 +516,9 @@ pub const Device = struct {
     slots: [max_slots]TouchSlot = @splat(.{}),
     current_slot: usize = 0,
     st_touch: bool = false,
+    st_is_new: bool = false,
+    st_palm: PalmState = .none,
+    st_palm_time_us: i64 = 0,
     st_fingers: u8 = 0,
     st_x: i32 = 0,
     st_y: i32 = 0,
@@ -377,6 +529,9 @@ pub const Device = struct {
     scrolling_v: bool = false,
     scrolling_h: bool = false,
     touch_accel: PointerAccel = .{ .kind = .touchpad },
+    dwt_until_us: i64 = 0,
+    dwt_keys_down: bool = false,
+    dwtp_until_us: i64 = 0,
     /// Button code actually emitted when a clickpad's BTN_LEFT is held.
     clickpad_button: ?u16 = null,
 
@@ -410,6 +565,7 @@ pub const Device = struct {
 
         dev.has_leds = bitSet(&ev_bits, EV_LED);
         dev.is_buttonpad = bitSet(&prop_bits, INPUT_PROP_BUTTONPAD);
+        dev.is_pointing_stick = bitSet(&prop_bits, INPUT_PROP_POINTING_STICK);
 
         // Keyboards advertise standard key codes (KEY_ESC..KEY_MICMUTE, 1..255).
         if (bitSet(&ev_bits, EV_KEY)) {
@@ -438,6 +594,14 @@ pub const Device = struct {
             if (dev.is_mt) {
                 _ = linux.ioctl(fd, eviocgabs(ABS_MT_POSITION_X), @intFromPtr(&dev.abs_x));
                 _ = linux.ioctl(fd, eviocgabs(ABS_MT_POSITION_Y), @intFromPtr(&dev.abs_y));
+                if (bitSet(&abs_bits, ABS_MT_PRESSURE)) {
+                    dev.has_mt_pressure = true;
+                    _ = linux.ioctl(fd, eviocgabs(ABS_MT_PRESSURE), @intFromPtr(&dev.abs_pressure));
+                }
+                if (bitSet(&abs_bits, ABS_MT_TOUCH_MAJOR)) {
+                    dev.has_mt_touch_major = true;
+                    _ = linux.ioctl(fd, eviocgabs(ABS_MT_TOUCH_MAJOR), @intFromPtr(&dev.abs_touch_major));
+                }
             } else {
                 _ = linux.ioctl(fd, eviocgabs(ABS_X), @intFromPtr(&dev.abs_x));
                 _ = linux.ioctl(fd, eviocgabs(ABS_Y), @intFromPtr(&dev.abs_y));
@@ -472,6 +636,9 @@ pub const Device = struct {
     fn resetTouch(self: *Device, time: u32, handler: EventHandler, user_data: ?*anyopaque) void {
         self.slots = @splat(.{});
         self.st_touch = false;
+        self.st_is_new = false;
+        self.st_palm = .none;
+        self.st_palm_time_us = 0;
         self.st_fingers = 0;
         self.st_have_prev = false;
         self.prev_active_fingers = 0;
@@ -490,15 +657,145 @@ pub const Device = struct {
         }
     }
 
+    fn palmEdgeBounds(self: *const Device) ?struct { left: i32, right: i32 } {
+        const span = self.abs_x.maximum - self.abs_x.minimum;
+        if (span <= 0) return null;
+        const res_x = resolution(self.abs_x);
+        const width_mm = @as(f64, @floatFromInt(span)) / res_x;
+        // Libinput only enables edge palm zones on touchpads >= 70mm wide.
+        if (width_mm < 70.0) return null;
+        const edge_mm = @min(width_mm * 0.05, 8.0);
+        const edge_units: i32 = @intFromFloat(@round(edge_mm * res_x));
+        return .{
+            .left = self.abs_x.minimum + edge_units,
+            .right = self.abs_x.maximum - edge_units,
+        };
+    }
+
+    fn inPalmEdge(self: *const Device, x: i32) bool {
+        const bounds = self.palmEdgeBounds() orelse return false;
+        return x < bounds.left or x > bounds.right;
+    }
+
+    fn isPalmPressure(self: *const Device, pressure: i32) bool {
+        if (!self.has_mt_pressure) return false;
+        const span = self.abs_pressure.maximum - self.abs_pressure.minimum;
+        if (span < 100) return false;
+        const threshold = self.abs_pressure.minimum + @divTrunc(span * 130, 255);
+        return pressure >= threshold;
+    }
+
+    fn isPalmSize(self: *const Device, major: i32) bool {
+        if (!self.has_mt_touch_major or self.abs_touch_major.resolution <= 0) return false;
+        return major >= self.abs_touch_major.resolution * 22;
+    }
+
+    fn isDwtActive(self: *const Device, now_us: i64) bool {
+        return self.dwt_keys_down or now_us < self.dwt_until_us;
+    }
+
+    fn isDwtpActive(self: *const Device, now_us: i64) bool {
+        return now_us < self.dwtp_until_us;
+    }
+
+    fn markActiveTouchesPalm(self: *Device, reason: PalmState, time: u32, handler: EventHandler, user_data: ?*anyopaque) void {
+        var marked = false;
+        if (self.is_mt) {
+            for (&self.slots) |*slot| {
+                if (slot.tracking_id >= 0 and slot.palm == .none) {
+                    slot.palm = reason;
+                    marked = true;
+                }
+            }
+        } else if (self.st_touch and self.st_palm == .none) {
+            self.st_palm = reason;
+            marked = true;
+        }
+        if (marked) {
+            self.touch_accel.reset();
+            self.endScroll(time, handler, user_data);
+        }
+    }
+
+    /// Notifies a touchpad of typing activity for libinput-style disable-while-typing.
+    pub fn onKeyboardActivity(self: *Device, dwt_until_us: i64, keys_down: bool, time: u32, handler: EventHandler, user_data: ?*anyopaque) void {
+        if (!self.is_touchpad) return;
+        self.dwt_until_us = @max(self.dwt_until_us, dwt_until_us);
+        self.dwt_keys_down = keys_down;
+        if (self.clickpad_button == null) {
+            self.markActiveTouchesPalm(.typing, time, handler, user_data);
+        }
+    }
+
+    /// Notifies a touchpad of pointing-stick (TrackPoint) activity.
+    pub fn onTrackpointActivity(self: *Device, now_us: i64, time: u32, handler: EventHandler, user_data: ?*anyopaque) void {
+        if (!self.is_touchpad) return;
+        self.dwtp_until_us = @max(self.dwtp_until_us, now_us + trackpoint_activity_timeout_us);
+        if (self.clickpad_button == null) {
+            self.markActiveTouchesPalm(.trackpoint, time, handler, user_data);
+        }
+    }
+
+    fn updatePalmState(self: *Device, now_us: i64) void {
+        if (self.is_mt) {
+            for (&self.slots) |*slot| {
+                if (slot.tracking_id < 0 or !slot.have_pos) continue;
+                if (slot.is_new) {
+                    slot.is_new = false;
+                    slot.palm_time_us = now_us;
+                    if (self.isDwtActive(now_us)) {
+                        slot.palm = .typing;
+                    } else if (self.isDwtpActive(now_us)) {
+                        slot.palm = .trackpoint;
+                    } else if (self.inPalmEdge(slot.x)) {
+                        slot.palm = .edge;
+                    }
+                }
+                if (slot.tool_type == MT_TOOL_PALM) {
+                    slot.palm = .tool_palm;
+                } else if (self.isPalmPressure(slot.pressure)) {
+                    slot.palm = .pressure;
+                } else if (self.isPalmSize(slot.touch_major)) {
+                    slot.palm = .size;
+                }
+                if (slot.palm == .edge and !self.inPalmEdge(slot.x)) {
+                    // Intentional swipe starting near the edge un-palms if it leaves within 200ms.
+                    if (now_us >= slot.palm_time_us and (now_us - slot.palm_time_us) < palm_edge_timeout_us) {
+                        slot.palm = .none;
+                        slot.have_prev = false;
+                    }
+                }
+            }
+        } else if (self.st_touch) {
+            if (self.st_is_new) {
+                self.st_is_new = false;
+                self.st_palm_time_us = now_us;
+                if (self.isDwtActive(now_us)) {
+                    self.st_palm = .typing;
+                } else if (self.isDwtpActive(now_us)) {
+                    self.st_palm = .trackpoint;
+                } else if (self.inPalmEdge(self.st_x)) {
+                    self.st_palm = .edge;
+                }
+            }
+            if (self.st_palm == .edge and !self.inPalmEdge(self.st_x)) {
+                if (now_us >= self.st_palm_time_us and (now_us - self.st_palm_time_us) < palm_edge_timeout_us) {
+                    self.st_palm = .none;
+                    self.st_have_prev = false;
+                }
+            }
+        }
+    }
+
     fn activeFingerCount(self: *const Device) u8 {
         if (self.is_mt) {
             var count: u8 = 0;
-            for (self.slots) |slot| if (slot.tracking_id >= 0) {
+            for (self.slots) |slot| if (slot.tracking_id >= 0 and slot.palm == .none) {
                 count += 1;
             };
             return count;
         }
-        if (!self.st_touch) return 0;
+        if (!self.st_touch or self.st_palm != .none) return 0;
         return if (self.st_fingers > 0) self.st_fingers else 1;
     }
 
@@ -520,8 +817,15 @@ pub const Device = struct {
                 const pressed = ev.value == 1;
                 if (self.is_touchpad) {
                     if (ev.code == BTN_TOUCH) {
+                        if (pressed and !self.st_touch) {
+                            self.st_is_new = true;
+                            self.st_palm = .none;
+                        } else if (!pressed) {
+                            self.st_is_new = false;
+                            self.st_palm = .none;
+                            self.st_have_prev = false;
+                        }
                         self.st_touch = pressed;
-                        if (!pressed) self.st_have_prev = false;
                         return;
                     }
                     if (ev.code == BTN_TOOL_FINGER) {
@@ -538,6 +842,7 @@ pub const Device = struct {
                     }
                     if (ev.code == BTN_LEFT and self.is_buttonpad) {
                         if (pressed) {
+                            self.updatePalmState(ev.timeUs());
                             const fingers = self.activeFingerCount();
                             const mapped: u16 = if (fingers >= 3) BTN_MIDDLE else if (fingers == 2) BTN_RIGHT else BTN_LEFT;
                             self.clickpad_button = mapped;
@@ -579,10 +884,14 @@ pub const Device = struct {
                                 var slot = &self.slots[self.current_slot];
                                 slot.tracking_id = ev.value;
                                 if (ev.value < 0) {
-                                    slot.have_pos = false;
-                                    slot.have_prev = false;
+                                    slot.* = .{};
                                 } else {
                                     slot.have_prev = false;
+                                    slot.is_new = true;
+                                    slot.palm = .none;
+                                    slot.tool_type = MT_TOOL_FINGER;
+                                    slot.pressure = 0;
+                                    slot.touch_major = 0;
                                 }
                             },
                             ABS_MT_POSITION_X => {
@@ -594,6 +903,17 @@ pub const Device = struct {
                                 var slot = &self.slots[self.current_slot];
                                 slot.y = ev.value;
                                 slot.have_pos = true;
+                            },
+                            ABS_MT_TOOL_TYPE => {
+                                var slot = &self.slots[self.current_slot];
+                                slot.tool_type = ev.value;
+                                if (ev.value == MT_TOOL_PALM) slot.palm = .tool_palm;
+                            },
+                            ABS_MT_PRESSURE => {
+                                self.slots[self.current_slot].pressure = ev.value;
+                            },
+                            ABS_MT_TOUCH_MAJOR => {
+                                self.slots[self.current_slot].touch_major = ev.value;
                             },
                             else => {},
                         }
@@ -640,7 +960,7 @@ pub const Device = struct {
 
     fn flushFrame(self: *Device, syn: InputEvent, handler: EventHandler, user_data: ?*anyopaque) void {
         const time = syn.timeMs();
-        const now_us: i64 = @as(i64, syn.sec) * 1_000_000 + @as(i64, syn.usec);
+        const now_us = syn.timeUs();
 
         // Relative mouse motion & wheel scroll.
         if (self.rel_dx != 0 or self.rel_dy != 0) {
@@ -698,6 +1018,8 @@ pub const Device = struct {
     }
 
     fn flushTouchpad(self: *Device, time: u32, now_us: i64, handler: EventHandler, user_data: ?*anyopaque) void {
+        self.updatePalmState(now_us);
+
         const res_x = resolution(self.abs_x);
         const res_y = resolution(self.abs_y);
         const active = self.activeFingerCount();
@@ -712,7 +1034,7 @@ pub const Device = struct {
             var sum_dy: f64 = 0;
             var moved_fingers: u8 = 0;
             for (&self.slots) |*slot| {
-                if (slot.tracking_id < 0 or !slot.have_pos) continue;
+                if (slot.tracking_id < 0 or !slot.have_pos or slot.palm != .none) continue;
                 if (slot.have_prev and !transition) {
                     sum_dx += @as(f64, @floatFromInt(slot.x - slot.prev_x)) / res_x;
                     sum_dy += @as(f64, @floatFromInt(slot.y - slot.prev_y)) / res_y;
@@ -727,7 +1049,7 @@ pub const Device = struct {
             const avg_dy = sum_dy / @as(f64, @floatFromInt(moved_fingers));
             self.emitTouchDelta(active, avg_dx, avg_dy, time, now_us, handler, user_data);
         } else {
-            if (!self.st_touch) {
+            if (!self.st_touch or self.st_palm != .none) {
                 self.st_have_prev = false;
                 return;
             }
@@ -780,6 +1102,7 @@ pub const Context = struct {
     devices: std.ArrayList(*Device) = .empty,
     leds: u32 = 0,
     suspended: bool = false,
+    dwt: KeyboardDwt = .{},
 
     pub fn create(a: std.mem.Allocator, io: std.Io, interface: Interface, user_data: ?*anyopaque) !*Context {
         const ep = linux.epoll_create1(linux.EPOLL.CLOEXEC);
@@ -820,6 +1143,7 @@ pub const Context = struct {
     pub fn suspendDevices(self: *Context) void {
         if (self.suspended) return;
         self.suspended = true;
+        self.dwt = .{};
         self.closeAllDevices();
     }
 
@@ -892,9 +1216,38 @@ pub const Context = struct {
 
     fn removeDeviceAt(self: *Context, index: usize) void {
         const dev = self.devices.swapRemove(index);
+        if (dev.is_keyboard) {
+            self.dwt = .{};
+            for (self.devices.items) |other| {
+                if (other.is_touchpad) other.dwt_keys_down = false;
+            }
+        }
         _ = linux.epoll_ctl(self.epoll_fd, linux.EPOLL.CTL_DEL, dev.fd, null);
         self.interface.close_restricted(dev.fd, self.user_data);
         self.allocator.destroy(dev);
+    }
+
+    fn notifyPalmArbitration(self: *Context, dev: *const Device, ev: InputEvent, handler: EventHandler, user_data: ?*anyopaque) void {
+        if (dev.is_keyboard and ev.type == EV_KEY) {
+            if (self.dwt.processKey(ev.code, ev.value, ev.timeUs())) {
+                const keys_down = self.dwt.keysDown();
+                const time = ev.timeMs();
+                for (self.devices.items) |other| {
+                    if (other.is_touchpad) other.onKeyboardActivity(self.dwt.active_until_us, keys_down, time, handler, user_data);
+                }
+            }
+        }
+        if (dev.is_pointing_stick) {
+            const rel_move = ev.type == EV_REL and (ev.code == REL_X or ev.code == REL_Y) and ev.value != 0;
+            const btn_event = ev.type == EV_KEY and ev.code >= BTN_MOUSE and ev.code <= BTN_TASK and (ev.value == 0 or ev.value == 1);
+            if (rel_move or btn_event) {
+                const now_us = ev.timeUs();
+                const time = ev.timeMs();
+                for (self.devices.items) |other| {
+                    if (other.is_touchpad) other.onTrackpointActivity(now_us, time, handler, user_data);
+                }
+            }
+        }
     }
 
     fn drainUevents(self: *Context) void {
@@ -940,7 +1293,10 @@ pub const Context = struct {
                             break;
                         }
                         const events = @divTrunc(@as(usize, @intCast(got)), @sizeOf(InputEvent));
-                        for (batch[0..events]) |ev| dev.processEvent(ev, handler, user_data);
+                        for (batch[0..events]) |ev| {
+                            dev.processEvent(ev, handler, user_data);
+                            self.notifyPalmArbitration(dev, ev, handler, user_data);
+                        }
                     },
                     .AGAIN => break,
                     .INTR => continue,
@@ -1144,4 +1500,184 @@ test "touchpad pointer acceleration matches libinput linear curve" {
     _ = accel.apply(fast_u, 0, 3_000_000);
     const fast = accel.apply(fast_u, 0, 3_010_000);
     try std.testing.expectApproxEqAbs(fast_u * 3.0 * 0.2968, fast[0], 0.1);
+}
+
+fn testTouchpad() Device {
+    return .{
+        .fd = -1,
+        .is_touchpad = true,
+        .is_mt = true,
+        .is_buttonpad = true,
+        .abs_x = .{ .minimum = 0, .maximum = 4000, .resolution = 40 }, // 100mm wide, 5mm (200u) edge zones
+        .abs_y = .{ .minimum = 0, .maximum = 3000, .resolution = 40 },
+    };
+}
+
+fn sendMtTouch(dev: *Device, rec: *Recorder, sec: isize, usec: isize, slot: i32, id: i32, x: i32, y: i32) void {
+    dev.processEvent(.{ .sec = sec, .usec = usec, .type = EV_ABS, .code = ABS_MT_SLOT, .value = slot }, Recorder.handle, rec);
+    dev.processEvent(.{ .sec = sec, .usec = usec, .type = EV_ABS, .code = ABS_MT_TRACKING_ID, .value = id }, Recorder.handle, rec);
+    if (id >= 0) {
+        dev.processEvent(.{ .sec = sec, .usec = usec, .type = EV_ABS, .code = ABS_MT_POSITION_X, .value = x }, Recorder.handle, rec);
+        dev.processEvent(.{ .sec = sec, .usec = usec, .type = EV_ABS, .code = ABS_MT_POSITION_Y, .value = y }, Recorder.handle, rec);
+    }
+}
+
+test "palm rejection ignores MT_TOOL_PALM and excludes it from multi-finger count" {
+    var dev = testTouchpad();
+    var rec: Recorder = .{};
+
+    // Slot 0: hardware palm in the center of the touchpad.
+    sendMtTouch(&dev, &rec, 1, 0, 0, 1, 2000, 1500);
+    dev.processEvent(.{ .sec = 1, .usec = 0, .type = EV_ABS, .code = ABS_MT_TOOL_TYPE, .value = MT_TOOL_PALM }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 1, .usec = 0, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+
+    // Moving the palm produces no motion.
+    dev.processEvent(.{ .sec = 1, .usec = 10_000, .type = EV_ABS, .code = ABS_MT_POSITION_X, .value = 2080 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 1, .usec = 10_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+    try std.testing.expectEqual(@as(usize, 0), rec.count);
+
+    // Slot 1: real finger touches down while palm is still resting.
+    sendMtTouch(&dev, &rec, 1, 20_000, 1, 2, 1000, 1000);
+    dev.processEvent(.{ .sec = 1, .usec = 20_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+
+    // Moving slot 1 emits single-finger pointer motion (not two-finger scroll).
+    dev.processEvent(.{ .sec = 1, .usec = 30_000, .type = EV_ABS, .code = ABS_MT_SLOT, .value = 1 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 1, .usec = 30_000, .type = EV_ABS, .code = ABS_MT_POSITION_X, .value = 1080 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 1, .usec = 30_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+    try std.testing.expectEqual(@as(usize, 1), rec.count);
+    try std.testing.expect(rec.events[0] == .motion);
+    try std.testing.expect(rec.events[0].motion.dx > 0);
+
+    // Clickpad press with 1 finger + 1 palm emits BTN_LEFT (not BTN_RIGHT).
+    dev.processEvent(.{ .sec = 1, .usec = 35_000, .type = EV_KEY, .code = BTN_LEFT, .value = 1 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 1, .usec = 36_000, .type = EV_KEY, .code = BTN_LEFT, .value = 0 }, Recorder.handle, &rec);
+    try std.testing.expectEqual(@as(usize, 3), rec.count);
+    try std.testing.expectEqual(@as(u32, BTN_LEFT), rec.events[1].button.button);
+}
+
+test "palm rejection edge zones ignore resting palms and allow fast edge escape" {
+    var dev = testTouchpad();
+    var rec: Recorder = .{};
+
+    // Touch starts in left edge zone (x=80 < 200) and stays >= 200ms -> remains palm even if it drifts out.
+    sendMtTouch(&dev, &rec, 1, 0, 0, 1, 80, 1500);
+    dev.processEvent(.{ .sec = 1, .usec = 0, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 1, .usec = 100_000, .type = EV_ABS, .code = ABS_MT_POSITION_X, .value = 120 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 1, .usec = 100_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 1, .usec = 250_000, .type = EV_ABS, .code = ABS_MT_POSITION_X, .value = 500 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 1, .usec = 250_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 1, .usec = 260_000, .type = EV_ABS, .code = ABS_MT_POSITION_X, .value = 580 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 1, .usec = 260_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+    try std.testing.expectEqual(@as(usize, 0), rec.count);
+    sendMtTouch(&dev, &rec, 1, 270_000, 0, -1, 0, 0);
+    dev.processEvent(.{ .sec = 1, .usec = 270_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+
+    // Touch starts in right edge zone (x=3920 > 3800) and moves out within 200ms -> un-palms and moves cursor.
+    sendMtTouch(&dev, &rec, 2, 0, 0, 2, 3920, 1500);
+    dev.processEvent(.{ .sec = 2, .usec = 0, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 2, .usec = 50_000, .type = EV_ABS, .code = ABS_MT_POSITION_X, .value = 3500 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 2, .usec = 50_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+    // Transition frame sets baseline without jump; next frame emits motion.
+    try std.testing.expectEqual(@as(usize, 0), rec.count);
+    dev.processEvent(.{ .sec = 2, .usec = 60_000, .type = EV_ABS, .code = ABS_MT_POSITION_X, .value = 3420 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 2, .usec = 60_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+    try std.testing.expectEqual(@as(usize, 1), rec.count);
+    try std.testing.expect(rec.events[0].motion.dx < 0);
+}
+
+test "palm rejection filters high pressure and oversized touch contacts" {
+    var dev = testTouchpad();
+    dev.has_mt_pressure = true;
+    dev.abs_pressure = .{ .minimum = 0, .maximum = 255 };
+    dev.has_mt_touch_major = true;
+    dev.abs_touch_major = .{ .minimum = 0, .maximum = 2000, .resolution = 40 };
+    var rec: Recorder = .{};
+
+    // High pressure (>= 130) marks touch as palm.
+    sendMtTouch(&dev, &rec, 1, 0, 0, 1, 1000, 1000);
+    dev.processEvent(.{ .sec = 1, .usec = 0, .type = EV_ABS, .code = ABS_MT_PRESSURE, .value = 150 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 1, .usec = 0, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 1, .usec = 10_000, .type = EV_ABS, .code = ABS_MT_POSITION_X, .value = 1100 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 1, .usec = 10_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+    try std.testing.expectEqual(@as(usize, 0), rec.count);
+    sendMtTouch(&dev, &rec, 1, 20_000, 0, -1, 0, 0);
+    dev.processEvent(.{ .sec = 1, .usec = 20_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+
+    // Oversized contact (>= 22mm = 880 units) marks touch as palm.
+    sendMtTouch(&dev, &rec, 2, 0, 0, 2, 1000, 1000);
+    dev.processEvent(.{ .sec = 2, .usec = 0, .type = EV_ABS, .code = ABS_MT_PRESSURE, .value = 40 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 2, .usec = 0, .type = EV_ABS, .code = ABS_MT_TOUCH_MAJOR, .value = 920 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 2, .usec = 0, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 2, .usec = 10_000, .type = EV_ABS, .code = ABS_MT_POSITION_X, .value = 1100 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 2, .usec = 10_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+    try std.testing.expectEqual(@as(usize, 0), rec.count);
+}
+
+test "disable-while-typing suppresses touchpad during typing and ignores modifier combos" {
+    var dwt: KeyboardDwt = .{};
+    var tp = testTouchpad();
+    var rec: Recorder = .{};
+
+    // Ctrl+C must NOT trigger DWT (allows Ctrl+scroll, Alt+drag, etc.).
+    try std.testing.expect(!dwt.processKey(KEY_LEFTCTRL, 1, 1_000_000));
+    try std.testing.expect(!dwt.processKey(46, 1, 1_010_000)); // KEY_C
+    try std.testing.expect(!dwt.processKey(46, 0, 1_020_000));
+    try std.testing.expect(!dwt.processKey(KEY_LEFTCTRL, 0, 1_030_000));
+
+    // Shift+A DOES trigger DWT (normal typing), with 200ms short timeout on single key.
+    try std.testing.expect(!dwt.processKey(KEY_LEFTSHIFT, 1, 2_000_000));
+    try std.testing.expect(dwt.processKey(30, 1, 2_010_000)); // KEY_A press
+    tp.onKeyboardActivity(dwt.active_until_us, dwt.keysDown(), 2010, Recorder.handle, &rec);
+    try std.testing.expect(dwt.processKey(30, 0, 2_050_000)); // KEY_A release -> until 2_250_000
+    tp.onKeyboardActivity(dwt.active_until_us, dwt.keysDown(), 2050, Recorder.handle, &rec);
+    try std.testing.expect(!dwt.processKey(KEY_LEFTSHIFT, 0, 2_060_000));
+    try std.testing.expectEqual(@as(i64, 2_250_000), dwt.active_until_us);
+
+    // Second key within timeout enters typing burst -> 500ms timeout.
+    try std.testing.expect(dwt.processKey(48, 1, 2_100_000)); // KEY_B press
+    tp.onKeyboardActivity(dwt.active_until_us, dwt.keysDown(), 2100, Recorder.handle, &rec);
+    try std.testing.expect(dwt.processKey(48, 0, 2_150_000)); // KEY_B release -> until 2_650_000
+    tp.onKeyboardActivity(dwt.active_until_us, dwt.keysDown(), 2150, Recorder.handle, &rec);
+    try std.testing.expectEqual(@as(i64, 2_650_000), dwt.active_until_us);
+
+    // Touch starting during DWT (at 2.3s) stays ignored even after DWT expires (at 2.8s) until lifted.
+    sendMtTouch(&tp, &rec, 2, 300_000, 0, 1, 1500, 1500);
+    tp.processEvent(.{ .sec = 2, .usec = 300_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+    tp.processEvent(.{ .sec = 2, .usec = 800_000, .type = EV_ABS, .code = ABS_MT_POSITION_X, .value = 1700 }, Recorder.handle, &rec);
+    tp.processEvent(.{ .sec = 2, .usec = 800_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+    try std.testing.expectEqual(@as(usize, 0), rec.count);
+    sendMtTouch(&tp, &rec, 2, 810_000, 0, -1, 0, 0);
+    tp.processEvent(.{ .sec = 2, .usec = 810_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+
+    // New touch after DWT expired (at 2.85s) works normally.
+    sendMtTouch(&tp, &rec, 2, 850_000, 0, 2, 1500, 1500);
+    tp.processEvent(.{ .sec = 2, .usec = 850_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+    tp.processEvent(.{ .sec = 2, .usec = 860_000, .type = EV_ABS, .code = ABS_MT_POSITION_X, .value = 1580 }, Recorder.handle, &rec);
+    tp.processEvent(.{ .sec = 2, .usec = 860_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+    try std.testing.expectEqual(@as(usize, 1), rec.count);
+    try std.testing.expect(rec.events[0].motion.dx > 0);
+}
+
+test "trackpoint activity disables touchpad for 300ms" {
+    var tp = testTouchpad();
+    var rec: Recorder = .{};
+
+    tp.onTrackpointActivity(1_000_000, 1000, Recorder.handle, &rec);
+
+    // Touch within 300ms is ignored.
+    sendMtTouch(&tp, &rec, 1, 100_000, 0, 1, 1500, 1500);
+    tp.processEvent(.{ .sec = 1, .usec = 100_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+    tp.processEvent(.{ .sec = 1, .usec = 120_000, .type = EV_ABS, .code = ABS_MT_POSITION_X, .value = 1600 }, Recorder.handle, &rec);
+    tp.processEvent(.{ .sec = 1, .usec = 120_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+    try std.testing.expectEqual(@as(usize, 0), rec.count);
+    sendMtTouch(&tp, &rec, 1, 130_000, 0, -1, 0, 0);
+    tp.processEvent(.{ .sec = 1, .usec = 130_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+
+    // Touch after 300ms works normally.
+    sendMtTouch(&tp, &rec, 1, 350_000, 0, 2, 1500, 1500);
+    tp.processEvent(.{ .sec = 1, .usec = 350_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+    tp.processEvent(.{ .sec = 1, .usec = 360_000, .type = EV_ABS, .code = ABS_MT_POSITION_X, .value = 1580 }, Recorder.handle, &rec);
+    tp.processEvent(.{ .sec = 1, .usec = 360_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
+    try std.testing.expectEqual(@as(usize, 1), rec.count);
+    try std.testing.expect(rec.events[0].motion.dx > 0);
 }
