@@ -6,13 +6,13 @@
 //! Shared-memory buffers are copied on commit and released at once, so clients
 //! may reuse them immediately.
 const std = @import("std");
+const process_env = @import("desktop-env");
 const linux = std.os.linux;
 const wire = @import("wayland-server-wire");
 const ws = @import("wayland-server");
 const raster = @import("desktop-raster.zig");
 const Xcursor = @import("desktop-xcursor.zig");
 const Gl = @import("desktop-gl.zig");
-const libc = @import("desktop-libc.zig");
 const keymap_text = @import("default-keymap").text;
 const xkb = @import("desktop-xkb.zig");
 
@@ -2291,7 +2291,7 @@ const Seat = struct {
     /// The system's layout: DESKTOP_KEYMAP or /etc/xdg/desktop-keymap.xkb,
     /// compiled from services.xserver.xkb when the system was built.
     fn configuredKeymap(self: *Seat) ?Keymap {
-        const path: []const u8 = if (std.c.getenv("DESKTOP_KEYMAP")) |value| std.mem.span(value) else "/etc/xdg/desktop-keymap.xkb";
+        const path: []const u8 = process_env.get("DESKTOP_KEYMAP") orelse "/etc/xdg/desktop-keymap.xkb";
         const text = std.Io.Dir.cwd().readFileAlloc(self.comp.io, path, self.comp.a, .limited(4 * 1024 * 1024)) catch return null;
         defer self.comp.a.free(text);
         const keymap = keymapFile(self.comp.a, text) orelse {
@@ -5462,7 +5462,7 @@ const Compositor = struct {
     /// Offers linux-drm-syncobj on NVIDIA, whose clients synchronise
     /// explicitly; DESKTOP_EXPLICIT_SYNC=1 or 0 overrides the choice.
     fn enableExplicitSync(self: *Compositor, renderer: *Gl.Renderer, card_fd: i32) void {
-        const wanted = if (std.c.getenv("DESKTOP_EXPLICIT_SYNC")) |value| std.mem.eql(u8, std.mem.span(value), "1") else std.mem.indexOf(u8, renderer.name(), "NVIDIA") != null;
+        const wanted = if (process_env.get("DESKTOP_EXPLICIT_SYNC")) |value| std.mem.eql(u8, value, "1") else std.mem.indexOf(u8, renderer.name(), "NVIDIA") != null;
         if (!wanted) return;
         if (renderer.dup_fence == null or !Syncobj.supported(card_fd)) {
             std.log.warn("compositor: explicit sync needs native fences and timeline syncobjs", .{});
@@ -5557,7 +5557,7 @@ const Compositor = struct {
     fn cursorImage(self: *Compositor, shape: u32, size: u32) ?*const Xcursor.Image {
         for (self.cursor_cache.items) |*entry| if (entry.shape == shape and entry.size == size) return if (entry.image) |*image| image else null;
         if (self.cursor_path_len == 0) self.cursor_path_len = Xcursor.searchPath(&self.cursor_path, @import("options").DATA_DIRS).len;
-        const theme = if (std.c.getenv("XCURSOR_THEME")) |value| std.mem.span(value) else "Adwaita";
+        const theme = process_env.get("XCURSOR_THEME") orelse "Adwaita";
         const path = self.cursor_path[0..self.cursor_path_len];
         var image = Xcursor.load(self.a, path, theme, cursor_names[shape], size);
         // Themes without the CSS name may still have the default cursor.
@@ -6285,7 +6285,7 @@ const Drm = struct {
         self.card.on_remove = unplugged;
         self.card.remove_context = self;
         // DESKTOP_CURSOR=software draws the cursor into frames, as without a cursor plane.
-        if (std.c.getenv("DESKTOP_CURSOR")) |value| if (std.mem.eql(u8, std.mem.span(value), "software")) {
+        if (process_env.get("DESKTOP_CURSOR")) |value| if (std.mem.eql(u8, value, "software")) {
             self.cursor_force_software = true;
             self.card.cursor_hardware = false;
         };
@@ -6323,7 +6323,7 @@ const Drm = struct {
             try self.watch(li.udev_monitor_get_fd(monitor), hotplug);
         }
         if (li.libinput_udev_create_context(&interface, self, self.udev)) |input| {
-            const seat = std.c.getenv("XDG_SEAT") orelse "seat0";
+            const seat = process_env.get("XDG_SEAT") orelse "seat0";
             if (li.libinput_udev_assign_seat(input, seat) == 0) {
                 self.input = input;
                 try self.watch(li.libinput_get_fd(input), inputReadable);
@@ -6337,7 +6337,7 @@ const Drm = struct {
     /// (such as /dev/dri/card1) on machines with several GPUs.
     fn openCard(self: *Drm) !void {
         var path_buffer: [32]u8 = undefined;
-        const chosen = std.c.getenv("DESKTOP_DRM_DEVICE");
+        const chosen = process_env.get("DESKTOP_DRM_DEVICE");
         for (0..16) |index| {
             const path: [*:0]const u8 = if (chosen) |value| value else std.fmt.bufPrintSentinel(&path_buffer, "/dev/dri/card{d}", .{index}, 0) catch unreachable;
             if (chosen != null and index > 0) break;
@@ -6557,7 +6557,7 @@ const Drm = struct {
             } else self.card.setCursor(null, 0, .{ 0, 0 }),
             .default => {
                 // XCURSOR_SIZE logical pixels at the scale of the output under the pointer.
-                const base: f64 = if (std.c.getenv("XCURSOR_SIZE")) |value| std.fmt.parseFloat(f64, std.mem.span(value)) catch 24 else 24;
+                const base: f64 = if (process_env.get("XCURSOR_SIZE")) |value| std.fmt.parseFloat(f64, value) catch 24 else 24;
                 const output = self.comp.outputAt(seat.pointer_x, seat.pointer_y) orelse self.comp.primary();
                 const scale = if (output) |o| o.scale else 1;
                 const size: u32 = @intFromFloat(std.math.clamp(@round(base * scale), 8, 256));
@@ -7203,13 +7203,12 @@ pub const Backend = enum { headless, wayland, drm };
 /// Chooses the backend as wlroots does: WLR_BACKENDS, else nested when a
 /// session is running, else the displays.
 fn selectBackend() Backend {
-    if (std.c.getenv("WLR_BACKENDS")) |value| {
-        const text = std.mem.span(value);
+    if (process_env.get("WLR_BACKENDS")) |text| {
         if (std.mem.indexOf(u8, text, "headless") != null) return .headless;
         if (std.mem.indexOf(u8, text, "wayland") != null) return .wayland;
         return .drm;
     }
-    return if (std.c.getenv("WAYLAND_DISPLAY") != null or std.c.getenv("WAYLAND_SOCKET") != null) .wayland else .drm;
+    return if (process_env.get("WAYLAND_DISPLAY") != null or process_env.get("WAYLAND_SOCKET") != null) .wayland else .drm;
 }
 
 pub const Handle = struct {
@@ -7257,10 +7256,10 @@ pub const Handle = struct {
             self.thread.join();
             return error.CompositorStartup;
         }
-        if (libc.setenv("WAYLAND_DISPLAY", &self.socket, 1) != 0) {
+        process_env.set("WAYLAND_DISPLAY", std.mem.sliceTo(&self.socket, 0)) catch {
             self.stop();
             return error.CompositorEnvironment;
-        }
+        };
         return self;
     }
 
@@ -7335,8 +7334,8 @@ pub const Handle = struct {
 
     /// How many headless outputs to create; WLR_HEADLESS_OUTPUTS is honoured as with wlroots.
     fn headlessOutputs() usize {
-        const value = std.c.getenv("WLR_HEADLESS_OUTPUTS") orelse return 1;
-        return std.math.clamp(std.fmt.parseInt(usize, std.mem.span(value), 10) catch 1, 1, 8);
+        const value = process_env.get("WLR_HEADLESS_OUTPUTS") orelse return 1;
+        return std.math.clamp(std.fmt.parseInt(usize, value, 10) catch 1, 1, 8);
     }
 
     fn publish(self: *Handle, output: *Output) void {
@@ -7365,20 +7364,20 @@ const TestEnv = struct {
     handle: *Handle = undefined,
     runtime_buf: [64]u8 = undefined,
     runtime_len: usize = 0,
-    previous_runtime: ?[*:0]const u8 = null,
+    previous_runtime: ?[:0]const u8 = null,
 
     fn start(self: *TestEnv, a: std.mem.Allocator, tag: []const u8) !void {
         const dir = try std.fmt.bufPrintSentinel(&self.runtime_buf, "/tmp/desktop-native-{s}-{d}", .{ tag, linux.getpid() }, 0);
         self.runtime_len = dir.len;
         std.Io.Dir.cwd().createDir(std.testing.io, dir, .fromMode(0o700)) catch {};
-        self.previous_runtime = std.c.getenv("XDG_RUNTIME_DIR");
-        _ = libc.setenv("XDG_RUNTIME_DIR", dir, 1);
+        self.previous_runtime = process_env.get("XDG_RUNTIME_DIR");
+        try process_env.set("XDG_RUNTIME_DIR", dir);
         self.handle = try Handle.startWith(a, std.testing.io, .headless, .headless);
     }
 
     fn stop(self: *TestEnv) void {
         self.handle.stop();
-        if (self.previous_runtime) |value| _ = libc.setenv("XDG_RUNTIME_DIR", value, 1);
+        if (self.previous_runtime) |value| process_env.set("XDG_RUNTIME_DIR", value) catch {} else process_env.unset("XDG_RUNTIME_DIR") catch {};
         std.Io.Dir.cwd().deleteDir(std.testing.io, self.runtime_buf[0..self.runtime_len]) catch {};
     }
 };

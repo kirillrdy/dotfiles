@@ -7,6 +7,7 @@
 //! As with libwayland, descriptors passed in events are duplicated, so callers
 //! keep theirs; descriptors received in requests belong to the handler.
 const std = @import("std");
+const env = @import("desktop-env");
 const linux = std.os.linux;
 const wire = @import("wayland-wire");
 
@@ -754,8 +755,7 @@ pub const Server = struct {
     pub fn create(allocator: std.mem.Allocator) Error!*Server {
         const self = try allocator.create(Server);
         errdefer allocator.destroy(self);
-        const debug = if (std.c.getenv("WAYLAND_DEBUG")) |value| blk: {
-            const text = std.mem.span(value);
+        const debug = if (env.get("WAYLAND_DEBUG")) |text| blk: {
             break :blk std.mem.eql(u8, text, "1") or std.mem.indexOf(u8, text, "server") != null;
         } else false;
         self.* = .{ .allocator = allocator, .loop = try Loop.init(allocator), .debug = debug };
@@ -809,7 +809,7 @@ pub const Server = struct {
 
     /// Listens on the first free wayland-N socket in XDG_RUNTIME_DIR, as wl_display_add_socket_auto.
     pub fn addSocketAuto(self: *Server) Error![:0]const u8 {
-        const runtime = std.mem.span(std.c.getenv("XDG_RUNTIME_DIR") orelse return error.IoFailed);
+        const runtime = env.get("XDG_RUNTIME_DIR") orelse return error.IoFailed;
         var index: u32 = 0;
         while (index < 32) : (index += 1) {
             const name = std.fmt.bufPrintSentinel(&self.socket_name, "wayland-{d}", .{index}, 0) catch return error.IoFailed;

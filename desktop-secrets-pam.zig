@@ -2,7 +2,7 @@
 //! Only a child with the user's UID connects to their session bus.
 const std = @import("std");
 const linux = std.os.linux;
-const c = @import("desktop").libc;
+const users = @import("desktop").users;
 const pam = @import("desktop").pam;
 const Handle = pam.pam_handle_t;
 const Cached = struct { length: usize, password: [4096]u8 };
@@ -60,7 +60,7 @@ fn openSession(allocator: std.mem.Allocator, handle: ?*Handle, argc: c_int, argv
     }
     var username: ?[*:0]const u8 = null;
     if (pam.pam_get_user(handle, &username, null) != 0 or username == null) return pam.PAM_IGNORE;
-    const user = std.c.getpwnam(username.?) orelse return pam.PAM_IGNORE;
+    const user = users.byName(std.mem.span(username.?)) orelse return pam.PAM_IGNORE;
     const user_id = user.uid;
     const group_id = user.gid;
     if (user_id == 0) return pam.PAM_IGNORE;
@@ -73,7 +73,7 @@ fn openSession(allocator: std.mem.Allocator, handle: ?*Handle, argc: c_int, argv
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const home = std.fmt.allocPrintSentinel(scratch, "HOME={s}", .{user.dir orelse return pam.PAM_IGNORE}, 0) catch return pam.PAM_IGNORE;
+    const home = std.fmt.allocPrintSentinel(scratch, "HOME={s}", .{user.home()}, 0) catch return pam.PAM_IGNORE;
     const runtime = std.fmt.allocPrintSentinel(scratch, "XDG_RUNTIME_DIR=/run/user/{d}", .{user_id}, 0) catch return pam.PAM_IGNORE;
     const bus = std.fmt.allocPrintSentinel(scratch, "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{d}/bus", .{user_id}, 0) catch return pam.PAM_IGNORE;
     const session = std.fmt.allocPrintSentinel(scratch, "XDG_SESSION_ID={s}", .{pam.pam_getenv(handle, "XDG_SESSION_ID") orelse ""}, 0) catch return pam.PAM_IGNORE;
@@ -81,7 +81,10 @@ fn openSession(allocator: std.mem.Allocator, handle: ?*Handle, argc: c_int, argv
     const args = [_:null]?[*:0]const u8{ executable, "secrets-login" };
     var fds: [2]c_int = undefined;
     if (linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds) != 0) return pam.PAM_IGNORE;
-    const child = c.fork();
+    // The child makes only system calls before exec, so a raw fork is safe even
+    // inside a multithreaded host process.
+    const forked = linux.fork();
+    const child: linux.pid_t = if (linux.errno(forked) == .SUCCESS) @intCast(forked) else -1;
     if (child == 0) {
         _ = linux.close(fds[1]);
         if (linux.errno(linux.dup2(fds[0], 0)) != .SUCCESS or linux.errno(linux.fcntl(0, linux.F.SETFD, 0)) != .SUCCESS) linux.exit_group(1);
@@ -93,7 +96,7 @@ fn openSession(allocator: std.mem.Allocator, handle: ?*Handle, argc: c_int, argv
         if (nullfd > 2) _ = linux.close(nullfd);
         if (linux.close_range(3, -1, .{ .UNSHARE = false, .CLOEXEC = false }) != 0) linux.exit_group(1);
         if (linux.geteuid() == 0) {
-            if (c.initgroups(username.?, group_id) != 0 or std.c.setgid(group_id) != 0 or std.c.setuid(user_id) != 0) linux.exit_group(1);
+            users.setIdentity(std.mem.span(username.?), user_id, group_id) catch linux.exit_group(1);
         } else if (linux.geteuid() != user_id or linux.getegid() != group_id) linux.exit_group(1);
         _ = linux.execve(executable, &args, &env);
         linux.exit_group(1);

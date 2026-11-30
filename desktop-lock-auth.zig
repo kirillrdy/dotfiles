@@ -6,8 +6,6 @@ pub const Message = pam.pam_message;
 pub const Response = pam.pam_response;
 pub const Conversation = pam.pam_conv;
 
-extern fn strdup([*:0]const u8) [*c]u8;
-
 pub const Attempt = struct {
     user: [*:0]const u8,
     password: [*:0]const u8,
@@ -18,7 +16,7 @@ pub fn converse(count: c_int, messages: [*c][*c]const Message, responses: [*c][*
     if (count <= 0 or count > 32 or messages == null or responses == null or data == null) return pam.PAM_CONV_ERR;
     responses.* = null;
     const attempt: *Attempt = @ptrCast(@alignCast(data));
-    const result: [*]Response = @ptrCast(@alignCast(std.c.calloc(@intCast(count), @sizeOf(Response)) orelse return pam.PAM_BUF_ERR));
+    const result: [*]Response = @ptrCast(@alignCast(pam.calloc(@intCast(count), @sizeOf(Response)) orelse return pam.PAM_BUF_ERR));
     var valid = true;
     for (0..@intCast(count)) |i| {
         if (messages[i] == null) {
@@ -32,14 +30,14 @@ pub fn converse(count: c_int, messages: [*c][*c]const Message, responses: [*c][*
                     break;
                 }
                 attempt.prompted = true;
-                result[i].resp = strdup(attempt.password);
+                result[i].resp = pam.strdup(attempt.password);
                 if (result[i].resp == null) {
                     valid = false;
                     break;
                 }
             },
             pam.PAM_PROMPT_ECHO_ON => {
-                result[i].resp = strdup(attempt.user);
+                result[i].resp = pam.strdup(attempt.user);
                 if (result[i].resp == null) {
                     valid = false;
                     break;
@@ -55,9 +53,9 @@ pub fn converse(count: c_int, messages: [*c][*c]const Message, responses: [*c][*
     if (!valid) {
         for (0..@intCast(count)) |i| if (result[i].resp != null) {
             std.crypto.secureZero(u8, std.mem.span(result[i].resp));
-            std.c.free(result[i].resp);
+            pam.free(result[i].resp);
         };
-        std.c.free(result);
+        pam.free(result);
         return pam.PAM_CONV_ERR;
     }
     responses.* = result;
@@ -106,9 +104,9 @@ const Mock = struct {
         std.debug.assert(std.mem.eql(u8, std.mem.span(responses[2].resp), "fixture-password"));
         for (0..3) |i| if (responses[i].resp != null) {
             std.crypto.secureZero(u8, std.mem.span(responses[i].resp));
-            std.c.free(responses[i].resp);
+            pam.free(responses[i].resp);
         };
-        std.c.free(responses);
+        pam.free(responses);
         if (prompt_twice) {
             var again = [_][*c]const Message{&password};
             responses = null;

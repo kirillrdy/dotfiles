@@ -1,5 +1,6 @@
 //! Polkit D-Bus agent. The root-owned system helper performs PAM and grants auth.
 const std = @import("std");
+const env = @import("desktop-env");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
 /// The kernel's SO_PEERCRED credentials.
@@ -76,8 +77,8 @@ const Subject = struct {
     fn find(self: *Subject, connection: *dbus.Connection) !void {
         if (sessionId(connection, &self.session)) |len| {
             self.session_len = len;
-        } else if (std.c.getenv("XDG_SESSION_ID")) |id| {
-            const value = std.mem.span(id);
+        } else if (env.get("XDG_SESSION_ID")) |id| {
+            const value = id;
             if (value.len > 0 and value.len <= self.session.len) {
                 @memcpy(self.session[0..value.len], value);
                 self.session_len = value.len;
@@ -149,7 +150,7 @@ const State = struct {
         const owner = try self.allocator.dupeSentinel(u8, owner_name[0], 0);
         if (self.owner) |old| self.allocator.free(old);
         self.owner = owner;
-        const locale: []const u8 = if (std.c.getenv("LANG")) |value| std.mem.span(value) else "C";
+        const locale: []const u8 = env.get("LANG") orelse "C";
         const registered = connection.callBlocking(.{ .destination = owner, .path = authority_path, .interface = authority, .member = "RegisterAuthenticationAgent" }, .{ self.subject.identity(), locale, dbus.ObjectPath{ .value = path } }, 1500) catch return error.PolicyKitUnavailable;
         registered.deinit();
         self.registered = true;
@@ -245,8 +246,8 @@ const Auth = struct {
             }
         }
         const uid = selected orelse return error.UnsupportedIdentity;
-        const passwd = std.c.getpwuid(uid) orelse return error.UnknownUser;
-        const username = try a.dupeSentinel(u8, std.mem.span(passwd.name orelse return error.UnknownUser), 0);
+        const passwd = @import("desktop-users.zig").byId(uid) orelse return error.UnknownUser;
+        const username = try a.dupeSentinel(u8, passwd.name(), 0);
         if (std.mem.indexOfAny(u8, username, "\r\n") != null) return error.InvalidUser;
         const cookie = try a.dupeSentinel(u8, args[4], 0);
         if (cookie.len == 0 or cookie.len > 4096 or std.mem.indexOfAny(u8, cookie, "\r\n") != null) return error.InvalidCookie;

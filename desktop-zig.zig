@@ -1,7 +1,8 @@
 //! Session shell. Compositor-specific operations stay behind Wayland protocols.
 const std = @import("std");
 const linux = std.os.linux;
-pub const libc = @import("desktop-libc.zig");
+pub const env = @import("desktop-env");
+pub const users = @import("desktop-users.zig");
 const panel = @import("desktop-panel.zig");
 const wallpaper = @import("desktop-wallpaper.zig");
 pub const notifications = @import("desktop-notifications.zig");
@@ -174,6 +175,7 @@ fn dispatch(self: *Session, args: []const []const u8) !void {
 pub fn main(init: std.process.Init) !void {
     const a = init.gpa;
     const io = init.io;
+    env.init(init.minimal.environ);
     try @import("desktop-runtime.zig").setup(a);
     const arguments = init.arena.allocator();
     var args = try init.minimal.args.toSlice(arguments);
@@ -267,7 +269,7 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, args[1], "files")) return helperStatus(try @import("desktop-files.zig").runArgs(init, args[1..]));
     if (std.mem.eql(u8, args[1], "askpass")) return helperStatus(try @import("desktop-askpass.zig").runArgs(init, args[1..]));
     if (std.mem.eql(u8, args[1], "screenshot")) return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, args[1..]));
-    if (std.mem.eql(u8, args[1], "lock")) return @import("desktop-lock.zig").run(a, io, args[2..]);
+    if (std.mem.eql(u8, args[1], "lock")) return @import("desktop-lock.zig").run(a, io, args[0], args[2..]);
     // Every command but serve goes to the running shell.
     if (!std.mem.eql(u8, args[1], "serve")) return forward(a, args[1..]);
     const bus = loop.acquire(a, io, .session) catch return error.NoSessionBus;
@@ -291,8 +293,7 @@ pub fn main(init: std.process.Init) !void {
     if (session.serving and !session.notices.?.isOwned()) return error.NotificationNameUnavailable;
 }
 fn sessionControl(a: std.mem.Allocator, io: std.Io, argv: []const []const u8) !void {
-    const current_environment: std.process.Environ = .{ .block = .{ .slice = std.mem.span(std.c.environ) } };
-    var environment = try current_environment.createMap(a);
+    var environment = try env.createMap(a);
     defer environment.deinit();
     var child = try std.process.spawn(io, .{ .argv = argv, .environ_map = &environment, .stdin = .ignore, .stdout = .ignore, .stderr = .inherit });
     if (!(try child.wait(io)).success()) return error.SessionControlFailed;

@@ -48,10 +48,9 @@ fn fetchResponse(a: std.mem.Allocator, io: std.Io, options: FetchOptions) !Fetch
     var client = std.http.Client{ .allocator = a, .io = io };
     defer client.deinit();
     if (options.use_proxy) {
-        const environ = std.process.Environ{ .block = .{ .slice = std.mem.span(std.c.environ) } };
-        var env = try environ.createMap(a);
-        defer env.deinit();
-        try client.initDefaultProxies(proxy_arena.allocator(), &env);
+        var environment = try @import("desktop-env").createMap(a);
+        defer environment.deinit();
+        try client.initDefaultProxies(proxy_arena.allocator(), &environment);
     }
     const uri = try std.Uri.parse(options.url);
     var req = try client.request(if (options.body == null) .GET else .POST, uri, .{

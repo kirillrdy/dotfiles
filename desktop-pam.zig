@@ -33,6 +33,15 @@ pub extern fn pam_getenvlist(handle: ?*pam_handle_t) [*c][*c]u8;
 pub extern fn pam_set_data(handle: ?*pam_handle_t, name: ?[*:0]const u8, data: ?*anyopaque, cleanup: ?*const fn (?*pam_handle_t, ?*anyopaque, c_int) callconv(.c) void) c_int;
 pub extern fn pam_get_data(handle: ?*const pam_handle_t, name: ?[*:0]const u8, data: ?*?*const anyopaque) c_int;
 
+// The libc that PAM requires of its callers, which goes with libpam.
+// libpam frees conversation responses and pam_getenvlist results with free(3).
+pub extern fn calloc(count: usize, size: usize) ?*anyopaque;
+pub extern fn free(pointer: ?*anyopaque) void;
+pub extern fn strdup(text: [*:0]const u8) [*c]u8;
+// Forked session leaders go on to call PAM, and so into its modules' libc state,
+// so they are forked by libc, which runs the at-fork handlers that state needs.
+pub extern fn fork() c_int;
+
 // Return codes.
 pub const PAM_SUCCESS = 0;
 pub const PAM_SYSTEM_ERR = 4;

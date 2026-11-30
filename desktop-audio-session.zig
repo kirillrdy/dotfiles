@@ -9,6 +9,7 @@
 //! Run as `desktop-zig audio-session`, a systemd user service bound to
 //! pipewire.service; it exits when the daemon goes away.
 const std = @import("std");
+const env = @import("desktop-env");
 const linux = std.os.linux;
 const c = @import("desktop-spa-support.zig");
 const host = @import("desktop-spa-plugin.zig");
@@ -278,9 +279,9 @@ pub const Session = struct {
     // State.
 
     fn stateDirectory(a: std.mem.Allocator) ![]u8 {
-        if (std.c.getenv("XDG_STATE_HOME")) |value| if (value[0] == '/') return a.dupe(u8, std.mem.span(value));
-        const home = std.c.getenv("HOME") orelse return error.NoHome;
-        return std.fmt.allocPrint(a, "{s}/.local/state", .{std.mem.span(home)});
+        if (env.get("XDG_STATE_HOME")) |value| if (value[0] == '/') return a.dupe(u8, value);
+        const home = env.get("HOME") orelse return error.NoHome;
+        return std.fmt.allocPrint(a, "{s}/.local/state", .{home});
     }
     fn loadState(self: *Session) void {
         const paths = @import("desktop-paths.zig");
@@ -330,7 +331,7 @@ pub const Session = struct {
 
     fn loadPlugin(self: *Session) void {
         // The service sets SPA_PLUGIN_DIR to the daemon's plugins; NixOS also links them here.
-        const directory = if (std.c.getenv("SPA_PLUGIN_DIR")) |value| std.mem.span(value) else "/run/current-system/sw/lib/spa-0.2";
+        const directory = env.get("SPA_PLUGIN_DIR") orelse "/run/current-system/sw/lib/spa-0.2";
         var buffer: [4096]u8 = undefined;
         const path = std.fmt.bufPrintSentinel(&buffer, "{s}/alsa/libspa-alsa.so", .{directory}, 0) catch return;
         self.plugin = host.Plugin.open(path) catch {

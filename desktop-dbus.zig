@@ -6,6 +6,7 @@
 //! (variants). The runtime has no GLib dependency; callers drive it from any
 //! event loop through `getFd`, `readAndDispatch` and `expire`.
 const std = @import("std");
+const env = @import("desktop-env");
 const linux = std.os.linux;
 
 pub const Bus = enum { session, system };
@@ -853,8 +854,8 @@ pub const Connection = struct {
 
     /// Connects to a message bus, authenticates and registers with Hello.
     pub fn open(allocator: std.mem.Allocator, bus: Bus) Error!*Connection {
-        const variable: [*:0]const u8 = if (bus == .session) "DBUS_SESSION_BUS_ADDRESS" else "DBUS_SYSTEM_BUS_ADDRESS";
-        const address = if (std.c.getenv(variable)) |value| std.mem.span(value) else if (bus == .system) "unix:path=/run/dbus/system_bus_socket" else return error.ConnectionFailed;
+        const variable: []const u8 = if (bus == .session) "DBUS_SESSION_BUS_ADDRESS" else "DBUS_SYSTEM_BUS_ADDRESS";
+        const address = env.get(variable) orelse if (bus == .system) "unix:path=/run/dbus/system_bus_socket" else return error.ConnectionFailed;
         return openBus(allocator, address);
     }
 

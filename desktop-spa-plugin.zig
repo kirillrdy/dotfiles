@@ -13,7 +13,6 @@ pub const ERR: u32 = 8;
 pub const HUP: u32 = 16;
 
 const pollfd = linux.pollfd;
-extern "c" fn vsnprintf(buffer: [*]u8, size: usize, format: [*:0]const u8, arguments: ?*anyopaque) c_int;
 
 pub const Callback = *const fn (data: ?*anyopaque, events: u32) void;
 pub const TimerCallback = *const fn (data: ?*anyopaque) void;
@@ -218,7 +217,7 @@ pub const Log = struct {
 
     fn write(level: c_uint, format: [*:0]const u8, arguments: ?*anyopaque) void {
         var buffer: [1024]u8 = undefined;
-        const written = vsnprintf(&buffer, buffer.len, format, arguments);
+        const written = c.vsnprintf(&buffer, buffer.len, format, arguments);
         if (written < 0) return;
         const text = buffer[0..@min(@as(usize, @intCast(written)), buffer.len - 1)];
         const label = switch (level) {

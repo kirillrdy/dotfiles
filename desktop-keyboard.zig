@@ -1,6 +1,7 @@
 //! Keymap, modifier and Compose handling shared by native Wayland clients,
 //! on the Zig XKB implementation in desktop-xkb.zig.
 const std = @import("std");
+const env = @import("desktop-env");
 const linux = std.os.linux;
 const xkb = @import("desktop-xkb.zig");
 const runtime = @import("desktop-runtime.zig");
@@ -51,14 +52,14 @@ pub const Keyboard = struct {
         self.map = map;
         self.state = .{ .keymap = map };
         var locale: []const u8 = "C";
-        for ([_][*:0]const u8{ "LC_ALL", "LC_CTYPE", "LANG" }) |name| {
-            const value = std.c.getenv(name) orelse continue;
-            if (value[0] != 0) {
-                locale = std.mem.span(value);
+        for ([_][]const u8{ "LC_ALL", "LC_CTYPE", "LANG" }) |name| {
+            const value = env.get(name) orelse continue;
+            if (value.len > 0) {
+                locale = value;
                 break;
             }
         }
-        const directory: []const u8 = if (std.c.getenv("XLOCALEDIR")) |value| std.mem.span(value) else runtime.xlocale_dir orelse "/usr/share/X11/locale";
+        const directory: []const u8 = env.get("XLOCALEDIR") orelse runtime.xlocale_dir orelse "/usr/share/X11/locale";
         const table = xkb.ComposeTable.load(allocator, directory, locale) orelse return;
         self.table = table;
         self.compose = .{ .table = table };

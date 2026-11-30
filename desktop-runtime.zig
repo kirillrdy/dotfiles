@@ -1,8 +1,8 @@
 //! Package paths compiled in at build time, and the environment setup
 //! performed before starting the UI or helpers.
 const std = @import("std");
+const env = @import("desktop-env");
 const options = @import("options");
-const libc = @import("desktop-libc.zig");
 
 /// Values of DESKTOP_RUNTIME_* when the package was built.
 pub const sound_file: []const u8 = options.SOUND_FILE;
@@ -19,10 +19,10 @@ pub var power_pkexec: ?[]const u8 = options.POWER_PKEXEC;
 /// applications also read.
 pub fn setup(a: std.mem.Allocator) !void {
     if (options.DATA_DIRS) |prefix| {
-        const inherited = std.c.getenv("XDG_DATA_DIRS");
-        const dirs = try dataDirs(a, prefix, if (inherited) |value| std.mem.span(value) else "");
+        const inherited = env.get("XDG_DATA_DIRS");
+        const dirs = try dataDirs(a, prefix, inherited orelse "");
         defer a.free(dirs);
-        if (libc.setenv("XDG_DATA_DIRS", dirs, 1) != 0) return error.EnvironmentSetupFailed;
+        env.set("XDG_DATA_DIRS", dirs) catch return error.EnvironmentSetupFailed;
     }
 }
 
@@ -61,9 +61,9 @@ test "configured startup prepends data directories idempotently" {
     const a = std.testing.allocator;
     try setup(a);
     if (options.DATA_DIRS != null) {
-        const first = try a.dupe(u8, std.mem.span(std.c.getenv("XDG_DATA_DIRS").?));
+        const first = try a.dupe(u8, env.get("XDG_DATA_DIRS").?);
         defer a.free(first);
         try setup(a);
-        try std.testing.expectEqualStrings(first, std.mem.span(std.c.getenv("XDG_DATA_DIRS").?));
+        try std.testing.expectEqualStrings(first, env.get("XDG_DATA_DIRS").?);
     }
 }

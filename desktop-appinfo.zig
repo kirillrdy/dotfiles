@@ -8,6 +8,7 @@
 //! of installed applications is cached for the main thread and rescanned when
 //! an application directory changes.
 const std = @import("std");
+const env = @import("desktop-env");
 const mainloop = @import("desktop-loop.zig");
 const linux = std.os.linux;
 const paths = @import("desktop-paths.zig");
@@ -114,7 +115,7 @@ pub const App = struct {
     /// Whether menus list the application, honouring XDG_CURRENT_DESKTOP.
     pub fn shouldShow(self: *const App) bool {
         if (self.no_display) return false;
-        var desktops = std.mem.splitScalar(u8, (if (std.c.getenv("XDG_CURRENT_DESKTOP")) |v| std.mem.span(v) else null) orelse "", ':');
+        var desktops = std.mem.splitScalar(u8, env.get("XDG_CURRENT_DESKTOP") orelse "", ':');
         while (desktops.next()) |desktop| {
             if (desktop.len == 0) continue;
             if (self.only_show_in) |names| for (names) |value| if (std.mem.eql(u8, value, desktop)) return true;
@@ -352,7 +353,7 @@ fn iconName(value: [:0]const u8) [:0]const u8 {
 /// from most to least specific, then "C".
 pub fn languageNames(a: std.mem.Allocator) ![]const []const u8 {
     var value: []const u8 = "C";
-    for ([_][:0]const u8{ "LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG" }) |name| if ((if (std.c.getenv(name)) |v| std.mem.span(v) else null)) |found| if (found.len > 0) {
+    for ([_][:0]const u8{ "LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG" }) |name| if (env.get(name)) |found| if (found.len > 0) {
         value = found;
         break;
     };
@@ -506,14 +507,14 @@ pub const shellQuote = process.shellQuote;
 fn applicationDirectories(a: std.mem.Allocator) ![]const []const u8 {
     var directories: std.ArrayList([]const u8) = .empty;
     try directories.append(a, try std.fmt.allocPrint(a, "{s}/applications", .{paths.dataHome()}));
-    const system = (if (std.c.getenv("XDG_DATA_DIRS")) |v| std.mem.span(v) else null) orelse "";
+    const system = env.get("XDG_DATA_DIRS") orelse "";
     var dirs = std.mem.splitScalar(u8, if (system.len > 0) system else "/usr/local/share/:/usr/share/", ':');
     while (dirs.next()) |dir| if (dir.len > 0) {
         try directories.append(a, try std.fmt.allocPrint(a, "{s}/applications", .{std.mem.trimEnd(u8, dir, "/")}));
     };
     // Nixpkgs patches GIO to also search the Nix profiles, after the XDG directories.
     try directories.append(a, "/nix/var/nix/profiles/system/sw/share/applications");
-    const state = (if (std.c.getenv("XDG_STATE_HOME")) |v| std.mem.span(v) else null) orelse "";
+    const state = env.get("XDG_STATE_HOME") orelse "";
     if (state.len > 0)
         try directories.append(a, try std.fmt.allocPrint(a, "{s}/nix/profiles/profile/share/applications", .{state}))
     else
@@ -611,11 +612,11 @@ const AssociationDir = struct {
 /// first; each reads the lists for the current desktops, then mimeapps.list.
 fn associationDirs(a: std.mem.Allocator) ![]const AssociationDir {
     var desktops: std.ArrayList([]const u8) = .empty;
-    var current = std.mem.splitScalar(u8, (if (std.c.getenv("XDG_CURRENT_DESKTOP")) |v| std.mem.span(v) else null) orelse "", ':');
+    var current = std.mem.splitScalar(u8, env.get("XDG_CURRENT_DESKTOP") orelse "", ':');
     while (current.next()) |desktop| if (desktop.len > 0) try desktops.append(a, try std.ascii.allocLowerString(a, desktop));
     var bases: std.ArrayList(struct { path: []const u8, applications: bool }) = .empty;
     try bases.append(a, .{ .path = paths.configHome(), .applications = false });
-    const config = (if (std.c.getenv("XDG_CONFIG_DIRS")) |v| std.mem.span(v) else null) orelse "";
+    const config = env.get("XDG_CONFIG_DIRS") orelse "";
     var config_dirs = std.mem.splitScalar(u8, if (config.len > 0) config else "/etc/xdg", ':');
     while (config_dirs.next()) |dir| if (dir.len > 0) try bases.append(a, .{ .path = std.mem.trimEnd(u8, dir, "/"), .applications = false });
     for (try applicationDirectories(a)) |dir| try bases.append(a, .{ .path = dir, .applications = true });

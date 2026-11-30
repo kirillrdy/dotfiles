@@ -2,6 +2,7 @@
 //! desktop previously took from GLib: XDG base directories, xdg-user-dirs,
 //! lexical path canonicalization and RFC 8089 file URIs.
 const std = @import("std");
+const env = @import("desktop-env");
 const linux = std.os.linux;
 
 fn defaultIo() std.Io {
@@ -62,14 +63,10 @@ var dirs_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
 fn loadDirs() Dirs {
     // Process-lifetime strings, like GLib's.
     const a = dirs_arena.allocator();
-    const user = std.c.getpwuid(linux.getuid());
-    const home_dir = nonEmpty("HOME") orelse if (user) |pw| blk: {
-        const dir = std.mem.span(pw.dir orelse "/");
-        break :blk if (dir.len > 0) dir else "/";
-    } else "/";
-    const name = if (user) |pw| std.mem.span(pw.name orelse "") else "";
-    const gecos = if (user) |pw| std.mem.span(pw.gecos orelse "") else "";
-    const full_name = std.mem.sliceTo(gecos, ',');
+    const user = @import("desktop-users.zig").byId(linux.getuid());
+    const home_dir = nonEmpty("HOME") orelse if (user) |*pw| (if (pw.home().len > 0) a.dupeSentinel(u8, pw.home(), 0) catch "/" else "/") else "/";
+    const name = if (user) |*pw| a.dupeSentinel(u8, pw.name(), 0) catch "" else "";
+    const full_name = if (user) |*pw| pw.fullName() else "";
     const cache = nonEmpty("XDG_CACHE_HOME") orelse join(a, home_dir, ".cache");
     const config = nonEmpty("XDG_CONFIG_HOME") orelse join(a, home_dir, ".config");
     var result: Dirs = .{
@@ -114,8 +111,7 @@ fn dirs() *const Dirs {
 }
 
 fn nonEmpty(name: [:0]const u8) ?[:0]const u8 {
-    const raw = std.c.getenv(name) orelse return null;
-    const value = std.mem.span(raw);
+    const value = env.get(name) orelse return null;
     return if (value.len > 0) value else null;
 }
 
@@ -239,7 +235,7 @@ pub fn findProgram(a: std.mem.Allocator, program: []const u8) ?[:0]u8 {
         if (!isExecutable(program)) return null;
         return a.dupeSentinel(u8, program, 0) catch null;
     }
-    const search = (if (std.c.getenv("PATH")) |v| std.mem.span(v) else null) orelse "/bin:/usr/bin:.";
+    const search = env.get("PATH") orelse "/bin:/usr/bin:.";
     var directories = std.mem.splitScalar(u8, search, ':');
     while (directories.next()) |directory| {
         const candidate = std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ if (directory.len == 0) "." else directory, program }, 0) catch return null;
@@ -318,7 +314,7 @@ pub fn createTemporary(a: std.mem.Allocator, prefix: []const u8) !struct { fd: s
 /// in $TMPDIR or /tmp, like g_dir_make_tmp.
 pub fn createTemporaryDirectory(a: std.mem.Allocator, prefix: []const u8) ![:0]u8 {
     const io = defaultIo();
-    const base = (if (std.c.getenv("TMPDIR")) |v| std.mem.span(v) else null) orelse "/tmp";
+    const base = env.get("TMPDIR") orelse "/tmp";
     const path = try std.fmt.allocPrintSentinel(a, "{s}/{s}XXXXXX", .{ std.mem.trimEnd(u8, if (base.len > 0) base else "/tmp", "/"), prefix }, 0);
     errdefer a.free(path);
     for (0..100) |_| {

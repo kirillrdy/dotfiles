@@ -1,7 +1,6 @@
 //! Typed panel updates. Each worker result owns a bounded arena.
 const std = @import("std");
 const linux = std.os.linux;
-const libc = @import("desktop-libc.zig");
 const network = @import("desktop-network.zig");
 const audio = @import("desktop-audio.zig");
 const battery = @import("desktop-battery.zig");
@@ -220,7 +219,29 @@ fn diskSize(a: std.mem.Allocator, bytes: u128) ![]const u8 {
     return std.fmt.allocPrint(a, "{d:.0}{c}", .{ @ceil(size), units[unit] });
 }
 
-pub fn diskUsageText(a: std.mem.Allocator, stats: libc.struct_statfs) ![]const u8 {
+/// The kernel's statfs(2) result on the desktop's 64-bit targets.
+pub const Statfs = extern struct {
+    f_type: c_long = 0,
+    f_bsize: c_long = 0,
+    f_blocks: c_ulong = 0,
+    f_bfree: c_ulong = 0,
+    f_bavail: c_ulong = 0,
+    f_files: c_ulong = 0,
+    f_ffree: c_ulong = 0,
+    f_fsid: [8]u8 = @splat(0),
+    f_namelen: c_long = 0,
+    f_frsize: c_long = 0,
+    f_flags: c_long = 0,
+    f_spare: [4]c_long = @splat(0),
+};
+
+test "the statfs result matches the C library's struct statfs" {
+    const Reference = @import("libc-reference").struct_statfs;
+    try std.testing.expectEqual(@sizeOf(Reference), @sizeOf(Statfs));
+    inline for (comptime std.meta.fieldNames(Statfs)) |name| try std.testing.expectEqual(@offsetOf(Reference, name), @offsetOf(Statfs, name));
+}
+
+pub fn diskUsageText(a: std.mem.Allocator, stats: Statfs) ![]const u8 {
     // f_bfree includes reserved blocks; f_bavail would count them as used.
     const block_size: u128 = @intCast(stats.f_frsize);
     const total = @as(u128, stats.f_blocks) * block_size;
@@ -252,7 +273,7 @@ pub fn sample(a: std.mem.Allocator, io: std.Io, kind: []const u8, demo: bool) !U
     } else &.{} };
     if (std.mem.eql(u8, kind, "disk")) {
         const items = try a.alloc(Item, 1);
-        var stats: libc.struct_statfs = undefined;
+        var stats: Statfs = undefined;
         const queried = linux.errno(linux.syscall2(.statfs, @intFromPtr("/"), @intFromPtr(&stats))) == .SUCCESS;
         items[0] = .{ .text = if (queried) try diskUsageText(a, stats) else "—/—", .tooltip = "Root filesystem usage" };
         return .{ .items = items };

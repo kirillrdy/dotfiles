@@ -1,6 +1,7 @@
 //! Claude allowance data using Claude Code's existing OAuth login. The token is
 //! only read; Claude Code itself owns refreshing and rotating it.
 const std = @import("std");
+const env = @import("desktop-env");
 const datetime = @import("desktop-datetime.zig");
 const usage = @import("desktop-usage.zig");
 
@@ -49,7 +50,7 @@ fn fetch(a: std.mem.Allocator, io: std.Io) !usage.Report {
     // Manual refreshes land here too, so they also respect the back-off.
     const now = std.Io.Clock.real.now(io).toSeconds();
     if (now < backoff_until) return rateLimited(a, last, backoff_until);
-    const dir = (if (std.c.getenv("CLAUDE_CONFIG_DIR")) |v| std.mem.span(v) else null) orelse try std.fmt.allocPrint(a, "{s}/.claude", .{(if (std.c.getenv("HOME")) |v| std.mem.span(v) else null) orelse return error.NoHome});
+    const dir = env.get("CLAUDE_CONFIG_DIR") orelse try std.fmt.allocPrint(a, "{s}/.claude", .{env.get("HOME") orelse return error.NoHome});
     const path = try std.fmt.allocPrint(a, "{s}/.credentials.json", .{dir});
     const raw = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(4 * 1024 * 1024)) catch return unavailable("Sign in with claude to see account usage");
     const oauth = usage.jsonGet(try usage.parseJson(a, raw), "claudeAiOauth");

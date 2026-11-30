@@ -123,6 +123,34 @@ test "disk usage uses fragment sizes and excludes free reserved blocks" {
     try strings("0B/0B", try panel.diskUsageText(arena.allocator(), .{}));
 }
 
+test "only the C library bindings call into libc" {
+    // The C libraries still linked (PAM, libinput and libudev, EGL and GBM, SPA
+    // plugins) bring libc with them; their binding modules may use it, and
+    // everything else goes through Zig and the kernel.
+    const bindings = [_][]const u8{ "desktop-pam.zig", "desktop-libinput.zig", "desktop-gl.zig", "desktop-spa-support.zig", "desktop-tests.zig" };
+    const forbidden = [_][]const u8{ "std.c.", "extern \"c\"", "extern fn", "c_allocator" };
+    const io = std.testing.io;
+    var dir = std.Io.Dir.cwd().openDir(io, ".", .{ .iterate = true }) catch return error.SkipZigTest;
+    defer dir.close(io);
+    var checked: usize = 0;
+    var entries = dir.iterate();
+    while (try entries.next(io)) |entry| {
+        if (entry.kind != .file or !std.mem.startsWith(u8, entry.name, "desktop-") or !std.mem.endsWith(u8, entry.name, ".zig")) continue;
+        if (for (bindings) |name| {
+            if (std.mem.eql(u8, entry.name, name)) break true;
+        } else false) continue;
+        const source = try dir.readFileAlloc(io, entry.name, std.testing.allocator, .limited(4 * 1024 * 1024));
+        defer std.testing.allocator.free(source);
+        for (forbidden) |pattern| if (std.mem.indexOf(u8, source, pattern) != null) {
+            std.debug.print("{s} uses {s} outside the C library bindings\n", .{ entry.name, pattern });
+            return error.TestUnexpectedResult;
+        };
+        checked += 1;
+    }
+    // Run from anywhere but the source tree, there is nothing to check.
+    if (checked == 0) return error.SkipZigTest;
+}
+
 test "integration: disk panel queries the root filesystem without commands" {
     if (!@import("options").integration_tests) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -212,6 +240,7 @@ test {
     _ = @import("desktop-login-client.zig");
     _ = @import("desktop-datetime.zig");
     _ = @import("desktop-paths.zig");
+    _ = @import("desktop-users.zig");
     _ = @import("desktop-netmon.zig");
     _ = @import("desktop-appinfo.zig");
     _ = @import("desktop-mime.zig");

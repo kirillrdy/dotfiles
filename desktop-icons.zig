@@ -1,5 +1,6 @@
 //! Icon theme lookup in Zig. Images decode through desktop-decode.zig.
 const std = @import("std");
+const env = @import("desktop-env");
 const decode = @import("desktop-decode.zig");
 const files = @import("desktop-paths.zig");
 const Image = decode.Image;
@@ -259,10 +260,10 @@ fn makeResolver(a: std.mem.Allocator) !Resolver {
     defer arena.deinit();
     const alloc = arena.allocator();
     var roots: std.ArrayList([]const u8) = .empty;
-    for ([_][:0]const u8{ "DESKTOP_PANEL_ICON_PATH", "DESKTOP_APPS_ICON_PATH" }) |name| if (std.c.getenv(name)) |path| try roots.append(alloc, std.mem.span(path));
+    for ([_][:0]const u8{ "DESKTOP_PANEL_ICON_PATH", "DESKTOP_APPS_ICON_PATH" }) |name| if (env.get(name)) |path| try roots.append(alloc, path);
     try roots.append(alloc, try std.fmt.allocPrint(alloc, "{s}/.icons", .{files.home()}));
     try roots.append(alloc, try std.fmt.allocPrint(alloc, "{s}/icons", .{files.dataHome()}));
-    const dirs = if (std.c.getenv("XDG_DATA_DIRS")) |value| std.mem.span(value) else "/usr/local/share:/usr/share";
+    const dirs = env.get("XDG_DATA_DIRS") orelse "/usr/local/share:/usr/share";
     var paths = std.mem.splitScalar(u8, dirs, ':');
     while (paths.next()) |path| if (std.fs.path.isAbsolute(path)) {
         try roots.append(alloc, try std.fmt.allocPrint(alloc, "{s}/icons", .{path}));

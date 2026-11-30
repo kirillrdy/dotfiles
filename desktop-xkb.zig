@@ -6,6 +6,7 @@
 //! modifier mapping through interpret statements, and key repeat. Modifier
 //! state comes from the compositor, so key actions are not interpreted.
 const std = @import("std");
+const env = @import("desktop-env");
 const tables = @import("keysym-tables");
 const unicode = @import("desktop-unicode.zig");
 
@@ -760,10 +761,10 @@ pub const ComposeTable = struct {
     pub fn load(gpa: std.mem.Allocator, locale_dir: []const u8, locale: []const u8) ?*ComposeTable {
         const self = init(gpa) catch return null;
         const a = self.arena.allocator();
-        const home = std.c.getenv("HOME");
+        const home = env.get("HOME");
         var candidates: [3]?[]const u8 = .{ null, null, null };
-        if (std.c.getenv("XCOMPOSEFILE")) |path| candidates[0] = std.mem.span(path);
-        if (std.c.getenv("XDG_CONFIG_HOME")) |config| {
+        if (env.get("XCOMPOSEFILE")) |path| candidates[0] = path;
+        if (env.get("XDG_CONFIG_HOME")) |config| {
             if (config[0] == '/') candidates[1] = std.fmt.allocPrint(a, "{s}/XCompose", .{config}) catch null;
         } else if (home) |h| candidates[1] = std.fmt.allocPrint(a, "{s}/.config/XCompose", .{h}) catch null;
         if (home) |h| candidates[2] = std.fmt.allocPrint(a, "{s}/.XCompose", .{h}) catch null;
@@ -929,7 +930,7 @@ pub const ComposeTable = struct {
             i += 1;
             const piece: []const u8 = switch (path[i]) {
                 '%' => "%",
-                'H' => std.mem.span(std.c.getenv("HOME") orelse return null),
+                'H' => env.get("HOME") orelse return null,
                 'L' => context.localeFile(a) orelse return null,
                 'S' => context.locale_dir,
                 else => return null,

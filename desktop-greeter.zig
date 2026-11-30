@@ -1,6 +1,8 @@
 //! Native Wayland layer-shell greeter client styled after GDM.
 //! Runs unprivileged inside an embedded compositor; sends auth/power requests to desktop-dm.
 const std = @import("std");
+const env = @import("desktop-env");
+const user_db = @import("desktop-users.zig");
 const linux = std.os.linux;
 const wl = @import("wayland-client");
 const wire = @import("wayland-wire");
@@ -37,19 +39,18 @@ fn discoverUsers(a: std.mem.Allocator) ![]DiscoveredUser {
         }
         list.deinit(a);
     }
-    std.c.setpwent();
-    defer std.c.endpwent();
-    while (std.c.getpwent()) |pw| {
+    var accounts = user_db.iterate() catch return list.toOwnedSlice(a);
+    defer accounts.close();
+    while (accounts.next()) |pw| {
         const uid = pw.uid;
         if (uid < 1000 or uid >= 65534) continue;
-        const name = std.mem.span(pw.name orelse continue);
-        if (name.len == 0) continue;
-        const shell = if (pw.shell) |s| std.mem.span(s) else "";
+        const name = pw.name();
+        const shell = pw.shell();
         if (!isLoginShell(shell)) continue;
-        const gecos = if (pw.gecos) |g| std.mem.sliceTo(std.mem.span(g), ',') else "";
+        const gecos = pw.fullName();
         const display = if (gecos.len > 0 and std.unicode.utf8ValidateSlice(gecos)) gecos else name;
         const accounts_icon = try std.fmt.allocPrintSentinel(a, "/var/lib/AccountsService/icons/{s}", .{name}, 0);
-        const home = if (pw.dir) |d| std.mem.span(d) else "";
+        const home = pw.home();
         var avatar: ?[:0]u8 = null;
         if (readable(accounts_icon)) {
             avatar = accounts_icon;
@@ -429,7 +430,7 @@ fn onSignal(self: *LoginClient) bool {
 /// `dm_fd` is the display manager control socket, or -1 when run standalone.
 pub fn run(a: std.mem.Allocator, io: std.Io, dm_fd: c_int) !void {
     if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
-    const own_compositor = std.c.getenv("WAYLAND_DISPLAY") == null;
+    const own_compositor = env.get("WAYLAND_DISPLAY") == null;
     var compositor: ?*@import("desktop-compositor.zig").Handle = null;
     if (own_compositor) {
         compositor = try @import("desktop-compositor.zig").Handle.start(a, io, .greeter);

@@ -4,7 +4,7 @@ const linux = std.os.linux;
 const wl = @import("wayland-client");
 const wire = @import("wayland-wire");
 const dbus = @import("dbus");
-const libc = @import("desktop-libc.zig");
+const env = @import("desktop-env");
 const auth = @import("desktop-lock-auth.zig");
 const view = @import("desktop-lock-view.zig");
 const login = @import("desktop-login-ui.zig");
@@ -228,12 +228,13 @@ const State = struct {
     }
 };
 
-pub fn run(a: std.mem.Allocator, io: std.Io, args: []const []const u8) !void {
-    return runWithAuthenticator(a, io, args, auth.authenticate);
+/// `program` is this process's argv[0], which a daemonized locker keeps.
+pub fn run(a: std.mem.Allocator, io: std.Io, program: []const u8, args: []const []const u8) !void {
+    return runWithAuthenticator(a, io, program, args, auth.authenticate);
 }
 
 /// Isolated protocol tests supply an authenticator without changing the module graph.
-pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, args: []const []const u8, authenticator: *const fn ([*:0]const u8, [*:0]const u8) bool) !void {
+pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, program: []const u8, args: []const []const u8, authenticator: *const fn ([*:0]const u8, [*:0]const u8) bool) !void {
     var daemonize = false;
     var ready_fd: c_int = -1;
     var wallpaper: ?[]const u8 = null;
@@ -253,31 +254,36 @@ pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, args: []const []co
     }
     if (daemonize and ready_fd >= 0) return error.InvalidLockArguments;
     if (daemonize) {
+        // The locker runs as a fresh image of this program in its own process
+        // group, reporting on a pipe once the compositor confirms the lock.
+        // Nothing of this process's threads or allocator state carries over.
         var fds: [2]c_int = undefined;
         if (linux.pipe2(&fds, .{ .CLOEXEC = true }) != 0) return error.PipeFailed;
-        const pid = libc.fork();
-        if (pid < 0) {
-            _ = linux.close(fds[0]);
+        defer _ = linux.close(fds[0]);
+        var write_open = true;
+        defer if (write_open) {
             _ = linux.close(fds[1]);
-            return error.ForkFailed;
+        };
+        var number: [16]u8 = undefined;
+        var argv: std.ArrayList([]const u8) = .empty;
+        defer argv.deinit(a);
+        try argv.appendSlice(a, &.{ program, "lock", "--ready-fd", std.fmt.bufPrint(&number, "{d}", .{fds[1]}) catch unreachable });
+        if (wallpaper) |path| try argv.appendSlice(a, &.{ "--wallpaper", path });
+        var environment = try env.createMap(a);
+        defer environment.deinit();
+        const report: std.Io.File = .{ .handle = fds[1], .flags = .{ .nonblocking = false } };
+        var child = std.process.spawn(io, .{ .exe = .{ .explicit = .{ .dir = .cwd(), .path = "/proc/self/exe" } }, .argv = argv.items, .environ_map = &environment, .stdin = .ignore, .inherit_files = &.{report}, .pgid = 0 }) catch return error.ForkFailed;
+        _ = linux.close(fds[1]);
+        write_open = false;
+        const ready: std.Io.File = .{ .handle = fds[0], .flags = .{ .nonblocking = false } };
+        var byte: [1]u8 = .{0};
+        var buffers = [_][]u8{&byte};
+        const got = ready.readStreaming(io, &buffers) catch 0;
+        if (got != 1 or byte[0] != '1') {
+            _ = child.wait(io) catch {};
+            return error.LockNotAcquired;
         }
-        if (pid > 0) {
-            _ = linux.close(fds[1]);
-            defer _ = linux.close(fds[0]);
-            const ready: std.Io.File = .{ .handle = fds[0], .flags = .{ .nonblocking = false } };
-            var byte: [1]u8 = .{0};
-            var buffers = [_][]u8{&byte};
-            const got = ready.readStreaming(io, &buffers) catch 0;
-            if (got != 1 or byte[0] != '1') {
-                var status: i32 = undefined;
-                _ = linux.waitpid(pid, &status, 0);
-                return error.LockNotAcquired;
-            }
-            return;
-        }
-        _ = linux.close(fds[0]);
-        ready_fd = fds[1];
-        _ = linux.setsid();
+        return;
     }
     defer {
         if (ready_fd >= 0) _ = linux.close(ready_fd);
@@ -288,8 +294,8 @@ pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, args: []const []co
     for ([_]linux.SIG{ .TERM, .HUP, .PIPE, .INT }) |sig| _ = linux.sigaction(sig, &ignore, null);
     const password = try SecretBuffer.create();
     defer password.destroy();
-    const user = std.c.getpwuid(linux.getuid()) orelse return error.UnknownUser;
-    const username = try a.dupeSentinel(u8, std.mem.span(user.name orelse return error.UnknownUser), 0);
+    const user = @import("desktop-users.zig").byId(linux.getuid()) orelse return error.UnknownUser;
+    const username = try a.dupeSentinel(u8, user.name(), 0);
     defer a.free(username);
     const connection = wire.Connection.connect(a) catch return error.NoWaylandDisplay;
     defer connection.deinit();
@@ -299,7 +305,7 @@ pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, args: []const []co
     const avatar_path = try std.fmt.allocPrintSentinel(a, "/var/lib/AccountsService/icons/{s}", .{username}, 0);
     defer a.free(avatar_path);
     // GECOS starts with the full name, as GNOME's user widget shows it.
-    const gecos: []const u8 = if (user.gecos) |field| std.mem.sliceTo(std.mem.span(field), ',') else "";
+    const gecos = user.fullName();
     var lock_view = try view.View.init(a, .{
         .wallpaper = if (wallpaper_path) |path| path.ptr else null,
         .avatar = avatar_path.ptr,

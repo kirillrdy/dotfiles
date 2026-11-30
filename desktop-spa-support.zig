@@ -1,6 +1,9 @@
 //! The C ABI between an in-process SPA plugin and its host: handle factories,
 //! the log and loop support interfaces, and the device interface. Declared
 //! explicitly; tests compare them with the installed SPA headers.
+// Plugins log printf-style with a C va_list, which only the C library formats.
+// It goes with the in-process plugins.
+pub extern fn vsnprintf(buffer: [*]u8, size: usize, format: [*:0]const u8, arguments: ?*anyopaque) c_int;
 pub const spa_dict_item = extern struct { key: [*:0]const u8, value: ?[*:0]const u8 };
 pub const spa_dict = extern struct { flags: u32, n_items: u32, items: ?[*]const spa_dict_item };
 pub const spa_support = extern struct { type: [*:0]const u8, data: ?*anyopaque };

@@ -2,6 +2,7 @@
 //! (following Inherits=) on the XCURSOR_PATH, and decodes the image whose
 //! nominal size is closest to the one asked for.
 const std = @import("std");
+const env = @import("desktop-env");
 const paths = @import("desktop-paths.zig");
 
 pub const Image = struct {
@@ -66,17 +67,16 @@ fn read(bytes: []const u8, offset: usize) ?u32 {
 /// Where themes live: XCURSOR_PATH, else the XDG data directories' icons,
 /// ~/.icons, `extra` (the desktop's own data directories) and the system's.
 pub fn searchPath(buffer: []u8, extra: ?[]const u8) []const u8 {
-    if (std.c.getenv("XCURSOR_PATH")) |value| {
-        const text = std.mem.span(value);
+    if (env.get("XCURSOR_PATH")) |text| {
         if (text.len <= buffer.len) {
             @memcpy(buffer[0..text.len], text);
             return buffer[0..text.len];
         }
     }
     var writer: std.Io.Writer = .fixed(buffer);
-    if (std.c.getenv("HOME")) |home| writer.print("{s}/.local/share/icons:{s}/.icons:", .{ std.mem.span(home), std.mem.span(home) }) catch {};
-    if (std.c.getenv("XDG_DATA_DIRS")) |dirs| {
-        var parts = std.mem.tokenizeScalar(u8, std.mem.span(dirs), ':');
+    if (env.get("HOME")) |home| writer.print("{s}/.local/share/icons:{s}/.icons:", .{ home, home }) catch {};
+    if (env.get("XDG_DATA_DIRS")) |dirs| {
+        var parts = std.mem.tokenizeScalar(u8, dirs, ':');
         while (parts.next()) |part| writer.print("{s}/icons:", .{part}) catch {};
     }
     if (extra) |dirs| {

@@ -1,6 +1,7 @@
 //! Portal settings: fixed GNOME appearance values matching desktop.nix, and a
 //! fontconfig serial that changes when font directories do.
 const std = @import("std");
+const env = @import("desktop-env");
 const mainloop = @import("desktop-loop.zig");
 const dbus = @import("dbus");
 const appearance = "org.freedesktop.appearance";
@@ -44,7 +45,7 @@ pub const Service = struct {
         if (@import("desktop-watch.zig").Watcher.create(allocator, io, &fontsChanged, self)) |watcher| {
             self.fonts = watcher;
             try watcher.watch("/etc/fonts");
-            if (std.c.getenv("HOME")) |home| {
+            if (env.get("HOME")) |home| {
                 const directory = try std.fmt.allocPrint(allocator, "{s}/.fonts", .{home});
                 defer allocator.free(directory);
                 try watcher.watch(directory);

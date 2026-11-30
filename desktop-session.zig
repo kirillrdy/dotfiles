@@ -1,5 +1,6 @@
 //! Asynchronous logind actions. Result messages are valid for the callback only.
 const std = @import("std");
+const env = @import("desktop-env");
 const mainloop = @import("desktop-loop.zig");
 const dbus = @import("dbus");
 const loop = @import("desktop-dbus-loop.zig");
@@ -16,8 +17,8 @@ pub fn perform(a: std.mem.Allocator, action: Action, cancel: *mainloop.Cancellab
     const job = a.create(Job) catch return callback(data, .{ .failure = "Could not allocate session action" });
     job.* = .{ .allocator = a, .action = action, .cancel = cancel, .callback = callback, .data = data };
     if (action == .logout) {
-        if (std.c.getenv("XDG_SESSION_ID")) |id| {
-            if (id[0] != 0) job.session_id = a.dupeSentinel(u8, std.mem.span(id), 0) catch {
+        if (env.get("XDG_SESSION_ID")) |id| {
+            if (id[0] != 0) job.session_id = a.dupeSentinel(u8, id, 0) catch {
                 a.destroy(job);
                 return callback(data, .{ .failure = "Could not allocate session ID" });
             };

@@ -5,7 +5,7 @@ const linux = std.os.linux;
 pub const wl = @import("wayland-client");
 const wire = @import("wayland-wire");
 const helpers = @import("desktop-wayland-client.zig");
-const libc = @import("desktop-libc.zig");
+const env = @import("desktop-env");
 const mainloop = @import("desktop-loop.zig");
 pub const png = @import("desktop-png.zig");
 const raster = @import("desktop-raster.zig");
@@ -57,6 +57,8 @@ pub const Options = struct {
     slurp_mode: bool = false,
     file_path: ?[]const u8 = null,
     save_default: bool = false,
+    /// Internal: serve a PNG read from standard input as the clipboard selection.
+    serve_clipboard: ?c_int = null,
 
     pub fn parse(args: []const []const u8) Options {
         var opt = Options{};
@@ -90,6 +92,9 @@ pub const Options = struct {
             } else if (std.mem.eql(u8, arg, "-f") and i + 1 < args.len) {
                 i += 1;
                 // ignore slurp format
+            } else if (std.mem.eql(u8, arg, "--serve-clipboard") and i + 1 < args.len) {
+                i += 1;
+                opt.serve_clipboard = std.fmt.parseInt(c_int, args[i], 10) catch null;
             } else if (std.mem.eql(u8, arg, "-c") or std.mem.eql(u8, arg, "--clipboard")) {
                 opt.clipboard = true;
             } else if (std.mem.eql(u8, arg, "-i") or std.mem.eql(u8, arg, "--interactive") or std.mem.eql(u8, arg, "--select")) {
@@ -568,7 +573,60 @@ const ClipboardOffer = struct {
     }
 };
 
-pub fn copyToClipboard(client: *WaylandClient, png_data: []const u8) !void {
+/// Hands the PNG to a fresh image of this program in its own process group,
+/// which owns the selection and answers paste requests until another client
+/// replaces it. Returns once the compositor has the selection.
+pub fn copyToClipboard(allocator: std.mem.Allocator, io: std.Io, png_data: []const u8) !void {
+    const created = linux.memfd_create("desktop-screenshot", linux.MFD.CLOEXEC);
+    if (linux.errno(created) != .SUCCESS) return error.ClipboardFailed;
+    const image: std.Io.File = .{ .handle = @intCast(created), .flags = .{ .nonblocking = false } };
+    defer image.close(io);
+    try writeAll(image.handle, png_data);
+    if (linux.errno(linux.lseek(image.handle, 0, linux.SEEK.SET)) != .SUCCESS) return error.ClipboardFailed;
+    var fds: [2]c_int = undefined;
+    if (linux.pipe2(&fds, .{ .CLOEXEC = true }) != 0) return error.ClipboardFailed;
+    defer _ = linux.close(fds[0]);
+    var write_open = true;
+    defer if (write_open) {
+        _ = linux.close(fds[1]);
+    };
+    var number: [16]u8 = undefined;
+    const argv = [_][]const u8{ "desktop-zig", "screenshot", "--serve-clipboard", std.fmt.bufPrint(&number, "{d}", .{fds[1]}) catch unreachable };
+    var environment = try env.createMap(allocator);
+    defer environment.deinit();
+    const report: std.Io.File = .{ .handle = fds[1], .flags = .{ .nonblocking = false } };
+    var child = std.process.spawn(io, .{ .exe = .{ .explicit = .{ .dir = .cwd(), .path = "/proc/self/exe" } }, .argv = &argv, .environ_map = &environment, .stdin = .{ .file = image }, .stdout = .ignore, .inherit_files = &.{report}, .pgid = 0 }) catch return error.ClipboardFailed;
+    _ = linux.close(fds[1]);
+    write_open = false;
+    const ready: std.Io.File = .{ .handle = fds[0], .flags = .{ .nonblocking = false } };
+    var byte: [1]u8 = .{0};
+    var buffers = [_][]u8{&byte};
+    const got = ready.readStreaming(io, &buffers) catch 0;
+    if (got != 1 or byte[0] != '1') {
+        _ = child.wait(io) catch {};
+        return error.ClipboardFailed;
+    }
+}
+
+/// The clipboard server started by `copyToClipboard`: the PNG arrives on
+/// standard input, and `ready_fd` learns when the selection is set.
+fn serveClipboard(allocator: std.mem.Allocator, ready_fd: c_int) !void {
+    var png_data: std.ArrayList(u8) = .empty;
+    defer png_data.deinit(allocator);
+    var chunk: [64 * 1024]u8 = undefined;
+    while (true) {
+        const got = linux.read(0, &chunk, chunk.len);
+        switch (linux.errno(got)) {
+            .SUCCESS => {},
+            .INTR => continue,
+            else => return error.ReadFailed,
+        }
+        if (got == 0) break;
+        try png_data.appendSlice(allocator, chunk[0..got]);
+    }
+    var client: WaylandClient = undefined;
+    try client.init(allocator);
+    defer client.deinit();
     const mgr = client.data_control_mgr orelse return error.NoDataControl;
     const seat = client.seat orelse return error.NoSeat;
 
@@ -576,27 +634,22 @@ pub fn copyToClipboard(client: *WaylandClient, png_data: []const u8) !void {
     source.offer("image/png");
     source.offer("image/x-png");
 
-    var offer = ClipboardOffer{ .png_data = png_data };
+    var offer = ClipboardOffer{ .png_data = png_data.items };
     source.listen(ClipboardOffer, &offer, ClipboardOffer.sourceEvent);
 
     const device = mgr.get_data_device(seat);
     device.set_selection(source);
     client.connection.roundtrip() catch return error.DispatchFailed;
+    try writeAll(ready_fd, "1");
+    _ = linux.close(ready_fd);
 
-    // Fork into background to serve clipboard paste requests until replaced
-    const pid = libc.fork();
-    if (pid < 0) return error.ForkFailed;
-    if (pid != 0) return; // Parent returns immediately
-
-    // Background child daemon serves paste requests
     while (!offer.cancelled) client.dispatch() catch break;
     source.destroy();
     device.destroy();
     client.connection.flush() catch {};
-    std.process.exit(0);
 }
 
-pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator) !void {
+pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.Io) !void {
     var client: WaylandClient = undefined;
     try client.init(allocator);
     defer client.deinit();
@@ -660,16 +713,21 @@ pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator) !void {
     }
 
     if (options.clipboard) {
-        try copyToClipboard(&client, encoded);
+        try copyToClipboard(allocator, io, encoded);
     }
 }
 
 pub fn runArgs(init: std.process.Init, args: []const []const u8) !u8 {
     var opt = Options.parse(args);
-    // Clipboard mode keeps dispatching in the forked child. Its allocator
-    // must work without locks inherited from other threads.
-    var arena = std.heap.ArenaAllocator.init(if (opt.clipboard) std.heap.page_allocator else init.gpa);
+    var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
+    if (opt.serve_clipboard) |fd| {
+        serveClipboard(arena.allocator(), fd) catch |err| {
+            std.debug.print("desktop-screenshot clipboard error: {s}\n", .{@errorName(err)});
+            return 1;
+        };
+        return 0;
+    }
 
     if (opt.slurp_mode) {
         if (SelectionOverlay.runForOutput(init.gpa, init.io, opt.output_name)) |selection| {
@@ -689,7 +747,7 @@ pub fn runArgs(init: std.process.Init, args: []const []const u8) !u8 {
         opt.output_name = try arena.allocator().dupe(u8, std.mem.sliceTo(&selection.output_name, 0));
     }
 
-    captureAndWrite(opt, arena.allocator()) catch |err| {
+    captureAndWrite(opt, arena.allocator(), init.io) catch |err| {
         std.debug.print("desktop-screenshot error: {s}\n", .{@errorName(err)});
         return 1;
     };

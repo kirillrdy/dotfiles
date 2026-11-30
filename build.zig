@@ -20,6 +20,9 @@ pub fn build(b: *std.Build) void {
     // PipeWire is spoken natively too: its headers only serve as test references.
     // Text is shaped, read and rasterized in Zig; HarfBuzz is only a test reference.
     desktop.linkSystemLibrary("pam", .{});
+    // The process environment as Zig code sees it; nothing reads or writes libc's environ.
+    const env = b.createModule(.{ .root_source_file = b.path("desktop-env.zig"), .target = target, .optimize = optimize });
+    desktop.addImport("desktop-env", env);
     const protocol_dir = b.graph.environ_map.get("WAYLAND_PROTOCOLS_DIR") orelse "/usr/share/wayland-protocols";
     const wlr_protocols = b.graph.environ_map.get("WLR_PROTOCOLS_DIR") orelse "/usr/share/wlr-protocols";
     const protocol_files = [_]std.Build.LazyPath{
@@ -58,9 +61,11 @@ pub fn build(b: *std.Build) void {
         .{ .cwd_relative = b.fmt("{s}/unstable/wlr-output-management-unstable-v1.xml", .{wlr_protocols}) },
     };
     // Native Wayland client: the wire runtime plus typed bindings for every protocol used.
-    const wire = b.createModule(.{ .root_source_file = b.path("desktop-wire.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    const wire = b.createModule(.{ .root_source_file = b.path("desktop-wire.zig"), .target = target, .optimize = optimize });
+    wire.addImport("desktop-env", env);
     // Native Wayland server runtime, sharing the wire encoding with the client.
-    const wire_server = b.createModule(.{ .root_source_file = b.path("desktop-wire-server.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    const wire_server = b.createModule(.{ .root_source_file = b.path("desktop-wire-server.zig"), .target = target, .optimize = optimize });
+    wire_server.addImport("desktop-env", env);
     wire_server.addImport("wayland-wire", wire);
     const wayland_generator = b.addExecutable(.{ .name = "wayland-zig", .root_module = b.createModule(.{ .root_source_file = b.path("tools/wayland-zig.zig"), .target = b.graph.host, .optimize = optimize }) });
     const client_command = b.addRunArtifact(wayland_generator);
@@ -102,7 +107,8 @@ pub fn build(b: *std.Build) void {
     keysym_command.addFileArg(.{ .cwd_relative = keysym_header });
     desktop.addImport("keysym-tables", keysym_tables);
     // Native D-Bus client runtime, independent of GLib.
-    const dbus = b.createModule(.{ .root_source_file = b.path("desktop-dbus.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    const dbus = b.createModule(.{ .root_source_file = b.path("desktop-dbus.zig"), .target = target, .optimize = optimize });
+    dbus.addImport("desktop-env", env);
     desktop.addImport("dbus", dbus);
     const integration_tests = b.option(bool, "integration-tests", "Include system and Wayland integration tests") orelse false;
     const options = b.addOptions();
@@ -135,8 +141,9 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-wire-tests", .root_module = wire })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-wire-server-tests", .root_module = wire_server })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-dbus-tests", .root_module = dbus })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-env-tests", .root_module = env })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "wayland-zig-tests", .root_module = wayland_generator.root_module })).step);
-    test_module.addImport("libc-reference", bindings(b, target, optimize, "#define _GNU_SOURCE\n#include <unistd.h>\n#include <stdlib.h>\n#include <time.h>\n#include <stdio.h>\n#include <sys/socket.h>\n#include <grp.h>\n#include <sys/vfs.h>\n", &.{}));
+    test_module.addImport("libc-reference", bindings(b, target, optimize, "#define _GNU_SOURCE\n#include <unistd.h>\n#include <stdlib.h>\n#include <time.h>\n#include <stdio.h>\n#include <sys/socket.h>\n#include <grp.h>\n#include <pwd.h>\n#include <sys/vfs.h>\n", &.{}));
     // A complete keymap as compositors send it, compiled by xkbcommon as the reference.
     const keymap = b.addSystemCommand(&.{ "xkbcli", "compile-keymap", "--layout", "us", "--variant", "intl" });
     const keymap_files = b.addWriteFiles();
@@ -151,7 +158,7 @@ pub fn build(b: *std.Build) void {
     test_module.addImport("libinput-reference", bindings(b, target, optimize, "#include <libinput.h>\n", &.{"libinput"}));
     test_module.addImport("gl-reference", bindings(b, target, optimize, "#include <EGL/egl.h>\n#include <EGL/eglext.h>\n#include <GLES2/gl2.h>\n#include <GLES2/gl2ext.h>\n#include <gbm.h>\n#include <drm_fourcc.h>\n", &.{ "egl", "glesv2", "gbm", "libdrm" }));
     test_module.addImport("drm-reference", bindings(b, target, optimize, "#include <drm.h>\n#include <drm_mode.h>\n", &.{"libdrm"}));
-    test_module.addImport("pam-reference", bindings(b, target, optimize, "#include <security/pam_appl.h>\n#include <security/pam_modules.h>\n", &.{"pam"}));
+    test_module.addImport("pam-reference", bindings(b, target, optimize, "#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n#include <security/pam_appl.h>\n#include <security/pam_modules.h>\n", &.{"pam"}));
     // PipeWire's headers, plus its private node activation record (src/pipewire/private.h
     // is not installed) restated over the public SPA types with its bitfield word named.
     const pipewire_headers = "#include <pipewire/pipewire.h>\n#include <pipewire/extensions/metadata.h>\n#include <pipewire/extensions/client-node.h>\n#include <spa/param/audio/format.h>\n#include <spa/param/video/format.h>\n#include <spa/param/buffers.h>\n#include <spa/param/props.h>\n#include <spa/param/route.h>\n#include <spa/node/io.h>\n#include <spa/node/command.h>\n";
@@ -170,7 +177,7 @@ pub fn build(b: *std.Build) void {
     , &.{"libpipewire-0.3"}));
 
     // SPA's plugin, log, loop and device interfaces, for the in-process plugin host.
-    test_module.addImport("spa-reference", bindings(b, target, optimize, "#include <spa/support/plugin.h>\n#include <spa/support/log.h>\n#include <spa/support/loop.h>\n#include <spa/monitor/device.h>\n#include <spa/monitor/event.h>\n#include <spa/utils/type.h>\n#include <spa/param/param.h>\n", &.{"libspa-0.2"}));
+    test_module.addImport("spa-reference", bindings(b, target, optimize, "#include <stdio.h>\n#include <spa/support/plugin.h>\n#include <spa/support/log.h>\n#include <spa/support/loop.h>\n#include <spa/monitor/device.h>\n#include <spa/monitor/event.h>\n#include <spa/utils/type.h>\n#include <spa/param/param.h>\n", &.{"libspa-0.2"}));
 
     const fixtures_module = b.createModule(.{ .root_source_file = b.path("tests/desktop-fixtures.zig"), .target = target, .optimize = optimize });
     fixtures_module.addImport("desktop", desktop);

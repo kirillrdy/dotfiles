@@ -5,7 +5,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const pam = @import("desktop-pam.zig");
-const libc = @import("desktop-libc.zig");
+const users = @import("desktop-users.zig");
 const dbus = @import("dbus");
 const greeter = @import("desktop-greeter.zig");
 const pam_auth = @import("desktop-lock-auth.zig");
@@ -76,7 +76,7 @@ fn handleSignal(_: linux.SIG) callconv(.c) void {
 
 fn nullConverse(count: c_int, _: [*c][*c]const pam.pam_message, responses: [*c][*c]pam.pam_response, _: ?*anyopaque) callconv(.c) c_int {
     if (count <= 0 or count > 32 or responses == null) return pam.PAM_CONV_ERR;
-    const result = std.c.calloc(@intCast(count), @sizeOf(pam.pam_response)) orelse return pam.PAM_BUF_ERR;
+    const result = pam.calloc(@intCast(count), @sizeOf(pam.pam_response)) orelse return pam.PAM_BUF_ERR;
     responses.* = @ptrCast(@alignCast(result));
     return pam.PAM_SUCCESS;
 }
@@ -177,20 +177,20 @@ fn copyZ(comptime N: usize, value: ?[*:0]const u8) [N:0]u8 {
 }
 
 fn runGreeterRound(a: std.mem.Allocator, tty_path: [*:0]const u8, vt_str: []const u8) ?AuthResult {
-    const greeter_pw = std.c.getpwnam("greeter") orelse {
+    const greeter_pw = users.byName("greeter") orelse {
         std.log.err("dm: user 'greeter' does not exist", .{});
         return null;
     };
     const greeter_uid = greeter_pw.uid;
     const greeter_gid = greeter_pw.gid;
-    const greeter_home: [*:0]const u8 = greeter_pw.dir orelse "/var/lib/greeter";
+    const greeter_home: [*:0]const u8 = if (greeter_pw.home().len > 0) greeter_pw.home().ptr else "/var/lib/greeter";
 
     var fds: [2]c_int = undefined;
     if (linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM, 0, &fds) != 0) return null;
 
     // Fork a dedicated session leader so pam_systemd never moves the DM daemon
     // itself into the greeter's logind session scope.
-    const session_pid = libc.fork();
+    const session_pid = pam.fork();
     if (session_pid < 0) {
         _ = linux.close(fds[0]);
         _ = linux.close(fds[1]);
@@ -212,7 +212,7 @@ fn runGreeterRound(a: std.mem.Allocator, tty_path: [*:0]const u8, vt_str: []cons
             linux.exit_group(1);
         }
 
-        const child_pid = libc.fork();
+        const child_pid = pam.fork();
         if (child_pid < 0) {
             closePamSession(greeter_pam);
             linux.exit_group(1);
@@ -245,9 +245,7 @@ fn runGreeterRound(a: std.mem.Allocator, tty_path: [*:0]const u8, vt_str: []cons
             env.set("XCURSOR_THEME", "Adwaita", true);
             env.set("XCURSOR_SIZE", "24", true);
 
-            if (libc.initgroups("greeter", greeter_gid) != 0) linux.exit_group(1);
-            if (std.c.setgid(greeter_gid) != 0) linux.exit_group(1);
-            if (std.c.setuid(greeter_uid) != 0) linux.exit_group(1);
+            users.setIdentity("greeter", greeter_uid, greeter_gid) catch linux.exit_group(1);
             _ = linux.chdir(&saved_home);
 
             const argv = [_:null]?[*:0]const u8{ "/proc/self/exe", "greeter", "3" };
@@ -323,18 +321,18 @@ fn runGreeterRound(a: std.mem.Allocator, tty_path: [*:0]const u8, vt_str: []cons
 
 fn runUserSession(auth: AuthResult, tty_path: [*:0]const u8, vt_str: []const u8) void {
     const username: [*:0]const u8 = &auth.username;
-    const pw = std.c.getpwnam(username) orelse {
+    const pw = users.byName(std.mem.span(username)) orelse {
         _ = pam.pam_end(auth.handle, pam.PAM_USER_UNKNOWN);
         return;
     };
     const uid = pw.uid;
     const gid = pw.gid;
-    const home: [*:0]const u8 = pw.dir orelse "/";
-    const shell: [*:0]const u8 = pw.shell orelse "/bin/sh";
+    const home: [*:0]const u8 = if (pw.home().len > 0) pw.home().ptr else "/";
+    const shell: [*:0]const u8 = if (pw.shell().len > 0) pw.shell().ptr else "/bin/sh";
 
     // Fork a dedicated user session leader so pam_systemd puts it (not the DM
     // daemon) in the user's session-N.scope and starts user@<uid>.service.
-    const session_pid = libc.fork();
+    const session_pid = pam.fork();
     if (session_pid < 0) {
         _ = pam.pam_end(auth.handle, pam.PAM_SYSTEM_ERR);
         return;
@@ -347,7 +345,7 @@ fn runUserSession(auth: AuthResult, tty_path: [*:0]const u8, vt_str: []const u8)
             linux.exit_group(1);
         }
 
-        const child_pid = libc.fork();
+        const child_pid = pam.fork();
         if (child_pid < 0) {
             closePamSession(auth.handle);
             linux.exit_group(1);
@@ -362,9 +360,9 @@ fn runUserSession(auth: AuthResult, tty_path: [*:0]const u8, vt_str: []const u8)
                 var i: usize = 0;
                 while (list[i] != null) : (i += 1) {
                     env.put(std.mem.span(list[i]), true);
-                    std.c.free(list[i]);
+                    pam.free(list[i]);
                 }
-                std.c.free(@ptrCast(list));
+                pam.free(@ptrCast(list));
             }
 
             env.set("HOME", std.mem.span(home), true);
@@ -377,9 +375,7 @@ fn runUserSession(auth: AuthResult, tty_path: [*:0]const u8, vt_str: []const u8)
             if (std.fmt.bufPrint(&bus_buf, "unix:path=/run/user/{d}/bus", .{uid})) |bus_addr| env.set("DBUS_SESSION_BUS_ADDRESS", bus_addr, false) else |_| {}
             env.set("PATH", "/run/wrappers/bin:/run/current-system/sw/bin", false);
 
-            if (libc.initgroups(username, gid) != 0) linux.exit_group(1);
-            if (std.c.setgid(gid) != 0) linux.exit_group(1);
-            if (std.c.setuid(uid) != 0) linux.exit_group(1);
+            users.setIdentity(std.mem.span(username), uid, gid) catch linux.exit_group(1);
             _ = linux.chdir(&saved_home);
 
             // Source login profile so NixOS environment.variables & sessionVariables

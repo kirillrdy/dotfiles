@@ -2,6 +2,7 @@
 //! helpers, starting programs with exec failures reported to the caller, and
 //! watching children on the main loop through a pidfd, as GSubprocess did.
 const std = @import("std");
+const env = @import("desktop-env");
 const mainloop = @import("desktop-loop.zig");
 const linux = std.os.linux;
 
@@ -111,14 +112,10 @@ const Exec = struct {
         if (std.mem.indexOfScalar(u8, args[0], '/') != null) {
             try candidates.append(a, args[0]);
         } else {
-            var search = std.mem.splitScalar(u8, (if (std.c.getenv("PATH")) |v| std.mem.span(v) else null) orelse "/bin:/usr/bin", ':');
+            var search = std.mem.splitScalar(u8, env.get("PATH") orelse "/bin:/usr/bin", ':');
             while (search.next()) |dir| try candidates.append(a, try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ if (dir.len == 0) "." else dir, args[0] }, 0));
         }
-        const inherited: std.process.Environ = .{ .block = .{ .slice = std.mem.span(std.c.environ) } };
-        var environment = inherited.createMap(a) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => return error.SpawnFailed,
-        };
+        var environment = try env.createMap(a);
         for (options.environment) |extra| {
             const eq = std.mem.indexOfScalar(u8, extra, '=') orelse return error.SpawnFailed;
             try environment.put(extra[0..eq], extra[eq + 1 ..]);
@@ -294,8 +291,11 @@ pub const Process = struct {
             const argv = try gpa.alloc([]const u8, args.len);
             defer gpa.free(argv);
             for (args, argv) |arg, *slot| slot.* = arg;
+            var environment = try env.createMap(gpa);
+            defer environment.deinit();
             break :blk std.process.spawn(io, .{
                 .argv = argv,
+                .environ_map = &environment,
                 .cwd = if (options.directory) |dir| .{ .path = dir } else .inherit,
                 .stdout = if (options.silence_stdout) .ignore else .inherit,
                 .stderr = if (options.capture_stderr) .pipe else .inherit,

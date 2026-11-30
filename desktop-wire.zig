@@ -6,6 +6,7 @@
 //! callers keep ownership of theirs; descriptors received in events belong
 //! to the handler.
 const std = @import("std");
+const env = @import("desktop-env");
 const linux = std.os.linux;
 
 pub const Fd = i32;
@@ -213,18 +214,18 @@ pub const Connection = struct {
 
     /// Connects like libwayland: WAYLAND_SOCKET, then WAYLAND_DISPLAY in XDG_RUNTIME_DIR.
     pub fn connect(allocator: std.mem.Allocator) Error!*Connection {
-        if (std.c.getenv("WAYLAND_SOCKET")) |value| {
-            const fd = std.fmt.parseInt(Fd, std.mem.span(value), 10) catch return error.ConnectionFailed;
-            _ = unsetenv("WAYLAND_SOCKET");
+        if (env.get("WAYLAND_SOCKET")) |value| {
+            const fd = std.fmt.parseInt(Fd, value, 10) catch return error.ConnectionFailed;
+            env.unset("WAYLAND_SOCKET") catch return error.ConnectionFailed;
             if (linux.errno(linux.fcntl(fd, linux.F.SETFD, linux.FD_CLOEXEC)) != .SUCCESS) return error.ConnectionFailed;
             return fromFd(allocator, fd);
         }
-        const socket_name: []const u8 = if (std.c.getenv("WAYLAND_DISPLAY")) |value| std.mem.span(value) else "wayland-0";
+        const socket_name: []const u8 = env.get("WAYLAND_DISPLAY") orelse "wayland-0";
         var path_buf: [std.Io.net.UnixAddress.max_len]u8 = undefined;
         const socket_path = if (socket_name.len > 0 and socket_name[0] == '/')
             socket_name
         else blk: {
-            const runtime = std.mem.span(std.c.getenv("XDG_RUNTIME_DIR") orelse return error.ConnectionFailed);
+            const runtime = env.get("XDG_RUNTIME_DIR") orelse return error.ConnectionFailed;
             break :blk std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ runtime, socket_name }) catch return error.ConnectionFailed;
         };
         const address = std.Io.net.UnixAddress.init(socket_path) catch return error.ConnectionFailed;
@@ -238,8 +239,7 @@ pub const Connection = struct {
     pub fn fromFd(allocator: std.mem.Allocator, fd: Fd) Error!*Connection {
         const self = try allocator.create(Connection);
         errdefer allocator.destroy(self);
-        const debug = if (std.c.getenv("WAYLAND_DEBUG")) |value| blk: {
-            const text = std.mem.span(value);
+        const debug = if (env.get("WAYLAND_DEBUG")) |text| blk: {
             break :blk std.mem.eql(u8, text, "1") or std.mem.indexOf(u8, text, "client") != null;
         } else false;
         self.* = .{ .allocator = allocator, .fd = fd, .debug = debug };
@@ -676,8 +676,6 @@ pub fn writeCmsg(control: []u8, fds: []const Fd) void {
     std.mem.writeInt(i32, control[12..16], 1, .little); // SCM_RIGHTS
     for (fds, 0..) |fd, i| std.mem.writeInt(i32, control[16 + i * 4 ..][0..4], fd, .little);
 }
-
-extern "c" fn unsetenv(name: [*:0]const u8) c_int;
 
 // ---------------------------------------------------------------- Tests
 

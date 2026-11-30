@@ -3,6 +3,7 @@
 //! g_content_type_from_mime_type: weighted file name globs, magic sniffing,
 //! aliases and the subclass hierarchy.
 const std = @import("std");
+const env = @import("desktop-env");
 const paths = @import("desktop-paths.zig");
 
 pub const unknown = "application/octet-stream";
@@ -34,7 +35,7 @@ pub const Database = struct {
         const a = self.arena.allocator();
         var directories: std.ArrayList([]const u8) = .empty;
         try directories.append(a, try std.fmt.allocPrint(a, "{s}/mime", .{paths.dataHome()}));
-        const system = (if (std.c.getenv("XDG_DATA_DIRS")) |v| std.mem.span(v) else null) orelse "";
+        const system = env.get("XDG_DATA_DIRS") orelse "";
         var dirs = std.mem.splitScalar(u8, if (system.len > 0) system else "/usr/local/share/:/usr/share/", ':');
         while (dirs.next()) |dir| if (dir.len > 0) try directories.append(a, try std.fmt.allocPrint(a, "{s}/mime", .{std.mem.trimEnd(u8, dir, "/")}));
         for (directories.items) |directory| {

@@ -1,8 +1,8 @@
 //! Native portal broker, dialogs and capture for host desktop applications.
 const std = @import("std");
+const env = @import("desktop-env");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
-const libc = @import("desktop-libc.zig");
 const netmon = @import("desktop-netmon.zig");
 const appinfo = @import("desktop-appinfo.zig");
 const dbus = @import("dbus");
@@ -520,10 +520,10 @@ fn openRemote(server: *Server, client_info: *Client, args: []const dbus.Value, m
     if (session_info.state != .started) return error.InvalidSessionState;
     // Host clients already have access to this socket. Sandboxed callers are
     // rejected before dispatch rather than receiving an unrestricted remote.
-    const runtime = std.c.getenv("XDG_RUNTIME_DIR") orelse return error.NoRuntimeDirectory;
-    const remote: [*c]const u8 = std.c.getenv("PIPEWIRE_REMOTE") orelse @as([*c]const u8, "pipewire-0");
+    const runtime = env.get("XDG_RUNTIME_DIR") orelse return error.NoRuntimeDirectory;
+    const remote: []const u8 = env.get("PIPEWIRE_REMOTE") orelse "pipewire-0";
     var path_buf: [std.Io.net.UnixAddress.max_len]u8 = undefined;
-    const socket_path = if (std.mem.startsWith(u8, std.mem.span(remote), "/"))
+    const socket_path = if (std.mem.startsWith(u8, remote, "/"))
         std.fmt.bufPrint(&path_buf, "{s}", .{remote}) catch return error.SocketPathTooLong
     else
         std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ runtime, remote }) catch return error.SocketPathTooLong;
@@ -712,8 +712,8 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io) !void {
 /// The broker owns a single GLib main context; fixtures supply a checked allocator.
 pub fn runWithAllocator(allocator: std.mem.Allocator, io: std.Io) !void {
     // Applications launched for clients must not route back through this portal.
-    _ = libc.setenv("GIO_USE_PORTALS", "0", 1);
-    _ = libc.setenv("GTK_USE_PORTAL", "0", 1);
+    try env.set("GIO_USE_PORTALS", "0");
+    try env.set("GTK_USE_PORTAL", "0");
     const source = loop.acquire(allocator, io, .session) catch return error.SessionBusUnavailable;
     defer loop.release(source);
     const connection = source.connection;

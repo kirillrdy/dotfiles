@@ -2,6 +2,7 @@
 //! control of the session, opening DRM and input devices through TakeDevice,
 //! answering PauseDevice and ResumeDevice on VT switches, and switching VTs.
 const std = @import("std");
+const env = @import("desktop-env");
 const linux = std.os.linux;
 const dbus = @import("dbus");
 
@@ -86,8 +87,8 @@ pub const Session = struct {
     /// session (a compositor started by the user manager is outside the session scope).
     fn findSession(self: *Session) !void {
         const connection = self.connection;
-        if (std.c.getenv("XDG_SESSION_ID")) |id| {
-            if (connection.callBlocking(.{ .destination = login, .path = manager_path, .interface = "org.freedesktop.login1.Manager", .member = "GetSession" }, .{std.mem.span(id)}, 2000)) |reply| {
+        if (env.get("XDG_SESSION_ID")) |id| {
+            if (connection.callBlocking(.{ .destination = login, .path = manager_path, .interface = "org.freedesktop.login1.Manager", .member = "GetSession" }, .{id}, 2000)) |reply| {
                 defer reply.deinit();
                 const object = try reply.message().read(struct { dbus.ObjectPath });
                 if (setPath(&self.path_buffer, &self.path_len, object[0].value)) return;

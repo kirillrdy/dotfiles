@@ -3,6 +3,7 @@
 //! ($FONTCONFIG_FILE, else /etc/fonts/fonts.conf) and its includes; face
 //! metadata is read with desktop-opentype.zig once per process.
 const std = @import("std");
+const env = @import("desktop-env");
 const opentype = @import("desktop-opentype.zig");
 const paths = @import("desktop-paths.zig");
 
@@ -51,7 +52,7 @@ const Loaded = @import("desktop-paths.zig").Lazy(Catalog, struct {
         var scratch_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
         defer scratch_arena.deinit();
         const scratch = scratch_arena.allocator();
-        const file = (if (std.c.getenv("FONTCONFIG_FILE")) |v| std.mem.span(v) else null) orelse "/etc/fonts/fonts.conf";
+        const file = env.get("FONTCONFIG_FILE") orelse "/etc/fonts/fonts.conf";
         var config: Config = .{ .a = a, .scratch = scratch };
         config.read(file, 0);
         var fonts: std.ArrayList(Font) = .empty;

@@ -115,8 +115,8 @@ pub fn main(init: std.process.Init) !void {
     defer a.free(report);
     const unicode = try std.fmt.allocPrintSentinel(a, "{s}/日本語.txt", .{root}, 0);
     defer a.free(unicode);
-    _ = @import("desktop").libc.setenv("GTK_USE_PORTAL", "0", 1);
-    _ = @import("desktop").libc.setenv("GIO_USE_VFS", "local", 1);
+    try @import("desktop").env.set("GTK_USE_PORTAL", "0");
+    try @import("desktop").env.set("GIO_USE_VFS", "local");
     {
         var b = Builder.init(data_allocator, root);
         b.put("multiple", .{ .boolean = true });

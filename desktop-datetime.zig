@@ -5,6 +5,7 @@
 //! A DateTime is a plain local calendar value. Day and month arithmetic keeps
 //! the wall-clock time; only conversion from an instant consults the zone.
 const std = @import("std");
+const env = @import("desktop-env");
 
 const seconds_per_day = std.time.s_per_day;
 
@@ -414,13 +415,13 @@ pub const Zone = struct {
     /// The zone libc would use: $TZ as a file path, a zoneinfo name or a POSIX
     /// rule, otherwise /etc/localtime, otherwise UTC.
     pub fn load(allocator: std.mem.Allocator) Zone {
-        var value = (if (std.c.getenv("TZ")) |v| std.mem.span(v) else null) orelse return loadFile(allocator, "/etc/localtime") orelse utc;
+        var value = env.get("TZ") orelse return loadFile(allocator, "/etc/localtime") orelse utc;
         if (value.len > 0 and value[0] == ':') value = value[1..];
         if (value.len == 0) return utc;
         if (value[0] == '/') return loadFile(allocator, value) orelse utc;
         if (std.mem.indexOf(u8, value, "..") == null) {
             var path: [std.fs.max_path_bytes]u8 = undefined;
-            for ([_]?[]const u8{ if (std.c.getenv("TZDIR")) |v| std.mem.span(v) else null, "/etc/zoneinfo", "/usr/share/zoneinfo" }) |directory| {
+            for ([_]?[]const u8{ env.get("TZDIR"), "/etc/zoneinfo", "/usr/share/zoneinfo" }) |directory| {
                 const dir = directory orelse continue;
                 const full = std.fmt.bufPrint(&path, "{s}/{s}", .{ dir, value }) catch continue;
                 if (loadFile(allocator, full)) |zone| return zone;
@@ -507,13 +508,8 @@ test "POSIX rules place daylight saving in both hemispheres" {
 
 test "local time agrees with libc across the system zone database" {
     // libc is only the oracle here; the desktop never calls it for time.
-    const libc = @import("desktop-libc.zig");
-    const oracle = struct {
-        extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
-        extern "c" fn unsetenv(name: [*:0]const u8) c_int;
-        extern "c" fn tzset() void;
-    };
-    const previous = if (std.c.getenv("TZ")) |value| try std.testing.allocator.dupeSentinel(u8, std.mem.span(value), 0) else null;
+    const oracle = @import("libc-reference");
+    const previous = if (oracle.getenv("TZ")) |value| try std.testing.allocator.dupeSentinel(u8, std.mem.span(value), 0) else null;
     defer {
         if (previous) |value| {
             _ = oracle.setenv("TZ", value, 1);
@@ -531,9 +527,9 @@ test "local time agrees with libc across the system zone database" {
         // Every ~9 days from 1901 to 2100, well past the last compiled transition.
         var t: i64 = -2145916800;
         while (t < 4102444800) : (t += 777_777) {
-            var stamp: libc.time_t = @intCast(t);
-            var tm: libc.struct_tm = .{};
-            if (libc.localtime_r(&stamp, &tm) == null) return error.TestUnexpectedResult;
+            var stamp: oracle.time_t = @intCast(t);
+            var tm = std.mem.zeroes(oracle.struct_tm);
+            if (oracle.localtime_r(&stamp, &tm) == null) return error.TestUnexpectedResult;
             try std.testing.expectEqual(@as(i64, tm.tm_gmtoff), zone.offsetAt(t));
             checked += 1;
         }
