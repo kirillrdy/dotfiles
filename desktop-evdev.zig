@@ -195,6 +195,106 @@ pub const Interface = struct {
 
 const max_slots = 10;
 
+/// Libinput-style adaptive pointer acceleration for relative mice (1000 DPI baseline).
+pub const PointerAccel = struct {
+    const history_len = 16;
+    const motion_timeout_us: i64 = 1_000_000;
+    const max_velocity_window_us: i64 = 300_000;
+    const max_velocity_diff: f64 = 1.0; // units/ms
+    const default_dt_us: i64 = 10_000; // 10ms fallback after a pause
+
+    // Default libinput linear profile constants (speed = 0.0, 1000 DPI).
+    const threshold: f64 = 0.4; // units/ms (~10 mm/s)
+    const max_accel: f64 = 2.0;
+    const incline: f64 = 1.1;
+
+    const Sample = struct {
+        dx: f64 = 0,
+        dy: f64 = 0,
+        time_us: i64 = 0,
+    };
+
+    samples: [history_len]Sample = @splat(.{}),
+    head: usize = 0,
+    count: usize = 0,
+    last_velocity: f64 = 0, // units/ms
+
+    pub fn reset(self: *PointerAccel) void {
+        self.* = .{};
+    }
+
+    /// Maps input velocity (units/ms at 1000 DPI) to a unitless acceleration factor.
+    pub fn profile(speed_ms: f64) f64 {
+        const s1 = @min(1.0, 0.3 + speed_ms * 10.0);
+        const s2 = 1.0 + (speed_ms - threshold) * incline;
+        return @min(max_accel, if (s2 > 1.0) s2 else s1);
+    }
+
+    fn velocityMs(self: *const PointerAccel, dx: f64, dy: f64, now_us: i64) f64 {
+        var sum_dx = dx;
+        var sum_dy = dy;
+        var initial_velocity: f64 = 0;
+        var result: f64 = 0;
+        var have_initial = false;
+
+        var i: usize = 0;
+        while (i < self.count) : (i += 1) {
+            const idx = (self.head + history_len - 1 - i) % history_len;
+            const s = self.samples[idx];
+            const dt_us = now_us - s.time_us;
+            if (dt_us <= 0) {
+                sum_dx += s.dx;
+                sum_dy += s.dy;
+                continue;
+            }
+            if (dt_us > motion_timeout_us) break;
+            if (have_initial and dt_us > max_velocity_window_us) break;
+
+            const dt_ms = @as(f64, @floatFromInt(dt_us)) / 1000.0;
+            const v = std.math.hypot(sum_dx, sum_dy) / dt_ms;
+            if (!have_initial) {
+                initial_velocity = v;
+                result = v;
+                have_initial = true;
+            } else {
+                if (@abs(initial_velocity - v) > max_velocity_diff) break;
+                result = v;
+            }
+
+            // Stop averaging across sharp direction changes (> ~45 deg).
+            const dot = dx * s.dx + dy * s.dy;
+            const mag = std.math.hypot(dx, dy) * std.math.hypot(s.dx, s.dy);
+            if (mag > 0 and dot < mag * 0.707) break;
+
+            sum_dx += s.dx;
+            sum_dy += s.dy;
+        }
+
+        if (!have_initial) {
+            return std.math.hypot(sum_dx, sum_dy) / (@as(f64, @floatFromInt(default_dt_us)) / 1000.0);
+        }
+        return result;
+    }
+
+    /// Accelerates raw relative mouse deltas (dx, dy) at monotonic timestamp `now_us`.
+    pub fn apply(self: *PointerAccel, dx: f64, dy: f64, now_us: i64) [2]f64 {
+        const prev_time = if (self.count > 0) self.samples[(self.head + history_len - 1) % history_len].time_us else 0;
+        const timed_out = self.count == 0 or now_us <= prev_time or (now_us - prev_time) > motion_timeout_us;
+        const v = self.velocityMs(dx, dy, now_us);
+        const v_prev = if (timed_out) v else self.last_velocity;
+        const v_mid = (v_prev + v) * 0.5;
+        // Simpson's rule smoothing across velocity transitions, matching libinput.
+        const factor = (profile(v_prev) + 4.0 * profile(v_mid) + profile(v)) / 6.0;
+
+        self.samples[self.head] = .{ .dx = dx, .dy = dy, .time_us = now_us };
+        self.head = (self.head + 1) % history_len;
+        if (self.count < history_len) self.count += 1;
+        self.last_velocity = v;
+
+        return .{ dx * factor, dy * factor };
+    }
+};
+
 const TouchSlot = struct {
     tracking_id: i32 = -1,
     x: i32 = 0,
@@ -230,6 +330,7 @@ pub const Device = struct {
     rel_hwheel: i32 = 0,
     rel_wheel_hi: i32 = 0,
     rel_hwheel_hi: i32 = 0,
+    rel_accel: PointerAccel = .{},
 
     // Pending absolute pointer position.
     cur_abs_x: i32 = 0,
@@ -509,6 +610,7 @@ pub const Device = struct {
                     self.rel_hwheel = 0;
                     self.rel_wheel_hi = 0;
                     self.rel_hwheel_hi = 0;
+                    self.rel_accel.reset();
                     self.abs_dirty = false;
                     if (self.is_touchpad) self.resetTouch(time, handler, user_data);
                     return;
@@ -526,11 +628,12 @@ pub const Device = struct {
 
         // Relative mouse motion & wheel scroll.
         if (self.rel_dx != 0 or self.rel_dy != 0) {
-            const dx: f64 = @floatFromInt(self.rel_dx);
-            const dy: f64 = @floatFromInt(self.rel_dy);
+            const raw_dx: f64 = @floatFromInt(self.rel_dx);
+            const raw_dy: f64 = @floatFromInt(self.rel_dy);
             self.rel_dx = 0;
             self.rel_dy = 0;
-            handler(user_data, .{ .motion = .{ .time = time, .dx = dx, .dy = dy } });
+            const accel = self.rel_accel.apply(raw_dx, raw_dy, now_us);
+            handler(user_data, .{ .motion = .{ .time = time, .dx = accel[0], .dy = accel[1] } });
         }
 
         const v120: i32 = if (self.has_hi_res_wheel) -self.rel_wheel_hi else -self.rel_wheel * 120;
@@ -883,16 +986,41 @@ test "keyboard events ignore kernel auto-repeat and emit press/release" {
 test "relative mouse accumulates motion and translates wheel direction" {
     var dev: Device = .{ .fd = -1, .is_relative = true, .has_hi_res_wheel = true };
     var rec: Recorder = .{};
-    dev.processEvent(.{ .sec = 2, .usec = 0, .type = EV_REL, .code = REL_X, .value = 4 }, Recorder.handle, &rec);
-    dev.processEvent(.{ .sec = 2, .usec = 0, .type = EV_REL, .code = REL_Y, .value = -3 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 2, .usec = 0, .type = EV_REL, .code = REL_X, .value = 2 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 2, .usec = 0, .type = EV_REL, .code = REL_Y, .value = -1 }, Recorder.handle, &rec);
     dev.processEvent(.{ .sec = 2, .usec = 0, .type = EV_REL, .code = REL_WHEEL_HI_RES, .value = -120 }, Recorder.handle, &rec);
     dev.processEvent(.{ .sec = 2, .usec = 0, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
     try std.testing.expectEqual(@as(usize, 2), rec.count);
-    try std.testing.expectEqual(@as(f64, 4), rec.events[0].motion.dx);
-    try std.testing.expectEqual(@as(f64, -3), rec.events[0].motion.dy);
+    // Low-to-moderate speed (~0.22 units/ms) sits on the 1:1 plateau.
+    try std.testing.expectApproxEqAbs(@as(f64, 2.0), rec.events[0].motion.dx, 0.001);
+    try std.testing.expectApproxEqAbs(@as(f64, -1.0), rec.events[0].motion.dy, 0.001);
     // Kernel -120 (scroll down) -> Wayland +120 (+15.0 px).
     try std.testing.expectEqual(@as(?i32, 120), rec.events[1].scroll.value120);
     try std.testing.expectApproxEqAbs(@as(f64, 15.0), rec.events[1].scroll.value, 0.001);
+}
+
+test "relative mouse pointer acceleration matches libinput linear curve" {
+    // Profile checkpoints: slow precision, 1:1 plateau, and 2x fast cap.
+    try std.testing.expectApproxEqAbs(@as(f64, 0.3), PointerAccel.profile(0.0), 0.001);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), PointerAccel.profile(0.07), 0.001);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), PointerAccel.profile(0.4), 0.001);
+    try std.testing.expectApproxEqAbs(@as(f64, 2.0), PointerAccel.profile(1.5), 0.001);
+
+    var accel: PointerAccel = .{};
+    // Very slow micro-movement (1 count every 50ms = 0.02 units/ms -> factor ~0.5).
+    _ = accel.apply(1, 0, 1_000_000);
+    const slow = accel.apply(1, 0, 1_050_000);
+    try std.testing.expect(slow[0] > 0.4 and slow[0] < 0.9);
+
+    // Pause > 1s resets velocity tracking, then fast flick (20 counts / 8ms = 2.5 units/ms -> 2.0x).
+    _ = accel.apply(20, 0, 3_000_000);
+    const fast = accel.apply(20, 0, 3_008_000);
+    try std.testing.expectApproxEqAbs(@as(f64, 40.0), fast[0], 0.001);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.0), fast[1], 0.001);
+
+    // Sharp direction reversal keeps accurate instantaneous velocity without cancelling deltas.
+    const rev = accel.apply(-20, 0, 3_016_000);
+    try std.testing.expectApproxEqAbs(@as(f64, -40.0), rev[0], 0.001);
 }
 
 test "absolute pointer normalizes to unit square" {
