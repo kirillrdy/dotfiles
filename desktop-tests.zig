@@ -128,7 +128,7 @@ test "only the C library bindings call into libc" {
     // their binding modules may use it, and everything else goes through Zig
     // and the kernel.
     const bindings = [_][]const u8{ "desktop-pam.zig", "desktop-gl.zig", "desktop-tests.zig" };
-    const forbidden = [_][]const u8{ "std.c.", "extern \"c\"", "extern fn", "c_allocator" };
+    const forbidden = [_][]const u8{ "std.c.", "extern \"c\"", "extern fn", "c_allocator", "std.DynLib" };
     const io = std.testing.io;
     var dir = std.Io.Dir.cwd().openDir(io, ".", .{ .iterate = true }) catch return error.SkipZigTest;
     defer dir.close(io);
@@ -228,7 +228,7 @@ test {
     _ = @import("desktop-audio-state.zig");
     _ = @import("desktop-audio-cards.zig");
     _ = @import("desktop-audio-session.zig");
-    _ = @import("desktop-spa-plugin.zig");
+    _ = @import("desktop-alsa.zig");
     _ = @import("desktop-battery.zig");
     _ = @import("desktop-battery-monitor.zig");
     _ = @import("desktop-backlight.zig");

@@ -9,6 +9,6 @@ test "explicit SPA and PipeWire constants match the installed PipeWire headers" 
     abi.checkDeclarations(@import("../desktop-spa.zig"), @import("pipewire"));
 }
 
-test "explicit SPA plugin interfaces match the installed SPA headers" {
-    abi.checkDeclarations(@import("../desktop-spa-support.zig"), @import("spa-reference"));
+test "explicit ALSA kernel ABI matches Linux sound/asound.h" {
+    abi.checkDeclarations(@import("../desktop-alsa.zig").abi, @import("alsa-reference"));
 }

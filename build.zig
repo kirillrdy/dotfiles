@@ -159,7 +159,7 @@ pub fn build(b: *std.Build) void {
     test_module.addImport("pam-reference", bindings(b, target, optimize, "#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n#include <security/pam_appl.h>\n#include <security/pam_modules.h>\n", &.{"pam"}));
     // PipeWire's headers, plus its private node activation record (src/pipewire/private.h
     // is not installed) restated over the public SPA types with its bitfield word named.
-    const pipewire_headers = "#include <pipewire/pipewire.h>\n#include <pipewire/extensions/metadata.h>\n#include <pipewire/extensions/client-node.h>\n#include <spa/param/audio/format.h>\n#include <spa/param/video/format.h>\n#include <spa/param/buffers.h>\n#include <spa/param/props.h>\n#include <spa/param/route.h>\n#include <spa/node/io.h>\n#include <spa/node/command.h>\n";
+    const pipewire_headers = "#include <pipewire/pipewire.h>\n#include <pipewire/extensions/metadata.h>\n#include <pipewire/extensions/client-node.h>\n#include <spa/monitor/device.h>\n#include <spa/param/audio/format.h>\n#include <spa/param/video/format.h>\n#include <spa/param/buffers.h>\n#include <spa/param/profile.h>\n#include <spa/param/props.h>\n#include <spa/param/route.h>\n#include <spa/node/io.h>\n#include <spa/node/command.h>\n";
     test_module.addImport("pipewire", bindings(b, target, optimize, pipewire_headers ++
         \\struct pw_node_activation_state { int status; int32_t required; int32_t pending; };
         \\struct pw_node_activation {
@@ -174,8 +174,8 @@ pub fn build(b: *std.Build) void {
         \\
     , &.{"libpipewire-0.3"}));
 
-    // SPA's plugin, log, loop and device interfaces, for the in-process plugin host.
-    test_module.addImport("spa-reference", bindings(b, target, optimize, "#include <stdio.h>\n#include <spa/support/plugin.h>\n#include <spa/support/log.h>\n#include <spa/support/loop.h>\n#include <spa/monitor/device.h>\n#include <spa/monitor/event.h>\n#include <spa/utils/type.h>\n#include <spa/param/param.h>\n", &.{"libspa-0.2"}));
+    // Linux ALSA kernel UAPI headers, as the reference for desktop-alsa.zig.
+    test_module.addImport("alsa-reference", bindings(b, target, optimize, "#include <sys/ioctl.h>\n#include <sound/asound.h>\n#include <sound/tlv.h>\nenum { ALSA_ELEM_VALUE_SIZE = sizeof(struct snd_ctl_elem_value) };\n", &.{}));
 
     const fixtures_module = b.createModule(.{ .root_source_file = b.path("tests/desktop-fixtures.zig"), .target = target, .optimize = optimize });
     fixtures_module.addImport("desktop", desktop);

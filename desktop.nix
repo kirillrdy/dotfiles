@@ -224,8 +224,6 @@ lib.mkIf enableLightDesktop {
       bindsTo = [ "pipewire.service" ];
       wantedBy = [ "pipewire.service" ];
       aliases = [ "pipewire-session-manager.service" ];
-      # The sound cards are opened with the daemon's own ALSA plugin.
-      environment.SPA_PLUGIN_DIR = "${config.services.pipewire.package}/lib/spa-0.2";
       serviceConfig = {
         ExecStart = "${shell} audio-session";
         Restart = "on-failure";

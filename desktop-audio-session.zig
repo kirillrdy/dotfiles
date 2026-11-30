@@ -11,8 +11,6 @@
 const std = @import("std");
 const env = @import("desktop-env");
 const linux = std.os.linux;
-const c = @import("desktop-spa-support.zig");
-const host = @import("desktop-spa-plugin.zig");
 const spa = @import("desktop-spa.zig");
 const wire = @import("desktop-pipewire.zig");
 const Pod = @import("desktop-audio-pod.zig");
@@ -21,6 +19,119 @@ const State = @import("desktop-audio-state.zig").State;
 const Kind = @import("desktop-audio-state.zig").Kind;
 const Props = cards.Props;
 const Card = cards.Card;
+
+/// Single-threaded poll(2) and timer loop for the audio session.
+pub const Loop = struct {
+    pub const IN: u32 = 1;
+    pub const OUT: u32 = 4;
+    pub const ERR: u32 = 8;
+    pub const HUP: u32 = 16;
+
+    pub const Callback = *const fn (data: ?*anyopaque, events: u32) void;
+    pub const TimerCallback = *const fn (data: ?*anyopaque) void;
+
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    watches: std.ArrayList(*Watch) = .empty,
+    timers: std.ArrayList(Timer) = .empty,
+    next_timer: u32 = 1,
+    dispatching: bool = false,
+
+    const Watch = struct { fd: c_int, events: u32, func: Callback, data: ?*anyopaque, removed: bool = false };
+    const Timer = struct { id: u32, deadline: i96, func: TimerCallback, data: ?*anyopaque };
+
+    pub fn create(a: std.mem.Allocator, io: std.Io) !*Loop {
+        const self = try a.create(Loop);
+        self.* = .{ .allocator = a, .io = io };
+        return self;
+    }
+    pub fn destroy(self: *Loop) void {
+        for (self.watches.items) |entry| self.allocator.destroy(entry);
+        self.watches.deinit(self.allocator);
+        self.timers.deinit(self.allocator);
+        self.allocator.destroy(self);
+    }
+    pub fn watch(self: *Loop, fd: c_int, events: u32, func: Callback, data: ?*anyopaque) !void {
+        const entry = try self.allocator.create(Watch);
+        errdefer self.allocator.destroy(entry);
+        entry.* = .{ .fd = fd, .events = events, .func = func, .data = data };
+        try self.watches.append(self.allocator, entry);
+    }
+    pub fn unwatch(self: *Loop, fd: c_int) void {
+        for (self.watches.items) |entry| if (entry.fd == fd) {
+            entry.removed = true;
+        };
+        self.collect();
+    }
+    fn now(self: *Loop) i96 {
+        return std.Io.Clock.awake.now(self.io).nanoseconds;
+    }
+    pub fn timeout(self: *Loop, ms: u32, func: TimerCallback, data: ?*anyopaque) u32 {
+        const id = self.next_timer;
+        self.next_timer +%= 1;
+        if (self.next_timer == 0) self.next_timer = 1;
+        self.timers.append(self.allocator, .{ .id = id, .deadline = self.now() + @as(i96, ms) * std.time.ns_per_ms, .func = func, .data = data }) catch return 0;
+        return id;
+    }
+    pub fn cancel(self: *Loop, id: u32) void {
+        for (self.timers.items, 0..) |timer, index| if (timer.id == id) {
+            _ = self.timers.orderedRemove(index);
+            return;
+        };
+    }
+    pub fn iterate(self: *Loop) !void {
+        var fds: std.ArrayList(linux.pollfd) = .empty;
+        defer fds.deinit(self.allocator);
+        var entries: std.ArrayList(*Watch) = .empty;
+        defer entries.deinit(self.allocator);
+        for (self.watches.items) |entry| {
+            if (entry.removed) continue;
+            try fds.append(self.allocator, .{ .fd = entry.fd, .events = @intCast(entry.events & (IN | OUT)), .revents = 0 });
+            try entries.append(self.allocator, entry);
+        }
+        var wait: c_int = -1;
+        if (self.timers.items.len > 0) {
+            var earliest = self.timers.items[0].deadline;
+            for (self.timers.items) |timer| earliest = @min(earliest, timer.deadline);
+            const remaining = earliest - self.now();
+            wait = if (remaining <= 0) 0 else @intCast(@min(@divFloor(remaining + std.time.ns_per_ms - 1, std.time.ns_per_ms), std.math.maxInt(c_int)));
+        }
+        var none: [1]linux.pollfd = undefined;
+        switch (linux.errno(linux.poll(if (fds.items.len == 0) &none else fds.items.ptr, fds.items.len, wait))) {
+            .SUCCESS => {},
+            .INTR => return,
+            else => return error.PollFailed,
+        }
+        self.dispatching = true;
+        defer {
+            self.dispatching = false;
+            self.collect();
+        }
+        for (fds.items, entries.items) |pfd, entry| {
+            if (entry.removed or pfd.revents == 0) continue;
+            entry.func(entry.data, @intCast(@as(u16, @bitCast(pfd.revents))));
+        }
+        const current_time = self.now();
+        while (true) {
+            var due: ?usize = null;
+            for (self.timers.items, 0..) |timer, index| {
+                if (timer.deadline <= current_time and (due == null or timer.deadline < self.timers.items[due.?].deadline)) due = index;
+            }
+            const index = due orelse break;
+            const timer = self.timers.orderedRemove(index);
+            timer.func(timer.data);
+        }
+    }
+    fn collect(self: *Loop) void {
+        if (self.dispatching) return;
+        var index: usize = 0;
+        while (index < self.watches.items.len) {
+            if (self.watches.items[index].removed) {
+                self.allocator.destroy(self.watches.orderedRemove(index));
+            } else index += 1;
+        }
+    }
+};
 
 const PW_TYPE_INTERFACE_Port = "PipeWire:Interface:Port";
 const PW_TYPE_INTERFACE_Link = "PipeWire:Interface:Link";
@@ -134,12 +245,8 @@ const Proxy = union(enum) { card: *Card, node: u32, client: u32, metadata, link,
 pub const Session = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    loop: *host.Loop,
+    loop: *Loop,
     connection: *wire.Connection,
-    log: host.Log,
-    support: [2]c.spa_support = undefined,
-    plugin: ?host.Plugin = null,
-    factory: ?*const c.spa_handle_factory = null,
     state: State,
     state_path: ?[]u8 = null,
     registry: u32 = 0,
@@ -329,24 +436,10 @@ pub const Session = struct {
 
     // Cards.
 
-    fn loadPlugin(self: *Session) void {
-        // The service sets SPA_PLUGIN_DIR to the daemon's plugins; NixOS also links them here.
-        const directory = env.get("SPA_PLUGIN_DIR") orelse "/run/current-system/sw/lib/spa-0.2";
-        var buffer: [4096]u8 = undefined;
-        const path = std.fmt.bufPrintSentinel(&buffer, "{s}/alsa/libspa-alsa.so", .{directory}, 0) catch return;
-        self.plugin = host.Plugin.open(path) catch {
-            std.log.warn("cannot load {s}; sound cards are not opened", .{path});
-            return;
-        };
-        self.factory = self.plugin.?.factory("api.alsa.acp.device");
-        if (self.factory == null) std.log.warn("{s} has no ACP device", .{path});
-    }
-
     fn scanCards(data: ?*anyopaque) void {
         const self: *Session = @ptrCast(@alignCast(data.?));
         self.card_timer = 0;
         const paths = @import("desktop-paths.zig");
-        const factory = self.factory orelse return;
         const entries = paths.list(self.allocator, self.io, "/sys/class/sound") catch &.{};
         defer {
             for (entries) |entry| self.allocator.free(entry.name);
@@ -383,7 +476,7 @@ pub const Session = struct {
                 continue;
             }
             self.uniqueDeviceName(&props) catch {};
-            const card = Card.create(self, factory, number, props) catch |err| {
+            const card = Card.create(self, number, props) catch |err| {
                 // Access granted later shows as a change to /dev/snd, which rescans.
                 std.log.warn("card {d}: {s}", .{ number, @errorName(err) });
                 props.deinit();
@@ -424,7 +517,7 @@ pub const Session = struct {
         self.inotify = @intCast(fd);
         _ = linux.inotify_add_watch(self.inotify, "/dev/snd", linux.IN.CREATE | linux.IN.DELETE | linux.IN.ATTRIB);
         _ = linux.inotify_add_watch(self.inotify, "/dev", linux.IN.CREATE | linux.IN.ONLYDIR);
-        self.loop.watch(self.inotify, host.IN, &cardsChanged, self) catch {};
+        self.loop.watch(self.inotify, Loop.IN, &cardsChanged, self) catch {};
     }
     fn cardsChanged(data: ?*anyopaque, _: u32) void {
         const self: *Session = @ptrCast(@alignCast(data.?));
@@ -447,7 +540,7 @@ pub const Session = struct {
             std.log.err("PipeWire connection: {s}", .{@errorName(err)});
             self.failed = true;
         };
-        if (events & (host.ERR | host.HUP) != 0) self.failed = true;
+        if (events & (Loop.ERR | Loop.HUP) != 0) self.failed = true;
     }
     fn dispatch(self: *Session) !void {
         try self.connection.read();
@@ -941,13 +1034,13 @@ pub const Session = struct {
 var current: ?*Session = null;
 
 pub fn run(a: std.mem.Allocator, io: std.Io) !void {
-    const loop = try host.Loop.create(a, io);
+    const loop = try Loop.create(a, io);
     defer loop.destroy();
     const connection = wire.Connection.connect(a, io, &.{
         .{ "application.name", "Desktop audio session" },
         .{ "media.category", "Manager" },
     }) catch return error.PipeWireUnavailable;
-    var session = Session{ .allocator = a, .io = io, .loop = loop, .connection = connection, .log = .init(c.SPA_LOG_LEVEL_WARN), .state = .{ .allocator = a } };
+    var session = Session{ .allocator = a, .io = io, .loop = loop, .connection = connection, .state = .{ .allocator = a } };
     current = &session;
     defer {
         current = null;
@@ -971,10 +1064,6 @@ pub fn run(a: std.mem.Allocator, io: std.Io) !void {
         if (session.inotify >= 0) _ = linux.close(session.inotify);
         connection.destroy();
     }
-    session.support = .{
-        .{ .type = "Spa:Pointer:Interface:Log", .data = &session.log.spa },
-        .{ .type = "Spa:Pointer:Interface:Loop", .data = &loop.spa },
-    };
     session.loadState();
     session.registry = connection.newId();
     var message = connection.begin();
@@ -987,8 +1076,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io) !void {
     session.metadata = try session.createObject("metadata", spa.PW_TYPE_INTERFACE_Metadata, 3, &metadata);
     try session.proxies.put(a, session.metadata, .metadata);
     session.publishConfigured();
-    try loop.watch(connection.fd, host.IN, &Session.receive, &session);
-    session.loadPlugin();
+    try loop.watch(connection.fd, Loop.IN, &Session.receive, &session);
     session.watchCards();
     Session.scanCards(&session);
     while (!session.failed) try loop.iterate();
@@ -1016,4 +1104,29 @@ test "the JSON name of a metadata value" {
     defer a.free(name);
     try std.testing.expectEqualStrings("alsa_output.pci-0000_00_1f.3.analog-stereo", name);
     try std.testing.expect(Session.jsonName(a, "not json") == null);
+}
+
+test "loop timers fire in deadline order and can be cancelled" {
+    const a = std.testing.allocator;
+    const loop = try Loop.create(a, std.testing.io);
+    defer loop.destroy();
+    const Recorder = struct {
+        var order: [4]u8 = undefined;
+        var count: usize = 0;
+        fn first(_: ?*anyopaque) void {
+            order[count] = 1;
+            count += 1;
+        }
+        fn second(_: ?*anyopaque) void {
+            order[count] = 2;
+            count += 1;
+        }
+    };
+    Recorder.count = 0;
+    _ = loop.timeout(5, Recorder.second, null);
+    _ = loop.timeout(0, Recorder.first, null);
+    const cancelled = loop.timeout(0, Recorder.second, null);
+    loop.cancel(cancelled);
+    while (Recorder.count < 2) try loop.iterate();
+    try std.testing.expectEqualSlices(u8, &.{ 1, 2 }, Recorder.order[0..2]);
 }
