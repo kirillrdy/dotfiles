@@ -437,6 +437,21 @@ const App = struct {
     }
 };
 
+/// Drops the widgets fed by `source`.
+fn withoutSource(a: std.mem.Allocator, options: []const widgets.Options, source: []const u8) ![]const widgets.Options {
+    var kept: std.ArrayList(widgets.Options) = .empty;
+    for (options) |option| if (!std.mem.eql(u8, option.source, source)) try kept.append(a, option);
+    return kept.items;
+}
+
+test "withoutSource drops only the matching widgets" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const kept = try withoutSource(arena.allocator(), &.{ .{ .name = "gnome-codex", .source = "codex" }, .{ .name = "gnome-claude", .source = "claude" } }, "codex");
+    try std.testing.expectEqual(@as(usize, 1), kept.len);
+    try std.testing.expectEqualStrings("gnome-claude", kept[0].name);
+}
+
 /// Owns native Wayland panel surfaces; the session owns the GLib event loop.
 pub const Service = struct {
     arena: std.heap.ArenaAllocator,
@@ -451,7 +466,14 @@ pub const Service = struct {
         const contents = @import("desktop-paths.zig").readFile(arena.allocator(), config_path, 1 << 20) catch return error.InvalidConfig;
         const parsed = try std.json.parseFromSlice(Config, arena.allocator(), contents, .{});
         if (parsed.value.height == 0) return error.InvalidConfig;
-        self.* = .{ .arena = arena, .app = .{ .allocator = allocator, .io = io, .config = parsed.value, .devices = devices } };
+        var config = parsed.value;
+        // Hide the Codex usage indicator on machines without the Codex CLI.
+        if (@import("desktop-paths.zig").findProgram(arena.allocator(), "codex") == null) {
+            config.left = try withoutSource(arena.allocator(), config.left, "codex");
+            config.center = try withoutSource(arena.allocator(), config.center, "codex");
+            config.right = try withoutSource(arena.allocator(), config.right, "codex");
+        }
+        self.* = .{ .arena = arena, .app = .{ .allocator = allocator, .io = io, .config = config, .devices = devices } };
         const client = try wire.Client.createInteractive(allocator, io, .{
             .added = &App.onOutputAdded,
             .removed = &App.onOutputRemoved,
