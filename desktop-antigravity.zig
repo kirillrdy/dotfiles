@@ -1,7 +1,6 @@
-//! Antigravity allowance data using agy's existing Google login. agy keeps an
-//! OAuth token in the Secret Service; it is only read here, and agy itself
-//! owns refreshing it. Secrets live in a scratch arena that is wiped and freed
-//! before the report is returned.
+//! Antigravity allowance data using agy's existing Google login. Read agy's
+//! OAuth file when present, or the legacy Secret Service entry. agy owns
+//! refreshing the token. Credentials stay in a scratch arena for each report.
 const std = @import("std");
 const env = @import("desktop-env");
 const dbus = @import("dbus");
@@ -9,6 +8,7 @@ const datetime = @import("desktop-datetime.zig");
 const usage = @import("desktop-usage.zig");
 
 const name = "Antigravity";
+const agy_dir = ".gemini/antigravity-cli";
 
 fn unavailable(message: []const u8) usage.Report {
     return usage.unavailable(name, message);
@@ -123,8 +123,10 @@ pub fn parseUsage(data: std.json.Value) [2]?usage.Window {
     return windows;
 }
 
-/// agy stores a Go `oauth2.Token` as JSON, optionally base64 encoded by go-keyring.
-pub fn parseToken(a: std.mem.Allocator, raw: []const u8, now: i64) !union(enum) { token: []const u8, expired } {
+const Token = union(enum) { token: []const u8, expired };
+
+/// The legacy keyring entry may be base64 encoded by go-keyring.
+pub fn parseToken(a: std.mem.Allocator, raw: []const u8, now: i64) !Token {
     var text = raw;
     const prefix = "go-keyring-base64:";
     if (std.mem.startsWith(u8, text, prefix)) {
@@ -134,6 +136,10 @@ pub fn parseToken(a: std.mem.Allocator, raw: []const u8, now: i64) !union(enum) 
         text = decoded;
     }
     const parsed = usage.parseJson(a, text) catch return .{ .token = std.mem.trim(u8, text, " \n\r\t") };
+    return parseTokenJson(parsed, now);
+}
+
+fn parseTokenJson(parsed: std.json.Value, now: i64) !Token {
     const nested = usage.jsonGet(parsed, "token");
     const token = if (nested == .object) nested else parsed;
     const access = usage.jsonString(usage.jsonGet(token, "access_token"));
@@ -141,6 +147,11 @@ pub fn parseToken(a: std.mem.Allocator, raw: []const u8, now: i64) !union(enum) 
     if (value.len == 0) return error.NoToken;
     if (datetime.parseTimestamp(usage.jsonString(usage.jsonGet(token, "expiry")))) |expiry| if (expiry <= now) return .expired;
     return .{ .token = value };
+}
+
+pub fn fileToken(a: std.mem.Allocator, io: std.Io, home: std.Io.Dir, now: i64) !Token {
+    const raw = try home.readFileAlloc(io, agy_dir ++ "/antigravity-oauth-token", a, .limited(64 * 1024));
+    return parseTokenJson(try usage.parseJson(a, raw), now);
 }
 
 const service = "org.freedesktop.secrets";
@@ -169,7 +180,7 @@ fn secret(a: std.mem.Allocator) ![]const u8 {
         break :blk try a.dupe(u8, (try reply.message().read(struct { dbus.Value, dbus.ObjectPath }))[1].value);
     };
     defer if (call(bus, session, "org.freedesktop.Secret.Session", "Close", .{})) |reply| reply.deinit() else |_| {};
-    // Replies allocate from `a`, so the wiping arena in `read` clears them.
+    // Replies allocate from the scratch arena in `read`.
     const reply = try call(bus, item, "org.freedesktop.Secret.Item", "GetSecret", .{dbus.ObjectPath{ .value = session }});
     defer reply.deinit();
     const value = (try reply.message().read(struct { Secret }))[0];
@@ -192,17 +203,22 @@ pub fn read(a: std.mem.Allocator, io: std.Io) usage.Report {
 }
 fn fetch(a: std.mem.Allocator, io: std.Io) !usage.Report {
     const now = std.Io.Clock.real.now(io).toSeconds();
-    const token = switch (try parseToken(a, try secret(a), now)) {
+    const home_path = env.get("HOME") orelse return error.NoHome;
+    const home = try std.Io.Dir.cwd().openDir(io, home_path, .{});
+    defer home.close(io);
+    const credentials = fileToken(a, io, home, now) catch |err| switch (err) {
+        error.FileNotFound => try parseToken(a, try secret(a), now),
+        else => return err,
+    };
+    const token = switch (credentials) {
         .token => |value| value,
         .expired => return unavailable("Antigravity login expired; run agy to refresh it"),
     };
     // Never pass authorization through process arguments or log HTTP headers.
-    if (std.mem.indexOfAny(u8, token, "\r\n") != null) return error.InvalidToken;
-    const home = env.get("HOME") orelse return error.NoHome;
-    const project = std.mem.trim(u8, std.Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(a, "{s}/.gemini/antigravity-cli/cache/default_project_id.txt", .{home}), a, .limited(4 * 1024 * 1024)) catch "", " \n\r\t");
+    const project = std.mem.trim(u8, home.readFileAlloc(io, agy_dir ++ "/cache/default_project_id.txt", a, .limited(4 * 1024 * 1024)) catch "", " \n\r\t");
     const body = if (project.len > 0 and std.mem.indexOfAny(u8, project, "\"\\") == null) try std.fmt.allocPrint(a, "{{\"project\":\"{s}\"}}", .{project}) else "{}";
     const headers = [_]std.http.Header{
-        .{ .name = "Authorization", .value = try std.fmt.allocPrint(a, "Bearer {s}", .{token}) },
+        try usage.bearerHeader(a, token),
         .{ .name = "Content-Type", .value = "application/json" },
     };
     const response = try usage.fetch(a, io, .{
