@@ -1,31 +1,47 @@
 //! The process environment as the desktop sees it, without libc.
 //!
-//! `main` hands over the block the kernel passed to the process. Changes made
-//! with `set` and `unset` stay here: they reach children through `createMap`,
-//! never through libc's environ, so C libraries linked into the process keep
-//! seeing the environment they started with.
+//! `main` hands over the block the kernel passed to the process. `set` and
+//! `unset` change a copy of it that reaches children through `createMap`,
+//! never libc's environ, so C libraries linked into the process keep seeing
+//! the environment they started with.
 const std = @import("std");
 const builtin = @import("builtin");
 const Environ = std.process.Environ;
 
 var inherited: Environ = .{ .block = .empty };
-var initialized = false;
-/// Overrides of the inherited block; null marks a removed variable. Replaced
-/// values are never freed, so slices returned by `get` stay valid.
-var changes: std.StringArrayHashMapUnmanaged(?[:0]const u8) = .empty;
+/// Copied from the inherited block on first use. Replaced values are never
+/// freed, so slices returned by `get` stay valid.
+var vars: ?std.StringArrayHashMapUnmanaged([:0]const u8) = null;
 var lock: std.atomic.Mutex = .unlocked;
 const storage = std.heap.page_allocator;
 
 /// Adopts the environment passed to main. Call once, before other threads start.
 pub fn init(environ: Environ) void {
     inherited = environ;
-    initialized = true;
+    vars = null;
 }
 
-fn base() Environ {
+/// Callers hold `lock`.
+fn current() error{OutOfMemory}!*std.StringArrayHashMapUnmanaged([:0]const u8) {
+    if (vars) |*loaded| return loaded;
     // Test binaries start from the test runner's main, which keeps the block in std.testing.
-    if (!initialized and builtin.is_test) return std.testing.environ;
-    return inherited;
+    const base = if (builtin.is_test and inherited.block.isEmpty()) std.testing.environ else inherited;
+    var block = base.createMap(storage) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // The kernel's block is NAME=value strings; anything else is skipped, as by libc.
+        else => Environ.Map.init(storage),
+    };
+    defer block.deinit();
+    var loaded: std.StringArrayHashMapUnmanaged([:0]const u8) = .empty;
+    for (block.keys(), block.values()) |name, value| try put(&loaded, name, value);
+    vars = loaded;
+    return &vars.?;
+}
+
+fn put(map: *std.StringArrayHashMapUnmanaged([:0]const u8), name: []const u8, value: []const u8) error{OutOfMemory}!void {
+    const entry = try map.getOrPut(storage, name);
+    if (!entry.found_existing) entry.key_ptr.* = try storage.dupe(u8, name);
+    entry.value_ptr.* = try storage.dupeSentinel(u8, value, 0);
 }
 
 fn acquire() void {
@@ -35,49 +51,31 @@ fn acquire() void {
 pub fn get(name: []const u8) ?[:0]const u8 {
     acquire();
     defer lock.unlock();
-    if (changes.get(name)) |value| return value;
-    return base().getPosix(name);
+    return (current() catch return null).get(name);
 }
 
 pub fn set(name: []const u8, value: []const u8) error{ OutOfMemory, InvalidName }!void {
-    if (name.len == 0 or std.mem.indexOfAny(u8, name, "=\x00") != null) return error.InvalidName;
+    if (!Environ.Map.validateKeyForPut(name)) return error.InvalidName;
     acquire();
     defer lock.unlock();
-    const copy = try storage.dupeSentinel(u8, value, 0);
-    errdefer storage.free(copy);
-    const entry = try changes.getOrPut(storage, name);
-    if (!entry.found_existing) entry.key_ptr.* = storage.dupe(u8, name) catch |err| {
-        changes.swapRemoveAt(entry.index);
-        return err;
-    };
-    entry.value_ptr.* = copy;
+    try put(try current(), name, value);
 }
 
 pub fn unset(name: []const u8) error{OutOfMemory}!void {
     acquire();
     defer lock.unlock();
-    const entry = try changes.getOrPut(storage, name);
-    if (!entry.found_existing) entry.key_ptr.* = storage.dupe(u8, name) catch |err| {
-        changes.swapRemoveAt(entry.index);
-        return err;
-    };
-    entry.value_ptr.* = null;
+    _ = (try current()).swapRemove(name);
 }
 
 /// The current environment, for a child process.
 pub fn createMap(allocator: std.mem.Allocator) error{OutOfMemory}!Environ.Map {
-    var map = base().createMap(allocator) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        // The kernel's block is NAME=value strings; anything else is skipped, as by libc.
-        else => Environ.Map.init(allocator),
-    };
-    errdefer map.deinit();
     acquire();
     defer lock.unlock();
-    for (changes.keys(), changes.values()) |name, value| {
-        if (value) |text| try map.put(name, text) else _ = map.swapRemove(name);
-    }
-    return map;
+    const map = try current();
+    var result = Environ.Map.init(allocator);
+    errdefer result.deinit();
+    for (map.keys(), map.values()) |name, value| try result.put(name, value);
+    return result;
 }
 
 test "changes override the inherited environment and reach child maps" {
