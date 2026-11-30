@@ -40,7 +40,7 @@ pub fn main(init: std.process.Init) !void {
     defer loop.release(source);
     var introspection = try dbus.Introspection.parse(allocator.allocator(), "<node><interface name='org.dotfiles.CaptureFixture'><method name='Color'><arg type='d' direction='in'/><arg type='d' direction='in'/><arg type='d' direction='in'/></method></interface></node>");
     defer introspection.deinit();
-    const registration = if (std.c.getenv("DESKTOP_PORTAL_FIXTURE_CAPTURE") != null) try source.connection.exportObject("/org/dotfiles/CaptureFixture", &introspection.interfaces[0], &method, null, null) else 0;
+    const registration = if (desktop.env.get("DESKTOP_PORTAL_FIXTURE_CAPTURE") != null) try source.connection.exportObject("/org/dotfiles/CaptureFixture", &introspection.interfaces[0], &method, null, null) else 0;
     defer {
         if (registration != 0) source.connection.unregister(registration);
     }

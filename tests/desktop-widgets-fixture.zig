@@ -37,7 +37,7 @@ pub fn main(process_init: std.process.Init) !void {
         std.process.exit(0);
     }
     // Resolve and decode the SVGs through the native icon loader.
-    if (std.c.getenv("DESKTOP_PANEL_ICON_PATH") != null) {
+    if (@import("desktop").env.get("DESKTOP_PANEL_ICON_PATH") != null) {
         for ([_][:0]const u8{
             "network-wireless-signal-good-symbolic",
             "battery-level-90-symbolic",

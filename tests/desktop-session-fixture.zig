@@ -5,8 +5,8 @@ const session = @import("desktop").session_actions;
 const quick = @import("desktop").quick;
 
 const pump = @import("fixture-util.zig").pump;
-fn env(key: [:0]const u8) []const u8 {
-    return if (std.c.getenv(key)) |v| std.mem.span(v) else "";
+fn env(key: []const u8) []const u8 {
+    return @import("desktop").env.get(key) orelse "";
 }
 const Completion = struct {
     count: usize = 0,

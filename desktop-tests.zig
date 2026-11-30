@@ -124,10 +124,10 @@ test "disk usage uses fragment sizes and excludes free reserved blocks" {
 }
 
 test "only the C library bindings call into libc" {
-    // The C libraries still linked (PAM, libinput and libudev, EGL and GBM, SPA
-    // plugins) bring libc with them; their binding modules may use it, and
-    // everything else goes through Zig and the kernel.
-    const bindings = [_][]const u8{ "desktop-pam.zig", "desktop-libinput.zig", "desktop-gl.zig", "desktop-spa-support.zig", "desktop-tests.zig" };
+    // The C libraries still linked (PAM, EGL and GBM) bring libc with them;
+    // their binding modules may use it, and everything else goes through Zig
+    // and the kernel.
+    const bindings = [_][]const u8{ "desktop-pam.zig", "desktop-gl.zig", "desktop-tests.zig" };
     const forbidden = [_][]const u8{ "std.c.", "extern \"c\"", "extern fn", "c_allocator" };
     const io = std.testing.io;
     var dir = std.Io.Dir.cwd().openDir(io, ".", .{ .iterate = true }) catch return error.SkipZigTest;
@@ -178,7 +178,7 @@ test {
     _ = @import("desktop-compositor.zig");
     _ = @import("desktop-drm.zig");
     _ = @import("desktop-logind.zig");
-    _ = @import("desktop-libinput.zig");
+    _ = @import("desktop-evdev.zig");
     _ = @import("desktop-gl.zig");
     _ = @import("desktop-syncobj.zig");
     _ = @import("desktop-xcursor.zig");

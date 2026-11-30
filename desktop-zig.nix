@@ -1,7 +1,6 @@
 { pkgs }:
 let
   audioLibraries = import ./desktop-audio-libs.nix { inherit pkgs; };
-  inputLibraries = import ./desktop-input-libs.nix { inherit pkgs; };
   textLibraries = import ./desktop-text-libs.nix { inherit pkgs; };
   codexIcon = pkgs.fetchurl {
     url = "https://raw.githubusercontent.com/kevinpita/codex-usage-extension/b88a5d0b02b37e9a06b8266bd5f29fa6a5f16213/codex-icon-22.png";
@@ -92,7 +91,6 @@ pkgs.stdenv.mkDerivation {
     # Text is matched, shaped, read and rasterized natively. HarfBuzz is the
     # reference the shaper is tested against.
     pkgs.harfbuzz
-    inputLibraries
     # Kernel DRM headers, the reference for desktop-drm.zig and the GL tests.
     pkgs.libdrm
     # The native compositor composites with GLES through EGL on GBM buffers.

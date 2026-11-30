@@ -42,7 +42,7 @@ pub fn main(init: std.process.Init) !void {
     state.surface = surface;
     surface.input = .{ .focus = &State.focus };
     surface.close = &State.close;
-    const timer = if (std.c.getenv("DESKTOP_FIXTURE_ANIMATE") != null) mainloop.timeout(init.io, 100, &state, State.animate) else 0;
+    const timer = if (desktop.env.get("DESKTOP_FIXTURE_ANIMATE") != null) mainloop.timeout(init.io, 100, &state, State.animate) else 0;
     defer if (timer != 0) {
         _ = mainloop.remove(init.io, timer);
     };

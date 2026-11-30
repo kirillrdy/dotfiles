@@ -1,6 +1,6 @@
 //! The desktop compositor: Wayland server state on desktop-wire-server.zig,
 //! composition on the GPU with desktop-gl.zig or in software with
-//! desktop-raster.zig, and displays and input through DRM, libinput and logind.
+//! desktop-raster.zig, and displays and input through DRM, evdev and logind.
 //! Outputs are headless, windows of another Wayland session, or real displays.
 //!
 //! Shared-memory buffers are copied on commit and released at once, so clients
@@ -6234,25 +6234,23 @@ const DmabufParams = struct {
 
 // ------------------------------------------------------------------ DRM backend
 
-/// Runs on the displays, as wlroots' DRM and libinput backends with a logind
-/// session: frames are composited by the GPU and scanned out from GBM buffers.
+/// Runs on the displays, using DRM, native evdev input and a logind session:
+/// frames are composited by the GPU and scanned out from GBM buffers.
 const Drm = struct {
     const kms = @import("desktop-drm.zig");
     const logind = @import("desktop-logind.zig");
-    const li = @import("desktop-libinput.zig");
+    const evdev = @import("desktop-evdev.zig");
 
     comp: *Compositor,
     session: *logind.Session,
     card: *kms.Card,
     card_device: logind.Device,
-    udev: *li.Udev,
-    monitor: ?*li.UdevMonitor = null,
-    input: ?*li.Libinput = null,
+    drm_monitor: ?evdev.UeventMonitor = null,
+    input: ?*evdev.Context = null,
     /// Input devices opened through the session, closed with it.
     devices: std.ArrayList(logind.Device) = .empty,
-    /// Keyboards, whose LEDs follow Caps Lock and Num Lock.
-    keyboards: std.ArrayList(*li.Device) = .empty,
-    leds: c_int = 0,
+    leds: u32 = 0,
+    pointer_moved: bool = false,
     sources: std.ArrayList(*wire.Loop.Source) = .empty,
     active: bool = true,
     /// GLES on the card, which draws every display.
@@ -6265,13 +6263,13 @@ const Drm = struct {
     /// A display rejecting GPU buffers is reported once.
     fb_warned: bool = false,
 
-    const interface: li.Interface = .{ .open_restricted = openRestricted, .close_restricted = closeRestricted };
+    const interface: evdev.Interface = .{ .open_restricted = openRestricted, .close_restricted = closeRestricted };
 
     fn create(comp: *Compositor) !*Drm {
         const a = comp.a;
         const self = try a.create(Drm);
         errdefer a.destroy(self);
-        self.* = .{ .comp = comp, .session = undefined, .card = undefined, .card_device = undefined, .udev = undefined };
+        self.* = .{ .comp = comp, .session = undefined, .card = undefined, .card_device = undefined };
         self.session = logind.Session.open(a, .{ .context = self, .pause = paused, .@"resume" = resumed, .active = activeChanged }) catch |err| {
             std.log.err("compositor: no logind session to take control of: {s}", .{@errorName(err)});
             return err;
@@ -6305,31 +6303,24 @@ const Drm = struct {
             std.log.warn("compositor: GPU buffers are not shared ({s}); GL clients copy through memory", .{@errorName(err)});
         };
         if (comp.dmabuf_formats.len > 0) comp.enableExplicitSync(renderer, self.card.fd);
-        self.udev = li.udev_new() orelse return error.NoUdev;
         errdefer {
             for (self.sources.items) |source| comp.server.loop.remove(source);
             self.sources.deinit(a);
-            if (self.input) |input| _ = li.libinput_unref(input);
-            if (self.monitor) |monitor| _ = li.udev_monitor_unref(monitor);
-            _ = li.udev_unref(self.udev);
+            if (self.input) |input| input.destroy();
+            if (self.drm_monitor) |*mon| mon.close();
         }
         try self.watch(self.session.getFd(), sessionReadable);
         try self.watch(self.card.fd, cardReadable);
-        // Display hotplug arrives as udev "change" events on the card.
-        if (li.udev_monitor_new_from_netlink(self.udev, "udev")) |monitor| {
-            _ = li.udev_monitor_filter_add_match_subsystem_devtype(monitor, "drm", null);
-            _ = li.udev_monitor_enable_receiving(monitor);
-            self.monitor = monitor;
-            try self.watch(li.udev_monitor_get_fd(monitor), hotplug);
-        }
-        if (li.libinput_udev_create_context(&interface, self, self.udev)) |input| {
-            const seat = process_env.get("XDG_SEAT") orelse "seat0";
-            if (li.libinput_udev_assign_seat(input, seat) == 0) {
-                self.input = input;
-                try self.watch(li.libinput_get_fd(input), inputReadable);
-            } else _ = li.libinput_unref(input);
-        }
-        if (self.input == null) std.log.warn("compositor: no input devices (libinput)", .{});
+        // Display hotplug arrives as kernel "change" uevents on the drm subsystem.
+        if (evdev.UeventMonitor.open()) |monitor| {
+            self.drm_monitor = monitor;
+            try self.watch(monitor.fd, hotplug);
+        } else |_| {}
+        if (evdev.Context.create(a, comp.io, interface, self)) |input| {
+            self.input = input;
+            try self.watch(input.getFd(), inputReadable);
+        } else |_| {}
+        if (self.input == null) std.log.warn("compositor: no input devices (evdev)", .{});
         return self;
     }
 
@@ -6682,7 +6673,7 @@ const Drm = struct {
         std.log.info("compositor: session {s}", .{if (active) "active" else "inactive"});
         const seat = &self.comp.seat;
         if (self.input) |input| {
-            if (active) _ = li.libinput_resume(input) else li.libinput_suspend(input);
+            if (active) input.resumeDevices() else input.suspendDevices();
         }
         if (!active) {
             // Keys held while switching away are released.
@@ -6700,8 +6691,13 @@ const Drm = struct {
 
     fn hotplug(data: ?*anyopaque, _: u32) void {
         const self: *Drm = @ptrCast(@alignCast(data));
-        const monitor = self.monitor orelse return;
-        while (li.udev_monitor_receive_device(monitor)) |device| _ = li.udev_device_unref(device);
+        const monitor = &(self.drm_monitor orelse return);
+        var buf: [4096]u8 = undefined;
+        var drm_event = false;
+        while (monitor.receive(&buf)) |uev| {
+            if (std.mem.eql(u8, uev.subsystem, "drm")) drm_event = true;
+        }
+        if (!drm_event) return;
         var added: std.ArrayList(*kms.Display) = .empty;
         defer added.deinit(self.comp.a);
         self.card.scan(&added) catch return;
@@ -6711,11 +6707,9 @@ const Drm = struct {
 
     // ---------------------------------------------------------- Input
 
-    fn openRestricted(path: [*:0]const u8, flags: c_int, user_data: ?*anyopaque) callconv(.c) c_int {
-        _ = flags;
+    fn openRestricted(path: [*:0]const u8, user_data: ?*anyopaque) ?linux.fd_t {
         const self: *Drm = @ptrCast(@alignCast(user_data));
-        const device = self.session.takeDevice(path) catch return -@as(c_int, @backingInt(std.os.linux.E.ACCES));
-        // libinput expects non-blocking descriptors.
+        const device = self.session.takeDevice(path) catch return null;
         const current = linux.fcntl(device.fd, linux.F.GETFL, 0);
         if (linux.errno(current) == .SUCCESS) {
             const nonblock: u32 = @bitCast(linux.O{ .NONBLOCK = true });
@@ -6725,7 +6719,7 @@ const Drm = struct {
         return device.fd;
     }
 
-    fn closeRestricted(fd: c_int, user_data: ?*anyopaque) callconv(.c) void {
+    fn closeRestricted(fd: linux.fd_t, user_data: ?*anyopaque) void {
         const self: *Drm = @ptrCast(@alignCast(user_data));
         for (self.devices.items, 0..) |device, index| if (device.fd == fd) {
             _ = self.devices.swapRemove(index);
@@ -6738,101 +6732,58 @@ const Drm = struct {
     fn inputReadable(data: ?*anyopaque, _: u32) void {
         const self: *Drm = @ptrCast(@alignCast(data));
         const input = self.input orelse return;
-        _ = li.libinput_dispatch(input);
-        var moved = false;
-        while (li.libinput_get_event(input)) |event| {
-            defer li.libinput_event_destroy(event);
-            moved = self.handleInput(event) or moved;
-        }
-        if (moved) self.comp.seat.frame();
+        self.pointer_moved = false;
+        input.dispatch(handleInput, self);
+        if (self.pointer_moved) self.comp.seat.frame();
     }
 
-    /// Returns whether a pointer frame should follow.
-    fn handleInput(self: *Drm, event: *li.Event) bool {
+    fn handleInput(data: ?*anyopaque, event: evdev.Event) void {
+        const self: *Drm = @ptrCast(@alignCast(data));
         const seat = &self.comp.seat;
-        const kind = li.libinput_event_get_type(event);
-        switch (kind) {
-            li.EventType.device_removed => {
-                const device = li.libinput_event_get_device(event);
-                for (self.keyboards.items, 0..) |keyboard, index| if (keyboard == device) {
-                    _ = self.keyboards.swapRemove(index);
-                    _ = li.libinput_device_unref(device);
-                    break;
-                };
+        switch (event) {
+            .key => |k| {
+                if (k.pressed and self.switchVt(k.code)) return;
+                seat.key(seat.default_keymap, k.time, k.code, @intFromBool(k.pressed), null);
             },
-            li.EventType.device_added => {
-                const device = li.libinput_event_get_device(event);
-                // Keyboards show the lock state on their LEDs.
-                if (li.libinput_device_has_capability(device, li.capability_keyboard) != 0) {
-                    self.keyboards.append(self.comp.a, li.libinput_device_ref(device)) catch {
-                        _ = li.libinput_device_unref(device);
-                    };
-                    li.libinput_device_led_update(device, self.leds);
-                }
-                // Touchpads keep the desktop's settings: no tap to click, natural scrolling.
-                if (li.libinput_device_config_tap_get_finger_count(device) > 0) {
-                    _ = li.libinput_device_config_tap_set_enabled(device, li.tap_disabled);
-                    _ = li.libinput_device_config_scroll_set_natural_scroll_enabled(device, 1);
-                }
+            .motion => |m| {
+                seat.moveBy(m.dx, m.dy, m.time);
+                self.pointer_moved = true;
             },
-            li.EventType.keyboard_key => {
-                const key = li.libinput_event_get_keyboard_event(event);
-                const code = li.libinput_event_keyboard_get_key(key);
-                const pressed = li.libinput_event_keyboard_get_key_state(key) == 1;
-                if (pressed and self.switchVt(code)) return false;
-                seat.key(seat.default_keymap, li.libinput_event_keyboard_get_time(key), code, @intFromBool(pressed), null);
-            },
-            li.EventType.pointer_motion => {
-                const pointer = li.libinput_event_get_pointer_event(event);
-                seat.moveBy(li.libinput_event_pointer_get_dx(pointer), li.libinput_event_pointer_get_dy(pointer), li.libinput_event_pointer_get_time(pointer));
-                return true;
-            },
-            li.EventType.pointer_motion_absolute => {
+            .motion_absolute => |m| {
                 // Tablets and virtual machines' pointers span the whole layout.
-                const pointer = li.libinput_event_get_pointer_event(event);
                 const b = self.comp.layoutBox();
-                const x = li.libinput_event_pointer_get_absolute_x_transformed(pointer, @intCast(@max(1, b.width)));
-                const y = li.libinput_event_pointer_get_absolute_y_transformed(pointer, @intCast(@max(1, b.height)));
-                seat.moveToAbsolute(@as(f64, @floatFromInt(b.x)) + x, @as(f64, @floatFromInt(b.y)) + y, li.libinput_event_pointer_get_time(pointer));
-                return true;
+                const x = m.x * @as(f64, @floatFromInt(@max(1, b.width)));
+                const y = m.y * @as(f64, @floatFromInt(@max(1, b.height)));
+                seat.moveToAbsolute(@as(f64, @floatFromInt(b.x)) + x, @as(f64, @floatFromInt(b.y)) + y, m.time);
+                self.pointer_moved = true;
             },
-            li.EventType.pointer_button => {
-                const pointer = li.libinput_event_get_pointer_event(event);
-                seat.button(li.libinput_event_pointer_get_time(pointer), li.libinput_event_pointer_get_button(pointer), li.libinput_event_pointer_get_button_state(pointer) == 1);
-                return true;
+            .button => |btn| {
+                seat.button(btn.time, btn.button, btn.pressed);
+                self.pointer_moved = true;
             },
-            li.EventType.pointer_scroll_wheel, li.EventType.pointer_scroll_finger, li.EventType.pointer_scroll_continuous => {
-                const pointer = li.libinput_event_get_pointer_event(event);
-                const time = li.libinput_event_pointer_get_time(pointer);
-                var scrolled = false;
+            .scroll => |s| {
                 const Source = ws.wl_pointer.AxisSource;
-                const source = if (kind == li.EventType.pointer_scroll_wheel) Source.wheel else if (kind == li.EventType.pointer_scroll_finger) Source.finger else Source.continuous;
-                const inverted = li.libinput_device_config_scroll_get_natural_scroll_enabled(li.libinput_event_get_device(event)) != 0;
-                for ([_]c_int{ li.axis_vertical, li.axis_horizontal }) |axis| {
-                    if (li.libinput_event_pointer_has_axis(pointer, axis) == 0) continue;
-                    const value = li.libinput_event_pointer_get_scroll_value(pointer, axis);
-                    const value120: ?i32 = if (kind == li.EventType.pointer_scroll_wheel) @intFromFloat(li.libinput_event_pointer_get_scroll_value_v120(pointer, axis)) else null;
-                    // A zero from fingers or a continuous device ends the scroll.
-                    seat.scroll(.{ .time = time, .axis = @intCast(axis), .value = value, .value120 = value120, .source = source, .inverted = inverted, .stop = kind != li.EventType.pointer_scroll_wheel and value == 0 });
-                    scrolled = true;
-                }
-                return scrolled;
+                const source = switch (s.source) {
+                    .wheel => Source.wheel,
+                    .finger => Source.finger,
+                    .continuous => Source.continuous,
+                };
+                seat.scroll(.{ .time = s.time, .axis = s.axis, .value = s.value, .value120 = s.value120, .source = source, .inverted = s.inverted, .stop = s.stop });
+                self.pointer_moved = true;
             },
-            else => {},
         }
-        return false;
     }
 
     /// Lights Caps Lock and Num Lock as the locked modifiers say, as wlroots did.
     fn updateLeds(self: *Drm, map: *const xkb.Keymap, locked: u32) void {
         var state: xkb.State = .{ .keymap = map };
         state.update(0, 0, locked, 0);
-        var leds: c_int = 0;
-        if (state.active("Lock")) leds |= li.led_caps_lock;
-        if (state.active("Mod2")) leds |= li.led_num_lock;
+        var leds: u32 = 0;
+        if (state.active("Lock")) leds |= evdev.led_caps_lock;
+        if (state.active("Mod2")) leds |= evdev.led_num_lock;
         if (leds == self.leds) return;
         self.leds = leds;
-        for (self.keyboards.items) |keyboard| li.libinput_device_led_update(keyboard, leds);
+        if (self.input) |input| input.updateLeds(leds);
     }
 
     /// Ctrl+Alt+Fn switches virtual terminals.
@@ -6852,13 +6803,10 @@ const Drm = struct {
         const a = self.comp.a;
         for (self.sources.items) |source| self.comp.server.loop.remove(source);
         self.sources.deinit(a);
-        for (self.keyboards.items) |keyboard| _ = li.libinput_device_unref(keyboard);
-        self.keyboards.deinit(a);
-        if (self.input) |input| _ = li.libinput_unref(input);
+        if (self.input) |input| input.destroy();
         for (self.devices.items) |device| self.session.releaseDevice(device);
         self.devices.deinit(a);
-        if (self.monitor) |monitor| _ = li.udev_monitor_unref(monitor);
-        _ = li.udev_unref(self.udev);
+        if (self.drm_monitor) |*mon| mon.close();
         for (self.comp.outputs.items) |output| {
             self.detachTarget(output);
             output.display = null;

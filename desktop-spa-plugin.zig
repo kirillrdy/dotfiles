@@ -217,9 +217,8 @@ pub const Log = struct {
 
     fn write(level: c_uint, format: [*:0]const u8, arguments: ?*anyopaque) void {
         var buffer: [1024]u8 = undefined;
-        const written = c.vsnprintf(&buffer, buffer.len, format, arguments);
-        if (written < 0) return;
-        const text = buffer[0..@min(@as(usize, @intCast(written)), buffer.len - 1)];
+        const len = formatPrintf(&buffer, buffer.len, format, arguments);
+        const text = buffer[0..len];
         const label = switch (level) {
             c.SPA_LOG_LEVEL_ERROR => "error",
             c.SPA_LOG_LEVEL_WARN => "warning",
@@ -247,6 +246,154 @@ pub const Log = struct {
     /// Topics follow the log's level.
     fn topicInit(_: ?*anyopaque, _: *c.spa_log_topic) callconv(.c) void {}
 };
+
+/// Formats a C printf format string and va_list into `buffer` without libc.
+fn formatPrintf(buffer: [*]u8, cap: usize, format: [*:0]const u8, raw_args: ?*anyopaque) callconv(.c) usize {
+    var writer: std.Io.Writer = .fixed(buffer[0..cap]);
+    const fmt = std.mem.span(format);
+    const va_ptr: ?*std.builtin.VaList = if (raw_args) |p| @ptrCast(@alignCast(p)) else null;
+    var i: usize = 0;
+    while (i < fmt.len) {
+        if (fmt[i] != '%') {
+            writer.writeByte(fmt[i]) catch break;
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if (i >= fmt.len) break;
+        if (fmt[i] == '%') {
+            writer.writeByte('%') catch break;
+            i += 1;
+            continue;
+        }
+        // Flags
+        while (i < fmt.len and (fmt[i] == '-' or fmt[i] == '+' or fmt[i] == ' ' or fmt[i] == '#' or fmt[i] == '0')) : (i += 1) {}
+        // Width
+        if (i < fmt.len and fmt[i] == '*') {
+            if (va_ptr) |va| _ = @cVaArg(va, c_int);
+            i += 1;
+        } else {
+            while (i < fmt.len and std.ascii.isDigit(fmt[i])) : (i += 1) {}
+        }
+        // Precision
+        var precision: ?usize = null;
+        if (i < fmt.len and fmt[i] == '.') {
+            i += 1;
+            if (i < fmt.len and fmt[i] == '*') {
+                if (va_ptr) |va| {
+                    const p = @cVaArg(va, c_int);
+                    if (p >= 0) precision = @intCast(p);
+                }
+                i += 1;
+            } else {
+                var p: usize = 0;
+                while (i < fmt.len and std.ascii.isDigit(fmt[i])) : (i += 1) {
+                    p = p * 10 + (fmt[i] - '0');
+                }
+                precision = p;
+            }
+        }
+        // Length modifier
+        const Length = enum { default, long, long_long, size };
+        var length: Length = .default;
+        if (i < fmt.len) {
+            switch (fmt[i]) {
+                'h' => {
+                    i += 1;
+                    if (i < fmt.len and fmt[i] == 'h') i += 1;
+                },
+                'l' => {
+                    i += 1;
+                    if (i < fmt.len and fmt[i] == 'l') {
+                        length = .long_long;
+                        i += 1;
+                    } else {
+                        length = .long;
+                    }
+                },
+                'z', 't', 'j' => {
+                    length = .size;
+                    i += 1;
+                },
+                else => {},
+            }
+        }
+        if (i >= fmt.len) break;
+        const spec = fmt[i];
+        i += 1;
+        const va = va_ptr orelse continue;
+        switch (spec) {
+            's' => {
+                const ptr = @cVaArg(va, ?[*:0]const u8);
+                const text: []const u8 = if (ptr) |s| std.mem.span(s) else "(null)";
+                const slice = if (precision) |p| text[0..@min(p, text.len)] else text;
+                writer.writeAll(slice) catch break;
+            },
+            'c' => {
+                const ch: u8 = @truncate(@as(c_uint, @bitCast(@cVaArg(va, c_int))));
+                writer.writeByte(ch) catch break;
+            },
+            'd', 'i' => {
+                const val: i64 = switch (length) {
+                    .default => @cVaArg(va, c_int),
+                    .long => @cVaArg(va, c_long),
+                    .long_long => @cVaArg(va, c_longlong),
+                    .size => @cVaArg(va, isize),
+                };
+                writer.print("{d}", .{val}) catch break;
+            },
+            'u' => {
+                const val: u64 = switch (length) {
+                    .default => @cVaArg(va, c_uint),
+                    .long => @cVaArg(va, c_ulong),
+                    .long_long => @cVaArg(va, c_ulonglong),
+                    .size => @cVaArg(va, usize),
+                };
+                writer.print("{d}", .{val}) catch break;
+            },
+            'x' => {
+                const val: u64 = switch (length) {
+                    .default => @cVaArg(va, c_uint),
+                    .long => @cVaArg(va, c_ulong),
+                    .long_long => @cVaArg(va, c_ulonglong),
+                    .size => @cVaArg(va, usize),
+                };
+                writer.print("{x}", .{val}) catch break;
+            },
+            'X' => {
+                const val: u64 = switch (length) {
+                    .default => @cVaArg(va, c_uint),
+                    .long => @cVaArg(va, c_ulong),
+                    .long_long => @cVaArg(va, c_ulonglong),
+                    .size => @cVaArg(va, usize),
+                };
+                writer.print("{X}", .{val}) catch break;
+            },
+            'o' => {
+                const val: u64 = switch (length) {
+                    .default => @cVaArg(va, c_uint),
+                    .long => @cVaArg(va, c_ulong),
+                    .long_long => @cVaArg(va, c_ulonglong),
+                    .size => @cVaArg(va, usize),
+                };
+                writer.print("{o}", .{val}) catch break;
+            },
+            'p' => {
+                const ptr = @cVaArg(va, ?*const anyopaque);
+                writer.print("0x{x}", .{@intFromPtr(ptr)}) catch break;
+            },
+            'f', 'F', 'g', 'G', 'e', 'E' => {
+                const val = @cVaArg(va, f64);
+                writer.print("{d:.3}", .{val}) catch break;
+            },
+            else => {
+                writer.writeByte('%') catch break;
+                writer.writeByte(spec) catch break;
+            },
+        }
+    }
+    return writer.buffered().len;
+}
 
 /// A loaded plugin library. It stays loaded for the life of the process.
 pub const Plugin = struct {
@@ -392,4 +539,17 @@ test "SPA sources report readiness through the loop interface" {
     try std.testing.expectEqual(IN, source.rmask & IN);
     try std.testing.expectEqual(@as(c_int, 0), loop_methods.remove_source.?(loop.spa.iface.cb.data, &source));
     try std.testing.expectEqual(@as(usize, 0), loop.watches.items.len);
+}
+
+test "SPA log formats printf messages without libc vsnprintf" {
+    const Helper = struct {
+        fn call(buf: [*]u8, cap: usize, fmt: [*:0]const u8, ...) callconv(.c) usize {
+            var va = @cVaStart();
+            defer @cVaEnd(&va);
+            return formatPrintf(buf, cap, fmt, @ptrCast(&va));
+        }
+    };
+    var buf: [256]u8 = undefined;
+    const len = Helper.call(&buf, buf.len, "card %s #%d (0x%x, %zu, %.*s) %%", @as([*:0]const u8, "hw:0"), @as(c_int, -3), @as(c_uint, 0x2a), @as(usize, 99), @as(c_int, 4), @as([*:0]const u8, "abcdef"));
+    try std.testing.expectEqualStrings("card hw:0 #-3 (0x2a, 99, abcd) %", buf[0..len]);
 }

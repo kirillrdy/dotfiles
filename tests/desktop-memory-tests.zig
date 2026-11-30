@@ -12,8 +12,8 @@ const fixture_util = @import("fixture-util.zig");
 fn pump() void {
     fixture_util.pump(std.testing.io);
 }
-fn env(name: [:0]const u8) ?[:0]const u8 {
-    return if (std.c.getenv(name)) |v| std.mem.span(v) else null;
+fn env(name: []const u8) ?[:0]const u8 {
+    return @import("desktop").env.get(name);
 }
 fn fixture() !void {
     if (!std.mem.eql(u8, env("DESKTOP_MEMORY_TEST_RUN") orelse "", "1")) return error.PrivateMemoryFixtureRequired;

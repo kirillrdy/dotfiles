@@ -13,8 +13,8 @@ pub fn main(init: std.process.Init) !void {
     if (args.len != 2) return error.ExpectedPrivatePolicy;
     const conversation = pam.pam_conv{ .conv = &converse, .appdata_ptr = null };
     var handle: ?*pam.pam_handle_t = null;
-    const user = std.c.getpwuid(linux.getuid()) orelse return error.NoUser;
-    try std.testing.expectEqual(@as(c_int, 0), pam.pam_start_confdir("greetd-test", user.name orelse return error.NoUser, &conversation, (try allocator.dupeSentinel(u8, args[1], 0)).ptr, &handle));
+    const user = @import("desktop").users.byId(linux.getuid()) orelse return error.NoUser;
+    try std.testing.expectEqual(@as(c_int, 0), pam.pam_start_confdir("greetd-test", user.name().ptr, &conversation, (try allocator.dupeSentinel(u8, args[1], 0)).ptr, &handle));
     defer _ = pam.pam_end(handle, 0);
     const authenticated = pam.pam_authenticate(handle, 0);
     std.debug.print("private PAM authentication: {d}\n", .{authenticated});
