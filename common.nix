@@ -5,7 +5,6 @@
     antigravity-cli
     awscli2
     claude-code
-    codex
     ncdu
     gh
     jq
