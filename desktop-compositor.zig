@@ -1964,8 +1964,9 @@ const Output = struct {
     fn drawScene(self: *Output, canvas: Canvas) void {
         var roots: [256]Root = undefined;
         for (self.comp.stack(&roots)) |root| {
-            root.surface.draw(canvas, root.x - self.x, root.y - self.y, self.scale);
+            // Previews sit beneath their layer, which draws icons and captions over them.
             if (root.surface.layer) |layer| if (layer.previews.items.len > 0 and layer.output == self) layer.drawPreviews(canvas, self.scale);
+            root.surface.draw(canvas, root.x - self.x, root.y - self.y, self.scale);
         }
         // The drag icon follows the pointer, above everything else.
         if (self.comp.drag) |drag| if (drag.icon) |icon| if (self.contains(self.comp.seat.pointer_x, self.comp.seat.pointer_y)) {
