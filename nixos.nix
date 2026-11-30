@@ -149,6 +149,7 @@
       firefox-bin
       ghostty
       slack
+      wl-clipboard
     ])
     ++ lib.optionals (!enableLightDesktop) (
       with pkgs;
