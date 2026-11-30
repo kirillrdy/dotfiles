@@ -7,6 +7,10 @@ let
     url = "https://raw.githubusercontent.com/kevinpita/codex-usage-extension/b88a5d0b02b37e9a06b8266bd5f29fa6a5f16213/codex-icon-22.png";
     hash = "sha256-kI1mut3KtZNahi8btZNSdogSrF+Z44yXqaZ4Jxf5L+E=";
   };
+  filesIcon = pkgs.fetchurl {
+    url = "https://gitlab.gnome.org/GNOME/nautilus/-/raw/e77b8eed669fa68aad6dc50d86e2f971fe591b67/data/icons/hicolor/scalable/apps/org.gnome.Nautilus.svg";
+    hash = "sha256-84urRkffgA15894EOXXIuNBc5vfmfJZrSegg77WNRPk=";
+  };
   feedbackSound =
     pkgs.runCommand "desktop-volume-feedback.wav"
       {
@@ -160,13 +164,14 @@ pkgs.stdenv.mkDerivation {
     StartupWMClass=org.dotfiles.Settings
     Terminal=false
     EOF_SETTINGS
+    install -Dm644 ${filesIcon} "$out/share/icons/hicolor/scalable/apps/org.dotfiles.Files.svg"
     cat > "$out/share/applications/org.dotfiles.Files.desktop" <<EOF_FILES
     [Desktop Entry]
     Type=Application
     Name=Files
     Comment=Browse files
     Exec=$out/bin/desktop-zig files %f
-    Icon=system-file-manager
+    Icon=org.dotfiles.Files
     Categories=Utility;FileManager;
     MimeType=inode/directory;
     StartupWMClass=org.dotfiles.Files
