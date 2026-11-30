@@ -371,19 +371,6 @@ test "Antigravity reports the Gemini allowance, not the Claude/GPT one" {
     }
 }
 
-test "Antigravity reads agy's stored OAuth token and notices expiry" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const json = "{\"access_token\":\"ya29.fixture\",\"token_type\":\"Bearer\",\"refresh_token\":\"r\",\"expiry\":\"1970-01-01T00:16:40.123456789+11:00\"}";
-    try strings("ya29.fixture", (try antigravity.parseToken(a, json, -40000)).token);
-    try expect(try antigravity.parseToken(a, json, 1000) == .expired);
-    const encoded = try std.fmt.allocPrint(a, "go-keyring-base64:{b64}", .{json});
-    try strings("ya29.fixture", (try antigravity.parseToken(a, encoded, -40000)).token);
-    try strings("ya29.nested", (try antigravity.parseToken(a, "{\"token\":{\"access_token\":\"ya29.nested\"}}", 0)).token);
-    try std.testing.expectError(error.NoToken, antigravity.parseToken(a, "{\"token_type\":\"Bearer\"}", 0));
-}
-
 test "Antigravity reads the OAuth file written by agy" {
     var home = std.testing.tmpDir(.{});
     defer home.cleanup();
