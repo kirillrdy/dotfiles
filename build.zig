@@ -136,7 +136,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-wire-server-tests", .root_module = wire_server })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-dbus-tests", .root_module = dbus })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "wayland-zig-tests", .root_module = wayland_generator.root_module })).step);
-    test_module.addImport("libc-reference", bindings(b, target, optimize, "#define _GNU_SOURCE\n#include <unistd.h>\n#include <stdlib.h>\n#include <time.h>\n#include <stdio.h>\n#include <sys/socket.h>\n#include <grp.h>\n#include <sys/statvfs.h>\n", &.{}));
+    test_module.addImport("libc-reference", bindings(b, target, optimize, "#define _GNU_SOURCE\n#include <unistd.h>\n#include <stdlib.h>\n#include <time.h>\n#include <stdio.h>\n#include <sys/socket.h>\n#include <grp.h>\n#include <sys/vfs.h>\n", &.{}));
     // A complete keymap as compositors send it, compiled by xkbcommon as the reference.
     const keymap = b.addSystemCommand(&.{ "xkbcli", "compile-keymap", "--layout", "us", "--variant", "intl" });
     const keymap_files = b.addWriteFiles();

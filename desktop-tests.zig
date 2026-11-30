@@ -50,6 +50,18 @@ test "network rate units" {
     for ([_]f64{ 1024, 1048576, 1073741824 }, [_][]const u8{ "KiB/s", "MiB/s", "GiB/s" }) |rate, unit| try expect(std.mem.indexOf(u8, try panel.rateText(a, rate), unit) != null);
     try expect(std.mem.startsWith(u8, try panel.rateText(a, -1), "0"));
 }
+test "panel numbers keep three significant digits" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cases = [_]struct { f64, []const u8 }{
+        .{ 0, "0" },       .{ 0.375, "0.375" }, .{ 0.001234, "0.00123" }, .{ 1, "1" },
+        .{ 1.5, "1.5" },   .{ 9.996, "10" },    .{ 15.64, "15.6" },       .{ 62.5, "62.5" },
+        .{ 99.96, "100" }, .{ 123.4, "123" },   .{ 1023.6, "1024" },      .{ -2.5, "-2.5" },
+    };
+    for (cases) |case| try strings(case[1], try panel.shortNumber(a, case[0]));
+    try std.testing.expectError(error.InvalidNumber, panel.shortNumber(a, std.math.nan(f64)));
+}
 test "panel appends native battery state and omits absent batteries" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

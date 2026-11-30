@@ -1,5 +1,6 @@
 //! Typed panel updates. Each worker result owns a bounded arena.
 const std = @import("std");
+const linux = std.os.linux;
 const libc = @import("desktop-libc.zig");
 const network = @import("desktop-network.zig");
 const audio = @import("desktop-audio.zig");
@@ -103,12 +104,20 @@ fn networkCounters(a: std.mem.Allocator, io: std.Io) ![2]u64 {
     }
     return result;
 }
-// Three significant digits, matching the compact GNOME graph labels.
+// Three significant digits without trailing zeros, matching the compact GNOME
+// graph labels. Unlike C's %.3g, values of 1000 and more keep their integer
+// digits instead of switching to exponent notation.
 pub fn shortNumber(a: std.mem.Allocator, value: f64) ![]const u8 {
-    var buffer: [64]u8 = undefined;
-    const len = libc.snprintf(&buffer, buffer.len, "%.3g", value);
-    if (len < 0 or len >= buffer.len) return error.InvalidNumber;
-    return a.dupe(u8, buffer[0..@intCast(len)]);
+    if (!std.math.isFinite(value)) return error.InvalidNumber;
+    if (value == 0) return a.dupe(u8, "0");
+    const digits = 3;
+    var exponent: i32 = @intFromFloat(@floor(@log10(@abs(value))));
+    // Rounding can carry into the next power of ten, as 9.996 becomes 10.0.
+    if (@round(@abs(value) * std.math.pow(f64, 10, @floatFromInt(digits - 1 - exponent))) >= std.math.pow(f64, 10, digits)) exponent += 1;
+    const decimals: usize = @intCast(@max(0, digits - 1 - exponent));
+    const text = try std.fmt.allocPrint(a, "{d:.[1]}", .{ value, decimals });
+    if (std.mem.indexOfScalar(u8, text, '.') == null) return text;
+    return std.mem.trimEnd(u8, std.mem.trimEnd(u8, text, "0"), ".");
 }
 pub fn rateText(a: std.mem.Allocator, rate: f64) ![]const u8 {
     var value = @max(0, rate) / 1024;
@@ -211,9 +220,9 @@ fn diskSize(a: std.mem.Allocator, bytes: u128) ![]const u8 {
     return std.fmt.allocPrint(a, "{d:.0}{c}", .{ @ceil(size), units[unit] });
 }
 
-pub fn diskUsageText(a: std.mem.Allocator, stats: libc.struct_statvfs) ![]const u8 {
+pub fn diskUsageText(a: std.mem.Allocator, stats: libc.struct_statfs) ![]const u8 {
     // f_bfree includes reserved blocks; f_bavail would count them as used.
-    const block_size: u128 = stats.f_frsize;
+    const block_size: u128 = @intCast(stats.f_frsize);
     const total = @as(u128, stats.f_blocks) * block_size;
     const used = @as(u128, stats.f_blocks -| stats.f_bfree) * block_size;
     return std.fmt.allocPrint(a, "{s}/{s}", .{ try diskSize(a, used), try diskSize(a, total) });
@@ -243,8 +252,9 @@ pub fn sample(a: std.mem.Allocator, io: std.Io, kind: []const u8, demo: bool) !U
     } else &.{} };
     if (std.mem.eql(u8, kind, "disk")) {
         const items = try a.alloc(Item, 1);
-        var stats: libc.struct_statvfs = undefined;
-        items[0] = .{ .text = if (libc.statvfs("/", &stats) == 0) try diskUsageText(a, stats) else "—/—", .tooltip = "Root filesystem usage" };
+        var stats: libc.struct_statfs = undefined;
+        const queried = linux.errno(linux.syscall2(.statfs, @intFromPtr("/"), @intFromPtr(&stats))) == .SUCCESS;
+        items[0] = .{ .text = if (queried) try diskUsageText(a, stats) else "—/—", .tooltip = "Root filesystem usage" };
         return .{ .items = items };
     }
     const now = std.Io.Clock.real.now(io).toSeconds();

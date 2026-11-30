@@ -4,6 +4,7 @@
 //! loop that also serves the host's own descriptors and timers, because SPA
 //! sources are readiness callbacks on descriptors that are not sockets.
 const std = @import("std");
+const linux = std.os.linux;
 const c = @import("desktop-spa-support.zig");
 
 pub const IN: u32 = 1;
@@ -11,8 +12,7 @@ pub const OUT: u32 = 4;
 pub const ERR: u32 = 8;
 pub const HUP: u32 = 16;
 
-const pollfd = extern struct { fd: c_int, events: i16, revents: i16 };
-extern "c" fn poll(fds: [*]pollfd, count: c_ulong, timeout: c_int) c_int;
+const pollfd = linux.pollfd;
 extern "c" fn vsnprintf(buffer: [*]u8, size: usize, format: [*:0]const u8, arguments: ?*anyopaque) c_int;
 
 pub const Callback = *const fn (data: ?*anyopaque, events: u32) void;
@@ -113,10 +113,10 @@ pub const Loop = struct {
             wait = if (remaining <= 0) 0 else @intCast(@min(@divFloor(remaining + std.time.ns_per_ms - 1, std.time.ns_per_ms), std.math.maxInt(c_int)));
         }
         var none: [1]pollfd = undefined;
-        const ready = poll(if (fds.items.len == 0) &none else fds.items.ptr, fds.items.len, wait);
-        if (ready < 0) {
-            if (std.c._errno().* == @backingInt(std.c.E.INTR)) return;
-            return error.PollFailed;
+        switch (linux.errno(linux.poll(if (fds.items.len == 0) &none else fds.items.ptr, fds.items.len, wait))) {
+            .SUCCESS => {},
+            .INTR => return,
+            else => return error.PollFailed,
         }
         self.dispatching = true;
         for (fds.items, entries.items) |fd, entry| {

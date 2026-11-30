@@ -11,8 +11,55 @@ const greeter = @import("desktop-greeter.zig");
 const pam_auth = @import("desktop-lock-auth.zig");
 
 const PamHandle = ?*pam.pam_handle_t;
-extern "c" fn clearenv() c_int;
-extern "c" fn setenv([*:0]const u8, [*:0]const u8, c_int) c_int;
+
+/// An environment for execve built without allocating, so a forked child
+/// can assemble one before it execs. Entries that do not fit are dropped.
+const ChildEnv = struct {
+    storage: [16384]u8 = undefined,
+    used: usize = 0,
+    entries: [128:null]?[*:0]const u8 = @splat(null),
+    count: usize = 0,
+
+    /// Sets `name` to `value`, keeping an existing entry when `replace` is false.
+    fn set(self: *ChildEnv, name: []const u8, value: []const u8, replace: bool) void {
+        const slot = for (self.entries[0..self.count], 0..) |entry, i| {
+            const text = std.mem.span(entry.?);
+            if (text.len > name.len and text[name.len] == '=' and std.mem.eql(u8, text[0..name.len], name)) break i;
+        } else self.count;
+        if (slot < self.count and !replace) return;
+        if (slot == self.entries.len or self.storage.len - self.used < name.len + value.len + 2) return;
+        const bytes = self.storage[self.used..][0 .. name.len + value.len + 2];
+        @memcpy(bytes[0..name.len], name);
+        bytes[name.len] = '=';
+        @memcpy(bytes[name.len + 1 ..][0..value.len], value);
+        bytes[bytes.len - 1] = 0;
+        const text = bytes[0 .. bytes.len - 1 :0];
+        self.used += bytes.len;
+        self.entries[slot] = text.ptr;
+        if (slot == self.count) self.count += 1;
+    }
+
+    /// Adds a `NAME=value` entry, ignoring text without a name.
+    fn put(self: *ChildEnv, entry: []const u8, replace: bool) void {
+        const eq = std.mem.indexOfScalar(u8, entry, '=') orelse return;
+        if (eq > 0) self.set(entry[0..eq], entry[eq + 1 ..], replace);
+    }
+};
+
+test "child environments replace, keep and terminate entries" {
+    var env: ChildEnv = .{};
+    env.put("PATH=/pam/bin", true);
+    env.set("HOME", "/home/user", true);
+    env.set("HOME", "/root", true);
+    env.set("PATH", "/default/bin", false);
+    env.set("PATHS", "x", false);
+    env.put("=ignored", true);
+    try std.testing.expectEqual(@as(usize, 3), env.count);
+    try std.testing.expectEqualStrings("PATH=/pam/bin", std.mem.span(env.entries[0].?));
+    try std.testing.expectEqualStrings("HOME=/root", std.mem.span(env.entries[1].?));
+    try std.testing.expectEqualStrings("PATHS=x", std.mem.span(env.entries[2].?));
+    try std.testing.expectEqual(@as(?[*:0]const u8, null), env.entries[3]);
+}
 
 const TIOCSCTTY: u32 = 0x540e;
 const VT_ACTIVATE: u32 = 0x5606;
@@ -184,23 +231,19 @@ fn runGreeterRound(a: std.mem.Allocator, tty_path: [*:0]const u8, vt_str: []cons
             var runtime_buf: [64:0]u8 = undefined;
             const runtime_fallback = std.fmt.bufPrintSentinel(&runtime_buf, "/run/user/{d}", .{greeter_uid}, 0) catch "/tmp";
 
-            const saved_runtime = copyZ(128, runtime_dir_val orelse runtime_fallback.ptr);
-            const saved_sid = copyZ(128, session_id_val);
             const saved_home = copyZ(256, greeter_home);
 
-            _ = clearenv();
-            _ = setenv("HOME", &saved_home, 1);
-            _ = setenv("USER", "greeter", 1);
-            _ = setenv("LOGNAME", "greeter", 1);
-            _ = setenv("XDG_RUNTIME_DIR", &saved_runtime, 1);
-            if (saved_sid[0] != 0) _ = setenv("XDG_SESSION_ID", &saved_sid, 1);
-            _ = setenv("XDG_SEAT", "seat0", 1);
-            var vt_z: [16:0]u8 = @splat(0);
-            @memcpy(vt_z[0..@min(vt_str.len, vt_z.len)], vt_str[0..@min(vt_str.len, vt_z.len)]);
-            _ = setenv("XDG_VTNR", &vt_z, 1);
-            _ = setenv("XDG_SESSION_TYPE", "wayland", 1);
-            _ = setenv("XCURSOR_THEME", "Adwaita", 1);
-            _ = setenv("XCURSOR_SIZE", "24", 1);
+            var env: ChildEnv = .{};
+            env.set("HOME", std.mem.span(greeter_home), true);
+            env.set("USER", "greeter", true);
+            env.set("LOGNAME", "greeter", true);
+            env.set("XDG_RUNTIME_DIR", std.mem.span(runtime_dir_val orelse runtime_fallback.ptr), true);
+            if (session_id_val) |id| if (id[0] != 0) env.set("XDG_SESSION_ID", std.mem.span(id), true);
+            env.set("XDG_SEAT", "seat0", true);
+            env.set("XDG_VTNR", vt_str, true);
+            env.set("XDG_SESSION_TYPE", "wayland", true);
+            env.set("XCURSOR_THEME", "Adwaita", true);
+            env.set("XCURSOR_SIZE", "24", true);
 
             if (libc.initgroups("greeter", greeter_gid) != 0) linux.exit_group(1);
             if (std.c.setgid(greeter_gid) != 0) linux.exit_group(1);
@@ -208,7 +251,7 @@ fn runGreeterRound(a: std.mem.Allocator, tty_path: [*:0]const u8, vt_str: []cons
             _ = linux.chdir(&saved_home);
 
             const argv = [_:null]?[*:0]const u8{ "/proc/self/exe", "greeter", "3" };
-            _ = linux.execve("/proc/self/exe", &argv, @ptrCast(std.c.environ));
+            _ = linux.execve("/proc/self/exe", &argv, &env.entries);
             linux.exit_group(127);
         }
 
@@ -313,38 +356,26 @@ fn runUserSession(auth: AuthResult, tty_path: [*:0]const u8, vt_str: []const u8)
             _ = linux.close_range(3, -1, .{ .UNSHARE = false, .CLOEXEC = false });
 
             const saved_home = copyZ(256, home);
-            const saved_shell = copyZ(256, shell);
 
-            const pam_env = pam.pam_getenvlist(auth.handle);
-            _ = clearenv();
-            if (pam_env) |list| {
+            var env: ChildEnv = .{};
+            if (pam.pam_getenvlist(auth.handle)) |list| {
                 var i: usize = 0;
                 while (list[i] != null) : (i += 1) {
-                    const entry = std.mem.span(list[i]);
-                    if (std.mem.indexOfScalar(u8, entry, '=')) |eq| {
-                        var key_buf: [256:0]u8 = undefined;
-                        if (eq < key_buf.len) {
-                            @memcpy(key_buf[0..eq], entry[0..eq]);
-                            key_buf[eq] = 0;
-                            _ = setenv(key_buf[0..eq :0].ptr, list[i] + eq + 1, 1);
-                        }
-                    }
+                    env.put(std.mem.span(list[i]), true);
                     std.c.free(list[i]);
                 }
                 std.c.free(@ptrCast(list));
             }
 
-            _ = setenv("HOME", &saved_home, 1);
-            _ = setenv("USER", username, 1);
-            _ = setenv("LOGNAME", username, 1);
-            _ = setenv("SHELL", &saved_shell, 1);
-            var runtime_buf: [64:0]u8 = undefined;
-            const runtime_dir = std.fmt.bufPrintSentinel(&runtime_buf, "/run/user/{d}", .{uid}, 0) catch "/tmp";
-            _ = setenv("XDG_RUNTIME_DIR", runtime_dir.ptr, 0);
-            var bus_buf: [96:0]u8 = undefined;
-            const bus_addr = std.fmt.bufPrintSentinel(&bus_buf, "unix:path=/run/user/{d}/bus", .{uid}, 0) catch "";
-            if (bus_addr.len > 0) _ = setenv("DBUS_SESSION_BUS_ADDRESS", bus_addr.ptr, 0);
-            _ = setenv("PATH", "/run/wrappers/bin:/run/current-system/sw/bin", 0);
+            env.set("HOME", std.mem.span(home), true);
+            env.set("USER", std.mem.span(username), true);
+            env.set("LOGNAME", std.mem.span(username), true);
+            env.set("SHELL", std.mem.span(shell), true);
+            var runtime_buf: [64]u8 = undefined;
+            env.set("XDG_RUNTIME_DIR", std.fmt.bufPrint(&runtime_buf, "/run/user/{d}", .{uid}) catch "/tmp", false);
+            var bus_buf: [96]u8 = undefined;
+            if (std.fmt.bufPrint(&bus_buf, "unix:path=/run/user/{d}/bus", .{uid})) |bus_addr| env.set("DBUS_SESSION_BUS_ADDRESS", bus_addr, false) else |_| {}
+            env.set("PATH", "/run/wrappers/bin:/run/current-system/sw/bin", false);
 
             if (libc.initgroups(username, gid) != 0) linux.exit_group(1);
             if (std.c.setgid(gid) != 0) linux.exit_group(1);
@@ -368,7 +399,7 @@ fn runUserSession(auth: AuthResult, tty_path: [*:0]const u8, vt_str: []const u8)
                 \\while kill -0 "$starter" 2>/dev/null; do wait "$starter" || true; done
             ;
             const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", script };
-            _ = linux.execve("/bin/sh", &argv, @ptrCast(std.c.environ));
+            _ = linux.execve("/bin/sh", &argv, &env.entries);
             linux.exit_group(127);
         }
 

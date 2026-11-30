@@ -2,7 +2,8 @@
 const std = @import("std");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
-const libc = @import("desktop-libc.zig");
+/// The kernel's SO_PEERCRED credentials.
+const Ucred = extern struct { pid: linux.pid_t, uid: linux.uid_t, gid: linux.gid_t };
 const dbus = @import("dbus");
 const loop = @import("desktop-dbus-loop.zig");
 const Dialog = @import("desktop-polkit.zig").Dialog;
@@ -291,9 +292,9 @@ const Auth = struct {
             return;
         };
         self.fd = stream.socket.handle;
-        var peer: libc.struct_ucred = undefined;
-        var size: linux.socklen_t = @sizeOf(libc.struct_ucred);
-        if (linux.getsockopt(self.fd, linux.SOL.SOCKET, linux.SO.PEERCRED, std.mem.asBytes(&peer), &size) != 0 or size != @sizeOf(libc.struct_ucred) or peer.uid != self.state.options.peer_uid) {
+        var peer: Ucred = undefined;
+        var size: linux.socklen_t = @sizeOf(Ucred);
+        if (linux.getsockopt(self.fd, linux.SOL.SOCKET, linux.SO.PEERCRED, std.mem.asBytes(&peer), &size) != 0 or size != @sizeOf(Ucred) or peer.uid != self.state.options.peer_uid) {
             self.complete(false, false, "Authentication helper has an unexpected owner");
             return;
         }
