@@ -763,6 +763,9 @@ pub const Loop = struct {
     }
 
     fn create(self: *Loop, fd: Fd, kind: @FieldType(Source, "kind"), data: ?*anyopaque, callback: Callback) Error!*Source {
+        // Each source has a retired slot reserved, so `remove` never frees one
+        // that `iterate` may still look at.
+        try self.retired.ensureTotalCapacity(self.allocator, self.retired.items.len + self.sources.items.len + 1);
         const source = try self.allocator.create(Source);
         errdefer self.allocator.destroy(source);
         source.* = .{ .loop = self, .fd = fd, .data = data, .callback = callback, .kind = kind };
@@ -851,7 +854,7 @@ pub const Loop = struct {
             if (self.ready.items[index].source == source) _ = self.ready.orderedRemove(index) else index += 1;
         }
         self.mutex.unlock(self.io);
-        self.retired.append(self.allocator, source) catch self.release(source);
+        self.retired.appendAssumeCapacity(source);
     }
 
     fn release(self: *Loop, source: *Source) void {
