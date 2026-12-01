@@ -329,7 +329,7 @@ pub const PointerAccel = struct {
     const motion_timeout_us: i64 = 1_000_000;
     const max_velocity_window_us: i64 = 300_000;
     const max_velocity_diff: f64 = 1.0; // units/ms
-    const default_dt_us: i64 = 10_000; // 10ms fallback after a pause
+    const default_dt_ms: f64 = 10.0; // fallback after a pause
 
     // Default libinput linear mouse profile constants (speed = 0.0, 1000 DPI).
     const threshold: f64 = 0.4; // units/ms (~10 mm/s)
@@ -438,7 +438,7 @@ pub const PointerAccel = struct {
         }
 
         if (!have_initial) {
-            return std.math.hypot(sum_dx, sum_dy) / (@as(f64, @floatFromInt(default_dt_us)) / 1000.0);
+            return std.math.hypot(sum_dx, sum_dy) / default_dt_ms;
         }
         return result;
     }
@@ -863,6 +863,18 @@ pub const Device = struct {
         left: i32 = std.math.minInt(i32),
         right: i32 = std.math.maxInt(i32),
         upper: i32 = std.math.minInt(i32),
+
+        fn inSideEdge(edges: PalmEdges, x: i32) bool {
+            return x < edges.left or x > edges.right;
+        }
+
+        fn inTopEdge(edges: PalmEdges, y: i32) bool {
+            return y < edges.upper;
+        }
+
+        fn contains(edges: PalmEdges, x: i32, y: i32) bool {
+            return edges.inSideEdge(x) or edges.inTopEdge(y);
+        }
     };
 
     /// Libinput's tp_init_palmdetect_edge.
@@ -887,18 +899,6 @@ pub const Device = struct {
             edges.upper = self.abs_y.minimum + @as(i32, @intFromFloat(@round(height_mm * 0.05 * res_y)));
         }
         return edges;
-    }
-
-    fn inPalmSideEdge(edges: PalmEdges, x: i32) bool {
-        return x < edges.left or x > edges.right;
-    }
-
-    fn inPalmTopEdge(edges: PalmEdges, y: i32) bool {
-        return y < edges.upper;
-    }
-
-    fn inPalmEdge(edges: PalmEdges, x: i32, y: i32) bool {
-        return inPalmSideEdge(edges, x) or inPalmTopEdge(edges, y);
     }
 
     /// Libinput's compass directions (enum directions in libinput-util.h).
@@ -937,10 +937,10 @@ pub const Device = struct {
     /// the zone within 200ms, moving within 45 degrees of horizontal (side edges) or
     /// downwards (top edge).
     fn palmMovedOutOfEdge(self: *const Device, edges: PalmEdges, t: *const PalmTrack, x: i32, y: i32, now_us: i64) bool {
-        if (now_us >= t.time_us + palm_edge_timeout_us or inPalmEdge(edges, x, y)) return false;
-        const directions: u8 = if (inPalmSideEdge(edges, t.first_x))
+        if (now_us >= t.time_us + palm_edge_timeout_us or edges.contains(x, y)) return false;
+        const directions: u8 = if (edges.inSideEdge(t.first_x))
             dir_ne | dir_e | dir_se | dir_sw | dir_w | dir_nw
-        else if (inPalmTopEdge(edges, t.first_y))
+        else if (edges.inTopEdge(t.first_y))
             dir_s | dir_se | dir_sw
         else
             0;
@@ -958,14 +958,6 @@ pub const Device = struct {
         return self.has_mt_pressure and pressure > palm_pressure_threshold;
     }
 
-    fn isDwtActive(self: *const Device, now_us: i64) bool {
-        return self.activity.dwt.isActive(now_us);
-    }
-
-    fn isTrackpointActive(self: *const Device, now_us: i64) bool {
-        return now_us < self.activity.trackpoint_until_us;
-    }
-
     /// Libinput's tp_stop_actions, on typing or pointing-stick activity: cancel scrolling
     /// and acceleration unless a clickpad button is held. Existing touches are not turned
     /// into palms; their motion is only suppressed while the activity lasts, as in libinput.
@@ -979,7 +971,7 @@ pub const Device = struct {
     /// bails out while the keyboard or trackpoint is active).
     fn motionSuppressed(self: *const Device, now_us: i64) bool {
         if (self.clickpad_button != null) return false;
-        return self.isDwtActive(now_us) or self.isTrackpointActive(now_us);
+        return self.activity.dwt.isActive(now_us) or now_us < self.activity.trackpoint_until_us;
     }
 
     /// Per-touch palm classification following libinput's tp_palm_detect ordering.
@@ -1001,22 +993,22 @@ pub const Device = struct {
 
         // Disable-while-typing: touches starting while typing are palms; released once
         // typing stops if no key was pressed after the touch began.
-        if (begin and self.isDwtActive(now_us)) {
+        if (begin and self.activity.dwt.isActive(now_us)) {
             t.state = .typing;
             return false;
         }
         if (t.state == .typing) {
-            if (self.isDwtActive(now_us) or t.time_us <= self.activity.dwt.last_press_us) return false;
+            if (self.activity.dwt.isActive(now_us) or t.time_us <= self.activity.dwt.last_press_us) return false;
             t.state = .none;
         }
 
         // Trackpoint: same model as DWT.
-        if (begin and self.isTrackpointActive(now_us)) {
+        if (begin and now_us < self.activity.trackpoint_until_us) {
             t.state = .trackpoint;
             return false;
         }
         if (t.state == .trackpoint) {
-            if (self.isTrackpointActive(now_us) or t.time_us <= self.activity.trackpoint_last_us) return false;
+            if (now_us < self.activity.trackpoint_until_us or t.time_us <= self.activity.trackpoint_last_us) return false;
             t.state = .none;
         }
 
@@ -1033,7 +1025,7 @@ pub const Device = struct {
         const edges = self.palm_edges;
         if (t.state == .edge) {
             if (other_finger or self.palmMovedOutOfEdge(edges, t, x, y, now_us)) t.state = .none;
-        } else if (begin and !other_finger and inPalmEdge(edges, x, y)) {
+        } else if (begin and !other_finger and edges.contains(x, y)) {
             t.state = .edge;
         }
 
