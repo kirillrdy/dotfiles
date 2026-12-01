@@ -42,6 +42,7 @@ pub const abi = struct {
     pub const SNDRV_CTL_TLVT_DB_MINMAX_MUTE: u32 = 5;
     pub const SNDRV_CTL_TLVD_DB_SCALE_MASK: u32 = 0xffff;
     pub const SNDRV_CTL_TLVD_DB_SCALE_MUTE: u32 = 0x10000;
+    pub const SNDRV_CTL_TLVD_DB_GAIN_MUTE: i32 = -9999999;
 
     pub const snd_pcm_info = extern struct {
         device: u32 = 0,
@@ -217,11 +218,18 @@ pub fn parseTlvDb(words: []const u32, raw_min: i64, raw_max: i64) ?DbRange {
                 const sub_words: usize = (@as(usize, body[offset + 3]) + 3) / 4;
                 if (offset + 4 + sub_words > body.len) break;
                 if (parseTlvDb(body[offset + 2 .. offset + 4 + sub_words], sub_min, sub_max)) |range| {
-                    if (best_min == null or range.min_cb < best_min.?) {
-                        best_min = range.min_cb;
-                        mute = range.mute_at_min;
+                    if (range.min_cb <= abi.SNDRV_CTL_TLVD_DB_GAIN_MUTE) {
+                        // A sub-range at SNDRV_CTL_TLVD_DB_GAIN_MUTE only marks its raw
+                        // values as mute; folding -99999.99 dB into the minimum would
+                        // push every audible level to the top of the raw range.
+                        mute = true;
+                    } else {
+                        if (best_min == null or range.min_cb < best_min.?) {
+                            best_min = range.min_cb;
+                            mute = mute or range.mute_at_min;
+                        }
+                        if (best_max == null or range.max_cb > best_max.?) best_max = range.max_cb;
                     }
-                    if (best_max == null or range.max_cb > best_max.?) best_max = range.max_cb;
                 }
                 offset += 4 + sub_words;
             }
@@ -1158,4 +1166,30 @@ test "topology discovers HDA analog duplex, headphones/speaker routes, HDMI and 
     try std.testing.expectEqual(@as(i32, 0), topo.bestRouteForDevice(0).?);
     topo.routes.items[1].available = .yes;
     try std.testing.expectEqual(@as(i32, 1), topo.bestRouteForDevice(0).?);
+}
+
+test "TLV dB range keeps a mute sub-range out of the audible minimum" {
+    const gain_mute: u32 = @bitCast(abi.SNDRV_CTL_TLVD_DB_GAIN_MUTE);
+    const tlv = [_]u32{
+        abi.SNDRV_CTL_TLVT_DB_RANGE, 48,
+        0,                           0,
+        abi.SNDRV_CTL_TLVT_DB_SCALE, 8,
+        gain_mute,                   abi.SNDRV_CTL_TLVD_DB_SCALE_MUTE,
+        1,                           64,
+        abi.SNDRV_CTL_TLVT_DB_SCALE, 8,
+        @bitCast(@as(i32, -6300)),   100,
+    };
+    const range = parseTlvDb(&tlv, 0, 64).?;
+    try std.testing.expectEqual(@as(i32, -6300), range.min_cb);
+    try std.testing.expectEqual(@as(i32, 0), range.max_cb);
+    try std.testing.expect(range.mute_at_min);
+    // -20 dB lands in the middle of the raw range, not at the top.
+    const level = linearToRaw(0.1, 0, 64, range);
+    try std.testing.expect(level.raw > 40 and level.raw < 50);
+}
+
+fn testElement(numid: u32, iface: c_int, kind: c_int, count: u32, name: []const u8) Element {
+    var e: Element = .{ .numid = numid, .iface = iface, .device = 0, .index = 0, .kind = kind, .access = abi.SNDRV_CTL_ELEM_ACCESS_READ | abi.SNDRV_CTL_ELEM_ACCESS_WRITE, .count = count, .max = 64 };
+    e.name_len = setFixed(&e.name, name);
+    return e;
 }
