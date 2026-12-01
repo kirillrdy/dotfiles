@@ -18,7 +18,7 @@ pub const Frame = struct {
 };
 pub fn capture() !Frame {
     var client: sc.WaylandClient = undefined;
-    try client.init(std.testing.allocator);
+    try client.init(std.testing.allocator, std.testing.io);
     defer client.deinit();
     var frame: sc.FrameCapture = .{
         .shm = client.shm.?,

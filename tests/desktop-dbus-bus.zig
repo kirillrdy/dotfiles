@@ -93,11 +93,11 @@ test "integration: native D-Bus calls, errors, timeouts and owner-filtered signa
     if (!@import("options").integration_tests) return error.SkipZigTest;
     var daemon = try Daemon.start();
     defer daemon.stop();
-    const client = try dbus.Connection.openBus(a, daemon.address);
+    const client = try dbus.Connection.openBus(a, io, daemon.address);
     defer client.close();
-    const server = try dbus.Connection.openBus(a, daemon.address);
+    const server = try dbus.Connection.openBus(a, io, daemon.address);
     defer server.close();
-    const intruder = try dbus.Connection.openBus(a, daemon.address);
+    const intruder = try dbus.Connection.openBus(a, io, daemon.address);
     defer intruder.close();
     const all = [_]*dbus.Connection{ client, server, intruder };
 

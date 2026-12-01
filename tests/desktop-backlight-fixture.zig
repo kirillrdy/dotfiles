@@ -115,10 +115,10 @@ fn runOsd(init: std.process.Init, backend: backlight.Backend) !void {
     }
     const forwarded = try arena.allocator().alloc([]const u8, args.len - 1);
     for (forwarded, args[1..]) |*out, arg| out.* = arg;
-    if (!serve) return loop.forwardCommand(init.gpa, "desktop-osd", osd_name, osd_path, forwarded);
+    if (!serve) return loop.forwardCommand(init.gpa, init.io, "desktop-osd", osd_name, osd_path, forwarded);
     const bus = try loop.acquire(init.gpa, init.io, .session);
     defer loop.release(bus);
-    if (try bus.connection.requestName(osd_name, 4) != 1) return loop.forwardCommand(init.gpa, "desktop-osd", osd_name, osd_path, forwarded);
+    if (try bus.connection.requestName(osd_name, 4) != 1) return loop.forwardCommand(init.gpa, init.io, "desktop-osd", osd_name, osd_path, forwarded);
     var introspection = try dbus.Introspection.parse(init.gpa, loop.commandXml(osd_name));
     defer introspection.deinit();
     var server = osd.Server.init(init.gpa, init.io);

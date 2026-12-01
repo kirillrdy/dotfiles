@@ -86,7 +86,7 @@ const State = struct {
 };
 
 pub fn main(init: std.process.Init) !void {
-    const connection = try wire.Connection.connect(init.gpa);
+    const connection = try wire.Connection.connect(init.gpa, init.io);
     defer connection.deinit();
     const display: wl.wl_display = .{ .proxy = connection.display() };
     var state: State = .{};
