@@ -972,29 +972,27 @@ test "HDMI ELD parser extracts monitor product names" {
     try std.testing.expect(parseEldMonitorName(&eld) == null);
 }
 
+fn testElement(numid: u32, iface: c_int, kind: c_int, count: u32, name: []const u8) Element {
+    return .{ .numid = numid, .iface = iface, .device = 0, .kind = kind, .count = count, .max = 64, .name = .init(name) };
+}
+
 test "topology discovers HDA analog duplex, headphones/speaker routes, HDMI and SoundWire DAC switch" {
     const a = std.testing.allocator;
-    var pcms = [_]PcmInfo{
-        .{ .device = 0, .playback = true },
-        .{ .device = 0, .playback = false },
-        .{ .device = 3, .playback = true },
+    const pcms = [_]PcmInfo{
+        .{ .device = 0, .playback = true, .name = .init("ALC897 Analog") },
+        .{ .device = 0, .playback = false, .name = .init("ALC897 Analog") },
+        .{ .device = 3, .playback = true, .name = .init("HDMI 0") },
     };
-    pcms[0].name.set("ALC897 Analog");
-    pcms[1].name.set("ALC897 Analog");
-    pcms[2].name.set("HDMI 0");
-
-    var elems = [_]Element{
-        .{ .numid = 1, .iface = abi.SNDRV_CTL_ELEM_IFACE_MIXER, .device = 0, .kind = abi.SNDRV_CTL_ELEM_TYPE_INTEGER, .count = 2, .min = 0, .max = 64 },
-        .{ .numid = 2, .iface = abi.SNDRV_CTL_ELEM_IFACE_MIXER, .device = 0, .kind = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN, .count = 2 },
-        .{ .numid = 3, .iface = abi.SNDRV_CTL_ELEM_IFACE_MIXER, .device = 0, .kind = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN, .count = 1 },
-        .{ .numid = 4, .iface = abi.SNDRV_CTL_ELEM_IFACE_CARD, .device = 0, .kind = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN, .count = 1 },
-        .{ .numid = 5, .iface = abi.SNDRV_CTL_ELEM_IFACE_CARD, .device = 0, .kind = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN, .count = 1 },
+    const mixer = abi.SNDRV_CTL_ELEM_IFACE_MIXER;
+    const card = abi.SNDRV_CTL_ELEM_IFACE_CARD;
+    const boolean = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN;
+    const elems = [_]Element{
+        testElement(1, mixer, abi.SNDRV_CTL_ELEM_TYPE_INTEGER, 2, "Master Playback Volume"),
+        testElement(2, mixer, boolean, 2, "Master Playback Switch"),
+        testElement(3, mixer, boolean, 1, "rt1318-1 DAC Switch"),
+        testElement(4, card, boolean, 1, "Headphone Jack"),
+        testElement(5, card, boolean, 1, "HDMI/DP,pcm=3 Jack"),
     };
-    elems[0].name.set("Master Playback Volume");
-    elems[1].name.set("Master Playback Switch");
-    elems[2].name.set("rt1318-1 DAC Switch");
-    elems[3].name.set("Headphone Jack");
-    elems[4].name.set("HDMI/DP,pcm=3 Jack");
 
     var topo = try buildTopology(a, &pcms, &elems);
     defer topo.deinit(a);
@@ -1033,18 +1031,12 @@ test "TLV dB range keeps a mute sub-range out of the audible minimum" {
     try std.testing.expect(level.raw > 40 and level.raw < 50);
 }
 
-fn testElement(numid: u32, iface: c_int, kind: c_int, count: u32, name: []const u8) Element {
-    return .{ .numid = numid, .iface = iface, .device = 0, .kind = kind, .count = count, .max = 64, .name = .init(name) };
-}
-
 test "headphones never mute the shared PCM switch, and a headset jack leaves the built-in mic available" {
     const a = std.testing.allocator;
-    var pcms = [_]PcmInfo{
-        .{ .device = 0, .playback = true },
-        .{ .device = 0, .playback = false },
+    const pcms = [_]PcmInfo{
+        .{ .device = 0, .playback = true, .name = .init("ALC256 Analog") },
+        .{ .device = 0, .playback = false, .name = .init("ALC256 Analog") },
     };
-    pcms[0].name.set("ALC256 Analog");
-    pcms[1].name.set("ALC256 Analog");
     const mixer = abi.SNDRV_CTL_ELEM_IFACE_MIXER;
     const card = abi.SNDRV_CTL_ELEM_IFACE_CARD;
     const boolean = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN;
@@ -1070,8 +1062,7 @@ test "headphones never mute the shared PCM switch, and a headset jack leaves the
 
 test "a plain mic jack decides availability only on cards without an internal mic" {
     const a = std.testing.allocator;
-    var pcms = [_]PcmInfo{.{ .device = 0, .playback = false }};
-    pcms[0].name.set("USB Audio");
+    const pcms = [_]PcmInfo{.{ .device = 0, .playback = false, .name = .init("USB Audio") }};
     const card = abi.SNDRV_CTL_ELEM_IFACE_CARD;
     const boolean = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN;
 
