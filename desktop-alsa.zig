@@ -606,16 +606,11 @@ pub const Topology = struct {
     }
 };
 
-fn findElem(elements: []const Element, iface: c_int, exact_name: []const u8) ?Element {
-    for (elements) |e| {
-        if (e.iface == iface and std.mem.eql(u8, e.name.slice(), exact_name)) return e;
-    }
-    return null;
-}
-
 /// The first of `names`, in order, that the card has on `iface`.
 fn findFirst(elements: []const Element, iface: c_int, names: []const []const u8) ?Element {
-    for (names) |name| if (findElem(elements, iface, name)) |e| return e;
+    for (names) |name| for (elements) |e| {
+        if (e.iface == iface and std.mem.eql(u8, e.name.slice(), name)) return e;
+    };
     return null;
 }
 
@@ -626,22 +621,13 @@ fn findElemSuffix(elements: []const Element, iface: c_int, kind: c_int, suffix: 
     return null;
 }
 
-fn findHdmiJack(elements: []const Element, pcm_device: u32) ?u32 {
-    var pat1: [48]u8 = undefined;
-    const s1 = std.fmt.bufPrint(&pat1, "HDMI/DP,pcm={d} Jack", .{pcm_device}) catch return null;
+/// The numid of the element of `kind` named `name`, on PCM device `pcm_device`
+/// when one is given.
+fn findNumid(elements: []const Element, kind: c_int, name: []const u8, pcm_device: ?u32) ?u32 {
     for (elements) |e| {
-        if (e.kind == abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN and std.mem.eql(u8, e.name.slice(), s1)) return e.numid;
-    }
-    return null;
-}
-
-fn findEld(elements: []const Element, pcm_device: u32) ?u32 {
-    for (elements) |e| {
-        if (e.iface == abi.SNDRV_CTL_ELEM_IFACE_PCM and e.device == pcm_device and
-            e.kind == abi.SNDRV_CTL_ELEM_TYPE_BYTES and std.mem.eql(u8, e.name.slice(), "ELD"))
-        {
-            return e.numid;
-        }
+        if (e.kind != kind or !std.mem.eql(u8, e.name.slice(), name)) continue;
+        if (pcm_device) |device| if (e.iface != abi.SNDRV_CTL_ELEM_IFACE_PCM or e.device != device) continue;
+        return e.numid;
     }
     return null;
 }
@@ -690,13 +676,13 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
 
     const mixer = abi.SNDRV_CTL_ELEM_IFACE_MIXER;
     const card = abi.SNDRV_CTL_ELEM_IFACE_CARD;
-    const master_vol = findElem(elements, mixer, "Master Playback Volume");
-    const master_sw = findElem(elements, mixer, "Master Playback Switch");
+    const master_vol = findFirst(elements, mixer, &.{"Master Playback Volume"});
+    const master_sw = findFirst(elements, mixer, &.{"Master Playback Switch"});
     const speaker_vol = findFirst(elements, mixer, &.{ "Speaker Playback Volume", "PCM Playback Volume" });
     // Only a speaker-specific switch may be muted for another route: the PCM
     // fallback feeds every output, so it serves as the speaker route's own switch.
-    const speaker_only_sw = findElem(elements, mixer, "Speaker Playback Switch");
-    const speaker_sw = speaker_only_sw orelse findElem(elements, mixer, "PCM Playback Switch");
+    const speaker_only_sw = findFirst(elements, mixer, &.{"Speaker Playback Switch"});
+    const speaker_sw = speaker_only_sw orelse findFirst(elements, mixer, &.{"PCM Playback Switch"});
     const dac_sw = findElemSuffix(elements, mixer, abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN, " DAC Switch");
     const hp_vol = findFirst(elements, mixer, &.{ "Headphone Playback Volume", "Headset Playback Volume" });
     const hp_sw = findFirst(elements, mixer, &.{ "Headphone Playback Switch", "Headset Playback Switch" });
@@ -807,8 +793,10 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                 var desc_buf: [96]u8 = undefined;
                 const pdesc = if (idx == 0) "Digital Stereo (HDMI)" else (std.fmt.bufPrint(&desc_buf, "Digital Stereo (HDMI {d})", .{idx + 1}) catch "Digital Stereo (HDMI)");
                 const dev = try addDevice(&topo, a, pcm, pname, pdesc);
-                dev.eld_numid = findEld(elements, pcm.device);
-                dev.jack_numid = findHdmiJack(elements, pcm.device);
+                dev.eld_numid = findNumid(elements, abi.SNDRV_CTL_ELEM_TYPE_BYTES, "ELD", pcm.device);
+                var jack_buf: [48]u8 = undefined;
+                const jack_name = std.fmt.bufPrint(&jack_buf, "HDMI/DP,pcm={d} Jack", .{pcm.device}) catch unreachable;
+                dev.jack_numid = findNumid(elements, abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN, jack_name, null);
                 hdmi_outs[hdmi_count] = dev.id;
                 hdmi_count += 1;
 
