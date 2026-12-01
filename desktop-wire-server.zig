@@ -680,10 +680,6 @@ pub const Loop = struct {
     cond: std.Io.Condition = .init,
     /// What tasks reported; guarded by `mutex`.
     ready: std.ArrayList(Ready) = .empty,
-    /// What `iterate` is dispatching, swapped with `ready` so both keep their capacity.
-    taken: std.ArrayList(Ready) = .empty,
-    /// Timers due in the current `iterate`.
-    due: std.ArrayList(*Source) = .empty,
 
     pub const IN = fdio.IN;
     pub const OUT = fdio.OUT;
@@ -746,8 +742,6 @@ pub const Loop = struct {
         self.sources.deinit(self.allocator);
         self.retired.deinit(self.allocator);
         self.ready.deinit(self.allocator);
-        self.taken.deinit(self.allocator);
-        self.due.deinit(self.allocator);
     }
 
     fn push(self: *Loop, item: Ready) void {
@@ -865,17 +859,18 @@ pub const Loop = struct {
         for (self.sources.items) |source| if (source.deadline) |due| {
             if (deadline == null or due.raw.nanoseconds < deadline.?.raw.nanoseconds) deadline = due;
         };
+        var taken: std.ArrayList(Ready) = .empty;
+        defer taken.deinit(self.allocator);
         self.mutex.lockUncancelable(io);
         if (self.ready.items.len == 0) {
             if (deadline) |due| {
                 self.cond.waitTimeout(io, &self.mutex, .{ .deadline = due }) catch {};
             } else self.cond.wait(io, &self.mutex) catch {};
         }
-        std.mem.swap(std.ArrayList(Ready), &self.taken, &self.ready);
+        std.mem.swap(std.ArrayList(Ready), &taken, &self.ready);
         self.mutex.unlock(io);
-        defer self.taken.clearRetainingCapacity();
 
-        for (self.taken.items) |item| {
+        for (taken.items) |item| {
             const source = item.source;
             if (source.removed) continue;
             if (!item.resumes) if (source.writer) |*writer| {
@@ -888,11 +883,12 @@ pub const Loop = struct {
 
         // Timers due now; callbacks may add or remove sources meanwhile.
         const now = std.Io.Clock.awake.now(io);
-        defer self.due.clearRetainingCapacity();
+        var due: std.ArrayList(*Source) = .empty;
+        defer due.deinit(self.allocator);
         for (self.sources.items) |source| if (source.deadline) |when| {
-            if (when.raw.nanoseconds <= now.nanoseconds) self.due.append(self.allocator, source) catch {};
+            if (when.raw.nanoseconds <= now.nanoseconds) due.append(self.allocator, source) catch {};
         };
-        for (self.due.items) |source| {
+        for (due.items) |source| {
             // An earlier callback may have disarmed or rescheduled it.
             const when = source.deadline orelse continue;
             if (source.removed or when.raw.nanoseconds > now.nanoseconds) continue;
