@@ -6,8 +6,8 @@
 const std = @import("std");
 const linux = std.os.linux;
 
-pub const passwd_path = "/etc/passwd";
-pub const group_path = "/etc/group";
+const passwd_path = "/etc/passwd";
+const group_path = "/etc/group";
 
 /// One /etc/passwd entry. Its text fields point into its own line, so a copy
 /// of the struct stays valid while the original goes away.
@@ -26,12 +26,9 @@ pub const User = struct {
     pub fn name(self: *const User) [:0]const u8 {
         return self.field(0);
     }
-    /// The comment field; its first comma-separated part is the full name.
-    pub fn gecos(self: *const User) [:0]const u8 {
-        return self.field(4);
-    }
+    /// The first comma-separated part of the comment (GECOS) field.
     pub fn fullName(self: *const User) []const u8 {
-        return std.mem.sliceTo(self.gecos(), ',');
+        return std.mem.sliceTo(self.field(4), ',');
     }
     pub fn home(self: *const User) [:0]const u8 {
         return self.field(5);
@@ -160,28 +157,30 @@ pub fn iterate() error{Unavailable}!Iterator {
     return iterateFile(passwd_path);
 }
 
-pub fn byNameIn(path: [*:0]const u8, name: []const u8) ?User {
-    var users = iterateFile(path) catch return null;
-    defer users.close();
-    while (users.next()) |user| if (std.mem.eql(u8, user.name(), name)) return user;
-    return null;
-}
+const Key = union(enum) { name: []const u8, id: linux.uid_t };
 
-pub fn byIdIn(path: [*:0]const u8, uid: linux.uid_t) ?User {
+/// The first account in the passwd file at `path` matching `key`.
+fn lookupIn(path: [*:0]const u8, key: Key) ?User {
     var users = iterateFile(path) catch return null;
     defer users.close();
-    while (users.next()) |user| if (user.uid == uid) return user;
+    while (users.next()) |user| {
+        const matches = switch (key) {
+            .name => |name| std.mem.eql(u8, user.name(), name),
+            .id => |uid| user.uid == uid,
+        };
+        if (matches) return user;
+    }
     return null;
 }
 
 /// The first local account with this name, like getpwnam(3).
 pub fn byName(name: []const u8) ?User {
-    return byNameIn(passwd_path, name);
+    return lookupIn(passwd_path, .{ .name = name });
 }
 
 /// The first local account with this user ID, like getpwuid(3).
 pub fn byId(uid: linux.uid_t) ?User {
-    return byIdIn(passwd_path, uid);
+    return lookupIn(passwd_path, .{ .id = uid });
 }
 
 /// The most supplementary groups one user is given, bounding the stack buffer.
@@ -262,10 +261,10 @@ test "lookups and group lists read database files" {
     const dir = buffer[0..try tmp.dir.realPath(io, &buffer)];
     var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
     const passwd = try std.fmt.bufPrintSentinel(&path_buffer, "{s}/passwd", .{dir}, 0);
-    try std.testing.expectEqualStrings("/home/alice", byNameIn(passwd, "alice").?.home());
-    try std.testing.expectEqualStrings("alice", byIdIn(passwd, 1000).?.name());
-    try std.testing.expectEqualStrings("System administrator", byIdIn(passwd, 0).?.fullName());
-    try std.testing.expectEqual(@as(?User, null), byNameIn(passwd, "nobody"));
+    try std.testing.expectEqualStrings("/home/alice", lookupIn(passwd, .{ .name = "alice" }).?.home());
+    try std.testing.expectEqualStrings("alice", lookupIn(passwd, .{ .id = 1000 }).?.name());
+    try std.testing.expectEqualStrings("System administrator", lookupIn(passwd, .{ .id = 0 }).?.fullName());
+    try std.testing.expectEqual(@as(?User, null), lookupIn(passwd, .{ .name = "nobody" }));
     var count: usize = 0;
     var users = try iterateFile(passwd);
     defer users.close();
