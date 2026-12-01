@@ -7,7 +7,7 @@
 //! `Operation.NetReceive`) so any `std.Io` backend (`Threaded`, `Evented`/
 //! `Uring`, or a custom event loop) can be plugged in.
 const std = @import("std");
-const env = @import("desktop-env");
+const fdio = @import("desktop-fd");
 const linux = std.os.linux;
 
 pub const IN: u32 = 1;
@@ -29,7 +29,7 @@ const FdWatcher = struct {
 
     fn run(w: *FdWatcher) void {
         while (true) {
-            const state = (env.peekSocket(w.io, w.fd, .none) catch return).?;
+            const state = (fdio.peekSocket(w.io, w.fd, .none) catch return).?;
             const conditions: u32 = switch (state) {
                 .failed => ERR | HUP,
                 .hangup => HUP,
@@ -193,7 +193,7 @@ pub fn signal(io: std.Io, signum: u6, context: anytype, comptime callback: anyty
     if (start_reader) {
         var pipe: [2]linux.fd_t = undefined;
         if (linux.errno(linux.pipe2(&pipe, .{ .CLOEXEC = true })) == .SUCCESS) {
-            env.setNonblocking(pipe[1], true) catch {};
+            fdio.setNonblocking(pipe[1], true) catch {};
             signal_pipe = pipe;
             signal_write_fd.store(pipe[1], .release);
             signal_io = io;

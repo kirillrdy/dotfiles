@@ -773,7 +773,7 @@ pub const Loop = struct {
     }
 
     fn start(self: *Loop, source: *Source, comptime task: fn (*Source) void) Error!void {
-        env.setNonblocking(source.fd, false) catch {};
+        fdio.setNonblocking(source.fd, false) catch {};
         source.task = self.io.concurrent(task, .{source}) catch {
             self.remove(source);
             return error.IoFailed;
@@ -920,7 +920,7 @@ pub const Loop = struct {
     fn watchSocket(source: *Source) void {
         const io = source.loop.io;
         while (true) {
-            const events: u32 = switch ((env.peekSocket(io, source.fd, .none) catch return).?) {
+            const events: u32 = switch ((fdio.peekSocket(io, source.fd, .none) catch return).?) {
                 .failed => ERR | HUP,
                 .hangup => HUP,
                 .readable => IN,

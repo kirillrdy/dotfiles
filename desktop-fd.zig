@@ -1,8 +1,53 @@
-//! Descriptor passing over Unix sockets, shared by Wayland and D-Bus.
+//! Descriptor and socket helpers shared by the loops, Wayland and D-Bus:
+//! waiting on sockets through `std.Io` and passing descriptors over them.
 const std = @import("std");
 const linux = std.os.linux;
 
 pub const Fd = i32;
+
+/// What a socket has when it stops blocking a peek.
+pub const SocketState = enum { readable, hangup, failed };
+
+/// Waits until blocking socket `fd` has data to read, has hung up or has
+/// failed, without consuming anything; null when `timeout` passes first.
+pub fn peekSocket(io: std.Io, fd: Fd, timeout: std.Io.Timeout) error{ Canceled, IoFailed }!?SocketState {
+    var message = [_]std.Io.net.IncomingMessage{.init};
+    var byte: [1]u8 = undefined;
+    const result = io.operateTimeout(.{ .net_receive = .{
+        .socket_handle = fd,
+        .message_buffer = &message,
+        .data_buffer = &byte,
+        .flags = .{ .peek = true },
+    } }, timeout) catch |err| return switch (err) {
+        error.Timeout => null,
+        error.Canceled => error.Canceled,
+        error.ConcurrencyUnavailable => error.IoFailed,
+    };
+    const failure, const count = result.net_receive;
+    return if (failure != null) .failed else if (count == 0 or message[0].data.len == 0) .hangup else .readable;
+}
+
+/// Waits until blocking socket `fd` has data to read or has hung up, without
+/// consuming anything; returns false when `timeout` passes first.
+pub fn waitReadable(io: std.Io, fd: Fd, timeout: std.Io.Timeout) error{ Canceled, IoFailed }!bool {
+    return try peekSocket(io, fd, timeout) != null;
+}
+
+/// Sets or clears O_NONBLOCK on `fd`. `std.Io` reads and writes wait by
+/// blocking, so descriptors they use must be blocking.
+pub fn setNonblocking(fd: Fd, nonblocking: bool) error{IoFailed}!void {
+    const flags = linux.fcntl(fd, linux.F.GETFL, 0);
+    if (linux.errno(flags) != .SUCCESS) return error.IoFailed;
+    const bit: usize = @as(u32, @bitCast(linux.O{ .NONBLOCK = true }));
+    const wanted = if (nonblocking) flags | bit else flags & ~bit;
+    if (wanted != flags and linux.errno(linux.fcntl(fd, linux.F.SETFL, wanted)) != .SUCCESS) return error.IoFailed;
+}
+
+/// Converts a poll(2)-style millisecond timeout, negative meaning forever.
+pub fn timeoutMs(ms: i64) std.Io.Timeout {
+    if (ms < 0) return .none;
+    return .{ .duration = .{ .raw = .fromMilliseconds(ms), .clock = .awake } };
+}
 
 /// What one `receive` read.
 pub const Received = struct {

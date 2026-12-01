@@ -1325,7 +1325,7 @@ pub const Connection = struct {
             }
             const remaining = deadline - monotonicMs(self.io);
             if (remaining <= 0) return error.Timeout;
-            if (!try env.waitReadable(self.io, self.fd, env.timeoutMs(remaining))) continue;
+            if (!try fdio.waitReadable(self.io, self.fd, fdio.timeoutMs(remaining))) continue;
             _ = try self.read();
         }
     }

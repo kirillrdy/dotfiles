@@ -2,7 +2,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
-const wire = @import("wayland-wire");
+const fdio = @import("desktop-fd");
 // Test builds account for service state and asynchronous callback allocations.
 
 pub const State = struct {
@@ -415,7 +415,7 @@ pub const Service = struct {
         while (true) {
             if (connect and socket == null) socket = openEvents();
             connect = false;
-            const ready = if (socket) |fd| wire.waitReadable(io, fd, .{ .deadline = next_poll }) catch |err| switch (err) {
+            const ready = if (socket) |fd| fdio.waitReadable(io, fd, .{ .deadline = next_poll }) catch |err| switch (err) {
                 error.Canceled => return,
                 error.IoFailed => blk: {
                     _ = linux.close(fd);

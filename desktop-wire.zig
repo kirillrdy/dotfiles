@@ -51,9 +51,6 @@ pub const max_fds = 28;
 
 pub const Error = error{ ConnectionFailed, ConnectionClosed, Protocol, OutOfMemory, IoFailed, Canceled };
 
-pub const waitReadable = env.waitReadable;
-pub const timeoutMs = env.timeoutMs;
-
 pub const Proxy = struct {
     connection: *Connection,
     id: u32,
@@ -243,7 +240,7 @@ pub const Connection = struct {
     /// Takes ownership of a connected socket.
     pub fn fromFd(allocator: std.mem.Allocator, io: std.Io, fd: Fd) Error!*Connection {
         // Reads block in std.Io; a launcher may have made the socket nonblocking.
-        env.setNonblocking(fd, false) catch return error.ConnectionFailed;
+        fdio.setNonblocking(fd, false) catch return error.ConnectionFailed;
         const self = try allocator.create(Connection);
         errdefer allocator.destroy(self);
         const debug = if (env.get("WAYLAND_DEBUG")) |text| blk: {
@@ -547,7 +544,7 @@ pub const Connection = struct {
 
     /// Waits for the socket to become readable; cancellation leaves the connection usable.
     fn awaitReadable(self: *Connection, timeout: std.Io.Timeout) Error!bool {
-        return waitReadable(self.io, self.fd, timeout) catch |err| switch (err) {
+        return fdio.waitReadable(self.io, self.fd, timeout) catch |err| switch (err) {
             error.Canceled => error.Canceled,
             error.IoFailed => self.broken(error.IoFailed),
         };
@@ -558,7 +555,7 @@ pub const Connection = struct {
         try self.flush();
         try self.dispatchPending();
         if (!try self.read()) {
-            if (!try self.awaitReadable(timeoutMs(timeout_ms)) or !try self.read()) return false;
+            if (!try self.awaitReadable(fdio.timeoutMs(timeout_ms)) or !try self.read()) return false;
         }
         while (try self.read()) {}
         try self.dispatchPending();

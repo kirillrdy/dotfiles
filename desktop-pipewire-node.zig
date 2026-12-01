@@ -11,7 +11,7 @@
 //! threads only read its published state and ask it to start a cycle.
 const std = @import("std");
 const linux = std.os.linux;
-const env = @import("desktop-env");
+const fdio = @import("desktop-fd");
 const spa = @import("desktop-spa.zig");
 const wire = @import("desktop-pipewire.zig");
 const Pod = @import("desktop-audio-pod.zig");
@@ -156,7 +156,7 @@ pub const Node = struct {
         errdefer for (self.wake) |fd| {
             _ = linux.close(fd);
         };
-        env.setNonblocking(self.wake[1], true) catch {};
+        fdio.setNonblocking(self.wake[1], true) catch {};
         self.connection = wire.Connection.connect(a, io, &.{ .{ "application.name", "desktop-zig" }, .{ "client.api", "native" } }) catch return error.PipeWireUnavailable;
         errdefer self.connection.destroy();
         self.proxy = self.connection.newId();
@@ -294,14 +294,14 @@ pub const Node = struct {
             var control: [wire.control_capacity]u8 align(8) = undefined;
             var storage: [3]std.Io.Operation.Storage = undefined;
             var batch: std.Io.Batch = .init(&storage);
-            batch.addAt(@intFromEnum(Wait.wake), .{ .file_read_streaming = .{ .file = blockingFile(self.wake[0]), .data = &wake_data } });
-            batch.addAt(@intFromEnum(Wait.connection), .{ .net_read = .{ .socket_handle = self.connection.fd, .data = &socket_data, .control = &control } });
-            if (self.running) batch.addAt(@intFromEnum(Wait.cycle), .{ .file_read_streaming = .{ .file = blockingFile(self.readfd), .data = &cycle_data } });
+            batch.addAt(@backingInt(Wait.wake), .{ .file_read_streaming = .{ .file = blockingFile(self.wake[0]), .data = &wake_data } });
+            batch.addAt(@backingInt(Wait.connection), .{ .net_read = .{ .socket_handle = self.connection.fd, .data = &socket_data, .control = &control } });
+            if (self.running) batch.addAt(@backingInt(Wait.cycle), .{ .file_read_streaming = .{ .file = blockingFile(self.readfd), .data = &cycle_data } });
             batch.awaitConcurrent(self.io, .none) catch |err| {
                 batch.cancel(self.io);
                 // A read can complete before a later operation reports the
                 // cancelation; the connection takes its descriptors.
-                while (batch.next()) |completion| if (completion.index == @intFromEnum(Wait.connection)) {
+                while (batch.next()) |completion| if (completion.index == @backingInt(Wait.connection)) {
                     if (completion.result.net_read) |result| {
                         self.connection.accept(result.data_len, control[0..result.control_len], result.control_truncated) catch {};
                     } else |_| {}
@@ -315,7 +315,7 @@ pub const Node = struct {
             var woke: usize = 0;
             var read: ?std.Io.net.Stream.ReadResult = null;
             var cycle = false;
-            while (batch.next()) |completion| switch (@as(Wait, @enumFromInt(completion.index))) {
+            while (batch.next()) |completion| switch (@as(Wait, @fromBackingInt(@intCast(completion.index)))) {
                 .wake => woke = completion.result.file_read_streaming catch 0,
                 .connection => read = completion.result.net_read catch return error.IoFailed,
                 .cycle => cycle = (completion.result.file_read_streaming catch 0) == 8,
@@ -394,7 +394,7 @@ pub const Node = struct {
                 // The server's eventfd is nonblocking; only this node reads it, and an
                 // `std.Io` read must block until the cycle signal (io_uring returns
                 // EAGAIN for nonblocking files instead of waiting).
-                env.setNonblocking(readfd, false) catch {};
+                fdio.setNonblocking(readfd, false) catch {};
                 self.readfd = readfd;
                 self.writefd = writefd;
                 const map = try self.mapMemory(try body.uint(), try body.uint(), try body.uint(), @sizeOf(Activation), 8);
