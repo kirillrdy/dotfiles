@@ -299,6 +299,13 @@ pub const Node = struct {
             if (self.running) batch.addAt(@intFromEnum(Wait.cycle), .{ .file_read_streaming = .{ .file = blockingFile(self.readfd), .data = &cycle_data } });
             batch.awaitConcurrent(self.io, .none) catch |err| {
                 batch.cancel(self.io);
+                // A read can complete before a later operation reports the
+                // cancelation; the connection takes its descriptors.
+                while (batch.next()) |completion| if (completion.index == @intFromEnum(Wait.connection)) {
+                    if (completion.result.net_read) |result| {
+                        self.connection.accept(result.data_len, control[0..result.control_len], result.control_truncated) catch {};
+                    } else |_| {}
+                };
                 return switch (err) {
                     error.Canceled => error.Canceled,
                     else => error.IoFailed,
@@ -313,13 +320,14 @@ pub const Node = struct {
                 .connection => read = completion.result.net_read catch return error.IoFailed,
                 .cycle => cycle = (completion.result.file_read_streaming catch 0) == 8,
             };
+            // Take received descriptors before anything below can fail.
+            if (read) |result| try self.connection.accept(result.data_len, control[0..result.control_len], result.control_truncated);
             if (cycle) try self.processNode(nanoseconds(self.io));
             for (wake_bytes[0..woke]) |byte| if (byte == 't') {
                 self.trigger_pending.store(false, .release);
                 try self.startCycle();
             };
-            if (read) |result| {
-                try self.connection.accept(result.data_len, control[0..result.control_len], result.control_truncated);
+            if (read != null) {
                 while (try self.connection.next()) |message| {
                     var body = message.body;
                     if (message.id == spa.PW_ID_CORE) try self.core(message.opcode, &body) else if (message.id == self.proxy) try self.event(message.opcode, &body);
