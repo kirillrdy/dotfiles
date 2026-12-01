@@ -806,10 +806,28 @@ fn isWellKnown(name: []const u8) bool {
     return name.len > 0 and name[0] != ':' and !std.mem.eql(u8, name, bus_name);
 }
 
-pub const Error = error{ ConnectionFailed, AuthenticationFailed, ConnectionClosed, InvalidMessage, IoFailed, OutOfMemory, Timeout };
+pub const Error = error{ ConnectionFailed, AuthenticationFailed, ConnectionClosed, InvalidMessage, IoFailed, OutOfMemory, Timeout, Canceled };
 
-fn monotonicMs() i64 {
-    return std.Io.Clock.awake.now(std.Io.Threaded.global_single_threaded.io()).toMilliseconds();
+/// Waits until blocking socket `fd` has data to read or has hung up, without
+/// consuming anything; returns false when `timeout` passes first.
+fn waitReadable(io: std.Io, fd: i32, timeout: std.Io.Timeout) error{ Canceled, IoFailed }!bool {
+    var message = [_]std.Io.net.IncomingMessage{.init};
+    var byte: [1]u8 = undefined;
+    _ = io.operateTimeout(.{ .net_receive = .{
+        .socket_handle = fd,
+        .message_buffer = &message,
+        .data_buffer = &byte,
+        .flags = .{ .peek = true },
+    } }, timeout) catch |err| return switch (err) {
+        error.Timeout => false,
+        error.Canceled => error.Canceled,
+        error.ConcurrencyUnavailable => error.IoFailed,
+    };
+    return true;
+}
+
+fn monotonicMs(io: std.Io) i64 {
+    return std.Io.Clock.awake.now(io).toMilliseconds();
 }
 
 const bus_name = "org.freedesktop.DBus";
@@ -817,6 +835,7 @@ const bus_path = "/org/freedesktop/DBus";
 
 pub const Connection = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
     fd: i32,
     unique_name: []u8 = &.{},
     serial: u32 = 0,
@@ -847,15 +866,15 @@ pub const Connection = struct {
     };
 
     /// Connects to a message bus, authenticates and registers with Hello.
-    pub fn open(allocator: std.mem.Allocator, bus: Bus) Error!*Connection {
+    pub fn open(allocator: std.mem.Allocator, io: std.Io, bus: Bus) Error!*Connection {
         const variable: []const u8 = if (bus == .session) "DBUS_SESSION_BUS_ADDRESS" else "DBUS_SYSTEM_BUS_ADDRESS";
         const address = env.get(variable) orelse if (bus == .system) "unix:path=/run/dbus/system_bus_socket" else return error.ConnectionFailed;
-        return openBus(allocator, address);
+        return openBus(allocator, io, address);
     }
 
     /// Connects to the message bus at `address`, authenticates and registers with Hello.
-    pub fn openBus(allocator: std.mem.Allocator, address: []const u8) Error!*Connection {
-        const self = try openAddress(allocator, address);
+    pub fn openBus(allocator: std.mem.Allocator, io: std.Io, address: []const u8) Error!*Connection {
+        const self = try openAddress(allocator, io, address);
         errdefer self.close();
         const hello = self.callBlocking(.{ .destination = bus_name, .path = bus_path, .interface = bus_name, .member = "Hello" }, .{}, 25000) catch |err| return switch (err) {
             error.CallFailed => error.ConnectionFailed,
@@ -868,15 +887,15 @@ pub const Connection = struct {
     }
 
     /// Connects and authenticates to `address` without registering on a bus.
-    pub fn openAddress(allocator: std.mem.Allocator, address: []const u8) Error!*Connection {
+    pub fn openAddress(allocator: std.mem.Allocator, io: std.Io, address: []const u8) Error!*Connection {
         var entries = std.mem.splitScalar(u8, address, ';');
         while (entries.next()) |entry| {
-            const fd = connectEntry(entry) catch continue;
+            const fd = connectEntry(io, entry) catch continue;
             const self = allocator.create(Connection) catch {
                 _ = linux.close(fd);
                 return error.OutOfMemory;
             };
-            self.* = .{ .allocator = allocator, .fd = fd };
+            self.* = .{ .allocator = allocator, .io = io, .fd = fd };
             self.authenticate() catch |err| {
                 self.close();
                 return err;
@@ -933,11 +952,11 @@ pub const Connection = struct {
         return .{ .handle = self.fd, .flags = .{ .nonblocking = false } };
     }
     fn writeRaw(self: *Connection, bytes: []const u8) Error!void {
-        self.blockingFile().writeStreamingAll(std.Io.Threaded.global_single_threaded.io(), bytes) catch return error.IoFailed;
+        self.blockingFile().writeStreamingAll(self.io, bytes) catch return error.IoFailed;
     }
     /// Reads one CRLF line a byte at a time so no message bytes are consumed early.
     fn readLine(self: *Connection, buffer: []u8) Error![]const u8 {
-        const io = std.Io.Threaded.global_single_threaded.io();
+        const io = self.io;
         var len: usize = 0;
         while (len < buffer.len) {
             var buffers = [_][]u8{buffer[len..][0..1]};
@@ -979,7 +998,7 @@ pub const Connection = struct {
     pub fn call(self: *Connection, target: Call, args: anytype, timeout_ms: u32, handler: ReplyHandler, context: ?*anyopaque) Error!u32 {
         const serial = self.nextSerial();
         try self.queue(callHeader(serial, 0, target), args);
-        try self.pending.append(self.allocator, .{ .serial = serial, .deadline = monotonicMs() + timeout_ms, .handler = handler, .context = context });
+        try self.pending.append(self.allocator, .{ .serial = serial, .deadline = monotonicMs(self.io) + timeout_ms, .handler = handler, .context = context });
         self.flush() catch {};
         if (self.on_schedule) |notify| notify(self.schedule_context);
         return serial;
@@ -1327,7 +1346,7 @@ pub const Connection = struct {
         const serial = self.nextSerial();
         try self.queue(callHeader(serial, 0, target), args);
         try self.flush();
-        const deadline = monotonicMs() + timeout_ms;
+        const deadline = monotonicMs(self.io) + timeout_ms;
         var scanned: usize = 0;
         while (true) {
             while (true) {
@@ -1340,13 +1359,9 @@ pub const Connection = struct {
                 }
                 scanned += length;
             }
-            const remaining = deadline - monotonicMs();
+            const remaining = deadline - monotonicMs(self.io);
             if (remaining <= 0) return error.Timeout;
-            var poll = [_]linux.pollfd{.{ .fd = self.fd, .events = linux.POLL.IN, .revents = 0 }};
-            switch (linux.errno(linux.poll(&poll, 1, @intCast(remaining)))) {
-                .SUCCESS, .INTR => {},
-                else => return error.IoFailed,
-            }
+            if (!try waitReadable(self.io, self.fd, .{ .duration = .{ .raw = .fromMilliseconds(remaining), .clock = .awake } })) continue;
             _ = try self.read();
         }
     }
@@ -1518,7 +1533,7 @@ pub const Connection = struct {
 
     /// Fails calls whose timeout has passed; returns milliseconds until the next deadline, if any.
     pub fn expire(self: *Connection) ?i64 {
-        const now = monotonicMs();
+        const now = monotonicMs(self.io);
         var index: usize = 0;
         while (index < self.pending.items.len) {
             const item = self.pending.items[index];
@@ -1539,7 +1554,7 @@ pub const Connection = struct {
     pub fn nextTimeout(self: *const Connection) ?i64 {
         var earliest: ?i64 = null;
         for (self.pending.items) |item| earliest = if (earliest) |value| @min(value, item.deadline) else item.deadline;
-        return if (earliest) |value| @max(0, value - monotonicMs()) else null;
+        return if (earliest) |value| @max(0, value - monotonicMs(self.io)) else null;
     }
 
     /// Marks the connection broken and fails every pending call, without freeing it.
@@ -1568,7 +1583,7 @@ fn isReplyTo(allocator: std.mem.Allocator, bytes: []const u8, serial: u32) !bool
     return message.reply_serial == serial;
 }
 
-fn connectEntry(entry: []const u8) !i32 {
+fn connectEntry(io: std.Io, entry: []const u8) !i32 {
     if (!std.mem.startsWith(u8, entry, "unix:")) return error.Unsupported;
     var path: [108]u8 = @splat(0);
     var path_len: usize = 0;
@@ -1584,7 +1599,7 @@ fn connectEntry(entry: []const u8) !i32 {
     if (path_len == 0) return error.Unsupported;
     const endpoint = path[0 .. @intFromBool(abstract) + path_len];
     const address = std.Io.net.UnixAddress.init(endpoint) catch return error.ConnectionFailed;
-    const stream = address.connect(std.Io.Threaded.global_single_threaded.io()) catch return error.ConnectionFailed;
+    const stream = address.connect(io) catch return error.ConnectionFailed;
     return stream.socket.handle;
 }
 

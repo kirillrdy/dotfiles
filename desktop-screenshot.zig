@@ -174,8 +174,8 @@ pub const WaylandClient = struct {
     outputs: std.ArrayList(Output) = .empty,
 
     /// Initialize in the final location: Wayland listeners retain this address.
-    pub fn init(self: *WaylandClient, allocator: std.mem.Allocator) !void {
-        const connection = wire.Connection.connect(allocator) catch return error.ConnectFailed;
+    pub fn init(self: *WaylandClient, allocator: std.mem.Allocator, io: std.Io) !void {
+        const connection = wire.Connection.connect(allocator, io) catch return error.ConnectFailed;
         errdefer connection.deinit();
         const display: wl.wl_display = .{ .proxy = connection.display() };
         self.* = WaylandClient{
@@ -610,7 +610,7 @@ pub fn copyToClipboard(allocator: std.mem.Allocator, io: std.Io, png_data: []con
 
 /// The clipboard server started by `copyToClipboard`: the PNG arrives on
 /// standard input, and `ready_fd` learns when the selection is set.
-fn serveClipboard(allocator: std.mem.Allocator, ready_fd: c_int) !void {
+fn serveClipboard(allocator: std.mem.Allocator, io: std.Io, ready_fd: c_int) !void {
     var png_data: std.ArrayList(u8) = .empty;
     defer png_data.deinit(allocator);
     var chunk: [64 * 1024]u8 = undefined;
@@ -625,7 +625,7 @@ fn serveClipboard(allocator: std.mem.Allocator, ready_fd: c_int) !void {
         try png_data.appendSlice(allocator, chunk[0..got]);
     }
     var client: WaylandClient = undefined;
-    try client.init(allocator);
+    try client.init(allocator, io);
     defer client.deinit();
     const mgr = client.data_control_mgr orelse return error.NoDataControl;
     const seat = client.seat orelse return error.NoSeat;
@@ -651,7 +651,7 @@ fn serveClipboard(allocator: std.mem.Allocator, ready_fd: c_int) !void {
 
 pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.Io) !void {
     var client: WaylandClient = undefined;
-    try client.init(allocator);
+    try client.init(allocator, io);
     defer client.deinit();
 
     const screencopy_mgr = client.screencopy_mgr orelse return error.NoScreencopy;
@@ -722,7 +722,7 @@ pub fn runArgs(init: std.process.Init, args: []const []const u8) !u8 {
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
     if (opt.serve_clipboard) |fd| {
-        serveClipboard(arena.allocator(), fd) catch |err| {
+        serveClipboard(arena.allocator(), init.io, fd) catch |err| {
             std.debug.print("desktop-screenshot clipboard error: {s}\n", .{@errorName(err)});
             return 1;
         };

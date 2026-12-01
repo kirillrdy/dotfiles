@@ -21,7 +21,7 @@ pub const Source = struct {
 
     /// Connects to `bus` (blocking for authentication and Hello) and attaches to the default context.
     pub fn open(allocator: std.mem.Allocator, io: std.Io, bus: dbus.Bus) !*Source {
-        const connection = try dbus.Connection.open(allocator, bus);
+        const connection = try dbus.Connection.open(allocator, io, bus);
         errdefer connection.close();
         const self = try allocator.create(Source);
         self.* = .{ .allocator = allocator, .io = io, .connection = connection };
@@ -226,8 +226,8 @@ pub fn commandXml(comptime name: []const u8) []const u8 {
 }
 /// Sends `args` to the process owning `name` and waits. A failure is printed as
 /// `program: reason` and exits with status 1; with no owner, nothing is started.
-pub fn forwardCommand(allocator: std.mem.Allocator, program: []const u8, name: []const u8, path: []const u8, args: []const []const u8) error{ NoSessionBus, SessionNotRunning }!void {
-    const connection = dbus.Connection.open(allocator, .session) catch return error.NoSessionBus;
+pub fn forwardCommand(allocator: std.mem.Allocator, io: std.Io, program: []const u8, name: []const u8, path: []const u8, args: []const []const u8) error{ NoSessionBus, SessionNotRunning }!void {
+    const connection = dbus.Connection.open(allocator, io, .session) catch return error.NoSessionBus;
     defer connection.close();
     const result = connection.callBlockingRaw(.{ .destination = name, .path = path, .interface = name, .member = "Command", .no_auto_start = true }, .{args}, 120000) catch return error.NoSessionBus;
     defer result.deinit();

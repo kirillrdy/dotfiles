@@ -14,17 +14,17 @@ const raster = @import("desktop-raster.zig");
 
 /// Calls the session's secrets service and waits; used outside the GLib loop,
 /// including from the authentication thread, so it uses a private connection.
-fn secretsCall(a: std.mem.Allocator, member: []const u8, args: anytype, timeout_ms: u32) void {
-    const connection = dbus.Connection.open(a, .session) catch return;
+fn secretsCall(a: std.mem.Allocator, io: std.Io, member: []const u8, args: anytype, timeout_ms: u32) void {
+    const connection = dbus.Connection.open(a, io, .session) catch return;
     defer connection.close();
     const reply = connection.callBlocking(.{ .destination = "org.freedesktop.secrets", .path = "/org/freedesktop/secrets", .interface = "org.dotfiles.Desktop.Secrets", .member = member, .no_auto_start = true }, args, timeout_ms) catch return;
     reply.deinit();
 }
-fn screenLocked(a: std.mem.Allocator, locked: bool) void {
-    secretsCall(a, "SetScreenLocked", .{locked}, 3000);
+fn screenLocked(a: std.mem.Allocator, io: std.Io, locked: bool) void {
+    secretsCall(a, io, "SetScreenLocked", .{locked}, 3000);
 }
-fn unlockSecrets(allocator: std.mem.Allocator, password: []const u8) void {
-    secretsCall(allocator, "LoginUnlock", .{dbus.Bytes{ .value = password }}, 30000);
+fn unlockSecrets(allocator: std.mem.Allocator, io: std.Io, password: []const u8) void {
+    secretsCall(allocator, io, "LoginUnlock", .{dbus.Bytes{ .value = password }}, 30000);
 }
 const LoginClient = login_client.Client(State);
 const Output = LoginClient.Output;
@@ -143,8 +143,8 @@ const State = struct {
         const password = self.client.password;
         const success = self.authenticator(self.user, &password.bytes);
         if (success) {
-            screenLocked(self.client.allocator, false);
-            unlockSecrets(self.client.allocator, password.slice());
+            screenLocked(self.client.allocator, self.client.io, false);
+            unlockSecrets(self.client.allocator, self.client.io, password.slice());
         }
         return success;
     }
@@ -212,7 +212,7 @@ const State = struct {
         switch (event) {
             .locked => {
                 self.locked = true;
-                screenLocked(self.client.allocator, true);
+                screenLocked(self.client.allocator, self.client.io, true);
                 if (self.ready_fd >= 0) {
                     // Keep protecting the session if the requesting shell has exited.
                     if (linux.write(self.ready_fd, "1", 1) != 1) std.log.warn("lock readiness receiver disconnected", .{});
@@ -297,7 +297,7 @@ pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, program: []const u
     const user = @import("desktop-users.zig").byId(linux.getuid()) orelse return error.UnknownUser;
     const username = try a.dupeSentinel(u8, user.name(), 0);
     defer a.free(username);
-    const connection = wire.Connection.connect(a) catch return error.NoWaylandDisplay;
+    const connection = wire.Connection.connect(a, io) catch return error.NoWaylandDisplay;
     defer connection.deinit();
     // Prepare public labels and the blurred wallpaper before requesting the session lock.
     const wallpaper_path = if (wallpaper) |path| try a.dupeSentinel(u8, path, 0) else null;

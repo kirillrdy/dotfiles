@@ -103,14 +103,16 @@ pub const Node = struct {
     handler: Handler,
     driver: bool,
     ports: []Port,
-    thread: ?std.Thread = null,
+    io: std.Io,
+    /// The node's task; destroy cancels it.
+    task: ?std.Io.Future(void) = null,
+    /// Read end blocking, write end nonblocking.
     wake: [2]c_int = .{ -1, -1 },
-    /// Published to other threads.
+    /// Published to other tasks.
     global_id: std.atomic.Value(u32) = .init(invalid),
     state: std.atomic.Value(State) = .init(.connecting),
-    /// Requests from other threads. Each writes at most one pending byte to
-    /// the wake pipe, so the pipe never fills and destroy cannot block.
-    quit: std.atomic.Value(bool) = .init(false),
+    /// A trigger from another task writes at most one pending byte to the
+    /// wake pipe, so the pipe never fills.
     trigger_pending: std.atomic.Value(bool) = .init(false),
     // Owned by the node thread.
     memory: std.ArrayList(Memory) = .empty,
@@ -136,12 +138,12 @@ pub const Node = struct {
         format: ?[]const u8 = null,
     };
 
-    /// Creates the node in the server and starts its thread.
-    pub fn create(a: std.mem.Allocator, options: Options, handler: Handler) !*Node {
+    /// Creates the node in the server and starts its task.
+    pub fn create(a: std.mem.Allocator, io: std.Io, options: Options, handler: Handler) !*Node {
         const properties = options.properties;
         const self = try a.create(Node);
         errdefer a.destroy(self);
-        self.* = .{ .allocator = a, .arena = .init(a), .connection = undefined, .proxy = 0, .handler = handler, .driver = false, .ports = &.{} };
+        self.* = .{ .allocator = a, .io = io, .arena = .init(a), .connection = undefined, .proxy = 0, .handler = handler, .driver = false, .ports = &.{} };
         errdefer self.arena.deinit();
         const arena = self.arena.allocator();
         self.ports = try arena.alloc(Port, options.ports.len);
@@ -149,25 +151,23 @@ pub const Node = struct {
         for (properties) |entry| {
             if (std.mem.eql(u8, entry[0], "node.driver")) self.driver = std.mem.eql(u8, entry[1], "true");
         }
-        if (linux.pipe2(&self.wake, .{ .CLOEXEC = true, .NONBLOCK = true }) != 0) return error.PipeWireUnavailable;
+        if (linux.pipe2(&self.wake, .{ .CLOEXEC = true }) != 0) return error.PipeWireUnavailable;
         errdefer for (self.wake) |fd| {
             _ = linux.close(fd);
         };
+        const write_flags = linux.fcntl(self.wake[1], linux.F.GETFL, 0);
+        _ = linux.fcntl(self.wake[1], linux.F.SETFL, write_flags | @as(usize, @as(u32, @bitCast(linux.O{ .NONBLOCK = true }))));
         self.connection = wire.Connection.connect(a, &.{ .{ "application.name", "desktop-zig" }, .{ "client.api", "native" } }) catch return error.PipeWireUnavailable;
         errdefer self.connection.destroy();
         self.proxy = self.connection.newId();
         try self.announce(properties, options.format);
-        self.thread = try std.Thread.spawn(.{}, run, .{self});
+        self.task = try io.concurrent(run, .{self});
         return self;
     }
 
-    /// Leaves the graph, stops the thread and releases everything.
+    /// Leaves the graph, stops the task and releases everything.
     pub fn destroy(self: *Node) void {
-        if (self.thread) |thread| {
-            self.quit.store(true, .release);
-            _ = linux.write(self.wake[1], "q", 1);
-            thread.join();
-        }
+        if (self.task) |*task| task.cancel(self.io);
         self.release();
         self.connection.destroy();
         for (self.wake) |fd| _ = linux.close(fd);
@@ -175,7 +175,7 @@ pub const Node = struct {
         self.allocator.destroy(self);
     }
 
-    /// Asks a driving node to start a graph cycle. Callable from any thread.
+    /// Asks a driving node to start a graph cycle. Callable from any task.
     pub fn trigger(self: *Node) void {
         if (self.trigger_pending.swap(true, .acq_rel)) return;
         _ = linux.write(self.wake[1], "t", 1);
@@ -268,68 +268,66 @@ pub const Node = struct {
     }
 
     fn run(self: *Node) void {
-        const quit = if (self.loop()) |_| unreachable else |err| switch (err) {
-            error.Quit => true,
-            error.Finished => blk: {
-                self.state.store(.finished, .release);
-                break :blk false;
-            },
-            else => blk: {
-                self.state.store(.failed, .release);
-                break :blk false;
-            },
-        };
+        if (self.loop()) |_| unreachable else |err| switch (err) {
+            // Destroy cancelled the task; it leaves the graph itself.
+            error.Canceled => return,
+            error.Finished => self.state.store(.finished, .release),
+            else => self.state.store(.failed, .release),
+        }
         // A node that stopped on its own leaves the graph at once, rather than
         // staying registered with nobody servicing it until destroy.
-        if (quit) return;
         self.leave();
-        // Wait for destroy so that published state stays valid until then.
-        while (true) {
-            var poll = [_]linux.pollfd{.{ .fd = self.wake[0], .events = 1, .revents = 0 }};
-            if (linux.errno(linux.poll(&poll, 1, -1)) != .SUCCESS) continue;
-            var byte: [16]u8 = undefined;
-            _ = linux.read(self.wake[0], &byte, byte.len);
-            if (self.quit.load(.acquire)) return;
-        }
     }
+
+    const Wait = enum(u32) { wake, connection, cycle };
 
     fn loop(self: *Node) !void {
         while (true) {
-            var polls = [3]linux.pollfd{
-                .{ .fd = self.wake[0], .events = 1, .revents = 0 },
-                .{ .fd = self.connection.fd, .events = 1, .revents = 0 },
-                .{ .fd = if (self.running) self.readfd else -1, .events = 1, .revents = 0 },
-            };
-            switch (linux.errno(linux.poll(&polls, polls.len, -1))) {
-                .SUCCESS => {},
-                .INTR => continue,
-                else => return error.IoFailed,
-            }
-            if (polls[2].revents & 1 != 0) {
-                var count: u64 = 0;
-                if (linux.read(self.readfd, std.mem.asBytes(&count), 8) == 8) try self.processNode(nanoseconds());
-            }
-            if (polls[0].revents & 1 != 0) {
-                var bytes: [16]u8 = undefined;
-                const count = linux.read(self.wake[0], &bytes, bytes.len);
-                if (linux.errno(count) == .SUCCESS) for (bytes[0..count]) |byte| switch (byte) {
-                    'q' => {},
-                    't' => {
-                        self.trigger_pending.store(false, .release);
-                        try self.startCycle();
-                    },
-                    else => {},
+            var wake_bytes: [16]u8 = undefined;
+            var wake_data = [_][]u8{&wake_bytes};
+            var cycle_count: u64 = 0;
+            var cycle_data = [_][]u8{std.mem.asBytes(&cycle_count)};
+            var peek = [_]std.Io.net.IncomingMessage{.init};
+            var peek_byte: [1]u8 = undefined;
+            var storage: [3]std.Io.Operation.Storage = undefined;
+            var batch: std.Io.Batch = .init(&storage);
+            batch.addAt(@intFromEnum(Wait.wake), .{ .file_read_streaming = .{ .file = blockingFile(self.wake[0]), .data = &wake_data } });
+            batch.addAt(@intFromEnum(Wait.connection), .{ .net_receive = .{ .socket_handle = self.connection.fd, .message_buffer = &peek, .data_buffer = &peek_byte, .flags = .{ .peek = true } } });
+            if (self.running) batch.addAt(@intFromEnum(Wait.cycle), .{ .file_read_streaming = .{ .file = blockingFile(self.readfd), .data = &cycle_data } });
+            batch.awaitConcurrent(self.io, .none) catch |err| {
+                batch.cancel(self.io);
+                return switch (err) {
+                    error.Canceled => error.Canceled,
+                    else => error.IoFailed,
                 };
-            }
-            if (self.quit.load(.acquire)) return error.Quit;
-            if (polls[1].revents & 1 != 0) {
+            };
+            batch.cancel(self.io);
+            var woke: usize = 0;
+            var readable = false;
+            var cycle = false;
+            while (batch.next()) |completion| switch (@as(Wait, @enumFromInt(completion.index))) {
+                .wake => woke = completion.result.file_read_streaming catch 0,
+                .connection => readable = true,
+                .cycle => cycle = (completion.result.file_read_streaming catch 0) == 8,
+            };
+            if (cycle) try self.processNode(nanoseconds());
+            for (wake_bytes[0..woke]) |byte| if (byte == 't') {
+                self.trigger_pending.store(false, .release);
+                try self.startCycle();
+            };
+            // A hangup also completes the peek; read reports the closed connection.
+            if (readable) {
                 try self.connection.read();
                 while (try self.connection.next()) |message| {
                     var body = message.body;
                     if (message.id == spa.PW_ID_CORE) try self.core(message.opcode, &body) else if (message.id == self.proxy) try self.event(message.opcode, &body);
                 }
-            } else if (polls[1].revents & (8 | 16 | 32) != 0) return error.ConnectionClosed;
+            }
         }
+    }
+
+    fn blockingFile(fd: c_int) std.Io.File {
+        return .{ .handle = fd, .flags = .{ .nonblocking = false } };
     }
 
     fn core(self: *Node, opcode: u8, body: *wire.Reader) !void {
@@ -383,6 +381,11 @@ pub const Node = struct {
                     return err;
                 };
                 self.closeTransport();
+                // The server's eventfd is nonblocking; only this node reads it, and an
+                // `std.Io` read must block until the cycle signal (io_uring returns
+                // EAGAIN for nonblocking files instead of waiting).
+                const read_flags = linux.fcntl(readfd, linux.F.GETFL, 0);
+                _ = linux.fcntl(readfd, linux.F.SETFL, read_flags & ~@as(usize, @as(u32, @bitCast(linux.O{ .NONBLOCK = true }))));
                 self.readfd = readfd;
                 self.writefd = writefd;
                 const map = try self.mapMemory(try body.uint(), try body.uint(), try body.uint(), @sizeOf(Activation), 8);

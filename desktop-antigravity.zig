@@ -150,8 +150,8 @@ fn call(bus: *dbus.Connection, path: []const u8, interface: []const u8, member: 
 }
 
 /// The raw keyring value for service=gemini, username=antigravity.
-fn secret(a: std.mem.Allocator) ![]const u8 {
-    const bus = dbus.Connection.open(a, .session) catch return error.NoSessionBus;
+fn secret(a: std.mem.Allocator, io: std.Io) ![]const u8 {
+    const bus = dbus.Connection.open(a, io, .session) catch return error.NoSessionBus;
     defer bus.close();
     const item = blk: {
         const attributes = dbus.Dict([]const u8, []const u8){ .entries = &.{ .{ .key = "service", .value = "gemini" }, .{ .key = "username", .value = "antigravity" } } };
@@ -193,7 +193,7 @@ fn fetch(a: std.mem.Allocator, io: std.Io) !usage.Report {
     const home_path = env.get("HOME") orelse return error.NoHome;
     const home = try std.Io.Dir.cwd().openDir(io, home_path, .{});
     defer home.close(io);
-    const credentials = try parseToken(a, try secret(a), now);
+    const credentials = try parseToken(a, try secret(a, io), now);
     const token = switch (credentials) {
         .token => |value| value,
         .expired => return unavailable("Antigravity login expired; run agy to refresh it"),

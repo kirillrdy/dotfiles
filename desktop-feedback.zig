@@ -91,7 +91,7 @@ pub const Feedback = struct {
         stream_builder.integer(spa.SPA_FORMAT_AUDIO_channels, 2) catch unreachable;
         stream_builder.ids(spa.SPA_FORMAT_AUDIO_position, &.{ spa.SPA_AUDIO_CHANNEL_FL, spa.SPA_AUDIO_CHANNEL_FR }) catch unreachable;
         self.deadline = std.Io.Clock.awake.now(self.io).toMicroseconds() + 5_000_000 + @as(i64, @intCast(self.wave.samples.len * 1_000_000 / (self.wave.rate * self.wave.channels * 2)));
-        self.node = pipewire.Node.create(self.allocator, .{
+        self.node = pipewire.Node.create(self.allocator, self.io, .{
             .properties = &.{
                 .{ "media.type", "Audio" },
                 .{ "media.category", "Playback" },

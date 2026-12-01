@@ -70,7 +70,7 @@ pub const Client = struct {
     fn createWithInput(a: std.mem.Allocator, io: std.Io, callbacks: Callbacks, data: ?*anyopaque, enabled: bool) !*Client {
         const self = try a.create(Client);
         errdefer a.destroy(self);
-        const connection = wire.Connection.connect(a) catch return error.WaylandConnection;
+        const connection = wire.Connection.connect(a, io) catch return error.WaylandConnection;
         const display: wl.wl_display = .{ .proxy = connection.display() };
         self.* = .{ .allocator = a, .io = io, .connection = connection, .registry = display.get_registry(), .callbacks = callbacks, .data = data, .input_enabled = enabled };
         errdefer self.clear();

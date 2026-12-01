@@ -29,7 +29,7 @@ pub const Capture = struct {
         const self = try allocator.create(Capture);
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .io = io, .client = undefined, .callback = callback, .data = data };
-        try self.client.init(allocator);
+        try self.client.init(allocator, io);
         errdefer self.client.deinit();
         try self.next(name, cursor);
         return self;
@@ -115,7 +115,7 @@ pub const Picker = struct {
         // Check capture support before displaying a consent window. This probe
         // is synchronous; the form's native connection tracks live outputs.
         var probe: sc.WaylandClient = undefined;
-        try probe.init(allocator);
+        try probe.init(allocator, io);
         defer probe.deinit();
         if (probe.screencopy_mgr == null) return error.CaptureUnavailable;
         const self = try allocator.create(Picker);

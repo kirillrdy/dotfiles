@@ -34,8 +34,8 @@ pub const Session = struct {
     backlog: bool = false,
 
     /// Finds this user's graphical session and takes control of it.
-    pub fn open(allocator: std.mem.Allocator, listener: Listener) !*Session {
-        const connection = try dbus.Connection.open(allocator, .system);
+    pub fn open(allocator: std.mem.Allocator, io: std.Io, listener: Listener) !*Session {
+        const connection = try dbus.Connection.open(allocator, io, .system);
         errdefer connection.close();
         const self = try allocator.create(Session);
         errdefer allocator.destroy(self);

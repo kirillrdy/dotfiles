@@ -48,7 +48,31 @@ pub const max_message = 4096;
 /// libwayland's per-sendmsg descriptor limit.
 pub const max_fds = 28;
 
-pub const Error = error{ ConnectionFailed, ConnectionClosed, Protocol, OutOfMemory, IoFailed };
+pub const Error = error{ ConnectionFailed, ConnectionClosed, Protocol, OutOfMemory, IoFailed, Canceled };
+
+/// Waits until blocking socket `fd` has data to read or has hung up, without
+/// consuming anything; returns false when `timeout` passes first.
+pub fn waitReadable(io: std.Io, fd: Fd, timeout: std.Io.Timeout) error{ Canceled, IoFailed }!bool {
+    var message = [_]std.Io.net.IncomingMessage{.init};
+    var byte: [1]u8 = undefined;
+    _ = io.operateTimeout(.{ .net_receive = .{
+        .socket_handle = fd,
+        .message_buffer = &message,
+        .data_buffer = &byte,
+        .flags = .{ .peek = true },
+    } }, timeout) catch |err| return switch (err) {
+        error.Timeout => false,
+        error.Canceled => error.Canceled,
+        error.ConcurrencyUnavailable => error.IoFailed,
+    };
+    return true;
+}
+
+/// Converts a poll(2)-style millisecond timeout, negative meaning forever.
+pub fn timeoutMs(ms: i64) std.Io.Timeout {
+    if (ms < 0) return .none;
+    return .{ .duration = .{ .raw = .fromMilliseconds(ms), .clock = .awake } };
+}
 
 pub const Proxy = struct {
     connection: *Connection,
@@ -197,6 +221,7 @@ const callback_interface: Interface = .{ .name = "wl_callback", .version = 1, .r
 
 pub const Connection = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
     fd: Fd,
     client: std.ArrayList(?Object) = .empty,
     server: std.ArrayList(?Object) = .empty,
@@ -213,12 +238,12 @@ pub const Connection = struct {
     debug: bool = false,
 
     /// Connects like libwayland: WAYLAND_SOCKET, then WAYLAND_DISPLAY in XDG_RUNTIME_DIR.
-    pub fn connect(allocator: std.mem.Allocator) Error!*Connection {
+    pub fn connect(allocator: std.mem.Allocator, io: std.Io) Error!*Connection {
         if (env.get("WAYLAND_SOCKET")) |value| {
             const fd = std.fmt.parseInt(Fd, value, 10) catch return error.ConnectionFailed;
             env.unset("WAYLAND_SOCKET") catch return error.ConnectionFailed;
             if (linux.errno(linux.fcntl(fd, linux.F.SETFD, linux.FD_CLOEXEC)) != .SUCCESS) return error.ConnectionFailed;
-            return fromFd(allocator, fd);
+            return fromFd(allocator, io, fd);
         }
         const socket_name: []const u8 = env.get("WAYLAND_DISPLAY") orelse "wayland-0";
         var path_buf: [std.Io.net.UnixAddress.max_len]u8 = undefined;
@@ -229,20 +254,20 @@ pub const Connection = struct {
             break :blk std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ runtime, socket_name }) catch return error.ConnectionFailed;
         };
         const address = std.Io.net.UnixAddress.init(socket_path) catch return error.ConnectionFailed;
-        const stream = address.connect(std.Io.Threaded.global_single_threaded.io()) catch return error.ConnectionFailed;
+        const stream = address.connect(io) catch return error.ConnectionFailed;
         const fd = stream.socket.handle;
         errdefer _ = linux.close(fd);
-        return fromFd(allocator, fd);
+        return fromFd(allocator, io, fd);
     }
 
     /// Takes ownership of a connected socket.
-    pub fn fromFd(allocator: std.mem.Allocator, fd: Fd) Error!*Connection {
+    pub fn fromFd(allocator: std.mem.Allocator, io: std.Io, fd: Fd) Error!*Connection {
         const self = try allocator.create(Connection);
         errdefer allocator.destroy(self);
         const debug = if (env.get("WAYLAND_DEBUG")) |text| blk: {
             break :blk std.mem.eql(u8, text, "1") or std.mem.indexOf(u8, text, "client") != null;
         } else false;
-        self.* = .{ .allocator = allocator, .fd = fd, .debug = debug };
+        self.* = .{ .allocator = allocator, .io = io, .fd = fd, .debug = debug };
         // Id 0 is null; id 1 is the display.
         try self.client.appendSlice(allocator, &.{ null, .{ .interface = &display_interface, .version = 1, .data = self, .handler = &displayEvent } });
         return self;
@@ -546,14 +571,16 @@ pub const Connection = struct {
     pub fn dispatch(self: *Connection) Error!void {
         try self.flush();
         try self.dispatchPending();
-        while (!try self.read()) {
-            var poll = [_]linux.pollfd{.{ .fd = self.fd, .events = linux.POLL.IN, .revents = 0 }};
-            switch (linux.errno(linux.poll(&poll, 1, -1))) {
-                .SUCCESS, .INTR => {},
-                else => return self.broken(error.IoFailed),
-            }
-        }
+        while (!try self.read()) _ = try self.awaitReadable(.none);
         try self.dispatchPending();
+    }
+
+    /// Waits for the socket to become readable; cancellation leaves the connection usable.
+    fn awaitReadable(self: *Connection, timeout: std.Io.Timeout) Error!bool {
+        return waitReadable(self.io, self.fd, timeout) catch |err| switch (err) {
+            error.Canceled => error.Canceled,
+            error.IoFailed => self.broken(error.IoFailed),
+        };
     }
 
     /// Like `dispatch`, but gives up after `timeout_ms`; returns whether anything arrived.
@@ -561,14 +588,7 @@ pub const Connection = struct {
         try self.flush();
         try self.dispatchPending();
         if (!try self.read()) {
-            var poll = [_]linux.pollfd{.{ .fd = self.fd, .events = linux.POLL.IN, .revents = 0 }};
-            const ready = linux.poll(&poll, 1, timeout_ms);
-            switch (linux.errno(ready)) {
-                .SUCCESS => {},
-                .INTR => return false,
-                else => return self.broken(error.IoFailed),
-            }
-            if (ready == 0 or !try self.read()) return false;
+            if (!try self.awaitReadable(timeoutMs(timeout_ms)) or !try self.read()) return false;
         }
         while (try self.read()) {}
         try self.dispatchPending();
@@ -728,7 +748,7 @@ fn readAll(fd: Fd, buffer: []u8) !usize {
 test "requests encode ids, strings, arrays, fixed values and descriptors" {
     const fds = try pair();
     defer _ = linux.close(fds[1]);
-    const connection = try Connection.fromFd(std.testing.allocator, fds[0]);
+    const connection = try Connection.fromFd(std.testing.allocator, std.testing.io, fds[0]);
     defer connection.deinit();
     const registry = connection.display().send(1, display_interface.requests[1], &test_registry, null, .{new_id});
     try std.testing.expectEqual(@as(u32, 2), registry.id);
@@ -757,7 +777,7 @@ test "requests encode ids, strings, arrays, fixed values and descriptors" {
 test "events decode into typed payloads with descriptors and server objects" {
     const fds = try pair();
     defer _ = linux.close(fds[1]);
-    const connection = try Connection.fromFd(std.testing.allocator, fds[0]);
+    const connection = try Connection.fromFd(std.testing.allocator, std.testing.io, fds[0]);
     defer connection.deinit();
     const registry: Registry = .{ .proxy = connection.display().send(1, display_interface.requests[1], &test_registry, null, .{new_id}) };
     const thing: Thing = .{ .proxy = registry.proxy.send(0, test_registry.requests[0], &test_thing, 2, .{ 1, "test_thing", 2, new_id }) };
@@ -836,7 +856,7 @@ test "events decode into typed payloads with descriptors and server objects" {
 test "protocol errors from the server stop the connection" {
     const fds = try pair();
     defer _ = linux.close(fds[1]);
-    const connection = try Connection.fromFd(std.testing.allocator, fds[0]);
+    const connection = try Connection.fromFd(std.testing.allocator, std.testing.io, fds[0]);
     defer connection.deinit();
     const message = [_]u32{ 1, 28 << 16 | 0, 1, 3, 8, std.mem.readInt(u32, "bad ", .little), std.mem.readInt(u32, "id!\x00", .little) };
     const bytes = std.mem.sliceAsBytes(&message);
@@ -847,7 +867,7 @@ test "protocol errors from the server stop the connection" {
 
 test "a closed socket is reported" {
     const fds = try pair();
-    const connection = try Connection.fromFd(std.testing.allocator, fds[0]);
+    const connection = try Connection.fromFd(std.testing.allocator, std.testing.io, fds[0]);
     defer connection.deinit();
     _ = linux.close(fds[1]);
     try std.testing.expectError(error.ConnectionClosed, connection.readAndDispatch());

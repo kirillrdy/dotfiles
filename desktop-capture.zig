@@ -182,7 +182,7 @@ pub const Client = struct {
     changed: *const fn (?*anyopaque) void,
 
     pub fn create(a: std.mem.Allocator, io: std.Io, context: ?*anyopaque, changed: *const fn (?*anyopaque) void) !*Client {
-        const connection = wire.Connection.connect(a) catch return error.NoWaylandDisplay;
+        const connection = wire.Connection.connect(a, io) catch return error.NoWaylandDisplay;
         const self = a.create(Client) catch |err| {
             connection.deinit();
             return err;

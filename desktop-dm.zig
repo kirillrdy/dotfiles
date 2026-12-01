@@ -130,14 +130,14 @@ fn openPamSession(handle: PamHandle, tty_path: [*:0]const u8, class: []const u8,
     return true;
 }
 
-fn performPower(a: std.mem.Allocator, action_byte: u8) bool {
+fn performPower(a: std.mem.Allocator, io: std.Io, action_byte: u8) bool {
     const member: []const u8 = switch (action_byte) {
         0 => "Suspend",
         1 => "Reboot",
         2 => "PowerOff",
         else => return false,
     };
-    const conn = dbus.Connection.open(a, .system) catch return false;
+    const conn = dbus.Connection.open(a, io, .system) catch return false;
     defer conn.close();
     const reply = conn.callBlocking(.{
         .destination = "org.freedesktop.login1",
@@ -176,7 +176,7 @@ fn copyZ(comptime N: usize, value: ?[*:0]const u8) [N:0]u8 {
     return out;
 }
 
-fn runGreeterRound(a: std.mem.Allocator, tty_path: [*:0]const u8, vt_str: []const u8) ?AuthResult {
+fn runGreeterRound(a: std.mem.Allocator, io: std.Io, tty_path: [*:0]const u8, vt_str: []const u8) ?AuthResult {
     const greeter_pw = users.byName("greeter") orelse {
         std.log.err("dm: user 'greeter' does not exist", .{});
         return null;
@@ -268,7 +268,7 @@ fn runGreeterRound(a: std.mem.Allocator, tty_path: [*:0]const u8, vt_str: []cons
         if (op_byte[0] == @backingInt(greeter.Op.power)) {
             var action_byte: [1]u8 = undefined;
             if (!greeter.readAll(fds[0], &action_byte)) break;
-            const ok = performPower(a, action_byte[0]);
+            const ok = performPower(a, io, action_byte[0]);
             const reply = [1]u8{if (ok) @backingInt(greeter.Reply.ok) else @backingInt(greeter.Reply.failed)};
             _ = greeter.writeAll(fds[0], &reply);
         } else if (op_byte[0] == @backingInt(greeter.Op.auth)) {
@@ -422,7 +422,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io) !void {
 
     while (dm_running.load(.acquire)) {
         activateVt(vt_num);
-        if (runGreeterRound(a, tty_path.ptr, vt_str)) |auth| {
+        if (runGreeterRound(a, io, tty_path.ptr, vt_str)) |auth| {
             runUserSession(auth, tty_path.ptr, vt_str);
         } else if (dm_running.load(.acquire)) {
             io.sleep(.fromMilliseconds(500), .awake) catch {};

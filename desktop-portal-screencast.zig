@@ -77,7 +77,7 @@ pub const Stream = struct {
         try format.pair(spa.SPA_FORMAT_VIDEO_size, spa.SPA_TYPE_Rectangle, self.width, self.height);
         try format.pair(spa.SPA_FORMAT_VIDEO_framerate, spa.SPA_TYPE_Fraction, 30, 1);
         const ports = [_]pipewire.PortSpec{.{ .enum_format = format.view().bytes, .properties = &.{.{ "port.name", "output" }} }};
-        self.node = try pipewire.Node.create(self.allocator, .{ .properties = &.{
+        self.node = try pipewire.Node.create(self.allocator, self.io, .{ .properties = &.{
             .{ "media.type", "Video" },
             .{ "media.category", "Capture" },
             .{ "media.role", "Screen" },

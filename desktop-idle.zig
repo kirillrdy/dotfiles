@@ -242,7 +242,7 @@ pub const Service = struct {
         }
     }
     fn connectWayland(self: *Service) void {
-        const connection = wire.Connection.connect(self.allocator) catch {
+        const connection = wire.Connection.connect(self.allocator, self.io) catch {
             std.log.warn("idle: Wayland connection unavailable; will retry", .{});
             return;
         };

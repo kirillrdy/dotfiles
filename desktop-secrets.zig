@@ -798,8 +798,8 @@ pub fn runAtWithOptions(allocator: std.mem.Allocator, io: std.Io, directory: []c
     while (!server.stopping and !bus.closed) _ = mainloop.iteration(io, true);
 }
 /// Called by PAM's dropped-privilege helper. Passwords travel through stdin, never argv or environment.
-pub fn loginUnlock(allocator: std.mem.Allocator, password: []const u8) !void {
-    const bus = dbus.Connection.open(allocator, .session) catch return error.NoSessionBus;
+pub fn loginUnlock(allocator: std.mem.Allocator, io: std.Io, password: []const u8) !void {
+    const bus = dbus.Connection.open(allocator, io, .session) catch return error.NoSessionBus;
     defer bus.close();
     const reply = bus.callBlocking(.{ .destination = name, .path = root, .interface = "org.dotfiles.Desktop.Secrets", .member = "LoginUnlock" }, .{dbus.Bytes{ .value = password }}, 30000) catch return error.UnlockFailed;
     reply.deinit();
@@ -835,7 +835,7 @@ pub fn importAt(allocator: std.mem.Allocator, io: std.Io, directory: []const u8,
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const bus = dbus.Connection.open(allocator, .session) catch return error.NoSessionBus;
+    const bus = dbus.Connection.open(allocator, io, .session) catch return error.NoSessionBus;
     defer bus.close();
     const owner = blk: {
         const reply = sourceCall(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner", .{@as([]const u8, name)}) catch return error.NoSourceService;

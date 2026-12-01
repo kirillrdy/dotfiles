@@ -462,7 +462,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, dm_fd: c_int) !void {
     var greeter_view = try view.View.init(a, view_entries);
     defer greeter_view.deinit();
 
-    const connection = wire.Connection.connect(a) catch return error.NoWaylandDisplay;
+    const connection = wire.Connection.connect(a, io) catch return error.NoWaylandDisplay;
     defer connection.deinit();
 
     var state: State = .{

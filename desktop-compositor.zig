@@ -6281,7 +6281,7 @@ const Drm = struct {
         const self = try a.create(Drm);
         errdefer a.destroy(self);
         self.* = .{ .comp = comp, .session = undefined, .card = undefined, .card_device = undefined };
-        self.session = logind.Session.open(a, .{ .context = self, .pause = paused, .@"resume" = resumed, .active = activeChanged }) catch |err| {
+        self.session = logind.Session.open(a, comp.io, .{ .context = self, .pause = paused, .@"resume" = resumed, .active = activeChanged }) catch |err| {
             std.log.err("compositor: no logind session to take control of: {s}", .{@errorName(err)});
             return err;
         };
@@ -6993,7 +6993,7 @@ const Nested = struct {
 
     /// Connects to the session in WAYLAND_DISPLAY, before this compositor replaces it for clients.
     fn create(comp: *Compositor) !*Nested {
-        const connection = client_wire.Connection.connect(comp.a) catch return error.NoParentDisplay;
+        const connection = client_wire.Connection.connect(comp.a, comp.io) catch return error.NoParentDisplay;
         errdefer connection.deinit();
         const self = try comp.a.create(Nested);
         errdefer comp.a.destroy(self);
@@ -7366,7 +7366,7 @@ const TestClient = struct {
     presentation: ?wl.wp_presentation = null,
 
     fn connect(self: *TestClient, a: std.mem.Allocator) !void {
-        self.* = .{ .conn = try client_wire.Connection.connect(a) };
+        self.* = .{ .conn = try client_wire.Connection.connect(a, std.testing.io) };
         errdefer self.conn.deinit();
         const registry = (wl.wl_display{ .proxy = self.conn.display() }).get_registry();
         registry.listen(TestClient, self, global);

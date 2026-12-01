@@ -139,8 +139,8 @@ fn command(ptr: ?*anyopaque, message: *const dbus.Message) void {
     dispatch(self, args[0]) catch |err| return connection.replyError(message, shell_name ++ ".Error.Failed", @errorName(err)) catch {};
     connection.reply(message, .{}) catch {};
 }
-fn forward(a: std.mem.Allocator, args: []const []const u8) !void {
-    return loop.forwardCommand(a, "desktop-zig", shell_name, shell_path, args);
+fn forward(a: std.mem.Allocator, io: std.Io, args: []const []const u8) !void {
+    return loop.forwardCommand(a, io, "desktop-zig", shell_name, shell_path, args);
 }
 fn dispatch(self: *Session, args: []const []const u8) !void {
     if (self.stopping) return error.SessionStopping;
@@ -254,7 +254,7 @@ pub fn main(init: std.process.Init) !void {
             };
         }
         if (length == 0 or length > 4096) return error.InvalidPassword;
-        return @import("desktop-secrets.zig").loginUnlock(a, password[0..length]);
+        return @import("desktop-secrets.zig").loginUnlock(a, io, password[0..length]);
     }
     if (std.mem.eql(u8, args[1], "battery-monitor")) {
         if (args.len != 2) return error.InvalidBatteryMonitorArguments;
@@ -271,11 +271,11 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, args[1], "screenshot")) return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, args[1..]));
     if (std.mem.eql(u8, args[1], "lock")) return @import("desktop-lock.zig").run(a, io, args[0], args[2..]);
     // Every command but serve goes to the running shell.
-    if (!std.mem.eql(u8, args[1], "serve")) return forward(a, args[1..]);
+    if (!std.mem.eql(u8, args[1], "serve")) return forward(a, io, args[1..]);
     const bus = loop.acquire(a, io, .session) catch return error.NoSessionBus;
     defer loop.release(bus);
     // A second serve must not create another shell: forwarded, the running one rejects it.
-    if ((bus.connection.requestName(shell_name, 4) catch return error.NoSessionBus) != 1) return forward(a, args[1..]);
+    if ((bus.connection.requestName(shell_name, 4) catch return error.NoSessionBus) != 1) return forward(a, io, args[1..]);
     var introspection = try dbus.Introspection.parse(a, shell_xml);
     defer introspection.deinit();
     var session = Session{ .allocator = a, .io = io, .bus = bus, .media = .init(a, io), .dialogs = .{ .allocator = a, .io = io } };
