@@ -7,6 +7,7 @@
 //! to the handler.
 const std = @import("std");
 const env = @import("desktop-env");
+const fdio = @import("desktop-fd");
 const linux = std.os.linux;
 
 pub const Fd = i32;
@@ -367,13 +368,13 @@ pub const Connection = struct {
         if (self.failure) |err| return err;
         while (self.out_len > 0) {
             var iov = [_]std.posix.iovec_const{.{ .base = &self.out, .len = self.out_len }};
-            var control: [cmsgSpace(max_fds)]u8 align(8) = @splat(0);
+            var control: [fdio.cmsgSpace(max_fds)]u8 align(8) = @splat(0);
             var header: linux.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = null, .controllen = 0, .flags = 0 };
             if (self.out_fd_count > 0) {
                 const fds = self.out_fds[0..self.out_fd_count];
-                writeCmsg(&control, fds);
+                fdio.writeCmsg(&control, fds);
                 header.control = &control;
-                header.controllen = cmsgSpace(fds.len);
+                header.controllen = fdio.cmsgSpace(fds.len);
             }
             const sent = linux.sendmsg(self.fd, &header, linux.MSG.NOSIGNAL);
             const syscall_error = linux.errno(sent);
@@ -398,22 +399,10 @@ pub const Connection = struct {
     pub fn read(self: *Connection) Error!bool {
         if (self.failure) |err| return err;
         if (self.in_len == self.in.len) return self.broken(error.Protocol);
-        var iov = [_]std.posix.iovec{.{ .base = self.in[self.in_len..].ptr, .len = self.in.len - self.in_len }};
-        var control: [cmsgSpace(max_fds)]u8 align(8) = undefined;
-        var header: linux.msghdr = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &control, .controllen = control.len, .flags = 0 };
-        const received = while (true) {
-            const result = linux.recvmsg(self.fd, &header, linux.MSG.DONTWAIT | linux.MSG.CMSG_CLOEXEC);
-            switch (linux.errno(result)) {
-                .SUCCESS => break result,
-                .INTR => continue,
-                .AGAIN => return false,
-                else => return self.broken(error.IoFailed),
-            }
-        };
-        takeFds(self.allocator, &self.in_fds, control[0..header.controllen], std.math.maxInt(usize)) catch |err| return self.broken(err);
-        if (header.flags & 0x8 != 0) return self.broken(error.Protocol); // MSG_CTRUNC lost descriptors
-        if (received == 0) return self.broken(error.ConnectionClosed);
-        self.in_len += @intCast(received);
+        const received = (fdio.receive(self.fd, self.in[self.in_len..], self.allocator, &self.in_fds, std.math.maxInt(usize), max_fds) catch |err| return self.broken(err)) orelse return false;
+        if (received.truncated) return self.broken(error.Protocol); // lost descriptors
+        if (received.len == 0) return self.broken(error.ConnectionClosed);
+        self.in_len += received.len;
         return true;
     }
 
@@ -633,51 +622,6 @@ pub fn putString(buffer: *[max_message]u8, len: *usize, value: anytype) Error!vo
     len.* += padded;
 }
 
-/// Extracts SCM_RIGHTS file descriptors from a recvmsg control buffer, closing
-/// any remaining descriptors on limit overflow or OOM.
-pub fn takeFds(allocator: std.mem.Allocator, list: *std.ArrayList(Fd), control: []const u8, limit: usize) error{ OutOfMemory, Protocol }!void {
-    var offset: usize = 0;
-    while (offset + 16 <= control.len) {
-        const len = std.mem.readInt(usize, control[offset..][0..8], .little);
-        const level = std.mem.readInt(i32, control[offset + 8 ..][0..4], .little);
-        const kind = std.mem.readInt(i32, control[offset + 12 ..][0..4], .little);
-        if (len < 16 or offset + len > control.len) break;
-        if (level == 1 and kind == 1) { // SOL_SOCKET, SCM_RIGHTS
-            var at = offset + 16;
-            while (at + 4 <= offset + len) : (at += 4) {
-                const fd = std.mem.readInt(i32, control[at..][0..4], .little);
-                if (list.items.len >= limit) {
-                    closeRemainingFds(control[at .. offset + len]);
-                    return error.Protocol;
-                }
-                list.append(allocator, fd) catch {
-                    closeRemainingFds(control[at .. offset + len]);
-                    return error.OutOfMemory;
-                };
-            }
-        }
-        offset += std.mem.alignForward(usize, len, 8);
-    }
-}
-
-fn closeRemainingFds(bytes: []const u8) void {
-    var at: usize = 0;
-    while (at + 4 <= bytes.len) : (at += 4) {
-        _ = linux.close(std.mem.readInt(i32, bytes[at..][0..4], .little));
-    }
-}
-
-pub fn cmsgSpace(count: usize) usize {
-    return 16 + std.mem.alignForward(usize, count * 4, 8);
-}
-
-pub fn writeCmsg(control: []u8, fds: []const Fd) void {
-    std.mem.writeInt(usize, control[0..8], 16 + fds.len * 4, .little);
-    std.mem.writeInt(i32, control[8..12], 1, .little); // SOL_SOCKET
-    std.mem.writeInt(i32, control[12..16], 1, .little); // SCM_RIGHTS
-    for (fds, 0..) |fd, i| std.mem.writeInt(i32, control[16 + i * 4 ..][0..4], fd, .little);
-}
-
 // ---------------------------------------------------------------- Tests
 
 const test_registry: Interface = .{ .name = "wl_registry", .version = 1, .requests = &.{
@@ -808,12 +752,12 @@ test "events decode into typed payloads with descriptors and server objects" {
         12 << 16 | 1, 3,
     };
     const bytes = std.mem.asBytes(&messages);
-    var control: [cmsgSpace(1)]u8 align(8) = @splat(0);
+    var control: [fdio.cmsgSpace(1)]u8 align(8) = @splat(0);
     const dup_result = linux.dup(0);
     try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(dup_result));
     const passed: linux.fd_t = @intCast(dup_result);
     defer _ = linux.close(passed);
-    writeCmsg(&control, &.{passed});
+    fdio.writeCmsg(&control, &.{passed});
     var iov = [_]std.posix.iovec_const{.{ .base = bytes, .len = bytes.len }};
     const header: linux.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &control, .controllen = control.len, .flags = 0 };
     try std.testing.expect(linux.sendmsg(fds[1], &header, 0) == bytes.len);

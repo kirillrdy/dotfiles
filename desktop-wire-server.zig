@@ -8,6 +8,7 @@
 //! keep theirs; descriptors received in requests belong to the handler.
 const std = @import("std");
 const env = @import("desktop-env");
+const fdio = @import("desktop-fd");
 const linux = std.os.linux;
 const wire = @import("wayland-wire");
 
@@ -451,12 +452,12 @@ pub const Client = struct {
             // Keep at least one byte queued when more than max_fds descriptors are pending so remaining FDs can still be carried.
             const byte_len = if (self.out_fds.items.len > max_fds and self.out.items.len > 1) 1 else self.out.items.len;
             var iov = [_]std.posix.iovec_const{.{ .base = self.out.items.ptr, .len = byte_len }};
-            var control: [wire.cmsgSpace(max_fds)]u8 align(8) = @splat(0);
+            var control: [fdio.cmsgSpace(max_fds)]u8 align(8) = @splat(0);
             var header: linux.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = null, .controllen = 0, .flags = 0 };
             if (fd_count > 0) {
-                wire.writeCmsg(&control, self.out_fds.items[0..fd_count]);
+                fdio.writeCmsg(&control, self.out_fds.items[0..fd_count]);
                 header.control = &control;
-                header.controllen = @intCast(wire.cmsgSpace(fd_count));
+                header.controllen = @intCast(fdio.cmsgSpace(fd_count));
             }
             const sent_now = linux.sendmsg(self.fd, &header, linux.MSG.NOSIGNAL | linux.MSG.DONTWAIT);
             switch (linux.errno(sent_now)) {
@@ -500,22 +501,10 @@ pub const Client = struct {
 
     fn read(self: *Client) Error!bool {
         if (self.in_len == self.in.len) return error.Protocol;
-        var iov = [_]std.posix.iovec{.{ .base = self.in[self.in_len..].ptr, .len = self.in.len - self.in_len }};
-        var control: [wire.cmsgSpace(max_fds)]u8 align(8) = undefined;
-        var header: linux.msghdr = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &control, .controllen = control.len, .flags = 0 };
-        const received = while (true) {
-            const result = linux.recvmsg(self.fd, &header, linux.MSG.DONTWAIT | linux.MSG.CMSG_CLOEXEC);
-            switch (linux.errno(result)) {
-                .SUCCESS => break result,
-                .INTR => continue,
-                .AGAIN => return false,
-                else => return error.IoFailed,
-            }
-        };
-        try wire.takeFds(self.server.allocator, &self.in_fds, control[0..@intCast(header.controllen)], 1024);
-        if (header.flags & 0x8 != 0) return error.Protocol; // MSG_CTRUNC
-        if (received == 0) return error.Disconnected;
-        self.in_len += @intCast(received);
+        const received = try fdio.receive(self.fd, self.in[self.in_len..], self.server.allocator, &self.in_fds, 1024, max_fds) orelse return false;
+        if (received.truncated) return error.Protocol;
+        if (received.len == 0) return error.Disconnected;
+        self.in_len += received.len;
         return true;
     }
 
@@ -696,7 +685,7 @@ pub const Loop = struct {
 
     /// The largest chunk `send` takes, and the control data it can carry.
     pub const send_capacity = 4096;
-    pub const control_capacity = wire.cmsgSpace(max_fds);
+    pub const control_capacity = fdio.cmsgSpace(max_fds);
 
     pub const Callback = *const fn (data: ?*anyopaque, events: u32) void;
 

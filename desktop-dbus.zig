@@ -7,6 +7,7 @@
 //! event loop through `getFd`, `readAndDispatch` and `expire`.
 const std = @import("std");
 const env = @import("desktop-env");
+const fdio = @import("desktop-fd");
 const linux = std.os.linux;
 
 pub const Bus = enum { session, system };
@@ -1237,37 +1238,18 @@ pub const Connection = struct {
     fn read(self: *Connection) Error!bool {
         if (self.closed) return error.ConnectionClosed;
         try self.in.ensureUnusedCapacity(self.allocator, 64 * 1024);
-        const space = self.in.unusedCapacitySlice();
-        var iov = [_]std.posix.iovec{.{ .base = space.ptr, .len = space.len }};
-        var control: [16 + 4 * 64]u8 align(8) = undefined;
-        var header: linux.msghdr = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &control, .controllen = control.len, .flags = 0 };
-        const received = while (true) {
-            const n = linux.recvmsg(self.fd, &header, linux.MSG.CMSG_CLOEXEC | linux.MSG.DONTWAIT);
-            switch (linux.errno(n)) {
-                .SUCCESS => break n,
-                .INTR => continue,
-                .AGAIN => return false,
-                else => {
-                    self.closed = true;
-                    return error.IoFailed;
-                },
-            }
-        };
-        var offset: usize = 0;
-        while (offset + 16 <= header.controllen) {
-            const len = std.mem.readInt(usize, control[offset..][0..8], .little);
-            if (len < 16 or offset + len > header.controllen) break;
-            if (std.mem.readInt(i32, control[offset + 8 ..][0..4], .little) == 1 and std.mem.readInt(i32, control[offset + 12 ..][0..4], .little) == 1) {
-                var at = offset + 16;
-                while (at + 4 <= offset + len) : (at += 4) try self.in_fds.append(self.allocator, std.mem.readInt(i32, control[at..][0..4], .little));
-            }
-            offset += std.mem.alignForward(usize, len, 8);
-        }
-        if (received == 0) {
+        const received = fdio.receive(self.fd, self.in.unusedCapacitySlice(), self.allocator, &self.in_fds, std.math.maxInt(usize), 64) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.IoFailed, error.Protocol => {
+                self.closed = true;
+                return error.IoFailed;
+            },
+        } orelse return false;
+        if (received.len == 0) {
             self.closed = true;
             return error.ConnectionClosed;
         }
-        self.in.items.len += @intCast(received);
+        self.in.items.len += received.len;
         return true;
     }
 
