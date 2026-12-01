@@ -148,14 +148,6 @@ pub const Builder = struct {
         for (values, 0..) |value, index| put(bytes[8 + index * 4 ..], value);
         try self.add(key, p.SPA_TYPE_Array, bytes[0 .. 8 + values.len * 4]);
     }
-    pub fn ints(self: *Builder, key: u32, values: []const i32) Error!void {
-        var bytes: [8 + 64 * 4]u8 = undefined;
-        if (values.len > 64) return error.BufferTooSmall;
-        put(&bytes, 4);
-        put(bytes[4..], p.SPA_TYPE_Int);
-        for (values, 0..) |value, index| put(bytes[8 + index * 4 ..], @bitCast(value));
-        try self.add(key, p.SPA_TYPE_Array, bytes[0 .. 8 + values.len * 4]);
-    }
     pub fn string(self: *Builder, key: u32, text: []const u8) Error!void {
         var bytes: [256]u8 = undefined;
         if (text.len + 1 > bytes.len) return error.BufferTooSmall;

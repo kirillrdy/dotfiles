@@ -2,6 +2,7 @@
 //! /dev/snd/controlC* ioctls, replacing PipeWire's libspa-alsa.so ACP plugin.
 const std = @import("std");
 const linux = std.os.linux;
+const spa = @import("desktop-spa.zig");
 
 // ------------------------------------------------------------------ Linux ALSA UAPI ABI
 
@@ -9,30 +10,16 @@ pub const abi = struct {
     pub const SNDRV_PCM_STREAM_PLAYBACK: c_int = 0;
     pub const SNDRV_PCM_STREAM_CAPTURE: c_int = 1;
 
-    pub const SNDRV_CTL_ELEM_TYPE_NONE: c_int = 0;
     pub const SNDRV_CTL_ELEM_TYPE_BOOLEAN: c_int = 1;
     pub const SNDRV_CTL_ELEM_TYPE_INTEGER: c_int = 2;
-    pub const SNDRV_CTL_ELEM_TYPE_ENUMERATED: c_int = 3;
     pub const SNDRV_CTL_ELEM_TYPE_BYTES: c_int = 4;
-    pub const SNDRV_CTL_ELEM_TYPE_IEC958: c_int = 5;
     pub const SNDRV_CTL_ELEM_TYPE_INTEGER64: c_int = 6;
 
     pub const SNDRV_CTL_ELEM_IFACE_CARD: c_int = 0;
-    pub const SNDRV_CTL_ELEM_IFACE_HWDEP: c_int = 1;
     pub const SNDRV_CTL_ELEM_IFACE_MIXER: c_int = 2;
     pub const SNDRV_CTL_ELEM_IFACE_PCM: c_int = 3;
 
-    pub const SNDRV_CTL_ELEM_ACCESS_READ: u32 = 1 << 0;
-    pub const SNDRV_CTL_ELEM_ACCESS_WRITE: u32 = 1 << 1;
     pub const SNDRV_CTL_ELEM_ACCESS_TLV_READ: u32 = 1 << 4;
-    pub const SNDRV_CTL_ELEM_ACCESS_INACTIVE: u32 = 1 << 8;
-
-    pub const SNDRV_CTL_EVENT_ELEM: c_int = 0;
-    pub const SNDRV_CTL_EVENT_MASK_VALUE: u32 = 1 << 0;
-    pub const SNDRV_CTL_EVENT_MASK_INFO: u32 = 1 << 1;
-    pub const SNDRV_CTL_EVENT_MASK_ADD: u32 = 1 << 2;
-    pub const SNDRV_CTL_EVENT_MASK_TLV: u32 = 1 << 3;
-    pub const SNDRV_CTL_EVENT_MASK_REMOVE: u32 = 0xffffffff;
 
     pub const SNDRV_CTL_TLVT_CONTAINER: u32 = 0;
     pub const SNDRV_CTL_TLVT_DB_SCALE: u32 = 1;
@@ -299,9 +286,7 @@ pub const Element = struct {
     numid: u32,
     iface: c_int,
     device: u32,
-    index: u32,
     kind: c_int,
-    access: u32,
     count: u32,
     min: i64 = 0,
     max: i64 = 0,
@@ -391,9 +376,7 @@ pub const Control = struct {
                 .numid = info.id.numid,
                 .iface = info.id.iface,
                 .device = info.id.device,
-                .index = info.id.index,
                 .kind = info.type,
-                .access = info.access,
                 .count = info.count,
                 .name = .init(std.mem.sliceTo(&info.id.name, 0)),
             };
@@ -468,10 +451,11 @@ pub fn classifyPcm(id: []const u8, name: []const u8) PcmKind {
     return .analog;
 }
 
+/// A port's availability, valued as PipeWire's SPA_PARAM_AVAILABILITY_*.
 pub const Availability = enum(u32) {
-    unknown = 0,
-    no = 1,
-    yes = 2,
+    unknown = spa.SPA_PARAM_AVAILABILITY_unknown,
+    no = spa.SPA_PARAM_AVAILABILITY_no,
+    yes = spa.SPA_PARAM_AVAILABILITY_yes,
 };
 
 pub const MixerControls = struct {
@@ -492,7 +476,6 @@ pub const DeviceSpec = struct {
     id: i32,
     playback: bool,
     pcm_device: u32,
-    kind: PcmKind,
     profile_name: Text(64) = .{},
     profile_desc: Text(96) = .{},
     pcm_id: Text(64) = .{},
@@ -513,7 +496,6 @@ pub const RouteSpec = struct {
     jack_numid: ?u32 = null,
     available: Availability = .unknown,
     mixer: MixerControls = .{},
-    channels: u32 = 2,
     volumes: [2]f32 = .{ 1.0, 1.0 },
     mute: bool = false,
     save: bool = false,
@@ -655,12 +637,11 @@ fn findEld(elements: []const Element, pcm_device: u32) ?u32 {
 }
 
 /// Appends a logical device for `pcm`; its id is its position in the list.
-fn addDevice(topo: *Topology, a: std.mem.Allocator, pcm: PcmInfo, kind: PcmKind, profile_name: []const u8, profile_desc: []const u8) !*DeviceSpec {
+fn addDevice(topo: *Topology, a: std.mem.Allocator, pcm: PcmInfo, profile_name: []const u8, profile_desc: []const u8) !*DeviceSpec {
     try topo.devices.append(a, .{
         .id = @intCast(topo.devices.items.len),
         .playback = pcm.playback,
         .pcm_device = pcm.device,
-        .kind = kind,
         .profile_name = .init(profile_name),
         .profile_desc = .init(profile_desc),
         .pcm_id = pcm.id,
@@ -731,7 +712,7 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
         switch (kind) {
             .analog => {
                 if (pcm.playback and primary_analog_out == null) {
-                    const dev_id = (try addDevice(&topo, a, pcm, .analog, "analog-stereo", "Analog Stereo")).id;
+                    const dev_id = (try addDevice(&topo, a, pcm, "analog-stereo", "Analog Stereo")).id;
                     primary_analog_out = dev_id;
 
                     // Output routes: Speaker / Line Out / Headphones.
@@ -807,7 +788,7 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                         });
                     }
                 } else if (!pcm.playback and primary_analog_in == null) {
-                    const dev_id = (try addDevice(&topo, a, pcm, .analog, "analog-stereo", "Analog Stereo")).id;
+                    const dev_id = (try addDevice(&topo, a, pcm, "analog-stereo", "Analog Stereo")).id;
                     primary_analog_in = dev_id;
                     try addRoute(&topo, a, .{
                         .device_id = dev_id,
@@ -827,7 +808,7 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                 const pname = if (idx == 0) "hdmi-stereo" else (std.fmt.bufPrint(&name_buf, "hdmi-stereo-extra{d}", .{idx}) catch "hdmi-stereo");
                 var desc_buf: [96]u8 = undefined;
                 const pdesc = if (idx == 0) "Digital Stereo (HDMI)" else (std.fmt.bufPrint(&desc_buf, "Digital Stereo (HDMI {d})", .{idx + 1}) catch "Digital Stereo (HDMI)");
-                const dev = try addDevice(&topo, a, pcm, .hdmi, pname, pdesc);
+                const dev = try addDevice(&topo, a, pcm, pname, pdesc);
                 dev.eld_numid = findEld(elements, pcm.device);
                 dev.jack_numid = findHdmiJack(elements, pcm.device);
                 hdmi_outs[hdmi_count] = dev.id;
@@ -846,7 +827,7 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
             },
             .iec958 => {
                 if (!pcm.playback or primary_iec958_out != null) continue;
-                const dev_id = (try addDevice(&topo, a, pcm, .iec958, "iec958-stereo", "Digital Stereo (IEC958)")).id;
+                const dev_id = (try addDevice(&topo, a, pcm, "iec958-stereo", "Digital Stereo (IEC958)")).id;
                 primary_iec958_out = dev_id;
                 try addRoute(&topo, a, .{
                     .device_id = dev_id,
@@ -1003,11 +984,11 @@ test "topology discovers HDA analog duplex, headphones/speaker routes, HDMI and 
     pcms[2].name.set("HDMI 0");
 
     var elems = [_]Element{
-        .{ .numid = 1, .iface = abi.SNDRV_CTL_ELEM_IFACE_MIXER, .device = 0, .index = 0, .kind = abi.SNDRV_CTL_ELEM_TYPE_INTEGER, .access = abi.SNDRV_CTL_ELEM_ACCESS_READ | abi.SNDRV_CTL_ELEM_ACCESS_WRITE, .count = 2, .min = 0, .max = 64 },
-        .{ .numid = 2, .iface = abi.SNDRV_CTL_ELEM_IFACE_MIXER, .device = 0, .index = 0, .kind = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN, .access = abi.SNDRV_CTL_ELEM_ACCESS_READ | abi.SNDRV_CTL_ELEM_ACCESS_WRITE, .count = 2 },
-        .{ .numid = 3, .iface = abi.SNDRV_CTL_ELEM_IFACE_MIXER, .device = 0, .index = 0, .kind = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN, .access = abi.SNDRV_CTL_ELEM_ACCESS_READ | abi.SNDRV_CTL_ELEM_ACCESS_WRITE, .count = 1 },
-        .{ .numid = 4, .iface = abi.SNDRV_CTL_ELEM_IFACE_CARD, .device = 0, .index = 0, .kind = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN, .access = abi.SNDRV_CTL_ELEM_ACCESS_READ, .count = 1 },
-        .{ .numid = 5, .iface = abi.SNDRV_CTL_ELEM_IFACE_CARD, .device = 0, .index = 0, .kind = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN, .access = abi.SNDRV_CTL_ELEM_ACCESS_READ, .count = 1 },
+        .{ .numid = 1, .iface = abi.SNDRV_CTL_ELEM_IFACE_MIXER, .device = 0, .kind = abi.SNDRV_CTL_ELEM_TYPE_INTEGER, .count = 2, .min = 0, .max = 64 },
+        .{ .numid = 2, .iface = abi.SNDRV_CTL_ELEM_IFACE_MIXER, .device = 0, .kind = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN, .count = 2 },
+        .{ .numid = 3, .iface = abi.SNDRV_CTL_ELEM_IFACE_MIXER, .device = 0, .kind = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN, .count = 1 },
+        .{ .numid = 4, .iface = abi.SNDRV_CTL_ELEM_IFACE_CARD, .device = 0, .kind = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN, .count = 1 },
+        .{ .numid = 5, .iface = abi.SNDRV_CTL_ELEM_IFACE_CARD, .device = 0, .kind = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN, .count = 1 },
     };
     elems[0].name.set("Master Playback Volume");
     elems[1].name.set("Master Playback Switch");
@@ -1053,7 +1034,7 @@ test "TLV dB range keeps a mute sub-range out of the audible minimum" {
 }
 
 fn testElement(numid: u32, iface: c_int, kind: c_int, count: u32, name: []const u8) Element {
-    return .{ .numid = numid, .iface = iface, .device = 0, .index = 0, .kind = kind, .access = abi.SNDRV_CTL_ELEM_ACCESS_READ | abi.SNDRV_CTL_ELEM_ACCESS_WRITE, .count = count, .max = 64, .name = .init(name) };
+    return .{ .numid = numid, .iface = iface, .device = 0, .kind = kind, .count = count, .max = 64, .name = .init(name) };
 }
 
 test "headphones never mute the shared PCM switch, and a headset jack leaves the built-in mic available" {
