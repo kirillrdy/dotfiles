@@ -225,6 +225,88 @@ pub const Interface = struct {
 
 const max_slots = 10;
 
+/// Two-finger scrolling's axis lock, as libinput's
+/// tp_gesture_apply_scroll_constraints: a scroll sticks to the axis it moves
+/// along most of the time and frees both only for deliberate diagonal motion.
+/// Without it a vertical swipe's sideways wobble reaches clients as horizontal
+/// scrolling, and GTK gives a frame with both to whichever scroll controller
+/// claims it first (Ghostty's horizontal one takes touchpad scrolls for tabs).
+const ScrollLock = struct {
+    active_h: bool = false,
+    active_v: bool = false,
+    duration_h: i64 = 0,
+    duration_v: i64 = 0,
+    vector_x: f64 = 0,
+    vector_y: f64 = 0,
+    time_prev: i64 = 0,
+
+    const active_threshold: i64 = 100_000;
+    const inactive_threshold: i64 = 50_000;
+    const event_timeout: i64 = 100_000;
+    // Slopes |dy/dx| of 75, 60, 30 and 15 degrees.
+    const degree_75 = 3.73;
+    const degree_60 = 1.73;
+    const degree_30 = 0.57;
+    const degree_15 = 0.27;
+    /// mm per event_timeout before the direction counts.
+    const min_vector = 0.15;
+
+    /// The motion in mm with any locked-out axis zeroed.
+    fn apply(self: *ScrollLock, dx_mm: f64, dy_mm: f64, now_us: i64) [2]f64 {
+        if (self.active_h and self.active_v) return .{ dx_mm, dy_mm };
+
+        var tdelta: i64 = if (self.time_prev != 0) now_us - self.time_prev else 0;
+        if (tdelta > event_timeout or tdelta < 0) tdelta = 0;
+        self.time_prev = now_us;
+
+        // Older motion fades: a two-part linear stand-in for 0.97^tdelta.
+        var decay: f64 = 0;
+        if (tdelta > 0) {
+            const t: f64 = @floatFromInt(tdelta);
+            const timeout: f64 = @floatFromInt(event_timeout);
+            decay = if (t <= 0.33 * timeout) (timeout / 2.0 - t) / (timeout / 2.0) else (timeout - t) / (timeout * 2.0);
+        }
+        self.vector_x = self.vector_x * decay + dx_mm;
+        self.vector_y = self.vector_y * decay + dy_mm;
+        const length = std.math.hypot(self.vector_x, self.vector_y);
+        const slope = if (self.vector_x != 0) @abs(self.vector_y / self.vector_x) else std.math.inf(f64);
+
+        // Time spent moving mostly along each axis; moving clearly along one
+        // takes time off the other, so a scroll can switch axes.
+        if (slope >= degree_30 and length > min_vector) {
+            self.duration_v = @min(self.duration_v + tdelta, active_threshold);
+            if (slope >= degree_75) self.duration_h = @max(self.duration_h - tdelta, 0);
+        }
+        if (slope < degree_60 and length > min_vector) {
+            self.duration_h = @min(self.duration_h + tdelta, active_threshold);
+            if (slope < degree_15) self.duration_v = @max(self.duration_v - tdelta, 0);
+        }
+        if (self.duration_h == active_threshold) {
+            self.active_h = true;
+            if (self.duration_v < inactive_threshold) self.active_v = false;
+        }
+        if (self.duration_v == active_threshold) {
+            self.active_v = true;
+            if (self.duration_h < inactive_threshold) self.active_h = false;
+        }
+        // A long enough diagonal frees both axes for the rest of the scroll.
+        if (length > 5.0 and slope < degree_60 and slope >= degree_30) {
+            self.active_h = true;
+            self.active_v = true;
+        }
+
+        var out: [2]f64 = .{ dx_mm, dy_mm };
+        if (self.active_v and !self.active_h) out[0] = 0;
+        if (self.active_h and !self.active_v) out[1] = 0;
+        // No axis settled yet: go by the slope meanwhile.
+        if (!self.active_h and !self.active_v) {
+            if (slope >= degree_60) out[0] = 0;
+            if (slope < degree_30) out[1] = 0;
+        }
+        return out;
+    }
+};
+
 /// Libinput-style adaptive pointer acceleration (1000 DPI normalized baseline).
 pub const PointerAccel = struct {
     pub const Profile = enum { mouse, touchpad };
@@ -603,6 +685,7 @@ pub const Device = struct {
     prev_active_fingers: u8 = 0,
     scrolling_v: bool = false,
     scrolling_h: bool = false,
+    scroll_lock: ScrollLock = .{},
     touch_accel: PointerAccel = .{ .kind = .touchpad },
     // The context's keyboard and pointing-stick activity (none when standalone).
     activity: *const Activity = &Activity.idle,
@@ -748,6 +831,7 @@ pub const Device = struct {
     }
 
     fn endScroll(self: *Device, time: u32, handler: EventHandler, user_data: ?*anyopaque) void {
+        self.scroll_lock = .{};
         if (self.scrolling_v) {
             self.scrolling_v = false;
             handler(user_data, .{ .scroll = .{ .time = time, .axis = axis_vertical, .value = 0, .value120 = null, .source = .finger, .inverted = true, .stop = true } });
@@ -1249,8 +1333,9 @@ pub const Device = struct {
             // libinput's touchpad_scroll_filter scales finger scrolling like unaccelerated
             // motion on the 0.9x plateau, and mutter passes it to wl_pointer.axis as is.
             const scroll_scale = PointerAccel.dpi_per_mm * PointerAccel.tp_baseline * PointerAccel.tp_magic_slowdown;
-            const sv = -dy_mm * scroll_scale;
-            const sh = -dx_mm * scroll_scale;
+            const locked = self.scroll_lock.apply(dx_mm, dy_mm, now_us);
+            const sv = -locked[1] * scroll_scale;
+            const sh = -locked[0] * scroll_scale;
             if (@abs(sv) > 0.05) {
                 self.scrolling_v = true;
                 handler(user_data, .{ .scroll = .{ .time = time, .axis = axis_vertical, .value = sv, .value120 = null, .source = .finger, .inverted = true, .stop = false } });
@@ -2046,4 +2131,36 @@ test "palm edge direction matches libinput xy_get_direction" {
     try std.testing.expectEqual(D.dir_w, D.xyDirection(-5.0, 0.0));
     try std.testing.expectEqual(D.dir_se, D.xyDirection(5.0, 5.0));
     try std.testing.expectEqual(D.dir_e | D.dir_se, D.xyDirection(5.0, 2.5));
+}
+
+test "two-finger scrolling locks to the axis it moves along" {
+    var lock: ScrollLock = .{};
+    var t: i64 = 1_000_000;
+    // A mostly vertical swipe with sideways wobble, one report every 7ms.
+    for (0..20) |_| {
+        _ = lock.apply(0.15, -1.0, t);
+        t += 7_000;
+    }
+    try std.testing.expect(lock.active_v and !lock.active_h);
+    // Once locked, a sideways wobble no longer reaches clients as horizontal scrolling.
+    const out = lock.apply(0.4, -0.5, t);
+    try std.testing.expectEqual(@as(f64, 0), out[0]);
+    try std.testing.expectEqual(@as(f64, -0.5), out[1]);
+
+    // A steady sideways swipe locks to horizontal.
+    lock = .{};
+    for (0..20) |_| {
+        _ = lock.apply(1.0, 0.1, t);
+        t += 7_000;
+    }
+    try std.testing.expect(lock.active_h and !lock.active_v);
+    try std.testing.expectEqual(@as(f64, 0), lock.apply(1.0, 0.3, t)[1]);
+
+    // A long deliberate diagonal frees both axes.
+    lock = .{};
+    for (0..20) |_| {
+        _ = lock.apply(1.0, 1.0, t);
+        t += 7_000;
+    }
+    try std.testing.expect(lock.active_h and lock.active_v);
 }
