@@ -622,6 +622,7 @@ pub const Device = struct {
                 _ = linux.ioctl(fd, eviocgabs(ABS_MT_POSITION_X), @intFromPtr(&dev.abs_x));
                 _ = linux.ioctl(fd, eviocgabs(ABS_MT_POSITION_Y), @intFromPtr(&dev.abs_y));
                 dev.has_mt_pressure = bitSet(&abs_bits, ABS_MT_PRESSURE);
+                dev.syncSlots();
             } else {
                 _ = linux.ioctl(fd, eviocgabs(ABS_X), @intFromPtr(&dev.abs_x));
                 _ = linux.ioctl(fd, eviocgabs(ABS_Y), @intFromPtr(&dev.abs_y));
@@ -653,8 +654,34 @@ pub const Device = struct {
         _ = linux.write(self.fd, bytes.ptr, bytes.len);
     }
 
+    /// Reads the kernel's current slot state (EVIOCGMTSLOTS), as libevdev does after
+    /// SYN_DROPPED: the dropped events may have changed any slot, and later events only
+    /// carry values that differ from it.
+    fn syncSlots(self: *Device) void {
+        if (!self.is_mt or self.fd < 0) return;
+        const codes = [_]u16{ ABS_MT_TRACKING_ID, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TOOL_TYPE, ABS_MT_PRESSURE };
+        for (codes) |code| {
+            var request: extern struct { code: u32, values: [max_slots]i32 } = .{ .code = code, .values = @splat(0) };
+            const rc = linux.ioctl(self.fd, ioc(2, 'E', 0x0a, @sizeOf(@TypeOf(request))), @intFromPtr(&request));
+            if (linux.errno(rc) != .SUCCESS) continue;
+            for (&self.slots, request.values) |*slot, value| switch (code) {
+                ABS_MT_TRACKING_ID => {
+                    slot.tracking_id = value;
+                    slot.have_pos = value >= 0;
+                    slot.palm = .{ .is_new = value >= 0 };
+                },
+                ABS_MT_POSITION_X => slot.x = value,
+                ABS_MT_POSITION_Y => slot.y = value,
+                ABS_MT_TOOL_TYPE => slot.tool_type = value,
+                ABS_MT_PRESSURE => slot.pressure = value,
+                else => unreachable,
+            };
+        }
+    }
+
     fn resetTouch(self: *Device, time: u32, handler: EventHandler, user_data: ?*anyopaque) void {
-        self.slots = @splat(.{});
+        for (&self.slots) |*slot| slot.* = .{ .x = slot.x, .y = slot.y, .tool_type = slot.tool_type, .pressure = slot.pressure };
+        self.syncSlots();
         self.st_touch = false;
         self.st_palm = .{};
         self.st_fingers = 0;
@@ -984,15 +1011,17 @@ pub const Device = struct {
                                 if (ev.value >= 0 and ev.value < max_slots) self.current_slot = @intCast(ev.value);
                             },
                             ABS_MT_TRACKING_ID => {
+                                // MT protocol B: the kernel keeps a slot's axis values across
+                                // touches and drops any that repeat, so x, y, tool type and
+                                // pressure carry over from the slot's previous touch.
                                 var slot = &self.slots[self.current_slot];
                                 slot.tracking_id = ev.value;
+                                slot.have_prev = false;
                                 if (ev.value < 0) {
-                                    slot.* = .{};
+                                    slot.have_pos = false;
+                                    slot.palm = .{};
                                 } else {
-                                    slot.have_prev = false;
                                     slot.palm = .{ .is_new = true };
-                                    slot.tool_type = MT_TOOL_FINGER;
-                                    slot.pressure = 0;
                                 }
                             },
                             ABS_MT_POSITION_X => {
@@ -1749,6 +1778,46 @@ test "disable-while-typing follows libinput timeouts and ignores modifier combos
     try std.testing.expect(dwt.processKey(30, 0, 4_000_000)); // re-arms at 3.2, 3.7 -> until 4.2s
     try std.testing.expectEqual(@as(i64, 3_700_000), dwt.last_press_us);
     try std.testing.expectEqual(@as(i64, 4_200_000), dwt.active_until_us);
+}
+
+test "a new touch keeps the slot's axis values the kernel doesn't repeat" {
+    var dev = testTouchpad();
+    var rec: Recorder = .{};
+
+    // First touch in slot 0 at x=1500, lifted.
+    sendMtTouch(&dev, &rec, 1, 0, 0, 1, 1500, 1500);
+    sendSyn(&dev, &rec, 1, 0);
+    sendMtTouch(&dev, &rec, 1, 10_000, 0, -1, 0, 0);
+    sendSyn(&dev, &rec, 1, 10_000);
+
+    // Second touch at the same x: the kernel sends only the new tracking ID and y.
+    dev.processEvent(.{ .sec = 1, .usec = 100_000, .type = EV_ABS, .code = ABS_MT_TRACKING_ID, .value = 2 }, Recorder.handle, &rec);
+    dev.processEvent(.{ .sec = 1, .usec = 100_000, .type = EV_ABS, .code = ABS_MT_POSITION_Y, .value = 1600 }, Recorder.handle, &rec);
+    sendSyn(&dev, &rec, 1, 100_000);
+    try std.testing.expectEqual(PalmState.none, dev.slots[0].palm.state); // not a left-edge palm at x=0
+    moveSlotX(&dev, &rec, 1, 110_000, 0, 1540);
+    try std.testing.expectEqual(@as(usize, 1), rec.count);
+    try std.testing.expect(rec.events[0].motion.dx > 0 and rec.events[0].motion.dx < 20); // 1mm, not a jump from x=0
+    sendMtTouch(&dev, &rec, 1, 120_000, 0, -1, 0, 0);
+    sendSyn(&dev, &rec, 1, 120_000);
+
+    // A palm followed by another palm in the same slot: MT_TOOL_PALM isn't sent again.
+    sendMtTouch(&dev, &rec, 2, 0, 0, 3, 2000, 1500);
+    dev.processEvent(.{ .sec = 2, .usec = 0, .type = EV_ABS, .code = ABS_MT_TOOL_TYPE, .value = MT_TOOL_PALM }, Recorder.handle, &rec);
+    sendSyn(&dev, &rec, 2, 0);
+    sendMtTouch(&dev, &rec, 2, 10_000, 0, -1, 0, 0);
+    sendSyn(&dev, &rec, 2, 10_000);
+    sendMtTouch(&dev, &rec, 2, 50_000, 0, 4, 2100, 1500);
+    sendSyn(&dev, &rec, 2, 50_000);
+    moveSlotX(&dev, &rec, 2, 60_000, 0, 2200);
+    moveSlotX(&dev, &rec, 2, 70_000, 0, 2300);
+    try std.testing.expectEqual(@as(usize, 1), rec.count);
+
+    // SYN_DROPPED ends the touches but keeps the axes (no kernel state to read here).
+    dev.processEvent(.{ .sec = 2, .usec = 80_000, .type = EV_SYN, .code = SYN_DROPPED, .value = 0 }, Recorder.handle, &rec);
+    try std.testing.expectEqual(@as(i32, -1), dev.slots[0].tracking_id);
+    try std.testing.expectEqual(@as(i32, 2300), dev.slots[0].x);
+    try std.testing.expectEqual(@as(i32, MT_TOOL_PALM), dev.slots[0].tool_type);
 }
 
 test "disable-while-typing releases touches started after the last key and only pauses existing ones" {
