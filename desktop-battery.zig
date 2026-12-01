@@ -373,7 +373,11 @@ pub const Service = struct {
 
     fn read(self: *Service) void {
         const number = self.started.fetchAdd(1, .acq_rel) + 1;
+        // Backend reads swallow errors, Canceled included, and a cancel request is
+        // delivered only once: shield them so `watch` still sees it and `stop` returns.
+        const protection = self.io.swapCancelProtection(.blocked);
         const state = self.backend.read();
+        _ = self.io.swapCancelProtection(protection);
         self.mailbox.lockUncancelable(self.io);
         defer self.mailbox.unlock(self.io);
         if (number <= self.latest_number) return;
