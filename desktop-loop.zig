@@ -7,6 +7,7 @@
 //! `Operation.NetReceive`) so any `std.Io` backend (`Threaded`, `Evented`/
 //! `Uring`, or a custom event loop) can be plugged in.
 const std = @import("std");
+const env = @import("desktop-env");
 const linux = std.os.linux;
 
 pub const IN: u32 = 1;
@@ -28,23 +29,12 @@ const FdWatcher = struct {
 
     fn run(w: *FdWatcher) void {
         while (true) {
-            var msgs = [_]std.Io.net.IncomingMessage{.init};
-            var peek_buf: [1]u8 = undefined;
-            const op = w.io.operate(.{ .net_receive = .{
-                .socket_handle = w.fd,
-                .message_buffer = &msgs,
-                .data_buffer = &peek_buf,
-                .flags = .{ .peek = true },
-            } }) catch |err| switch (err) {
-                error.Canceled => return,
+            const state = (env.peekSocket(w.io, w.fd, .none) catch return).?;
+            const conditions: u32 = switch (state) {
+                .failed => ERR | HUP,
+                .hangup => HUP,
+                .readable => IN,
             };
-            const opt_err, const count = op.net_receive;
-            const conditions: u32 = if (opt_err != null)
-                ERR | HUP
-            else if (count == 0 or msgs[0].data.len == 0)
-                HUP
-            else
-                IN;
             w.resume_event.reset();
             enqueueReady(w.io, w.id, conditions);
             w.resume_event.wait(w.io) catch return;

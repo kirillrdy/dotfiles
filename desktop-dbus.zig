@@ -808,24 +808,6 @@ fn isWellKnown(name: []const u8) bool {
 
 pub const Error = error{ ConnectionFailed, AuthenticationFailed, ConnectionClosed, InvalidMessage, IoFailed, OutOfMemory, Timeout, Canceled };
 
-/// Waits until blocking socket `fd` has data to read or has hung up, without
-/// consuming anything; returns false when `timeout` passes first.
-fn waitReadable(io: std.Io, fd: i32, timeout: std.Io.Timeout) error{ Canceled, IoFailed }!bool {
-    var message = [_]std.Io.net.IncomingMessage{.init};
-    var byte: [1]u8 = undefined;
-    _ = io.operateTimeout(.{ .net_receive = .{
-        .socket_handle = fd,
-        .message_buffer = &message,
-        .data_buffer = &byte,
-        .flags = .{ .peek = true },
-    } }, timeout) catch |err| return switch (err) {
-        error.Timeout => false,
-        error.Canceled => error.Canceled,
-        error.ConcurrencyUnavailable => error.IoFailed,
-    };
-    return true;
-}
-
 fn monotonicMs(io: std.Io) i64 {
     return std.Io.Clock.awake.now(io).toMilliseconds();
 }
@@ -1361,7 +1343,7 @@ pub const Connection = struct {
             }
             const remaining = deadline - monotonicMs(self.io);
             if (remaining <= 0) return error.Timeout;
-            if (!try waitReadable(self.io, self.fd, .{ .duration = .{ .raw = .fromMilliseconds(remaining), .clock = .awake } })) continue;
+            if (!try env.waitReadable(self.io, self.fd, env.timeoutMs(remaining))) continue;
             _ = try self.read();
         }
     }

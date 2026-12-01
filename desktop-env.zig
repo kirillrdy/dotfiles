@@ -36,6 +36,40 @@ pub fn io() std.Io {
     @panic("desktop-env: std.Io used before main adopted it");
 }
 
+/// What a socket has when it stops blocking a peek.
+pub const SocketState = enum { readable, hangup, failed };
+
+/// Waits until blocking socket `fd` has data to read, has hung up or has
+/// failed, without consuming anything; null when `timeout` passes first.
+pub fn peekSocket(io_: std.Io, fd: i32, timeout: std.Io.Timeout) error{ Canceled, IoFailed }!?SocketState {
+    var message = [_]std.Io.net.IncomingMessage{.init};
+    var byte: [1]u8 = undefined;
+    const result = io_.operateTimeout(.{ .net_receive = .{
+        .socket_handle = fd,
+        .message_buffer = &message,
+        .data_buffer = &byte,
+        .flags = .{ .peek = true },
+    } }, timeout) catch |err| return switch (err) {
+        error.Timeout => null,
+        error.Canceled => error.Canceled,
+        error.ConcurrencyUnavailable => error.IoFailed,
+    };
+    const failure, const count = result.net_receive;
+    return if (failure != null) .failed else if (count == 0 or message[0].data.len == 0) .hangup else .readable;
+}
+
+/// Waits until blocking socket `fd` has data to read or has hung up, without
+/// consuming anything; returns false when `timeout` passes first.
+pub fn waitReadable(io_: std.Io, fd: i32, timeout: std.Io.Timeout) error{ Canceled, IoFailed }!bool {
+    return try peekSocket(io_, fd, timeout) != null;
+}
+
+/// Converts a poll(2)-style millisecond timeout, negative meaning forever.
+pub fn timeoutMs(ms: i64) std.Io.Timeout {
+    if (ms < 0) return .none;
+    return .{ .duration = .{ .raw = .fromMilliseconds(ms), .clock = .awake } };
+}
+
 /// Callers hold `lock`.
 fn current() error{OutOfMemory}!*std.StringArrayHashMapUnmanaged([:0]const u8) {
     if (vars) |*loaded| return loaded;

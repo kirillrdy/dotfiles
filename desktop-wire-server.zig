@@ -918,16 +918,11 @@ pub const Loop = struct {
     fn watchSocket(source: *Source) void {
         const io = source.loop.io;
         while (true) {
-            var message = [_]std.Io.net.IncomingMessage{.init};
-            var byte: [1]u8 = undefined;
-            const result = io.operate(.{ .net_receive = .{
-                .socket_handle = source.fd,
-                .message_buffer = &message,
-                .data_buffer = &byte,
-                .flags = .{ .peek = true },
-            } }) catch return;
-            const failure, const count = result.net_receive;
-            const events: u32 = if (failure != null) ERR | HUP else if (count == 0 or message[0].data.len == 0) HUP else IN;
+            const events: u32 = switch ((env.peekSocket(io, source.fd, .none) catch return).?) {
+                .failed => ERR | HUP,
+                .hangup => HUP,
+                .readable => IN,
+            };
             if (!source.post(events)) return;
         }
     }

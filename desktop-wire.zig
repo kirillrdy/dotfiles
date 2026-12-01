@@ -50,29 +50,8 @@ pub const max_fds = 28;
 
 pub const Error = error{ ConnectionFailed, ConnectionClosed, Protocol, OutOfMemory, IoFailed, Canceled };
 
-/// Waits until blocking socket `fd` has data to read or has hung up, without
-/// consuming anything; returns false when `timeout` passes first.
-pub fn waitReadable(io: std.Io, fd: Fd, timeout: std.Io.Timeout) error{ Canceled, IoFailed }!bool {
-    var message = [_]std.Io.net.IncomingMessage{.init};
-    var byte: [1]u8 = undefined;
-    _ = io.operateTimeout(.{ .net_receive = .{
-        .socket_handle = fd,
-        .message_buffer = &message,
-        .data_buffer = &byte,
-        .flags = .{ .peek = true },
-    } }, timeout) catch |err| return switch (err) {
-        error.Timeout => false,
-        error.Canceled => error.Canceled,
-        error.ConcurrencyUnavailable => error.IoFailed,
-    };
-    return true;
-}
-
-/// Converts a poll(2)-style millisecond timeout, negative meaning forever.
-pub fn timeoutMs(ms: i64) std.Io.Timeout {
-    if (ms < 0) return .none;
-    return .{ .duration = .{ .raw = .fromMilliseconds(ms), .clock = .awake } };
-}
+pub const waitReadable = env.waitReadable;
+pub const timeoutMs = env.timeoutMs;
 
 pub const Proxy = struct {
     connection: *Connection,
