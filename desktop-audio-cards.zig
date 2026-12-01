@@ -251,6 +251,22 @@ const default_output_volume: f32 = 0.064;
 const default_input_volume: f32 = 1.0;
 const pollnval: u32 = 0x20;
 
+const RouteState = struct { volumes: [2]f32, mute: bool, saved: bool };
+
+/// A route's saved volume and mute, or the default level when it has none.
+fn savedRouteState(session: *Session, key: []const u8, playback: bool) RouteState {
+    const fallback: f32 = if (playback) default_output_volume else default_input_volume;
+    var state: RouteState = .{ .volumes = .{ fallback, fallback }, .mute = false, .saved = false };
+    if (session.state.route(key)) |entry| {
+        for (&state.volumes, 0..) |*slot, ch| {
+            slot.* = if (ch < entry.volumes.len) entry.volumes[ch] else if (entry.volumes.len > 0) entry.volumes[0] else fallback;
+        }
+        state.mute = entry.mute;
+        state.saved = true;
+    }
+    return state;
+}
+
 /// A PCM node created in the daemon for one active device on this card.
 pub const CardNode = struct {
     device_id: i32,
@@ -495,18 +511,10 @@ pub const Card = struct {
             const route = self.routeByIndex(route_idx) orelse continue;
             var key_buf: [512]u8 = undefined;
             const key = std.fmt.bufPrint(&key_buf, "{s}:{s}:{s}", .{ self.name(), if (route.playback) "output" else "input", route.nameSlice() }) catch continue;
-            const saved = self.session.state.route(key);
-            const fallback: f32 = if (route.playback) default_output_volume else default_input_volume;
-            var levels: [2]f32 = .{ fallback, fallback };
-            if (saved) |entry| {
-                for (&levels, 0..) |*slot, ch| {
-                    slot.* = if (ch < entry.volumes.len) entry.volumes[ch] else if (entry.volumes.len > 0) entry.volumes[0] else fallback;
-                }
-            }
-            const mute = if (saved) |entry| entry.mute else false;
-            self.applyRouteState(route, &levels, mute, false);
-            if (saved == null) {
-                state_changed = (self.session.state.setRoute(key, mute, &levels) catch false) or state_changed;
+            const saved = savedRouteState(self.session, key, route.playback);
+            self.applyRouteState(route, &saved.volumes, saved.mute, false);
+            if (!saved.saved) {
+                state_changed = (self.session.state.setRoute(key, saved.mute, &saved.volumes) catch false) or state_changed;
             }
         }
         if (state_changed) self.session.saveState();
@@ -550,9 +558,19 @@ pub const Card = struct {
             const device_id = (obj.property(spa.SPA_PARAM_ROUTE_device) orelse return).integer() catch return;
             const route = self.routeByIndex(index) orelse return;
             if (route.device_id != device_id) return;
+            const switched = if (self.active_routes.get(device_id)) |active| active != index else true;
             self.active_routes.put(self.session.allocator, device_id, index) catch {};
+            var key_buf: [512]u8 = undefined;
+            const key = std.fmt.bufPrint(&key_buf, "{s}:{s}:{s}", .{ self.name(), if (route.playback) "output" else "input", route.nameSlice() }) catch return;
             var levels = route.volumes;
             var mute = route.mute;
+            if (switched) {
+                // A route that was not active has never been applied, so its
+                // levels are only placeholders: start from its saved state.
+                const saved = savedRouteState(self.session, key, route.playback);
+                levels = saved.volumes;
+                mute = saved.mute;
+            }
             if (obj.property(spa.SPA_PARAM_ROUTE_props)) |props_view| {
                 if (props_view.object(spa.SPA_TYPE_OBJECT_Props)) |props_obj| {
                     if (props_obj.property(spa.SPA_PROP_mute)) |m| mute = m.boolean() catch mute;
@@ -571,10 +589,7 @@ pub const Card = struct {
             const save = if (obj.property(spa.SPA_PARAM_ROUTE_save)) |s| s.boolean() catch false else false;
             self.applyRouteState(route, &levels, mute, save);
             if (save) {
-                var key_buf: [512]u8 = undefined;
-                if (std.fmt.bufPrint(&key_buf, "{s}:{s}:{s}", .{ self.name(), if (route.playback) "output" else "input", route.nameSlice() })) |key| {
-                    if (self.session.state.setRoute(key, mute, &levels) catch false) self.session.saveState();
-                } else |_| {}
+                if (self.session.state.setRoute(key, mute, &levels) catch false) self.session.saveState();
             }
             self.emitInfo(spa.SPA_DEVICE_CHANGE_MASK_PARAMS);
             self.session.scheduleRescan();
