@@ -545,12 +545,14 @@ import ./fixture.nix { inherit pkgs; } {
       capture = root / "capture.py"
       captured = root / "captured.json"
       capture.write_text("import json, os, pathlib, sys\n" + f"pathlib.Path({str(captured)!r}).write_text(json.dumps([sys.argv[1:], os.getenv('XDG_ACTIVATION_TOKEN'), os.getenv('DESKTOP_STARTUP_ID')]))\n")
-      desktop.write_text(f"[Desktop Entry]\nType=Application\nName=Fixture mail\nExec={sys.executable} {capture} %u\nMimeType=x-scheme-handler/mailto;\nNoDisplay=true\nStartupNotify=true\nDBusActivatable=false\n")
 
       try:
           start()
           assert compose() == (2, {}), "missing handler should fail asynchronously"
           stop()
+          # Only now: a desktop file declaring the scheme is a handler even
+          # without a mimeapps.list default.
+          desktop.write_text(f"[Desktop Entry]\nType=Application\nName=Fixture mail\nExec={sys.executable} {capture} %u\nMimeType=x-scheme-handler/mailto;\nNoDisplay=true\nStartupNotify=true\nDBusActivatable=false\n")
           mimeapps.write_text(f"[Default Applications]\nx-scheme-handler/mailto={APP}.desktop;\n")
           start()
           version = call(client, "org.freedesktop.DBus.Properties", "Get", GLib.Variant("(ss)", (PUB + "Email", "version"))).unpack()[0]
