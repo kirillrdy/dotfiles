@@ -221,6 +221,10 @@ pub const Sink = struct {
     fn emit(self: Sink, event: Event) void {
         self.handler(self.user_data, event);
     }
+
+    fn emitScroll(self: Sink, time: u32, axis: u32, value: f64, value120: ?i32, source: ScrollSource, stop: bool) void {
+        self.emit(.{ .scroll = .{ .time = time, .axis = axis, .value = value, .value120 = value120, .source = source, .inverted = source == .finger, .stop = stop } });
+    }
 };
 
 pub const Interface = struct {
@@ -844,11 +848,11 @@ pub const Device = struct {
         self.scroll_lock = .{};
         if (self.scrolling_v) {
             self.scrolling_v = false;
-            sink.emit(.{ .scroll = .{ .time = time, .axis = axis_vertical, .value = 0, .value120 = null, .source = .finger, .inverted = true, .stop = true } });
+            sink.emitScroll(time, axis_vertical, 0, null, .finger, true);
         }
         if (self.scrolling_h) {
             self.scrolling_h = false;
-            sink.emit(.{ .scroll = .{ .time = time, .axis = axis_horizontal, .value = 0, .value120 = null, .source = .finger, .inverted = true, .stop = true } });
+            sink.emitScroll(time, axis_horizontal, 0, null, .finger, true);
         }
     }
 
@@ -1235,33 +1239,16 @@ pub const Device = struct {
             sink.emit(.{ .motion = .{ .time = time, .dx = accel[0], .dy = accel[1] } });
         }
 
-        const v120: i32 = if (self.has_hi_res_wheel) -self.rel_wheel_hi else -self.rel_wheel * 120;
-        const h120: i32 = if (self.has_hi_res_hwheel) self.rel_hwheel_hi else self.rel_hwheel * 120;
+        const wheel120 = [_]i32{
+            if (self.has_hi_res_wheel) -self.rel_wheel_hi else -self.rel_wheel * 120,
+            if (self.has_hi_res_hwheel) self.rel_hwheel_hi else self.rel_hwheel * 120,
+        };
         self.rel_wheel = 0;
         self.rel_hwheel = 0;
         self.rel_wheel_hi = 0;
         self.rel_hwheel_hi = 0;
-        if (v120 != 0) {
-            sink.emit(.{ .scroll = .{
-                .time = time,
-                .axis = axis_vertical,
-                .value = @as(f64, @floatFromInt(v120)) * (15.0 / 120.0),
-                .value120 = v120,
-                .source = .wheel,
-                .inverted = false,
-                .stop = false,
-            } });
-        }
-        if (h120 != 0) {
-            sink.emit(.{ .scroll = .{
-                .time = time,
-                .axis = axis_horizontal,
-                .value = @as(f64, @floatFromInt(h120)) * (15.0 / 120.0),
-                .value120 = h120,
-                .source = .wheel,
-                .inverted = false,
-                .stop = false,
-            } });
+        for ([_]u32{ axis_vertical, axis_horizontal }, wheel120) |axis, v120| {
+            if (v120 != 0) sink.emitScroll(time, axis, @as(f64, @floatFromInt(v120)) * (15.0 / 120.0), v120, .wheel, false);
         }
 
         // Absolute pointer (VM tablet).
@@ -1348,11 +1335,11 @@ pub const Device = struct {
             const sh = -locked[0] * scroll_scale;
             if (@abs(sv) > 0.05) {
                 self.scrolling_v = true;
-                sink.emit(.{ .scroll = .{ .time = time, .axis = axis_vertical, .value = sv, .value120 = null, .source = .finger, .inverted = true, .stop = false } });
+                sink.emitScroll(time, axis_vertical, sv, null, .finger, false);
             }
             if (@abs(sh) > 0.05) {
                 self.scrolling_h = true;
-                sink.emit(.{ .scroll = .{ .time = time, .axis = axis_horizontal, .value = sh, .value120 = null, .source = .finger, .inverted = true, .stop = false } });
+                sink.emitScroll(time, axis_horizontal, sh, null, .finger, false);
             }
         }
     }
