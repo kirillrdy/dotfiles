@@ -743,7 +743,10 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
     const master_sw = findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Master Playback Switch");
     const speaker_vol = findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Speaker Playback Volume") orelse
         findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "PCM Playback Volume");
-    const speaker_sw = findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Speaker Playback Switch") orelse
+    // Only a speaker-specific switch may be muted for another route: the PCM
+    // fallback feeds every output, so it serves as the speaker route's own switch.
+    const speaker_only_sw = findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Speaker Playback Switch");
+    const speaker_sw = speaker_only_sw orelse
         findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "PCM Playback Switch");
     const dac_sw = findElemSuffix(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN, " DAC Switch");
     const hp_vol = findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Headphone Playback Volume") orelse
@@ -844,7 +847,7 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                                     .master_sw = master_sw,
                                     .vol = hp_vol,
                                     .sw = hp_sw,
-                                    .mute_others = .{ speaker_sw, dac_sw, line_sw, null },
+                                    .mute_others = .{ speaker_only_sw, dac_sw, line_sw, null },
                                 },
                             };
                             next_route_id += 1;
