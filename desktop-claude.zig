@@ -4,6 +4,7 @@ const std = @import("std");
 const env = @import("desktop-env");
 const datetime = @import("desktop-datetime.zig");
 const usage = @import("desktop-usage.zig");
+const Zone = datetime.Zone;
 
 /// Reads the OAuth usage response. A null window means no usage has started it
 /// yet; at least one window object is required so an unexpected response is
@@ -33,8 +34,8 @@ fn unavailable(message: []const u8) usage.Report {
 
 /// Shows the last good report while rate limited, so a 429 does not blank
 /// the widget; without one, explains when the next request will be made.
-pub fn rateLimited(a: std.mem.Allocator, previous: ?usage.Report, until: i64) !usage.Report {
-    var report = previous orelse return unavailable(try std.fmt.allocPrint(a, "Claude usage is rate limited; retrying at {s}", .{try usage.localTime(a, until, "%H:%M")}));
+pub fn rateLimited(a: std.mem.Allocator, zone: *const Zone, previous: ?usage.Report, until: i64) !usage.Report {
+    var report = previous orelse return unavailable(try std.fmt.allocPrint(a, "Claude usage is rate limited; retrying at {s}", .{try usage.localTime(a, zone, until, "%H:%M")}));
     report.retry_at = until;
     return report;
 }
@@ -43,13 +44,13 @@ pub fn rateLimited(a: std.mem.Allocator, previous: ?usage.Report, until: i64) !u
 var backoff_until: i64 = 0;
 var last: ?usage.Report = null;
 
-pub fn read(a: std.mem.Allocator, io: std.Io) usage.Report {
-    return fetch(a, io) catch unavailable("Claude usage is unavailable; check login and network");
+pub fn read(a: std.mem.Allocator, io: std.Io, zone: *const Zone) usage.Report {
+    return fetch(a, io, zone) catch unavailable("Claude usage is unavailable; check login and network");
 }
-fn fetch(a: std.mem.Allocator, io: std.Io) !usage.Report {
+fn fetch(a: std.mem.Allocator, io: std.Io, zone: *const Zone) !usage.Report {
     // Manual refreshes land here too, so they also respect the back-off.
     const now = std.Io.Clock.real.now(io).toSeconds();
-    if (now < backoff_until) return rateLimited(a, last, backoff_until);
+    if (now < backoff_until) return rateLimited(a, zone, last, backoff_until);
     const dir = env.get("CLAUDE_CONFIG_DIR") orelse try std.fmt.allocPrint(a, "{s}/.claude", .{env.get("HOME") orelse return error.NoHome});
     const path = try std.fmt.allocPrint(a, "{s}/.credentials.json", .{dir});
     const raw = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(4 * 1024 * 1024)) catch return unavailable("Sign in with claude to see account usage");
@@ -73,7 +74,7 @@ fn fetch(a: std.mem.Allocator, io: std.Io) !usage.Report {
     if (status == 401 or status == 403) return unavailable("Claude login needs refreshing; run claude");
     if (status == 429) {
         backoff_until = now + backoffSeconds(response.retry_after);
-        return rateLimited(a, last, backoff_until);
+        return rateLimited(a, zone, last, backoff_until);
     }
     if (status != 200) return unavailable(try std.fmt.allocPrint(a, "Claude usage service returned HTTP {d}", .{status}));
     const report: usage.Report = .{ .name = "Claude", .windows = parseUsage(try usage.parseJson(a, response.body)), .checked = now };

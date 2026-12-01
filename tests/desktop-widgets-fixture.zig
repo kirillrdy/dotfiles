@@ -213,7 +213,7 @@ pub fn main(process_init: std.process.Init) !void {
     for (0..3) |_| date.navigate(-1);
     assert(date.selected.year() == 2023 and date.selected.month() == 12);
     clock.date_controls.?.reset();
-    assert(date.selected.sameDay(try DateTime.now(process_init.io)));
+    assert(date.selected.sameDay(try DateTime.now(process_init.io, resources.localZone())));
     p.deinit(clock);
     // Exercise graph history rollover and the native draw callback after migration.
     const monitors = p.init(process_init.gpa, process_init.io, &resources, .{ .kind = "monitors" }, null, null, null);

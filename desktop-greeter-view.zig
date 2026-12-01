@@ -264,7 +264,7 @@ pub const View = struct {
     }
 
     pub fn tick(self: *View) bool {
-        const now = DateTime.now(@import("desktop-env").io()) catch return false;
+        const now = DateTime.now(self.resources.io, self.resources.localZone()) catch return false;
         var scratch: [64]u8 = undefined;
         const formatted = now.format(&scratch, "%a %b %-d %H:%M") catch return false;
         if (formatted.len >= self.clock_text.len) return false;

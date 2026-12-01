@@ -3,6 +3,7 @@
 //! `update` renders it as remaining budget for the panel and popup.
 const std = @import("std");
 const panel = @import("desktop-panel-data.zig");
+const Zone = @import("desktop-datetime.zig").Zone;
 
 const FetchResponse = struct {
     status: std.http.Status,
@@ -128,8 +129,8 @@ pub fn jsonString(v: std.json.Value) []const u8 {
 pub fn parseJson(a: std.mem.Allocator, s: []const u8) !std.json.Value {
     return (try std.json.parseFromSlice(std.json.Value, a, s, .{ .allocate = .alloc_always })).value;
 }
-pub fn localTime(a: std.mem.Allocator, unix_time: i64, comptime format: [:0]const u8) ![]const u8 {
-    const value = @import("desktop-datetime.zig").DateTime.fromUnix(unix_time) catch return error.InvalidTime;
+pub fn localTime(a: std.mem.Allocator, zone: *const Zone, unix_time: i64, comptime format: [:0]const u8) ![]const u8 {
+    const value = @import("desktop-datetime.zig").DateTime.fromUnix(zone, unix_time) catch return error.InvalidTime;
     var buffer: [128]u8 = undefined;
     return a.dupe(u8, value.format(&buffer, format) catch return error.InvalidTime);
 }
@@ -152,7 +153,8 @@ pub fn pace(reset_at: ?i64, now: i64, period: i64) ?f64 {
     return std.math.clamp(left / @as(f64, @floatFromInt(period)) * 100, 0, 100);
 }
 
-pub fn update(a: std.mem.Allocator, report: Report, icon: []const u8, now: i64) !panel.Update {
+/// Times in tooltips are shown in `zone`.
+pub fn update(a: std.mem.Allocator, zone: *const Zone, report: Report, icon: []const u8, now: i64) !panel.Update {
     const items = try a.alloc(panel.Item, 1);
     items[0] = .{ .icon = icon, .text = "—" };
     if (report.@"error".len != 0 or (report.windows[0] == null and report.windows[1] == null)) {
@@ -172,17 +174,17 @@ pub fn update(a: std.mem.Allocator, report: Report, icon: []const u8, now: i64) 
         window.* = .{ .percent = left, .reset = try resetText(a, w.reset_at, now), .pace = expected };
         if (i == 0) items[0].text = try std.fmt.allocPrint(a, "{d:.0}%", .{left});
         try tooltip.appendSlice(try std.fmt.allocPrint(a, "\n{s}: {d:.0}% remaining", .{ label, left }));
-        if (w.reset_at) |reset| try tooltip.appendSlice(localTime(a, reset, ", resets %a %H:%M") catch "");
+        if (w.reset_at) |reset| try tooltip.appendSlice(localTime(a, zone, reset, ", resets %a %H:%M") catch "");
         if (expected) |target| {
             const difference = left - target;
             try tooltip.appendSlice(if (@round(difference) == 0) "\n    on pace" else try std.fmt.allocPrint(a, "\n    {d:.0} points {s} pace", .{ @abs(difference), if (difference > 0) "ahead of" else "behind" }));
         }
     }
-    var checked = try localTime(a, report.checked orelse now, "Checked: %H:%M:%S");
+    var checked = try localTime(a, zone, report.checked orelse now, "Checked: %H:%M:%S");
     if (report.retry_at) |retry_at| {
-        const retry = try localTime(a, retry_at, "%H:%M");
+        const retry = try localTime(a, zone, retry_at, "%H:%M");
         try tooltip.appendSlice(try std.fmt.allocPrint(a, "\nRate limited; retrying at {s}", .{retry}));
-        checked = try std.fmt.allocPrint(a, "Checked {s} · retry {s}", .{ try localTime(a, report.checked orelse now, "%H:%M"), retry });
+        checked = try std.fmt.allocPrint(a, "Checked {s} · retry {s}", .{ try localTime(a, zone, report.checked orelse now, "%H:%M"), retry });
     }
     return .{ .items = items, .tooltip = try tooltip.toOwnedSlice(), .windows = windows, .checked = checked };
 }
@@ -205,7 +207,7 @@ test "pace marks the remaining share expected from even usage until the reset" {
     try std.testing.expectEqual(@as(f64, 100), pace(now + 8 * 86400, now, periods[1]).?);
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const result = try update(arena.allocator(), demo(now), "icon", now);
+    const result = try update(arena.allocator(), &Zone.utc, demo(now), "icon", now);
     // The demo has 54% left with 45% expected (ahead) and 93% left with ~62% expected.
     try std.testing.expectApproxEqAbs(@as(f64, 45), result.windows[0].pace.?, 1e-9);
     try std.testing.expect(std.mem.indexOf(u8, result.tooltip, "9 points ahead of pace") != null);

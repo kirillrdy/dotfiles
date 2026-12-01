@@ -6,6 +6,7 @@ const data = @import("desktop-panel-data.zig");
 const devices = @import("desktop-devices.zig");
 const battery = @import("desktop-battery.zig");
 const panel = @import("desktop-panel.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 const kinds = [_][]const u8{ "monitors", "status", "disk", "codex", "claude", "antigravity" };
 const intervals = [_]u32{ 1, 10, 10, 240, 240, 240 }; // Half-second ticks.
 const usage_timeout_seconds = 15;
@@ -14,6 +15,8 @@ const usage_timeout_message = "Usage refresh timed out";
 pub const Service = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    /// The local time zone for usage times.
+    resources: *Resources,
     panel: *panel.Service,
     sources: [kinds.len]Source = undefined,
     timer: u32 = 0,
@@ -133,7 +136,7 @@ const Source = struct {
                 if (self.monitor == null) self.monitor = data.Monitor.init(alloc, self.owner.io) catch break :blk null;
                 break :blk self.monitor.?.sample(alloc, self.owner.io, demo) catch null;
             }
-            break :blk data.sample(alloc, self.owner.io, kinds[self.index], demo) catch null;
+            break :blk data.sample(alloc, self.owner.io, self.owner.resources.localZone(), kinds[self.index], demo) catch null;
         };
         // Transfer the arena and its typed update to the main thread.
         if (result) |value| {
@@ -173,7 +176,9 @@ test "a stalled usage refresh reports its timeout and accepts a late result" {
     const allocator = std.testing.allocator;
     var panels: panel.Service = undefined;
     panels.app.panels = .empty;
-    var service: Service = .{ .allocator = allocator, .io = io, .panel = &panels, .devices = undefined };
+    var resources: Resources = .init(allocator, io);
+    defer resources.deinit();
+    var service: Service = .{ .allocator = allocator, .io = io, .resources = &resources, .panel = &panels, .devices = undefined };
     for (&service.sources, 0..) |*source, index| source.* = .{ .owner = &service, .index = index };
     const source = &service.sources[kinds.len - 1];
     source.busy = true;

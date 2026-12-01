@@ -22,10 +22,10 @@ pub fn bannersEnabled() bool {
     return banners_enabled;
 }
 /// "Until 14:30", with the weekday when the deadline is not today.
-fn dndSubtitle(buffer: []u8, deadline: i64, now: i64) []const u8 {
+fn dndSubtitle(buffer: []u8, zone: *const @import("desktop-datetime.zig").Zone, deadline: i64, now: i64) []const u8 {
     const DateTime = @import("desktop-datetime.zig").DateTime;
-    const end = DateTime.fromUnix(deadline) catch return "";
-    const today = DateTime.fromUnix(now) catch return "";
+    const end = DateTime.fromUnix(zone, deadline) catch return "";
+    const today = DateTime.fromUnix(zone, now) catch return "";
     return end.format(buffer, if (end.sameDay(today)) "Until %H:%M" else "Until %a %H:%M") catch "";
 }
 fn unixNow(io: std.Io) i64 {
@@ -315,7 +315,7 @@ pub const Controls = struct {
     fn syncPreferences(self: *Controls) void {
         self.view.model.dnd = !banners_enabled;
         var buffer: [64]u8 = undefined;
-        self.view.model.dnd_subtitle.set(if (self.dnd_until != 0) dndSubtitle(&buffer, self.dnd_until, unixNow(self.io)) else "");
+        self.view.model.dnd_subtitle.set(if (self.dnd_until != 0) dndSubtitle(&buffer, self.view.resources.localZone(), self.dnd_until, unixNow(self.io)) else "");
         self.redraw();
     }
     /// Turns Do Not Disturb on for `duration` seconds (null: until turned off) or off.
@@ -758,9 +758,11 @@ test "timed Do Not Disturb subtitles name the weekday only past today" {
     const DateTime = @import("desktop-datetime.zig").DateTime;
     var buffer: [64]u8 = undefined;
     // Local noon keeps both instants on one day in any time zone.
-    const noon = try DateTime.now(std.testing.io);
+    var zone: @import("desktop-datetime.zig").Zone = .load(std.testing.allocator, std.testing.io);
+    defer zone.deinit();
+    const noon = try DateTime.now(std.testing.io, &zone);
     const start = unixNow(std.testing.io) - @as(i64, noon.second) + 12 * 3600;
-    try std.testing.expectEqualStrings("Until 13:30", dndSubtitle(&buffer, start + 90 * 60, start));
-    const later = dndSubtitle(&buffer, start + 24 * 3600, start);
+    try std.testing.expectEqualStrings("Until 13:30", dndSubtitle(&buffer, &zone, start + 90 * 60, start));
+    const later = dndSubtitle(&buffer, &zone, start + 24 * 3600, start);
     try std.testing.expect(std.mem.startsWith(u8, later, "Until ") and later.len > "Until 12:00".len);
 }

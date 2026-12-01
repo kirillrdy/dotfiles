@@ -104,7 +104,7 @@ pub const View = struct {
 
     /// Reformats the clock; returns whether the visible text changed.
     pub fn tick(self: *View) bool {
-        const now = DateTime.now(@import("desktop-env").io()) catch return false;
+        const now = DateTime.now(self.resources.io, self.resources.localZone()) catch return false;
         var changed = false;
         var scratch: [64]u8 = undefined;
         // GNOME's unlock dialog formats: 24-hour time and "%A %B %-d".

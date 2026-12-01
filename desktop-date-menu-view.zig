@@ -71,7 +71,7 @@ pub const View = struct {
     generation: u64 = 0,
 
     pub fn init(a: std.mem.Allocator, io: std.Io, resources: *Resources) !View {
-        return .{ .allocator = a, .io = io, .resources = resources, .renderer = .{ .resources = resources }, .selected = try DateTime.now(io), .snapshot = .{ .arena = std.heap.ArenaAllocator.init(a) } };
+        return .{ .allocator = a, .io = io, .resources = resources, .renderer = .{ .resources = resources }, .selected = try DateTime.now(io, resources.localZone()), .snapshot = .{ .arena = std.heap.ArenaAllocator.init(a) } };
     }
     pub fn deinit(self: *View) void {
         self.invalidate();
@@ -94,7 +94,7 @@ pub const View = struct {
         self.invalidate();
     }
     pub fn navigate(self: *View, months: c_int) void {
-        const value = if (months == 0) DateTime.now(self.io) else self.selected.addMonths(months);
+        const value = if (months == 0) DateTime.now(self.io, self.resources.localZone()) else self.selected.addMonths(months);
         if (value) |day| self.setDate(day) else |_| {}
     }
     pub fn selectDay(self: *View, index: usize) void {
@@ -220,7 +220,7 @@ pub const View = struct {
         if (self.scale != scale) {
             self.invalidate();
             errdefer self.invalidate();
-            const now = try DateTime.now(self.io);
+            const now = try DateTime.now(self.io, self.resources.localZone());
             try self.dateLabel(0, now, "%A", 14.666, true, 260, scale);
             try self.dateLabel(1, now, "%B %-d %Y", 20, true, 260, scale);
             try self.dateLabel(2, self.selected, if (now.year() == self.selected.year()) "%B" else "%B %Y", 14.666, true, 192, scale);
@@ -410,7 +410,7 @@ pub const View = struct {
         canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = 0, .y = 0, .width = @floatFromInt(self.width), .height = @floatFromInt(self.height) }, .radius = 30 } }}, color(0x36363a));
         canvas.draw(&.{.{ .rounded_stroke = .{ .rect = .{ .x = 0.5, .y = 0.5, .width = @floatFromInt(self.width - 1), .height = @floatFromInt(self.height - 1) }, .radius = 30, .width = 1 } }}, color(0x545458));
         canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = 444, .y = 8, .width = 1, .height = 404 }, .radius = 0 } }}, color(0x4a4a4e));
-        const now = try DateTime.now(self.io);
+        const now = try DateTime.now(self.io, self.resources.localZone());
         self.paintButton(canvas, .today, 14, if (sameDate(now, self.selected)) 0x36363a else 0x3e3e42);
         self.paintLabel(canvas, 0, 470, 20, if (sameDate(now, self.selected)) 0x9b9b9d else 0xffffff);
         self.paintLabel(canvas, 1, 470, 42, if (sameDate(now, self.selected)) 0x9b9b9d else 0xffffff);
@@ -551,7 +551,7 @@ test "native calendar navigates leap days and years with keyboard focus at both 
         try std.testing.expectEqual(@as(c_int, 28), view.selected.day());
         try view.prepare(scale);
         _ = try view.key(0xff50, false);
-        const now = try DateTime.now(std.testing.io);
+        const now = try DateTime.now(std.testing.io, resources.localZone());
         try std.testing.expect(sameDate(now, view.selected));
         try std.testing.expectEqual(scale, view.scale);
     }

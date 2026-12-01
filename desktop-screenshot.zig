@@ -680,7 +680,7 @@ pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.I
             try std.fmt.allocPrintSentinel(allocator, "{s}/Pictures/Screenshots", .{dirs.home}, 0);
         defer allocator.free(directory);
         try files.makeDirectories(io, directory, 0o755);
-        const now = try @import("desktop-datetime.zig").DateTime.now(io);
+        const now = try @import("desktop-datetime.zig").DateTime.now(io, resources.localZone());
         var stamp: [64]u8 = undefined;
         const timestamp = try now.format(&stamp, "%Y-%m-%d_%H-%M-%S_%f");
         const path = try std.fmt.allocPrintSentinel(allocator, "{s}/Screenshot_{s}.png", .{ directory, timestamp }, 0);

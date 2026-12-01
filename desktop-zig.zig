@@ -69,7 +69,7 @@ const Session = struct {
             std.log.warn("PolicyKit agent: {s}; will retry", .{@errorName(err)});
             break :blk null;
         };
-        self.data = .{ .allocator = self.allocator, .io = self.io, .devices = self.devices.?, .panel = self.panels.? };
+        self.data = .{ .allocator = self.allocator, .io = self.io, .resources = self.resources, .devices = self.devices.?, .panel = self.panels.? };
         self.data.start();
         self.data_started = true;
         self.inactivity = try idle.Service.create(self.allocator, self.io, .{ .session_inhibit = true, .wallpaper = self.image.? });

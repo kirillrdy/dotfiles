@@ -66,24 +66,6 @@ pub const Dirs = struct {
     }
 };
 
-/// A value computed once on first use, from any thread, with the first caller's arguments.
-pub fn Lazy(comptime T: type, comptime compute: anytype) type {
-    return struct {
-        var value: T = undefined;
-        var state = std.atomic.Value(u8).init(0);
-        pub fn get(args: std.meta.ArgsTuple(@TypeOf(compute))) *const T {
-            if (state.load(.acquire) == 2) return &value;
-            if (state.cmpxchgStrong(0, 1, .acquire, .monotonic) == null) {
-                value = @call(.auto, compute, args);
-                state.store(2, .release);
-                return &value;
-            }
-            while (state.load(.acquire) != 2) std.atomic.spinLoopHint();
-            return &value;
-        }
-    };
-}
-
 fn nonEmpty(name: [:0]const u8) ?[:0]const u8 {
     const value = env.get(name) orelse return null;
     return if (value.len > 0) value else null;

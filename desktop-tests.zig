@@ -4,6 +4,8 @@ const codex = @import("desktop-codex.zig");
 const claude = @import("desktop-claude.zig");
 const antigravity = @import("desktop-antigravity.zig");
 const usage = @import("desktop-usage.zig");
+/// Usage tests format times in UTC.
+const utc = &@import("desktop-datetime.zig").Zone.utc;
 const expect = std.testing.expect;
 const equal = std.testing.expectEqual;
 const strings = std.testing.expectEqualStrings;
@@ -80,20 +82,20 @@ test "usage renders remaining budget for both popup windows" {
     defer arena.deinit();
     const a = arena.allocator();
     const windows = codex.parseUsage(try usage.parseJson(a, "{\"rate_limit\":{\"primary_window\":{\"used_percent\":46},\"secondary_window\":{\"used_percent\":7}}}"));
-    const out = try usage.update(a, .{ .name = "Codex", .windows = windows }, "icon", 1000);
+    const out = try usage.update(a, utc, .{ .name = "Codex", .windows = windows }, "icon", 1000);
     try strings("54%", out.items.?[0].text);
     try strings("icon", out.items.?[0].icon);
     try expect(std.mem.indexOf(u8, out.tooltip, "Codex allowance remaining") != null);
     try expect(std.mem.indexOf(u8, out.tooltip, "7d: 93% remaining") != null);
     try equal(@as(?f64, 54), out.windows[0].percent);
     try strings("", out.@"error");
-    const missing = try usage.update(a, .{ .name = "Codex", .windows = codex.parseUsage(try usage.parseJson(a, "{\"rate_limit\":{\"secondary_window\":{\"used_percent\":7}}}")) }, "", 1000);
+    const missing = try usage.update(a, utc, .{ .name = "Codex", .windows = codex.parseUsage(try usage.parseJson(a, "{\"rate_limit\":{\"secondary_window\":{\"used_percent\":7}}}")) }, "", 1000);
     try strings("—", missing.items.?[0].text);
     try equal(@as(?f64, null), missing.windows[0].percent);
     try equal(@as(?f64, 93), missing.windows[1].percent);
     for ([_][]const u8{ "null", "true", "\"50\"", "{}" }) |value| {
         const invalid = try usage.parseJson(a, try std.fmt.allocPrint(a, "{{\"rate_limit\":{{\"primary_window\":{{\"used_percent\":{s}}}}}}}", .{value}));
-        const out_invalid = try usage.update(a, .{ .name = "Codex", .windows = codex.parseUsage(invalid) }, "", 1000);
+        const out_invalid = try usage.update(a, utc, .{ .name = "Codex", .windows = codex.parseUsage(invalid) }, "", 1000);
         try strings("Codex usage is unavailable", out_invalid.@"error");
         try equal(@as(usize, 0), out_invalid.windows.len);
     }
@@ -155,7 +157,7 @@ test "integration: disk panel queries the root filesystem without commands" {
     if (!@import("options").integration_tests) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const result = try panel.sample(arena.allocator(), std.testing.io, "disk", false);
+    const result = try panel.sample(arena.allocator(), std.testing.io, utc, "disk", false);
     const entry = result.items.?[0];
     const label = entry.text;
     try expect(!std.mem.eql(u8, label, "—/—"));
@@ -279,13 +281,13 @@ test "Claude maps five-hour and weekly utilization onto the shared windows" {
     defer arena.deinit();
     const a = arena.allocator();
     const windows = claude.parseUsage(try usage.parseJson(a, "{\"five_hour\":{\"utilization\":46.0,\"resets_at\":\"1970-01-01T00:16:40+00:00\"},\"seven_day\":{\"utilization\":7,\"resets_at\":\"1970-01-03T03:16:40Z\"},\"seven_day_opus\":null}"));
-    const out = try usage.update(a, .{ .name = "Claude", .windows = windows }, "", 1000);
+    const out = try usage.update(a, utc, .{ .name = "Claude", .windows = windows }, "", 1000);
     try strings("54%", out.items.?[0].text);
     try expect(std.mem.indexOf(u8, out.tooltip, "Claude allowance remaining") != null);
     try strings("Resets in 2d 3h", out.windows[1].reset);
     // An idle five-hour window is reported as null and means nothing is used.
     const idle = claude.parseUsage(try usage.parseJson(a, "{\"five_hour\":null,\"seven_day\":{\"utilization\":20}}"));
-    try strings("100%", (try usage.update(a, .{ .name = "Claude", .windows = idle }, "", 1000)).items.?[0].text);
+    try strings("100%", (try usage.update(a, utc, .{ .name = "Claude", .windows = idle }, "", 1000)).items.?[0].text);
     for ([_][]const u8{ "{}", "{\"five_hour\":null,\"seven_day\":null}", "{\"error\":{}}" }) |value| {
         const none = claude.parseUsage(try usage.parseJson(a, value));
         try expect(none[0] == null and none[1] == null);
@@ -301,11 +303,11 @@ test "Claude backs off after 429 like Claude Code and keeps the last usage" {
     defer arena.deinit();
     const a = arena.allocator();
     const previous: usage.Report = .{ .name = "Claude", .windows = .{ .{ .used = 46 }, .{ .used = 7 } }, .checked = 1000 };
-    const kept = try usage.update(a, try claude.rateLimited(a, previous, 1300), "", 1100);
+    const kept = try usage.update(a, utc, try claude.rateLimited(a, utc, previous, 1300), "", 1100);
     try strings("54%", kept.items.?[0].text);
     try expect(std.mem.indexOf(u8, kept.tooltip, "Rate limited; retrying at") != null);
     try expect(std.mem.indexOf(u8, kept.checked, "retry") != null);
-    const empty = try usage.update(a, try claude.rateLimited(a, null, 1300), "", 1100);
+    const empty = try usage.update(a, utc, try claude.rateLimited(a, utc, null, 1300), "", 1100);
     try equal(@as(usize, 0), empty.windows.len);
     try expect(std.mem.indexOf(u8, empty.@"error", "rate limited") != null);
 }
@@ -322,7 +324,7 @@ test "Antigravity reports the Gemini allowance, not the Claude/GPT one" {
         \\  {"window":"18000s","remainingFraction":0.54,"resetTime":"1970-01-01T00:16:40Z"},
         \\  {"window":"604800s","remainingFraction":0.1,"disabled":true}]}]}
     ));
-    const out = try usage.update(a, .{ .name = "Antigravity", .windows = windows }, "", 1000);
+    const out = try usage.update(a, utc, .{ .name = "Antigravity", .windows = windows }, "", 1000);
     try strings("80%", out.items.?[0].text);
     try expect(std.mem.indexOf(u8, out.tooltip, "Antigravity allowance remaining") != null);
     try strings("Resets in 2d 3h", out.windows[1].reset);

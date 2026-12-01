@@ -45,17 +45,19 @@ pub const DateTime = struct {
     second: u32 = 0,
     microsecond: u32 = 0,
 
-    pub fn now(io: std.Io) !DateTime {
+    /// The current time in `zone`.
+    pub fn now(io: std.Io, zone: *const Zone) !DateTime {
         const ts = std.Io.Clock.real.now(io);
         const sec = @divFloor(ts.nanoseconds, std.time.ns_per_s);
         const nsec = @mod(ts.nanoseconds, std.time.ns_per_s);
-        var value = try fromUnix(@intCast(sec));
+        var value = try fromUnix(zone, @intCast(sec));
         value.microsecond = @intCast(@divTrunc(nsec, std.time.ns_per_us));
         return value;
     }
 
-    pub fn fromUnix(seconds: i64) !DateTime {
-        const wall = std.math.add(i64, seconds, localZone().offsetAt(seconds)) catch return error.DateUnavailable;
+    /// The wall-clock time in `zone` at a Unix instant.
+    pub fn fromUnix(zone: *const Zone, seconds: i64) !DateTime {
+        const wall = std.math.add(i64, seconds, zone.offsetAt(seconds)) catch return error.DateUnavailable;
         return .{ .days = @divFloor(wall, seconds_per_day), .second = @intCast(@mod(wall, seconds_per_day)) };
     }
 
@@ -437,15 +439,6 @@ pub const Zone = struct {
         return parse(allocator, buffer) catch null;
     }
 };
-
-fn loadLocalZone() Zone {
-    return Zone.load(std.heap.page_allocator, env.io());
-}
-
-/// The process's local zone, loaded once like libc's and GLib's.
-fn localZone() *const Zone {
-    return @import("desktop-paths.zig").Lazy(Zone, loadLocalZone).get(.{});
-}
 
 test "parse RFC 3339 timestamps as Unix seconds" {
     try std.testing.expectEqual(@as(?i64, 1762232399), parseTimestamp("2025-11-04T04:59:59.943648+00:00"));
