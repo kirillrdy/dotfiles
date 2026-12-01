@@ -659,10 +659,24 @@ fn masked(dirs: []const AssociationDir, dir: usize, apps: []const *App, id: []co
     const app = for (apps) |candidate| {
         if (std.mem.eql(u8, candidate.id, id)) break candidate;
     } else return false;
-    const filename = app.filename orelse return false;
     for (dirs[0..dir]) |earlier| {
         const directory = earlier.applications orelse continue;
-        if (std.mem.startsWith(u8, filename, directory) and filename.len > directory.len and filename[directory.len] == '/') return true;
+        if (inDirectory(app, directory)) return true;
+    }
+    return false;
+}
+
+/// Whether the application's desktop file was found under `directory`.
+fn inDirectory(app: *const App, directory: []const u8) bool {
+    const filename = app.filename orelse return false;
+    return std.mem.startsWith(u8, filename, directory) and filename.len > directory.len and filename[directory.len] == '/';
+}
+
+/// Whether the application's MimeType key lists `mime`, compared unaliased.
+fn declares(app: *const App, mime: []const u8, db: ?*const @import("desktop-mime.zig").Database) bool {
+    for (app.mime_types) |value| {
+        const declared = if (db) |database| database.unalias(value) else value;
+        if (std.mem.eql(u8, declared, mime)) return true;
     }
     return false;
 }
@@ -711,9 +725,18 @@ pub fn allFor(gpa: std.mem.Allocator, content_type: []const u8) ![]*App {
                     if (!masked(dirs, index, apps, id) and !contains(blocklist.items, id) and !contains(results.items, id)) try blocklist.append(a, id);
                 }
             }
-            if (dir.cache) |*cache| for (associated(cache, "MIME Cache", mime, db)) |id| {
-                if (!masked(dirs, index, apps, id) and !contains(blocklist.items, id) and !contains(results.items, id)) try results.append(a, id);
-            };
+            if (dir.cache) |*cache| {
+                for (associated(cache, "MIME Cache", mime, db)) |id| {
+                    if (!masked(dirs, index, apps, id) and !contains(blocklist.items, id) and !contains(results.items, id)) try results.append(a, id);
+                }
+            } else if (dir.applications) |directory| {
+                // Without a mimeinfo.cache, as in a Nix user profile, GIO reads
+                // the MimeType of each desktop file the directory provides.
+                for (apps) |app| {
+                    if (!inDirectory(app, directory) or !declares(app, mime, db)) continue;
+                    if (!contains(blocklist.items, app.id) and !contains(results.items, app.id)) try results.append(a, app.id);
+                }
+            }
         }
     }
     var found: std.ArrayList(*App) = .empty;
