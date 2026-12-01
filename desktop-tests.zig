@@ -344,7 +344,7 @@ test "Antigravity reports the Gemini allowance, not the Claude/GPT one" {
     ));
     try expect(@abs(models[0].?.used - 7) < 1e-6);
     // The live service labels windows "5h" and "weekly".
-    const live = antigravity.parseUsage(try usage.parseJson(a, "{\"groups\":[{\"buckets\":[{\"bucketId\":\"3p-weekly\",\"window\":\"weekly\",\"resetTime\":\"1970-01-03T03:16:40Z\",\"remainingFraction\":0.9},{\"bucketId\":\"3p-5h\",\"window\":\"5h\",\"resetTime\":\"1970-01-01T00:16:40Z\",\"remainingFraction\":0.25}]}]}"));
+    const live = antigravity.parseUsage(try usage.parseJson(a, "{\"groups\":[{\"buckets\":[{\"bucketId\":\"gemini-weekly\",\"window\":\"weekly\",\"resetTime\":\"1970-01-03T03:16:40Z\",\"remainingFraction\":0.9},{\"bucketId\":\"gemini-5h\",\"window\":\"5h\",\"resetTime\":\"1970-01-01T00:16:40Z\",\"remainingFraction\":0.25}]}]}"));
     try expect(@abs(live[0].?.used - 75) < 1e-9 and @abs(live[1].?.used - 10) < 1e-9);
     // Per-model buckets from retrieveUserQuota populate only the 5h slot and
     // merge with weekly summary groups.
@@ -358,13 +358,20 @@ test "Antigravity reports the Gemini allowance, not the Claude/GPT one" {
     try expect(per_model[1] == null);
     const merged = antigravity.mergeWindows(per_model, antigravity.parseUsage(try usage.parseJson(a,
         \\{"groups":[{"buckets":[
-        \\  {"bucketId":"3p-weekly","window":"weekly","resetTime":"1970-01-03T00:00:00Z","remainingFraction":1},
-        \\  {"bucketId":"3p-5h","window":"5h","resetTime":"1970-01-01T05:00:00Z","remainingFraction":1}]}]}
+        \\  {"bucketId":"gemini-weekly","window":"weekly","resetTime":"1970-01-03T00:00:00Z","remainingFraction":1},
+        \\  {"bucketId":"gemini-5h","window":"5h","resetTime":"1970-01-01T05:00:00Z","remainingFraction":1}]}]}
     )));
     try expect(@abs(merged[0].?.used - 24) < 1e-9 and @abs(merged[1].?.used - 0) < 1e-9);
     // Unlabelled buckets are placed by reset time.
     const ordered = antigravity.parseUsage(try usage.parseJson(a, "{\"buckets\":[{\"remainingFraction\":0.5,\"resetTime\":\"1970-01-03T00:00:00Z\"},{\"remainingFraction\":0.25,\"resetTime\":\"1970-01-01T01:00:00Z\"}]}"));
     try expect(@abs(ordered[0].?.used - 75) < 1e-9 and @abs(ordered[1].?.used - 50) < 1e-9);
+    // Without a Gemini group, the Claude/GPT allowance is not shown in its place.
+    const third_party = antigravity.parseUsage(try usage.parseJson(a,
+        \\{"groups":[{"displayName":"Claude and GPT models","buckets":[
+        \\  {"bucketId":"3p-weekly","window":"weekly","resetTime":"1970-01-03T00:00:00Z","remainingFraction":0.01},
+        \\  {"bucketId":"3p-5h","window":"5h","remainingFraction":1}]}]}
+    ));
+    try expect(third_party[0] == null and third_party[1] == null);
     for ([_][]const u8{ "{}", "{\"buckets\":[]}", "{\"groups\":[{\"buckets\":[{\"window\":\"18000s\"}]}]}" }) |value| {
         const none = antigravity.parseUsage(try usage.parseJson(a, value));
         try expect(none[0] == null and none[1] == null);

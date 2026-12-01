@@ -56,23 +56,27 @@ pub fn mergeWindows(first: [2]?usage.Window, second: [2]?usage.Window) [2]?usage
     return result;
 }
 
-fn mentionsGemini(text: []const u8) bool {
+fn mentions(text: []const u8, word: []const u8) bool {
     var buffer: [128]u8 = undefined;
     const lower = std.ascii.lowerString(buffer[0..@min(text.len, buffer.len)], text[0..@min(text.len, buffer.len)]);
-    return std.mem.indexOf(u8, lower, "gemini") != null;
+    return std.mem.indexOf(u8, lower, word) != null;
 }
 
-/// Whether a bucket (or the group holding it) belongs to the Gemini models.
-fn isGemini(group: std.json.Value, bucket: std.json.Value) bool {
-    if (mentionsGemini(usage.jsonString(usage.jsonGet(group, "displayName")))) return true;
-    for ([_][]const u8{ "bucketId", "modelId" }) |key| if (mentionsGemini(usage.jsonString(usage.jsonGet(bucket, key)))) return true;
-    return false;
+/// Whether a bucket (or the group holding it) belongs to the third-party
+/// Claude/GPT models, whose separate allowance this widget does not show.
+fn isThirdParty(group: std.json.Value, bucket: std.json.Value) bool {
+    const group_name = usage.jsonString(usage.jsonGet(group, "displayName"));
+    if (mentions(group_name, "gemini")) return false;
+    if (mentions(group_name, "claude") or mentions(group_name, "gpt")) return true;
+    if (std.mem.startsWith(u8, usage.jsonString(usage.jsonGet(bucket, "bucketId")), "3p")) return true;
+    const model = usage.jsonString(usage.jsonGet(bucket, "modelId"));
+    return mentions(model, "claude") or mentions(model, "gpt");
 }
 
 /// Reads `retrieveUserQuota` and `retrieveUserQuotaSummary`: buckets, directly
-/// or in groups, each with a `remainingFraction` and `resetTime`. When any
-/// Gemini bucket is present, only Gemini buckets count, so the separate
-/// Claude/GPT allowance does not hide the Gemini one. The tightest bucket of
+/// or in groups, each with a `remainingFraction` and `resetTime`. Claude/GPT
+/// buckets are always skipped: they are a separate allowance, and showing
+/// them when the Gemini group is missing would mislabel them. The tightest bucket of
 /// each window wins. Buckets without a recognisable window fill the 5h slot
 /// by earliest reset and the 7d slot by latest.
 pub fn parseUsage(data: std.json.Value) [2]?usage.Window {
@@ -91,17 +95,10 @@ pub fn parseUsage(data: std.json.Value) [2]?usage.Window {
         owners[count] = group;
         count += 1;
     };
-    var gemini_only = false;
-    for (lists[0..count], owners[0..count]) |list, group| {
-        if (list != .array) continue;
-        for (list.array.items) |bucket| if (isGemini(group, bucket)) {
-            gemini_only = true;
-        };
-    }
     for (lists[0..count], owners[0..count]) |list, group| {
         if (list != .array) continue;
         for (list.array.items) |bucket| {
-            if (gemini_only and !isGemini(group, bucket)) continue;
+            if (isThirdParty(group, bucket)) continue;
             if (usage.jsonGet(bucket, "disabled") == .bool and usage.jsonGet(bucket, "disabled").bool) continue;
             const fraction = usage.jsonNumber(usage.jsonGet(bucket, "remainingFraction")) orelse continue;
             const window: usage.Window = .{ .used = (1 - std.math.clamp(fraction, 0, 1)) * 100, .reset_at = datetime.parseTimestamp(usage.jsonString(usage.jsonGet(bucket, "resetTime"))) };
@@ -212,12 +209,15 @@ fn fetch(a: std.mem.Allocator, io: std.Io) !usage.Report {
         .url = "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
         .headers = &headers,
         .body = body,
-        // Cloud Code gates the Gemini Models summary group on the Hub client family.
-        .user_agent = "antigravity/hub/2.9.1 linux/amd64",
+        // Cloud Code gates the Gemini Models summary group on the Hub client
+        // family and a minimum version (daily stopped serving it to 2.9.1).
+        .user_agent = "antigravity/hub/3.0.0 linux/amd64",
     });
     defer a.free(response.body);
     const status = @backingInt(response.status);
     if (status == 401 or status == 403) return unavailable("Antigravity login needs refreshing; run agy");
     if (status != 200) return unavailable(try std.fmt.allocPrint(a, "Antigravity usage service returned HTTP {d}", .{status}));
-    return .{ .name = name, .windows = parseUsage(try usage.parseJson(a, response.body)) };
+    const windows = parseUsage(try usage.parseJson(a, response.body));
+    if (windows[0] == null and windows[1] == null) return unavailable("Antigravity did not report a Gemini quota");
+    return .{ .name = name, .windows = windows };
 }
