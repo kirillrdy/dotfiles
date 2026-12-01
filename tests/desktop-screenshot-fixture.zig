@@ -83,7 +83,7 @@ fn roundTrip(allocator: std.mem.Allocator, io: std.Io, image: screenshot.png.Ima
     }
     // Decode with the existing C library as an independent reference.
     const decode = @import("desktop").decode;
-    const decoded = decode.file(allocator, path, null) orelse return error.PngDecodeFailed;
+    const decoded = decode.file(allocator, io, path, null) orelse return error.PngDecodeFailed;
     defer decode.free(allocator, decoded);
     try std.testing.expectEqual(image.width, decoded.width);
     try std.testing.expectEqual(image.height, decoded.height);

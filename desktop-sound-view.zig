@@ -4,6 +4,7 @@ const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
 const audio = @import("desktop-audio.zig");
 const p = @import("desktop-preferences-view.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 pub const Rect = raster.Rect;
 pub const Control = enum { volume, mute, default, device, levels, back, close, test_sound, wifi_nav, network_nav, sound_nav };
 pub const Page = enum { sound, levels };
@@ -34,6 +35,7 @@ pub const Row = struct {
 const Label = enum { settings, sound, output, input, output_device, input_device, output_volume, input_volume, sounds, levels, outputs, inputs, no_streams, no_output, no_input, test_sound, sound_nav, levels_title, wifi_nav, network_nav };
 const captions = [_][:0]const u8{ "Settings", "Sound", "Output", "Input", "Output Device", "Input Device", "Output Volume", "Input Volume", "Sounds", "Volume Levels", "Outputs", "Inputs", "No Sound Playing", "No Output Devices", "No Input Devices", "Test", "Sound", "Volume Levels", "Wi-Fi", "Network" };
 pub const View = struct {
+    resources: *Resources,
     rows: std.ArrayList(Row) = .empty,
     width: u32 = 980,
     viewport_height: u32 = 700,
@@ -274,7 +276,7 @@ pub const View = struct {
         mask.paintCentered(canvas, bounds, centered, color(tint));
     }
     fn icon(self: *View, allocator: std.mem.Allocator, canvas: raster.Canvas, name: [:0]const u8, bounds: Rect, size: u32) void {
-        self.icons.paintCentered(allocator, canvas, name, bounds, size);
+        self.icons.paintCentered(self.resources, allocator, canvas, name, bounds, size);
     }
     fn controlFocus(self: *const View, canvas: raster.Canvas, t: Target) void {
         if (self.keyboard_focus) if (self.focus) |f| if (f.eql(t) and self.active(t)) p.focus(canvas, self.rect(t));
@@ -420,7 +422,9 @@ const color = raster.hex;
 
 test "sound cards clamp sliders and device menu hit testing blocks controls behind it" {
     const allocator = std.testing.allocator;
-    var view: View = .{};
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    var view: View = .{ .resources = &resources };
     defer view.deinit(allocator);
     try view.rows.append(allocator, .{ .target = .output, .title = try allocator.dupeSentinel(u8, "Output Volume", 0), .state = .{ .percent = 50 } });
     try view.rows.append(allocator, .{ .target = .input, .title = try allocator.dupeSentinel(u8, "Input Volume", 0) });
@@ -458,7 +462,9 @@ test "sound cards clamp sliders and device menu hit testing blocks controls behi
 test "integration: sound view renders long labels and empty stream page at both scales" {
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    var view: View = .{};
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    var view: View = .{ .resources = &resources };
     defer view.deinit(allocator);
     view.message = "Audio service unavailable";
     try view.rows.append(allocator, .{ .target = .output, .title = try allocator.dupeSentinel(u8, "A long device title that should not cover adjacent controls", 0), .state = .{ .percent = 135, .muted = true } });

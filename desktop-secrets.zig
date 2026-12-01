@@ -6,6 +6,7 @@ const dbus = @import("dbus");
 const loop = @import("desktop-dbus-loop.zig");
 const transport = @import("desktop-secrets-transport.zig");
 pub const Dialog = @import("desktop-auth-dialog.zig").Dialog;
+const Resources = @import("desktop-resources.zig").Resources;
 const root = "/org/freedesktop/secrets";
 const name = "org.freedesktop.secrets";
 const prefix = "org.freedesktop.Secret.";
@@ -105,6 +106,7 @@ const Server = struct {
     allocator: std.mem.Allocator,
     options: Options = .{},
     io: std.Io,
+    resources: *Resources,
     vault: Vault,
     bus: *dbus.Connection,
     introspection: dbus.Introspection,
@@ -364,7 +366,7 @@ const Server = struct {
         o.started = true;
         // The service can start before Wayland; only prompts open a connection.
         const creating = self.vault.saved == null;
-        const dialog = try Dialog.createWithOptions(self.allocator, self.io, .password, if (creating) "Choose a password for your new password vault." else "Enter your password to unlock saved passwords.", .{
+        const dialog = try Dialog.createWithOptions(self.allocator, self.io, self.resources, .password, if (creating) "Choose a password for your new password vault." else "Enter your password to unlock saved passwords.", .{
             .title = if (creating) "Create Password Vault" else "Unlock Passwords",
             .role = "desktop-secrets",
             .accept = if (creating) "Create" else "Unlock",
@@ -741,24 +743,24 @@ fn quit(self: *Server) bool {
     self.stopping = true;
     return true;
 }
-pub fn run(allocator: std.mem.Allocator, io: std.Io) !void {
-    const base = @import("desktop-paths.zig").dataHome();
+pub fn run(allocator: std.mem.Allocator, io: std.Io, resources: *Resources) !void {
+    const base = resources.dirs().data;
     @import("desktop-paths.zig").makeDirectories(io, base, 0o700) catch return error.CreateDirectory;
     const directory = try std.fmt.allocPrint(allocator, "{s}/desktop-secrets", .{base});
     defer allocator.free(directory);
-    return runAt(allocator, io, directory);
+    return runAt(allocator, io, resources, directory);
 }
-pub fn runAt(allocator: std.mem.Allocator, io: std.Io, directory: []const u8) !void {
-    return runAtWithOptions(allocator, io, directory, .{});
+pub fn runAt(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, directory: []const u8) !void {
+    return runAtWithOptions(allocator, io, resources, directory, .{});
 }
-pub fn runAtWithOptions(allocator: std.mem.Allocator, io: std.Io, directory: []const u8, options: Options) !void {
+pub fn runAtWithOptions(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, directory: []const u8, options: Options) !void {
     if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
     const source = loop.acquire(allocator, io, .session) catch return error.NoSessionBus;
     defer loop.release(source);
     const bus = source.connection;
     var introspection = try dbus.Introspection.parse(allocator, @embedFile("desktop-secrets.xml"));
     defer introspection.deinit();
-    var server = Server{ .allocator = allocator, .options = options, .io = io, .vault = try Vault.init(allocator, io, directory), .bus = bus, .introspection = introspection };
+    var server = Server{ .allocator = allocator, .options = options, .io = io, .resources = resources, .vault = try Vault.init(allocator, io, directory), .bus = bus, .introspection = introspection };
     defer {
         while (server.objects.items.len != 0) server.remove(server.objects.items[server.objects.items.len - 1]);
         server.objects.deinit(allocator);
@@ -907,24 +909,24 @@ pub fn importAt(allocator: std.mem.Allocator, io: std.Io, directory: []const u8,
     index.aliases = imported_aliases.items;
     try saved.set(index, values.items);
 }
-pub fn runImport(allocator: std.mem.Allocator, io: std.Io) !void {
+pub fn runImport(allocator: std.mem.Allocator, io: std.Io, resources: *Resources) !void {
     if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
-    const dialog = try createImportDialog(allocator, io);
+    const dialog = try createImportDialog(allocator, io, resources);
     defer dialog.destroy();
     while (true) {
         dialog.run();
         if (!dialog.accepted) return error.Cancelled;
         if (try dialog.validatePassword()) break;
     }
-    const base = @import("desktop-paths.zig").dataHome();
+    const base = resources.dirs().data;
     @import("desktop-paths.zig").makeDirectories(io, base, 0o700) catch return error.CreateDirectory;
     const directory = try std.fmt.allocPrint(allocator, "{s}/desktop-secrets", .{base});
     defer allocator.free(directory);
     try importAt(allocator, io, directory, dialog.entry.?.buffer.value());
     std.debug.print("Imported Secret Service collections. The source keyring is unchanged.\n", .{});
 }
-pub fn createImportDialog(allocator: std.mem.Allocator, io: std.Io) !*Dialog {
-    return Dialog.createWithOptions(allocator, io, .password, "Choose the destination vault password. Use your login password for automatic unlock.", .{
+pub fn createImportDialog(allocator: std.mem.Allocator, io: std.Io, resources: *Resources) !*Dialog {
+    return Dialog.createWithOptions(allocator, io, resources, .password, "Choose the destination vault password. Use your login password for automatic unlock.", .{
         .title = "Import Saved Passwords",
         .role = "desktop-secrets-import",
         .accept = "Continue",

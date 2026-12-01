@@ -5,6 +5,7 @@ const decode = @import("desktop").decode;
 const icons = @import("desktop").icons;
 const keyboard = @import("desktop").keyboard;
 const mainloop = @import("desktop").mainloop;
+const Resources = @import("desktop").Resources;
 const assert = std.debug.assert;
 const fixture_util = @import("fixture-util.zig");
 const eq = fixture_util.assertEq;
@@ -68,10 +69,12 @@ pub fn main(init: std.process.Init) !void {
             .data = try std.fmt.allocPrint(a, "[Desktop Entry]\nType=Application\nExec=/proc/self/exe\nComment=unrelated description\n{s}", .{fixture.text}),
         });
     }
-    const svg = icons.load(init.gpa, "desktop-apps-fixture-icon", 96, 1, null).?;
+    var resources: Resources = .init(init.gpa, init.io);
+    defer resources.deinit();
+    const svg = icons.load(&resources, init.gpa, "desktop-apps-fixture-icon", 96, 1, null).?;
     defer decode.free(init.gpa, svg);
     assert(svg.width == 96 and svg.height == 96);
-    var launcher = apps.Launcher.init(init.gpa, init.io);
+    var launcher = apps.Launcher.init(init.gpa, init.io, &resources);
     defer launcher.deinit();
     launcher.bind();
     try launcher.load();
@@ -106,7 +109,7 @@ pub fn main(init: std.process.Init) !void {
     // last partial page. Exercise actual native input-method commits as well.
     for (0..30) |index| {
         const source = try std.fmt.allocPrint(a, "[Desktop Entry]\nType=Application\nName=Paged fixture {d:0>2}\nExec=true\n", .{index});
-        const info = (try apps.App.parse(init.gpa, source, "", null)).?;
+        const info = (try apps.App.parse(init.gpa, init.io, source, "", null)).?;
         try launcher.add(info);
         info.unref();
     }
@@ -145,7 +148,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Verify desktop Exec quoting/field expansion for terminal applications.
     const data = "[Desktop Entry]\nType=Application\nName=Terminal Fixture\nIcon=utilities-terminal\nTerminal=true\nExec=/proc/self/exe \"two words\" %c %i %% %F %u\n";
-    const terminal = (try apps.App.parse(init.gpa, data, "terminal-fixture.desktop", null)).?;
+    const terminal = (try apps.App.parse(init.gpa, init.io, data, "terminal-fixture.desktop", null)).?;
     defer terminal.unref();
     const argv = try terminal.launchArgs(a);
     const expected = [_][]const u8{ "ghostty", "-e", "/proc/self/exe", "two words", "Terminal Fixture", "--icon", "utilities-terminal", "%" };
@@ -165,13 +168,13 @@ pub fn main(init: std.process.Init) !void {
     assert(!launcher.visible_window);
     var state: ?apps.Launcher = null;
     defer if (state) |*instance| instance.deinit();
-    apps.activate(init.gpa, init.io, &state);
+    apps.activate(init.gpa, init.io, &resources, &state);
     const window = state.?.host.?.surface.?;
     assert(state.?.visible_window);
     try state.?.setSearch("stale");
-    apps.activate(init.gpa, init.io, &state);
+    apps.activate(init.gpa, init.io, &resources, &state);
     assert(!state.?.visible_window);
-    apps.activate(init.gpa, init.io, &state);
+    apps.activate(init.gpa, init.io, &resources, &state);
     assert(state.?.host.?.surface.? == window and state.?.visible_window);
     eq(state.?.searchText(), "");
     state.?.hide();

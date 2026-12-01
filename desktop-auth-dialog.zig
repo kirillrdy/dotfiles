@@ -6,6 +6,7 @@ pub const native = @import("desktop-askpass-view.zig");
 pub const password = @import("desktop-password-entry.zig");
 pub const Mode = native.Mode;
 pub const host = @import("desktop-window.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 const wire = host.wire;
 pub const Dialog = struct {
     allocator: std.mem.Allocator,
@@ -29,8 +30,8 @@ pub const Dialog = struct {
     choice_context: ?*anyopaque = null,
     choice_selected: ?*const fn (?*anyopaque, usize) void = null,
 
-    pub fn create(alloc: std.mem.Allocator, io: std.Io, mode: Mode, prompt_text: [:0]const u8) !*Dialog {
-        return createWithOptions(alloc, io, mode, prompt_text, .{});
+    pub fn create(alloc: std.mem.Allocator, io: std.Io, resources: *Resources, mode: Mode, prompt_text: [:0]const u8) !*Dialog {
+        return createWithOptions(alloc, io, resources, mode, prompt_text, .{});
     }
     pub const Options = struct {
         title: [:0]const u8 = "SSH Authentication",
@@ -44,7 +45,7 @@ pub const Dialog = struct {
         response_context: ?*anyopaque = null,
         responded: ?*const fn (?*anyopaque, bool) void = null,
     };
-    pub fn createWithOptions(alloc: std.mem.Allocator, io: std.Io, mode: Mode, prompt_text: [:0]const u8, options: Options) !*Dialog {
+    pub fn createWithOptions(alloc: std.mem.Allocator, io: std.Io, resources: *Resources, mode: Mode, prompt_text: [:0]const u8, options: Options) !*Dialog {
         if (options.choices.len > 3 or (options.choices.len != 0 and mode != .information)) return error.InvalidChoices;
         if (options.confirmation and mode != .password) return error.InvalidConfirmationMode;
         const self = try alloc.create(Dialog);
@@ -61,7 +62,7 @@ pub const Dialog = struct {
         view.title = options.title;
         view.accept_label = options.accept;
         try view.prepare(alloc, prompt, 1);
-        const window = try host.Window.create(alloc, io, options.title, options.role, view.width, view.height, &draw, self);
+        const window = try host.Window.create(alloc, io, resources, options.title, options.role, view.width, view.height, &draw, self);
         errdefer window.destroy();
         if (parent) |value| if (window.surface) |surface| {
             surface.options.parent = value;

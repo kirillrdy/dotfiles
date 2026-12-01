@@ -13,7 +13,9 @@ const Reply = struct {
     }
 };
 fn checkDialog(allocator: std.mem.Allocator, io: std.Io) !void {
-    var dialog = try polkit.Dialog.create(allocator, io, "org.dotfiles.test<&>", "Authentication is required: 東京", "test<&>");
+    var resources: @import("desktop").Resources = .init(allocator, io);
+    defer resources.deinit();
+    var dialog = try polkit.Dialog.create(allocator, io, &resources, "org.dotfiles.test<&>", "Authentication is required: 東京", "test<&>");
     defer dialog.destroy();
     var reply: Reply = .{};
     dialog.native.responded = &Reply.response;

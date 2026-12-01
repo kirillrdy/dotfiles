@@ -7,7 +7,9 @@ const mainloop = @import("desktop").mainloop;
 const assert = std.debug.assert;
 const pump = @import("fixture-util.zig").pump;
 fn checkEditing(init: std.process.Init) !void {
-    const dialog = try askpass.Dialog.create(init.gpa, init.io, .password, "Synthetic clipboard and editing checks");
+    var resources: @import("desktop").Resources = .init(init.gpa, init.io);
+    defer resources.deinit();
+    const dialog = try askpass.Dialog.create(init.gpa, init.io, &resources, .password, "Synthetic clipboard and editing checks");
     const entry = dialog.entry.?;
     entry.focus(true);
     const clipboard = entry.clipboard().?;
@@ -75,7 +77,9 @@ const Response = struct {
 };
 fn check(init: std.process.Init, root: []const u8, mode: askpass.Mode, accepted: bool, expected: []const u8, status: u8, trigger: Trigger) !void {
     const prompt = "Enter passphrase for <test-key> at 100%: 東京";
-    const dialog = try askpass.Dialog.create(init.gpa, init.io, mode, prompt);
+    var resources: @import("desktop").Resources = .init(init.gpa, init.io);
+    defer resources.deinit();
+    const dialog = try askpass.Dialog.create(init.gpa, init.io, &resources, mode, prompt);
     defer dialog.destroy();
     try std.testing.expectEqualStrings(prompt, dialog.prompt);
     if (dialog.entry) |entry| {

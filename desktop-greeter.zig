@@ -8,6 +8,7 @@ const wl = @import("wayland-client");
 const wire = @import("wayland-wire");
 const mainloop = @import("desktop-loop.zig");
 const view = @import("desktop-greeter-view.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 const login = @import("desktop-login-ui.zig");
 const login_client = @import("desktop-login-client.zig");
 const raster = @import("desktop-raster.zig");
@@ -424,12 +425,12 @@ fn onSignal(self: *LoginClient) bool {
 }
 
 /// `dm_fd` is the display manager control socket, or -1 when run standalone.
-pub fn run(a: std.mem.Allocator, io: std.Io, dm_fd: c_int) !void {
+pub fn run(a: std.mem.Allocator, io: std.Io, resources: *Resources, dm_fd: c_int) !void {
     if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
     const own_compositor = env.get("WAYLAND_DISPLAY") == null;
     var compositor: ?*@import("desktop-compositor.zig").Handle = null;
     if (own_compositor) {
-        compositor = try @import("desktop-compositor.zig").Handle.start(a, io, .greeter);
+        compositor = try @import("desktop-compositor.zig").Handle.start(a, io, resources, .greeter);
     }
     defer if (compositor) |handle| handle.stop();
 
@@ -455,7 +456,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, dm_fd: c_int) !void {
         };
     }
 
-    var greeter_view = try view.View.init(a, view_entries);
+    var greeter_view = try view.View.init(a, resources, view_entries);
     defer greeter_view.deinit();
 
     const connection = wire.Connection.connect(a, io) catch return error.NoWaylandDisplay;

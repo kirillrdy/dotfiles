@@ -28,16 +28,16 @@ pub const Database = struct {
     const Rule = struct { indent: u32, start: usize, range: usize, value: []const u8, mask: ?[]const u8 };
 
     /// Reads mime/ under $XDG_DATA_HOME and each of $XDG_DATA_DIRS, highest priority first.
-    pub fn load(gpa: std.mem.Allocator, io: std.Io) !*Database {
+    pub fn load(gpa: std.mem.Allocator, io: std.Io, dirs: *const paths.Dirs) !*Database {
         const self = try gpa.create(Database);
         self.* = .{ .arena = .init(gpa) };
         errdefer self.deinit();
         const a = self.arena.allocator();
         var directories: std.ArrayList([]const u8) = .empty;
-        try directories.append(a, try std.fmt.allocPrint(a, "{s}/mime", .{paths.dataHome()}));
+        try directories.append(a, try std.fmt.allocPrint(a, "{s}/mime", .{dirs.data}));
         const system = env.get("XDG_DATA_DIRS") orelse "";
-        var dirs = std.mem.splitScalar(u8, if (system.len > 0) system else "/usr/local/share/:/usr/share/", ':');
-        while (dirs.next()) |dir| if (dir.len > 0) try directories.append(a, try std.fmt.allocPrint(a, "{s}/mime", .{std.mem.trimEnd(u8, dir, "/")}));
+        var system_dirs = std.mem.splitScalar(u8, if (system.len > 0) system else "/usr/local/share/:/usr/share/", ':');
+        while (system_dirs.next()) |dir| if (dir.len > 0) try directories.append(a, try std.fmt.allocPrint(a, "{s}/mime", .{std.mem.trimEnd(u8, dir, "/")}));
         for (directories.items) |directory| {
             if (read(a, io, directory, "globs2")) |data| try self.addGlobs(a, data);
             if (read(a, io, directory, "aliases")) |data| try self.addAliases(a, data);
@@ -472,7 +472,9 @@ pub fn fnmatch(pattern: []const u8, name: []const u8, fold: bool) bool {
 }
 
 fn loadShared() ?*Database {
-    return Database.load(std.heap.page_allocator, env.io()) catch null;
+    var dirs: paths.Dirs = .load(std.heap.page_allocator, env.io());
+    defer dirs.deinit();
+    return Database.load(std.heap.page_allocator, env.io(), &dirs) catch null;
 }
 
 /// The process's database, loaded once on first use with the process's `std.Io`.

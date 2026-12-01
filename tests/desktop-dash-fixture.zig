@@ -5,7 +5,9 @@ const native = desktop.dash_view;
 
 pub fn main(init: std.process.Init) !void {
     const screenshots = init.minimal.environ.getPosix("DESKTOP_DASH_SCREENSHOTS");
-    var view: native.View = .{ .allocator = init.gpa };
+    var resources: desktop.Resources = .init(init.gpa, init.io);
+    defer resources.deinit();
+    var view: native.View = .{ .allocator = init.gpa, .resources = &resources };
     defer view.deinit();
     for ([_]struct { title: [:0]const u8, icon: [:0]const u8 }{
         .{ .title = "Terminal", .icon = "utilities-terminal" },
@@ -14,7 +16,7 @@ pub fn main(init: std.process.Init) !void {
     }, 0..) |fixture, i| {
         const source = try std.fmt.allocPrint(init.gpa, "[Desktop Entry]\nType=Application\nName={s}\nExec=true\nIcon={s}\n", .{ fixture.title, fixture.icon });
         defer init.gpa.free(source);
-        const app = (try @import("desktop").appinfo.App.parse(init.gpa, source, "", null)).?;
+        const app = (try @import("desktop").appinfo.App.parse(init.gpa, init.io, source, "", null)).?;
         defer app.unref();
         try view.add(fixture.title, app, if (i == 0) "terminal-id" else null, null);
     }

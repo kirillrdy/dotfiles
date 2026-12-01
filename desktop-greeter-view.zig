@@ -7,6 +7,7 @@ const decode = @import("desktop-decode.zig");
 const icons = @import("desktop-icons.zig");
 const DateTime = @import("desktop-datetime.zig").DateTime;
 const login = @import("desktop-login-ui.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 
 pub const Stage = enum { user_list, username, password };
 pub const Status = login.Status;
@@ -204,6 +205,7 @@ const CachedUser = struct {
 
 pub const View = struct {
     allocator: std.mem.Allocator,
+    resources: *Resources,
     renderer: text.Renderer = .{},
     users: []CachedUser = &.{},
     clock_text: [64:0]u8 = @splat(0),
@@ -215,15 +217,15 @@ pub const View = struct {
     custom_title_mask: ?text.Mask = null,
     scale: u32 = 0,
 
-    pub fn init(allocator: std.mem.Allocator, entries: []const UserEntry) !View {
-        var self: View = .{ .allocator = allocator };
+    pub fn init(allocator: std.mem.Allocator, resources: *Resources, entries: []const UserEntry) !View {
+        var self: View = .{ .allocator = allocator, .resources = resources };
         errdefer self.deinit();
         const cached = try allocator.alloc(CachedUser, entries.len);
         for (cached) |*slot| slot.* = .{};
         self.users = cached;
         for (entries, cached) |entry, *slot| {
             slot.display_name = try allocator.dupeSentinel(u8, entry.display_name, 0);
-            if (entry.avatar_path) |path| slot.avatar = decode.file(allocator, path, @intFromFloat(prompt_avatar_size * 4));
+            if (entry.avatar_path) |path| slot.avatar = decode.file(allocator, resources.io, path, @intFromFloat(prompt_avatar_size * 4));
         }
         _ = self.tick();
         try self.prepare(1);
@@ -299,7 +301,7 @@ pub const View = struct {
                 .origin = .top,
             }) catch null;
         }
-        self.power_icon = icons.load(self.allocator, "system-shutdown-symbolic", 16, scale, icons.white);
+        self.power_icon = icons.load(self.resources, self.allocator, "system-shutdown-symbolic", 16, scale, icons.white);
     }
 
     fn renderStaticLabels(self: *View, scale: u32) void {
@@ -547,7 +549,9 @@ pub const View = struct {
 
 test "greeter view renders every stage, status, scale, and power menu safely" {
     const allocator = std.testing.allocator;
-    var view = try View.init(allocator, &.{
+    var resources: Resources = .init(allocator, std.testing.io);
+    defer resources.deinit();
+    var view = try View.init(allocator, &resources, &.{
         .{ .username = "alice", .display_name = "Alice Example" },
         .{ .username = "bob", .display_name = "Bob Example" },
     });

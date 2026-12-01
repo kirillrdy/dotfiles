@@ -8,6 +8,7 @@ const Ucred = extern struct { pid: linux.pid_t, uid: linux.uid_t, gid: linux.gid
 const dbus = @import("dbus");
 const loop = @import("desktop-dbus-loop.zig");
 const Dialog = @import("desktop-polkit.zig").Dialog;
+const Resources = @import("desktop-resources.zig").Resources;
 const name = "org.freedesktop.PolicyKit1";
 const authority = name ++ ".Authority";
 const authority_path = "/org/freedesktop/PolicyKit1/Authority";
@@ -25,17 +26,17 @@ pub const Options = struct {
 };
 pub const Service = struct {
     state: *State,
-    pub fn init(a: std.mem.Allocator, io: std.Io) !Service {
-        return initWithOptions(a, io, .{});
+    pub fn init(a: std.mem.Allocator, io: std.Io, resources: *Resources) !Service {
+        return initWithOptions(a, io, resources, .{});
     }
-    pub fn initWithOptions(a: std.mem.Allocator, io: std.Io, options: Options) !Service {
+    pub fn initWithOptions(a: std.mem.Allocator, io: std.Io, resources: *Resources, options: Options) !Service {
         const source = loop.Source.open(a, io, .system) catch return error.PolicyKitUnavailable;
         errdefer source.destroy();
         var introspection = dbus.Introspection.parse(a, xml) catch unreachable;
         errdefer introspection.deinit();
         const self = try a.create(State);
         errdefer a.destroy(self);
-        self.* = .{ .allocator = a, .io = io, .options = options, .source = source, .introspection = introspection };
+        self.* = .{ .allocator = a, .io = io, .resources = resources, .options = options, .source = source, .introspection = introspection };
         errdefer if (self.owner) |owner| a.free(owner);
         try self.subject.find(source.connection);
         const connection = source.connection;
@@ -127,6 +128,7 @@ const Subject = struct {
 const State = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    resources: *Resources,
     options: Options,
     source: *loop.Source,
     introspection: dbus.Introspection,
@@ -260,7 +262,7 @@ const Auth = struct {
         return self;
     }
     fn start(self: *Auth) void {
-        self.dialog = Dialog.create(self.state.allocator, self.state.io, self.action, self.message, self.username) catch {
+        self.dialog = Dialog.create(self.state.allocator, self.state.io, self.state.resources, self.action, self.message, self.username) catch {
             self.complete(false, false, "Could not create authentication dialog");
             return;
         };

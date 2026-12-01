@@ -1,6 +1,7 @@
 //! PolicyKit prompts rendered with native pixels and a locked password buffer.
 const std = @import("std");
 const auth = @import("desktop-auth-dialog.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 
 pub const Dialog = struct {
     allocator: std.mem.Allocator,
@@ -11,8 +12,8 @@ pub const Dialog = struct {
     user: ?[:0]const u8,
     prompt: ?[:0]u8 = null,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, action: ?[:0]const u8, message: [:0]const u8, user: ?[:0]const u8) !Dialog {
-        const native = try auth.Dialog.createWithOptions(a, io, .password, message, .{
+    pub fn create(a: std.mem.Allocator, io: std.Io, resources: *Resources, action: ?[:0]const u8, message: [:0]const u8, user: ?[:0]const u8) !Dialog {
+        const native = try auth.Dialog.createWithOptions(a, io, resources, .password, message, .{
             .title = "Authentication Required",
             .role = "desktop-polkit",
             .accept = "Authenticate",

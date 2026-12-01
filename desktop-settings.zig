@@ -12,6 +12,7 @@ const network_view = @import("desktop-network-view.zig");
 const wire = native.host.wire;
 const input = @import("desktop-input.zig");
 const raster = @import("desktop-raster.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 fn z(a: std.mem.Allocator, value: []const u8) [:0]u8 {
     return a.dupeSentinel(u8, value, 0) catch @panic("out of memory");
 }
@@ -44,9 +45,9 @@ pub const Settings = struct {
     row_arena: std.heap.ArenaAllocator,
     dynamic_start: usize = 0,
     initial_page: bool = true,
-    pub fn create(a: std.mem.Allocator, io: std.Io, mode: Mode) *Settings {
+    pub fn create(a: std.mem.Allocator, io: std.Io, resources: *Resources, mode: Mode) *Settings {
         const self = a.create(Settings) catch @panic("out of memory");
-        const ui = native.Form.create(a, io, "Settings", self, &action, &fieldChanged) catch @panic("out of memory");
+        const ui = native.Form.create(a, io, resources, "Settings", self, &action, &fieldChanged) catch @panic("out of memory");
         self.* = .{ .allocator = a, .io = io, .row_arena = .init(a), .window = ui.window, .ui = ui, .audio_cancel = mainloop.Cancellable.create(io), .message = undefined, .manual = undefined, .password = undefined };
         self.manual = self.add(.entry, "Wi-Fi network name", "Enter the hidden network’s name", false);
         self.password = self.add(.entry, "Password", "Leave empty for a saved or open network", true);
@@ -422,7 +423,7 @@ pub const Settings = struct {
     fn forget(self: *Settings, key: [:0]const u8) void {
         const owned_key = z(self.allocator, key);
         defer self.allocator.free(owned_key);
-        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, .confirm, "Forget the selected connection and its saved credentials?", .{ .title = "Forget Connection", .role = "desktop-network-forget", .accept = "Forget", .cancel = "Cancel" }) catch return;
+        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.window.resources, .confirm, "Forget the selected connection and its saved credentials?", .{ .title = "Forget Connection", .role = "desktop-network-forget", .accept = "Forget", .cancel = "Cancel" }) catch return;
         defer dialog.destroy();
         dialog.window.parent = self.window;
         // Hold the controller across the nested dialog loop, even if its parent closes.
@@ -523,7 +524,7 @@ pub const Settings = struct {
         }
         const owned_path = z(self.allocator, path);
         defer self.allocator.free(owned_path);
-        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, .password, ap.title, .{ .title = "Authentication Required", .role = "desktop-network-auth", .accept = "Connect", .cancel = "Cancel" }) catch return;
+        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.window.resources, .password, ap.title, .{ .title = "Authentication Required", .role = "desktop-network-auth", .accept = "Connect", .cancel = "Cancel" }) catch return;
         defer dialog.destroy();
         dialog.window.parent = self.window;
         self.network_operations += 1;
@@ -544,6 +545,7 @@ pub const Settings = struct {
 pub const Service = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    resources: *Resources,
     windows: std.ArrayList(*Settings) = .empty,
     pub fn show(self: *Service, mode: Mode) !void {
         self.reap();
@@ -555,7 +557,7 @@ pub const Service = struct {
             }
         }
         try self.windows.ensureUnusedCapacity(self.allocator, 1);
-        const settings = Settings.create(self.allocator, self.io, mode);
+        const settings = Settings.create(self.allocator, self.io, self.resources, mode);
         self.windows.appendAssumeCapacity(settings);
     }
 

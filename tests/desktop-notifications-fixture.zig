@@ -8,9 +8,9 @@ fn quit(_: void) bool {
     return true;
 }
 pub fn main(init: std.process.Init) !void {
-    desktop.icons.init(init.gpa, init.io);
-    defer desktop.icons.deinit();
-    const service = try desktop.notifications.Service.create(init.gpa, init.io);
+    var resources: desktop.Resources = .init(init.gpa, init.io);
+    defer resources.deinit();
+    const service = try desktop.notifications.Service.create(init.gpa, init.io, &resources);
     defer service.destroy();
     const signal = mainloop.signal(init.io, mainloop.SIGTERM, {}, quit);
     defer _ = mainloop.remove(init.io, signal);

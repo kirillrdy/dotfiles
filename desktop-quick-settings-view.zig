@@ -5,6 +5,7 @@ const imaging = @import("desktop-image.zig");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
 const power = @import("desktop-power.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 
 pub const Target = enum {
     none,
@@ -134,20 +135,22 @@ const Icon = struct {
         if (self.pixels) |pixels| allocator.free(pixels);
         self.* = .{};
     }
-    fn prepare(self: *Icon, allocator: std.mem.Allocator, name: [:0]const u8, scale: u32) !void {
+    fn prepare(self: *Icon, resources: *Resources, allocator: std.mem.Allocator, name: [:0]const u8, scale: u32) !void {
         if (self.name != null and std.mem.eql(u8, self.name.?, name) and self.scale == scale) return;
         self.clear(allocator);
         errdefer self.clear(allocator);
         self.name = try allocator.dupeSentinel(u8, name, 0);
         self.scale = scale;
         if (name.len == 0) return;
-        const image = @import("desktop-icons.zig").load(allocator, name, 16, scale, @import("desktop-icons.zig").white) orelse return;
+        const image = @import("desktop-icons.zig").load(resources, allocator, name, 16, scale, @import("desktop-icons.zig").white) orelse return;
         defer decode.free(allocator, image);
         self.pixels = try imaging.alphaMask(allocator, image, &self.width, &self.height);
     }
 };
 
 pub const View = struct {
+    /// Icons for the rows.
+    resources: *Resources,
     model: Model = .{},
     submenu: Submenu = .none,
     width: u32 = 414,
@@ -333,7 +336,7 @@ pub const View = struct {
                 if (fill.width > 0) canvas.draw(&.{fill.shape(2)}, rgb(0x3584e4, alpha));
                 canvas.draw(&.{.{ .circle = .{ .center = .{ .x = track.x + fill.width, .y = track.y + 2 }, .radius = 8 } }}, rgb(0xe8e8e8, alpha));
                 if (entry.target == .brightness) {
-                    try self.icons[index].prepare(allocator, "display-brightness-symbolic", scale);
+                    try self.icons[index].prepare(self.resources, allocator, "display-brightness-symbolic", scale);
                     self.paintIcon(canvas, index, 31, entry.rect.y + 6, foreground);
                 }
             } else {
@@ -347,7 +350,7 @@ pub const View = struct {
                     };
                     paintButton(canvas, entry.rect, if (entry.row) 12 else entry.rect.height / 2, cap, rgb(color, if (plain) 0.7 else alpha));
                 }
-                try self.icons[index].prepare(allocator, entry.icon, scale);
+                try self.icons[index].prepare(self.resources, allocator, entry.icon, scale);
                 const icon_only = entry.title.len == 0;
                 const icon_x = entry.rect.x + (if (icon_only) (entry.rect.width - 16) / 2 else @as(f64, 15));
                 self.paintIcon(canvas, index, icon_x, entry.rect.y + (entry.rect.height - 16) / 2, foreground);
@@ -408,7 +411,9 @@ const rgb = raster.Color.rgb;
 const paintMask = text.paintMask;
 
 test "quick-settings layout keeps hit regions separate and omits unavailable devices" {
-    var view: View = .{};
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    var view: View = .{ .resources = &resources };
     defer view.deinit(std.testing.allocator);
     view.layout();
     try std.testing.expect(view.item(.volume) == null and view.item(.brightness) == null and view.item(.battery) == null);
@@ -451,7 +456,9 @@ test "quick-settings layout keeps hit regions separate and omits unavailable dev
 test "integration: quick-settings pixels support Unicode, menu states, scaling and clipped buffers" {
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    var view: View = .{};
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    var view: View = .{ .resources = &resources };
     defer view.deinit(allocator);
     view.model.volume = 63;
     view.model.brightness = 38;

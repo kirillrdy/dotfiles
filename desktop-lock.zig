@@ -7,6 +7,7 @@ const dbus = @import("dbus");
 const process = @import("desktop-process.zig");
 const auth = @import("desktop-lock-auth.zig");
 const view = @import("desktop-lock-view.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 const login = @import("desktop-login-ui.zig");
 const login_client = @import("desktop-login-client.zig");
 const SecretBuffer = login.SecretBuffer;
@@ -229,12 +230,12 @@ const State = struct {
 };
 
 /// `program` is this process's argv[0], which a daemonized locker keeps.
-pub fn run(a: std.mem.Allocator, io: std.Io, program: []const u8, args: []const []const u8) !void {
-    return runWithAuthenticator(a, io, program, args, auth.authenticate);
+pub fn run(a: std.mem.Allocator, io: std.Io, resources: *Resources, program: []const u8, args: []const []const u8) !void {
+    return runWithAuthenticator(a, io, resources, program, args, auth.authenticate);
 }
 
 /// Isolated protocol tests supply an authenticator without changing the module graph.
-pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, program: []const u8, args: []const []const u8, authenticator: *const fn ([*:0]const u8, [*:0]const u8) bool) !void {
+pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, resources: *Resources, program: []const u8, args: []const []const u8, authenticator: *const fn ([*:0]const u8, [*:0]const u8) bool) !void {
     var daemonize = false;
     var ready_fd: c_int = -1;
     var wallpaper: ?[]const u8 = null;
@@ -291,7 +292,7 @@ pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, program: []const u
     defer a.free(avatar_path);
     // GECOS starts with the full name, as GNOME's user widget shows it.
     const gecos = user.fullName();
-    var lock_view = try view.View.init(a, .{
+    var lock_view = try view.View.init(a, resources, .{
         .wallpaper = if (wallpaper_path) |path| path.ptr else null,
         .avatar = avatar_path.ptr,
         .name = if (gecos.len > 0 and std.unicode.utf8ValidateSlice(gecos)) gecos else username,

@@ -7,6 +7,7 @@ const helpers = @import("desktop-wayland-client.zig");
 const decode = @import("desktop-decode.zig");
 const icons = @import("desktop-icons.zig");
 const mainloop = @import("desktop-loop.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 pub const Image = @import("desktop-image.zig").Image;
 const formats = wl.wl_shm.Format;
 pub const Rect = struct { x: f64 = 0, y: f64 = 0, w: f64 = 1, h: f64 = 1 };
@@ -158,6 +159,8 @@ pub const Window = struct {
 pub const Client = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    /// Application entries and icons for window icons.
+    resources: *Resources,
     connection: *wire.Connection,
     registry: wl.wl_registry,
     shm: ?wl.wl_shm = null,
@@ -181,14 +184,14 @@ pub const Client = struct {
     context: ?*anyopaque,
     changed: *const fn (?*anyopaque) void,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, context: ?*anyopaque, changed: *const fn (?*anyopaque) void) !*Client {
+    pub fn create(a: std.mem.Allocator, io: std.Io, resources: *Resources, context: ?*anyopaque, changed: *const fn (?*anyopaque) void) !*Client {
         const connection = wire.Connection.connect(a, io) catch return error.NoWaylandDisplay;
         const self = a.create(Client) catch |err| {
             connection.deinit();
             return err;
         };
         const display: wl.wl_display = .{ .proxy = connection.display() };
-        self.* = .{ .allocator = a, .io = io, .connection = connection, .registry = display.get_registry(), .context = context, .changed = changed };
+        self.* = .{ .allocator = a, .io = io, .resources = resources, .connection = connection, .registry = display.get_registry(), .context = context, .changed = changed };
         errdefer self.destroy();
         self.registry.listen(Client, self, registryEvent);
         connection.roundtrip() catch return error.WaylandDisconnected;
@@ -350,9 +353,9 @@ fn appId(w: *Window, value: [:0]const u8) void {
     var filename: [1024]u8 = undefined;
     const path = std.fmt.bufPrintSentinel(&filename, "{s}.desktop", .{value}, 0) catch return;
     const appinfo = @import("desktop-appinfo.zig");
-    const info = appinfo.lookup(w.client.allocator, path) orelse appinfo.lookup(w.client.allocator, value);
+    const info = appinfo.lookup(w.client.allocator, w.client.resources, path) orelse appinfo.lookup(w.client.allocator, w.client.resources, value);
     defer if (info) |app| app.unref();
-    w.icon = icons.loadApp(w.client.allocator, if (info) |app| app.icon else null, 128, null, "application-x-executable");
+    w.icon = icons.loadApp(w.client.resources, w.client.allocator, if (info) |app| app.icon else null, 128, null, "application-x-executable");
 }
 fn workspace(self: *Client, index: u32, name: [:0]const u8, active: u32) void {
     if (index >= self.workspaces.len) return;
@@ -539,7 +542,9 @@ test "overview snapshots track focus stacking changes without changing picker or
         }
     };
     var state: State = .{};
-    var client: Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .connection = undefined, .registry = undefined, .context = &state, .changed = &State.change };
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    var client: Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .resources = &resources, .connection = undefined, .registry = undefined, .context = &state, .changed = &State.change };
     var older: Window = .{ .client = &client, .handle = undefined, .id = @constCast("older") };
     var newer: Window = .{ .client = &client, .handle = undefined, .id = @constCast("newer") };
     defer client.windows.deinit(std.testing.allocator);
@@ -571,7 +576,9 @@ test "thumbnail workers publish owned pixels and discard captures detached on hi
         }
     };
     var state: State = .{};
-    var client: Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .connection = undefined, .registry = undefined, .context = &state, .changed = &State.change };
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    var client: Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .resources = &resources, .connection = undefined, .registry = undefined, .context = &state, .changed = &State.change };
     var window: Window = .{ .client = &client, .handle = undefined };
     defer {
         window.stop();

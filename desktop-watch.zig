@@ -127,7 +127,6 @@ pub const Watcher = struct {
     }
 };
 
-
 test "directory changes, deletion and late creation are reported" {
     const a = std.testing.allocator;
     const paths = @import("desktop-paths.zig");
@@ -149,7 +148,9 @@ test "directory changes, deletion and late creation are reported" {
     var count: Count = .{};
     const watcher = try Watcher.create(a, std.testing.io, &Count.changed, &count);
     defer watcher.destroy();
-    const base = try std.fmt.allocPrintSentinel(a, "{s}/desktop-watch-test-{d}", .{ paths.runtimeDir(), linux.getpid() }, 0);
+    var dirs: paths.Dirs = .load(a, std.testing.io);
+    defer dirs.deinit();
+    const base = try std.fmt.allocPrintSentinel(a, "{s}/desktop-watch-test-{d}", .{ dirs.runtime, linux.getpid() }, 0);
     defer a.free(base);
     const missing = try std.fmt.allocPrintSentinel(a, "{s}/later", .{base}, 0);
     defer a.free(missing);

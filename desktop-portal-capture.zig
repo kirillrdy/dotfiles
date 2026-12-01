@@ -6,6 +6,7 @@ const raster = @import("desktop-raster.zig");
 const std = @import("std");
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 const sc = @import("desktop-screenshot.zig");
 pub const Image = @import("desktop-image.zig").Image;
 const portal_options = @import("desktop-portal-options.zig");
@@ -111,7 +112,7 @@ pub const Picker = struct {
     callback: *const fn (?*anyopaque, ?Picked, bool) void,
     data: ?*anyopaque,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, app: [:0]const u8, parent: [:0]const u8, title: [:0]const u8, interactive: bool, callback: *const fn (?*anyopaque, ?Picked, bool) void, data: ?*anyopaque) !*Picker {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, app: [:0]const u8, parent: [:0]const u8, title: [:0]const u8, interactive: bool, callback: *const fn (?*anyopaque, ?Picked, bool) void, data: ?*anyopaque) !*Picker {
         // Check capture support before displaying a consent window. This probe
         // is synchronous; the form's native connection tracks live outputs.
         var probe: sc.WaylandClient = undefined;
@@ -122,7 +123,7 @@ pub const Picker = struct {
         errdefer allocator.destroy(self);
         const owned_parent = try allocator.dupeSentinel(u8, parent, 0);
         errdefer allocator.free(owned_parent);
-        const ui = try form.Form.create(allocator, io, title, self, &action, &changed);
+        const ui = try form.Form.create(allocator, io, resources, title, self, &action, &changed);
         errdefer ui.deinit();
         _ = try ui.add(.label, app, "", false);
         const output = try ui.add(.choice, "Screen", "", false);
@@ -197,6 +198,7 @@ pub const Picker = struct {
 pub const Operation = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    resources: *Resources,
     picker: ?*Picker = null,
     capture: ?*Capture = null,
     overlay_client: ?*native.Client = null,
@@ -219,13 +221,13 @@ pub const Operation = struct {
     callback: Completion,
     data: ?*anyopaque,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, app: [:0]const u8, parent: [:0]const u8, method: []const u8, options: portal_options.Dict, callback: Completion, data: ?*anyopaque) !*Operation {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, app: [:0]const u8, parent: [:0]const u8, method: []const u8, options: portal_options.Dict, callback: Completion, data: ?*anyopaque) !*Operation {
         const interactive = try Options.boolean(options, "interactive", false);
         _ = try Options.boolean(options, "modal", true);
         const self = try allocator.create(Operation);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .io = io, .point = std.mem.eql(u8, method, "PickColor"), .callback = callback, .data = data };
-        self.picker = try Picker.create(allocator, io, app, parent, if (self.point) "Pick a color" else "Share a screenshot", interactive and !self.point, &picked, self);
+        self.* = .{ .allocator = allocator, .io = io, .resources = resources, .point = std.mem.eql(u8, method, "PickColor"), .callback = callback, .data = data };
+        self.picker = try Picker.create(allocator, io, resources, app, parent, if (self.point) "Pick a color" else "Share a screenshot", interactive and !self.point, &picked, self);
         return self;
     }
     pub fn destroy(self: *Operation) void {
@@ -412,7 +414,7 @@ pub const Operation = struct {
             }) catch return self.finish(2, null);
             defer allocator.free(encoded);
             const files = @import("desktop-paths.zig");
-            const prefix = std.fmt.allocPrint(allocator, "{s}/desktop-screenshot-", .{files.runtimeDir()}) catch return self.finish(2, null);
+            const prefix = std.fmt.allocPrint(allocator, "{s}/desktop-screenshot-", .{self.resources.dirs().runtime}) catch return self.finish(2, null);
             defer allocator.free(prefix);
             const created = files.createTemporary(allocator, self.io, prefix) catch return self.finish(2, null);
             const filename = created.path;
@@ -475,9 +477,12 @@ test "portal selection clips reverse drags and ignores input queued after cancel
     const Callback = struct {
         fn complete(_: ?*anyopaque, _: u32, _: portal_options.Dict) void {}
     };
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
     var operation: Operation = .{
         .allocator = std.testing.allocator,
         .io = std.testing.io,
+        .resources = &resources,
         .point = false,
         .callback = &Callback.complete,
         .data = null,

@@ -5,6 +5,7 @@ const icons = @import("desktop-icons.zig");
 const App = @import("desktop-appinfo.zig").App;
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 pub const Rect = raster.Rect;
 pub const Buffer = raster.Buffer;
 const color = raster.hex;
@@ -56,14 +57,14 @@ pub const Item = struct {
         if (self.fallback) |image| decode.free(a, image);
         if (self.pixels) |image| decode.free(a, image);
     }
-    fn prepare(self: *Item, a: std.mem.Allocator, scale: u32, size: u32) void {
+    fn prepare(self: *Item, resources: *Resources, a: std.mem.Allocator, scale: u32, size: u32) void {
         if (self.scale == scale and self.size == size) return;
         if (self.pixels) |image| decode.free(a, image);
         self.pixels = null;
         if (self.show_apps) {
-            self.pixels = @import("desktop-icons.zig").load(a, "view-app-grid-symbolic", size, scale, @import("desktop-icons.zig").foreground);
+            self.pixels = icons.load(resources, a, "view-app-grid-symbolic", size, scale, @import("desktop-icons.zig").foreground);
         } else {
-            self.pixels = icons.loadApp(a, self.icon, size * scale, self.fallback, "application-x-executable");
+            self.pixels = icons.loadApp(resources, a, self.icon, size * scale, self.fallback, "application-x-executable");
         }
         self.scale = scale;
         self.size = size;
@@ -72,6 +73,7 @@ pub const Item = struct {
 
 pub const View = struct {
     allocator: std.mem.Allocator,
+    resources: *Resources,
     items: std.ArrayList(Item) = .empty,
     layout: Layout = Layout.init(1728, 1080, 1),
     hover: ?usize = null,
@@ -149,7 +151,7 @@ pub const View = struct {
         const canvas: raster.Canvas = .{ .target = target, .scale = factor };
         rounded(canvas, .{ .x = 0, .y = 0, .width = @floatFromInt(self.layout.width), .height = @floatFromInt(self.layout.height - 12) }, 28, 0x38383b);
         for (self.items.items, 0..) |*item, i| {
-            item.prepare(self.allocator, scale, self.layout.icon_size);
+            item.prepare(self.resources, self.allocator, scale, self.layout.icon_size);
             const rect = self.layout.item(i);
             const hover = self.hover == i;
             const pressed = self.pressed == i;

@@ -6,6 +6,7 @@ const native = @import("desktop-surface.zig");
 const capture = @import("desktop-capture.zig");
 const raster = @import("desktop-raster.zig");
 const fonts = @import("desktop-text.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 pub const Item = struct {
     id: [256:0]u8 = @splat(0),
     app_id: [256:0]u8 = @splat(0),
@@ -39,9 +40,9 @@ var preview_width: i32 = 0;
 var preview_height: i32 = 0;
 
 // GLib's idle queue is thread safe; presentation stays on the main thread.
-pub fn publish(a: std.mem.Allocator, io: std.Io, snapshot: Snapshot) void {
+pub fn publish(a: std.mem.Allocator, io: std.Io, resources: *Resources, snapshot: Snapshot) void {
     const pending = a.create(Update) catch return;
-    pending.* = .{ .allocator = a, .io = io, .snapshot = snapshot };
+    pending.* = .{ .allocator = a, .io = io, .resources = resources, .snapshot = snapshot };
     _ = mainloop.idle(io, pending, update);
 }
 pub fn deinit(a: std.mem.Allocator) void {
@@ -80,16 +81,18 @@ fn outputRemoved(_: ?*anyopaque, output: *native.Output) void {
     preview_window = null;
     monitor = null;
 }
-fn outputChanged(_: ?*anyopaque, output: *native.Output) void {
-    if (monitor == output and latest.visible) present(output.client.allocator, output.client.io, &latest) catch |err| std.log.warn("switcher layout: {s}", .{@errorName(err)});
+/// The connection's context is the resources it was created with.
+fn outputChanged(context: ?*anyopaque, output: *native.Output) void {
+    const resources: *Resources = @ptrCast(@alignCast(context));
+    if (monitor == output and latest.visible) present(output.client.allocator, output.client.io, resources, &latest) catch |err| std.log.warn("switcher layout: {s}", .{@errorName(err)});
 }
-const Update = struct { allocator: std.mem.Allocator, io: std.Io, snapshot: Snapshot };
+const Update = struct { allocator: std.mem.Allocator, io: std.Io, resources: *Resources, snapshot: Snapshot };
 fn update(pending: *Update) bool {
     defer pending.allocator.destroy(pending);
-    present(pending.allocator, pending.io, &pending.snapshot) catch |err| std.log.warn("switcher: {s}", .{@errorName(err)});
+    present(pending.allocator, pending.io, pending.resources, &pending.snapshot) catch |err| std.log.warn("switcher: {s}", .{@errorName(err)});
     return false;
 }
-fn present(allocator: std.mem.Allocator, io: std.Io, snapshot: *const Snapshot) !void {
+fn present(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, snapshot: *const Snapshot) !void {
     const a = if (connection) |existing| existing.allocator else allocator;
     if (!snapshot.visible or snapshot.len == 0) {
         stopPreviews(a);
@@ -98,7 +101,7 @@ fn present(allocator: std.mem.Allocator, io: std.Io, snapshot: *const Snapshot) 
         return;
     }
     if (connection == null) {
-        const value = try native.Client.create(a, io, .{ .added = &outputAdded, .removed = &outputRemoved, .changed = &outputChanged }, null);
+        const value = try native.Client.create(a, io, .{ .added = &outputAdded, .removed = &outputRemoved, .changed = &outputChanged }, resources);
         errdefer value.destroy();
         try value.start();
         connection = value;
@@ -135,7 +138,7 @@ fn present(allocator: std.mem.Allocator, io: std.Io, snapshot: *const Snapshot) 
         }
     };
     icon_size = next_size;
-    if (!same_items) loadAssets(a, &apps, target.scale);
+    if (!same_items) loadAssets(a, resources, &apps, target.scale);
     const old_selected = selected(&latest);
     const new_selected = selected(snapshot);
     const changed_app = moved or old_selected == null or new_selected == null or !sameApp(old_selected.?, new_selected.?);
@@ -149,24 +152,24 @@ fn present(allocator: std.mem.Allocator, io: std.Io, snapshot: *const Snapshot) 
     try window.?.show();
     if (changed_app or leaving_windows) {
         stopPreviews(a);
-        if (changed_app) delay = mainloop.timeout(connection.?.io, 500, {}, reveal);
+        if (changed_app) delay = mainloop.timeout(connection.?.io, 500, resources, reveal);
     }
     if (snapshot.window_selection) showing_previews = true;
-    if (showing_previews) try showPreviews();
+    if (showing_previews) try showPreviews(resources);
 }
-fn loadAssets(a: std.mem.Allocator, snapshot: *const Snapshot, scale: u32) void {
+fn loadAssets(a: std.mem.Allocator, resources: *Resources, snapshot: *const Snapshot, scale: u32) void {
     clearAssets(a);
     for (snapshot.items[0..snapshot.len], 0..) |*item, i| {
         const id = std.fmt.allocPrintSentinel(a, "{s}.desktop", .{std.mem.sliceTo(&item.app_id, 0)}, 0) catch @panic("switcher desktop id");
         defer a.free(id);
-        const info = @import("desktop-appinfo.zig").lookup(a, id);
+        const info = @import("desktop-appinfo.zig").lookup(a, resources, id);
         defer if (info) |value| value.unref();
         const name: [*:0]const u8 = if (info) |value| value.display_name.ptr else &item.title;
         labels[i] = a.dupeSentinel(u8, std.mem.span(name), 0) catch @panic("switcher label");
         label_masks[i] = makeLabel(a, labels[i].?, icon_size + 19, scale) catch null;
         const icon = if (info) |value| value.icon else null;
         const size = @as(u32, @intCast(icon_size)) * scale;
-        icons[i] = @import("desktop-icons.zig").loadApp(a, icon, size, null, "application-x-executable");
+        icons[i] = @import("desktop-icons.zig").loadApp(resources, a, icon, size, null, "application-x-executable");
     }
     asset_scale = scale;
 }
@@ -248,15 +251,15 @@ fn stopPreviews(a: std.mem.Allocator) void {
     if (preview_window) |value| value.hide();
     if (client) |value| value.visible(false);
 }
-fn reveal(_: void) bool {
+fn reveal(resources: *Resources) bool {
     delay = 0;
     if (latest.visible) {
         showing_previews = true;
-        showPreviews() catch |err| std.log.warn("switcher previews: {s}", .{@errorName(err)});
+        showPreviews(resources) catch |err| std.log.warn("switcher previews: {s}", .{@errorName(err)});
     }
     return false;
 }
-fn showPreviews() !void {
+fn showPreviews(resources: *Resources) !void {
     const a = if (connection) |value| value.allocator else return;
     const items = previewItems(&latest);
     if (items.len == 0 or (items.len == 1 and !latest.window_selection)) {
@@ -285,7 +288,7 @@ fn showPreviews() !void {
     if (preview_window == null) preview_window = try native.Surface.createPixels(output, .{ .namespace = "desktop-switcher-windows", .layer = 3, .anchors = native.top | native.left, .width = @intCast(panel_width), .height = @intCast(panel_height) }, &drawPreviews, null);
     preview_window.?.setLayout(@intCast(panel_width), @intCast(panel_height), @max(0, @min(panel_y, screen_height - panel_height)), @max(0, @min(x, screen_width - panel_width)));
     try preview_window.?.show();
-    if (client == null) client = capture.Client.create(a, connection.?.io, null, &captureChanged) catch null;
+    if (client == null) client = capture.Client.create(a, connection.?.io, resources, null, &captureChanged) catch null;
     if (client) |value| {
         value.refresh();
         value.visible(true);
@@ -377,6 +380,8 @@ test "application grouping counts windows without merging missing app IDs" {
 test "integration: native switcher preserves its role and icons across selection changes" {
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const probe = @import("tests/desktop-surface-capture.zig");
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
     defer deinit(std.testing.allocator);
     var snapshot: Snapshot = .{ .len = 3, .visible = true };
     @memcpy(snapshot.items[0].title[0..5], "First");
@@ -384,7 +389,7 @@ test "integration: native switcher preserves its role and icons across selection
     @memcpy(snapshot.items[1].app_id[0..7], "Browser");
     @memcpy(snapshot.items[2].app_id[0..7], "Browser");
     snapshot.items[0].selected = true;
-    try present(std.testing.allocator, std.testing.io, &snapshot);
+    try present(std.testing.allocator, std.testing.io, &resources, &snapshot);
     probe.pump();
     const original_window = window.?;
     const original_role = original_window.role;
@@ -398,7 +403,7 @@ test "integration: native switcher preserves its role and icons across selection
     try std.testing.expectEqual(@as(u32, 153), original_window.height);
     snapshot.items[0].selected = false;
     snapshot.items[1].selected = true;
-    try present(std.testing.allocator, std.testing.io, &snapshot);
+    try present(std.testing.allocator, std.testing.io, &resources, &snapshot);
     probe.pump();
     try std.testing.expectEqual(original_window, window.?);
     try std.testing.expectEqual(original_role, window.?.role);
@@ -415,14 +420,14 @@ test "integration: native switcher preserves its role and icons across selection
     try std.testing.expectEqual(@as(u32, 0x2e2e33), frame.pixel(x + 145, y + 10));
 
     snapshot.window_selection = true;
-    try present(std.testing.allocator, std.testing.io, &snapshot);
+    try present(std.testing.allocator, std.testing.io, &resources, &snapshot);
     probe.pump();
     try std.testing.expect(showing_previews and preview_window.?.configured);
     try std.testing.expectEqual(@as(usize, 2), previews.len);
     const preview_role = preview_window.?.role;
     snapshot.items[1].selected = false;
     snapshot.items[2].selected = true;
-    try present(std.testing.allocator, std.testing.io, &snapshot);
+    try present(std.testing.allocator, std.testing.io, &resources, &snapshot);
     probe.pump();
     try std.testing.expectEqual(preview_role, preview_window.?.role);
     try std.testing.expect(!previews.items[0].selected and previews.items[1].selected);
@@ -444,10 +449,10 @@ test "integration: native switcher preserves its role and icons across selection
     probe.pump();
     try std.testing.expectEqual(@as(u32, 1), asset_scale);
     const restored_icon = if (icons[0]) |icon| icon.pixels.ptr else null;
-    try present(std.testing.allocator, std.testing.io, &.{});
+    try present(std.testing.allocator, std.testing.io, &resources, &.{});
     try std.testing.expect(window.?.role == null and preview_window.?.role == null);
     try std.testing.expectEqual(@as(u32, 0), ticker);
-    try present(std.testing.allocator, std.testing.io, &snapshot);
+    try present(std.testing.allocator, std.testing.io, &resources, &snapshot);
     probe.pump();
     try std.testing.expectEqual(original_window, window.?);
     try std.testing.expectEqual(restored_icon, if (icons[0]) |icon| icon.pixels.ptr else null);
@@ -482,7 +487,9 @@ test "window preview rendering fits the captured image without stretching" {
     defer image.deinit(std.testing.allocator);
     var source: capture.Window = .{ .client = undefined, .handle = undefined, .id = @constCast("test-window"), .image = image };
     var sources = [_]*capture.Window{&source};
-    var fake: capture.Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .connection = undefined, .registry = undefined, .context = null, .changed = &captureChanged };
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    var fake: capture.Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .resources = &resources, .connection = undefined, .registry = undefined, .context = null, .changed = &captureChanged };
     fake.windows.items = &sources;
     fake.windows.capacity = 1;
     client = &fake;

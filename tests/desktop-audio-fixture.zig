@@ -4,6 +4,7 @@ const mainloop = @import("desktop").mainloop;
 const audio = @import("desktop").audio;
 const quick = @import("desktop").quick;
 const settings = @import("desktop").settings;
+const Resources = @import("desktop").Resources;
 const assert = std.debug.assert;
 var stopping = false;
 var watch = false;
@@ -57,9 +58,9 @@ fn click(sound: *settings.Sound, row: usize, control: @import("desktop").setting
     sound.pointerButton(true, rect.x + rect.width / 2, rect.y + rect.height / 2);
     sound.pointerButton(false, rect.x + rect.width / 2, rect.y + rect.height / 2);
 }
-fn ui(service: *audio.Service, io: std.Io) !void {
-    const controls = quick.Controls.create(service.allocator, io, "true", "true");
-    var dialogs: settings.Service = .{ .allocator = service.allocator, .io = io };
+fn ui(service: *audio.Service, io: std.Io, resources: *Resources) !void {
+    const controls = quick.Controls.create(service.allocator, io, resources, "true", "true");
+    var dialogs: settings.Service = .{ .allocator = service.allocator, .io = io, .resources = resources };
     defer {
         controls.deinit();
         dialogs.deinit();
@@ -180,6 +181,8 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(arena.allocator());
     if (args.len < 2) return error.ExpectedCommand;
     watch = std.mem.eql(u8, args[1], "watch");
+    var resources: Resources = .init(init.gpa, init.io);
+    defer resources.deinit();
     const service = try audio.Service.create(init.gpa, init.io, &changed, null);
     defer {
         service.destroy();
@@ -195,7 +198,7 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, args[1], "dispose")) return;
     try ready(init.io, service);
     if (std.mem.startsWith(u8, args[1], "preview")) {
-        const shell = settings.Settings.create(init.gpa, init.io, .sound);
+        const shell = settings.Settings.create(init.gpa, init.io, &resources, .sound);
         const sound = shell.sound.?;
         defer {
             shell.ui.close();
@@ -225,7 +228,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     if (std.mem.eql(u8, args[1], "list")) return dump(service);
-    if (std.mem.eql(u8, args[1], "ui")) return ui(service, init.io);
+    if (std.mem.eql(u8, args[1], "ui")) return ui(service, init.io, &resources);
     if (std.mem.eql(u8, args[1], "burst")) {
         _ = try apply(init.io, service, .output, .{ .volume = 100 });
         for (0..12) |_| _ = try apply(init.io, service, .output, .{ .step = -5 });

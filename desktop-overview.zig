@@ -14,6 +14,7 @@ const picker = @import("desktop-overview-layout.zig");
 const animation = @import("desktop-overview-animation.zig");
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 const Rect = capture.Rect;
 const Part = enum { search, grid, stage, strip, dash, tooltip };
 const Pointer = struct { x: f64, y: f64, button: u32 = 1 };
@@ -29,6 +30,7 @@ const WindowPaint = struct {
 };
 const Overview = struct {
     allocator: std.mem.Allocator,
+    resources: *Resources,
     launcher: apps.Launcher,
     client: ?*capture.Client = null,
     native: *wire.Client,
@@ -80,12 +82,12 @@ const Overview = struct {
     workspace_rect: Rect = .{},
     monitor: raster.IntRect = .{ .x = 0, .y = 0, .width = 1728, .height = 1080 },
 
-    fn create(a: std.mem.Allocator, io: std.Io, path: [*:0]const u8) *Overview {
+    fn create(a: std.mem.Allocator, io: std.Io, resources: *Resources, path: [*:0]const u8) *Overview {
         const self = a.create(Overview) catch @panic("out of memory");
         const native = wire.Client.createInteractive(a, io, .{ .added = &outputAdded, .removed = &outputRemoved }, self) catch @panic("native overview connection");
         if (native.outputs.items.len == 0) @panic("overview needs an output");
-        const wallpaper = decode.file(a, path, null);
-        self.* = .{ .allocator = a, .dash_view = .{ .allocator = a }, .launcher = apps.Launcher.init(a, io), .native = native, .surface = null, .wallpaper = wallpaper };
+        const wallpaper = decode.file(a, io, path, null);
+        self.* = .{ .allocator = a, .resources = resources, .dash_view = .{ .allocator = a, .resources = resources }, .launcher = apps.Launcher.init(a, io, resources), .native = native, .surface = null, .wallpaper = wallpaper };
         self.gpu_previews = native.enablePreviews();
         self.surface = self.createSurface(native.outputs.items[0]) catch @panic("native overview surface");
         if (self.gpu_previews) self.background = self.createBackground(native.outputs.items[0]) catch @panic("overview background");
@@ -99,7 +101,7 @@ const Overview = struct {
         self.launcher.activate_running_fn = &activateRunning;
         self.launcher.search_context = self;
         self.launcher.overview_search = true;
-        self.client = capture.Client.create(self.allocator, io, self, &changed) catch null;
+        self.client = capture.Client.create(self.allocator, io, resources, self, &changed) catch null;
         native.start() catch @panic("native overview input");
         return self;
     }
@@ -180,7 +182,7 @@ const Overview = struct {
             return;
         }
         if (self.timer == 0) self.timer = mainloop.timeout(self.native.io, 33, self, tick);
-        if (self.client == null) self.client = capture.Client.create(self.allocator, self.native.io, self, &changed) catch null;
+        if (self.client == null) self.client = capture.Client.create(self.allocator, self.native.io, self.resources, self, &changed) catch null;
         const output = self.surface.?.output;
         self.monitor = .{ .x = output.x, .y = output.y, .width = output.width(), .height = output.height() };
         self.apps_mode = false;
@@ -1221,8 +1223,8 @@ fn pixelRect(rect: Rect) raster.Rect {
 }
 
 pub const State = struct { overview: ?*Overview = null, wallpaper: [*:0]const u8 };
-pub fn activate(a: std.mem.Allocator, io: std.Io, state: *State) void {
-    if (state.overview == null) state.overview = Overview.create(a, io, state.wallpaper);
+pub fn activate(a: std.mem.Allocator, io: std.Io, resources: *Resources, state: *State) void {
+    if (state.overview == null) state.overview = Overview.create(a, io, resources, state.wallpaper);
     const self = state.overview.?;
     if (self.launcher.visible_window and self.transition.shown) self.launcher.hide() else self.present();
 }
@@ -1231,7 +1233,7 @@ pub fn deinit(state: *State) void {
     state.overview = null;
 }
 
-pub fn activateCorner(a: std.mem.Allocator, io: std.Io, state: *State) void {
+pub fn activateCorner(a: std.mem.Allocator, io: std.Io, resources: *Resources, state: *State) void {
     if (state.overview) |self| {
         const now = std.Io.Clock.awake.now(self.native.io).toMicroseconds();
         // overview.js shouldToggleByCornerOrButton(): don't interrupt an
@@ -1239,5 +1241,5 @@ pub fn activateCorner(a: std.mem.Allocator, io: std.Io, state: *State) void {
         if (self.transition.active(now) or self.dragging or self.drag != null) return;
         if (self.activation_time != 0 and now - self.activation_time <= 500_000) return;
     }
-    activate(a, io, state);
+    activate(a, io, resources, state);
 }

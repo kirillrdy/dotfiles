@@ -35,6 +35,8 @@ pub fn main(init: std.process.Init) !void {
     fixture_allocator = init.gpa;
     const args = try init.minimal.args.toSlice(init.gpa);
     defer init.gpa.free(args);
+    var resources: @import("desktop").Resources = .init(init.gpa, init.io);
+    defer resources.deinit();
     const client = try network.Client.create(init.gpa, init.io, &changed, null);
     defer {
         client.destroy();
@@ -59,7 +61,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     if (std.mem.eql(u8, args[1], "ui-parity")) {
-        const window = settings.Settings.create(init.gpa, init.io, .network);
+        const window = settings.Settings.create(init.gpa, init.io, &resources, .network);
         settle();
         try std.testing.expect(window.rows.items.len > 0);
         for (window.ui.items.items) |item| try std.testing.expect(item.kind != .choice);
@@ -137,7 +139,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     if (std.mem.startsWith(u8, args[1], "preview")) {
-        const window = settings.Settings.create(init.gpa, init.io, .network);
+        const window = settings.Settings.create(init.gpa, init.io, &resources, .network);
         if (std.mem.eql(u8, args[1], "preview-network")) window.showPage(.network);
         if (std.mem.eql(u8, args[1], "preview-search")) {
             window.ui.activate(window.view.search);
@@ -159,7 +161,7 @@ pub fn main(init: std.process.Init) !void {
         const Noop = struct {
             fn paint(_: ?*anyopaque, _: @import("desktop").window.wire.Pixels) void {}
         };
-        const parent = try @import("desktop").window.Window.create(init.gpa, init.io, "Fixture parent", "fixture-parent", 620, 700, &Noop.paint, null);
+        const parent = try @import("desktop").window.Window.create(init.gpa, init.io, &resources, "Fixture parent", "fixture-parent", 620, 700, &Noop.paint, null);
         defer parent.destroy();
         const is_new = std.mem.eql(u8, args[1], "new");
         const ui = editor.Editor.create(parent, init.io, if (is_new) null else state.profiles.items[0]);
@@ -204,8 +206,8 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     if (std.mem.eql(u8, args[1], "ui")) {
-        const controls = quick.Controls.create(init.gpa, init.io, "true", "true");
-        const ui = settings.Settings.create(init.gpa, init.io, .network);
+        const controls = quick.Controls.create(init.gpa, init.io, &resources, "true", "true");
+        const ui = settings.Settings.create(init.gpa, init.io, &resources, .network);
         try std.testing.expect(ui.network_client.?.service == client.service);
         try std.testing.expect(controls.devices.network_client.?.service == client.service);
         settle();

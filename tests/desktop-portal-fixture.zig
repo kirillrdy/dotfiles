@@ -32,8 +32,8 @@ pub fn main(init: std.process.Init) !void {
     var allocator: std.heap.DebugAllocator(.{}) = .init;
     defer if (allocator.deinit() == .leak) @panic("portal allocation leak");
     // The portal shares this connection, so tests reach the fixture at the portal's unique name.
-    desktop.icons.init(allocator.allocator(), init.io);
-    defer desktop.icons.deinit();
+    var resources: desktop.Resources = .init(allocator.allocator(), init.io);
+    defer resources.deinit();
     defer desktop.window.deinit();
     const source = try loop.acquire(allocator.allocator(), init.io, .session);
     bus = source;
@@ -45,5 +45,5 @@ pub fn main(init: std.process.Init) !void {
         if (registration != 0) source.connection.unregister(registration);
     }
     defer if (background) |client| client.destroy();
-    try desktop.portal.runWithAllocator(allocator.allocator(), init.io);
+    try desktop.portal.runWithAllocator(allocator.allocator(), init.io, &resources);
 }

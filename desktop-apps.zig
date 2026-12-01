@@ -10,6 +10,7 @@ const view = @import("desktop-apps-view.zig");
 pub const appinfo = @import("desktop-appinfo.zig");
 pub const App = appinfo.App;
 const unicode = @import("desktop-unicode.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 // Normalize before matching so composed/decomposed names and Unicode casing agree.
 pub fn fold(a: std.mem.Allocator, text: []const u8) ![:0]u8 {
     const lower = try unicode.casefold(a, text);
@@ -31,6 +32,7 @@ pub const Entry = struct {
 pub const Launcher = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    resources: *Resources,
     host: ?*Host = null,
     visible_window: bool = false,
     owner: ?*anyopaque = null,
@@ -65,8 +67,8 @@ pub const Launcher = struct {
     wheel: f64 = 0,
     wheel_time: u32 = 0,
 
-    pub fn init(allocator: std.mem.Allocator, io: std.Io) Launcher {
-        return .{ .allocator = allocator, .io = io, .entries = .init(allocator), .visible = .init(allocator), .query = allocator.dupeSentinel(u8, "", 0) catch @panic("out of memory"), .status = allocator.dupeSentinel(u8, "", 0) catch @panic("out of memory") };
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, resources: *Resources) Launcher {
+        return .{ .allocator = allocator, .io = io, .resources = resources, .entries = .init(allocator), .visible = .init(allocator), .query = allocator.dupeSentinel(u8, "", 0) catch @panic("out of memory"), .status = allocator.dupeSentinel(u8, "", 0) catch @panic("out of memory") };
     }
     pub fn bind(self: *Launcher) void {
         if (self.search_input == null) {
@@ -134,7 +136,7 @@ pub const Launcher = struct {
         try self.entries.append(item);
     }
     pub fn load(self: *Launcher) !void {
-        const all = try appinfo.all(self.allocator);
+        const all = try appinfo.all(self.allocator, self.resources);
         defer {
             for (all) |info| info.unref();
             self.allocator.free(all);
@@ -467,7 +469,7 @@ pub fn paint(l: *Launcher, part: Part, target: raster.Buffer, scale: u32) void {
     if (part == .search) {
         var buffer = l.search_input.?.presentation();
         const state = .{ .buffer = &buffer, .focused = l.search_input.?.focused, .caret = l.search_input.?.caret and (l.search_input.?.composition.len == 0 or l.search_input.?.composition_caret) };
-        view.paintSearch(l.allocator, target, scale, &l.renderer, &l.search_view, &state, l.search_hover, &l.search_offset) catch {};
+        view.paintSearch(l.resources, l.allocator, target, scale, &l.renderer, &l.search_view, &state, l.search_hover, &l.search_offset) catch {};
     } else if (part == .message) {
         view.centerText(l.allocator, target, scale, &l.renderer, l.status, 0xb6b6b9) catch {};
     } else {
@@ -481,7 +483,7 @@ pub fn paint(l: *Launcher, part: Part, target: raster.Buffer, scale: u32) void {
                     const item = l.visible.items[i];
                     const focused = !l.search_focus and @min(l.selected, sg.shown - 1) == i;
                     const selected = l.search_focus and i == 0;
-                    item.tile.paint(l.allocator, canvas, scale, &l.renderer, item.name, item.info.icon, sg.tile(i), sg.icon_size, l.hover == i, focused, selected, l.pressed == i) catch {};
+                    item.tile.paint(l.resources, l.allocator, canvas, scale, &l.renderer, item.name, item.info.icon, sg.tile(i), sg.icon_size, l.hover == i, focused, selected, l.pressed == i) catch {};
                 }
             }
         } else {
@@ -494,15 +496,15 @@ pub fn paint(l: *Launcher, part: Part, target: raster.Buffer, scale: u32) void {
                 // GNOME marks the default search result selected while the entry
                 // retains focus; the keyboard focus ring belongs to the grid only.
                 const selected = l.search_focus and l.query.len != 0 and l.selected == i;
-                item.tile.paint(l.allocator, canvas, scale, &l.renderer, item.name, item.info.icon, l.geometry.tile(i - start), l.geometry.icon_size, l.hover == i, focused, selected, l.pressed == i) catch {};
+                item.tile.paint(l.resources, l.allocator, canvas, scale, &l.renderer, item.name, item.info.icon, l.geometry.tile(i - start), l.geometry.icon_size, l.hover == i, focused, selected, l.pressed == i) catch {};
             }
             view.paintPages(canvas, l.geometry, l.page, l.pageCount(), l.arrow_hover, l.arrow_pressed);
         }
     }
 }
-pub fn activate(allocator: std.mem.Allocator, io: std.Io, state: *?Launcher) void {
+pub fn activate(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, state: *?Launcher) void {
     if (state.* == null) {
-        state.* = Launcher.init(allocator, io);
+        state.* = Launcher.init(allocator, io, resources);
         state.*.?.bind();
     }
     const self = &state.*.?;
@@ -766,7 +768,9 @@ test "launcher owners can defer hiding until an exit animation completes" {
         }
     };
     var state: State = .{};
-    var launcher = Launcher.init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    var launcher = Launcher.init(std.testing.allocator, std.testing.io, &resources);
     defer launcher.deinit();
     launcher.bind();
     launcher.owner = &state;
@@ -781,14 +785,16 @@ test "launcher owners can defer hiding until an exit animation completes" {
 }
 
 test "overview search navigates results from the end of the query" {
-    var launcher = Launcher.init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    var launcher = Launcher.init(std.testing.allocator, std.testing.io, &resources);
     defer launcher.deinit();
     launcher.bind();
     launcher.overview_search = true;
     for (0..3) |index| {
         var buffer: [128]u8 = undefined;
         const source = try std.fmt.bufPrint(&buffer, "[Desktop Entry]\nType=Application\nName=Editor {d}\nExec=true\n", .{index});
-        const info = (try App.parse(std.testing.allocator, source, "", null)) orelse return error.AppInfoCreationFailed;
+        const info = (try App.parse(std.testing.allocator, std.testing.io, source, "", null)) orelse return error.AppInfoCreationFailed;
         defer info.unref();
         try launcher.add(info);
     }

@@ -4,6 +4,7 @@ const decode = @import("desktop-decode.zig");
 const imaging = @import("desktop-image.zig");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 
 pub const Action = struct { key: [:0]const u8, label: [:0]const u8 };
 pub const Data = struct {
@@ -33,6 +34,7 @@ pub const Rect = raster.Rect;
 pub const View = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    resources: *Resources,
     notice: data.Data,
     theme: Theme,
     width: u32 = 529,
@@ -56,8 +58,8 @@ pub const View = struct {
     /// Bumped whenever masks, icon or layout are dropped, so cached pixels go stale.
     generation: u64 = 0,
 
-    pub fn init(a: std.mem.Allocator, io: std.Io, notice: data.Data, theme: Theme, width: u32) View {
-        var self: View = .{ .allocator = a, .io = io, .notice = notice, .theme = theme, .width = @max(160, width) };
+    pub fn init(a: std.mem.Allocator, io: std.Io, resources: *Resources, notice: data.Data, theme: Theme, width: u32) View {
+        var self: View = .{ .allocator = a, .io = io, .resources = resources, .notice = notice, .theme = theme, .width = @max(160, width) };
         for (notice.actions) |action| {
             if (std.mem.eql(u8, action.key, "default") or self.action_count == 3) continue;
             self.action_keys[self.action_count] = action.key;
@@ -182,7 +184,7 @@ pub const View = struct {
             }
         }
         const foreground: raster.Color = self.theme.secondary;
-        self.icon = @import("desktop-icons.zig").load(self.allocator, self.notice.icon, 16, scale, foreground);
+        self.icon = @import("desktop-icons.zig").load(self.resources, self.allocator, self.notice.icon, 16, scale, foreground);
         self.scale = scale;
         if (!self.history) self.shadow = try shadowMask(self.allocator, self.width, self.height, scale);
     }
@@ -277,7 +279,9 @@ test "integration: native notification expansion wraps markup and keeps action h
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const actions = [_]data.Action{ .{ .key = "default", .label = "Open" }, .{ .key = "reply", .label = "Reply" }, .{ .key = "archive", .label = "Archive" } };
     for ([_]u32{ 1, 2 }) |scale| {
-        var card = View.init(std.testing.allocator, std.testing.io, .{ .id = 1, .app = "Messages", .title = "東京 — مرحبا", .body = "<b>A long notification</b> with wrapping text. This message includes enough words to occupy several lines when expanded. It should wrap naturally and preserve bold markup, while the collapsed card displays just one line. More text ensures the action row moves down with the expanded body.", .created = 0, .actions = &actions }, .{}, 529);
+        var resources: Resources = .init(std.testing.allocator, std.testing.io);
+        defer resources.deinit();
+        var card = View.init(std.testing.allocator, std.testing.io, &resources, .{ .id = 1, .app = "Messages", .title = "東京 — مرحبا", .body = "<b>A long notification</b> with wrapping text. This message includes enough words to occupy several lines when expanded. It should wrap naturally and preserve bold markup, while the collapsed card displays just one line. More text ensures the action row moves down with the expanded body.", .created = 0, .actions = &actions }, .{}, 529);
         defer card.deinit();
         try card.prepare(scale);
         const collapsed_height = card.height;
@@ -315,7 +319,9 @@ test "integration: native notification expansion wraps markup and keeps action h
 test "integration: GNOME header keeps the age beside the source and reserves button space" {
     if (!@import("options").integration_tests) return error.SkipZigTest;
     for ([_]u32{ 1, 2 }) |scale| {
-        var card = View.init(std.testing.allocator, std.testing.io, .{ .id = 1, .app = "Terminal", .title = "Build complete", .body = "All checks passed. Your desktop is ready.", .created = @divTrunc(std.Io.Clock.real.now(std.testing.io).toMicroseconds(), 1000000) }, .{}, 529);
+        var resources: Resources = .init(std.testing.allocator, std.testing.io);
+        defer resources.deinit();
+        var card = View.init(std.testing.allocator, std.testing.io, &resources, .{ .id = 1, .app = "Terminal", .title = "Build complete", .body = "All checks passed. Your desktop is ready.", .created = @divTrunc(std.Io.Clock.real.now(std.testing.io).toMicroseconds(), 1000000) }, .{}, 529);
         defer card.deinit();
         try card.prepare(scale);
         try std.testing.expectEqual(@as(u32, 118), card.height);
@@ -335,7 +341,9 @@ test "integration: expanded banner matches GNOME's measured line and action geom
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const actions = [_]data.Action{ .{ .key = "open", .label = "Open Settings" }, .{ .key = "later", .label = "Later" } };
     for ([_]u32{ 1, 2 }) |scale| {
-        var card = View.init(std.testing.allocator, std.testing.io, .{ .id = 1, .app = "Terminal", .title = "A longer notification title that should fit on one line", .body = "This notification contains a longer message that wraps onto multiple lines. Expand it to read the complete notification and choose an action.", .created = @divTrunc(std.Io.Clock.real.now(std.testing.io).toMicroseconds(), 1000000), .actions = &actions }, .{}, 529);
+        var resources: Resources = .init(std.testing.allocator, std.testing.io);
+        defer resources.deinit();
+        var card = View.init(std.testing.allocator, std.testing.io, &resources, .{ .id = 1, .app = "Terminal", .title = "A longer notification title that should fit on one line", .body = "This notification contains a longer message that wraps onto multiple lines. Expand it to read the complete notification and choose an action.", .created = @divTrunc(std.Io.Clock.real.now(std.testing.io).toMicroseconds(), 1000000), .actions = &actions }, .{}, 529);
         defer card.deinit();
         try card.prepare(scale);
         card.toggle();

@@ -4,6 +4,8 @@ const std = @import("std");
 const decode = @import("desktop-decode.zig");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
+const icons_theme = @import("desktop-icons.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 pub const Rect = raster.Rect;
 pub const color = raster.hex;
 const rounded = raster.rounded;
@@ -121,11 +123,11 @@ pub const Tile = struct {
         if (self.image) |image| decode.free(a, image);
         self.* = .{};
     }
-    pub fn paint(self: *Tile, a: std.mem.Allocator, canvas: raster.Canvas, scale: u32, renderer: *text.Renderer, name: [*c]const u8, icon: ?[:0]const u8, rect: Rect, size: u32, hover: bool, focused: bool, selected: bool, pressed: bool) !void {
+    pub fn paint(self: *Tile, resources: *Resources, a: std.mem.Allocator, canvas: raster.Canvas, scale: u32, renderer: *text.Renderer, name: [*c]const u8, icon: ?[:0]const u8, rect: Rect, size: u32, hover: bool, focused: bool, selected: bool, pressed: bool) !void {
         if (self.scale != scale or self.size != size) {
             self.deinit(a);
             self.mask = try renderer.renderLayout(a, std.mem.span(name), .{ .size = 14.6666666667 * canvas.scale, .dpi = 96 * canvas.scale, .width = @intFromFloat((rect.width - 24) * canvas.scale), .alignment = .center, .ellipsize = true, .origin = .top });
-            self.image = @import("desktop-icons.zig").loadApp(a, icon, size * scale, null, "application-x-executable");
+            self.image = icons_theme.loadApp(resources, a, icon, size * scale, null, "application-x-executable");
             self.scale = scale;
             self.size = size;
         }
@@ -154,16 +156,16 @@ pub const Search = struct {
         if (self.clear) |image| decode.free(a, image);
         self.* = .{};
     }
-    fn prepare(self: *Search, a: std.mem.Allocator, scale: u32) void {
+    fn prepare(self: *Search, resources: *Resources, a: std.mem.Allocator, scale: u32) void {
         if (self.scale == scale) return;
         self.deinit(a);
-        self.find = symbol(a, "edit-find-symbolic", scale);
-        self.clear = symbol(a, "edit-clear-symbolic", scale);
+        self.find = symbol(resources, a, "edit-find-symbolic", scale);
+        self.clear = symbol(resources, a, "edit-clear-symbolic", scale);
         self.scale = scale;
     }
-    fn symbol(a: std.mem.Allocator, name: [:0]const u8, scale: u32) ?decode.Image {
+    fn symbol(resources: *Resources, a: std.mem.Allocator, name: [:0]const u8, scale: u32) ?decode.Image {
         const tint: raster.Color = .{ .red = 0.98, .green = 0.98, .blue = 0.984, .alpha = 0.7 };
-        return @import("desktop-icons.zig").load(a, name, 16, scale, tint);
+        return icons_theme.load(resources, a, name, 16, scale, tint);
     }
     fn paintIcon(image: ?decode.Image, canvas: raster.Canvas, x: f64, y: f64) !void {
         const icon = image orelse return;
@@ -226,14 +228,14 @@ pub fn statusText(a: std.mem.Allocator, target: raster.Buffer, scale: u32, rende
     // The stopped spinner keeps its allocation, placing the label 44px below center.
     try drawCenteredText(a, target, scale, renderer, value, "Adwaita Sans Extra-Bold", 26.6666666667, raster.Color.rgb(0xfafafb, 0.8), 44);
 }
-pub fn paintSearch(a: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, icons: *Search, entry: anytype, hover: bool, offset: *f64) !void {
+pub fn paintSearch(resources: *Resources, a: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, icons: *Search, entry: anytype, hover: bool, offset: *f64) !void {
     const factor: f64 = @floatFromInt(scale);
     const canvas: raster.Canvas = .{ .target = target, .scale = factor };
     const w = @as(f64, @floatFromInt(target.width)) / factor;
     const h = @as(f64, @floatFromInt(target.height)) / factor;
     rounded(canvas, .{ .x = 0, .y = 0, .width = w, .height = h }, h / 2, if (entry.focused) 0x43464c else if (hover) 0x4a4a50 else 0x404045);
     if (entry.focused) canvas.draw(&.{.{ .rounded_stroke = .{ .rect = .{ .x = 1, .y = 1, .width = w - 2, .height = h - 2 }, .radius = h / 2 - 1, .width = 2 } }}, color(0x719ed2));
-    icons.prepare(a, scale);
+    icons.prepare(resources, a, scale);
     try Search.paintIcon(icons.find, canvas, 13, @floor((h - 16) / 2) + 1);
     const value = entry.buffer.valueZ();
     const cursor = try measure(a, renderer, value[0..entry.buffer.cursor], scale);

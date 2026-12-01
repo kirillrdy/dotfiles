@@ -5,90 +5,66 @@ const std = @import("std");
 const env = @import("desktop-env");
 const linux = std.os.linux;
 
-/// The user's home directory: $HOME, else the password database, else "/".
-pub fn home() [:0]const u8 {
-    return dirs().home;
-}
-
-/// The login name from the password database.
-pub fn userName() [:0]const u8 {
-    return dirs().user_name;
-}
-
-/// The full name from the password database's GECOS field, or "".
-pub fn realName() [:0]const u8 {
-    return dirs().real_name;
-}
-
-/// $XDG_DATA_HOME or ~/.local/share.
-pub fn dataHome() [:0]const u8 {
-    return dirs().data;
-}
-
-/// $XDG_CONFIG_HOME or ~/.config.
-pub fn configHome() [:0]const u8 {
-    return dirs().config;
-}
-
-/// $XDG_RUNTIME_DIR, else the cache directory.
-pub fn runtimeDir() [:0]const u8 {
-    return dirs().runtime;
-}
-
 /// The xdg-user-dirs directories, in GLib's GUserDirectory order.
 pub const Special = enum { desktop, documents, download, music, pictures, public_share, templates, videos };
 
-/// A directory from user-dirs.dirs. Only the desktop has a default (~/Desktop).
-pub fn special(io: std.Io, directory: Special) ?[:0]const u8 {
-    return specials_cache.get(.{io})[@backingInt(directory)];
-}
-
-const Dirs = struct {
+/// The user's directories, read from the environment, the password database
+/// and user-dirs.dirs. Owners load them once and pass them down.
+pub const Dirs = struct {
+    arena: std.heap.ArenaAllocator,
+    /// $HOME, else the password database, else "/".
     home: [:0]const u8,
+    /// The login name from the password database.
     user_name: [:0]const u8,
+    /// The full name from the password database's GECOS field, or "".
     real_name: [:0]const u8,
+    /// $XDG_DATA_HOME or ~/.local/share.
     data: [:0]const u8,
+    /// $XDG_CONFIG_HOME or ~/.config.
     config: [:0]const u8,
+    /// $XDG_CACHE_HOME or ~/.cache.
     cache: [:0]const u8,
+    /// $XDG_RUNTIME_DIR, else the cache directory.
     runtime: [:0]const u8,
+    specials: [@typeInfo(Special).@"enum".field_names.len]?[:0]const u8,
+
+    pub fn load(allocator: std.mem.Allocator, io: std.Io) Dirs {
+        var arena: std.heap.ArenaAllocator = .init(allocator);
+        const a = arena.allocator();
+        const user = @import("desktop-users.zig").byId(io, linux.getuid());
+        const home_dir = nonEmpty("HOME") orelse if (user) |*pw| (if (pw.home().len > 0) a.dupeSentinel(u8, pw.home(), 0) catch "/" else "/") else "/";
+        const name = if (user) |*pw| a.dupeSentinel(u8, pw.name(), 0) catch "" else "";
+        const full_name = if (user) |*pw| pw.fullName() else "";
+        const cache = nonEmpty("XDG_CACHE_HOME") orelse join(a, home_dir, ".cache");
+        const config = nonEmpty("XDG_CONFIG_HOME") orelse join(a, home_dir, ".config");
+        var specials: [@typeInfo(Special).@"enum".field_names.len]?[:0]const u8 = @splat(null);
+        if (readFile(a, io, join(a, config, "user-dirs.dirs"), 64 * 1024)) |contents| {
+            parseUserDirs(a, home_dir, contents, &specials);
+        } else |_| {}
+        if (specials[@backingInt(Special.desktop)] == null) specials[@backingInt(Special.desktop)] = join(a, home_dir, "Desktop");
+        return .{
+            .arena = arena,
+            .home = home_dir,
+            .user_name = if (name.len > 0) name else "somebody",
+            .real_name = a.dupeSentinel(u8, full_name, 0) catch "",
+            .data = nonEmpty("XDG_DATA_HOME") orelse join(a, home_dir, ".local/share"),
+            .config = config,
+            .cache = cache,
+            .runtime = nonEmpty("XDG_RUNTIME_DIR") orelse cache,
+            .specials = specials,
+        };
+    }
+
+    pub fn deinit(self: *Dirs) void {
+        self.arena.deinit();
+        self.* = undefined;
+    }
+
+    /// A directory from user-dirs.dirs. Only the desktop has a default (~/Desktop).
+    pub fn special(self: *const Dirs, directory: Special) ?[:0]const u8 {
+        return self.specials[@backingInt(directory)];
+    }
 };
-
-const Specials = [@typeInfo(Special).@"enum".field_names.len]?[:0]const u8;
-
-var dirs_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
-var specials_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
-
-fn loadDirs() Dirs {
-    // Process-lifetime strings, like GLib's.
-    const a = dirs_arena.allocator();
-    const user = @import("desktop-users.zig").byId(env.io(), linux.getuid());
-    const home_dir = nonEmpty("HOME") orelse if (user) |*pw| (if (pw.home().len > 0) a.dupeSentinel(u8, pw.home(), 0) catch "/" else "/") else "/";
-    const name = if (user) |*pw| a.dupeSentinel(u8, pw.name(), 0) catch "" else "";
-    const full_name = if (user) |*pw| pw.fullName() else "";
-    const cache = nonEmpty("XDG_CACHE_HOME") orelse join(a, home_dir, ".cache");
-    const config = nonEmpty("XDG_CONFIG_HOME") orelse join(a, home_dir, ".config");
-    return .{
-        .home = home_dir,
-        .user_name = if (name.len > 0) name else "somebody",
-        .real_name = a.dupeSentinel(u8, full_name, 0) catch "",
-        .data = nonEmpty("XDG_DATA_HOME") orelse join(a, home_dir, ".local/share"),
-        .config = config,
-        .cache = cache,
-        .runtime = nonEmpty("XDG_RUNTIME_DIR") orelse cache,
-    };
-}
-
-fn loadSpecials(io: std.Io) Specials {
-    const a = specials_arena.allocator();
-    const home_dir = home();
-    var result: Specials = @splat(null);
-    const file = join(a, configHome(), "user-dirs.dirs");
-    if (readFile(a, io, file, 64 * 1024)) |contents| {
-        parseUserDirs(a, home_dir, contents, &result);
-    } else |_| {}
-    if (result[@backingInt(Special.desktop)] == null) result[@backingInt(Special.desktop)] = join(a, home_dir, "Desktop");
-    return result;
-}
 
 /// A value computed once on first use, from any thread, with the first caller's arguments.
 pub fn Lazy(comptime T: type, comptime compute: anytype) type {
@@ -106,12 +82,6 @@ pub fn Lazy(comptime T: type, comptime compute: anytype) type {
             return &value;
         }
     };
-}
-
-const dirs_cache = Lazy(Dirs, loadDirs);
-const specials_cache = Lazy(Specials, loadSpecials);
-fn dirs() *const Dirs {
-    return dirs_cache.get(.{});
 }
 
 fn nonEmpty(name: [:0]const u8) ?[:0]const u8 {
@@ -460,7 +430,9 @@ test "user directories parse like xdg-user-dirs" {
 test "files, links, directories and temporary files" {
     const a = std.testing.allocator;
     const io = std.testing.io;
-    const base = try std.fmt.allocPrintSentinel(a, "{s}/desktop-paths-test-{d}", .{ runtimeDir(), linux.getpid() }, 0);
+    var dirs: Dirs = .load(a, io);
+    defer dirs.deinit();
+    const base = try std.fmt.allocPrintSentinel(a, "{s}/desktop-paths-test-{d}", .{ dirs.runtime, linux.getpid() }, 0);
     defer a.free(base);
     const nested = try std.fmt.allocPrintSentinel(a, "{s}/a/b//c/", .{base}, 0);
     defer a.free(nested);

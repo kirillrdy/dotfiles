@@ -54,7 +54,8 @@ const Loaded = @import("desktop-paths.zig").Lazy(Catalog, struct {
         defer scratch_arena.deinit();
         const scratch = scratch_arena.allocator();
         const file = env.get("FONTCONFIG_FILE") orelse "/etc/fonts/fonts.conf";
-        var config: Config = .{ .io = io, .a = a, .scratch = scratch };
+        var user_dirs: paths.Dirs = .load(scratch, io);
+        var config: Config = .{ .io = io, .user_dirs = &user_dirs, .a = a, .scratch = scratch };
         config.read(file, 0);
         var fonts: std.ArrayList(Font) = .empty;
         var seen: std.AutoHashMapUnmanaged(u128, void) = .empty;
@@ -67,6 +68,8 @@ const Loaded = @import("desktop-paths.zig").Lazy(Catalog, struct {
 
 const Config = struct {
     io: std.Io,
+    /// Where "xdg" prefixes and "~/" point.
+    user_dirs: *const paths.Dirs,
     /// Retained with the catalog: alias names and lists.
     a: std.mem.Allocator,
     /// Freed after loading: file contents, listings and paths.
@@ -142,9 +145,9 @@ const Config = struct {
     fn resolve(self: *Config, value: []const u8, prefix: ?[]const u8, base: []const u8, xdg: enum { data, config }) !?[]const u8 {
         if (value.len == 0) return null;
         if (prefix) |p| if (std.mem.eql(u8, p, "xdg")) {
-            return try std.fs.path.join(self.scratch, &.{ if (xdg == .data) paths.dataHome() else paths.configHome(), value });
+            return try std.fs.path.join(self.scratch, &.{ if (xdg == .data) self.user_dirs.data else self.user_dirs.config, value });
         };
-        if (std.mem.startsWith(u8, value, "~/")) return try std.fs.path.join(self.scratch, &.{ paths.home(), value[2..] });
+        if (std.mem.startsWith(u8, value, "~/")) return try std.fs.path.join(self.scratch, &.{ self.user_dirs.home, value[2..] });
         if (std.fs.path.isAbsolute(value)) return value;
         return try std.fs.path.join(self.scratch, &.{ base, value });
     }
@@ -375,7 +378,8 @@ fn best(a: std.mem.Allocator, from: *const Catalog, family: []const u8, weight: 
 test "fonts.conf directories, includes and aliases" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    var config: Config = .{ .io = std.testing.io, .a = arena.allocator(), .scratch = arena.allocator() };
+    var user_dirs: paths.Dirs = .load(arena.allocator(), std.testing.io);
+    var config: Config = .{ .io = std.testing.io, .user_dirs = &user_dirs, .a = arena.allocator(), .scratch = arena.allocator() };
     try config.parse(
         \\<?xml version="1.0"?>
         \\<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
@@ -428,7 +432,8 @@ test "fallback order follows the request, aliases, then everything else" {
 test "an alias applies to every family it lists, as in 45-latin.conf" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    var config: Config = .{ .io = std.testing.io, .a = arena.allocator(), .scratch = arena.allocator() };
+    var user_dirs: paths.Dirs = .load(arena.allocator(), std.testing.io);
+    var config: Config = .{ .io = std.testing.io, .user_dirs = &user_dirs, .a = arena.allocator(), .scratch = arena.allocator() };
     try config.parse(
         \\<fontconfig>
         \\  <alias><family>Cambria</family><family>Georgia</family><default><family>serif</family></default></alias>

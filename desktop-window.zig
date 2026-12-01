@@ -3,6 +3,7 @@
 const std = @import("std");
 const mainloop = @import("desktop-loop.zig");
 pub const wire = @import("desktop-surface.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 var connection: ?*wire.Client = null;
 var windows: std.ArrayList(*Window) = .empty;
 
@@ -16,6 +17,8 @@ pub fn deinit() void {
 pub const Window = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    /// Fonts, icons and directories for what the window shows.
+    resources: *Resources,
     surface: ?*wire.Surface,
     context: ?*anyopaque,
     closed: ?*const fn (?*anyopaque) void = null,
@@ -23,7 +26,7 @@ pub const Window = struct {
     closing: bool = false,
     idle: u32 = 0,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, title: [:0]const u8, namespace: [:0]const u8, width: u32, height: u32, paint: wire.PixelPaint, context: ?*anyopaque) !*Window {
+    pub fn create(a: std.mem.Allocator, io: std.Io, resources: *Resources, title: [:0]const u8, namespace: [:0]const u8, width: u32, height: u32, paint: wire.PixelPaint, context: ?*anyopaque) !*Window {
         const self = try a.create(Window);
         errdefer a.destroy(self);
         const fresh = connection == null;
@@ -37,7 +40,7 @@ pub const Window = struct {
         const output = client.outputs.items[0];
         const surface = try wire.Surface.createPixels(output, .{ .namespace = namespace, .title = title, .role = .toplevel, .width = width, .height = @min(height, @as(u32, @intCast(@max(120, output.height() - 60)))), .interactive = true, .cursor = .arrow }, paint, context);
         errdefer surface.destroy();
-        self.* = .{ .allocator = a, .io = io, .surface = surface, .context = context };
+        self.* = .{ .allocator = a, .io = io, .resources = resources, .surface = surface, .context = context };
         try windows.append(client.allocator, self);
         errdefer {
             _ = windows.pop();

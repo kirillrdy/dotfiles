@@ -11,6 +11,7 @@ const form = @import("desktop-form.zig");
 const files = @import("desktop-file-list.zig");
 const browser = @import("desktop-file-chooser-view.zig");
 const disk = @import("desktop-paths.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 pub const Completion = portal_options.Completion;
 pub const Choice = struct { id: [:0]const u8, item: usize, boolean: bool };
 pub const Filter = struct { value: dbus.Value, id: [:0]const u8, name: [:0]const u8, rules: []const files.Rule };
@@ -63,11 +64,11 @@ pub const Dialog = struct {
     // Only visible rows and a small look-ahead window own form controls.
     const window_items = 512;
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, method: []const u8, parent: [:0]const u8, title: [:0]const u8, options: portal_options.Dict, callback: Completion, data: ?*anyopaque) !*Dialog {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, method: []const u8, parent: [:0]const u8, title: [:0]const u8, options: portal_options.Dict, callback: Completion, data: ?*anyopaque) !*Dialog {
         const kind: @FieldType(Dialog, "method") = if (std.mem.eql(u8, method, "OpenFile")) .open else if (std.mem.eql(u8, method, "SaveFile")) .save else if (std.mem.eql(u8, method, "SaveFiles")) .save_files else return error.InvalidFileChooserMethod;
         const self = try allocator.create(Dialog);
         errdefer allocator.destroy(self);
-        const ui = try form.Form.create(allocator, io, title, self, &action, &changed);
+        const ui = try form.Form.create(allocator, io, resources, title, self, &action, &changed);
         self.* = .{ .allocator = allocator, .arena = .init(allocator), .window = ui.window, .ui = ui, .options = portal_options.empty, .method = kind, .directory = kind == .save_files, .multiple = false, .callback = callback, .data = data };
         errdefer {
             ui.deinit();
@@ -116,12 +117,13 @@ pub const Dialog = struct {
         for (self.choices.items) |choice| try extras.append(self.arena.allocator(), choice.item);
         if (self.read_only) |id| try extras.append(self.arena.allocator(), id);
         self.view.extras = extras.items;
-        try self.addPlace("Home", disk.home(), "user-home-symbolic");
+        const dirs = resources.dirs();
+        try self.addPlace("Home", dirs.home, "user-home-symbolic");
         const labels = [_][:0]const u8{ "Desktop", "Documents", "Downloads", "Music", "Pictures", "Public", "Templates", "Videos" };
         const icons = [_][:0]const u8{ "user-desktop-symbolic", "folder-documents-symbolic", "folder-download-symbolic", "folder-music-symbolic", "folder-pictures-symbolic", "folder-publicshare-symbolic", "folder-templates-symbolic", "folder-videos-symbolic" };
         for (labels, icons, 0..) |label, icon, i| {
             if (i == 0 or i == 5 or i == 6) continue;
-            const path = disk.special(io, @fromBackingInt(@intCast(i))) orelse continue;
+            const path = dirs.special(@fromBackingInt(@intCast(i))) orelse continue;
             if (disk.isDirectory(io, path)) try self.addPlace(label, path, icon);
         }
         try self.addBookmarks();
@@ -136,7 +138,7 @@ pub const Dialog = struct {
         ui.scrolled = &scrolled;
         ui.double_clicked = &activated;
         const folder = try option(options, "current_folder", "ay");
-        var initial: [:0]const u8 = if (folder) |value| std.mem.span(try self.bytes(value, false)) else disk.home();
+        var initial: [:0]const u8 = if (folder) |value| std.mem.span(try self.bytes(value, false)) else dirs.home;
         if (kind == .save) {
             const file = try option(options, "current_file", "ay");
             if (file) |value| {
@@ -174,7 +176,7 @@ pub const Dialog = struct {
     }
     fn addBookmarks(self: *Dialog) !void {
         const a = self.arena.allocator();
-        const filename = try std.fmt.allocPrint(a, "{s}/gtk-3.0/bookmarks", .{disk.configHome()});
+        const filename = try std.fmt.allocPrint(a, "{s}/gtk-3.0/bookmarks", .{self.window.resources.dirs().config});
         const contents = disk.readFile(a, self.window.io, filename, 1 << 20) catch return;
         var lines = std.mem.splitScalar(u8, contents, '\n');
         while (lines.next()) |line| {

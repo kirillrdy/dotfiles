@@ -4,15 +4,16 @@
 const std = @import("std");
 const paths = @import("desktop-paths.zig");
 const DateTime = @import("desktop-datetime.zig").DateTime;
+const Resources = @import("desktop-resources.zig").Resources;
 
 pub const Error = error{ CrossDevice, TrashFailed, OutOfMemory };
 
 /// Moves the absolute `path` to the trash. Files on another file system than
 /// the home trash fail with error.CrossDevice rather than being copied.
-pub fn trash(a: std.mem.Allocator, io: std.Io, path: []const u8) Error!void {
-    const root = try std.fmt.allocPrint(a, "{s}/Trash", .{std.mem.trimEnd(u8, paths.dataHome(), "/")});
+pub fn trash(a: std.mem.Allocator, resources: *Resources, path: []const u8) Error!void {
+    const root = try std.fmt.allocPrint(a, "{s}/Trash", .{std.mem.trimEnd(u8, resources.dirs().data, "/")});
     defer a.free(root);
-    return trashInto(a, io, root, path);
+    return trashInto(a, resources.io, root, path);
 }
 
 fn trashInto(a: std.mem.Allocator, io: std.Io, root: []const u8, path: []const u8) Error!void {

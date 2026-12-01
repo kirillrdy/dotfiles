@@ -13,6 +13,7 @@ const network_backend = @import("desktop-network.zig");
 const session = @import("desktop-session.zig");
 const auth = @import("desktop-auth-dialog.zig");
 const native = @import("desktop-quick-settings-view.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 pub const Target = native.Target;
 const power_backend = @import("desktop-power.zig");
 /// Do Not Disturb lasts for the session: banners are shown again after a restart.
@@ -35,7 +36,7 @@ pub const Controls = struct {
     io: std.Io,
     popup: popup.Host = undefined,
     tooltip: Tooltip = .{},
-    view: native.View = .{},
+    view: native.View,
     network_paths: [8]?[:0]u8 = @splat(null),
     profile_context: ?*anyopaque = null,
     profile_selected: ?*const fn (?*anyopaque, usize) void = null,
@@ -287,12 +288,12 @@ pub const Controls = struct {
         self.setSlider(target, value - (amount / 12) * 5);
     }
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, network_command: [*:0]const u8, sound_command: [*:0]const u8) *Controls {
-        return createWithDevices(a, io, network_command, sound_command, null);
+    pub fn create(a: std.mem.Allocator, io: std.Io, resources: *Resources, network_command: [*:0]const u8, sound_command: [*:0]const u8) *Controls {
+        return createWithDevices(a, io, resources, network_command, sound_command, null);
     }
-    pub fn createWithDevices(a: std.mem.Allocator, io: std.Io, network_command: [*:0]const u8, sound_command: [*:0]const u8, shared: ?*devices.Service) *Controls {
+    pub fn createWithDevices(a: std.mem.Allocator, io: std.Io, resources: *Resources, network_command: [*:0]const u8, sound_command: [*:0]const u8, shared: ?*devices.Service) *Controls {
         const self = a.create(Controls) catch @panic("out of memory");
-        self.* = .{ .allocator = a, .io = io, .devices = shared orelse (devices.Service.create(a, io) catch @panic("out of memory")), .owns_devices = shared == null, .network_settings = a.dupeSentinel(u8, std.mem.span(network_command), 0) catch @panic("out of memory"), .sound_settings = a.dupeSentinel(u8, std.mem.span(sound_command), 0) catch @panic("out of memory"), .cancel = mainloop.Cancellable.create(io) };
+        self.* = .{ .allocator = a, .io = io, .view = .{ .resources = resources }, .devices = shared orelse (devices.Service.create(a, io) catch @panic("out of memory")), .owns_devices = shared == null, .network_settings = a.dupeSentinel(u8, std.mem.span(network_command), 0) catch @panic("out of memory"), .sound_settings = a.dupeSentinel(u8, std.mem.span(sound_command), 0) catch @panic("out of memory"), .cancel = mainloop.Cancellable.create(io) };
         self.popup = .{
             .allocator = a,
             .io = io,
@@ -348,7 +349,7 @@ pub const Controls = struct {
         }
         self.syncPowerDialog();
         self.hide();
-        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, .information, "Choose a power mode.", .{
+        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.view.resources, .information, "Choose a power mode.", .{
             .title = "Power Mode",
             .role = "desktop-power-settings",
             .choices = &self.power_choices,
@@ -608,7 +609,7 @@ pub const Controls = struct {
             return;
         }
         self.hide();
-        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, .password, ap.title, .{
+        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.view.resources, .password, ap.title, .{
             .title = "Authentication Required",
             .role = "desktop-network-auth",
             .accept = "Connect",
@@ -677,7 +678,7 @@ pub const Controls = struct {
         self.hide();
         var buffer: [96]u8 = undefined;
         const title = endSessionTitle(action);
-        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, .confirm, endSessionDescription(&buffer, action, end_session_timeout), .{
+        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.view.resources, .confirm, endSessionDescription(&buffer, action, end_session_timeout), .{
             .title = title,
             .role = "desktop-session-confirm",
             .accept = title,

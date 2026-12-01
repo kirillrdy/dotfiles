@@ -4,6 +4,7 @@ const keyboard = @import("desktop-keyboard.zig");
 const wire = @import("desktop-surface.zig");
 const popup = @import("desktop-popup.zig");
 pub const native = @import("desktop-date-menu-view.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 pub const Callbacks = struct {
     context: ?*anyopaque,
     clear: *const fn (?*anyopaque) void,
@@ -22,10 +23,10 @@ pub const Controls = struct {
     pointer_y: f64 = 0,
     scroll_grab: ?f64 = null,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, callbacks: Callbacks) !*Controls {
+    pub fn create(a: std.mem.Allocator, io: std.Io, resources: *Resources, callbacks: Callbacks) !*Controls {
         const self = try a.create(Controls);
         errdefer a.destroy(self);
-        var view = try native.View.init(a, io);
+        var view = try native.View.init(a, io, resources);
         errdefer view.deinit();
         try view.prepare(1);
         self.* = .{ .allocator = a, .io = io, .view = view, .callbacks = callbacks };

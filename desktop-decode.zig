@@ -83,13 +83,13 @@ pub fn symbolic(allocator: std.mem.Allocator, data: []const u8, size: u32, palet
 }
 
 /// Reads a whole image file, bounded by the decoder's input limit.
-pub fn read(allocator: std.mem.Allocator, path: []const u8) ?[]const u8 {
-    return @import("desktop-paths.zig").readFile(allocator, @import("desktop-env").io(), path, max_encoded) catch null;
+pub fn read(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ?[]const u8 {
+    return @import("desktop-paths.zig").readFile(allocator, io, path, max_encoded) catch null;
 }
 
 /// Decodes a PNG or SVG file at its natural size, or scaled to fit a `size` square.
-pub fn file(allocator: std.mem.Allocator, path: [*:0]const u8, size: ?u32) ?Image {
-    const data = read(allocator, std.mem.span(path)) orelse return null;
+pub fn file(allocator: std.mem.Allocator, io: std.Io, path: [*:0]const u8, size: ?u32) ?Image {
+    const data = read(allocator, io, std.mem.span(path)) orelse return null;
     defer allocator.free(data);
     return bytes(allocator, data, size);
 }

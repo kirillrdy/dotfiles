@@ -13,6 +13,7 @@ const mainloop = @import("desktop-loop.zig");
 const linux = std.os.linux;
 const paths = @import("desktop-paths.zig");
 const process = @import("desktop-process.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 
 pub const App = struct {
     refs: u32 = 1,
@@ -53,9 +54,10 @@ pub const App = struct {
     }
 
     /// Parses a desktop entry; null when GIO would not consider it an application.
-    pub fn parse(gpa: std.mem.Allocator, data: []const u8, id: []const u8, filename: ?[]const u8) !?*App {
+    /// Parses a desktop entry; `io` checks that its programs exist.
+    pub fn parse(gpa: std.mem.Allocator, io: std.Io, data: []const u8, id: []const u8, filename: ?[]const u8) !?*App {
         var arena = std.heap.ArenaAllocator.init(gpa);
-        const self = build(&arena, data, id, filename) catch |err| {
+        const self = build(&arena, io, data, id, filename) catch |err| {
             arena.deinit();
             return if (err == error.NotApplication) null else err;
         };
@@ -63,7 +65,7 @@ pub const App = struct {
         return self;
     }
 
-    fn build(arena: *std.heap.ArenaAllocator, data: []const u8, id: []const u8, filename: ?[]const u8) !*App {
+    fn build(arena: *std.heap.ArenaAllocator, io: std.Io, data: []const u8, id: []const u8, filename: ?[]const u8) !*App {
         const a = arena.allocator();
         const file = KeyFile.parse(a, data) catch return error.NotApplication;
         if (file.first_group == null or !std.mem.eql(u8, file.first_group.?, "Desktop Entry")) return error.NotApplication;
@@ -71,12 +73,12 @@ pub const App = struct {
         const kind = file.string(group, "Type") orelse return error.NotApplication;
         if (!std.mem.eql(u8, kind, "Application")) return error.NotApplication;
         if (file.string(group, "TryExec")) |try_exec| if (try_exec.len > 0) {
-            if (paths.findProgram(a, env.io(), try_exec) == null) return error.NotApplication;
+            if (paths.findProgram(a, io, try_exec) == null) return error.NotApplication;
         };
         const exec = file.string(group, "Exec");
         if (exec) |command| if (command.len > 0) {
             const words = shellParse(a, command) catch return error.NotApplication;
-            if (paths.findProgram(a, env.io(), words[0]) == null) return error.NotApplication;
+            if (paths.findProgram(a, io, words[0]) == null) return error.NotApplication;
         };
         const languages = languageNames(a) catch &.{};
         const self = try a.create(App);
@@ -504,12 +506,12 @@ pub const shellParse = process.shellParse;
 pub const shellQuote = process.shellQuote;
 
 /// The directories searched for desktop files, highest priority first.
-fn applicationDirectories(a: std.mem.Allocator) ![]const []const u8 {
+fn applicationDirectories(a: std.mem.Allocator, dirs: *const paths.Dirs) ![]const []const u8 {
     var directories: std.ArrayList([]const u8) = .empty;
-    try directories.append(a, try std.fmt.allocPrint(a, "{s}/applications", .{paths.dataHome()}));
+    try directories.append(a, try std.fmt.allocPrint(a, "{s}/applications", .{dirs.data}));
     const system = env.get("XDG_DATA_DIRS") orelse "";
-    var dirs = std.mem.splitScalar(u8, if (system.len > 0) system else "/usr/local/share/:/usr/share/", ':');
-    while (dirs.next()) |dir| if (dir.len > 0) {
+    var system_dirs = std.mem.splitScalar(u8, if (system.len > 0) system else "/usr/local/share/:/usr/share/", ':');
+    while (system_dirs.next()) |dir| if (dir.len > 0) {
         try directories.append(a, try std.fmt.allocPrint(a, "{s}/applications", .{std.mem.trimEnd(u8, dir, "/")}));
     };
     // Nixpkgs patches GIO to also search the Nix profiles, after the XDG directories.
@@ -518,15 +520,15 @@ fn applicationDirectories(a: std.mem.Allocator) ![]const []const u8 {
     if (state.len > 0)
         try directories.append(a, try std.fmt.allocPrint(a, "{s}/nix/profiles/profile/share/applications", .{state}))
     else
-        try directories.append(a, try std.fmt.allocPrint(a, "{s}/.local/state/nix/profiles/profile/share/applications", .{paths.home()}));
-    try directories.append(a, try std.fmt.allocPrint(a, "/nix/var/nix/profiles/per-user/{s}/profile/share/applications", .{paths.userName()}));
-    try directories.append(a, try std.fmt.allocPrint(a, "/etc/profiles/per-user/{s}/share/applications", .{paths.userName()}));
+        try directories.append(a, try std.fmt.allocPrint(a, "{s}/.local/state/nix/profiles/profile/share/applications", .{dirs.home}));
+    try directories.append(a, try std.fmt.allocPrint(a, "/nix/var/nix/profiles/per-user/{s}/profile/share/applications", .{dirs.user_name}));
+    try directories.append(a, try std.fmt.allocPrint(a, "/etc/profiles/per-user/{s}/share/applications", .{dirs.user_name}));
     return directories.toOwnedSlice(a);
 }
 
 /// Every application, each ID once from the highest-priority directory; a
 /// Hidden entry hides that ID entirely. The caller unrefs each application.
-pub fn all(gpa: std.mem.Allocator) ![]*App {
+pub fn all(gpa: std.mem.Allocator, resources: *Resources) ![]*App {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -536,25 +538,25 @@ pub fn all(gpa: std.mem.Allocator) ![]*App {
         for (apps.items) |app| app.unref();
         apps.deinit(gpa);
     }
-    for (try applicationDirectories(a)) |directory| try collect(gpa, a, directory, "", &seen, &apps);
+    for (try applicationDirectories(a, resources.dirs())) |directory| try collect(gpa, a, resources.io, directory, "", &seen, &apps);
     return apps.toOwnedSlice(gpa);
 }
 
-fn collect(gpa: std.mem.Allocator, a: std.mem.Allocator, directory: []const u8, prefix: []const u8, seen: *std.StringHashMapUnmanaged(void), apps: *std.ArrayList(*App)) !void {
-    const entries = paths.list(a, env.io(), directory) catch return;
+fn collect(gpa: std.mem.Allocator, a: std.mem.Allocator, io: std.Io, directory: []const u8, prefix: []const u8, seen: *std.StringHashMapUnmanaged(void), apps: *std.ArrayList(*App)) !void {
+    const entries = paths.list(a, io, directory) catch return;
     for (entries) |entry| {
         const full = try std.fmt.allocPrint(a, "{s}/{s}", .{ directory, entry.name });
-        const kind = if (entry.resolved) entry.kind else paths.kind(env.io(), full);
+        const kind = if (entry.resolved) entry.kind else paths.kind(io, full);
         if (kind == .directory) {
-            try collect(gpa, a, full, try std.fmt.allocPrint(a, "{s}{s}-", .{ prefix, entry.name }), seen, apps);
+            try collect(gpa, a, io, full, try std.fmt.allocPrint(a, "{s}{s}-", .{ prefix, entry.name }), seen, apps);
             continue;
         }
         if (kind != .file or !std.mem.endsWith(u8, entry.name, ".desktop")) continue;
         const id = try std.fmt.allocPrint(a, "{s}{s}", .{ prefix, entry.name });
         if (seen.contains(id)) continue;
         try seen.put(a, id, {});
-        const data = paths.readFile(a, env.io(), full, 1 << 20) catch continue;
-        const app = try App.parse(gpa, data, id, full) orelse continue;
+        const data = paths.readFile(a, io, full, 1 << 20) catch continue;
+        const app = try App.parse(gpa, io, data, id, full) orelse continue;
         if (app.hidden) {
             app.unref();
             continue;
@@ -567,12 +569,13 @@ fn collect(gpa: std.mem.Allocator, a: std.mem.Allocator, directory: []const u8, 
 }
 
 /// The application with a desktop file ID such as "org.gnome.Nautilus.desktop".
-pub fn lookup(gpa: std.mem.Allocator, id: []const u8) ?*App {
+pub fn lookup(gpa: std.mem.Allocator, resources: *Resources, id: []const u8) ?*App {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
     if (!std.mem.endsWith(u8, id, ".desktop") or std.mem.indexOfScalar(u8, id, '/') != null) return null;
-    const directories = applicationDirectories(a) catch return null;
+    const io = resources.io;
+    const directories = applicationDirectories(a, resources.dirs()) catch return null;
     for (directories) |directory| {
         // "a-b-c.desktop" may be a-b-c.desktop, a/b-c.desktop, a-b/c.desktop or a/b/c.desktop.
         const dashes = std.mem.count(u8, id, "-");
@@ -586,9 +589,9 @@ pub fn lookup(gpa: std.mem.Allocator, id: []const u8) ?*App {
                 bit += 1;
             };
             const full = std.fmt.allocPrint(a, "{s}/{s}", .{ directory, relative }) catch return null;
-            if (paths.kind(env.io(), full) != .file) continue;
-            const data = paths.readFile(a, env.io(), full, 1 << 20) catch continue;
-            const app = (App.parse(gpa, data, id, full) catch return null) orelse return null;
+            if (paths.kind(io, full) != .file) continue;
+            const data = paths.readFile(a, io, full, 1 << 20) catch continue;
+            const app = (App.parse(gpa, io, data, id, full) catch return null) orelse return null;
             if (app.hidden) {
                 app.unref();
                 return null;
@@ -610,32 +613,32 @@ const AssociationDir = struct {
 
 /// Configuration directories, then application directories, highest priority
 /// first; each reads the lists for the current desktops, then mimeapps.list.
-fn associationDirs(a: std.mem.Allocator) ![]const AssociationDir {
+fn associationDirs(a: std.mem.Allocator, io: std.Io, dirs: *const paths.Dirs) ![]const AssociationDir {
     var desktops: std.ArrayList([]const u8) = .empty;
     var current = std.mem.splitScalar(u8, env.get("XDG_CURRENT_DESKTOP") orelse "", ':');
     while (current.next()) |desktop| if (desktop.len > 0) try desktops.append(a, try std.ascii.allocLowerString(a, desktop));
     var bases: std.ArrayList(struct { path: []const u8, applications: bool }) = .empty;
-    try bases.append(a, .{ .path = paths.configHome(), .applications = false });
+    try bases.append(a, .{ .path = dirs.config, .applications = false });
     const config = env.get("XDG_CONFIG_DIRS") orelse "";
     var config_dirs = std.mem.splitScalar(u8, if (config.len > 0) config else "/etc/xdg", ':');
     while (config_dirs.next()) |dir| if (dir.len > 0) try bases.append(a, .{ .path = std.mem.trimEnd(u8, dir, "/"), .applications = false });
-    for (try applicationDirectories(a)) |dir| try bases.append(a, .{ .path = dir, .applications = true });
+    for (try applicationDirectories(a, dirs)) |dir| try bases.append(a, .{ .path = dir, .applications = true });
     var result: std.ArrayList(AssociationDir) = .empty;
     for (bases.items) |base| {
         var lists: std.ArrayList(KeyFile) = .empty;
-        for (desktops.items) |desktop| if (readKeyFile(a, try std.fmt.allocPrint(a, "{s}/{s}-mimeapps.list", .{ base.path, desktop }))) |file| try lists.append(a, file);
-        if (readKeyFile(a, try std.fmt.allocPrint(a, "{s}/mimeapps.list", .{base.path}))) |file| try lists.append(a, file);
+        for (desktops.items) |desktop| if (readKeyFile(a, io, try std.fmt.allocPrint(a, "{s}/{s}-mimeapps.list", .{ base.path, desktop }))) |file| try lists.append(a, file);
+        if (readKeyFile(a, io, try std.fmt.allocPrint(a, "{s}/mimeapps.list", .{base.path}))) |file| try lists.append(a, file);
         try result.append(a, .{
             .lists = lists.items,
             .applications = if (base.applications) base.path else null,
-            .cache = if (base.applications) readKeyFile(a, try std.fmt.allocPrint(a, "{s}/mimeinfo.cache", .{base.path})) else null,
+            .cache = if (base.applications) readKeyFile(a, io, try std.fmt.allocPrint(a, "{s}/mimeinfo.cache", .{base.path})) else null,
         });
     }
     return result.toOwnedSlice(a);
 }
 
-fn readKeyFile(a: std.mem.Allocator, path: []const u8) ?KeyFile {
-    const data = paths.readFile(a, env.io(), path, 4 << 20) catch return null;
+fn readKeyFile(a: std.mem.Allocator, io: std.Io, path: []const u8) ?KeyFile {
+    const data = paths.readFile(a, io, path, 4 << 20) catch return null;
     return KeyFile.parse(a, data) catch null;
 }
 
@@ -684,8 +687,8 @@ fn declares(app: *const App, mime: []const u8, db: ?*const @import("desktop-mime
 /// The application GIO's g_app_info_get_default_for_type picks: for the type
 /// and then each ancestor, the defaults from every mimeapps.list, then added
 /// associations and each directory's mimeinfo.cache, skipping removed ones.
-pub fn defaultFor(gpa: std.mem.Allocator, content_type: []const u8, must_support_uris: bool) ?*App {
-    const apps = allFor(gpa, content_type) catch return null;
+pub fn defaultFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u8, must_support_uris: bool) ?*App {
+    const apps = allFor(gpa, resources, content_type) catch return null;
     defer {
         for (apps) |app| app.unref();
         gpa.free(apps);
@@ -698,14 +701,14 @@ pub fn defaultFor(gpa: std.mem.Allocator, content_type: []const u8, must_support
 /// for the type and then each ancestor, the defaults from every mimeapps.list,
 /// then added associations and each directory's mimeinfo.cache, skipping
 /// removed ones. The caller unrefs each application and frees the slice.
-pub fn allFor(gpa: std.mem.Allocator, content_type: []const u8) ![]*App {
+pub fn allFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u8) ![]*App {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
     const db = @import("desktop-mime.zig").shared();
     const types: []const []const u8 = if (db) |value| try value.ancestry(a, content_type) else &.{content_type};
-    const dirs = try associationDirs(a);
-    const apps = try all(gpa);
+    const dirs = try associationDirs(a, resources.io, resources.dirs());
+    const apps = try all(gpa, resources);
     defer {
         for (apps) |app| app.unref();
         gpa.free(apps);
@@ -752,12 +755,12 @@ pub fn allFor(gpa: std.mem.Allocator, content_type: []const u8) ![]*App {
 }
 
 /// The handler for "x-scheme-handler/<scheme>".
-pub fn defaultForScheme(gpa: std.mem.Allocator, scheme: []const u8) ?*App {
+pub fn defaultForScheme(gpa: std.mem.Allocator, resources: *Resources, scheme: []const u8) ?*App {
     const prefix = "x-scheme-handler/";
     const mime = std.fmt.allocPrint(gpa, prefix ++ "{s}", .{scheme}) catch return null;
     defer gpa.free(mime);
     for (mime[prefix.len..]) |*byte| byte.* = std.ascii.toLower(byte.*);
-    return defaultFor(gpa, mime, false);
+    return defaultFor(gpa, resources, mime, false);
 }
 
 /// A URI's scheme as RFC 3986 defines it, or null.
@@ -772,14 +775,15 @@ pub fn uriScheme(uri: []const u8) ?[]const u8 {
 
 /// Opens a URI with its default handler, as g_app_info_launch_default_for_uri:
 /// the scheme's handler, or for a local file the handler of its content type.
-pub fn launchDefaultForUri(gpa: std.mem.Allocator, io: std.Io, uri: []const u8, options: LaunchOptions, done: ?Done, context: ?*anyopaque) !void {
+pub fn launchDefaultForUri(gpa: std.mem.Allocator, resources: *Resources, uri: []const u8, options: LaunchOptions, done: ?Done, context: ?*anyopaque) !void {
+    const io = resources.io;
     const scheme = uriScheme(uri) orelse return error.InvalidUri;
-    const app = defaultForScheme(gpa, scheme) orelse blk: {
+    const app = defaultForScheme(gpa, resources, scheme) orelse blk: {
         if (!std.ascii.eqlIgnoreCase(scheme, "file")) return error.NoHandler;
         const path = paths.pathFromUri(gpa, uri) orelse return error.InvalidUri;
         defer gpa.free(path);
         const db = @import("desktop-mime.zig").shared() orelse return error.NoHandler;
-        break :blk defaultFor(gpa, db.forFile(io, path), false) orelse return error.NoHandler;
+        break :blk defaultFor(gpa, resources, db.forFile(io, path), false) orelse return error.NoHandler;
     };
     defer app.unref();
     var launch_options = options;
@@ -821,7 +825,7 @@ test "key files and locales" {
 }
 
 test "Exec field codes expand like GIO" {
-    const app = (try App.parse(std.testing.allocator,
+    const app = (try App.parse(std.testing.allocator, std.testing.io,
         \\[Desktop Entry]
         \\Type=Application
         \\Name=It's Mine
@@ -840,7 +844,9 @@ test "Exec field codes expand like GIO" {
 }
 
 test "missing application lookup returns null" {
-    try std.testing.expect(lookup(std.testing.allocator, "desktop-appinfo-test-missing.desktop") == null);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    try std.testing.expect(lookup(std.testing.allocator, &resources, "desktop-appinfo-test-missing.desktop") == null);
 }
 
 test "URIs expand into field codes like GIO" {

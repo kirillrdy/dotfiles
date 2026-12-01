@@ -13,6 +13,7 @@ const Process = @import("desktop-process.zig").Process;
 pub const native = @import("desktop-panel-view.zig");
 const dbus = @import("dbus");
 const loop = @import("desktop-dbus-loop.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 const notifications: dbus.Connection.Call = .{ .destination = "org.freedesktop.Notifications", .path = "/org/freedesktop/Notifications", .interface = "org.dotfiles.Notifications", .member = "" };
 pub const Options = struct {
     name: [:0]const u8 = "",
@@ -25,6 +26,7 @@ pub const Options = struct {
 pub const Module = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    resources: *Resources,
     refs: c_int = 1,
     dead: c_int = 0,
     monitors: c_int = 0,
@@ -45,8 +47,8 @@ pub const Module = struct {
     power_pending: c_int = 0,
     power_process: ?*Process = null,
     usage_menu: ?*UsagePopup = null,
-    view: native.View = .{},
-    usage: native.Usage = .{},
+    view: native.View,
+    usage: native.Usage,
     tooltip: ?[:0]u8 = null,
     on_redraw: ?*const fn (?*anyopaque) void = null,
     redraw_context: ?*anyopaque = null,
@@ -263,7 +265,7 @@ pub fn update_clock(m: *Module) bool {
     return true;
 }
 pub fn make_calendar(m: *Module) callconv(.c) void {
-    m.date_controls = date_menu.Controls.create(m.allocator, m.io, .{
+    m.date_controls = date_menu.Controls.create(m.allocator, m.io, m.resources, .{
         .context = m,
         .clear = &history_clear,
         .dismiss = &history_dismiss,
@@ -415,7 +417,9 @@ test "monitor polling updates tooltips without repainting unchanged graph sample
         }
     };
     var redraws: usize = 0;
-    var module: Module = .{ .allocator = std.testing.allocator, .io = std.testing.io, .monitors = 1, .view = .{ .monitors = true }, .on_redraw = &Counter.redraw, .redraw_context = &redraws };
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    var module: Module = .{ .allocator = std.testing.allocator, .io = std.testing.io, .resources = &resources, .monitors = 1, .usage = .{ .resources = &resources }, .view = .{ .resources = &resources, .monitors = true }, .on_redraw = &Counter.redraw, .redraw_context = &redraws };
     defer module.view.deinit(std.testing.allocator);
     defer if (module.tooltip) |text| std.testing.allocator.free(text);
     var graph: panel_data.Graph = .{ .values = &.{10}, .sequence = 1, .maximum = 100, .tooltip = "first" };
@@ -464,7 +468,7 @@ fn initCommon(m: *Module, options: Options, devices: ?*@import("desktop-devices.
         m.usage.checked.set(m.allocator, "Loading…");
         make_usage_menu(m);
     } else if (m.status != 0) {
-        m.quick = quick.Controls.createWithDevices(m.allocator, m.io, if (options.network_settings_command) |command| command.ptr else options.sound_settings_command.ptr, options.sound_settings_command.ptr, devices);
+        m.quick = quick.Controls.createWithDevices(m.allocator, m.io, m.resources, if (options.network_settings_command) |command| command.ptr else options.sound_settings_command.ptr, options.sound_settings_command.ptr, devices);
         const controls = m.quick.?;
         controls.profile_context = m;
         controls.profile_selected = &native_profile_selected;
@@ -480,14 +484,16 @@ fn initCommon(m: *Module, options: Options, devices: ?*@import("desktop-devices.
     resize(m);
     m.source = options.source.ptr;
 }
-pub fn init(allocator: std.mem.Allocator, io: std.Io, options: Options, devices: ?*@import("desktop-devices.zig").Service, on_redraw: ?*const fn (?*anyopaque) void, redraw_context: ?*anyopaque) *Module {
+pub fn init(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, options: Options, devices: ?*@import("desktop-devices.zig").Service, on_redraw: ?*const fn (?*anyopaque) void, redraw_context: ?*anyopaque) *Module {
     const m = allocator.create(Module) catch @panic("out of memory");
     m.* = .{
         .allocator = allocator,
         .io = io,
+        .resources = resources,
         .monitors = @intFromBool(std.mem.eql(u8, options.kind, "monitors")),
         .status = @intFromBool(std.mem.eql(u8, options.name, "gnome-status")),
-        .view = .{ .monitors = std.mem.eql(u8, options.kind, "monitors"), .status = std.mem.eql(u8, options.name, "gnome-status"), .activities = std.mem.eql(u8, options.kind, "activities"), .usage = std.mem.eql(u8, options.name, "gnome-codex") or std.mem.eql(u8, options.name, "gnome-claude") or std.mem.eql(u8, options.name, "gnome-antigravity"), .disk = std.mem.eql(u8, options.name, "gnome-disk") },
+        .usage = .{ .resources = resources },
+        .view = .{ .resources = resources, .monitors = std.mem.eql(u8, options.kind, "monitors"), .status = std.mem.eql(u8, options.name, "gnome-status"), .activities = std.mem.eql(u8, options.kind, "activities"), .usage = std.mem.eql(u8, options.name, "gnome-codex") or std.mem.eql(u8, options.name, "gnome-claude") or std.mem.eql(u8, options.name, "gnome-antigravity"), .disk = std.mem.eql(u8, options.name, "gnome-disk") },
         .on_redraw = on_redraw,
         .redraw_context = redraw_context,
     };
@@ -496,9 +502,11 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, options: Options, devices:
 }
 
 test "usage indicators are visible before either collector returns" {
-    const codex = init(std.testing.allocator, std.testing.io, .{ .name = "gnome-codex", .source = "codex" }, null, null, null);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    const codex = init(std.testing.allocator, std.testing.io, &resources, .{ .name = "gnome-codex", .source = "codex" }, null, null, null);
     defer deinit(codex);
-    const claude = init(std.testing.allocator, std.testing.io, .{ .name = "gnome-claude", .source = "claude" }, null, null, null);
+    const claude = init(std.testing.allocator, std.testing.io, &resources, .{ .name = "gnome-claude", .source = "claude" }, null, null, null);
     defer deinit(claude);
 
     update(claude, .{ .items = &.{.{ .text = "72%" }} });

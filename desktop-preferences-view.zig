@@ -3,6 +3,7 @@ const std = @import("std");
 const decode = @import("desktop-decode.zig");
 const imaging = @import("desktop-image.zig");
 const form = @import("desktop-form.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 const raster = @import("desktop-raster.zig");
 pub const Rect = form.Rect;
 pub const Canvas = raster.Canvas;
@@ -126,7 +127,7 @@ pub const Icons = struct {
         for (self.entries.items) |entry| decode.free(a, entry.image);
         self.entries.clearRetainingCapacity();
     }
-    pub fn paint(self: *Icons, a: std.mem.Allocator, canvas: Canvas, name: [:0]const u8, x: f64, y: f64, size: u32) !void {
+    pub fn paint(self: *Icons, resources: *Resources, a: std.mem.Allocator, canvas: Canvas, name: [:0]const u8, x: f64, y: f64, size: u32) !void {
         const physical: u32 = @intFromFloat(@as(f64, @floatFromInt(size)) * canvas.scale);
         var image: ?decode.Image = null;
         for (self.entries.items) |entry| if (entry.size == physical and std.mem.eql(u8, name, entry.name)) {
@@ -139,7 +140,7 @@ pub const Icons = struct {
                 image = @import("desktop-decode.zig").bytes(a, svg, physical);
             } else {
                 const symbolic = std.mem.endsWith(u8, name, "-symbolic");
-                image = @import("desktop-icons.zig").load(a, name, physical, 1, if (symbolic) @import("desktop-icons.zig").white else null);
+                image = @import("desktop-icons.zig").load(resources, a, name, physical, 1, if (symbolic) @import("desktop-icons.zig").white else null);
             }
             if (image) |decoded| self.entries.append(a, .{ .name = name, .size = physical, .image = decoded }) catch |err| {
                 decode.free(a, decoded);
@@ -148,15 +149,15 @@ pub const Icons = struct {
         }
         if (image) |decoded| imaging.blit(canvas, decoded, .{ .x = x, .y = y, .width = @floatFromInt(size), .height = @floatFromInt(size) });
     }
-    pub fn paintCentered(self: *Icons, a: std.mem.Allocator, canvas: Canvas, name: [:0]const u8, bounds: Rect, size: u32) void {
+    pub fn paintCentered(self: *Icons, resources: *Resources, a: std.mem.Allocator, canvas: Canvas, name: [:0]const u8, bounds: Rect, size: u32) void {
         const s: f64 = @floatFromInt(size);
-        self.paint(a, canvas, name, bounds.x + (bounds.width - s) / 2, bounds.y + (bounds.height - s) / 2, size) catch {};
+        self.paint(resources, a, canvas, name, bounds.x + (bounds.width - s) / 2, bounds.y + (bounds.height - s) / 2, size) catch {};
     }
 };
 pub fn iconButton(icons: *Icons, ui: *form.Form, canvas: Canvas, id: usize, icon: [:0]const u8) !void {
     const item = ui.get(id);
     if (!item.visible) return;
     if (ui.hover == id) fill(canvas, item.bounds, 0x414145, 6);
-    try icons.paint(ui.allocator, canvas, icon, item.bounds.x + (item.bounds.width - 16) / 2, item.bounds.y + (item.bounds.height - 16) / 2, 16);
+    try icons.paint(ui.window.resources, ui.allocator, canvas, icon, item.bounds.x + (item.bounds.width - 16) / 2, item.bounds.y + (item.bounds.height - 16) / 2, 16);
     if (ui.focus == id) focus(canvas, item.bounds);
 }

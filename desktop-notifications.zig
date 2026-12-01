@@ -1,6 +1,7 @@
 //! Freedesktop notification service with GNOME banners and persistent history.
 const native = @import("desktop-surface.zig");
 const banner = @import("desktop-notification-banner.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 const std = @import("std");
 const view = banner;
 const decode = @import("desktop-decode.zig");
@@ -56,6 +57,7 @@ const Notice = struct {
 const Server = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    resources: *Resources,
     /// The shared session connection, once the service has registered its objects.
     connection: ?*dbus.Connection = null,
     registrations: [2]u32 = .{ 0, 0 },
@@ -107,7 +109,7 @@ const Server = struct {
     }
     fn map(self: *Server, output: *native.Output) !void {
         const notice = self.active orelse return;
-        if (self.card == null) self.card = banner.View.init(self.allocator, self.io, notice.data(), self.theme, 529);
+        if (self.card == null) self.card = banner.View.init(self.allocator, self.io, self.resources, notice.data(), self.theme, 529);
         const surface = try native.Surface.createPixels(output, .{
             .namespace = "desktop-notifications",
             .layer = 3,
@@ -290,13 +292,13 @@ const Server = struct {
         notice.resident = hintBool(hints, "resident");
         if (hintString(hints, "desktop-entry")) |entry| {
             const id = try std.fmt.allocPrintSentinel(a, "{s}.desktop", .{entry}, 0);
-            if (@import("desktop-appinfo.zig").lookup(self.allocator, id)) |info| {
+            if (@import("desktop-appinfo.zig").lookup(self.allocator, self.resources, id)) |info| {
                 defer info.unref();
                 notice.app = try a.dupeSentinel(u8, info.display_name, 0);
                 if (info.icon_value) |icon| notice.icon = try a.dupeSentinel(u8, icon, 0);
             }
         }
-        notice.image = imageHint(self.allocator, hints);
+        notice.image = imageHint(self.allocator, self.io, hints);
         const actions = args[5][0..@min(args[5].len, 64)];
         notice.actions = try a.alloc(view.Action, actions.len / 2);
         for (notice.actions, 0..) |*action, i| action.* = .{ .key = try clip(a, actions[i * 2], 128), .label = try clip(a, actions[i * 2 + 1], 150) };
@@ -371,7 +373,7 @@ fn hintString(hints: Hints, key: []const u8) ?[]const u8 {
         else => null,
     };
 }
-fn imageHint(a: std.mem.Allocator, hints: Hints) ?decode.Image {
+fn imageHint(a: std.mem.Allocator, io: std.Io, hints: Hints) ?decode.Image {
     for ([_][]const u8{ "image-data", "image_data", "icon_data" }) |key| {
         // (iiibiiay): width, height, stride, alpha, bits per sample, channels, pixels.
         const fields = switch (hint(hints, key) orelse continue) {
@@ -416,7 +418,7 @@ fn imageHint(a: std.mem.Allocator, hints: Hints) ?decode.Image {
     const files = @import("desktop-paths.zig");
     const file = (if (std.mem.startsWith(u8, value, "file://")) files.pathFromUri(a, value) else a.dupeSentinel(u8, value, 0) catch null) orelse return null;
     defer a.free(file);
-    if (std.fs.path.isAbsolute(file)) return @import("desktop-decode.zig").file(a, file, 48);
+    if (std.fs.path.isAbsolute(file)) return @import("desktop-decode.zig").file(a, io, file, 48);
     return null;
 }
 fn method(data: ?*anyopaque, message: *const dbus.Message) void {
@@ -472,12 +474,12 @@ pub const Service = struct {
     source: ?*loop.Source = null,
     lost_subscription: u32 = 0,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, resources: *Resources) !*Service {
         const self = try allocator.create(Service);
         errdefer allocator.destroy(self);
         var introspection = try dbus.Introspection.parse(allocator, xml);
         errdefer introspection.deinit();
-        self.* = .{ .server = .{ .allocator = allocator, .io = io }, .introspection = introspection };
+        self.* = .{ .server = .{ .allocator = allocator, .io = io, .resources = resources }, .introspection = introspection };
         errdefer {
             self.server.deinit();
             if (self.source) |source| loop.release(source);

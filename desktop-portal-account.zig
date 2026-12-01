@@ -2,6 +2,7 @@
 const std = @import("std");
 const auth = @import("desktop-auth-dialog.zig");
 const portal_options = @import("desktop-portal-options.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 const Options = portal_options.Options(error.InvalidAccountReason);
 const dbus = @import("dbus");
 pub const Completion = portal_options.Completion;
@@ -16,7 +17,7 @@ pub const Dialog = struct {
     data: ?*anyopaque,
     finished: bool = false,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, app: [:0]const u8, parent: [:0]const u8, options: portal_options.Dict, callback: Completion, data: ?*anyopaque) !*Dialog {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, app: [:0]const u8, parent: [:0]const u8, options: portal_options.Dict, callback: Completion, data: ?*anyopaque) !*Dialog {
         const reason = try Options.string(options, "reason") orelse "";
         const self = try allocator.create(Dialog);
         self.* = .{
@@ -31,13 +32,14 @@ pub const Dialog = struct {
         errdefer self.destroy();
         const a = self.arena.allocator();
         const files = @import("desktop-paths.zig");
-        self.id = try a.dupeSentinel(u8, files.userName(), 0);
-        const real = files.realName();
+        const dirs = resources.dirs();
+        self.id = try a.dupeSentinel(u8, dirs.user_name, 0);
+        const real = dirs.real_name;
         self.name = try a.dupeSentinel(u8, if (real.len == 0) self.id else real, 0);
-        const face = try std.fmt.allocPrint(a, "{s}/.face", .{files.home()});
+        const face = try std.fmt.allocPrint(a, "{s}/.face", .{dirs.home});
         if (files.kind(io, face) == .file) self.image = try files.fileUri(a, face);
         const prompt = try std.fmt.allocPrintSentinel(a, "{s} wants to access your account information.\n{s}\nName: {s}\nUser name: {s}\n{s}", .{ app, reason, self.name, self.id, if (self.image.len > 0) "Your account picture will also be shared." else "" }, 0);
-        self.host = try auth.Dialog.createWithOptions(allocator, io, .confirm, prompt, .{ .title = "Share account information", .role = "desktop-consent", .accept = "Share", .cancel = "Cancel", .parent = parent, .response_context = self, .responded = &responded });
+        self.host = try auth.Dialog.createWithOptions(allocator, io, resources, .confirm, prompt, .{ .title = "Share account information", .role = "desktop-consent", .accept = "Share", .cancel = "Cancel", .parent = parent, .response_context = self, .responded = &responded });
         return self;
     }
     pub fn destroy(self: *Dialog) void {

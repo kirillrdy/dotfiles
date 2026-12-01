@@ -7,6 +7,7 @@ const text = @import("desktop-text.zig");
 const decode = @import("desktop-decode.zig");
 const DateTime = @import("desktop-datetime.zig").DateTime;
 const login = @import("desktop-login-ui.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 
 pub const Status = login.Status;
 pub const Stage = enum { clock, prompt };
@@ -60,6 +61,7 @@ fn promptTop(height: f64) f64 {
 
 pub const View = struct {
     allocator: std.mem.Allocator,
+    resources: *Resources,
     renderer: text.Renderer = .{},
     backdrop: ?decode.Image = null,
     avatar: ?decode.Image = null,
@@ -69,16 +71,16 @@ pub const View = struct {
     masks: [label_count]?text.Mask = @splat(null),
     scale: u32 = 0,
 
-    pub fn init(allocator: std.mem.Allocator, options: Options) !View {
-        var self: View = .{ .allocator = allocator, .name = try allocator.dupeSentinel(u8, options.name, 0) };
+    pub fn init(allocator: std.mem.Allocator, resources: *Resources, options: Options) !View {
+        var self: View = .{ .allocator = allocator, .resources = resources, .name = try allocator.dupeSentinel(u8, options.name, 0) };
         if (options.wallpaper) |path| {
             // A small decode is enough: the blur removes all detail anyway.
-            if (decode.file(allocator, path, 256)) |image| {
+            if (decode.file(allocator, resources.io, path, 256)) |image| {
                 blur(image);
                 self.backdrop = image;
             } else std.log.warn("lock: could not load wallpaper", .{});
         }
-        if (options.avatar) |path| self.avatar = decode.file(allocator, path, avatar_size * 4);
+        if (options.avatar) |path| self.avatar = decode.file(allocator, resources.io, path, avatar_size * 4);
         _ = self.tick();
         try self.prepare(1);
         return self;
@@ -300,7 +302,9 @@ test "blur spreads a bright point without overflowing channels" {
 
 test "lock rendering is opaque in every stage and clips on small outputs" {
     const allocator = std.testing.allocator;
-    var view = try View.init(allocator, .{ .name = "Test User" });
+    var resources: Resources = .init(allocator, std.testing.io);
+    defer resources.deinit();
+    var view = try View.init(allocator, &resources, .{ .name = "Test User" });
     defer view.deinit();
     for ([_][2]u32{ .{ 1280, 800 }, .{ 17, 13 } }) |size| for ([_]u32{ 1, 2 }) |scale| {
         const count = size[0] * size[1] * scale * scale;

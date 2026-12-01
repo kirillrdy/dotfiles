@@ -1,0 +1,71 @@
+//! Data that the parts of a desktop process share and load at most once, on
+//! first use: the user's directories and the icon theme. `main` creates one
+//! with its allocator and `std.Io` and passes it to the components that need it.
+const std = @import("std");
+const paths = @import("desktop-paths.zig");
+const icons = @import("desktop-icons.zig");
+
+pub const Resources = struct {
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    loaded_dirs: Once(paths.Dirs) = .{},
+    /// Shared by every icon lookup; like the theme data it caches, it is not
+    /// guarded for concurrent use.
+    icon_theme: ?icons.Resolver = null,
+
+    pub fn init(allocator: std.mem.Allocator, io: std.Io) Resources {
+        return .{ .allocator = allocator, .io = io };
+    }
+
+    pub fn deinit(self: *Resources) void {
+        if (self.icon_theme) |*theme| theme.deinit();
+        if (self.loaded_dirs.loaded()) |value| value.deinit();
+        self.* = undefined;
+    }
+
+    /// The user's directories, read on first use.
+    pub fn dirs(self: *Resources) *const paths.Dirs {
+        return self.loaded_dirs.get(self, loadDirs);
+    }
+
+    fn loadDirs(self: *Resources) paths.Dirs {
+        return .load(self.allocator, self.io);
+    }
+
+    /// The icon theme, indexed on first use; null while it cannot be read.
+    pub fn iconTheme(self: *Resources) ?*icons.Resolver {
+        if (self.icon_theme == null) self.icon_theme = icons.userTheme(self.allocator, self.io, self.dirs()) catch return null;
+        return &self.icon_theme.?;
+    }
+};
+
+/// A value computed once on first use, from any thread.
+fn Once(comptime T: type) type {
+    return struct {
+        value: T = undefined,
+        state: std.atomic.Value(u8) = .init(0),
+
+        fn get(self: *@This(), resources: *Resources, comptime compute: fn (*Resources) T) *T {
+            if (self.state.load(.acquire) == 2) return &self.value;
+            if (self.state.cmpxchgStrong(0, 1, .acquire, .monotonic) == null) {
+                self.value = compute(resources);
+                self.state.store(2, .release);
+                return &self.value;
+            }
+            while (self.state.load(.acquire) != 2) std.atomic.spinLoopHint();
+            return &self.value;
+        }
+
+        fn loaded(self: *@This()) ?*T {
+            return if (self.state.load(.acquire) == 2) &self.value else null;
+        }
+    };
+}
+
+test "directories load once and are freed with the resources" {
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    const first = resources.dirs();
+    try std.testing.expect(first.home.len > 0);
+    try std.testing.expectEqual(first, resources.dirs());
+}

@@ -110,7 +110,9 @@ fn networkLifetime(settle: bool) !void {
         client.perform(.{ .connect = .{ .ssid = ap.ssid, .access_point = ap.path, .password = "memory-secret" } }, cancel, &NetworkCompletion.done, &connected);
         while (!connected.finished and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump();
         try std.testing.expect(connected.finished and connected.succeeded);
-        const ui = settings.Settings.create(std.testing.allocator, std.testing.io, .network);
+        var resources: @import("desktop").Resources = .init(std.testing.allocator, std.testing.io);
+        defer resources.deinit();
+        const ui = settings.Settings.create(std.testing.allocator, std.testing.io, &resources, .network);
         objects.watch(ui.audio_cancel);
         const connection_editor = editor.Editor.create(ui.window, std.testing.io, client.state().profiles.items[0]);
         objects.watch(connection_editor.cancel);
@@ -138,7 +140,9 @@ fn networkLifetime(settle: bool) !void {
 }
 fn soundLifetime(settle: bool) !void {
     var objects = Objects{};
-    const shell = settings.Settings.create(std.testing.allocator, std.testing.io, .sound);
+    var resources: @import("desktop").Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    const shell = settings.Settings.create(std.testing.allocator, std.testing.io, &resources, .sound);
     const sound = shell.sound.?;
     objects.watch(shell.audio_cancel);
     objects.watch(sound.cancel);
@@ -161,7 +165,9 @@ fn soundLifetime(settle: bool) !void {
 }
 fn widgetLifetime(name: [:0]const u8, kind: [:0]const u8, source: [:0]const u8) !void {
     var objects = Objects{};
-    const module = widgets.init(std.testing.allocator, std.testing.io, .{ .name = name, .kind = kind, .source = source }, null, null, null);
+    var resources: @import("desktop").Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    const module = widgets.init(std.testing.allocator, std.testing.io, &resources, .{ .name = name, .kind = kind, .source = source }, null, null, null);
     if (module.quick) |controls| {
         objects.watch(controls.cancel);
         if (controls.devices.network_client) |client| {

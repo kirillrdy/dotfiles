@@ -11,6 +11,7 @@ const linux = std.os.linux;
 const wire = @import("wayland-server-wire");
 const ws = @import("wayland-server");
 const raster = @import("desktop-raster.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 const Xcursor = @import("desktop-xcursor.zig");
 const Gl = @import("desktop-gl.zig");
 const keymap_text = @import("default-keymap").text;
@@ -4174,6 +4175,8 @@ const DataDevice = struct {
 const Compositor = struct {
     a: std.mem.Allocator,
     io: std.Io,
+    /// Applications, icons and fonts for the switcher.
+    resources: *Resources,
     server: *wire.Server,
     /// Session compositors publish the switcher UI and end the session when they stop.
     show_ui: bool = false,
@@ -4645,7 +4648,7 @@ const Compositor = struct {
             item.selected = toplevel == self.cycle_selected;
             snapshot.len += 1;
         }
-        @import("desktop-switcher.zig").publish(self.a, self.io, snapshot);
+        @import("desktop-switcher.zig").publish(self.a, self.io, self.resources, snapshot);
     }
 
     fn finishCycle(self: *Compositor, cancel: bool) void {
@@ -4653,7 +4656,7 @@ const Compositor = struct {
         self.cycling = false;
         self.cycle_origin = null;
         self.cycle_selected = null;
-        if (self.show_ui) @import("desktop-switcher.zig").publish(self.a, self.io, .{});
+        if (self.show_ui) @import("desktop-switcher.zig").publish(self.a, self.io, self.resources, .{});
         if (selected) |toplevel| if (toplevel.mapped) {
             self.focused_layer = null;
             self.focus(toplevel);
@@ -5184,7 +5187,7 @@ const Compositor = struct {
                     self.endDrag();
                 }
                 self.dismissPopups();
-                if (self.show_ui) @import("desktop-switcher.zig").publish(self.a, self.io, .{});
+                if (self.show_ui) @import("desktop-switcher.zig").publish(self.a, self.io, self.resources, .{});
                 self.seat.focusSurface(null);
                 self.seat.updatePointerFocus();
                 self.scheduleRepaint();
@@ -7226,6 +7229,7 @@ fn selectBackend() Backend {
 pub const Handle = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    resources: *Resources,
     mode: Mode = .headless,
     stopping: std.atomic.Value(bool) = .init(false),
     /// Overrides the environment's backend choice; tests run headless.
@@ -7244,15 +7248,15 @@ pub const Handle = struct {
     snapshot_frames: u64 = 0,
 
     /// Starts the compositor thread and sets WAYLAND_DISPLAY for clients.
-    pub fn start(allocator: std.mem.Allocator, io: std.Io, mode: Mode) !*Handle {
-        return startWith(allocator, io, mode, null);
+    pub fn start(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, mode: Mode) !*Handle {
+        return startWith(allocator, io, resources, mode, null);
     }
 
     /// Starts with a fixed backend instead of the environment's choice.
-    pub fn startWith(allocator: std.mem.Allocator, io: std.Io, mode: Mode, backend: ?Backend) !*Handle {
+    pub fn startWith(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, mode: Mode, backend: ?Backend) !*Handle {
         const self = try allocator.create(Handle);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .io = io, .mode = mode, .backend = backend };
+        self.* = .{ .allocator = allocator, .io = io, .resources = resources, .mode = mode, .backend = backend };
         const opened = std.os.linux.eventfd(0, std.os.linux.EFD.CLOEXEC | std.os.linux.EFD.NONBLOCK);
         if (std.os.linux.errno(opened) != .SUCCESS) return error.CompositorPipe;
         const fd: wire.Fd = @intCast(opened);
@@ -7302,7 +7306,7 @@ pub const Handle = struct {
             return;
         };
         defer server.destroy();
-        var comp: Compositor = .{ .a = a, .io = self.io, .server = server, .show_ui = self.mode == .session, .greeter = self.mode == .greeter };
+        var comp: Compositor = .{ .a = a, .io = self.io, .resources = self.resources, .server = server, .show_ui = self.mode == .session, .greeter = self.mode == .greeter };
         comp.seat = .{ .comp = &comp };
         comp.ime = .{ .comp = &comp };
         defer comp.deinit();
@@ -7369,6 +7373,7 @@ pub const Handle = struct {
 
 const TestEnv = struct {
     handle: *Handle = undefined,
+    resources: Resources = undefined,
     runtime_buf: [64]u8 = undefined,
     runtime_len: usize = 0,
     previous_runtime: ?[:0]const u8 = null,
@@ -7379,11 +7384,13 @@ const TestEnv = struct {
         std.Io.Dir.cwd().createDir(std.testing.io, dir, .fromMode(0o700)) catch {};
         self.previous_runtime = process_env.get("XDG_RUNTIME_DIR");
         try process_env.set("XDG_RUNTIME_DIR", dir);
-        self.handle = try Handle.startWith(a, std.testing.io, .headless, .headless);
+        self.resources = .init(a, std.testing.io);
+        self.handle = try Handle.startWith(a, std.testing.io, &self.resources, .headless, .headless);
     }
 
     fn stop(self: *TestEnv) void {
         self.handle.stop();
+        self.resources.deinit();
         if (self.previous_runtime) |value| process_env.set("XDG_RUNTIME_DIR", value) catch {} else process_env.unset("XDG_RUNTIME_DIR") catch {};
         std.Io.Dir.cwd().deleteDir(std.testing.io, self.runtime_buf[0..self.runtime_len]) catch {};
     }

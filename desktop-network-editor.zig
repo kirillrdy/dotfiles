@@ -148,7 +148,7 @@ pub const Editor = struct {
     fn createWithBase(parent: *native.host.Window, io: std.Io, profile: ?network.Profile, initial: ?*Settings) *Editor {
         const a = parent.allocator;
         const self = a.create(Editor) catch @panic("out of memory");
-        const ui = native.Form.create(a, io, if (profile) |p| p.title else "New Connection", self, &action, &fieldChanged) catch @panic("out of memory");
+        const ui = native.Form.create(a, io, parent.resources, if (profile) |p| p.title else "New Connection", self, &action, &fieldChanged) catch @panic("out of memory");
         const window = ui.window;
         window.parent = parent;
         // Rows borrow their original values from these settings for the editor's lifetime.

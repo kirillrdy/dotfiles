@@ -5,6 +5,7 @@ const text = @import("desktop-text.zig");
 const decode = @import("desktop-decode.zig");
 const imaging = @import("desktop-image.zig");
 const mainloop = @import("desktop-loop.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 pub const Rect = raster.Rect;
 const white: raster.Color = .{ .red = 1, .green = 1, .blue = 1 };
 const overview_foreground: raster.Color = .{ .red = 250.0 / 255.0, .green = 250.0 / 255.0, .blue = 251.0 / 255.0 };
@@ -116,13 +117,13 @@ pub const Item = struct {
         self.image = null;
         self.icon_scale = 0;
     }
-    fn prepare(self: *Item, a: std.mem.Allocator, renderer: *text.Renderer, scale: u32, small: bool) !void {
+    fn prepare(self: *Item, resources: *Resources, a: std.mem.Allocator, renderer: *text.Renderer, scale: u32, small: bool) !void {
         try self.label.prepare(a, renderer, scale, if (small) 12 else 14.666, true, null, false);
         if (self.icon_scale == scale) return;
         if (self.image) |image| decode.free(a, image);
         self.image = null;
         if (self.icon.value.len != 0) {
-            self.image = @import("desktop-icons.zig").load(a, self.icon.value, 16, scale, @import("desktop-icons.zig").white);
+            self.image = @import("desktop-icons.zig").load(resources, a, self.icon.value, 16, scale, @import("desktop-icons.zig").white);
         }
         self.icon_scale = scale;
     }
@@ -208,6 +209,8 @@ pub const Graph = struct {
 };
 
 pub const View = struct {
+    /// Icons for the items.
+    resources: *Resources,
     renderer: text.Renderer = .{},
     items: [8]Item = @splat(.{}),
     graphs: [3]Graph = @splat(.{}),
@@ -251,7 +254,7 @@ pub const View = struct {
             x += self.clock.width();
         } else for (&self.items) |*item| {
             if (!item.visible) continue;
-            try item.prepare(a, &self.renderer, scale, self.usage);
+            try item.prepare(self.resources, a, &self.renderer, scale, self.usage);
             const gap: f64 = if (self.status) 8 else 0;
             x += gap / 2;
             const width = if (self.hasBars())
@@ -377,6 +380,8 @@ fn paintUsageBar(canvas: raster.Canvas, bar: raster.Rect, percent: f64, pace: ?f
 }
 
 pub const Usage = struct {
+    /// The refresh icon.
+    resources: *Resources,
     renderer: text.Renderer = .{},
     titles: [2]Label = .{ .{ .value = "5-Hour Remaining" }, .{ .value = "Weekly Remaining" } },
     percent: [2]Label = .{ .{ .value = "—" }, .{ .value = "—" } },
@@ -419,7 +424,7 @@ pub const Usage = struct {
     }
     fn prepareRefreshIcon(self: *Usage, a: std.mem.Allocator, scale: u32) !void {
         if (self.refresh_icon_scale == scale) return;
-        const image = @import("desktop-icons.zig").load(a, "view-refresh-symbolic", 14, scale, @import("desktop-icons.zig").white) orelse return;
+        const image = @import("desktop-icons.zig").load(self.resources, a, "view-refresh-symbolic", 14, scale, @import("desktop-icons.zig").white) orelse return;
         defer decode.free(a, image);
         var width: u32 = 0;
         var height: u32 = 0;
@@ -475,7 +480,9 @@ pub fn usageColor(value: f64) raster.Color {
 
 test "panel labels retain masks across hover, refresh at output scale, and drop hidden hit targets" {
     const a = std.testing.allocator;
-    var view: View = .{};
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    var view: View = .{ .resources = &resources };
     defer view.deinit(a);
     view.items[0].visible = true;
     view.items[0].label.set(a, "54%");
@@ -505,7 +512,9 @@ test "panel labels retain masks across hover, refresh at output scale, and drop 
 test "integration: Usage wraps errors, scales pixels, and retains remaining-budget colors" {
     const a = std.testing.allocator;
     if (!@import("options").integration_tests) return error.SkipZigTest;
-    var view: Usage = .{};
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    var view: Usage = .{ .resources = &resources };
     defer view.deinit(a);
     try view.prepare(a, 1);
     const height = view.height;
@@ -539,7 +548,9 @@ test "native tooltips preserve explicit line breaks without forcing a fixed widt
 
 test "usage panel view paints icon then 5-hour and weekly pace bars instead of the percent label" {
     const a = std.testing.allocator;
-    var view: View = .{ .usage = true };
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    var view: View = .{ .resources = &resources, .usage = true };
     defer view.deinit(a);
     view.items[0].visible = true;
     view.items[0].setIcon(a, "test-usage-symbolic");

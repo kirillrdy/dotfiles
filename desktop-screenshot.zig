@@ -10,6 +10,7 @@ const mainloop = @import("desktop-loop.zig");
 pub const png = @import("desktop-png.zig");
 const raster = @import("desktop-raster.zig");
 const fonts = @import("desktop-text.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 
 pub const Rect = struct {
     x: i32 = 0,
@@ -622,7 +623,7 @@ fn serveClipboard(allocator: std.mem.Allocator, io: std.Io, ready_fd: c_int) !vo
     client.connection.flush() catch {};
 }
 
-pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.Io) !void {
+pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.Io, resources: *Resources) !void {
     var client: WaylandClient = undefined;
     try client.init(allocator, io);
     defer client.deinit();
@@ -670,10 +671,11 @@ pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.I
         }
     } else if (options.save_default) {
         const files = @import("desktop-paths.zig");
-        const directory = if (files.special(io, .pictures)) |pictures|
+        const dirs = resources.dirs();
+        const directory = if (dirs.special(.pictures)) |pictures|
             try std.fmt.allocPrintSentinel(allocator, "{s}/Screenshots", .{pictures}, 0)
         else
-            try std.fmt.allocPrintSentinel(allocator, "{s}/Pictures/Screenshots", .{files.home()}, 0);
+            try std.fmt.allocPrintSentinel(allocator, "{s}/Pictures/Screenshots", .{dirs.home}, 0);
         defer allocator.free(directory);
         try files.makeDirectories(io, directory, 0o755);
         const now = try @import("desktop-datetime.zig").DateTime.now(io);
@@ -690,7 +692,7 @@ pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.I
     }
 }
 
-pub fn runArgs(init: std.process.Init, args: []const []const u8) !u8 {
+pub fn runArgs(init: std.process.Init, resources: *Resources, args: []const []const u8) !u8 {
     var opt = Options.parse(args);
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
@@ -720,7 +722,7 @@ pub fn runArgs(init: std.process.Init, args: []const []const u8) !u8 {
         opt.output_name = try arena.allocator().dupe(u8, std.mem.sliceTo(&selection.output_name, 0));
     }
 
-    captureAndWrite(opt, arena.allocator(), init.io) catch |err| {
+    captureAndWrite(opt, arena.allocator(), init.io, resources) catch |err| {
         std.debug.print("desktop-screenshot error: {s}\n", .{@errorName(err)});
         return 1;
     };

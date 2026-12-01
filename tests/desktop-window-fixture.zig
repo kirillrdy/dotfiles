@@ -156,7 +156,9 @@ fn consent(init: std.process.Init) !void {
     var done: Done = .{};
     var allocator: std.heap.DebugAllocator(.{}) = .init;
     defer if (allocator.deinit() == .leak) @panic("native consent allocation leak");
-    const dialog = try desktop.auth_dialog.Dialog.createWithOptions(allocator.allocator(), init.io, .confirm, "An application requests your account information.\nName: 日本語", .{ .title = "Native consent fixture", .role = "desktop-consent", .accept = "Share", .cancel = "Cancel", .response_context = &done, .responded = &Done.completed });
+    var resources: desktop.Resources = .init(allocator.allocator(), init.io);
+    defer resources.deinit();
+    const dialog = try desktop.auth_dialog.Dialog.createWithOptions(allocator.allocator(), init.io, &resources, .confirm, "An application requests your account information.\nName: 日本語", .{ .title = "Native consent fixture", .role = "desktop-consent", .accept = "Share", .cancel = "Cancel", .response_context = &done, .responded = &Done.completed });
     defer dialog.destroy();
     const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 8_000_000;
     while (done.accepted == null and std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) {
@@ -173,14 +175,16 @@ fn forms(init: std.process.Init) !void {
         fn action(_: ?*anyopaque, _: usize) void {}
         fn changed(_: ?*anyopaque, _: usize) void {}
     };
-    const previous = try desktop.form.Form.create(allocator, init.io, "Clipboard owner", null, &Owner.action, &Owner.changed);
+    var resources: desktop.Resources = .init(allocator, init.io);
+    defer resources.deinit();
+    const previous = try desktop.form.Form.create(allocator, init.io, &resources, "Clipboard owner", null, &Owner.action, &Owner.changed);
     const previous_field = try previous.add(.entry, "Name", "", false);
     try previous.setText(previous_field, "Clipboard after window close");
     previous.focusItem(previous_field);
     try std.testing.expect(previous.handleKey('a', 4));
     try std.testing.expect(previous.handleKey('c', 4));
     previous.deinit();
-    const form = try desktop.form.Form.create(allocator, init.io, "Native form fixture", null, &Owner.action, &Owner.changed);
+    const form = try desktop.form.Form.create(allocator, init.io, &resources, "Native form fixture", null, &Owner.action, &Owner.changed);
     defer form.deinit();
     const field = try form.add(.entry, "Name", "", false);
     form.focusItem(field);
@@ -210,7 +214,7 @@ fn forms(init: std.process.Init) !void {
         init.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expectEqualStrings("Text from another client", form.get(field).value());
-    const dialog = try desktop.auth_dialog.Dialog.create(allocator, init.io, .password, "Native authentication fixture");
+    const dialog = try desktop.auth_dialog.Dialog.create(allocator, init.io, &resources, .password, "Native authentication fixture");
     defer dialog.destroy();
     try dialog.entry.?.insert("synthetic-password");
     try std.testing.expect(dialog.handleKey(0xff1b, 0));

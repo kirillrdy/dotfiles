@@ -11,6 +11,7 @@ const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
 const paths = @import("desktop-paths.zig");
 const appinfo = @import("desktop-appinfo.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 const trash = @import("desktop-trash.zig");
 const Watcher = @import("desktop-watch.zig").Watcher;
 const fileIcon = @import("desktop-portal-file-chooser.zig").Dialog.fileIcon;
@@ -184,7 +185,7 @@ const Browser = struct {
         const listing = self.listing orelse return;
         const entry = listing.entries.items[self.shown.items[ordinal]];
         self.menu_path = try self.childPath(ordinal);
-        self.menu_apps = appinfo.allFor(self.allocator, entry.content_type orelse "application/octet-stream") catch &.{};
+        self.menu_apps = appinfo.allFor(self.allocator, self.ui.window.resources, entry.content_type orelse "application/octet-stream") catch &.{};
         self.menu_start = self.ui.items.items.len;
         self.menu_ordinal = ordinal;
         self.menu_x = x;
@@ -206,7 +207,7 @@ const Browser = struct {
         if (ordinal >= self.shown.items.len) return;
         const full = self.childPath(ordinal) catch return self.fail();
         defer self.allocator.free(full);
-        trash.trash(self.allocator, self.io, full) catch |err| {
+        trash.trash(self.allocator, self.ui.window.resources, full) catch |err| {
             self.status = switch (err) {
                 error.CrossDevice => "Files on this drive cannot be moved to the Trash",
                 else => "Unable to move the file to the Trash",
@@ -273,7 +274,7 @@ const Browser = struct {
         if (entry.directory) return self.navigate(full) catch self.fail();
         const uri = paths.fileUri(self.allocator, full) catch return self.fail();
         defer self.allocator.free(uri);
-        appinfo.launchDefaultForUri(self.allocator, self.io, uri, .{}, null, null) catch {
+        appinfo.launchDefaultForUri(self.allocator, self.ui.window.resources, uri, .{}, null, null) catch {
             self.status = "No application can open this file";
             self.ui.redraw();
         };
@@ -443,14 +444,14 @@ const Browser = struct {
             if (r.y >= height) break;
             const ordinal = self.top + i;
             if (ordinal == self.cursor) prefs.fill(canvas, r, 0x3d3d3f, 8) else if (ui.hover == item.id) prefs.fill(canvas, r, 0x2a2a2e, 8);
-            try self.icons.paint(ui.allocator, canvas, fileIcon(listing.entries.items[self.shown.items[ordinal]]), r.x + (r.width - icon_size) / 2, r.y + 8, icon_size);
+            try self.icons.paint(ui.window.resources, ui.allocator, canvas, fileIcon(listing.entries.items[self.shown.items[ordinal]]), r.x + (r.width - icon_size) / 2, r.y + 8, icon_size);
             // Names wrap onto two centred lines under the icon, as in Nautilus.
             if (item.title_mask == null) item.title_mask = try ui.renderer.renderLayout(ui.allocator, item.title, .{ .size = 13.333 * canvas.scale, .dpi = 96 * canvas.scale, .width = @intFromFloat((r.width - 12) * canvas.scale), .alignment = .center, .ellipsize = true, .lines = 2, .origin = .top });
             item.title_mask.?.paint(canvas, r.x + 6, r.y + 8 + icon_size + 6, raster.Color.rgb(0xffffff, 1));
         };
         prefs.fill(canvas, .{ .x = 0, .y = 0, .width = width, .height = header }, 0x2e2e32, 0);
         try prefs.iconButton(&self.icons, ui, canvas, self.up, "go-up-symbolic");
-        const home = paths.home();
+        const home = ui.window.resources.dirs().home;
         const shown = if (std.mem.startsWith(u8, self.folder, home) and (self.folder.len == home.len or self.folder[home.len] == '/'))
             try std.fmt.allocPrintSentinel(ui.allocator, "~{s}", .{self.folder[home.len..]}, 0)
         else
@@ -458,7 +459,7 @@ const Browser = struct {
         defer ui.allocator.free(shown);
         try prefs.text(ui, canvas, shown, .{ .x = 50, .y = 6, .width = width - 98, .height = 34 }, 14.666, true, false, 0xffffff);
         prefs.fill(canvas, ui.get(self.close).bounds, if (ui.hover == self.close) @as(u32, 0x47474b) else 0x3d3d41, 12);
-        try self.icons.paint(ui.allocator, canvas, "window-close-symbolic", width - 31, 15, 16);
+        try self.icons.paint(ui.window.resources, ui.allocator, canvas, "window-close-symbolic", width - 31, 15, 16);
         if (self.status.len > 0) {
             try prefs.text(ui, canvas, self.status, .{ .x = 24, .y = height - 52, .width = width - 48, .height = 40 }, 14.666, false, true, prefs.secondary);
         }
@@ -472,16 +473,16 @@ const Browser = struct {
     }
 };
 
-pub fn runArgs(init: std.process.Init, args: []const []const u8) !u8 {
+pub fn runArgs(init: std.process.Init, resources: *Resources, args: []const []const u8) !u8 {
     const allocator = init.gpa;
     const start = if (args.len > 1) blk: {
         const argument = if (paths.pathFromUri(allocator, args[1])) |path| path else try allocator.dupeSentinel(u8, args[1], 0);
         defer allocator.free(argument);
         break :blk try paths.canonicalize(allocator, argument);
-    } else try allocator.dupeSentinel(u8, paths.home(), 0);
+    } else try allocator.dupeSentinel(u8, resources.dirs().home, 0);
     const self = try allocator.create(Browser);
     defer allocator.destroy(self);
-    const ui = try form.Form.create(allocator, init.io, "Files", self, &Browser.action, &Browser.changed);
+    const ui = try form.Form.create(allocator, init.io, resources, "Files", self, &Browser.action, &Browser.changed);
     self.* = .{ .allocator = allocator, .io = init.io, .ui = ui, .up = 0, .close = 0, .rows_start = 0, .folder = try allocator.dupeSentinel(u8, "", 0) };
     defer {
         self.closeMenu();

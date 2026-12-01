@@ -5,7 +5,6 @@ const std = @import("std");
 const decode = @import("desktop-decode.zig");
 const Image = decode.Image;
 
-
 fn paint(target: native.Pixels, image: Image) void {
     raster.cover(target, image.view()) catch |err| std.log.err("wallpaper render: {s}", .{@errorName(err)});
 }
@@ -124,7 +123,7 @@ pub const Service = struct {
     client: *native.Client,
 
     pub fn create(allocator: std.mem.Allocator, io: std.Io, path: [:0]const u8) !*Service {
-        const image = decode.file(allocator, path, null) orelse return error.InvalidImage;
+        const image = decode.file(allocator, io, path, null) orelse return error.InvalidImage;
         errdefer decode.free(allocator, image);
         const self = try allocator.create(Service);
         self.* = .{ .app = .{ .allocator = allocator, .image = image }, .client = undefined };

@@ -37,7 +37,7 @@ pub const Service = struct {
     serial: i32 = 0,
     timer: u32 = 0,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, connection: *dbus.Connection) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, dirs: *const @import("desktop-paths.zig").Dirs, connection: *dbus.Connection) !*Service {
         const self = try allocator.create(Service);
         self.* = .{ .allocator = allocator, .io = io, .connection = connection };
         errdefer self.destroy();
@@ -50,7 +50,7 @@ pub const Service = struct {
                 defer allocator.free(directory);
                 try watcher.watch(directory);
             }
-            const fonts = try std.fmt.allocPrint(allocator, "{s}/fonts", .{@import("desktop-paths.zig").dataHome()});
+            const fonts = try std.fmt.allocPrint(allocator, "{s}/fonts", .{dirs.data});
             defer allocator.free(fonts);
             try watcher.watch(fonts);
         } else |_| {}

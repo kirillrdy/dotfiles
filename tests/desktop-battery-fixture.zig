@@ -78,7 +78,9 @@ pub fn main(init: std.process.Init) !void {
         try @import("desktop").battery_monitor.runWithOptions(.{ .source = options, .lid_root = lid, .action_delay_us = 750000 }, checked.allocator(), init.io);
         return;
     }
-    controls = quick.Controls.create(init.gpa, init.io, "true", "true");
+    var resources: @import("desktop").Resources = .init(init.gpa, init.io);
+    defer resources.deinit();
+    controls = quick.Controls.create(init.gpa, init.io, &resources, "true", "true");
     controls.?.monitorBattery(options);
     const service = try battery.Service.createWithOptions(allocator, init.io, options, &changed, &alert_context);
     if (std.mem.eql(u8, args[1], "--dispose")) {

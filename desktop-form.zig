@@ -6,6 +6,7 @@ const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
 const input = @import("desktop-password-entry.zig");
 pub const host = @import("desktop-window.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 const wire = host.wire;
 pub const Rect = raster.Rect;
 pub const Kind = enum { heading, label, entry, toggle, button, choice };
@@ -103,12 +104,12 @@ pub const Form = struct {
     closed: bool = false,
     renderer: text.Renderer = .{},
     title_mask: ?text.Mask = null,
-    pub fn create(a: std.mem.Allocator, io: std.Io, title: [:0]const u8, context: ?*anyopaque, action: *const fn (?*anyopaque, usize) void, changed: *const fn (?*anyopaque, usize) void) !*Form {
+    pub fn create(a: std.mem.Allocator, io: std.Io, resources: *Resources, title: [:0]const u8, context: ?*anyopaque, action: *const fn (?*anyopaque, usize) void, changed: *const fn (?*anyopaque, usize) void) !*Form {
         const self = try a.create(Form);
         errdefer a.destroy(self);
         const owned_title = try a.dupeSentinel(u8, title, 0);
         errdefer a.free(owned_title);
-        const window = try host.Window.create(a, io, owned_title, "desktop-form", 620, 700, &draw, self);
+        const window = try host.Window.create(a, io, resources, owned_title, "desktop-form", 620, 700, &draw, self);
         self.* = .{ .allocator = a, .window = window, .title = owned_title, .context = context, .action = action, .changed = changed };
         window.context = self;
         window.closed = &destroyed;
@@ -855,7 +856,9 @@ test "integration: native forms preserve selections, isolate passwords and navig
         }
     };
     var callbacks: Callbacks = .{};
-    const form = try Form.create(std.testing.allocator, std.testing.io, "Native form", &callbacks, &Callbacks.action, &Callbacks.changed);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    const form = try Form.create(std.testing.allocator, std.testing.io, &resources, "Native form", &callbacks, &Callbacks.action, &Callbacks.changed);
     defer form.deinit();
     const name = try form.add(.entry, "Network name", "", false);
     const secret = try form.add(.entry, "Password", "", true);
@@ -951,9 +954,11 @@ test "integration: native form children share their parent connection and close 
         }
     };
     var owner: Owner = .{};
-    const parent = try Form.create(std.testing.allocator, std.testing.io, "Parent form", &owner, &Owner.action, &Owner.changed);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    const parent = try Form.create(std.testing.allocator, std.testing.io, &resources, "Parent form", &owner, &Owner.action, &Owner.changed);
     defer parent.deinit();
-    const child = try Form.create(std.testing.allocator, std.testing.io, "Child form", &owner, &Owner.action, &Owner.changed);
+    const child = try Form.create(std.testing.allocator, std.testing.io, &resources, "Child form", &owner, &Owner.action, &Owner.changed);
     defer child.deinit();
     parent.close_callback = &Owner.closed;
     child.close_callback = &Owner.closed;
