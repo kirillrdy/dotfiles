@@ -74,6 +74,9 @@ const Browser = struct {
         if (self.pending) |previous| previous.cancel();
         self.pending = scan;
         self.refreshing = false;
+        // A refresh armed by the previous folder must not relist this one in place.
+        if (self.refresh_timer != 0) _ = mainloop.remove(self.io, self.refresh_timer);
+        self.refresh_timer = 0;
         if (self.watcher) |old| old.destroy();
         self.watcher = Watcher.create(self.allocator, self.io, &folderChanged, self) catch null;
         if (self.watcher) |watcher| watcher.watch(folder) catch {};
@@ -96,6 +99,9 @@ const Browser = struct {
 
     /// Relists the folder in place, keeping the cursor on its entry.
     fn refresh(self: *Browser) void {
+        // The navigation scan still pending lists the folder fresh, and must
+        // reset the view; restarting it as a refresh would keep the old one.
+        if (self.pending != null and !self.refreshing) return;
         const scan = files.Scan.start(self.allocator, self.io, self.folder, self, &scanned) catch return self.fail();
         if (self.pending) |previous| previous.cancel();
         self.pending = scan;
