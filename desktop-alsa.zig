@@ -1,5 +1,5 @@
 //! Native Linux ALSA card, PCM, jack, ELD and hardware mixer interface over
-//! /dev/snd/controlC* ioctls, replacing PipeWire's libspa-alsa.so ACP plugin.
+//! /dev/snd/controlC* ioctls.
 const std = @import("std");
 const linux = std.os.linux;
 const spa = @import("desktop-spa.zig");
@@ -86,7 +86,6 @@ pub const abi = struct {
         value: extern union {
             integer: extern struct { min: c_long, max: c_long, step: c_long },
             integer64: extern struct { min: i64, max: i64, step: i64 },
-            enumerated: extern struct { items: u32, item: u32, name: [64]u8, names_ptr: u64, names_length: u32 },
             reserved: [128]u8,
         } = .{ .reserved = @splat(0) },
         reserved: [64]u8 = @splat(0),

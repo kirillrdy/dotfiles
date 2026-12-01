@@ -763,9 +763,9 @@ pub const Session = struct {
             .source => std.mem.eql(u8, class, "Audio/Source") or std.mem.eql(u8, class, "Audio/Source/Virtual") or std.mem.eql(u8, class, "Audio/Duplex"),
         };
     }
-    /// Whether a card's node has something plugged in. Split UCM devices give
-    /// each jack its own node, and an empty headset jack outranks the built-in
-    /// microphone by priority alone.
+    /// Whether a card's node has something plugged in, as the jacks of its
+    /// routes tell, so that priority alone does not pick a node with nothing
+    /// connected, like an HDMI output without a monitor.
     fn available(self: *Session, global: *const Global) bool {
         const device = std.fmt.parseInt(u32, global.props.get("device.id") orelse return true, 10) catch return true;
         const index = std.fmt.parseInt(i32, global.props.get("card.profile.device") orelse return true, 10) catch return true;

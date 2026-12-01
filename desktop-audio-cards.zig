@@ -1,11 +1,10 @@
 //! Sound cards for the audio session. Each ALSA card found in sysfs is opened
-//! directly through Linux /dev/snd/controlC* ioctls (desktop-alsa.zig), without
-//! loading PipeWire's libspa-alsa.so plugin. The card is exported to the
-//! PipeWire daemon as a native client-device, so clients see its profiles and
-//! routes and set volumes and mutes, and this module creates a named adapter
-//! node in the daemon for each PCM in the active profile. Names, descriptions
-//! and priorities follow WirePlumber's ALSA monitor, so saved defaults and
-//! routes carry over.
+//! through its /dev/snd/controlC* device (desktop-alsa.zig). The card is
+//! exported to the PipeWire daemon as a native client-device, so clients see
+//! its profiles and routes and set volumes and mutes, and this module creates
+//! a named adapter node in the daemon for each PCM in the active profile.
+//! Names, descriptions and priorities follow WirePlumber's ALSA monitor, so
+//! saved defaults and routes carry over.
 const std = @import("std");
 const alsa = @import("desktop-alsa.zig");
 const spa = @import("desktop-spa.zig");
