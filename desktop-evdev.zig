@@ -1611,18 +1611,16 @@ test "multitouch touchpad emits single-finger motion, two-finger natural scroll 
     var rec: Recorder = .{};
 
     // Finger 0 touches down at (400, 400) -> no motion yet.
-    sendMtTouch(&dev, &rec, 1, 0, 0, 1, 400, 400);
-    sendSyn(&dev, &rec, 1, 0);
+    touch(&dev, &rec, 1, 0, 0, 1, 400, 400);
     try std.testing.expectEqual(@as(usize, 0), rec.count);
 
     // Finger 0 moves +40 units (+1mm) in X -> emits positive dx motion.
-    moveSlotX(&dev, &rec, 1, 10_000, 0, 440);
+    moveSlot(&dev, &rec, 1, 10_000, 0, 440, null);
     try std.testing.expectEqual(@as(usize, 1), rec.count);
     try std.testing.expect(rec.events[0].motion.dx > 0);
 
     // Second finger lands (transition frame -> no jump).
-    sendMtTouch(&dev, &rec, 1, 20_000, 1, 2, 600, 400);
-    sendSyn(&dev, &rec, 1, 20_000);
+    touch(&dev, &rec, 1, 20_000, 1, 2, 600, 400);
     try std.testing.expectEqual(@as(usize, 1), rec.count);
 
     // Two-finger clickpad press -> BTN_RIGHT.
@@ -1647,8 +1645,7 @@ test "multitouch touchpad emits single-finger motion, two-finger natural scroll 
     try std.testing.expect(!rec.events[3].scroll.stop);
 
     // Finger 1 lifts -> scroll stop event.
-    sendMtTouch(&dev, &rec, 1, 40_000, 1, -1, 0, 0);
-    sendSyn(&dev, &rec, 1, 40_000);
+    touch(&dev, &rec, 1, 40_000, 1, -1, 0, 0);
     try std.testing.expectEqual(@as(usize, 5), rec.count);
     try std.testing.expect(rec.events[4].scroll.stop);
 
@@ -1752,16 +1749,17 @@ fn sendMtTouch(dev: *Device, rec: *Recorder, sec: isize, usec: isize, slot: i32,
     }
 }
 
-fn moveSlotXY(dev: *Device, rec: *Recorder, sec: isize, usec: isize, slot: i32, x: i32, y: i32) void {
-    send(dev, rec, sec, usec, EV_ABS, ABS_MT_SLOT, slot);
-    send(dev, rec, sec, usec, EV_ABS, ABS_MT_POSITION_X, x);
-    send(dev, rec, sec, usec, EV_ABS, ABS_MT_POSITION_Y, y);
+/// A touch change in one slot and the report that ends it.
+fn touch(dev: *Device, rec: *Recorder, sec: isize, usec: isize, slot: i32, id: i32, x: i32, y: i32) void {
+    sendMtTouch(dev, rec, sec, usec, slot, id, x, y);
     sendSyn(dev, rec, sec, usec);
 }
 
-fn moveSlotX(dev: *Device, rec: *Recorder, sec: isize, usec: isize, slot: i32, x: i32) void {
+/// Moves a slot's touch to x, and to y unless it's null, in one report.
+fn moveSlot(dev: *Device, rec: *Recorder, sec: isize, usec: isize, slot: i32, x: i32, y: ?i32) void {
     send(dev, rec, sec, usec, EV_ABS, ABS_MT_SLOT, slot);
     send(dev, rec, sec, usec, EV_ABS, ABS_MT_POSITION_X, x);
+    if (y) |value| send(dev, rec, sec, usec, EV_ABS, ABS_MT_POSITION_Y, value);
     sendSyn(dev, rec, sec, usec);
 }
 
@@ -1775,15 +1773,14 @@ test "palm rejection ignores MT_TOOL_PALM and excludes it from multi-finger coun
     sendSyn(&dev, &rec, 1, 0);
 
     // Moving the palm produces no motion.
-    moveSlotX(&dev, &rec, 1, 10_000, 0, 2080);
+    moveSlot(&dev, &rec, 1, 10_000, 0, 2080, null);
     try std.testing.expectEqual(@as(usize, 0), rec.count);
 
     // Slot 1: real finger touches down while palm is still resting.
-    sendMtTouch(&dev, &rec, 1, 20_000, 1, 2, 1000, 1000);
-    sendSyn(&dev, &rec, 1, 20_000);
+    touch(&dev, &rec, 1, 20_000, 1, 2, 1000, 1000);
 
     // Moving slot 1 emits single-finger pointer motion (not two-finger scroll).
-    moveSlotX(&dev, &rec, 1, 30_000, 1, 1080);
+    moveSlot(&dev, &rec, 1, 30_000, 1, 1080, null);
     try std.testing.expectEqual(@as(usize, 1), rec.count);
     try std.testing.expect(rec.events[0] == .motion);
     try std.testing.expect(rec.events[0].motion.dx > 0);
@@ -1800,22 +1797,19 @@ test "palm rejection edge zones ignore resting palms and allow fast edge escape"
     var rec: Recorder = .{};
 
     // Touch starts in left edge zone (x=80 < 200) and stays >= 200ms -> remains palm even if it drifts out.
-    sendMtTouch(&dev, &rec, 1, 0, 0, 1, 80, 1500);
-    sendSyn(&dev, &rec, 1, 0);
-    moveSlotX(&dev, &rec, 1, 100_000, 0, 120);
-    moveSlotX(&dev, &rec, 1, 250_000, 0, 500);
-    moveSlotX(&dev, &rec, 1, 260_000, 0, 580);
+    touch(&dev, &rec, 1, 0, 0, 1, 80, 1500);
+    moveSlot(&dev, &rec, 1, 100_000, 0, 120, null);
+    moveSlot(&dev, &rec, 1, 250_000, 0, 500, null);
+    moveSlot(&dev, &rec, 1, 260_000, 0, 580, null);
     try std.testing.expectEqual(@as(usize, 0), rec.count);
-    sendMtTouch(&dev, &rec, 1, 270_000, 0, -1, 0, 0);
-    sendSyn(&dev, &rec, 1, 270_000);
+    touch(&dev, &rec, 1, 270_000, 0, -1, 0, 0);
 
     // Touch starts in right edge zone (x=3920 > 3800) and moves out within 200ms -> un-palms and moves cursor.
-    sendMtTouch(&dev, &rec, 2, 0, 0, 2, 3920, 1500);
-    sendSyn(&dev, &rec, 2, 0);
-    moveSlotX(&dev, &rec, 2, 50_000, 0, 3500);
+    touch(&dev, &rec, 2, 0, 0, 2, 3920, 1500);
+    moveSlot(&dev, &rec, 2, 50_000, 0, 3500, null);
     // Transition frame sets baseline without jump; next frame emits motion.
     try std.testing.expectEqual(@as(usize, 0), rec.count);
-    moveSlotX(&dev, &rec, 2, 60_000, 0, 3420);
+    moveSlot(&dev, &rec, 2, 60_000, 0, 3420, null);
     try std.testing.expectEqual(@as(usize, 1), rec.count);
     try std.testing.expect(rec.events[0].motion.dx < 0);
 }
@@ -1831,22 +1825,21 @@ test "palm rejection filters high pressure contacts and releases MT_TOOL_PALM wh
     sendSyn(&dev, &rec, 1, 0);
     // Dropping the pressure again doesn't release it.
     send(&dev, &rec, 1, 10_000, EV_ABS, ABS_MT_PRESSURE, 40);
-    moveSlotX(&dev, &rec, 1, 10_000, 0, 1100);
-    moveSlotX(&dev, &rec, 1, 20_000, 0, 1200);
+    moveSlot(&dev, &rec, 1, 10_000, 0, 1100, null);
+    moveSlot(&dev, &rec, 1, 20_000, 0, 1200, null);
     try std.testing.expectEqual(@as(usize, 0), rec.count);
-    sendMtTouch(&dev, &rec, 1, 30_000, 0, -1, 0, 0);
-    sendSyn(&dev, &rec, 1, 30_000);
+    touch(&dev, &rec, 1, 30_000, 0, -1, 0, 0);
 
     // MT_TOOL_PALM follows the kernel: switching back to MT_TOOL_FINGER releases the touch.
     sendMtTouch(&dev, &rec, 2, 0, 0, 2, 1000, 1000);
     send(&dev, &rec, 2, 0, EV_ABS, ABS_MT_TOOL_TYPE, MT_TOOL_PALM);
     sendSyn(&dev, &rec, 2, 0);
-    moveSlotX(&dev, &rec, 2, 10_000, 0, 1100);
+    moveSlot(&dev, &rec, 2, 10_000, 0, 1100, null);
     try std.testing.expectEqual(@as(usize, 0), rec.count);
     send(&dev, &rec, 2, 20_000, EV_ABS, ABS_MT_TOOL_TYPE, MT_TOOL_FINGER);
-    moveSlotX(&dev, &rec, 2, 20_000, 0, 1200);
+    moveSlot(&dev, &rec, 2, 20_000, 0, 1200, null);
     try std.testing.expectEqual(@as(usize, 0), rec.count); // release frame re-baselines
-    moveSlotX(&dev, &rec, 2, 30_000, 0, 1300);
+    moveSlot(&dev, &rec, 2, 30_000, 0, 1300, null);
     try std.testing.expectEqual(@as(usize, 1), rec.count);
 }
 
@@ -1912,32 +1905,27 @@ test "a new touch keeps the slot's axis values the kernel doesn't repeat" {
     var rec: Recorder = .{};
 
     // First touch in slot 0 at x=1500, lifted.
-    sendMtTouch(&dev, &rec, 1, 0, 0, 1, 1500, 1500);
-    sendSyn(&dev, &rec, 1, 0);
-    sendMtTouch(&dev, &rec, 1, 10_000, 0, -1, 0, 0);
-    sendSyn(&dev, &rec, 1, 10_000);
+    touch(&dev, &rec, 1, 0, 0, 1, 1500, 1500);
+    touch(&dev, &rec, 1, 10_000, 0, -1, 0, 0);
 
     // Second touch at the same x: the kernel sends only the new tracking ID and y.
     send(&dev, &rec, 1, 100_000, EV_ABS, ABS_MT_TRACKING_ID, 2);
     send(&dev, &rec, 1, 100_000, EV_ABS, ABS_MT_POSITION_Y, 1600);
     sendSyn(&dev, &rec, 1, 100_000);
     try std.testing.expectEqual(PalmState.none, dev.slots[0].palm.state); // not a left-edge palm at x=0
-    moveSlotX(&dev, &rec, 1, 110_000, 0, 1540);
+    moveSlot(&dev, &rec, 1, 110_000, 0, 1540, null);
     try std.testing.expectEqual(@as(usize, 1), rec.count);
     try std.testing.expect(rec.events[0].motion.dx > 0 and rec.events[0].motion.dx < 20); // 1mm, not a jump from x=0
-    sendMtTouch(&dev, &rec, 1, 120_000, 0, -1, 0, 0);
-    sendSyn(&dev, &rec, 1, 120_000);
+    touch(&dev, &rec, 1, 120_000, 0, -1, 0, 0);
 
     // A palm followed by another palm in the same slot: MT_TOOL_PALM isn't sent again.
     sendMtTouch(&dev, &rec, 2, 0, 0, 3, 2000, 1500);
     send(&dev, &rec, 2, 0, EV_ABS, ABS_MT_TOOL_TYPE, MT_TOOL_PALM);
     sendSyn(&dev, &rec, 2, 0);
-    sendMtTouch(&dev, &rec, 2, 10_000, 0, -1, 0, 0);
-    sendSyn(&dev, &rec, 2, 10_000);
-    sendMtTouch(&dev, &rec, 2, 50_000, 0, 4, 2100, 1500);
-    sendSyn(&dev, &rec, 2, 50_000);
-    moveSlotX(&dev, &rec, 2, 60_000, 0, 2200);
-    moveSlotX(&dev, &rec, 2, 70_000, 0, 2300);
+    touch(&dev, &rec, 2, 10_000, 0, -1, 0, 0);
+    touch(&dev, &rec, 2, 50_000, 0, 4, 2100, 1500);
+    moveSlot(&dev, &rec, 2, 60_000, 0, 2200, null);
+    moveSlot(&dev, &rec, 2, 70_000, 0, 2300, null);
     try std.testing.expectEqual(@as(usize, 1), rec.count);
 
     // SYN_DROPPED ends the touches but keeps the axes (no kernel state to read here).
@@ -1959,70 +1947,70 @@ test "disable-while-typing releases touches started after the last key and only 
     var rec: Recorder = .{};
 
     // Finger already resting/moving on the touchpad when a key is pressed.
-    sendMtTouch(&tp, &rec, 1, 0, 0, 1, 1500, 1500);
-    sendSyn(&tp, &rec, 1, 0);
-    moveSlotX(&tp, &rec, 1, 10_000, 0, 1580);
+    touch(&tp, &rec, 1, 0, 0, 1, 1500, 1500);
+    moveSlot(&tp, &rec, 1, 10_000, 0, 1580, null);
     try std.testing.expectEqual(@as(usize, 1), rec.count);
 
     typeKey(&activity, &tp, &rec, 30, 1, 1_020_000); // until 1.22s
     typeKey(&activity, &tp, &rec, 30, 0, 1_050_000);
 
     // Motion is paused while DWT is active...
-    moveSlotX(&tp, &rec, 1, 100_000, 0, 1660);
+    moveSlot(&tp, &rec, 1, 100_000, 0, 1660, null);
     try std.testing.expectEqual(@as(usize, 1), rec.count);
     // ...and resumes for the same touch afterwards, without a jump.
-    moveSlotX(&tp, &rec, 1, 300_000, 0, 1740);
+    moveSlot(&tp, &rec, 1, 300_000, 0, 1740, null);
     try std.testing.expectEqual(@as(usize, 2), rec.count);
     try std.testing.expect(rec.events[1].motion.dx > 0);
-    sendMtTouch(&tp, &rec, 1, 310_000, 0, -1, 0, 0);
-    sendSyn(&tp, &rec, 1, 310_000);
+    touch(&tp, &rec, 1, 310_000, 0, -1, 0, 0);
 
     // Touch starting during DWT after the last key press: palm until DWT ends, then released.
     typeKey(&activity, &tp, &rec, 48, 1, 2_000_000); // until 2.2s
     typeKey(&activity, &tp, &rec, 48, 0, 2_030_000);
-    sendMtTouch(&tp, &rec, 2, 100_000, 0, 2, 1500, 1500);
-    sendSyn(&tp, &rec, 2, 100_000);
-    moveSlotX(&tp, &rec, 2, 150_000, 0, 1600);
-    moveSlotX(&tp, &rec, 2, 250_000, 0, 1700); // released here, re-baselined
+    touch(&tp, &rec, 2, 100_000, 0, 2, 1500, 1500);
+    moveSlot(&tp, &rec, 2, 150_000, 0, 1600, null);
+    moveSlot(&tp, &rec, 2, 250_000, 0, 1700, null); // released here, re-baselined
     try std.testing.expectEqual(@as(usize, 2), rec.count);
-    moveSlotX(&tp, &rec, 2, 260_000, 0, 1780);
+    moveSlot(&tp, &rec, 2, 260_000, 0, 1780, null);
     try std.testing.expectEqual(@as(usize, 3), rec.count);
-    sendMtTouch(&tp, &rec, 2, 270_000, 0, -1, 0, 0);
-    sendSyn(&tp, &rec, 2, 270_000);
+    touch(&tp, &rec, 2, 270_000, 0, -1, 0, 0);
 
     // Touch that started during DWT and then saw another key press (resting palm while typing)
     // stays a palm until lifted.
     typeKey(&activity, &tp, &rec, 30, 1, 3_000_000);
-    sendMtTouch(&tp, &rec, 3, 50_000, 0, 3, 1500, 1500);
-    sendSyn(&tp, &rec, 3, 50_000);
+    touch(&tp, &rec, 3, 50_000, 0, 3, 1500, 1500);
     typeKey(&activity, &tp, &rec, 30, 0, 3_060_000);
     typeKey(&activity, &tp, &rec, 48, 1, 3_100_000); // until 3.6s
     typeKey(&activity, &tp, &rec, 48, 0, 3_150_000);
-    moveSlotX(&tp, &rec, 3, 700_000, 0, 1600);
-    moveSlotX(&tp, &rec, 3, 710_000, 0, 1700);
+    moveSlot(&tp, &rec, 3, 700_000, 0, 1600, null);
+    moveSlot(&tp, &rec, 3, 710_000, 0, 1700, null);
     try std.testing.expectEqual(@as(usize, 3), rec.count);
+}
+
+/// A pointing-stick event at 1 s + `usec`.
+fn stickEv(usec: isize, @"type": u16, code: u16, value: i32) InputEvent {
+    return .{ .sec = 1, .usec = usec, .type = @"type", .code = code, .value = value };
 }
 
 test "trackpoint activity needs three motion frames, ignores buttons and only pauses existing touches" {
     var stick: TrackpointActivity = .{};
     // Buttons never count (ThinkPad buttons live on the TrackPoint device).
-    try std.testing.expect(!stick.processEvent(.{ .sec = 1, .usec = 0, .type = EV_KEY, .code = BTN_LEFT, .value = 1 }));
-    try std.testing.expect(!stick.processEvent(.{ .sec = 1, .usec = 0, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }));
+    try std.testing.expect(!stick.processEvent(stickEv(0, EV_KEY, BTN_LEFT, 1)));
+    try std.testing.expect(!stick.processEvent(stickEv(0, EV_SYN, SYN_REPORT, 0)));
     // One motion frame with both axes counts once; three frames are needed.
-    try std.testing.expect(!stick.processEvent(.{ .sec = 1, .usec = 10_000, .type = EV_REL, .code = REL_X, .value = 1 }));
-    try std.testing.expect(!stick.processEvent(.{ .sec = 1, .usec = 10_000, .type = EV_REL, .code = REL_Y, .value = 1 }));
-    try std.testing.expect(!stick.processEvent(.{ .sec = 1, .usec = 10_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }));
-    try std.testing.expect(!stick.processEvent(.{ .sec = 1, .usec = 20_000, .type = EV_REL, .code = REL_X, .value = 1 }));
-    try std.testing.expect(!stick.processEvent(.{ .sec = 1, .usec = 20_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }));
-    try std.testing.expect(!stick.processEvent(.{ .sec = 1, .usec = 30_000, .type = EV_REL, .code = REL_X, .value = 0 }));
-    try std.testing.expect(!stick.processEvent(.{ .sec = 1, .usec = 30_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }));
-    try std.testing.expect(!stick.processEvent(.{ .sec = 1, .usec = 600_000, .type = EV_REL, .code = REL_X, .value = 1 }));
+    try std.testing.expect(!stick.processEvent(stickEv(10_000, EV_REL, REL_X, 1)));
+    try std.testing.expect(!stick.processEvent(stickEv(10_000, EV_REL, REL_Y, 1)));
+    try std.testing.expect(!stick.processEvent(stickEv(10_000, EV_SYN, SYN_REPORT, 0)));
+    try std.testing.expect(!stick.processEvent(stickEv(20_000, EV_REL, REL_X, 1)));
+    try std.testing.expect(!stick.processEvent(stickEv(20_000, EV_SYN, SYN_REPORT, 0)));
+    try std.testing.expect(!stick.processEvent(stickEv(30_000, EV_REL, REL_X, 0)));
+    try std.testing.expect(!stick.processEvent(stickEv(30_000, EV_SYN, SYN_REPORT, 0)));
+    try std.testing.expect(!stick.processEvent(stickEv(600_000, EV_REL, REL_X, 1)));
     // Quiet for >300ms resets the count.
-    try std.testing.expect(!stick.processEvent(.{ .sec = 1, .usec = 600_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }));
-    _ = stick.processEvent(.{ .sec = 1, .usec = 610_000, .type = EV_REL, .code = REL_X, .value = 1 });
-    try std.testing.expect(!stick.processEvent(.{ .sec = 1, .usec = 610_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }));
-    _ = stick.processEvent(.{ .sec = 1, .usec = 620_000, .type = EV_REL, .code = REL_X, .value = 1 });
-    try std.testing.expect(stick.processEvent(.{ .sec = 1, .usec = 620_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }));
+    try std.testing.expect(!stick.processEvent(stickEv(600_000, EV_SYN, SYN_REPORT, 0)));
+    _ = stick.processEvent(stickEv(610_000, EV_REL, REL_X, 1));
+    try std.testing.expect(!stick.processEvent(stickEv(610_000, EV_SYN, SYN_REPORT, 0)));
+    _ = stick.processEvent(stickEv(620_000, EV_REL, REL_X, 1));
+    try std.testing.expect(stick.processEvent(stickEv(620_000, EV_SYN, SYN_REPORT, 0)));
 
     var activity: Activity = .{};
     var tp = testTouchpad();
@@ -2030,26 +2018,23 @@ test "trackpoint activity needs three motion frames, ignores buttons and only pa
     var rec: Recorder = .{};
 
     // Existing touch: paused while the trackpoint is active, resumes afterwards.
-    sendMtTouch(&tp, &rec, 2, 0, 0, 1, 1500, 1500);
-    sendSyn(&tp, &rec, 2, 0);
+    touch(&tp, &rec, 2, 0, 0, 1, 1500, 1500);
     activity.trackpointMoved(2_010_000);
     tp.stopActions(2010, rec.sink());
-    moveSlotX(&tp, &rec, 2, 100_000, 0, 1600);
+    moveSlot(&tp, &rec, 2, 100_000, 0, 1600, null);
     try std.testing.expectEqual(@as(usize, 0), rec.count);
-    moveSlotX(&tp, &rec, 2, 400_000, 0, 1680);
+    moveSlot(&tp, &rec, 2, 400_000, 0, 1680, null);
     try std.testing.expectEqual(@as(usize, 1), rec.count);
-    sendMtTouch(&tp, &rec, 2, 410_000, 0, -1, 0, 0);
-    sendSyn(&tp, &rec, 2, 410_000);
+    touch(&tp, &rec, 2, 410_000, 0, -1, 0, 0);
 
     // New touch during activity is a palm and gets released once the trackpoint goes quiet.
     activity.trackpointMoved(3_000_000);
     tp.stopActions(3000, rec.sink());
-    sendMtTouch(&tp, &rec, 3, 100_000, 0, 2, 1500, 1500);
-    sendSyn(&tp, &rec, 3, 100_000);
-    moveSlotX(&tp, &rec, 3, 200_000, 0, 1600);
-    moveSlotX(&tp, &rec, 3, 350_000, 0, 1700); // released, re-baselined
+    touch(&tp, &rec, 3, 100_000, 0, 2, 1500, 1500);
+    moveSlot(&tp, &rec, 3, 200_000, 0, 1600, null);
+    moveSlot(&tp, &rec, 3, 350_000, 0, 1700, null); // released, re-baselined
     try std.testing.expectEqual(@as(usize, 1), rec.count);
-    moveSlotX(&tp, &rec, 3, 360_000, 0, 1780);
+    moveSlot(&tp, &rec, 3, 360_000, 0, 1780, null);
     try std.testing.expectEqual(@as(usize, 2), rec.count);
 }
 
@@ -2058,38 +2043,30 @@ test "palm rejection edge escape requires horizontal motion and honours multifin
     var rec: Recorder = .{};
 
     // Leaving the left edge mostly downwards within 200ms keeps it a palm.
-    sendMtTouch(&dev, &rec, 1, 0, 0, 1, 80, 1000);
-    sendSyn(&dev, &rec, 1, 0);
-    moveSlotXY(&dev, &rec, 1, 50_000, 0, 400, 1600);
-    moveSlotX(&dev, &rec, 1, 60_000, 0, 480);
+    touch(&dev, &rec, 1, 0, 0, 1, 80, 1000);
+    moveSlot(&dev, &rec, 1, 50_000, 0, 400, 1600);
+    moveSlot(&dev, &rec, 1, 60_000, 0, 480, null);
     try std.testing.expectEqual(@as(usize, 0), rec.count);
-    sendMtTouch(&dev, &rec, 1, 70_000, 0, -1, 0, 0);
-    sendSyn(&dev, &rec, 1, 70_000);
+    touch(&dev, &rec, 1, 70_000, 0, -1, 0, 0);
 
     // A second finger in use releases an edge palm (two-finger scroll starting at the edge).
-    sendMtTouch(&dev, &rec, 2, 0, 0, 2, 1500, 1500);
-    sendSyn(&dev, &rec, 2, 0);
-    sendMtTouch(&dev, &rec, 2, 10_000, 1, 3, 3950, 1500);
-    sendSyn(&dev, &rec, 2, 10_000);
+    touch(&dev, &rec, 2, 0, 0, 2, 1500, 1500);
+    touch(&dev, &rec, 2, 10_000, 1, 3, 3950, 1500);
     try std.testing.expectEqual(PalmState.none, dev.slots[1].palm.state);
     sendMtTouch(&dev, &rec, 2, 20_000, 0, -1, 0, 0);
-    sendMtTouch(&dev, &rec, 2, 20_000, 1, -1, 0, 0);
-    sendSyn(&dev, &rec, 2, 20_000);
+    touch(&dev, &rec, 2, 20_000, 1, -1, 0, 0);
 
     // Top edge: starts as palm, released only when moving downwards out of the zone.
-    sendMtTouch(&dev, &rec, 3, 0, 0, 4, 2000, 50);
-    sendSyn(&dev, &rec, 3, 0);
+    touch(&dev, &rec, 3, 0, 0, 4, 2000, 50);
     try std.testing.expectEqual(PalmState.edge, dev.slots[0].palm.state);
-    moveSlotXY(&dev, &rec, 3, 50_000, 0, 2000, 300);
+    moveSlot(&dev, &rec, 3, 50_000, 0, 2000, 300);
     try std.testing.expectEqual(PalmState.none, dev.slots[0].palm.state);
-    sendMtTouch(&dev, &rec, 3, 60_000, 0, -1, 0, 0);
-    sendSyn(&dev, &rec, 3, 60_000);
+    touch(&dev, &rec, 3, 60_000, 0, -1, 0, 0);
 
     // No top zone when the pad has top software buttons (ThinkPad TOPBUTTONPAD).
     dev.has_topbuttons = true;
     dev.palm_edges = dev.palmEdges();
-    sendMtTouch(&dev, &rec, 4, 0, 0, 5, 2000, 50);
-    sendSyn(&dev, &rec, 4, 0);
+    touch(&dev, &rec, 4, 0, 0, 5, 2000, 50);
     try std.testing.expectEqual(PalmState.none, dev.slots[0].palm.state);
 }
 
