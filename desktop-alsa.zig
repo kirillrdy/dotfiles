@@ -109,6 +109,8 @@ pub const abi = struct {
             data8: [60]u8,
         } = .{ .data8 = @splat(0) },
     };
+    pub const SNDRV_CTL_EVENT_ELEM: c_int = 0;
+    pub const SNDRV_CTL_EVENT_MASK_VALUE: u32 = 1 << 0;
 
     pub const SNDRV_CTL_IOCTL_CARD_INFO = linux.IOCTL.IOR('U', 0x01, snd_ctl_card_info);
     pub const SNDRV_CTL_IOCTL_ELEM_LIST = linux.IOCTL.IOWR('U', 0x10, snd_ctl_elem_list);
@@ -885,6 +887,19 @@ pub fn refreshHardwareState(control: *const Control, topo: *Topology) void {
     }
 }
 
+/// Whether `event` can change what `refreshHardwareState` reads: a value change
+/// on a tracked jack or ELD element, or any change to an element's info or TLV,
+/// or to the element set. Volume and switch value changes (ours or alsamixer's)
+/// change nothing this module reports.
+pub fn eventAffectsState(topo: *const Topology, event: abi.snd_ctl_event) bool {
+    if (event.type != abi.SNDRV_CTL_EVENT_ELEM) return true;
+    if (event.data.elem.mask & ~abi.SNDRV_CTL_EVENT_MASK_VALUE != 0) return true;
+    const numid = event.data.elem.id.numid;
+    for (topo.devices.items) |dev| if (dev.eld_numid) |eld| if (eld == numid) return true;
+    for (topo.routes.items) |route| if (route.jack_numid) |jack| if (jack == numid) return true;
+    return false;
+}
+
 /// Two channel levels from `values`: a single value covers both channels, and
 /// none gives `fallback`.
 pub fn stereo(values: []align(1) const f32, fallback: f32) [2]f32 {
@@ -1072,6 +1087,14 @@ test "a plain mic jack decides availability only on cards without an internal mi
     var desktop = try buildTopology(a, &pcms, &external);
     defer desktop.deinit(a);
     try std.testing.expectEqual(@as(?u32, 1), desktop.routes.items[0].jack_numid);
+
+    // Only the jack's value changes, or info and element-set changes, need a refresh.
+    var event: abi.snd_ctl_event = .{ .data = .{ .elem = .{ .mask = abi.SNDRV_CTL_EVENT_MASK_VALUE, .id = .{ .numid = 1 } } } };
+    try std.testing.expect(eventAffectsState(&desktop, event));
+    event.data.elem.id.numid = 7;
+    try std.testing.expect(!eventAffectsState(&desktop, event));
+    event.data.elem.mask = ~@as(u32, 0); // SNDRV_CTL_EVENT_MASK_REMOVE
+    try std.testing.expect(eventAffectsState(&desktop, event));
 
     const laptop = [_]Element{
         testElement(1, card, boolean, 1, "Mic Jack"),

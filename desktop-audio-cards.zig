@@ -415,12 +415,13 @@ pub const Card = struct {
             self.session.loop.unwatch(self.control.fd);
             return;
         }
+        // Our own mixer writes come back as value events too; only jack, ELD
+        // and element changes alter the state reported below.
         var changed = false;
         var buf: [16]alsa.abi.snd_ctl_event = undefined;
         while (true) {
             const events_read = self.control.readEvents(&buf);
-            if (events_read.len == 0) break;
-            changed = true;
+            for (events_read) |event| changed = changed or alsa.eventAffectsState(&self.topo, event);
             if (events_read.len < buf.len) break;
         }
         if (!changed) return;
