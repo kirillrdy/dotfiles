@@ -238,6 +238,53 @@ pub fn spawnDetached(gpa: std.mem.Allocator, args: []const [:0]const u8, options
     try awaitExec(report[0]);
 }
 
+pub const SelfReadyOptions = struct {
+    stdin: std.process.SpawnOptions.StdIo = .inherit,
+    stdout: std.process.SpawnOptions.StdIo = .inherit,
+};
+
+pub const SelfReadyError = error{ PipeFailed, SpawnFailed, NotReady, OutOfMemory };
+
+/// Starts a fresh image of this program in its own process group, so nothing
+/// of this process's threads or allocator state carries over, and waits until
+/// it writes "1" to a pipe whose descriptor number follows `args`. Fails with
+/// error.NotReady, once the child is reaped, if it writes anything else or
+/// closes the pipe first.
+pub fn spawnSelfReady(a: std.mem.Allocator, io: std.Io, args: []const []const u8, options: SelfReadyOptions) SelfReadyError!void {
+    const argv = try a.alloc([]const u8, args.len + 1);
+    defer a.free(argv);
+    var environment = try env.createMap(a);
+    defer environment.deinit();
+    var fds: [2]linux.fd_t = undefined;
+    if (linux.errno(linux.pipe2(&fds, .{ .CLOEXEC = true })) != .SUCCESS) return error.PipeFailed;
+    defer _ = linux.close(fds[0]);
+    var number: [16]u8 = undefined;
+    @memcpy(argv[0..args.len], args);
+    argv[args.len] = std.fmt.bufPrint(&number, "{d}", .{fds[1]}) catch unreachable;
+    const report: std.Io.File = .{ .handle = fds[1], .flags = .{ .nonblocking = false } };
+    var child = std.process.spawn(io, .{
+        .exe = .{ .explicit = .{ .dir = .cwd(), .path = "/proc/self/exe" } },
+        .argv = argv,
+        .environ_map = &environment,
+        .stdin = options.stdin,
+        .stdout = options.stdout,
+        .inherit_files = &.{report},
+        .pgid = 0,
+    }) catch {
+        _ = linux.close(fds[1]);
+        return error.SpawnFailed;
+    };
+    _ = linux.close(fds[1]);
+    const ready: std.Io.File = .{ .handle = fds[0], .flags = .{ .nonblocking = false } };
+    var byte: [1]u8 = .{0};
+    var buffers = [_][]u8{&byte};
+    const got = ready.readStreaming(io, &buffers) catch 0;
+    if (got != 1 or byte[0] != '1') {
+        _ = child.wait(io) catch {};
+        return error.NotReady;
+    }
+}
+
 /// How a watched child finished.
 pub const Result = struct {
     /// The exit code, or null when a signal ended the process.
@@ -490,7 +537,6 @@ pub const Process = struct {
     }
 };
 
-
 test "command lines split and quote like GLib" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -561,7 +607,7 @@ test "watched processes report status, standard error, descriptors and cancellat
     var reaped = false;
     while (std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
         _ = mainloop.iteration(std.testing.io, false);
-        if (linux.errno(linux.kill(sleeper_pid, @enumFromInt(0))) == .SRCH) {
+        if (linux.errno(linux.kill(sleeper_pid, @fromBackingInt(@intCast(0)))) == .SRCH) {
             reaped = true;
             break;
         }

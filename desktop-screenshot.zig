@@ -5,7 +5,7 @@ const linux = std.os.linux;
 pub const wl = @import("wayland-client");
 const wire = @import("wayland-wire");
 const helpers = @import("desktop-wayland-client.zig");
-const env = @import("desktop-env");
+const process = @import("desktop-process.zig");
 const mainloop = @import("desktop-loop.zig");
 pub const png = @import("desktop-png.zig");
 const raster = @import("desktop-raster.zig");
@@ -582,29 +582,12 @@ pub fn copyToClipboard(allocator: std.mem.Allocator, io: std.Io, png_data: []con
     defer image.close(io);
     try writeAll(io, image.handle, png_data);
     if (linux.errno(linux.lseek(image.handle, 0, linux.SEEK.SET)) != .SUCCESS) return error.ClipboardFailed;
-    var fds: [2]c_int = undefined;
-    if (linux.pipe2(&fds, .{ .CLOEXEC = true }) != 0) return error.ClipboardFailed;
-    defer _ = linux.close(fds[0]);
-    var write_open = true;
-    defer if (write_open) {
-        _ = linux.close(fds[1]);
+    // spawnSelfReady appends the ready pipe's descriptor number.
+    const argv = [_][]const u8{ "desktop-zig", "screenshot", "--serve-clipboard" };
+    process.spawnSelfReady(allocator, io, &argv, .{ .stdin = .{ .file = image }, .stdout = .ignore }) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.PipeFailed, error.SpawnFailed, error.NotReady => error.ClipboardFailed,
     };
-    var number: [16]u8 = undefined;
-    const argv = [_][]const u8{ "desktop-zig", "screenshot", "--serve-clipboard", std.fmt.bufPrint(&number, "{d}", .{fds[1]}) catch unreachable };
-    var environment = try env.createMap(allocator);
-    defer environment.deinit();
-    const report: std.Io.File = .{ .handle = fds[1], .flags = .{ .nonblocking = false } };
-    var child = std.process.spawn(io, .{ .exe = .{ .explicit = .{ .dir = .cwd(), .path = "/proc/self/exe" } }, .argv = &argv, .environ_map = &environment, .stdin = .{ .file = image }, .stdout = .ignore, .inherit_files = &.{report}, .pgid = 0 }) catch return error.ClipboardFailed;
-    _ = linux.close(fds[1]);
-    write_open = false;
-    const ready: std.Io.File = .{ .handle = fds[0], .flags = .{ .nonblocking = false } };
-    var byte: [1]u8 = .{0};
-    var buffers = [_][]u8{&byte};
-    const got = ready.readStreaming(io, &buffers) catch 0;
-    if (got != 1 or byte[0] != '1') {
-        _ = child.wait(io) catch {};
-        return error.ClipboardFailed;
-    }
 }
 
 /// The clipboard server started by `copyToClipboard`: the PNG arrives on

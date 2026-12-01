@@ -4,7 +4,7 @@ const linux = std.os.linux;
 const wl = @import("wayland-client");
 const wire = @import("wayland-wire");
 const dbus = @import("dbus");
-const env = @import("desktop-env");
+const process = @import("desktop-process.zig");
 const auth = @import("desktop-lock-auth.zig");
 const view = @import("desktop-lock-view.zig");
 const login = @import("desktop-login-ui.zig");
@@ -256,33 +256,18 @@ pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, program: []const u
     if (daemonize) {
         // The locker runs as a fresh image of this program in its own process
         // group, reporting on a pipe once the compositor confirms the lock.
-        // Nothing of this process's threads or allocator state carries over.
-        var fds: [2]c_int = undefined;
-        if (linux.pipe2(&fds, .{ .CLOEXEC = true }) != 0) return error.PipeFailed;
-        defer _ = linux.close(fds[0]);
-        var write_open = true;
-        defer if (write_open) {
-            _ = linux.close(fds[1]);
-        };
-        var number: [16]u8 = undefined;
         var argv: std.ArrayList([]const u8) = .empty;
         defer argv.deinit(a);
-        try argv.appendSlice(a, &.{ program, "lock", "--ready-fd", std.fmt.bufPrint(&number, "{d}", .{fds[1]}) catch unreachable });
+        try argv.appendSlice(a, &.{ program, "lock" });
         if (wallpaper) |path| try argv.appendSlice(a, &.{ "--wallpaper", path });
-        var environment = try env.createMap(a);
-        defer environment.deinit();
-        const report: std.Io.File = .{ .handle = fds[1], .flags = .{ .nonblocking = false } };
-        var child = std.process.spawn(io, .{ .exe = .{ .explicit = .{ .dir = .cwd(), .path = "/proc/self/exe" } }, .argv = argv.items, .environ_map = &environment, .stdin = .ignore, .inherit_files = &.{report}, .pgid = 0 }) catch return error.ForkFailed;
-        _ = linux.close(fds[1]);
-        write_open = false;
-        const ready: std.Io.File = .{ .handle = fds[0], .flags = .{ .nonblocking = false } };
-        var byte: [1]u8 = .{0};
-        var buffers = [_][]u8{&byte};
-        const got = ready.readStreaming(io, &buffers) catch 0;
-        if (got != 1 or byte[0] != '1') {
-            _ = child.wait(io) catch {};
-            return error.LockNotAcquired;
-        }
+        // spawnSelfReady appends the pipe's descriptor number.
+        try argv.append(a, "--ready-fd");
+        process.spawnSelfReady(a, io, argv.items, .{ .stdin = .ignore }) catch |err| return switch (err) {
+            error.PipeFailed => error.PipeFailed,
+            error.SpawnFailed => error.ForkFailed,
+            error.NotReady => error.LockNotAcquired,
+            error.OutOfMemory => error.OutOfMemory,
+        };
         return;
     }
     defer {
