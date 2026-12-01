@@ -1637,9 +1637,11 @@ const Output = struct {
     /// on the CPU when a capture needs them.
     pixels_valid: bool = false,
     /// Until when (awake clock, microseconds) GPU frames are also read back
-    /// into `pixels`: set by captures, so a screencast copies each finished
-    /// frame instead of redrawing the whole scene on the CPU per capture.
+    /// into `pixels`: set by repeated captures, so a screencast copies each
+    /// finished frame instead of redrawing the whole scene on the CPU per capture.
     capture_until: i64 = 0,
+    /// When the last capture was taken; a one-off screenshot is drawn on the CPU.
+    last_capture: ?i64 = null,
     make: []const u8 = "Headless",
     model: []const u8 = "Headless output",
     refresh: i32 = 60000,
@@ -1991,8 +1993,14 @@ const Output = struct {
 
     /// Pending commits drawn into `pixels`, for captures.
     fn capturePixels(self: *Output) void {
-        // Repeated captures (screencasts) keep GPU readback on for a while.
-        self.capture_until = std.Io.Clock.awake.now(self.comp.io).toMicroseconds() + 2 * std.time.us_per_s;
+        // Repeated captures (screencasts) keep GPU readback on for a while; a
+        // single screenshot doesn't make every following frame read back.
+        const now = std.Io.Clock.awake.now(self.comp.io).toMicroseconds();
+        const window = 2 * std.time.us_per_s;
+        if (self.last_capture) |last| if (now - last < window) {
+            self.capture_until = now + window;
+        };
+        self.last_capture = now;
         self.flush();
         if (!self.pixels_valid) self.drawCpu();
     }
