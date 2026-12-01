@@ -484,6 +484,21 @@ pub const TrackpointActivity = struct {
     }
 };
 
+/// Keyboard and pointing-stick activity, kept once by the Context and read by its touchpads.
+pub const Activity = struct {
+    dwt: KeyboardDwt = .{},
+    // Pointing-stick activity: touchpads are disabled until trackpoint_until_us.
+    trackpoint_until_us: i64 = 0,
+    trackpoint_last_us: i64 = 0,
+
+    const idle: Activity = .{};
+
+    fn trackpointMoved(self: *Activity, now_us: i64) void {
+        self.trackpoint_until_us = now_us + TrackpointActivity.timeout_us;
+        self.trackpoint_last_us = now_us;
+    }
+};
+
 /// Per-touch palm bookkeeping (libinput tp_touch.palm).
 const PalmTrack = struct {
     state: PalmState = .none,
@@ -562,11 +577,8 @@ pub const Device = struct {
     scrolling_v: bool = false,
     scrolling_h: bool = false,
     touch_accel: PointerAccel = .{ .kind = .touchpad },
-    // Disable-while-typing state mirrored from Context.dwt.
-    dwt: KeyboardDwt = .{},
-    // Pointing-stick activity: touchpad is disabled until trackpoint_until_us.
-    trackpoint_until_us: i64 = 0,
-    trackpoint_last_us: i64 = 0,
+    // The context's keyboard and pointing-stick activity (none when standalone).
+    activity: *const Activity = &Activity.idle,
     // Activity tracker used when this device is itself a pointing stick.
     stick_activity: TrackpointActivity = .{},
     /// Button code actually emitted when a clickpad's BTN_LEFT is held.
@@ -818,34 +830,20 @@ pub const Device = struct {
     }
 
     fn isDwtActive(self: *const Device, now_us: i64) bool {
-        return self.dwt.isActive(now_us);
+        return self.activity.dwt.isActive(now_us);
     }
 
     fn isTrackpointActive(self: *const Device, now_us: i64) bool {
-        return now_us < self.trackpoint_until_us;
+        return now_us < self.activity.trackpoint_until_us;
     }
 
-    /// Libinput's tp_stop_actions: cancel scrolling/acceleration when the touchpad gets disabled.
+    /// Libinput's tp_stop_actions, on typing or pointing-stick activity: cancel scrolling
+    /// and acceleration unless a clickpad button is held. Existing touches are not turned
+    /// into palms; their motion is only suppressed while the activity lasts, as in libinput.
     fn stopActions(self: *Device, time: u32, handler: EventHandler, user_data: ?*anyopaque) void {
+        if (self.clickpad_button != null) return;
         self.touch_accel.reset();
         self.endScroll(time, handler, user_data);
-    }
-
-    /// Notifies a touchpad of typing activity for libinput-style disable-while-typing.
-    /// Existing touches are not turned into palms: their motion is only suppressed while
-    /// DWT is active and resumes afterwards, as in libinput.
-    pub fn onKeyboardActivity(self: *Device, dwt: KeyboardDwt, time: u32, handler: EventHandler, user_data: ?*anyopaque) void {
-        if (!self.is_touchpad) return;
-        self.dwt = dwt;
-        if (self.clickpad_button == null) self.stopActions(time, handler, user_data);
-    }
-
-    /// Notifies a touchpad of pointing-stick (TrackPoint) activity.
-    pub fn onTrackpointActivity(self: *Device, now_us: i64, time: u32, handler: EventHandler, user_data: ?*anyopaque) void {
-        if (!self.is_touchpad) return;
-        self.trackpoint_until_us = now_us + TrackpointActivity.timeout_us;
-        self.trackpoint_last_us = now_us;
-        if (self.clickpad_button == null) self.stopActions(time, handler, user_data);
     }
 
     /// Whether pointer motion/scrolling is currently suppressed (libinput's tp_post_events
@@ -879,7 +877,7 @@ pub const Device = struct {
             return false;
         }
         if (t.state == .typing) {
-            if (self.isDwtActive(now_us) or t.time_us <= self.dwt.last_press_us) return false;
+            if (self.isDwtActive(now_us) or t.time_us <= self.activity.dwt.last_press_us) return false;
             t.state = .none;
         }
 
@@ -889,7 +887,7 @@ pub const Device = struct {
             return false;
         }
         if (t.state == .trackpoint) {
-            if (self.isTrackpointActive(now_us) or t.time_us <= self.trackpoint_last_us) return false;
+            if (self.isTrackpointActive(now_us) or t.time_us <= self.activity.trackpoint_last_us) return false;
             t.state = .none;
         }
 
@@ -1249,7 +1247,7 @@ pub const Context = struct {
     devices: std.ArrayList(*Device) = .empty,
     leds: u32 = 0,
     suspended: bool = false,
-    dwt: KeyboardDwt = .{},
+    activity: Activity = .{},
 
     pub fn create(a: std.mem.Allocator, io: std.Io, loop: *Loop, interface: Interface, user_data: ?*anyopaque) !*Context {
         const self = try a.create(Context);
@@ -1304,7 +1302,7 @@ pub const Context = struct {
     pub fn suspendDevices(self: *Context) void {
         if (self.suspended) return;
         self.suspended = true;
-        self.dwt = .{};
+        self.activity = .{};
         self.closeAllDevices();
     }
 
@@ -1362,6 +1360,7 @@ pub const Context = struct {
             return;
         };
         dev.context = self;
+        dev.activity = &self.activity;
         dev.source = self.loop.addReader(fd, 64 * @sizeOf(InputEvent), dev, deviceReady) catch {
             _ = self.devices.pop();
             self.allocator.destroy(dev);
@@ -1382,39 +1381,24 @@ pub const Context = struct {
 
     fn removeDeviceAt(self: *Context, index: usize) void {
         const dev = self.devices.swapRemove(index);
-        if (dev.is_keyboard) {
-            self.dwt = .{};
-            for (self.devices.items) |other| {
-                if (other.is_touchpad) other.dwt = .{};
-            }
-        }
+        if (dev.is_keyboard) self.activity.dwt = .{};
         if (dev.source) |source| self.loop.remove(source);
         self.interface.close_restricted(dev.fd, self.user_data);
         self.allocator.destroy(dev);
     }
 
     fn notifyPalmArbitration(self: *Context, dev: *Device, ev: InputEvent, handler: EventHandler, user_data: ?*anyopaque) void {
-        if (dev.is_keyboard and ev.type == EV_SYN and ev.code == SYN_DROPPED) {
-            self.dwt.releaseKeys();
-            for (self.devices.items) |other| {
-                if (other.is_touchpad) other.dwt = self.dwt;
-            }
-        }
-        if (dev.is_keyboard and ev.type == EV_KEY) {
-            if (self.dwt.processKey(ev.code, ev.value, ev.timeUs())) {
-                const time = ev.timeMs();
-                for (self.devices.items) |other| {
-                    if (other.is_touchpad) other.onKeyboardActivity(self.dwt, time, handler, user_data);
-                }
-            }
-        }
+        if (dev.is_keyboard and ev.type == EV_SYN and ev.code == SYN_DROPPED) self.activity.dwt.releaseKeys();
+        if (dev.is_keyboard and ev.type == EV_KEY and self.activity.dwt.processKey(ev.code, ev.value, ev.timeUs()))
+            self.stopTouchpads(ev.timeMs(), handler, user_data);
         if (dev.is_pointing_stick and dev.stick_activity.processEvent(ev)) {
-            const now_us = ev.timeUs();
-            const time = ev.timeMs();
-            for (self.devices.items) |other| {
-                if (other.is_touchpad) other.onTrackpointActivity(now_us, time, handler, user_data);
-            }
+            self.activity.trackpointMoved(ev.timeUs());
+            self.stopTouchpads(ev.timeMs(), handler, user_data);
         }
+    }
+
+    fn stopTouchpads(self: *Context, time: u32, handler: EventHandler, user_data: ?*anyopaque) void {
+        for (self.devices.items) |other| if (other.is_touchpad) other.stopActions(time, handler, user_data);
     }
 
     fn drainUevents(self: *Context) void {
@@ -1865,9 +1849,15 @@ test "a new touch keeps the slot's axis values the kernel doesn't repeat" {
     try std.testing.expectEqual(@as(i32, MT_TOOL_PALM), dev.slots[0].tool_type);
 }
 
+/// Feeds a key to the shared activity and stops the touchpad, as Context does.
+fn typeKey(activity: *Activity, tp: *Device, rec: *Recorder, code: u16, value: i32, now_us: i64) void {
+    if (activity.dwt.processKey(code, value, now_us)) tp.stopActions(@intCast(@divTrunc(now_us, 1000)), Recorder.handle, rec);
+}
+
 test "disable-while-typing releases touches started after the last key and only pauses existing ones" {
-    var dwt: KeyboardDwt = .{};
+    var activity: Activity = .{};
     var tp = testTouchpad();
+    tp.activity = &activity;
     var rec: Recorder = .{};
 
     // Finger already resting/moving on the touchpad when a key is pressed.
@@ -1876,10 +1866,8 @@ test "disable-while-typing releases touches started after the last key and only 
     moveSlotX(&tp, &rec, 1, 10_000, 0, 1580);
     try std.testing.expectEqual(@as(usize, 1), rec.count);
 
-    _ = dwt.processKey(30, 1, 1_020_000); // until 1.22s
-    tp.onKeyboardActivity(dwt, 1020, Recorder.handle, &rec);
-    _ = dwt.processKey(30, 0, 1_050_000);
-    tp.onKeyboardActivity(dwt, 1050, Recorder.handle, &rec);
+    typeKey(&activity, &tp, &rec, 30, 1, 1_020_000); // until 1.22s
+    typeKey(&activity, &tp, &rec, 30, 0, 1_050_000);
 
     // Motion is paused while DWT is active...
     moveSlotX(&tp, &rec, 1, 100_000, 0, 1660);
@@ -1892,10 +1880,8 @@ test "disable-while-typing releases touches started after the last key and only 
     sendSyn(&tp, &rec, 1, 310_000);
 
     // Touch starting during DWT after the last key press: palm until DWT ends, then released.
-    _ = dwt.processKey(48, 1, 2_000_000); // until 2.2s
-    tp.onKeyboardActivity(dwt, 2000, Recorder.handle, &rec);
-    _ = dwt.processKey(48, 0, 2_030_000);
-    tp.onKeyboardActivity(dwt, 2030, Recorder.handle, &rec);
+    typeKey(&activity, &tp, &rec, 48, 1, 2_000_000); // until 2.2s
+    typeKey(&activity, &tp, &rec, 48, 0, 2_030_000);
     sendMtTouch(&tp, &rec, 2, 100_000, 0, 2, 1500, 1500);
     sendSyn(&tp, &rec, 2, 100_000);
     moveSlotX(&tp, &rec, 2, 150_000, 0, 1600);
@@ -1908,15 +1894,12 @@ test "disable-while-typing releases touches started after the last key and only 
 
     // Touch that started during DWT and then saw another key press (resting palm while typing)
     // stays a palm until lifted.
-    _ = dwt.processKey(30, 1, 3_000_000);
-    tp.onKeyboardActivity(dwt, 3000, Recorder.handle, &rec);
+    typeKey(&activity, &tp, &rec, 30, 1, 3_000_000);
     sendMtTouch(&tp, &rec, 3, 50_000, 0, 3, 1500, 1500);
     sendSyn(&tp, &rec, 3, 50_000);
-    _ = dwt.processKey(30, 0, 3_060_000);
-    _ = dwt.processKey(48, 1, 3_100_000); // until 3.6s
-    tp.onKeyboardActivity(dwt, 3100, Recorder.handle, &rec);
-    _ = dwt.processKey(48, 0, 3_150_000);
-    tp.onKeyboardActivity(dwt, 3150, Recorder.handle, &rec);
+    typeKey(&activity, &tp, &rec, 30, 0, 3_060_000);
+    typeKey(&activity, &tp, &rec, 48, 1, 3_100_000); // until 3.6s
+    typeKey(&activity, &tp, &rec, 48, 0, 3_150_000);
     moveSlotX(&tp, &rec, 3, 700_000, 0, 1600);
     moveSlotX(&tp, &rec, 3, 710_000, 0, 1700);
     try std.testing.expectEqual(@as(usize, 3), rec.count);
@@ -1943,13 +1926,16 @@ test "trackpoint activity needs three motion frames, ignores buttons and only pa
     _ = stick.processEvent(.{ .sec = 1, .usec = 620_000, .type = EV_REL, .code = REL_X, .value = 1 });
     try std.testing.expect(stick.processEvent(.{ .sec = 1, .usec = 620_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }));
 
+    var activity: Activity = .{};
     var tp = testTouchpad();
+    tp.activity = &activity;
     var rec: Recorder = .{};
 
     // Existing touch: paused while the trackpoint is active, resumes afterwards.
     sendMtTouch(&tp, &rec, 2, 0, 0, 1, 1500, 1500);
     sendSyn(&tp, &rec, 2, 0);
-    tp.onTrackpointActivity(2_010_000, 2010, Recorder.handle, &rec);
+    activity.trackpointMoved(2_010_000);
+    tp.stopActions(2010, Recorder.handle, &rec);
     moveSlotX(&tp, &rec, 2, 100_000, 0, 1600);
     try std.testing.expectEqual(@as(usize, 0), rec.count);
     moveSlotX(&tp, &rec, 2, 400_000, 0, 1680);
@@ -1958,7 +1944,8 @@ test "trackpoint activity needs three motion frames, ignores buttons and only pa
     sendSyn(&tp, &rec, 2, 410_000);
 
     // New touch during activity is a palm and gets released once the trackpoint goes quiet.
-    tp.onTrackpointActivity(3_000_000, 3000, Recorder.handle, &rec);
+    activity.trackpointMoved(3_000_000);
+    tp.stopActions(3000, Recorder.handle, &rec);
     sendMtTouch(&tp, &rec, 3, 100_000, 0, 2, 1500, 1500);
     sendSyn(&tp, &rec, 3, 100_000);
     moveSlotX(&tp, &rec, 3, 200_000, 0, 1600);
