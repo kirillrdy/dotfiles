@@ -672,12 +672,7 @@ pub const Device = struct {
     palm_edges: PalmEdges = .{},
 
     // Pending relative deltas within one SYN_REPORT frame.
-    rel_dx: i32 = 0,
-    rel_dy: i32 = 0,
-    rel_wheel: i32 = 0,
-    rel_hwheel: i32 = 0,
-    rel_wheel_hi: i32 = 0,
-    rel_hwheel_hi: i32 = 0,
+    rel: Rel = .{},
     rel_accel: PointerAccel = .{},
 
     // Pending absolute pointer position.
@@ -707,6 +702,15 @@ pub const Device = struct {
     stick_activity: TrackpointActivity = .{},
     /// Button code actually emitted when a clickpad's BTN_LEFT is held.
     clickpad_button: ?u16 = null,
+
+    const Rel = struct {
+        dx: i32 = 0,
+        dy: i32 = 0,
+        wheel: i32 = 0,
+        hwheel: i32 = 0,
+        wheel_hi: i32 = 0,
+        hwheel_hi: i32 = 0,
+    };
 
     pub fn path(self: *const Device) [:0]const u8 {
         return self.path_buf[0..self.path_len :0];
@@ -1135,12 +1139,12 @@ pub const Device = struct {
                 }
             },
             EV_REL => switch (ev.code) {
-                REL_X => self.rel_dx += ev.value,
-                REL_Y => self.rel_dy += ev.value,
-                REL_WHEEL => self.rel_wheel += ev.value,
-                REL_HWHEEL => self.rel_hwheel += ev.value,
-                REL_WHEEL_HI_RES => self.rel_wheel_hi += ev.value,
-                REL_HWHEEL_HI_RES => self.rel_hwheel_hi += ev.value,
+                REL_X => self.rel.dx += ev.value,
+                REL_Y => self.rel.dy += ev.value,
+                REL_WHEEL => self.rel.wheel += ev.value,
+                REL_HWHEEL => self.rel.hwheel += ev.value,
+                REL_WHEEL_HI_RES => self.rel.wheel_hi += ev.value,
+                REL_HWHEEL_HI_RES => self.rel.hwheel_hi += ev.value,
                 else => {},
             },
             EV_ABS => {
@@ -1206,12 +1210,7 @@ pub const Device = struct {
             },
             EV_SYN => {
                 if (ev.code == SYN_DROPPED) {
-                    self.rel_dx = 0;
-                    self.rel_dy = 0;
-                    self.rel_wheel = 0;
-                    self.rel_hwheel = 0;
-                    self.rel_wheel_hi = 0;
-                    self.rel_hwheel_hi = 0;
+                    self.rel = .{};
                     self.rel_accel.reset();
                     self.abs_dirty = false;
                     if (self.is_touchpad) self.resetTouch(time, sink);
@@ -1230,23 +1229,19 @@ pub const Device = struct {
         const now_us = syn.timeUs();
 
         // Relative mouse motion & wheel scroll.
-        if (self.rel_dx != 0 or self.rel_dy != 0) {
-            const raw_dx: f64 = @floatFromInt(self.rel_dx);
-            const raw_dy: f64 = @floatFromInt(self.rel_dy);
-            self.rel_dx = 0;
-            self.rel_dy = 0;
+        const rel = self.rel;
+        self.rel = .{};
+        if (rel.dx != 0 or rel.dy != 0) {
+            const raw_dx: f64 = @floatFromInt(rel.dx);
+            const raw_dy: f64 = @floatFromInt(rel.dy);
             const accel = self.rel_accel.apply(raw_dx, raw_dy, now_us);
             sink.emit(.{ .motion = .{ .time = time, .dx = accel[0], .dy = accel[1] } });
         }
 
         const wheel120 = [_]i32{
-            if (self.has_hi_res_wheel) -self.rel_wheel_hi else -self.rel_wheel * 120,
-            if (self.has_hi_res_hwheel) self.rel_hwheel_hi else self.rel_hwheel * 120,
+            if (self.has_hi_res_wheel) -rel.wheel_hi else -rel.wheel * 120,
+            if (self.has_hi_res_hwheel) rel.hwheel_hi else rel.hwheel * 120,
         };
-        self.rel_wheel = 0;
-        self.rel_hwheel = 0;
-        self.rel_wheel_hi = 0;
-        self.rel_hwheel_hi = 0;
         for ([_]u32{ axis_vertical, axis_horizontal }, wheel120) |axis, v120| {
             if (v120 != 0) sink.emitScroll(time, axis, @as(f64, @floatFromInt(v120)) * (15.0 / 120.0), v120, .wheel, false);
         }
