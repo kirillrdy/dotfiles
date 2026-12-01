@@ -138,12 +138,8 @@ pub const Uevent = struct {
         var event: Uevent = .{};
         var it = std.mem.splitScalar(u8, packet, 0);
         while (it.next()) |line| {
-            if (std.mem.startsWith(u8, line, "ACTION=")) {
-                event.action = line["ACTION=".len..];
-            } else if (std.mem.startsWith(u8, line, "SUBSYSTEM=")) {
-                event.subsystem = line["SUBSYSTEM=".len..];
-            } else if (std.mem.startsWith(u8, line, "DEVNAME=")) {
-                event.devname = line["DEVNAME=".len..];
+            inline for (.{ .{ "ACTION=", "action" }, .{ "SUBSYSTEM=", "subsystem" }, .{ "DEVNAME=", "devname" } }) |key| {
+                if (std.mem.startsWith(u8, line, key[0])) @field(event, key[1]) = line[key[0].len..];
             }
         }
         return event;
