@@ -1424,12 +1424,14 @@ pub const Context = struct {
     }
 
     fn closeAllDevices(self: *Context) void {
-        for (self.devices.items) |dev| {
-            if (dev.source) |source| self.loop.remove(source);
-            self.interface.close_restricted(dev.fd, self.user_data);
-            self.allocator.destroy(dev);
-        }
+        for (self.devices.items) |dev| self.closeDevice(dev);
         self.devices.clearRetainingCapacity();
+    }
+
+    fn closeDevice(self: *Context, dev: *Device) void {
+        if (dev.source) |source| self.loop.remove(source);
+        self.interface.close_restricted(dev.fd, self.user_data);
+        self.allocator.destroy(dev);
     }
 
     fn scan(self: *Context) void {
@@ -1444,53 +1446,42 @@ pub const Context = struct {
         }
     }
 
+    fn indexOfPath(self: *const Context, path: []const u8) ?usize {
+        for (self.devices.items, 0..) |dev, index| {
+            if (std.mem.eql(u8, dev.path(), path)) return index;
+        }
+        return null;
+    }
+
     fn addDevice(self: *Context, path: [:0]const u8) void {
-        if (self.suspended) return;
-        for (self.devices.items) |existing| {
-            if (std.mem.eql(u8, existing.path(), path)) return;
-        }
+        if (self.suspended or self.indexOfPath(path) != null) return;
         const fd = self.interface.open_restricted(path.ptr, self.user_data) orelse return;
-        var probed = Device.probe(fd, path);
-        if (!probed.useful()) {
-            self.interface.close_restricted(fd, self.user_data);
-            return;
-        }
-        const dev = self.allocator.create(Device) catch {
-            self.interface.close_restricted(fd, self.user_data);
-            return;
-        };
+        self.addOpenedDevice(fd, path) catch self.interface.close_restricted(fd, self.user_data);
+    }
+
+    /// Adds the device open on `fd` unless it's of no use; on error the caller closes `fd`.
+    fn addOpenedDevice(self: *Context, fd: linux.fd_t, path: [:0]const u8) !void {
+        const probed = Device.probe(fd, path);
+        if (!probed.useful()) return error.Unsupported;
+        const dev = try self.allocator.create(Device);
+        errdefer self.allocator.destroy(dev);
         dev.* = probed;
-        self.devices.append(self.allocator, dev) catch {
-            self.allocator.destroy(dev);
-            self.interface.close_restricted(fd, self.user_data);
-            return;
-        };
+        try self.devices.append(self.allocator, dev);
+        errdefer _ = self.devices.pop();
         dev.context = self;
         dev.activity = &self.activity;
-        dev.source = self.loop.addReader(fd, 64 * @sizeOf(InputEvent), dev, deviceReady) catch {
-            _ = self.devices.pop();
-            self.allocator.destroy(dev);
-            self.interface.close_restricted(fd, self.user_data);
-            return;
-        };
+        dev.source = try self.loop.addReader(fd, 64 * @sizeOf(InputEvent), dev, deviceReady);
         dev.setLeds(self.leds);
     }
 
     fn removeDeviceByPath(self: *Context, path: []const u8) void {
-        for (self.devices.items, 0..) |dev, index| {
-            if (std.mem.eql(u8, dev.path(), path)) {
-                self.removeDeviceAt(index);
-                return;
-            }
-        }
+        if (self.indexOfPath(path)) |index| self.removeDeviceAt(index);
     }
 
     fn removeDeviceAt(self: *Context, index: usize) void {
         const dev = self.devices.swapRemove(index);
         if (dev.is_keyboard) self.activity.dwt = .{};
-        if (dev.source) |source| self.loop.remove(source);
-        self.interface.close_restricted(dev.fd, self.user_data);
-        self.allocator.destroy(dev);
+        self.closeDevice(dev);
     }
 
     fn notifyPalmArbitration(self: *Context, dev: *Device, ev: InputEvent) void {
