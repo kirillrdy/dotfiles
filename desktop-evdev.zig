@@ -546,6 +546,8 @@ pub const Device = struct {
 
     abs_x: AbsInfo = .{},
     abs_y: AbsInfo = .{},
+    /// Touchpads: the palm exclusion zones, fixed once the axes are known.
+    palm_edges: PalmEdges = .{},
 
     // Pending relative deltas within one SYN_REPORT frame.
     rel_dx: i32 = 0,
@@ -649,6 +651,7 @@ pub const Device = struct {
                 _ = linux.ioctl(fd, eviocgabs(ABS_X), @intFromPtr(&dev.abs_x));
                 _ = linux.ioctl(fd, eviocgabs(ABS_Y), @intFromPtr(&dev.abs_y));
             }
+            dev.palm_edges = dev.palmEdges();
         } else if (has_st_abs and !has_finger) {
             dev.is_absolute = true;
             _ = linux.ioctl(fd, eviocgabs(ABS_X), @intFromPtr(&dev.abs_x));
@@ -900,7 +903,7 @@ pub const Device = struct {
 
         // Edge (tp_palm_detect_edge): palms must start in the exclusion zone; released when
         // another finger is in use or the touch swipes out of the zone quickly.
-        const edges = self.palmEdges();
+        const edges = self.palm_edges;
         if (t.state == .edge) {
             if (other_finger or self.palmMovedOutOfEdge(edges, t, x, y, now_us)) t.state = .none;
         } else if (begin and !other_finger and inPalmEdge(edges, x, y)) {
@@ -1608,7 +1611,7 @@ test "touchpad pointer acceleration matches libinput linear curve" {
 }
 
 fn testTouchpad() Device {
-    return .{
+    var dev: Device = .{
         .fd = -1,
         .is_touchpad = true,
         .is_mt = true,
@@ -1616,6 +1619,8 @@ fn testTouchpad() Device {
         .abs_x = .{ .minimum = 0, .maximum = 4000, .resolution = 40 }, // 100mm wide, 5mm (200u) edge zones
         .abs_y = .{ .minimum = 0, .maximum = 3000, .resolution = 40 },
     };
+    dev.palm_edges = dev.palmEdges();
+    return dev;
 }
 
 fn send(dev: *Device, rec: *Recorder, sec: isize, usec: isize, @"type": u16, code: u16, value: i32) void {
@@ -1970,6 +1975,7 @@ test "palm rejection edge escape requires horizontal motion and honours multifin
 
     // No top zone when the pad has top software buttons (ThinkPad TOPBUTTONPAD).
     dev.has_topbuttons = true;
+    dev.palm_edges = dev.palmEdges();
     sendMtTouch(&dev, &rec, 4, 0, 0, 5, 2000, 50);
     sendSyn(&dev, &rec, 4, 0);
     try std.testing.expectEqual(PalmState.none, dev.slots[0].palm.state);
