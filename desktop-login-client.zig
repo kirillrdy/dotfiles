@@ -29,7 +29,6 @@ const login = @import("desktop-login-ui.zig");
 const raster = @import("desktop-raster.zig");
 const kb = @import("desktop-keyboard.zig");
 
-
 pub const Pointer = union(enum) { enter, leave, motion, button: u32 };
 
 pub fn Client(comptime App: type) type {
@@ -435,7 +434,7 @@ pub fn Client(comptime App: type) type {
         /// Runs the GLib loop until done or stopped, then lets a pending
         /// authentication finish so the worker never outlives its secrets.
         pub fn run(self: *Self) void {
-            const source = mainloop.watch(self.io, self.connection.getFd(), mainloop.IN | mainloop.ERR | mainloop.HUP, self, readable);
+            const source = mainloop.watch(self.io, self.connection.getFd(), self, readable);
             defer _ = mainloop.remove(self.io, source);
             const clock = mainloop.timeoutSeconds(self.io, 1, self, tick);
             defer _ = mainloop.remove(self.io, clock);

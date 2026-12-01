@@ -179,7 +179,7 @@ pub const Monitor = struct {
         self.* = .{ .allocator = a, .io = io, .fd = fd, .changed = changed, .context = context };
         errdefer self.routes.deinit(a);
         try self.dump();
-        self.watch = mainloop.watch(io, fd, mainloop.IN | mainloop.ERR | mainloop.HUP, self, readable);
+        self.watch = mainloop.watch(io, fd, self, readable);
         return self;
     }
 

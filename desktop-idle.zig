@@ -255,7 +255,7 @@ pub const Service = struct {
         connection.roundtrip() catch return self.disconnectWayland();
         connection.roundtrip() catch return self.disconnectWayland();
         if (self.notifier == null) std.log.warn("idle: ext-idle-notify unavailable", .{});
-        self.wayland_source = mainloop.watch(self.io, connection.getFd(), mainloop.IN | mainloop.ERR | mainloop.HUP, self, dispatch);
+        self.wayland_source = mainloop.watch(self.io, connection.getFd(), self, dispatch);
         self.flushWayland();
     }
     fn disconnectWayland(self: *Service) void {

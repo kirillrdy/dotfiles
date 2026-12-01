@@ -10,10 +10,9 @@ const std = @import("std");
 const fdio = @import("desktop-fd");
 const linux = std.os.linux;
 
-pub const IN: u32 = 1;
-pub const OUT: u32 = 4;
-pub const ERR: u32 = 8;
-pub const HUP: u32 = 16;
+pub const IN = fdio.IN;
+pub const ERR = fdio.ERR;
+pub const HUP = fdio.HUP;
 pub const SIGINT: u6 = 2;
 pub const SIGTERM: u6 = 15;
 
@@ -29,12 +28,7 @@ const FdWatcher = struct {
 
     fn run(w: *FdWatcher) void {
         while (true) {
-            const state = (fdio.peekSocket(w.io, w.fd, .none) catch return).?;
-            const conditions: u32 = switch (state) {
-                .failed => ERR | HUP,
-                .hangup => HUP,
-                .readable => IN,
-            };
+            const conditions = (fdio.peekSocket(w.io, w.fd, .none) catch return).?.events();
             w.resume_event.reset();
             enqueueReady(w.io, w.id, conditions);
             w.resume_event.wait(w.io) catch return;
@@ -142,7 +136,7 @@ pub fn idle(io: std.Io, context: anytype, comptime callback: anytype) u32 {
 
 /// Calls `callback(context, fd, conditions)` when blocking socket `fd` becomes
 /// readable, or reports an error or hangup, until it returns false.
-pub fn watch(io: std.Io, fd: c_int, _: u32, context: anytype, comptime callback: anytype) u32 {
+pub fn watch(io: std.Io, fd: c_int, context: anytype, comptime callback: anytype) u32 {
     const Context = @TypeOf(context);
     const thunk = &struct {
         fn call(data: ?*anyopaque, descriptor: c_int, conditions: u32) bool {
@@ -595,7 +589,7 @@ fn exerciseLoop(io: std.Io) !void {
     try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &pair)));
     defer _ = linux.close(pair[0]);
     defer _ = linux.close(pair[1]);
-    const reader = watch(io, pair[0], IN, &state, State.readable);
+    const reader = watch(io, pair[0], &state, State.readable);
     _ = linux.write(pair[1], "x", 1);
     while (state.ticks < 3 or state.reads == 0 or state.idles == 0) _ = iteration(io, true);
     try std.testing.expectEqual(@as(u32, 1), state.idles);
@@ -715,8 +709,8 @@ test "nested iteration dispatches another ready socket from the same batch" {
     };
 
     var state: State = .{ .io = io };
-    _ = watch(io, pair_a[0], IN, &state, State.onA);
-    _ = watch(io, pair_b[0], IN, &state, State.onB);
+    _ = watch(io, pair_a[0], &state, State.onA);
+    _ = watch(io, pair_b[0], &state, State.onB);
     // Make both sockets readable before calling iteration so both land in ready_queue.
     _ = linux.write(pair_a[1], "a", 1);
     _ = linux.write(pair_b[1], "b", 1);

@@ -194,7 +194,7 @@ pub const Client = struct {
         connection.roundtrip() catch return error.WaylandDisconnected;
         connection.roundtrip() catch return error.WaylandDisconnected;
         if (self.shm == null or self.list == null or self.sources == null or self.captures == null or self.control == null) return error.OverviewProtocolUnavailable;
-        self.fd_source = mainloop.watch(io, connection.getFd(), mainloop.IN | mainloop.ERR | mainloop.HUP, self, dispatch);
+        self.fd_source = mainloop.watch(io, connection.getFd(), self, dispatch);
         return self;
     }
     pub fn destroy(self: *Client) void {

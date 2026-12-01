@@ -5,8 +5,26 @@ const linux = std.os.linux;
 
 pub const Fd = i32;
 
+/// The events loops report to their callbacks, numbered as in poll(2).
+pub const IN: u32 = 1;
+pub const OUT: u32 = 4;
+pub const ERR: u32 = 8;
+pub const HUP: u32 = 16;
+
 /// What a socket has when it stops blocking a peek.
-pub const SocketState = enum { readable, hangup, failed };
+pub const SocketState = enum {
+    readable,
+    hangup,
+    failed,
+
+    pub fn events(self: SocketState) u32 {
+        return switch (self) {
+            .failed => ERR | HUP,
+            .hangup => HUP,
+            .readable => IN,
+        };
+    }
+};
 
 /// Waits until blocking socket `fd` has data to read, has hung up or has
 /// failed, without consuming anything; null when `timeout` passes first.

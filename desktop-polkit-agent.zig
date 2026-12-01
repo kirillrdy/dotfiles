@@ -299,7 +299,7 @@ const Auth = struct {
             self.complete(false, false, "Authentication helper has an unexpected owner");
             return;
         }
-        self.source = mainloop.watch(self.state.io, self.fd, mainloop.IN | mainloop.ERR | mainloop.HUP, self, readable);
+        self.source = mainloop.watch(self.state.io, self.fd, self, readable);
         const bytes = std.fmt.bufPrint(&self.output, "{s}\n{s}\n", .{ self.username, self.cookie }) catch {
             self.complete(false, false, "Authentication request is too large");
             return;

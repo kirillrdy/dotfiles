@@ -219,7 +219,7 @@ pub const Registry = struct {
         message.uint(self.proxy);
         _ = connection.end(spa.PW_ID_CORE, spa.PW_CORE_METHOD_GET_REGISTRY) catch return error.AudioRegistryUnavailable;
         self.initial = self.sync() orelse return error.AudioSyncFailed;
-        self.source = mainloop.watch(io, connection.fd, mainloop.IN | mainloop.ERR | mainloop.HUP, self, dispatch);
+        self.source = mainloop.watch(io, connection.fd, self, dispatch);
         return self;
     }
     pub fn destroy(self: *Registry) void {

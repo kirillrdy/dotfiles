@@ -28,7 +28,7 @@ pub const Source = struct {
         connection.on_schedule = &scheduled;
         connection.on_backlog = &backlogged;
         connection.schedule_context = self;
-        self.watch = mainloop.watch(io, connection.getFd(), mainloop.IN | mainloop.ERR | mainloop.HUP, self, readable);
+        self.watch = mainloop.watch(io, connection.getFd(), self, readable);
         return self;
     }
 

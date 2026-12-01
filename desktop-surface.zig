@@ -84,7 +84,7 @@ pub const Client = struct {
         return self;
     }
     pub fn start(self: *Client) !void {
-        self.source = mainloop.watch(self.io, self.connection.getFd(), mainloop.IN | mainloop.ERR | mainloop.HUP, self, dispatch);
+        self.source = mainloop.watch(self.io, self.connection.getFd(), self, dispatch);
         if (self.source == 0) return error.WaylandEventSource;
         self.running = true;
         for (self.outputs.items) |output| {

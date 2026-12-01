@@ -678,10 +678,10 @@ pub const Loop = struct {
     /// Timers due in the current `iterate`.
     due: std.ArrayList(*Source) = .empty,
 
-    pub const IN: u32 = 1;
-    pub const OUT: u32 = 4;
-    pub const ERR: u32 = 8;
-    pub const HUP: u32 = 16;
+    pub const IN = fdio.IN;
+    pub const OUT = fdio.OUT;
+    pub const ERR = fdio.ERR;
+    pub const HUP = fdio.HUP;
 
     /// The largest chunk `send` takes, and the control data it can carry.
     pub const send_capacity = 4096;
@@ -920,11 +920,7 @@ pub const Loop = struct {
     fn watchSocket(source: *Source) void {
         const io = source.loop.io;
         while (true) {
-            const events: u32 = switch ((fdio.peekSocket(io, source.fd, .none) catch return).?) {
-                .failed => ERR | HUP,
-                .hangup => HUP,
-                .readable => IN,
-            };
+            const events = (fdio.peekSocket(io, source.fd, .none) catch return).?.events();
             if (!source.post(events)) return;
         }
     }

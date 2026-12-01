@@ -49,7 +49,7 @@ pub const Capture = struct {
         };
         self.frame.?.listen();
         self.client.connection.flush() catch return error.CaptureFailed;
-        self.source = mainloop.watch(self.io, self.client.connection.getFd(), mainloop.IN | mainloop.ERR | mainloop.HUP, self, dispatch);
+        self.source = mainloop.watch(self.io, self.client.connection.getFd(), self, dispatch);
         self.timeout = mainloop.timeoutSeconds(self.io, 10, self, expired);
     }
     fn clearFrame(self: *Capture) void {

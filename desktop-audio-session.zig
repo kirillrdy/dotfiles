@@ -10,6 +10,7 @@
 //! pipewire.service; it exits when the daemon goes away.
 const std = @import("std");
 const env = @import("desktop-env");
+const fdio = @import("desktop-fd");
 const linux = std.os.linux;
 const spa = @import("desktop-spa.zig");
 const wire = @import("desktop-pipewire.zig");
@@ -22,10 +23,10 @@ const Card = cards.Card;
 
 /// Single-threaded poll(2) and timer loop for the audio session.
 pub const Loop = struct {
-    pub const IN: u32 = 1;
-    pub const OUT: u32 = 4;
-    pub const ERR: u32 = 8;
-    pub const HUP: u32 = 16;
+    pub const IN = fdio.IN;
+    pub const OUT = fdio.OUT;
+    pub const ERR = fdio.ERR;
+    pub const HUP = fdio.HUP;
 
     pub const Callback = *const fn (data: ?*anyopaque, events: u32) void;
     pub const TimerCallback = *const fn (data: ?*anyopaque) void;
