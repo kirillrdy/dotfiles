@@ -507,7 +507,7 @@ pub const Connection = struct {
     fn trace(self: *Connection, prefix: []const u8, interface: []const u8, id: u32, message: Message, body: []const u8) void {
         var line: [2048]u8 = undefined;
         var writer: std.Io.Writer = .fixed(&line);
-        const now: u64 = @intCast(std.Io.Clock.real.now(std.Io.Threaded.global_single_threaded.io()).toMilliseconds());
+        const now: u64 = @intCast(std.Io.Clock.real.now(self.io).toMilliseconds());
         writer.print("[{d:>7}.{d:0>3}] {s}{s}#{d}.{s}(", .{ (now / 1000) % 10_000_000, now % 1000, prefix, interface, id, message.name }) catch {};
         var at: usize = 0;
         var first = true;
@@ -537,7 +537,7 @@ pub const Connection = struct {
             };
         }
         writer.writeAll(")\n") catch {};
-        std.Io.File.stderr().writeStreamingAll(std.Io.Threaded.global_single_threaded.io(), writer.buffered()) catch {};
+        std.Io.File.stderr().writeStreamingAll(self.io, writer.buffered()) catch {};
     }
 
     fn displayEvent(data: ?*anyopaque, incoming: *Incoming) void {

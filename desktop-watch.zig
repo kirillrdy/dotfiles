@@ -153,7 +153,7 @@ test "directory changes, deletion and late creation are reported" {
     defer a.free(base);
     const missing = try std.fmt.allocPrintSentinel(a, "{s}/later", .{base}, 0);
     defer a.free(missing);
-    try paths.makeDirectories(base, 0o700);
+    try paths.makeDirectories(std.testing.io, base, 0o700);
     try watcher.watch(base);
     try watcher.watch(missing);
     const file = try std.fmt.allocPrintSentinel(a, "{s}/file", .{base}, 0);
@@ -162,7 +162,7 @@ test "directory changes, deletion and late creation are reported" {
     created.close(std.testing.io);
     try count.wait(std.testing.io, 0, 2);
     const before = count.value;
-    try paths.makeDirectories(missing, 0o700);
+    try paths.makeDirectories(std.testing.io, missing, 0o700);
     try count.wait(std.testing.io, before, 6);
     std.Io.Dir.cwd().deleteFile(std.testing.io, file) catch {};
     std.Io.Dir.cwd().deleteDir(std.testing.io, missing) catch {};

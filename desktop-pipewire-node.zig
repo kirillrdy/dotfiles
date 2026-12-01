@@ -63,11 +63,11 @@ const Mapping = struct {
     base: []align(std.heap.page_size_min) u8,
     bytes: []u8,
 
-    fn create(fd: c_int, offset: u32, size: u32) !Mapping {
+    fn create(io: std.Io, fd: c_int, offset: u32, size: u32) !Mapping {
         if (size == 0) return error.InvalidMemory;
         // Mapping past the end of the file would fault (SIGBUS) on access.
         const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
-        const file_size = file.length(std.Io.Threaded.global_single_threaded.io()) catch return error.InvalidMemory;
+        const file_size = file.length(io) catch return error.InvalidMemory;
         if (@as(u64, offset) + size > file_size) return error.InvalidMemory;
         const page = std.heap.pageSize();
         const start = offset - offset % page;
@@ -157,7 +157,7 @@ pub const Node = struct {
         };
         const write_flags = linux.fcntl(self.wake[1], linux.F.GETFL, 0);
         _ = linux.fcntl(self.wake[1], linux.F.SETFL, write_flags | @as(usize, @as(u32, @bitCast(linux.O{ .NONBLOCK = true }))));
-        self.connection = wire.Connection.connect(a, &.{ .{ "application.name", "desktop-zig" }, .{ "client.api", "native" } }) catch return error.PipeWireUnavailable;
+        self.connection = wire.Connection.connect(a, io, &.{ .{ "application.name", "desktop-zig" }, .{ "client.api", "native" } }) catch return error.PipeWireUnavailable;
         errdefer self.connection.destroy();
         self.proxy = self.connection.newId();
         try self.announce(properties, options.format);
@@ -313,7 +313,7 @@ pub const Node = struct {
                 .connection => read = completion.result.net_read catch return error.IoFailed,
                 .cycle => cycle = (completion.result.file_read_streaming catch 0) == 8,
             };
-            if (cycle) try self.processNode(nanoseconds());
+            if (cycle) try self.processNode(nanoseconds(self.io));
             for (wake_bytes[0..woke]) |byte| if (byte == 't') {
                 self.trigger_pending.store(false, .release);
                 try self.startCycle();
@@ -569,7 +569,7 @@ pub const Node = struct {
     fn mapMemory(self: *Node, id: u32, offset: u32, size: u32, minimum: usize, alignment: u32) !Mapping {
         if (offset % alignment != 0) return error.Protocol;
         if (size < minimum) return error.Protocol;
-        for (self.memory.items) |entry| if (entry.id == id) return Mapping.create(entry.fd, offset, size);
+        for (self.memory.items) |entry| if (entry.id == id) return Mapping.create(self.io, entry.fd, offset, size);
         return error.UnknownMemory;
     }
 
@@ -655,7 +655,7 @@ pub const Node = struct {
         self.running = false;
         const old = @atomicRmw(u32, &self.own().status, .Xchg, inactive, .seq_cst);
         // Peers still count on this node in the current cycle.
-        if (old <= awake) self.triggerTargets(nanoseconds());
+        if (old <= awake) self.triggerTargets(nanoseconds(self.io));
         if (self.state.load(.acquire) == .streaming) self.state.store(.paused, .release);
     }
 
@@ -670,7 +670,7 @@ pub const Node = struct {
         var done = false;
         const status: i32 = if (driving_now) spa.SPA_STATUS_NEED_DATA else self.produce(&done);
         activation.state[0].status = status;
-        const end = nanoseconds();
+        const end = nanoseconds(self.io);
         const was_awake = @cmpxchgStrong(u32, &activation.status, awake, finished_status, .seq_cst, .seq_cst) == null;
         activation.finish_time = end;
         if (!driving_now and was_awake) self.triggerTargets(end);
@@ -681,7 +681,7 @@ pub const Node = struct {
     fn startCycle(self: *Node) !void {
         if (!self.running or !self.driving()) return;
         const activation = self.own();
-        const now = nanoseconds();
+        const now = nanoseconds(self.io);
         // An unfinished previous cycle is completed before the next starts.
         while (true) {
             const old = @atomicLoad(u32, &activation.status, .seq_cst);
@@ -768,8 +768,8 @@ pub const Node = struct {
 
 const get = Pod.word;
 
-fn nanoseconds() u64 {
-    return @intCast(std.Io.Clock.awake.now(std.Io.Threaded.global_single_threaded.io()).nanoseconds);
+fn nanoseconds(io: std.Io) u64 {
+    return @intCast(std.Io.Clock.awake.now(io).nanoseconds);
 }
 
 fn dictionary(message: *wire.Writer, entries: []const [2][]const u8) void {

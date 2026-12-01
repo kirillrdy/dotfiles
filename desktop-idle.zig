@@ -147,7 +147,7 @@ pub const Service = struct {
 
     pub fn create(a: std.mem.Allocator, io: std.Io, options: Options) !*Service {
         const path = if (options.lock_executable) |path| try a.dupeSentinel(u8, path, 0) else blk: {
-            break :blk @import("desktop-paths.zig").readLink(a, "/proc/self/exe") catch return error.ExecutablePathUnavailable;
+            break :blk @import("desktop-paths.zig").readLink(a, io, "/proc/self/exe") catch return error.ExecutablePathUnavailable;
         };
         errdefer a.free(path);
         const wallpaper = if (options.wallpaper) |value| try a.dupeSentinel(u8, value, 0) else null;

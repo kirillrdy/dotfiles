@@ -140,13 +140,13 @@ const Server = struct {
         const pid = (reply.message().read(struct { u32 }) catch return error.UnknownClient)[0];
         var buffer: [128]u8 = undefined;
         const flatpak = try std.fmt.bufPrintSentinel(&buffer, "/proc/{d}/root/.flatpak-info", .{pid}, 0);
-        const io = std.Io.Threaded.global_single_threaded.io();
+        const io = self.io;
         if (std.Io.Dir.cwd().openFile(io, flatpak, .{})) |file| {
             file.close(io);
             return error.SandboxedClientUnsupported;
         } else |err| if (err != error.FileNotFound) return error.CannotIdentifyClient;
         const environ = try std.fmt.bufPrintSentinel(&buffer, "/proc/{d}/environ", .{pid}, 0);
-        const contents = @import("desktop-paths.zig").readFile(self.allocator, environ, 1 << 20) catch return error.CannotIdentifyClient;
+        const contents = @import("desktop-paths.zig").readFile(self.allocator, io, environ, 1 << 20) catch return error.CannotIdentifyClient;
         defer self.allocator.free(contents);
         var entries = std.mem.splitScalar(u8, contents, 0);
         while (entries.next()) |entry| if (std.mem.startsWith(u8, entry, "SNAP=")) return error.SandboxedClientUnsupported;
@@ -557,10 +557,10 @@ fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []co
         const proc_path = try std.fmt.allocPrintSentinel(request.arena.allocator(), "/proc/self/fd/{d}", .{fd}, 0);
         const files = @import("desktop-paths.zig");
         const arena = request.arena.allocator();
-        const target = files.readLink(arena, proc_path) catch return error.InvalidFileDescriptor;
+        const target = files.readLink(arena, server.io, proc_path) catch return error.InvalidFileDescriptor;
         if (!std.mem.startsWith(u8, target, "/")) return error.InvalidFileDescriptor;
         var filename: []const u8 = target;
-        if (std.mem.eql(u8, method, "OpenDirectory") and !files.isDirectory(filename)) filename = std.fs.path.dirname(filename) orelse "/";
+        if (std.mem.eql(u8, method, "OpenDirectory") and !files.isDirectory(server.io, filename)) filename = std.fs.path.dirname(filename) orelse "/";
         uri = try files.fileUri(arena, filename);
     }
     replyHandle(server, message, request.handle);
@@ -570,7 +570,7 @@ fn composeEmail(server: *Server, client_info: *Client, args: []const dbus.Value,
     const options = try dictionary(message.arena, args[1]);
     const request = try Request.create(server, client_info, "Email", "ComposeEmail", options, .uri);
     errdefer request.destroy();
-    const uri = try Email.composeUri(request.arena.allocator(), options, message.fds);
+    const uri = try Email.composeUri(request.arena.allocator(), server.io, options, message.fds);
     const token = try Email.activationToken(options);
     replyHandle(server, message, request.handle);
     request.launchUri(uri, token);

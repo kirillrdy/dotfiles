@@ -267,7 +267,7 @@ pub const Monitor = struct {
     }
 };
 
-/// An asynchronous reachability check: the host is resolved on a worker thread,
+/// An asynchronous reachability check: the host is resolved in a std.Io task,
 /// and its addresses are tested against the routes on the main loop. `done`
 /// runs exactly once, on the main loop, after `start` returns.
 pub const Reach = struct {
@@ -290,8 +290,7 @@ pub const Reach = struct {
         errdefer a.destroy(self);
         self.* = .{ .allocator = a, .io = io, .monitor = monitor, .host = try a.dupe(u8, host), .port = port, .done = done, .context = context };
         errdefer a.free(self.host);
-        const thread = try std.Thread.spawn(.{}, work, .{self});
-        thread.detach();
+        mainloop.background(io, self, work, resolved);
         return self;
     }
 
@@ -326,19 +325,12 @@ pub const Reach = struct {
                 } else |_| {}
             } else |_| {}
         } else |_| {}
-        _ = mainloop.idle(self.io, self, resolved);
     }
 
-    fn resolved(self: *Reach) bool {
-        const monitor = self.monitor orelse return self.finish(true);
-        for (self.addresses[0..self.count]) |address| if (monitor.routes.reachable(address)) return self.finish(true);
+    fn resolved(self: *Reach) void {
+        const monitor = self.monitor orelse return self.deliver(true);
+        for (self.addresses[0..self.count]) |address| if (monitor.routes.reachable(address)) return self.deliver(true);
         self.deliver(false);
-        return false;
-    }
-
-    fn finish(self: *Reach, ok: bool) bool {
-        self.deliver(ok);
-        return false;
     }
 
     fn cancelled(self: *Reach) bool {

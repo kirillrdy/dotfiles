@@ -5,10 +5,6 @@ const std = @import("std");
 const env = @import("desktop-env");
 const linux = std.os.linux;
 
-fn defaultIo() std.Io {
-    return std.Io.Threaded.global_single_threaded.io();
-}
-
 /// The user's home directory: $HOME, else the password database, else "/".
 pub fn home() [:0]const u8 {
     return dirs().home;
@@ -43,8 +39,8 @@ pub fn runtimeDir() [:0]const u8 {
 pub const Special = enum { desktop, documents, download, music, pictures, public_share, templates, videos };
 
 /// A directory from user-dirs.dirs. Only the desktop has a default (~/Desktop).
-pub fn special(directory: Special) ?[:0]const u8 {
-    return dirs().special[@backingInt(directory)];
+pub fn special(io: std.Io, directory: Special) ?[:0]const u8 {
+    return specials_cache.get(.{io})[@backingInt(directory)];
 }
 
 const Dirs = struct {
@@ -55,10 +51,12 @@ const Dirs = struct {
     config: [:0]const u8,
     cache: [:0]const u8,
     runtime: [:0]const u8,
-    special: [@typeInfo(Special).@"enum".field_names.len]?[:0]const u8,
 };
 
+const Specials = [@typeInfo(Special).@"enum".field_names.len]?[:0]const u8;
+
 var dirs_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+var specials_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
 
 fn loadDirs() Dirs {
     // Process-lifetime strings, like GLib's.
@@ -69,7 +67,7 @@ fn loadDirs() Dirs {
     const full_name = if (user) |*pw| pw.fullName() else "";
     const cache = nonEmpty("XDG_CACHE_HOME") orelse join(a, home_dir, ".cache");
     const config = nonEmpty("XDG_CONFIG_HOME") orelse join(a, home_dir, ".config");
-    var result: Dirs = .{
+    return .{
         .home = home_dir,
         .user_name = if (name.len > 0) name else "somebody",
         .real_name = a.dupeSentinel(u8, full_name, 0) catch "",
@@ -77,25 +75,30 @@ fn loadDirs() Dirs {
         .config = config,
         .cache = cache,
         .runtime = nonEmpty("XDG_RUNTIME_DIR") orelse cache,
-        .special = @splat(null),
     };
-    const file = join(a, config, "user-dirs.dirs");
-    if (readFile(a, file, 64 * 1024)) |contents| {
-        parseUserDirs(a, home_dir, contents, &result.special);
+}
+
+fn loadSpecials(io: std.Io) Specials {
+    const a = specials_arena.allocator();
+    const home_dir = home();
+    var result: Specials = @splat(null);
+    const file = join(a, configHome(), "user-dirs.dirs");
+    if (readFile(a, io, file, 64 * 1024)) |contents| {
+        parseUserDirs(a, home_dir, contents, &result);
     } else |_| {}
-    if (result.special[@backingInt(Special.desktop)] == null) result.special[@backingInt(Special.desktop)] = join(a, home_dir, "Desktop");
+    if (result[@backingInt(Special.desktop)] == null) result[@backingInt(Special.desktop)] = join(a, home_dir, "Desktop");
     return result;
 }
 
-/// A value computed once on first use, from any thread.
-pub fn Lazy(comptime T: type, comptime compute: fn () T) type {
+/// A value computed once on first use, from any thread, with the first caller's arguments.
+pub fn Lazy(comptime T: type, comptime compute: anytype) type {
     return struct {
         var value: T = undefined;
         var state = std.atomic.Value(u8).init(0);
-        pub fn get() *const T {
+        pub fn get(args: std.meta.ArgsTuple(@TypeOf(compute))) *const T {
             if (state.load(.acquire) == 2) return &value;
             if (state.cmpxchgStrong(0, 1, .acquire, .monotonic) == null) {
-                value = compute();
+                value = @call(.auto, compute, args);
                 state.store(2, .release);
                 return &value;
             }
@@ -106,8 +109,9 @@ pub fn Lazy(comptime T: type, comptime compute: fn () T) type {
 }
 
 const dirs_cache = Lazy(Dirs, loadDirs);
+const specials_cache = Lazy(Specials, loadSpecials);
 fn dirs() *const Dirs {
-    return dirs_cache.get();
+    return dirs_cache.get(.{});
 }
 
 fn nonEmpty(name: [:0]const u8) ?[:0]const u8 {
@@ -156,9 +160,9 @@ fn parseUserDirs(a: std.mem.Allocator, home_dir: []const u8, contents: []const u
 pub const Kind = enum { missing, file, directory, other };
 
 /// The type of `path`, following symbolic links.
-pub fn kind(path: []const u8) Kind {
+pub fn kind(io: std.Io, path: []const u8) Kind {
     if (path.len == 0) return .missing;
-    const stat = std.Io.Dir.cwd().statFile(defaultIo(), path, .{}) catch return .missing;
+    const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch return .missing;
     return switch (stat.kind) {
         .directory => .directory,
         .file => .file,
@@ -176,12 +180,12 @@ pub fn identity(path: []const u8) ?u128 {
     return (@as(u128, device) << 64) | info.ino;
 }
 
-pub fn exists(path: []const u8) bool {
-    return kind(path) != .missing;
+pub fn exists(io: std.Io, path: []const u8) bool {
+    return kind(io, path) != .missing;
 }
 
-pub fn isDirectory(path: []const u8) bool {
-    return kind(path) == .directory;
+pub fn isDirectory(io: std.Io, path: []const u8) bool {
+    return kind(io, path) == .directory;
 }
 
 fn terminate(path: []const u8, buffer: *[std.fs.max_path_bytes:0]u8) ?[*:0]const u8 {
@@ -192,8 +196,7 @@ fn terminate(path: []const u8, buffer: *[std.fs.max_path_bytes:0]u8) ?[*:0]const
 }
 
 /// The names in a directory, without "." and "..", in directory order.
-pub fn list(a: std.mem.Allocator, path: []const u8) ![]Listed {
-    const io = defaultIo();
+pub fn list(a: std.mem.Allocator, io: std.Io, path: []const u8) ![]Listed {
     var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return error.FileNotFound;
     defer dir.close(io);
     var entries: std.ArrayList(Listed) = .empty;
@@ -221,40 +224,39 @@ pub fn list(a: std.mem.Allocator, path: []const u8) ![]Listed {
 pub const Listed = struct { name: [:0]const u8, kind: Kind, resolved: bool };
 
 /// Whether `path` is an executable regular file, following symbolic links.
-pub fn isExecutable(path: []const u8) bool {
-    if (kind(path) != .file) return false;
-    std.Io.Dir.cwd().access(defaultIo(), path, .{ .execute = true }) catch return false;
+pub fn isExecutable(io: std.Io, path: []const u8) bool {
+    if (kind(io, path) != .file) return false;
+    std.Io.Dir.cwd().access(io, path, .{ .execute = true }) catch return false;
     return true;
 }
 
 /// Finds a program as g_find_program_for_path does: a path containing a slash
 /// is used as given, otherwise each $PATH directory is searched.
-pub fn findProgram(a: std.mem.Allocator, program: []const u8) ?[:0]u8 {
+pub fn findProgram(a: std.mem.Allocator, io: std.Io, program: []const u8) ?[:0]u8 {
     if (program.len == 0) return null;
     if (std.mem.indexOfScalar(u8, program, '/') != null) {
-        if (!isExecutable(program)) return null;
+        if (!isExecutable(io, program)) return null;
         return a.dupeSentinel(u8, program, 0) catch null;
     }
     const search = env.get("PATH") orelse "/bin:/usr/bin:.";
     var directories = std.mem.splitScalar(u8, search, ':');
     while (directories.next()) |directory| {
         const candidate = std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ if (directory.len == 0) "." else directory, program }, 0) catch return null;
-        if (isExecutable(candidate)) return candidate;
+        if (isExecutable(io, candidate)) return candidate;
         a.free(candidate);
     }
     return null;
 }
 
 /// Creates `path` and any missing parents; succeeds if it is already a directory.
-pub fn makeDirectories(path: []const u8, mode: u32) !void {
+pub fn makeDirectories(io: std.Io, path: []const u8, mode: u32) !void {
     if (path.len == 0) return error.InvalidPath;
-    _ = std.Io.Dir.cwd().createDirPathStatus(defaultIo(), path, .fromMode(mode)) catch return error.CreateDirectoryFailed;
-    if (!isDirectory(path)) return error.CreateDirectoryFailed;
+    _ = std.Io.Dir.cwd().createDirPathStatus(io, path, .fromMode(mode)) catch return error.CreateDirectoryFailed;
+    if (!isDirectory(io, path)) return error.CreateDirectoryFailed;
 }
 
 /// Reads a whole file, including procfs files that report a zero size.
-pub fn readFile(a: std.mem.Allocator, path: []const u8, limit: usize) ![]u8 {
-    const io = defaultIo();
+pub fn readFile(a: std.mem.Allocator, io: std.Io, path: []const u8, limit: usize) ![]u8 {
     var file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return error.FileNotFound;
     defer file.close(io);
     var data: std.ArrayList(u8) = .empty;
@@ -275,28 +277,27 @@ pub fn readFile(a: std.mem.Allocator, path: []const u8, limit: usize) ![]u8 {
 }
 
 /// The target of a symbolic link, such as /proc/self/exe.
-pub fn readLink(a: std.mem.Allocator, path: []const u8) ![:0]u8 {
+pub fn readLink(a: std.mem.Allocator, io: std.Io, path: []const u8) ![:0]u8 {
     var target: [std.fs.max_path_bytes]u8 = undefined;
-    const got = std.Io.Dir.cwd().readLink(defaultIo(), path, &target) catch return error.ReadLinkFailed;
+    const got = std.Io.Dir.cwd().readLink(io, path, &target) catch return error.ReadLinkFailed;
     if (got >= target.len) return error.ReadLinkFailed;
     return a.dupeSentinel(u8, target[0..got], 0);
 }
 
 /// Creates a new file named `prefix` plus six random characters, readable and
 /// writable only by the user, like mkstemp. The caller closes the descriptor.
-fn fillRandomSuffix(tail: []u8) void {
+fn fillRandomSuffix(io: std.Io, tail: []u8) void {
     const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     var random: [6]u8 = undefined;
-    defaultIo().random(&random);
+    io.random(&random);
     for (random, tail) |byte, *slot| slot.* = alphabet[byte % alphabet.len];
 }
 
-pub fn createTemporary(a: std.mem.Allocator, prefix: []const u8) !struct { fd: std.Io.File.Handle, path: [:0]u8 } {
-    const io = defaultIo();
+pub fn createTemporary(a: std.mem.Allocator, io: std.Io, prefix: []const u8) !struct { fd: std.Io.File.Handle, path: [:0]u8 } {
     const path = try std.fmt.allocPrintSentinel(a, "{s}XXXXXX", .{prefix}, 0);
     errdefer a.free(path);
     for (0..100) |_| {
-        fillRandomSuffix(path[prefix.len..]);
+        fillRandomSuffix(io, path[prefix.len..]);
         const file = std.Io.Dir.cwd().createFile(io, path, .{
             .read = true,
             .exclusive = true,
@@ -312,13 +313,12 @@ pub fn createTemporary(a: std.mem.Allocator, prefix: []const u8) !struct { fd: s
 
 /// Creates a new private directory named `prefix` plus six random characters
 /// in $TMPDIR or /tmp, like g_dir_make_tmp.
-pub fn createTemporaryDirectory(a: std.mem.Allocator, prefix: []const u8) ![:0]u8 {
-    const io = defaultIo();
+pub fn createTemporaryDirectory(a: std.mem.Allocator, io: std.Io, prefix: []const u8) ![:0]u8 {
     const base = env.get("TMPDIR") orelse "/tmp";
     const path = try std.fmt.allocPrintSentinel(a, "{s}/{s}XXXXXX", .{ std.mem.trimEnd(u8, if (base.len > 0) base else "/tmp", "/"), prefix }, 0);
     errdefer a.free(path);
     for (0..100) |_| {
-        fillRandomSuffix(path[path.len - 6 ..]);
+        fillRandomSuffix(io, path[path.len - 6 ..]);
         std.Io.Dir.cwd().createDir(io, path, .fromMode(0o700)) catch |err| switch (err) {
             error.PathAlreadyExists => continue,
             else => return error.CreateDirectoryFailed,
@@ -459,35 +459,35 @@ test "user directories parse like xdg-user-dirs" {
 
 test "files, links, directories and temporary files" {
     const a = std.testing.allocator;
+    const io = std.testing.io;
     const base = try std.fmt.allocPrintSentinel(a, "{s}/desktop-paths-test-{d}", .{ runtimeDir(), linux.getpid() }, 0);
     defer a.free(base);
     const nested = try std.fmt.allocPrintSentinel(a, "{s}/a/b//c/", .{base}, 0);
     defer a.free(nested);
-    try makeDirectories(nested, 0o700);
-    try makeDirectories(nested, 0o700);
-    try std.testing.expect(isDirectory(nested));
+    try makeDirectories(io, nested, 0o700);
+    try makeDirectories(io, nested, 0o700);
+    try std.testing.expect(isDirectory(io, nested));
     const prefix = try std.fmt.allocPrint(a, "{s}/tmp-", .{base});
     defer a.free(prefix);
-    const io = defaultIo();
-    const temporary = try createTemporary(a, prefix);
+    const temporary = try createTemporary(a, io, prefix);
     defer a.free(temporary.path);
     {
         var file: std.Io.File = .{ .handle = temporary.fd, .flags = .{ .nonblocking = false } };
         defer file.close(io);
         try file.writeStreamingAll(io, "hello");
     }
-    try std.testing.expectEqual(Kind.file, kind(temporary.path));
-    const contents = try readFile(a, temporary.path, 1024);
+    try std.testing.expectEqual(Kind.file, kind(io, temporary.path));
+    const contents = try readFile(a, io, temporary.path, 1024);
     defer a.free(contents);
     try std.testing.expectEqualStrings("hello", contents);
-    try std.testing.expectError(error.FileTooBig, readFile(a, temporary.path, 2));
-    const exe = try readLink(a, "/proc/self/exe");
+    try std.testing.expectError(error.FileTooBig, readFile(a, io, temporary.path, 2));
+    const exe = try readLink(a, io, "/proc/self/exe");
     defer a.free(exe);
     try std.testing.expect(exe[0] == '/');
-    const stat = try readFile(a, "/proc/self/stat", 1 << 20);
+    const stat = try readFile(a, io, "/proc/self/stat", 1 << 20);
     defer a.free(stat);
     try std.testing.expect(stat.len > 0);
-    try std.testing.expectEqual(Kind.missing, kind("/nonexistent/desktop-paths"));
+    try std.testing.expectEqual(Kind.missing, kind(io, "/nonexistent/desktop-paths"));
     std.Io.Dir.cwd().deleteFile(io, temporary.path) catch {};
     for ([_][]const u8{ "/a/b/c", "/a/b", "/a" }) |suffix| {
         const dir = try std.fmt.allocPrintSentinel(a, "{s}{s}", .{ base, suffix }, 0);

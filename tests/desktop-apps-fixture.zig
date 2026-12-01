@@ -26,7 +26,7 @@ pub fn main(init: std.process.Init) !void {
     // GLib can cache XDG paths in library constructors, before main. Re-exec
     // with the isolated paths already in the environment.
     if (init.minimal.environ.getPosix("DESKTOP_APPS_FIXTURE_ROOT") == null) {
-        const root = try @import("desktop").paths.createTemporaryDirectory(a, "desktop-apps-");
+        const root = try @import("desktop").paths.createTemporaryDirectory(a, init.io, "desktop-apps-");
         defer std.Io.Dir.cwd().deleteTree(init.io, root) catch {};
         var env = try init.minimal.environ.createMap(a);
         for ([_][]const u8{ "DESKTOP_APPS_FIXTURE_ROOT", "XDG_DATA_HOME", "XDG_DATA_DIRS", "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_CACHE_HOME" }) |key| try env.put(key, root);

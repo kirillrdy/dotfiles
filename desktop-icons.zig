@@ -175,7 +175,7 @@ pub const Resolver = struct {
         var buf: [4096]u8 = undefined;
         for ([_][]const u8{ ".png", ".symbolic.png", ".svg", ".xpm" }) |ext| {
             const path = std.fmt.bufPrintSentinel(&buf, "{s}/{s}/{s}/{s}{s}", .{ root, theme, dir, name, ext }, 0) catch continue;
-            if (std.Io.Dir.cwd().access(std.Io.Threaded.global_single_threaded.io(), path, .{ .read = true })) |_| {
+            if (std.Io.Dir.cwd().access(env.io(), path, .{ .read = true })) |_| {
                 return try self.scratch.allocator().dupeSentinel(u8, path, 0);
             } else |_| {}
         }
@@ -232,7 +232,7 @@ fn list(allocator: std.mem.Allocator, out: *std.ArrayList([]const u8), value: []
     }
 }
 fn read(a: std.mem.Allocator, path: []const u8) ?[]u8 {
-    return files.readFile(a, path, 1 << 20) catch null;
+    return files.readFile(a, env.io(), path, 1 << 20) catch null;
 }
 
 // The desktop shares icon lookup metadata for the lifetime of the UI.

@@ -26,7 +26,7 @@ pub const Backend = struct {
     // Tests supply an isolated sysfs tree. Writes always go through logind, never this path.
     root: [:0]const u8 = "/sys/class/backlight",
     fn attribute(self: Backend, name: []const u8, field: []const u8, buffer: []u8) ![]const u8 {
-        const io = std.Io.Threaded.global_single_threaded.io();
+        const io = @import("desktop-env").io();
         var path: [4096]u8 = undefined;
         const file_path = try std.fmt.bufPrint(&path, "{s}/{s}/{s}", .{ self.root, name, field });
         var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .follow_symlinks = false }) catch return error.BacklightUnavailable;
@@ -51,7 +51,7 @@ pub const Backend = struct {
         return device;
     }
     pub fn discover(self: Backend) !Device {
-        const io = std.Io.Threaded.global_single_threaded.io();
+        const io = @import("desktop-env").io();
         var dir = std.Io.Dir.cwd().openDir(io, self.root, .{ .iterate = true }) catch return error.NoBacklight;
         defer dir.close(io);
         var iterator = dir.iterate();

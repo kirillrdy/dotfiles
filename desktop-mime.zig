@@ -28,7 +28,7 @@ pub const Database = struct {
     const Rule = struct { indent: u32, start: usize, range: usize, value: []const u8, mask: ?[]const u8 };
 
     /// Reads mime/ under $XDG_DATA_HOME and each of $XDG_DATA_DIRS, highest priority first.
-    pub fn load(gpa: std.mem.Allocator) !*Database {
+    pub fn load(gpa: std.mem.Allocator, io: std.Io) !*Database {
         const self = try gpa.create(Database);
         self.* = .{ .arena = .init(gpa) };
         errdefer self.deinit();
@@ -39,10 +39,10 @@ pub const Database = struct {
         var dirs = std.mem.splitScalar(u8, if (system.len > 0) system else "/usr/local/share/:/usr/share/", ':');
         while (dirs.next()) |dir| if (dir.len > 0) try directories.append(a, try std.fmt.allocPrint(a, "{s}/mime", .{std.mem.trimEnd(u8, dir, "/")}));
         for (directories.items) |directory| {
-            if (read(a, directory, "globs2")) |data| try self.addGlobs(a, data);
-            if (read(a, directory, "aliases")) |data| try self.addAliases(a, data);
-            if (read(a, directory, "subclasses")) |data| try self.addSubclasses(a, data);
-            if (read(a, directory, "magic")) |data| self.addMagic(a, data) catch {};
+            if (read(a, io, directory, "globs2")) |data| try self.addGlobs(a, data);
+            if (read(a, io, directory, "aliases")) |data| try self.addAliases(a, data);
+            if (read(a, io, directory, "subclasses")) |data| try self.addSubclasses(a, data);
+            if (read(a, io, directory, "magic")) |data| self.addMagic(a, data) catch {};
         }
         return self;
     }
@@ -53,9 +53,9 @@ pub const Database = struct {
         gpa.destroy(self);
     }
 
-    fn read(a: std.mem.Allocator, directory: []const u8, name: []const u8) ?[]const u8 {
+    fn read(a: std.mem.Allocator, io: std.Io, directory: []const u8, name: []const u8) ?[]const u8 {
         const path = std.fmt.allocPrint(a, "{s}/{s}", .{ directory, name }) catch return null;
-        return paths.readFile(a, path, 64 << 20) catch null;
+        return paths.readFile(a, io, path, 64 << 20) catch null;
     }
 
     fn addGlobs(self: *Database, a: std.mem.Allocator, data: []const u8) !void {
@@ -361,8 +361,7 @@ pub const Database = struct {
 
     /// The content type GIO reports for a file: by name, then by up to the
     /// sniff length of its contents when the name is not conclusive.
-    pub fn forFile(self: *const Database, path: []const u8) []const u8 {
-        const io = std.Io.Threaded.global_single_threaded.io();
+    pub fn forFile(self: *const Database, io: std.Io, path: []const u8) []const u8 {
         const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch {
             // A dangling link is described as the link itself.
             const link_stat = std.Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch return unknown;
@@ -384,13 +383,12 @@ pub const Database = struct {
         if (!uncertain) return by_name;
         var buffer: [4096]u8 = undefined;
         const limit = if (self.sniff_len == 0 or self.sniff_len > buffer.len) buffer.len else self.sniff_len;
-        const data = readHead(path, buffer[0..limit]) orelse return by_name;
+        const data = readHead(io, path, buffer[0..limit]) orelse return by_name;
         return self.guess(path, data, null);
     }
 };
 
-fn readHead(path: []const u8, buffer: []u8) ?[]const u8 {
-    const io = std.Io.Threaded.global_single_threaded.io();
+fn readHead(io: std.Io, path: []const u8, buffer: []u8) ?[]const u8 {
     var file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return null;
     defer file.close(io);
     var len: usize = 0;
@@ -474,12 +472,12 @@ pub fn fnmatch(pattern: []const u8, name: []const u8, fold: bool) bool {
 }
 
 fn loadShared() ?*Database {
-    return Database.load(std.heap.page_allocator) catch null;
+    return Database.load(std.heap.page_allocator, env.io()) catch null;
 }
 
-/// The process's database, loaded once on first use.
+/// The process's database, loaded once on first use with the process's `std.Io`.
 pub fn shared() ?*const Database {
-    return @import("desktop-paths.zig").Lazy(?*Database, loadShared).get().*;
+    return @import("desktop-paths.zig").Lazy(?*Database, loadShared).get(.{}).*;
 }
 
 test "globs, magic and subclasses" {

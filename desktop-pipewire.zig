@@ -37,7 +37,7 @@ pub const Connection = struct {
 
     /// Connects like libpipewire: $PIPEWIRE_REMOTE (default pipewire-0) in
     /// $PIPEWIRE_RUNTIME_DIR or $XDG_RUNTIME_DIR, then says hello as a client.
-    pub fn connect(a: std.mem.Allocator, properties: []const [2][]const u8) Error!*Connection {
+    pub fn connect(a: std.mem.Allocator, io: std.Io, properties: []const [2][]const u8) Error!*Connection {
         const name: []const u8 = env.get("PIPEWIRE_REMOTE") orelse "pipewire-0";
         var path_buf: [std.Io.net.UnixAddress.max_len]u8 = undefined;
         const socket_path = if (name.len > 0 and name[0] == '/')
@@ -47,7 +47,7 @@ pub const Connection = struct {
             break :blk std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ runtime, name }) catch return error.ConnectionFailed;
         };
         const address = std.Io.net.UnixAddress.init(socket_path) catch return error.ConnectionFailed;
-        const stream = address.connect(std.Io.Threaded.global_single_threaded.io()) catch return error.ConnectionFailed;
+        const stream = address.connect(io) catch return error.ConnectionFailed;
         const fd = stream.socket.handle;
         // From here the connection owns the socket.
         const self = fromFd(a, fd) catch |err| {

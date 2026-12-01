@@ -35,7 +35,7 @@ pub const Dialog = struct {
         const real = files.realName();
         self.name = try a.dupeSentinel(u8, if (real.len == 0) self.id else real, 0);
         const face = try std.fmt.allocPrint(a, "{s}/.face", .{files.home()});
-        if (files.kind(face) == .file) self.image = try files.fileUri(a, face);
+        if (files.kind(io, face) == .file) self.image = try files.fileUri(a, face);
         const prompt = try std.fmt.allocPrintSentinel(a, "{s} wants to access your account information.\n{s}\nName: {s}\nUser name: {s}\n{s}", .{ app, reason, self.name, self.id, if (self.image.len > 0) "Your account picture will also be shared." else "" }, 0);
         self.host = try auth.Dialog.createWithOptions(allocator, io, .confirm, prompt, .{ .title = "Share account information", .role = "desktop-consent", .accept = "Share", .cancel = "Cancel", .parent = parent, .response_context = self, .responded = &responded });
         return self;

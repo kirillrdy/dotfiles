@@ -463,12 +463,12 @@ pub const Service = struct {
         var arena = std.heap.ArenaAllocator.init(allocator);
         errdefer arena.deinit();
         // Parsed strings may refer to the file contents, so both live in the arena.
-        const contents = @import("desktop-paths.zig").readFile(arena.allocator(), config_path, 1 << 20) catch return error.InvalidConfig;
+        const contents = @import("desktop-paths.zig").readFile(arena.allocator(), io, config_path, 1 << 20) catch return error.InvalidConfig;
         const parsed = try std.json.parseFromSlice(Config, arena.allocator(), contents, .{});
         if (parsed.value.height == 0) return error.InvalidConfig;
         var config = parsed.value;
         // Hide the Codex usage indicator on machines without the Codex CLI.
-        if (@import("desktop-paths.zig").findProgram(arena.allocator(), "codex") == null) {
+        if (@import("desktop-paths.zig").findProgram(arena.allocator(), io, "codex") == null) {
             config.left = try withoutSource(arena.allocator(), config.left, "codex");
             config.center = try withoutSource(arena.allocator(), config.center, "codex");
             config.right = try withoutSource(arena.allocator(), config.right, "codex");

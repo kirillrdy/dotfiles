@@ -23,7 +23,7 @@ fn path(buffer: *Path, comptime format: []const u8, args: anytype) ![:0]const u8
     return std.fmt.bufPrintSentinel(buffer, format, args, 0);
 }
 fn read(file_path: [:0]const u8, buffer: []u8) ![]const u8 {
-    const io = std.Io.Threaded.global_single_threaded.io();
+    const io = @import("desktop-env").io();
     var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .follow_symlinks = false }) catch |err| switch (err) {
         error.FileNotFound => return error.FileNotFound,
         else => return error.ReadFailed,
@@ -38,7 +38,7 @@ fn read(file_path: [:0]const u8, buffer: []u8) ![]const u8 {
     return std.mem.trim(u8, buffer[0..n], " \t\r\n");
 }
 fn write(file_path: [:0]const u8, value: []const u8) !void {
-    const io = std.Io.Threaded.global_single_threaded.io();
+    const io = @import("desktop-env").io();
     var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .mode = .write_only, .follow_symlinks = false }) catch return error.WriteFailed;
     defer file.close(io);
     // Truncate regular files (test fixtures) while ignoring errors on sysfs attributes.
@@ -106,7 +106,7 @@ pub const Backend = struct {
             });
             try result.add(try path(&name, "{s}/firmware/acpi/platform_profile", .{self.root}), value);
         }
-        const io = std.Io.Threaded.global_single_threaded.io();
+        const io = @import("desktop-env").io();
         const directory = std.Io.Dir.cwd().openDir(io, try path(&name, "{s}/devices/system/cpu/cpufreq", .{self.root}), .{ .iterate = true }) catch |err| switch (err) {
             error.FileNotFound => null,
             else => return error.ReadFailed,
@@ -181,7 +181,7 @@ pub const Backend = struct {
     }
 
     fn save(self: Backend, profile: Profile) !void {
-        const io = std.Io.Threaded.global_single_threaded.io();
+        const io = @import("desktop-env").io();
         var name: Path = undefined;
         var temporary: Path = undefined;
         const destination = try path(&name, "{s}/profile", .{self.state});

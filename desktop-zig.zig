@@ -176,6 +176,7 @@ pub fn main(init: std.process.Init) !void {
     const a = init.gpa;
     const io = init.io;
     env.init(init.minimal.environ);
+    env.initIo(io);
     try @import("desktop-runtime.zig").setup(a);
     const arguments = init.arena.allocator();
     var args = try init.minimal.args.toSlice(arguments);

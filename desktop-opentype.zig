@@ -13,7 +13,7 @@ pub const Mapped = struct {
     bytes: []const u8,
 
     pub fn open(file: [:0]const u8) ?Mapped {
-        const io = std.Io.Threaded.global_single_threaded.io();
+        const io = @import("desktop-env").io();
         const opened = std.Io.Dir.cwd().openFile(io, file, .{}) catch return null;
         defer opened.close(io);
         const length = opened.length(io) catch return null;

@@ -2083,7 +2083,7 @@ fn keymapFile(allocator: std.mem.Allocator, text: []const u8) ?Keymap {
         return null;
     }
     const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
-    file.writeStreamingAll(std.Io.Threaded.global_single_threaded.io(), text) catch {
+    file.writeStreamingAll(@import("desktop-env").io(), text) catch {
         _ = linux.close(fd);
         return null;
     };
@@ -7191,9 +7191,10 @@ pub const Handle = struct {
     stopping: std.atomic.Value(bool) = .init(false),
     /// Overrides the environment's backend choice; tests run headless.
     backend: ?Backend = null,
-    thread: std.Thread = undefined,
+    task: std.Io.Future(void) = undefined,
     stop_fd: wire.Fd = -1,
-    ready: [2]wire.Fd = .{ -1, -1 },
+    /// Set once the worker has started or failed.
+    ready: std.Io.Event = .unset,
     failed: bool = false,
     socket: [32:0]u8 = @splat(0),
     width: u32 = 1280,
@@ -7218,15 +7219,10 @@ pub const Handle = struct {
         const fd: wire.Fd = @intCast(opened);
         self.stop_fd = fd;
         errdefer _ = linux.close(fd);
-        if (linux.pipe2(&self.ready, .{ .CLOEXEC = true }) != 0) return error.CompositorPipe;
-        defer for (self.ready) |end| {
-            _ = linux.close(end);
-        };
-        self.thread = try std.Thread.spawn(.{}, worker, .{self});
-        var status: u8 = 0;
-        _ = linux.read(self.ready[0], @ptrCast(&status), 1);
+        self.task = try io.concurrent(worker, .{self});
+        self.ready.waitUncancelable(io);
         if (self.failed) {
-            self.thread.join();
+            self.task.await(io);
             return error.CompositorStartup;
         }
         process_env.set("WAYLAND_DISPLAY", std.mem.sliceTo(&self.socket, 0)) catch {
@@ -7244,15 +7240,14 @@ pub const Handle = struct {
     }
 
     pub fn wait(self: *Handle) void {
-        self.thread.join();
+        self.task.await(self.io);
         _ = linux.close(self.stop_fd);
         self.allocator.free(self.snapshot);
         self.allocator.destroy(self);
     }
 
     fn signal(self: *Handle) void {
-        const status: u8 = 1;
-        _ = linux.write(self.ready[1], @ptrCast(&status), 1);
+        self.ready.set(self.io);
     }
 
     fn stopReady(data: ?*anyopaque, _: u32) void {

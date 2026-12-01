@@ -69,17 +69,17 @@ fn testOptionsParsing() !void {
     try std.testing.expect(!stdout.save_default);
 }
 
-fn roundTrip(allocator: std.mem.Allocator, image: screenshot.png.Image) !void {
+fn roundTrip(allocator: std.mem.Allocator, io: std.Io, image: screenshot.png.Image) !void {
     const encoded = try screenshot.png.encode(allocator, image);
     defer allocator.free(encoded);
     try std.testing.expectEqualStrings("\x89PNG\r\n\x1a\n", encoded[0..8]);
-    const created = try @import("desktop").paths.createTemporary(allocator, "/tmp/desktop-png-");
+    const created = try @import("desktop").paths.createTemporary(allocator, io, "/tmp/desktop-png-");
     const path = created.path;
     defer allocator.free(path);
     defer _ = linux.unlink(path);
     {
         defer _ = linux.close(created.fd);
-        try screenshot.writeAll(created.fd, encoded);
+        try screenshot.writeAll(io, created.fd, encoded);
     }
     // Decode with the existing C library as an independent reference.
     const decode = @import("desktop").decode;
@@ -96,7 +96,7 @@ fn roundTrip(allocator: std.mem.Allocator, image: screenshot.png.Image) !void {
         }
     }
 }
-fn testPngEncoding(allocator: std.mem.Allocator) !void {
+fn testPngEncoding(allocator: std.mem.Allocator, io: std.Io) !void {
     var random: std.Random.DefaultPrng = .init(1234);
     // Include incompressible data crossing the compressor window and IDAT chunks.
     for ([_][2]u32{ .{ 1, 1 }, .{ 64, 64 }, .{ 257, 129 } }) |size| {
@@ -105,18 +105,18 @@ fn testPngEncoding(allocator: std.mem.Allocator) !void {
         defer allocator.free(pixels);
         random.random().bytes(pixels);
         for ([_]bool{ false, true }) |inverted| {
-            try roundTrip(allocator, .{ .pixels = pixels, .width = size[0], .height = size[1], .stride = stride, .y_invert = inverted });
+            try roundTrip(allocator, io, .{ .pixels = pixels, .width = size[0], .height = size[1], .stride = stride, .y_invert = inverted });
         }
         if (size[0] > 1) {
             // A portal crop ends before the source stride, including on its last row.
             const offset = stride + 4;
             const length = (size[1] - 2) * stride + (size[0] - 1) * 4;
-            try roundTrip(allocator, .{ .pixels = pixels[offset..][0..length], .width = size[0] - 1, .height = size[1] - 1, .stride = stride });
+            try roundTrip(allocator, io, .{ .pixels = pixels[offset..][0..length], .width = size[0] - 1, .height = size[1] - 1, .stride = stride });
         }
     }
 }
 
-fn testCaptureFormats(allocator: std.mem.Allocator) !void {
+fn testCaptureFormats(allocator: std.mem.Allocator, io: std.Io) !void {
     const endian = @import("builtin").cpu.arch.endian();
     // NVIDIA readback can advertise packed BGR888 rather than a 32-bit format.
     // Cover tight rows, source padding, and strides wider than the output row.
@@ -146,7 +146,7 @@ fn testCaptureFormats(allocator: std.mem.Allocator) !void {
             const offset = (i / 2) * frame.stride + (i % 2) * 4;
             try std.testing.expectEqual(color, std.mem.readInt(u32, pixels[offset..][0..4], endian));
         }
-        try roundTrip(allocator, .{ .pixels = &pixels, .width = 2, .height = 2, .stride = frame.stride, .y_invert = true });
+        try roundTrip(allocator, io, .{ .pixels = &pixels, .width = 2, .height = 2, .stride = frame.stride, .y_invert = true });
     }
     for ([_]u32{ wl_formats.xrgb8888, wl_formats.argb8888, wl_formats.xbgr8888, wl_formats.abgr8888 }) |format| {
         var pixels: [24]u8 = @splat(0xa5); // Two rows, including stride padding.
@@ -172,7 +172,7 @@ fn testCaptureFormats(allocator: std.mem.Allocator) !void {
             for (0..2) |x| try std.testing.expectEqual(@as(u32, 0x7f112233), std.mem.readInt(u32, pixels[y * 12 + x * 4 ..][0..4], endian));
             try std.testing.expectEqualSlices(u8, &.{ 0xa5, 0xa5, 0xa5, 0xa5 }, pixels[y * 12 + 8 ..][0..4]);
         }
-        try roundTrip(allocator, .{ .pixels = &pixels, .width = 2, .height = 2, .stride = 12, .y_invert = true });
+        try roundTrip(allocator, io, .{ .pixels = &pixels, .width = 2, .height = 2, .stride = 12, .y_invert = true });
     }
 }
 
@@ -182,8 +182,8 @@ pub fn main(init: std.process.Init) !void {
 
     try testGeometryParsing();
     try testOptionsParsing();
-    try testPngEncoding(arena.allocator());
-    try testCaptureFormats(arena.allocator());
+    try testPngEncoding(arena.allocator(), init.io);
+    try testCaptureFormats(arena.allocator(), init.io);
 
     std.debug.print("desktop-screenshot: geometry parsing, CLI options, Zig PNG encoding, independent RGB decoding, inverted rows, padding and crops passed\n", .{});
 }

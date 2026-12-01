@@ -1,5 +1,5 @@
 //! Local file enumeration and portal filters. No GTK widget or filter objects.
-//! Directories are read on a worker thread with the file information GIO's
+//! Directories are read in a std.Io task with the file information GIO's
 //! local file enumerator reported, and results are delivered on the main loop.
 const std = @import("std");
 const mainloop = @import("desktop-loop.zig");
@@ -91,8 +91,7 @@ pub const Scan = struct {
         self.* = .{ .allocator = allocator, .io = io, .arena = .init(allocator), .path = undefined, .context = context, .completed = completed };
         errdefer self.arena.deinit();
         self.path = try self.arena.allocator().dupeSentinel(u8, path, 0);
-        const thread = try std.Thread.spawn(.{}, work, .{self});
-        thread.detach();
+        mainloop.background(io, self, work, deliver);
         return self;
     }
 
@@ -109,19 +108,17 @@ pub const Scan = struct {
         self.failure = if (self.read()) |_| null else |err| err;
         if (self.cancelled.load(.acquire)) self.failure = error.DirectoryUnavailable;
         if (self.failure == null) std.mem.sort(Entry, self.entries.items, {}, less);
-        _ = mainloop.idle(self.io, self, deliver);
     }
 
-    fn deliver(self: *Scan) bool {
+    fn deliver(self: *Scan) void {
         self.completed(self.context, self, self.failure);
-        return false;
     }
 
     fn read(self: *Scan) !void {
         const a = self.arena.allocator();
-        const listing = paths.list(a, self.path) catch return error.DirectoryUnavailable;
+        const listing = paths.list(a, self.io, self.path) catch return error.DirectoryUnavailable;
         // Names listed in the directory's .hidden file are hidden, as in GIO.
-        const hidden_list = paths.readFile(a, try std.fmt.allocPrint(a, "{s}/.hidden", .{std.mem.trimEnd(u8, self.path, "/")}), 1 << 20) catch "";
+        const hidden_list = paths.readFile(a, self.io, try std.fmt.allocPrint(a, "{s}/.hidden", .{std.mem.trimEnd(u8, self.path, "/")}), 1 << 20) catch "";
         const db = mime.shared();
         for (listing) |item| {
             if (self.cancelled.load(.acquire)) return error.Cancelled;
@@ -135,7 +132,7 @@ pub const Scan = struct {
             try self.entries.append(a, .{
                 .name = item.name,
                 .label = label,
-                .content_type = if (db) |database| try a.dupeSentinel(u8, database.forFile(full), 0) else null,
+                .content_type = if (db) |database| try a.dupeSentinel(u8, database.forFile(self.io, full), 0) else null,
                 .directory = stat.kind == .directory,
                 .hidden = item.name[0] == '.' or listed(hidden_list, item.name),
                 .size = stat.size,

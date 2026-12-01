@@ -757,7 +757,7 @@ test "timed Do Not Disturb subtitles name the weekday only past today" {
     const DateTime = @import("desktop-datetime.zig").DateTime;
     var buffer: [64]u8 = undefined;
     // Local noon keeps both instants on one day in any time zone.
-    const noon = try DateTime.now();
+    const noon = try DateTime.now(std.testing.io);
     const start = unixNow(std.testing.io) - @as(i64, noon.second) + 12 * 3600;
     try std.testing.expectEqualStrings("Until 13:30", dndSubtitle(&buffer, start + 90 * 60, start));
     const later = dndSubtitle(&buffer, start + 24 * 3600, start);

@@ -40,7 +40,7 @@ const generic = [_][]const u8{ "sans-serif", "serif", "monospace", "emoji", "mat
 
 /// The process-wide catalog, scanned on first use.
 pub fn catalog() *const Catalog {
-    return Loaded.get();
+    return Loaded.get(.{});
 }
 
 /// The catalog lives for the whole process; scanning scratch is freed after loading.
@@ -48,16 +48,17 @@ var retained: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
 
 const Loaded = @import("desktop-paths.zig").Lazy(Catalog, struct {
     fn load() Catalog {
+        const io = env.io();
         const a = retained.allocator();
         var scratch_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
         defer scratch_arena.deinit();
         const scratch = scratch_arena.allocator();
         const file = env.get("FONTCONFIG_FILE") orelse "/etc/fonts/fonts.conf";
-        var config: Config = .{ .a = a, .scratch = scratch };
+        var config: Config = .{ .io = io, .a = a, .scratch = scratch };
         config.read(file, 0);
         var fonts: std.ArrayList(Font) = .empty;
         var seen: std.AutoHashMapUnmanaged(u128, void) = .empty;
-        for (config.dirs.items) |dir| scanDirectory(a, scratch, dir, &seen, &fonts, 0);
+        for (config.dirs.items) |dir| scanDirectory(io, a, scratch, dir, &seen, &fonts, 0);
         return .{ .fonts = fonts.toOwnedSlice(a) catch &.{}, .aliases = config.aliases };
     }
 }.load);
@@ -65,6 +66,7 @@ const Loaded = @import("desktop-paths.zig").Lazy(Catalog, struct {
 // ---------------------------------------------------------------- fonts.conf
 
 const Config = struct {
+    io: std.Io,
     /// Retained with the catalog: alias names and lists.
     a: std.mem.Allocator,
     /// Freed after loading: file contents, listings and paths.
@@ -75,8 +77,8 @@ const Config = struct {
     /// Reads a configuration file or, for a directory, its *.conf files in name order.
     fn read(self: *Config, path: []const u8, depth: u32) void {
         if (depth > 8) return;
-        if (paths.isDirectory(path)) {
-            const entries = paths.list(self.scratch, path) catch return;
+        if (paths.isDirectory(self.io, path)) {
+            const entries = paths.list(self.scratch, self.io, path) catch return;
             std.mem.sort(paths.Listed, entries, {}, struct {
                 fn less(_: void, x: paths.Listed, y: paths.Listed) bool {
                     return std.mem.lessThan(u8, x.name, y.name);
@@ -85,11 +87,11 @@ const Config = struct {
             for (entries) |entry| {
                 if (!std.mem.endsWith(u8, entry.name, ".conf")) continue;
                 const child = std.fs.path.join(self.scratch, &.{ path, entry.name }) catch continue;
-                if (!paths.isDirectory(child)) self.read(child, depth + 1);
+                if (!paths.isDirectory(self.io, child)) self.read(child, depth + 1);
             }
             return;
         }
-        const xml = paths.readFile(self.scratch, path, 1 << 20) catch return;
+        const xml = paths.readFile(self.scratch, self.io, path, 1 << 20) catch return;
         self.parse(xml, std.fs.path.dirname(path) orelse "/", depth) catch {};
     }
 
@@ -223,9 +225,9 @@ fn decode(a: std.mem.Allocator, value: []const u8) ![]const u8 {
 
 // ---------------------------------------------------------------- Scanning
 
-fn scanDirectory(a: std.mem.Allocator, scratch: std.mem.Allocator, dir: []const u8, seen: *std.AutoHashMapUnmanaged(u128, void), fonts: *std.ArrayList(Font), depth: u32) void {
+fn scanDirectory(io: std.Io, a: std.mem.Allocator, scratch: std.mem.Allocator, dir: []const u8, seen: *std.AutoHashMapUnmanaged(u128, void), fonts: *std.ArrayList(Font), depth: u32) void {
     if (depth > 8) return;
-    const entries = paths.list(scratch, dir) catch return;
+    const entries = paths.list(scratch, io, dir) catch return;
     std.mem.sort(paths.Listed, entries, {}, struct {
         fn less(_: void, x: paths.Listed, y: paths.Listed) bool {
             return std.mem.lessThan(u8, x.name, y.name);
@@ -234,9 +236,9 @@ fn scanDirectory(a: std.mem.Allocator, scratch: std.mem.Allocator, dir: []const 
     for (entries) |entry| {
         if (entry.name[0] == '.') continue;
         const path = std.fmt.allocPrintSentinel(scratch, "{s}/{s}", .{ dir, entry.name }, 0) catch continue;
-        const kind = if (entry.resolved) entry.kind else paths.kind(path);
+        const kind = if (entry.resolved) entry.kind else paths.kind(io, path);
         if (kind == .directory) {
-            scanDirectory(a, scratch, path, seen, fonts, depth + 1);
+            scanDirectory(io, a, scratch, path, seen, fonts, depth + 1);
             continue;
         }
         if (kind != .file) continue;
@@ -373,7 +375,7 @@ fn best(a: std.mem.Allocator, from: *const Catalog, family: []const u8, weight: 
 test "fonts.conf directories, includes and aliases" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    var config: Config = .{ .a = arena.allocator(), .scratch = arena.allocator() };
+    var config: Config = .{ .io = std.testing.io, .a = arena.allocator(), .scratch = arena.allocator() };
     try config.parse(
         \\<?xml version="1.0"?>
         \\<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
@@ -426,7 +428,7 @@ test "fallback order follows the request, aliases, then everything else" {
 test "an alias applies to every family it lists, as in 45-latin.conf" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    var config: Config = .{ .a = arena.allocator(), .scratch = arena.allocator() };
+    var config: Config = .{ .io = std.testing.io, .a = arena.allocator(), .scratch = arena.allocator() };
     try config.parse(
         \\<fontconfig>
         \\  <alias><family>Cambria</family><family>Georgia</family><default><family>serif</family></default></alias>

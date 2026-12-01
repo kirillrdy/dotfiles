@@ -211,7 +211,7 @@ pub const Registry = struct {
         const self = try a.create(Registry);
         self.* = .{ .allocator = a, .io = io, .callback = callback, .data = data };
         errdefer self.destroy();
-        const connection = wire.Connection.connect(a, &.{ .{ "application.name", "desktop-zig" }, .{ "media.category", "Manager" } }) catch return error.AudioDisconnected;
+        const connection = wire.Connection.connect(a, io, &.{ .{ "application.name", "desktop-zig" }, .{ "media.category", "Manager" } }) catch return error.AudioDisconnected;
         self.connection = connection;
         self.proxy = connection.newId();
         const message = connection.begin();

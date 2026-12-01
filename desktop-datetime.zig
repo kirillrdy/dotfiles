@@ -45,8 +45,8 @@ pub const DateTime = struct {
     second: u32 = 0,
     microsecond: u32 = 0,
 
-    pub fn now() !DateTime {
-        const ts = std.Io.Clock.real.now(std.Io.Threaded.global_single_threaded.io());
+    pub fn now(io: std.Io) !DateTime {
+        const ts = std.Io.Clock.real.now(io);
         const sec = @divFloor(ts.nanoseconds, std.time.ns_per_s);
         const nsec = @mod(ts.nanoseconds, std.time.ns_per_s);
         var value = try fromUnix(@intCast(sec));
@@ -414,36 +414,38 @@ pub const Zone = struct {
 
     /// The zone libc would use: $TZ as a file path, a zoneinfo name or a POSIX
     /// rule, otherwise /etc/localtime, otherwise UTC.
-    pub fn load(allocator: std.mem.Allocator) Zone {
-        var value = env.get("TZ") orelse return loadFile(allocator, "/etc/localtime") orelse utc;
+    pub fn load(allocator: std.mem.Allocator, io: std.Io) Zone {
+        var value = env.get("TZ") orelse return loadFile(allocator, io, "/etc/localtime") orelse utc;
         if (value.len > 0 and value[0] == ':') value = value[1..];
         if (value.len == 0) return utc;
-        if (value[0] == '/') return loadFile(allocator, value) orelse utc;
+        if (value[0] == '/') return loadFile(allocator, io, value) orelse utc;
         if (std.mem.indexOf(u8, value, "..") == null) {
             var path: [std.fs.max_path_bytes]u8 = undefined;
             for ([_]?[]const u8{ env.get("TZDIR"), "/etc/zoneinfo", "/usr/share/zoneinfo" }) |directory| {
                 const dir = directory orelse continue;
                 const full = std.fmt.bufPrint(&path, "{s}/{s}", .{ dir, value }) catch continue;
-                if (loadFile(allocator, full)) |zone| return zone;
+                if (loadFile(allocator, io, full)) |zone| return zone;
             }
         }
         return .{ .rule = Rule.parse(value) catch return utc };
     }
 
-    fn loadFile(allocator: std.mem.Allocator, path: []const u8) ?Zone {
+    fn loadFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ?Zone {
         // Compiled zones are a few kilobytes; the largest is well under this.
-        const buffer = @import("desktop-paths.zig").readFile(allocator, path, 256 * 1024) catch return null;
+        const buffer = @import("desktop-paths.zig").readFile(allocator, io, path, 256 * 1024) catch return null;
         defer allocator.free(buffer);
         return parse(allocator, buffer) catch null;
     }
 };
 
 fn loadLocalZone() Zone {
-    return Zone.load(std.heap.page_allocator);
+    return Zone.load(std.heap.page_allocator, env.io());
 }
 
 /// The process's local zone, loaded once like libc's and GLib's.
-const localZone = @import("desktop-paths.zig").Lazy(Zone, loadLocalZone).get;
+fn localZone() *const Zone {
+    return @import("desktop-paths.zig").Lazy(Zone, loadLocalZone).get(.{});
+}
 
 test "parse RFC 3339 timestamps as Unix seconds" {
     try std.testing.expectEqual(@as(?i64, 1762232399), parseTimestamp("2025-11-04T04:59:59.943648+00:00"));
@@ -519,7 +521,7 @@ test "local time agrees with libc across the system zone database" {
     }
     var checked: usize = 0;
     for ([_][:0]const u8{ "/etc/localtime", "/etc/zoneinfo/America/New_York", "/etc/zoneinfo/Europe/London", "/etc/zoneinfo/Asia/Kolkata", "/etc/zoneinfo/Pacific/Chatham", "/etc/zoneinfo/America/Sao_Paulo" }) |path| {
-        var zone = Zone.loadFile(std.testing.allocator, path) orelse continue;
+        var zone = Zone.loadFile(std.testing.allocator, std.testing.io, path) orelse continue;
         defer zone.deinit();
         var spec: [256]u8 = undefined;
         _ = oracle.setenv("TZ", try std.fmt.bufPrintSentinel(&spec, ":{s}", .{path}, 0), 1);

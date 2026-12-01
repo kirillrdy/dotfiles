@@ -120,13 +120,11 @@ pub const Options = struct {
 };
 
 /// Write complete PNGs to files, pipes and clipboard receivers, retrying EINTR.
-pub fn writeAll(fd: c_int, bytes: []const u8) !void {
-    const io = std.Io.Threaded.global_single_threaded.io();
+pub fn writeAll(io: std.Io, fd: c_int, bytes: []const u8) !void {
     var file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
     file.writeStreamingAll(io, bytes) catch return error.WriteFailed;
 }
-fn writeFile(path: []const u8, bytes: []const u8) !void {
-    const io = std.Io.Threaded.global_single_threaded.io();
+fn writeFile(io: std.Io, path: []const u8, bytes: []const u8) !void {
     var file = std.Io.Dir.cwd().createFile(io, path, .{ .truncate = true }) catch return error.WriteFailed;
     defer file.close(io);
     file.writeStreamingAll(io, bytes) catch return error.WriteFailed;
@@ -557,6 +555,7 @@ fn paintSelection(buffer: raster.Buffer, scale: u32, selected: ?Rect, label: ?fo
 }
 
 const ClipboardOffer = struct {
+    io: std.Io,
     png_data: []const u8,
     cancelled: bool = false,
 
@@ -565,7 +564,7 @@ const ClipboardOffer = struct {
             .send => |value| {
                 defer _ = linux.close(value.fd);
                 if (std.mem.eql(u8, value.mime_type, "image/png") or std.mem.eql(u8, value.mime_type, "image/x-png")) {
-                    writeAll(value.fd, self.png_data) catch {};
+                    writeAll(self.io, value.fd, self.png_data) catch {};
                 }
             },
             .cancelled => self.cancelled = true,
@@ -581,7 +580,7 @@ pub fn copyToClipboard(allocator: std.mem.Allocator, io: std.Io, png_data: []con
     if (linux.errno(created) != .SUCCESS) return error.ClipboardFailed;
     const image: std.Io.File = .{ .handle = @intCast(created), .flags = .{ .nonblocking = false } };
     defer image.close(io);
-    try writeAll(image.handle, png_data);
+    try writeAll(io, image.handle, png_data);
     if (linux.errno(linux.lseek(image.handle, 0, linux.SEEK.SET)) != .SUCCESS) return error.ClipboardFailed;
     var fds: [2]c_int = undefined;
     if (linux.pipe2(&fds, .{ .CLOEXEC = true }) != 0) return error.ClipboardFailed;
@@ -634,13 +633,13 @@ fn serveClipboard(allocator: std.mem.Allocator, io: std.Io, ready_fd: c_int) !vo
     source.offer("image/png");
     source.offer("image/x-png");
 
-    var offer = ClipboardOffer{ .png_data = png_data.items };
+    var offer = ClipboardOffer{ .io = io, .png_data = png_data.items };
     source.listen(ClipboardOffer, &offer, ClipboardOffer.sourceEvent);
 
     const device = mgr.get_data_device(seat);
     device.set_selection(source);
     client.connection.roundtrip() catch return error.DispatchFailed;
-    try writeAll(ready_fd, "1");
+    try writeAll(io, ready_fd, "1");
     _ = linux.close(ready_fd);
 
     while (!offer.cancelled) client.dispatch() catch break;
@@ -691,24 +690,24 @@ pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.I
 
     if (options.file_path) |path| {
         if (std.mem.eql(u8, path, "-")) {
-            try writeAll(std.Io.File.stdout().handle, encoded);
+            try writeAll(io, std.Io.File.stdout().handle, encoded);
         } else {
-            try writeFile(path, encoded);
+            try writeFile(io, path, encoded);
         }
     } else if (options.save_default) {
         const files = @import("desktop-paths.zig");
-        const directory = if (files.special(.pictures)) |pictures|
+        const directory = if (files.special(io, .pictures)) |pictures|
             try std.fmt.allocPrintSentinel(allocator, "{s}/Screenshots", .{pictures}, 0)
         else
             try std.fmt.allocPrintSentinel(allocator, "{s}/Pictures/Screenshots", .{files.home()}, 0);
         defer allocator.free(directory);
-        try files.makeDirectories(directory, 0o755);
-        const now = try @import("desktop-datetime.zig").DateTime.now();
+        try files.makeDirectories(io, directory, 0o755);
+        const now = try @import("desktop-datetime.zig").DateTime.now(io);
         var stamp: [64]u8 = undefined;
         const timestamp = try now.format(&stamp, "%Y-%m-%d_%H-%M-%S_%f");
         const path = try std.fmt.allocPrintSentinel(allocator, "{s}/Screenshot_{s}.png", .{ directory, timestamp }, 0);
         defer allocator.free(path);
-        try writeFile(path, encoded);
+        try writeFile(io, path, encoded);
         std.debug.print("Screenshot saved to {s}\n", .{path});
     }
 

@@ -743,7 +743,7 @@ fn quit(self: *Server) bool {
 }
 pub fn run(allocator: std.mem.Allocator, io: std.Io) !void {
     const base = @import("desktop-paths.zig").dataHome();
-    @import("desktop-paths.zig").makeDirectories(base, 0o700) catch return error.CreateDirectory;
+    @import("desktop-paths.zig").makeDirectories(io, base, 0o700) catch return error.CreateDirectory;
     const directory = try std.fmt.allocPrint(allocator, "{s}/desktop-secrets", .{base});
     defer allocator.free(directory);
     return runAt(allocator, io, directory);
@@ -917,7 +917,7 @@ pub fn runImport(allocator: std.mem.Allocator, io: std.Io) !void {
         if (try dialog.validatePassword()) break;
     }
     const base = @import("desktop-paths.zig").dataHome();
-    @import("desktop-paths.zig").makeDirectories(base, 0o700) catch return error.CreateDirectory;
+    @import("desktop-paths.zig").makeDirectories(io, base, 0o700) catch return error.CreateDirectory;
     const directory = try std.fmt.allocPrint(allocator, "{s}/desktop-secrets", .{base});
     defer allocator.free(directory);
     try importAt(allocator, io, directory, dialog.entry.?.buffer.value());

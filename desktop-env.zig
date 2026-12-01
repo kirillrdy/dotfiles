@@ -21,6 +21,21 @@ pub fn init(environ: Environ) void {
     vars = null;
 }
 
+var process_io: ?std.Io = null;
+
+/// Adopts the `std.Io` passed to main, for process-wide state loaded on first
+/// use deep inside code that is given none. Call once, before other threads start.
+pub fn initIo(value: std.Io) void {
+    process_io = value;
+}
+
+/// The process's `std.Io`, as main received it; `std.testing.io` in tests.
+pub fn io() std.Io {
+    if (process_io) |value| return value;
+    if (builtin.is_test) return std.testing.io;
+    @panic("desktop-env: std.Io used before main adopted it");
+}
+
 /// Callers hold `lock`.
 fn current() error{OutOfMemory}!*std.StringArrayHashMapUnmanaged([:0]const u8) {
     if (vars) |*loaded| return loaded;

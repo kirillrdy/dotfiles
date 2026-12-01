@@ -414,7 +414,7 @@ pub const Operation = struct {
             const files = @import("desktop-paths.zig");
             const prefix = std.fmt.allocPrint(allocator, "{s}/desktop-screenshot-", .{files.runtimeDir()}) catch return self.finish(2, null);
             defer allocator.free(prefix);
-            const created = files.createTemporary(allocator, prefix) catch return self.finish(2, null);
+            const created = files.createTemporary(allocator, self.io, prefix) catch return self.finish(2, null);
             const filename = created.path;
             defer allocator.free(filename);
             const io = self.io;

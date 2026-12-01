@@ -71,12 +71,12 @@ pub const App = struct {
         const kind = file.string(group, "Type") orelse return error.NotApplication;
         if (!std.mem.eql(u8, kind, "Application")) return error.NotApplication;
         if (file.string(group, "TryExec")) |try_exec| if (try_exec.len > 0) {
-            if (paths.findProgram(a, try_exec) == null) return error.NotApplication;
+            if (paths.findProgram(a, env.io(), try_exec) == null) return error.NotApplication;
         };
         const exec = file.string(group, "Exec");
         if (exec) |command| if (command.len > 0) {
             const words = shellParse(a, command) catch return error.NotApplication;
-            if (paths.findProgram(a, words[0]) == null) return error.NotApplication;
+            if (paths.findProgram(a, env.io(), words[0]) == null) return error.NotApplication;
         };
         const languages = languageNames(a) catch &.{};
         const self = try a.create(App);
@@ -541,10 +541,10 @@ pub fn all(gpa: std.mem.Allocator) ![]*App {
 }
 
 fn collect(gpa: std.mem.Allocator, a: std.mem.Allocator, directory: []const u8, prefix: []const u8, seen: *std.StringHashMapUnmanaged(void), apps: *std.ArrayList(*App)) !void {
-    const entries = paths.list(a, directory) catch return;
+    const entries = paths.list(a, env.io(), directory) catch return;
     for (entries) |entry| {
         const full = try std.fmt.allocPrint(a, "{s}/{s}", .{ directory, entry.name });
-        const kind = if (entry.resolved) entry.kind else paths.kind(full);
+        const kind = if (entry.resolved) entry.kind else paths.kind(env.io(), full);
         if (kind == .directory) {
             try collect(gpa, a, full, try std.fmt.allocPrint(a, "{s}{s}-", .{ prefix, entry.name }), seen, apps);
             continue;
@@ -553,7 +553,7 @@ fn collect(gpa: std.mem.Allocator, a: std.mem.Allocator, directory: []const u8, 
         const id = try std.fmt.allocPrint(a, "{s}{s}", .{ prefix, entry.name });
         if (seen.contains(id)) continue;
         try seen.put(a, id, {});
-        const data = paths.readFile(a, full, 1 << 20) catch continue;
+        const data = paths.readFile(a, env.io(), full, 1 << 20) catch continue;
         const app = try App.parse(gpa, data, id, full) orelse continue;
         if (app.hidden) {
             app.unref();
@@ -586,8 +586,8 @@ pub fn lookup(gpa: std.mem.Allocator, id: []const u8) ?*App {
                 bit += 1;
             };
             const full = std.fmt.allocPrint(a, "{s}/{s}", .{ directory, relative }) catch return null;
-            if (paths.kind(full) != .file) continue;
-            const data = paths.readFile(a, full, 1 << 20) catch continue;
+            if (paths.kind(env.io(), full) != .file) continue;
+            const data = paths.readFile(a, env.io(), full, 1 << 20) catch continue;
             const app = (App.parse(gpa, data, id, full) catch return null) orelse return null;
             if (app.hidden) {
                 app.unref();
@@ -635,7 +635,7 @@ fn associationDirs(a: std.mem.Allocator) ![]const AssociationDir {
 }
 
 fn readKeyFile(a: std.mem.Allocator, path: []const u8) ?KeyFile {
-    const data = paths.readFile(a, path, 4 << 20) catch return null;
+    const data = paths.readFile(a, env.io(), path, 4 << 20) catch return null;
     return KeyFile.parse(a, data) catch null;
 }
 
@@ -779,7 +779,7 @@ pub fn launchDefaultForUri(gpa: std.mem.Allocator, io: std.Io, uri: []const u8, 
         const path = paths.pathFromUri(gpa, uri) orelse return error.InvalidUri;
         defer gpa.free(path);
         const db = @import("desktop-mime.zig").shared() orelse return error.NoHandler;
-        break :blk defaultFor(gpa, db.forFile(path), false) orelse return error.NoHandler;
+        break :blk defaultFor(gpa, db.forFile(io, path), false) orelse return error.NoHandler;
     };
     defer app.unref();
     var launch_options = options;

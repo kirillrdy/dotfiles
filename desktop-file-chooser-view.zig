@@ -175,7 +175,7 @@ pub const View = struct {
                 try label(ui, canvas, size, .{ .x = self.width - 198, .y = r.y, .width = 70, .height = r.height }, false, false, 0x9a9a9e);
                 if (row.modified > 0 and row.modified <= std.math.maxInt(i64)) {
                     if (DateTime.fromUnix(@intCast(row.modified))) |value| {
-                        const today = if (DateTime.now()) |now| value.sameDay(now) else |_| false;
+                        const today = if (DateTime.now(ui.window.io)) |now| value.sameDay(now) else |_| false;
                         var date_buffer: [64]u8 = undefined;
                         if (value.format(&date_buffer, if (today) "Today, %H:%M" else "%b %e, %Y")) |formatted| {
                             try label(ui, canvas, formatted, .{ .x = self.width - 123, .y = r.y, .width = 108, .height = r.height }, false, false, 0x9a9a9e);

@@ -434,7 +434,7 @@ pub const Client = struct {
             }
         }
         comptime std.debug.assert(field == fields.len);
-        if (self.debug) trace("server -> ", target.interface.name, resource.id, message, buffer[8..len]);
+        if (self.debug) trace(self.server.loop.io, "server -> ", target.interface.name, resource.id, message, buffer[8..len]);
         try self.queue(resource.id, opcode, buffer[0..len], fds[0..fd_count]);
         fd_count = 0;
         if (message.destructor) self.destroyObject(resource.id, true);
@@ -601,7 +601,7 @@ pub const Client = struct {
         const fd_take = @min(fd_count, max_fds);
         @memcpy(fds[0..fd_take], self.in_fds.items[0..fd_take]);
         self.in_fds.replaceRange(self.server.allocator, 0, fd_take, &.{}) catch {};
-        if (self.debug) trace("server <- ", interface.name, id, message, body);
+        if (self.debug) trace(self.server.loop.io, "server <- ", interface.name, id, message, body);
         var request: Request = .{ .client = self, .id = id, .opcode = opcode, .body = body, .fds = fds[0..fd_take] };
         const current = self.object(id).?;
         if (current.handler) |handler| handler(current.data, &request);
@@ -655,10 +655,10 @@ fn resourceId(value: anytype) u32 {
     };
 }
 
-fn trace(prefix: []const u8, interface: []const u8, id: u32, message: Message, body: []const u8) void {
+fn trace(io: std.Io, prefix: []const u8, interface: []const u8, id: u32, message: Message, body: []const u8) void {
     var line: [1024]u8 = undefined;
     const text = std.fmt.bufPrint(&line, "{s}{s}#{d}.{s} ({d} bytes)\n", .{ prefix, interface, id, message.name, body.len }) catch return;
-    std.Io.File.stderr().writeStreamingAll(std.Io.Threaded.global_single_threaded.io(), text) catch {};
+    std.Io.File.stderr().writeStreamingAll(io, text) catch {};
 }
 
 /// The compositor thread's event loop, on `std.Io` alone.

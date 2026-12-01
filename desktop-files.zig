@@ -502,7 +502,7 @@ pub fn runArgs(init: std.process.Init, args: []const []const u8) !u8 {
     ui.double_clicked = &Browser.activated;
     ui.pressed_hook = &Browser.pressed;
     ui.close_callback = &Browser.finished;
-    if (paths.isDirectory(start)) {
+    if (paths.isDirectory(init.io, start)) {
         try self.navigate(start);
     } else {
         // A file argument shows its folder with the file under the cursor.

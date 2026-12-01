@@ -121,8 +121,8 @@ pub const Dialog = struct {
         const icons = [_][:0]const u8{ "user-desktop-symbolic", "folder-documents-symbolic", "folder-download-symbolic", "folder-music-symbolic", "folder-pictures-symbolic", "folder-publicshare-symbolic", "folder-templates-symbolic", "folder-videos-symbolic" };
         for (labels, icons, 0..) |label, icon, i| {
             if (i == 0 or i == 5 or i == 6) continue;
-            const path = disk.special(@fromBackingInt(@intCast(i))) orelse continue;
-            if (disk.isDirectory(path)) try self.addPlace(label, path, icon);
+            const path = disk.special(io, @fromBackingInt(@intCast(i))) orelse continue;
+            if (disk.isDirectory(io, path)) try self.addPlace(label, path, icon);
         }
         try self.addBookmarks();
         try self.addPlace("File System", "/", "drive-harddisk-symbolic");
@@ -175,14 +175,14 @@ pub const Dialog = struct {
     fn addBookmarks(self: *Dialog) !void {
         const a = self.arena.allocator();
         const filename = try std.fmt.allocPrint(a, "{s}/gtk-3.0/bookmarks", .{disk.configHome()});
-        const contents = disk.readFile(a, filename, 1 << 20) catch return;
+        const contents = disk.readFile(a, self.window.io, filename, 1 << 20) catch return;
         var lines = std.mem.splitScalar(u8, contents, '\n');
         while (lines.next()) |line| {
             const trimmed = std.mem.trim(u8, line, "\r");
             const split = std.mem.indexOfScalar(u8, trimmed, ' ') orelse trimmed.len;
             if (!std.mem.startsWith(u8, trimmed, "file://")) continue;
             const path = disk.pathFromUri(a, trimmed[0..split]) orelse continue;
-            if (!disk.isDirectory(path)) continue;
+            if (!disk.isDirectory(self.window.io, path)) continue;
             const label = if (split < trimmed.len) trimmed[split + 1 ..] else std.fs.path.basename(path);
             if (!std.unicode.utf8ValidateSlice(label)) continue;
             try self.addPlace(try a.dupeSentinel(u8, label, 0), path, "folder-symbolic");
@@ -630,7 +630,7 @@ pub const Dialog = struct {
                 owned.deinit(self.allocator);
             }
             const path = paths.items[0];
-            const found = disk.kind(path);
+            const found = disk.kind(self.window.io, path);
             if (found == .directory) {
                 self.navigate(path) catch {};
                 return;
@@ -755,7 +755,7 @@ pub const Dialog = struct {
             self.message("Enter an absolute folder or file path.");
             return true;
         }
-        if (disk.isDirectory(path)) {
+        if (disk.isDirectory(self.window.io, path)) {
             self.navigate(path) catch {};
         } else if (!self.directory) {
             const name = self.arena.allocator().dupeSentinel(u8, std.fs.path.basename(path), 0) catch return true;
@@ -814,7 +814,7 @@ pub const Dialog = struct {
                         duplicate = true;
                         break;
                     };
-                    if (!disk.exists(child) and !duplicate) {
+                    if (!disk.exists(self.window.io, child) and !duplicate) {
                         try generated.append(self.arena.allocator(), uri);
                         try uris.append(a, .{ .string = uri });
                         break;

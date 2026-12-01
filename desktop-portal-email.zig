@@ -55,7 +55,7 @@ fn fileStat(fd: c_int) !linux.Statx {
 }
 
 /// `handle` is a descriptor number that must be one of the message's `descriptors`.
-fn attachmentUri(allocator: std.mem.Allocator, descriptors: []const i32, handle: c_int) ![:0]const u8 {
+fn attachmentUri(allocator: std.mem.Allocator, io: std.Io, descriptors: []const i32, handle: c_int) ![:0]const u8 {
     if (descriptors.len == 0) return error.MissingFileDescriptor;
     if (std.mem.indexOfScalar(i32, descriptors, handle) == null) return error.InvalidFileDescriptor;
     const fd_rc = linux.fcntl(handle, linux.F.DUPFD_CLOEXEC, 0);
@@ -66,12 +66,11 @@ fn attachmentUri(allocator: std.mem.Allocator, descriptors: []const i32, handle:
     if (original.mode & linux.S.IFMT != linux.S.IFREG) return error.InvalidAttachment;
     var buffer: [64]u8 = undefined;
     const proc_path = try std.fmt.bufPrintSentinel(&buffer, "/proc/self/fd/{d}", .{fd}, 0);
-    const filename = files.readLink(allocator, proc_path) catch return error.InvalidAttachment;
+    const filename = files.readLink(allocator, io, proc_path) catch return error.InvalidAttachment;
     defer allocator.free(filename);
     if (!std.mem.startsWith(u8, filename, "/")) return error.InvalidAttachment;
     // The mail client opens this path later. Require an existing readable file
     // referring to the passed descriptor, rather than an anonymous/deleted fd.
-    const io = std.Io.Threaded.global_single_threaded.io();
     var reopened = std.Io.Dir.cwd().openFile(io, filename, .{}) catch return error.InvalidAttachment;
     defer reopened.close(io);
     const current = try fileStat(reopened.handle);
@@ -79,7 +78,7 @@ fn attachmentUri(allocator: std.mem.Allocator, descriptors: []const i32, handle:
     return files.fileUri(allocator, filename);
 }
 
-pub fn composeUri(allocator: std.mem.Allocator, options: portal_options.Dict, descriptors: []const i32) ![:0]const u8 {
+pub fn composeUri(allocator: std.mem.Allocator, io: std.Io, options: portal_options.Dict, descriptors: []const i32) ![:0]const u8 {
     var uri = Uri{ .allocator = allocator };
     defer uri.bytes.deinit(allocator);
     try uri.append("mailto:");
@@ -113,7 +112,7 @@ pub fn composeUri(allocator: std.mem.Allocator, options: portal_options.Dict, de
     const attachments = try option(options, "attachment_fds", "ah");
     if (attachments) |list| {
         for (list.array.items) |value| {
-            const file_uri = try attachmentUri(allocator, descriptors, value.fd);
+            const file_uri = try attachmentUri(allocator, io, descriptors, value.fd);
             defer allocator.free(file_uri);
             try uri.append("&attachment=");
             try uri.escaped(file_uri, false);
@@ -145,18 +144,18 @@ test "email URI escapes recipients and Unicode headers independently" {
         .{ .key = "subject", .value = .{ .string = "日本語 &bcc=extra" } },
         .{ .key = "body", .value = .{ .string = "first\nsecond?body=other" } },
     } };
-    const uri = try composeUri(std.testing.allocator, options, &.{});
+    const uri = try composeUri(std.testing.allocator, std.testing.io, options, &.{});
     defer std.testing.allocator.free(uri);
     try std.testing.expectEqualStrings("mailto:a%2Bb@example.org,local@host?cc=c%26d@example.org&bcc=hidden@example.org&subject=%E6%97%A5%E6%9C%AC%E8%AA%9E%20%26bcc%3Dextra&body=first%0Asecond%3Fbody%3Dother", uri);
 }
 test "email rejects invalid recipients, subjects and typed options" {
     for ([_]portal_options.Dict{ one("address", .{ .string = "Name <a@b>" }), one("cc", strings(&.{ "a@b", "bad@-host" })), one("bcc", strings(&.{"a@host..org"})) }) |options| {
-        try std.testing.expectError(error.InvalidEmailAddress, composeUri(std.testing.allocator, options, &.{}));
+        try std.testing.expectError(error.InvalidEmailAddress, composeUri(std.testing.allocator, std.testing.io, options, &.{}));
     }
     inline for ([_][]const u8{ "first\nsecond", "first\rsecond" }) |subject| {
-        try std.testing.expectError(error.InvalidEmailSubject, composeUri(std.testing.allocator, one("subject", .{ .string = subject }), &.{}));
+        try std.testing.expectError(error.InvalidEmailSubject, composeUri(std.testing.allocator, std.testing.io, one("subject", .{ .string = subject }), &.{}));
     }
-    try std.testing.expectError(error.InvalidEmailOption, composeUri(std.testing.allocator, one("addresses", .{ .string = "a@b" }), &.{}));
+    try std.testing.expectError(error.InvalidEmailOption, composeUri(std.testing.allocator, std.testing.io, one("addresses", .{ .string = "a@b" }), &.{}));
     const missing = one("attachment_fds", .{ .array = .{ .element = "h", .items = &.{.{ .fd = 0 }} } });
-    try std.testing.expectError(error.MissingFileDescriptor, composeUri(std.testing.allocator, missing, &.{}));
+    try std.testing.expectError(error.MissingFileDescriptor, composeUri(std.testing.allocator, std.testing.io, missing, &.{}));
 }

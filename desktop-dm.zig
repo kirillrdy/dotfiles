@@ -81,8 +81,7 @@ fn nullConverse(count: c_int, _: [*c][*c]const pam.pam_message, responses: [*c][
     return pam.PAM_SUCCESS;
 }
 
-fn activateVt(vt: c_int) void {
-    const io = std.Io.Threaded.global_single_threaded.io();
+fn activateVt(io: std.Io, vt: c_int) void {
     const tty = std.Io.Dir.cwd().openFile(io, "/dev/tty0", .{ .mode = .read_write }) catch return;
     defer tty.close(io);
     _ = linux.ioctl(tty.handle, VT_ACTIVATE, @intCast(vt));
@@ -421,7 +420,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io) !void {
     const tty_path: [:0]const u8 = "/dev/tty1";
 
     while (dm_running.load(.acquire)) {
-        activateVt(vt_num);
+        activateVt(io, vt_num);
         if (runGreeterRound(a, io, tty_path.ptr, vt_str)) |auth| {
             runUserSession(auth, tty_path.ptr, vt_str);
         } else if (dm_running.load(.acquire)) {

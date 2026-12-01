@@ -98,7 +98,7 @@ fn loadDepth(allocator: std.mem.Allocator, path: []const u8, theme: []const u8, 
     while (dirs.next()) |dir| {
         var file_buffer: [std.fs.max_path_bytes]u8 = undefined;
         const file = std.fmt.bufPrint(&file_buffer, "{s}/{s}/cursors/{s}", .{ dir, theme, name }) catch continue;
-        const bytes = paths.readFile(allocator, file, max_file) catch continue;
+        const bytes = paths.readFile(allocator, env.io(), file, max_file) catch continue;
         defer allocator.free(bytes);
         if (decode(allocator, bytes, size)) |image| return image else |_| {}
     }
@@ -107,7 +107,7 @@ fn loadDepth(allocator: std.mem.Allocator, path: []const u8, theme: []const u8, 
     while (dirs.next()) |dir| {
         var file_buffer: [std.fs.max_path_bytes]u8 = undefined;
         const file = std.fmt.bufPrint(&file_buffer, "{s}/{s}/index.theme", .{ dir, theme }) catch continue;
-        const bytes = paths.readFile(allocator, file, max_file) catch continue;
+        const bytes = paths.readFile(allocator, env.io(), file, max_file) catch continue;
         defer allocator.free(bytes);
         var lines = std.mem.tokenizeAny(u8, bytes, "\r\n");
         while (lines.next()) |line| {

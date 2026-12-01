@@ -381,16 +381,12 @@ const State = struct {
     }
 };
 
-fn defaultIo() std.Io {
-    return std.Io.Threaded.global_single_threaded.io();
-}
-
 fn handleFile(fd: c_int) std.Io.File {
     return .{ .handle = fd, .flags = .{ .nonblocking = false } };
 }
 
 pub fn writeAll(fd: c_int, bytes: []const u8) bool {
-    handleFile(fd).writeStreamingAll(defaultIo(), bytes) catch return false;
+    handleFile(fd).writeStreamingAll(env.io(), bytes) catch return false;
     return true;
 }
 
@@ -398,13 +394,13 @@ pub fn readAll(fd: c_int, bytes: []u8) bool {
     var offset: usize = 0;
     while (offset < bytes.len) {
         var buffers = [_][]u8{bytes[offset..]};
-        offset += handleFile(fd).readStreaming(defaultIo(), &buffers) catch return false;
+        offset += handleFile(fd).readStreaming(env.io(), &buffers) catch return false;
     }
     return true;
 }
 
 fn readable(file_path: []const u8) bool {
-    std.Io.Dir.cwd().access(defaultIo(), file_path, .{ .read = true }) catch return false;
+    std.Io.Dir.cwd().access(env.io(), file_path, .{ .read = true }) catch return false;
     return true;
 }
 

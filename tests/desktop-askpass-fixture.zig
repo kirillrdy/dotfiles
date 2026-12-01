@@ -106,7 +106,7 @@ pub fn main(init: std.process.Init) !void {
     defer arena.deinit();
     const args = try init.minimal.args.toSlice(arena.allocator());
     try checkEditing(init);
-    const root = try @import("desktop").paths.createTemporaryDirectory(arena.allocator(), "desktop-askpass-");
+    const root = try @import("desktop").paths.createTemporaryDirectory(arena.allocator(), init.io, "desktop-askpass-");
     defer std.Io.Dir.cwd().deleteTree(init.io, root) catch {};
     try std.testing.expectEqual(askpass.Mode.confirm, askpass.Mode.fromHint("confirm"));
     try std.testing.expectEqual(askpass.Mode.information, askpass.Mode.fromHint("none"));

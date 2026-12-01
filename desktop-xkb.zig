@@ -813,7 +813,7 @@ pub const ComposeTable = struct {
     };
 
     fn readAll(a: std.mem.Allocator, path: []const u8) ?[]const u8 {
-        const io = std.Io.Threaded.global_single_threaded.io();
+        const io = env.io();
         return std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(8 * 1024 * 1024)) catch null;
     }
 

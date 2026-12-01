@@ -110,7 +110,7 @@ pub const Backend = struct {
 
     fn attribute(self: Backend, name: []const u8, key: []const u8, buffer: []u8) ?[]const u8 {
         if (!validName(name)) return null;
-        const io = std.Io.Threaded.global_single_threaded.io();
+        const io = @import("desktop-env").io();
         var path: [4096]u8 = undefined;
         const file_path = std.fmt.bufPrint(&path, "{s}/{s}/{s}", .{ self.root, name, key }) catch return null;
         var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .follow_symlinks = false }) catch return null;
@@ -199,7 +199,7 @@ pub const Backend = struct {
         return result;
     }
     pub fn read(self: Backend) State {
-        const io = std.Io.Threaded.global_single_threaded.io();
+        const io = @import("desktop-env").io();
         var dir = std.Io.Dir.cwd().openDir(io, self.root, .{ .iterate = true }) catch return .{};
         defer dir.close(io);
         var iterator = dir.iterate();

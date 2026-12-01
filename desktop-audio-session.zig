@@ -288,7 +288,7 @@ pub const Session = struct {
         const base = stateDirectory(self.allocator) catch return;
         defer self.allocator.free(base);
         self.state_path = std.fmt.allocPrint(self.allocator, "{s}/desktop-audio/state", .{base}) catch return;
-        if (paths.readFile(self.allocator, self.state_path.?, 1 << 20)) |text| {
+        if (paths.readFile(self.allocator, self.io, self.state_path.?, 1 << 20)) |text| {
             defer self.allocator.free(text);
             self.state.parse(text) catch {};
             return;
@@ -296,15 +296,15 @@ pub const Session = struct {
         const wireplumber = std.fmt.allocPrint(self.allocator, "{s}/wireplumber", .{base}) catch return;
         defer self.allocator.free(wireplumber);
         const read = struct {
-            fn file(a: std.mem.Allocator, directory: []const u8, name: []const u8) []u8 {
+            fn file(a: std.mem.Allocator, io: std.Io, directory: []const u8, name: []const u8) []u8 {
                 var buffer: [4096]u8 = undefined;
                 const path = std.fmt.bufPrint(&buffer, "{s}/{s}", .{ directory, name }) catch return &.{};
-                return paths.readFile(a, path, 1 << 20) catch &.{};
+                return paths.readFile(a, io, path, 1 << 20) catch &.{};
             }
         }.file;
-        const nodes = read(self.allocator, wireplumber, "default-nodes");
+        const nodes = read(self.allocator, self.io, wireplumber, "default-nodes");
         defer self.allocator.free(nodes);
-        const routes = read(self.allocator, wireplumber, "default-routes");
+        const routes = read(self.allocator, self.io, wireplumber, "default-routes");
         defer self.allocator.free(routes);
         if (nodes.len == 0 and routes.len == 0) return;
         self.state.importWirePlumber(nodes, routes) catch {};
@@ -317,7 +317,7 @@ pub const Session = struct {
         defer text.deinit();
         self.state.serialize(&text.writer) catch return;
         const directory = std.fs.path.dirname(path) orelse return;
-        @import("desktop-paths.zig").makeDirectories(directory, 0o700) catch {};
+        @import("desktop-paths.zig").makeDirectories(self.io, directory, 0o700) catch {};
         var staging_buffer: [4096]u8 = undefined;
         const staging = std.fmt.bufPrint(&staging_buffer, "{s}.tmp", .{path}) catch return;
         const cwd = std.Io.Dir.cwd();
@@ -347,7 +347,7 @@ pub const Session = struct {
         self.card_timer = 0;
         const paths = @import("desktop-paths.zig");
         const factory = self.factory orelse return;
-        const entries = paths.list(self.allocator, "/sys/class/sound") catch &.{};
+        const entries = paths.list(self.allocator, self.io, "/sys/class/sound") catch &.{};
         defer {
             for (entries) |entry| self.allocator.free(entry.name);
             self.allocator.free(entries);
@@ -355,7 +355,7 @@ pub const Session = struct {
         var present: std.ArrayList(u32) = .empty;
         defer present.deinit(self.allocator);
         var retry = false;
-        const list = paths.readFile(self.allocator, "/proc/asound/cards", 1 << 16) catch &.{};
+        const list = paths.readFile(self.allocator, self.io, "/proc/asound/cards", 1 << 16) catch &.{};
         defer self.allocator.free(list);
         for (entries) |entry| {
             if (!std.mem.startsWith(u8, entry.name, "card")) continue;
@@ -366,7 +366,7 @@ pub const Session = struct {
             if (managed) continue;
             var path: [128]u8 = undefined;
             const record_path = std.fmt.bufPrint(&path, "/run/udev/data/+sound:card{d}", .{number}) catch continue;
-            const record = paths.readFile(self.allocator, record_path, 1 << 16) catch {
+            const record = paths.readFile(self.allocator, self.io, record_path, 1 << 16) catch {
                 retry = true;
                 continue;
             };
@@ -943,7 +943,7 @@ var current: ?*Session = null;
 pub fn run(a: std.mem.Allocator, io: std.Io) !void {
     const loop = try host.Loop.create(a, io);
     defer loop.destroy();
-    const connection = wire.Connection.connect(a, &.{
+    const connection = wire.Connection.connect(a, io, &.{
         .{ "application.name", "Desktop audio session" },
         .{ "media.category", "Manager" },
     }) catch return error.PipeWireUnavailable;
