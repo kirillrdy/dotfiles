@@ -249,6 +249,7 @@ fn replaceColons(buffer: []u8, text: []const u8) []const u8 {
 /// 40% on the desktop's cubic scale for outputs, full for inputs.
 const default_output_volume: f32 = 0.064;
 const default_input_volume: f32 = 1.0;
+const pollnval: u32 = 0x20;
 
 /// A PCM node created in the daemon for one active device on this card.
 pub const CardNode = struct {
@@ -394,8 +395,14 @@ pub const Card = struct {
         }
     }
 
-    fn onControlEvent(data: ?*anyopaque, _: u32) void {
+    fn onControlEvent(data: ?*anyopaque, events: u32) void {
         const self: *Card = @ptrCast(@alignCast(data.?));
+        // A disconnected card's control polls ERR forever and never reads;
+        // stop watching it and leave the card to the /dev/snd rescan.
+        if (events & (Loop.ERR | Loop.HUP | pollnval) != 0) {
+            self.session.loop.unwatch(self.control.fd);
+            return;
+        }
         var changed = false;
         while (self.control.readEvent()) |_| changed = true;
         if (!changed) return;
