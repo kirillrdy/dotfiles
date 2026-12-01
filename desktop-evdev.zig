@@ -257,9 +257,17 @@ pub const PointerAccel = struct {
     head: usize = 0,
     count: usize = 0,
     last_velocity: f64 = 0, // units/ms
+    /// Touchpad only: time of the previous delta or filter restart, null before either.
+    last_us: ?i64 = null,
 
     pub fn reset(self: *PointerAccel) void {
         self.* = .{ .kind = self.kind };
+    }
+
+    /// libinput's touchpad_accelerator_restart: forget earlier motion so the next delta is
+    /// timed from `now_us`, but keep the last velocity for Simpson smoothing.
+    pub fn restart(self: *PointerAccel, now_us: i64) void {
+        self.last_us = now_us;
     }
 
     /// Maps mouse input velocity (units/ms at 1000 DPI) to a unitless acceleration factor.
@@ -341,6 +349,7 @@ pub const PointerAccel = struct {
 
     /// Accelerates raw relative mouse deltas (dx, dy) at monotonic timestamp `now_us`.
     pub fn apply(self: *PointerAccel, dx: f64, dy: f64, now_us: i64) [2]f64 {
+        if (self.kind == .touchpad) return self.applyInstant(dx, dy, now_us);
         const prev_time = if (self.count > 0) self.samples[(self.head + history_len - 1) % history_len].time_us else 0;
         const timed_out = self.count == 0 or now_us <= prev_time or (now_us - prev_time) > motion_timeout_us;
         const v = self.velocityMs(dx, dy, now_us);
@@ -354,6 +363,23 @@ pub const PointerAccel = struct {
         if (self.count < history_len) self.count += 1;
         self.last_velocity = v;
 
+        return .{ dx * factor, dy * factor };
+    }
+
+    /// libinput's touchpad filter without the velocity-averaging quirk keeps two trackers,
+    /// so its velocity is just the newest delta over the time since the previous delta or
+    /// restart (trackers_velocity). Past MOTION_TIMEOUT, or before any motion, the delta
+    /// is timed over the timeout itself (trackers_velocity_after_timeout).
+    fn applyInstant(self: *PointerAccel, dx: f64, dy: f64, now_us: i64) [2]f64 {
+        const dt_us: ?i64 = if (self.last_us) |last|
+            (if (now_us < last) null else @min(now_us - last, motion_timeout_us))
+        else
+            motion_timeout_us;
+        const v = if (dt_us) |dt| std.math.hypot(dx, dy) / (@as(f64, @floatFromInt(dt + 1)) / 1000.0) else 0;
+        const v_prev = self.last_velocity;
+        const factor = (self.evalProfile(v_prev) + 4.0 * self.evalProfile((v_prev + v) * 0.5) + self.evalProfile(v)) / 6.0;
+        self.last_us = now_us;
+        self.last_velocity = v;
         return .{ dx * factor, dy * factor };
     }
 };
@@ -1171,7 +1197,7 @@ pub const Device = struct {
 
         const suppressed = self.motionSuppressed(now_us);
 
-        if (active != 1 or transition or suppressed) self.touch_accel.reset();
+        if (active != 1 or transition or suppressed) self.touch_accel.restart(now_us);
         if (active != 2 or suppressed) self.endScroll(time, handler, user_data);
 
         if (self.is_mt) {
@@ -1220,7 +1246,9 @@ pub const Device = struct {
             }
         } else if (active == 2) {
             // Natural scrolling: fingers moving up (-dy) scroll content down (+axis).
-            const scroll_scale = 8.0;
+            // libinput's touchpad_scroll_filter scales finger scrolling like unaccelerated
+            // motion on the 0.9x plateau, and mutter passes it to wl_pointer.axis as is.
+            const scroll_scale = PointerAccel.dpi_per_mm * PointerAccel.tp_baseline * PointerAccel.tp_magic_slowdown;
             const sv = -dy_mm * scroll_scale;
             const sh = -dx_mm * scroll_scale;
             if (@abs(sv) > 0.05) {
@@ -1588,26 +1616,54 @@ test "touchpad pointer acceleration matches libinput linear curve" {
 
     var accel: PointerAccel = .{ .kind = .touchpad };
     // Very slow micro-movement (0.04mm every 20ms = 2 mm/s, below the 0.9x baseline). The
-    // first event has no history and is timed over the 10ms fallback (4 mm/s -> 0.7x), so
-    // Simpson smoothing between 4 and 2 mm/s gives (0.7 + 4 * 0.6 + 0.5) / 6 = 0.6x.
+    // first event has no history and is timed over the 1s motion timeout (0.04 mm/s ->
+    // 0.304x), so Simpson smoothing towards 2 mm/s (0.5x) via 1.02 mm/s (0.402x) gives 0.402x.
     const slow_u = 0.04 * PointerAccel.dpi_per_mm;
     _ = accel.apply(slow_u, 0, 1_000_000);
     const slow = accel.apply(slow_u, 0, 1_020_000);
-    try std.testing.expectApproxEqAbs(slow_u * 0.6 * slowdown, slow[0], 0.01);
+    try std.testing.expectApproxEqAbs(slow_u * 0.402 * slowdown, slow[0], 0.002);
 
-    // Steady baseline speed (0.2mm every 10ms = 20 mm/s -> 0.9x).
+    // Steady baseline speed (0.2mm every 10ms = 20 mm/s -> 0.9x), timed from a restart.
     accel.reset();
+    accel.restart(2_000_000);
     const mid_u = 0.2 * PointerAccel.dpi_per_mm;
-    _ = accel.apply(mid_u, 0, 2_000_000);
-    const mid = accel.apply(mid_u, 0, 2_010_000);
+    _ = accel.apply(mid_u, 0, 2_010_000);
+    const mid = accel.apply(mid_u, 0, 2_020_000);
     try std.testing.expectApproxEqAbs(mid_u * 0.9 * slowdown, mid[0], 0.01);
 
     // Fast flick (6mm every 10ms = 600 mm/s -> 4.8x plateau).
     accel.reset();
+    accel.restart(3_000_000);
     const fast_u = 6.0 * PointerAccel.dpi_per_mm;
-    _ = accel.apply(fast_u, 0, 3_000_000);
-    const fast = accel.apply(fast_u, 0, 3_010_000);
+    _ = accel.apply(fast_u, 0, 3_010_000);
+    const fast = accel.apply(fast_u, 0, 3_020_000);
     try std.testing.expectApproxEqAbs(fast_u * 4.8 * slowdown, fast[0], 0.1);
+}
+
+test "touchpad velocity is the newest delta alone, as in libinput's two trackers" {
+    var accel: PointerAccel = .{ .kind = .touchpad };
+    accel.restart(1_000_000);
+    // Steady 20 mm/s for a while, then one 6mm delta in 10ms (600 mm/s): the flick is
+    // accelerated at once rather than averaged with the slower history.
+    const mid_u = 0.2 * PointerAccel.dpi_per_mm;
+    var t: i64 = 1_000_000;
+    for (0..10) |_| {
+        t += 10_000;
+        _ = accel.apply(mid_u, 0, t);
+    }
+    const fast_u = 6.0 * PointerAccel.dpi_per_mm;
+    const v_prev = mid_u / 10.001;
+    const v = fast_u / 10.001;
+    const want = (PointerAccel.touchpadProfile(v_prev) + 4.0 * PointerAccel.touchpadProfile((v_prev + v) / 2.0) + PointerAccel.touchpadProfile(v)) / 6.0;
+    const fast = accel.apply(fast_u, 0, t + 10_000);
+    try std.testing.expectApproxEqAbs(fast_u * want, fast[0], 0.001);
+
+    // A restart keeps the last velocity but times the next delta from the restart.
+    accel.restart(t + 500_000);
+    const after = accel.apply(mid_u, 0, t + 510_000);
+    const v_mid = mid_u / 10.001;
+    const want_after = (PointerAccel.touchpadProfile(v) + 4.0 * PointerAccel.touchpadProfile((v + v_mid) / 2.0) + PointerAccel.touchpadProfile(v_mid)) / 6.0;
+    try std.testing.expectApproxEqAbs(mid_u * want_after, after[0], 0.001);
 }
 
 fn testTouchpad() Device {
