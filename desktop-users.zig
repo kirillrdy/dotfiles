@@ -62,76 +62,32 @@ pub const User = struct {
 };
 
 /// Reads a file line by line through a fixed buffer. Lines longer than the
-/// buffer are skipped whole.
+/// buffer are skipped whole. The std.Io.Threaded file calls this makes are
+/// plain system calls, so a forked child may use it before exec.
 const Lines = struct {
-    fd: linux.fd_t,
+    reader: std.Io.File.Reader,
     buffer: [4096]u8 = undefined,
-    start: usize = 0,
-    end: usize = 0,
-    eof: bool = false,
 
-    fn open(path: [*:0]const u8) error{Unavailable}!Lines {
-        const opened = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
-        if (linux.errno(opened) != .SUCCESS) return error.Unavailable;
-        return .{ .fd = @intCast(opened) };
+    fn open(io: std.Io, path: []const u8) error{Unavailable}!Lines {
+        const file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return error.Unavailable;
+        return .{ .reader = file.readerStreaming(io, &.{}) };
     }
 
     fn close(self: *Lines) void {
-        _ = linux.close(self.fd);
-        self.fd = -1;
-    }
-
-    fn fill(self: *Lines) void {
-        if (self.start > 0) {
-            std.mem.copyForwards(u8, self.buffer[0 .. self.end - self.start], self.buffer[self.start..self.end]);
-            self.end -= self.start;
-            self.start = 0;
-        }
-        while (self.end < self.buffer.len) {
-            const got = linux.read(self.fd, self.buffer[self.end..].ptr, self.buffer.len - self.end);
-            switch (linux.errno(got)) {
-                .SUCCESS => {},
-                .INTR => continue,
-                else => {
-                    self.eof = true;
-                    return;
-                },
-            }
-            if (got == 0) {
-                self.eof = true;
-                return;
-            }
-            self.end += got;
-            return;
-        }
+        self.reader.file.close(self.reader.io);
     }
 
     fn next(self: *Lines) ?[]const u8 {
-        var skipping = false;
-        while (true) {
-            if (std.mem.indexOfScalarPos(u8, self.buffer[0..self.end], self.start, '\n')) |newline| {
-                const line = self.buffer[self.start..newline];
-                self.start = newline + 1;
-                if (skipping) {
-                    skipping = false;
-                    continue;
-                }
-                return line;
-            }
-            if (self.eof) {
-                if (self.start == self.end) return null;
-                const line = self.buffer[self.start..self.end];
-                self.start = self.end;
-                if (skipping) return null;
-                return line;
-            }
-            if (self.start == 0 and self.end == self.buffer.len) {
-                // A line that cannot fit: drop what is buffered and skip to its end.
-                skipping = true;
-                self.end = 0;
-            }
-            self.fill();
-        }
+        const reader = &self.reader.interface;
+        // The buffer moves with the struct, so point the reader at it anew.
+        reader.buffer = &self.buffer;
+        while (true) return reader.takeDelimiter('\n') catch |err| switch (err) {
+            error.StreamTooLong => {
+                _ = reader.discardDelimiterInclusive('\n') catch return null;
+                continue;
+            },
+            error.ReadFailed => return null,
+        };
     }
 };
 
@@ -149,19 +105,19 @@ pub const Iterator = struct {
     }
 };
 
-pub fn iterateFile(path: [*:0]const u8) error{Unavailable}!Iterator {
-    return .{ .lines = try Lines.open(path) };
+pub fn iterateFile(io: std.Io, path: []const u8) error{Unavailable}!Iterator {
+    return .{ .lines = try Lines.open(io, path) };
 }
 
-pub fn iterate() error{Unavailable}!Iterator {
-    return iterateFile(passwd_path);
+pub fn iterate(io: std.Io) error{Unavailable}!Iterator {
+    return iterateFile(io, passwd_path);
 }
 
 const Key = union(enum) { name: []const u8, id: linux.uid_t };
 
 /// The first account in the passwd file at `path` matching `key`.
-fn lookupIn(path: [*:0]const u8, key: Key) ?User {
-    var users = iterateFile(path) catch return null;
+fn lookupIn(io: std.Io, path: []const u8, key: Key) ?User {
+    var users = iterateFile(io, path) catch return null;
     defer users.close();
     while (users.next()) |user| {
         const matches = switch (key) {
@@ -174,13 +130,13 @@ fn lookupIn(path: [*:0]const u8, key: Key) ?User {
 }
 
 /// The first local account with this name, like getpwnam(3).
-pub fn byName(name: []const u8) ?User {
-    return lookupIn(passwd_path, .{ .name = name });
+pub fn byName(io: std.Io, name: []const u8) ?User {
+    return lookupIn(io, passwd_path, .{ .name = name });
 }
 
 /// The first local account with this user ID, like getpwuid(3).
-pub fn byId(uid: linux.uid_t) ?User {
-    return lookupIn(passwd_path, .{ .id = uid });
+pub fn byId(io: std.Io, uid: linux.uid_t) ?User {
+    return lookupIn(io, passwd_path, .{ .id = uid });
 }
 
 /// The most supplementary groups one user is given, bounding the stack buffer.
@@ -188,11 +144,11 @@ pub const max_groups = 1024;
 
 /// `primary` followed by every group in the group file listing `user` as a
 /// member, like getgrouplist(3). Groups past `out.len` are left out.
-pub fn groupsIn(path: [*:0]const u8, user: []const u8, primary: linux.gid_t, out: []linux.gid_t) []linux.gid_t {
+pub fn groupsIn(io: std.Io, path: []const u8, user: []const u8, primary: linux.gid_t, out: []linux.gid_t) []linux.gid_t {
     if (out.len == 0) return out;
     out[0] = primary;
     var count: usize = 1;
-    var lines = Lines.open(path) catch return out[0..count];
+    var lines = Lines.open(io, path) catch return out[0..count];
     defer lines.close();
     while (lines.next()) |line| {
         if (count == out.len) break;
@@ -217,16 +173,16 @@ pub fn groupsIn(path: [*:0]const u8, user: []const u8, primary: linux.gid_t, out
 /// Sets the calling thread's supplementary groups for `user`, like
 /// initgroups(3). Linux applies credentials per thread, so call this in a
 /// single-threaded child, as with `setIdentity`.
-pub fn initGroups(user: []const u8, primary: linux.gid_t) error{SetGroupsFailed}!void {
+pub fn initGroups(io: std.Io, user: []const u8, primary: linux.gid_t) error{SetGroupsFailed}!void {
     var buffer: [max_groups]linux.gid_t = undefined;
-    const list = groupsIn(group_path, user, primary, &buffer);
+    const list = groupsIn(io, group_path, user, primary, &buffer);
     if (linux.errno(linux.setgroups(list.len, list.ptr)) != .SUCCESS) return error.SetGroupsFailed;
 }
 
 /// Drops to `user`'s groups, group and user ID, in that order. The system
 /// calls change only the calling thread, so this is for a forked child.
-pub fn setIdentity(user: []const u8, uid: linux.uid_t, gid: linux.gid_t) error{ SetGroupsFailed, SetIdFailed }!void {
-    try initGroups(user, gid);
+pub fn setIdentity(io: std.Io, user: []const u8, uid: linux.uid_t, gid: linux.gid_t) error{ SetGroupsFailed, SetIdFailed }!void {
+    try initGroups(io, user, gid);
     if (linux.errno(linux.setresgid(gid, gid, gid)) != .SUCCESS) return error.SetIdFailed;
     if (linux.errno(linux.setresuid(uid, uid, uid)) != .SUCCESS) return error.SetIdFailed;
 }
@@ -260,22 +216,40 @@ test "lookups and group lists read database files" {
     var buffer: [std.fs.max_path_bytes]u8 = undefined;
     const dir = buffer[0..try tmp.dir.realPath(io, &buffer)];
     var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
-    const passwd = try std.fmt.bufPrintSentinel(&path_buffer, "{s}/passwd", .{dir}, 0);
-    try std.testing.expectEqualStrings("/home/alice", lookupIn(passwd, .{ .name = "alice" }).?.home());
-    try std.testing.expectEqualStrings("alice", lookupIn(passwd, .{ .id = 1000 }).?.name());
-    try std.testing.expectEqualStrings("System administrator", lookupIn(passwd, .{ .id = 0 }).?.fullName());
-    try std.testing.expectEqual(@as(?User, null), lookupIn(passwd, .{ .name = "nobody" }));
+    const passwd = try std.fmt.bufPrint(&path_buffer, "{s}/passwd", .{dir});
+    try std.testing.expectEqualStrings("/home/alice", lookupIn(io, passwd, .{ .name = "alice" }).?.home());
+    try std.testing.expectEqualStrings("alice", lookupIn(io, passwd, .{ .id = 1000 }).?.name());
+    try std.testing.expectEqualStrings("System administrator", lookupIn(io, passwd, .{ .id = 0 }).?.fullName());
+    try std.testing.expectEqual(@as(?User, null), lookupIn(io, passwd, .{ .name = "nobody" }));
     var count: usize = 0;
-    var users = try iterateFile(passwd);
+    var users = try iterateFile(io, passwd);
     defer users.close();
     while (users.next()) |_| count += 1;
     try std.testing.expectEqual(@as(usize, 3), count);
     var group_buffer: [std.fs.max_path_bytes]u8 = undefined;
-    const group = try std.fmt.bufPrintSentinel(&group_buffer, "{s}/group", .{dir}, 0);
+    const group = try std.fmt.bufPrint(&group_buffer, "{s}/group", .{dir});
     var groups: [8]linux.gid_t = undefined;
-    try std.testing.expectEqualSlices(linux.gid_t, &.{ 100, 1, 26 }, groupsIn(group, "alice", 100, &groups));
-    try std.testing.expectEqualSlices(linux.gid_t, &.{ 1, 26 }, groupsIn(group, "alice", 1, &groups));
-    try std.testing.expectEqualSlices(linux.gid_t, &.{100}, groupsIn(group, "alice", 100, groups[0..1]));
+    try std.testing.expectEqualSlices(linux.gid_t, &.{ 100, 1, 26 }, groupsIn(io, group, "alice", 100, &groups));
+    try std.testing.expectEqualSlices(linux.gid_t, &.{ 1, 26 }, groupsIn(io, group, "alice", 1, &groups));
+    try std.testing.expectEqualSlices(linux.gid_t, &.{100}, groupsIn(io, group, "alice", 100, groups[0..1]));
+}
+
+test "lines that fill the buffer are kept and longer ones skipped" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    const fits: [4095]u8 = @splat('x');
+    const too_long: [4096]u8 = @splat('y');
+    try tmp.dir.writeFile(io, .{ .sub_path = "lines", .data = "a\n" ++ &fits ++ "\n" ++ &too_long ++ "\nb\n" ++ &too_long });
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = buffer[0..try tmp.dir.realPath(io, &buffer)];
+    var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
+    var lines = try Lines.open(io, try std.fmt.bufPrint(&path_buffer, "{s}/lines", .{dir}));
+    defer lines.close();
+    try std.testing.expectEqualStrings("a", lines.next().?);
+    try std.testing.expectEqualStrings(&fits, lines.next().?);
+    try std.testing.expectEqualStrings("b", lines.next().?);
+    try std.testing.expectEqual(@as(?[]const u8, null), lines.next());
 }
 
 test "the running user matches libc's account database" {
@@ -283,7 +257,7 @@ test "the running user matches libc's account database" {
     const uid = linux.getuid();
     const reference = c.getpwuid(uid) orelse return error.SkipZigTest;
     // An account libc found through another NSS source has no line of its own.
-    const user = byId(uid) orelse return error.SkipZigTest;
+    const user = byId(std.testing.io, uid) orelse return error.SkipZigTest;
     try std.testing.expectEqualStrings(std.mem.span(reference.*.pw_name), user.name());
     try std.testing.expectEqualStrings(std.mem.span(reference.*.pw_dir), user.home());
     try std.testing.expectEqualStrings(std.mem.span(reference.*.pw_shell), user.shell());
@@ -292,7 +266,7 @@ test "the running user matches libc's account database" {
     var expected_count: c_int = expected.len;
     if (c.getgrouplist(reference.*.pw_name, reference.*.pw_gid, &expected, &expected_count) < 0) return error.SkipZigTest;
     var actual: [max_groups]linux.gid_t = undefined;
-    const groups = groupsIn(group_path, user.name(), user.gid, &actual);
+    const groups = groupsIn(std.testing.io, group_path, user.name(), user.gid, &actual);
     const want = expected[0..@intCast(expected_count)];
     std.mem.sort(c.gid_t, want, {}, std.sort.asc(c.gid_t));
     std.mem.sort(linux.gid_t, groups, {}, std.sort.asc(linux.gid_t));

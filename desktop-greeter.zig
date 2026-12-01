@@ -29,7 +29,7 @@ fn isLoginShell(shell: []const u8) bool {
     return true;
 }
 
-fn discoverUsers(a: std.mem.Allocator) ![]DiscoveredUser {
+fn discoverUsers(a: std.mem.Allocator, io: std.Io) ![]DiscoveredUser {
     var list: std.ArrayList(DiscoveredUser) = .empty;
     errdefer {
         for (list.items) |entry| {
@@ -39,7 +39,7 @@ fn discoverUsers(a: std.mem.Allocator) ![]DiscoveredUser {
         }
         list.deinit(a);
     }
-    var accounts = user_db.iterate() catch return list.toOwnedSlice(a);
+    var accounts = user_db.iterate(io) catch return list.toOwnedSlice(a);
     defer accounts.close();
     while (accounts.next()) |pw| {
         const uid = pw.uid;
@@ -436,7 +436,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, dm_fd: c_int) !void {
     const password = try SecretBuffer.create();
     defer password.destroy();
 
-    const users = try discoverUsers(a);
+    const users = try discoverUsers(a, io);
     defer {
         for (users) |entry| {
             a.free(entry.username);

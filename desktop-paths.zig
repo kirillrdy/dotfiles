@@ -61,7 +61,7 @@ var specials_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
 fn loadDirs() Dirs {
     // Process-lifetime strings, like GLib's.
     const a = dirs_arena.allocator();
-    const user = @import("desktop-users.zig").byId(linux.getuid());
+    const user = @import("desktop-users.zig").byId(env.io(), linux.getuid());
     const home_dir = nonEmpty("HOME") orelse if (user) |*pw| (if (pw.home().len > 0) a.dupeSentinel(u8, pw.home(), 0) catch "/" else "/") else "/";
     const name = if (user) |*pw| a.dupeSentinel(u8, pw.name(), 0) catch "" else "";
     const full_name = if (user) |*pw| pw.fullName() else "";

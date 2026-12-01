@@ -246,7 +246,7 @@ const Auth = struct {
             }
         }
         const uid = selected orelse return error.UnsupportedIdentity;
-        const passwd = @import("desktop-users.zig").byId(uid) orelse return error.UnknownUser;
+        const passwd = @import("desktop-users.zig").byId(state.io, uid) orelse return error.UnknownUser;
         const username = try a.dupeSentinel(u8, passwd.name(), 0);
         if (std.mem.indexOfAny(u8, username, "\r\n") != null) return error.InvalidUser;
         const cookie = try a.dupeSentinel(u8, args[4], 0);

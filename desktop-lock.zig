@@ -279,7 +279,7 @@ pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, program: []const u
     for ([_]linux.SIG{ .TERM, .HUP, .PIPE, .INT }) |sig| _ = linux.sigaction(sig, &ignore, null);
     const password = try SecretBuffer.create();
     defer password.destroy();
-    const user = @import("desktop-users.zig").byId(linux.getuid()) orelse return error.UnknownUser;
+    const user = @import("desktop-users.zig").byId(io, linux.getuid()) orelse return error.UnknownUser;
     const username = try a.dupeSentinel(u8, user.name(), 0);
     defer a.free(username);
     const connection = wire.Connection.connect(a, io) catch return error.NoWaylandDisplay;

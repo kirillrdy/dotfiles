@@ -176,7 +176,7 @@ fn copyZ(comptime N: usize, value: ?[*:0]const u8) [N:0]u8 {
 }
 
 fn runGreeterRound(a: std.mem.Allocator, io: std.Io, tty_path: [*:0]const u8, vt_str: []const u8) ?AuthResult {
-    const greeter_pw = users.byName("greeter") orelse {
+    const greeter_pw = users.byName(io, "greeter") orelse {
         std.log.err("dm: user 'greeter' does not exist", .{});
         return null;
     };
@@ -244,7 +244,7 @@ fn runGreeterRound(a: std.mem.Allocator, io: std.Io, tty_path: [*:0]const u8, vt
             env.set("XCURSOR_THEME", "Adwaita", true);
             env.set("XCURSOR_SIZE", "24", true);
 
-            users.setIdentity("greeter", greeter_uid, greeter_gid) catch linux.exit_group(1);
+            users.setIdentity(io, "greeter", greeter_uid, greeter_gid) catch linux.exit_group(1);
             _ = linux.chdir(&saved_home);
 
             const argv = [_:null]?[*:0]const u8{ "/proc/self/exe", "greeter", "3" };
@@ -318,9 +318,9 @@ fn runGreeterRound(a: std.mem.Allocator, io: std.Io, tty_path: [*:0]const u8, vt
     return auth_result;
 }
 
-fn runUserSession(auth: AuthResult, tty_path: [*:0]const u8, vt_str: []const u8) void {
+fn runUserSession(io: std.Io, auth: AuthResult, tty_path: [*:0]const u8, vt_str: []const u8) void {
     const username: [*:0]const u8 = &auth.username;
-    const pw = users.byName(std.mem.span(username)) orelse {
+    const pw = users.byName(io, std.mem.span(username)) orelse {
         _ = pam.pam_end(auth.handle, pam.PAM_USER_UNKNOWN);
         return;
     };
@@ -374,7 +374,7 @@ fn runUserSession(auth: AuthResult, tty_path: [*:0]const u8, vt_str: []const u8)
             if (std.fmt.bufPrint(&bus_buf, "unix:path=/run/user/{d}/bus", .{uid})) |bus_addr| env.set("DBUS_SESSION_BUS_ADDRESS", bus_addr, false) else |_| {}
             env.set("PATH", "/run/wrappers/bin:/run/current-system/sw/bin", false);
 
-            users.setIdentity(std.mem.span(username), uid, gid) catch linux.exit_group(1);
+            users.setIdentity(io, std.mem.span(username), uid, gid) catch linux.exit_group(1);
             _ = linux.chdir(&saved_home);
 
             // Source login profile so NixOS environment.variables & sessionVariables
@@ -422,7 +422,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io) !void {
     while (dm_running.load(.acquire)) {
         activateVt(io, vt_num);
         if (runGreeterRound(a, io, tty_path.ptr, vt_str)) |auth| {
-            runUserSession(auth, tty_path.ptr, vt_str);
+            runUserSession(io, auth, tty_path.ptr, vt_str);
         } else if (dm_running.load(.acquire)) {
             io.sleep(.fromMilliseconds(500), .awake) catch {};
         }
