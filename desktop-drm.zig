@@ -821,14 +821,11 @@ pub const Card = struct {
         }
     }
 
-    /// Reads page flip events; call when the device is readable.
-    pub fn dispatch(self: *Card) void {
-        var buffer: [1024]u8 align(8) = undefined;
-        const count = linux.read(self.fd, &buffer, buffer.len);
-        if (linux.errno(count) != .SUCCESS) return;
+    /// Handles page flip events read from the device; `bytes` is 8-aligned.
+    pub fn handleEvents(self: *Card, bytes: []const u8) void {
         var offset: usize = 0;
-        while (offset + @sizeOf(VblankEvent) <= count) {
-            const event: *const VblankEvent = @ptrCast(@alignCast(&buffer[offset]));
+        while (offset + @sizeOf(VblankEvent) <= bytes.len) {
+            const event: *const VblankEvent = @ptrCast(@alignCast(&bytes[offset]));
             if (event.length < 8) break;
             if (event.type == event_flip_complete) {
                 for (self.displays.items) |display| if (@intFromPtr(display) == event.user_data) {

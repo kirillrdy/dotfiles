@@ -6256,6 +6256,8 @@ const Drm = struct {
     session: *logind.Session,
     card: *kms.Card,
     card_device: logind.Device,
+    /// Reads the card's page flip events.
+    card_source: ?*wire.Loop.Source = null,
     drm_monitor: ?evdev.UeventMonitor = null,
     input: ?*evdev.Context = null,
     /// Input devices opened through the session, closed with it.
@@ -6274,7 +6276,7 @@ const Drm = struct {
     /// A display rejecting GPU buffers is reported once.
     fb_warned: bool = false,
 
-    const interface: evdev.Interface = .{ .open_restricted = openRestricted, .close_restricted = closeRestricted };
+    const interface: evdev.Interface = .{ .open_restricted = openRestricted, .close_restricted = closeRestricted, .event = handleInput, .frame = inputFrame };
 
     fn create(comp: *Compositor) !*Drm {
         const a = comp.a;
@@ -6321,15 +6323,14 @@ const Drm = struct {
             if (self.drm_monitor) |*mon| mon.close();
         }
         try self.watch(self.session.getFd(), sessionReadable);
-        try self.watch(self.card.fd, cardReadable);
+        try self.watchCard();
         // Display hotplug arrives as kernel "change" uevents on the drm subsystem.
         if (evdev.UeventMonitor.open()) |monitor| {
             self.drm_monitor = monitor;
             try self.watch(monitor.fd, hotplug);
         } else |_| {}
-        if (evdev.Context.create(a, comp.io, interface, self)) |input| {
+        if (evdev.Context.create(a, comp.io, &comp.server.loop, interface, self)) |input| {
             self.input = input;
-            try self.watch(input.getFd(), inputReadable);
         } else |_| {}
         if (self.input == null) std.log.warn("compositor: no input devices (evdev)", .{});
         return self;
@@ -6367,7 +6368,15 @@ const Drm = struct {
     }
 
     fn watch(self: *Drm, fd: i32, callback: *const fn (?*anyopaque, u32) void) !void {
-        try self.sources.append(self.comp.a, try self.comp.server.loop.add(fd, std.os.linux.EPOLL.IN, self, callback));
+        try self.sources.append(self.comp.a, try self.comp.server.loop.add(fd, self, callback));
+    }
+
+    /// Page flip events are read by the loop: the card is not a socket.
+    fn watchCard(self: *Drm) !void {
+        const source = try self.comp.server.loop.addReader(self.card.fd, 1024, self, cardReadable);
+        errdefer self.comp.server.loop.remove(source);
+        try self.sources.append(self.comp.a, source);
+        self.card_source = source;
     }
 
     /// Shows a display as an output: a returning one gets its old output back.
@@ -6695,9 +6704,14 @@ const Drm = struct {
 
     // ---------------------------------------------------------- Displays
 
-    fn cardReadable(data: ?*anyopaque, _: u32) void {
+    fn cardReadable(data: ?*anyopaque, events: u32) void {
         const self: *Drm = @ptrCast(@alignCast(data));
-        self.card.dispatch();
+        const source = self.card_source orelse return;
+        if (events & wire.Loop.IN != 0) return self.card.handleEvents(source.bytes());
+        // The card is gone or failed; stop reading it.
+        removeItem(*wire.Loop.Source, &self.sources, source);
+        self.comp.server.loop.remove(source);
+        self.card_source = null;
     }
 
     fn hotplug(data: ?*anyopaque, _: u32) void {
@@ -6740,12 +6754,12 @@ const Drm = struct {
         _ = linux.close(fd);
     }
 
-    fn inputReadable(data: ?*anyopaque, _: u32) void {
+    /// A device's batch of events is done: pointer motion ends with a frame.
+    fn inputFrame(data: ?*anyopaque) void {
         const self: *Drm = @ptrCast(@alignCast(data));
-        const input = self.input orelse return;
+        if (!self.pointer_moved) return;
         self.pointer_moved = false;
-        input.dispatch(handleInput, self);
-        if (self.pointer_moved) self.comp.seat.frame();
+        self.comp.seat.frame();
     }
 
     fn handleInput(data: ?*anyopaque, event: evdev.Event) void {
@@ -7003,7 +7017,7 @@ const Nested = struct {
         try connection.roundtrip();
         if (self.compositor == null or self.shm == null or self.wm_base == null) return error.MissingParentGlobals;
         try connection.roundtrip();
-        self.source = try comp.server.loop.add(connection.getFd(), std.os.linux.EPOLL.IN, self, &readable);
+        self.source = try comp.server.loop.add(connection.getFd(), self, &readable);
         return self;
     }
 
@@ -7248,7 +7262,7 @@ pub const Handle = struct {
 
     fn worker(self: *Handle) void {
         const a = self.allocator;
-        const server = wire.Server.create(a) catch {
+        const server = wire.Server.create(a, self.io) catch {
             self.failed = true;
             self.signal();
             return;
@@ -7272,7 +7286,7 @@ pub const Handle = struct {
         };
         @memcpy(self.socket[0..name.len], name);
         var running = true;
-        _ = server.loop.add(self.stop_fd, std.os.linux.EPOLL.IN, &running, &stopReady) catch {
+        _ = server.loop.addReader(self.stop_fd, 8, &running, &stopReady) catch {
             self.failed = true;
             self.signal();
             return;

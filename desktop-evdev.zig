@@ -4,6 +4,7 @@
 //! from /dev/input/event* through kernel ioctls and structs.
 const std = @import("std");
 const linux = std.os.linux;
+const Loop = @import("wayland-server-wire").Loop;
 
 // ------------------------------------------------------------------ Linux evdev ABI
 
@@ -211,6 +212,9 @@ pub const EventHandler = *const fn (user_data: ?*anyopaque, event: Event) void;
 pub const Interface = struct {
     open_restricted: *const fn (path: [*:0]const u8, user_data: ?*anyopaque) ?linux.fd_t,
     close_restricted: *const fn (fd: linux.fd_t, user_data: ?*anyopaque) void,
+    /// Each decoded event, then `frame` once a batch read from a device is done.
+    event: EventHandler,
+    frame: *const fn (user_data: ?*anyopaque) void,
 };
 
 // ------------------------------------------------------------------ Device state
@@ -495,6 +499,9 @@ pub const Device = struct {
     fd: linux.fd_t,
     path_buf: [64]u8 = @splat(0),
     path_len: usize = 0,
+    /// The loop source reading the device, and the context it belongs to.
+    source: ?*Loop.Source = null,
+    context: ?*Context = null,
 
     is_keyboard: bool = false,
     has_leds: bool = false,
@@ -1186,47 +1193,63 @@ pub const Context = struct {
     io: std.Io,
     interface: Interface,
     user_data: ?*anyopaque,
-    epoll_fd: linux.fd_t,
+    /// Reads devices and hotplug events, and calls the interface back.
+    loop: *Loop,
     uevent: ?UeventMonitor = null,
+    uevent_source: ?*Loop.Source = null,
     devices: std.ArrayList(*Device) = .empty,
     leds: u32 = 0,
     suspended: bool = false,
     dwt: KeyboardDwt = .{},
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, interface: Interface, user_data: ?*anyopaque) !*Context {
-        const ep = linux.epoll_create1(linux.EPOLL.CLOEXEC);
-        if (linux.errno(ep) != .SUCCESS) return error.EpollFailed;
+    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *Loop, interface: Interface, user_data: ?*anyopaque) !*Context {
         const self = try a.create(Context);
-        errdefer {
-            _ = linux.close(@intCast(ep));
-            a.destroy(self);
-        }
+        errdefer a.destroy(self);
         self.* = .{
             .allocator = a,
             .io = io,
             .interface = interface,
             .user_data = user_data,
-            .epoll_fd = @intCast(ep),
+            .loop = loop,
         };
         if (UeventMonitor.open()) |mon| {
             self.uevent = mon;
-            var ev = linux.epoll_event{ .events = linux.EPOLL.IN, .data = .{ .fd = mon.fd } };
-            _ = linux.epoll_ctl(self.epoll_fd, linux.EPOLL.CTL_ADD, mon.fd, &ev);
+            self.uevent_source = loop.add(mon.fd, self, ueventReady) catch null;
         } else |_| {}
         self.scan();
         return self;
     }
 
+    fn ueventReady(data: ?*anyopaque, _: u32) void {
+        const self: *Context = @ptrCast(@alignCast(data));
+        self.drainUevents();
+    }
+
+    /// A batch read from a device: its events, or its removal once reading fails.
+    fn deviceReady(data: ?*anyopaque, events: u32) void {
+        const dev: *Device = @ptrCast(@alignCast(data));
+        const self = dev.context.?;
+        if (events & Loop.IN == 0) {
+            for (self.devices.items, 0..) |candidate, index| if (candidate == dev) return self.removeDeviceAt(index);
+            return;
+        }
+        const bytes = dev.source.?.bytes();
+        const handler = self.interface.event;
+        var offset: usize = 0;
+        while (offset + @sizeOf(InputEvent) <= bytes.len) : (offset += @sizeOf(InputEvent)) {
+            const ev = std.mem.bytesToValue(InputEvent, bytes[offset..][0..@sizeOf(InputEvent)]);
+            dev.processEvent(ev, handler, self.user_data);
+            self.notifyPalmArbitration(dev, ev, handler, self.user_data);
+        }
+        self.interface.frame(self.user_data);
+    }
+
     pub fn destroy(self: *Context) void {
         self.closeAllDevices();
         self.devices.deinit(self.allocator);
+        if (self.uevent_source) |source| self.loop.remove(source);
         if (self.uevent) |*mon| mon.close();
-        _ = linux.close(self.epoll_fd);
         self.allocator.destroy(self);
-    }
-
-    pub fn getFd(self: *const Context) linux.fd_t {
-        return self.epoll_fd;
     }
 
     pub fn suspendDevices(self: *Context) void {
@@ -1249,7 +1272,7 @@ pub const Context = struct {
 
     fn closeAllDevices(self: *Context) void {
         for (self.devices.items) |dev| {
-            _ = linux.epoll_ctl(self.epoll_fd, linux.EPOLL.CTL_DEL, dev.fd, null);
+            if (dev.source) |source| self.loop.remove(source);
             self.interface.close_restricted(dev.fd, self.user_data);
             self.allocator.destroy(dev);
         }
@@ -1289,8 +1312,13 @@ pub const Context = struct {
             self.interface.close_restricted(fd, self.user_data);
             return;
         };
-        var ev = linux.epoll_event{ .events = linux.EPOLL.IN, .data = .{ .fd = fd } };
-        _ = linux.epoll_ctl(self.epoll_fd, linux.EPOLL.CTL_ADD, fd, &ev);
+        dev.context = self;
+        dev.source = self.loop.addReader(fd, 64 * @sizeOf(InputEvent), dev, deviceReady) catch {
+            _ = self.devices.pop();
+            self.allocator.destroy(dev);
+            self.interface.close_restricted(fd, self.user_data);
+            return;
+        };
         dev.setLeds(self.leds);
     }
 
@@ -1311,7 +1339,7 @@ pub const Context = struct {
                 if (other.is_touchpad) other.dwt = .{};
             }
         }
-        _ = linux.epoll_ctl(self.epoll_fd, linux.EPOLL.CTL_DEL, dev.fd, null);
+        if (dev.source) |source| self.loop.remove(source);
         self.interface.close_restricted(dev.fd, self.user_data);
         self.allocator.destroy(dev);
     }
@@ -1347,51 +1375,6 @@ pub const Context = struct {
             } else if (std.mem.eql(u8, uev.action, "remove")) {
                 self.removeDeviceByPath(path);
             }
-        }
-    }
-
-    /// Reads all pending events from ready input devices and dispatches them.
-    pub fn dispatch(self: *Context, handler: EventHandler, user_data: ?*anyopaque) void {
-        var ready: [32]linux.epoll_event = undefined;
-        const count = linux.epoll_wait(self.epoll_fd, &ready, ready.len, 0);
-        if (linux.errno(count) != .SUCCESS) return;
-        for (ready[0..@intCast(count)]) |item| {
-            const fd = item.data.fd;
-            if (self.uevent) |mon| if (fd == mon.fd) {
-                self.drainUevents();
-                continue;
-            };
-            const dev_index = for (self.devices.items, 0..) |dev, i| {
-                if (dev.fd == fd) break i;
-            } else continue;
-            const dev = self.devices.items[dev_index];
-            var batch: [64]InputEvent = undefined;
-            var gone = false;
-            while (true) {
-                const bytes = std.mem.asBytes(&batch);
-                const got = linux.read(fd, bytes.ptr, bytes.len);
-                switch (linux.errno(got)) {
-                    .SUCCESS => {
-                        if (got == 0) {
-                            gone = true;
-                            break;
-                        }
-                        const events = @divTrunc(@as(usize, @intCast(got)), @sizeOf(InputEvent));
-                        for (batch[0..events]) |ev| {
-                            dev.processEvent(ev, handler, user_data);
-                            self.notifyPalmArbitration(dev, ev, handler, user_data);
-                        }
-                    },
-                    .AGAIN => break,
-                    .INTR => continue,
-                    .NODEV => {
-                        gone = true;
-                        break;
-                    },
-                    else => break,
-                }
-            }
-            if (gone) self.removeDeviceAt(dev_index);
         }
     }
 };
