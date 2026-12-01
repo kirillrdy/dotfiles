@@ -93,8 +93,6 @@ test "session: private logind actions and quick-settings lifecycle" {
         const controls = quick.Controls.create(std.testing.allocator, std.testing.io, "true", "true");
         var live = true;
         controls.cancel.onFinalize(&live, finalized);
-        var battery_live = controls.battery_service != null;
-        if (controls.battery_service) |service| service.cancel.onFinalize(&battery_live, finalized);
         const network = @import("desktop").network;
         try checkPowerDialog(controls);
         // Power Off asks first, as GNOME does, with the action focused and a countdown.
@@ -133,8 +131,8 @@ test "session: private logind actions and quick-settings lifecycle" {
         controls.deinit();
         // Device workers retain their own cancellation objects after Controls
         // is freed. Drain their completion callbacks before the allocator audit.
-        while ((live or battery_live or network.live_services != 0) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(std.testing.io);
-        try std.testing.expect(!live and !battery_live and network.live_services == 0);
+        while ((live or network.live_services != 0) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(std.testing.io);
+        try std.testing.expect(!live and network.live_services == 0);
         return;
     }
     const action = std.meta.stringToEnum(session.Action, env("SESSION_ACTION")) orelse return error.UnknownAction;

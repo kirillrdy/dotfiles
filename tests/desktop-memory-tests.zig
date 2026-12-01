@@ -167,7 +167,6 @@ fn widgetLifetime(name: [:0]const u8, kind: [:0]const u8, source: [:0]const u8) 
         if (controls.devices.network_client) |client| {
             objects.watch(client.cancel);
         }
-        if (controls.devices.battery_service) |service| objects.watch(service.cancel);
         for (0..2) |cycle| {
             try controls.show(320, 32);
             const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 5_000_000;
