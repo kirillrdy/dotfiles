@@ -432,10 +432,11 @@ pub const Control = struct {
 
 // ------------------------------------------------------------------ Card profile & route discovery
 
-pub const PcmKind = enum { analog, hdmi, iec958 };
+pub const PcmKind = enum { analog, hdmi, iec958, ignore };
 
 pub fn classifyPcm(id: []const u8, name: []const u8) PcmKind {
     const kinds = [_]struct { PcmKind, []const []const u8 }{
+        .{ .ignore, &.{ "deepbuffer", "deep buffer" } },
         .{ .hdmi, &.{ "hdmi", "displayport" } },
         .{ .iec958, &.{ "digital", "iec958", "spdif" } },
     };
@@ -443,6 +444,13 @@ pub fn classifyPcm(id: []const u8, name: []const u8) PcmKind {
         if (std.ascii.findIgnoreCase(id, word) != null or std.ascii.findIgnoreCase(name, word) != null) return entry[0];
     };
     return .analog;
+}
+
+fn pcmMatches(pcm: PcmInfo, words: []const []const u8) bool {
+    for (words) |word| {
+        if (std.ascii.findIgnoreCase(pcm.id.slice(), word) != null or std.ascii.findIgnoreCase(pcm.name.slice(), word) != null) return true;
+    }
+    return false;
 }
 
 /// A port's availability, valued as PipeWire's SPA_PARAM_AVAILABILITY_*.
@@ -499,8 +507,8 @@ pub const ProfileSpec = struct {
     name: Text(96) = .{},
     desc: Text(128) = .{},
     priority: i32,
-    /// Up to 2 logical device ids (e.g. one playback + one capture).
-    devices: [2]i32 = .{ -1, -1 },
+    /// Logical device ids active under this profile.
+    devices: [8]i32 = @splat(-1),
     n_devices: usize = 0,
 
     pub fn deviceIds(self: *const ProfileSpec) []const i32 {
@@ -658,8 +666,10 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
     // Profile 0 is always "off".
     try addProfile(&topo, a, "off", "Off", 0, &.{});
 
-    var primary_analog_out: ?i32 = null;
-    var primary_analog_in: ?i32 = null;
+    var analog_outs: [2]i32 = undefined;
+    var analog_out_count: usize = 0;
+    var analog_ins: [2]i32 = undefined;
+    var analog_in_count: usize = 0;
     var primary_iec958_out: ?i32 = null;
     var hdmi_outs: [8]i32 = undefined;
     var hdmi_count: usize = 0;
@@ -668,14 +678,14 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
     const card = abi.SNDRV_CTL_ELEM_IFACE_CARD;
     const master_vol = findFirst(elements, mixer, &.{"Master Playback Volume"});
     const master_sw = findFirst(elements, mixer, &.{"Master Playback Switch"});
-    const speaker_vol = findFirst(elements, mixer, &.{ "Speaker Playback Volume", "PCM Playback Volume" });
+    const speaker_vol = findFirst(elements, mixer, &.{ "Speaker Playback Volume", "Pre Mixer Speaker Playback Volume", "Post Mixer Speaker Playback Volume", "PCM Playback Volume" });
     // Only a speaker-specific switch may be muted for another route: the PCM
     // fallback feeds every output, so it serves as the speaker route's own switch.
-    const speaker_only_sw = findFirst(elements, mixer, &.{"Speaker Playback Switch"});
+    const speaker_only_sw = findFirst(elements, mixer, &.{ "Speaker Playback Switch", "Speaker Switch" });
     const speaker_sw = speaker_only_sw orelse findFirst(elements, mixer, &.{"PCM Playback Switch"});
     const dac_sw = findElemSuffix(elements, mixer, abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN, " DAC Switch");
-    const hp_vol = findFirst(elements, mixer, &.{ "Headphone Playback Volume", "Headset Playback Volume" });
-    const hp_sw = findFirst(elements, mixer, &.{ "Headphone Playback Switch", "Headset Playback Switch" });
+    const hp_vol = findFirst(elements, mixer, &.{ "Headphone Playback Volume", "Headset Playback Volume", "Pre Mixer Jack Out Playback Volume", "Post Mixer Jack Out Playback Volume" });
+    const hp_sw = findFirst(elements, mixer, &.{ "Headphone Playback Switch", "Headset Playback Switch", "Headphone Switch" });
     const line_vol = findFirst(elements, mixer, &.{ "Line Out Playback Volume", "Front Playback Volume" });
     const line_sw = findFirst(elements, mixer, &.{ "Line Out Playback Switch", "Front Playback Switch" });
     const cap_vol = findFirst(elements, mixer, &.{ "Capture Volume", "Mic Capture Volume", "Digital Capture Volume" });
@@ -683,6 +693,7 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
 
     const hp_jack = findFirst(elements, card, &.{ "Headphone Jack", "Front Headphone Jack", "Headphone Mic Jack" });
     const line_jack = findFirst(elements, card, &.{ "Line Out Jack", "Line Out Front Jack", "Rear Line Out Jack" });
+    const headset_mic_jack = findFirst(elements, card, &.{ "Headset Mic Jack", "Mic Jack", "Front Mic Jack", "Rear Mic Jack" });
     // The single capture route covers a built-in mic too, so an external mic jack
     // only decides its availability on cards without one: a headset jack, or any
     // jack beside an "Internal Mic" control, would mark the built-in mic unplugged.
@@ -691,90 +702,184 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
     } else false;
     const mic_jack = if (has_internal_mic) null else findFirst(elements, card, &.{ "Mic Jack", "Front Mic Jack", "Rear Mic Jack" });
 
-    for (pcms) |pcm| {
-        const kind = classifyPcm(pcm.id.slice(), pcm.name.slice());
-        switch (kind) {
-            .analog => {
-                if (pcm.playback and primary_analog_out == null) {
-                    const dev_id = (try addDevice(&topo, a, pcm, "analog-stereo", "Analog Stereo")).id;
-                    primary_analog_out = dev_id;
+    // SOF / SoundWire cards expose speakers and headphones (and internal DMIC
+    // and headset mic) as separate PCMs rather than routes on one HDA PCM.
+    var first_analog_out: ?PcmInfo = null;
+    var speaker_pcm: ?PcmInfo = null;
+    var jack_out_pcm: ?PcmInfo = null;
+    var first_analog_in: ?PcmInfo = null;
+    var dmic_pcm: ?PcmInfo = null;
+    var jack_in_pcm: ?PcmInfo = null;
 
-                    // Output routes: Speaker / Line Out / Headphones.
-                    if (hp_jack != null or line_jack != null) {
-                        // Built-in / HDA style multi-route analog output.
-                        if (speaker_sw != null or speaker_vol != null or dac_sw != null or line_jack == null) {
-                            try addRoute(&topo, a, dev_id, .{
-                                .name = .init("analog-output-speaker"),
-                                .desc = .init("Speakers"),
-                                .priority = 100,
-                                .mixer = .{
-                                    .master_vol = master_vol,
-                                    .master_sw = master_sw,
-                                    .vol = speaker_vol,
-                                    .sw = speaker_sw,
-                                    .extra_sw = dac_sw,
-                                    .mute_others = .{ hp_sw, null, null, null },
-                                },
-                            });
-                        }
-                        if (line_jack) |jack| {
-                            try addRoute(&topo, a, dev_id, .{
-                                .name = .init("analog-output-lineout"),
-                                .desc = .init("Line Out"),
-                                .priority = 90,
-                                .jack_numid = jack.numid,
-                                .available = .no,
-                                .mixer = .{
-                                    .master_vol = master_vol,
-                                    .master_sw = master_sw,
-                                    .vol = line_vol,
-                                    .sw = line_sw,
-                                    .mute_others = .{ hp_sw, null, null, null },
-                                },
-                            });
-                        }
-                        if (hp_jack) |jack| {
-                            try addRoute(&topo, a, dev_id, .{
-                                .name = .init("analog-output-headphones"),
-                                .desc = .init("Headphones"),
-                                .priority = 99,
-                                .jack_numid = jack.numid,
-                                .available = .no,
-                                .mixer = .{
-                                    .master_vol = master_vol,
-                                    .master_sw = master_sw,
-                                    .vol = hp_vol,
-                                    .sw = hp_sw,
-                                    .mute_others = .{ speaker_only_sw, dac_sw, line_sw, null },
-                                },
-                            });
-                        }
-                    } else {
-                        try addRoute(&topo, a, dev_id, .{
-                            .name = .init("analog-output"),
-                            .desc = .init("Analog Output"),
-                            .priority = 100,
-                            .mixer = .{
-                                .master_vol = master_vol,
-                                .master_sw = master_sw,
-                                .vol = speaker_vol orelse hp_vol,
-                                .sw = speaker_sw orelse hp_sw,
-                                .extra_sw = dac_sw,
-                            },
-                        });
-                    }
-                } else if (!pcm.playback and primary_analog_in == null) {
-                    const dev_id = (try addDevice(&topo, a, pcm, "analog-stereo", "Analog Stereo")).id;
-                    primary_analog_in = dev_id;
-                    try addRoute(&topo, a, dev_id, .{
-                        .name = .init("analog-input-mic"),
-                        .desc = .init("Microphone"),
-                        .priority = 87,
-                        .jack_numid = if (mic_jack) |j| j.numid else null,
-                        .mixer = .{ .vol = cap_vol, .sw = cap_sw },
-                    });
-                }
+    for (pcms) |pcm| {
+        if (classifyPcm(pcm.id.slice(), pcm.name.slice()) != .analog) continue;
+        if (pcm.playback) {
+            if (first_analog_out == null) first_analog_out = pcm;
+            if (speaker_pcm == null and pcmMatches(pcm, &.{"speaker"})) speaker_pcm = pcm;
+            if (jack_out_pcm == null and pcmMatches(pcm, &.{ "jack", "headphone", "headset" })) jack_out_pcm = pcm;
+        } else {
+            if (first_analog_in == null) first_analog_in = pcm;
+            if (dmic_pcm == null and pcmMatches(pcm, &.{ "dmic", "internal" })) dmic_pcm = pcm;
+            if (jack_in_pcm == null and pcmMatches(pcm, &.{ "jack", "headset" })) jack_in_pcm = pcm;
+        }
+    }
+
+    if (speaker_pcm != null and jack_out_pcm != null and speaker_pcm.?.device != jack_out_pcm.?.device) {
+        // Dedicated PCMs for speakers and headphones: each becomes its own node
+        // in the active profile so they do not mute each other.
+        const spk_id = (try addDevice(&topo, a, speaker_pcm.?, "analog-speaker", "Speaker")).id;
+        analog_outs[analog_out_count] = spk_id;
+        analog_out_count += 1;
+        try addRoute(&topo, a, spk_id, .{
+            .name = .init("analog-output-speaker"),
+            .desc = .init("Speakers"),
+            .priority = 100,
+            .mixer = .{
+                .master_vol = master_vol,
+                .master_sw = master_sw,
+                .vol = speaker_vol,
+                .sw = speaker_sw,
+                .extra_sw = dac_sw,
             },
+        });
+
+        const hp_id = (try addDevice(&topo, a, jack_out_pcm.?, "analog-headphones", "Headphones")).id;
+        analog_outs[analog_out_count] = hp_id;
+        analog_out_count += 1;
+        try addRoute(&topo, a, hp_id, .{
+            .name = .init("analog-output-headphones"),
+            .desc = .init("Headphones"),
+            .priority = 99,
+            .jack_numid = if (hp_jack) |j| j.numid else null,
+            .available = if (hp_jack != null) .no else .unknown,
+            .mixer = .{
+                .master_vol = master_vol,
+                .master_sw = master_sw,
+                .vol = hp_vol,
+                .sw = hp_sw,
+            },
+        });
+    } else if (first_analog_out) |pcm| {
+        const dev_id = (try addDevice(&topo, a, pcm, "analog-stereo", "Analog Stereo")).id;
+        analog_outs[analog_out_count] = dev_id;
+        analog_out_count += 1;
+
+        // Output routes: Speaker / Line Out / Headphones.
+        if (hp_jack != null or line_jack != null) {
+            // Built-in / HDA style multi-route analog output.
+            if (speaker_sw != null or speaker_vol != null or dac_sw != null or line_jack == null) {
+                try addRoute(&topo, a, dev_id, .{
+                    .name = .init("analog-output-speaker"),
+                    .desc = .init("Speakers"),
+                    .priority = 100,
+                    .mixer = .{
+                        .master_vol = master_vol,
+                        .master_sw = master_sw,
+                        .vol = speaker_vol,
+                        .sw = speaker_sw,
+                        .extra_sw = dac_sw,
+                        .mute_others = .{ hp_sw, null, null, null },
+                    },
+                });
+            }
+            if (line_jack) |jack| {
+                try addRoute(&topo, a, dev_id, .{
+                    .name = .init("analog-output-lineout"),
+                    .desc = .init("Line Out"),
+                    .priority = 90,
+                    .jack_numid = jack.numid,
+                    .available = .no,
+                    .mixer = .{
+                        .master_vol = master_vol,
+                        .master_sw = master_sw,
+                        .vol = line_vol,
+                        .sw = line_sw,
+                        .mute_others = .{ hp_sw, null, null, null },
+                    },
+                });
+            }
+            if (hp_jack) |jack| {
+                try addRoute(&topo, a, dev_id, .{
+                    .name = .init("analog-output-headphones"),
+                    .desc = .init("Headphones"),
+                    .priority = 99,
+                    .jack_numid = jack.numid,
+                    .available = .no,
+                    .mixer = .{
+                        .master_vol = master_vol,
+                        .master_sw = master_sw,
+                        .vol = hp_vol,
+                        .sw = hp_sw,
+                        .mute_others = .{ speaker_only_sw, dac_sw, line_sw, null },
+                    },
+                });
+            }
+        } else {
+            try addRoute(&topo, a, dev_id, .{
+                .name = .init("analog-output"),
+                .desc = .init("Analog Output"),
+                .priority = 100,
+                .mixer = .{
+                    .master_vol = master_vol,
+                    .master_sw = master_sw,
+                    .vol = speaker_vol orelse hp_vol,
+                    .sw = speaker_sw orelse hp_sw,
+                    .extra_sw = dac_sw,
+                },
+            });
+        }
+    }
+
+    if (dmic_pcm != null and jack_in_pcm != null and dmic_pcm.?.device != jack_in_pcm.?.device) {
+        const dmic_vol = findFirst(elements, mixer, &.{ "Dmic0 Capture Volume", "Internal Mic Capture Volume", "Digital Capture Volume", "Capture Volume", "Mic Capture Volume" });
+        const dmic_sw = findFirst(elements, mixer, &.{ "Dmic0 Capture Switch", "Internal Mic Capture Switch", "Capture Switch", "Mic Capture Switch" });
+        const mic_id = (try addDevice(&topo, a, dmic_pcm.?, "analog-mic", "Microphone")).id;
+        analog_ins[analog_in_count] = mic_id;
+        analog_in_count += 1;
+        try addRoute(&topo, a, mic_id, .{
+            .name = .init("analog-input-mic"),
+            .desc = .init("Microphone"),
+            .priority = 87,
+            .mixer = .{ .vol = dmic_vol, .sw = dmic_sw },
+        });
+
+        const hs_sw = findFirst(elements, mixer, &.{ "Headset Mic Capture Switch", "Headset Mic Switch", "Mic Capture Switch", "Capture Switch" });
+        const hs_extra_sw = for (elements) |e| {
+            if (e.iface == mixer and e.kind == abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN and std.mem.endsWith(u8, e.name.slice(), " Capture Switch")) {
+                if ((dmic_sw == null or e.numid != dmic_sw.?.numid) and (hs_sw == null or e.numid != hs_sw.?.numid)) break e;
+            }
+        } else null;
+        const hs_vol = findFirst(elements, mixer, &.{ "Headset Mic Capture Volume", "Mic Capture Volume", "Capture Volume" }) orelse for (elements) |e| {
+            if (e.iface == mixer and e.kind == abi.SNDRV_CTL_ELEM_TYPE_INTEGER and std.mem.endsWith(u8, e.name.slice(), " Capture Volume")) {
+                if (dmic_vol == null or e.numid != dmic_vol.?.numid) break e;
+            }
+        } else null;
+        const hs_id = (try addDevice(&topo, a, jack_in_pcm.?, "analog-headset-mic", "Headset Microphone")).id;
+        analog_ins[analog_in_count] = hs_id;
+        analog_in_count += 1;
+        try addRoute(&topo, a, hs_id, .{
+            .name = .init("analog-input-headset-mic"),
+            .desc = .init("Headset Microphone"),
+            .priority = 88,
+            .jack_numid = if (headset_mic_jack) |j| j.numid else null,
+            .available = if (headset_mic_jack != null) .no else .unknown,
+            .mixer = .{ .vol = hs_vol, .sw = hs_sw, .extra_sw = hs_extra_sw },
+        });
+    } else if (first_analog_in) |pcm| {
+        const dev_id = (try addDevice(&topo, a, pcm, "analog-stereo", "Analog Stereo")).id;
+        analog_ins[analog_in_count] = dev_id;
+        analog_in_count += 1;
+        try addRoute(&topo, a, dev_id, .{
+            .name = .init("analog-input-mic"),
+            .desc = .init("Microphone"),
+            .priority = 87,
+            .jack_numid = if (mic_jack) |j| j.numid else null,
+            .mixer = .{ .vol = cap_vol, .sw = cap_sw },
+        });
+    }
+
+    for (pcms) |pcm| {
+        switch (classifyPcm(pcm.id.slice(), pcm.name.slice())) {
             .hdmi => {
                 if (!pcm.playback or hdmi_count >= hdmi_outs.len) continue;
                 const idx = hdmi_count;
@@ -809,29 +914,40 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                     .priority = 55,
                 });
             },
+            .analog, .ignore => {},
         }
     }
 
-    if (primary_analog_out) |out_id| {
-        if (primary_analog_in) |in_id| try addProfile(&topo, a, "output:analog-stereo+input:analog-stereo", "Analog Stereo Duplex", 6565, &.{ out_id, in_id });
-        try addProfile(&topo, a, "output:analog-stereo", "Analog Stereo Output", 6500, &.{out_id});
+    const outs = analog_outs[0..analog_out_count];
+    const ins = analog_ins[0..analog_in_count];
+    if (outs.len > 0) {
+        if (ins.len > 0) {
+            var duplex: [4]i32 = undefined;
+            @memcpy(duplex[0..outs.len], outs);
+            @memcpy(duplex[outs.len..][0..ins.len], ins);
+            try addProfile(&topo, a, "output:analog-stereo+input:analog-stereo", "Analog Stereo Duplex", 6565, duplex[0 .. outs.len + ins.len]);
+        }
+        try addProfile(&topo, a, "output:analog-stereo", "Analog Stereo Output", 6500, outs);
     }
     for (hdmi_outs[0..hdmi_count], 0..) |out_id, idx| {
         const dev = &topo.devices.items[@intCast(out_id)];
         const base_prio: i32 = 5900 - @as(i32, @intCast(idx)) * 100;
         var nbuf: [96]u8 = undefined;
         var dbuf: [128]u8 = undefined;
-        if (primary_analog_in) |in_id| {
+        if (ins.len > 0) {
+            var combo: [3]i32 = undefined;
+            combo[0] = out_id;
+            @memcpy(combo[1..][0..ins.len], ins);
             const name = std.fmt.bufPrint(&nbuf, "output:{s}+input:analog-stereo", .{dev.profile_name.slice()}) catch "output:hdmi-stereo+input:analog-stereo";
             const desc = std.fmt.bufPrint(&dbuf, "{s} Output + Analog Stereo Input", .{dev.profile_desc.slice()}) catch "Digital Stereo (HDMI) Output + Analog Stereo Input";
-            try addProfile(&topo, a, name, desc, base_prio + 65, &.{ out_id, in_id });
+            try addProfile(&topo, a, name, desc, base_prio + 65, combo[0 .. 1 + ins.len]);
         }
         const name = std.fmt.bufPrint(&nbuf, "output:{s}", .{dev.profile_name.slice()}) catch "output:hdmi-stereo";
         const desc = std.fmt.bufPrint(&dbuf, "{s} Output", .{dev.profile_desc.slice()}) catch "Digital Stereo (HDMI) Output";
         try addProfile(&topo, a, name, desc, base_prio, &.{out_id});
     }
     if (primary_iec958_out) |out_id| try addProfile(&topo, a, "output:iec958-stereo", "Digital Stereo (IEC958) Output", 5500, &.{out_id});
-    if (primary_analog_in) |in_id| try addProfile(&topo, a, "input:analog-stereo", "Analog Stereo Input", 65, &.{in_id});
+    if (ins.len > 0) try addProfile(&topo, a, "input:analog-stereo", "Analog Stereo Input", 65, ins);
 
     return topo;
 }
@@ -1070,4 +1186,78 @@ test "a plain mic jack decides availability only on cards without an internal mi
     var built_in = try buildTopology(a, &pcms, &laptop);
     defer built_in.deinit(a);
     try std.testing.expect(built_in.routes.items[0].jack_numid == null);
+}
+
+test "split SOF SoundWire PCMs become separate speaker, headphone and mic devices" {
+    const a = std.testing.allocator;
+    const pcms = [_]PcmInfo{
+        .{ .device = 0, .playback = true, .id = .init("Jack Out (*)") },
+        .{ .device = 1, .playback = false, .id = .init("Jack In (*)") },
+        .{ .device = 2, .playback = true, .id = .init("Speaker (*)") },
+        .{ .device = 5, .playback = true, .id = .init("HDMI1 (*)") },
+        .{ .device = 10, .playback = false, .id = .init("DMIC Raw (*)") },
+        .{ .device = 31, .playback = true, .id = .init("Deepbuffer Jack Out (*)") },
+    };
+    const mixer = abi.SNDRV_CTL_ELEM_IFACE_MIXER;
+    const card = abi.SNDRV_CTL_ELEM_IFACE_CARD;
+    const boolean = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN;
+    const integer = abi.SNDRV_CTL_ELEM_TYPE_INTEGER;
+    const elems = [_]Element{
+        testElement(2, mixer, boolean, 2, "rt713 FU0F Capture Switch"),
+        testElement(3, mixer, integer, 2, "rt713 FU0F Capture Volume"),
+        testElement(7, mixer, boolean, 1, "Headphone Switch"),
+        testElement(8, mixer, boolean, 1, "Headset Mic Switch"),
+        testElement(9, card, boolean, 1, "Headphone Jack"),
+        testElement(10, card, boolean, 1, "Headset Mic Jack"),
+        testElement(11, mixer, boolean, 1, "Speaker Switch"),
+        testElement(12, card, boolean, 1, "HDMI/DP,pcm=5 Jack"),
+        testElement(34, mixer, integer, 2, "Pre Mixer Jack Out Playback Volume"),
+        testElement(38, mixer, integer, 2, "Pre Mixer Speaker Playback Volume"),
+        testElement(50, mixer, integer, 2, "Dmic0 Capture Volume"),
+        testElement(51, mixer, boolean, 4, "Dmic0 Capture Switch"),
+        testElement(52, mixer, boolean, 2, "rt1318-1 DAC Switch"),
+    };
+
+    var topo = try buildTopology(a, &pcms, &elems);
+    defer topo.deinit(a);
+
+    // Duplex profile is best and activates speaker, headphones, DMIC and headset mic.
+    const best = topo.profiles.items[@intCast(topo.bestProfile())];
+    try std.testing.expectEqualStrings("output:analog-stereo+input:analog-stereo", best.name.slice());
+    try std.testing.expectEqual(@as(usize, 4), best.deviceIds().len);
+
+    // Speaker is on PCM 2 with its own switch, amp DAC switch and mixer volume, and no competing mute_others.
+    const spk_dev = topo.devices.items[@intCast(best.deviceIds()[0])];
+    try std.testing.expectEqual(@as(u32, 2), spk_dev.pcm.device);
+    const spk_route = topo.routes.items[@intCast(topo.bestRouteForDevice(spk_dev.id).?)];
+    try std.testing.expectEqual(@as(u32, 11), spk_route.mixer.sw.?.numid);
+    try std.testing.expectEqual(@as(u32, 52), spk_route.mixer.extra_sw.?.numid);
+    try std.testing.expectEqual(@as(u32, 38), spk_route.mixer.vol.?.numid);
+    try std.testing.expect(topo.deviceAvailability(spk_dev.id) != .no);
+
+    // Headphones is on PCM 0, starts unavailable until Headphone Jack is plugged.
+    const hp_dev = topo.devices.items[@intCast(best.deviceIds()[1])];
+    try std.testing.expectEqual(@as(u32, 0), hp_dev.pcm.device);
+    const hp_route = topo.routes.items[@intCast(topo.bestRouteForDevice(hp_dev.id).?)];
+    try std.testing.expectEqual(@as(?u32, 9), hp_route.jack_numid);
+    try std.testing.expectEqual(@as(u32, 7), hp_route.mixer.sw.?.numid);
+    try std.testing.expectEqual(@as(u32, 34), hp_route.mixer.vol.?.numid);
+    try std.testing.expectEqual(Availability.no, topo.deviceAvailability(hp_dev.id));
+
+    // Built-in DMIC is on PCM 10 and available; headset mic is on PCM 1 and gated by its jack.
+    const mic_dev = topo.devices.items[@intCast(best.deviceIds()[2])];
+    try std.testing.expectEqual(@as(u32, 10), mic_dev.pcm.device);
+    const mic_route = topo.routes.items[@intCast(topo.bestRouteForDevice(mic_dev.id).?)];
+    try std.testing.expectEqual(@as(u32, 50), mic_route.mixer.vol.?.numid);
+    try std.testing.expectEqual(@as(u32, 51), mic_route.mixer.sw.?.numid);
+    try std.testing.expect(topo.deviceAvailability(mic_dev.id) != .no);
+
+    const hs_dev = topo.devices.items[@intCast(best.deviceIds()[3])];
+    try std.testing.expectEqual(@as(u32, 1), hs_dev.pcm.device);
+    const hs_route = topo.routes.items[@intCast(topo.bestRouteForDevice(hs_dev.id).?)];
+    try std.testing.expectEqual(@as(?u32, 10), hs_route.jack_numid);
+    try std.testing.expectEqual(@as(u32, 8), hs_route.mixer.sw.?.numid);
+    try std.testing.expectEqual(@as(u32, 2), hs_route.mixer.extra_sw.?.numid);
+    try std.testing.expectEqual(@as(u32, 3), hs_route.mixer.vol.?.numid);
+    try std.testing.expectEqual(Availability.no, topo.deviceAvailability(hs_dev.id));
 }
