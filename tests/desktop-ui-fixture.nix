@@ -868,7 +868,11 @@ import ./fixture.nix { inherit pkgs; } {
           "left": [], "center": [],
           "right": [{"name": "gnome-codex", "source": "codex"}],
       }))
-      env = dict(os.environ, WB_PANEL_DEMO="1", GSETTINGS_BACKEND="memory",
+      # The panel drops the Codex widget without a codex program; demo mode never runs it.
+      (root / "bin").mkdir()
+      (root / "bin" / "codex").write_text("#!/bin/sh\nexit 0\n")
+      (root / "bin" / "codex").chmod(0o755)
+      env = dict(os.environ, PATH=str(root / "bin") + ":" + os.environ.get("PATH", ""), WB_PANEL_DEMO="1", GSETTINGS_BACKEND="memory",
                  XDG_CACHE_HOME=str(root / "cache"), XDG_CONFIG_HOME=str(root / "config"),
                  XDG_STATE_HOME=str(root / "state"), G_DEBUG="fatal-criticals",
                  DBUS_SYSTEM_BUS_ADDRESS="unix:path=" + str(root / "no-system-bus"))
