@@ -903,7 +903,9 @@ pub const Loop = struct {
             if (when.raw.nanoseconds <= now.nanoseconds) due.append(self.allocator, source) catch {};
         };
         for (due.items) |source| {
-            if (source.removed) continue;
+            // An earlier callback may have disarmed or rescheduled it.
+            const when = source.deadline orelse continue;
+            if (source.removed or when.raw.nanoseconds > now.nanoseconds) continue;
             source.deadline = null;
             source.callback(source.data, IN);
         }
@@ -1390,4 +1392,38 @@ test "a blocked client is written by the loop until it drains" {
     server.loop.iterate(20);
     const elapsed_ms = t0.durationTo(std.Io.Clock.awake.now(io)).toMilliseconds();
     try std.testing.expect(elapsed_ms >= 15);
+}
+
+test "a timer disarmed or removed by an earlier due timer does not fire" {
+    const a = std.testing.allocator;
+    var loop: Loop = .init(a, std.testing.io);
+    defer loop.deinit();
+    const Counts = struct {
+        fired: [3]u32 = @splat(0),
+        sources: [3]*Loop.Source = undefined,
+        fn first(data: ?*anyopaque, _: u32) void {
+            const self: *@This() = @ptrCast(@alignCast(data));
+            self.fired[0] += 1;
+            // Both others are due in the same iteration; one is disarmed, one removed.
+            Loop.arm(self.sources[1], 0);
+            self.sources[2].loop.remove(self.sources[2]);
+        }
+        fn second(data: ?*anyopaque, _: u32) void {
+            const self: *@This() = @ptrCast(@alignCast(data));
+            self.fired[1] += 1;
+        }
+        fn third(data: ?*anyopaque, _: u32) void {
+            const self: *@This() = @ptrCast(@alignCast(data));
+            self.fired[2] += 1;
+        }
+    };
+    var counts: Counts = .{};
+    counts.sources[0] = try loop.timer(&counts, &Counts.first);
+    counts.sources[1] = try loop.timer(&counts, &Counts.second);
+    counts.sources[2] = try loop.timer(&counts, &Counts.third);
+    for (counts.sources) |source| Loop.arm(source, 1);
+    var tries: usize = 0;
+    while (counts.fired[0] == 0 and tries < 100) : (tries += 1) loop.iterate(10);
+    loop.iterate(5);
+    try std.testing.expectEqual([3]u32{ 1, 0, 0 }, counts.fired);
 }
