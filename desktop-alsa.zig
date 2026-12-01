@@ -476,7 +476,7 @@ pub const MixerControls = struct {
 };
 
 pub const DeviceSpec = struct {
-    /// ACP-compatible logical device index (unique per card).
+    /// Assigned by buildTopology: the position in its list.
     id: i32,
     playback: bool,
     pcm_device: u32,
@@ -487,6 +487,8 @@ pub const DeviceSpec = struct {
     hdmi_product: Text(32) = .{},
     eld_numid: ?u32 = null,
     jack_numid: ?u32 = null,
+    /// The index of the route in use, set by the card.
+    active_route: ?i32 = null,
 };
 
 pub const RouteSpec = struct {
@@ -519,6 +521,13 @@ pub const ProfileSpec = struct {
     }
 };
 
+/// The item at `index` of a topology list, whose ids and indexes are list
+/// positions, or null when out of range.
+pub fn at(items: anytype, index: i32) ?@TypeOf(&items[0]) {
+    const position = std.math.cast(usize, index) orelse return null;
+    return if (position < items.len) &items[position] else null;
+}
+
 pub const Topology = struct {
     devices: std.ArrayList(DeviceSpec) = .empty,
     routes: std.ArrayList(RouteSpec) = .empty,
@@ -530,10 +539,6 @@ pub const Topology = struct {
         self.profiles.deinit(a);
     }
 
-    pub fn deviceById(self: *const Topology, id: i32) ?*const DeviceSpec {
-        for (self.devices.items) |*dev| if (dev.id == id) return dev;
-        return null;
-    }
     pub fn profileAvailability(self: *const Topology, profile: *const ProfileSpec) Availability {
         if (profile.n_devices == 0) return .yes;
         var any_yes = false;
@@ -849,7 +854,7 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
         try addProfile(&topo, a, "output:analog-stereo", "Analog Stereo Output", 6500, &.{out_id});
     }
     for (hdmi_outs[0..hdmi_count], 0..) |out_id, idx| {
-        const dev = topo.deviceById(out_id).?;
+        const dev = &topo.devices.items[@intCast(out_id)];
         const base_prio: i32 = 5900 - @as(i32, @intCast(idx)) * 100;
         var nbuf: [96]u8 = undefined;
         var dbuf: [128]u8 = undefined;

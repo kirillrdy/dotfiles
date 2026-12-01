@@ -249,8 +249,6 @@ pub const Card = struct {
     global: ?u32 = null,
     active_profile: i32 = 0,
     nodes: std.ArrayList(CardNode) = .empty,
-    /// The active route index per logical device id.
-    active_routes: std.AutoHashMapUnmanaged(i32, i32) = .empty,
 
     pub fn create(session: *Session, number: u32, initial_props: Props) !*Card {
         const a = session.allocator;
@@ -294,11 +292,7 @@ pub const Card = struct {
             .proxy = 0,
             .active_profile = topo.bestProfile(),
         };
-        for (self.topo.devices.items) |*dev| {
-            if (self.topo.bestRouteForDevice(dev.id)) |route_idx| {
-                self.active_routes.put(a, dev.id, route_idx) catch {};
-            }
-        }
+        for (self.topo.devices.items) |*dev| dev.active_route = self.topo.bestRouteForDevice(dev.id);
         // Export the client-device to PipeWire and announce its info + params.
         const connection = session.connection;
         self.proxy = connection.newId();
@@ -322,7 +316,6 @@ pub const Card = struct {
         session.destroyProxy(self.proxy);
         self.control.close();
         self.topo.deinit(session.allocator);
-        self.active_routes.deinit(session.allocator);
         self.props.deinit();
         session.allocator.destroy(self);
     }
@@ -400,12 +393,12 @@ pub const Card = struct {
         alsa.refreshHardwareState(&self.control, &self.topo);
         // Auto-switch route on jack plug/unplug for each active device.
         var route_switched = false;
-        if (self.profileByIndex(self.active_profile)) |profile| {
+        if (alsa.at(self.topo.profiles.items, self.active_profile)) |profile| {
             for (profile.deviceIds()) |dev_id| {
+                const dev = alsa.at(self.topo.devices.items, dev_id) orelse continue;
                 if (self.topo.bestRouteForDevice(dev_id)) |best| {
-                    const prev = self.active_routes.get(dev_id);
-                    if (prev == null or prev.? != best) {
-                        self.active_routes.put(self.session.allocator, dev_id, best) catch {};
+                    if (dev.active_route != best) {
+                        dev.active_route = best;
                         route_switched = true;
                     }
                 }
@@ -414,16 +407,6 @@ pub const Card = struct {
         if (route_switched) self.restoreActiveRoutes();
         self.emitInfo(spa.SPA_DEVICE_CHANGE_MASK_PARAMS);
         self.session.scheduleRescan();
-    }
-
-    fn profileByIndex(self: *const Card, index: i32) ?*const alsa.ProfileSpec {
-        for (self.topo.profiles.items) |*profile| if (profile.index == index) return profile;
-        return null;
-    }
-
-    fn routeByIndex(self: *Card, index: i32) ?*alsa.RouteSpec {
-        for (self.topo.routes.items) |*route| if (route.index == index) return route;
-        return null;
     }
 
     fn clearNodes(self: *Card) void {
@@ -437,9 +420,9 @@ pub const Card = struct {
     fn rebuildNodes(self: *Card) void {
         self.clearNodes();
         const global = self.global orelse return;
-        const profile = self.profileByIndex(self.active_profile) orelse return;
+        const profile = alsa.at(self.topo.profiles.items, self.active_profile) orelse return;
         for (profile.deviceIds()) |dev_id| {
-            const dev = self.topo.deviceById(dev_id) orelse continue;
+            const dev = alsa.at(self.topo.devices.items, dev_id) orelse continue;
             self.createDeviceNode(dev, global) catch |err| {
                 std.log.warn("{s}: cannot create node: {s}", .{ self.name(), @errorName(err) });
             };
@@ -478,12 +461,11 @@ pub const Card = struct {
     }
 
     fn restoreActiveRoutes(self: *Card) void {
-        const profile = self.profileByIndex(self.active_profile) orelse return;
+        const profile = alsa.at(self.topo.profiles.items, self.active_profile) orelse return;
         var state_changed = false;
         for (profile.deviceIds()) |dev_id| {
-            const route_idx = self.active_routes.get(dev_id) orelse (self.topo.bestRouteForDevice(dev_id) orelse continue);
-            self.active_routes.put(self.session.allocator, dev_id, route_idx) catch {};
-            const route = self.routeByIndex(route_idx) orelse continue;
+            const dev = alsa.at(self.topo.devices.items, dev_id) orelse continue;
+            const route = alsa.at(self.topo.routes.items, dev.active_route orelse continue) orelse continue;
             var key_buf: [512]u8 = undefined;
             const key = self.routeKey(&key_buf, route) orelse continue;
             const saved = savedRouteState(self.session, key, route.playback);
@@ -519,7 +501,7 @@ pub const Card = struct {
         if (id == spa.SPA_PARAM_Profile) {
             const obj = view.object(spa.SPA_TYPE_OBJECT_ParamProfile) catch return;
             const index = (obj.property(spa.SPA_PARAM_PROFILE_index) orelse return).integer() catch return;
-            if (self.profileByIndex(index) == null or index == self.active_profile) return;
+            if (alsa.at(self.topo.profiles.items, index) == null or index == self.active_profile) return;
             self.active_profile = index;
             self.rebuildNodes();
             self.restoreActiveRoutes();
@@ -529,10 +511,11 @@ pub const Card = struct {
             const obj = view.object(spa.SPA_TYPE_OBJECT_ParamRoute) catch return;
             const index = (obj.property(spa.SPA_PARAM_ROUTE_index) orelse return).integer() catch return;
             const device_id = (obj.property(spa.SPA_PARAM_ROUTE_device) orelse return).integer() catch return;
-            const route = self.routeByIndex(index) orelse return;
+            const route = alsa.at(self.topo.routes.items, index) orelse return;
             if (route.device_id != device_id) return;
-            const switched = if (self.active_routes.get(device_id)) |active| active != index else true;
-            self.active_routes.put(self.session.allocator, device_id, index) catch {};
+            const dev = alsa.at(self.topo.devices.items, device_id) orelse return;
+            const switched = dev.active_route != index;
+            dev.active_route = index;
             var key_buf: [512]u8 = undefined;
             const key = self.routeKey(&key_buf, route) orelse return;
             var levels = route.volumes;
@@ -569,7 +552,7 @@ pub const Card = struct {
     fn enumParams(self: *Card, seq: i32, id: u32, start_index: u32, max: u32) void {
         const profiles = self.topo.profiles.items;
         const routes = self.topo.routes.items;
-        const active = self.profileByIndex(self.active_profile);
+        const active = alsa.at(profiles, self.active_profile);
         var emitted: u32 = 0;
         var idx = start_index;
         while (emitted < max) : (idx += 1) {
@@ -581,8 +564,8 @@ pub const Card = struct {
                 spa.SPA_PARAM_Route => route: {
                     const profile = active orelse break;
                     if (idx >= profile.n_devices) break;
-                    const route_idx = self.active_routes.get(profile.devices[idx]) orelse continue;
-                    break :route self.buildRoutePod(&buf, self.routeByIndex(route_idx) orelse continue, id);
+                    const dev = alsa.at(self.topo.devices.items, profile.devices[idx]) orelse continue;
+                    break :route self.buildRoutePod(&buf, alsa.at(routes, dev.active_route orelse continue) orelse continue, id);
                 },
                 else => break,
             } orelse continue;
