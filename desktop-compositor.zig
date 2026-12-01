@@ -6801,7 +6801,6 @@ const Drm = struct {
                 const source = switch (s.source) {
                     .wheel => Source.wheel,
                     .finger => Source.finger,
-                    .continuous => Source.continuous,
                 };
                 seat.scroll(.{ .time = s.time, .axis = s.axis, .value = s.value, .value120 = s.value120, .source = source, .inverted = s.inverted, .stop = s.stop });
                 self.pointer_moved = true;

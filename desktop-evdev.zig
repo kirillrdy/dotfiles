@@ -189,7 +189,7 @@ pub const UeventMonitor = struct {
 
 // ------------------------------------------------------------------ Emitted events
 
-pub const ScrollSource = enum { wheel, finger, continuous };
+pub const ScrollSource = enum { wheel, finger };
 
 pub const Event = union(enum) {
     key: struct { time: u32, code: u32, pressed: bool },
@@ -648,7 +648,6 @@ pub const Device = struct {
 
     fd: linux.fd_t,
     path_buf: [64]u8 = @splat(0),
-    path_len: usize = 0,
     /// The loop source reading the device, and the context it belongs to.
     source: ?*Loop.Source = null,
     context: ?*Context = null,
@@ -712,8 +711,8 @@ pub const Device = struct {
         hwheel_hi: i32 = 0,
     };
 
-    pub fn path(self: *const Device) [:0]const u8 {
-        return self.path_buf[0..self.path_len :0];
+    pub fn path(self: *const Device) []const u8 {
+        return std.mem.sliceTo(&self.path_buf, 0);
     }
 
     /// Queries capabilities of an open evdev file descriptor.
@@ -721,8 +720,6 @@ pub const Device = struct {
         var dev: Device = .{ .fd = fd };
         const n = @min(dev_path.len, dev.path_buf.len - 1);
         @memcpy(dev.path_buf[0..n], dev_path[0..n]);
-        dev.path_buf[n] = 0;
-        dev.path_len = n;
 
         // Request monotonic timestamps so event times match the compositor's clock.
         var clock_id: i32 = @intCast(@backingInt(linux.CLOCK.MONOTONIC));
