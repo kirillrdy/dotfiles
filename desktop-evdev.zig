@@ -675,17 +675,11 @@ pub const Device = struct {
     cur_abs_y: i32 = 0,
     abs_dirty: bool = false,
 
-    // Touchpad state (MT protocol B + single-touch fallback).
+    // Touchpad state (MT protocol B; a single-touch pad keeps its touch in slot 0).
     slots: [max_slots]TouchSlot = @splat(.{}),
     current_slot: usize = 0,
-    st_touch: bool = false,
-    st_palm: PalmTrack = .{},
+    /// Single-touch pads: the BTN_TOOL_* finger count.
     st_fingers: u8 = 0,
-    st_x: i32 = 0,
-    st_y: i32 = 0,
-    st_prev_x: i32 = 0,
-    st_prev_y: i32 = 0,
-    st_have_prev: bool = false,
     prev_active_fingers: u8 = 0,
     scrolling_v: bool = false,
     scrolling_h: bool = false,
@@ -834,10 +828,7 @@ pub const Device = struct {
     fn resetTouch(self: *Device, time: u32, sink: Sink) void {
         for (&self.slots) |*slot| slot.* = .{ .x = slot.x, .y = slot.y, .tool_type = slot.tool_type, .pressure = slot.pressure };
         self.syncSlots();
-        self.st_touch = false;
-        self.st_palm = .{};
         self.st_fingers = 0;
-        self.st_have_prev = false;
         self.prev_active_fingers = 0;
         self.touch_accel.reset();
         self.endScroll(time, sink);
@@ -1029,37 +1020,29 @@ pub const Device = struct {
     }
 
     fn updatePalmState(self: *Device, now_us: i64) void {
-        if (self.is_mt) {
-            for (&self.slots, 0..) |*slot, i| {
-                if (slot.tracking_id < 0 or !slot.have_pos) continue;
-                var other_finger = false;
-                for (self.slots, 0..) |other, j| {
-                    if (j != i and other.tracking_id >= 0 and other.have_pos and other.palm.state == .none) {
-                        other_finger = true;
-                        break;
-                    }
-                }
-                if (self.classifyPalm(&slot.palm, slot.x, slot.y, slot.tool_type, slot.pressure, other_finger, now_us)) {
-                    slot.have_prev = false;
+        for (&self.slots, 0..) |*slot, i| {
+            if (slot.tracking_id < 0 or !slot.have_pos) continue;
+            var other_finger = false;
+            for (self.slots, 0..) |other, j| {
+                if (j != i and other.tracking_id >= 0 and other.have_pos and other.palm.state == .none) {
+                    other_finger = true;
+                    break;
                 }
             }
-        } else if (self.st_touch) {
-            if (self.classifyPalm(&self.st_palm, self.st_x, self.st_y, MT_TOOL_FINGER, 0, false, now_us)) {
-                self.st_have_prev = false;
+            if (self.classifyPalm(&slot.palm, slot.x, slot.y, slot.tool_type, slot.pressure, other_finger, now_us)) {
+                slot.have_prev = false;
             }
         }
     }
 
     fn activeFingerCount(self: *const Device) u8 {
-        if (self.is_mt) {
-            var count: u8 = 0;
-            for (self.slots) |slot| if (slot.tracking_id >= 0 and slot.palm.state == .none) {
-                count += 1;
-            };
-            return count;
-        }
-        if (!self.st_touch or self.st_palm.state != .none) return 0;
-        return if (self.st_fingers > 0) self.st_fingers else 1;
+        var count: u8 = 0;
+        for (self.slots) |slot| if (slot.tracking_id >= 0 and slot.palm.state == .none) {
+            count += 1;
+        };
+        // A single-touch pad reports further fingers only through BTN_TOOL_*.
+        if (self.is_mt or count == 0) return count;
+        return @max(self.st_fingers, 1);
     }
 
     fn resolution(info: AbsInfo) f64 {
@@ -1080,13 +1063,18 @@ pub const Device = struct {
                 const pressed = ev.value == 1;
                 if (self.is_touchpad) {
                     if (ev.code == BTN_TOUCH) {
-                        if (pressed and !self.st_touch) {
-                            self.st_palm = .{ .is_new = true };
-                        } else if (!pressed) {
-                            self.st_palm = .{};
-                            self.st_have_prev = false;
+                        // A single-touch pad's touch lives in slot 0.
+                        if (!self.is_mt) {
+                            const slot = &self.slots[0];
+                            if (pressed and slot.tracking_id < 0) {
+                                slot.palm = .{ .is_new = true };
+                            } else if (!pressed) {
+                                slot.palm = .{};
+                                slot.have_prev = false;
+                            }
+                            slot.tracking_id = if (pressed) 0 else -1;
+                            slot.have_pos = pressed;
                         }
-                        self.st_touch = pressed;
                         return;
                     }
                     const tool_fingers: ?u8 = switch (ev.code) {
@@ -1170,8 +1158,8 @@ pub const Device = struct {
                         }
                     } else {
                         switch (ev.code) {
-                            ABS_X => self.st_x = ev.value,
-                            ABS_Y => self.st_y = ev.value,
+                            ABS_X => self.slots[0].x = ev.value,
+                            ABS_Y => self.slots[0].y = ev.value,
                             else => {},
                         }
                     }
@@ -1257,40 +1245,24 @@ pub const Device = struct {
         if (active != 1 or transition or suppressed) self.touch_accel.restart(now_us);
         if (active != 2 or suppressed) self.endScroll(time, sink);
 
-        if (self.is_mt) {
-            var sum_dx: f64 = 0;
-            var sum_dy: f64 = 0;
-            var moved_fingers: u8 = 0;
-            for (&self.slots) |*slot| {
-                if (slot.tracking_id < 0 or !slot.have_pos or slot.palm.state != .none) continue;
-                if (slot.have_prev and !transition) {
-                    sum_dx += @as(f64, @floatFromInt(slot.x - slot.prev_x)) / res_x;
-                    sum_dy += @as(f64, @floatFromInt(slot.y - slot.prev_y)) / res_y;
-                    moved_fingers += 1;
-                }
-                slot.prev_x = slot.x;
-                slot.prev_y = slot.y;
-                slot.have_prev = true;
+        var sum_dx: f64 = 0;
+        var sum_dy: f64 = 0;
+        var moved_fingers: u8 = 0;
+        for (&self.slots) |*slot| {
+            if (slot.tracking_id < 0 or !slot.have_pos or slot.palm.state != .none) continue;
+            if (slot.have_prev and !transition) {
+                sum_dx += @as(f64, @floatFromInt(slot.x - slot.prev_x)) / res_x;
+                sum_dy += @as(f64, @floatFromInt(slot.y - slot.prev_y)) / res_y;
+                moved_fingers += 1;
             }
-            if (moved_fingers == 0 or suppressed) return;
-            const avg_dx = sum_dx / @as(f64, @floatFromInt(moved_fingers));
-            const avg_dy = sum_dy / @as(f64, @floatFromInt(moved_fingers));
-            self.emitTouchDelta(active, avg_dx, avg_dy, time, now_us, sink);
-        } else {
-            if (!self.st_touch or self.st_palm.state != .none) {
-                self.st_have_prev = false;
-                return;
-            }
-            defer {
-                self.st_prev_x = self.st_x;
-                self.st_prev_y = self.st_y;
-                self.st_have_prev = true;
-            }
-            if (!self.st_have_prev or transition or suppressed) return;
-            const dx_mm = @as(f64, @floatFromInt(self.st_x - self.st_prev_x)) / res_x;
-            const dy_mm = @as(f64, @floatFromInt(self.st_y - self.st_prev_y)) / res_y;
-            self.emitTouchDelta(active, dx_mm, dy_mm, time, now_us, sink);
+            slot.prev_x = slot.x;
+            slot.prev_y = slot.y;
+            slot.have_prev = true;
         }
+        if (moved_fingers == 0 or suppressed) return;
+        const avg_dx = sum_dx / @as(f64, @floatFromInt(moved_fingers));
+        const avg_dy = sum_dy / @as(f64, @floatFromInt(moved_fingers));
+        self.emitTouchDelta(active, avg_dx, avg_dy, time, now_us, sink);
     }
 
     fn emitTouchDelta(self: *Device, active: u8, dx_mm: f64, dy_mm: f64, time: u32, now_us: i64, sink: Sink) void {
