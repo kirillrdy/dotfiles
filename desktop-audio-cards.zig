@@ -475,7 +475,7 @@ pub const Card = struct {
         route.mute = mute;
         route.save = save;
         const soft = alsa.applyMixer(&self.control, route, &route.volumes, mute);
-        self.syncNodeProps(route.device_id, &soft.soft_volumes, soft.soft_mute);
+        self.syncNodeProps(route.device_id, &soft, mute);
     }
 
     fn syncNodeProps(self: *Card, device_id: i32, volumes: []const f32, mute: bool) void {

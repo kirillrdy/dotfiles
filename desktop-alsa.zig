@@ -407,17 +407,18 @@ pub const Control = struct {
         return elements.toOwnedSlice(a);
     }
 
-    pub fn readBool(self: *const Control, numid: u32) !bool {
+    fn readValue(self: *const Control, numid: u32) !ElemValue {
         var val: ElemValue = .{ .id = .{ .numid = numid } };
         try self.ioctl(ioctl_elem_read, @intFromPtr(&val));
-        return val.value.integer[0] != 0;
+        return val;
+    }
+
+    pub fn readBool(self: *const Control, numid: u32) !bool {
+        return (try self.readValue(numid)).value.integer[0] != 0;
     }
 
     pub fn writeBool(self: *const Control, numid: u32, count: u32, on: bool) !void {
-        var val: ElemValue = .{ .id = .{ .numid = numid } };
-        const n = std.math.clamp(count, 1, 128);
-        for (0..n) |i| val.value.integer[i] = if (on) 1 else 0;
-        try self.ioctl(ioctl_elem_write, @intFromPtr(&val));
+        try self.writeInt(numid, count, &.{@intFromBool(on)});
     }
 
     pub fn writeInt(self: *const Control, numid: u32, count: u32, values: []const i64) !void {
@@ -432,8 +433,7 @@ pub const Control = struct {
     }
 
     pub fn readBytes(self: *const Control, numid: u32, out: []u8) !usize {
-        var val: ElemValue = .{ .id = .{ .numid = numid } };
-        try self.ioctl(ioctl_elem_read, @intFromPtr(&val));
+        const val = try self.readValue(numid);
         const n = @min(out.len, val.value.bytes.len);
         @memcpy(out[0..n], val.value.bytes[0..n]);
         return n;
@@ -907,9 +907,10 @@ pub fn stereo(values: []align(1) const f32, fallback: f32) [2]f32 {
 }
 
 /// Applies `volumes` and `mute` to the route's hardware mixer controls (if any)
-/// and returns the software residual volumes and mute flag to send to the
-/// PipeWire adapter node.
-pub fn applyMixer(control: *const Control, route: *const RouteSpec, volumes: []const f32, mute: bool) struct { soft_volumes: [2]f32, soft_mute: bool } {
+/// and returns the software residual volumes to send to the PipeWire adapter
+/// node. The node gets `mute` as well, so even hardware without a mute switch
+/// (like HDMI or snd-dummy) is silent.
+pub fn applyMixer(control: *const Control, route: *const RouteSpec, volumes: []const f32, mute: bool) [2]f32 {
     var soft = stereo(volumes, 1.0);
     // Mute competing output switches (e.g. mute Speakers when Headphones are active).
     for (route.mixer.mute_others) |other| if (other) |sw| {
@@ -947,9 +948,7 @@ pub fn applyMixer(control: *const Control, route: *const RouteSpec, volumes: []c
             soft = stereo(volumes, 1.0);
         }
     }
-    // Always keep soft_mute synchronized when muted so even hardware without a
-    // mute switch (like HDMI or snd-dummy) is silent.
-    return .{ .soft_volumes = soft, .soft_mute = mute };
+    return soft;
 }
 
 // ------------------------------------------------------------------ Tests
