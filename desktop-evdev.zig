@@ -232,12 +232,11 @@ pub const PointerAccel = struct {
     const max_accel: f64 = 2.0;
     const incline: f64 = 1.1;
 
-    // Default libinput linear touchpad profile constants (speed = 0.0, 1000 DPI).
+    // libinput 1.31 touchpad profile constants (filter-touchpad.c, speed = 0.0, 1000 DPI).
     pub const dpi_per_mm: f64 = 1000.0 / 25.4;
     const tp_magic_slowdown: f64 = 0.2968;
-    const tp_threshold_mm_s: f64 = 40.0; // mm/s
-    const tp_max_accel: f64 = 3.0;
-    const tp_incline_mm_s: f64 = 0.011; // per mm/s
+    const tp_baseline: f64 = 0.9;
+    const tp_threshold_mm_s: f64 = 130.0; // mm/s
 
     const Sample = struct {
         dx: f64 = 0,
@@ -263,12 +262,20 @@ pub const PointerAccel = struct {
     }
 
     /// Maps touchpad input velocity (units/ms at 1000 DPI) to a unitless acceleration factor,
-    /// including libinput's TP_MAGIC_SLOWDOWN scaling.
+    /// following libinput's touchpad_accel_profile_linear including TP_MAGIC_SLOWDOWN.
+    /// GNOME's default speed (0.0) gives libinput's speed_factor of exactly 1.0.
     pub fn touchpadProfile(speed_ms: f64) f64 {
         const speed_mm_s = speed_ms * 25.4;
-        const s1 = @min(1.0, 0.3 + speed_mm_s * 0.1);
-        const s2 = 1.0 + (speed_mm_s - tp_threshold_mm_s) * tp_incline_mm_s;
-        return @min(tp_max_accel, if (s2 > 1.0) s2 else s1) * tp_magic_slowdown;
+        const factor = if (speed_mm_s < 7.0)
+            @min(tp_baseline, 0.3 + speed_mm_s * 0.1)
+        else if (speed_mm_s < tp_threshold_mm_s)
+            tp_baseline
+        else blk: {
+            // Curve up to four times the threshold, then a plateau (max 4.8x).
+            const v = @min(speed_mm_s, tp_threshold_mm_s * 4.0);
+            break :blk 0.0025 * (v / tp_threshold_mm_s) * (v - tp_threshold_mm_s) + tp_baseline;
+        };
+        return factor * tp_magic_slowdown;
     }
 
     fn evalProfile(self: *const PointerAccel, speed_ms: f64) f64 {
@@ -1549,34 +1556,39 @@ test "multitouch touchpad emits single-finger motion, two-finger natural scroll 
 
 test "touchpad pointer acceleration matches libinput linear curve" {
     const mm_to_units_ms = 1.0 / 25.4;
-    // Profile checkpoints (with TP_MAGIC_SLOWDOWN = 0.2968):
-    // 0 mm/s -> 0.3x, 7..40 mm/s -> 1.0x plateau, fast flick -> 3.0x cap.
-    try std.testing.expectApproxEqAbs(@as(f64, 0.3 * 0.2968), PointerAccel.touchpadProfile(0.0), 0.001);
-    try std.testing.expectApproxEqAbs(@as(f64, 0.2968), PointerAccel.touchpadProfile(7.0 * mm_to_units_ms), 0.001);
-    try std.testing.expectApproxEqAbs(@as(f64, 0.2968), PointerAccel.touchpadProfile(40.0 * mm_to_units_ms), 0.001);
-    try std.testing.expectApproxEqAbs(@as(f64, 3.0 * 0.2968), PointerAccel.touchpadProfile(300.0 * mm_to_units_ms), 0.001);
+    const slowdown = 0.2968; // TP_MAGIC_SLOWDOWN
+    // Profile checkpoints: 0 mm/s -> 0.3x, 7..130 mm/s -> 0.9x baseline,
+    // curve above 130 mm/s, 4.8x plateau from 520 mm/s.
+    try std.testing.expectApproxEqAbs(@as(f64, 0.3 * slowdown), PointerAccel.touchpadProfile(0.0), 0.001);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.9 * slowdown), PointerAccel.touchpadProfile(7.0 * mm_to_units_ms), 0.001);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.9 * slowdown), PointerAccel.touchpadProfile(129.0 * mm_to_units_ms), 0.001);
+    const at_300 = 0.0025 * (300.0 / 130.0) * (300.0 - 130.0) + 0.9;
+    try std.testing.expectApproxEqAbs(at_300 * slowdown, PointerAccel.touchpadProfile(300.0 * mm_to_units_ms), 0.001);
+    try std.testing.expectApproxEqAbs(@as(f64, 4.8 * slowdown), PointerAccel.touchpadProfile(520.0 * mm_to_units_ms), 0.001);
+    try std.testing.expectApproxEqAbs(@as(f64, 4.8 * slowdown), PointerAccel.touchpadProfile(2000.0 * mm_to_units_ms), 0.001);
 
     var accel: PointerAccel = .{ .kind = .touchpad };
-    // Very slow micro-movement (0.04mm every 20ms = 2 mm/s -> decelerated < 0.6x plateau).
+    // Very slow micro-movement (0.04mm every 20ms = 2 mm/s, below the 0.9x baseline). The
+    // first event has no history and is timed over the 10ms fallback (4 mm/s -> 0.7x), so
+    // Simpson smoothing between 4 and 2 mm/s gives (0.7 + 4 * 0.6 + 0.5) / 6 = 0.6x.
     const slow_u = 0.04 * PointerAccel.dpi_per_mm;
     _ = accel.apply(slow_u, 0, 1_000_000);
     const slow = accel.apply(slow_u, 0, 1_020_000);
-    const plateau_slow = slow_u * 0.2968;
-    try std.testing.expect(slow[0] > 0.3 * plateau_slow and slow[0] < 0.7 * plateau_slow);
+    try std.testing.expectApproxEqAbs(slow_u * 0.6 * slowdown, slow[0], 0.01);
 
-    // Steady plateau speed (0.2mm every 10ms = 20 mm/s -> 1.0x * TP_MAGIC_SLOWDOWN).
+    // Steady baseline speed (0.2mm every 10ms = 20 mm/s -> 0.9x).
     accel.reset();
     const mid_u = 0.2 * PointerAccel.dpi_per_mm;
     _ = accel.apply(mid_u, 0, 2_000_000);
     const mid = accel.apply(mid_u, 0, 2_010_000);
-    try std.testing.expectApproxEqAbs(mid_u * 0.2968, mid[0], 0.05);
+    try std.testing.expectApproxEqAbs(mid_u * 0.9 * slowdown, mid[0], 0.01);
 
-    // Fast flick (3mm every 10ms = 300 mm/s -> 3.0x * TP_MAGIC_SLOWDOWN).
+    // Fast flick (6mm every 10ms = 600 mm/s -> 4.8x plateau).
     accel.reset();
-    const fast_u = 3.0 * PointerAccel.dpi_per_mm;
+    const fast_u = 6.0 * PointerAccel.dpi_per_mm;
     _ = accel.apply(fast_u, 0, 3_000_000);
     const fast = accel.apply(fast_u, 0, 3_010_000);
-    try std.testing.expectApproxEqAbs(fast_u * 3.0 * 0.2968, fast[0], 0.1);
+    try std.testing.expectApproxEqAbs(fast_u * 4.8 * slowdown, fast[0], 0.1);
 }
 
 fn testTouchpad() Device {
