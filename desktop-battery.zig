@@ -368,7 +368,8 @@ pub const Service = struct {
     pub fn refresh(self: *Service) void {
         if (self.stopped) return;
         self.pending = true;
-        self.reads.async(self.io, read, .{self});
+        // Concurrently, so a busy pool never runs the sysfs read on the UI thread.
+        self.reads.concurrent(self.io, read, .{self}) catch self.read();
     }
 
     fn read(self: *Service) void {
@@ -560,11 +561,14 @@ test "destroying a service with reads in flight reports nothing afterwards" {
         }
     };
     var delivered = false;
-    const service = try Service.createWithOptions(std.testing.allocator, std.testing.io, .{ .backend = .{ .root = "/nonexistent/desktop-battery-test" }, .events = false }, &Callback.changed, &delivered);
-    service.refresh();
-    service.refresh();
-    // Stopping waits for the reads, and drops a delivery they queued.
-    service.destroy();
+    // Repeated, so stopping lands in the middle of a read some of the time.
+    for (0..50) |_| {
+        const service = try Service.createWithOptions(std.testing.allocator, std.testing.io, .{ .backend = .{ .root = "/nonexistent/desktop-battery-test" }, .events = false }, &Callback.changed, &delivered);
+        service.refresh();
+        service.refresh();
+        // Stopping waits for the reads, and drops a delivery they queued.
+        service.destroy();
+    }
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 200000;
     while (std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
         while (mainloop.iteration(std.testing.io, false)) {}
