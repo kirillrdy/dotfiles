@@ -700,6 +700,14 @@ pub const Loop = struct {
 
     pub const Callback = *const fn (data: ?*anyopaque, events: u32) void;
 
+    /// What a socket's `send` writes; allocated on its first send.
+    const SendBuffer = struct {
+        data: [send_capacity]u8 = undefined,
+        control: [control_capacity]u8 align(8) = undefined,
+        len: usize = 0,
+        control_len: usize = 0,
+    };
+
     const Ready = struct {
         source: *Source,
         events: u32,
@@ -725,10 +733,7 @@ pub const Loop = struct {
         deadline: ?std.Io.Clock.Timestamp = null,
         /// A `send` in progress, and what it wrote.
         writer: ?std.Io.Future(void) = null,
-        send_data: [send_capacity]u8 = undefined,
-        send_control: [control_capacity]u8 align(8) = undefined,
-        send_len: usize = 0,
-        send_control_len: usize = 0,
+        send_buffer: ?*SendBuffer = null,
         sent: usize = 0,
 
         pub fn bytes(self: *const Source) []const u8 {
@@ -831,11 +836,16 @@ pub const Loop = struct {
     pub fn send(source: *Source, data: []const u8, control: []const u8) Error!usize {
         std.debug.assert(source.writer == null and source.kind == .socket);
         if (control.len > control_capacity) return error.IoFailed;
+        const buffer = source.send_buffer orelse blk: {
+            const buffer = try source.loop.allocator.create(SendBuffer);
+            source.send_buffer = buffer;
+            break :blk buffer;
+        };
         const len = @min(data.len, send_capacity);
-        @memcpy(source.send_data[0..len], data[0..len]);
-        @memcpy(source.send_control[0..control.len], control);
-        source.send_len = len;
-        source.send_control_len = control.len;
+        @memcpy(buffer.data[0..len], data[0..len]);
+        @memcpy(buffer.control[0..control.len], control);
+        buffer.len = len;
+        buffer.control_len = control.len;
         source.writer = source.loop.io.concurrent(writeSocket, .{source}) catch return error.IoFailed;
         return len;
     }
@@ -865,6 +875,7 @@ pub const Loop = struct {
     fn release(self: *Loop, source: *Source) void {
         if (source.accepted >= 0) _ = linux.close(source.accepted);
         self.allocator.free(source.buffer);
+        if (source.send_buffer) |buffer| self.allocator.destroy(buffer);
         self.allocator.destroy(source);
     }
 
@@ -964,11 +975,12 @@ pub const Loop = struct {
 
     fn writeSocket(source: *Source) void {
         const io = source.loop.io;
-        var data = [_][]const u8{source.send_data[0..source.send_len]};
+        const buffer = source.send_buffer.?;
+        var data = [_][]const u8{buffer.data[0..buffer.len]};
         const result = io.operate(.{ .net_write = .{
             .socket_handle = source.fd,
             .data = &data,
-            .control = source.send_control[0..source.send_control_len],
+            .control = buffer.control[0..buffer.control_len],
         } }) catch return;
         source.sent = result.net_write catch 0;
         source.loop.push(.{ .source = source, .events = if (source.sent > 0) OUT else ERR, .resumes = false });
