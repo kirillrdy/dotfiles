@@ -294,15 +294,8 @@ pub const Card = struct {
         };
         for (self.topo.devices.items) |*dev| dev.active_route = self.topo.bestRouteForDevice(dev.id);
         // Export the client-device to PipeWire and announce its info + params.
-        const connection = session.connection;
-        self.proxy = connection.newId();
-        const message = connection.begin();
-        message.string("client-device");
-        message.string("Spa:Pointer:Interface:Device");
-        message.int(spa.SPA_VERSION_DEVICE);
-        self.props.write(message);
-        message.uint(self.proxy);
-        _ = try connection.end(spa.PW_ID_CORE, spa.PW_CORE_METHOD_CREATE_OBJECT);
+        // The session maps the proxy to this card once create returns.
+        self.proxy = try session.createObject("client-device", "Spa:Pointer:Interface:Device", spa.SPA_VERSION_DEVICE, &self.props);
         self.emitInfo(spa.SPA_DEVICE_CHANGE_MASK_FLAGS | spa.SPA_DEVICE_CHANGE_MASK_PROPS | spa.SPA_DEVICE_CHANGE_MASK_PARAMS);
         session.loop.watch(self.control.fd, Loop.IN, &onControlEvent, self) catch {};
         return self;
