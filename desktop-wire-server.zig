@@ -286,6 +286,9 @@ pub const Client = struct {
     /// it holds the first `sending_fds` descriptors of `out_fds`.
     writable_wait: bool = false,
     sending_fds: usize = 0,
+    /// The chunk the loop writes, copied out of `out`, which may grow meanwhile.
+    sending: [4096]u8 = undefined,
+    sending_control: [fdio.cmsgSpace(max_fds)]u8 align(8) = undefined,
     source: ?*Loop.Source = null,
     pid: i32 = 0,
     uid: u32 = 0,
@@ -452,11 +455,13 @@ pub const Client = struct {
             // Keep at least one byte queued when more than max_fds descriptors are pending so remaining FDs can still be carried.
             const byte_len = if (self.out_fds.items.len > max_fds and self.out.items.len > 1) 1 else self.out.items.len;
             var iov = [_]std.posix.iovec_const{.{ .base = self.out.items.ptr, .len = byte_len }};
-            var control: [fdio.cmsgSpace(max_fds)]u8 align(8) = @splat(0);
+            // Built in place, so a chunk handed to the loop keeps its control data.
+            const control = &self.sending_control;
+            @memset(control, 0);
             var header: linux.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = null, .controllen = 0, .flags = 0 };
             if (fd_count > 0) {
-                fdio.writeCmsg(&control, self.out_fds.items[0..fd_count]);
-                header.control = &control;
+                fdio.writeCmsg(control, self.out_fds.items[0..fd_count]);
+                header.control = control;
                 header.controllen = @intCast(fdio.cmsgSpace(fd_count));
             }
             const sent_now = linux.sendmsg(self.fd, &header, linux.MSG.NOSIGNAL | linux.MSG.DONTWAIT);
@@ -465,7 +470,9 @@ pub const Client = struct {
                 .INTR => continue,
                 .AGAIN => {
                     const source = self.source orelse return false;
-                    _ = Loop.send(source, self.out.items[0..byte_len], control[0..header.controllen]) catch {
+                    const len = @min(byte_len, self.sending.len);
+                    @memcpy(self.sending[0..len], self.out.items[0..len]);
+                    Loop.send(source, self.sending[0..len], control[0..header.controllen]) catch {
                         self.fail(error.IoFailed);
                         self.out.clearRetainingCapacity();
                         return true;
@@ -683,19 +690,7 @@ pub const Loop = struct {
     pub const ERR = fdio.ERR;
     pub const HUP = fdio.HUP;
 
-    /// The largest chunk `send` takes, and the control data it can carry.
-    pub const send_capacity = 4096;
-    pub const control_capacity = fdio.cmsgSpace(max_fds);
-
     pub const Callback = *const fn (data: ?*anyopaque, events: u32) void;
-
-    /// What a socket's `send` writes; allocated on its first send.
-    const SendBuffer = struct {
-        data: [send_capacity]u8 = undefined,
-        control: [control_capacity]u8 align(8) = undefined,
-        len: usize = 0,
-        control_len: usize = 0,
-    };
 
     const Ready = struct {
         source: *Source,
@@ -720,9 +715,10 @@ pub const Loop = struct {
         accepted: Fd = -1,
         /// Timer sources: when the callback runs next.
         deadline: ?std.Io.Clock.Timestamp = null,
-        /// A `send` in progress, and what it wrote.
+        /// A `send` in progress, what it writes, and what it wrote.
         writer: ?std.Io.Future(void) = null,
-        send_buffer: ?*SendBuffer = null,
+        send_data: []const u8 = &.{},
+        send_control: []const u8 = &.{},
         sent: usize = 0,
 
         pub fn bytes(self: *const Source) []const u8 {
@@ -819,24 +815,14 @@ pub const Loop = struct {
         source.deadline = if (ms == 0) null else .fromNow(source.loop.io, .{ .raw = .fromMilliseconds(ms), .clock = .awake });
     }
 
-    /// Writes `data` with `control` to socket `source` without waiting, at
-    /// most `send_capacity` bytes; the callback gets OUT with `sent` once
-    /// written, or ERR. Returns how many bytes were taken.
-    pub fn send(source: *Source, data: []const u8, control: []const u8) Error!usize {
+    /// Writes `data` with `control` to socket `source` without waiting; the
+    /// callback gets OUT with `sent` once written, or ERR. Both slices must
+    /// stay valid until then.
+    pub fn send(source: *Source, data: []const u8, control: []const u8) Error!void {
         std.debug.assert(source.writer == null and source.kind == .socket);
-        if (control.len > control_capacity) return error.IoFailed;
-        const buffer = source.send_buffer orelse blk: {
-            const buffer = try source.loop.allocator.create(SendBuffer);
-            source.send_buffer = buffer;
-            break :blk buffer;
-        };
-        const len = @min(data.len, send_capacity);
-        @memcpy(buffer.data[0..len], data[0..len]);
-        @memcpy(buffer.control[0..control.len], control);
-        buffer.len = len;
-        buffer.control_len = control.len;
+        source.send_data = data;
+        source.send_control = control;
         source.writer = source.loop.io.concurrent(writeSocket, .{source}) catch return error.IoFailed;
-        return len;
     }
 
     /// Stops a source; safe from inside any callback, including its own.
@@ -864,7 +850,6 @@ pub const Loop = struct {
     fn release(self: *Loop, source: *Source) void {
         if (source.accepted >= 0) _ = linux.close(source.accepted);
         self.allocator.free(source.buffer);
-        if (source.send_buffer) |buffer| self.allocator.destroy(buffer);
         self.allocator.destroy(source);
     }
 
@@ -960,12 +945,11 @@ pub const Loop = struct {
 
     fn writeSocket(source: *Source) void {
         const io = source.loop.io;
-        const buffer = source.send_buffer.?;
-        var data = [_][]const u8{buffer.data[0..buffer.len]};
+        var data = [_][]const u8{source.send_data};
         const result = io.operate(.{ .net_write = .{
             .socket_handle = source.fd,
             .data = &data,
-            .control = buffer.control[0..buffer.control_len],
+            .control = source.send_control,
         } }) catch return;
         source.sent = result.net_write catch 0;
         source.loop.push(.{ .source = source, .events = if (source.sent > 0) OUT else ERR, .resumes = false });
