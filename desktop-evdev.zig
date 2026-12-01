@@ -376,7 +376,8 @@ pub const KeyboardDwt = struct {
     pub const timeout_long_us: i64 = 500_000;
 
     mod_mask: u8 = 0,
-    typing_keys: [4]u64 = @splat(0),
+    /// Held typing keys, by key code: shouldIgnoreKey leaves only codes below KEY_F1.
+    typing_keys: u64 = 0,
     active_until_us: i64 = 0,
     last_press_us: i64 = 0,
 
@@ -408,12 +409,11 @@ pub const KeyboardDwt = struct {
     /// already running is kept.
     pub fn releaseKeys(self: *KeyboardDwt) void {
         self.mod_mask = 0;
-        self.typing_keys = @splat(0);
+        self.typing_keys = 0;
     }
 
     pub fn keysDown(self: *const KeyboardDwt) bool {
-        for (self.typing_keys) |word| if (word != 0) return true;
-        return false;
+        return self.typing_keys != 0;
     }
 
     pub fn isActive(self: *const KeyboardDwt, now_us: i64) bool {
@@ -431,19 +431,18 @@ pub const KeyboardDwt = struct {
         }
         if (shouldIgnoreKey(code)) return false;
 
-        const word_idx = code >> 6;
-        const bit_mask: u64 = @as(u64, 1) << @intCast(code & 63);
+        const bit_mask = @as(u64, 1) << @intCast(code);
 
         if (pressed) {
             // Non-Shift modifier combos (Ctrl+C, Alt+drag, Super+drag) do not trigger DWT.
             if (self.mod_mask != 0) return false;
             const timeout = if (self.isActive(now_us)) timeout_long_us else timeout_short_us;
-            self.typing_keys[word_idx] |= bit_mask;
+            self.typing_keys |= bit_mask;
             self.active_until_us = now_us + timeout;
             self.last_press_us = now_us;
             return true;
         } else {
-            if ((self.typing_keys[word_idx] & bit_mask) == 0) return false;
+            if ((self.typing_keys & bit_mask) == 0) return false;
             if (now_us >= self.active_until_us) {
                 // Libinput's timer kept re-arming every 500ms while the key was held,
                 // bumping last_press each time; reproduce where that sequence stands now.
@@ -451,7 +450,7 @@ pub const KeyboardDwt = struct {
                 self.last_press_us = self.active_until_us + steps * timeout_long_us;
                 self.active_until_us = self.last_press_us + timeout_long_us;
             }
-            self.typing_keys[word_idx] &= ~bit_mask;
+            self.typing_keys &= ~bit_mask;
             return true;
         }
     }
@@ -690,7 +689,7 @@ pub const Device = struct {
         const codes = [_]u16{ ABS_MT_TRACKING_ID, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TOOL_TYPE, ABS_MT_PRESSURE };
         for (codes) |code| {
             var request: extern struct { code: u32, values: [max_slots]i32 } = .{ .code = code, .values = @splat(0) };
-            const rc = linux.ioctl(self.fd, ioc(2, 'E', 0x0a, @sizeOf(@TypeOf(request))), @intFromPtr(&request));
+            const rc = linux.ioctl(self.fd, linux.IOCTL.IOR('E', 0x0a, @TypeOf(request)), @intFromPtr(&request)); // EVIOCGMTSLOTS
             if (linux.errno(rc) != .SUCCESS) continue;
             for (self.slots[0..num_slots], request.values[0..num_slots]) |*slot, value| switch (code) {
                 ABS_MT_TRACKING_ID => {
@@ -1277,7 +1276,7 @@ pub const Context = struct {
         const dev: *Device = @ptrCast(@alignCast(data));
         const self = dev.context.?;
         if (events & Loop.IN == 0) {
-            for (self.devices.items, 0..) |candidate, index| if (candidate == dev) return self.removeDeviceAt(index);
+            if (std.mem.indexOfScalar(*Device, self.devices.items, dev)) |index| self.removeDeviceAt(index);
             return;
         }
         const bytes = dev.source.?.bytes();
