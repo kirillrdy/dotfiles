@@ -492,10 +492,10 @@ pub const DeviceSpec = struct {
 };
 
 pub const RouteSpec = struct {
-    /// Assigned by buildTopology: the position in its list.
+    /// Assigned by buildTopology: the position in its list, and the device
+    /// whose PCM carries the route.
     index: i32 = 0,
-    device_id: i32,
-    playback: bool,
+    device_id: i32 = 0,
     name: Text(64) = .{},
     desc: Text(96) = .{},
     priority: i32,
@@ -539,6 +539,10 @@ pub const Topology = struct {
         self.profiles.deinit(a);
     }
 
+    /// Whether `route` is an output: the direction of its device's PCM.
+    pub fn isPlayback(self: *const Topology, route: *const RouteSpec) bool {
+        return self.devices.items[@intCast(route.device_id)].playback;
+    }
     pub fn profileAvailability(self: *const Topology, profile: *const ProfileSpec) Availability {
         if (profile.n_devices == 0) return .yes;
         var any_yes = false;
@@ -659,10 +663,11 @@ fn addDevice(topo: *Topology, a: std.mem.Allocator, pcm: PcmInfo, profile_name: 
     return &topo.devices.items[topo.devices.items.len - 1];
 }
 
-/// Appends a route; its index is its position in the list.
-fn addRoute(topo: *Topology, a: std.mem.Allocator, route: RouteSpec) !void {
+/// Appends a route on `device_id`; its index is its position in the list.
+fn addRoute(topo: *Topology, a: std.mem.Allocator, device_id: i32, route: RouteSpec) !void {
     var r = route;
     r.index = @intCast(topo.routes.items.len);
+    r.device_id = device_id;
     try topo.routes.append(a, r);
 }
 
@@ -728,9 +733,7 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                     if (hp_jack != null or line_jack != null) {
                         // Built-in / HDA style multi-route analog output.
                         if (speaker_sw != null or speaker_vol != null or dac_sw != null or line_jack == null) {
-                            try addRoute(&topo, a, .{
-                                .device_id = dev_id,
-                                .playback = true,
+                            try addRoute(&topo, a, dev_id, .{
                                 .name = .init("analog-output-speaker"),
                                 .desc = .init("Speakers"),
                                 .priority = 100,
@@ -745,9 +748,7 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                             });
                         }
                         if (line_jack) |jack| {
-                            try addRoute(&topo, a, .{
-                                .device_id = dev_id,
-                                .playback = true,
+                            try addRoute(&topo, a, dev_id, .{
                                 .name = .init("analog-output-lineout"),
                                 .desc = .init("Line Out"),
                                 .priority = 90,
@@ -763,9 +764,7 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                             });
                         }
                         if (hp_jack) |jack| {
-                            try addRoute(&topo, a, .{
-                                .device_id = dev_id,
-                                .playback = true,
+                            try addRoute(&topo, a, dev_id, .{
                                 .name = .init("analog-output-headphones"),
                                 .desc = .init("Headphones"),
                                 .priority = 99,
@@ -781,9 +780,7 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                             });
                         }
                     } else {
-                        try addRoute(&topo, a, .{
-                            .device_id = dev_id,
-                            .playback = true,
+                        try addRoute(&topo, a, dev_id, .{
                             .name = .init("analog-output"),
                             .desc = .init("Analog Output"),
                             .priority = 100,
@@ -799,9 +796,7 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                 } else if (!pcm.playback and primary_analog_in == null) {
                     const dev_id = (try addDevice(&topo, a, pcm, "analog-stereo", "Analog Stereo")).id;
                     primary_analog_in = dev_id;
-                    try addRoute(&topo, a, .{
-                        .device_id = dev_id,
-                        .playback = false,
+                    try addRoute(&topo, a, dev_id, .{
                         .name = .init("analog-input-mic"),
                         .desc = .init("Microphone"),
                         .priority = 87,
@@ -824,9 +819,7 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                 hdmi_count += 1;
 
                 var rname_buf: [64]u8 = undefined;
-                try addRoute(&topo, a, .{
-                    .device_id = dev.id,
-                    .playback = true,
+                try addRoute(&topo, a, dev.id, .{
                     .name = .init(std.fmt.bufPrint(&rname_buf, "hdmi-output-{d}", .{idx}) catch "hdmi-output-0"),
                     .desc = .init("HDMI / DisplayPort"),
                     .priority = 59 - @as(i32, @intCast(idx)),
@@ -838,9 +831,7 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                 if (!pcm.playback or primary_iec958_out != null) continue;
                 const dev_id = (try addDevice(&topo, a, pcm, "iec958-stereo", "Digital Stereo (IEC958)")).id;
                 primary_iec958_out = dev_id;
-                try addRoute(&topo, a, .{
-                    .device_id = dev_id,
-                    .playback = true,
+                try addRoute(&topo, a, dev_id, .{
                     .name = .init("iec958-stereo-output"),
                     .desc = .init("Digital Output (S/PDIF)"),
                     .priority = 55,

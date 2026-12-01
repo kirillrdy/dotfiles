@@ -326,7 +326,7 @@ pub const Card = struct {
 
     /// The key a route's levels are saved under.
     fn routeKey(self: *const Card, buffer: []u8, route: *const alsa.RouteSpec) ?[]const u8 {
-        return std.fmt.bufPrint(buffer, "{s}:{s}:{s}", .{ self.name(), if (route.playback) "output" else "input", route.name.slice() }) catch null;
+        return std.fmt.bufPrint(buffer, "{s}:{s}:{s}", .{ self.name(), if (self.topo.isPlayback(route)) "output" else "input", route.name.slice() }) catch null;
     }
 
     /// Whether the node on logical device index `device` has something plugged
@@ -468,7 +468,7 @@ pub const Card = struct {
             const route = alsa.at(self.topo.routes.items, dev.active_route orelse continue) orelse continue;
             var key_buf: [512]u8 = undefined;
             const key = self.routeKey(&key_buf, route) orelse continue;
-            const saved = savedRouteState(self.session, key, route.playback);
+            const saved = savedRouteState(self.session, key, self.topo.isPlayback(route));
             self.applyRouteState(route, &saved.volumes, saved.mute, false);
             if (!saved.saved) {
                 state_changed = (self.session.state.setRoute(key, saved.mute, &saved.volumes) catch false) or state_changed;
@@ -523,7 +523,7 @@ pub const Card = struct {
             if (switched) {
                 // A route that was not active has never been applied, so its
                 // levels are only placeholders: start from its saved state.
-                const saved = savedRouteState(self.session, key, route.playback);
+                const saved = savedRouteState(self.session, key, self.topo.isPlayback(route));
                 levels = saved.volumes;
                 mute = saved.mute;
             }
@@ -587,7 +587,7 @@ pub const Card = struct {
     fn buildRoutePod(self: *const Card, buf: []align(8) u8, route: *const alsa.RouteSpec, param_id: u32) ?Pod.View {
         var b = Pod.Builder.init(buf, spa.SPA_TYPE_OBJECT_ParamRoute, param_id) catch return null;
         b.integer(spa.SPA_PARAM_ROUTE_index, route.index) catch return null;
-        b.identifier(spa.SPA_PARAM_ROUTE_direction, if (route.playback) spa.SPA_DIRECTION_OUTPUT else spa.SPA_DIRECTION_INPUT) catch return null;
+        b.identifier(spa.SPA_PARAM_ROUTE_direction, if (self.topo.isPlayback(route)) spa.SPA_DIRECTION_OUTPUT else spa.SPA_DIRECTION_INPUT) catch return null;
         b.integer(spa.SPA_PARAM_ROUTE_device, route.device_id) catch return null;
         b.string(spa.SPA_PARAM_ROUTE_name, route.name.slice()) catch return null;
         b.string(spa.SPA_PARAM_ROUTE_description, route.desc.slice()) catch return null;
