@@ -249,7 +249,6 @@ fn replaceColons(buffer: []u8, text: []const u8) []const u8 {
 /// 40% on the desktop's cubic scale for outputs, full for inputs.
 const default_output_volume: f32 = 0.064;
 const default_input_volume: f32 = 1.0;
-const pollnval: u32 = 0x20;
 
 const RouteState = struct { volumes: [2]f32, mute: bool, saved: bool };
 
@@ -288,21 +287,20 @@ pub const Card = struct {
         errdefer control.close();
         const card_info = try control.cardInfo();
         const card_id = std.mem.sliceTo(&card_info.id, 0);
-        const card_driver = std.mem.sliceTo(&card_info.driver, 0);
-        const card_name = std.mem.sliceTo(&card_info.name, 0);
-        const card_long = std.mem.sliceTo(&card_info.longname, 0);
-        const card_mixer = std.mem.sliceTo(&card_info.mixername, 0);
-        const card_comp = std.mem.sliceTo(&card_info.components, 0);
         try props.print("alsa.card", "{d}", .{number});
         if (card_id.len > 0) {
             try props.set("alsa.id", card_id);
             try props.print("object.path", "alsa:native:{s}", .{card_id});
         }
-        if (card_driver.len > 0) try props.set("alsa.driver_name", card_driver);
-        if (card_name.len > 0) try props.set("alsa.card_name", card_name);
-        if (card_long.len > 0) try props.set("alsa.long_card_name", card_long);
-        if (card_mixer.len > 0) try props.set("alsa.mixer_name", card_mixer);
-        if (card_comp.len > 0) try props.set("alsa.components", card_comp);
+        const fields = .{
+            .{ "alsa.driver_name", &card_info.driver },   .{ "alsa.card_name", &card_info.name },
+            .{ "alsa.long_card_name", &card_info.longname }, .{ "alsa.mixer_name", &card_info.mixername },
+            .{ "alsa.components", &card_info.components },
+        };
+        inline for (fields) |field| {
+            const value = std.mem.sliceTo(field[1], 0);
+            if (value.len > 0) try props.set(field[0], value);
+        }
 
         const pcms = try control.enumPcms(a);
         defer a.free(pcms);
@@ -361,6 +359,11 @@ pub const Card = struct {
         return self.props.get("device.name") orelse "";
     }
 
+    /// The key a route's levels are saved under.
+    fn routeKey(self: *const Card, buffer: []u8, route: *const alsa.RouteSpec) ?[]const u8 {
+        return std.fmt.bufPrint(buffer, "{s}:{s}:{s}", .{ self.name(), if (route.playback) "output" else "input", route.name.slice() }) catch null;
+    }
+
     /// Whether the node on logical device index `device` has something plugged
     /// in, or cannot tell, like built-in speakers and microphones.
     pub fn available(self: *const Card, device: i32) bool {
@@ -408,7 +411,7 @@ pub const Card = struct {
         const self: *Card = @ptrCast(@alignCast(data.?));
         // A disconnected card's control polls ERR forever and never reads;
         // stop watching it and leave the card to the /dev/snd rescan.
-        if (events & (Loop.ERR | Loop.HUP | pollnval) != 0) {
+        if (events & (Loop.ERR | Loop.HUP | std.os.linux.POLL.NVAL) != 0) {
             self.session.loop.unwatch(self.control.fd);
             return;
         }
@@ -503,7 +506,7 @@ pub const Card = struct {
             self.active_routes.put(self.session.allocator, dev_id, route_idx) catch {};
             const route = self.routeByIndex(route_idx) orelse continue;
             var key_buf: [512]u8 = undefined;
-            const key = std.fmt.bufPrint(&key_buf, "{s}:{s}:{s}", .{ self.name(), if (route.playback) "output" else "input", route.name.slice() }) catch continue;
+            const key = self.routeKey(&key_buf, route) orelse continue;
             const saved = savedRouteState(self.session, key, route.playback);
             self.applyRouteState(route, &saved.volumes, saved.mute, false);
             if (!saved.saved) {
@@ -552,7 +555,7 @@ pub const Card = struct {
             const switched = if (self.active_routes.get(device_id)) |active| active != index else true;
             self.active_routes.put(self.session.allocator, device_id, index) catch {};
             var key_buf: [512]u8 = undefined;
-            const key = std.fmt.bufPrint(&key_buf, "{s}:{s}:{s}", .{ self.name(), if (route.playback) "output" else "input", route.name.slice() }) catch return;
+            const key = self.routeKey(&key_buf, route) orelse return;
             var levels = route.volumes;
             var mute = route.mute;
             if (switched) {
