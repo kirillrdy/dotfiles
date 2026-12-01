@@ -12,6 +12,7 @@ const mainloop = @import("desktop-loop.zig");
 const paths = @import("desktop-paths.zig");
 const appinfo = @import("desktop-appinfo.zig");
 const trash = @import("desktop-trash.zig");
+const Watcher = @import("desktop-watch.zig").Watcher;
 const fileIcon = @import("desktop-portal-file-chooser.zig").Dialog.fileIcon;
 const Rect = form.Rect;
 
@@ -23,6 +24,8 @@ const cell_height = 124;
 const icon_size = 64;
 // Cells past the viewport own no form controls; scrolling re-creates them.
 const window_cells = 1024;
+/// Bursts of changes, such as a download being written, relist once.
+const refresh_delay_ms = 200;
 
 const Browser = struct {
     allocator: std.mem.Allocator,
@@ -58,6 +61,11 @@ const Browser = struct {
     icons: prefs.Icons = .{},
     icon_scale: u32 = 0,
     done: bool = false,
+    /// Watches the shown folder; replaced on each navigation.
+    watcher: ?*Watcher = null,
+    refresh_timer: u32 = 0,
+    /// The pending scan relists the same folder, keeping the view in place.
+    refreshing: bool = false,
 
     fn navigate(self: *Browser, path: []const u8) !void {
         const folder = try self.allocator.dupeSentinel(u8, path, 0);
@@ -65,10 +73,36 @@ const Browser = struct {
         const scan = try files.Scan.start(self.allocator, self.io, folder, self, &scanned);
         if (self.pending) |previous| previous.cancel();
         self.pending = scan;
+        self.refreshing = false;
+        if (self.watcher) |old| old.destroy();
+        self.watcher = Watcher.create(self.allocator, self.io, &folderChanged, self) catch null;
+        if (self.watcher) |watcher| watcher.watch(folder) catch {};
         self.allocator.free(self.folder);
         self.folder = folder;
         self.status = "Loading…";
         self.ui.redraw();
+    }
+
+    fn folderChanged(ptr: ?*anyopaque) void {
+        const self: *Browser = @ptrCast(@alignCast(ptr));
+        if (self.refresh_timer == 0) self.refresh_timer = mainloop.timeout(self.io, refresh_delay_ms, self, refreshNow);
+    }
+
+    fn refreshNow(self: *Browser) bool {
+        self.refresh_timer = 0;
+        self.refresh();
+        return false;
+    }
+
+    /// Relists the folder in place, keeping the cursor on its entry.
+    fn refresh(self: *Browser) void {
+        const scan = files.Scan.start(self.allocator, self.io, self.folder, self, &scanned) catch return self.fail();
+        if (self.pending) |previous| previous.cancel();
+        self.pending = scan;
+        self.refreshing = true;
+        if (self.reselect == null) if (self.listing) |listing| if (self.cursor < self.shown.items.len) {
+            self.reselect = self.allocator.dupe(u8, listing.entries.items[self.shown.items[self.cursor]].name) catch null;
+        };
     }
 
     fn scanned(ptr: ?*anyopaque, scan: *files.Scan, failure: ?anyerror) void {
@@ -85,8 +119,11 @@ const Browser = struct {
             return;
         }
         self.listing = scan;
-        self.top = 0;
-        self.cursor = 0;
+        if (!self.refreshing) {
+            self.top = 0;
+            self.cursor = 0;
+        }
+        self.refreshing = false;
         self.rebuild() catch self.fail();
         if (self.reselect) |name| {
             for (self.shown.items, 0..) |index, ordinal| if (std.mem.eql(u8, scan.entries.items[index].name, name)) {
@@ -175,7 +212,7 @@ const Browser = struct {
         if (self.reselect) |old| self.allocator.free(old);
         self.reselect = null;
         if (neighbour) |n| self.reselect = self.allocator.dupe(u8, listing.entries.items[self.shown.items[n]].name) catch null;
-        self.navigate(self.folder) catch self.fail();
+        self.refresh();
     }
 
     fn closeMenu(self: *Browser) void {
@@ -442,6 +479,8 @@ pub fn runArgs(init: std.process.Init, args: []const []const u8) !u8 {
     self.* = .{ .allocator = allocator, .io = init.io, .ui = ui, .up = 0, .close = 0, .rows_start = 0, .folder = try allocator.dupeSentinel(u8, "", 0) };
     defer {
         self.closeMenu();
+        if (self.watcher) |watcher| watcher.destroy();
+        if (self.refresh_timer != 0) _ = mainloop.remove(init.io, self.refresh_timer);
         if (self.listing) |listing| listing.destroy();
         if (self.pending) |pending| pending.cancel();
         if (self.reselect) |name| allocator.free(name);
