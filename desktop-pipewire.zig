@@ -12,6 +12,8 @@ const endian = @import("builtin").cpu.arch.endian();
 pub const Error = error{ ConnectionFailed, ConnectionClosed, IoFailed, Protocol, OutOfMemory };
 
 const max_message = 1024 * 1024;
+/// Control data for one read: SCM_RIGHTS with up to 28 descriptors.
+pub const control_capacity = 16 + 28 * 4;
 
 pub const Message = struct { id: u32, opcode: u8, body: Reader, fds: []c_int };
 
@@ -161,13 +163,10 @@ pub const Connection = struct {
     /// After the server closes the socket, messages already received are still
     /// returned by `next`; the following read reports the closed connection.
     pub fn read(self: *Connection) Error!void {
-        if (self.closed) return error.ConnectionClosed;
         while (true) {
-            if (self.in.items.len > 4 * max_message) return error.Protocol;
-            try self.in.ensureUnusedCapacity(self.allocator, 64 * 1024);
-            const spare = self.in.unusedCapacitySlice();
+            const spare = try self.readBuffer();
             var iov = [_]std.posix.iovec{.{ .base = spare.ptr, .len = spare.len }};
-            var control: [16 + 28 * 4]u8 align(8) = undefined;
+            var control: [control_capacity]u8 align(8) = undefined;
             var header: linux.msghdr = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &control, .controllen = control.len, .flags = 0 };
             const received = linux.recvmsg(self.fd, &header, linux.MSG.DONTWAIT | linux.MSG.CMSG_CLOEXEC);
             switch (linux.errno(received)) {
@@ -176,15 +175,8 @@ pub const Connection = struct {
                 .AGAIN => return,
                 else => return error.IoFailed,
             }
-            try self.queueFds(control[0..header.controllen]);
-            // Lost descriptors would shift every later message's descriptors.
-            if (header.flags & 0x8 != 0) return error.Protocol; // MSG_CTRUNC
-            if (received == 0) {
-                self.closed = true;
-                if (self.in.items.len > self.consumed) return;
-                return error.ConnectionClosed;
-            }
-            self.in.items.len += @intCast(received);
+            try self.accept(@intCast(received), control[0..header.controllen], header.flags & linux.MSG.CTRUNC != 0);
+            if (self.closed) return;
         }
     }
 

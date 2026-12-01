@@ -291,7 +291,7 @@ pub const Node = struct {
             // here rather than waiting for readiness. (A peeking net_receive
             // in a batch trips a std.Io.Threaded bug when it completes at once.)
             var socket_data = [_][]u8{try self.connection.readBuffer()};
-            var control: [16 + 28 * 4]u8 align(8) = undefined;
+            var control: [wire.control_capacity]u8 align(8) = undefined;
             var storage: [3]std.Io.Operation.Storage = undefined;
             var batch: std.Io.Batch = .init(&storage);
             batch.addAt(@intFromEnum(Wait.wake), .{ .file_read_streaming = .{ .file = blockingFile(self.wake[0]), .data = &wake_data } });
