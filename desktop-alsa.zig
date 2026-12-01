@@ -472,27 +472,14 @@ pub const Control = struct {
 pub const PcmKind = enum { analog, hdmi, iec958 };
 
 pub fn classifyPcm(id: []const u8, name: []const u8) PcmKind {
-    if (containsIgnoreCase(id, "hdmi") or containsIgnoreCase(name, "hdmi") or
-        containsIgnoreCase(id, "displayport") or containsIgnoreCase(name, "displayport"))
-    {
-        return .hdmi;
-    }
-    if (containsIgnoreCase(id, "digital") or containsIgnoreCase(name, "digital") or
-        containsIgnoreCase(id, "iec958") or containsIgnoreCase(name, "iec958") or
-        containsIgnoreCase(id, "spdif") or containsIgnoreCase(name, "spdif"))
-    {
-        return .iec958;
-    }
+    const kinds = [_]struct { PcmKind, []const []const u8 }{
+        .{ .hdmi, &.{ "hdmi", "displayport" } },
+        .{ .iec958, &.{ "digital", "iec958", "spdif" } },
+    };
+    for (kinds) |entry| for (entry[1]) |word| {
+        if (std.ascii.findIgnoreCase(id, word) != null or std.ascii.findIgnoreCase(name, word) != null) return entry[0];
+    };
     return .analog;
-}
-
-fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
-    if (needle.len == 0 or needle.len > haystack.len) return false;
-    var i: usize = 0;
-    while (i + needle.len <= haystack.len) : (i += 1) {
-        if (std.ascii.eqlIgnoreCase(haystack[i .. i + needle.len], needle)) return true;
-    }
-    return false;
 }
 
 pub const Availability = enum(u32) {
