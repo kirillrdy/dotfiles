@@ -64,6 +64,17 @@ pub fn waitReadable(io_: std.Io, fd: i32, timeout: std.Io.Timeout) error{ Cancel
     return try peekSocket(io_, fd, timeout) != null;
 }
 
+/// Sets or clears O_NONBLOCK on `fd`. `std.Io` reads and writes wait by
+/// blocking, so descriptors they use must be blocking.
+pub fn setNonblocking(fd: i32, nonblocking: bool) error{IoFailed}!void {
+    const linux = std.os.linux;
+    const flags = linux.fcntl(fd, linux.F.GETFL, 0);
+    if (linux.errno(flags) != .SUCCESS) return error.IoFailed;
+    const bit: usize = @as(u32, @bitCast(linux.O{ .NONBLOCK = true }));
+    const wanted = if (nonblocking) flags | bit else flags & ~bit;
+    if (wanted != flags and linux.errno(linux.fcntl(fd, linux.F.SETFL, wanted)) != .SUCCESS) return error.IoFailed;
+}
+
 /// Converts a poll(2)-style millisecond timeout, negative meaning forever.
 pub fn timeoutMs(ms: i64) std.Io.Timeout {
     if (ms < 0) return .none;

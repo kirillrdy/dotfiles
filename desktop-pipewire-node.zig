@@ -11,6 +11,7 @@
 //! threads only read its published state and ask it to start a cycle.
 const std = @import("std");
 const linux = std.os.linux;
+const env = @import("desktop-env");
 const spa = @import("desktop-spa.zig");
 const wire = @import("desktop-pipewire.zig");
 const Pod = @import("desktop-audio-pod.zig");
@@ -155,8 +156,7 @@ pub const Node = struct {
         errdefer for (self.wake) |fd| {
             _ = linux.close(fd);
         };
-        const write_flags = linux.fcntl(self.wake[1], linux.F.GETFL, 0);
-        _ = linux.fcntl(self.wake[1], linux.F.SETFL, write_flags | @as(usize, @as(u32, @bitCast(linux.O{ .NONBLOCK = true }))));
+        env.setNonblocking(self.wake[1], true) catch {};
         self.connection = wire.Connection.connect(a, io, &.{ .{ "application.name", "desktop-zig" }, .{ "client.api", "native" } }) catch return error.PipeWireUnavailable;
         errdefer self.connection.destroy();
         self.proxy = self.connection.newId();
@@ -394,8 +394,7 @@ pub const Node = struct {
                 // The server's eventfd is nonblocking; only this node reads it, and an
                 // `std.Io` read must block until the cycle signal (io_uring returns
                 // EAGAIN for nonblocking files instead of waiting).
-                const read_flags = linux.fcntl(readfd, linux.F.GETFL, 0);
-                _ = linux.fcntl(readfd, linux.F.SETFL, read_flags & ~@as(usize, @as(u32, @bitCast(linux.O{ .NONBLOCK = true }))));
+                env.setNonblocking(readfd, false) catch {};
                 self.readfd = readfd;
                 self.writefd = writefd;
                 const map = try self.mapMemory(try body.uint(), try body.uint(), try body.uint(), @sizeOf(Activation), 8);

@@ -774,7 +774,7 @@ pub const Loop = struct {
     }
 
     fn start(self: *Loop, source: *Source, comptime task: fn (*Source) void) Error!void {
-        setBlocking(source.fd);
+        env.setNonblocking(source.fd, false) catch {};
         source.task = self.io.concurrent(task, .{source}) catch {
             self.remove(source);
             return error.IoFailed;
@@ -970,13 +970,6 @@ pub const Loop = struct {
         } }) catch return;
         source.sent = result.net_write catch 0;
         source.loop.push(.{ .source = source, .events = if (source.sent > 0) OUT else ERR, .resumes = false });
-    }
-
-    fn setBlocking(fd: Fd) void {
-        const flags = linux.fcntl(fd, linux.F.GETFL, 0);
-        if (linux.errno(flags) != .SUCCESS) return;
-        const nonblock: usize = @as(u32, @bitCast(linux.O{ .NONBLOCK = true }));
-        if (flags & nonblock != 0) _ = linux.fcntl(fd, linux.F.SETFL, flags & ~nonblock);
     }
 };
 

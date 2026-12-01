@@ -193,8 +193,7 @@ pub fn signal(io: std.Io, signum: u6, context: anytype, comptime callback: anyty
     if (start_reader) {
         var pipe: [2]linux.fd_t = undefined;
         if (linux.errno(linux.pipe2(&pipe, .{ .CLOEXEC = true })) == .SUCCESS) {
-            const flags = linux.fcntl(pipe[1], linux.F.GETFL, 0);
-            _ = linux.fcntl(pipe[1], linux.F.SETFL, flags | @as(usize, @as(u32, @bitCast(linux.O{ .NONBLOCK = true }))));
+            env.setNonblocking(pipe[1], true) catch {};
             signal_pipe = pipe;
             signal_write_fd.store(pipe[1], .release);
             signal_io = io;
