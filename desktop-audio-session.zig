@@ -36,6 +36,9 @@ pub const Loop = struct {
     timers: std.ArrayList(Timer) = .empty,
     next_timer: u32 = 1,
     dispatching: bool = false,
+    // Reused by each `iterate`, so a steady loop doesn't allocate.
+    poll_fds: std.ArrayList(linux.pollfd) = .empty,
+    poll_entries: std.ArrayList(*Watch) = .empty,
 
     const Watch = struct { fd: c_int, events: u32, func: Callback, data: ?*anyopaque, removed: bool = false };
     const Timer = struct { id: u32, deadline: i96, func: TimerCallback, data: ?*anyopaque };
@@ -49,6 +52,8 @@ pub const Loop = struct {
         for (self.watches.items) |entry| self.allocator.destroy(entry);
         self.watches.deinit(self.allocator);
         self.timers.deinit(self.allocator);
+        self.poll_fds.deinit(self.allocator);
+        self.poll_entries.deinit(self.allocator);
         self.allocator.destroy(self);
     }
     pub fn watch(self: *Loop, fd: c_int, events: u32, func: Callback, data: ?*anyopaque) !void {
@@ -80,10 +85,10 @@ pub const Loop = struct {
         };
     }
     pub fn iterate(self: *Loop) !void {
-        var fds: std.ArrayList(linux.pollfd) = .empty;
-        defer fds.deinit(self.allocator);
-        var entries: std.ArrayList(*Watch) = .empty;
-        defer entries.deinit(self.allocator);
+        const fds = &self.poll_fds;
+        const entries = &self.poll_entries;
+        fds.clearRetainingCapacity();
+        entries.clearRetainingCapacity();
         for (self.watches.items) |entry| {
             if (entry.removed) continue;
             try fds.append(self.allocator, .{ .fd = entry.fd, .events = @intCast(entry.events & (IN | OUT)), .revents = 0 });
