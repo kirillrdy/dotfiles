@@ -48,9 +48,6 @@ pub const Props = struct {
         };
         try self.items.append(a, .{ .key = try a.dupeSentinel(u8, key, 0), .value = owned });
     }
-    pub fn setDefault(self: *Props, key: []const u8, value: []const u8) !void {
-        if (self.get(key) == null) try self.set(key, value);
-    }
     pub fn print(self: *Props, key: []const u8, comptime format: []const u8, arguments: anytype) !void {
         var buffer: [512]u8 = undefined;
         try self.set(key, std.fmt.bufPrint(&buffer, format, arguments) catch return error.ValueTooLong);
@@ -162,80 +159,55 @@ fn nonEmpty(value: ?[]const u8) ?[]const u8 {
     const text = value orelse return null;
     return if (text.len == 0) null else text;
 }
-fn isHdmi(profile: []const u8) bool {
-    return std.mem.startsWith(u8, profile, "hdmi-") or std.mem.indexOf(u8, profile, "HDMI") != null;
-}
 
-/// Completes the properties for a PCM into those of a session node: name,
-/// description, nick, class and priority.
+/// Completes the properties createDeviceNode sets for a PCM into those of a
+/// session node: name, description, nick, class and priority.
 pub fn nodeProperties(props: *Props, device: *const Props, factory: []const u8, device_global: u32) !void {
     try props.print("device.id", "{d}", .{device_global});
     try props.set("factory.name", factory);
     try props.set("node.pause-on-idle", "false");
     // Device nodes keep their own channel layout and expose monitor ports.
     try props.set("adapter.auto-port-config", "{ mode = dsp monitor = true control = false position = preserve }");
-    const stream = props.get("api.alsa.pcm.stream") orelse "unknown";
-    const capture = std.mem.eql(u8, stream, "capture");
-    const dev = props.get("api.alsa.pcm.device") orelse props.get("alsa.device") orelse "0";
-    const subdev = props.get("api.alsa.pcm.subdevice") orelse props.get("alsa.subdevice") orelse "0";
-    var profile_buffer: [128]u8 = undefined;
-    const profile: []const u8 = props.get("device.profile.name") orelse (std.fmt.bufPrint(&profile_buffer, "{s}.{s}.{s}", .{ stream, dev, subdev }) catch stream);
-    const profile_description = props.get("device.profile.description");
-    if (props.get("priority.driver") == null) {
-        const dev_number = std.fmt.parseInt(i32, dev, 10) catch 0;
-        const subdev_number = std.fmt.parseInt(i32, subdev, 10) catch 0;
-        var priority: i32 = if (dev_number == 0) 1000 else 744;
-        if (capture) priority += 1000;
-        priority -= dev_number * 16 + subdev_number;
-        if (std.mem.startsWith(u8, profile, "pro-")) {
-            priority += 500;
-        } else if (std.mem.startsWith(u8, profile, "analog-")) {
-            priority += 9;
-        } else if (std.mem.startsWith(u8, profile, "iec958-")) {
-            priority += 8;
-        } else if (std.mem.startsWith(u8, profile, "HiFi") and std.mem.endsWith(u8, profile, ": sink")) {
-            priority += 9;
-        }
-        if (std.mem.eql(u8, device.get("device.bus") orelse "", "usb")) priority += 100;
-        try props.print("priority.driver", "{d}", .{priority});
-        try props.print("priority.session", "{d}", .{priority});
+    const capture = std.mem.eql(u8, props.get("api.alsa.pcm.stream") orelse "", "capture");
+    const dev = props.get("alsa.device") orelse "0";
+    const profile = props.get("device.profile.name").?;
+    const profile_description = props.get("device.profile.description").?;
+    const dev_number = std.fmt.parseInt(i32, dev, 10) catch 0;
+    var priority: i32 = if (dev_number == 0) 1000 else 744;
+    if (capture) priority += 1000;
+    priority -= dev_number * 16;
+    if (std.mem.startsWith(u8, profile, "analog-")) {
+        priority += 9;
+    } else if (std.mem.startsWith(u8, profile, "iec958-")) {
+        priority += 8;
     }
-    try props.setDefault("media.class", if (capture) "Audio/Source" else "Audio/Sink");
-    if (props.get("node.name") == null) {
-        const device_name = device.get("device.name") orelse "unnamed-device";
-        const card = if (std.mem.startsWith(u8, device_name, "alsa_card.")) device_name["alsa_card.".len..] else device_name;
-        var raw: [384]u8 = undefined;
-        const name = std.fmt.bufPrint(&raw, "{s}.{s}.{s}", .{ if (capture) "alsa_input" else "alsa_output", card, profile }) catch return error.ValueTooLong;
-        var clean: [384]u8 = undefined;
-        try props.set("node.name", sanitize(&clean, name));
-    }
-    var nick = nonEmpty(props.get("node.nick")) orelse nonEmpty(props.get("hdmi.product.name")) orelse nonEmpty(props.get("api.alsa.pcm.name")) orelse
-        nonEmpty(props.get("alsa.name")) orelse nonEmpty(profile_description) orelse device.get("device.nick") orelse "";
+    if (std.mem.eql(u8, device.get("device.bus") orelse "", "usb")) priority += 100;
+    try props.print("priority.driver", "{d}", .{priority});
+    try props.print("priority.session", "{d}", .{priority});
+    try props.set("media.class", if (capture) "Audio/Source" else "Audio/Sink");
+    const device_name = device.get("device.name") orelse "unnamed-device";
+    const card = if (std.mem.startsWith(u8, device_name, "alsa_card.")) device_name["alsa_card.".len..] else device_name;
+    var raw: [384]u8 = undefined;
+    const name = std.fmt.bufPrint(&raw, "{s}.{s}.{s}", .{ if (capture) "alsa_input" else "alsa_output", card, profile }) catch return error.ValueTooLong;
+    var clean_name: [384]u8 = undefined;
+    try props.set("node.name", sanitize(&clean_name, name));
+    const product = nonEmpty(props.get("hdmi.product.name")) orelse nonEmpty(props.get("alsa.name"));
+    var nick = product orelse nonEmpty(profile_description) orelse device.get("device.nick") orelse "";
     if (std.mem.eql(u8, nick, "USB Audio")) nick = device.get("device.nick") orelse nick;
     var nick_buffer: [256]u8 = undefined;
     try props.set("node.nick", replaceColons(&nick_buffer, nick));
-    if (props.get("node.description") == null) {
-        var description: [512]u8 = undefined;
-        var writer: std.Io.Writer = .fixed(&description);
-        writer.writeAll(nonEmpty(device.get("device.description")) orelse "unknown") catch {};
-        const pcm = nonEmpty(props.get("api.alsa.pcm.name")) orelse nonEmpty(props.get("api.alsa.pcm.id")) orelse dev;
-        if (profile_description) |text| {
-            writer.print(" {s}", .{text}) catch {};
-            const product = nonEmpty(props.get("hdmi.product.name")) orelse nonEmpty(props.get("alsa.name"));
-            if (isHdmi(profile)) if (product) |name| {
-                if (std.mem.indexOf(u8, name, "HDMI") == null and !std.mem.eql(u8, name, device.get("device.description") orelse "") and !std.mem.eql(u8, name, text))
-                    writer.print(" [{s}]", .{name}) catch {};
-            };
-        } else if (!std.mem.eql(u8, subdev, "0")) {
-            writer.print(" ({s} {s})", .{ pcm, subdev }) catch {};
-        } else if (!std.mem.eql(u8, dev, "0")) {
-            writer.print(" ({s})", .{pcm}) catch {};
-        }
-        var clean: [512]u8 = undefined;
-        try props.set("node.description", replaceColons(&clean, writer.buffered()));
-    }
+    var description: [512]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&description);
+    writer.writeAll(nonEmpty(device.get("device.description")) orelse "unknown") catch {};
+    writer.print(" {s}", .{profile_description}) catch {};
+    if (std.mem.startsWith(u8, profile, "hdmi-")) if (product) |text| {
+        if (std.mem.indexOf(u8, text, "HDMI") == null and !std.mem.eql(u8, text, device.get("device.description") orelse "") and !std.mem.eql(u8, text, profile_description))
+            writer.print(" [{s}]", .{text}) catch {};
+    };
+    var clean_description: [512]u8 = undefined;
+    try props.set("node.description", replaceColons(&clean_description, writer.buffered()));
     for (device.items.items) |item| {
-        if (std.mem.startsWith(u8, item.key, "api.alsa.card.") or std.mem.startsWith(u8, item.key, "alsa.")) try props.setDefault(item.key, item.value);
+        if (std.mem.startsWith(u8, item.key, "api.alsa.card.") or std.mem.startsWith(u8, item.key, "alsa.")) try props.set(item.key, item.value);
     }
     if (device.get("device.form-factor")) |value| try props.set("device.form-factor", value);
 }
@@ -293,7 +265,7 @@ pub const Card = struct {
             try props.print("object.path", "alsa:native:{s}", .{card_id});
         }
         const fields = .{
-            .{ "alsa.driver_name", &card_info.driver },   .{ "alsa.card_name", &card_info.name },
+            .{ "alsa.driver_name", &card_info.driver },      .{ "alsa.card_name", &card_info.name },
             .{ "alsa.long_card_name", &card_info.longname }, .{ "alsa.mixer_name", &card_info.mixername },
             .{ "alsa.components", &card_info.components },
         };
@@ -625,7 +597,7 @@ pub const Card = struct {
         b.string(spa.SPA_PARAM_PROFILE_name, profile.name.slice()) catch return null;
         b.string(spa.SPA_PARAM_PROFILE_description, profile.desc.slice()) catch return null;
         b.integer(spa.SPA_PARAM_PROFILE_priority, profile.priority) catch return null;
-        b.identifier(spa.SPA_PARAM_PROFILE_available, @intFromEnum(self.topo.profileAvailability(profile))) catch return null;
+        b.identifier(spa.SPA_PARAM_PROFILE_available, @backingInt(self.topo.profileAvailability(profile))) catch return null;
         return b.view();
     }
 
@@ -637,7 +609,7 @@ pub const Card = struct {
         b.string(spa.SPA_PARAM_ROUTE_name, route.name.slice()) catch return null;
         b.string(spa.SPA_PARAM_ROUTE_description, route.desc.slice()) catch return null;
         b.integer(spa.SPA_PARAM_ROUTE_priority, route.priority) catch return null;
-        b.identifier(spa.SPA_PARAM_ROUTE_available, @intFromEnum(route.available)) catch return null;
+        b.identifier(spa.SPA_PARAM_ROUTE_available, @backingInt(route.available)) catch return null;
         var props_buf: [256]u8 align(8) = undefined;
         var props = Pod.Builder.init(&props_buf, spa.SPA_TYPE_OBJECT_Props, spa.SPA_PARAM_Props) catch return null;
         props.boolean(spa.SPA_PROP_mute, route.mute) catch return null;
