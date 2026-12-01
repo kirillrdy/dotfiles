@@ -530,7 +530,8 @@ pub const DeviceSpec = struct {
 };
 
 pub const RouteSpec = struct {
-    index: i32,
+    /// Assigned by buildTopology: the position in its list.
+    index: i32 = 0,
     device_id: i32,
     playback: bool,
     name: Text(64) = .{},
@@ -674,6 +675,35 @@ fn findEld(elements: []const Element, pcm_device: u32) ?u32 {
     return null;
 }
 
+/// Appends a logical device for `pcm`; its id is its position in the list.
+fn addDevice(topo: *Topology, a: std.mem.Allocator, pcm: PcmInfo, kind: PcmKind, profile_name: []const u8, profile_desc: []const u8) !*DeviceSpec {
+    try topo.devices.append(a, .{
+        .id = @intCast(topo.devices.items.len),
+        .playback = pcm.playback,
+        .pcm_device = pcm.device,
+        .kind = kind,
+        .profile_name = .init(profile_name),
+        .profile_desc = .init(profile_desc),
+        .pcm_id = pcm.id,
+        .pcm_name = pcm.name,
+    });
+    return &topo.devices.items[topo.devices.items.len - 1];
+}
+
+/// Appends a route; its index is its position in the list.
+fn addRoute(topo: *Topology, a: std.mem.Allocator, route: RouteSpec) !void {
+    var r = route;
+    r.index = @intCast(topo.routes.items.len);
+    try topo.routes.append(a, r);
+}
+
+/// Appends a profile over `devices`; its index is its position in the list.
+fn addProfile(topo: *Topology, a: std.mem.Allocator, name: []const u8, desc: []const u8, priority: i32, devices: []const i32) !void {
+    var p: ProfileSpec = .{ .index = @intCast(topo.profiles.items.len), .name = .init(name), .desc = .init(desc), .priority = priority, .n_devices = devices.len };
+    @memcpy(p.devices[0..devices.len], devices);
+    try topo.profiles.append(a, p);
+}
+
 /// Builds the card's logical devices, routes and profiles from its ALSA PCMs
 /// and control elements. Pure function so unit tests can exercise it without
 /// real sound hardware.
@@ -682,21 +712,13 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
     errdefer topo.deinit(a);
 
     // Profile 0 is always "off".
-    {
-        var off: ProfileSpec = .{ .index = 0, .priority = 0 };
-        off.name.set("off");
-        off.desc.set("Off");
-        try topo.profiles.append(a, off);
-    }
+    try addProfile(&topo, a, "off", "Off", 0, &.{});
 
     var primary_analog_out: ?i32 = null;
     var primary_analog_in: ?i32 = null;
     var primary_iec958_out: ?i32 = null;
     var hdmi_outs: [8]i32 = undefined;
     var hdmi_count: usize = 0;
-
-    var next_dev_id: i32 = 0;
-    var next_route_id: i32 = 0;
 
     const master_vol = findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Master Playback Volume");
     const master_sw = findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Master Playback Switch");
@@ -743,26 +765,19 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
         switch (kind) {
             .analog => {
                 if (pcm.playback and primary_analog_out == null) {
-                    const dev_id = next_dev_id;
-                    next_dev_id += 1;
-                    var dev: DeviceSpec = .{ .id = dev_id, .playback = true, .pcm_device = pcm.device, .kind = .analog };
-                    dev.profile_name.set("analog-stereo");
-                    dev.profile_desc.set("Analog Stereo");
-                    dev.pcm_id.set(pcm.id.slice());
-                    dev.pcm_name.set(pcm.name.slice());
-                    try topo.devices.append(a, dev);
+                    const dev_id = (try addDevice(&topo, a, pcm, .analog, "analog-stereo", "Analog Stereo")).id;
                     primary_analog_out = dev_id;
 
                     // Output routes: Speaker / Line Out / Headphones.
                     if (hp_jack != null or line_jack != null) {
                         // Built-in / HDA style multi-route analog output.
                         if (speaker_sw != null or speaker_vol != null or dac_sw != null or line_jack == null) {
-                            var r: RouteSpec = .{
-                                .index = next_route_id,
+                            try addRoute(&topo, a, .{
                                 .device_id = dev_id,
                                 .playback = true,
+                                .name = .init("analog-output-speaker"),
+                                .desc = .init("Speakers"),
                                 .priority = 100,
-                                .available = .unknown,
                                 .mixer = .{
                                     .master_vol = master_vol,
                                     .master_sw = master_sw,
@@ -771,17 +786,14 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                                     .extra_sw = dac_sw,
                                     .mute_others = .{ hp_sw, null, null, null },
                                 },
-                            };
-                            next_route_id += 1;
-                            r.name.set("analog-output-speaker");
-                            r.desc.set("Speakers");
-                            try topo.routes.append(a, r);
+                            });
                         }
                         if (line_jack) |jack| {
-                            var r: RouteSpec = .{
-                                .index = next_route_id,
+                            try addRoute(&topo, a, .{
                                 .device_id = dev_id,
                                 .playback = true,
+                                .name = .init("analog-output-lineout"),
+                                .desc = .init("Line Out"),
                                 .priority = 90,
                                 .jack_numid = jack.numid,
                                 .available = .no,
@@ -792,17 +804,14 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                                     .sw = line_sw,
                                     .mute_others = .{ hp_sw, null, null, null },
                                 },
-                            };
-                            next_route_id += 1;
-                            r.name.set("analog-output-lineout");
-                            r.desc.set("Line Out");
-                            try topo.routes.append(a, r);
+                            });
                         }
                         if (hp_jack) |jack| {
-                            var r: RouteSpec = .{
-                                .index = next_route_id,
+                            try addRoute(&topo, a, .{
                                 .device_id = dev_id,
                                 .playback = true,
+                                .name = .init("analog-output-headphones"),
+                                .desc = .init("Headphones"),
                                 .priority = 99,
                                 .jack_numid = jack.numid,
                                 .available = .no,
@@ -813,19 +822,15 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                                     .sw = hp_sw,
                                     .mute_others = .{ speaker_only_sw, dac_sw, line_sw, null },
                                 },
-                            };
-                            next_route_id += 1;
-                            r.name.set("analog-output-headphones");
-                            r.desc.set("Headphones");
-                            try topo.routes.append(a, r);
+                            });
                         }
                     } else {
-                        var r: RouteSpec = .{
-                            .index = next_route_id,
+                        try addRoute(&topo, a, .{
                             .device_id = dev_id,
                             .playback = true,
+                            .name = .init("analog-output"),
+                            .desc = .init("Analog Output"),
                             .priority = 100,
-                            .available = .unknown,
                             .mixer = .{
                                 .master_vol = master_vol,
                                 .master_sw = master_sw,
@@ -833,154 +838,81 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                                 .sw = speaker_sw orelse hp_sw,
                                 .extra_sw = dac_sw,
                             },
-                        };
-                        next_route_id += 1;
-                        r.name.set("analog-output");
-                        r.desc.set("Analog Output");
-                        try topo.routes.append(a, r);
+                        });
                     }
                 } else if (!pcm.playback and primary_analog_in == null) {
-                    const dev_id = next_dev_id;
-                    next_dev_id += 1;
-                    var dev: DeviceSpec = .{ .id = dev_id, .playback = false, .pcm_device = pcm.device, .kind = .analog };
-                    dev.profile_name.set("analog-stereo");
-                    dev.profile_desc.set("Analog Stereo");
-                    dev.pcm_id.set(pcm.id.slice());
-                    dev.pcm_name.set(pcm.name.slice());
-                    try topo.devices.append(a, dev);
+                    const dev_id = (try addDevice(&topo, a, pcm, .analog, "analog-stereo", "Analog Stereo")).id;
                     primary_analog_in = dev_id;
-
-                    var r: RouteSpec = .{
-                        .index = next_route_id,
+                    try addRoute(&topo, a, .{
                         .device_id = dev_id,
                         .playback = false,
+                        .name = .init("analog-input-mic"),
+                        .desc = .init("Microphone"),
                         .priority = 87,
                         .jack_numid = if (mic_jack) |j| j.numid else null,
-                        .available = .unknown,
                         .mixer = .{ .vol = cap_vol, .sw = cap_sw },
-                    };
-                    next_route_id += 1;
-                    r.name.set("analog-input-mic");
-                    r.desc.set("Microphone");
-                    try topo.routes.append(a, r);
+                    });
                 }
             },
             .hdmi => {
                 if (!pcm.playback or hdmi_count >= hdmi_outs.len) continue;
-                const dev_id = next_dev_id;
-                next_dev_id += 1;
                 const idx = hdmi_count;
-                hdmi_outs[hdmi_count] = dev_id;
-                hdmi_count += 1;
-                var dev: DeviceSpec = .{
-                    .id = dev_id,
-                    .playback = true,
-                    .pcm_device = pcm.device,
-                    .kind = .hdmi,
-                    .eld_numid = findEld(elements, pcm.device),
-                    .jack_numid = findHdmiJack(elements, pcm.device),
-                };
                 var name_buf: [64]u8 = undefined;
                 const pname = if (idx == 0) "hdmi-stereo" else (std.fmt.bufPrint(&name_buf, "hdmi-stereo-extra{d}", .{idx}) catch "hdmi-stereo");
                 var desc_buf: [96]u8 = undefined;
                 const pdesc = if (idx == 0) "Digital Stereo (HDMI)" else (std.fmt.bufPrint(&desc_buf, "Digital Stereo (HDMI {d})", .{idx + 1}) catch "Digital Stereo (HDMI)");
-                dev.profile_name.set(pname);
-                dev.profile_desc.set(pdesc);
-                dev.pcm_id.set(pcm.id.slice());
-                dev.pcm_name.set(pcm.name.slice());
-                try topo.devices.append(a, dev);
+                const dev = try addDevice(&topo, a, pcm, .hdmi, pname, pdesc);
+                dev.eld_numid = findEld(elements, pcm.device);
+                dev.jack_numid = findHdmiJack(elements, pcm.device);
+                hdmi_outs[hdmi_count] = dev.id;
+                hdmi_count += 1;
 
-                var r: RouteSpec = .{
-                    .index = next_route_id,
-                    .device_id = dev_id,
+                var rname_buf: [64]u8 = undefined;
+                try addRoute(&topo, a, .{
+                    .device_id = dev.id,
                     .playback = true,
+                    .name = .init(std.fmt.bufPrint(&rname_buf, "hdmi-output-{d}", .{idx}) catch "hdmi-output-0"),
+                    .desc = .init("HDMI / DisplayPort"),
                     .priority = 59 - @as(i32, @intCast(idx)),
                     .jack_numid = dev.jack_numid,
                     .available = if (dev.jack_numid != null) .no else .unknown,
-                };
-                next_route_id += 1;
-                var rname_buf: [64]u8 = undefined;
-                const rname = std.fmt.bufPrint(&rname_buf, "hdmi-output-{d}", .{idx}) catch "hdmi-output-0";
-                r.name.set(rname);
-                r.desc.set("HDMI / DisplayPort");
-                try topo.routes.append(a, r);
+                });
             },
             .iec958 => {
                 if (!pcm.playback or primary_iec958_out != null) continue;
-                const dev_id = next_dev_id;
-                next_dev_id += 1;
-                var dev: DeviceSpec = .{ .id = dev_id, .playback = true, .pcm_device = pcm.device, .kind = .iec958 };
-                dev.profile_name.set("iec958-stereo");
-                dev.profile_desc.set("Digital Stereo (IEC958)");
-                dev.pcm_id.set(pcm.id.slice());
-                dev.pcm_name.set(pcm.name.slice());
-                try topo.devices.append(a, dev);
+                const dev_id = (try addDevice(&topo, a, pcm, .iec958, "iec958-stereo", "Digital Stereo (IEC958)")).id;
                 primary_iec958_out = dev_id;
-
-                var r: RouteSpec = .{
-                    .index = next_route_id,
+                try addRoute(&topo, a, .{
                     .device_id = dev_id,
                     .playback = true,
+                    .name = .init("iec958-stereo-output"),
+                    .desc = .init("Digital Output (S/PDIF)"),
                     .priority = 55,
-                    .available = .unknown,
-                };
-                next_route_id += 1;
-                r.name.set("iec958-stereo-output");
-                r.desc.set("Digital Output (S/PDIF)");
-                try topo.routes.append(a, r);
+                });
             },
         }
     }
 
-    var next_profile_id: i32 = 1;
     if (primary_analog_out) |out_id| {
-        if (primary_analog_in) |in_id| {
-            var p: ProfileSpec = .{ .index = next_profile_id, .priority = 6565, .devices = .{ out_id, in_id }, .n_devices = 2 };
-            next_profile_id += 1;
-            p.name.set("output:analog-stereo+input:analog-stereo");
-            p.desc.set("Analog Stereo Duplex");
-            try topo.profiles.append(a, p);
-        }
-        var p: ProfileSpec = .{ .index = next_profile_id, .priority = 6500, .devices = .{ out_id, -1 }, .n_devices = 1 };
-        next_profile_id += 1;
-        p.name.set("output:analog-stereo");
-        p.desc.set("Analog Stereo Output");
-        try topo.profiles.append(a, p);
+        if (primary_analog_in) |in_id| try addProfile(&topo, a, "output:analog-stereo+input:analog-stereo", "Analog Stereo Duplex", 6565, &.{ out_id, in_id });
+        try addProfile(&topo, a, "output:analog-stereo", "Analog Stereo Output", 6500, &.{out_id});
     }
     for (hdmi_outs[0..hdmi_count], 0..) |out_id, idx| {
         const dev = topo.deviceById(out_id).?;
         const base_prio: i32 = 5900 - @as(i32, @intCast(idx)) * 100;
-        if (primary_analog_in) |in_id| {
-            var p: ProfileSpec = .{ .index = next_profile_id, .priority = base_prio + 65, .devices = .{ out_id, in_id }, .n_devices = 2 };
-            next_profile_id += 1;
-            var nbuf: [96]u8 = undefined;
-            var dbuf: [128]u8 = undefined;
-            p.name.set(std.fmt.bufPrint(&nbuf, "output:{s}+input:analog-stereo", .{dev.profile_name.slice()}) catch "output:hdmi-stereo+input:analog-stereo");
-            p.desc.set(std.fmt.bufPrint(&dbuf, "{s} Output + Analog Stereo Input", .{dev.profile_desc.slice()}) catch "Digital Stereo (HDMI) Output + Analog Stereo Input");
-            try topo.profiles.append(a, p);
-        }
-        var p: ProfileSpec = .{ .index = next_profile_id, .priority = base_prio, .devices = .{ out_id, -1 }, .n_devices = 1 };
-        next_profile_id += 1;
         var nbuf: [96]u8 = undefined;
         var dbuf: [128]u8 = undefined;
-        p.name.set(std.fmt.bufPrint(&nbuf, "output:{s}", .{dev.profile_name.slice()}) catch "output:hdmi-stereo");
-        p.desc.set(std.fmt.bufPrint(&dbuf, "{s} Output", .{dev.profile_desc.slice()}) catch "Digital Stereo (HDMI) Output");
-        try topo.profiles.append(a, p);
+        if (primary_analog_in) |in_id| {
+            const name = std.fmt.bufPrint(&nbuf, "output:{s}+input:analog-stereo", .{dev.profile_name.slice()}) catch "output:hdmi-stereo+input:analog-stereo";
+            const desc = std.fmt.bufPrint(&dbuf, "{s} Output + Analog Stereo Input", .{dev.profile_desc.slice()}) catch "Digital Stereo (HDMI) Output + Analog Stereo Input";
+            try addProfile(&topo, a, name, desc, base_prio + 65, &.{ out_id, in_id });
+        }
+        const name = std.fmt.bufPrint(&nbuf, "output:{s}", .{dev.profile_name.slice()}) catch "output:hdmi-stereo";
+        const desc = std.fmt.bufPrint(&dbuf, "{s} Output", .{dev.profile_desc.slice()}) catch "Digital Stereo (HDMI) Output";
+        try addProfile(&topo, a, name, desc, base_prio, &.{out_id});
     }
-    if (primary_iec958_out) |out_id| {
-        var p: ProfileSpec = .{ .index = next_profile_id, .priority = 5500, .devices = .{ out_id, -1 }, .n_devices = 1 };
-        next_profile_id += 1;
-        p.name.set("output:iec958-stereo");
-        p.desc.set("Digital Stereo (IEC958) Output");
-        try topo.profiles.append(a, p);
-    }
-    if (primary_analog_in) |in_id| {
-        var p: ProfileSpec = .{ .index = next_profile_id, .priority = 65, .devices = .{ in_id, -1 }, .n_devices = 1 };
-        next_profile_id += 1;
-        p.name.set("input:analog-stereo");
-        p.desc.set("Analog Stereo Input");
-        try topo.profiles.append(a, p);
-    }
+    if (primary_iec958_out) |out_id| try addProfile(&topo, a, "output:iec958-stereo", "Digital Stereo (IEC958) Output", 5500, &.{out_id});
+    if (primary_analog_in) |in_id| try addProfile(&topo, a, "input:analog-stereo", "Analog Stereo Input", 65, &.{in_id});
 
     return topo;
 }
