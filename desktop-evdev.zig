@@ -770,24 +770,26 @@ pub const Device = struct {
             dev.is_touchpad = true;
             dev.is_mt = has_mt and bitSet(&abs_bits, ABS_MT_SLOT) and bitSet(&abs_bits, ABS_MT_TRACKING_ID);
             if (dev.is_mt) {
-                _ = linux.ioctl(fd, eviocgabs(ABS_MT_POSITION_X), @intFromPtr(&dev.abs_x));
-                _ = linux.ioctl(fd, eviocgabs(ABS_MT_POSITION_Y), @intFromPtr(&dev.abs_y));
+                dev.readAxes(ABS_MT_POSITION_X, ABS_MT_POSITION_Y);
                 dev.has_mt_pressure = bitSet(&abs_bits, ABS_MT_PRESSURE);
                 dev.syncSlots();
             } else {
-                _ = linux.ioctl(fd, eviocgabs(ABS_X), @intFromPtr(&dev.abs_x));
-                _ = linux.ioctl(fd, eviocgabs(ABS_Y), @intFromPtr(&dev.abs_y));
+                dev.readAxes(ABS_X, ABS_Y);
             }
             dev.palm_edges = dev.palmEdges();
         } else if (has_st_abs and !has_finger) {
             dev.is_absolute = true;
-            _ = linux.ioctl(fd, eviocgabs(ABS_X), @intFromPtr(&dev.abs_x));
-            _ = linux.ioctl(fd, eviocgabs(ABS_Y), @intFromPtr(&dev.abs_y));
+            dev.readAxes(ABS_X, ABS_Y);
             dev.cur_abs_x = dev.abs_x.value;
             dev.cur_abs_y = dev.abs_y.value;
         }
 
         return dev;
+    }
+
+    fn readAxes(self: *Device, x_code: u8, y_code: u8) void {
+        _ = linux.ioctl(self.fd, eviocgabs(x_code), @intFromPtr(&self.abs_x));
+        _ = linux.ioctl(self.fd, eviocgabs(y_code), @intFromPtr(&self.abs_y));
     }
 
     pub fn useful(self: *const Device) bool {
@@ -1102,16 +1104,19 @@ pub const Device = struct {
                         self.st_touch = pressed;
                         return;
                     }
-                    if (ev.code == BTN_TOOL_FINGER) {
-                        if (pressed) self.st_fingers = @max(self.st_fingers, 1) else if (self.st_fingers == 1) self.st_fingers = 0;
-                        return;
-                    }
-                    if (ev.code == BTN_TOOL_DOUBLETAP) {
-                        if (pressed) self.st_fingers = 2 else if (self.st_fingers == 2) self.st_fingers = 1;
-                        return;
-                    }
-                    if (ev.code == BTN_TOOL_TRIPLETAP) {
-                        if (pressed) self.st_fingers = 3 else if (self.st_fingers == 3) self.st_fingers = 2;
+                    const tool_fingers: ?u8 = switch (ev.code) {
+                        BTN_TOOL_FINGER => 1,
+                        BTN_TOOL_DOUBLETAP => 2,
+                        BTN_TOOL_TRIPLETAP => 3,
+                        else => null,
+                    };
+                    if (tool_fingers) |n| {
+                        // A BTN_TOOL_FINGER press doesn't lower a multi-finger count.
+                        if (pressed) {
+                            self.st_fingers = if (n == 1) @max(self.st_fingers, 1) else n;
+                        } else if (self.st_fingers == n) {
+                            self.st_fingers = n - 1;
+                        }
                         return;
                     }
                     if (ev.code == BTN_LEFT and self.is_buttonpad) {
@@ -1131,10 +1136,8 @@ pub const Device = struct {
                 }
                 if (ev.code >= BTN_MOUSE and ev.code <= BTN_TASK) {
                     sink.emit(.{ .button = .{ .time = time, .button = ev.code, .pressed = pressed } });
-                } else if (self.is_keyboard and ev.code < BTN_MOUSE) {
-                    sink.emit(.{ .key = .{ .time = time, .code = ev.code, .pressed = pressed } });
-                } else if (self.is_keyboard and ev.code >= 0x160) {
-                    // Consumer / media keys (KEY_OK and above).
+                } else if (self.is_keyboard and (ev.code < BTN_MOUSE or ev.code >= 0x160)) {
+                    // Keys, and consumer / media keys (KEY_OK and above).
                     sink.emit(.{ .key = .{ .time = time, .code = ev.code, .pressed = pressed } });
                 }
             },
@@ -1150,6 +1153,7 @@ pub const Device = struct {
             EV_ABS => {
                 if (self.is_touchpad) {
                     if (self.is_mt) {
+                        const slot = &self.slots[self.current_slot];
                         switch (ev.code) {
                             ABS_MT_SLOT => {
                                 if (ev.value >= 0 and ev.value < max_slots) self.current_slot = @intCast(ev.value);
@@ -1158,7 +1162,6 @@ pub const Device = struct {
                                 // MT protocol B: the kernel keeps a slot's axis values across
                                 // touches and drops any that repeat, so x, y, tool type and
                                 // pressure carry over from the slot's previous touch.
-                                var slot = &self.slots[self.current_slot];
                                 slot.tracking_id = ev.value;
                                 slot.have_prev = false;
                                 if (ev.value < 0) {
@@ -1169,22 +1172,15 @@ pub const Device = struct {
                                 }
                             },
                             ABS_MT_POSITION_X => {
-                                var slot = &self.slots[self.current_slot];
                                 slot.x = ev.value;
                                 slot.have_pos = true;
                             },
                             ABS_MT_POSITION_Y => {
-                                var slot = &self.slots[self.current_slot];
                                 slot.y = ev.value;
                                 slot.have_pos = true;
                             },
-                            ABS_MT_TOOL_TYPE => {
-                                var slot = &self.slots[self.current_slot];
-                                slot.tool_type = ev.value;
-                            },
-                            ABS_MT_PRESSURE => {
-                                self.slots[self.current_slot].pressure = ev.value;
-                            },
+                            ABS_MT_TOOL_TYPE => slot.tool_type = ev.value,
+                            ABS_MT_PRESSURE => slot.pressure = ev.value,
                             else => {},
                         }
                     } else {
