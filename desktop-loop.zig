@@ -93,10 +93,9 @@ var iteration_seq: u64 = 0;
 var signal_pending: [65]bool = @splat(false);
 var signal_refs: [65]u32 = @splat(0);
 var signal_total: u32 = 0;
-var signal_pipe: [2]linux.fd_t = .{ -1, -1 };
+var signal_read_fd: linux.fd_t = -1;
 var signal_write_fd: std.atomic.Value(i32) = .init(-1);
 var signal_future: ?std.Io.Future(void) = null;
-var signal_io: ?std.Io = null;
 
 fn enqueueReady(io: std.Io, id: u32, conditions: u32) void {
     mutex.lockUncancelable(io);
@@ -105,13 +104,18 @@ fn enqueueReady(io: std.Io, id: u32, conditions: u32) void {
     mutex.unlock(io);
 }
 
+fn nextIdLocked() u32 {
+    const id = next_id;
+    next_id +%= 1;
+    if (next_id == 0) next_id = 1;
+    return id;
+}
+
 fn add(io: std.Io, source: Source) u32 {
     const owned = allocator.create(Source) catch @panic("out of memory");
     mutex.lockUncancelable(io);
     owned.* = source;
-    owned.id = next_id;
-    next_id +%= 1;
-    if (next_id == 0) next_id = 1;
+    owned.id = nextIdLocked();
     sources.append(allocator, owned) catch @panic("out of memory");
     cond.signal(io);
     mutex.unlock(io);
@@ -146,9 +150,7 @@ pub fn watch(io: std.Io, fd: c_int, context: anytype, comptime callback: anytype
     const watcher = allocator.create(FdWatcher) catch @panic("out of memory");
     const owned = allocator.create(Source) catch @panic("out of memory");
     mutex.lockUncancelable(io);
-    const id = next_id;
-    next_id +%= 1;
-    if (next_id == 0) next_id = 1;
+    const id = nextIdLocked();
     watcher.* = .{ .id = id, .io = io, .fd = fd };
     owned.* = .{ .id = id, .kind = .{ .fd = .{ .fd = fd, .watcher = watcher } }, .callback = thunk, .data = toData(context) };
     sources.append(allocator, owned) catch @panic("out of memory");
@@ -188,9 +190,8 @@ pub fn signal(io: std.Io, signum: u6, context: anytype, comptime callback: anyty
         var pipe: [2]linux.fd_t = undefined;
         if (linux.errno(linux.pipe2(&pipe, .{ .CLOEXEC = true })) == .SUCCESS) {
             fdio.setNonblocking(pipe[1], true) catch {};
-            signal_pipe = pipe;
+            signal_read_fd = pipe[0];
             signal_write_fd.store(pipe[1], .release);
-            signal_io = io;
             signal_future = io.concurrent(signalReader, .{ io, pipe[0] }) catch null;
         }
     }
@@ -213,12 +214,11 @@ fn caught(sig: linux.SIG) callconv(.c) void {
 const SignalCleanup = struct {
     restore: ?u6 = null,
     future: ?std.Io.Future(void) = null,
-    io: ?std.Io = null,
     pipe: [2]linux.fd_t = .{ -1, -1 },
 
-    fn finish(self: *SignalCleanup) void {
+    fn finish(self: *SignalCleanup, io: std.Io) void {
         if (self.restore) |signum| restoreSignal(signum);
-        if (self.future) |*f| f.cancel(self.io.?);
+        if (self.future) |*f| f.cancel(io);
         if (self.pipe[0] >= 0) _ = linux.close(self.pipe[0]);
         if (self.pipe[1] >= 0) _ = linux.close(self.pipe[1]);
     }
@@ -231,13 +231,10 @@ fn releaseSignalLocked(signum: u6) SignalCleanup {
     signal_total -= 1;
     if (signal_refs[signum] == 0) cleanup.restore = signum;
     if (signal_total == 0) {
-        signal_write_fd.store(-1, .release);
         cleanup.future = signal_future;
-        cleanup.io = signal_io;
-        cleanup.pipe = signal_pipe;
+        cleanup.pipe = .{ signal_read_fd, signal_write_fd.swap(-1, .acq_rel) };
         signal_future = null;
-        signal_io = null;
-        signal_pipe = .{ -1, -1 };
+        signal_read_fd = -1;
     }
     return cleanup;
 }
@@ -250,50 +247,61 @@ fn restoreSignal(signum: u6) void {
 /// Removes a source; returns whether it existed. Safe from inside its own callback.
 pub fn remove(io: std.Io, id: u32) bool {
     mutex.lockUncancelable(io);
-    const index = for (sources.items, 0..) |source, i| {
-        if (source.id == id and !source.removed) break i;
+    const source = for (sources.items) |source| {
+        if (source.id == id and !source.removed) break source;
     } else {
         mutex.unlock(io);
         return false;
     };
-    const source = sources.items[index];
-    source.removed = true;
-    var sig_cleanup = if (source.kind == .signal) releaseSignalLocked(source.kind.signal) else SignalCleanup{};
-    var watcher: ?*FdWatcher = null;
-    var destroy_source = false;
-    if (!source.in_call) {
-        _ = sources.swapRemove(index);
-        if (source.kind == .fd) watcher = source.kind.fd.watcher;
-        destroy_source = true;
-    }
+    var detached = detachLocked(source);
     cond.signal(io);
     mutex.unlock(io);
-    sig_cleanup.finish();
-    if (watcher) |w| w.stopAndDestroy(io);
-    if (destroy_source) allocator.destroy(source);
+    detached.finish(io);
     return true;
+}
+
+/// What tearing a source down leaves to do once `mutex` is released.
+const Detached = struct {
+    signal: SignalCleanup = .{},
+    watcher: ?*FdWatcher = null,
+    source: ?*Source = null,
+
+    fn finish(self: *Detached, io: std.Io) void {
+        self.signal.finish(io);
+        if (self.watcher) |w| w.stopAndDestroy(io);
+        if (self.source) |source| allocator.destroy(source);
+    }
+};
+
+/// Marks `source` removed under `mutex`, and unlinks it unless its callback
+/// is running; `finishDispatch` detaches it again once the callback returns.
+fn detachLocked(source: *Source) Detached {
+    var detached: Detached = .{};
+    if (!source.removed) {
+        source.removed = true;
+        if (source.kind == .signal) detached.signal = releaseSignalLocked(source.kind.signal);
+    }
+    if (source.in_call) return detached;
+    for (sources.items, 0..) |candidate, i| if (candidate == source) {
+        _ = sources.swapRemove(i);
+        break;
+    };
+    if (source.kind == .fd) detached.watcher = source.kind.fd.watcher;
+    detached.source = source;
+    return detached;
 }
 
 const Ready = struct { id: u32, conditions: u32 = 0 };
 const Claimed = struct { source: *Source, conditions: u32 = 0 };
 
 fn drainSignalsLocked() void {
-    var fired: [65]bool = @splat(false);
-    var any = false;
-    for (&fired, 0..) |*flag, signum| {
-        if (signal_pending[signum]) {
-            flag.* = true;
-            signal_pending[signum] = false;
-            any = true;
-        }
-    }
-    if (!any) return;
+    if (std.mem.indexOfScalar(bool, &signal_pending, true) == null) return;
     for (sources.items) |source| {
-        if (source.removed) continue;
-        if (source.kind == .signal and fired[source.kind.signal]) {
+        if (!source.removed and source.kind == .signal and signal_pending[source.kind.signal]) {
             ready_queue.append(allocator, .{ .id = source.id }) catch {};
         }
     }
+    @memset(&signal_pending, false);
 }
 
 /// Pops one ready source from the shared queues and marks it `in_call` while
@@ -388,18 +396,9 @@ fn finishDispatch(io: std.Io, source: *Source, conditions: u32) void {
 
     mutex.lockUncancelable(io);
     source.in_call = false;
-    var sig_cleanup: SignalCleanup = .{};
-    var watcher_to_stop: ?*FdWatcher = null;
-    var destroy_source = false;
+    var detached: Detached = .{};
     if (source.removed or !keep) {
-        if (!source.removed and source.kind == .signal) sig_cleanup = releaseSignalLocked(source.kind.signal);
-        source.removed = true;
-        for (sources.items, 0..) |candidate, i| if (candidate == source) {
-            _ = sources.swapRemove(i);
-            break;
-        };
-        if (source.kind == .fd) watcher_to_stop = source.kind.fd.watcher;
-        destroy_source = true;
+        detached = detachLocked(source);
     } else switch (source.kind) {
         .timeout => |*t| t.deadline = std.Io.Clock.awake.now(io).addDuration(t.interval),
         // Signal the watcher while still holding `mutex` so a concurrent `remove()`
@@ -408,10 +407,7 @@ fn finishDispatch(io: std.Io, source: *Source, conditions: u32) void {
         else => {},
     }
     mutex.unlock(io);
-
-    sig_cleanup.finish();
-    if (watcher_to_stop) |w| w.stopAndDestroy(io);
-    if (destroy_source) allocator.destroy(source);
+    detached.finish(io);
 }
 
 /// A reference-counted cancellation flag with callbacks: callbacks run on the
