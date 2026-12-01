@@ -705,7 +705,7 @@ pub fn allFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []con
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const db = @import("desktop-mime.zig").shared();
+    const db = resources.mimeDatabase();
     const types: []const []const u8 = if (db) |value| try value.ancestry(a, content_type) else &.{content_type};
     const dirs = try associationDirs(a, resources.io, resources.dirs());
     const apps = try all(gpa, resources);
@@ -782,7 +782,7 @@ pub fn launchDefaultForUri(gpa: std.mem.Allocator, resources: *Resources, uri: [
         if (!std.ascii.eqlIgnoreCase(scheme, "file")) return error.NoHandler;
         const path = paths.pathFromUri(gpa, uri) orelse return error.InvalidUri;
         defer gpa.free(path);
-        const db = @import("desktop-mime.zig").shared() orelse return error.NoHandler;
+        const db = resources.mimeDatabase() orelse return error.NoHandler;
         break :blk defaultFor(gpa, resources, db.forFile(io, path), false) orelse return error.NoHandler;
     };
     defer app.unref();

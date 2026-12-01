@@ -71,7 +71,7 @@ const Browser = struct {
     fn navigate(self: *Browser, path: []const u8) !void {
         const folder = try self.allocator.dupeSentinel(u8, path, 0);
         errdefer self.allocator.free(folder);
-        const scan = try files.Scan.start(self.allocator, self.io, folder, self, &scanned);
+        const scan = try files.Scan.start(self.allocator, self.io, self.ui.window.resources, folder, self, &scanned);
         if (self.pending) |previous| previous.cancel();
         self.pending = scan;
         self.refreshing = false;
@@ -103,7 +103,7 @@ const Browser = struct {
         // The navigation scan still pending lists the folder fresh, and must
         // reset the view; restarting it as a refresh would keep the old one.
         if (self.pending != null and !self.refreshing) return;
-        const scan = files.Scan.start(self.allocator, self.io, self.folder, self, &scanned) catch return self.fail();
+        const scan = files.Scan.start(self.allocator, self.io, self.ui.window.resources, self.folder, self, &scanned) catch return self.fail();
         if (self.pending) |previous| previous.cancel();
         self.pending = scan;
         self.refreshing = true;

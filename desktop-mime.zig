@@ -471,17 +471,6 @@ pub fn fnmatch(pattern: []const u8, name: []const u8, fold: bool) bool {
     return p == pattern.len;
 }
 
-fn loadShared() ?*Database {
-    var dirs: paths.Dirs = .load(std.heap.page_allocator, env.io());
-    defer dirs.deinit();
-    return Database.load(std.heap.page_allocator, env.io(), &dirs) catch null;
-}
-
-/// The process's database, loaded once on first use with the process's `std.Io`.
-pub fn shared() ?*const Database {
-    return @import("desktop-paths.zig").Lazy(?*Database, loadShared).get(.{}).*;
-}
-
 test "globs, magic and subclasses" {
     try std.testing.expect(fnmatch("*.tar.gz", "a.tar.gz", false));
     try std.testing.expect(fnmatch("[Mm]akefile", "makefile", false));

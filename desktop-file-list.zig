@@ -5,6 +5,7 @@ const std = @import("std");
 const mainloop = @import("desktop-loop.zig");
 const paths = @import("desktop-paths.zig");
 const mime = @import("desktop-mime.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 
 pub const Entry = struct {
     name: [:0]const u8,
@@ -18,13 +19,14 @@ pub const Entry = struct {
     sort_key: [:0]const u8 = "",
 };
 pub const Rule = struct { mime: bool, pattern: [:0]const u8 };
-pub fn matches(entry: Entry, rules: []const Rule) bool {
+/// `database` decides MIME rules; without one only name patterns match.
+pub fn matches(entry: Entry, rules: []const Rule, database: ?*const mime.Database) bool {
     if (entry.directory or rules.len == 0) return true;
     for (rules) |rule| {
         if (!rule.mime) {
             if (simpleMatch(rule.pattern, entry.name)) return true;
         } else if (entry.content_type) |content_type| {
-            const db = mime.shared() orelse continue;
+            const db = database orelse continue;
             if (db.isA(content_type, rule.pattern)) return true;
         }
     }
@@ -77,6 +79,8 @@ fn matchFrom(pattern: []const u8, name: []const u21) bool {
 pub const Scan = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    /// Supplies the MIME database for content types.
+    resources: *Resources,
     arena: std.heap.ArenaAllocator,
     entries: std.ArrayList(Entry) = .empty,
     path: [:0]const u8,
@@ -85,10 +89,10 @@ pub const Scan = struct {
     context: ?*anyopaque,
     completed: *const fn (?*anyopaque, *Scan, ?anyerror) void,
 
-    pub fn start(allocator: std.mem.Allocator, io: std.Io, path: [:0]const u8, context: ?*anyopaque, completed: *const fn (?*anyopaque, *Scan, ?anyerror) void) !*Scan {
+    pub fn start(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, path: [:0]const u8, context: ?*anyopaque, completed: *const fn (?*anyopaque, *Scan, ?anyerror) void) !*Scan {
         const self = try allocator.create(Scan);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .io = io, .arena = .init(allocator), .path = undefined, .context = context, .completed = completed };
+        self.* = .{ .allocator = allocator, .io = io, .resources = resources, .arena = .init(allocator), .path = undefined, .context = context, .completed = completed };
         errdefer self.arena.deinit();
         self.path = try self.arena.allocator().dupeSentinel(u8, path, 0);
         mainloop.background(io, self, work, deliver);
@@ -119,7 +123,7 @@ pub const Scan = struct {
         const listing = paths.list(a, self.io, self.path) catch return error.DirectoryUnavailable;
         // Names listed in the directory's .hidden file are hidden, as in GIO.
         const hidden_list = paths.readFile(a, self.io, try std.fmt.allocPrint(a, "{s}/.hidden", .{std.mem.trimEnd(u8, self.path, "/")}), 1 << 20) catch "";
-        const db = mime.shared();
+        const db = self.resources.mimeDatabase();
         for (listing) |item| {
             if (self.cancelled.load(.acquire)) return error.Cancelled;
             // A bounded model avoids unbounded allocations from huge directories.
@@ -175,16 +179,19 @@ fn displayName(a: std.mem.Allocator, name: []const u8) ![:0]const u8 {
 
 test "file filters preserve directories and combine glob and MIME rules" {
     const expect = std.testing.expect;
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    const db = resources.mimeDatabase();
     const entry: Entry = .{ .name = "日本語.txt", .label = "日本語.txt", .content_type = "text/plain", .directory = false, .hidden = false };
-    try expect(matches(entry, &.{}));
-    try expect(matches(entry, &.{.{ .mime = false, .pattern = "*.txt" }}));
-    try expect(matches(entry, &.{.{ .mime = false, .pattern = "???.txt" }}));
-    try expect(!matches(entry, &.{.{ .mime = false, .pattern = "*.png" }}));
-    try expect(!matches(entry, &.{.{ .mime = false, .pattern = "[日]*" }}));
-    try expect(matches(entry, &.{ .{ .mime = false, .pattern = "*.png" }, .{ .mime = true, .pattern = "text/plain" } }));
+    try expect(matches(entry, &.{}, db));
+    try expect(matches(entry, &.{.{ .mime = false, .pattern = "*.txt" }}, db));
+    try expect(matches(entry, &.{.{ .mime = false, .pattern = "???.txt" }}, db));
+    try expect(!matches(entry, &.{.{ .mime = false, .pattern = "*.png" }}, db));
+    try expect(!matches(entry, &.{.{ .mime = false, .pattern = "[日]*" }}, db));
+    try expect(matches(entry, &.{ .{ .mime = false, .pattern = "*.png" }, .{ .mime = true, .pattern = "text/plain" } }, db));
     var folder = entry;
     folder.directory = true;
-    try expect(matches(folder, &.{.{ .mime = false, .pattern = "*.png" }}));
+    try expect(matches(folder, &.{.{ .mime = false, .pattern = "*.png" }}, db));
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     try std.testing.expectEqualStrings("a\u{FFFD}b", try displayName(arena.allocator(), "a\xffb"));

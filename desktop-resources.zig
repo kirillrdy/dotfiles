@@ -1,16 +1,20 @@
 //! Data that the parts of a desktop process share and load at most once, on
-//! first use: the user's directories, the font catalog and the icon theme. `main` creates one
+//! first use: the user's directories, the font catalog, the MIME database
+//! and the icon theme. `main` creates one
 //! with its allocator and `std.Io` and passes it to the components that need it.
 const std = @import("std");
 const paths = @import("desktop-paths.zig");
 const icons = @import("desktop-icons.zig");
 const fonts = @import("desktop-fonts.zig");
+const mime = @import("desktop-mime.zig");
 
 pub const Resources = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     loaded_dirs: Once(paths.Dirs) = .{},
     loaded_fonts: Once(fonts.Catalog) = .{},
+    /// Null when the database could not be read.
+    loaded_mime: Once(?*mime.Database) = .{},
     /// Shared by every icon lookup; like the theme data it caches, it is not
     /// guarded for concurrent use.
     icon_theme: ?icons.Resolver = null,
@@ -22,6 +26,7 @@ pub const Resources = struct {
     pub fn deinit(self: *Resources) void {
         if (self.icon_theme) |*theme| theme.deinit();
         if (self.loaded_fonts.loaded()) |value| value.deinit();
+        if (self.loaded_mime.loaded()) |value| if (value.*) |database| database.deinit();
         if (self.loaded_dirs.loaded()) |value| value.deinit();
         self.* = undefined;
     }
@@ -42,6 +47,15 @@ pub const Resources = struct {
 
     fn loadFonts(self: *Resources) fonts.Catalog {
         return .load(self.allocator, self.io, self.dirs());
+    }
+
+    /// The shared-mime-info database, read on first use; null if it cannot be.
+    pub fn mimeDatabase(self: *Resources) ?*const mime.Database {
+        return self.loaded_mime.get(self, loadMime).*;
+    }
+
+    fn loadMime(self: *Resources) ?*mime.Database {
+        return mime.Database.load(self.allocator, self.io, self.dirs()) catch null;
     }
 
     /// The icon theme, indexed on first use; null while it cannot be read.

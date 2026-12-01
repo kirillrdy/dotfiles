@@ -338,7 +338,7 @@ pub const Dialog = struct {
         try self.ui.setText(self.path_item, if (std.unicode.utf8ValidateSlice(copy)) copy else "");
         try self.ui.setText(self.view.query, "");
         if (!self.history_navigation) try self.history.ensureUnusedCapacity(self.arena.allocator(), 1);
-        const scan = try files.Scan.start(self.allocator, self.window.io, copy, self, &scanned);
+        const scan = try files.Scan.start(self.allocator, self.window.io, self.window.resources, copy, self, &scanned);
         if (self.pending) |previous| previous.cancel();
         self.pending = scan;
         self.pending_count += 1;
@@ -411,7 +411,7 @@ pub const Dialog = struct {
         if (self.directory and !entry.directory) return false;
         const query = self.ui.get(self.view.query).value();
         if (!@import("desktop-unicode.zig").containsCaseless(entry.label, query)) return false;
-        return files.matches(entry, if (self.currentFilter()) |filter| filter.rules else &.{});
+        return files.matches(entry, if (self.currentFilter()) |filter| filter.rules else &.{}, self.window.resources.mimeDatabase());
     }
     fn rebuildRows(self: *Dialog) !void {
         self.visible_entries.clearRetainingCapacity();
