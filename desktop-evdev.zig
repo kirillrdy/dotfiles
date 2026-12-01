@@ -403,6 +403,14 @@ pub const KeyboardDwt = struct {
         };
     }
 
+    /// Forgets held keys and modifiers whose releases may have been lost (SYN_DROPPED),
+    /// so a missing release can't keep the touchpad disabled or DWT off. The timeout
+    /// already running is kept.
+    pub fn releaseKeys(self: *KeyboardDwt) void {
+        self.mod_mask = 0;
+        self.typing_keys = @splat(0);
+    }
+
     pub fn keysDown(self: *const KeyboardDwt) bool {
         for (self.typing_keys) |word| if (word != 0) return true;
         return false;
@@ -1381,6 +1389,12 @@ pub const Context = struct {
     }
 
     fn notifyPalmArbitration(self: *Context, dev: *Device, ev: InputEvent, handler: EventHandler, user_data: ?*anyopaque) void {
+        if (dev.is_keyboard and ev.type == EV_SYN and ev.code == SYN_DROPPED) {
+            self.dwt.releaseKeys();
+            for (self.devices.items) |other| {
+                if (other.is_touchpad) other.dwt = self.dwt;
+            }
+        }
         if (dev.is_keyboard and ev.type == EV_KEY) {
             if (self.dwt.processKey(ev.code, ev.value, ev.timeUs())) {
                 const time = ev.timeMs();
@@ -1781,6 +1795,29 @@ test "disable-while-typing follows libinput timeouts and ignores modifier combos
     try std.testing.expect(dwt.processKey(30, 0, 4_000_000)); // re-arms at 3.2, 3.7 -> until 4.2s
     try std.testing.expectEqual(@as(i64, 3_700_000), dwt.last_press_us);
     try std.testing.expectEqual(@as(i64, 4_200_000), dwt.active_until_us);
+}
+
+test "disable-while-typing treats Tab as a modifier and forgets keys after SYN_DROPPED" {
+    var dwt: KeyboardDwt = .{};
+
+    // Tab alone, and Tab+key, don't trigger DWT (libinput's tp_key_is_modifier).
+    try std.testing.expect(!dwt.processKey(KEY_TAB, 1, 1_000_000));
+    try std.testing.expect(!dwt.processKey(30, 1, 1_010_000));
+    try std.testing.expect(!dwt.processKey(30, 0, 1_020_000));
+    try std.testing.expect(!dwt.processKey(KEY_TAB, 0, 1_030_000));
+    try std.testing.expect(!dwt.isActive(1_040_000));
+
+    // A key whose release was dropped would keep the touchpad off for good.
+    try std.testing.expect(dwt.processKey(30, 1, 2_000_000));
+    try std.testing.expect(dwt.isActive(10_000_000));
+    dwt.releaseKeys();
+    try std.testing.expect(dwt.isActive(2_100_000)); // the running timeout is kept
+    try std.testing.expect(!dwt.isActive(2_300_000));
+
+    // So would a modifier whose release was dropped, by blocking DWT.
+    try std.testing.expect(!dwt.processKey(KEY_LEFTCTRL, 1, 3_000_000));
+    dwt.releaseKeys();
+    try std.testing.expect(dwt.processKey(30, 1, 3_010_000));
 }
 
 test "a new touch keeps the slot's axis values the kernel doesn't repeat" {
