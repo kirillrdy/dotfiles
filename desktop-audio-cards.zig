@@ -59,12 +59,16 @@ pub const Props = struct {
     /// Writes the pairs as a PipeWire dictionary: Struct(Int n, (String, String)*).
     pub fn write(self: *const Props, writer: *wire.Writer) void {
         writer.beginStruct();
+        self.writeItems(writer);
+        writer.endStruct();
+    }
+    /// Writes the count and pairs of a dictionary inside an enclosing struct.
+    pub fn writeItems(self: *const Props, writer: *wire.Writer) void {
         writer.int(@intCast(self.items.items.len));
         for (self.items.items) |item| {
             writer.string(item.key);
             writer.string(item.value);
         }
-        writer.endStruct();
     }
 };
 
@@ -603,11 +607,7 @@ pub const Card = struct {
         message.beginStruct();
         message.long(@bitCast(change_mask));
         message.long(0);
-        message.int(@intCast(self.props.items.items.len));
-        for (self.props.items.items) |item| {
-            message.string(item.key);
-            message.string(item.value);
-        }
+        self.props.writeItems(message);
         const params = [_]struct { id: u32, flags: u32 }{
             .{ .id = spa.SPA_PARAM_EnumProfile, .flags = spa.SPA_PARAM_INFO_READ },
             .{ .id = spa.SPA_PARAM_Profile, .flags = spa.SPA_PARAM_INFO_READWRITE },
