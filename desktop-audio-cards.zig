@@ -256,15 +256,8 @@ const RouteState = struct { volumes: [2]f32, mute: bool, saved: bool };
 /// A route's saved volume and mute, or the default level when it has none.
 fn savedRouteState(session: *Session, key: []const u8, playback: bool) RouteState {
     const fallback: f32 = if (playback) default_output_volume else default_input_volume;
-    var state: RouteState = .{ .volumes = .{ fallback, fallback }, .mute = false, .saved = false };
-    if (session.state.route(key)) |entry| {
-        for (&state.volumes, 0..) |*slot, ch| {
-            slot.* = if (ch < entry.volumes.len) entry.volumes[ch] else if (entry.volumes.len > 0) entry.volumes[0] else fallback;
-        }
-        state.mute = entry.mute;
-        state.saved = true;
-    }
-    return state;
+    const entry = session.state.route(key) orelse return .{ .volumes = .{ fallback, fallback }, .mute = false, .saved = false };
+    return .{ .volumes = alsa.stereo(entry.volumes, fallback), .mute = entry.mute, .saved = true };
 }
 
 /// A PCM node created in the daemon for one active device on this card.
@@ -521,9 +514,7 @@ pub const Card = struct {
     }
 
     fn applyRouteState(self: *Card, route: *alsa.RouteSpec, volumes: []const f32, mute: bool, save: bool) void {
-        for (0..2) |ch| {
-            route.volumes[ch] = if (ch < volumes.len) volumes[ch] else if (volumes.len > 0) volumes[0] else 1.0;
-        }
+        route.volumes = alsa.stereo(volumes, 1.0);
         route.mute = mute;
         route.save = save;
         const soft = alsa.applyMixer(&self.control, route, &route.volumes, mute);
@@ -576,10 +567,7 @@ pub const Card = struct {
                     if (props_obj.property(spa.SPA_PROP_mute)) |m| mute = m.boolean() catch mute;
                     if (props_obj.property(spa.SPA_PROP_channelVolumes)) |v| {
                         if (v.floats()) |vals| {
-                            if (vals.len > 0) {
-                                levels[0] = vals[0];
-                                levels[1] = if (vals.len > 1) vals[1] else vals[0];
-                            }
+                            if (vals.len > 0) levels = alsa.stereo(vals, 0);
                         } else |_| {}
                     } else if (props_obj.property(spa.SPA_PROP_volume)) |v| {
                         if (v.float()) |val| levels = .{ val, val } else |_| {}

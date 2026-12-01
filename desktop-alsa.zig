@@ -916,33 +916,29 @@ pub fn refreshHardwareState(control: *const Control, topo: *Topology) void {
     }
 }
 
+/// Two channel levels from `values`: a single value covers both channels, and
+/// none gives `fallback`.
+pub fn stereo(values: []align(1) const f32, fallback: f32) [2]f32 {
+    return switch (values.len) {
+        0 => .{ fallback, fallback },
+        1 => .{ values[0], values[0] },
+        else => .{ values[0], values[1] },
+    };
+}
+
 /// Applies `volumes` and `mute` to the route's hardware mixer controls (if any)
 /// and returns the software residual volumes and mute flag to send to the
 /// PipeWire adapter node.
 pub fn applyMixer(control: *const Control, route: *const RouteSpec, volumes: []const f32, mute: bool) struct { soft_volumes: [2]f32, soft_mute: bool } {
-    var soft: [2]f32 = .{ if (volumes.len > 0) volumes[0] else 1.0, if (volumes.len > 1) volumes[1] else if (volumes.len > 0) volumes[0] else 1.0 };
-    var has_hw_mute = false;
+    var soft = stereo(volumes, 1.0);
     // Mute competing output switches (e.g. mute Speakers when Headphones are active).
     for (route.mixer.mute_others) |other| if (other) |sw| {
         control.writeBool(sw.numid, sw.count, false) catch {};
     };
     // Toggle mute switches (master + route-specific + SoundWire DAC switch).
-    const unmuted = !mute;
-    if (route.mixer.master_sw) |sw| {
-        if (control.writeBool(sw.numid, sw.count, unmuted)) |_| {
-            has_hw_mute = true;
-        } else |_| {}
-    }
-    if (route.mixer.sw) |sw| {
-        if (control.writeBool(sw.numid, sw.count, unmuted)) |_| {
-            has_hw_mute = true;
-        } else |_| {}
-    }
-    if (route.mixer.extra_sw) |sw| {
-        if (control.writeBool(sw.numid, sw.count, unmuted)) |_| {
-            has_hw_mute = true;
-        } else |_| {}
-    }
+    for ([_]?Element{ route.mixer.master_sw, route.mixer.sw, route.mixer.extra_sw }) |switch_elem| if (switch_elem) |sw| {
+        control.writeBool(sw.numid, sw.count, !mute) catch {};
+    };
     // Apply hardware volume on the primary volume control (prefer route-specific, else master).
     // When using route-specific volume, set master to 0 dB (max) so it doesn't attenuate twice.
     const primary_vol = route.mixer.vol orelse route.mixer.master_vol;
@@ -968,12 +964,12 @@ pub fn applyMixer(control: *const Control, route: *const RouteSpec, volumes: []c
         }
         if (control.writeInt(vol.numid, vol.count, &raws)) |_| {} else |_| {
             // Hardware write failed; fall back to full software volume.
-            soft = .{ if (volumes.len > 0) volumes[0] else 1.0, if (volumes.len > 1) volumes[1] else if (volumes.len > 0) volumes[0] else 1.0 };
+            soft = stereo(volumes, 1.0);
         }
     }
     // Always keep soft_mute synchronized when muted so even hardware without a
     // mute switch (like HDMI or snd-dummy) is silent.
-    return .{ .soft_volumes = soft, .soft_mute = if (has_hw_mute) mute else mute };
+    return .{ .soft_volumes = soft, .soft_mute = mute };
 }
 
 // ------------------------------------------------------------------ Tests
