@@ -610,19 +610,10 @@ pub fn copyToClipboard(allocator: std.mem.Allocator, io: std.Io, png_data: []con
 /// The clipboard server started by `copyToClipboard`: the PNG arrives on
 /// standard input, and `ready_fd` learns when the selection is set.
 fn serveClipboard(allocator: std.mem.Allocator, io: std.Io, ready_fd: c_int) !void {
-    var png_data: std.ArrayList(u8) = .empty;
-    defer png_data.deinit(allocator);
     var chunk: [64 * 1024]u8 = undefined;
-    while (true) {
-        const got = linux.read(0, &chunk, chunk.len);
-        switch (linux.errno(got)) {
-            .SUCCESS => {},
-            .INTR => continue,
-            else => return error.ReadFailed,
-        }
-        if (got == 0) break;
-        try png_data.appendSlice(allocator, chunk[0..got]);
-    }
+    var stdin = std.Io.File.stdin().readerStreaming(io, &chunk);
+    const png_data = try stdin.interface.allocRemaining(allocator, .unlimited);
+    defer allocator.free(png_data);
     var client: WaylandClient = undefined;
     try client.init(allocator, io);
     defer client.deinit();
@@ -633,7 +624,7 @@ fn serveClipboard(allocator: std.mem.Allocator, io: std.Io, ready_fd: c_int) !vo
     source.offer("image/png");
     source.offer("image/x-png");
 
-    var offer = ClipboardOffer{ .io = io, .png_data = png_data.items };
+    var offer = ClipboardOffer{ .io = io, .png_data = png_data };
     source.listen(ClipboardOffer, &offer, ClipboardOffer.sourceEvent);
 
     const device = mgr.get_data_device(seat);
