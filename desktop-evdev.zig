@@ -670,12 +670,17 @@ pub const Device = struct {
     /// carry values that differ from it.
     fn syncSlots(self: *Device) void {
         if (!self.is_mt or self.fd < 0) return;
+        // The kernel fills only the device's own slots; past them the request keeps its
+        // zeros, which would read as tracking ID 0 (a touch that never lifts).
+        var slot_info: AbsInfo = .{};
+        if (linux.errno(linux.ioctl(self.fd, eviocgabs(ABS_MT_SLOT), @intFromPtr(&slot_info))) != .SUCCESS) return;
+        const num_slots: usize = @intCast(std.math.clamp(slot_info.maximum + 1, 0, max_slots));
         const codes = [_]u16{ ABS_MT_TRACKING_ID, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TOOL_TYPE, ABS_MT_PRESSURE };
         for (codes) |code| {
             var request: extern struct { code: u32, values: [max_slots]i32 } = .{ .code = code, .values = @splat(0) };
             const rc = linux.ioctl(self.fd, ioc(2, 'E', 0x0a, @sizeOf(@TypeOf(request))), @intFromPtr(&request));
             if (linux.errno(rc) != .SUCCESS) continue;
-            for (&self.slots, request.values) |*slot, value| switch (code) {
+            for (self.slots[0..num_slots], request.values[0..num_slots]) |*slot, value| switch (code) {
                 ABS_MT_TRACKING_ID => {
                     slot.tracking_id = value;
                     slot.have_pos = value >= 0;
