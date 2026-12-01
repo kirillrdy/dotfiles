@@ -425,15 +425,16 @@ pub const Card = struct {
     fn createDeviceNode(self: *Card, dev: *const alsa.DeviceSpec, global: u32) !void {
         var props = Props.init(self.session.allocator);
         defer props.deinit();
-        try props.print("api.alsa.path", "hw:{d},{d}", .{ self.number, dev.pcm_device });
-        try props.set("api.alsa.pcm.stream", if (dev.playback) "playback" else "capture");
-        try props.print("api.alsa.pcm.device", "{d}", .{dev.pcm_device});
-        try props.print("alsa.device", "{d}", .{dev.pcm_device});
+        const pcm = &dev.pcm;
+        try props.print("api.alsa.path", "hw:{d},{d}", .{ self.number, pcm.device });
+        try props.set("api.alsa.pcm.stream", if (pcm.playback) "playback" else "capture");
+        try props.print("api.alsa.pcm.device", "{d}", .{pcm.device});
+        try props.print("alsa.device", "{d}", .{pcm.device});
         try props.set("alsa.subdevice", "0");
-        if (dev.pcm_id.slice().len > 0) try props.set("api.alsa.pcm.id", dev.pcm_id.slice());
-        if (dev.pcm_name.slice().len > 0) {
-            try props.set("api.alsa.pcm.name", dev.pcm_name.slice());
-            try props.set("alsa.name", dev.pcm_name.slice());
+        if (pcm.id.len > 0) try props.set("api.alsa.pcm.id", pcm.id.slice());
+        if (pcm.name.len > 0) {
+            try props.set("api.alsa.pcm.name", pcm.name.slice());
+            try props.set("alsa.name", pcm.name.slice());
         }
         try props.set("device.profile.name", dev.profile_name.slice());
         try props.set("device.profile.description", dev.profile_desc.slice());
@@ -442,7 +443,7 @@ pub const Card = struct {
         try props.set("audio.channels", "2");
         try props.set("audio.position", "[ FL, FR ]");
 
-        const factory = if (dev.playback) "api.alsa.pcm.sink" else "api.alsa.pcm.source";
+        const factory = if (pcm.playback) "api.alsa.pcm.sink" else "api.alsa.pcm.source";
         try nodeProperties(&props, &self.props, factory, global);
         try self.session.uniqueNodeName(&props);
         const node_name = try self.session.allocator.dupe(u8, props.get("node.name").?);

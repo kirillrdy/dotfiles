@@ -478,12 +478,9 @@ pub const MixerControls = struct {
 pub const DeviceSpec = struct {
     /// Assigned by buildTopology: the position in its list.
     id: i32,
-    playback: bool,
-    pcm_device: u32,
+    pcm: PcmInfo,
     profile_name: Text(64) = .{},
     profile_desc: Text(96) = .{},
-    pcm_id: Text(64) = .{},
-    pcm_name: Text(80) = .{},
     hdmi_product: Text(32) = .{},
     eld_numid: ?u32 = null,
     jack_numid: ?u32 = null,
@@ -541,7 +538,7 @@ pub const Topology = struct {
 
     /// Whether `route` is an output: the direction of its device's PCM.
     pub fn isPlayback(self: *const Topology, route: *const RouteSpec) bool {
-        return self.devices.items[@intCast(route.device_id)].playback;
+        return self.devices.items[@intCast(route.device_id)].pcm.playback;
     }
     pub fn profileAvailability(self: *const Topology, profile: *const ProfileSpec) Availability {
         if (profile.n_devices == 0) return .yes;
@@ -653,12 +650,9 @@ fn findEld(elements: []const Element, pcm_device: u32) ?u32 {
 fn addDevice(topo: *Topology, a: std.mem.Allocator, pcm: PcmInfo, profile_name: []const u8, profile_desc: []const u8) !*DeviceSpec {
     try topo.devices.append(a, .{
         .id = @intCast(topo.devices.items.len),
-        .playback = pcm.playback,
-        .pcm_device = pcm.device,
+        .pcm = pcm,
         .profile_name = .init(profile_name),
         .profile_desc = .init(profile_desc),
-        .pcm_id = pcm.id,
-        .pcm_name = pcm.name,
     });
     return &topo.devices.items[topo.devices.items.len - 1];
 }
