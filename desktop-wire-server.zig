@@ -709,7 +709,6 @@ pub const Loop = struct {
         data: ?*anyopaque,
         callback: Callback,
         kind: enum { socket, reader, listener, timer },
-        owned: bool = false,
         removed: bool = false,
         task: ?std.Io.Future(void) = null,
         resume_event: std.Io.Event = .unset,
@@ -858,7 +857,6 @@ pub const Loop = struct {
     }
 
     fn release(self: *Loop, source: *Source) void {
-        if (source.owned) _ = linux.close(source.fd);
         if (source.accepted >= 0) _ = linux.close(source.accepted);
         self.allocator.free(source.buffer);
         self.allocator.destroy(source);
