@@ -669,6 +669,15 @@ pub const Form = struct {
             changedRegion(self.previous, pixels, target.width, target.height, scale)
         else
             null;
+        if (damage) |rect| {
+            // Rows outside the damage already match; copy only its rows (in pixels).
+            const s: usize = @max(scale, 1);
+            const width: usize = target.width;
+            const top = @as(usize, @intCast(rect.y)) * s;
+            const bottom = @min((@as(usize, @intCast(rect.y)) + @as(usize, @intCast(rect.height))) * s, target.height);
+            @memcpy(self.previous[top * width .. bottom * width], pixels[top * width .. bottom * width]);
+            return damage;
+        }
         if (self.previous.len != pixels.len) {
             self.allocator.free(self.previous);
             self.previous = self.allocator.alloc(u32, pixels.len) catch &.{};
