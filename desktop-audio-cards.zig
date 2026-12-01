@@ -479,15 +479,15 @@ pub const Card = struct {
         try props.print("api.alsa.pcm.device", "{d}", .{dev.pcm_device});
         try props.print("alsa.device", "{d}", .{dev.pcm_device});
         try props.set("alsa.subdevice", "0");
-        if (dev.pcmId().len > 0) try props.set("api.alsa.pcm.id", dev.pcmId());
-        if (dev.pcmName().len > 0) {
-            try props.set("api.alsa.pcm.name", dev.pcmName());
-            try props.set("alsa.name", dev.pcmName());
+        if (dev.pcm_id.slice().len > 0) try props.set("api.alsa.pcm.id", dev.pcm_id.slice());
+        if (dev.pcm_name.slice().len > 0) {
+            try props.set("api.alsa.pcm.name", dev.pcm_name.slice());
+            try props.set("alsa.name", dev.pcm_name.slice());
         }
-        try props.set("device.profile.name", dev.profileName());
-        try props.set("device.profile.description", dev.profileDesc());
+        try props.set("device.profile.name", dev.profile_name.slice());
+        try props.set("device.profile.description", dev.profile_desc.slice());
         try props.print("card.profile.device", "{d}", .{dev.id});
-        if (dev.hdmiProduct()) |product| try props.set("hdmi.product.name", product);
+        if (dev.hdmi_product.len > 0) try props.set("hdmi.product.name", dev.hdmi_product.slice());
         try props.set("audio.channels", "2");
         try props.set("audio.position", "[ FL, FR ]");
 
@@ -510,7 +510,7 @@ pub const Card = struct {
             self.active_routes.put(self.session.allocator, dev_id, route_idx) catch {};
             const route = self.routeByIndex(route_idx) orelse continue;
             var key_buf: [512]u8 = undefined;
-            const key = std.fmt.bufPrint(&key_buf, "{s}:{s}:{s}", .{ self.name(), if (route.playback) "output" else "input", route.nameSlice() }) catch continue;
+            const key = std.fmt.bufPrint(&key_buf, "{s}:{s}:{s}", .{ self.name(), if (route.playback) "output" else "input", route.name.slice() }) catch continue;
             const saved = savedRouteState(self.session, key, route.playback);
             self.applyRouteState(route, &saved.volumes, saved.mute, false);
             if (!saved.saved) {
@@ -561,7 +561,7 @@ pub const Card = struct {
             const switched = if (self.active_routes.get(device_id)) |active| active != index else true;
             self.active_routes.put(self.session.allocator, device_id, index) catch {};
             var key_buf: [512]u8 = undefined;
-            const key = std.fmt.bufPrint(&key_buf, "{s}:{s}:{s}", .{ self.name(), if (route.playback) "output" else "input", route.nameSlice() }) catch return;
+            const key = std.fmt.bufPrint(&key_buf, "{s}:{s}:{s}", .{ self.name(), if (route.playback) "output" else "input", route.name.slice() }) catch return;
             var levels = route.volumes;
             var mute = route.mute;
             if (switched) {
@@ -650,8 +650,8 @@ pub const Card = struct {
     fn buildProfilePod(self: *const Card, buf: []align(8) u8, profile: *const alsa.ProfileSpec, param_id: u32) ?Pod.View {
         var b = Pod.Builder.init(buf, spa.SPA_TYPE_OBJECT_ParamProfile, param_id) catch return null;
         b.integer(spa.SPA_PARAM_PROFILE_index, profile.index) catch return null;
-        b.string(spa.SPA_PARAM_PROFILE_name, profile.nameSlice()) catch return null;
-        b.string(spa.SPA_PARAM_PROFILE_description, profile.descSlice()) catch return null;
+        b.string(spa.SPA_PARAM_PROFILE_name, profile.name.slice()) catch return null;
+        b.string(spa.SPA_PARAM_PROFILE_description, profile.desc.slice()) catch return null;
         b.integer(spa.SPA_PARAM_PROFILE_priority, profile.priority) catch return null;
         b.identifier(spa.SPA_PARAM_PROFILE_available, @intFromEnum(self.topo.profileAvailability(profile))) catch return null;
         return b.view();
@@ -662,8 +662,8 @@ pub const Card = struct {
         b.integer(spa.SPA_PARAM_ROUTE_index, route.index) catch return null;
         b.identifier(spa.SPA_PARAM_ROUTE_direction, if (route.playback) spa.SPA_DIRECTION_OUTPUT else spa.SPA_DIRECTION_INPUT) catch return null;
         b.integer(spa.SPA_PARAM_ROUTE_device, route.device_id) catch return null;
-        b.string(spa.SPA_PARAM_ROUTE_name, route.nameSlice()) catch return null;
-        b.string(spa.SPA_PARAM_ROUTE_description, route.descSlice()) catch return null;
+        b.string(spa.SPA_PARAM_ROUTE_name, route.name.slice()) catch return null;
+        b.string(spa.SPA_PARAM_ROUTE_description, route.desc.slice()) catch return null;
         b.integer(spa.SPA_PARAM_ROUTE_priority, route.priority) catch return null;
         b.identifier(spa.SPA_PARAM_ROUTE_available, @intFromEnum(route.available)) catch return null;
         var props_buf: [256]u8 align(8) = undefined;

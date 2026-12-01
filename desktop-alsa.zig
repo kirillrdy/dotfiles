@@ -281,20 +281,32 @@ pub fn parseEldMonitorName(eld: []const u8) ?[]const u8 {
 
 // ------------------------------------------------------------------ Control device handle
 
+/// Text kept in a fixed buffer; longer text is truncated.
+pub fn Text(comptime capacity: usize) type {
+    return struct {
+        buf: [capacity]u8 = @splat(0),
+        len: usize = 0,
+
+        pub fn init(text: []const u8) @This() {
+            var self: @This() = .{};
+            self.set(text);
+            return self;
+        }
+        pub fn set(self: *@This(), text: []const u8) void {
+            self.len = @min(capacity, text.len);
+            @memcpy(self.buf[0..self.len], text[0..self.len]);
+        }
+        pub fn slice(self: *const @This()) []const u8 {
+            return self.buf[0..self.len];
+        }
+    };
+}
+
 pub const PcmInfo = struct {
     device: u32,
     playback: bool,
-    id: [64]u8 = @splat(0),
-    id_len: usize = 0,
-    name: [80]u8 = @splat(0),
-    name_len: usize = 0,
-
-    pub fn idSlice(self: *const PcmInfo) []const u8 {
-        return self.id[0..self.id_len];
-    }
-    pub fn nameSlice(self: *const PcmInfo) []const u8 {
-        return self.name[0..self.name_len];
-    }
+    id: Text(64) = .{},
+    name: Text(80) = .{},
 };
 
 pub const Element = struct {
@@ -308,12 +320,7 @@ pub const Element = struct {
     min: i64 = 0,
     max: i64 = 0,
     db: ?DbRange = null,
-    name: [44]u8 = @splat(0),
-    name_len: usize = 0,
-
-    pub fn nameSlice(self: *const Element) []const u8 {
-        return self.name[0..self.name_len];
-    }
+    name: Text(44) = .{},
 };
 
 pub const Control = struct {
@@ -367,14 +374,12 @@ pub const Control = struct {
             for ([_]c_int{ abi.SNDRV_PCM_STREAM_PLAYBACK, abi.SNDRV_PCM_STREAM_CAPTURE }) |stream| {
                 var info: abi.snd_pcm_info = .{ .device = @intCast(dev), .subdevice = 0, .stream = stream };
                 self.ioctl(abi.SNDRV_CTL_IOCTL_PCM_INFO, @intFromPtr(&info)) catch continue;
-                var entry: PcmInfo = .{ .device = @intCast(dev), .playback = stream == abi.SNDRV_PCM_STREAM_PLAYBACK };
-                const id_s = cstr(&info.id);
-                const name_s = cstr(&info.name);
-                @memcpy(entry.id[0..id_s.len], id_s);
-                entry.id_len = id_s.len;
-                @memcpy(entry.name[0..name_s.len], name_s);
-                entry.name_len = name_s.len;
-                try list.append(a, entry);
+                try list.append(a, .{
+                    .device = @intCast(dev),
+                    .playback = stream == abi.SNDRV_PCM_STREAM_PLAYBACK,
+                    .id = .init(cstr(&info.id)),
+                    .name = .init(cstr(&info.name)),
+                });
             }
         }
         return list.toOwnedSlice(a);
@@ -404,10 +409,8 @@ pub const Control = struct {
                 .kind = info.type,
                 .access = info.access,
                 .count = info.count,
+                .name = .init(cstr(&info.id.name)),
             };
-            const name_s = cstr(&info.id.name);
-            @memcpy(elem.name[0..name_s.len], name_s);
-            elem.name_len = name_s.len;
             if (info.type == abi.SNDRV_CTL_ELEM_TYPE_INTEGER) {
                 elem.min = info.value.integer.min;
                 elem.max = info.value.integer.max;
@@ -517,44 +520,21 @@ pub const DeviceSpec = struct {
     playback: bool,
     pcm_device: u32,
     kind: PcmKind,
-    profile_name: [64]u8 = @splat(0),
-    profile_name_len: usize = 0,
-    profile_desc: [96]u8 = @splat(0),
-    profile_desc_len: usize = 0,
-    pcm_id: [64]u8 = @splat(0),
-    pcm_id_len: usize = 0,
-    pcm_name: [80]u8 = @splat(0),
-    pcm_name_len: usize = 0,
-    hdmi_product: [32]u8 = @splat(0),
-    hdmi_product_len: usize = 0,
+    profile_name: Text(64) = .{},
+    profile_desc: Text(96) = .{},
+    pcm_id: Text(64) = .{},
+    pcm_name: Text(80) = .{},
+    hdmi_product: Text(32) = .{},
     eld_numid: ?u32 = null,
     jack_numid: ?u32 = null,
-
-    pub fn profileName(self: *const DeviceSpec) []const u8 {
-        return self.profile_name[0..self.profile_name_len];
-    }
-    pub fn profileDesc(self: *const DeviceSpec) []const u8 {
-        return self.profile_desc[0..self.profile_desc_len];
-    }
-    pub fn pcmId(self: *const DeviceSpec) []const u8 {
-        return self.pcm_id[0..self.pcm_id_len];
-    }
-    pub fn pcmName(self: *const DeviceSpec) []const u8 {
-        return self.pcm_name[0..self.pcm_name_len];
-    }
-    pub fn hdmiProduct(self: *const DeviceSpec) ?[]const u8 {
-        return if (self.hdmi_product_len > 0) self.hdmi_product[0..self.hdmi_product_len] else null;
-    }
 };
 
 pub const RouteSpec = struct {
     index: i32,
     device_id: i32,
     playback: bool,
-    name: [64]u8 = @splat(0),
-    name_len: usize = 0,
-    desc: [96]u8 = @splat(0),
-    desc_len: usize = 0,
+    name: Text(64) = .{},
+    desc: Text(96) = .{},
     priority: i32,
     jack_numid: ?u32 = null,
     available: Availability = .unknown,
@@ -563,32 +543,17 @@ pub const RouteSpec = struct {
     volumes: [2]f32 = .{ 1.0, 1.0 },
     mute: bool = false,
     save: bool = false,
-
-    pub fn nameSlice(self: *const RouteSpec) []const u8 {
-        return self.name[0..self.name_len];
-    }
-    pub fn descSlice(self: *const RouteSpec) []const u8 {
-        return self.desc[0..self.desc_len];
-    }
 };
 
 pub const ProfileSpec = struct {
     index: i32,
-    name: [96]u8 = @splat(0),
-    name_len: usize = 0,
-    desc: [128]u8 = @splat(0),
-    desc_len: usize = 0,
+    name: Text(96) = .{},
+    desc: Text(128) = .{},
     priority: i32,
     /// Up to 2 logical device ids (e.g. one playback + one capture).
     devices: [2]i32 = .{ -1, -1 },
     n_devices: usize = 0,
 
-    pub fn nameSlice(self: *const ProfileSpec) []const u8 {
-        return self.name[0..self.name_len];
-    }
-    pub fn descSlice(self: *const ProfileSpec) []const u8 {
-        return self.desc[0..self.desc_len];
-    }
     pub fn deviceIds(self: *const ProfileSpec) []const i32 {
         return self.devices[0..self.n_devices];
     }
@@ -675,22 +640,16 @@ pub const Topology = struct {
     }
 };
 
-fn setFixed(dest: []u8, text: []const u8) usize {
-    const n = @min(dest.len, text.len);
-    @memcpy(dest[0..n], text[0..n]);
-    return n;
-}
-
 fn findElem(elements: []const Element, iface: c_int, exact_name: []const u8) ?Element {
     for (elements) |e| {
-        if (e.iface == iface and std.mem.eql(u8, e.nameSlice(), exact_name)) return e;
+        if (e.iface == iface and std.mem.eql(u8, e.name.slice(), exact_name)) return e;
     }
     return null;
 }
 
 fn findElemSuffix(elements: []const Element, iface: c_int, kind: c_int, suffix: []const u8) ?Element {
     for (elements) |e| {
-        if (e.iface == iface and e.kind == kind and std.mem.endsWith(u8, e.nameSlice(), suffix)) return e;
+        if (e.iface == iface and e.kind == kind and std.mem.endsWith(u8, e.name.slice(), suffix)) return e;
     }
     return null;
 }
@@ -699,7 +658,7 @@ fn findHdmiJack(elements: []const Element, pcm_device: u32) ?u32 {
     var pat1: [48]u8 = undefined;
     const s1 = std.fmt.bufPrint(&pat1, "HDMI/DP,pcm={d} Jack", .{pcm_device}) catch return null;
     for (elements) |e| {
-        if (e.kind == abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN and std.mem.eql(u8, e.nameSlice(), s1)) return e.numid;
+        if (e.kind == abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN and std.mem.eql(u8, e.name.slice(), s1)) return e.numid;
     }
     return null;
 }
@@ -707,7 +666,7 @@ fn findHdmiJack(elements: []const Element, pcm_device: u32) ?u32 {
 fn findEld(elements: []const Element, pcm_device: u32) ?u32 {
     for (elements) |e| {
         if (e.iface == abi.SNDRV_CTL_ELEM_IFACE_PCM and e.device == pcm_device and
-            e.kind == abi.SNDRV_CTL_ELEM_TYPE_BYTES and std.mem.eql(u8, e.nameSlice(), "ELD"))
+            e.kind == abi.SNDRV_CTL_ELEM_TYPE_BYTES and std.mem.eql(u8, e.name.slice(), "ELD"))
         {
             return e.numid;
         }
@@ -725,8 +684,8 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
     // Profile 0 is always "off".
     {
         var off: ProfileSpec = .{ .index = 0, .priority = 0 };
-        off.name_len = setFixed(&off.name, "off");
-        off.desc_len = setFixed(&off.desc, "Off");
+        off.name.set("off");
+        off.desc.set("Off");
         try topo.profiles.append(a, off);
     }
 
@@ -773,24 +732,24 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
     // only decides its availability on cards without one: a headset jack, or any
     // jack beside an "Internal Mic" control, would mark the built-in mic unplugged.
     const has_internal_mic = for (elements) |e| {
-        if (std.mem.startsWith(u8, e.nameSlice(), "Internal Mic")) break true;
+        if (std.mem.startsWith(u8, e.name.slice(), "Internal Mic")) break true;
     } else false;
     const mic_jack = if (has_internal_mic) null else findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_CARD, "Mic Jack") orelse
         findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_CARD, "Front Mic Jack") orelse
         findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_CARD, "Rear Mic Jack");
 
     for (pcms) |pcm| {
-        const kind = classifyPcm(pcm.idSlice(), pcm.nameSlice());
+        const kind = classifyPcm(pcm.id.slice(), pcm.name.slice());
         switch (kind) {
             .analog => {
                 if (pcm.playback and primary_analog_out == null) {
                     const dev_id = next_dev_id;
                     next_dev_id += 1;
                     var dev: DeviceSpec = .{ .id = dev_id, .playback = true, .pcm_device = pcm.device, .kind = .analog };
-                    dev.profile_name_len = setFixed(&dev.profile_name, "analog-stereo");
-                    dev.profile_desc_len = setFixed(&dev.profile_desc, "Analog Stereo");
-                    dev.pcm_id_len = setFixed(&dev.pcm_id, pcm.idSlice());
-                    dev.pcm_name_len = setFixed(&dev.pcm_name, pcm.nameSlice());
+                    dev.profile_name.set("analog-stereo");
+                    dev.profile_desc.set("Analog Stereo");
+                    dev.pcm_id.set(pcm.id.slice());
+                    dev.pcm_name.set(pcm.name.slice());
                     try topo.devices.append(a, dev);
                     primary_analog_out = dev_id;
 
@@ -814,8 +773,8 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                                 },
                             };
                             next_route_id += 1;
-                            r.name_len = setFixed(&r.name, "analog-output-speaker");
-                            r.desc_len = setFixed(&r.desc, "Speakers");
+                            r.name.set("analog-output-speaker");
+                            r.desc.set("Speakers");
                             try topo.routes.append(a, r);
                         }
                         if (line_jack) |jack| {
@@ -835,8 +794,8 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                                 },
                             };
                             next_route_id += 1;
-                            r.name_len = setFixed(&r.name, "analog-output-lineout");
-                            r.desc_len = setFixed(&r.desc, "Line Out");
+                            r.name.set("analog-output-lineout");
+                            r.desc.set("Line Out");
                             try topo.routes.append(a, r);
                         }
                         if (hp_jack) |jack| {
@@ -856,8 +815,8 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                                 },
                             };
                             next_route_id += 1;
-                            r.name_len = setFixed(&r.name, "analog-output-headphones");
-                            r.desc_len = setFixed(&r.desc, "Headphones");
+                            r.name.set("analog-output-headphones");
+                            r.desc.set("Headphones");
                             try topo.routes.append(a, r);
                         }
                     } else {
@@ -876,18 +835,18 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                             },
                         };
                         next_route_id += 1;
-                        r.name_len = setFixed(&r.name, "analog-output");
-                        r.desc_len = setFixed(&r.desc, "Analog Output");
+                        r.name.set("analog-output");
+                        r.desc.set("Analog Output");
                         try topo.routes.append(a, r);
                     }
                 } else if (!pcm.playback and primary_analog_in == null) {
                     const dev_id = next_dev_id;
                     next_dev_id += 1;
                     var dev: DeviceSpec = .{ .id = dev_id, .playback = false, .pcm_device = pcm.device, .kind = .analog };
-                    dev.profile_name_len = setFixed(&dev.profile_name, "analog-stereo");
-                    dev.profile_desc_len = setFixed(&dev.profile_desc, "Analog Stereo");
-                    dev.pcm_id_len = setFixed(&dev.pcm_id, pcm.idSlice());
-                    dev.pcm_name_len = setFixed(&dev.pcm_name, pcm.nameSlice());
+                    dev.profile_name.set("analog-stereo");
+                    dev.profile_desc.set("Analog Stereo");
+                    dev.pcm_id.set(pcm.id.slice());
+                    dev.pcm_name.set(pcm.name.slice());
                     try topo.devices.append(a, dev);
                     primary_analog_in = dev_id;
 
@@ -901,8 +860,8 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                         .mixer = .{ .vol = cap_vol, .sw = cap_sw },
                     };
                     next_route_id += 1;
-                    r.name_len = setFixed(&r.name, "analog-input-mic");
-                    r.desc_len = setFixed(&r.desc, "Microphone");
+                    r.name.set("analog-input-mic");
+                    r.desc.set("Microphone");
                     try topo.routes.append(a, r);
                 }
             },
@@ -925,10 +884,10 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                 const pname = if (idx == 0) "hdmi-stereo" else (std.fmt.bufPrint(&name_buf, "hdmi-stereo-extra{d}", .{idx}) catch "hdmi-stereo");
                 var desc_buf: [96]u8 = undefined;
                 const pdesc = if (idx == 0) "Digital Stereo (HDMI)" else (std.fmt.bufPrint(&desc_buf, "Digital Stereo (HDMI {d})", .{idx + 1}) catch "Digital Stereo (HDMI)");
-                dev.profile_name_len = setFixed(&dev.profile_name, pname);
-                dev.profile_desc_len = setFixed(&dev.profile_desc, pdesc);
-                dev.pcm_id_len = setFixed(&dev.pcm_id, pcm.idSlice());
-                dev.pcm_name_len = setFixed(&dev.pcm_name, pcm.nameSlice());
+                dev.profile_name.set(pname);
+                dev.profile_desc.set(pdesc);
+                dev.pcm_id.set(pcm.id.slice());
+                dev.pcm_name.set(pcm.name.slice());
                 try topo.devices.append(a, dev);
 
                 var r: RouteSpec = .{
@@ -942,8 +901,8 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                 next_route_id += 1;
                 var rname_buf: [64]u8 = undefined;
                 const rname = std.fmt.bufPrint(&rname_buf, "hdmi-output-{d}", .{idx}) catch "hdmi-output-0";
-                r.name_len = setFixed(&r.name, rname);
-                r.desc_len = setFixed(&r.desc, "HDMI / DisplayPort");
+                r.name.set(rname);
+                r.desc.set("HDMI / DisplayPort");
                 try topo.routes.append(a, r);
             },
             .iec958 => {
@@ -951,10 +910,10 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                 const dev_id = next_dev_id;
                 next_dev_id += 1;
                 var dev: DeviceSpec = .{ .id = dev_id, .playback = true, .pcm_device = pcm.device, .kind = .iec958 };
-                dev.profile_name_len = setFixed(&dev.profile_name, "iec958-stereo");
-                dev.profile_desc_len = setFixed(&dev.profile_desc, "Digital Stereo (IEC958)");
-                dev.pcm_id_len = setFixed(&dev.pcm_id, pcm.idSlice());
-                dev.pcm_name_len = setFixed(&dev.pcm_name, pcm.nameSlice());
+                dev.profile_name.set("iec958-stereo");
+                dev.profile_desc.set("Digital Stereo (IEC958)");
+                dev.pcm_id.set(pcm.id.slice());
+                dev.pcm_name.set(pcm.name.slice());
                 try topo.devices.append(a, dev);
                 primary_iec958_out = dev_id;
 
@@ -966,8 +925,8 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
                     .available = .unknown,
                 };
                 next_route_id += 1;
-                r.name_len = setFixed(&r.name, "iec958-stereo-output");
-                r.desc_len = setFixed(&r.desc, "Digital Output (S/PDIF)");
+                r.name.set("iec958-stereo-output");
+                r.desc.set("Digital Output (S/PDIF)");
                 try topo.routes.append(a, r);
             },
         }
@@ -978,14 +937,14 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
         if (primary_analog_in) |in_id| {
             var p: ProfileSpec = .{ .index = next_profile_id, .priority = 6565, .devices = .{ out_id, in_id }, .n_devices = 2 };
             next_profile_id += 1;
-            p.name_len = setFixed(&p.name, "output:analog-stereo+input:analog-stereo");
-            p.desc_len = setFixed(&p.desc, "Analog Stereo Duplex");
+            p.name.set("output:analog-stereo+input:analog-stereo");
+            p.desc.set("Analog Stereo Duplex");
             try topo.profiles.append(a, p);
         }
         var p: ProfileSpec = .{ .index = next_profile_id, .priority = 6500, .devices = .{ out_id, -1 }, .n_devices = 1 };
         next_profile_id += 1;
-        p.name_len = setFixed(&p.name, "output:analog-stereo");
-        p.desc_len = setFixed(&p.desc, "Analog Stereo Output");
+        p.name.set("output:analog-stereo");
+        p.desc.set("Analog Stereo Output");
         try topo.profiles.append(a, p);
     }
     for (hdmi_outs[0..hdmi_count], 0..) |out_id, idx| {
@@ -996,30 +955,30 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
             next_profile_id += 1;
             var nbuf: [96]u8 = undefined;
             var dbuf: [128]u8 = undefined;
-            p.name_len = setFixed(&p.name, std.fmt.bufPrint(&nbuf, "output:{s}+input:analog-stereo", .{dev.profileName()}) catch "output:hdmi-stereo+input:analog-stereo");
-            p.desc_len = setFixed(&p.desc, std.fmt.bufPrint(&dbuf, "{s} Output + Analog Stereo Input", .{dev.profileDesc()}) catch "Digital Stereo (HDMI) Output + Analog Stereo Input");
+            p.name.set(std.fmt.bufPrint(&nbuf, "output:{s}+input:analog-stereo", .{dev.profile_name.slice()}) catch "output:hdmi-stereo+input:analog-stereo");
+            p.desc.set(std.fmt.bufPrint(&dbuf, "{s} Output + Analog Stereo Input", .{dev.profile_desc.slice()}) catch "Digital Stereo (HDMI) Output + Analog Stereo Input");
             try topo.profiles.append(a, p);
         }
         var p: ProfileSpec = .{ .index = next_profile_id, .priority = base_prio, .devices = .{ out_id, -1 }, .n_devices = 1 };
         next_profile_id += 1;
         var nbuf: [96]u8 = undefined;
         var dbuf: [128]u8 = undefined;
-        p.name_len = setFixed(&p.name, std.fmt.bufPrint(&nbuf, "output:{s}", .{dev.profileName()}) catch "output:hdmi-stereo");
-        p.desc_len = setFixed(&p.desc, std.fmt.bufPrint(&dbuf, "{s} Output", .{dev.profileDesc()}) catch "Digital Stereo (HDMI) Output");
+        p.name.set(std.fmt.bufPrint(&nbuf, "output:{s}", .{dev.profile_name.slice()}) catch "output:hdmi-stereo");
+        p.desc.set(std.fmt.bufPrint(&dbuf, "{s} Output", .{dev.profile_desc.slice()}) catch "Digital Stereo (HDMI) Output");
         try topo.profiles.append(a, p);
     }
     if (primary_iec958_out) |out_id| {
         var p: ProfileSpec = .{ .index = next_profile_id, .priority = 5500, .devices = .{ out_id, -1 }, .n_devices = 1 };
         next_profile_id += 1;
-        p.name_len = setFixed(&p.name, "output:iec958-stereo");
-        p.desc_len = setFixed(&p.desc, "Digital Stereo (IEC958) Output");
+        p.name.set("output:iec958-stereo");
+        p.desc.set("Digital Stereo (IEC958) Output");
         try topo.profiles.append(a, p);
     }
     if (primary_analog_in) |in_id| {
         var p: ProfileSpec = .{ .index = next_profile_id, .priority = 65, .devices = .{ in_id, -1 }, .n_devices = 1 };
         next_profile_id += 1;
-        p.name_len = setFixed(&p.name, "input:analog-stereo");
-        p.desc_len = setFixed(&p.desc, "Analog Stereo Input");
+        p.name.set("input:analog-stereo");
+        p.desc.set("Analog Stereo Input");
         try topo.profiles.append(a, p);
     }
 
@@ -1032,11 +991,7 @@ pub fn refreshHardwareState(control: *const Control, topo: *Topology) void {
         if (dev.eld_numid) |numid| {
             var buf: [128]u8 = undefined;
             if (control.readBytes(numid, &buf)) |n| {
-                if (parseEldMonitorName(buf[0..n])) |product| {
-                    dev.hdmi_product_len = setFixed(&dev.hdmi_product, product);
-                } else {
-                    dev.hdmi_product_len = 0;
-                }
+                dev.hdmi_product.set(parseEldMonitorName(buf[0..n]) orelse "");
             } else |_| {}
         }
     }
@@ -1149,9 +1104,9 @@ test "topology discovers HDA analog duplex, headphones/speaker routes, HDMI and 
         .{ .device = 0, .playback = false },
         .{ .device = 3, .playback = true },
     };
-    pcms[0].name_len = setFixed(&pcms[0].name, "ALC897 Analog");
-    pcms[1].name_len = setFixed(&pcms[1].name, "ALC897 Analog");
-    pcms[2].name_len = setFixed(&pcms[2].name, "HDMI 0");
+    pcms[0].name.set("ALC897 Analog");
+    pcms[1].name.set("ALC897 Analog");
+    pcms[2].name.set("HDMI 0");
 
     var elems = [_]Element{
         .{ .numid = 1, .iface = abi.SNDRV_CTL_ELEM_IFACE_MIXER, .device = 0, .index = 0, .kind = abi.SNDRV_CTL_ELEM_TYPE_INTEGER, .access = abi.SNDRV_CTL_ELEM_ACCESS_READ | abi.SNDRV_CTL_ELEM_ACCESS_WRITE, .count = 2, .min = 0, .max = 64 },
@@ -1160,11 +1115,11 @@ test "topology discovers HDA analog duplex, headphones/speaker routes, HDMI and 
         .{ .numid = 4, .iface = abi.SNDRV_CTL_ELEM_IFACE_CARD, .device = 0, .index = 0, .kind = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN, .access = abi.SNDRV_CTL_ELEM_ACCESS_READ, .count = 1 },
         .{ .numid = 5, .iface = abi.SNDRV_CTL_ELEM_IFACE_CARD, .device = 0, .index = 0, .kind = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN, .access = abi.SNDRV_CTL_ELEM_ACCESS_READ, .count = 1 },
     };
-    elems[0].name_len = setFixed(&elems[0].name, "Master Playback Volume");
-    elems[1].name_len = setFixed(&elems[1].name, "Master Playback Switch");
-    elems[2].name_len = setFixed(&elems[2].name, "rt1318-1 DAC Switch");
-    elems[3].name_len = setFixed(&elems[3].name, "Headphone Jack");
-    elems[4].name_len = setFixed(&elems[4].name, "HDMI/DP,pcm=3 Jack");
+    elems[0].name.set("Master Playback Volume");
+    elems[1].name.set("Master Playback Switch");
+    elems[2].name.set("rt1318-1 DAC Switch");
+    elems[3].name.set("Headphone Jack");
+    elems[4].name.set("HDMI/DP,pcm=3 Jack");
 
     var topo = try buildTopology(a, &pcms, &elems);
     defer topo.deinit(a);
@@ -1172,12 +1127,12 @@ test "topology discovers HDA analog duplex, headphones/speaker routes, HDMI and 
     try std.testing.expectEqual(@as(usize, 3), topo.devices.items.len);
     // Profile 1 should be Analog Stereo Duplex and chosen as best.
     try std.testing.expectEqual(@as(i32, 1), topo.bestProfile());
-    try std.testing.expectEqualStrings("output:analog-stereo+input:analog-stereo", topo.profiles.items[1].nameSlice());
+    try std.testing.expectEqualStrings("output:analog-stereo+input:analog-stereo", topo.profiles.items[1].name.slice());
     // Speaker route should capture the SoundWire DAC switch.
-    try std.testing.expectEqualStrings("analog-output-speaker", topo.routes.items[0].nameSlice());
+    try std.testing.expectEqualStrings("analog-output-speaker", topo.routes.items[0].name.slice());
     try std.testing.expectEqual(@as(u32, 3), topo.routes.items[0].mixer.extra_sw.?.numid);
     // Headphone jack route should be present and inactive until plugged.
-    try std.testing.expectEqualStrings("analog-output-headphones", topo.routes.items[1].nameSlice());
+    try std.testing.expectEqualStrings("analog-output-headphones", topo.routes.items[1].name.slice());
     try std.testing.expectEqual(@as(i32, 0), topo.bestRouteForDevice(0).?);
     topo.routes.items[1].available = .yes;
     try std.testing.expectEqual(@as(i32, 1), topo.bestRouteForDevice(0).?);
@@ -1204,9 +1159,7 @@ test "TLV dB range keeps a mute sub-range out of the audible minimum" {
 }
 
 fn testElement(numid: u32, iface: c_int, kind: c_int, count: u32, name: []const u8) Element {
-    var e: Element = .{ .numid = numid, .iface = iface, .device = 0, .index = 0, .kind = kind, .access = abi.SNDRV_CTL_ELEM_ACCESS_READ | abi.SNDRV_CTL_ELEM_ACCESS_WRITE, .count = count, .max = 64 };
-    e.name_len = setFixed(&e.name, name);
-    return e;
+    return .{ .numid = numid, .iface = iface, .device = 0, .index = 0, .kind = kind, .access = abi.SNDRV_CTL_ELEM_ACCESS_READ | abi.SNDRV_CTL_ELEM_ACCESS_WRITE, .count = count, .max = 64, .name = .init(name) };
 }
 
 test "headphones never mute the shared PCM switch, and a headset jack leaves the built-in mic available" {
@@ -1215,8 +1168,8 @@ test "headphones never mute the shared PCM switch, and a headset jack leaves the
         .{ .device = 0, .playback = true },
         .{ .device = 0, .playback = false },
     };
-    pcms[0].name_len = setFixed(&pcms[0].name, "ALC256 Analog");
-    pcms[1].name_len = setFixed(&pcms[1].name, "ALC256 Analog");
+    pcms[0].name.set("ALC256 Analog");
+    pcms[1].name.set("ALC256 Analog");
     const mixer = abi.SNDRV_CTL_ELEM_IFACE_MIXER;
     const card = abi.SNDRV_CTL_ELEM_IFACE_CARD;
     const boolean = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN;
@@ -1229,13 +1182,13 @@ test "headphones never mute the shared PCM switch, and a headset jack leaves the
     var topo = try buildTopology(a, &pcms, &elems);
     defer topo.deinit(a);
 
-    try std.testing.expectEqualStrings("analog-output-speaker", topo.routes.items[0].nameSlice());
+    try std.testing.expectEqualStrings("analog-output-speaker", topo.routes.items[0].name.slice());
     try std.testing.expectEqual(@as(u32, 1), topo.routes.items[0].mixer.sw.?.numid);
-    try std.testing.expectEqualStrings("analog-output-headphones", topo.routes.items[1].nameSlice());
+    try std.testing.expectEqualStrings("analog-output-headphones", topo.routes.items[1].name.slice());
     for (topo.routes.items[1].mixer.mute_others) |other| if (other) |sw| try std.testing.expect(sw.numid != 1);
 
     const mic = topo.routes.items[2];
-    try std.testing.expectEqualStrings("analog-input-mic", mic.nameSlice());
+    try std.testing.expectEqualStrings("analog-input-mic", mic.name.slice());
     try std.testing.expect(mic.jack_numid == null);
     try std.testing.expect(topo.deviceAvailability(mic.device_id) != .no);
 }
@@ -1243,7 +1196,7 @@ test "headphones never mute the shared PCM switch, and a headset jack leaves the
 test "a plain mic jack decides availability only on cards without an internal mic" {
     const a = std.testing.allocator;
     var pcms = [_]PcmInfo{.{ .device = 0, .playback = false }};
-    pcms[0].name_len = setFixed(&pcms[0].name, "USB Audio");
+    pcms[0].name.set("USB Audio");
     const card = abi.SNDRV_CTL_ELEM_IFACE_CARD;
     const boolean = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN;
 
