@@ -1087,7 +1087,14 @@ pub fn applyMixer(control: *const Control, route: *const RouteSpec, volumes: []c
     }
     if (primary_vol) |vol| {
         var raws: [2]i64 = undefined;
-        for (0..2) |ch| {
+        if (vol.count == 1) {
+            // A mono control carries the louder channel; each channel's residual
+            // is relative to that one hardware gain, which keeps the balance.
+            const loud = @max(soft[0], soft[1]);
+            const res = linearToRaw(loud, vol.min, vol.max, vol.db);
+            raws = .{ res.raw, res.raw };
+            for (&soft) |*s| s.* = if (loud > 0) s.* / loud * res.soft else 0;
+        } else for (0..2) |ch| {
             const res = linearToRaw(soft[ch], vol.min, vol.max, vol.db);
             raws[ch] = res.raw;
             soft[ch] = res.soft;
