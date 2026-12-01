@@ -670,6 +670,35 @@ pub const Renderer = struct {
         return dup(self.display, sync);
     }
 
+    /// Reads the frame just drawn into the current target, before `finish`,
+    /// as opaque ARGB rows from the top, for captures.
+    pub fn readFrame(_: *Renderer, width: u32, height: u32, out: []u32) bool {
+        const w: usize = width;
+        const h: usize = height;
+        if (w == 0 or h == 0 or out.len < w * h) return false;
+        glPixelStorei(gl.pack_alignment, 4);
+        glReadPixels(0, 0, @intCast(width), @intCast(height), gl.rgba, gl.unsigned_byte, out.ptr);
+        const argb = struct {
+            fn of(value: u32) u32 {
+                return 0xff000000 | (value & 0x0000ff00) | ((value & 0xff) << 16) | ((value >> 16) & 0xff);
+            }
+        }.of;
+        // GL rows run bottom-up: swap them while converting RGBA bytes to ARGB words.
+        for (0..h / 2) |row| {
+            const top = out[row * w ..][0..w];
+            const bottom = out[(h - 1 - row) * w ..][0..w];
+            for (top, bottom) |*a, *b| {
+                const upper = a.*;
+                a.* = argb(b.*);
+                b.* = argb(upper);
+            }
+        }
+        if (h % 2 == 1) for (out[(h / 2) * w ..][0..w]) |*pixel| {
+            pixel.* = argb(pixel.*);
+        };
+        return true;
+    }
+
     /// Finishes the frame; returns the buffer to scan out, locked until released.
     pub fn finish(self: *Renderer, target: *Target) ?*GbmBo {
         // The fence of everything sampled so far, for release points.

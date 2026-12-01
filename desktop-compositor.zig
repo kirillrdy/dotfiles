@@ -1636,6 +1636,10 @@ const Output = struct {
     /// Whether `pixels` holds the latest frame; GPU frames are drawn again
     /// on the CPU when a capture needs them.
     pixels_valid: bool = false,
+    /// Until when (awake clock, microseconds) GPU frames are also read back
+    /// into `pixels`: set by captures, so a screencast copies each finished
+    /// frame instead of redrawing the whole scene on the CPU per capture.
+    capture_until: i64 = 0,
     make: []const u8 = "Headless",
     model: []const u8 = "Headless output",
     refresh: i32 = 60000,
@@ -1913,7 +1917,9 @@ const Output = struct {
             const region = self.takeDamage(renderer.bufferAge(target));
             if (renderer.begin(target, self.backgroundColor(), region, self.transform)) {
                 self.drawScene(.{ .gl = renderer });
-                self.pixels_valid = false;
+                const capturing = std.Io.Clock.awake.now(comp.io).toMicroseconds() < self.capture_until;
+                self.pixels_valid = capturing and self.transform == 0 and target.width == self.width and target.height == self.height and
+                    self.pixels.len == @as(usize, self.width) * self.height and renderer.readFrame(self.width, self.height, self.pixels);
                 backend.showGpu(self, target);
             }
         } else if (self.display == null) {
@@ -1983,6 +1989,8 @@ const Output = struct {
 
     /// Pending commits drawn into `pixels`, for captures.
     fn capturePixels(self: *Output) void {
+        // Repeated captures (screencasts) keep GPU readback on for a while.
+        self.capture_until = std.Io.Clock.awake.now(self.comp.io).toMicroseconds() + 2 * std.time.us_per_s;
         self.flush();
         if (!self.pixels_valid) self.drawCpu();
     }
@@ -3318,15 +3326,18 @@ const CopyFrame = struct {
         if (buffer.width != session.width or buffer.height != session.height or buffer.stride < buffer.width * 4 or (buffer.format != ws.wl_shm.Format.argb8888 and buffer.format != ws.wl_shm.Format.xrgb8888))
             return resource.sendFailed(Reason.buffer_constraints);
         const comp = session.comp;
-        const pixels = comp.a.alloc(u32, @as(usize, buffer.width) * buffer.height) catch return resource.sendFailed(Reason.unknown);
-        defer comp.a.free(pixels);
-        @memset(pixels, 0);
+        const opaque_pixels = buffer.format == ws.wl_shm.Format.xrgb8888;
         if (session.output) |output| {
             output.capturePixels();
-            if (output.pixels.len != pixels.len) return resource.sendFailed(Reason.buffer_constraints);
-            @memcpy(pixels, output.pixels);
-        } else if (!session.toplevel.?.render(.{ .pixels = pixels, .width = buffer.width, .height = buffer.height })) return resource.sendFailed(Reason.unknown);
-        if (!buffer.write(pixels, buffer.format == ws.wl_shm.Format.xrgb8888)) return resource.sendFailed(Reason.unknown);
+            if (output.pixels.len != @as(usize, buffer.width) * buffer.height) return resource.sendFailed(Reason.buffer_constraints);
+            if (!buffer.write(output.pixels, opaque_pixels)) return resource.sendFailed(Reason.unknown);
+        } else {
+            const pixels = comp.a.alloc(u32, @as(usize, buffer.width) * buffer.height) catch return resource.sendFailed(Reason.unknown);
+            defer comp.a.free(pixels);
+            @memset(pixels, 0);
+            if (!session.toplevel.?.render(.{ .pixels = pixels, .width = buffer.width, .height = buffer.height })) return resource.sendFailed(Reason.unknown);
+            if (!buffer.write(pixels, opaque_pixels)) return resource.sendFailed(Reason.unknown);
+        }
         resource.sendTransform(ws.wl_output.Transform.normal);
         resource.sendDamage(0, 0, @intCast(buffer.width), @intCast(buffer.height));
         const now = std.Io.Clock.awake.now(self.comp.io).toMicroseconds();
