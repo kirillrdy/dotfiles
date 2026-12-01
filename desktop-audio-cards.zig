@@ -254,6 +254,9 @@ pub const Card = struct {
     nodes: std.ArrayList(CardNode) = .empty,
     /// Reads the control's events; null once the card stops answering.
     control_source: ?*Loop.Source = null,
+    /// Toggled with each params change: the daemon caches a device's params
+    /// and re-reads, and tells subscribers about, only those whose flags change.
+    params_serial: u32 = 0,
 
     pub fn create(session: *Session, number: u32, initial_props: Props) !*Card {
         const a = session.allocator;
@@ -611,6 +614,7 @@ pub const Card = struct {
         message.long(@bitCast(change_mask));
         message.long(0);
         self.props.writeItems(message);
+        if (change_mask & spa.SPA_DEVICE_CHANGE_MASK_PARAMS != 0) self.params_serial ^= spa.SPA_PARAM_INFO_SERIAL;
         const params = [_]struct { id: u32, flags: u32 }{
             .{ .id = spa.SPA_PARAM_EnumProfile, .flags = spa.SPA_PARAM_INFO_READ },
             .{ .id = spa.SPA_PARAM_Profile, .flags = spa.SPA_PARAM_INFO_READWRITE },
@@ -620,7 +624,7 @@ pub const Card = struct {
         message.int(@intCast(params.len));
         for (params) |param| {
             message.id(param.id);
-            message.uint(param.flags);
+            message.uint(param.flags | self.params_serial);
         }
         message.endStruct();
         _ = connection.end(self.proxy, 0) catch self.session.fail();
