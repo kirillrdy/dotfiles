@@ -60,9 +60,12 @@ fn openSession(allocator: std.mem.Allocator, handle: ?*Handle, argc: c_int, argv
     }
     var username: ?[*:0]const u8 = null;
     if (pam.pam_get_user(handle, &username, null) != 0 or username == null) return pam.PAM_IGNORE;
-    // The host process hands a PAM module no std.Io; account lookups need
-    // only its plain file system calls, here and in the forked child.
-    const io = std.Io.Threaded.global_single_threaded.io();
+    // The host process hands a PAM module no std.Io, so own one for this call.
+    // Account lookups need only its plain file system calls, here and in the
+    // forked child; the single-threaded preset installs no signal handlers.
+    var threaded: std.Io.Threaded = .init_single_threaded;
+    defer threaded.deinit();
+    const io = threaded.io();
     const user = users.byName(io, std.mem.span(username.?)) orelse return pam.PAM_IGNORE;
     const user_id = user.uid;
     const group_id = user.gid;
