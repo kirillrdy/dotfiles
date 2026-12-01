@@ -123,23 +123,13 @@ pub const abi = struct {
         } = .{ .data8 = @splat(0) },
     };
 
-    fn ioc(dir: u32, kind: u8, nr: u8, size: u32) u32 {
-        return (dir << 30) | (size << 16) | (@as(u32, kind) << 8) | nr;
-    }
-    fn ior(kind: u8, nr: u8, comptime T: type) u32 {
-        return ioc(2, kind, nr, @sizeOf(T));
-    }
-    fn iowr(kind: u8, nr: u8, comptime T: type) u32 {
-        return ioc(3, kind, nr, @sizeOf(T));
-    }
-
-    pub const SNDRV_CTL_IOCTL_CARD_INFO = ior('U', 0x01, snd_ctl_card_info);
-    pub const SNDRV_CTL_IOCTL_ELEM_LIST = iowr('U', 0x10, snd_ctl_elem_list);
-    pub const SNDRV_CTL_IOCTL_ELEM_INFO = iowr('U', 0x11, snd_ctl_elem_info);
-    pub const SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS = iowr('U', 0x16, c_int);
-    pub const SNDRV_CTL_IOCTL_TLV_READ = iowr('U', 0x1a, snd_ctl_tlv);
-    pub const SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE = ior('U', 0x30, c_int);
-    pub const SNDRV_CTL_IOCTL_PCM_INFO = iowr('U', 0x31, snd_pcm_info);
+    pub const SNDRV_CTL_IOCTL_CARD_INFO = linux.IOCTL.IOR('U', 0x01, snd_ctl_card_info);
+    pub const SNDRV_CTL_IOCTL_ELEM_LIST = linux.IOCTL.IOWR('U', 0x10, snd_ctl_elem_list);
+    pub const SNDRV_CTL_IOCTL_ELEM_INFO = linux.IOCTL.IOWR('U', 0x11, snd_ctl_elem_info);
+    pub const SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS = linux.IOCTL.IOWR('U', 0x16, c_int);
+    pub const SNDRV_CTL_IOCTL_TLV_READ = linux.IOCTL.IOWR('U', 0x1a, snd_ctl_tlv);
+    pub const SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE = linux.IOCTL.IOR('U', 0x30, c_int);
+    pub const SNDRV_CTL_IOCTL_PCM_INFO = linux.IOCTL.IOWR('U', 0x31, snd_pcm_info);
 };
 
 const ElemValue = extern struct {
@@ -153,12 +143,8 @@ const ElemValue = extern struct {
     } = .{ .integer = @splat(0) },
     reserved: [128]u8 = @splat(0),
 };
-const ioctl_elem_read = abi.iowr('U', 0x12, ElemValue);
-const ioctl_elem_write = abi.iowr('U', 0x13, ElemValue);
-
-fn cstr(buf: []const u8) []const u8 {
-    return std.mem.sliceTo(buf, 0);
-}
+const ioctl_elem_read = linux.IOCTL.IOWR('U', 0x12, ElemValue);
+const ioctl_elem_write = linux.IOCTL.IOWR('U', 0x13, ElemValue);
 
 // ------------------------------------------------------------------ TLV & dB conversion
 
@@ -377,8 +363,8 @@ pub const Control = struct {
                 try list.append(a, .{
                     .device = @intCast(dev),
                     .playback = stream == abi.SNDRV_PCM_STREAM_PLAYBACK,
-                    .id = .init(cstr(&info.id)),
-                    .name = .init(cstr(&info.name)),
+                    .id = .init(std.mem.sliceTo(&info.id, 0)),
+                    .name = .init(std.mem.sliceTo(&info.name, 0)),
                 });
             }
         }
@@ -409,7 +395,7 @@ pub const Control = struct {
                 .kind = info.type,
                 .access = info.access,
                 .count = info.count,
-                .name = .init(cstr(&info.id.name)),
+                .name = .init(std.mem.sliceTo(&info.id.name, 0)),
             };
             if (info.type == abi.SNDRV_CTL_ELEM_TYPE_INTEGER) {
                 elem.min = info.value.integer.min;
@@ -442,7 +428,7 @@ pub const Control = struct {
 
     pub fn writeBool(self: *const Control, numid: u32, count: u32, on: bool) !void {
         var val: ElemValue = .{ .id = .{ .numid = numid } };
-        const n = @min(@max(count, 1), 128);
+        const n = std.math.clamp(count, 1, 128);
         for (0..n) |i| val.value.integer[i] = if (on) 1 else 0;
         try self.ioctl(ioctl_elem_write, @intFromPtr(&val));
     }
@@ -450,7 +436,7 @@ pub const Control = struct {
     pub fn writeInt(self: *const Control, numid: u32, count: u32, values: []const i64) !void {
         if (values.len == 0) return;
         var val: ElemValue = .{ .id = .{ .numid = numid } };
-        const n = @min(@max(count, 1), 128);
+        const n = std.math.clamp(count, 1, 128);
         for (0..n) |i| {
             const v = if (i < values.len) values[i] else values[0];
             val.value.integer[i] = @intCast(v);
