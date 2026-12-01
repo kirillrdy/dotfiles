@@ -1770,6 +1770,8 @@ const Output = struct {
             const pixels = self.comp.a.alloc(u32, @as(usize, dimensions[0]) * dimensions[1]) catch return;
             self.comp.a.free(self.pixels);
             self.pixels = pixels;
+            // The new buffer is uninitialized until a frame is drawn or read back into it.
+            self.pixels_valid = false;
             self.width = dimensions[0];
             self.height = dimensions[1];
             changed = true;
