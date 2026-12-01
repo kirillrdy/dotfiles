@@ -672,10 +672,8 @@ fn trace(io: std.Io, prefix: []const u8, interface: []const u8, id: u32, message
 pub const Loop = struct {
     io: std.Io,
     allocator: std.mem.Allocator,
-    /// Live sources; used on the loop thread only.
+    /// Sources, removed ones until `sweep` frees them; used on the loop thread only.
     sources: std.ArrayList(*Source) = .empty,
-    /// Removed sources, freed once no dispatch can reach them.
-    retired: std.ArrayList(*Source) = .empty,
     mutex: std.Io.Mutex = .init,
     cond: std.Io.Condition = .init,
     /// What tasks reported; guarded by `mutex`.
@@ -737,10 +735,9 @@ pub const Loop = struct {
     }
 
     pub fn deinit(self: *Loop) void {
-        while (self.sources.items.len > 0) self.remove(self.sources.items[self.sources.items.len - 1]);
-        self.freeRetired();
+        for (self.sources.items) |source| self.remove(source);
+        self.sweep();
         self.sources.deinit(self.allocator);
-        self.retired.deinit(self.allocator);
         self.ready.deinit(self.allocator);
     }
 
@@ -752,9 +749,6 @@ pub const Loop = struct {
     }
 
     fn create(self: *Loop, fd: Fd, kind: @FieldType(Source, "kind"), data: ?*anyopaque, callback: Callback) Error!*Source {
-        // Each source has a retired slot reserved, so `remove` never frees one
-        // that `iterate` may still look at.
-        try self.retired.ensureTotalCapacity(self.allocator, self.retired.items.len + self.sources.items.len + 1);
         const source = try self.allocator.create(Source);
         errdefer self.allocator.destroy(source);
         source.* = .{ .loop = self, .fd = fd, .data = data, .callback = callback, .kind = kind };
@@ -820,13 +814,10 @@ pub const Loop = struct {
     }
 
     /// Stops a source; safe from inside any callback, including its own.
+    /// It is freed by the next `sweep`, once no dispatch can reach it.
     pub fn remove(self: *Loop, source: *Source) void {
         if (source.removed) return;
         source.removed = true;
-        for (self.sources.items, 0..) |candidate, index| if (candidate == source) {
-            _ = self.sources.swapRemove(index);
-            break;
-        };
         if (source.task) |*task| task.cancel(self.io);
         source.task = null;
         if (source.writer) |*writer| writer.cancel(self.io);
@@ -838,25 +829,29 @@ pub const Loop = struct {
             if (self.ready.items[index].source == source) _ = self.ready.orderedRemove(index) else index += 1;
         }
         self.mutex.unlock(self.io);
-        self.retired.appendAssumeCapacity(source);
     }
 
-    fn release(self: *Loop, source: *Source) void {
-        if (source.accepted >= 0) _ = linux.close(source.accepted);
-        self.allocator.free(source.buffer);
-        self.allocator.destroy(source);
-    }
-
-    fn freeRetired(self: *Loop) void {
-        for (self.retired.items) |source| self.release(source);
-        self.retired.clearRetainingCapacity();
+    /// Unlinks and frees removed sources.
+    fn sweep(self: *Loop) void {
+        var kept: usize = 0;
+        for (self.sources.items) |source| {
+            if (!source.removed) {
+                self.sources.items[kept] = source;
+                kept += 1;
+                continue;
+            }
+            if (source.accepted >= 0) _ = linux.close(source.accepted);
+            self.allocator.free(source.buffer);
+            self.allocator.destroy(source);
+        }
+        self.sources.shrinkRetainingCapacity(kept);
     }
 
     /// Waits up to `timeout_ms` (-1 forever) for sources or timers, and runs their callbacks.
     pub fn iterate(self: *Loop, timeout_ms: i32) void {
         const io = self.io;
         var deadline: ?std.Io.Clock.Timestamp = if (timeout_ms < 0) null else .fromNow(io, .{ .raw = .fromMilliseconds(timeout_ms), .clock = .awake });
-        for (self.sources.items) |source| if (source.deadline) |due| {
+        for (self.sources.items) |source| if (!source.removed) if (source.deadline) |due| {
             if (deadline == null or due.raw.nanoseconds < deadline.?.raw.nanoseconds) deadline = due;
         };
         var taken: std.ArrayList(Ready) = .empty;
@@ -885,7 +880,7 @@ pub const Loop = struct {
         const now = std.Io.Clock.awake.now(io);
         var due: std.ArrayList(*Source) = .empty;
         defer due.deinit(self.allocator);
-        for (self.sources.items) |source| if (source.deadline) |when| {
+        for (self.sources.items) |source| if (!source.removed) if (source.deadline) |when| {
             if (when.raw.nanoseconds <= now.nanoseconds) due.append(self.allocator, source) catch {};
         };
         for (due.items) |source| {
@@ -895,7 +890,7 @@ pub const Loop = struct {
             source.deadline = null;
             source.callback(source.data, IN);
         }
-        self.freeRetired();
+        self.sweep();
     }
 
     fn watchSocket(source: *Source) void {
