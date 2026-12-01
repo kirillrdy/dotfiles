@@ -648,6 +648,12 @@ fn findElem(elements: []const Element, iface: c_int, exact_name: []const u8) ?El
     return null;
 }
 
+/// The first of `names`, in order, that the card has on `iface`.
+fn findFirst(elements: []const Element, iface: c_int, names: []const []const u8) ?Element {
+    for (names) |name| if (findElem(elements, iface, name)) |e| return e;
+    return null;
+}
+
 fn findElemSuffix(elements: []const Element, iface: c_int, kind: c_int, suffix: []const u8) ?Element {
     for (elements) |e| {
         if (e.iface == iface and e.kind == kind and std.mem.endsWith(u8, e.name.slice(), suffix)) return e;
@@ -720,45 +726,32 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
     var hdmi_outs: [8]i32 = undefined;
     var hdmi_count: usize = 0;
 
-    const master_vol = findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Master Playback Volume");
-    const master_sw = findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Master Playback Switch");
-    const speaker_vol = findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Speaker Playback Volume") orelse
-        findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "PCM Playback Volume");
+    const mixer = abi.SNDRV_CTL_ELEM_IFACE_MIXER;
+    const card = abi.SNDRV_CTL_ELEM_IFACE_CARD;
+    const master_vol = findElem(elements, mixer, "Master Playback Volume");
+    const master_sw = findElem(elements, mixer, "Master Playback Switch");
+    const speaker_vol = findFirst(elements, mixer, &.{ "Speaker Playback Volume", "PCM Playback Volume" });
     // Only a speaker-specific switch may be muted for another route: the PCM
     // fallback feeds every output, so it serves as the speaker route's own switch.
-    const speaker_only_sw = findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Speaker Playback Switch");
-    const speaker_sw = speaker_only_sw orelse
-        findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "PCM Playback Switch");
-    const dac_sw = findElemSuffix(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN, " DAC Switch");
-    const hp_vol = findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Headphone Playback Volume") orelse
-        findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Headset Playback Volume");
-    const hp_sw = findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Headphone Playback Switch") orelse
-        findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Headset Playback Switch");
-    const line_vol = findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Line Out Playback Volume") orelse
-        findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Front Playback Volume");
-    const line_sw = findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Line Out Playback Switch") orelse
-        findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Front Playback Switch");
-    const cap_vol = findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Capture Volume") orelse
-        findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Mic Capture Volume") orelse
-        findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Digital Capture Volume");
-    const cap_sw = findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Capture Switch") orelse
-        findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_MIXER, "Mic Capture Switch");
+    const speaker_only_sw = findElem(elements, mixer, "Speaker Playback Switch");
+    const speaker_sw = speaker_only_sw orelse findElem(elements, mixer, "PCM Playback Switch");
+    const dac_sw = findElemSuffix(elements, mixer, abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN, " DAC Switch");
+    const hp_vol = findFirst(elements, mixer, &.{ "Headphone Playback Volume", "Headset Playback Volume" });
+    const hp_sw = findFirst(elements, mixer, &.{ "Headphone Playback Switch", "Headset Playback Switch" });
+    const line_vol = findFirst(elements, mixer, &.{ "Line Out Playback Volume", "Front Playback Volume" });
+    const line_sw = findFirst(elements, mixer, &.{ "Line Out Playback Switch", "Front Playback Switch" });
+    const cap_vol = findFirst(elements, mixer, &.{ "Capture Volume", "Mic Capture Volume", "Digital Capture Volume" });
+    const cap_sw = findFirst(elements, mixer, &.{ "Capture Switch", "Mic Capture Switch" });
 
-    const hp_jack = findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_CARD, "Headphone Jack") orelse
-        findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_CARD, "Front Headphone Jack") orelse
-        findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_CARD, "Headphone Mic Jack");
-    const line_jack = findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_CARD, "Line Out Jack") orelse
-        findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_CARD, "Line Out Front Jack") orelse
-        findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_CARD, "Rear Line Out Jack");
+    const hp_jack = findFirst(elements, card, &.{ "Headphone Jack", "Front Headphone Jack", "Headphone Mic Jack" });
+    const line_jack = findFirst(elements, card, &.{ "Line Out Jack", "Line Out Front Jack", "Rear Line Out Jack" });
     // The single capture route covers a built-in mic too, so an external mic jack
     // only decides its availability on cards without one: a headset jack, or any
     // jack beside an "Internal Mic" control, would mark the built-in mic unplugged.
     const has_internal_mic = for (elements) |e| {
         if (std.mem.startsWith(u8, e.name.slice(), "Internal Mic")) break true;
     } else false;
-    const mic_jack = if (has_internal_mic) null else findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_CARD, "Mic Jack") orelse
-        findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_CARD, "Front Mic Jack") orelse
-        findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_CARD, "Rear Mic Jack");
+    const mic_jack = if (has_internal_mic) null else findFirst(elements, card, &.{ "Mic Jack", "Front Mic Jack", "Rear Mic Jack" });
 
     for (pcms) |pcm| {
         const kind = classifyPcm(pcm.id.slice(), pcm.name.slice());
