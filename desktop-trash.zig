@@ -2,7 +2,6 @@
 //! the file goes to $XDG_DATA_HOME/Trash/files and a matching .trashinfo in
 //! Trash/info records where it came from and when it was deleted.
 const std = @import("std");
-const linux = std.os.linux;
 const paths = @import("desktop-paths.zig");
 const DateTime = @import("desktop-datetime.zig").DateTime;
 
@@ -48,22 +47,18 @@ fn trashInto(a: std.mem.Allocator, io: std.Io, root: []const u8, path: []const u
             return error.TrashFailed;
         };
         file.close(io);
-        const target = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ files_dir, candidate }, 0);
+        const target = try std.fmt.allocPrint(a, "{s}/{s}", .{ files_dir, candidate });
         defer a.free(target);
-        const source = try a.dupeSentinel(u8, path, 0);
-        defer a.free(source);
-        switch (linux.errno(linux.renameat2(linux.AT.FDCWD, source, linux.AT.FDCWD, target, .{ .NOREPLACE = true }))) {
-            .SUCCESS => return,
-            .EXIST => {
+        cwd.renamePreserve(path, cwd, target, io) catch |err| {
+            cwd.deleteFile(io, info_path) catch {};
+            switch (err) {
                 // A stray file without info holds the name; try the next one.
-                cwd.deleteFile(io, info_path) catch {};
-                continue;
-            },
-            else => |errno| {
-                cwd.deleteFile(io, info_path) catch {};
-                return if (errno == .XDEV) error.CrossDevice else error.TrashFailed;
-            },
-        }
+                error.PathAlreadyExists => continue,
+                error.CrossDevice => return error.CrossDevice,
+                else => return error.TrashFailed,
+            }
+        };
+        return;
     }
     return error.TrashFailed;
 }
