@@ -433,11 +433,11 @@ pub const Service = struct {
                     .power => {
                         // Events arrive in bursts; read once they settle.
                         io.sleep(.fromMilliseconds(100), .awake) catch return;
-                        if (drain(socket.?) == .closed) self.closeEvents(&socket);
+                        if (drain(socket.?) == .closed) closeEvents(&socket);
                         self.read();
                     },
                     .closed => {
-                        self.closeEvents(&socket);
+                        closeEvents(&socket);
                         self.read();
                     },
                 }
@@ -451,7 +451,7 @@ pub const Service = struct {
         }
     }
 
-    fn closeEvents(_: *Service, socket: *?linux.fd_t) void {
+    fn closeEvents(socket: *?linux.fd_t) void {
         if (socket.*) |fd| _ = linux.close(fd);
         socket.* = null;
     }

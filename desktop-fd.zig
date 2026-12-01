@@ -61,6 +61,11 @@ pub fn setNonblocking(fd: Fd, nonblocking: bool) error{IoFailed}!void {
     if (wanted != flags and linux.errno(linux.fcntl(fd, linux.F.SETFL, wanted)) != .SUCCESS) return error.IoFailed;
 }
 
+/// `fd` as a `std.Io.File` that reads and writes by blocking.
+pub fn blockingFile(fd: Fd) std.Io.File {
+    return .{ .handle = fd, .flags = .{ .nonblocking = false } };
+}
+
 /// Converts a poll(2)-style millisecond timeout, negative meaning forever.
 pub fn timeoutMs(ms: i64) std.Io.Timeout {
     if (ms < 0) return .none;

@@ -931,11 +931,8 @@ pub const Connection = struct {
         _ = try self.readLine(&line); // AGREE_UNIX_FD, or ERROR when descriptors cannot be passed.
         try self.writeRaw("BEGIN\r\n");
     }
-    fn blockingFile(self: *const Connection) std.Io.File {
-        return .{ .handle = self.fd, .flags = .{ .nonblocking = false } };
-    }
     fn writeRaw(self: *Connection, bytes: []const u8) Error!void {
-        self.blockingFile().writeStreamingAll(self.io, bytes) catch return error.IoFailed;
+        fdio.blockingFile(self.fd).writeStreamingAll(self.io, bytes) catch return error.IoFailed;
     }
     /// Reads one CRLF line a byte at a time so no message bytes are consumed early.
     fn readLine(self: *Connection, buffer: []u8) Error![]const u8 {
@@ -943,7 +940,7 @@ pub const Connection = struct {
         var len: usize = 0;
         while (len < buffer.len) {
             var buffers = [_][]u8{buffer[len..][0..1]};
-            len += self.blockingFile().readStreaming(io, &buffers) catch return error.ConnectionClosed;
+            len += fdio.blockingFile(self.fd).readStreaming(io, &buffers) catch return error.ConnectionClosed;
             if (len >= 2 and buffer[len - 2] == '\r' and buffer[len - 1] == '\n') return buffer[0 .. len - 2];
         }
         return error.AuthenticationFailed;
@@ -1310,7 +1307,7 @@ pub const Connection = struct {
         const serial = self.nextSerial();
         try self.queue(callHeader(serial, 0, target), args);
         try self.flush();
-        const deadline = monotonicMs(self.io) + timeout_ms;
+        const deadline: std.Io.Clock.Timestamp = .fromNow(self.io, .{ .raw = .fromMilliseconds(timeout_ms), .clock = .awake });
         var scanned: usize = 0;
         while (true) {
             while (true) {
@@ -1323,9 +1320,8 @@ pub const Connection = struct {
                 }
                 scanned += length;
             }
-            const remaining = deadline - monotonicMs(self.io);
-            if (remaining <= 0) return error.Timeout;
-            if (!try fdio.waitReadable(self.io, self.fd, fdio.timeoutMs(remaining))) continue;
+            if (std.Io.Clock.awake.now(self.io).nanoseconds >= deadline.raw.nanoseconds) return error.Timeout;
+            if (!try fdio.waitReadable(self.io, self.fd, .{ .deadline = deadline })) continue;
             _ = try self.read();
         }
     }

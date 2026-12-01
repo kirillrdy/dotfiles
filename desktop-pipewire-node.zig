@@ -67,7 +67,7 @@ const Mapping = struct {
     fn create(io: std.Io, fd: c_int, offset: u32, size: u32) !Mapping {
         if (size == 0) return error.InvalidMemory;
         // Mapping past the end of the file would fault (SIGBUS) on access.
-        const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+        const file = fdio.blockingFile(fd);
         const file_size = file.length(io) catch return error.InvalidMemory;
         if (@as(u64, offset) + size > file_size) return error.InvalidMemory;
         const page = std.heap.pageSize();
@@ -294,9 +294,9 @@ pub const Node = struct {
             var control: [wire.control_capacity]u8 align(8) = undefined;
             var storage: [3]std.Io.Operation.Storage = undefined;
             var batch: std.Io.Batch = .init(&storage);
-            batch.addAt(@backingInt(Wait.wake), .{ .file_read_streaming = .{ .file = blockingFile(self.wake[0]), .data = &wake_data } });
+            batch.addAt(@backingInt(Wait.wake), .{ .file_read_streaming = .{ .file = fdio.blockingFile(self.wake[0]), .data = &wake_data } });
             batch.addAt(@backingInt(Wait.connection), .{ .net_read = .{ .socket_handle = self.connection.fd, .data = &socket_data, .control = &control } });
-            if (self.running) batch.addAt(@backingInt(Wait.cycle), .{ .file_read_streaming = .{ .file = blockingFile(self.readfd), .data = &cycle_data } });
+            if (self.running) batch.addAt(@backingInt(Wait.cycle), .{ .file_read_streaming = .{ .file = fdio.blockingFile(self.readfd), .data = &cycle_data } });
             batch.awaitConcurrent(self.io, .none) catch |err| {
                 batch.cancel(self.io);
                 // A read can complete before a later operation reports the
@@ -334,10 +334,6 @@ pub const Node = struct {
                 }
             }
         }
-    }
-
-    fn blockingFile(fd: c_int) std.Io.File {
-        return .{ .handle = fd, .flags = .{ .nonblocking = false } };
     }
 
     fn core(self: *Node, opcode: u8, body: *wire.Reader) !void {
@@ -656,7 +652,7 @@ pub const Node = struct {
         defer _ = self.io.swapCancelProtection(protection);
         var count: u64 = 0;
         var data = [_][]u8{std.mem.asBytes(&count)};
-        _ = self.io.operateTimeout(.{ .file_read_streaming = .{ .file = blockingFile(self.readfd), .data = &data } }, .{ .duration = .{ .raw = .zero, .clock = .awake } }) catch {};
+        _ = self.io.operateTimeout(.{ .file_read_streaming = .{ .file = fdio.blockingFile(self.readfd), .data = &data } }, .{ .duration = .{ .raw = .zero, .clock = .awake } }) catch {};
         @atomicStore(u32, &self.own().status, finished_status, .seq_cst);
         self.running = true;
         self.state.store(.streaming, .release);

@@ -927,7 +927,7 @@ pub const Loop = struct {
 
     fn readFile(source: *Source) void {
         const io = source.loop.io;
-        const file: std.Io.File = .{ .handle = source.fd, .flags = .{ .nonblocking = false } };
+        const file = fdio.blockingFile(source.fd);
         while (true) {
             var data = [_][]u8{source.buffer};
             const result = io.operate(.{ .file_read_streaming = .{ .file = file, .data = &data } }) catch return;

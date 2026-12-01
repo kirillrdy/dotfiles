@@ -159,7 +159,7 @@ pub fn watch(io: std.Io, fd: c_int, context: anytype, comptime callback: anytype
 }
 
 fn signalReader(io: std.Io, read_fd: linux.fd_t) void {
-    const file: std.Io.File = .{ .handle = read_fd, .flags = .{ .nonblocking = false } };
+    const file = fdio.blockingFile(read_fd);
     var buf: [16]u8 = undefined;
     while (true) {
         var bufs = [_][]u8{&buf};

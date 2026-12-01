@@ -662,7 +662,7 @@ fn pair() ![2]Fd {
 }
 
 fn readAll(fd: Fd, buffer: []u8) !usize {
-    const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+    const file = fdio.blockingFile(fd);
     var buffers = [_][]u8{buffer};
     return file.readStreaming(std.testing.io, &buffers) catch return error.IoFailed;
 }
