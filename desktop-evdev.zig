@@ -213,6 +213,16 @@ pub const Event = union(enum) {
 
 pub const EventHandler = *const fn (user_data: ?*anyopaque, event: Event) void;
 
+/// Where decoded events go: the handler and the user data it is called with.
+pub const Sink = struct {
+    handler: EventHandler,
+    user_data: ?*anyopaque,
+
+    fn emit(self: Sink, event: Event) void {
+        self.handler(self.user_data, event);
+    }
+};
+
 pub const Interface = struct {
     open_restricted: *const fn (path: [*:0]const u8, user_data: ?*anyopaque) ?linux.fd_t,
     close_restricted: *const fn (fd: linux.fd_t, user_data: ?*anyopaque) void,
@@ -818,7 +828,7 @@ pub const Device = struct {
         }
     }
 
-    fn resetTouch(self: *Device, time: u32, handler: EventHandler, user_data: ?*anyopaque) void {
+    fn resetTouch(self: *Device, time: u32, sink: Sink) void {
         for (&self.slots) |*slot| slot.* = .{ .x = slot.x, .y = slot.y, .tool_type = slot.tool_type, .pressure = slot.pressure };
         self.syncSlots();
         self.st_touch = false;
@@ -827,18 +837,18 @@ pub const Device = struct {
         self.st_have_prev = false;
         self.prev_active_fingers = 0;
         self.touch_accel.reset();
-        self.endScroll(time, handler, user_data);
+        self.endScroll(time, sink);
     }
 
-    fn endScroll(self: *Device, time: u32, handler: EventHandler, user_data: ?*anyopaque) void {
+    fn endScroll(self: *Device, time: u32, sink: Sink) void {
         self.scroll_lock = .{};
         if (self.scrolling_v) {
             self.scrolling_v = false;
-            handler(user_data, .{ .scroll = .{ .time = time, .axis = axis_vertical, .value = 0, .value120 = null, .source = .finger, .inverted = true, .stop = true } });
+            sink.emit(.{ .scroll = .{ .time = time, .axis = axis_vertical, .value = 0, .value120 = null, .source = .finger, .inverted = true, .stop = true } });
         }
         if (self.scrolling_h) {
             self.scrolling_h = false;
-            handler(user_data, .{ .scroll = .{ .time = time, .axis = axis_horizontal, .value = 0, .value120 = null, .source = .finger, .inverted = true, .stop = true } });
+            sink.emit(.{ .scroll = .{ .time = time, .axis = axis_horizontal, .value = 0, .value120 = null, .source = .finger, .inverted = true, .stop = true } });
         }
     }
 
@@ -952,10 +962,10 @@ pub const Device = struct {
     /// Libinput's tp_stop_actions, on typing or pointing-stick activity: cancel scrolling
     /// and acceleration unless a clickpad button is held. Existing touches are not turned
     /// into palms; their motion is only suppressed while the activity lasts, as in libinput.
-    fn stopActions(self: *Device, time: u32, handler: EventHandler, user_data: ?*anyopaque) void {
+    fn stopActions(self: *Device, time: u32, sink: Sink) void {
         if (self.clickpad_button != null) return;
         self.touch_accel.reset();
-        self.endScroll(time, handler, user_data);
+        self.endScroll(time, sink);
     }
 
     /// Whether pointer motion/scrolling is currently suppressed (libinput's tp_post_events
@@ -1066,7 +1076,7 @@ pub const Device = struct {
     }
 
     /// Feeds one raw evdev InputEvent into the device state machine.
-    pub fn processEvent(self: *Device, ev: InputEvent, handler: EventHandler, user_data: ?*anyopaque) void {
+    pub fn processEvent(self: *Device, ev: InputEvent, sink: Sink) void {
         const time = ev.timeMs();
         switch (ev.type) {
             EV_KEY => {
@@ -1102,22 +1112,22 @@ pub const Device = struct {
                             const fingers = self.activeFingerCount();
                             const mapped: u16 = if (fingers >= 3) BTN_MIDDLE else if (fingers == 2) BTN_RIGHT else BTN_LEFT;
                             self.clickpad_button = mapped;
-                            handler(user_data, .{ .button = .{ .time = time, .button = mapped, .pressed = true } });
+                            sink.emit(.{ .button = .{ .time = time, .button = mapped, .pressed = true } });
                         } else {
                             const mapped = self.clickpad_button orelse BTN_LEFT;
                             self.clickpad_button = null;
-                            handler(user_data, .{ .button = .{ .time = time, .button = mapped, .pressed = false } });
+                            sink.emit(.{ .button = .{ .time = time, .button = mapped, .pressed = false } });
                         }
                         return;
                     }
                 }
                 if (ev.code >= BTN_MOUSE and ev.code <= BTN_TASK) {
-                    handler(user_data, .{ .button = .{ .time = time, .button = ev.code, .pressed = pressed } });
+                    sink.emit(.{ .button = .{ .time = time, .button = ev.code, .pressed = pressed } });
                 } else if (self.is_keyboard and ev.code < BTN_MOUSE) {
-                    handler(user_data, .{ .key = .{ .time = time, .code = ev.code, .pressed = pressed } });
+                    sink.emit(.{ .key = .{ .time = time, .code = ev.code, .pressed = pressed } });
                 } else if (self.is_keyboard and ev.code >= 0x160) {
                     // Consumer / media keys (KEY_OK and above).
-                    handler(user_data, .{ .key = .{ .time = time, .code = ev.code, .pressed = pressed } });
+                    sink.emit(.{ .key = .{ .time = time, .code = ev.code, .pressed = pressed } });
                 }
             },
             EV_REL => switch (ev.code) {
@@ -1200,18 +1210,18 @@ pub const Device = struct {
                     self.rel_hwheel_hi = 0;
                     self.rel_accel.reset();
                     self.abs_dirty = false;
-                    if (self.is_touchpad) self.resetTouch(time, handler, user_data);
+                    if (self.is_touchpad) self.resetTouch(time, sink);
                     return;
                 }
                 if (ev.code != SYN_REPORT) return;
-                self.flushFrame(ev, handler, user_data);
-                handler(user_data, .{ .frame = .{ .time = time } });
+                self.flushFrame(ev, sink);
+                sink.emit(.{ .frame = .{ .time = time } });
             },
             else => {},
         }
     }
 
-    fn flushFrame(self: *Device, syn: InputEvent, handler: EventHandler, user_data: ?*anyopaque) void {
+    fn flushFrame(self: *Device, syn: InputEvent, sink: Sink) void {
         const time = syn.timeMs();
         const now_us = syn.timeUs();
 
@@ -1222,7 +1232,7 @@ pub const Device = struct {
             self.rel_dx = 0;
             self.rel_dy = 0;
             const accel = self.rel_accel.apply(raw_dx, raw_dy, now_us);
-            handler(user_data, .{ .motion = .{ .time = time, .dx = accel[0], .dy = accel[1] } });
+            sink.emit(.{ .motion = .{ .time = time, .dx = accel[0], .dy = accel[1] } });
         }
 
         const v120: i32 = if (self.has_hi_res_wheel) -self.rel_wheel_hi else -self.rel_wheel * 120;
@@ -1232,7 +1242,7 @@ pub const Device = struct {
         self.rel_wheel_hi = 0;
         self.rel_hwheel_hi = 0;
         if (v120 != 0) {
-            handler(user_data, .{ .scroll = .{
+            sink.emit(.{ .scroll = .{
                 .time = time,
                 .axis = axis_vertical,
                 .value = @as(f64, @floatFromInt(v120)) * (15.0 / 120.0),
@@ -1243,7 +1253,7 @@ pub const Device = struct {
             } });
         }
         if (h120 != 0) {
-            handler(user_data, .{ .scroll = .{
+            sink.emit(.{ .scroll = .{
                 .time = time,
                 .axis = axis_horizontal,
                 .value = @as(f64, @floatFromInt(h120)) * (15.0 / 120.0),
@@ -1262,15 +1272,15 @@ pub const Device = struct {
             if (span_x > 0 and span_y > 0) {
                 const nx = std.math.clamp(@as(f64, @floatFromInt(self.cur_abs_x - self.abs_x.minimum)) / @as(f64, @floatFromInt(span_x)), 0.0, 1.0);
                 const ny = std.math.clamp(@as(f64, @floatFromInt(self.cur_abs_y - self.abs_y.minimum)) / @as(f64, @floatFromInt(span_y)), 0.0, 1.0);
-                handler(user_data, .{ .motion_absolute = .{ .time = time, .x = nx, .y = ny } });
+                sink.emit(.{ .motion_absolute = .{ .time = time, .x = nx, .y = ny } });
             }
         }
 
         // Touchpad motion and two-finger natural scrolling.
-        if (self.is_touchpad) self.flushTouchpad(time, now_us, handler, user_data);
+        if (self.is_touchpad) self.flushTouchpad(time, now_us, sink);
     }
 
-    fn flushTouchpad(self: *Device, time: u32, now_us: i64, handler: EventHandler, user_data: ?*anyopaque) void {
+    fn flushTouchpad(self: *Device, time: u32, now_us: i64, sink: Sink) void {
         self.updatePalmState(now_us);
 
         const res_x = resolution(self.abs_x);
@@ -1282,7 +1292,7 @@ pub const Device = struct {
         const suppressed = self.motionSuppressed(now_us);
 
         if (active != 1 or transition or suppressed) self.touch_accel.restart(now_us);
-        if (active != 2 or suppressed) self.endScroll(time, handler, user_data);
+        if (active != 2 or suppressed) self.endScroll(time, sink);
 
         if (self.is_mt) {
             var sum_dx: f64 = 0;
@@ -1302,7 +1312,7 @@ pub const Device = struct {
             if (moved_fingers == 0 or suppressed) return;
             const avg_dx = sum_dx / @as(f64, @floatFromInt(moved_fingers));
             const avg_dy = sum_dy / @as(f64, @floatFromInt(moved_fingers));
-            self.emitTouchDelta(active, avg_dx, avg_dy, time, now_us, handler, user_data);
+            self.emitTouchDelta(active, avg_dx, avg_dy, time, now_us, sink);
         } else {
             if (!self.st_touch or self.st_palm.state != .none) {
                 self.st_have_prev = false;
@@ -1316,17 +1326,17 @@ pub const Device = struct {
             if (!self.st_have_prev or transition or suppressed) return;
             const dx_mm = @as(f64, @floatFromInt(self.st_x - self.st_prev_x)) / res_x;
             const dy_mm = @as(f64, @floatFromInt(self.st_y - self.st_prev_y)) / res_y;
-            self.emitTouchDelta(active, dx_mm, dy_mm, time, now_us, handler, user_data);
+            self.emitTouchDelta(active, dx_mm, dy_mm, time, now_us, sink);
         }
     }
 
-    fn emitTouchDelta(self: *Device, active: u8, dx_mm: f64, dy_mm: f64, time: u32, now_us: i64, handler: EventHandler, user_data: ?*anyopaque) void {
+    fn emitTouchDelta(self: *Device, active: u8, dx_mm: f64, dy_mm: f64, time: u32, now_us: i64, sink: Sink) void {
         if (active == 1) {
             if (dx_mm == 0 and dy_mm == 0) return;
             // Normalize mm to libinput's 1000 DPI units and apply touchpad acceleration.
             const accel = self.touch_accel.apply(dx_mm * PointerAccel.dpi_per_mm, dy_mm * PointerAccel.dpi_per_mm, now_us);
             if (@abs(accel[0]) > 0.01 or @abs(accel[1]) > 0.01) {
-                handler(user_data, .{ .motion = .{ .time = time, .dx = accel[0], .dy = accel[1] } });
+                sink.emit(.{ .motion = .{ .time = time, .dx = accel[0], .dy = accel[1] } });
             }
         } else if (active == 2) {
             // Natural scrolling: fingers moving up (-dy) scroll content down (+axis).
@@ -1338,11 +1348,11 @@ pub const Device = struct {
             const sh = -locked[0] * scroll_scale;
             if (@abs(sv) > 0.05) {
                 self.scrolling_v = true;
-                handler(user_data, .{ .scroll = .{ .time = time, .axis = axis_vertical, .value = sv, .value120 = null, .source = .finger, .inverted = true, .stop = false } });
+                sink.emit(.{ .scroll = .{ .time = time, .axis = axis_vertical, .value = sv, .value120 = null, .source = .finger, .inverted = true, .stop = false } });
             }
             if (@abs(sh) > 0.05) {
                 self.scrolling_h = true;
-                handler(user_data, .{ .scroll = .{ .time = time, .axis = axis_horizontal, .value = sh, .value120 = null, .source = .finger, .inverted = true, .stop = false } });
+                sink.emit(.{ .scroll = .{ .time = time, .axis = axis_horizontal, .value = sh, .value120 = null, .source = .finger, .inverted = true, .stop = false } });
             }
         }
     }
@@ -1382,6 +1392,10 @@ pub const Context = struct {
         return self;
     }
 
+    fn sink(self: *const Context) Sink {
+        return .{ .handler = self.interface.event, .user_data = self.user_data };
+    }
+
     fn ueventReady(data: ?*anyopaque, _: u32) void {
         const self: *Context = @ptrCast(@alignCast(data));
         self.drainUevents();
@@ -1396,12 +1410,11 @@ pub const Context = struct {
             return;
         }
         const bytes = dev.source.?.bytes();
-        const handler = self.interface.event;
         var offset: usize = 0;
         while (offset + @sizeOf(InputEvent) <= bytes.len) : (offset += @sizeOf(InputEvent)) {
             const ev = std.mem.bytesToValue(InputEvent, bytes[offset..][0..@sizeOf(InputEvent)]);
-            dev.processEvent(ev, handler, self.user_data);
-            self.notifyPalmArbitration(dev, ev, handler, self.user_data);
+            dev.processEvent(ev, self.sink());
+            self.notifyPalmArbitration(dev, ev);
         }
         self.interface.frame(self.user_data);
     }
@@ -1502,18 +1515,18 @@ pub const Context = struct {
         self.allocator.destroy(dev);
     }
 
-    fn notifyPalmArbitration(self: *Context, dev: *Device, ev: InputEvent, handler: EventHandler, user_data: ?*anyopaque) void {
+    fn notifyPalmArbitration(self: *Context, dev: *Device, ev: InputEvent) void {
         if (dev.is_keyboard and ev.type == EV_SYN and ev.code == SYN_DROPPED) self.activity.dwt.releaseKeys();
         if (dev.is_keyboard and ev.type == EV_KEY and self.activity.dwt.processKey(ev.code, ev.value, ev.timeUs()))
-            self.stopTouchpads(ev.timeMs(), handler, user_data);
+            self.stopTouchpads(ev.timeMs());
         if (dev.is_pointing_stick and dev.stick_activity.processEvent(ev)) {
             self.activity.trackpointMoved(ev.timeUs());
-            self.stopTouchpads(ev.timeMs(), handler, user_data);
+            self.stopTouchpads(ev.timeMs());
         }
     }
 
-    fn stopTouchpads(self: *Context, time: u32, handler: EventHandler, user_data: ?*anyopaque) void {
-        for (self.devices.items) |other| if (other.is_touchpad) other.stopActions(time, handler, user_data);
+    fn stopTouchpads(self: *Context, time: u32) void {
+        for (self.devices.items) |other| if (other.is_touchpad) other.stopActions(time, self.sink());
     }
 
     fn drainUevents(self: *Context) void {
@@ -1539,6 +1552,10 @@ const Recorder = struct {
     events: [32]Event = undefined,
     count: usize = 0,
     frames: usize = 0,
+
+    fn sink(self: *Recorder) Sink {
+        return .{ .handler = handle, .user_data = self };
+    }
 
     fn handle(ptr: ?*anyopaque, ev: Event) void {
         const self: *Recorder = @ptrCast(@alignCast(ptr));
@@ -1765,7 +1782,7 @@ fn testTouchpad() Device {
 }
 
 fn send(dev: *Device, rec: *Recorder, sec: isize, usec: isize, @"type": u16, code: u16, value: i32) void {
-    dev.processEvent(.{ .sec = sec, .usec = usec, .type = @"type", .code = code, .value = value }, Recorder.handle, rec);
+    dev.processEvent(.{ .sec = sec, .usec = usec, .type = @"type", .code = code, .value = value }, rec.sink());
 }
 
 fn sendSyn(dev: *Device, rec: *Recorder, sec: isize, usec: isize) void {
@@ -1978,7 +1995,7 @@ test "a new touch keeps the slot's axis values the kernel doesn't repeat" {
 
 /// Feeds a key to the shared activity and stops the touchpad, as Context does.
 fn typeKey(activity: *Activity, tp: *Device, rec: *Recorder, code: u16, value: i32, now_us: i64) void {
-    if (activity.dwt.processKey(code, value, now_us)) tp.stopActions(@intCast(@divTrunc(now_us, 1000)), Recorder.handle, rec);
+    if (activity.dwt.processKey(code, value, now_us)) tp.stopActions(@intCast(@divTrunc(now_us, 1000)), rec.sink());
 }
 
 test "disable-while-typing releases touches started after the last key and only pauses existing ones" {
@@ -2062,7 +2079,7 @@ test "trackpoint activity needs three motion frames, ignores buttons and only pa
     sendMtTouch(&tp, &rec, 2, 0, 0, 1, 1500, 1500);
     sendSyn(&tp, &rec, 2, 0);
     activity.trackpointMoved(2_010_000);
-    tp.stopActions(2010, Recorder.handle, &rec);
+    tp.stopActions(2010, rec.sink());
     moveSlotX(&tp, &rec, 2, 100_000, 0, 1600);
     try std.testing.expectEqual(@as(usize, 0), rec.count);
     moveSlotX(&tp, &rec, 2, 400_000, 0, 1680);
@@ -2072,7 +2089,7 @@ test "trackpoint activity needs three motion frames, ignores buttons and only pa
 
     // New touch during activity is a palm and gets released once the trackpoint goes quiet.
     activity.trackpointMoved(3_000_000);
-    tp.stopActions(3000, Recorder.handle, &rec);
+    tp.stopActions(3000, rec.sink());
     sendMtTouch(&tp, &rec, 3, 100_000, 0, 2, 1500, 1500);
     sendSyn(&tp, &rec, 3, 100_000);
     moveSlotX(&tp, &rec, 3, 200_000, 0, 1600);
