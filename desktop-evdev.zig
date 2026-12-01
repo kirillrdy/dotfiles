@@ -63,6 +63,7 @@ pub const MT_TOOL_FINGER: i32 = 0;
 pub const MT_TOOL_PALM: i32 = 2;
 
 pub const KEY_ESC: u16 = 1;
+pub const KEY_TAB: u16 = 15;
 pub const KEY_LEFTCTRL: u16 = 29;
 pub const KEY_LEFTSHIFT: u16 = 42;
 pub const KEY_RIGHTSHIFT: u16 = 54;
@@ -387,6 +388,8 @@ pub const KeyboardDwt = struct {
             KEY_RIGHTALT => 1 << 3,
             KEY_LEFTMETA => 1 << 4,
             KEY_RIGHTMETA => 1 << 5,
+            // Libinput's tp_key_is_modifier also counts Tab, for Alt+Tab and the like.
+            KEY_TAB => 1 << 6,
             else => null,
         };
     }
