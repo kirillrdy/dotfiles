@@ -2,6 +2,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
+const wire = @import("wayland-wire");
 // Test builds account for service state and asynchronous callback allocations.
 
 pub const State = struct {
@@ -302,6 +303,11 @@ pub fn powerSupplyEvent(payload: []const u8, sender_pid: u32) bool {
     return false;
 }
 
+/// Reads the batteries in `std.Io` tasks and reports changes on the main loop.
+///
+/// One task polls every `poll_ms` and, with `events`, reads again 100 ms
+/// after a power_supply uevent; `refresh` asks for a read now. Readings are
+/// numbered as they start, so a slower, older read never replaces a newer one.
 pub const Service = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -309,19 +315,23 @@ pub const Service = struct {
     data: ?*anyopaque,
     backend: Backend,
     root: [:0]u8,
-    cancel: *mainloop.Cancellable,
-    timer: u32 = 0,
-    event_source: u32 = 0,
-    debounce: u32 = 0,
-    event_fd: c_int = -1,
+    poll_ms: u32,
     events: bool,
-    pending: bool = false,
-    again: bool = false,
-    stopped: bool = false,
-    refs: usize = 1,
+    watcher: ?std.Io.Future(void) = null,
+    /// Reads asked for by `refresh`.
+    reads: std.Io.Group = .init,
+    started: std.atomic.Value(u64) = .init(0),
+    /// The newest reading on its way to the main loop, guarded by `mailbox`.
+    mailbox: std.Io.Mutex = .init,
+    latest: ?State = null,
+    latest_number: u64 = 0,
+    delivery: u32 = 0,
+    // Main loop state.
     value: State = .{},
-    next: State = .{},
     sent: bool = false,
+    /// A reading was asked for and has not been reported yet.
+    pending: bool = true,
+    stopped: bool = false,
 
     pub fn create(a: std.mem.Allocator, io: std.Io, callback: *const fn (?*anyopaque, State) void, data: ?*anyopaque) !*Service {
         return createWithOptions(a, io, .{}, callback, data);
@@ -331,109 +341,148 @@ pub const Service = struct {
         const self = try a.create(Service);
         errdefer a.destroy(self);
         const root = try a.dupeSentinel(u8, options.backend.root, 0);
-        self.* = .{ .allocator = a, .io = io, .callback = callback, .data = data, .backend = .{ .root = root }, .root = root, .cancel = mainloop.Cancellable.create(io), .events = options.events };
-        if (self.events) self.connectEvents();
-        self.timer = mainloop.timeout(io, options.poll_ms, self, poll);
-        self.refresh();
+        errdefer a.free(root);
+        self.* = .{ .allocator = a, .io = io, .callback = callback, .data = data, .backend = .{ .root = root }, .root = root, .poll_ms = options.poll_ms, .events = options.events };
+        self.watcher = try io.concurrent(watch, .{self});
         return self;
     }
     pub fn destroy(self: *Service) void {
         self.stop();
-        self.unref();
+        self.allocator.free(self.root);
+        self.allocator.destroy(self);
     }
+    /// Stops reading; nothing is reported afterwards.
     pub fn stop(self: *Service) void {
+        if (self.stopped) return;
         self.stopped = true;
-        if (self.timer != 0) _ = mainloop.remove(self.io, self.timer);
-        if (self.debounce != 0) _ = mainloop.remove(self.io, self.debounce);
-        self.disconnectEvents();
-        self.timer = 0;
-        self.debounce = 0;
-        self.cancel.cancel();
+        self.pending = false;
+        if (self.watcher) |*watcher| watcher.cancel(self.io);
+        self.watcher = null;
+        self.reads.cancel(self.io);
+        self.mailbox.lockUncancelable(self.io);
+        defer self.mailbox.unlock(self.io);
+        if (self.delivery != 0) _ = mainloop.remove(self.io, self.delivery);
+        self.delivery = 0;
     }
-    fn unref(self: *Service) void {
-        self.refs -= 1;
-        if (self.refs == 0) {
-            self.cancel.unref();
-            self.allocator.free(self.root);
-            self.allocator.destroy(self);
-        }
-    }
+    /// Reads the batteries again now.
     pub fn refresh(self: *Service) void {
         if (self.stopped) return;
-        if (self.pending) {
-            self.again = true;
-            return;
-        }
         self.pending = true;
-        self.refs += 1;
-        mainloop.background(self.io, self, readWork, readDone);
+        self.reads.async(self.io, read, .{self});
     }
-    fn readWork(self: *Service) void {
-        self.next = self.backend.read();
+
+    fn read(self: *Service) void {
+        const number = self.started.fetchAdd(1, .acq_rel) + 1;
+        const state = self.backend.read();
+        self.mailbox.lockUncancelable(self.io);
+        defer self.mailbox.unlock(self.io);
+        if (number <= self.latest_number) return;
+        self.latest = state;
+        self.latest_number = number;
+        if (self.delivery == 0) self.delivery = mainloop.timeout(self.io, 0, self, deliver);
     }
-    fn readDone(self: *Service) void {
-        defer self.unref();
+
+    fn deliver(self: *Service) bool {
+        self.mailbox.lockUncancelable(self.io);
+        const latest = self.latest;
+        self.latest = null;
+        self.delivery = 0;
+        self.mailbox.unlock(self.io);
+        const state = latest orelse return false;
         self.pending = false;
-        if (self.stopped) return;
-        if (!self.sent or !std.meta.eql(self.value, self.next)) {
-            self.value = self.next;
+        if (!self.sent or !std.meta.eql(self.value, state)) {
+            self.value = state;
             self.sent = true;
-            self.callback(self.data, self.value);
+            self.callback(self.data, state);
         }
-        if (!self.stopped and self.again) {
-            self.again = false;
-            self.refresh();
+        return false;
+    }
+
+    fn watch(self: *Service) void {
+        const io = self.io;
+        var socket: ?linux.fd_t = null;
+        defer if (socket) |fd| {
+            _ = linux.close(fd);
+        };
+        var connect = self.events;
+        self.read();
+        var next_poll: std.Io.Clock.Timestamp = .fromNow(io, .{ .raw = .fromMilliseconds(self.poll_ms), .clock = .awake });
+        while (true) {
+            if (connect and socket == null) socket = openEvents();
+            connect = false;
+            const ready = if (socket) |fd| wire.waitReadable(io, fd, .{ .deadline = next_poll }) catch |err| switch (err) {
+                error.Canceled => return,
+                error.IoFailed => blk: {
+                    _ = linux.close(fd);
+                    socket = null;
+                    break :blk false;
+                },
+            } else blk: {
+                std.Io.Timeout.sleep(.{ .deadline = next_poll }, io) catch return;
+                break :blk false;
+            };
+            if (ready) {
+                switch (drain(socket.?)) {
+                    .none => {},
+                    .lost => self.read(),
+                    .power => {
+                        // Events arrive in bursts; read once they settle.
+                        io.sleep(.fromMilliseconds(100), .awake) catch return;
+                        if (drain(socket.?) == .closed) self.closeEvents(&socket);
+                        self.read();
+                    },
+                    .closed => {
+                        self.closeEvents(&socket);
+                        self.read();
+                    },
+                }
+                continue;
+            }
+            if (std.Io.Clock.awake.now(io).nanoseconds < next_poll.raw.nanoseconds) continue;
+            // Lost or never opened events are tried again at each poll.
+            connect = self.events;
+            self.read();
+            next_poll = .fromNow(io, .{ .raw = .fromMilliseconds(self.poll_ms), .clock = .awake });
         }
     }
-    fn poll(self: *Service) bool {
-        if (self.events and self.event_fd < 0) self.connectEvents();
-        self.refresh();
-        return true;
+
+    fn closeEvents(_: *Service, socket: *?linux.fd_t) void {
+        if (socket.*) |fd| _ = linux.close(fd);
+        socket.* = null;
     }
-    fn connectEvents(self: *Service) void {
+
+    fn openEvents() ?linux.fd_t {
         const fd_rc = linux.socket(linux.AF.NETLINK, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC, linux.NETLINK.KOBJECT_UEVENT);
-        if (linux.errno(fd_rc) != .SUCCESS) return;
+        if (linux.errno(fd_rc) != .SUCCESS) return null;
         const fd: linux.fd_t = @intCast(fd_rc);
         var address = linux.sockaddr.nl{ .pid = 0, .groups = 1 };
         if (linux.bind(fd, @ptrCast(&address), @sizeOf(@TypeOf(address))) != 0) {
             _ = linux.close(fd);
-            return;
+            return null;
         }
-        self.event_fd = fd;
-        self.event_source = mainloop.watch(self.io, fd, mainloop.IN | mainloop.ERR | mainloop.HUP, self, eventReady);
+        return fd;
     }
-    fn disconnectEvents(self: *Service) void {
-        if (self.event_source != 0) _ = mainloop.remove(self.io, self.event_source);
-        self.event_source = 0;
-        if (self.event_fd >= 0) _ = linux.close(self.event_fd);
-        self.event_fd = -1;
-    }
-    fn eventReady(self: *Service, _: c_int, condition: u32) bool {
-        if (condition & (mainloop.ERR | mainloop.HUP) != 0) {
-            self.event_source = 0;
-            self.disconnectEvents();
-            self.refresh();
-            return false;
-        }
+
+    /// Reads every queued uevent without waiting.
+    const Drained = enum { none, power, lost, closed };
+
+    fn drain(fd: linux.fd_t) Drained {
+        var result: Drained = .none;
         var buffer: [8192]u8 = undefined;
         while (true) {
             var sender = linux.sockaddr.nl{ .pid = 0, .groups = 0 };
             var size: linux.socklen_t = @sizeOf(@TypeOf(sender));
-            const count = linux.recvfrom(self.event_fd, &buffer, buffer.len, linux.MSG.DONTWAIT, @ptrCast(&sender), &size);
-            const syscall_error = linux.errno(count);
-            if (syscall_error != .SUCCESS) {
-                if (syscall_error == .INTR) continue;
-                if (syscall_error == .NOBUFS) self.refresh(); // Recover a lost event by reading sysfs.
-                break;
+            const count = linux.recvfrom(fd, &buffer, buffer.len, linux.MSG.DONTWAIT, @ptrCast(&sender), &size);
+            switch (linux.errno(count)) {
+                .SUCCESS => {},
+                .INTR => continue,
+                .AGAIN => return result,
+                // A lost event is recovered by reading sysfs.
+                .NOBUFS => return if (result == .power) .power else .lost,
+                else => return .closed,
             }
-            if (size >= @sizeOf(@TypeOf(sender)) and count < buffer.len and powerSupplyEvent(buffer[0..@intCast(count)], sender.pid) and self.debounce == 0) self.debounce = mainloop.timeout(self.io, 100, self, eventRefresh);
+            if (size >= @sizeOf(@TypeOf(sender)) and count < buffer.len and powerSupplyEvent(buffer[0..@intCast(count)], sender.pid)) result = .power;
         }
-        return true;
-    }
-    fn eventRefresh(self: *Service) bool {
-        self.debounce = 0;
-        self.refresh();
-        return false;
     }
 };
 
@@ -500,7 +549,7 @@ pub fn notifyWarning(a: std.mem.Allocator, io: std.Io, level: Warning) void {
     @import("desktop-dbus-loop.zig").notify(a, io, "desktop-zig", "battery-caution-symbolic", title, "Connect a power source.", if (level == .low) 1 else 2);
 }
 
-test "disposing an in-flight sysfs scan releases ownership without publishing after destruction" {
+test "destroying a service with reads in flight reports nothing afterwards" {
     const Callback = struct {
         fn changed(data: ?*anyopaque, _: State) void {
             @as(*bool, @ptrCast(@alignCast(data))).* = true;
@@ -508,17 +557,34 @@ test "disposing an in-flight sysfs scan releases ownership without publishing af
     };
     var delivered = false;
     const service = try Service.createWithOptions(std.testing.allocator, std.testing.io, .{ .backend = .{ .root = "/nonexistent/desktop-battery-test" }, .events = false }, &Callback.changed, &delivered);
-    // Retain one observer reference while the worker's cancellation callback drains.
-    service.refs += 1;
     service.refresh();
+    service.refresh();
+    // Stopping waits for the reads, and drops a delivery they queued.
     service.destroy();
-    const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 5000000;
-    while (service.pending and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
+    const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 200000;
+    while (std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
         while (mainloop.iteration(std.testing.io, false)) {}
         std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
-    const pending = service.pending;
-    service.unref();
-    try std.testing.expect(!pending);
     try std.testing.expect(!delivered);
+}
+
+test "a service reports its first reading, then only changes" {
+    const Count = struct {
+        reports: u32 = 0,
+        fn changed(data: ?*anyopaque, _: State) void {
+            @as(*@This(), @ptrCast(@alignCast(data))).reports += 1;
+        }
+    };
+    var count: Count = .{};
+    const service = try Service.createWithOptions(std.testing.allocator, std.testing.io, .{ .backend = .{ .root = "/nonexistent/desktop-battery-test" }, .events = false, .poll_ms = 10 }, &Count.changed, &count);
+    defer service.destroy();
+    const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 200000;
+    while (std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
+        while (mainloop.iteration(std.testing.io, false)) {}
+        std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
+    }
+    try std.testing.expect(!service.pending);
+    // Polls every 10 ms read the same empty tree: one report.
+    try std.testing.expectEqual(@as(u32, 1), count.reports);
 }

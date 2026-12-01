@@ -71,16 +71,14 @@ fn audioLifetime(settle: bool) !void {
     }
 }
 fn batteryLifetime(settle: bool) !void {
-    var objects = Objects{};
+    // Destroying stops the service's tasks before it returns, so nothing outlives it.
     const service = try battery.Service.create(std.testing.allocator, std.testing.io, &batteryChanged, null);
     if (settle) {
         const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 15_000_000;
         while (service.pending and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump();
         try std.testing.expect(!service.pending);
     }
-    objects.watch(service.cancel);
     service.destroy();
-    try objects.wait(15_000_000);
 }
 fn networkChanged(_: ?*anyopaque, _: *network.Client) void {}
 const NetworkCompletion = struct {
