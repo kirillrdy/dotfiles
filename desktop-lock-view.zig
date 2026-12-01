@@ -62,7 +62,7 @@ fn promptTop(height: f64) f64 {
 pub const View = struct {
     allocator: std.mem.Allocator,
     resources: *Resources,
-    renderer: text.Renderer = .{},
+    renderer: text.Renderer,
     backdrop: ?decode.Image = null,
     avatar: ?decode.Image = null,
     name: [:0]u8,
@@ -72,7 +72,7 @@ pub const View = struct {
     scale: u32 = 0,
 
     pub fn init(allocator: std.mem.Allocator, resources: *Resources, options: Options) !View {
-        var self: View = .{ .allocator = allocator, .resources = resources, .name = try allocator.dupeSentinel(u8, options.name, 0) };
+        var self: View = .{ .allocator = allocator, .resources = resources, .renderer = .{ .resources = resources }, .name = try allocator.dupeSentinel(u8, options.name, 0) };
         if (options.wallpaper) |path| {
             // A small decode is enough: the blur removes all detail anyway.
             if (decode.file(allocator, resources.io, path, 256)) |image| {

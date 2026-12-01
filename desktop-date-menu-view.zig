@@ -61,7 +61,7 @@ pub const View = struct {
     pressed: Target = .none,
     focus: Target = .month,
     keyboard_focus: bool = true,
-    renderer: text.Renderer = .{},
+    renderer: text.Renderer,
     masks: [54]?text.Mask = @splat(null),
     targets: std.ArrayList(Target) = .empty,
     /// Cached calendar side and frame, reused while scrolling the history.
@@ -71,7 +71,7 @@ pub const View = struct {
     generation: u64 = 0,
 
     pub fn init(a: std.mem.Allocator, io: std.Io, resources: *Resources) !View {
-        return .{ .allocator = a, .io = io, .resources = resources, .selected = try DateTime.now(io), .snapshot = .{ .arena = std.heap.ArenaAllocator.init(a) } };
+        return .{ .allocator = a, .io = io, .resources = resources, .renderer = .{ .resources = resources }, .selected = try DateTime.now(io), .snapshot = .{ .arena = std.heap.ArenaAllocator.init(a) } };
     }
     pub fn deinit(self: *View) void {
         self.invalidate();

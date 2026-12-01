@@ -419,7 +419,7 @@ test "monitor polling updates tooltips without repainting unchanged graph sample
     var redraws: usize = 0;
     var resources: Resources = .init(std.testing.allocator, std.testing.io);
     defer resources.deinit();
-    var module: Module = .{ .allocator = std.testing.allocator, .io = std.testing.io, .resources = &resources, .monitors = 1, .usage = .{ .resources = &resources }, .view = .{ .resources = &resources, .monitors = true }, .on_redraw = &Counter.redraw, .redraw_context = &redraws };
+    var module: Module = .{ .allocator = std.testing.allocator, .io = std.testing.io, .resources = &resources, .monitors = 1, .usage = .{ .resources = &resources, .renderer = .{ .resources = &resources } }, .view = .{ .resources = &resources, .renderer = .{ .resources = &resources }, .monitors = true }, .on_redraw = &Counter.redraw, .redraw_context = &redraws };
     defer module.view.deinit(std.testing.allocator);
     defer if (module.tooltip) |text| std.testing.allocator.free(text);
     var graph: panel_data.Graph = .{ .values = &.{10}, .sequence = 1, .maximum = 100, .tooltip = "first" };
@@ -492,8 +492,8 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, opt
         .resources = resources,
         .monitors = @intFromBool(std.mem.eql(u8, options.kind, "monitors")),
         .status = @intFromBool(std.mem.eql(u8, options.name, "gnome-status")),
-        .usage = .{ .resources = resources },
-        .view = .{ .resources = resources, .monitors = std.mem.eql(u8, options.kind, "monitors"), .status = std.mem.eql(u8, options.name, "gnome-status"), .activities = std.mem.eql(u8, options.kind, "activities"), .usage = std.mem.eql(u8, options.name, "gnome-codex") or std.mem.eql(u8, options.name, "gnome-claude") or std.mem.eql(u8, options.name, "gnome-antigravity"), .disk = std.mem.eql(u8, options.name, "gnome-disk") },
+        .usage = .{ .resources = resources, .renderer = .{ .resources = resources } },
+        .view = .{ .resources = resources, .renderer = .{ .resources = resources }, .monitors = std.mem.eql(u8, options.kind, "monitors"), .status = std.mem.eql(u8, options.name, "gnome-status"), .activities = std.mem.eql(u8, options.kind, "activities"), .usage = std.mem.eql(u8, options.name, "gnome-codex") or std.mem.eql(u8, options.name, "gnome-claude") or std.mem.eql(u8, options.name, "gnome-antigravity"), .disk = std.mem.eql(u8, options.name, "gnome-disk") },
         .on_redraw = on_redraw,
         .redraw_context = redraw_context,
     };

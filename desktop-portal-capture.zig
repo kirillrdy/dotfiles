@@ -203,7 +203,7 @@ pub const Operation = struct {
     capture: ?*Capture = null,
     overlay_client: ?*native.Client = null,
     overlay: ?*native.Surface = null,
-    renderer: fonts.Renderer = .{},
+    renderer: fonts.Renderer,
     hint: ?fonts.Mask = null,
     hint_scale: u32 = 0,
     selection_done: bool = false,
@@ -226,7 +226,7 @@ pub const Operation = struct {
         _ = try Options.boolean(options, "modal", true);
         const self = try allocator.create(Operation);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .io = io, .resources = resources, .point = std.mem.eql(u8, method, "PickColor"), .callback = callback, .data = data };
+        self.* = .{ .allocator = allocator, .io = io, .resources = resources, .renderer = .{ .resources = resources }, .point = std.mem.eql(u8, method, "PickColor"), .callback = callback, .data = data };
         self.picker = try Picker.create(allocator, io, resources, app, parent, if (self.point) "Pick a color" else "Share a screenshot", interactive and !self.point, &picked, self);
         return self;
     }
@@ -483,6 +483,7 @@ test "portal selection clips reverse drags and ignores input queued after cancel
         .allocator = std.testing.allocator,
         .io = std.testing.io,
         .resources = &resources,
+        .renderer = .{ .resources = &resources },
         .point = false,
         .callback = &Callback.complete,
         .data = null,

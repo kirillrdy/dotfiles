@@ -28,7 +28,7 @@ pub const Sound = struct {
     // The settings shell owns window lifetime, drawing, and input dispatch.
     pub fn create(a: std.mem.Allocator, window: *host.Window, context: ?*anyopaque, navigate: *const fn (?*anyopaque, native.Control) void) !*Sound {
         const self = try a.create(Sound);
-        self.* = .{ .allocator = a, .feedback = .{ .allocator = a, .io = window.io }, .view = .{ .resources = window.resources }, .window = window, .navigation_context = context, .navigate = navigate, .cancel = mainloop.Cancellable.create(window.io) };
+        self.* = .{ .allocator = a, .feedback = .{ .allocator = a, .io = window.io }, .view = .{ .resources = window.resources, .renderer = .{ .resources = window.resources } }, .window = window, .navigation_context = context, .navigate = navigate, .cancel = mainloop.Cancellable.create(window.io) };
         self.view.test_enabled = @import("desktop-runtime.zig").sound_file.len > 0;
         self.service = audio.Service.create(a, window.io, &changed, self) catch null;
         self.refresh() catch self.renderFailure();

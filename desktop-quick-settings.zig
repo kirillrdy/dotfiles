@@ -293,7 +293,7 @@ pub const Controls = struct {
     }
     pub fn createWithDevices(a: std.mem.Allocator, io: std.Io, resources: *Resources, network_command: [*:0]const u8, sound_command: [*:0]const u8, shared: ?*devices.Service) *Controls {
         const self = a.create(Controls) catch @panic("out of memory");
-        self.* = .{ .allocator = a, .io = io, .view = .{ .resources = resources }, .devices = shared orelse (devices.Service.create(a, io) catch @panic("out of memory")), .owns_devices = shared == null, .network_settings = a.dupeSentinel(u8, std.mem.span(network_command), 0) catch @panic("out of memory"), .sound_settings = a.dupeSentinel(u8, std.mem.span(sound_command), 0) catch @panic("out of memory"), .cancel = mainloop.Cancellable.create(io) };
+        self.* = .{ .allocator = a, .io = io, .view = .{ .resources = resources, .renderer = .{ .resources = resources } }, .devices = shared orelse (devices.Service.create(a, io) catch @panic("out of memory")), .owns_devices = shared == null, .network_settings = a.dupeSentinel(u8, std.mem.span(network_command), 0) catch @panic("out of memory"), .sound_settings = a.dupeSentinel(u8, std.mem.span(sound_command), 0) catch @panic("out of memory"), .cancel = mainloop.Cancellable.create(io) };
         self.popup = .{
             .allocator = a,
             .io = io,

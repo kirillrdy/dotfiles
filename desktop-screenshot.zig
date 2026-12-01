@@ -362,7 +362,7 @@ pub const SelectionOverlay = struct {
     const Layer = struct {
         owner: *SelectionOverlay,
         surface: *native.Surface,
-        renderer: fonts.Renderer = .{},
+        renderer: fonts.Renderer,
         label: ?fonts.Mask = null,
         label_size: [2]i32 = .{ 0, 0 },
         label_scale: u32 = 0,
@@ -370,7 +370,7 @@ pub const SelectionOverlay = struct {
             const allocator = owner.allocator;
             const self = try allocator.create(Layer);
             errdefer allocator.destroy(self);
-            self.* = .{ .owner = owner, .surface = try native.Surface.createPixels(output, .{
+            self.* = .{ .owner = owner, .renderer = .{ .resources = owner.resources }, .surface = try native.Surface.createPixels(output, .{
                 .namespace = "desktop-selection",
                 .layer = 3,
                 .anchors = native.top | native.bottom | native.left | native.right,
@@ -452,6 +452,8 @@ pub const SelectionOverlay = struct {
         }
     };
     allocator: std.mem.Allocator = undefined,
+    /// Fonts for the size labels.
+    resources: *Resources = undefined,
     layers: std.ArrayList(*Layer) = .empty,
     requested: ?[]const u8 = null,
     active: ?*Layer = null,
@@ -463,12 +465,12 @@ pub const SelectionOverlay = struct {
     selected: ?Result = null,
     done: bool = false,
 
-    pub fn run(allocator: std.mem.Allocator, io: std.Io) ?Rect {
-        const result = runForOutput(allocator, io, null) orelse return null;
+    pub fn run(allocator: std.mem.Allocator, io: std.Io, resources: *Resources) ?Rect {
+        const result = runForOutput(allocator, io, resources, null) orelse return null;
         return result.globalRect();
     }
-    pub fn runForOutput(allocator: std.mem.Allocator, io: std.Io, requested: ?[]const u8) ?Result {
-        var self: SelectionOverlay = .{ .allocator = allocator, .requested = requested };
+    pub fn runForOutput(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, requested: ?[]const u8) ?Result {
+        var self: SelectionOverlay = .{ .allocator = allocator, .resources = resources, .requested = requested };
         const client = native.Client.createInteractive(allocator, io, .{ .added = &added, .removed = &removed }, &self) catch |err| {
             std.log.err("screenshot selection: {s}", .{@errorName(err)});
             return null;
@@ -705,7 +707,7 @@ pub fn runArgs(init: std.process.Init, resources: *Resources, args: []const []co
     }
 
     if (opt.slurp_mode) {
-        if (SelectionOverlay.runForOutput(init.gpa, init.io, opt.output_name)) |selection| {
+        if (SelectionOverlay.runForOutput(init.gpa, init.io, resources, opt.output_name)) |selection| {
             const rect = selection.globalRect() orelse return 1;
             var buf: [64]u8 = undefined;
             const text = std.fmt.bufPrint(&buf, "{d},{d} {d}x{d}\n", .{ rect.x, rect.y, rect.w, rect.h }) catch return 1;
@@ -717,7 +719,7 @@ pub fn runArgs(init: std.process.Init, resources: *Resources, args: []const []co
     }
 
     if (opt.interactive) {
-        const selection = SelectionOverlay.runForOutput(init.gpa, init.io, opt.output_name) orelse return 0; // Cancelled.
+        const selection = SelectionOverlay.runForOutput(init.gpa, init.io, resources, opt.output_name) orelse return 0; // Cancelled.
         opt.geometry = selection.rect;
         opt.output_name = try arena.allocator().dupe(u8, std.mem.sliceTo(&selection.output_name, 0));
     }
@@ -748,7 +750,9 @@ test "slurp returns global coordinates while screenshot regions remain output-lo
 test "Escape during a drag ignores queued pointer events" {
     var selection: SelectionOverlay = .{ .dragging = true };
     var surface: native.Surface = undefined;
-    var layer: SelectionOverlay.Layer = .{ .owner = &selection, .surface = &surface };
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    var layer: SelectionOverlay.Layer = .{ .owner = &selection, .renderer = .{ .resources = &resources }, .surface = &surface };
     selection.active = &layer;
     SelectionOverlay.Layer.key(&layer, &surface, 1, true);
     SelectionOverlay.Layer.motion(&layer, &surface, 400, 270);
@@ -760,7 +764,9 @@ test "Escape during a drag ignores queued pointer events" {
 
 test "native selection composites a cached text mask at the requested baseline" {
     const a = std.testing.allocator;
-    var renderer: fonts.Renderer = .{};
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    var renderer: fonts.Renderer = .{ .resources = &resources };
     defer renderer.deinit();
     const label = try renderer.render(a, "Adwaita Sans Bold", 11, "70 × 40");
     defer label.deinit(a);

@@ -102,7 +102,7 @@ pub const Form = struct {
     enabled: bool = true,
     updating: bool = false,
     closed: bool = false,
-    renderer: text.Renderer = .{},
+    renderer: text.Renderer,
     title_mask: ?text.Mask = null,
     pub fn create(a: std.mem.Allocator, io: std.Io, resources: *Resources, title: [:0]const u8, context: ?*anyopaque, action: *const fn (?*anyopaque, usize) void, changed: *const fn (?*anyopaque, usize) void) !*Form {
         const self = try a.create(Form);
@@ -110,7 +110,7 @@ pub const Form = struct {
         const owned_title = try a.dupeSentinel(u8, title, 0);
         errdefer a.free(owned_title);
         const window = try host.Window.create(a, io, resources, owned_title, "desktop-form", 620, 700, &draw, self);
-        self.* = .{ .allocator = a, .window = window, .title = owned_title, .context = context, .action = action, .changed = changed };
+        self.* = .{ .allocator = a, .window = window, .renderer = .{ .resources = resources }, .title = owned_title, .context = context, .action = action, .changed = changed };
         window.context = self;
         window.closed = &destroyed;
         window.surface.?.options.min_width = 480;
@@ -152,7 +152,7 @@ pub const Form = struct {
         errdefer self.allocator.free(owned_hint);
         item.* = .{ .owner = self, .id = self.items.items.len, .kind = kind, .title = owned_title, .hint = owned_hint };
         if (kind == .entry) {
-            item.entry = try input.Entry.create(self.allocator, self.window.io, &entryChanged, item);
+            item.entry = try input.Entry.create(self.allocator, self.window.io, self.window.resources, &entryChanged, item);
             item.entry.?.client = self.window.surface.?.client;
             if (!secret) item.entry.?.makePublic();
         }

@@ -35,7 +35,8 @@ var preview_masks: [64]?fonts.Mask = @splat(null);
 var preview_mask_items: Snapshot = .{};
 var preview_mask_width: i32 = 0;
 var preview_mask_scale: u32 = 0;
-var renderer: fonts.Renderer = .{};
+/// Created with the resources of the first presentation.
+var renderer: ?fonts.Renderer = null;
 var preview_width: i32 = 0;
 var preview_height: i32 = 0;
 
@@ -55,7 +56,8 @@ pub fn deinit(a: std.mem.Allocator) void {
     preview_window = null;
     monitor = null;
     clearAssets(a);
-    renderer.deinit();
+    if (renderer) |*value| value.deinit();
+    renderer = null;
     displayed = .{};
     latest = .{};
     previews = .{};
@@ -94,6 +96,7 @@ fn update(pending: *Update) bool {
 }
 fn present(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, snapshot: *const Snapshot) !void {
     const a = if (connection) |existing| existing.allocator else allocator;
+    if (renderer == null) renderer = .{ .resources = resources };
     if (!snapshot.visible or snapshot.len == 0) {
         stopPreviews(a);
         latest = .{};
@@ -174,7 +177,7 @@ fn loadAssets(a: std.mem.Allocator, resources: *Resources, snapshot: *const Snap
     asset_scale = scale;
 }
 fn makeLabel(a: std.mem.Allocator, value: [:0]const u8, width: i32, scale: u32) !fonts.Mask {
-    return renderer.renderLayout(a, value, .{
+    return renderer.?.renderLayout(a, value, .{
         .size = 11.0 * 96.0 / 72.0 * @as(f64, @floatFromInt(scale)),
         .width = @as(u32, @intCast(@max(1, width))) * scale,
         .alignment = .center,
@@ -499,7 +502,11 @@ test "window preview rendering fits the captured image without stretching" {
     preview_width = 128;
     preview_height = 128;
     var pixels: [170 * 195]u32 = @splat(0);
-    defer renderer.deinit();
+    renderer = .{ .resources = &resources };
+    defer {
+        renderer.?.deinit();
+        renderer = null;
+    }
     preparePreviewLabels(std.testing.allocator, &previews, 1);
     defer clearPreviewLabels(std.testing.allocator);
     try std.testing.expect(preview_masks[0] != null);

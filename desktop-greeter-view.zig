@@ -206,7 +206,7 @@ const CachedUser = struct {
 pub const View = struct {
     allocator: std.mem.Allocator,
     resources: *Resources,
-    renderer: text.Renderer = .{},
+    renderer: text.Renderer,
     users: []CachedUser = &.{},
     clock_text: [64:0]u8 = @splat(0),
     masks: [static_label_count]?text.Mask = @splat(null),
@@ -218,7 +218,7 @@ pub const View = struct {
     scale: u32 = 0,
 
     pub fn init(allocator: std.mem.Allocator, resources: *Resources, entries: []const UserEntry) !View {
-        var self: View = .{ .allocator = allocator, .resources = resources };
+        var self: View = .{ .allocator = allocator, .resources = resources, .renderer = .{ .resources = resources } };
         errdefer self.deinit();
         const cached = try allocator.alloc(CachedUser, entries.len);
         for (cached) |*slot| slot.* = .{};

@@ -2,6 +2,7 @@
 const std = @import("std");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 pub const Mode = enum {
     password,
     confirm,
@@ -39,12 +40,12 @@ pub const View = struct {
     keyboard_focus: bool = true,
     hover: Target = .none,
     pressed: Target = .none,
-    renderer: text.Renderer = .{},
+    renderer: text.Renderer,
     masks: [9]?text.Mask = @splat(null),
     parts: std.ArrayList(Part) = .empty,
 
-    pub fn init(mode: Mode) View {
-        return .{ .mode = mode, .focus = switch (mode) {
+    pub fn init(mode: Mode, resources: *Resources) View {
+        return .{ .mode = mode, .renderer = .{ .resources = resources }, .focus = switch (mode) {
             .password => .entry,
             .confirm => .cancel,
             .information => .accept,
@@ -250,8 +251,10 @@ fn paintMaskTint(canvas: raster.Canvas, mask: text.Mask, x: f64, y: f64, tint: u
 
 test "askpass geometry scales, wraps public text and defaults confirmation to denial" {
     const allocator = std.testing.allocator;
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
     for ([_]Mode{ .password, .confirm, .information }) |mode| {
-        var view = View.init(mode);
+        var view = View.init(mode, &resources);
         defer view.deinit(allocator);
         for ([_]u32{ 1, 2 }) |scale| {
             try view.prepare(allocator, "Enter passphrase for <test-key> at 100%: 東京\nA second public line.", scale);
@@ -268,7 +271,7 @@ test "askpass geometry scales, wraps public text and defaults confirmation to de
             try std.testing.expectEqual(@as(u32, 0x12345678), pixels[count + 1]);
         }
     }
-    var long_view = View.init(.confirm);
+    var long_view = View.init(.confirm, &resources);
     defer long_view.deinit(allocator);
     const long_prompt = try allocator.dupeSentinel(u8, &@as([6000]u8, @splat('x')), 0);
     defer allocator.free(long_prompt);
@@ -282,7 +285,9 @@ test "askpass geometry scales, wraps public text and defaults confirmation to de
 
 test "password confirmation fields, status and actions stay distinct at both scales" {
     const allocator = std.testing.allocator;
-    var view = View.init(.password);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    var view = View.init(.password, &resources);
     defer view.deinit(allocator);
     view.confirmation = true;
     view.title = "Create Password Vault";
@@ -314,7 +319,9 @@ test "password confirmation fields, status and actions stay distinct at both sca
 
 test "native dialog choices skip unavailable modes and keep actions below rows" {
     const allocator = std.testing.allocator;
-    var view = View.init(.information);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    var view = View.init(.information, &resources);
     defer view.deinit(allocator);
     const choices = [_]Choice{
         .{ .label = "Performance", .enabled = false },

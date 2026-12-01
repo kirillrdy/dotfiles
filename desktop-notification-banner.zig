@@ -45,7 +45,7 @@ pub const View = struct {
     hover: Target = .none,
     pressed: Target = .none,
     scale: u32 = 0,
-    renderer: text.Renderer = .{},
+    renderer: text.Renderer,
     masks: [7]?text.Mask = @splat(null), // app, title, body, three actions, age
     shadow: ?[]u8 = null,
     icon: ?decode.Image = null,
@@ -59,7 +59,7 @@ pub const View = struct {
     generation: u64 = 0,
 
     pub fn init(a: std.mem.Allocator, io: std.Io, resources: *Resources, notice: data.Data, theme: Theme, width: u32) View {
-        var self: View = .{ .allocator = a, .io = io, .resources = resources, .notice = notice, .theme = theme, .width = @max(160, width) };
+        var self: View = .{ .allocator = a, .io = io, .resources = resources, .renderer = .{ .resources = resources }, .notice = notice, .theme = theme, .width = @max(160, width) };
         for (notice.actions) |action| {
             if (std.mem.eql(u8, action.key, "default") or self.action_count == 3) continue;
             self.action_keys[self.action_count] = action.key;

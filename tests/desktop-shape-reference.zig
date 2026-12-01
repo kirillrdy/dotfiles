@@ -66,15 +66,17 @@ fn reference(a: std.mem.Allocator, data: []const u8, index: u32, design: []const
 
 test "native shaping matches HarfBuzz on the desktop fonts" {
     const a = std.testing.allocator;
+    var resources: @import("../desktop-resources.zig").Resources = .init(a, std.testing.io);
+    defer resources.deinit();
     var compared: usize = 0;
     for (cases) |case| {
-        const matches = try fonts.sort(a, fonts.catalog(), case.family, case.weight, false);
+        const matches = try fonts.sort(a, resources.fontCatalog(), case.family, case.weight, false);
         defer a.free(matches);
         if (matches.len == 0) continue;
         const match = matches[0];
         // Only compare against the requested family, not a fallback.
         if (!std.ascii.eqlIgnoreCase(match.font.families[0], case.family) and !std.ascii.eqlIgnoreCase(match.font.families[1], case.family)) continue;
-        const file = opentype.Mapped.open(match.font.path) orelse continue;
+        const file = opentype.Mapped.open(std.testing.io, match.font.path) orelse continue;
         defer file.close();
         const font = try opentype.Font.init(file.bytes, @intCast(match.font.index));
         var design: [opentype.max_axes]f32 = undefined;
@@ -121,11 +123,13 @@ test "native shaping matches HarfBuzz on the desktop fonts" {
 
 test "shaping survives corrupted layout, metrics and cmap tables" {
     const a = std.testing.allocator;
+    var resources: @import("../desktop-resources.zig").Resources = .init(a, std.testing.io);
+    defer resources.deinit();
     for ([_][]const u8{ "Adwaita Sans", "DejaVu Sans" }) |family| {
-        const matches = try fonts.sort(a, fonts.catalog(), family, 400, false);
+        const matches = try fonts.sort(a, resources.fontCatalog(), family, 400, false);
         defer a.free(matches);
         if (matches.len == 0) continue;
-        const file = opentype.Mapped.open(matches[0].font.path) orelse continue;
+        const file = opentype.Mapped.open(std.testing.io, matches[0].font.path) orelse continue;
         defer file.close();
         const original = try opentype.Font.init(file.bytes, @intCast(matches[0].font.index));
         const copy = try a.dupe(u8, file.bytes);

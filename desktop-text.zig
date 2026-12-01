@@ -6,6 +6,7 @@ const std = @import("std");
 const fonts = @import("desktop-fonts.zig");
 const opentype = @import("desktop-opentype.zig");
 const shaper = @import("desktop-shape.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 
 pub const Mask = struct {
     pixels: []u8,
@@ -104,6 +105,8 @@ const Bitmap = opentype.Bitmap;
 const GlyphKey = struct { face: *Face, glyph: u32, size: u32, points: u32, weight: u32 };
 
 pub const Renderer = struct {
+    /// The font catalog to match families against.
+    resources: *Resources,
     families: std.StringHashMapUnmanaged(*Family) = .empty,
     glyphs: std.AutoHashMapUnmanaged(GlyphKey, Bitmap) = .empty,
     arena: ?std.heap.ArenaAllocator = null,
@@ -114,7 +117,7 @@ pub const Renderer = struct {
             for (owner.*.faces) |entry| if (entry) |loaded| loaded.destroy();
         }
         if (self.arena) |*arena| arena.deinit();
-        self.* = .{};
+        self.* = .{ .resources = self.resources };
     }
 
     pub fn render(self: *Renderer, allocator: std.mem.Allocator, font: [:0]const u8, size: u32, value: [:0]const u8) !Mask {
@@ -141,7 +144,7 @@ pub const Renderer = struct {
         const lookup = std.fmt.bufPrint(&buffer, "{s}|{d}|{}", .{ description.family, description.weight, description.italic }) catch return error.FontMap;
         if (self.families.get(lookup)) |existing| return existing;
         const key = try a.dupe(u8, lookup);
-        const matches = try fonts.sort(a, fonts.catalog(), description.family, description.weight, description.italic);
+        const matches = try fonts.sort(a, self.resources.fontCatalog(), description.family, description.weight, description.italic);
         if (matches.len == 0) return error.FontMap;
         const value = try a.create(Family);
         value.* = .{ .matches = matches, .faces = try a.alloc(?*Face, matches.len), .failed = try a.alloc(bool, matches.len), .weight = description.weight };
@@ -156,7 +159,7 @@ pub const Renderer = struct {
         if (owner.failed[index]) return null;
         owner.failed[index] = true;
         const match = owner.matches[index];
-        const file = opentype.Mapped.open(match.font.path) orelse return null;
+        const file = opentype.Mapped.open(self.resources.io, match.font.path) orelse return null;
         const font = opentype.Font.init(file.bytes, @intCast(match.font.index)) catch {
             file.close();
             return null;
@@ -999,7 +1002,9 @@ const Layout = struct {
 };
 
 test "variable font weight changes native glyph coverage" {
-    var renderer: Renderer = .{};
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    var renderer: Renderer = .{ .resources = &resources };
     defer renderer.deinit();
     const regular = try renderer.renderLayout(std.testing.allocator, "Build complete", .{ .size = 14.666, .origin = .top });
     defer regular.deinit(std.testing.allocator);
@@ -1013,7 +1018,9 @@ test "variable font weight changes native glyph coverage" {
 }
 
 test "text masks preserve Unicode, physical scale, baseline and empty strings" {
-    var renderer: Renderer = .{};
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    var renderer: Renderer = .{ .resources = &resources };
     defer renderer.deinit();
     const a = std.testing.allocator;
     const small = try renderer.render(a, "Adwaita Sans Bold", 11, "300 × 180 東京");
@@ -1031,7 +1038,9 @@ test "text masks preserve Unicode, physical scale, baseline and empty strings" {
 }
 
 test "bounded text masks center short labels and ellipsize Unicode at both scales" {
-    var renderer: Renderer = .{};
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    var renderer: Renderer = .{ .resources = &resources };
     defer renderer.deinit();
     const a = std.testing.allocator;
     for ([_]u32{ 1, 2 }) |scale| {
@@ -1049,7 +1058,9 @@ test "bounded text masks center short labels and ellipsize Unicode at both scale
 }
 
 test "wrapped text masks preserve markup and fall back to literal invalid markup" {
-    var renderer: Renderer = .{};
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    var renderer: Renderer = .{ .resources = &resources };
     defer renderer.deinit();
     const allocator = std.testing.allocator;
     const options: Renderer.Options = .{ .size = 15, .width = 100, .lines = 3, .ellipsize = true, .markup = true, .origin = .top };

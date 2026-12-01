@@ -50,7 +50,7 @@ pub const View = struct {
     keyboard_focus: bool = false,
     enabled: bool = true,
     test_enabled: bool = false,
-    renderer: text.Renderer = .{},
+    renderer: text.Renderer,
     labels: [captions.len]?text.Mask = @splat(null),
     icons: p.Icons = .{},
     message: [:0]const u8 = "",
@@ -424,7 +424,7 @@ test "sound cards clamp sliders and device menu hit testing blocks controls behi
     const allocator = std.testing.allocator;
     var resources: Resources = .init(std.testing.allocator, std.testing.io);
     defer resources.deinit();
-    var view: View = .{ .resources = &resources };
+    var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit(allocator);
     try view.rows.append(allocator, .{ .target = .output, .title = try allocator.dupeSentinel(u8, "Output Volume", 0), .state = .{ .percent = 50 } });
     try view.rows.append(allocator, .{ .target = .input, .title = try allocator.dupeSentinel(u8, "Input Volume", 0) });
@@ -464,7 +464,7 @@ test "integration: sound view renders long labels and empty stream page at both 
     const allocator = std.testing.allocator;
     var resources: Resources = .init(std.testing.allocator, std.testing.io);
     defer resources.deinit();
-    var view: View = .{ .resources = &resources };
+    var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit(allocator);
     view.message = "Audio service unavailable";
     try view.rows.append(allocator, .{ .target = .output, .title = try allocator.dupeSentinel(u8, "A long device title that should not cover adjacent controls", 0), .state = .{ .percent = 135, .muted = true } });

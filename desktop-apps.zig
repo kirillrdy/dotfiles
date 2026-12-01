@@ -44,7 +44,7 @@ pub const Launcher = struct {
     entries: std.array_list.Managed(*Entry),
     visible: std.array_list.Managed(*Entry),
     query: [:0]u8,
-    renderer: shaping.Renderer = .{},
+    renderer: shaping.Renderer,
     search_view: view.Search = .{},
     geometry: view.Grid = view.Grid.init(1040, 600),
     selected: usize = 0,
@@ -68,11 +68,11 @@ pub const Launcher = struct {
     wheel_time: u32 = 0,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, resources: *Resources) Launcher {
-        return .{ .allocator = allocator, .io = io, .resources = resources, .entries = .init(allocator), .visible = .init(allocator), .query = allocator.dupeSentinel(u8, "", 0) catch @panic("out of memory"), .status = allocator.dupeSentinel(u8, "", 0) catch @panic("out of memory") };
+        return .{ .allocator = allocator, .io = io, .resources = resources, .renderer = .{ .resources = resources }, .entries = .init(allocator), .visible = .init(allocator), .query = allocator.dupeSentinel(u8, "", 0) catch @panic("out of memory"), .status = allocator.dupeSentinel(u8, "", 0) catch @panic("out of memory") };
     }
     pub fn bind(self: *Launcher) void {
         if (self.search_input == null) {
-            self.search_input = input.Entry.create(self.allocator, self.io, &inputChanged, self) catch @panic("out of memory");
+            self.search_input = input.Entry.create(self.allocator, self.io, self.resources, &inputChanged, self) catch @panic("out of memory");
             self.search_input.?.makePublic();
         }
     }

@@ -211,7 +211,7 @@ pub const Graph = struct {
 pub const View = struct {
     /// Icons for the items.
     resources: *Resources,
-    renderer: text.Renderer = .{},
+    renderer: text.Renderer,
     items: [8]Item = @splat(.{}),
     graphs: [3]Graph = @splat(.{}),
     clock: Label = .{},
@@ -382,7 +382,7 @@ fn paintUsageBar(canvas: raster.Canvas, bar: raster.Rect, percent: f64, pace: ?f
 pub const Usage = struct {
     /// The refresh icon.
     resources: *Resources,
-    renderer: text.Renderer = .{},
+    renderer: text.Renderer,
     titles: [2]Label = .{ .{ .value = "5-Hour Remaining" }, .{ .value = "Weekly Remaining" } },
     percent: [2]Label = .{ .{ .value = "—" }, .{ .value = "—" } },
     reset: [2]Label = .{ .{ .value = "Resets: —" }, .{ .value = "Resets: —" } },
@@ -482,7 +482,7 @@ test "panel labels retain masks across hover, refresh at output scale, and drop 
     const a = std.testing.allocator;
     var resources: Resources = .init(std.testing.allocator, std.testing.io);
     defer resources.deinit();
-    var view: View = .{ .resources = &resources };
+    var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit(a);
     view.items[0].visible = true;
     view.items[0].label.set(a, "54%");
@@ -514,7 +514,7 @@ test "integration: Usage wraps errors, scales pixels, and retains remaining-budg
     if (!@import("options").integration_tests) return error.SkipZigTest;
     var resources: Resources = .init(std.testing.allocator, std.testing.io);
     defer resources.deinit();
-    var view: Usage = .{ .resources = &resources };
+    var view: Usage = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit(a);
     try view.prepare(a, 1);
     const height = view.height;
@@ -533,7 +533,9 @@ test "integration: Usage wraps errors, scales pixels, and retains remaining-budg
 
 test "native tooltips preserve explicit line breaks without forcing a fixed width" {
     const a = std.testing.allocator;
-    var renderer: text.Renderer = .{};
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    var renderer: text.Renderer = .{ .resources = &resources };
     defer renderer.deinit();
     var label: Label = .{};
     defer label.deinit(a);
@@ -550,7 +552,7 @@ test "usage panel view paints icon then 5-hour and weekly pace bars instead of t
     const a = std.testing.allocator;
     var resources: Resources = .init(std.testing.allocator, std.testing.io);
     defer resources.deinit();
-    var view: View = .{ .resources = &resources, .usage = true };
+    var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources }, .usage = true };
     defer view.deinit(a);
     view.items[0].visible = true;
     view.items[0].setIcon(a, "test-usage-symbolic");

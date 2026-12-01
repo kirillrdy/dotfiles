@@ -81,7 +81,7 @@ pub const View = struct {
     focus: usize = 0,
     keyboard_focus: bool = false,
     apps_mode: bool = false,
-    renderer: text.Renderer = .{},
+    renderer: text.Renderer,
     tooltip_mask: ?text.Mask = null,
     tooltip_index: ?usize = null,
     tooltip_scale: u32 = 0,

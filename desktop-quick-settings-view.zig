@@ -162,7 +162,7 @@ pub const View = struct {
     focus: Target = .none,
     keyboard_focus: bool = false,
     menu_rect: ?Rect = null,
-    renderer: text.Renderer = .{},
+    renderer: text.Renderer,
     labels: [count][2]Cached = @splat(@splat(.{})),
     icons: [count]Icon = @splat(.{}),
     heading: Cached = .{},
@@ -413,7 +413,7 @@ const paintMask = text.paintMask;
 test "quick-settings layout keeps hit regions separate and omits unavailable devices" {
     var resources: Resources = .init(std.testing.allocator, std.testing.io);
     defer resources.deinit();
-    var view: View = .{ .resources = &resources };
+    var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit(std.testing.allocator);
     view.layout();
     try std.testing.expect(view.item(.volume) == null and view.item(.brightness) == null and view.item(.battery) == null);
@@ -458,7 +458,7 @@ test "integration: quick-settings pixels support Unicode, menu states, scaling a
     const allocator = std.testing.allocator;
     var resources: Resources = .init(std.testing.allocator, std.testing.io);
     defer resources.deinit();
-    var view: View = .{ .resources = &resources };
+    var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit(allocator);
     view.model.volume = 63;
     view.model.brightness = 38;

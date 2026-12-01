@@ -5,6 +5,7 @@ const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 pub const Buffer = struct {
     pub const capacity = 4096;
     bytes: [capacity:0]u8 = @splat(0),
@@ -141,17 +142,17 @@ pub const Entry = struct {
     advance: f64 = 10,
     text_offset: f64 = 0,
     text_scale: u32 = 1,
-    renderer: text.Renderer = .{},
+    renderer: text.Renderer,
     bullet: ?text.Mask = null,
     scale: u32 = 0,
     refs: usize = 1,
     revision: u64 = 0,
     dead: bool = false,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, changed: *const fn (?*anyopaque) void, data: ?*anyopaque) !*Entry {
+    pub fn create(a: std.mem.Allocator, io: std.Io, resources: *Resources, changed: *const fn (?*anyopaque) void, data: ?*anyopaque) !*Entry {
         const self = try a.create(Entry);
         errdefer a.destroy(self);
-        self.* = .{ .allocator = a, .io = io, .buffer = try Buffer.create(), .changed = changed, .data = data };
+        self.* = .{ .allocator = a, .io = io, .renderer = .{ .resources = resources }, .buffer = try Buffer.create(), .changed = changed, .data = data };
         return self;
     }
     pub fn makePublic(self: *Entry) void {
@@ -474,7 +475,9 @@ test "native password pixels depend on character count rather than plaintext" {
     const Callback = struct {
         fn changed(_: ?*anyopaque) void {}
     };
-    const entry = try Entry.create(std.testing.allocator, std.testing.io, &Callback.changed, null);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    const entry = try Entry.create(std.testing.allocator, std.testing.io, &resources, &Callback.changed, null);
     defer entry.destroy();
     entry.focus(true);
     for ([_]u32{ 1, 2 }) |scale| {
@@ -521,11 +524,13 @@ test "public entries shape Adwaita text and place the caret using proportional a
     const Callback = struct {
         fn changed(_: ?*anyopaque) void {}
     };
-    const entry = try Entry.create(std.testing.allocator, std.testing.io, &Callback.changed, null);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    const entry = try Entry.create(std.testing.allocator, std.testing.io, &resources, &Callback.changed, null);
     defer entry.destroy();
     entry.makePublic();
     entry.rect = .{ .x = 20, .y = 10, .width = 360, .height = 42 };
-    var renderer: text.Renderer = .{};
+    var renderer: text.Renderer = .{ .resources = &resources };
     defer renderer.deinit();
     for ([_]u32{ 1, 2 }) |scale| {
         const factor: f64 = @floatFromInt(scale);
@@ -573,7 +578,9 @@ test "native search composes without changing the committed query and validates 
     const Observer = struct {
         fn changed(_: ?*anyopaque) void {}
     };
-    const entry = try Entry.create(std.testing.allocator, std.testing.io, &Observer.changed, null);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    defer resources.deinit();
+    const entry = try Entry.create(std.testing.allocator, std.testing.io, &resources, &Observer.changed, null);
     defer entry.destroy();
     entry.makePublic();
     try entry.insert("日本語");

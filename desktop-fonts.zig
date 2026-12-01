@@ -1,7 +1,7 @@
 //! Font discovery and fallback ordering without fontconfig. The font
 //! directories and family aliases come from the system fonts.conf
 //! ($FONTCONFIG_FILE, else /etc/fonts/fonts.conf) and its includes; face
-//! metadata is read with desktop-opentype.zig once per process.
+//! metadata is read with desktop-opentype.zig when an owner loads a Catalog.
 const std = @import("std");
 const env = @import("desktop-env");
 const opentype = @import("desktop-opentype.zig");
@@ -28,41 +28,43 @@ pub const Match = struct {
     embolden: bool,
 };
 
+/// The installed faces and family aliases, scanned once by an owner that
+/// renders text and freed with it.
 pub const Catalog = struct {
     fonts: []const Font,
     /// Family names in lower case, each mapped to its alias expansion.
     aliases: std.StringHashMapUnmanaged(Alias),
+    /// Holds the fonts and aliases of a loaded catalog.
+    arena: ?std.heap.ArenaAllocator = null,
+
+    /// Reads fonts.conf ($FONTCONFIG_FILE, else /etc/fonts/fonts.conf) and the
+    /// faces in its directories; `dirs` resolves "xdg" prefixes and "~/".
+    pub fn load(allocator: std.mem.Allocator, io: std.Io, dirs: *const paths.Dirs) Catalog {
+        var retained: std.heap.ArenaAllocator = .init(allocator);
+        const a = retained.allocator();
+        // Scanning scratch is freed after loading.
+        var scratch_arena: std.heap.ArenaAllocator = .init(allocator);
+        defer scratch_arena.deinit();
+        const scratch = scratch_arena.allocator();
+        const file = env.get("FONTCONFIG_FILE") orelse "/etc/fonts/fonts.conf";
+        var config: Config = .{ .io = io, .user_dirs = dirs, .a = a, .scratch = scratch };
+        config.read(file, 0);
+        var fonts: std.ArrayList(Font) = .empty;
+        var seen: std.AutoHashMapUnmanaged(u128, void) = .empty;
+        for (config.dirs.items) |dir| scanDirectory(io, a, scratch, dir, &seen, &fonts, 0);
+        const owned = fonts.toOwnedSlice(a) catch &.{};
+        return .{ .fonts = owned, .aliases = config.aliases, .arena = retained };
+    }
+
+    pub fn deinit(self: *Catalog) void {
+        if (self.arena) |*arena| arena.deinit();
+        self.* = undefined;
+    }
 };
 
 const Alias = struct { prefer: []const []const u8 = &.{}, accept: []const []const u8 = &.{}, default: []const []const u8 = &.{} };
 
 const generic = [_][]const u8{ "sans-serif", "serif", "monospace", "emoji", "math", "system-ui", "cursive", "fantasy" };
-
-/// The process-wide catalog, scanned on first use.
-pub fn catalog() *const Catalog {
-    return Loaded.get(.{});
-}
-
-/// The catalog lives for the whole process; scanning scratch is freed after loading.
-var retained: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
-
-const Loaded = @import("desktop-paths.zig").Lazy(Catalog, struct {
-    fn load() Catalog {
-        const io = env.io();
-        const a = retained.allocator();
-        var scratch_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
-        defer scratch_arena.deinit();
-        const scratch = scratch_arena.allocator();
-        const file = env.get("FONTCONFIG_FILE") orelse "/etc/fonts/fonts.conf";
-        var user_dirs: paths.Dirs = .load(scratch, io);
-        var config: Config = .{ .io = io, .user_dirs = &user_dirs, .a = a, .scratch = scratch };
-        config.read(file, 0);
-        var fonts: std.ArrayList(Font) = .empty;
-        var seen: std.AutoHashMapUnmanaged(u128, void) = .empty;
-        for (config.dirs.items) |dir| scanDirectory(io, a, scratch, dir, &seen, &fonts, 0);
-        return .{ .fonts = fonts.toOwnedSlice(a) catch &.{}, .aliases = config.aliases };
-    }
-}.load);
 
 // ---------------------------------------------------------------- fonts.conf
 
@@ -255,12 +257,12 @@ fn scanDirectory(io: std.Io, a: std.mem.Allocator, scratch: std.mem.Allocator, d
         if (!known) continue;
         const id = paths.identity(path) orelse continue;
         if ((seen.getOrPut(scratch, id) catch continue).found_existing) continue;
-        scanFile(a, path, fonts);
+        scanFile(io, a, path, fonts);
     }
 }
 
-fn scanFile(a: std.mem.Allocator, path: [:0]const u8, fonts: *std.ArrayList(Font)) void {
-    const file = opentype.Mapped.open(path) orelse return;
+fn scanFile(io: std.Io, a: std.mem.Allocator, path: [:0]const u8, fonts: *std.ArrayList(Font)) void {
+    const file = opentype.Mapped.open(io, path) orelse return;
     defer file.close();
     // The path is copied into the catalog once a face from the file is kept.
     var kept: ?[:0]const u8 = null;

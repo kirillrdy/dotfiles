@@ -54,7 +54,7 @@ pub const Dialog = struct {
         errdefer alloc.free(prompt);
         const parent = if (options.parent.len > 0) try alloc.dupeSentinel(u8, options.parent, 0) else null;
         errdefer if (parent) |value| alloc.free(value);
-        var view = native.View.init(mode);
+        var view = native.View.init(mode, resources);
         errdefer view.deinit(alloc);
         view.confirmation = options.confirmation;
         view.cancel_label = options.cancel;
@@ -71,9 +71,9 @@ pub const Dialog = struct {
         window.closed = &closed;
         window.surface.?.close = &closeRequested;
         window.surface.?.input = .{ .button = &button, .motion = &motion, .leave = &leave, .scroll = &scroll, .symbol = &key, .text = &commit, .commit = &commit, .preedit = &preedit, .surrounding = &surrounding, .focus = &focusChanged };
-        if (mode == .password) self.entry = try password.Entry.create(alloc, io, &changed, self);
+        if (mode == .password) self.entry = try password.Entry.create(alloc, io, resources, &changed, self);
         errdefer if (self.entry) |entry| entry.destroy();
-        if (options.confirmation) self.confirmation = try password.Entry.create(alloc, io, &changed, self);
+        if (options.confirmation) self.confirmation = try password.Entry.create(alloc, io, resources, &changed, self);
         errdefer if (self.confirmation) |entry| entry.destroy();
         if (self.entry) |entry| entry.client = window.surface.?.client;
         if (self.confirmation) |entry| entry.client = window.surface.?.client;

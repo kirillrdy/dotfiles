@@ -87,7 +87,7 @@ const Overview = struct {
         const native = wire.Client.createInteractive(a, io, .{ .added = &outputAdded, .removed = &outputRemoved }, self) catch @panic("native overview connection");
         if (native.outputs.items.len == 0) @panic("overview needs an output");
         const wallpaper = decode.file(a, io, path, null);
-        self.* = .{ .allocator = a, .resources = resources, .dash_view = .{ .allocator = a, .resources = resources }, .launcher = apps.Launcher.init(a, io, resources), .native = native, .surface = null, .wallpaper = wallpaper };
+        self.* = .{ .allocator = a, .resources = resources, .dash_view = .{ .allocator = a, .resources = resources, .renderer = .{ .resources = resources } }, .launcher = apps.Launcher.init(a, io, resources), .native = native, .surface = null, .wallpaper = wallpaper };
         self.gpu_previews = native.enablePreviews();
         self.surface = self.createSurface(native.outputs.items[0]) catch @panic("native overview surface");
         if (self.gpu_previews) self.background = self.createBackground(native.outputs.items[0]) catch @panic("overview background");
