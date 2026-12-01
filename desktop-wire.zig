@@ -243,6 +243,10 @@ pub const Connection = struct {
             const fd = std.fmt.parseInt(Fd, value, 10) catch return error.ConnectionFailed;
             env.unset("WAYLAND_SOCKET") catch return error.ConnectionFailed;
             if (linux.errno(linux.fcntl(fd, linux.F.SETFD, linux.FD_CLOEXEC)) != .SUCCESS) return error.ConnectionFailed;
+            // Reads block in std.Io; the launcher may have made the socket nonblocking.
+            const flags = linux.fcntl(fd, linux.F.GETFL, 0);
+            if (linux.errno(flags) != .SUCCESS) return error.ConnectionFailed;
+            if (linux.errno(linux.fcntl(fd, linux.F.SETFL, flags & ~@as(usize, @as(u32, @bitCast(linux.O{ .NONBLOCK = true }))))) != .SUCCESS) return error.ConnectionFailed;
             return fromFd(allocator, io, fd);
         }
         const socket_name: []const u8 = env.get("WAYLAND_DISPLAY") orelse "wayland-0";
