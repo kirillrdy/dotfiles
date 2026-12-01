@@ -416,7 +416,13 @@ pub const Card = struct {
             return;
         }
         var changed = false;
-        while (self.control.readEvent()) |_| changed = true;
+        var buf: [16]alsa.abi.snd_ctl_event = undefined;
+        while (true) {
+            const events_read = self.control.readEvents(&buf);
+            if (events_read.len == 0) break;
+            changed = true;
+            if (events_read.len < buf.len) break;
+        }
         if (!changed) return;
         alsa.refreshHardwareState(&self.control, &self.topo);
         // Auto-switch route on jack plug/unplug for each active device.

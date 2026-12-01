@@ -328,11 +328,13 @@ pub const Control = struct {
         try self.ioctl(abi.SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS, @intFromPtr(&value));
     }
 
-    pub fn readEvent(self: *const Control) ?abi.snd_ctl_event {
-        var event: abi.snd_ctl_event = .{};
-        const rc = linux.read(self.fd, std.mem.asBytes(&event).ptr, @sizeOf(abi.snd_ctl_event));
-        if (linux.errno(rc) != .SUCCESS or rc != @sizeOf(abi.snd_ctl_event)) return null;
-        return event;
+    /// Reads as many queued events as fit in `buf` with one read(2); the kernel
+    /// fills whole events. Empty when none are queued (the fd is nonblocking).
+    pub fn readEvents(self: *const Control, buf: []abi.snd_ctl_event) []abi.snd_ctl_event {
+        const bytes = std.mem.sliceAsBytes(buf);
+        const rc = linux.read(self.fd, bytes.ptr, bytes.len);
+        if (linux.errno(rc) != .SUCCESS) return buf[0..0];
+        return buf[0 .. rc / @sizeOf(abi.snd_ctl_event)];
     }
 
     pub fn enumPcms(self: *const Control, a: std.mem.Allocator) ![]PcmInfo {
