@@ -585,53 +585,27 @@ pub const Card = struct {
     }
 
     fn enumParams(self: *Card, seq: i32, id: u32, start_index: u32, max: u32) void {
+        const profiles = self.topo.profiles.items;
+        const routes = self.topo.routes.items;
+        const active = self.profileByIndex(self.active_profile);
         var emitted: u32 = 0;
-        switch (id) {
-            spa.SPA_PARAM_EnumProfile => {
-                var idx: u32 = start_index;
-                while (idx < self.topo.profiles.items.len and emitted < max) : (idx += 1) {
-                    var buf: [512]u8 align(8) = undefined;
-                    if (self.buildProfilePod(&buf, &self.topo.profiles.items[idx], spa.SPA_PARAM_EnumProfile)) |pod| {
-                        self.emitResult(seq, 0, spa.SPA_RESULT_TYPE_DEVICE_PARAMS, .{ .id = id, .index = idx, .next = idx + 1, .bytes = pod.bytes });
-                        emitted += 1;
-                    }
-                }
-            },
-            spa.SPA_PARAM_Profile => {
-                if (start_index == 0 and max > 0) {
-                    if (self.profileByIndex(self.active_profile)) |profile| {
-                        var buf: [512]u8 align(8) = undefined;
-                        if (self.buildProfilePod(&buf, profile, spa.SPA_PARAM_Profile)) |pod| {
-                            self.emitResult(seq, 0, spa.SPA_RESULT_TYPE_DEVICE_PARAMS, .{ .id = id, .index = 0, .next = 1, .bytes = pod.bytes });
-                        }
-                    }
-                }
-            },
-            spa.SPA_PARAM_EnumRoute => {
-                var idx: u32 = start_index;
-                while (idx < self.topo.routes.items.len and emitted < max) : (idx += 1) {
-                    var buf: [768]u8 align(8) = undefined;
-                    if (self.buildRoutePod(&buf, &self.topo.routes.items[idx], spa.SPA_PARAM_EnumRoute)) |pod| {
-                        self.emitResult(seq, 0, spa.SPA_RESULT_TYPE_DEVICE_PARAMS, .{ .id = id, .index = idx, .next = idx + 1, .bytes = pod.bytes });
-                        emitted += 1;
-                    }
-                }
-            },
-            spa.SPA_PARAM_Route => {
-                const profile = self.profileByIndex(self.active_profile) orelse return;
-                var idx: u32 = start_index;
-                while (idx < profile.n_devices and emitted < max) : (idx += 1) {
-                    const dev_id = profile.devices[idx];
-                    const route_idx = self.active_routes.get(dev_id) orelse continue;
-                    const route = self.routeByIndex(route_idx) orelse continue;
-                    var buf: [768]u8 align(8) = undefined;
-                    if (self.buildRoutePod(&buf, route, spa.SPA_PARAM_Route)) |pod| {
-                        self.emitResult(seq, 0, spa.SPA_RESULT_TYPE_DEVICE_PARAMS, .{ .id = id, .index = idx, .next = idx + 1, .bytes = pod.bytes });
-                        emitted += 1;
-                    }
-                }
-            },
-            else => {},
+        var idx = start_index;
+        while (emitted < max) : (idx += 1) {
+            var buf: [768]u8 align(8) = undefined;
+            const pod = switch (id) {
+                spa.SPA_PARAM_EnumProfile => if (idx < profiles.len) self.buildProfilePod(&buf, &profiles[idx], id) else break,
+                spa.SPA_PARAM_Profile => if (idx == 0 and active != null) self.buildProfilePod(&buf, active.?, id) else break,
+                spa.SPA_PARAM_EnumRoute => if (idx < routes.len) self.buildRoutePod(&buf, &routes[idx], id) else break,
+                spa.SPA_PARAM_Route => route: {
+                    const profile = active orelse break;
+                    if (idx >= profile.n_devices) break;
+                    const route_idx = self.active_routes.get(profile.devices[idx]) orelse continue;
+                    break :route self.buildRoutePod(&buf, self.routeByIndex(route_idx) orelse continue, id);
+                },
+                else => break,
+            } orelse continue;
+            self.emitResult(seq, 0, spa.SPA_RESULT_TYPE_DEVICE_PARAMS, .{ .id = id, .index = idx, .next = idx + 1, .bytes = pod.bytes });
+            emitted += 1;
         }
     }
 
