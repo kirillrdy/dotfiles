@@ -643,8 +643,10 @@ pub const Node = struct {
 
     fn start(self: *Node) void {
         if (self.activation == null or self.running) return;
+        // Drop a stale cycle signal without waiting: the eventfd is blocking.
         var count: u64 = 0;
-        _ = linux.read(self.readfd, std.mem.asBytes(&count), 8);
+        var data = [_][]u8{std.mem.asBytes(&count)};
+        _ = self.io.operateTimeout(.{ .file_read_streaming = .{ .file = blockingFile(self.readfd), .data = &data } }, .{ .duration = .{ .raw = .zero, .clock = .awake } }) catch {};
         @atomicStore(u32, &self.own().status, finished_status, .seq_cst);
         self.running = true;
         self.state.store(.streaming, .release);
