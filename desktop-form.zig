@@ -63,6 +63,9 @@ pub const Form = struct {
     offset: f64 = 0,
     image: []u32 = &.{},
     footer_image: []u32 = &.{},
+    /// The last committed frame, so the next commit damages only what changed.
+    previous: []u32 = &.{},
+    previous_width: u32 = 0,
     close_callback: ?*const fn (?*anyopaque) void = null,
     actions: std.ArrayList(usize) = .empty,
     dispatching: bool = false,
@@ -134,6 +137,7 @@ pub const Form = struct {
         self.window.destroy();
         self.allocator.free(self.image);
         self.allocator.free(self.footer_image);
+        self.allocator.free(self.previous);
         self.allocator.free(self.title);
         self.allocator.destroy(self);
     }
@@ -653,7 +657,27 @@ pub const Form = struct {
     }
     fn draw(ptr: ?*anyopaque, target: wire.Pixels) void {
         const self: *Form = @ptrCast(@alignCast(ptr));
-        self.paintWindow(target) catch self.close();
+        self.paintWindow(target) catch return self.close();
+        const surface = self.window.surface orelse return;
+        surface.damage_hint = self.trackDamage(target, surface.output.scale);
+    }
+    /// The logical region where `target` differs from the previous frame, or
+    /// null to damage everything; remembers `target` for the next frame.
+    fn trackDamage(self: *Form, target: raster.Buffer, scale: u32) ?raster.IntRect {
+        const pixels = target.pixels[0 .. @as(usize, target.width) * target.height];
+        const damage = if (self.previous.len == pixels.len and self.previous_width == target.width)
+            changedRegion(self.previous, pixels, target.width, target.height, scale)
+        else
+            null;
+        if (self.previous.len != pixels.len) {
+            self.allocator.free(self.previous);
+            self.previous = self.allocator.alloc(u32, pixels.len) catch &.{};
+        }
+        if (self.previous.len == pixels.len) {
+            @memcpy(self.previous, pixels);
+            self.previous_width = target.width;
+        }
+        return damage;
     }
     fn resizeImage(a: std.mem.Allocator, storage: *[]u32, width: u32, height: u32) !raster.Buffer {
         const bytes = try wire.bufferSize(width, height);
@@ -765,6 +789,45 @@ pub const Form = struct {
     }
 };
 const color = raster.hex;
+/// The logical bounding box of the pixels that differ between two frames of
+/// the same size, rounded outward to whole logical pixels; empty when equal.
+fn changedRegion(old: []const u32, new: []const u32, width: usize, height: usize, scale: u32) raster.IntRect {
+    var top: usize = 0;
+    while (top < height and std.mem.eql(u32, old[top * width ..][0..width], new[top * width ..][0..width])) top += 1;
+    if (top == height) return .{};
+    var bottom = height;
+    while (std.mem.eql(u32, old[(bottom - 1) * width ..][0..width], new[(bottom - 1) * width ..][0..width])) bottom -= 1;
+    var left = width;
+    var right: usize = 0;
+    for (top..bottom) |row| {
+        const a = old[row * width ..][0..width];
+        const b = new[row * width ..][0..width];
+        const first = std.mem.indexOfDiff(u32, a, b) orelse continue;
+        left = @min(left, first);
+        var last = width;
+        while (a[last - 1] == b[last - 1]) last -= 1;
+        right = @max(right, last);
+    }
+    const s: usize = @max(scale, 1);
+    const x = left / s;
+    const y = top / s;
+    return .{ .x = @intCast(x), .y = @intCast(y), .width = @intCast((right + s - 1) / s - x), .height = @intCast((bottom + s - 1) / s - y) };
+}
+
+test "form damage covers only the changed pixels, in logical units" {
+    var old: [8 * 6]u32 = @splat(0);
+    var new = old;
+    try std.testing.expectEqual(raster.IntRect{}, changedRegion(&old, &new, 8, 6, 2));
+    new[3 * 8 + 5] = 1;
+    new[2 * 8 + 2] = 1;
+    try std.testing.expectEqual(raster.IntRect{ .x = 1, .y = 1, .width = 2, .height = 1 }, changedRegion(&old, &new, 8, 6, 2));
+    new[0] = 1;
+    new[6 * 8 - 1] = 1;
+    try std.testing.expectEqual(raster.IntRect{ .x = 0, .y = 0, .width = 4, .height = 3 }, changedRegion(&old, &new, 8, 6, 2));
+    old = new;
+    try std.testing.expectEqual(raster.IntRect{}, changedRegion(&old, &new, 8, 6, 2));
+}
+
 fn drawText(canvas: raster.Canvas, mask_value: text.Mask, x: f64, y: f64, tint: u32) void {
     mask_value.paint(canvas, x, y, color(tint));
 }
