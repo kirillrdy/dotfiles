@@ -13,7 +13,8 @@ var inherited: Environ = .{ .block = .empty };
 /// freed, so slices returned by `get` stay valid.
 var vars: ?std.StringArrayHashMapUnmanaged([:0]const u8) = null;
 var lock: std.atomic.Mutex = .unlocked;
-const storage = std.heap.page_allocator;
+/// Holds `vars` and its strings, which are never freed; callers hold `lock`.
+var storage_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
 
 /// Adopts the environment passed to main. Call once, before other threads start.
 pub fn init(environ: Environ) void {
@@ -86,12 +87,10 @@ fn current() error{OutOfMemory}!*std.StringArrayHashMapUnmanaged([:0]const u8) {
     if (vars) |*loaded| return loaded;
     // Test binaries start from the test runner's main, which keeps the block in std.testing.
     const base = if (builtin.is_test and inherited.block.isEmpty()) std.testing.environ else inherited;
-    var block = base.createMap(storage) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        // The kernel's block is NAME=value strings; anything else is skipped, as by libc.
-        else => Environ.Map.init(storage),
-    };
-    defer block.deinit();
+    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer scratch.deinit();
+    var block = Environ.Map.init(scratch.allocator());
+    try block.putPosixBlock(base.block.view());
     var loaded: std.StringArrayHashMapUnmanaged([:0]const u8) = .empty;
     for (block.keys(), block.values()) |name, value| try put(&loaded, name, value);
     vars = loaded;
@@ -99,6 +98,7 @@ fn current() error{OutOfMemory}!*std.StringArrayHashMapUnmanaged([:0]const u8) {
 }
 
 fn put(map: *std.StringArrayHashMapUnmanaged([:0]const u8), name: []const u8, value: []const u8) error{OutOfMemory}!void {
+    const storage = storage_arena.allocator();
     const entry = try map.getOrPut(storage, name);
     if (!entry.found_existing) entry.key_ptr.* = try storage.dupe(u8, name);
     entry.value_ptr.* = try storage.dupeSentinel(u8, value, 0);
