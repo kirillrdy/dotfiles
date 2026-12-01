@@ -287,12 +287,15 @@ pub const Node = struct {
             var wake_data = [_][]u8{&wake_bytes};
             var cycle_count: u64 = 0;
             var cycle_data = [_][]u8{std.mem.asBytes(&cycle_count)};
-            var peek = [_]std.Io.net.IncomingMessage{.init};
-            var peek_byte: [1]u8 = undefined;
+            // The node is the connection's only reader, so it reads the socket
+            // here rather than waiting for readiness. (A peeking net_receive
+            // in a batch trips a std.Io.Threaded bug when it completes at once.)
+            var socket_data = [_][]u8{try self.connection.readBuffer()};
+            var control: [16 + 28 * 4]u8 align(8) = undefined;
             var storage: [3]std.Io.Operation.Storage = undefined;
             var batch: std.Io.Batch = .init(&storage);
             batch.addAt(@intFromEnum(Wait.wake), .{ .file_read_streaming = .{ .file = blockingFile(self.wake[0]), .data = &wake_data } });
-            batch.addAt(@intFromEnum(Wait.connection), .{ .net_receive = .{ .socket_handle = self.connection.fd, .message_buffer = &peek, .data_buffer = &peek_byte, .flags = .{ .peek = true } } });
+            batch.addAt(@intFromEnum(Wait.connection), .{ .net_read = .{ .socket_handle = self.connection.fd, .data = &socket_data, .control = &control } });
             if (self.running) batch.addAt(@intFromEnum(Wait.cycle), .{ .file_read_streaming = .{ .file = blockingFile(self.readfd), .data = &cycle_data } });
             batch.awaitConcurrent(self.io, .none) catch |err| {
                 batch.cancel(self.io);
@@ -303,11 +306,11 @@ pub const Node = struct {
             };
             batch.cancel(self.io);
             var woke: usize = 0;
-            var readable = false;
+            var read: ?std.Io.net.Stream.ReadResult = null;
             var cycle = false;
             while (batch.next()) |completion| switch (@as(Wait, @enumFromInt(completion.index))) {
                 .wake => woke = completion.result.file_read_streaming catch 0,
-                .connection => readable = true,
+                .connection => read = completion.result.net_read catch return error.IoFailed,
                 .cycle => cycle = (completion.result.file_read_streaming catch 0) == 8,
             };
             if (cycle) try self.processNode(nanoseconds());
@@ -315,9 +318,8 @@ pub const Node = struct {
                 self.trigger_pending.store(false, .release);
                 try self.startCycle();
             };
-            // A hangup also completes the peek; read reports the closed connection.
-            if (readable) {
-                try self.connection.read();
+            if (read) |result| {
+                try self.connection.accept(result.data_len, control[0..result.control_len], result.control_truncated);
                 while (try self.connection.next()) |message| {
                     var body = message.body;
                     if (message.id == spa.PW_ID_CORE) try self.core(message.opcode, &body) else if (message.id == self.proxy) try self.event(message.opcode, &body);

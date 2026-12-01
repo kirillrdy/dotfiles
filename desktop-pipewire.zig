@@ -188,6 +188,29 @@ pub const Connection = struct {
         }
     }
 
+    /// Room for a read the caller performs on `fd` itself; report it with
+    /// `accept` before touching the connection again.
+    pub fn readBuffer(self: *Connection) Error![]u8 {
+        if (self.closed) return error.ConnectionClosed;
+        if (self.in.items.len > 4 * max_message) return error.Protocol;
+        try self.in.ensureUnusedCapacity(self.allocator, 64 * 1024);
+        return self.in.unusedCapacitySlice();
+    }
+
+    /// Accepts `len` bytes read into `readBuffer()`, with the control data that
+    /// came with them; a zero-length read means the server closed the socket.
+    pub fn accept(self: *Connection, len: usize, control: []const u8, truncated: bool) Error!void {
+        try self.queueFds(control);
+        // Lost descriptors would shift every later message's descriptors.
+        if (truncated) return error.Protocol;
+        if (len == 0) {
+            self.closed = true;
+            if (self.in.items.len > self.consumed) return;
+            return error.ConnectionClosed;
+        }
+        self.in.items.len += len;
+    }
+
     /// The next complete message already read. Its body and descriptors are
     /// valid until the next call.
     pub fn next(self: *Connection) Error!?Message {
