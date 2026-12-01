@@ -769,10 +769,15 @@ pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []co
     const line_jack = findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_CARD, "Line Out Jack") orelse
         findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_CARD, "Line Out Front Jack") orelse
         findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_CARD, "Rear Line Out Jack");
-    const mic_jack = findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_CARD, "Mic Jack") orelse
+    // The single capture route covers a built-in mic too, so an external mic jack
+    // only decides its availability on cards without one: a headset jack, or any
+    // jack beside an "Internal Mic" control, would mark the built-in mic unplugged.
+    const has_internal_mic = for (elements) |e| {
+        if (std.mem.startsWith(u8, e.nameSlice(), "Internal Mic")) break true;
+    } else false;
+    const mic_jack = if (has_internal_mic) null else findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_CARD, "Mic Jack") orelse
         findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_CARD, "Front Mic Jack") orelse
-        findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_CARD, "Rear Mic Jack") orelse
-        findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_CARD, "Headset Mic Jack");
+        findElem(elements, abi.SNDRV_CTL_ELEM_IFACE_CARD, "Rear Mic Jack");
 
     for (pcms) |pcm| {
         const kind = classifyPcm(pcm.idSlice(), pcm.nameSlice());
@@ -1195,4 +1200,56 @@ fn testElement(numid: u32, iface: c_int, kind: c_int, count: u32, name: []const 
     var e: Element = .{ .numid = numid, .iface = iface, .device = 0, .index = 0, .kind = kind, .access = abi.SNDRV_CTL_ELEM_ACCESS_READ | abi.SNDRV_CTL_ELEM_ACCESS_WRITE, .count = count, .max = 64 };
     e.name_len = setFixed(&e.name, name);
     return e;
+}
+
+test "headphones never mute the shared PCM switch, and a headset jack leaves the built-in mic available" {
+    const a = std.testing.allocator;
+    var pcms = [_]PcmInfo{
+        .{ .device = 0, .playback = true },
+        .{ .device = 0, .playback = false },
+    };
+    pcms[0].name_len = setFixed(&pcms[0].name, "ALC256 Analog");
+    pcms[1].name_len = setFixed(&pcms[1].name, "ALC256 Analog");
+    const mixer = abi.SNDRV_CTL_ELEM_IFACE_MIXER;
+    const card = abi.SNDRV_CTL_ELEM_IFACE_CARD;
+    const boolean = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN;
+    const elems = [_]Element{
+        testElement(1, mixer, boolean, 2, "PCM Playback Switch"),
+        testElement(2, mixer, boolean, 2, "Headphone Playback Switch"),
+        testElement(3, card, boolean, 1, "Headphone Jack"),
+        testElement(4, card, boolean, 1, "Headset Mic Jack"),
+    };
+    var topo = try buildTopology(a, &pcms, &elems);
+    defer topo.deinit(a);
+
+    try std.testing.expectEqualStrings("analog-output-speaker", topo.routes.items[0].nameSlice());
+    try std.testing.expectEqual(@as(u32, 1), topo.routes.items[0].mixer.sw.?.numid);
+    try std.testing.expectEqualStrings("analog-output-headphones", topo.routes.items[1].nameSlice());
+    for (topo.routes.items[1].mixer.mute_others) |other| if (other) |sw| try std.testing.expect(sw.numid != 1);
+
+    const mic = topo.routes.items[2];
+    try std.testing.expectEqualStrings("analog-input-mic", mic.nameSlice());
+    try std.testing.expect(mic.jack_numid == null);
+    try std.testing.expect(topo.deviceAvailability(mic.device_id) != .no);
+}
+
+test "a plain mic jack decides availability only on cards without an internal mic" {
+    const a = std.testing.allocator;
+    var pcms = [_]PcmInfo{.{ .device = 0, .playback = false }};
+    pcms[0].name_len = setFixed(&pcms[0].name, "USB Audio");
+    const card = abi.SNDRV_CTL_ELEM_IFACE_CARD;
+    const boolean = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN;
+
+    const external = [_]Element{testElement(1, card, boolean, 1, "Mic Jack")};
+    var desktop = try buildTopology(a, &pcms, &external);
+    defer desktop.deinit(a);
+    try std.testing.expectEqual(@as(?u32, 1), desktop.routes.items[0].jack_numid);
+
+    const laptop = [_]Element{
+        testElement(1, card, boolean, 1, "Mic Jack"),
+        testElement(2, card, boolean, 1, "Internal Mic Phantom Jack"),
+    };
+    var built_in = try buildTopology(a, &pcms, &laptop);
+    defer built_in.deinit(a);
+    try std.testing.expect(built_in.routes.items[0].jack_numid == null);
 }
