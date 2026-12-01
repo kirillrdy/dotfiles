@@ -205,6 +205,9 @@ pub const Event = union(enum) {
         inverted: bool,
         stop: bool,
     },
+    /// End of one evdev report (SYN_REPORT): the events since the last one
+    /// belong together, like a libinput event, and make one wl_pointer.frame.
+    frame: struct { time: u32 },
 };
 
 pub const EventHandler = *const fn (user_data: ?*anyopaque, event: Event) void;
@@ -1047,6 +1050,7 @@ pub const Device = struct {
                 }
                 if (ev.code != SYN_REPORT) return;
                 self.flushFrame(ev, handler, user_data);
+                handler(user_data, .{ .frame = .{ .time = time } });
             },
             else => {},
         }
@@ -1384,9 +1388,14 @@ pub const Context = struct {
 const Recorder = struct {
     events: [32]Event = undefined,
     count: usize = 0,
+    frames: usize = 0,
 
     fn handle(ptr: ?*anyopaque, ev: Event) void {
         const self: *Recorder = @ptrCast(@alignCast(ptr));
+        if (ev == .frame) {
+            self.frames += 1;
+            return;
+        }
         if (self.count < self.events.len) {
             self.events[self.count] = ev;
             self.count += 1;
@@ -1535,6 +1544,10 @@ test "multitouch touchpad emits single-finger motion, two-finger natural scroll 
     dev.processEvent(.{ .sec = 1, .usec = 40_000, .type = EV_SYN, .code = SYN_REPORT, .value = 0 }, Recorder.handle, &rec);
     try std.testing.expectEqual(@as(usize, 5), rec.count);
     try std.testing.expect(rec.events[4].scroll.stop);
+
+    // Every report ends a frame, so the compositor never folds two reports' scrolling
+    // into one wl_pointer.frame (GTK keeps only the last axis value of a frame).
+    try std.testing.expectEqual(@as(usize, 5), rec.frames);
 }
 
 test "touchpad pointer acceleration matches libinput linear curve" {

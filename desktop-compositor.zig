@@ -6796,6 +6796,13 @@ const Drm = struct {
                 seat.scroll(.{ .time = s.time, .axis = s.axis, .value = s.value, .value120 = s.value120, .source = source, .inverted = s.inverted, .stop = s.stop });
                 self.pointer_moved = true;
             },
+            // Each evdev report is its own wl_pointer.frame: clients such as GTK keep
+            // only the last axis value of a frame, so reports read together in one
+            // dispatch would otherwise lose all but the last bit of scrolling.
+            .frame => if (self.pointer_moved) {
+                self.pointer_moved = false;
+                seat.frame();
+            },
         }
     }
 
