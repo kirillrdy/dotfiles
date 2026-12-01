@@ -51,6 +51,12 @@ import ./fixture.nix { inherit pkgs; } {
                  DESKTOP_MEMORY_TEST_RUN="1", DBUS_SYSTEM_BUS_ADDRESS=os.environ["DBUS_SESSION_BUS_ADDRESS"])
       env.pop("DESKTOP_MEMORY_LEAK_PROBE", None)
       heap_binary = root / "desktop-memory-tests-valgrind"
+      # std.Io.Threaded wakes an awaiter through a counter on the awaiter's stack
+      # after incrementing it; the awaiter may already have seen the count and
+      # returned, so the wake names a reused stack slot. FUTEX_WAKE never reads
+      # it, so only that report is suppressed.
+      suppressions = root / "std-io.supp"
+      suppressions.write_text("{\n   std-io-threaded-futex-wake-after-await\n   Memcheck:Param\n   futex(futex)\n   ...\n   fun:Io.Threaded.*\n}\n")
       shutil.copyfile(args.binary, heap_binary)
       heap_binary.chmod(0o755)
       sp.run([args.strip, "--strip-debug", str(heap_binary)], check=True)
@@ -64,7 +70,7 @@ import ./fixture.nix { inherit pkgs; } {
           log = root / (name + ".valgrind.log")
           command = [str(heap_binary) if checked_heap else args.binary]
           if checked_heap:
-              command = [args.valgrind, "--leak-check=full", "--show-leak-kinds=definite,indirect",
+              command = [args.valgrind, "--suppressions=" + str(suppressions), "--leak-check=full", "--show-leak-kinds=definite,indirect",
                          "--errors-for-leak-kinds=definite,indirect", "--error-exitcode=97",
                          "--num-callers=30",
                          "--log-file=" + str(log), *command]
