@@ -17,6 +17,11 @@
   nix.linux-builder = {
     enable = true;
     package = pkgs.darwin.linux-builder-vz;
+    # x86_64-linux runs in the guest through Rosetta.
+    systems = [
+      "aarch64-linux"
+      "x86_64-linux"
+    ];
     config.virtualisation.darwin-builder.diskSize = 200 * 1024;
   };
 
