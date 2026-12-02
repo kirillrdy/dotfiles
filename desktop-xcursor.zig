@@ -88,17 +88,17 @@ pub fn searchPath(buffer: []u8, extra: ?[]const u8) []const u8 {
 }
 
 /// Loads cursor `name` from `theme` (or a theme it inherits), closest to `size`.
-pub fn load(allocator: std.mem.Allocator, path: []const u8, theme: []const u8, name: []const u8, size: u32) ?Image {
-    return loadDepth(allocator, path, theme, name, size, 0);
+pub fn load(allocator: std.mem.Allocator, io: std.Io, path: []const u8, theme: []const u8, name: []const u8, size: u32) ?Image {
+    return loadDepth(allocator, io, path, theme, name, size, 0);
 }
 
-fn loadDepth(allocator: std.mem.Allocator, path: []const u8, theme: []const u8, name: []const u8, size: u32, depth: u8) ?Image {
+fn loadDepth(allocator: std.mem.Allocator, io: std.Io, path: []const u8, theme: []const u8, name: []const u8, size: u32, depth: u8) ?Image {
     if (depth > 4 or theme.len == 0) return null;
     var dirs = std.mem.tokenizeScalar(u8, path, ':');
     while (dirs.next()) |dir| {
         var file_buffer: [std.fs.max_path_bytes]u8 = undefined;
         const file = std.fmt.bufPrint(&file_buffer, "{s}/{s}/cursors/{s}", .{ dir, theme, name }) catch continue;
-        const bytes = paths.readFile(allocator, env.io(), file, max_file) catch continue;
+        const bytes = paths.readFile(allocator, io, file, max_file) catch continue;
         defer allocator.free(bytes);
         if (decode(allocator, bytes, size)) |image| return image else |_| {}
     }
@@ -107,7 +107,7 @@ fn loadDepth(allocator: std.mem.Allocator, path: []const u8, theme: []const u8, 
     while (dirs.next()) |dir| {
         var file_buffer: [std.fs.max_path_bytes]u8 = undefined;
         const file = std.fmt.bufPrint(&file_buffer, "{s}/{s}/index.theme", .{ dir, theme }) catch continue;
-        const bytes = paths.readFile(allocator, env.io(), file, max_file) catch continue;
+        const bytes = paths.readFile(allocator, io, file, max_file) catch continue;
         defer allocator.free(bytes);
         var lines = std.mem.tokenizeAny(u8, bytes, "\r\n");
         while (lines.next()) |line| {
@@ -117,7 +117,7 @@ fn loadDepth(allocator: std.mem.Allocator, path: []const u8, theme: []const u8, 
             var parents = std.mem.tokenizeAny(u8, rest[equals + 1 ..], ",; \t");
             while (parents.next()) |parent| {
                 if (std.mem.eql(u8, parent, theme)) continue;
-                if (loadDepth(allocator, path, parent, name, size, depth + 1)) |image| return image;
+                if (loadDepth(allocator, io, path, parent, name, size, depth + 1)) |image| return image;
             }
         }
         break;

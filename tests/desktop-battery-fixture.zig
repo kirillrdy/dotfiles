@@ -67,7 +67,7 @@ pub fn main(init: std.process.Init) !void {
     const options = battery.Options{ .backend = .{ .root = root }, .poll_ms = 100, .events = false };
     var alert_context: AlertContext = .{ .allocator = allocator, .io = init.io };
     if (std.mem.eql(u8, args[1], "--read")) {
-        latest = options.backend.read();
+        latest = options.backend.read(init.io);
         _ = report(&alert_context);
         return;
     }

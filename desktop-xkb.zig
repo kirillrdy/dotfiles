@@ -758,7 +758,7 @@ pub const ComposeTable = struct {
 
     /// Loads the file chosen as xkbcommon does: $XCOMPOSEFILE, the XDG and
     /// home XCompose files, then the locale's file under `locale_dir`.
-    pub fn load(gpa: std.mem.Allocator, locale_dir: []const u8, locale: []const u8) ?*ComposeTable {
+    pub fn load(gpa: std.mem.Allocator, io: std.Io, locale_dir: []const u8, locale: []const u8) ?*ComposeTable {
         const self = init(gpa) catch return null;
         const a = self.arena.allocator();
         const home = env.get("HOME");
@@ -768,7 +768,7 @@ pub const ComposeTable = struct {
             if (config[0] == '/') candidates[1] = std.fmt.allocPrint(a, "{s}/XCompose", .{config}) catch null;
         } else if (home) |h| candidates[1] = std.fmt.allocPrint(a, "{s}/.config/XCompose", .{h}) catch null;
         if (home) |h| candidates[2] = std.fmt.allocPrint(a, "{s}/.XCompose", .{h}) catch null;
-        const context: Context = .{ .locale_dir = locale_dir, .locale = locale };
+        const context: Context = .{ .io = io, .locale_dir = locale_dir, .locale = locale };
         for (candidates) |candidate| if (candidate) |path| {
             if (self.readFile(path, context, 0)) return self;
         };
@@ -778,6 +778,7 @@ pub const ComposeTable = struct {
     }
 
     const Context = struct {
+        io: std.Io,
         locale_dir: []const u8,
         locale: []const u8,
 
@@ -793,7 +794,7 @@ pub const ComposeTable = struct {
         /// compose.dir maps right to left (file ← locale); locale.alias left to right.
         fn lookup(self: Context, a: std.mem.Allocator, registry: []const u8, name: []const u8, right_to_left: bool) ?[]const u8 {
             const path = std.fmt.allocPrint(a, "{s}/{s}", .{ self.locale_dir, registry }) catch return null;
-            const data = readAll(a, path) orelse return null;
+            const data = readAll(a, self.io, path) orelse return null;
             var lines = std.mem.splitScalar(u8, data, '\n');
             while (lines.next()) |raw| {
                 const line = std.mem.trim(u8, raw, " \t\r");
@@ -812,8 +813,7 @@ pub const ComposeTable = struct {
         }
     };
 
-    fn readAll(a: std.mem.Allocator, path: []const u8) ?[]const u8 {
-        const io = env.io();
+    fn readAll(a: std.mem.Allocator, io: std.Io, path: []const u8) ?[]const u8 {
         return std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(8 * 1024 * 1024)) catch null;
     }
 
@@ -821,7 +821,7 @@ pub const ComposeTable = struct {
         if (depth > 8) return false;
         // Parsed results are copied into the table, so the file itself is temporary.
         const gpa = self.arena.child_allocator;
-        const data = readAll(gpa, path) orelse return false;
+        const data = readAll(gpa, context.io, path) orelse return false;
         defer gpa.free(data);
         self.parse(data, context, depth) catch return false;
         return true;
@@ -1081,7 +1081,7 @@ test "compose sequences complete, cancel, ignore modifiers and override prefixes
         \\<Multi_key> <U0063> <slash> : cent
         \\<dead_acute> <dead_acute> : "´"
         \\<dead_acute> <dead_acute> : "''"
-    , .{ .locale_dir = "/nonexistent", .locale = "C" }, 0);
+    , .{ .io = std.testing.io, .locale_dir = "/nonexistent", .locale = "C" }, 0);
     var compose: Compose = .{ .table = table };
     var buffer: [16]u8 = undefined;
     try std.testing.expectEqual(Status.nothing, compose.feed('x'));
@@ -1140,7 +1140,7 @@ test "locale aliases allow spaces around the colon" {
     defer std.testing.allocator.free(dir);
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    const context: ComposeTable.Context = .{ .locale_dir = dir, .locale = "C" };
+    const context: ComposeTable.Context = .{ .io = std.testing.io, .locale_dir = dir, .locale = "C" };
     try std.testing.expectEqualStrings("en_US.UTF-8", context.lookup(arena.allocator(), "locale.alias", "en_US.utf8", false).?);
     try std.testing.expectEqualStrings("de_DE.UTF-8", context.lookup(arena.allocator(), "locale.alias", "de_DE.utf8", false).?);
 }

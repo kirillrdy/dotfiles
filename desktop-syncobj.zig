@@ -74,19 +74,19 @@ pub const Timeline = struct {
 
     /// Waits until `point` has a fence (submitted), up to `timeout_ns`, without
     /// waiting for the GPU work itself.
-    pub fn waitSubmitted(self: Timeline, point: u64, timeout_ns: i64) bool {
-        return self.wait(point, timeout_ns, wait_for_submit | wait_available);
+    pub fn waitSubmitted(self: Timeline, io: std.Io, point: u64, timeout_ns: i64) bool {
+        return self.wait(io, point, timeout_ns, wait_for_submit | wait_available);
     }
 
     /// Whether `point` has signalled, waiting up to `timeout_ns`.
-    pub fn waitSignalled(self: Timeline, point: u64, timeout_ns: i64) bool {
-        return self.wait(point, timeout_ns, wait_for_submit);
+    pub fn waitSignalled(self: Timeline, io: std.Io, point: u64, timeout_ns: i64) bool {
+        return self.wait(io, point, timeout_ns, wait_for_submit);
     }
 
-    fn wait(self: Timeline, point: u64, timeout_ns: i64, flags: u32) bool {
+    fn wait(self: Timeline, io: std.Io, point: u64, timeout_ns: i64, flags: u32) bool {
         var handle = self.handle;
         var value = point;
-        const now: i64 = @intCast(std.Io.Clock.awake.now(@import("desktop-env").io()).nanoseconds);
+        const now: i64 = @intCast(std.Io.Clock.awake.now(io).nanoseconds);
         const deadline = now + timeout_ns;
         var request: TimelineWait = .{ .handles = @intFromPtr(&handle), .points = @intFromPtr(&value), .timeout_nsec = deadline, .count_handles = 1, .flags = flags };
         return call(self.device, ioctl.timeline_wait, &request);
@@ -173,14 +173,14 @@ test "integration: timeline points signal, export and import on every GPU" {
         _ = linux.close(shared.fd);
         defer imported.destroy();
         // An unsubmitted acquire point is not waited on forever.
-        try std.testing.expect(!imported.waitSubmitted(1, 10 * std.time.ns_per_ms));
+        try std.testing.expect(!imported.waitSubmitted(std.testing.io, 1, 10 * std.time.ns_per_ms));
         try std.testing.expect(client.signal(1));
-        try std.testing.expect(imported.waitSubmitted(1, std.time.ns_per_s));
+        try std.testing.expect(imported.waitSubmitted(std.testing.io, 1, std.time.ns_per_s));
         // Its fence, as the renderer waits on it, signals a release point.
         const fence = imported.exportPoint(1) orelse return error.Export;
         defer _ = linux.close(fence);
         try std.testing.expect(imported.importPoint(2, fence));
-        try std.testing.expect(client.waitSignalled(2, std.time.ns_per_s));
+        try std.testing.expect(client.waitSignalled(std.testing.io, 2, std.time.ns_per_s));
         std.debug.print("{s}: timeline points work\n", .{path});
         tested += 1;
     }

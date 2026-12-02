@@ -22,8 +22,7 @@ const Path = [1024:0]u8;
 fn path(buffer: *Path, comptime format: []const u8, args: anytype) ![:0]const u8 {
     return std.fmt.bufPrintSentinel(buffer, format, args, 0);
 }
-fn read(file_path: [:0]const u8, buffer: []u8) ![]const u8 {
-    const io = @import("desktop-env").io();
+fn read(io: std.Io, file_path: [:0]const u8, buffer: []u8) ![]const u8 {
     var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .follow_symlinks = false }) catch |err| switch (err) {
         error.FileNotFound => return error.FileNotFound,
         else => return error.ReadFailed,
@@ -37,8 +36,7 @@ fn read(file_path: [:0]const u8, buffer: []u8) ![]const u8 {
     if (n == buffer.len) return error.ValueTooLong;
     return std.mem.trim(u8, buffer[0..n], " \t\r\n");
 }
-fn write(file_path: [:0]const u8, value: []const u8) !void {
-    const io = @import("desktop-env").io();
+fn write(io: std.Io, file_path: [:0]const u8, value: []const u8) !void {
     var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .mode = .write_only, .follow_symlinks = false }) catch return error.WriteFailed;
     defer file.close(io);
     // Truncate regular files (test fixtures) while ignoring errors on sysfs attributes.
@@ -70,9 +68,9 @@ const Plan = struct {
         }
         self.changes.deinit(self.allocator);
     }
-    fn add(self: *Plan, file: [:0]const u8, value: []const u8) !void {
+    fn add(self: *Plan, io: std.Io, file: [:0]const u8, value: []const u8) !void {
         var buffer: [256]u8 = undefined;
-        const old = try self.allocator.dupe(u8, try read(file, &buffer));
+        const old = try self.allocator.dupe(u8, try read(io, file, &buffer));
         errdefer self.allocator.free(old);
         const name = try self.allocator.dupeSentinel(u8, file, 0);
         errdefer self.allocator.free(name);
@@ -89,12 +87,12 @@ pub const Backend = struct {
     root: []const u8 = "/sys",
     state: []const u8 = "/var/lib/desktop-power",
 
-    fn plan(self: Backend, a: std.mem.Allocator, profile: Profile) !Plan {
+    fn plan(self: Backend, a: std.mem.Allocator, io: std.Io, profile: Profile) !Plan {
         var result = Plan{ .allocator = a };
         errdefer result.deinit();
         var name: Path = undefined;
         var buffer: [1024]u8 = undefined;
-        const platform_choices = read(try path(&name, "{s}/firmware/acpi/platform_profile_choices", .{self.root}), &buffer) catch |err| switch (err) {
+        const platform_choices = read(io, try path(&name, "{s}/firmware/acpi/platform_profile_choices", .{self.root}), &buffer) catch |err| switch (err) {
             error.FileNotFound => "",
             else => return err,
         };
@@ -104,9 +102,8 @@ pub const Backend = struct {
                 .balanced => &.{"balanced"},
                 .@"power-saver" => &.{ "low-power", "quiet", "cool" },
             });
-            try result.add(try path(&name, "{s}/firmware/acpi/platform_profile", .{self.root}), value);
+            try result.add(io, try path(&name, "{s}/firmware/acpi/platform_profile", .{self.root}), value);
         }
-        const io = @import("desktop-env").io();
         const directory = std.Io.Dir.cwd().openDir(io, try path(&name, "{s}/devices/system/cpu/cpufreq", .{self.root}), .{ .iterate = true }) catch |err| switch (err) {
             error.FileNotFound => null,
             else => return error.ReadFailed,
@@ -119,7 +116,7 @@ pub const Backend = struct {
                 const policy = entry.name;
                 if (!std.mem.startsWith(u8, policy, "policy") or policy.len == 6) continue;
                 for (policy[6..]) |byte| if (!std.ascii.isDigit(byte)) return error.InvalidPolicy;
-                const choices = read(try path(&name, "{s}/devices/system/cpu/cpufreq/{s}/energy_performance_available_preferences", .{ self.root, policy }), &buffer) catch |err| switch (err) {
+                const choices = read(io, try path(&name, "{s}/devices/system/cpu/cpufreq/{s}/energy_performance_available_preferences", .{ self.root, policy }), &buffer) catch |err| switch (err) {
                     error.FileNotFound => continue,
                     else => return err,
                 };
@@ -129,23 +126,23 @@ pub const Backend = struct {
                     .@"power-saver" => &.{ "power", "balance_power" },
                 });
                 var driver_buffer: [128]u8 = undefined;
-                const driver = try read(try path(&name, "{s}/devices/system/cpu/cpufreq/{s}/scaling_driver", .{ self.root, policy }), &driver_buffer);
+                const driver = try read(io, try path(&name, "{s}/devices/system/cpu/cpufreq/{s}/scaling_driver", .{ self.root, policy }), &driver_buffer);
                 // Active pstate's "performance" governor forces EPP=performance.
                 // "powersave" permits all three EPP preferences, including performance.
                 if (std.mem.eql(u8, driver, "intel_pstate") or std.mem.eql(u8, driver, "amd-pstate-epp")) {
-                    try result.add(try path(&name, "{s}/devices/system/cpu/cpufreq/{s}/scaling_governor", .{ self.root, policy }), "powersave");
+                    try result.add(io, try path(&name, "{s}/devices/system/cpu/cpufreq/{s}/scaling_governor", .{ self.root, policy }), "powersave");
                 }
-                try result.add(try path(&name, "{s}/devices/system/cpu/cpufreq/{s}/energy_performance_preference", .{ self.root, policy }), value);
+                try result.add(io, try path(&name, "{s}/devices/system/cpu/cpufreq/{s}/energy_performance_preference", .{ self.root, policy }), value);
             }
         }
         if (result.changes.items.len == 0) return error.NoSupportedControls;
         return result;
     }
 
-    pub fn inspect(self: Backend, a: std.mem.Allocator) State {
+    pub fn inspect(self: Backend, a: std.mem.Allocator, io: std.Io) State {
         var state = State{};
         inline for (std.meta.tags(Profile), 0..) |profile, i| {
-            if (self.plan(a, profile)) |value| {
+            if (self.plan(a, io, profile)) |value| {
                 var candidate = value;
                 defer candidate.deinit();
                 state.available[i] = true;
@@ -155,33 +152,32 @@ pub const Backend = struct {
         return state;
     }
 
-    pub fn apply(self: Backend, a: std.mem.Allocator, profile: Profile) !void {
-        var changes = try self.plan(a, profile);
+    pub fn apply(self: Backend, a: std.mem.Allocator, io: std.Io, profile: Profile) !void {
+        var changes = try self.plan(a, io, profile);
         defer changes.deinit();
         var failure: ?anyerror = null;
         for (changes.changes.items) |change| {
             // A preceding platform/governor write can also change EPP implicitly.
-            write(change.file, change.value) catch |err| {
+            write(io, change.file, change.value) catch |err| {
                 failure = err;
                 break;
             };
         }
-        if (failure == null) self.save(profile) catch |err| {
+        if (failure == null) self.save(io, profile) catch |err| {
             failure = err;
         };
         if (failure) |err| {
             var restored = true;
             // Restore the platform first, then governors and their EPP values.
             // Include controls that may have changed implicitly before a failure.
-            for (changes.changes.items) |change| write(change.file, change.previous) catch {
+            for (changes.changes.items) |change| write(io, change.file, change.previous) catch {
                 restored = false;
             };
             return if (restored) err else error.RollbackFailed;
         }
     }
 
-    fn save(self: Backend, profile: Profile) !void {
-        const io = @import("desktop-env").io();
+    fn save(self: Backend, io: std.Io, profile: Profile) !void {
         var name: Path = undefined;
         var temporary: Path = undefined;
         const destination = try path(&name, "{s}/profile", .{self.state});
@@ -194,14 +190,14 @@ pub const Backend = struct {
         std.Io.Dir.rename(std.Io.Dir.cwd(), staging, std.Io.Dir.cwd(), destination, io) catch return error.SaveFailed;
     }
 
-    pub fn restore(self: Backend, a: std.mem.Allocator) !void {
+    pub fn restore(self: Backend, a: std.mem.Allocator, io: std.Io) !void {
         var name: Path = undefined;
         var buffer: [64]u8 = undefined;
-        const value = read(try path(&name, "{s}/profile", .{self.state}), &buffer) catch |err| switch (err) {
+        const value = read(io, try path(&name, "{s}/profile", .{self.state}), &buffer) catch |err| switch (err) {
             error.FileNotFound => "balanced",
             else => return err,
         };
-        try self.apply(a, try Profile.parse(value));
+        try self.apply(a, io, try Profile.parse(value));
     }
 };
 
@@ -217,8 +213,8 @@ pub fn runArgs(init: std.process.Init, args: []const []const u8) !void {
     lock_file.lock(init.io, .exclusive) catch return error.LockFailed;
     const backend = Backend{};
     if (profile) |selected| {
-        try backend.apply(init.gpa, selected);
-    } else backend.restore(init.gpa) catch |err| switch (err) {
+        try backend.apply(init.gpa, init.io, selected);
+    } else backend.restore(init.gpa, init.io) catch |err| switch (err) {
         error.NoSupportedControls => {},
         else => return err,
     };

@@ -177,7 +177,6 @@ pub fn main(init: std.process.Init) !void {
     const a = init.gpa;
     const io = init.io;
     env.init(init.minimal.environ);
-    env.initIo(io);
     var resources: Resources = .init(a, io);
     defer resources.deinit();
     try @import("desktop-runtime.zig").setup(a);

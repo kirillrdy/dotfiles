@@ -263,27 +263,27 @@ fn runGreeterRound(a: std.mem.Allocator, io: std.Io, tty_path: [*:0]const u8, vt
     var auth_result: ?AuthResult = null;
     while (dm_running.load(.acquire)) {
         var op_byte: [1]u8 = undefined;
-        if (!greeter.readAll(fds[0], &op_byte)) break;
+        if (!greeter.readAll(io, fds[0], &op_byte)) break;
         if (op_byte[0] == @backingInt(greeter.Op.power)) {
             var action_byte: [1]u8 = undefined;
-            if (!greeter.readAll(fds[0], &action_byte)) break;
+            if (!greeter.readAll(io, fds[0], &action_byte)) break;
             const ok = performPower(a, io, action_byte[0]);
             const reply = [1]u8{if (ok) @backingInt(greeter.Reply.ok) else @backingInt(greeter.Reply.failed)};
-            _ = greeter.writeAll(fds[0], &reply);
+            _ = greeter.writeAll(io, fds[0], &reply);
         } else if (op_byte[0] == @backingInt(greeter.Op.auth)) {
             var lengths: [4]u8 = undefined;
-            if (!greeter.readAll(fds[0], &lengths)) break;
+            if (!greeter.readAll(io, fds[0], &lengths)) break;
             const user_len = std.mem.readInt(u16, lengths[0..2], .little);
             const pass_len = std.mem.readInt(u16, lengths[2..4], .little);
             if (user_len == 0 or user_len > 256 or pass_len == 0 or pass_len > 1024) {
                 const reply = [1]u8{@backingInt(greeter.Reply.failed)};
-                _ = greeter.writeAll(fds[0], &reply);
+                _ = greeter.writeAll(io, fds[0], &reply);
                 break;
             }
             var user_buf: [256:0]u8 = @splat(0);
             var pass_buf: [1024:0]u8 = @splat(0);
             defer std.crypto.secureZero(u8, &pass_buf);
-            if (!greeter.readAll(fds[0], user_buf[0..user_len]) or !greeter.readAll(fds[0], pass_buf[0..pass_len])) break;
+            if (!greeter.readAll(io, fds[0], user_buf[0..user_len]) or !greeter.readAll(io, fds[0], pass_buf[0..pass_len])) break;
             user_buf[user_len] = 0;
             pass_buf[pass_len] = 0;
 
@@ -300,7 +300,7 @@ fn runGreeterRound(a: std.mem.Allocator, io: std.Io, tty_path: [*:0]const u8, vt
             }
             if (status == pam.PAM_SUCCESS) {
                 const reply = [1]u8{@backingInt(greeter.Reply.ok)};
-                _ = greeter.writeAll(fds[0], &reply);
+                _ = greeter.writeAll(io, fds[0], &reply);
                 var res: AuthResult = .{ .handle = user_pam, .username_len = user_len };
                 @memcpy(res.username[0..user_len], user_buf[0..user_len]);
                 auth_result = res;
@@ -308,7 +308,7 @@ fn runGreeterRound(a: std.mem.Allocator, io: std.Io, tty_path: [*:0]const u8, vt
             } else {
                 if (user_pam != null) _ = pam.pam_end(user_pam, status);
                 const reply = [1]u8{@backingInt(greeter.Reply.failed)};
-                if (!greeter.writeAll(fds[0], &reply)) break;
+                if (!greeter.writeAll(io, fds[0], &reply)) break;
             }
         } else break;
     }

@@ -53,13 +53,13 @@ fn discoverUsers(a: std.mem.Allocator, io: std.Io) ![]DiscoveredUser {
         const accounts_icon = try std.fmt.allocPrintSentinel(a, "/var/lib/AccountsService/icons/{s}", .{name}, 0);
         const home = pw.home();
         var avatar: ?[:0]u8 = null;
-        if (readable(accounts_icon)) {
+        if (readable(io, accounts_icon)) {
             avatar = accounts_icon;
         } else {
             a.free(accounts_icon);
             if (home.len > 0) {
                 const face = try std.fmt.allocPrintSentinel(a, "{s}/.face", .{home}, 0);
-                if (readable(face)) avatar = face else a.free(face);
+                if (readable(io, face)) avatar = face else a.free(face);
             }
         }
         try list.append(a, .{
@@ -233,7 +233,7 @@ const State = struct {
     }
 
     pub fn verify(self: *State) bool {
-        return sendAuth(self.dm_fd, self.activeUsername(), self.client.password.slice());
+        return sendAuth(self.client.io, self.dm_fd, self.activeUsername(), self.client.password.slice());
     }
 
     pub fn acceptAuth(_: *State) bool {
@@ -364,9 +364,9 @@ const State = struct {
     fn sendPower(self: *State, action: view.PowerAction) void {
         if (self.dm_fd < 0) return;
         const payload = [2]u8{ @backingInt(Op.power), @backingInt(action) };
-        _ = writeAll(self.dm_fd, &payload);
+        _ = writeAll(self.client.io, self.dm_fd, &payload);
         var reply: [1]u8 = .{1};
-        _ = readAll(self.dm_fd, &reply);
+        _ = readAll(self.client.io, self.dm_fd, &reply);
     }
 
     fn submitPassword(self: *State) void {
@@ -386,36 +386,36 @@ fn handleFile(fd: c_int) std.Io.File {
     return .{ .handle = fd, .flags = .{ .nonblocking = false } };
 }
 
-pub fn writeAll(fd: c_int, bytes: []const u8) bool {
-    handleFile(fd).writeStreamingAll(env.io(), bytes) catch return false;
+pub fn writeAll(io: std.Io, fd: c_int, bytes: []const u8) bool {
+    handleFile(fd).writeStreamingAll(io, bytes) catch return false;
     return true;
 }
 
-pub fn readAll(fd: c_int, bytes: []u8) bool {
+pub fn readAll(io: std.Io, fd: c_int, bytes: []u8) bool {
     var offset: usize = 0;
     while (offset < bytes.len) {
         var buffers = [_][]u8{bytes[offset..]};
-        offset += handleFile(fd).readStreaming(env.io(), &buffers) catch return false;
+        offset += handleFile(fd).readStreaming(io, &buffers) catch return false;
     }
     return true;
 }
 
-fn readable(file_path: []const u8) bool {
-    std.Io.Dir.cwd().access(env.io(), file_path, .{ .read = true }) catch return false;
+fn readable(io: std.Io, file_path: []const u8) bool {
+    std.Io.Dir.cwd().access(io, file_path, .{ .read = true }) catch return false;
     return true;
 }
 
-fn sendAuth(fd: c_int, username: []const u8, password: []const u8) bool {
+fn sendAuth(io: std.Io, fd: c_int, username: []const u8, password: []const u8) bool {
     if (fd < 0 or username.len == 0 or username.len > 256 or password.len == 0 or password.len > 1024) return false;
     var header: [5]u8 = undefined;
     header[0] = @backingInt(Op.auth);
     std.mem.writeInt(u16, header[1..3], @intCast(username.len), .little);
     std.mem.writeInt(u16, header[3..5], @intCast(password.len), .little);
-    if (!writeAll(fd, &header)) return false;
-    if (!writeAll(fd, username)) return false;
-    if (!writeAll(fd, password)) return false;
+    if (!writeAll(io, fd, &header)) return false;
+    if (!writeAll(io, fd, username)) return false;
+    if (!writeAll(io, fd, password)) return false;
     var reply: [1]u8 = .{@backingInt(Reply.failed)};
-    if (!readAll(fd, &reply)) return false;
+    if (!readAll(io, fd, &reply)) return false;
     return reply[0] == @backingInt(Reply.ok);
 }
 

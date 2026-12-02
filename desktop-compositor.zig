@@ -316,14 +316,14 @@ const Surface = struct {
         const timeline = point.timeline.timeline;
         // Clients normally submit before committing; bound the wait so a stalled client cannot freeze the compositor.
         const timeout_ns = 50 * std.time.ns_per_ms;
-        if (timeline.waitSubmitted(point.value, timeout_ns)) {
+        if (timeline.waitSubmitted(self.comp.io, point.value, timeout_ns)) {
             if (timeline.exportPoint(point.value)) |fence| {
                 self.acquire_fence = fence;
                 return;
             }
         }
         // Without a fence to hand the GPU, wait briefly for the client's work here.
-        _ = timeline.waitSignalled(point.value, timeout_ns);
+        _ = timeline.waitSignalled(self.comp.io, point.value, timeout_ns);
     }
 
     /// Makes `texture` show the current content: the GPU buffer, or uploaded pixels.
@@ -2087,7 +2087,7 @@ fn completeKeymap(a: std.mem.Allocator, text: []const u8) !?[]u8 {
 }
 
 /// A sealed, read-only keymap file for clients.
-fn keymapFile(allocator: std.mem.Allocator, text: []const u8) ?Keymap {
+fn keymapFile(allocator: std.mem.Allocator, io: std.Io, text: []const u8) ?Keymap {
     const fd_rc = linux.memfd_create("desktop-keymap", linux.MFD.CLOEXEC | linux.MFD.ALLOW_SEALING);
     if (linux.errno(fd_rc) != .SUCCESS) return null;
     const fd: linux.fd_t = @intCast(fd_rc);
@@ -2097,7 +2097,7 @@ fn keymapFile(allocator: std.mem.Allocator, text: []const u8) ?Keymap {
         return null;
     }
     const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
-    file.writeStreamingAll(@import("desktop-env").io(), text) catch {
+    file.writeStreamingAll(io, text) catch {
         _ = linux.close(fd);
         return null;
     };
@@ -2106,7 +2106,7 @@ fn keymapFile(allocator: std.mem.Allocator, text: []const u8) ?Keymap {
 }
 
 /// Reads a client keymap and returns one clients can parse, taking ownership of `fd`.
-fn clientKeymap(a: std.mem.Allocator, fd: wire.Fd, size: u32) Keymap {
+fn clientKeymap(a: std.mem.Allocator, io: std.Io, fd: wire.Fd, size: u32) Keymap {
     var original: Keymap = .{ .fd = fd, .size = size };
     if (size == 0 or size > 1 << 20) return original;
     const memory_rc = linux.mmap(null, size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0);
@@ -2120,7 +2120,7 @@ fn clientKeymap(a: std.mem.Allocator, fd: wire.Fd, size: u32) Keymap {
         return original;
     };
     defer a.free(completed);
-    const file = keymapFile(a, completed) orelse return original;
+    const file = keymapFile(a, io, completed) orelse return original;
     _ = linux.close(fd);
     return file;
 }
@@ -2306,7 +2306,7 @@ const Seat = struct {
     held: [256]u32 = @splat(0),
 
     fn init(self: *Seat) !void {
-        self.default_keymap = self.configuredKeymap() orelse keymapFile(self.comp.a, keymap_text) orelse return error.Keymap;
+        self.default_keymap = self.configuredKeymap() orelse keymapFile(self.comp.a, self.comp.io, keymap_text) orelse return error.Keymap;
         self.active_keymap = self.default_keymap;
     }
 
@@ -2316,7 +2316,7 @@ const Seat = struct {
         const path: []const u8 = process_env.get("DESKTOP_KEYMAP") orelse "/etc/xdg/desktop-keymap.xkb";
         const text = std.Io.Dir.cwd().readFileAlloc(self.comp.io, path, self.comp.a, .limited(4 * 1024 * 1024)) catch return null;
         defer self.comp.a.free(text);
-        const keymap = keymapFile(self.comp.a, text) orelse {
+        const keymap = keymapFile(self.comp.a, self.comp.io, text) orelse {
             std.log.warn("compositor: {s} is not a keymap; using the built-in us layout", .{path});
             return null;
         };
@@ -2691,7 +2691,7 @@ const VirtualKeyboard = struct {
         switch (request) {
             .keymap => |args| {
                 self.release();
-                self.keymap = clientKeymap(self.comp.a, args.fd, args.size);
+                self.keymap = clientKeymap(self.comp.a, self.comp.io, args.fd, args.size);
             },
             .key => |args| {
                 const keymap = self.keymap orelse return resource.postError(ws.zwp_virtual_keyboard_v1.Error.no_keymap, "no keymap set", .{});
@@ -5586,10 +5586,10 @@ const Compositor = struct {
         if (self.cursor_path_len == 0) self.cursor_path_len = Xcursor.searchPath(&self.cursor_path, @import("options").DATA_DIRS).len;
         const theme = process_env.get("XCURSOR_THEME") orelse "Adwaita";
         const path = self.cursor_path[0..self.cursor_path_len];
-        var image = Xcursor.load(self.a, path, theme, cursor_names[shape], size);
+        var image = Xcursor.load(self.a, self.io, path, theme, cursor_names[shape], size);
         // Themes without the CSS name may still have the default cursor.
-        if (image == null and shape != 1) image = Xcursor.load(self.a, path, theme, "default", size);
-        if (image == null) image = Xcursor.load(self.a, path, theme, "left_ptr", size);
+        if (image == null and shape != 1) image = Xcursor.load(self.a, self.io, path, theme, "default", size);
+        if (image == null) image = Xcursor.load(self.a, self.io, path, theme, "left_ptr", size);
         if (image == null) std.log.warn("compositor: no cursor {s} in theme {s}; showing the built-in arrow", .{ cursor_names[shape], theme });
         self.cursor_cache.append(self.a, .{ .shape = shape, .size = size, .image = image }) catch {
             if (image) |value| value.deinit(self.a);
@@ -7166,7 +7166,7 @@ const Nested = struct {
                     if (seat.active_keymap.fd == old.fd) seat.useKeymap(seat.default_keymap);
                     old.deinit();
                 }
-                self.keymap = clientKeymap(self.comp.a, args.fd, args.size);
+                self.keymap = clientKeymap(self.comp.a, self.comp.io, args.fd, args.size);
             },
             .key => |args| if (self.keymap) |keymap| seat.key(keymap, args.time, args.key, args.state, null),
             .modifiers => |args| if (self.keymap) |keymap| seat.setModifiers(keymap, .{ args.mods_depressed, args.mods_latched, args.mods_locked, args.group }),
@@ -7756,7 +7756,7 @@ test "native compositor relays text input to an input method and its keyboard gr
     grab.listen(Method, &method_state, Method.grab);
     try ime.conn.roundtrip();
     const virtual = app.keyboards.?.create_virtual_keyboard(app.seat.?);
-    const keymap = keymapFile(std.testing.allocator, keymap_text).?;
+    const keymap = keymapFile(std.testing.allocator, std.testing.io, keymap_text).?;
     defer keymap.deinit();
     virtual.keymap(1, keymap.fd, keymap.size);
     virtual.key(0, 30, 1);
@@ -8000,7 +8000,7 @@ test "outputs redraw the damage of the frames a reused buffer missed" {
 }
 
 test "keyboards switch layouts on the keymap's group keys" {
-    const keymap = keymapFile(std.testing.allocator, @import("xkb-reference").us_ru) orelse return error.Keymap;
+    const keymap = keymapFile(std.testing.allocator, std.testing.io, @import("xkb-reference").us_ru) orelse return error.Keymap;
     defer keymap.deinit();
     const map = keymap.map orelse return error.Keymap;
     try std.testing.expectEqual(@as(u32, 2), map.groupCount());

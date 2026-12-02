@@ -191,7 +191,7 @@ pub fn apply_power_state(m: *Module, state: power_backend.State) void {
     }
 }
 pub fn update_power(m: *Module) callconv(.c) void {
-    apply_power_state(m, (power_backend.Backend{}).inspect(m.allocator));
+    apply_power_state(m, (power_backend.Backend{}).inspect(m.allocator, m.io));
 }
 fn refresh_power(m: *Module) bool {
     if (m.dead != 0) return false;

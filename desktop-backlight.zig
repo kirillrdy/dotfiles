@@ -25,8 +25,7 @@ pub const Callback = *const fn (?*anyopaque, Result) void;
 pub const Backend = struct {
     // Tests supply an isolated sysfs tree. Writes always go through logind, never this path.
     root: [:0]const u8 = "/sys/class/backlight",
-    fn attribute(self: Backend, name: []const u8, field: []const u8, buffer: []u8) ![]const u8 {
-        const io = @import("desktop-env").io();
+    fn attribute(self: Backend, io: std.Io, name: []const u8, field: []const u8, buffer: []u8) ![]const u8 {
         var path: [4096]u8 = undefined;
         const file_path = try std.fmt.bufPrint(&path, "{s}/{s}/{s}", .{ self.root, name, field });
         var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .follow_symlinks = false }) catch return error.BacklightUnavailable;
@@ -39,19 +38,18 @@ pub const Backend = struct {
         if (size == buffer.len) return error.InvalidBacklight;
         return std.mem.trim(u8, buffer[0..size], " \t\r\n");
     }
-    pub fn readDevice(self: Backend, name: []const u8) !Device {
+    pub fn readDevice(self: Backend, io: std.Io, name: []const u8) !Device {
         if (!validName(name)) return error.InvalidDeviceName;
         var buffer: [64]u8 = undefined;
-        const maximum = std.fmt.parseInt(u32, try self.attribute(name, "max_brightness", &buffer), 10) catch return error.InvalidBacklight;
-        const current = std.fmt.parseInt(u32, try self.attribute(name, "brightness", &buffer), 10) catch return error.InvalidBacklight;
+        const maximum = std.fmt.parseInt(u32, try self.attribute(io, name, "max_brightness", &buffer), 10) catch return error.InvalidBacklight;
+        const current = std.fmt.parseInt(u32, try self.attribute(io, name, "brightness", &buffer), 10) catch return error.InvalidBacklight;
         if (maximum == 0 or current > maximum) return error.InvalidBacklight;
-        const kind = self.attribute(name, "type", &buffer) catch "";
+        const kind = self.attribute(io, name, "type", &buffer) catch "";
         var device = Device{ .current = current, .maximum = maximum, .priority = if (std.mem.eql(u8, kind, "firmware")) 3 else if (std.mem.eql(u8, kind, "platform")) 2 else if (std.mem.eql(u8, kind, "raw")) 1 else 0 };
         @memcpy(device.name[0..name.len], name);
         return device;
     }
-    pub fn discover(self: Backend) !Device {
-        const io = @import("desktop-env").io();
+    pub fn discover(self: Backend, io: std.Io) !Device {
         var dir = std.Io.Dir.cwd().openDir(io, self.root, .{ .iterate = true }) catch return error.NoBacklight;
         defer dir.close(io);
         var iterator = dir.iterate();
@@ -59,7 +57,7 @@ pub const Backend = struct {
         while (iterator.next(io) catch null) |entry| {
             const name = entry.name;
             if (!validName(name)) continue;
-            const device = self.readDevice(name) catch continue;
+            const device = self.readDevice(io, name) catch continue;
             if (selected == null or device.priority > selected.?.priority or (device.priority == selected.?.priority and std.mem.order(u8, name, std.mem.sliceTo(&selected.?.name, 0)) == .lt)) selected = device;
         }
         return selected orelse error.NoBacklight;
@@ -88,7 +86,7 @@ const Job = struct {
         mainloop.background(self.cancel.io, self, readWork, readDone);
     }
     fn readWork(self: *Job) void {
-        self.device = (if (self.written) self.backend.readDevice(std.mem.sliceTo(&self.device.name, 0)) else self.backend.discover()) catch |err| {
+        self.device = (if (self.written) self.backend.readDevice(self.cancel.io, std.mem.sliceTo(&self.device.name, 0)) else self.backend.discover(self.cancel.io)) catch |err| {
             self.failure = err;
             return;
         };

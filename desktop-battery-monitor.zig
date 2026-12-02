@@ -257,7 +257,7 @@ const Job = struct {
         self.next();
     }
     fn validateWork(self: *Job) void {
-        self.fresh = self.server.options.source.backend.read();
+        self.fresh = self.server.options.source.backend.read(self.server.io);
     }
     fn validated(self: *Job) void {
         if (!self.current()) return self.finish(false);

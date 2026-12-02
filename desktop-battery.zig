@@ -109,9 +109,8 @@ fn estimateSeconds(amount: f64, rate: f64) i64 {
 pub const Backend = struct {
     root: [:0]const u8 = "/sys/class/power_supply",
 
-    fn attribute(self: Backend, name: []const u8, key: []const u8, buffer: []u8) ?[]const u8 {
+    fn attribute(self: Backend, io: std.Io, name: []const u8, key: []const u8, buffer: []u8) ?[]const u8 {
         if (!validName(name)) return null;
-        const io = @import("desktop-env").io();
         var path: [4096]u8 = undefined;
         const file_path = std.fmt.bufPrint(&path, "{s}/{s}/{s}", .{ self.root, name, key }) catch return null;
         var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .follow_symlinks = false }) catch return null;
@@ -124,45 +123,45 @@ pub const Backend = struct {
         if (count == buffer.len) return null;
         return std.mem.trim(u8, buffer[0..count], " \t\r\n");
     }
-    fn number(self: Backend, name: []const u8, key: []const u8) ?f64 {
+    fn number(self: Backend, io: std.Io, name: []const u8, key: []const u8) ?f64 {
         var buffer: [128]u8 = undefined;
-        const value = std.fmt.parseFloat(f64, self.attribute(name, key, &buffer) orelse return null) catch return null;
+        const value = std.fmt.parseFloat(f64, self.attribute(io, name, key, &buffer) orelse return null) catch return null;
         if (!std.math.isFinite(value) or @abs(value) > 1e15) return null;
         return value;
     }
-    fn nonnegative(self: Backend, name: []const u8, key: []const u8) ?f64 {
-        const value = self.number(name, key) orelse return null;
+    fn nonnegative(self: Backend, io: std.Io, name: []const u8, key: []const u8) ?f64 {
+        const value = self.number(io, name, key) orelse return null;
         return if (value >= 0) value else null;
     }
-    fn positive(self: Backend, name: []const u8, key: []const u8) ?f64 {
-        const value = self.number(name, key) orelse return null;
+    fn positive(self: Backend, io: std.Io, name: []const u8, key: []const u8) ?f64 {
+        const value = self.number(io, name, key) orelse return null;
         return if (value > 0) value else null;
     }
-    fn time(self: Backend, name: []const u8, key: []const u8) i64 {
-        const value = self.nonnegative(name, key) orelse return 0;
+    fn time(self: Backend, io: std.Io, name: []const u8, key: []const u8) i64 {
+        const value = self.nonnegative(io, name, key) orelse return 0;
         return if (value <= 365 * 24 * 3600) @intFromFloat(value) else 0;
     }
-    pub fn readDevice(self: Backend, name: []const u8) ?Device {
+    pub fn readDevice(self: Backend, io: std.Io, name: []const u8) ?Device {
         var buffer: [128]u8 = undefined;
-        if (!std.mem.eql(u8, self.attribute(name, "type", &buffer) orelse "", "Battery")) return null;
-        if (std.mem.eql(u8, self.attribute(name, "scope", &buffer) orelse "", "Device")) return null;
-        if (self.attribute(name, "present", &buffer)) |present| {
+        if (!std.mem.eql(u8, self.attribute(io, name, "type", &buffer) orelse "", "Battery")) return null;
+        if (std.mem.eql(u8, self.attribute(io, name, "scope", &buffer) orelse "", "Device")) return null;
+        if (self.attribute(io, name, "present", &buffer)) |present| {
             if (std.mem.eql(u8, present, "0")) return null;
             if (!std.mem.eql(u8, present, "1")) return Device{};
         }
         var result = Device{};
-        const status = self.attribute(name, "status", &buffer) orelse "";
+        const status = self.attribute(io, name, "status", &buffer) orelse "";
         result.state = if (std.mem.eql(u8, status, "Charging")) 1 else if (std.mem.eql(u8, status, "Discharging")) 2 else if (std.mem.eql(u8, status, "Full")) 4 else if (std.mem.eql(u8, status, "Not charging")) 5 else 0;
-        const voltage = self.positive(name, "voltage_min_design") orelse self.positive(name, "voltage_now");
-        const voltage_now = self.positive(name, "voltage_now") orelse voltage;
-        const current = self.number(name, "current_now") orelse self.number(name, "current_avg");
-        const charge = self.nonnegative(name, "charge_now");
-        const charge_full_actual = self.positive(name, "charge_full");
-        const charge_full_design = self.positive(name, "charge_full_design");
+        const voltage = self.positive(io, name, "voltage_min_design") orelse self.positive(io, name, "voltage_now");
+        const voltage_now = self.positive(io, name, "voltage_now") orelse voltage;
+        const current = self.number(io, name, "current_now") orelse self.number(io, name, "current_avg");
+        const charge = self.nonnegative(io, name, "charge_now");
+        const charge_full_actual = self.positive(io, name, "charge_full");
+        const charge_full_design = self.positive(io, name, "charge_full_design");
         const charge_full = charge_full_actual orelse charge_full_design;
-        const energy_full_actual = self.positive(name, "energy_full");
-        const energy_full_design = self.positive(name, "energy_full_design");
-        result.energy = self.nonnegative(name, "energy_now");
+        const energy_full_actual = self.positive(io, name, "energy_full");
+        const energy_full_design = self.positive(io, name, "energy_full_design");
+        result.energy = self.nonnegative(io, name, "energy_now");
         result.full = energy_full_actual orelse energy_full_design;
         result.full_design = energy_full_design;
         if (result.full_design == null and charge_full_design != null and voltage != null) result.full_design = charge_full_design.? * voltage.? / 1e6;
@@ -177,16 +176,16 @@ pub const Backend = struct {
         }
         if (result.energy != null and result.full != null) {
             result.percent = std.math.clamp(result.energy.? / result.full.? * 100, 0, 100);
-        } else if (self.number(name, "capacity")) |capacity| {
+        } else if (self.number(io, name, "capacity")) |capacity| {
             if (capacity >= 0 and capacity <= 100) result.percent = capacity;
         } else if (charge != null and charge_full != null) {
             result.percent = std.math.clamp(charge.? / charge_full.? * 100, 0, 100);
         }
-        if (self.number(name, "power_now") orelse self.number(name, "power_avg")) |power| result.rate = @abs(power) else if (current) |amps| {
+        if (self.number(io, name, "power_now") orelse self.number(io, name, "power_avg")) |power| result.rate = @abs(power) else if (current) |amps| {
             if (voltage_now) |v| result.rate = @abs(amps) * v / 1e6;
         }
-        result.time_empty = self.time(name, "time_to_empty_now");
-        result.time_full = self.time(name, "time_to_full_now");
+        result.time_empty = self.time(io, name, "time_to_empty_now");
+        result.time_full = self.time(io, name, "time_to_full_now");
         if (result.energy != null and result.full != null and result.rate != null) {
             if (result.time_empty == 0) result.time_empty = estimateSeconds(result.energy.?, result.rate.?);
             if (result.time_full == 0) result.time_full = estimateSeconds(@max(0, result.full.? - result.energy.?), result.rate.?);
@@ -196,11 +195,10 @@ pub const Backend = struct {
                 if (result.time_full == 0) result.time_full = estimateSeconds(@max(0, charge_full.? - charge.?), @abs(amps));
             }
         }
-        if (self.positive(name, "charge_control_end_threshold")) |threshold| result.threshold = threshold < 100;
+        if (self.positive(io, name, "charge_control_end_threshold")) |threshold| result.threshold = threshold < 100;
         return result;
     }
-    pub fn read(self: Backend) State {
-        const io = @import("desktop-env").io();
+    pub fn read(self: Backend, io: std.Io) State {
         var dir = std.Io.Dir.cwd().openDir(io, self.root, .{ .iterate = true }) catch return .{};
         defer dir.close(io);
         var iterator = dir.iterate();
@@ -210,12 +208,12 @@ pub const Backend = struct {
             const name = entry.name;
             if (!validName(name)) continue;
             var buffer: [128]u8 = undefined;
-            const kind = self.attribute(name, "type", &buffer) orelse continue;
+            const kind = self.attribute(io, name, "type", &buffer) orelse continue;
             if (std.mem.eql(u8, kind, "Battery")) {
-                if (self.readDevice(name)) |device| total.add(device);
+                if (self.readDevice(io, name)) |device| total.add(device);
             } else {
-                if (std.mem.eql(u8, self.attribute(name, "scope", &buffer) orelse "", "Device")) continue;
-                if (self.number(name, "online")) |value| {
+                if (std.mem.eql(u8, self.attribute(io, name, "scope", &buffer) orelse "", "Device")) continue;
+                if (self.number(io, name, "online")) |value| {
                     if (value == 1) online = true else if (value == 0 and online == null) online = false;
                 }
             }
@@ -377,7 +375,7 @@ pub const Service = struct {
         // Backend reads swallow errors, Canceled included, and a cancel request is
         // delivered only once: shield them so `watch` still sees it and `stop` returns.
         const protection = self.io.swapCancelProtection(.blocked);
-        const state = self.backend.read();
+        const state = self.backend.read(self.io);
         _ = self.io.swapCancelProtection(protection);
         self.mailbox.lockUncancelable(self.io);
         defer self.mailbox.unlock(self.io);
