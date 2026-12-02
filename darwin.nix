@@ -23,6 +23,8 @@
       "x86_64-linux"
     ];
     config.virtualisation.darwin-builder.diskSize = 200 * 1024;
+    config.virtualisation.darwin-builder.memorySize = 8 * 1024;
+    config.virtualisation.cores = 6;
   };
 
   environment.variables.GIT_CONFIG_SYSTEM = "/etc/gitconfig";
