@@ -1,5 +1,6 @@
 //! Account information is released only after explicit consent in a native dialog.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop.zig");
 const auth = @import("desktop-auth-dialog.zig");
 const portal_options = @import("desktop-portal-options.zig");
@@ -18,7 +19,7 @@ pub const Dialog = struct {
     data: ?*anyopaque,
     finished: bool = false,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, app: [:0]const u8, parent: [:0]const u8, options: portal_options.Dict, callback: Completion, data: ?*anyopaque) !*Dialog {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, app: [:0]const u8, parent: [:0]const u8, options: portal_options.Dict, callback: Completion, data: ?*anyopaque) !*Dialog {
         const reason = try Options.string(options, "reason") orelse "";
         const self = try allocator.create(Dialog);
         self.* = .{
@@ -40,7 +41,7 @@ pub const Dialog = struct {
         const face = try std.fmt.allocPrint(a, "{s}/.face", .{dirs.home});
         if (files.kind(io, face) == .file) self.image = try files.fileUri(a, face);
         const prompt = try std.fmt.allocPrintSentinel(a, "{s} wants to access your account information.\n{s}\nName: {s}\nUser name: {s}\n{s}", .{ app, reason, self.name, self.id, if (self.image.len > 0) "Your account picture will also be shared." else "" }, 0);
-        self.host = try auth.Dialog.createWithOptions(allocator, io, loop, resources, .confirm, prompt, .{ .title = "Share account information", .role = "desktop-consent", .accept = "Share", .cancel = "Cancel", .parent = parent, .response_context = self, .responded = &responded });
+        self.host = try auth.Dialog.createWithOptions(allocator, io, environ, loop, resources, .confirm, prompt, .{ .title = "Share account information", .role = "desktop-consent", .accept = "Share", .cancel = "Cancel", .parent = parent, .response_context = self, .responded = &responded });
         return self;
     }
     pub fn destroy(self: *Dialog) void {

@@ -2,6 +2,7 @@
 //! starting a cycle for each captured frame. Capture and lifecycle run on the
 //! broker's main loop; frames are copied into PipeWire buffers on the node thread.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop.zig");
 const spa = @import("desktop-spa.zig");
 const Pod = @import("desktop-audio-pod.zig");
@@ -11,6 +12,7 @@ const Image = @import("desktop-image.zig").Image;
 pub const Stream = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     name: [:0]u8,
     cursor: bool,
@@ -30,10 +32,10 @@ pub const Stream = struct {
     /// Set on the node thread when a frame does not fit its buffer.
     broken: std.atomic.Value(bool) = .init(false),
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, name: []const u8, cursor: bool, callback: *const fn (?*anyopaque, ?u32) void, data: ?*anyopaque) !*Stream {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, name: []const u8, cursor: bool, callback: *const fn (?*anyopaque, ?u32) void, data: ?*anyopaque) !*Stream {
         const self = try allocator.create(Stream);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .io = io, .loop = loop, .name = try allocator.dupeSentinel(u8, name, 0), .cursor = cursor, .callback = callback, .data = data };
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .name = try allocator.dupeSentinel(u8, name, 0), .cursor = cursor, .callback = callback, .data = data };
         self.timer = loop.timeout(10, self, tick);
         return self;
     }
@@ -78,7 +80,7 @@ pub const Stream = struct {
         try format.pair(spa.SPA_FORMAT_VIDEO_size, spa.SPA_TYPE_Rectangle, self.width, self.height);
         try format.pair(spa.SPA_FORMAT_VIDEO_framerate, spa.SPA_TYPE_Fraction, 30, 1);
         const ports = [_]pipewire.PortSpec{.{ .enum_format = format.view().bytes, .properties = &.{.{ "port.name", "output" }} }};
-        self.node = try pipewire.Node.create(self.allocator, self.io, .{ .properties = &.{
+        self.node = try pipewire.Node.create(self.allocator, self.io, self.environ, .{ .properties = &.{
             .{ "media.type", "Video" },
             .{ "media.category", "Capture" },
             .{ "media.role", "Screen" },
@@ -91,7 +93,7 @@ pub const Stream = struct {
     fn tick(self: *Stream) bool {
         self.ticks +%= 1;
         if (self.capture == null and self.ticks >= 15) {
-            self.capture = Capture.create(self.allocator, self.io, self.loop, self.name, self.cursor, &captured, self) catch null;
+            self.capture = Capture.create(self.allocator, self.io, self.environ, self.loop, self.name, self.cursor, &captured, self) catch null;
             if (self.capture == null) self.failed = true;
         }
         const state: pipewire.State = if (self.node) |node| node.state.load(.acquire) else .connecting;

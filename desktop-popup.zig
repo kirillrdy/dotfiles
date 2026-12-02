@@ -1,5 +1,6 @@
 //! Shared native popup surface, output selection, and deferred dismissal.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop.zig");
 const wire = @import("desktop-surface.zig");
 const raster = @import("desktop-raster.zig");
@@ -8,6 +9,7 @@ const input = @import("desktop-input.zig");
 pub const Host = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     context: ?*anyopaque,
     namespace: [:0]const u8,
@@ -43,7 +45,7 @@ pub const Host = struct {
     }
     pub fn prepare(self: *Host, global_x: i32, global_y: i32) !void {
         if (self.client == null) {
-            self.client = try wire.Client.createInteractive(self.allocator, self.io, self.loop, .{ .added = &added, .removed = &removed, .changed = &changed }, self);
+            self.client = try wire.Client.createInteractive(self.allocator, self.io, self.environ, self.loop, .{ .added = &added, .removed = &removed, .changed = &changed }, self);
             errdefer {
                 self.client.?.destroy();
                 self.client = null;
@@ -230,6 +232,9 @@ pub fn placement(output_width: i32, output_height: i32, x: i32, y: i32, view_wid
 }
 
 test "popup dismissal coalesces and hide or destruction cancels queued callbacks" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
@@ -242,7 +247,7 @@ test "popup dismissal coalesces and hide or destruction cancels queued callbacks
         }
     };
     var owner: Owner = .{};
-    var host: Host = .{ .allocator = std.testing.allocator, .io = std.testing.io, .loop = loop, .context = &owner, .namespace = "test-popup", .paint = &Owner.paint, .input = .{}, .resized = &Owner.resized, .dismiss = &Owner.dismiss };
+    var host: Host = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .context = &owner, .namespace = "test-popup", .paint = &Owner.paint, .input = .{}, .resized = &Owner.resized, .dismiss = &Owner.dismiss };
     defer host.deinit();
     host.visible = true;
     host.requestHide();
@@ -267,6 +272,9 @@ test "popup dismissal coalesces and hide or destruction cancels queued callbacks
 }
 
 test "popup dismissal callback can destroy its owner" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
@@ -281,7 +289,7 @@ test "popup dismissal callback can destroy its owner" {
         }
     };
     const owner = try std.testing.allocator.create(Owner);
-    owner.* = .{ .host = .{ .allocator = std.testing.allocator, .io = std.testing.io, .loop = loop, .context = owner, .namespace = "test-popup", .paint = &Owner.paint, .input = .{}, .resized = &Owner.resized, .dismiss = &Owner.dismiss } };
+    owner.* = .{ .host = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .context = owner, .namespace = "test-popup", .paint = &Owner.paint, .input = .{}, .resized = &Owner.resized, .dismiss = &Owner.dismiss } };
     owner.host.requestHide();
     // The callback frees owner; dispatch must never read its host afterward.
     _ = loop.iteration(false);

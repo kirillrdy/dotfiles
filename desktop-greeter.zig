@@ -1,6 +1,7 @@
 //! Native Wayland layer-shell greeter client styled after GDM.
 //! Runs unprivileged inside an embedded compositor; sends auth/power requests to desktop-dm.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const user_db = @import("desktop-users.zig");
 const linux = std.os.linux;
@@ -425,12 +426,12 @@ fn onSignal(self: *LoginClient) bool {
 }
 
 /// `dm_fd` is the display manager control socket, or -1 when run standalone.
-pub fn run(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, dm_fd: c_int) !void {
+pub fn run(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, dm_fd: c_int) !void {
     if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
-    const own_compositor = env.get("WAYLAND_DISPLAY") == null;
+    const own_compositor = environ.get("WAYLAND_DISPLAY") == null;
     var compositor: ?*@import("desktop-compositor.zig").Handle = null;
     if (own_compositor) {
-        compositor = try @import("desktop-compositor.zig").Handle.start(a, io, loop, resources, .greeter);
+        compositor = try @import("desktop-compositor.zig").Handle.start(a, io, environ, loop, resources, .greeter);
     }
     defer if (compositor) |handle| handle.stop();
 
@@ -459,11 +460,11 @@ pub fn run(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources
     var greeter_view = try view.View.init(a, resources, view_entries);
     defer greeter_view.deinit();
 
-    const connection = wire.Connection.connect(a, io) catch return error.NoWaylandDisplay;
+    const connection = wire.Connection.connect(a, io, environ) catch return error.NoWaylandDisplay;
     defer connection.deinit();
 
     var state: State = .{
-        .client = .{ .allocator = a, .io = io, .loop = loop, .connection = connection, .password = password },
+        .client = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .connection = connection, .password = password },
         .view = &greeter_view,
         .users = users,
         .dm_fd = dm_fd,

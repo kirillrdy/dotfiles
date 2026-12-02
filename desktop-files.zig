@@ -3,6 +3,7 @@
 //! offers every application for the file and Move to Trash; Delete trashes the
 //! file under the cursor; Backspace goes up.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const form = @import("desktop-form.zig");
 const files = @import("desktop-file-list.zig");
 const prefs = @import("desktop-preferences-view.zig");
@@ -31,6 +32,7 @@ const refresh_delay_ms = 200;
 const Browser = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     ui: *form.Form,
     up: usize,
@@ -238,7 +240,7 @@ const Browser = struct {
         const uri = paths.fileUri(self.allocator, self.menu_path orelse return) catch return self.fail();
         defer self.allocator.free(uri);
         const list = [_][]const u8{uri};
-        app.launch(self.allocator, self.io, self.loop, .{ .uris = &list }, null, null) catch {
+        app.launch(self.allocator, self.io, self.environ, self.loop, .{ .uris = &list }, null, null) catch {
             self.status = "Unable to start the application";
         };
     }
@@ -275,7 +277,7 @@ const Browser = struct {
         if (entry.directory) return self.navigate(full) catch self.fail();
         const uri = paths.fileUri(self.allocator, full) catch return self.fail();
         defer self.allocator.free(uri);
-        appinfo.launchDefaultForUri(self.allocator, self.ui.window.resources, self.ui.window.loop, uri, .{}, null, null) catch {
+        appinfo.launchDefaultForUri(self.environ, self.allocator, self.ui.window.resources, self.ui.window.loop, uri, .{}, null, null) catch {
             self.status = "No application can open this file";
             self.ui.redraw();
         };
@@ -474,7 +476,7 @@ const Browser = struct {
     }
 };
 
-pub fn runArgs(init: std.process.Init, loop: *mainloop.MainLoop, resources: *Resources, args: []const []const u8) !u8 {
+pub fn runArgs(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, args: []const []const u8) !u8 {
     const allocator = init.gpa;
     const start = if (args.len > 1) blk: {
         const argument = if (paths.pathFromUri(allocator, args[1])) |path| path else try allocator.dupeSentinel(u8, args[1], 0);
@@ -483,8 +485,8 @@ pub fn runArgs(init: std.process.Init, loop: *mainloop.MainLoop, resources: *Res
     } else try allocator.dupeSentinel(u8, resources.dirs().home, 0);
     const self = try allocator.create(Browser);
     defer allocator.destroy(self);
-    const ui = try form.Form.create(allocator, init.io, loop, resources, "Files", self, &Browser.action, &Browser.changed);
-    self.* = .{ .allocator = allocator, .io = init.io, .loop = loop, .ui = ui, .up = 0, .close = 0, .rows_start = 0, .folder = try allocator.dupeSentinel(u8, "", 0) };
+    const ui = try form.Form.create(allocator, init.io, environ, loop, resources, "Files", self, &Browser.action, &Browser.changed);
+    self.* = .{ .allocator = allocator, .io = init.io, .environ = environ, .loop = loop, .ui = ui, .up = 0, .close = 0, .rows_start = 0, .folder = try allocator.dupeSentinel(u8, "", 0) };
     defer {
         self.closeMenu();
         if (self.watcher) |watcher| watcher.destroy();

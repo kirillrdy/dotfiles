@@ -1,5 +1,6 @@
 //! Isolated desktop-entry, native-control and launch integration checks.
 const std = @import("std");
+const Environment = @import("desktop").env.Environment;
 const apps = @import("desktop").apps;
 const decode = @import("desktop").decode;
 const icons = @import("desktop").icons;
@@ -16,6 +17,9 @@ fn firstName(launcher: *apps.Launcher) [*c]const u8 {
     return launcher.first().?.name;
 }
 pub fn main(init: std.process.Init) !void {
+    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
+    defer process_environment.deinit();
+    const environ = &process_environment;
     var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
     defer fixture_loop.deinit();
     const loop = &fixture_loop;
@@ -30,7 +34,7 @@ pub fn main(init: std.process.Init) !void {
     // GLib can cache XDG paths in library constructors, before main. Re-exec
     // with the isolated paths already in the environment.
     if (init.minimal.environ.getPosix("DESKTOP_APPS_FIXTURE_ROOT") == null) {
-        const root = try @import("desktop").paths.createTemporaryDirectory(a, init.io, "desktop-apps-");
+        const root = try @import("desktop").paths.createTemporaryDirectory(a, init.io, environ, "desktop-apps-");
         defer std.Io.Dir.cwd().deleteTree(init.io, root) catch {};
         var env = try init.minimal.environ.createMap(a);
         for ([_][]const u8{ "DESKTOP_APPS_FIXTURE_ROOT", "XDG_DATA_HOME", "XDG_DATA_DIRS", "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_CACHE_HOME" }) |key| try env.put(key, root);
@@ -72,12 +76,12 @@ pub fn main(init: std.process.Init) !void {
             .data = try std.fmt.allocPrint(a, "[Desktop Entry]\nType=Application\nExec=/proc/self/exe\nComment=unrelated description\n{s}", .{fixture.text}),
         });
     }
-    var resources: Resources = .init(init.gpa, std.heap.page_allocator, init.io);
+    var resources: Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
     defer resources.deinit();
     const svg = icons.load(&resources, init.gpa, "desktop-apps-fixture-icon", 96, 1, null).?;
     defer decode.free(init.gpa, svg);
     assert(svg.width == 96 and svg.height == 96);
-    var launcher = apps.Launcher.init(init.gpa, init.io, loop, &resources);
+    var launcher = apps.Launcher.init(init.gpa, init.io, environ, loop, &resources);
     defer launcher.deinit();
     launcher.bind();
     try launcher.load();
@@ -112,7 +116,7 @@ pub fn main(init: std.process.Init) !void {
     // last partial page. Exercise actual native input-method commits as well.
     for (0..30) |index| {
         const source = try std.fmt.allocPrint(a, "[Desktop Entry]\nType=Application\nName=Paged fixture {d:0>2}\nExec=true\n", .{index});
-        const info = (try apps.App.parse(init.gpa, init.io, source, "", null)).?;
+        const info = (try apps.App.parse(init.gpa, init.io, environ, source, "", null)).?;
         try launcher.add(info);
         info.unref();
     }
@@ -151,7 +155,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Verify desktop Exec quoting/field expansion for terminal applications.
     const data = "[Desktop Entry]\nType=Application\nName=Terminal Fixture\nIcon=utilities-terminal\nTerminal=true\nExec=/proc/self/exe \"two words\" %c %i %% %F %u\n";
-    const terminal = (try apps.App.parse(init.gpa, init.io, data, "terminal-fixture.desktop", null)).?;
+    const terminal = (try apps.App.parse(init.gpa, init.io, environ, data, "terminal-fixture.desktop", null)).?;
     defer terminal.unref();
     const argv = try terminal.launchArgs(a);
     const expected = [_][]const u8{ "ghostty", "-e", "/proc/self/exe", "two words", "Terminal Fixture", "--icon", "utilities-terminal", "%" };
@@ -171,13 +175,13 @@ pub fn main(init: std.process.Init) !void {
     assert(!launcher.visible_window);
     var state: ?apps.Launcher = null;
     defer if (state) |*instance| instance.deinit();
-    apps.activate(init.gpa, init.io, loop, &resources, &state);
+    apps.activate(init.gpa, init.io, environ, loop, &resources, &state);
     const window = state.?.host.?.surface.?;
     assert(state.?.visible_window);
     try state.?.setSearch("stale");
-    apps.activate(init.gpa, init.io, loop, &resources, &state);
+    apps.activate(init.gpa, init.io, environ, loop, &resources, &state);
     assert(!state.?.visible_window);
-    apps.activate(init.gpa, init.io, loop, &resources, &state);
+    apps.activate(init.gpa, init.io, environ, loop, &resources, &state);
     assert(state.?.host.?.surface.? == window and state.?.visible_window);
     eq(state.?.searchText(), "");
     state.?.hide();

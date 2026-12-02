@@ -1,5 +1,6 @@
 //! Quick-settings layout, hit testing, and pixels. Services live in the controller.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const decode = @import("desktop-decode.zig");
 const imaging = @import("desktop-image.zig");
 const raster = @import("desktop-raster.zig");
@@ -411,7 +412,10 @@ const rgb = raster.Color.rgb;
 const paintMask = text.paintMask;
 
 test "quick-settings layout keeps hit regions separate and omits unavailable devices" {
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit(std.testing.allocator);
@@ -454,9 +458,12 @@ test "quick-settings layout keeps hit regions separate and omits unavailable dev
 }
 
 test "integration: quick-settings pixels support Unicode, menu states, scaling and clipped buffers" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit(allocator);

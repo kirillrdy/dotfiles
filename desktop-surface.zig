@@ -1,6 +1,7 @@
 //! Native Wayland layer surfaces and application windows with SHM rendering.
 //! Each client has a private connection over the Zig wire runtime, driven by GLib.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop.zig");
 const client_helpers = @import("desktop-wayland-client.zig");
 const wl = @import("wayland-client");
@@ -36,6 +37,7 @@ pub const Callbacks = struct {
 pub const Client = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     connection: *wire.Connection,
     registry: wl.wl_registry,
@@ -62,18 +64,18 @@ pub const Client = struct {
     running: bool = false,
     failed: bool = false,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque) !*Client {
-        return createWithInput(a, io, loop, callbacks, data, false);
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque) !*Client {
+        return createWithInput(a, io, environ, loop, callbacks, data, false);
     }
-    pub fn createInteractive(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque) !*Client {
-        return createWithInput(a, io, loop, callbacks, data, true);
+    pub fn createInteractive(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque) !*Client {
+        return createWithInput(a, io, environ, loop, callbacks, data, true);
     }
-    fn createWithInput(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque, enabled: bool) !*Client {
+    fn createWithInput(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque, enabled: bool) !*Client {
         const self = try a.create(Client);
         errdefer a.destroy(self);
-        const connection = wire.Connection.connect(a, io) catch return error.WaylandConnection;
+        const connection = wire.Connection.connect(a, io, environ) catch return error.WaylandConnection;
         const display: wl.wl_display = .{ .proxy = connection.display() };
-        self.* = .{ .allocator = a, .io = io, .loop = loop, .connection = connection, .registry = display.get_registry(), .callbacks = callbacks, .data = data, .input_enabled = enabled };
+        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .connection = connection, .registry = display.get_registry(), .callbacks = callbacks, .data = data, .input_enabled = enabled };
         errdefer self.clear();
         self.registry.listen(Client, self, registryEvent);
         connection.roundtrip() catch return error.WaylandDispatch;
@@ -735,6 +737,9 @@ test "native buffer bounds reject empty images and oversized allocations" {
 }
 
 test "integration: passive clients do not bind input seats or accept interactive surfaces" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
@@ -743,7 +748,7 @@ test "integration: passive clients do not bind input seats or accept interactive
         fn output(_: ?*anyopaque, _: *Output) void {}
         fn paint(_: ?*anyopaque, _: Pixels) void {}
     };
-    const client = try Client.create(std.testing.allocator, std.testing.io, loop, .{ .added = &Noop.output, .removed = &Noop.output }, null);
+    const client = try Client.create(std.testing.allocator, std.testing.io, environ, loop, .{ .added = &Noop.output, .removed = &Noop.output }, null);
     defer client.destroy();
     try std.testing.expectEqual(@as(usize, 0), client.seats.items.len);
     try std.testing.expect(!client.hasInput());
@@ -754,6 +759,9 @@ test "integration: passive clients do not bind input seats or accept interactive
 }
 
 test "integration: frame callbacks coalesce redraws, finish animation and cancel on hide" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
@@ -779,7 +787,7 @@ test "integration: frame callbacks coalesce redraws, finish animation and cancel
         }
     };
     var state: State = .{};
-    const client = try Client.create(std.testing.allocator, std.testing.io, loop, .{ .added = &State.output, .removed = &State.output }, &state);
+    const client = try Client.create(std.testing.allocator, std.testing.io, environ, loop, .{ .added = &State.output, .removed = &State.output }, &state);
     defer client.destroy();
     const surface = try Surface.createPixels(client.outputs.items[0], .{ .namespace = "frame-pacing-test", .layer = 3, .width = 32, .height = 32 }, &State.paint, &state);
     surface.next_frame = &State.next;

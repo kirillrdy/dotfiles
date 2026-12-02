@@ -6,6 +6,7 @@
 //! callers keep ownership of theirs; descriptors received in events belong
 //! to the handler.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const fdio = @import("desktop-fd");
 const linux = std.os.linux;
@@ -215,35 +216,35 @@ pub const Connection = struct {
     debug: bool = false,
 
     /// Connects like libwayland: WAYLAND_SOCKET, then WAYLAND_DISPLAY in XDG_RUNTIME_DIR.
-    pub fn connect(allocator: std.mem.Allocator, io: std.Io) Error!*Connection {
-        if (env.get("WAYLAND_SOCKET")) |value| {
+    pub fn connect(allocator: std.mem.Allocator, io: std.Io, environ: *Environment) Error!*Connection {
+        if (environ.get("WAYLAND_SOCKET")) |value| {
             const fd = std.fmt.parseInt(Fd, value, 10) catch return error.ConnectionFailed;
-            env.unset("WAYLAND_SOCKET") catch return error.ConnectionFailed;
+            environ.unset("WAYLAND_SOCKET") catch return error.ConnectionFailed;
             if (linux.errno(linux.fcntl(fd, linux.F.SETFD, linux.FD_CLOEXEC)) != .SUCCESS) return error.ConnectionFailed;
-            return fromFd(allocator, io, fd);
+            return fromFd(allocator, io, environ, fd);
         }
-        const socket_name: []const u8 = env.get("WAYLAND_DISPLAY") orelse "wayland-0";
+        const socket_name: []const u8 = environ.get("WAYLAND_DISPLAY") orelse "wayland-0";
         var path_buf: [std.Io.net.UnixAddress.max_len]u8 = undefined;
         const socket_path = if (socket_name.len > 0 and socket_name[0] == '/')
             socket_name
         else blk: {
-            const runtime = env.get("XDG_RUNTIME_DIR") orelse return error.ConnectionFailed;
+            const runtime = environ.get("XDG_RUNTIME_DIR") orelse return error.ConnectionFailed;
             break :blk std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ runtime, socket_name }) catch return error.ConnectionFailed;
         };
         const address = std.Io.net.UnixAddress.init(socket_path) catch return error.ConnectionFailed;
         const stream = address.connect(io) catch return error.ConnectionFailed;
         const fd = stream.socket.handle;
         errdefer _ = linux.close(fd);
-        return fromFd(allocator, io, fd);
+        return fromFd(allocator, io, environ, fd);
     }
 
     /// Takes ownership of a connected socket.
-    pub fn fromFd(allocator: std.mem.Allocator, io: std.Io, fd: Fd) Error!*Connection {
+    pub fn fromFd(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, fd: Fd) Error!*Connection {
         // Reads block in std.Io; a launcher may have made the socket nonblocking.
         fdio.setNonblocking(fd, false) catch return error.ConnectionFailed;
         const self = try allocator.create(Connection);
         errdefer allocator.destroy(self);
-        const debug = if (env.get("WAYLAND_DEBUG")) |text| blk: {
+        const debug = if (environ.get("WAYLAND_DEBUG")) |text| blk: {
             break :blk std.mem.eql(u8, text, "1") or std.mem.indexOf(u8, text, "client") != null;
         } else false;
         self.* = .{ .allocator = allocator, .io = io, .fd = fd, .debug = debug };
@@ -668,9 +669,12 @@ fn readAll(fd: Fd, buffer: []u8) !usize {
 }
 
 test "requests encode ids, strings, arrays, fixed values and descriptors" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     const fds = try pair();
     defer _ = linux.close(fds[1]);
-    const connection = try Connection.fromFd(std.testing.allocator, std.testing.io, fds[0]);
+    const connection = try Connection.fromFd(std.testing.allocator, std.testing.io, environ, fds[0]);
     defer connection.deinit();
     const registry = connection.display().send(1, display_interface.requests[1], &test_registry, null, .{new_id});
     try std.testing.expectEqual(@as(u32, 2), registry.id);
@@ -697,9 +701,12 @@ test "requests encode ids, strings, arrays, fixed values and descriptors" {
 }
 
 test "events decode into typed payloads with descriptors and server objects" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     const fds = try pair();
     defer _ = linux.close(fds[1]);
-    const connection = try Connection.fromFd(std.testing.allocator, std.testing.io, fds[0]);
+    const connection = try Connection.fromFd(std.testing.allocator, std.testing.io, environ, fds[0]);
     defer connection.deinit();
     const registry: Registry = .{ .proxy = connection.display().send(1, display_interface.requests[1], &test_registry, null, .{new_id}) };
     const thing: Thing = .{ .proxy = registry.proxy.send(0, test_registry.requests[0], &test_thing, 2, .{ 1, "test_thing", 2, new_id }) };
@@ -776,9 +783,12 @@ test "events decode into typed payloads with descriptors and server objects" {
 }
 
 test "protocol errors from the server stop the connection" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     const fds = try pair();
     defer _ = linux.close(fds[1]);
-    const connection = try Connection.fromFd(std.testing.allocator, std.testing.io, fds[0]);
+    const connection = try Connection.fromFd(std.testing.allocator, std.testing.io, environ, fds[0]);
     defer connection.deinit();
     const message = [_]u32{ 1, 28 << 16 | 0, 1, 3, 8, std.mem.readInt(u32, "bad ", .little), std.mem.readInt(u32, "id!\x00", .little) };
     const bytes = std.mem.sliceAsBytes(&message);
@@ -790,8 +800,11 @@ test "protocol errors from the server stop the connection" {
 }
 
 test "a closed socket is reported" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     const fds = try pair();
-    const connection = try Connection.fromFd(std.testing.allocator, std.testing.io, fds[0]);
+    const connection = try Connection.fromFd(std.testing.allocator, std.testing.io, environ, fds[0]);
     defer connection.deinit();
     _ = linux.close(fds[1]);
     try std.testing.expectError(error.ConnectionClosed, connection.readAndDispatch());

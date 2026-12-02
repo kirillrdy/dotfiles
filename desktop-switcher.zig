@@ -1,5 +1,6 @@
 //! Native, input-transparent Wayland presentation for the application switcher.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const decode = @import("desktop-decode.zig");
 const mainloop = @import("desktop-loop.zig");
 const native = @import("desktop-surface.zig");
@@ -20,6 +21,7 @@ pub const Snapshot = struct { items: [64]Item = @splat(.{}), len: usize = 0, vis
 const Switcher = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     resources: *Resources,
     connection: ?*native.Client = null,
@@ -50,9 +52,9 @@ const Switcher = struct {
 };
 
 // GLib's idle queue is thread safe; presentation stays on the main thread.
-pub fn publish(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, snapshot: Snapshot) void {
+pub fn publish(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, snapshot: Snapshot) void {
     const pending = a.create(Update) catch return;
-    pending.* = .{ .allocator = a, .io = io, .loop = loop, .resources = resources, .snapshot = snapshot };
+    pending.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .resources = resources, .snapshot = snapshot };
     _ = loop.idle(pending, update);
 }
 /// Frees the switcher that `loop` keeps, if the compositor ever published one.
@@ -106,12 +108,12 @@ fn outputChanged(context: ?*anyopaque, output: *native.Output) void {
     const self: *Switcher = @ptrCast(@alignCast(context));
     if (self.monitor == output and self.latest.visible) present(self, &self.latest) catch |err| std.log.warn("switcher layout: {s}", .{@errorName(err)});
 }
-const Update = struct { allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, snapshot: Snapshot };
+const Update = struct { allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, snapshot: Snapshot };
 fn update(pending: *Update) bool {
     defer pending.allocator.destroy(pending);
     const self = pending.loop.getShared(Switcher, Switcher.key) orelse created: {
         const created = pending.allocator.create(Switcher) catch return false;
-        created.* = .{ .allocator = pending.allocator, .io = pending.io, .loop = pending.loop, .resources = pending.resources };
+        created.* = .{ .allocator = pending.allocator, .io = pending.io, .environ = pending.environ, .loop = pending.loop, .resources = pending.resources };
         pending.loop.setShared(Switcher.key, created) catch {
             pending.allocator.destroy(created);
             return false;
@@ -131,7 +133,7 @@ fn present(self: *Switcher, snapshot: *const Snapshot) !void {
         return;
     }
     if (self.connection == null) {
-        const value = try native.Client.create(a, self.io, self.loop, .{ .added = &outputAdded, .removed = &outputRemoved, .changed = &outputChanged }, self);
+        const value = try native.Client.create(a, self.io, self.environ, self.loop, .{ .added = &outputAdded, .removed = &outputRemoved, .changed = &outputChanged }, self);
         errdefer value.destroy();
         try value.start();
         self.connection = value;
@@ -192,7 +194,7 @@ fn loadAssets(self: *Switcher, a: std.mem.Allocator, snapshot: *const Snapshot, 
     for (snapshot.items[0..snapshot.len], 0..) |*item, i| {
         const id = std.fmt.allocPrintSentinel(a, "{s}.desktop", .{std.mem.sliceTo(&item.app_id, 0)}, 0) catch @panic("switcher desktop id");
         defer a.free(id);
-        const info = @import("desktop-appinfo.zig").lookup(a, self.resources, id);
+        const info = @import("desktop-appinfo.zig").lookup(self.environ, a, self.resources, id);
         defer if (info) |value| value.unref();
         const name: [*:0]const u8 = if (info) |value| value.display_name.ptr else &item.title;
         self.labels[i] = a.dupeSentinel(u8, std.mem.span(name), 0) catch @panic("switcher label");
@@ -319,7 +321,7 @@ fn showPreviews(self: *Switcher) !void {
     if (self.preview_window == null) self.preview_window = try native.Surface.createPixels(output, .{ .namespace = "desktop-switcher-windows", .layer = 3, .anchors = native.top | native.left, .width = @intCast(panel_width), .height = @intCast(panel_height) }, &drawPreviews, self);
     self.preview_window.?.setLayout(@intCast(panel_width), @intCast(panel_height), @max(0, @min(panel_y, screen_height - panel_height)), @max(0, @min(x, screen_width - panel_width)));
     try self.preview_window.?.show();
-    if (self.client == null) self.client = capture.Client.create(a, self.io, self.loop, self.resources, self, &captureChanged) catch null;
+    if (self.client == null) self.client = capture.Client.create(a, self.io, self.environ, self.loop, self.resources, self, &captureChanged) catch null;
     if (self.client) |value| {
         value.refresh();
         value.visible(true);
@@ -411,14 +413,17 @@ test "application grouping counts windows without merging missing app IDs" {
 }
 
 test "integration: native switcher preserves its role and icons across selection changes" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const probe = @import("tests/desktop-surface-capture.zig");
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
-    var switcher: Switcher = .{ .allocator = std.testing.allocator, .io = std.testing.io, .loop = loop, .resources = &resources };
+    var switcher: Switcher = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .resources = &resources };
     defer release(&switcher);
     var snapshot: Snapshot = .{ .len = 3, .visible = true };
     @memcpy(snapshot.items[0].title[0..5], "First");
@@ -450,7 +455,7 @@ test "integration: native switcher preserves its role and icons across selection
     try std.testing.expectEqual(original_mask, switcher.label_masks[0].?.pixels.ptr);
     try std.testing.expect(!switcher.displayed.items[0].selected and switcher.displayed.items[1].selected);
     // Confirm the native layer is visible on the composed desktop.
-    const frame = try probe.capture();
+    const frame = try probe.capture(environ);
     defer frame.deinit();
     const x = (frame.width - switcher.window.?.width) / 2;
     const y = (frame.height - switcher.window.?.height) / 2;
@@ -509,6 +514,9 @@ test "Zig switcher panels retain transparent corners and group indicators" {
 }
 
 test "window preview rendering fits the captured image without stretching" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
@@ -517,10 +525,10 @@ test "window preview rendering fits the captured image without stretching" {
     defer image.deinit(std.testing.allocator);
     var source: capture.Window = .{ .client = undefined, .handle = undefined, .id = @constCast("test-window"), .image = image };
     var sources = [_]*capture.Window{&source};
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
-    var switcher: Switcher = .{ .allocator = std.testing.allocator, .io = std.testing.io, .loop = loop, .resources = &resources };
-    var fake: capture.Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .loop = loop, .resources = &resources, .connection = undefined, .registry = undefined, .context = &switcher, .changed = &captureChanged };
+    var switcher: Switcher = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .resources = &resources };
+    var fake: capture.Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .resources = &resources, .connection = undefined, .registry = undefined, .context = &switcher, .changed = &captureChanged };
     fake.windows.items = &sources;
     fake.windows.capacity = 1;
     switcher.client = &fake;

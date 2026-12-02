@@ -1,5 +1,6 @@
 //! Panel data and actions, with shared native popup controllers.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const panel_data = @import("desktop-panel-data.zig");
 const power_backend = @import("desktop-power.zig");
 const raster = @import("desktop-raster.zig");
@@ -26,6 +27,7 @@ pub const Options = struct {
 pub const Module = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     /// Set by the panel when the session can refresh usage readings.
     refresh: ?Refresh = null,
@@ -68,6 +70,7 @@ pub const UsagePopup = struct {
         self.popup = .{
             .allocator = module.allocator,
             .io = module.io,
+            .environ = module.environ,
             .loop = module.loop,
             .context = self,
             .namespace = "desktop-usage",
@@ -248,7 +251,7 @@ fn select_power(m: *Module, id: [*c]const u8) void {
         "set",
         std.mem.span(id),
     };
-    m.power_process = Process.spawn(m.allocator, m.io, m.loop, &argv, .{ .capture_stderr = true, .silence_stdout = true }, &power_set_ready, m) catch {
+    m.power_process = Process.spawn(m.allocator, m.io, m.environ, m.loop, &argv, .{ .capture_stderr = true, .silence_stdout = true }, &power_set_ready, m) catch {
         set_power_message(m, "Could not start the power profile helper");
         return;
     };
@@ -269,7 +272,7 @@ pub fn update_clock(m: *Module) bool {
     return true;
 }
 pub fn make_calendar(m: *Module) callconv(.c) void {
-    m.date_controls = date_menu.Controls.create(m.allocator, m.io, m.loop, m.resources, .{
+    m.date_controls = date_menu.Controls.create(m.allocator, m.io, m.environ, m.loop, m.resources, .{
         .context = m,
         .clear = &history_clear,
         .dismiss = &history_dismiss,
@@ -414,6 +417,9 @@ pub fn update(m: *Module, value: panel_data.Update) void {
 }
 
 test "monitor polling updates tooltips without repainting unchanged graph samples" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
@@ -424,9 +430,9 @@ test "monitor polling updates tooltips without repainting unchanged graph sample
         }
     };
     var redraws: usize = 0;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
-    var module: Module = .{ .allocator = std.testing.allocator, .io = std.testing.io, .loop = loop, .resources = &resources, .monitors = 1, .usage = .{ .resources = &resources, .renderer = .{ .resources = &resources } }, .view = .{ .resources = &resources, .renderer = .{ .resources = &resources }, .monitors = true }, .on_redraw = &Counter.redraw, .redraw_context = &redraws };
+    var module: Module = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .resources = &resources, .monitors = 1, .usage = .{ .resources = &resources, .renderer = .{ .resources = &resources } }, .view = .{ .resources = &resources, .renderer = .{ .resources = &resources }, .monitors = true }, .on_redraw = &Counter.redraw, .redraw_context = &redraws };
     defer module.view.deinit(std.testing.allocator);
     defer if (module.tooltip) |text| std.testing.allocator.free(text);
     var graph: panel_data.Graph = .{ .values = &.{10}, .sequence = 1, .maximum = 100, .tooltip = "first" };
@@ -450,7 +456,7 @@ fn device_changed(data: ?*anyopaque, _: *const dbus.Message) void {
 }
 /// Joins the shared session bus; without one the module works, minus live history and device updates.
 fn connect_session(m: *Module) void {
-    const bus = dbus_loop.acquire(m.allocator, m.io, m.loop, .session) catch |err| {
+    const bus = dbus_loop.acquire(m.allocator, m.io, m.environ, m.loop, .session) catch |err| {
         std.log.warn("panel: session bus unavailable: {s}", .{@errorName(err)});
         return;
     };
@@ -475,7 +481,7 @@ fn initCommon(m: *Module, options: Options, devices: ?*@import("desktop-devices.
         m.usage.checked.set(m.allocator, "Loading…");
         make_usage_menu(m);
     } else if (m.status != 0) {
-        m.quick = quick.Controls.createWithDevices(m.allocator, m.io, m.loop, m.resources, if (options.network_settings_command) |command| command.ptr else options.sound_settings_command.ptr, options.sound_settings_command.ptr, devices);
+        m.quick = quick.Controls.createWithDevices(m.allocator, m.io, m.environ, m.loop, m.resources, if (options.network_settings_command) |command| command.ptr else options.sound_settings_command.ptr, options.sound_settings_command.ptr, devices);
         const controls = m.quick.?;
         controls.profile_context = m;
         controls.profile_selected = &native_profile_selected;
@@ -491,11 +497,12 @@ fn initCommon(m: *Module, options: Options, devices: ?*@import("desktop-devices.
     resize(m);
     m.source = options.source.ptr;
 }
-pub fn init(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, options: Options, devices: ?*@import("desktop-devices.zig").Service, on_redraw: ?*const fn (?*anyopaque) void, redraw_context: ?*anyopaque) *Module {
+pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, options: Options, devices: ?*@import("desktop-devices.zig").Service, on_redraw: ?*const fn (?*anyopaque) void, redraw_context: ?*anyopaque) *Module {
     const m = allocator.create(Module) catch @panic("out of memory");
     m.* = .{
         .allocator = allocator,
         .io = io,
+        .environ = environ,
         .loop = loop,
         .resources = resources,
         .monitors = @intFromBool(std.mem.eql(u8, options.kind, "monitors")),
@@ -510,14 +517,17 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, 
 }
 
 test "usage indicators are visible before either collector returns" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
-    const codex = init(std.testing.allocator, std.testing.io, loop, &resources, .{ .name = "gnome-codex", .source = "codex" }, null, null, null);
+    const codex = init(std.testing.allocator, std.testing.io, environ, loop, &resources, .{ .name = "gnome-codex", .source = "codex" }, null, null, null);
     defer deinit(codex);
-    const claude = init(std.testing.allocator, std.testing.io, loop, &resources, .{ .name = "gnome-claude", .source = "claude" }, null, null, null);
+    const claude = init(std.testing.allocator, std.testing.io, environ, loop, &resources, .{ .name = "gnome-claude", .source = "claude" }, null, null, null);
     defer deinit(claude);
 
     update(claude, .{ .items = &.{.{ .text = "72%" }} });

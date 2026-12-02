@@ -1,15 +1,16 @@
 //! Askpass protocol tests. Uses only synthetic credentials on an isolated display.
 const std = @import("std");
+const Environment = @import("desktop").env.Environment;
 const linux = std.os.linux;
 const askpass = @import("desktop").askpass;
 const keyboard = @import("desktop").keyboard;
 const mainloop = @import("desktop").mainloop;
 const assert = std.debug.assert;
 const pump = @import("fixture-util.zig").pump;
-fn checkEditing(init: std.process.Init, loop: *mainloop.MainLoop) !void {
-    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io);
+fn checkEditing(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLoop) !void {
+    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
     defer resources.deinit();
-    const dialog = try askpass.Dialog.create(init.gpa, init.io, loop, &resources, .password, "Synthetic clipboard and editing checks");
+    const dialog = try askpass.Dialog.create(init.gpa, init.io, environ, loop, &resources, .password, "Synthetic clipboard and editing checks");
     const entry = dialog.entry.?;
     entry.focus(true);
     const clipboard = entry.clipboard().?;
@@ -75,11 +76,11 @@ const Response = struct {
         return false;
     }
 };
-fn check(init: std.process.Init, loop: *mainloop.MainLoop, root: []const u8, mode: askpass.Mode, accepted: bool, expected: []const u8, status: u8, trigger: Trigger) !void {
+fn check(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLoop, root: []const u8, mode: askpass.Mode, accepted: bool, expected: []const u8, status: u8, trigger: Trigger) !void {
     const prompt = "Enter passphrase for <test-key> at 100%: 東京";
-    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io);
+    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
     defer resources.deinit();
-    const dialog = try askpass.Dialog.create(init.gpa, init.io, loop, &resources, mode, prompt);
+    const dialog = try askpass.Dialog.create(init.gpa, init.io, environ, loop, &resources, mode, prompt);
     defer dialog.destroy();
     try std.testing.expectEqualStrings(prompt, dialog.prompt);
     if (dialog.entry) |entry| {
@@ -104,6 +105,9 @@ fn check(init: std.process.Init, loop: *mainloop.MainLoop, root: []const u8, mod
     }
 }
 pub fn main(init: std.process.Init) !void {
+    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
+    defer process_environment.deinit();
+    const environ = &process_environment;
     var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
     defer fixture_loop.deinit();
     const loop = &fixture_loop;
@@ -112,26 +116,26 @@ pub fn main(init: std.process.Init) !void {
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
     const args = try init.minimal.args.toSlice(arena.allocator());
-    try checkEditing(init, loop);
-    const root = try @import("desktop").paths.createTemporaryDirectory(arena.allocator(), init.io, "desktop-askpass-");
+    try checkEditing(init, environ, loop);
+    const root = try @import("desktop").paths.createTemporaryDirectory(arena.allocator(), init.io, environ, "desktop-askpass-");
     defer std.Io.Dir.cwd().deleteTree(init.io, root) catch {};
     try std.testing.expectEqual(askpass.Mode.confirm, askpass.Mode.fromHint("confirm"));
     try std.testing.expectEqual(askpass.Mode.information, askpass.Mode.fromHint("none"));
     try std.testing.expectEqual(askpass.Mode.password, askpass.Mode.fromHint(null));
     try std.testing.expectEqual(askpass.Mode.password, askpass.Mode.fromHint("unknown"));
-    try check(init, loop, root, .password, true, "test-secret:$()\\ 東京\n", 0, .response);
-    try check(init, loop, root, .password, false, "", 1, .response);
-    try check(init, loop, root, .confirm, true, "yes\n", 0, .response);
-    try check(init, loop, root, .confirm, false, "", 1, .response);
-    try check(init, loop, root, .information, true, "", 0, .enter);
-    try check(init, loop, root, .password, false, "", 1, .term);
-    try check(init, loop, root, .password, false, "", 1, .interrupt);
-    try check(init, loop, root, .password, true, "test-secret:$()\\ 東京\n", 0, .enter);
-    try check(init, loop, root, .password, true, "test-secret:$()\\ 東京\n", 0, .accept_click);
-    try check(init, loop, root, .password, false, "", 1, .cancel_click);
-    try check(init, loop, root, .password, false, "", 1, .escape);
-    try check(init, loop, root, .confirm, false, "", 1, .enter);
-    try check(init, loop, root, .confirm, true, "yes\n", 0, .allow_key);
+    try check(init, environ, loop, root, .password, true, "test-secret:$()\\ 東京\n", 0, .response);
+    try check(init, environ, loop, root, .password, false, "", 1, .response);
+    try check(init, environ, loop, root, .confirm, true, "yes\n", 0, .response);
+    try check(init, environ, loop, root, .confirm, false, "", 1, .response);
+    try check(init, environ, loop, root, .information, true, "", 0, .enter);
+    try check(init, environ, loop, root, .password, false, "", 1, .term);
+    try check(init, environ, loop, root, .password, false, "", 1, .interrupt);
+    try check(init, environ, loop, root, .password, true, "test-secret:$()\\ 東京\n", 0, .enter);
+    try check(init, environ, loop, root, .password, true, "test-secret:$()\\ 東京\n", 0, .accept_click);
+    try check(init, environ, loop, root, .password, false, "", 1, .cancel_click);
+    try check(init, environ, loop, root, .password, false, "", 1, .escape);
+    try check(init, environ, loop, root, .confirm, false, "", 1, .enter);
+    try check(init, environ, loop, root, .confirm, true, "yes\n", 0, .allow_key);
     if (args.len > 1) {
         var env = try init.minimal.environ.createMap(arena.allocator());
         try env.put("GDK_BACKEND", "wayland");

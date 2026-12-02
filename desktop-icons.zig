@@ -1,5 +1,6 @@
 //! Icon theme lookup in Zig. Images decode through desktop-decode.zig.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const decode = @import("desktop-decode.zig");
 const files = @import("desktop-paths.zig");
@@ -238,15 +239,15 @@ fn read(a: std.mem.Allocator, io: std.Io, path: []const u8) ?[]u8 {
 }
 
 /// The Adwaita theme in the user's and the system's icon directories.
-pub fn userTheme(a: std.mem.Allocator, io: std.Io, dirs: *const files.Dirs) !Resolver {
+pub fn userTheme(a: std.mem.Allocator, io: std.Io, environ: *Environment, dirs: *const files.Dirs) !Resolver {
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const alloc = arena.allocator();
     var roots: std.ArrayList([]const u8) = .empty;
-    for ([_][:0]const u8{ "DESKTOP_PANEL_ICON_PATH", "DESKTOP_APPS_ICON_PATH" }) |name| if (env.get(name)) |path| try roots.append(alloc, path);
+    for ([_][:0]const u8{ "DESKTOP_PANEL_ICON_PATH", "DESKTOP_APPS_ICON_PATH" }) |name| if (environ.get(name)) |path| try roots.append(alloc, path);
     try roots.append(alloc, try std.fmt.allocPrint(alloc, "{s}/.icons", .{dirs.home}));
     try roots.append(alloc, try std.fmt.allocPrint(alloc, "{s}/icons", .{dirs.data}));
-    const system = env.get("XDG_DATA_DIRS") orelse "/usr/local/share:/usr/share";
+    const system = environ.get("XDG_DATA_DIRS") orelse "/usr/local/share:/usr/share";
     var paths = std.mem.splitScalar(u8, system, ':');
     while (paths.next()) |path| if (std.fs.path.isAbsolute(path)) {
         try roots.append(alloc, try std.fmt.allocPrint(alloc, "{s}/icons", .{path}));
@@ -455,6 +456,9 @@ test "symbolic SVG icons use the GTK palette, opacity and scale" {
 }
 
 test "symbolic PNG palettes and icon files decode to premultiplied images" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var fixture = try Fixture.init();
     defer fixture.deinit();
     const palette = [_]u32{ 0xff000000, 0xffff0000, 0xff00ff00, 0x80000080 };
@@ -463,7 +467,7 @@ test "symbolic PNG palettes and icon files decode to premultiplied images" {
     try fixture.put("palette-symbolic.symbolic.png", data);
     const path = try std.fmt.allocPrintSentinel(std.testing.allocator, "{s}/palette-symbolic.symbolic.png", .{fixture.root}, 0);
     defer std.testing.allocator.free(path);
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     const tinted = load(&resources, std.testing.allocator, path, 4, 1, .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.5 }) orelse return error.IconDecode;
     defer decode.free(std.testing.allocator, tinted);
@@ -475,8 +479,11 @@ test "symbolic PNG palettes and icon files decode to premultiplied images" {
 }
 
 test "native icon lookup renders installed Adwaita symbols at both output scales" {
-    try @import("desktop-runtime.zig").setup(std.testing.allocator);
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
+    try @import("desktop-runtime.zig").setup(environ, std.testing.allocator);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     for ([_][:0]const u8{ "view-app-grid-symbolic", "view-refresh-symbolic", "audio-volume-high-symbolic", "battery-level-50-symbolic" }) |name| {
         for ([_]u32{ 1, 2 }) |scale| {

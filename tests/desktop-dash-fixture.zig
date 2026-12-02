@@ -1,11 +1,15 @@
 //! Actual native dash rendering, icon caching, interaction states and HiDPI.
 const std = @import("std");
+const Environment = @import("desktop").env.Environment;
 const desktop = @import("desktop");
 const native = desktop.dash_view;
 
 pub fn main(init: std.process.Init) !void {
+    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
+    defer process_environment.deinit();
+    const environ = &process_environment;
     const screenshots = init.minimal.environ.getPosix("DESKTOP_DASH_SCREENSHOTS");
-    var resources: desktop.Resources = .init(init.gpa, std.heap.page_allocator, init.io);
+    var resources: desktop.Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
     defer resources.deinit();
     var view: native.View = .{ .allocator = init.gpa, .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit();
@@ -16,7 +20,7 @@ pub fn main(init: std.process.Init) !void {
     }, 0..) |fixture, i| {
         const source = try std.fmt.allocPrint(init.gpa, "[Desktop Entry]\nType=Application\nName={s}\nExec=true\nIcon={s}\n", .{ fixture.title, fixture.icon });
         defer init.gpa.free(source);
-        const app = (try @import("desktop").appinfo.App.parse(init.gpa, init.io, source, "", null)).?;
+        const app = (try @import("desktop").appinfo.App.parse(init.gpa, init.io, environ, source, "", null)).?;
         defer app.unref();
         try view.add(fixture.title, app, if (i == 0) "terminal-id" else null, null);
     }

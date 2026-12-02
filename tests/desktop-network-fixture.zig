@@ -1,5 +1,6 @@
 //! Isolated D-Bus integration driver; never run against the host system bus.
 const std = @import("std");
+const Environment = @import("desktop").env.Environment;
 const mainloop = @import("desktop").mainloop;
 const network = @import("desktop").network;
 const settings = @import("desktop").settings;
@@ -30,14 +31,17 @@ fn settle(io: std.Io, loop: *mainloop.MainLoop) void {
     fixture_util.pumpFor(io, loop, 100_000);
 }
 pub fn main(init: std.process.Init) !void {
+    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
+    defer process_environment.deinit();
+    const environ = &process_environment;
     var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
     defer fixture_loop.deinit();
     const loop = &fixture_loop;
     const args = try init.minimal.args.toSlice(init.gpa);
     defer init.gpa.free(args);
-    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io);
+    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
     defer resources.deinit();
-    const client = try network.Client.create(init.gpa, init.io, loop, &changed, null);
+    const client = try network.Client.create(init.gpa, init.io, environ, loop, &changed, null);
     defer {
         client.destroy();
         settle(init.io, loop);
@@ -61,7 +65,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     if (std.mem.eql(u8, args[1], "ui-parity")) {
-        const window = settings.Settings.create(init.gpa, init.io, loop, &resources, .network);
+        const window = settings.Settings.create(init.gpa, init.io, environ, loop, &resources, .network);
         settle(init.io, loop);
         try std.testing.expect(window.rows.items.len > 0);
         for (window.ui.items.items) |item| try std.testing.expect(item.kind != .choice);
@@ -110,7 +114,7 @@ pub fn main(init: std.process.Init) !void {
         window.ui.activate(window.view.refresh);
         try std.testing.expect(window.network_operations > 0);
         while (window.network_operations != 0) pump(init.io, loop);
-        const properties = editor.Editor.create(window.window, init.io, loop, state.profiles.items[0]);
+        const properties = editor.Editor.create(window.window, init.io, environ, loop, state.profiles.items[0]);
         settle(init.io, loop);
         properties.ui.activate(properties.view.tabs[2]);
         try std.testing.expect(properties.view.page == .ipv4);
@@ -139,7 +143,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     if (std.mem.startsWith(u8, args[1], "preview")) {
-        const window = settings.Settings.create(init.gpa, init.io, loop, &resources, .network);
+        const window = settings.Settings.create(init.gpa, init.io, environ, loop, &resources, .network);
         if (std.mem.eql(u8, args[1], "preview-network")) window.showPage(.network);
         if (std.mem.eql(u8, args[1], "preview-search")) {
             window.ui.activate(window.view.search);
@@ -147,7 +151,7 @@ pub fn main(init: std.process.Init) !void {
             window.ui.changed(window.ui.context, window.view.query);
         }
         if (std.mem.startsWith(u8, args[1], "preview-editor")) {
-            const properties = editor.Editor.create(window.window, init.io, loop, state.profiles.items[0]);
+            const properties = editor.Editor.create(window.window, init.io, environ, loop, state.profiles.items[0]);
             if (std.mem.endsWith(u8, args[1], "ipv4")) properties.view.page = .ipv4;
             if (std.mem.endsWith(u8, args[1], "security")) properties.view.page = .security;
             properties.ui.relayout();
@@ -161,10 +165,10 @@ pub fn main(init: std.process.Init) !void {
         const Noop = struct {
             fn paint(_: ?*anyopaque, _: @import("desktop").window.wire.Pixels) void {}
         };
-        const parent = try @import("desktop").window.Window.create(init.gpa, init.io, loop, &resources, "Fixture parent", "fixture-parent", 620, 700, &Noop.paint, null);
+        const parent = try @import("desktop").window.Window.create(init.gpa, init.io, environ, loop, &resources, "Fixture parent", "fixture-parent", 620, 700, &Noop.paint, null);
         defer parent.destroy();
         const is_new = std.mem.eql(u8, args[1], "new");
-        const ui = editor.Editor.create(parent, init.io, loop, if (is_new) null else state.profiles.items[0]);
+        const ui = editor.Editor.create(parent, init.io, environ, loop, if (is_new) null else state.profiles.items[0]);
         if (std.mem.eql(u8, args[1], "edit-cancel")) {
             try ui.setValue("802-11-wireless-security", "psk", "cancel-secret");
             ui.save();
@@ -206,8 +210,8 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     if (std.mem.eql(u8, args[1], "ui")) {
-        const controls = quick.Controls.create(init.gpa, init.io, loop, &resources, "true", "true");
-        const ui = settings.Settings.create(init.gpa, init.io, loop, &resources, .network);
+        const controls = quick.Controls.create(init.gpa, init.io, environ, loop, &resources, "true", "true");
+        const ui = settings.Settings.create(init.gpa, init.io, environ, loop, &resources, .network);
         try std.testing.expect(ui.network_client.?.service == client.service);
         try std.testing.expect(controls.devices.network_client.?.service == client.service);
         settle(init.io, loop);

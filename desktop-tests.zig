@@ -1,4 +1,5 @@
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const panel = @import("desktop-panel-data.zig");
 const codex = @import("desktop-codex.zig");
 const claude = @import("desktop-claude.zig");
@@ -154,10 +155,13 @@ test "only the C library bindings call into libc" {
 }
 
 test "integration: disk panel queries the root filesystem without commands" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     if (!@import("options").integration_tests) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const result = try panel.sample(arena.allocator(), std.testing.io, utc, "disk", false);
+    const result = try panel.sample(arena.allocator(), std.testing.io, environ, utc, "disk", false);
     const entry = result.items.?[0];
     const label = entry.text;
     try expect(!std.mem.eql(u8, label, "—/—"));
@@ -166,9 +170,6 @@ test "integration: disk panel queries the root filesystem without commands" {
 }
 
 test {
-    // Initialize SVG loaders before any test creates an icon theme or decoder.
-    // Nix builds do not inherit the graphical session's loader environment.
-    try @import("desktop-runtime.zig").setup(std.testing.allocator);
     _ = @import("desktop-zig.zig");
     _ = @import("tests/desktop-libc-abi.zig");
     _ = @import("desktop-fonts.zig");

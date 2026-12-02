@@ -1,16 +1,17 @@
 //! Run commands from a compositor-like worker while the main loop observes exits.
 const std = @import("std");
+const Environment = @import("desktop").env.Environment;
 const linux = std.os.linux;
 const desktop = @import("desktop");
 const commands = desktop.commands;
 const mainloop = desktop.mainloop;
 
-fn work(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, binary: [:0]const u8) void {
-    commands.launch(allocator, io, loop, "Successful command", &.{ binary, "success" });
-    commands.launch(allocator, io, loop, "Nonzero command", &.{ binary, "failure" });
-    commands.launch(allocator, io, loop, "Signaled command", &.{ binary, "signal" });
-    commands.commandLine(allocator, io, loop, "Missing command", "/nonexistent/desktop-command-fixture");
-    commands.commandLine(allocator, io, loop, "Invalid command", "'");
+fn work(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, binary: [:0]const u8) void {
+    commands.launch(allocator, io, environ, loop, "Successful command", &.{ binary, "success" });
+    commands.launch(allocator, io, environ, loop, "Nonzero command", &.{ binary, "failure" });
+    commands.launch(allocator, io, environ, loop, "Signaled command", &.{ binary, "signal" });
+    commands.commandLine(allocator, io, environ, loop, "Missing command", "/nonexistent/desktop-command-fixture");
+    commands.commandLine(allocator, io, environ, loop, "Invalid command", "'");
 }
 
 fn stop(done: *bool) bool {
@@ -19,6 +20,9 @@ fn stop(done: *bool) bool {
 }
 
 pub fn main(init: std.process.Init) !void {
+    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
+    defer process_environment.deinit();
+    const environ = &process_environment;
     var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
     defer fixture_loop.deinit();
     const loop = &fixture_loop;
@@ -33,7 +37,7 @@ pub fn main(init: std.process.Init) !void {
         }
         return;
     }
-    const thread = try std.Thread.spawn(.{}, work, .{ init.gpa, init.io, loop, args[0] });
+    const thread = try std.Thread.spawn(.{}, work, .{ init.gpa, init.io, environ, loop, args[0] });
     thread.join();
     var done = false;
     _ = loop.timeout(1500, &done, stop);

@@ -1,5 +1,6 @@
 //! Calendar geometry and native notification history, sharing banner rendering.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const DateTime = @import("desktop-datetime.zig").DateTime;
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
@@ -515,7 +516,10 @@ fn jsonString(a: std.mem.Allocator, value: ?std.json.Value) ![:0]const u8 {
 }
 
 test "native calendar navigates leap days and years with keyboard focus at both scales" {
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var view = try View.init(std.testing.allocator, std.testing.io, &resources);
     defer view.deinit();
@@ -557,13 +561,16 @@ test "native calendar navigates leap days and years with keyboard focus at both 
     }
 }
 test "integration: native history preserves expansion and focus across snapshots and clips scrolling" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const test_history =
         \\[{"id":1,"created":1,"app":"First","title":"Older","body":"One"},
         \\ {"id":2,"created":2,"app":"Second","title":"Middle","body":"Two"},
         \\ {"id":3,"created":3,"app":"Messages 東京","title":"مرحبا <&>","body":"<b>Long body</b> &amp; 東京 long long long long long long long long long long long long long long long long long long long long long long long long long long", "actions":[{"key":"default","label":"Open"},{"key":"reply","label":"Reply"},{"key":"archive","label":"Archive"}]}]
     ;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var view = try View.init(std.testing.allocator, std.testing.io, &resources);
     defer view.deinit();
@@ -617,7 +624,10 @@ test "integration: native history preserves expansion and focus across snapshots
     try std.testing.expectEqual(@as(usize, 1), view.count());
 }
 test "cached calendar chrome and cards paint the same pixels as a full repaint while scrolling, hovering and expanding" {
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var view = try View.init(std.testing.allocator, std.testing.io, &resources);
     defer view.deinit();

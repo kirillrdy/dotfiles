@@ -1,12 +1,13 @@
 //! Run only through desktop-session-fixture.nix and its private system bus.
 const std = @import("std");
+const Environment = @import("desktop").env.Environment;
 const mainloop = @import("desktop").mainloop;
 const session = @import("desktop").session_actions;
 const quick = @import("desktop").quick;
 
 const pump = @import("fixture-util.zig").pump;
-fn env(key: []const u8) []const u8 {
-    return @import("desktop").env.get(key) orelse "";
+fn env(environ: *Environment, key: []const u8) []const u8 {
+    return environ.get(key) orelse "";
 }
 const Completion = struct {
     count: usize = 0,
@@ -84,18 +85,21 @@ fn checkPowerDialog(controls: *quick.Controls) !void {
 }
 
 test "session: private logind actions and quick-settings lifecycle" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
     defer @import("desktop").window.deinit(loop);
-    try std.testing.expectEqualStrings("1", env("DESKTOP_SESSION_TEST_RUN"));
-    try std.testing.expect(env("DBUS_SYSTEM_BUS_ADDRESS").len != 0);
-    const scenario = env("SESSION_CASE");
+    try std.testing.expectEqualStrings("1", env(environ, "DESKTOP_SESSION_TEST_RUN"));
+    try std.testing.expect(env(environ, "DBUS_SYSTEM_BUS_ADDRESS").len != 0);
+    const scenario = env(environ, "SESSION_CASE");
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 8_000_000;
     if (std.mem.startsWith(u8, scenario, "ui-")) {
-        var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+        var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
         defer resources.deinit();
-        const controls = quick.Controls.create(std.testing.allocator, std.testing.io, loop, &resources, "true", "true");
+        const controls = quick.Controls.create(std.testing.allocator, std.testing.io, environ, loop, &resources, "true", "true");
         var live = true;
         controls.cancel.onFinalize(&live, finalized);
         const network = @import("desktop").network;
@@ -140,16 +144,16 @@ test "session: private logind actions and quick-settings lifecycle" {
         try std.testing.expect(!live and network.live_services == 0);
         return;
     }
-    const action = std.meta.stringToEnum(session.Action, env("SESSION_ACTION")) orelse return error.UnknownAction;
+    const action = std.meta.stringToEnum(session.Action, env(environ, "SESSION_ACTION")) orelse return error.UnknownAction;
     const cancel = mainloop.Cancellable.create(loop);
     defer cancel.unref();
     var completion: Completion = .{};
-    session.perform(std.testing.allocator, action, cancel, &Completion.done, &completion);
+    session.perform(environ, std.testing.allocator, action, cancel, &Completion.done, &completion);
     if (std.mem.eql(u8, scenario, "cancel-immediate")) cancel.cancel();
     if (std.mem.startsWith(u8, scenario, "cancel-delayed")) _ = loop.timeout(100, cancel, cancelLater);
     while (completion.count == 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(std.testing.io, loop);
     try std.testing.expectEqual(@as(usize, 1), completion.count);
-    const expected = env("SESSION_EXPECT");
+    const expected = env(environ, "SESSION_EXPECT");
     if (std.mem.eql(u8, expected, "success")) {
         try std.testing.expect(completion.success);
     } else if (std.mem.eql(u8, expected, "cancelled")) {

@@ -36,8 +36,6 @@ const entries = [_]Entry{
 };
 
 pub fn main(init: std.process.Init) !void {
-    @import("desktop").env.init(init.gpa, init.minimal.environ);
-    defer @import("desktop").env.deinit();
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len == 2 and std.mem.eql(u8, args[1], "--list")) {
         for (entries) |entry| @import("fixture-util.zig").printOut(init.io, "{s}\n", .{entry.name});

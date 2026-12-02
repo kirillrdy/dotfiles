@@ -1,5 +1,6 @@
 //! Independent ext-session-lock client. Only successful PAM authentication sends unlock.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop.zig");
 const linux = std.os.linux;
 const wl = @import("wayland-client");
@@ -16,17 +17,17 @@ const raster = @import("desktop-raster.zig");
 
 /// Calls the session's secrets service and waits; used outside the GLib loop,
 /// including from the authentication thread, so it uses a private connection.
-fn secretsCall(a: std.mem.Allocator, io: std.Io, member: []const u8, args: anytype, timeout_ms: u32) void {
-    const connection = dbus.Connection.open(a, io, .session) catch return;
+fn secretsCall(a: std.mem.Allocator, io: std.Io, environ: *Environment, member: []const u8, args: anytype, timeout_ms: u32) void {
+    const connection = dbus.Connection.open(a, io, environ, .session) catch return;
     defer connection.close();
     const reply = connection.callBlocking(.{ .destination = "org.freedesktop.secrets", .path = "/org/freedesktop/secrets", .interface = "org.dotfiles.Desktop.Secrets", .member = member, .no_auto_start = true }, args, timeout_ms) catch return;
     reply.deinit();
 }
-fn screenLocked(a: std.mem.Allocator, io: std.Io, locked: bool) void {
-    secretsCall(a, io, "SetScreenLocked", .{locked}, 3000);
+fn screenLocked(a: std.mem.Allocator, io: std.Io, environ: *Environment, locked: bool) void {
+    secretsCall(a, io, environ, "SetScreenLocked", .{locked}, 3000);
 }
-fn unlockSecrets(allocator: std.mem.Allocator, io: std.Io, password: []const u8) void {
-    secretsCall(allocator, io, "LoginUnlock", .{dbus.Bytes{ .value = password }}, 30000);
+fn unlockSecrets(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, password: []const u8) void {
+    secretsCall(allocator, io, environ, "LoginUnlock", .{dbus.Bytes{ .value = password }}, 30000);
 }
 const LoginClient = login_client.Client(State);
 const Output = LoginClient.Output;
@@ -145,8 +146,8 @@ const State = struct {
         const password = self.client.password;
         const success = self.authenticator(self.user, &password.bytes);
         if (success) {
-            screenLocked(self.client.allocator, self.client.io, false);
-            unlockSecrets(self.client.allocator, self.client.io, password.slice());
+            screenLocked(self.client.allocator, self.client.io, self.client.environ, false);
+            unlockSecrets(self.client.allocator, self.client.io, self.client.environ, password.slice());
         }
         return success;
     }
@@ -214,7 +215,7 @@ const State = struct {
         switch (event) {
             .locked => {
                 self.locked = true;
-                screenLocked(self.client.allocator, self.client.io, true);
+                screenLocked(self.client.allocator, self.client.io, self.client.environ, true);
                 if (self.ready_fd >= 0) {
                     // Keep protecting the session if the requesting shell has exited.
                     if (linux.write(self.ready_fd, "1", 1) != 1) std.log.warn("lock readiness receiver disconnected", .{});
@@ -231,12 +232,12 @@ const State = struct {
 };
 
 /// `program` is this process's argv[0], which a daemonized locker keeps.
-pub fn run(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, program: []const u8, args: []const []const u8) !void {
-    return runWithAuthenticator(a, io, loop, resources, program, args, auth.authenticate);
+pub fn run(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, program: []const u8, args: []const []const u8) !void {
+    return runWithAuthenticator(a, io, environ, loop, resources, program, args, auth.authenticate);
 }
 
 /// Isolated protocol tests supply an authenticator without changing the module graph.
-pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, program: []const u8, args: []const []const u8, authenticator: *const fn ([*:0]const u8, [*:0]const u8) bool) !void {
+pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, program: []const u8, args: []const []const u8, authenticator: *const fn ([*:0]const u8, [*:0]const u8) bool) !void {
     var daemonize = false;
     var ready_fd: c_int = -1;
     var wallpaper: ?[]const u8 = null;
@@ -264,7 +265,7 @@ pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, loop: *mainloop.Ma
         if (wallpaper) |path| try argv.appendSlice(a, &.{ "--wallpaper", path });
         // spawnSelfReady appends the pipe's descriptor number.
         try argv.append(a, "--ready-fd");
-        process.spawnSelfReady(a, io, argv.items, .{ .stdin = .ignore }) catch |err| return switch (err) {
+        process.spawnSelfReady(a, io, environ, argv.items, .{ .stdin = .ignore }) catch |err| return switch (err) {
             error.PipeFailed => error.PipeFailed,
             error.SpawnFailed => error.ForkFailed,
             error.NotReady => error.LockNotAcquired,
@@ -284,7 +285,7 @@ pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, loop: *mainloop.Ma
     const user = @import("desktop-users.zig").byId(io, linux.getuid()) orelse return error.UnknownUser;
     const username = try a.dupeSentinel(u8, user.name(), 0);
     defer a.free(username);
-    const connection = wire.Connection.connect(a, io) catch return error.NoWaylandDisplay;
+    const connection = wire.Connection.connect(a, io, environ) catch return error.NoWaylandDisplay;
     defer connection.deinit();
     // Prepare public labels and the blurred wallpaper before requesting the session lock.
     const wallpaper_path = if (wallpaper) |path| try a.dupeSentinel(u8, path, 0) else null;
@@ -300,7 +301,7 @@ pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, loop: *mainloop.Ma
     });
     defer lock_view.deinit();
     var state = State{
-        .client = .{ .allocator = a, .io = io, .loop = loop, .connection = connection, .password = password },
+        .client = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .connection = connection, .password = password },
         .view = &lock_view,
         .user = username.ptr,
         .authenticator = authenticator,

@@ -1,5 +1,6 @@
 //! Native Linux power-supply monitoring, shared by the panel and system power policy.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
 const fdio = @import("desktop-fd");
@@ -543,14 +544,14 @@ test "only complete kernel power-supply events trigger a scan" {
 }
 
 /// Session-only warnings; the system monitor never connects to a user bus.
-pub fn notifyWarning(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, level: Warning) void {
+pub fn notifyWarning(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, level: Warning) void {
     const title: []const u8 = switch (level) {
         .low => "Battery Low",
         .critical => "Battery Critically Low",
         .action => "Battery Almost Empty",
         else => return,
     };
-    @import("desktop-dbus-loop.zig").notify(a, io, loop, "desktop-zig", "battery-caution-symbolic", title, "Connect a power source.", if (level == .low) 1 else 2);
+    @import("desktop-dbus-loop.zig").notify(a, io, environ, loop, "desktop-zig", "battery-caution-symbolic", title, "Connect a power source.", if (level == .low) 1 else 2);
 }
 
 test "destroying a service with reads in flight reports nothing afterwards" {

@@ -1,5 +1,6 @@
 //! Native capture background; consent is exercised with real Wayland input.
 const std = @import("std");
+const Environment = @import("desktop").env.Environment;
 const mainloop = @import("desktop").mainloop;
 const desktop = @import("desktop");
 const wire = @import("desktop").window.wire;
@@ -23,31 +24,34 @@ fn method(_: ?*anyopaque, message: *const dbus.Message) void {
     const args = message.read(struct { f64, f64, f64 }) catch return connection.replyError(message, "org.freedesktop.DBus.Error.InvalidArgs", "Expected (ddd)") catch {};
     color = .{ args[0], args[1], args[2] };
     if (background == null) {
-        background = wire.Client.create(bus.?.allocator, bus.?.io, bus.?.loop, .{ .added = &added, .removed = &removed }, null) catch @panic("background client");
+        background = wire.Client.create(bus.?.allocator, bus.?.io, bus.?.environ, bus.?.loop, .{ .added = &added, .removed = &removed }, null) catch @panic("background client");
         background.?.start() catch @panic("background dispatch");
     }
     for (background.?.surfaces.items) |surface| surface.redraw();
     connection.reply(message, .{}) catch {};
 }
 pub fn main(init: std.process.Init) !void {
+    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
+    defer process_environment.deinit();
+    const environ = &process_environment;
     var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
     defer fixture_loop.deinit();
     const loop = &fixture_loop;
     var allocator: std.heap.DebugAllocator(.{}) = .init;
     defer if (allocator.deinit() == .leak) @panic("portal allocation leak");
     // The portal shares this connection, so tests reach the fixture at the portal's unique name.
-    var resources: desktop.Resources = .init(allocator.allocator(), std.heap.page_allocator, init.io);
+    var resources: desktop.Resources = .init(allocator.allocator(), std.heap.page_allocator, init.io, environ);
     defer resources.deinit();
     defer desktop.window.deinit(loop);
-    const source = try dbus_loop.acquire(allocator.allocator(), init.io, loop, .session);
+    const source = try dbus_loop.acquire(allocator.allocator(), init.io, environ, loop, .session);
     bus = source;
     defer dbus_loop.release(source);
     var introspection = try dbus.Introspection.parse(allocator.allocator(), "<node><interface name='org.dotfiles.CaptureFixture'><method name='Color'><arg type='d' direction='in'/><arg type='d' direction='in'/><arg type='d' direction='in'/></method></interface></node>");
     defer introspection.deinit();
-    const registration = if (desktop.env.get("DESKTOP_PORTAL_FIXTURE_CAPTURE") != null) try source.connection.exportObject("/org/dotfiles/CaptureFixture", &introspection.interfaces[0], &method, null, null) else 0;
+    const registration = if (environ.get("DESKTOP_PORTAL_FIXTURE_CAPTURE") != null) try source.connection.exportObject("/org/dotfiles/CaptureFixture", &introspection.interfaces[0], &method, null, null) else 0;
     defer {
         if (registration != 0) source.connection.unregister(registration);
     }
     defer if (background) |client| client.destroy();
-    try desktop.portal.runWithAllocator(allocator.allocator(), init.io, loop, &resources);
+    try desktop.portal.runWithAllocator(allocator.allocator(), init.io, environ, loop, &resources);
 }

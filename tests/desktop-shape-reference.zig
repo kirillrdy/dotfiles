@@ -2,6 +2,7 @@
 //! follows, on the installed fonts the desktop uses: glyphs, clusters and
 //! 26.6 positions must agree exactly.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const hb = @import("harfbuzz-reference");
 const fonts = @import("../desktop-fonts.zig");
 const opentype = @import("../desktop-opentype.zig");
@@ -65,8 +66,11 @@ fn reference(a: std.mem.Allocator, data: []const u8, index: u32, design: []const
 }
 
 test "native shaping matches HarfBuzz on the desktop fonts" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     const a = std.testing.allocator;
-    var resources: @import("../desktop-resources.zig").Resources = .init(a, std.heap.page_allocator, std.testing.io);
+    var resources: @import("../desktop-resources.zig").Resources = .init(a, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var compared: usize = 0;
     for (cases) |case| {
@@ -122,8 +126,11 @@ test "native shaping matches HarfBuzz on the desktop fonts" {
 }
 
 test "shaping survives corrupted layout, metrics and cmap tables" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     const a = std.testing.allocator;
-    var resources: @import("../desktop-resources.zig").Resources = .init(a, std.heap.page_allocator, std.testing.io);
+    var resources: @import("../desktop-resources.zig").Resources = .init(a, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     for ([_][]const u8{ "Adwaita Sans", "DejaVu Sans" }) |family| {
         const matches = try fonts.sort(a, resources.fontCatalog(), family, 400, false);

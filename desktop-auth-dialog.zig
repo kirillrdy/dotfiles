@@ -1,5 +1,6 @@
 //! Native Wayland authentication dialogs with locked password buffers.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
 pub const native = @import("desktop-askpass-view.zig");
@@ -30,8 +31,8 @@ pub const Dialog = struct {
     choice_context: ?*anyopaque = null,
     choice_selected: ?*const fn (?*anyopaque, usize) void = null,
 
-    pub fn create(alloc: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, prompt_text: [:0]const u8) !*Dialog {
-        return createWithOptions(alloc, io, loop, resources, mode, prompt_text, .{});
+    pub fn create(alloc: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, prompt_text: [:0]const u8) !*Dialog {
+        return createWithOptions(alloc, io, environ, loop, resources, mode, prompt_text, .{});
     }
     pub const Options = struct {
         title: [:0]const u8 = "SSH Authentication",
@@ -45,7 +46,7 @@ pub const Dialog = struct {
         response_context: ?*anyopaque = null,
         responded: ?*const fn (?*anyopaque, bool) void = null,
     };
-    pub fn createWithOptions(alloc: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, prompt_text: [:0]const u8, options: Options) !*Dialog {
+    pub fn createWithOptions(alloc: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, prompt_text: [:0]const u8, options: Options) !*Dialog {
         if (options.choices.len > 3 or (options.choices.len != 0 and mode != .information)) return error.InvalidChoices;
         if (options.confirmation and mode != .password) return error.InvalidConfirmationMode;
         const self = try alloc.create(Dialog);
@@ -62,7 +63,7 @@ pub const Dialog = struct {
         view.title = options.title;
         view.accept_label = options.accept;
         try view.prepare(alloc, prompt, 1);
-        const window = try host.Window.create(alloc, io, loop, resources, options.title, options.role, view.width, view.height, &draw, self);
+        const window = try host.Window.create(alloc, io, environ, loop, resources, options.title, options.role, view.width, view.height, &draw, self);
         errdefer window.destroy();
         if (parent) |value| if (window.surface) |surface| {
             surface.options.parent = value;

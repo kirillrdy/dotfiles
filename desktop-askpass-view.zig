@@ -1,5 +1,6 @@
 //! Public authentication labels and native geometry. Passwords are drawn by the entry.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
 const Resources = @import("desktop-resources.zig").Resources;
@@ -250,8 +251,11 @@ fn paintMaskTint(canvas: raster.Canvas, mask: text.Mask, x: f64, y: f64, tint: u
 }
 
 test "askpass geometry scales, wraps public text and defaults confirmation to denial" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     for ([_]Mode{ .password, .confirm, .information }) |mode| {
         var view = View.init(mode, &resources);
@@ -284,8 +288,11 @@ test "askpass geometry scales, wraps public text and defaults confirmation to de
 }
 
 test "password confirmation fields, status and actions stay distinct at both scales" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var view = View.init(.password, &resources);
     defer view.deinit(allocator);
@@ -318,8 +325,11 @@ test "password confirmation fields, status and actions stay distinct at both sca
 }
 
 test "native dialog choices skip unavailable modes and keep actions below rows" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var view = View.init(.information, &resources);
     defer view.deinit(allocator);

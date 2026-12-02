@@ -2,6 +2,7 @@
 //! dimmed wallpaper with a clock, then an avatar and password prompt.
 //! No credentials enter this view; it only sees a character count.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
 const decode = @import("desktop-decode.zig");
@@ -301,8 +302,11 @@ test "blur spreads a bright point without overflowing channels" {
 }
 
 test "lock rendering is opaque in every stage and clips on small outputs" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var view = try View.init(allocator, &resources, .{ .name = "Test User" });
     defer view.deinit();

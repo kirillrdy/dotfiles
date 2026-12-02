@@ -1,4 +1,5 @@
 const std = @import("std");
+const Environment = @import("desktop").env.Environment;
 const mainloop = @import("desktop").mainloop;
 const idle = @import("desktop").idle;
 var stopping = false;
@@ -14,6 +15,9 @@ fn toggleAudio(_: void) bool {
     return true;
 }
 pub fn main(init: std.process.Init) !void {
+    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
+    defer process_environment.deinit();
+    const environ = &process_environment;
     var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
     defer fixture_loop.deinit();
     const loop = &fixture_loop;
@@ -23,7 +27,7 @@ pub fn main(init: std.process.Init) !void {
     const session = args.len == 4 and std.mem.eql(u8, args[3], "--session");
     if (args.len != 3 and !session) return error.ExpectedTimeoutAndLocker;
     const locker = try arena.allocator().dupeSentinel(u8, args[2], 0);
-    const service = try idle.Service.create(init.gpa, init.io, loop, .{
+    const service = try idle.Service.create(init.gpa, init.io, environ, loop, .{
         .timeout_ms = try std.fmt.parseInt(u32, args[1], 10),
         .lock_executable = locker,
         .session_inhibit = session,

@@ -3,6 +3,7 @@
 //! g_content_type_from_mime_type: weighted file name globs, magic sniffing,
 //! aliases and the subclass hierarchy.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const paths = @import("desktop-paths.zig");
 
@@ -28,14 +29,14 @@ pub const Database = struct {
     const Rule = struct { indent: u32, start: usize, range: usize, value: []const u8, mask: ?[]const u8 };
 
     /// Reads mime/ under $XDG_DATA_HOME and each of $XDG_DATA_DIRS, highest priority first.
-    pub fn load(gpa: std.mem.Allocator, io: std.Io, dirs: *const paths.Dirs) !*Database {
+    pub fn load(gpa: std.mem.Allocator, io: std.Io, environ: *Environment, dirs: *const paths.Dirs) !*Database {
         const self = try gpa.create(Database);
         self.* = .{ .arena = .init(gpa) };
         errdefer self.deinit();
         const a = self.arena.allocator();
         var directories: std.ArrayList([]const u8) = .empty;
         try directories.append(a, try std.fmt.allocPrint(a, "{s}/mime", .{dirs.data}));
-        const system = env.get("XDG_DATA_DIRS") orelse "";
+        const system = environ.get("XDG_DATA_DIRS") orelse "";
         var system_dirs = std.mem.splitScalar(u8, if (system.len > 0) system else "/usr/local/share/:/usr/share/", ':');
         while (system_dirs.next()) |dir| if (dir.len > 0) try directories.append(a, try std.fmt.allocPrint(a, "{s}/mime", .{std.mem.trimEnd(u8, dir, "/")}));
         for (directories.items) |directory| {

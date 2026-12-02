@@ -1,5 +1,6 @@
 //! Exercise Chrome's decoration ordering without needing a browser or a GPU.
 const std = @import("std");
+const Environment = @import("desktop").env.Environment;
 const wayland = @import("desktop").wayland;
 const wire = wayland.wire;
 const wl = wayland.protocol;
@@ -86,7 +87,10 @@ const State = struct {
 };
 
 pub fn main(init: std.process.Init) !void {
-    const connection = try wire.Connection.connect(init.gpa, init.io);
+    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
+    defer process_environment.deinit();
+    const environ = &process_environment;
+    const connection = try wire.Connection.connect(init.gpa, init.io, environ);
     defer connection.deinit();
     const display: wl.wl_display = .{ .proxy = connection.display() };
     var state: State = .{};

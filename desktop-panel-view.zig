@@ -1,5 +1,6 @@
 //! Cached native panel content and Codex/Claude usage controls.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
 const decode = @import("desktop-decode.zig");
@@ -479,8 +480,11 @@ pub fn usageColor(value: f64) raster.Color {
 }
 
 test "panel labels retain masks across hover, refresh at output scale, and drop hidden hit targets" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     const a = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit(a);
@@ -510,9 +514,12 @@ test "panel labels retain masks across hover, refresh at output scale, and drop 
 }
 
 test "integration: Usage wraps errors, scales pixels, and retains remaining-budget colors" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     const a = std.testing.allocator;
     if (!@import("options").integration_tests) return error.SkipZigTest;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var view: Usage = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit(a);
@@ -532,8 +539,11 @@ test "integration: Usage wraps errors, scales pixels, and retains remaining-budg
 }
 
 test "native tooltips preserve explicit line breaks without forcing a fixed width" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     const a = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var renderer: text.Renderer = .{ .resources = &resources };
     defer renderer.deinit();
@@ -549,8 +559,11 @@ test "native tooltips preserve explicit line breaks without forcing a fixed widt
 }
 
 test "usage panel view paints icon then 5-hour and weekly pace bars instead of the percent label" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     const a = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources }, .usage = true };
     defer view.deinit(a);

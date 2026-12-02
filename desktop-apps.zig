@@ -1,5 +1,6 @@
 //! Application discovery, search, selection and native Wayland hosting.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop.zig");
 const keyboard = @import("desktop-keyboard.zig");
 pub const KeyEvent = struct { state: u32 = 0, keyval: u32 };
@@ -33,6 +34,7 @@ pub const Entry = struct {
 pub const Launcher = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     resources: *Resources,
     host: ?*Host = null,
@@ -69,8 +71,8 @@ pub const Launcher = struct {
     wheel: f64 = 0,
     wheel_time: u32 = 0,
 
-    pub fn init(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources) Launcher {
-        return .{ .allocator = allocator, .io = io, .loop = loop, .resources = resources, .renderer = .{ .resources = resources }, .entries = .init(allocator), .visible = .init(allocator), .query = allocator.dupeSentinel(u8, "", 0) catch @panic("out of memory"), .status = allocator.dupeSentinel(u8, "", 0) catch @panic("out of memory") };
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources) Launcher {
+        return .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .renderer = .{ .resources = resources }, .entries = .init(allocator), .visible = .init(allocator), .query = allocator.dupeSentinel(u8, "", 0) catch @panic("out of memory"), .status = allocator.dupeSentinel(u8, "", 0) catch @panic("out of memory") };
     }
     pub fn bind(self: *Launcher) void {
         if (self.search_input == null) {
@@ -126,7 +128,7 @@ pub const Launcher = struct {
         try self.load();
     }
     pub fn add(self: *Launcher, info: *App) !void {
-        if (!info.shouldShow()) return;
+        if (!info.shouldShow(self.environ)) return;
         const item = try self.allocator.create(Entry);
         errdefer self.allocator.destroy(item);
         const folded = try fold(self.allocator, info.display_name);
@@ -247,7 +249,7 @@ pub const Launcher = struct {
             self.hide();
             return true;
         };
-        info.launch(self.allocator, self.io, self.loop, .{}, null, null) catch |err| {
+        info.launch(self.allocator, self.io, self.environ, self.loop, .{}, null, null) catch |err| {
             var buffer: [512]u8 = undefined;
             const reason: []const u8 = switch (err) {
                 error.FileNotFound => "No such file or directory",
@@ -504,9 +506,9 @@ pub fn paint(l: *Launcher, part: Part, target: raster.Buffer, scale: u32) void {
         }
     }
 }
-pub fn activate(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, state: *?Launcher) void {
+pub fn activate(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, state: *?Launcher) void {
     if (state.* == null) {
-        state.* = Launcher.init(allocator, io, loop, resources);
+        state.* = Launcher.init(allocator, io, environ, loop, resources);
         state.*.?.bind();
     }
     const self = &state.*.?;
@@ -599,7 +601,7 @@ pub const Host = struct {
         const allocator = launcher.allocator;
         const self = try allocator.create(Host);
         errdefer allocator.destroy(self);
-        const client = try wire.Client.createInteractive(allocator, launcher.io, launcher.loop, .{ .added = &added, .removed = &removed }, self);
+        const client = try wire.Client.createInteractive(allocator, launcher.io, launcher.environ, launcher.loop, .{ .added = &added, .removed = &removed }, self);
         errdefer client.destroy();
         if (client.outputs.items.len == 0) return error.DisplayUnavailable;
         self.* = .{ .launcher = launcher, .client = client, .surface = null };
@@ -759,6 +761,9 @@ test "in-place layout painting preserves the backdrop and adjacent rows" {
 }
 
 test "launcher owners can defer hiding until an exit animation completes" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
@@ -773,9 +778,9 @@ test "launcher owners can defer hiding until an exit animation completes" {
         }
     };
     var state: State = .{};
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
-    var launcher = Launcher.init(std.testing.allocator, std.testing.io, loop, &resources);
+    var launcher = Launcher.init(std.testing.allocator, std.testing.io, environ, loop, &resources);
     defer launcher.deinit();
     launcher.bind();
     launcher.owner = &state;
@@ -790,19 +795,22 @@ test "launcher owners can defer hiding until an exit animation completes" {
 }
 
 test "overview search navigates results from the end of the query" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
-    var launcher = Launcher.init(std.testing.allocator, std.testing.io, loop, &resources);
+    var launcher = Launcher.init(std.testing.allocator, std.testing.io, environ, loop, &resources);
     defer launcher.deinit();
     launcher.bind();
     launcher.overview_search = true;
     for (0..3) |index| {
         var buffer: [128]u8 = undefined;
         const source = try std.fmt.bufPrint(&buffer, "[Desktop Entry]\nType=Application\nName=Editor {d}\nExec=true\n", .{index});
-        const info = (try App.parse(std.testing.allocator, std.testing.io, source, "", null)) orelse return error.AppInfoCreationFailed;
+        const info = (try App.parse(std.testing.allocator, std.testing.io, environ, source, "", null)) orelse return error.AppInfoCreationFailed;
         defer info.unref();
         try launcher.add(info);
     }

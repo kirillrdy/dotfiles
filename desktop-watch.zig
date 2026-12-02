@@ -3,6 +3,7 @@
 //! and a directory that does not exist yet is polled for and reported once it
 //! appears.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop.zig");
 const linux = std.os.linux;
 
@@ -129,6 +130,9 @@ pub const Watcher = struct {
 };
 
 test "directory changes, deletion and late creation are reported" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
@@ -152,7 +156,7 @@ test "directory changes, deletion and late creation are reported" {
     var count: Count = .{};
     const watcher = try Watcher.create(a, std.testing.io, loop, &Count.changed, &count);
     defer watcher.destroy();
-    var dirs: paths.Dirs = .load(a, std.testing.io);
+    var dirs: paths.Dirs = .load(a, std.testing.io, environ);
     defer dirs.deinit();
     const base = try std.fmt.allocPrintSentinel(a, "{s}/desktop-watch-test-{d}", .{ dirs.runtime, linux.getpid() }, 0);
     defer a.free(base);

@@ -3,6 +3,7 @@
 //! ($FONTCONFIG_FILE, else /etc/fonts/fonts.conf) and its includes; face
 //! metadata is read with desktop-opentype.zig when an owner loads a Catalog.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const opentype = @import("desktop-opentype.zig");
 const paths = @import("desktop-paths.zig");
@@ -39,14 +40,14 @@ pub const Catalog = struct {
 
     /// Reads fonts.conf ($FONTCONFIG_FILE, else /etc/fonts/fonts.conf) and the
     /// faces in its directories; `dirs` resolves "xdg" prefixes and "~/".
-    pub fn load(allocator: std.mem.Allocator, io: std.Io, dirs: *const paths.Dirs) Catalog {
+    pub fn load(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, dirs: *const paths.Dirs) Catalog {
         var retained: std.heap.ArenaAllocator = .init(allocator);
         const a = retained.allocator();
         // Scanning scratch is freed after loading.
         var scratch_arena: std.heap.ArenaAllocator = .init(allocator);
         defer scratch_arena.deinit();
         const scratch = scratch_arena.allocator();
-        const file = env.get("FONTCONFIG_FILE") orelse "/etc/fonts/fonts.conf";
+        const file = environ.get("FONTCONFIG_FILE") orelse "/etc/fonts/fonts.conf";
         var config: Config = .{ .io = io, .user_dirs = dirs, .a = a, .scratch = scratch };
         config.read(file, 0);
         var fonts: std.ArrayList(Font) = .empty;
@@ -378,9 +379,12 @@ fn best(a: std.mem.Allocator, from: *const Catalog, family: []const u8, weight: 
 }
 
 test "fonts.conf directories, includes and aliases" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    var user_dirs: paths.Dirs = .load(arena.allocator(), std.testing.io);
+    var user_dirs: paths.Dirs = .load(arena.allocator(), std.testing.io, environ);
     var config: Config = .{ .io = std.testing.io, .user_dirs = &user_dirs, .a = arena.allocator(), .scratch = arena.allocator() };
     try config.parse(
         \\<?xml version="1.0"?>
@@ -432,9 +436,12 @@ test "fallback order follows the request, aliases, then everything else" {
 }
 
 test "an alias applies to every family it lists, as in 45-latin.conf" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    var user_dirs: paths.Dirs = .load(arena.allocator(), std.testing.io);
+    var user_dirs: paths.Dirs = .load(arena.allocator(), std.testing.io, environ);
     var config: Config = .{ .io = std.testing.io, .user_dirs = &user_dirs, .a = arena.allocator(), .scratch = arena.allocator() };
     try config.parse(
         \\<fontconfig>

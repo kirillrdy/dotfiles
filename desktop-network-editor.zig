@@ -1,6 +1,7 @@
 //! Native Ethernet and Wi-Fi connection properties. Settings the editor does not
 //! show are carried over from the loaded connection unchanged.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop.zig");
 const dbus = @import("dbus");
 const native = @import("desktop-form.zig");
@@ -129,14 +130,14 @@ pub const Editor = struct {
     saving: bool = false,
     view: presentation.View = .{},
     presented_fields: std.ArrayList(presentation.Field) = .empty,
-    pub fn create(parent: *native.host.Window, io: std.Io, loop: *mainloop.MainLoop, profile: ?network.Profile) *Editor {
-        return createWithBase(parent, io, loop, profile, null);
+    pub fn create(parent: *native.host.Window, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, profile: ?network.Profile) *Editor {
+        return createWithBase(parent, io, environ, loop, profile, null);
     }
-    pub fn createWireless(parent: *native.host.Window, io: std.Io, loop: *mainloop.MainLoop, ap: network.AccessPoint) *Editor {
+    pub fn createWireless(parent: *native.host.Window, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, ap: network.AccessPoint) *Editor {
         const a = parent.allocator;
         const base = template(a, io, ap) catch @panic("out of memory");
         defer base.unref();
-        const self = createWithBase(parent, io, loop, null, base);
+        const self = createWithBase(parent, io, environ, loop, null, base);
         self.view.strength = ap.strength;
         if (ap.security == .enterprise) self.view.page = .security;
         a.free(self.ui.title);
@@ -145,15 +146,15 @@ pub const Editor = struct {
         self.ui.relayout();
         return self;
     }
-    fn createWithBase(parent: *native.host.Window, io: std.Io, loop: *mainloop.MainLoop, profile: ?network.Profile, initial: ?*Settings) *Editor {
+    fn createWithBase(parent: *native.host.Window, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, profile: ?network.Profile, initial: ?*Settings) *Editor {
         const a = parent.allocator;
         const self = a.create(Editor) catch @panic("out of memory");
-        const ui = native.Form.create(a, io, loop, parent.resources, if (profile) |p| p.title else "New Connection", self, &action, &fieldChanged) catch @panic("out of memory");
+        const ui = native.Form.create(a, io, environ, loop, parent.resources, if (profile) |p| p.title else "New Connection", self, &action, &fieldChanged) catch @panic("out of memory");
         const window = ui.window;
         window.parent = parent;
         // Rows borrow their original values from these settings for the editor's lifetime.
         const base = if (initial) |value| value.ref() else if (profile) |p| p.base.ref() else template(a, io, null) catch @panic("out of memory");
-        self.* = .{ .allocator = a, .window = window, .ui = ui, .message = undefined, .save_button = undefined, .cancel = mainloop.Cancellable.create(loop), .path = if (profile) |p| z(a, p.path) else null, .version = if (profile) |p| p.version else 0, .client = network.Client.create(a, io, loop, &changed, self) catch @panic("out of memory"), .base = base };
+        self.* = .{ .allocator = a, .window = window, .ui = ui, .message = undefined, .save_button = undefined, .cancel = mainloop.Cancellable.create(loop), .path = if (profile) |p| z(a, p.path) else null, .version = if (profile) |p| p.version else 0, .client = network.Client.create(a, io, environ, loop, &changed, self) catch @panic("out of memory"), .base = base };
         for (fields) |field| {
             if (base.group(field.group) != null or std.mem.eql(u8, field.group, "connection")) self.addRow(field, base.get(field.group, field.key));
         }

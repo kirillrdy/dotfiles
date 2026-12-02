@@ -1,6 +1,7 @@
 //! Claude allowance data using Claude Code's existing OAuth login. The token is
 //! only read; Claude Code itself owns refreshing and rotating it.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const datetime = @import("desktop-datetime.zig");
 const usage = @import("desktop-usage.zig");
@@ -44,14 +45,14 @@ pub fn rateLimited(a: std.mem.Allocator, zone: *const Zone, previous: ?usage.Rep
 var backoff_until: i64 = 0;
 var last: ?usage.Report = null;
 
-pub fn read(a: std.mem.Allocator, io: std.Io, zone: *const Zone) usage.Report {
-    return fetch(a, io, zone) catch unavailable("Claude usage is unavailable; check login and network");
+pub fn read(a: std.mem.Allocator, io: std.Io, environ: *Environment, zone: *const Zone) usage.Report {
+    return fetch(a, io, environ, zone) catch unavailable("Claude usage is unavailable; check login and network");
 }
-fn fetch(a: std.mem.Allocator, io: std.Io, zone: *const Zone) !usage.Report {
+fn fetch(a: std.mem.Allocator, io: std.Io, environ: *Environment, zone: *const Zone) !usage.Report {
     // Manual refreshes land here too, so they also respect the back-off.
     const now = std.Io.Clock.real.now(io).toSeconds();
     if (now < backoff_until) return rateLimited(a, zone, last, backoff_until);
-    const dir = env.get("CLAUDE_CONFIG_DIR") orelse try std.fmt.allocPrint(a, "{s}/.claude", .{env.get("HOME") orelse return error.NoHome});
+    const dir = environ.get("CLAUDE_CONFIG_DIR") orelse try std.fmt.allocPrint(a, "{s}/.claude", .{environ.get("HOME") orelse return error.NoHome});
     const path = try std.fmt.allocPrint(a, "{s}/.credentials.json", .{dir});
     const raw = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(4 * 1024 * 1024)) catch return unavailable("Sign in with claude to see account usage");
     const oauth = usage.jsonGet(try usage.parseJson(a, raw), "claudeAiOauth");
@@ -64,7 +65,7 @@ fn fetch(a: std.mem.Allocator, io: std.Io, zone: *const Zone) !usage.Report {
         try usage.bearerHeader(a, token),
         .{ .name = "anthropic-beta", .value = "oauth-2025-04-20" },
     };
-    const response = try usage.fetch(a, io, .{
+    const response = try usage.fetch(a, io, environ, .{
         .url = "https://api.anthropic.com/api/oauth/usage",
         .headers = &headers,
         .user_agent = "claude-code",

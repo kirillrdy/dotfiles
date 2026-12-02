@@ -1,5 +1,6 @@
 //! Native audio commands and raster control integration against an isolated PipeWire server.
 const std = @import("std");
+const Environment = @import("desktop").env.Environment;
 const mainloop = @import("desktop").mainloop;
 const audio = @import("desktop").audio;
 const quick = @import("desktop").quick;
@@ -58,9 +59,9 @@ fn click(sound: *settings.Sound, row: usize, control: @import("desktop").setting
     sound.pointerButton(true, rect.x + rect.width / 2, rect.y + rect.height / 2);
     sound.pointerButton(false, rect.x + rect.width / 2, rect.y + rect.height / 2);
 }
-fn ui(service: *audio.Service, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources) !void {
-    const controls = quick.Controls.create(service.allocator, io, loop, resources, "true", "true");
-    var dialogs: settings.Service = .{ .allocator = service.allocator, .io = io, .loop = loop, .resources = resources };
+fn ui(service: *audio.Service, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources) !void {
+    const controls = quick.Controls.create(service.allocator, io, environ, loop, resources, "true", "true");
+    var dialogs: settings.Service = .{ .allocator = service.allocator, .io = io, .environ = environ, .loop = loop, .resources = resources };
     defer {
         controls.deinit();
         dialogs.deinit();
@@ -176,6 +177,9 @@ fn ui(service: *audio.Service, io: std.Io, loop: *mainloop.MainLoop, resources: 
     @import("fixture-util.zig").printOut(io, "PASS native sound pointer, keyboard, volume, mute, defaults and pending-close controls\n", .{});
 }
 pub fn main(init: std.process.Init) !void {
+    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
+    defer process_environment.deinit();
+    const environ = &process_environment;
     var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
     defer fixture_loop.deinit();
     const loop = &fixture_loop;
@@ -184,9 +188,9 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(arena.allocator());
     if (args.len < 2) return error.ExpectedCommand;
     watch = std.mem.eql(u8, args[1], "watch");
-    var resources: Resources = .init(init.gpa, std.heap.page_allocator, init.io);
+    var resources: Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
     defer resources.deinit();
-    const service = try audio.Service.create(init.gpa, init.io, loop, &changed, null);
+    const service = try audio.Service.create(init.gpa, init.io, environ, loop, &changed, null);
     defer {
         service.destroy();
         audio.dispatch(loop);
@@ -201,7 +205,7 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, args[1], "dispose")) return;
     try ready(init.io, loop, service);
     if (std.mem.startsWith(u8, args[1], "preview")) {
-        const shell = settings.Settings.create(init.gpa, init.io, loop, &resources, .sound);
+        const shell = settings.Settings.create(init.gpa, init.io, environ, loop, &resources, .sound);
         const sound = shell.sound.?;
         defer {
             shell.ui.close();
@@ -217,7 +221,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     if (std.mem.eql(u8, args[1], "feedback") and args.len == 3) {
-        var player = audio.Feedback{ .allocator = init.gpa, .io = init.io, .loop = loop };
+        var player = audio.Feedback{ .allocator = init.gpa, .io = init.io, .environ = environ, .loop = loop };
         defer player.deinit();
         player.play(args[2]);
         assert(player.playing());
@@ -231,7 +235,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     if (std.mem.eql(u8, args[1], "list")) return dump(service);
-    if (std.mem.eql(u8, args[1], "ui")) return ui(service, init.io, loop, &resources);
+    if (std.mem.eql(u8, args[1], "ui")) return ui(service, init.io, environ, loop, &resources);
     if (std.mem.eql(u8, args[1], "burst")) {
         _ = try apply(init.io, loop, service, .output, .{ .volume = 100 });
         for (0..12) |_| _ = try apply(init.io, loop, service, .output, .{ .step = -5 });

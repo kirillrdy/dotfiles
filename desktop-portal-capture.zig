@@ -4,6 +4,7 @@ const form = @import("desktop-form.zig");
 const fonts = @import("desktop-text.zig");
 const raster = @import("desktop-raster.zig");
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
 const Resources = @import("desktop-resources.zig").Resources;
@@ -27,11 +28,11 @@ pub const Capture = struct {
     callback: *const fn (?*anyopaque, ?Image) void,
     data: ?*anyopaque,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, name: []const u8, cursor: bool, callback: *const fn (?*anyopaque, ?Image) void, data: ?*anyopaque) !*Capture {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, name: []const u8, cursor: bool, callback: *const fn (?*anyopaque, ?Image) void, data: ?*anyopaque) !*Capture {
         const self = try allocator.create(Capture);
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .io = io, .loop = loop, .client = undefined, .callback = callback, .data = data };
-        try self.client.init(allocator, io);
+        try self.client.init(allocator, io, environ);
         errdefer self.client.deinit();
         try self.next(name, cursor);
         return self;
@@ -113,18 +114,18 @@ pub const Picker = struct {
     callback: *const fn (?*anyopaque, ?Picked, bool) void,
     data: ?*anyopaque,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, app: [:0]const u8, parent: [:0]const u8, title: [:0]const u8, interactive: bool, callback: *const fn (?*anyopaque, ?Picked, bool) void, data: ?*anyopaque) !*Picker {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, app: [:0]const u8, parent: [:0]const u8, title: [:0]const u8, interactive: bool, callback: *const fn (?*anyopaque, ?Picked, bool) void, data: ?*anyopaque) !*Picker {
         // Check capture support before displaying a consent window. This probe
         // is synchronous; the form's native connection tracks live outputs.
         var probe: sc.WaylandClient = undefined;
-        try probe.init(allocator, io);
+        try probe.init(allocator, io, environ);
         defer probe.deinit();
         if (probe.screencopy_mgr == null) return error.CaptureUnavailable;
         const self = try allocator.create(Picker);
         errdefer allocator.destroy(self);
         const owned_parent = try allocator.dupeSentinel(u8, parent, 0);
         errdefer allocator.free(owned_parent);
-        const ui = try form.Form.create(allocator, io, loop, resources, title, self, &action, &changed);
+        const ui = try form.Form.create(allocator, io, environ, loop, resources, title, self, &action, &changed);
         errdefer ui.deinit();
         _ = try ui.add(.label, app, "", false);
         const output = try ui.add(.choice, "Screen", "", false);
@@ -199,6 +200,7 @@ pub const Picker = struct {
 pub const Operation = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     resources: *Resources,
     picker: ?*Picker = null,
@@ -223,13 +225,13 @@ pub const Operation = struct {
     callback: Completion,
     data: ?*anyopaque,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, app: [:0]const u8, parent: [:0]const u8, method: []const u8, options: portal_options.Dict, callback: Completion, data: ?*anyopaque) !*Operation {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, app: [:0]const u8, parent: [:0]const u8, method: []const u8, options: portal_options.Dict, callback: Completion, data: ?*anyopaque) !*Operation {
         const interactive = try Options.boolean(options, "interactive", false);
         _ = try Options.boolean(options, "modal", true);
         const self = try allocator.create(Operation);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .io = io, .loop = loop, .resources = resources, .renderer = .{ .resources = resources }, .point = std.mem.eql(u8, method, "PickColor"), .callback = callback, .data = data };
-        self.picker = try Picker.create(allocator, io, loop, resources, app, parent, if (self.point) "Pick a color" else "Share a screenshot", interactive and !self.point, &picked, self);
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .renderer = .{ .resources = resources }, .point = std.mem.eql(u8, method, "PickColor"), .callback = callback, .data = data };
+        self.picker = try Picker.create(allocator, io, environ, loop, resources, app, parent, if (self.point) "Pick a color" else "Share a screenshot", interactive and !self.point, &picked, self);
         return self;
     }
     pub fn destroy(self: *Operation) void {
@@ -249,7 +251,7 @@ pub const Operation = struct {
         self.width = chosen.width;
         self.height = chosen.height;
         if (area or self.point) {
-            self.overlay_client = native.Client.createInteractive(self.allocator, self.io, self.loop, .{ .added = &outputAdded, .removed = &outputRemoved }, self) catch return self.finish(2, null);
+            self.overlay_client = native.Client.createInteractive(self.allocator, self.io, self.environ, self.loop, .{ .added = &outputAdded, .removed = &outputRemoved }, self) catch return self.finish(2, null);
             self.overlay_client.?.start() catch return self.finish(2, null);
             if (self.overlay == null) return self.finish(2, null);
             // Completion runs outside Wayland dispatch: callbacks can destroy
@@ -362,7 +364,7 @@ pub const Operation = struct {
     }
     fn startCapture(self: *Operation) bool {
         self.timer = 0;
-        self.capture = Capture.create(self.allocator, self.io, self.loop, self.name.?, false, &captured, self) catch {
+        self.capture = Capture.create(self.allocator, self.io, self.environ, self.loop, self.name.?, false, &captured, self) catch {
             self.finish(2, null);
             return false;
         };
@@ -476,17 +478,21 @@ test "capture images normalize inverted rows and preserve padding and RGB channe
 }
 
 test "portal selection clips reverse drags and ignores input queued after cancellation" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
     const Callback = struct {
         fn complete(_: ?*anyopaque, _: u32, _: portal_options.Dict) void {}
     };
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var operation: Operation = .{
         .allocator = std.testing.allocator,
         .io = std.testing.io,
+        .environ = environ,
         .loop = loop,
         .resources = &resources,
         .renderer = .{ .resources = &resources },

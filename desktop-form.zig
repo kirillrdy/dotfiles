@@ -1,5 +1,6 @@
 //! Raster form controls hosted directly in native Wayland windows.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
 const raster = @import("desktop-raster.zig");
@@ -104,12 +105,12 @@ pub const Form = struct {
     closed: bool = false,
     renderer: text.Renderer,
     title_mask: ?text.Mask = null,
-    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, title: [:0]const u8, context: ?*anyopaque, action: *const fn (?*anyopaque, usize) void, changed: *const fn (?*anyopaque, usize) void) !*Form {
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, title: [:0]const u8, context: ?*anyopaque, action: *const fn (?*anyopaque, usize) void, changed: *const fn (?*anyopaque, usize) void) !*Form {
         const self = try a.create(Form);
         errdefer a.destroy(self);
         const owned_title = try a.dupeSentinel(u8, title, 0);
         errdefer a.free(owned_title);
-        const window = try host.Window.create(a, io, loop, resources, owned_title, "desktop-form", 620, 700, &draw, self);
+        const window = try host.Window.create(a, io, environ, loop, resources, owned_title, "desktop-form", 620, 700, &draw, self);
         self.* = .{ .allocator = a, .window = window, .renderer = .{ .resources = resources }, .title = owned_title, .context = context, .action = action, .changed = changed };
         window.context = self;
         window.closed = &destroyed;
@@ -843,6 +844,9 @@ fn drawText(canvas: raster.Canvas, mask_value: text.Mask, x: f64, y: f64, tint: 
 }
 
 test "integration: native forms preserve selections, isolate passwords and navigate controls" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
@@ -859,9 +863,9 @@ test "integration: native forms preserve selections, isolate passwords and navig
         }
     };
     var callbacks: Callbacks = .{};
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
-    const form = try Form.create(std.testing.allocator, std.testing.io, loop, &resources, "Native form", &callbacks, &Callbacks.action, &Callbacks.changed);
+    const form = try Form.create(std.testing.allocator, std.testing.io, environ, loop, &resources, "Native form", &callbacks, &Callbacks.action, &Callbacks.changed);
     defer form.deinit();
     const name = try form.add(.entry, "Network name", "", false);
     const secret = try form.add(.entry, "Password", "", true);
@@ -946,6 +950,9 @@ test "integration: native forms preserve selections, isolate passwords and navig
 }
 
 test "integration: native form children share their parent connection and close before parent teardown" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
@@ -960,11 +967,11 @@ test "integration: native form children share their parent connection and close 
         }
     };
     var owner: Owner = .{};
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
-    const parent = try Form.create(std.testing.allocator, std.testing.io, loop, &resources, "Parent form", &owner, &Owner.action, &Owner.changed);
+    const parent = try Form.create(std.testing.allocator, std.testing.io, environ, loop, &resources, "Parent form", &owner, &Owner.action, &Owner.changed);
     defer parent.deinit();
-    const child = try Form.create(std.testing.allocator, std.testing.io, loop, &resources, "Child form", &owner, &Owner.action, &Owner.changed);
+    const child = try Form.create(std.testing.allocator, std.testing.io, environ, loop, &resources, "Child form", &owner, &Owner.action, &Owner.changed);
     defer child.deinit();
     parent.close_callback = &Owner.closed;
     child.close_callback = &Owner.closed;

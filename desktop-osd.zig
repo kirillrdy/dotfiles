@@ -3,6 +3,7 @@
 const native = @import("desktop-surface.zig");
 const view = @import("desktop-osd-view.zig");
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop.zig");
 const audio = @import("desktop-audio.zig");
 const backlight = @import("desktop-backlight.zig");
@@ -71,6 +72,7 @@ const Overlay = struct {
 
 pub const Server = struct {
     allocator: std.mem.Allocator,
+    environ: *Environment,
     /// The shell's session connection, for DeviceChanged.
     connection: ?*@import("dbus").Connection = null,
     backlight_backend: backlight.Backend = .{},
@@ -91,13 +93,13 @@ pub const Server = struct {
     hide_timer: u32 = 0,
     feedback_player: audio.Feedback,
 
-    pub fn init(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop) Server {
-        return .{ .allocator = allocator, .feedback_player = .{ .allocator = allocator, .io = io, .loop = loop } };
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop) Server {
+        return .{ .allocator = allocator, .environ = environ, .feedback_player = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop } };
     }
 
     pub fn start(self: *Server) !void {
         self.theme = .{};
-        self.client = try native.Client.create(self.allocator, self.feedback_player.io, self.feedback_player.loop, .{ .added = &added, .removed = &removed, .changed = &changed }, self);
+        self.client = try native.Client.create(self.allocator, self.feedback_player.io, self.feedback_player.environ, self.feedback_player.loop, .{ .added = &added, .removed = &removed, .changed = &changed }, self);
         errdefer {
             for (self.overlays.items) |overlay| overlay.destroy();
             self.overlays.clearRetainingCapacity();
@@ -105,7 +107,7 @@ pub const Server = struct {
             self.client = null;
         }
         try self.client.?.start();
-        self.audio_service = try audio.Service.create(self.allocator, self.feedback_player.io, self.feedback_player.loop, &audioChanged, self);
+        self.audio_service = try audio.Service.create(self.allocator, self.feedback_player.io, self.feedback_player.environ, self.feedback_player.loop, &audioChanged, self);
         self.ready = true;
     }
 
@@ -154,7 +156,7 @@ pub const Server = struct {
         if (self.active.?.kind == .brightness) {
             self.brightness_busy = true;
             self.cancel = mainloop.Cancellable.create(self.feedback_player.loop);
-            self.backlight_backend.start(self.allocator, .{ .step = self.active.?.delta }, self.cancel.?, &brightnessDone, self);
+            self.backlight_backend.start(self.environ, self.allocator, .{ .step = self.active.?.delta }, self.cancel.?, &brightnessDone, self);
             return;
         }
         const service = self.audio_service orelse {
@@ -244,6 +246,9 @@ test "media key limits preserve zero volume and the five percent brightness floo
 }
 
 test "integration: native OSD paints on the output, coalesces buffers, and restores the desktop when hidden" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
@@ -252,19 +257,19 @@ test "integration: native OSD paints on the output, coalesces buffers, and resto
     const Callbacks = struct {
         fn nothing(_: ?*anyopaque, _: *native.Output) void {}
     };
-    const client = try native.Client.create(std.testing.allocator, std.testing.io, loop, .{ .added = &Callbacks.nothing, .removed = &Callbacks.nothing }, null);
+    const client = try native.Client.create(std.testing.allocator, std.testing.io, environ, loop, .{ .added = &Callbacks.nothing, .removed = &Callbacks.nothing }, null);
     defer client.destroy();
     try client.start();
     const theme: view.Theme = .{};
     const overlay = try Overlay.create(client.outputs.items[0], &theme);
     defer overlay.destroy();
-    const before = try capture.capture();
+    const before = try capture.capture(environ);
     defer before.deinit();
     for (0..30) |_| overlay.show(.volume, .{ .percent = 75 });
     capture.pump(loop);
     try std.testing.expect(overlay.surface.configured);
     try std.testing.expect(overlay.surface.buffers[0] != null);
-    const shown = try capture.capture();
+    const shown = try capture.capture(environ);
     defer shown.deinit();
     const x = shown.width / 2;
     const y = shown.height - @as(u32, @intCast(overlay.surface.options.bottom_margin)) - theme.height() / 2;
@@ -272,7 +277,7 @@ test "integration: native OSD paints on the output, coalesces buffers, and resto
     try std.testing.expect(client.buffers.items.len <= 2);
     overlay.surface.hide();
     capture.pump(loop);
-    const hidden = try capture.capture();
+    const hidden = try capture.capture(environ);
     defer hidden.deinit();
     try std.testing.expectEqual(before.pixel(x, y), hidden.pixel(x, y));
     try std.testing.expectEqual(@as(usize, 0), client.buffers.items.len);

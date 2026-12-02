@@ -1,5 +1,6 @@
 //! Locked native entry. Masked responses never enter text layouts; PAM can opt into echo.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
@@ -477,13 +478,16 @@ test "password buffer edits Unicode selections, rejects invalid input atomically
 }
 
 test "native password pixels depend on character count rather than plaintext" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
     const Callback = struct {
         fn changed(_: ?*anyopaque) void {}
     };
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     const entry = try Entry.create(std.testing.allocator, std.testing.io, loop, &resources, &Callback.changed, null);
     defer entry.destroy();
@@ -528,6 +532,9 @@ test "native password pixels depend on character count rather than plaintext" {
 }
 
 test "public entries shape Adwaita text and place the caret using proportional advances" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
@@ -535,7 +542,7 @@ test "public entries shape Adwaita text and place the caret using proportional a
     const Callback = struct {
         fn changed(_: ?*anyopaque) void {}
     };
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     const entry = try Entry.create(std.testing.allocator, std.testing.io, loop, &resources, &Callback.changed, null);
     defer entry.destroy();
@@ -586,13 +593,16 @@ test "public entries shape Adwaita text and place the caret using proportional a
 }
 
 test "native search composes without changing the committed query and validates UTF-8 deletions" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
     const Observer = struct {
         fn changed(_: ?*anyopaque) void {}
     };
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     const entry = try Entry.create(std.testing.allocator, std.testing.io, loop, &resources, &Observer.changed, null);
     defer entry.destroy();

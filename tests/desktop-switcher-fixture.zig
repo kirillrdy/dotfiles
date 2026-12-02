@@ -1,5 +1,6 @@
 //! Native Wayland windows for private compositor tests.
 const std = @import("std");
+const Environment = @import("desktop").env.Environment;
 const desktop = @import("desktop");
 const mainloop = @import("desktop").mainloop;
 const wire = desktop.window.wire;
@@ -31,6 +32,9 @@ const State = struct {
 };
 
 pub fn main(init: std.process.Init) !void {
+    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
+    defer process_environment.deinit();
+    const environ = &process_environment;
     var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
     defer fixture_loop.deinit();
     const loop = &fixture_loop;
@@ -38,14 +42,14 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(allocator);
     if (args.len != 3) return error.InvalidArguments;
     var state: State = .{ .io = init.io, .title = args[2] };
-    const client = try wire.Client.createInteractive(init.gpa, init.io, loop, .{ .added = &State.output, .removed = &State.output }, &state);
+    const client = try wire.Client.createInteractive(init.gpa, init.io, environ, loop, .{ .added = &State.output, .removed = &State.output }, &state);
     defer client.destroy();
     if (client.outputs.items.len == 0) return error.NoOutputs;
     const surface = try wire.Surface.createPixels(client.outputs.items[0], .{ .namespace = args[1], .title = args[2], .role = .toplevel, .width = 640, .height = 420, .interactive = true, .cursor = .arrow }, &State.paint, &state);
     state.surface = surface;
     surface.input = .{ .focus = &State.focus };
     surface.close = &State.close;
-    const timer = if (desktop.env.get("DESKTOP_FIXTURE_ANIMATE") != null) loop.timeout(100, &state, State.animate) else 0;
+    const timer = if (environ.get("DESKTOP_FIXTURE_ANIMATE") != null) loop.timeout(100, &state, State.animate) else 0;
     defer if (timer != 0) {
         _ = loop.remove(timer);
     };

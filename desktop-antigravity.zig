@@ -1,6 +1,7 @@
 //! Antigravity allowance data using agy's Google login from Secret Service.
 //! agy owns refreshing the token. Credentials stay in a scratch arena for each report.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const dbus = @import("dbus");
 const datetime = @import("desktop-datetime.zig");
@@ -150,8 +151,8 @@ fn call(bus: *dbus.Connection, path: []const u8, interface: []const u8, member: 
 }
 
 /// The raw keyring value for service=gemini, username=antigravity.
-fn secret(a: std.mem.Allocator, io: std.Io) ![]const u8 {
-    const bus = dbus.Connection.open(a, io, .session) catch return error.NoSessionBus;
+fn secret(a: std.mem.Allocator, io: std.Io, environ: *Environment) ![]const u8 {
+    const bus = dbus.Connection.open(a, io, environ, .session) catch return error.NoSessionBus;
     defer bus.close();
     const item = blk: {
         const attributes = dbus.Dict([]const u8, []const u8){ .entries = &.{ .{ .key = "service", .value = "gemini" }, .{ .key = "username", .value = "antigravity" } } };
@@ -175,10 +176,10 @@ fn secret(a: std.mem.Allocator, io: std.Io) ![]const u8 {
     return a.dupe(u8, value[2].value);
 }
 
-pub fn read(a: std.mem.Allocator, io: std.Io) usage.Report {
+pub fn read(a: std.mem.Allocator, io: std.Io, environ: *Environment) usage.Report {
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
-    const report = fetch(arena.allocator(), io) catch |err| switch (err) {
+    const report = fetch(arena.allocator(), io, environ) catch |err| switch (err) {
         error.NoToken => unavailable("Sign in with agy to see account usage"),
         error.Locked => unavailable("Unlock the keyring to see Antigravity usage"),
         error.Timeout => unavailable("Antigravity usage request timed out"),
@@ -188,12 +189,12 @@ pub fn read(a: std.mem.Allocator, io: std.Io) usage.Report {
     copy.@"error" = a.dupe(u8, report.@"error") catch "Antigravity usage is unavailable";
     return copy;
 }
-fn fetch(a: std.mem.Allocator, io: std.Io) !usage.Report {
+fn fetch(a: std.mem.Allocator, io: std.Io, environ: *Environment) !usage.Report {
     const now = std.Io.Clock.real.now(io).toSeconds();
-    const home_path = env.get("HOME") orelse return error.NoHome;
+    const home_path = environ.get("HOME") orelse return error.NoHome;
     const home = try std.Io.Dir.cwd().openDir(io, home_path, .{});
     defer home.close(io);
-    const credentials = try parseToken(a, try secret(a, io), now);
+    const credentials = try parseToken(a, try secret(a, io, environ), now);
     const token = switch (credentials) {
         .token => |value| value,
         .expired => return unavailable("Antigravity login expired; run agy to refresh it"),
@@ -205,7 +206,7 @@ fn fetch(a: std.mem.Allocator, io: std.Io) !usage.Report {
         try usage.bearerHeader(a, token),
         .{ .name = "Content-Type", .value = "application/json" },
     };
-    const response = try usage.fetch(a, io, .{
+    const response = try usage.fetch(a, io, environ, .{
         .url = "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
         .headers = &headers,
         .body = body,

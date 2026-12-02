@@ -1,5 +1,6 @@
 //! System battery policy and core read-only UPower status compatibility.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
 const dbus = @import("dbus");
@@ -273,14 +274,14 @@ fn quit(self: *Server) bool {
     self.stopping = true;
     return true;
 }
-pub fn run(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop) !void {
+pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop) !void {
     if (linux.geteuid() != 0) return error.RequiresRoot;
-    return runWithOptions(.{}, allocator, io, loop);
+    return runWithOptions(.{}, allocator, io, environ, loop);
 }
-pub fn runWithOptions(options: Options, allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop) !void {
+pub fn runWithOptions(options: Options, allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop) !void {
     var introspection = try dbus.Introspection.parse(allocator, @embedFile("desktop-battery.xml"));
     defer introspection.deinit();
-    const source = dbus_loop.Source.open(allocator, io, loop, .system) catch return error.NoSystemBus;
+    const source = dbus_loop.Source.open(allocator, io, environ, loop, .system) catch return error.NoSystemBus;
     defer source.destroy();
     const connection = source.connection;
     var server = Server{ .allocator = allocator, .io = io, .loop = loop, .options = options, .connection = connection, .cancel = mainloop.Cancellable.create(loop), .lid = lidState(io, options.lid_root) };

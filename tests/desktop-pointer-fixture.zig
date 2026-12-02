@@ -1,5 +1,6 @@
 //! Persistent virtual pointer for isolated headless tests. Commands on stdin.
 const std = @import("std");
+const Environment = @import("desktop").env.Environment;
 const desktop = @import("desktop");
 const wl = desktop.wayland.protocol;
 const wire = desktop.wayland.wire;
@@ -16,7 +17,10 @@ fn milliseconds(io: std.Io) u32 {
     return @truncate(@as(u64, @intCast(@divTrunc(std.Io.Clock.awake.now(io).toMicroseconds(), 1000))));
 }
 pub fn main(init: std.process.Init) !void {
-    const connection = wire.Connection.connect(init.gpa, init.io) catch return error.NoWaylandDisplay;
+    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
+    defer process_environment.deinit();
+    const environ = &process_environment;
+    const connection = wire.Connection.connect(init.gpa, init.io, environ) catch return error.NoWaylandDisplay;
     defer connection.deinit();
     const display: wl.wl_display = .{ .proxy = connection.display() };
     const registry = display.get_registry();

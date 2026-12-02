@@ -3,6 +3,7 @@
 //! descriptor count) followed by a SPA Struct POD. Descriptors sent with a
 //! message arrive as ancillary data and are referenced by index from its body.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const linux = std.os.linux;
 const spa = @import("desktop-spa.zig");
@@ -39,13 +40,13 @@ pub const Connection = struct {
 
     /// Connects like libpipewire: $PIPEWIRE_REMOTE (default pipewire-0) in
     /// $PIPEWIRE_RUNTIME_DIR or $XDG_RUNTIME_DIR, then says hello as a client.
-    pub fn connect(a: std.mem.Allocator, io: std.Io, properties: []const [2][]const u8) Error!*Connection {
-        const name: []const u8 = env.get("PIPEWIRE_REMOTE") orelse "pipewire-0";
+    pub fn connect(a: std.mem.Allocator, io: std.Io, environ: *Environment, properties: []const [2][]const u8) Error!*Connection {
+        const name: []const u8 = environ.get("PIPEWIRE_REMOTE") orelse "pipewire-0";
         var path_buf: [std.Io.net.UnixAddress.max_len]u8 = undefined;
         const socket_path = if (name.len > 0 and name[0] == '/')
             name
         else blk: {
-            const runtime = env.get("PIPEWIRE_RUNTIME_DIR") orelse env.get("XDG_RUNTIME_DIR") orelse return error.ConnectionFailed;
+            const runtime = environ.get("PIPEWIRE_RUNTIME_DIR") orelse environ.get("XDG_RUNTIME_DIR") orelse return error.ConnectionFailed;
             break :blk std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ runtime, name }) catch return error.ConnectionFailed;
         };
         const address = std.Io.net.UnixAddress.init(socket_path) catch return error.ConnectionFailed;

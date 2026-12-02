@@ -1,5 +1,6 @@
 //! Polkit D-Bus agent. The root-owned system helper performs PAM and grants auth.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
@@ -26,19 +27,19 @@ pub const Options = struct {
 };
 pub const Service = struct {
     state: *State,
-    pub fn init(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources) !Service {
-        return initWithOptions(a, io, loop, resources, .{});
+    pub fn init(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources) !Service {
+        return initWithOptions(a, io, environ, loop, resources, .{});
     }
-    pub fn initWithOptions(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, options: Options) !Service {
-        const source = dbus_loop.Source.open(a, io, loop, .system) catch return error.PolicyKitUnavailable;
+    pub fn initWithOptions(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, options: Options) !Service {
+        const source = dbus_loop.Source.open(a, io, environ, loop, .system) catch return error.PolicyKitUnavailable;
         errdefer source.destroy();
         var introspection = dbus.Introspection.parse(a, xml) catch unreachable;
         errdefer introspection.deinit();
         const self = try a.create(State);
         errdefer a.destroy(self);
-        self.* = .{ .allocator = a, .io = io, .loop = loop, .resources = resources, .options = options, .source = source, .introspection = introspection };
+        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .resources = resources, .options = options, .source = source, .introspection = introspection };
         errdefer if (self.owner) |owner| a.free(owner);
-        try self.subject.find(source.connection);
+        try self.subject.find(environ, source.connection);
         const connection = source.connection;
         self.registration = try connection.exportObject(path, &self.introspection.interfaces[0], &State.method, null, self);
         errdefer connection.unregister(self.registration);
@@ -75,10 +76,10 @@ const Subject = struct {
     start_time: u64 = 0,
     entries: [3]Details.Entry = undefined,
 
-    fn find(self: *Subject, connection: *dbus.Connection) !void {
+    fn find(self: *Subject, environ: *Environment, connection: *dbus.Connection) !void {
         if (sessionId(connection, &self.session)) |len| {
             self.session_len = len;
-        } else if (env.get("XDG_SESSION_ID")) |id| {
+        } else if (environ.get("XDG_SESSION_ID")) |id| {
             const value = id;
             if (value.len > 0 and value.len <= self.session.len) {
                 @memcpy(self.session[0..value.len], value);
@@ -128,6 +129,7 @@ const Subject = struct {
 const State = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     resources: *Resources,
     options: Options,
@@ -153,7 +155,7 @@ const State = struct {
         const owner = try self.allocator.dupeSentinel(u8, owner_name[0], 0);
         if (self.owner) |old| self.allocator.free(old);
         self.owner = owner;
-        const locale: []const u8 = env.get("LANG") orelse "C";
+        const locale: []const u8 = self.environ.get("LANG") orelse "C";
         const registered = connection.callBlocking(.{ .destination = owner, .path = authority_path, .interface = authority, .member = "RegisterAuthenticationAgent" }, .{ self.subject.identity(), locale, dbus.ObjectPath{ .value = path } }, 1500) catch return error.PolicyKitUnavailable;
         registered.deinit();
         self.registered = true;
@@ -263,7 +265,7 @@ const Auth = struct {
         return self;
     }
     fn start(self: *Auth) void {
-        self.dialog = Dialog.create(self.state.allocator, self.state.io, self.state.loop, self.state.resources, self.action, self.message, self.username) catch {
+        self.dialog = Dialog.create(self.state.allocator, self.state.io, self.state.environ, self.state.loop, self.state.resources, self.action, self.message, self.username) catch {
             self.complete(false, false, "Could not create authentication dialog");
             return;
         };

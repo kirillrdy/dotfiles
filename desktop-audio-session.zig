@@ -9,6 +9,7 @@
 //! Run as `desktop-zig audio-session`, a systemd user service bound to
 //! pipewire.service; it exits when the daemon goes away.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const linux = std.os.linux;
 const Loop = @import("wayland-server-wire").Loop;
@@ -135,6 +136,7 @@ const Proxy = union(enum) { card: *Card, node: u32, client: u32, metadata, link,
 pub const Session = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *Loop,
     connection: *wire.Connection,
     state: State,
@@ -276,14 +278,14 @@ pub const Session = struct {
 
     // State.
 
-    fn stateDirectory(a: std.mem.Allocator) ![]u8 {
-        if (env.get("XDG_STATE_HOME")) |value| if (value[0] == '/') return a.dupe(u8, value);
-        const home = env.get("HOME") orelse return error.NoHome;
+    fn stateDirectory(environ: *Environment, a: std.mem.Allocator) ![]u8 {
+        if (environ.get("XDG_STATE_HOME")) |value| if (value[0] == '/') return a.dupe(u8, value);
+        const home = environ.get("HOME") orelse return error.NoHome;
         return std.fmt.allocPrint(a, "{s}/.local/state", .{home});
     }
     fn loadState(self: *Session) void {
         const paths = @import("desktop-paths.zig");
-        const base = stateDirectory(self.allocator) catch return;
+        const base = stateDirectory(self.environ, self.allocator) catch return;
         defer self.allocator.free(base);
         self.state_path = std.fmt.allocPrint(self.allocator, "{s}/desktop-audio/state", .{base}) catch return;
         if (paths.readFile(self.allocator, self.io, self.state_path.?, 1 << 20)) |text| {
@@ -918,13 +920,13 @@ pub const Session = struct {
     }
 };
 
-pub fn run(a: std.mem.Allocator, io: std.Io) !void {
+pub fn run(a: std.mem.Allocator, io: std.Io, environ: *Environment) !void {
     var loop: Loop = .init(a, io);
-    const connection = wire.Connection.connect(a, io, &.{
+    const connection = wire.Connection.connect(a, io, environ, &.{
         .{ "application.name", "Desktop audio session" },
         .{ "media.category", "Manager" },
     }) catch return error.PipeWireUnavailable;
-    var session = Session{ .allocator = a, .io = io, .loop = &loop, .connection = connection, .state = .{ .allocator = a } };
+    var session = Session{ .allocator = a, .io = io, .environ = environ, .loop = &loop, .connection = connection, .state = .{ .allocator = a } };
     defer {
         for (session.cards.items) |card| card.destroy();
         session.cards.deinit(a);

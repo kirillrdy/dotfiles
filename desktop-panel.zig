@@ -1,5 +1,6 @@
 //! Native Wayland layer-shell panel hosting native pixel views.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop.zig");
 const wl = @import("wayland-client");
 const raster = @import("desktop-raster.zig");
@@ -21,9 +22,9 @@ const Slot = struct {
     width: f64 = 0,
 };
 
-fn spawnAsync(allocator: std.mem.Allocator, command: [:0]const u8) void {
+fn spawnAsync(environ: *Environment, allocator: std.mem.Allocator, command: [:0]const u8) void {
     if (command.len == 0) return;
-    @import("desktop-quick-settings.zig").spawnCommandLine(allocator, command);
+    @import("desktop-quick-settings.zig").spawnCommandLine(environ, allocator, command);
 }
 
 const Panel = struct {
@@ -46,7 +47,7 @@ const Panel = struct {
 
     fn appendGroup(self: *Panel, options: []const widgets.Options) usize {
         for (options) |option| {
-            const module = widgets.init(self.app.allocator, self.app.io, self.app.loop, self.app.resources, option, self.app.devices, &onModuleRedraw, self);
+            const module = widgets.init(self.app.allocator, self.app.io, self.app.environ, self.app.loop, self.app.resources, option, self.app.devices, &onModuleRedraw, self);
             module.refresh = self.app.refresh;
             self.slots.append(self.app.allocator, .{ .module = module, .on_click = option.on_click }) catch @panic("out of memory");
         }
@@ -273,7 +274,7 @@ const Panel = struct {
         const global_x = self.output.x + @as(i32, @intFromFloat(@round(slot.x + slot.width / 2)));
         const global_y = self.output.y + @as(i32, @intCast(self.app.config.height));
         if (slot.on_click) |command| {
-            spawnAsync(self.app.allocator, command);
+            spawnAsync(self.app.environ, self.app.allocator, command);
             return;
         }
         if (m.status != 0) {
@@ -299,7 +300,7 @@ const Panel = struct {
             self.toggleUsage(m, global_x, global_y) catch |err| std.log.err("usage popup: {s}", .{@errorName(err)});
             return;
         }
-        if (m.view.hit(x - slot.x, y)) |item_idx| spawnAsync(self.app.allocator, m.view.items[item_idx].command.value);
+        if (m.view.hit(x - slot.x, y)) |item_idx| spawnAsync(self.app.environ, self.app.allocator, m.view.items[item_idx].command.value);
     }
 
     fn usageVisible(self: *const Panel) bool {
@@ -341,6 +342,7 @@ const Panel = struct {
 const App = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     /// Passed to every usage widget so it can ask for a fresh reading.
     refresh: ?widgets.Refresh,
@@ -463,7 +465,7 @@ pub const Service = struct {
     arena: std.heap.ArenaAllocator,
     app: App,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, config_path: [:0]const u8, devices: *@import("desktop-devices.zig").Service, refresh: ?widgets.Refresh) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, config_path: [:0]const u8, devices: *@import("desktop-devices.zig").Service, refresh: ?widgets.Refresh) !*Service {
         const self = try allocator.create(Service);
         errdefer allocator.destroy(self);
         var arena = std.heap.ArenaAllocator.init(allocator);
@@ -474,13 +476,13 @@ pub const Service = struct {
         if (parsed.value.height == 0) return error.InvalidConfig;
         var config = parsed.value;
         // Hide the Codex usage indicator on machines without the Codex CLI.
-        if (@import("desktop-paths.zig").findProgram(arena.allocator(), io, "codex") == null) {
+        if (@import("desktop-paths.zig").findProgram(arena.allocator(), io, environ, "codex") == null) {
             config.left = try withoutSource(arena.allocator(), config.left, "codex");
             config.center = try withoutSource(arena.allocator(), config.center, "codex");
             config.right = try withoutSource(arena.allocator(), config.right, "codex");
         }
-        self.* = .{ .arena = arena, .app = .{ .allocator = allocator, .io = io, .loop = loop, .refresh = refresh, .resources = resources, .config = config, .devices = devices } };
-        const client = try wire.Client.createInteractive(allocator, io, loop, .{
+        self.* = .{ .arena = arena, .app = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .refresh = refresh, .resources = resources, .config = config, .devices = devices } };
+        const client = try wire.Client.createInteractive(allocator, io, environ, loop, .{
             .added = &App.onOutputAdded,
             .removed = &App.onOutputRemoved,
             .changed = &App.onOutputChanged,

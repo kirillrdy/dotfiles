@@ -28,9 +28,9 @@ pub const Sound = struct {
     // The settings shell owns window lifetime, drawing, and input dispatch.
     pub fn create(a: std.mem.Allocator, window: *host.Window, context: ?*anyopaque, navigate: *const fn (?*anyopaque, native.Control) void) !*Sound {
         const self = try a.create(Sound);
-        self.* = .{ .allocator = a, .feedback = .{ .allocator = a, .io = window.io, .loop = window.loop }, .view = .{ .resources = window.resources, .renderer = .{ .resources = window.resources } }, .window = window, .navigation_context = context, .navigate = navigate, .cancel = mainloop.Cancellable.create(window.loop) };
+        self.* = .{ .allocator = a, .feedback = .{ .allocator = a, .io = window.io, .environ = window.environ, .loop = window.loop }, .view = .{ .resources = window.resources, .renderer = .{ .resources = window.resources } }, .window = window, .navigation_context = context, .navigate = navigate, .cancel = mainloop.Cancellable.create(window.loop) };
         self.view.test_enabled = @import("desktop-runtime.zig").sound_file.len > 0;
-        self.service = audio.Service.create(a, window.io, window.loop, &changed, self) catch null;
+        self.service = audio.Service.create(a, window.io, window.environ, window.loop, &changed, self) catch null;
         self.refresh() catch self.renderFailure();
         return self;
     }
@@ -237,7 +237,7 @@ pub const Sound = struct {
             .value => {
                 // Panels refresh their device menus from this signal.
                 const loop = @import("desktop-dbus-loop.zig");
-                if (loop.acquire(self.allocator, self.window.io, self.window.loop, .session)) |bus| {
+                if (loop.acquire(self.allocator, self.window.io, self.window.environ, self.window.loop, .session)) |bus| {
                     defer loop.release(bus);
                     bus.connection.emit("/org/dotfiles/DesktopSettings", "org.dotfiles.DesktopSettings", "DeviceChanged", .{}) catch {};
                 } else |_| {}

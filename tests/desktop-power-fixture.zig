@@ -1,5 +1,6 @@
 //! Exercise real file operations against private sysfs/state trees, never /sys.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const power = @import("../desktop-power.zig");
 const assert = std.debug.assert;
 const Fixture = struct {
@@ -23,11 +24,14 @@ const Fixture = struct {
     }
 };
 test "integration: power profiles apply, persist, restore and roll back in private sysfs trees" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     if (!@import("options").integration_tests) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const root = try @import("../desktop-paths.zig").createTemporaryDirectory(a, std.testing.io, "desktop-power-");
+    const root = try @import("../desktop-paths.zig").createTemporaryDirectory(a, std.testing.io, environ, "desktop-power-");
     defer std.Io.Dir.cwd().deleteTree(std.testing.io, root) catch {};
     const f = Fixture{ .io = std.testing.io, .root = root, .a = a };
     const state = try f.file("state");

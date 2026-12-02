@@ -1,5 +1,6 @@
 //! Test-only sysfs injection. Production always reads the fixed kernel paths.
 const std = @import("std");
+const Environment = @import("desktop").env.Environment;
 const mainloop = @import("desktop").mainloop;
 const battery = @import("desktop").battery;
 const quick = @import("desktop").quick;
@@ -12,12 +13,13 @@ var alerts = battery.Alerts{};
 const AlertContext = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
 };
 fn changed(data_ptr: ?*anyopaque, state: battery.State) void {
     const context: *const AlertContext = @ptrCast(@alignCast(data_ptr));
     latest = state;
-    if (alerts.update(state)) |level| battery.notifyWarning(context.allocator, context.io, context.loop, level);
+    if (alerts.update(state)) |level| battery.notifyWarning(context.allocator, context.io, context.environ, context.loop, level);
 }
 fn stop(_: void) bool {
     stopping = true;
@@ -57,6 +59,9 @@ fn report(context: *const AlertContext) bool {
     return true;
 }
 pub fn main(init: std.process.Init) !void {
+    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
+    defer process_environment.deinit();
+    const environ = &process_environment;
     var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
     defer fixture_loop.deinit();
     const loop = &fixture_loop;
@@ -69,7 +74,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.len != 3) return error.ExpectedModeAndFixtureRoot;
     const root = try arena.allocator().dupeSentinel(u8, args[2], 0);
     const options = battery.Options{ .backend = .{ .root = root }, .poll_ms = 100, .events = false };
-    var alert_context: AlertContext = .{ .allocator = allocator, .io = init.io, .loop = loop };
+    var alert_context: AlertContext = .{ .allocator = allocator, .io = init.io, .environ = environ, .loop = loop };
     if (std.mem.eql(u8, args[1], "--read")) {
         latest = options.backend.read(init.io);
         _ = report(&alert_context);
@@ -79,12 +84,12 @@ pub fn main(init: std.process.Init) !void {
         var checked: std.heap.DebugAllocator(.{}) = .init;
         defer if (checked.deinit() == .leak) @panic("battery monitor allocation leak");
         const lid = try std.fmt.allocPrintSentinel(arena.allocator(), "{s}/../lid", .{root}, 0);
-        try @import("desktop").battery_monitor.runWithOptions(.{ .source = options, .lid_root = lid, .action_delay_us = 750000 }, checked.allocator(), init.io, loop);
+        try @import("desktop").battery_monitor.runWithOptions(.{ .source = options, .lid_root = lid, .action_delay_us = 750000 }, checked.allocator(), init.io, environ, loop);
         return;
     }
-    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io);
+    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
     defer resources.deinit();
-    controls = quick.Controls.create(init.gpa, init.io, loop, &resources, "true", "true");
+    controls = quick.Controls.create(init.gpa, init.io, environ, loop, &resources, "true", "true");
     controls.?.monitorBattery(options);
     const service = try battery.Service.createWithOptions(allocator, init.io, loop, options, &changed, &alert_context);
     if (std.mem.eql(u8, args[1], "--dispose")) {

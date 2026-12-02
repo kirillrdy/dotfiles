@@ -1,5 +1,6 @@
 //! Native idle locking and logind suspend coordination. All callbacks run on the GLib context.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const wl = @import("wayland-client");
 const wire = @import("wayland-wire");
@@ -137,6 +138,7 @@ pub const Service = struct {
     last_inhibited: bool = false,
     cancel: *mainloop.Cancellable,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     process: ?*Process = null,
     ready_fd: c_int = -1,
@@ -146,7 +148,7 @@ pub const Service = struct {
     ready_byte: ?u8 = null,
     lock_ready: bool = false,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, options: Options) !*Service {
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, options: Options) !*Service {
         const path = if (options.lock_executable) |path| try a.dupeSentinel(u8, path, 0) else blk: {
             break :blk @import("desktop-paths.zig").readLink(a, io, "/proc/self/exe") catch return error.ExecutablePathUnavailable;
         };
@@ -154,7 +156,7 @@ pub const Service = struct {
         const wallpaper = if (options.wallpaper) |value| try a.dupeSentinel(u8, value, 0) else null;
         errdefer if (wallpaper) |value| a.free(value);
         const self = try a.create(Service);
-        self.* = .{ .allocator = a, .io = io, .loop = loop, .timeout_ms = options.timeout_ms, .executable = path, .wallpaper = wallpaper, .session_inhibit = options.session_inhibit, .cancel = mainloop.Cancellable.create(loop) };
+        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .timeout_ms = options.timeout_ms, .executable = path, .wallpaper = wallpaper, .session_inhibit = options.session_inhibit, .cancel = mainloop.Cancellable.create(loop) };
         self.connectWayland();
         self.connectBus();
         self.connectSessionBus();
@@ -243,7 +245,7 @@ pub const Service = struct {
         }
     }
     fn connectWayland(self: *Service) void {
-        const connection = wire.Connection.connect(self.allocator, self.io) catch {
+        const connection = wire.Connection.connect(self.allocator, self.io, self.environ) catch {
             std.log.warn("idle: Wayland connection unavailable; will retry", .{});
             return;
         };
@@ -360,7 +362,7 @@ pub const Service = struct {
     }
     fn connectBus(self: *Service) void {
         if (self.stopped) return;
-        const source = dbus_loop.acquire(self.allocator, self.io, self.loop, .system) catch {
+        const source = dbus_loop.acquire(self.allocator, self.io, self.environ, self.loop, .system) catch {
             std.log.warn("idle: system bus unavailable; will retry", .{});
             return;
         };
@@ -456,7 +458,7 @@ pub const Service = struct {
     }
     fn connectSessionBus(self: *Service) void {
         if (!self.session_inhibit or self.stopped) return;
-        const source = dbus_loop.acquire(self.allocator, self.io, self.loop, .session) catch {
+        const source = dbus_loop.acquire(self.allocator, self.io, self.environ, self.loop, .session) catch {
             std.log.warn("idle: session bus unavailable; will retry", .{});
             return;
         };
@@ -635,7 +637,7 @@ pub const Service = struct {
         const with_wallpaper = [_][:0]const u8{ self.executable, "lock", "--ready-fd", "3", "--wallpaper", self.wallpaper orelse "" };
         const argv = if (self.wallpaper != null) with_wallpaper[0..] else with_wallpaper[0..4];
         // The child receives the pipe's write end as descriptor 3.
-        const spawned = Process.spawn(self.allocator, self.io, self.loop, argv, .{ .fds = &.{.{ .source = fds[1], .target = 3 }} }, &exited, self);
+        const spawned = Process.spawn(self.allocator, self.io, self.environ, self.loop, argv, .{ .fds = &.{.{ .source = fds[1], .target = 3 }} }, &exited, self);
         _ = linux.close(fds[1]);
         self.process = spawned catch {
             _ = linux.close(fds[0]);
@@ -712,11 +714,14 @@ pub const Service = struct {
 };
 
 test "ScreenSaver inhibitors track senders and enforce ownership" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
     const a = std.testing.allocator;
-    var service = Service{ .allocator = a, .io = std.testing.io, .loop = loop, .timeout_ms = 600_000, .executable = try a.dupeSentinel(u8, "/bin/false", 0), .session_inhibit = true, .cancel = mainloop.Cancellable.create(loop) };
+    var service = Service{ .allocator = a, .io = std.testing.io, .environ = environ, .loop = loop, .timeout_ms = 600_000, .executable = try a.dupeSentinel(u8, "/bin/false", 0), .session_inhibit = true, .cancel = mainloop.Cancellable.create(loop) };
     defer {
         service.stopped = true;
         service.clearScreenSaverInhibitors();

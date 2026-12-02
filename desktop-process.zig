@@ -2,6 +2,7 @@
 //! helpers, starting programs with exec failures reported to the caller, and
 //! watching children on the main loop through a pidfd, as GSubprocess did.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const mainloop = @import("desktop-loop.zig");
 const linux = std.os.linux;
@@ -104,7 +105,7 @@ const Exec = struct {
     /// "NAME=" followed by room for the program's process ID, filled in by the child.
     pid_entry: ?[]u8 = null,
 
-    fn prepare(a: std.mem.Allocator, args: []const [:0]const u8, options: Options) !Exec {
+    fn prepare(environ: *Environment, a: std.mem.Allocator, args: []const [:0]const u8, options: Options) !Exec {
         if (args.len == 0) return error.EmptyCommand;
         const argv = try a.allocSentinel(?[*:0]const u8, args.len, null);
         for (args, argv) |arg, *slot| slot.* = arg.ptr;
@@ -112,10 +113,10 @@ const Exec = struct {
         if (std.mem.indexOfScalar(u8, args[0], '/') != null) {
             try candidates.append(a, args[0]);
         } else {
-            var search = std.mem.splitScalar(u8, env.get("PATH") orelse "/bin:/usr/bin", ':');
+            var search = std.mem.splitScalar(u8, environ.get("PATH") orelse "/bin:/usr/bin", ':');
             while (search.next()) |dir| try candidates.append(a, try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ if (dir.len == 0) "." else dir, args[0] }, 0));
         }
-        var environment = try env.createMap(a);
+        var environment = try environ.createMap(a);
         for (options.environment) |extra| {
             const eq = std.mem.indexOfScalar(u8, extra, '=') orelse return error.SpawnFailed;
             try environment.put(extra[0..eq], extra[eq + 1 ..]);
@@ -212,10 +213,10 @@ fn awaitExec(report: linux.fd_t) SpawnError!void {
 /// exits, so the program is reparented and needs no reaping. Fails when the
 /// program cannot be executed. Descriptors other than the standard streams
 /// and `options.fds` are not inherited.
-pub fn spawnDetached(gpa: std.mem.Allocator, args: []const [:0]const u8, options: Options) SpawnError!void {
+pub fn spawnDetached(environ: *Environment, gpa: std.mem.Allocator, args: []const [:0]const u8, options: Options) SpawnError!void {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
-    const exec = try Exec.prepare(arena.allocator(), args, options);
+    const exec = try Exec.prepare(environ, arena.allocator(), args, options);
     var report: [2]linux.fd_t = undefined;
     if (linux.errno(linux.pipe2(&report, .{ .CLOEXEC = true })) != .SUCCESS) return error.SpawnFailed;
     const forked = linux.fork();
@@ -250,10 +251,10 @@ pub const SelfReadyError = error{ PipeFailed, SpawnFailed, NotReady, OutOfMemory
 /// it writes "1" to a pipe whose descriptor number follows `args`. Fails with
 /// error.NotReady, once the child is reaped, if it writes anything else or
 /// closes the pipe first.
-pub fn spawnSelfReady(a: std.mem.Allocator, io: std.Io, args: []const []const u8, options: SelfReadyOptions) SelfReadyError!void {
+pub fn spawnSelfReady(a: std.mem.Allocator, io: std.Io, environ: *Environment, args: []const []const u8, options: SelfReadyOptions) SelfReadyError!void {
     const argv = try a.alloc([]const u8, args.len + 1);
     defer a.free(argv);
-    var environment = try env.createMap(a);
+    var environment = try environ.createMap(a);
     defer environment.deinit();
     var fds: [2]linux.fd_t = undefined;
     if (linux.errno(linux.pipe2(&fds, .{ .CLOEXEC = true })) != .SUCCESS) return error.PipeFailed;
@@ -333,13 +334,13 @@ pub const Process = struct {
     done: Done,
     context: ?*anyopaque,
 
-    pub fn spawn(gpa: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, args: []const [:0]const u8, options: Options, done: Done, context: ?*anyopaque) SpawnError!*Process {
+    pub fn spawn(gpa: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, args: []const [:0]const u8, options: Options, done: Done, context: ?*anyopaque) SpawnError!*Process {
         if (args.len == 0) return error.EmptyCommand;
         var child = if (options.fds.len == 0 and options.pid_variable == null and options.environment.len == 0) blk: {
             const argv = try gpa.alloc([]const u8, args.len);
             defer gpa.free(argv);
             for (args, argv) |arg, *slot| slot.* = arg;
-            var environment = try env.createMap(gpa);
+            var environment = try environ.createMap(gpa);
             defer environment.deinit();
             break :blk std.process.spawn(io, .{
                 .argv = argv,
@@ -353,7 +354,7 @@ pub const Process = struct {
                 error.OutOfMemory => error.OutOfMemory,
                 else => error.SpawnFailed,
             };
-        } else try spawnWithLinuxOptions(gpa, io, args, options);
+        } else try spawnWithLinuxOptions(gpa, io, environ, args, options);
 
         // Detach stderr from `child` so `child.wait` does not close it while `readStderr` drains it.
         const stderr_file = child.stderr;
@@ -379,10 +380,10 @@ pub const Process = struct {
         return self;
     }
 
-    fn spawnWithLinuxOptions(gpa: std.mem.Allocator, io: std.Io, args: []const [:0]const u8, options: Options) SpawnError!std.process.Child {
+    fn spawnWithLinuxOptions(gpa: std.mem.Allocator, io: std.Io, environ: *Environment, args: []const [:0]const u8, options: Options) SpawnError!std.process.Child {
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
-        const exec = try Exec.prepare(arena.allocator(), args, options);
+        const exec = try Exec.prepare(environ, arena.allocator(), args, options);
         var stderr_pipe: [2]linux.fd_t = .{ -1, -1 };
         if (options.capture_stderr and linux.errno(linux.pipe2(&stderr_pipe, .{ .CLOEXEC = true })) != .SUCCESS) return error.SpawnFailed;
         errdefer for (stderr_pipe) |fd| if (fd >= 0) {
@@ -554,14 +555,20 @@ test "command lines split and quote like GLib" {
 }
 
 test "detached programs report exec failures" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     const a = std.testing.allocator;
-    try spawnDetached(a, &.{ "true", "argument" }, .{});
-    try std.testing.expectError(error.FileNotFound, spawnDetached(a, &.{"/nonexistent/desktop-process-test"}, .{}));
-    try std.testing.expectError(error.FileNotFound, spawnDetached(a, &.{"desktop-process-test-missing-program"}, .{}));
-    try std.testing.expectError(error.FileNotFound, spawnDetached(a, &.{"true"}, .{ .directory = "/nonexistent/directory" }));
+    try spawnDetached(environ, a, &.{ "true", "argument" }, .{});
+    try std.testing.expectError(error.FileNotFound, spawnDetached(environ, a, &.{"/nonexistent/desktop-process-test"}, .{}));
+    try std.testing.expectError(error.FileNotFound, spawnDetached(environ, a, &.{"desktop-process-test-missing-program"}, .{}));
+    try std.testing.expectError(error.FileNotFound, spawnDetached(environ, a, &.{"true"}, .{ .directory = "/nonexistent/directory" }));
 }
 
 test "watched processes report status, standard error, descriptors and cancellation" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
@@ -583,7 +590,7 @@ test "watched processes report status, standard error, descriptors and cancellat
         }
     };
     var failing: Outcome = .{};
-    _ = try Process.spawn(a, std.testing.io, loop, &.{ "sh", "-c", "echo broken >&2; exit 3" }, .{ .capture_stderr = true, .silence_stdout = true }, &Outcome.done, &failing);
+    _ = try Process.spawn(a, std.testing.io, environ, loop, &.{ "sh", "-c", "echo broken >&2; exit 3" }, .{ .capture_stderr = true, .silence_stdout = true }, &Outcome.done, &failing);
     const failed = failing.wait(loop);
     try std.testing.expectEqual(@as(?u8, 3), failed.code);
     try std.testing.expectEqualStrings("broken\n", failed.stderr);
@@ -592,7 +599,7 @@ test "watched processes report status, standard error, descriptors and cancellat
     var report: [2]linux.fd_t = undefined;
     try std.testing.expect(linux.errno(linux.pipe2(&report, .{ .CLOEXEC = true })) == .SUCCESS);
     var passing: Outcome = .{};
-    _ = try Process.spawn(a, std.testing.io, loop, &.{ "sh", "-c", "printf ready >&3" }, .{ .fds = &.{.{ .source = report[1], .target = 3 }} }, &Outcome.done, &passing);
+    _ = try Process.spawn(a, std.testing.io, environ, loop, &.{ "sh", "-c", "printf ready >&3" }, .{ .fds = &.{.{ .source = report[1], .target = 3 }} }, &Outcome.done, &passing);
     _ = linux.close(report[1]);
     try std.testing.expect(passing.wait(loop).successful());
     var buffer: [16]u8 = undefined;
@@ -601,7 +608,7 @@ test "watched processes report status, standard error, descriptors and cancellat
     try std.testing.expectEqualStrings("ready", buffer[0..got]);
 
     var stopped: Outcome = .{};
-    const sleeper = try Process.spawn(a, std.testing.io, loop, &.{ "sleep", "0.2" }, .{}, &Outcome.done, &stopped);
+    const sleeper = try Process.spawn(a, std.testing.io, environ, loop, &.{ "sleep", "0.2" }, .{}, &Outcome.done, &stopped);
     const sleeper_pid = sleeper.child.id.?;
     sleeper.cancel();
     try std.testing.expect(stopped.wait(loop).cancelled);
@@ -628,6 +635,7 @@ test "watched processes report status, standard error, descriptors and cancellat
     const WorkerSpawn = struct {
         gpa: std.mem.Allocator,
         io: std.Io,
+        environ: *Environment,
         loop: *mainloop.MainLoop,
         count: std.atomic.Value(u32) = .init(0),
         fn done(data: ?*anyopaque, _: *const Result) void {
@@ -636,14 +644,14 @@ test "watched processes report status, standard error, descriptors and cancellat
         }
         fn run(self: *@This()) void {
             for (0..8) |_| {
-                _ = Process.spawn(self.gpa, self.io, self.loop, &.{"true"}, .{}, &done, self) catch unreachable;
+                _ = Process.spawn(self.gpa, self.io, self.environ, self.loop, &.{"true"}, .{}, &done, self) catch unreachable;
             }
         }
     };
-    var worker_spawn: WorkerSpawn = .{ .gpa = a, .io = std.testing.io, .loop = loop };
+    var worker_spawn: WorkerSpawn = .{ .gpa = a, .io = std.testing.io, .environ = environ, .loop = loop };
     var spawner = try std.testing.io.concurrent(WorkerSpawn.run, .{&worker_spawn});
     while (worker_spawn.count.load(.acquire) < 8) _ = loop.iteration(true);
     spawner.await(std.testing.io);
 
-    try std.testing.expectError(error.FileNotFound, Process.spawn(a, std.testing.io, loop, &.{"desktop-process-test-missing-program"}, .{}, &Outcome.done, &stopped));
+    try std.testing.expectError(error.FileNotFound, Process.spawn(a, std.testing.io, environ, loop, &.{"desktop-process-test-missing-program"}, .{}, &Outcome.done, &stopped));
 }

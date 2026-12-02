@@ -1,5 +1,6 @@
 //! Native PolicyKit dialog checks with synthetic credentials on Wayland.
 const std = @import("std");
+const Environment = @import("desktop").env.Environment;
 const polkit = @import("desktop").polkit;
 const mainloop = @import("desktop").mainloop;
 
@@ -12,10 +13,10 @@ const Reply = struct {
         self.accepted = accepted;
     }
 };
-fn checkDialog(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop) !void {
-    var resources: @import("desktop").Resources = .init(allocator, std.heap.page_allocator, io);
+fn checkDialog(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop) !void {
+    var resources: @import("desktop").Resources = .init(allocator, std.heap.page_allocator, io, environ);
     defer resources.deinit();
-    var dialog = try polkit.Dialog.create(allocator, io, loop, &resources, "org.dotfiles.test<&>", "Authentication is required: 東京", "test<&>");
+    var dialog = try polkit.Dialog.create(allocator, io, environ, loop, &resources, "org.dotfiles.test<&>", "Authentication is required: 東京", "test<&>");
     defer dialog.destroy();
     var reply: Reply = .{};
     dialog.native.responded = &Reply.response;
@@ -59,9 +60,12 @@ fn checkDialog(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoo
     try std.testing.expectEqual(@as(usize, 2), reply.count);
 }
 pub fn main(init: std.process.Init) !void {
+    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
+    defer process_environment.deinit();
+    const environ = &process_environment;
     var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
     defer fixture_loop.deinit();
     const loop = &fixture_loop;
-    try checkDialog(init.gpa, init.io, loop);
+    try checkDialog(init.gpa, init.io, environ, loop);
     std.debug.print("desktop-polkit: native labels, locked entry, helper wait, status, MFA clearing and cancellation passed\n", .{});
 }

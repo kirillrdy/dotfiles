@@ -1,5 +1,6 @@
 //! Direct PipeWire audio control and event-driven discovery on the main context.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop.zig");
 const Registry = @import("desktop-audio-registry.zig").Registry;
 // Test builds account for service state and asynchronous callback allocations.
@@ -47,6 +48,7 @@ const Mixer = @import("desktop-audio-mixer.zig");
 pub const Service = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     callback: *const fn (?*anyopaque, *Service) void,
     data: ?*anyopaque,
@@ -60,9 +62,9 @@ pub const Service = struct {
     ready: bool = false,
     stopped: bool = false,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, callback: *const fn (?*anyopaque, *Service) void, data: ?*anyopaque) !*Service {
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, callback: *const fn (?*anyopaque, *Service) void, data: ?*anyopaque) !*Service {
         const self = try a.create(Service);
-        self.* = .{ .allocator = a, .io = io, .loop = loop, .callback = callback, .data = data };
+        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .callback = callback, .data = data };
         self.connect();
         self.timer = loop.timeoutSeconds(5, self, maintain);
         return self;
@@ -96,7 +98,7 @@ pub const Service = struct {
         return true;
     }
     fn connect(self: *Service) void {
-        self.registry = Registry.create(self.allocator, self.io, self.loop, &changed, self) catch null;
+        self.registry = Registry.create(self.allocator, self.io, self.environ, self.loop, &changed, self) catch null;
     }
     fn changed(data: ?*anyopaque) void {
         @as(*Service, @ptrCast(@alignCast(data))).schedule();

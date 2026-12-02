@@ -3,6 +3,7 @@
 //! the local time zone and the icon theme. `main` creates one
 //! with its allocator and `std.Io` and passes it to the components that need it.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const paths = @import("desktop-paths.zig");
 const icons = @import("desktop-icons.zig");
 const fonts = @import("desktop-fonts.zig");
@@ -15,6 +16,7 @@ pub const Resources = struct {
     /// passes std.heap.page_allocator.
     secret_pages: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loaded_dirs: Once(paths.Dirs) = .{},
     loaded_fonts: Once(fonts.Catalog) = .{},
     /// Null when the database could not be read.
@@ -24,8 +26,8 @@ pub const Resources = struct {
     /// guarded for concurrent use.
     icon_theme: ?icons.Resolver = null,
 
-    pub fn init(allocator: std.mem.Allocator, secret_pages: std.mem.Allocator, io: std.Io) Resources {
-        return .{ .allocator = allocator, .secret_pages = secret_pages, .io = io };
+    pub fn init(allocator: std.mem.Allocator, secret_pages: std.mem.Allocator, io: std.Io, environ: *Environment) Resources {
+        return .{ .allocator = allocator, .secret_pages = secret_pages, .io = io, .environ = environ };
     }
 
     pub fn deinit(self: *Resources) void {
@@ -43,7 +45,7 @@ pub const Resources = struct {
     }
 
     fn loadDirs(self: *Resources) paths.Dirs {
-        return .load(self.allocator, self.io);
+        return .load(self.allocator, self.io, self.environ);
     }
 
     /// The installed fonts, scanned on first use.
@@ -52,7 +54,7 @@ pub const Resources = struct {
     }
 
     fn loadFonts(self: *Resources) fonts.Catalog {
-        return .load(self.allocator, self.io, self.dirs());
+        return .load(self.allocator, self.io, self.environ, self.dirs());
     }
 
     /// The shared-mime-info database, read on first use; null if it cannot be.
@@ -61,7 +63,7 @@ pub const Resources = struct {
     }
 
     fn loadMime(self: *Resources) ?*mime.Database {
-        return mime.Database.load(self.allocator, self.io, self.dirs()) catch null;
+        return mime.Database.load(self.allocator, self.io, self.environ, self.dirs()) catch null;
     }
 
     /// The zone libc would use for local time, loaded once like libc's and GLib's.
@@ -70,12 +72,12 @@ pub const Resources = struct {
     }
 
     fn loadZone(self: *Resources) datetime.Zone {
-        return .load(self.allocator, self.io);
+        return .load(self.allocator, self.io, self.environ);
     }
 
     /// The icon theme, indexed on first use; null while it cannot be read.
     pub fn iconTheme(self: *Resources) ?*icons.Resolver {
-        if (self.icon_theme == null) self.icon_theme = icons.userTheme(self.allocator, self.io, self.dirs()) catch return null;
+        if (self.icon_theme == null) self.icon_theme = icons.userTheme(self.allocator, self.io, self.environ, self.dirs()) catch return null;
         return &self.icon_theme.?;
     }
 };
@@ -104,7 +106,10 @@ fn Once(comptime T: type) type {
 }
 
 test "directories load once and are freed with the resources" {
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     const first = resources.dirs();
     try std.testing.expect(first.home.len > 0);

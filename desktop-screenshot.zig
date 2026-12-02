@@ -1,6 +1,7 @@
 //! Wayland screenshot tool with region selection and clipboard support.
 const native = @import("desktop-surface.zig");
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 pub const wl = @import("wayland-client");
 const wire = @import("wayland-wire");
@@ -173,8 +174,8 @@ pub const WaylandClient = struct {
     outputs: std.ArrayList(Output) = .empty,
 
     /// Initialize in the final location: Wayland listeners retain this address.
-    pub fn init(self: *WaylandClient, allocator: std.mem.Allocator, io: std.Io) !void {
-        const connection = wire.Connection.connect(allocator, io) catch return error.ConnectFailed;
+    pub fn init(self: *WaylandClient, allocator: std.mem.Allocator, io: std.Io, environ: *Environment) !void {
+        const connection = wire.Connection.connect(allocator, io, environ) catch return error.ConnectFailed;
         errdefer connection.deinit();
         const display: wl.wl_display = .{ .proxy = connection.display() };
         self.* = WaylandClient{
@@ -469,9 +470,9 @@ pub const SelectionOverlay = struct {
         const result = runForOutput(allocator, io, resources, null) orelse return null;
         return result.globalRect();
     }
-    pub fn runForOutput(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, requested: ?[]const u8) ?Result {
+    pub fn runForOutput(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, requested: ?[]const u8) ?Result {
         var self: SelectionOverlay = .{ .allocator = allocator, .resources = resources, .requested = requested };
-        const client = native.Client.createInteractive(allocator, io, loop, .{ .added = &added, .removed = &removed }, &self) catch |err| {
+        const client = native.Client.createInteractive(allocator, io, environ, loop, .{ .added = &added, .removed = &removed }, &self) catch |err| {
             std.log.err("screenshot selection: {s}", .{@errorName(err)});
             return null;
         };
@@ -578,7 +579,7 @@ const ClipboardOffer = struct {
 /// Hands the PNG to a fresh image of this program in its own process group,
 /// which owns the selection and answers paste requests until another client
 /// replaces it. Returns once the compositor has the selection.
-pub fn copyToClipboard(allocator: std.mem.Allocator, io: std.Io, png_data: []const u8) !void {
+pub fn copyToClipboard(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, png_data: []const u8) !void {
     const created = linux.memfd_create("desktop-screenshot", linux.MFD.CLOEXEC);
     if (linux.errno(created) != .SUCCESS) return error.ClipboardFailed;
     const image: std.Io.File = .{ .handle = @intCast(created), .flags = .{ .nonblocking = false } };
@@ -587,7 +588,7 @@ pub fn copyToClipboard(allocator: std.mem.Allocator, io: std.Io, png_data: []con
     if (linux.errno(linux.lseek(image.handle, 0, linux.SEEK.SET)) != .SUCCESS) return error.ClipboardFailed;
     // spawnSelfReady appends the ready pipe's descriptor number.
     const argv = [_][]const u8{ "desktop-zig", "screenshot", "--serve-clipboard" };
-    process.spawnSelfReady(allocator, io, &argv, .{ .stdin = .{ .file = image }, .stdout = .ignore }) catch |err| return switch (err) {
+    process.spawnSelfReady(allocator, io, environ, &argv, .{ .stdin = .{ .file = image }, .stdout = .ignore }) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.PipeFailed, error.SpawnFailed, error.NotReady => error.ClipboardFailed,
     };
@@ -595,13 +596,13 @@ pub fn copyToClipboard(allocator: std.mem.Allocator, io: std.Io, png_data: []con
 
 /// The clipboard server started by `copyToClipboard`: the PNG arrives on
 /// standard input, and `ready_fd` learns when the selection is set.
-fn serveClipboard(allocator: std.mem.Allocator, io: std.Io, ready_fd: c_int) !void {
+fn serveClipboard(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, ready_fd: c_int) !void {
     var chunk: [64 * 1024]u8 = undefined;
     var stdin = std.Io.File.stdin().readerStreaming(io, &chunk);
     const png_data = try stdin.interface.allocRemaining(allocator, .unlimited);
     defer allocator.free(png_data);
     var client: WaylandClient = undefined;
-    try client.init(allocator, io);
+    try client.init(allocator, io, environ);
     defer client.deinit();
     const mgr = client.data_control_mgr orelse return error.NoDataControl;
     const seat = client.seat orelse return error.NoSeat;
@@ -625,9 +626,9 @@ fn serveClipboard(allocator: std.mem.Allocator, io: std.Io, ready_fd: c_int) !vo
     client.connection.flush() catch {};
 }
 
-pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.Io, resources: *Resources) !void {
+pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.Io, environ: *Environment, resources: *Resources) !void {
     var client: WaylandClient = undefined;
-    try client.init(allocator, io);
+    try client.init(allocator, io, environ);
     defer client.deinit();
 
     const screencopy_mgr = client.screencopy_mgr orelse return error.NoScreencopy;
@@ -690,16 +691,16 @@ pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.I
     }
 
     if (options.clipboard) {
-        try copyToClipboard(allocator, io, encoded);
+        try copyToClipboard(allocator, io, environ, encoded);
     }
 }
 
-pub fn runArgs(init: std.process.Init, loop: *mainloop.MainLoop, resources: *Resources, args: []const []const u8) !u8 {
+pub fn runArgs(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, args: []const []const u8) !u8 {
     var opt = Options.parse(args);
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
     if (opt.serve_clipboard) |fd| {
-        serveClipboard(arena.allocator(), init.io, fd) catch |err| {
+        serveClipboard(arena.allocator(), init.io, environ, fd) catch |err| {
             std.debug.print("desktop-screenshot clipboard error: {s}\n", .{@errorName(err)});
             return 1;
         };
@@ -707,7 +708,7 @@ pub fn runArgs(init: std.process.Init, loop: *mainloop.MainLoop, resources: *Res
     }
 
     if (opt.slurp_mode) {
-        if (SelectionOverlay.runForOutput(init.gpa, init.io, loop, resources, opt.output_name)) |selection| {
+        if (SelectionOverlay.runForOutput(init.gpa, init.io, environ, loop, resources, opt.output_name)) |selection| {
             const rect = selection.globalRect() orelse return 1;
             var buf: [64]u8 = undefined;
             const text = std.fmt.bufPrint(&buf, "{d},{d} {d}x{d}\n", .{ rect.x, rect.y, rect.w, rect.h }) catch return 1;
@@ -719,12 +720,12 @@ pub fn runArgs(init: std.process.Init, loop: *mainloop.MainLoop, resources: *Res
     }
 
     if (opt.interactive) {
-        const selection = SelectionOverlay.runForOutput(init.gpa, init.io, loop, resources, opt.output_name) orelse return 0; // Cancelled.
+        const selection = SelectionOverlay.runForOutput(init.gpa, init.io, environ, loop, resources, opt.output_name) orelse return 0; // Cancelled.
         opt.geometry = selection.rect;
         opt.output_name = try arena.allocator().dupe(u8, std.mem.sliceTo(&selection.output_name, 0));
     }
 
-    captureAndWrite(opt, arena.allocator(), init.io, resources) catch |err| {
+    captureAndWrite(opt, arena.allocator(), init.io, environ, resources) catch |err| {
         std.debug.print("desktop-screenshot error: {s}\n", .{@errorName(err)});
         return 1;
     };
@@ -748,9 +749,12 @@ test "slurp returns global coordinates while screenshot regions remain output-lo
 }
 
 test "Escape during a drag ignores queued pointer events" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var selection: SelectionOverlay = .{ .dragging = true };
     var surface: native.Surface = undefined;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var layer: SelectionOverlay.Layer = .{ .owner = &selection, .renderer = .{ .resources = &resources }, .surface = &surface };
     selection.active = &layer;
@@ -763,8 +767,11 @@ test "Escape during a drag ignores queued pointer events" {
 }
 
 test "native selection composites a cached text mask at the requested baseline" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     const a = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var renderer: fonts.Renderer = .{ .resources = &resources };
     defer renderer.deinit();

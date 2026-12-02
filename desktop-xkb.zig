@@ -6,6 +6,7 @@
 //! modifier mapping through interpret statements, and key repeat. Modifier
 //! state comes from the compositor, so key actions are not interpreted.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const tables = @import("keysym-tables");
 const unicode = @import("desktop-unicode.zig");
@@ -758,17 +759,17 @@ pub const ComposeTable = struct {
 
     /// Loads the file chosen as xkbcommon does: $XCOMPOSEFILE, the XDG and
     /// home XCompose files, then the locale's file under `locale_dir`.
-    pub fn load(gpa: std.mem.Allocator, io: std.Io, locale_dir: []const u8, locale: []const u8) ?*ComposeTable {
+    pub fn load(gpa: std.mem.Allocator, io: std.Io, environ: *Environment, locale_dir: []const u8, locale: []const u8) ?*ComposeTable {
         const self = init(gpa) catch return null;
         const a = self.arena.allocator();
-        const home = env.get("HOME");
+        const home = environ.get("HOME");
         var candidates: [3]?[]const u8 = .{ null, null, null };
-        if (env.get("XCOMPOSEFILE")) |path| candidates[0] = path;
-        if (env.get("XDG_CONFIG_HOME")) |config| {
+        if (environ.get("XCOMPOSEFILE")) |path| candidates[0] = path;
+        if (environ.get("XDG_CONFIG_HOME")) |config| {
             if (config[0] == '/') candidates[1] = std.fmt.allocPrint(a, "{s}/XCompose", .{config}) catch null;
         } else if (home) |h| candidates[1] = std.fmt.allocPrint(a, "{s}/.config/XCompose", .{h}) catch null;
         if (home) |h| candidates[2] = std.fmt.allocPrint(a, "{s}/.XCompose", .{h}) catch null;
-        const context: Context = .{ .io = io, .locale_dir = locale_dir, .locale = locale };
+        const context: Context = .{ .io = io, .environ = environ, .locale_dir = locale_dir, .locale = locale };
         for (candidates) |candidate| if (candidate) |path| {
             if (self.readFile(path, context, 0)) return self;
         };
@@ -779,6 +780,7 @@ pub const ComposeTable = struct {
 
     const Context = struct {
         io: std.Io,
+        environ: *Environment,
         locale_dir: []const u8,
         locale: []const u8,
 
@@ -836,7 +838,7 @@ pub const ComposeTable = struct {
             if (std.mem.startsWith(u8, line, "include")) {
                 const start = std.mem.indexOfScalar(u8, line, '"') orelse continue;
                 const end = std.mem.indexOfScalarPos(u8, line, start + 1, '"') orelse continue;
-                const path = expand(a, line[start + 1 .. end], context) orelse continue;
+                const path = expand(context.environ, a, line[start + 1 .. end], context) orelse continue;
                 _ = self.readFile(path, context, depth + 1);
                 continue;
             }
@@ -919,7 +921,7 @@ pub const ComposeTable = struct {
     }
 
     /// %% → %, %H → $HOME, %L → the locale's Compose file, %S → the system directory.
-    fn expand(a: std.mem.Allocator, path: []const u8, context: Context) ?[]const u8 {
+    fn expand(environ: *Environment, a: std.mem.Allocator, path: []const u8, context: Context) ?[]const u8 {
         var out: std.ArrayList(u8) = .empty;
         var i: usize = 0;
         while (i < path.len) : (i += 1) {
@@ -930,7 +932,7 @@ pub const ComposeTable = struct {
             i += 1;
             const piece: []const u8 = switch (path[i]) {
                 '%' => "%",
-                'H' => env.get("HOME") orelse return null,
+                'H' => environ.get("HOME") orelse return null,
                 'L' => context.localeFile(a) orelse return null,
                 'S' => context.locale_dir,
                 else => return null,
@@ -1070,6 +1072,9 @@ test "keysym names and characters follow the X11 keysym headers" {
 }
 
 test "compose sequences complete, cancel, ignore modifiers and override prefixes" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     const table = try ComposeTable.init(std.testing.allocator);
     defer table.deinit();
     try table.parse(
@@ -1081,7 +1086,7 @@ test "compose sequences complete, cancel, ignore modifiers and override prefixes
         \\<Multi_key> <U0063> <slash> : cent
         \\<dead_acute> <dead_acute> : "´"
         \\<dead_acute> <dead_acute> : "''"
-    , .{ .io = std.testing.io, .locale_dir = "/nonexistent", .locale = "C" }, 0);
+    , .{ .io = std.testing.io, .environ = environ, .locale_dir = "/nonexistent", .locale = "C" }, 0);
     var compose: Compose = .{ .table = table };
     var buffer: [16]u8 = undefined;
     try std.testing.expectEqual(Status.nothing, compose.feed('x'));
@@ -1133,6 +1138,9 @@ test "malformed keymaps fail instead of panicking" {
 }
 
 test "locale aliases allow spaces around the colon" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "locale.alias", .data = "# comment\nen_US.utf8 : en_US.UTF-8\nde_DE.utf8:\tde_DE.UTF-8\n" });
@@ -1140,7 +1148,7 @@ test "locale aliases allow spaces around the colon" {
     defer std.testing.allocator.free(dir);
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    const context: ComposeTable.Context = .{ .io = std.testing.io, .locale_dir = dir, .locale = "C" };
+    const context: ComposeTable.Context = .{ .io = std.testing.io, .environ = environ, .locale_dir = dir, .locale = "C" };
     try std.testing.expectEqualStrings("en_US.UTF-8", context.lookup(arena.allocator(), "locale.alias", "en_US.utf8", false).?);
     try std.testing.expectEqualStrings("de_DE.UTF-8", context.lookup(arena.allocator(), "locale.alias", "de_DE.utf8", false).?);
 }

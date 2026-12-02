@@ -1,4 +1,5 @@
 const std = @import("std");
+const Environment = @import("desktop").env.Environment;
 const desktop = @import("desktop");
 const secrets = desktop.secrets;
 const keyboard = @import("desktop").keyboard;
@@ -27,10 +28,10 @@ fn checkPrompt(dialog: *secrets.Dialog) !void {
     // The successful response is delivered after this callback returns.
     _ = dialog.handleKey(0xff0d, 0);
 }
-fn checkDialogs(init: std.process.Init, loop: *mainloop.MainLoop) !void {
-    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io);
+fn checkDialogs(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLoop) !void {
+    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
     defer resources.deinit();
-    const dialog = try secrets.createImportDialog(init.gpa, init.io, loop, &resources);
+    const dialog = try secrets.createImportDialog(init.gpa, init.io, environ, loop, &resources);
     defer dialog.destroy();
     try dialog.entry.?.insert("private-surrounding-text");
     dialog.focus(.entry);
@@ -76,21 +77,24 @@ fn checkDialogs(init: std.process.Init, loop: *mainloop.MainLoop) !void {
     std.debug.print("Secret Service dialogs: creation/import confirmation, focus, Unicode edits, mismatch and cancellation clearing passed\n", .{});
 }
 pub fn main(init: std.process.Init) !void {
+    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
+    defer process_environment.deinit();
+    const environ = &process_environment;
     var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
     defer fixture_loop.deinit();
     const loop = &fixture_loop;
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
     const args = try init.minimal.args.toSlice(arena.allocator());
-    if (args.len == 2 and std.mem.eql(u8, args[1], "dialogs")) return checkDialogs(init, loop);
+    if (args.len == 2 and std.mem.eql(u8, args[1], "dialogs")) return checkDialogs(init, environ, loop);
     if (args.len == 3 and std.mem.eql(u8, args[1], "import")) {
-        return secrets.importAt(init.gpa, init.io, args[2], "integration-vault-password");
+        return secrets.importAt(init.gpa, init.io, environ, args[2], "integration-vault-password");
     }
     if (args.len != 2) return error.ExpectedDirectory;
-    const mode = @import("desktop").env.get("DESKTOP_SECRETS_FIXTURE_PROMPTS");
-    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io);
+    const mode = environ.get("DESKTOP_SECRETS_FIXTURE_PROMPTS");
+    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
     defer resources.deinit();
-    try secrets.runAtWithOptions(init.gpa, init.io, loop, &resources, args[1], .{
+    try secrets.runAtWithOptions(init.gpa, init.io, environ, loop, &resources, args[1], .{
         .prompt_ready = if (mode != null and std.mem.eql(u8, mode.?, "accept")) &ready else null,
     });
 }

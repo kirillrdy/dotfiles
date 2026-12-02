@@ -1,5 +1,6 @@
 //! Asynchronous logind actions. Result messages are valid for the callback only.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const mainloop = @import("desktop-loop.zig");
 const dbus = @import("dbus");
@@ -12,12 +13,12 @@ pub const Action = enum { @"suspend", reboot, poweroff, logout };
 pub const Result = union(enum) { success, cancelled, failure: [:0]const u8 };
 pub const Callback = *const fn (?*anyopaque, Result) void;
 
-pub fn perform(a: std.mem.Allocator, action: Action, cancel: *mainloop.Cancellable, callback: Callback, data: ?*anyopaque) void {
+pub fn perform(environ: *Environment, a: std.mem.Allocator, action: Action, cancel: *mainloop.Cancellable, callback: Callback, data: ?*anyopaque) void {
     if (cancel.isCancelled()) return callback(data, .cancelled);
     const job = a.create(Job) catch return callback(data, .{ .failure = "Could not allocate session action" });
-    job.* = .{ .allocator = a, .action = action, .cancel = cancel, .callback = callback, .data = data };
+    job.* = .{ .allocator = a, .environ = environ, .action = action, .cancel = cancel, .callback = callback, .data = data };
     if (action == .logout) {
-        if (env.get("XDG_SESSION_ID")) |id| {
+        if (environ.get("XDG_SESSION_ID")) |id| {
             if (id[0] != 0) job.session_id = a.dupeSentinel(u8, id, 0) catch {
                 a.destroy(job);
                 return callback(data, .{ .failure = "Could not allocate session ID" });
@@ -32,6 +33,7 @@ pub fn perform(a: std.mem.Allocator, action: Action, cancel: *mainloop.Cancellab
 
 const Job = struct {
     allocator: std.mem.Allocator,
+    environ: *Environment,
     action: Action,
     cancel: *mainloop.Cancellable,
     cancel_handler: u64 = 0,
@@ -72,7 +74,7 @@ const Job = struct {
     }
     fn start(self: *Job) bool {
         self.idle = 0;
-        self.source = dbus_loop.Source.open(self.allocator, self.cancel.loop.io, self.cancel.loop, .system) catch |err| {
+        self.source = dbus_loop.Source.open(self.allocator, self.cancel.loop.io, self.environ, self.cancel.loop, .system) catch |err| {
             self.fail("Could not connect to the system bus: {s}", .{@errorName(err)});
             return false;
         };

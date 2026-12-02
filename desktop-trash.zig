@@ -2,6 +2,7 @@
 //! the file goes to $XDG_DATA_HOME/Trash/files and a matching .trashinfo in
 //! Trash/info records where it came from and when it was deleted.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const paths = @import("desktop-paths.zig");
 const DateTime = @import("desktop-datetime.zig").DateTime;
 const Zone = @import("desktop-datetime.zig").Zone;
@@ -77,9 +78,12 @@ fn infoContents(a: std.mem.Allocator, io: std.Io, zone: *const Zone, path: []con
 }
 
 test "trash info records the percent-encoded original path" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     const a = std.testing.allocator;
     const io = std.testing.io;
-    const data = try paths.createTemporaryDirectory(a, std.testing.io, "trash-test-");
+    const data = try paths.createTemporaryDirectory(a, std.testing.io, environ, "trash-test-");
     defer {
         std.Io.Dir.cwd().deleteTree(io, data) catch {};
         a.free(data);
@@ -93,10 +97,13 @@ test "trash info records the percent-encoded original path" {
 }
 
 test "trashing keeps both files when names collide" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     const a = std.testing.allocator;
     const io = std.testing.io;
     const cwd = std.Io.Dir.cwd();
-    const data = try paths.createTemporaryDirectory(a, std.testing.io, "trash-test-");
+    const data = try paths.createTemporaryDirectory(a, std.testing.io, environ, "trash-test-");
     defer {
         cwd.deleteTree(io, data) catch {};
         a.free(data);

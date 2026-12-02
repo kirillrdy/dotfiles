@@ -2,6 +2,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 pub const env = @import("desktop-env");
+const Environment = env.Environment;
 pub const users = @import("desktop-users.zig");
 const panel = @import("desktop-panel.zig");
 const wallpaper = @import("desktop-wallpaper.zig");
@@ -25,6 +26,7 @@ var running = true;
 const Session = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     resources: *Resources,
     /// The shared session connection that owns org.dotfiles.Desktop.
@@ -58,20 +60,20 @@ const Session = struct {
         defer temporary.deinit();
         const alloc = temporary.allocator();
         const config = try alloc.dupeSentinel(u8, if (args.len > 1) args[1] else "/etc/xdg/desktop-panel/config.json", 0);
-        self.background = try wallpaper.Service.create(self.allocator, self.io, self.loop, self.image.?);
-        self.devices = try device_service.Service.create(self.allocator, self.io, self.loop);
-        self.panels = try panel.Service.create(self.allocator, self.io, self.loop, self.resources, config, self.devices.?, .{ .context = self, .call = refreshUsage });
-        self.notices = try notifications.Service.create(self.allocator, self.io, self.loop, self.resources);
+        self.background = try wallpaper.Service.create(self.allocator, self.io, self.environ, self.loop, self.image.?);
+        self.devices = try device_service.Service.create(self.allocator, self.io, self.environ, self.loop);
+        self.panels = try panel.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources, config, self.devices.?, .{ .context = self, .call = refreshUsage });
+        self.notices = try notifications.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources);
         try self.media.start();
         self.media.connection = self.bus.connection;
-        self.agent = polkit.Service.init(self.allocator, self.io, self.loop, self.resources) catch |err| blk: {
+        self.agent = polkit.Service.init(self.allocator, self.io, self.environ, self.loop, self.resources) catch |err| blk: {
             std.log.warn("PolicyKit agent: {s}; will retry", .{@errorName(err)});
             break :blk null;
         };
-        self.data = .{ .allocator = self.allocator, .io = self.io, .loop = self.loop, .resources = self.resources, .devices = self.devices.?, .panel = self.panels.? };
+        self.data = .{ .allocator = self.allocator, .io = self.io, .environ = self.environ, .loop = self.loop, .resources = self.resources, .devices = self.devices.?, .panel = self.panels.? };
         self.data.start();
         self.data_started = true;
-        self.inactivity = try idle.Service.create(self.allocator, self.io, self.loop, .{ .session_inhibit = true, .wallpaper = self.image.? });
+        self.inactivity = try idle.Service.create(self.allocator, self.io, self.environ, self.loop, .{ .session_inhibit = true, .wallpaper = self.image.? });
         self.device_subscription = .{ .context = self, .changed = &devicesChanged };
         self.devices.?.subscribe(&self.device_subscription);
         self.device_subscribed = true;
@@ -93,7 +95,7 @@ const Session = struct {
 
     fn maintain(self: *Session) bool {
         self.dialogs.reap();
-        if (self.agent == null) self.agent = polkit.Service.init(self.allocator, self.io, self.loop, self.resources) catch null;
+        if (self.agent == null) self.agent = polkit.Service.init(self.allocator, self.io, self.environ, self.loop, self.resources) catch null;
         return true;
     }
 
@@ -137,8 +139,8 @@ fn command(ptr: ?*anyopaque, message: *const dbus.Message) void {
     dispatch(self, args[0]) catch |err| return connection.replyError(message, shell_name ++ ".Error.Failed", @errorName(err)) catch {};
     connection.reply(message, .{}) catch {};
 }
-fn forward(a: std.mem.Allocator, io: std.Io, args: []const []const u8) !void {
-    return dbus_loop.forwardCommand(a, io, "desktop-zig", shell_name, shell_path, args);
+fn forward(a: std.mem.Allocator, io: std.Io, environ: *Environment, args: []const []const u8) !void {
+    return dbus_loop.forwardCommand(a, io, environ, "desktop-zig", shell_name, shell_path, args);
 }
 fn dispatch(self: *Session, args: []const []const u8) !void {
     if (self.stopping) return error.SessionStopping;
@@ -147,9 +149,9 @@ fn dispatch(self: *Session, args: []const []const u8) !void {
     if (std.mem.eql(u8, verb, "serve")) return self.start(args[1..]);
     if (!self.serving) return error.SessionNotRunning;
     if (std.mem.eql(u8, verb, "overview") and args.len == 1) {
-        overview.activate(self.allocator, self.io, self.loop, self.resources, &self.activities);
+        overview.activate(self.allocator, self.io, self.environ, self.loop, self.resources, &self.activities);
     } else if (std.mem.eql(u8, verb, "overview-corner") and args.len == 1) {
-        overview.activateCorner(self.allocator, self.io, self.loop, self.resources, &self.activities);
+        overview.activateCorner(self.allocator, self.io, self.environ, self.loop, self.resources, &self.activities);
     } else if (std.mem.eql(u8, verb, "settings") and (args.len == 1 or args.len == 2)) {
         const mode: settings.Mode = if (args.len == 1)
             .network
@@ -173,14 +175,15 @@ fn dispatch(self: *Session, args: []const []const u8) !void {
 pub fn main(init: std.process.Init) !void {
     const a = init.gpa;
     const io = init.io;
-    env.init(a, init.minimal.environ);
-    defer env.deinit();
-    var resources: Resources = .init(a, std.heap.page_allocator, io);
+    var process_environment: Environment = .init(a, init.minimal.environ);
+    defer process_environment.deinit();
+    const environ = &process_environment;
+    var resources: Resources = .init(a, std.heap.page_allocator, io, environ);
     defer resources.deinit();
     var main_loop: mainloop.MainLoop = .init(a, io);
     defer main_loop.deinit();
     const loop = &main_loop;
-    try @import("desktop-runtime.zig").setup(a);
+    try @import("desktop-runtime.zig").setup(environ, a);
     const arguments = init.arena.allocator();
     var args = try init.minimal.args.toSlice(arguments);
     var managed_session = false;
@@ -191,19 +194,19 @@ pub fn main(init: std.process.Init) !void {
         @import("desktop-switcher.zig").deinit(loop);
         window.deinit(loop);
     }
-    defer if (managed_session) sessionControl(a, io, &.{ "systemctl", "--user", "stop", "desktop-session.target" }) catch {};
+    defer if (managed_session) sessionControl(a, io, environ, &.{ "systemctl", "--user", "stop", "desktop-session.target" }) catch {};
     const verb: []const u8 = if (args.len >= 2) args[1] else "";
     // `session` is `compositor` started by the systemd user unit, which owns desktop-session.target.
     if (std.mem.eql(u8, verb, "compositor") or std.mem.eql(u8, verb, "session") or std.mem.eql(u8, verb, "compositor-only")) {
-        compositor = try @import("desktop-compositor.zig").Handle.start(a, io, loop, &resources, if (std.mem.eql(u8, verb, "compositor-only")) .headless else .session);
+        compositor = try @import("desktop-compositor.zig").Handle.start(a, io, environ, loop, &resources, if (std.mem.eql(u8, verb, "compositor-only")) .headless else .session);
         if (std.mem.eql(u8, verb, "compositor-only")) {
             compositor.?.wait();
             compositor = null;
             return;
         }
         if (std.mem.eql(u8, verb, "session")) {
-            try sessionControl(a, io, &.{ "systemctl", "--user", "import-environment", "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", "XDG_SESSION_ID", "PATH", "DISPLAY", "XCURSOR_THEME", "XCURSOR_SIZE" });
-            try sessionControl(a, io, &.{ "systemctl", "--user", "start", "desktop-session.target" });
+            try sessionControl(a, io, environ, &.{ "systemctl", "--user", "import-environment", "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", "XDG_SESSION_ID", "PATH", "DISPLAY", "XCURSOR_THEME", "XCURSOR_SIZE" });
+            try sessionControl(a, io, environ, &.{ "systemctl", "--user", "start", "desktop-session.target" });
             managed_session = true;
         }
         const forwarded = try arguments.dupe([:0]const u8, args);
@@ -212,12 +215,12 @@ pub fn main(init: std.process.Init) !void {
     }
     const name = std.fs.path.basename(args[0]);
     // Executable aliases implement the portal and SSH askpass protocols.
-    if (std.mem.eql(u8, name, "xdg-desktop-portal")) return @import("desktop-portal.zig").run(a, io, loop, &resources);
-    if (std.mem.eql(u8, name, "desktop-askpass")) return helperStatus(try @import("desktop-askpass.zig").runArgs(init, loop, &resources, args));
+    if (std.mem.eql(u8, name, "xdg-desktop-portal")) return @import("desktop-portal.zig").run(a, io, environ, loop, &resources);
+    if (std.mem.eql(u8, name, "desktop-askpass")) return helperStatus(try @import("desktop-askpass.zig").runArgs(init, environ, loop, &resources, args));
     if (std.mem.eql(u8, name, "grim") or std.mem.eql(u8, name, "slurp")) {
         const forwarded = try arguments.dupe([]const u8, args);
         forwarded[0] = name;
-        return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, loop, &resources, forwarded));
+        return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, environ, loop, &resources, forwarded));
     }
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help")) {
         std.debug.print("Usage: desktop-zig compositor|session WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig serve WALLPAPER [PANEL_CONFIG]\n       desktop-zig overview | settings sound|network | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | refresh codex|claude|antigravity|status | ping\n       desktop-zig lock [--daemonize]\n       desktop-zig secrets | secrets-login | secrets-import\n       desktop-zig battery-monitor | portal | askpass|power|screenshot [ARGS...]\n       desktop-zig files [PATH]\n", .{});
@@ -226,21 +229,21 @@ pub fn main(init: std.process.Init) !void {
     }
     if (std.mem.eql(u8, args[1], "dm")) {
         if (args.len != 2) return error.InvalidDmArguments;
-        return @import("desktop-dm.zig").run(a, io);
+        return @import("desktop-dm.zig").run(a, io, environ);
     }
     if (std.mem.eql(u8, args[1], "greeter")) {
         // The display manager passes the descriptor of its control socket.
         if (args.len > 3) return error.InvalidGreeterArguments;
         const dm_fd: c_int = if (args.len == 3) std.fmt.parseInt(c_int, args[2], 10) catch return error.InvalidGreeterArguments else -1;
-        return @import("desktop-greeter.zig").run(a, io, loop, &resources, dm_fd);
+        return @import("desktop-greeter.zig").run(a, io, environ, loop, &resources, dm_fd);
     }
     if (std.mem.eql(u8, args[1], "secrets-import")) {
         if (args.len != 2) return error.InvalidSecretsArguments;
-        return @import("desktop-secrets.zig").runImport(a, io, loop, &resources);
+        return @import("desktop-secrets.zig").runImport(a, io, environ, loop, &resources);
     }
     if (std.mem.eql(u8, args[1], "secrets")) {
         if (args.len != 2) return error.InvalidSecretsArguments;
-        return @import("desktop-secrets.zig").run(a, io, loop, &resources);
+        return @import("desktop-secrets.zig").run(a, io, environ, loop, &resources);
     }
     if (std.mem.eql(u8, args[1], "secrets-login")) {
         if (args.len != 2) return error.InvalidSecretsArguments;
@@ -256,31 +259,31 @@ pub fn main(init: std.process.Init) !void {
             };
         }
         if (length == 0 or length > 4096) return error.InvalidPassword;
-        return @import("desktop-secrets.zig").loginUnlock(a, io, password[0..length]);
+        return @import("desktop-secrets.zig").loginUnlock(a, io, environ, password[0..length]);
     }
     if (std.mem.eql(u8, args[1], "battery-monitor")) {
         if (args.len != 2) return error.InvalidBatteryMonitorArguments;
-        return @import("desktop-battery-monitor.zig").run(a, io, loop);
+        return @import("desktop-battery-monitor.zig").run(a, io, environ, loop);
     }
-    if (std.mem.eql(u8, args[1], "portal")) return @import("desktop-portal.zig").run(a, io, loop, &resources);
+    if (std.mem.eql(u8, args[1], "portal")) return @import("desktop-portal.zig").run(a, io, environ, loop, &resources);
     if (std.mem.eql(u8, args[1], "audio-session")) {
         if (args.len != 2) return error.InvalidAudioSessionArguments;
-        return @import("desktop-audio-session.zig").run(a, io);
+        return @import("desktop-audio-session.zig").run(a, io, environ);
     }
     if (std.mem.eql(u8, args[1], "power")) return @import("desktop-power.zig").runArgs(init, args[1..]);
-    if (std.mem.eql(u8, args[1], "files")) return helperStatus(try @import("desktop-files.zig").runArgs(init, loop, &resources, args[1..]));
-    if (std.mem.eql(u8, args[1], "askpass")) return helperStatus(try @import("desktop-askpass.zig").runArgs(init, loop, &resources, args[1..]));
-    if (std.mem.eql(u8, args[1], "screenshot")) return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, loop, &resources, args[1..]));
-    if (std.mem.eql(u8, args[1], "lock")) return @import("desktop-lock.zig").run(a, io, loop, &resources, args[0], args[2..]);
+    if (std.mem.eql(u8, args[1], "files")) return helperStatus(try @import("desktop-files.zig").runArgs(init, environ, loop, &resources, args[1..]));
+    if (std.mem.eql(u8, args[1], "askpass")) return helperStatus(try @import("desktop-askpass.zig").runArgs(init, environ, loop, &resources, args[1..]));
+    if (std.mem.eql(u8, args[1], "screenshot")) return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, environ, loop, &resources, args[1..]));
+    if (std.mem.eql(u8, args[1], "lock")) return @import("desktop-lock.zig").run(a, io, environ, loop, &resources, args[0], args[2..]);
     // Every command but serve goes to the running shell.
-    if (!std.mem.eql(u8, args[1], "serve")) return forward(a, io, args[1..]);
-    const bus = dbus_loop.acquire(a, io, loop, .session) catch return error.NoSessionBus;
+    if (!std.mem.eql(u8, args[1], "serve")) return forward(a, io, environ, args[1..]);
+    const bus = dbus_loop.acquire(a, io, environ, loop, .session) catch return error.NoSessionBus;
     defer dbus_loop.release(bus);
     // A second serve must not create another shell: forwarded, the running one rejects it.
-    if ((bus.connection.requestName(shell_name, 4) catch return error.NoSessionBus) != 1) return forward(a, io, args[1..]);
+    if ((bus.connection.requestName(shell_name, 4) catch return error.NoSessionBus) != 1) return forward(a, io, environ, args[1..]);
     var introspection = try dbus.Introspection.parse(a, shell_xml);
     defer introspection.deinit();
-    var session = Session{ .allocator = a, .io = io, .loop = loop, .resources = &resources, .bus = bus, .media = .init(a, io, loop), .dialogs = .{ .allocator = a, .io = io, .loop = loop, .resources = &resources } };
+    var session = Session{ .allocator = a, .io = io, .environ = environ, .loop = loop, .resources = &resources, .bus = bus, .media = .init(a, io, environ, loop), .dialogs = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .resources = &resources } };
     defer session.deinit();
     const exported = try bus.connection.exportObject(shell_path, &introspection.interfaces[0], &command, null, &session);
     defer bus.connection.unregister(exported);
@@ -294,8 +297,8 @@ pub fn main(init: std.process.Init) !void {
     if (running) return error.SessionBusDisconnected;
     if (session.serving and !session.notices.?.isOwned()) return error.NotificationNameUnavailable;
 }
-fn sessionControl(a: std.mem.Allocator, io: std.Io, argv: []const []const u8) !void {
-    var environment = try env.createMap(a);
+fn sessionControl(a: std.mem.Allocator, io: std.Io, environ: *Environment, argv: []const []const u8) !void {
+    var environment = try environ.createMap(a);
     defer environment.deinit();
     var child = try std.process.spawn(io, .{ .argv = argv, .environ_map = &environment, .stdin = .ignore, .stdout = .ignore, .stderr = .inherit });
     if (!(try child.wait(io)).success()) return error.SessionControlFailed;

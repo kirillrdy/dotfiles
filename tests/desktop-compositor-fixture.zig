@@ -1,5 +1,6 @@
 //! End-to-end probe for workspace control and actual per-window capture.
 const std = @import("std");
+const Environment = @import("desktop").env.Environment;
 const d = @import("desktop");
 const mainloop = @import("desktop").mainloop;
 const capture = d.capture;
@@ -8,15 +9,18 @@ fn changed(data: ?*anyopaque) void {
     count.* += 1;
 }
 pub fn main(init: std.process.Init) !void {
+    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
+    defer process_environment.deinit();
+    const environ = &process_environment;
     var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
     defer fixture_loop.deinit();
     const loop = &fixture_loop;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len < 2) return error.ExpectedOperation;
     var changes: usize = 0;
-    var resources: d.Resources = .init(init.gpa, std.heap.page_allocator, init.io);
+    var resources: d.Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
     defer resources.deinit();
-    const client = try capture.Client.create(init.gpa, init.io, loop, &resources, &changes, &changed);
+    const client = try capture.Client.create(init.gpa, init.io, environ, loop, &resources, &changes, &changed);
     defer client.destroy();
     client.refresh();
     client.connection.roundtrip() catch return error.Disconnected;

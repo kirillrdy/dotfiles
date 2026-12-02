@@ -3,6 +3,7 @@
 //! desktop-path.zig rasterizes them; markup, bidi ordering, line breaking,
 //! ellipsis and alignment are handled here, without Pango.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const fonts = @import("desktop-fonts.zig");
 const opentype = @import("desktop-opentype.zig");
 const shaper = @import("desktop-shape.zig");
@@ -1002,7 +1003,10 @@ const Layout = struct {
 };
 
 test "variable font weight changes native glyph coverage" {
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var renderer: Renderer = .{ .resources = &resources };
     defer renderer.deinit();
@@ -1018,7 +1022,10 @@ test "variable font weight changes native glyph coverage" {
 }
 
 test "text masks preserve Unicode, physical scale, baseline and empty strings" {
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var renderer: Renderer = .{ .resources = &resources };
     defer renderer.deinit();
@@ -1038,7 +1045,10 @@ test "text masks preserve Unicode, physical scale, baseline and empty strings" {
 }
 
 test "bounded text masks center short labels and ellipsize Unicode at both scales" {
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var renderer: Renderer = .{ .resources = &resources };
     defer renderer.deinit();
@@ -1058,7 +1068,10 @@ test "bounded text masks center short labels and ellipsize Unicode at both scale
 }
 
 test "wrapped text masks preserve markup and fall back to literal invalid markup" {
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var renderer: Renderer = .{ .resources = &resources };
     defer renderer.deinit();

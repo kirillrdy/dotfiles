@@ -1,5 +1,6 @@
 //! Leak assertions only. Requires the private desktop-memory-fixture.nix runtime.
 const std = @import("std");
+const Environment = @import("desktop").env.Environment;
 const mainloop = @import("desktop").mainloop;
 const audio = @import("desktop").audio;
 const network = @import("desktop").network;
@@ -12,11 +13,11 @@ const fixture_util = @import("fixture-util.zig");
 fn pump(loop: *mainloop.MainLoop) void {
     fixture_util.pump(std.testing.io, loop);
 }
-fn env(name: []const u8) ?[:0]const u8 {
-    return @import("desktop").env.get(name);
+fn env(environ: *Environment, name: []const u8) ?[:0]const u8 {
+    return environ.get(name);
 }
-fn fixture() !void {
-    if (!std.mem.eql(u8, env("DESKTOP_MEMORY_TEST_RUN") orelse "", "1")) return error.PrivateMemoryFixtureRequired;
+fn fixture(environ: *Environment) !void {
+    if (!std.mem.eql(u8, env(environ, "DESKTOP_MEMORY_TEST_RUN") orelse "", "1")) return error.PrivateMemoryFixtureRequired;
 }
 const Objects = struct {
     live: usize = 0,
@@ -50,9 +51,9 @@ const Completion = struct {
         self.finished = true;
     }
 };
-fn audioLifetime(loop: *mainloop.MainLoop, settle: bool) !void {
+fn audioLifetime(environ: *Environment, loop: *mainloop.MainLoop, settle: bool) !void {
     var objects = Objects{};
-    const service = try audio.Service.create(std.testing.allocator, std.testing.io, loop, &audioChanged, null);
+    const service = try audio.Service.create(std.testing.allocator, std.testing.io, environ, loop, &audioChanged, null);
     if (settle) try ready(loop, service);
     if (settle) {
         const cancel = mainloop.Cancellable.create(loop);
@@ -90,10 +91,10 @@ const NetworkCompletion = struct {
         self.succeeded = result == .success;
     }
 };
-fn networkLifetime(loop: *mainloop.MainLoop, settle: bool) !void {
+fn networkLifetime(environ: *Environment, loop: *mainloop.MainLoop, settle: bool) !void {
     var objects = Objects{};
-    const client = try network.Client.create(std.testing.allocator, std.testing.io, loop, &networkChanged, null);
-    const second = try network.Client.create(std.testing.allocator, std.testing.io, loop, &networkChanged, null);
+    const client = try network.Client.create(std.testing.allocator, std.testing.io, environ, loop, &networkChanged, null);
+    const second = try network.Client.create(std.testing.allocator, std.testing.io, environ, loop, &networkChanged, null);
     try std.testing.expect(client.service == second.service);
     objects.watch(client.cancel);
     objects.watch(second.cancel);
@@ -110,16 +111,16 @@ fn networkLifetime(loop: *mainloop.MainLoop, settle: bool) !void {
         client.perform(.{ .connect = .{ .ssid = ap.ssid, .access_point = ap.path, .password = "memory-secret" } }, cancel, &NetworkCompletion.done, &connected);
         while (!connected.finished and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
         try std.testing.expect(connected.finished and connected.succeeded);
-        var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+        var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
         defer resources.deinit();
-        const ui = settings.Settings.create(std.testing.allocator, std.testing.io, loop, &resources, .network);
+        const ui = settings.Settings.create(std.testing.allocator, std.testing.io, environ, loop, &resources, .network);
         objects.watch(ui.audio_cancel);
-        const connection_editor = editor.Editor.create(ui.window, std.testing.io, loop, client.state().profiles.items[0]);
+        const connection_editor = editor.Editor.create(ui.window, std.testing.io, environ, loop, client.state().profiles.items[0]);
         objects.watch(connection_editor.cancel);
         // A close during profile saving must release the editor after the reply.
         connection_editor.save();
         connection_editor.ui.close();
-        const new_connection = editor.Editor.create(ui.window, std.testing.io, loop, null);
+        const new_connection = editor.Editor.create(ui.window, std.testing.io, environ, loop, null);
         const new_settings = try new_connection.values();
         new_settings.unref();
         new_connection.ui.close();
@@ -138,11 +139,11 @@ fn networkLifetime(loop: *mainloop.MainLoop, settle: bool) !void {
     try objects.wait(loop, 15_000_000);
     if (settle) try std.testing.expect(activation.finished);
 }
-fn soundLifetime(loop: *mainloop.MainLoop, settle: bool) !void {
+fn soundLifetime(environ: *Environment, loop: *mainloop.MainLoop, settle: bool) !void {
     var objects = Objects{};
-    var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
-    const shell = settings.Settings.create(std.testing.allocator, std.testing.io, loop, &resources, .sound);
+    const shell = settings.Settings.create(std.testing.allocator, std.testing.io, environ, loop, &resources, .sound);
     const sound = shell.sound.?;
     objects.watch(shell.audio_cancel);
     objects.watch(sound.cancel);
@@ -163,11 +164,11 @@ fn soundLifetime(loop: *mainloop.MainLoop, settle: bool) !void {
     shell.destroy();
     try objects.wait(loop, 15_000_000);
 }
-fn widgetLifetime(loop: *mainloop.MainLoop, name: [:0]const u8, kind: [:0]const u8, source: [:0]const u8) !void {
+fn widgetLifetime(environ: *Environment, loop: *mainloop.MainLoop, name: [:0]const u8, kind: [:0]const u8, source: [:0]const u8) !void {
     var objects = Objects{};
-    var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
-    const module = widgets.init(std.testing.allocator, std.testing.io, loop, &resources, .{ .name = name, .kind = kind, .source = source }, null, null, null);
+    const module = widgets.init(std.testing.allocator, std.testing.io, environ, loop, &resources, .{ .name = name, .kind = kind, .source = source }, null, null, null);
     if (module.quick) |controls| {
         objects.watch(controls.cancel);
         if (controls.devices.network_client) |client| {
@@ -209,11 +210,14 @@ fn widgetLifetime(loop: *mainloop.MainLoop, name: [:0]const u8, kind: [:0]const 
 }
 
 test "memory: detector controls" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
-    try fixture();
-    const probe = env("DESKTOP_MEMORY_LEAK_PROBE") orelse return;
+    try fixture(environ);
+    const probe = env(environ, "DESKTOP_MEMORY_LEAK_PROBE") orelse return;
     if (std.mem.eql(u8, probe, "zig")) {
         _ = try std.testing.allocator.alloc(u8, 37);
     } else if (std.mem.eql(u8, probe, "c")) {
@@ -228,26 +232,29 @@ test "memory: detector controls" {
 }
 
 test "memory: repeated asynchronous service and widget teardown releases ownership" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
     defer @import("desktop").window.deinit(loop);
-    try fixture();
-    if (env("DESKTOP_MEMORY_LEAK_PROBE") != null) return error.SkipZigTest;
-    const iterations = std.fmt.parseInt(usize, env("DESKTOP_MEMORY_ITERATIONS") orelse "4", 10) catch 4;
+    try fixture(environ);
+    if (env(environ, "DESKTOP_MEMORY_LEAK_PROBE") != null) return error.SkipZigTest;
+    const iterations = std.fmt.parseInt(usize, env(environ, "DESKTOP_MEMORY_ITERATIONS") orelse "4", 10) catch 4;
     for (0..iterations) |_| {
-        try networkLifetime(loop, false);
-        try networkLifetime(loop, true);
-        try audioLifetime(loop, false);
-        try audioLifetime(loop, true);
+        try networkLifetime(environ, loop, false);
+        try networkLifetime(environ, loop, true);
+        try audioLifetime(environ, loop, false);
+        try audioLifetime(environ, loop, true);
         try batteryLifetime(loop, false);
         try batteryLifetime(loop, true);
-        try soundLifetime(loop, false);
-        try soundLifetime(loop, true);
-        try widgetLifetime(loop, "gnome-status", "indicator", "status");
-        try widgetLifetime(loop, "gnome-codex", "indicator", "codex");
-        try widgetLifetime(loop, "gnome-claude", "indicator", "claude");
-        try widgetLifetime(loop, "gnome-antigravity", "indicator", "antigravity");
-        try widgetLifetime(loop, "gnome-clock", "clock", "");
+        try soundLifetime(environ, loop, false);
+        try soundLifetime(environ, loop, true);
+        try widgetLifetime(environ, loop, "gnome-status", "indicator", "status");
+        try widgetLifetime(environ, loop, "gnome-codex", "indicator", "codex");
+        try widgetLifetime(environ, loop, "gnome-claude", "indicator", "claude");
+        try widgetLifetime(environ, loop, "gnome-antigravity", "indicator", "antigravity");
+        try widgetLifetime(environ, loop, "gnome-clock", "clock", "");
     }
 }

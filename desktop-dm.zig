@@ -3,6 +3,7 @@
 //! greeter session, authenticates users via PAM (unlocking desktop-secrets),
 //! and runs the user's `desktop-zig.service` under `systemd --user`.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const pam = @import("desktop-pam.zig");
 const users = @import("desktop-users.zig");
@@ -129,14 +130,14 @@ fn openPamSession(handle: PamHandle, tty_path: [*:0]const u8, class: []const u8,
     return true;
 }
 
-fn performPower(a: std.mem.Allocator, io: std.Io, action_byte: u8) bool {
+fn performPower(a: std.mem.Allocator, io: std.Io, environ: *Environment, action_byte: u8) bool {
     const member: []const u8 = switch (action_byte) {
         0 => "Suspend",
         1 => "Reboot",
         2 => "PowerOff",
         else => return false,
     };
-    const conn = dbus.Connection.open(a, io, .system) catch return false;
+    const conn = dbus.Connection.open(a, io, environ, .system) catch return false;
     defer conn.close();
     const reply = conn.callBlocking(.{
         .destination = "org.freedesktop.login1",
@@ -175,7 +176,7 @@ fn copyZ(comptime N: usize, value: ?[*:0]const u8) [N:0]u8 {
     return out;
 }
 
-fn runGreeterRound(a: std.mem.Allocator, io: std.Io, tty_path: [*:0]const u8, vt_str: []const u8) ?AuthResult {
+fn runGreeterRound(a: std.mem.Allocator, io: std.Io, environ: *Environment, tty_path: [*:0]const u8, vt_str: []const u8) ?AuthResult {
     const greeter_pw = users.byName(io, "greeter") orelse {
         std.log.err("dm: user 'greeter' does not exist", .{});
         return null;
@@ -267,7 +268,7 @@ fn runGreeterRound(a: std.mem.Allocator, io: std.Io, tty_path: [*:0]const u8, vt
         if (op_byte[0] == @backingInt(greeter.Op.power)) {
             var action_byte: [1]u8 = undefined;
             if (!greeter.readAll(io, fds[0], &action_byte)) break;
-            const ok = performPower(a, io, action_byte[0]);
+            const ok = performPower(a, io, environ, action_byte[0]);
             const reply = [1]u8{if (ok) @backingInt(greeter.Reply.ok) else @backingInt(greeter.Reply.failed)};
             _ = greeter.writeAll(io, fds[0], &reply);
         } else if (op_byte[0] == @backingInt(greeter.Op.auth)) {
@@ -409,7 +410,7 @@ fn runUserSession(io: std.Io, auth: AuthResult, tty_path: [*:0]const u8, vt_str:
     waitChild(session_pid);
 }
 
-pub fn run(a: std.mem.Allocator, io: std.Io) !void {
+pub fn run(a: std.mem.Allocator, io: std.Io, environ: *Environment) !void {
     _ = linux.sigaction(.PIPE, &.{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 }, null);
     const action: linux.Sigaction = .{ .handler = .{ .handler = &handleSignal }, .mask = linux.sigemptyset(), .flags = linux.SA.RESTART };
     for ([_]linux.SIG{ .TERM, .INT, .HUP }) |sig| _ = linux.sigaction(sig, &action, null);
@@ -421,7 +422,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io) !void {
 
     while (dm_running.load(.acquire)) {
         activateVt(io, vt_num);
-        if (runGreeterRound(a, io, tty_path.ptr, vt_str)) |auth| {
+        if (runGreeterRound(a, io, environ, tty_path.ptr, vt_str)) |auth| {
             runUserSession(io, auth, tty_path.ptr, vt_str);
         } else if (dm_running.load(.acquire)) {
             io.sleep(.fromMilliseconds(500), .awake) catch {};

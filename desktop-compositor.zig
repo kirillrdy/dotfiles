@@ -6,6 +6,7 @@
 //! Shared-memory buffers are copied on commit and released at once, so clients
 //! may reuse them immediately.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop.zig");
 const process_env = @import("desktop-env");
 const linux = std.os.linux;
@@ -2314,7 +2315,7 @@ const Seat = struct {
     /// The system's layout: DESKTOP_KEYMAP or /etc/xdg/desktop-keymap.xkb,
     /// compiled from services.xserver.xkb when the system was built.
     fn configuredKeymap(self: *Seat) ?Keymap {
-        const path: []const u8 = process_env.get("DESKTOP_KEYMAP") orelse "/etc/xdg/desktop-keymap.xkb";
+        const path: []const u8 = self.comp.environ.get("DESKTOP_KEYMAP") orelse "/etc/xdg/desktop-keymap.xkb";
         const text = std.Io.Dir.cwd().readFileAlloc(self.comp.io, path, self.comp.a, .limited(4 * 1024 * 1024)) catch return null;
         defer self.comp.a.free(text);
         const keymap = keymapFile(self.comp.a, self.comp.io, text) orelse {
@@ -4176,6 +4177,7 @@ const DataDevice = struct {
 const Compositor = struct {
     a: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     /// Applications, icons and fonts for the switcher.
     resources: *Resources,
@@ -4257,7 +4259,7 @@ const Compositor = struct {
         self.seat = .{ .comp = self };
         self.ime = .{ .comp = self };
         if (backend == .wayland) self.nested = try Nested.create(self);
-        if (backend == .drm) self.drm = try Drm.create(self);
+        if (backend == .drm) self.drm = try Drm.create(self.environ, self);
         for (0..if (backend == .drm) 0 else count) |index| {
             const output = try Output.create(self, index, width, height);
             errdefer output.destroy();
@@ -4522,7 +4524,7 @@ const Compositor = struct {
         if (self.locked or self.greeter) return false;
         if (sym == keysyms.Super_L) {
             if (pressed) self.super_alone = true else {
-                if (self.super_alone) launch(self.a, self.io, self.loop, "overview");
+                if (self.super_alone) launch(self.a, self.io, self.environ, self.loop, "overview");
                 self.super_alone = false;
             }
             return true;
@@ -4564,9 +4566,9 @@ const Compositor = struct {
         }
         if (mods.logo) {
             switch (sym) {
-                keysyms.Return => launchTerminal(self.a, self.io, self.loop),
-                keysyms.d, keysyms.a => launch(self.a, self.io, self.loop, "overview"),
-                keysyms.l => launch(self.a, self.io, self.loop, "lock --daemonize"),
+                keysyms.Return => launchTerminal(self.a, self.io, self.environ, self.loop),
+                keysyms.d, keysyms.a => launch(self.a, self.io, self.environ, self.loop, "overview"),
+                keysyms.l => launch(self.a, self.io, self.environ, self.loop, "lock --daemonize"),
                 keysyms.e, keysyms.E => {
                     if (!mods.shift) return false;
                     // The UI thread ends a session; a bare compositor stops its loop.
@@ -4582,13 +4584,13 @@ const Compositor = struct {
             return true;
         }
         switch (sym) {
-            keysyms.XF86AudioRaiseVolume => launch(self.a, self.io, self.loop, "volume up"),
-            keysyms.XF86AudioLowerVolume => launch(self.a, self.io, self.loop, "volume down"),
-            keysyms.XF86AudioMute => launch(self.a, self.io, self.loop, "volume mute"),
-            keysyms.XF86AudioMicMute => launch(self.a, self.io, self.loop, "microphone mute"),
-            keysyms.XF86MonBrightnessUp => launch(self.a, self.io, self.loop, "brightness up"),
-            keysyms.XF86MonBrightnessDown => launch(self.a, self.io, self.loop, "brightness down"),
-            keysyms.Print => launch(self.a, self.io, self.loop, "screenshot"),
+            keysyms.XF86AudioRaiseVolume => launch(self.a, self.io, self.environ, self.loop, "volume up"),
+            keysyms.XF86AudioLowerVolume => launch(self.a, self.io, self.environ, self.loop, "volume down"),
+            keysyms.XF86AudioMute => launch(self.a, self.io, self.environ, self.loop, "volume mute"),
+            keysyms.XF86AudioMicMute => launch(self.a, self.io, self.environ, self.loop, "microphone mute"),
+            keysyms.XF86MonBrightnessUp => launch(self.a, self.io, self.environ, self.loop, "brightness up"),
+            keysyms.XF86MonBrightnessDown => launch(self.a, self.io, self.environ, self.loop, "brightness down"),
+            keysyms.Print => launch(self.a, self.io, self.environ, self.loop, "screenshot"),
             else => return false,
         }
         return true;
@@ -4650,7 +4652,7 @@ const Compositor = struct {
             item.selected = toplevel == self.cycle_selected;
             snapshot.len += 1;
         }
-        @import("desktop-switcher.zig").publish(self.a, self.io, self.loop, self.resources, snapshot);
+        @import("desktop-switcher.zig").publish(self.a, self.io, self.environ, self.loop, self.resources, snapshot);
     }
 
     fn finishCycle(self: *Compositor, cancel: bool) void {
@@ -4658,7 +4660,7 @@ const Compositor = struct {
         self.cycling = false;
         self.cycle_origin = null;
         self.cycle_selected = null;
-        if (self.show_ui) @import("desktop-switcher.zig").publish(self.a, self.io, self.loop, self.resources, .{});
+        if (self.show_ui) @import("desktop-switcher.zig").publish(self.a, self.io, self.environ, self.loop, self.resources, .{});
         if (selected) |toplevel| if (toplevel.mapped) {
             self.focused_layer = null;
             self.focus(toplevel);
@@ -4845,7 +4847,7 @@ const Compositor = struct {
             const fullscreen = if (self.frontToplevel(output)) |front| front.fullscreen else false;
             if (triggered and (!fullscreen or in_overview)) toggle = true;
         }
-        if (toggle) launch(self.a, self.io, self.loop, "overview-corner");
+        if (toggle) launch(self.a, self.io, self.environ, self.loop, "overview-corner");
         return .{ next_x, next_y };
     }
 
@@ -5189,7 +5191,7 @@ const Compositor = struct {
                     self.endDrag();
                 }
                 self.dismissPopups();
-                if (self.show_ui) @import("desktop-switcher.zig").publish(self.a, self.io, self.loop, self.resources, .{});
+                if (self.show_ui) @import("desktop-switcher.zig").publish(self.a, self.io, self.environ, self.loop, self.resources, .{});
                 self.seat.focusSurface(null);
                 self.seat.updatePointerFocus();
                 self.scheduleRepaint();
@@ -5491,7 +5493,7 @@ const Compositor = struct {
     /// Offers linux-drm-syncobj on NVIDIA, whose clients synchronise
     /// explicitly; DESKTOP_EXPLICIT_SYNC=1 or 0 overrides the choice.
     fn enableExplicitSync(self: *Compositor, renderer: *Gl.Renderer, card_fd: i32) void {
-        const wanted = if (process_env.get("DESKTOP_EXPLICIT_SYNC")) |value| std.mem.eql(u8, value, "1") else std.mem.indexOf(u8, renderer.name(), "NVIDIA") != null;
+        const wanted = if (self.environ.get("DESKTOP_EXPLICIT_SYNC")) |value| std.mem.eql(u8, value, "1") else std.mem.indexOf(u8, renderer.name(), "NVIDIA") != null;
         if (!wanted) return;
         if (renderer.dup_fence == null or !Syncobj.supported(card_fd)) {
             std.log.warn("compositor: explicit sync needs native fences and timeline syncobjs", .{});
@@ -5585,8 +5587,8 @@ const Compositor = struct {
     /// The themed cursor `shape` near `size` pixels, loaded once per size.
     fn cursorImage(self: *Compositor, shape: u32, size: u32) ?*const Xcursor.Image {
         for (self.cursor_cache.items) |*entry| if (entry.shape == shape and entry.size == size) return if (entry.image) |*image| image else null;
-        if (self.cursor_path_len == 0) self.cursor_path_len = Xcursor.searchPath(&self.cursor_path, @import("options").DATA_DIRS).len;
-        const theme = process_env.get("XCURSOR_THEME") orelse "Adwaita";
+        if (self.cursor_path_len == 0) self.cursor_path_len = Xcursor.searchPath(self.environ, &self.cursor_path, @import("options").DATA_DIRS).len;
+        const theme = self.environ.get("XCURSOR_THEME") orelse "Adwaita";
         const path = self.cursor_path[0..self.cursor_path_len];
         var image = Xcursor.load(self.a, self.io, path, theme, cursor_names[shape], size);
         // Themes without the CSS name may still have the default cursor.
@@ -6296,12 +6298,12 @@ const Drm = struct {
 
     const interface: evdev.Interface = .{ .open_restricted = openRestricted, .close_restricted = closeRestricted, .event = handleInput, .frame = inputFrame };
 
-    fn create(comp: *Compositor) !*Drm {
+    fn create(environ: *Environment, comp: *Compositor) !*Drm {
         const a = comp.a;
         const self = try a.create(Drm);
         errdefer a.destroy(self);
         self.* = .{ .comp = comp, .session = undefined, .card = undefined, .card_device = undefined };
-        self.session = logind.Session.open(a, comp.io, .{ .context = self, .pause = paused, .@"resume" = resumed, .active = activeChanged }) catch |err| {
+        self.session = logind.Session.open(a, comp.io, comp.environ, .{ .context = self, .pause = paused, .@"resume" = resumed, .active = activeChanged }) catch |err| {
             std.log.err("compositor: no logind session to take control of: {s}", .{@errorName(err)});
             return err;
         };
@@ -6314,7 +6316,7 @@ const Drm = struct {
         self.card.on_remove = unplugged;
         self.card.remove_context = self;
         // DESKTOP_CURSOR=software draws the cursor into frames, as without a cursor plane.
-        if (process_env.get("DESKTOP_CURSOR")) |value| if (std.mem.eql(u8, value, "software")) {
+        if (environ.get("DESKTOP_CURSOR")) |value| if (std.mem.eql(u8, value, "software")) {
             self.cursor_force_software = true;
             self.card.cursor_hardware = false;
         };
@@ -6358,7 +6360,7 @@ const Drm = struct {
     /// (such as /dev/dri/card1) on machines with several GPUs.
     fn openCard(self: *Drm) !void {
         var path_buffer: [32]u8 = undefined;
-        const chosen = process_env.get("DESKTOP_DRM_DEVICE");
+        const chosen = self.comp.environ.get("DESKTOP_DRM_DEVICE");
         for (0..16) |index| {
             const path: [*:0]const u8 = if (chosen) |value| value else std.fmt.bufPrintSentinel(&path_buffer, "/dev/dri/card{d}", .{index}, 0) catch unreachable;
             if (chosen != null and index > 0) break;
@@ -6606,7 +6608,7 @@ const Drm = struct {
             } else self.card.setCursor(null, 0, .{ 0, 0 }),
             .default => {
                 // XCURSOR_SIZE logical pixels at the scale of the output under the pointer.
-                const base: f64 = if (process_env.get("XCURSOR_SIZE")) |value| std.fmt.parseFloat(f64, value) catch 24 else 24;
+                const base: f64 = if (self.comp.environ.get("XCURSOR_SIZE")) |value| std.fmt.parseFloat(f64, value) catch 24 else 24;
                 const output = self.comp.outputAt(seat.pointer_x, seat.pointer_y) orelse self.comp.primary();
                 const scale = if (output) |o| o.scale else 1;
                 const size: u32 = @intFromFloat(std.math.clamp(@round(base * scale), 8, 256));
@@ -7051,7 +7053,7 @@ const Nested = struct {
 
     /// Connects to the session in WAYLAND_DISPLAY, before this compositor replaces it for clients.
     fn create(comp: *Compositor) !*Nested {
-        const connection = client_wire.Connection.connect(comp.a, comp.io) catch return error.NoParentDisplay;
+        const connection = client_wire.Connection.connect(comp.a, comp.io, comp.environ) catch return error.NoParentDisplay;
         errdefer connection.deinit();
         const self = try comp.a.create(Nested);
         errdefer comp.a.destroy(self);
@@ -7219,18 +7221,19 @@ pub const Backend = enum { headless, wayland, drm };
 
 /// Chooses the backend as wlroots does: WLR_BACKENDS, else nested when a
 /// session is running, else the displays.
-fn selectBackend() Backend {
-    if (process_env.get("WLR_BACKENDS")) |text| {
+fn selectBackend(environ: *Environment) Backend {
+    if (environ.get("WLR_BACKENDS")) |text| {
         if (std.mem.indexOf(u8, text, "headless") != null) return .headless;
         if (std.mem.indexOf(u8, text, "wayland") != null) return .wayland;
         return .drm;
     }
-    return if (process_env.get("WAYLAND_DISPLAY") != null or process_env.get("WAYLAND_SOCKET") != null) .wayland else .drm;
+    return if (environ.get("WAYLAND_DISPLAY") != null or environ.get("WAYLAND_SOCKET") != null) .wayland else .drm;
 }
 
 pub const Handle = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     resources: *Resources,
     mode: Mode = .headless,
@@ -7251,15 +7254,15 @@ pub const Handle = struct {
     snapshot_frames: u64 = 0,
 
     /// Starts the compositor thread and sets WAYLAND_DISPLAY for clients.
-    pub fn start(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode) !*Handle {
-        return startWith(allocator, io, loop, resources, mode, null);
+    pub fn start(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode) !*Handle {
+        return startWith(allocator, io, environ, loop, resources, mode, null);
     }
 
     /// Starts with a fixed backend instead of the environment's choice.
-    pub fn startWith(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, backend: ?Backend) !*Handle {
+    pub fn startWith(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, backend: ?Backend) !*Handle {
         const self = try allocator.create(Handle);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .io = io, .loop = loop, .resources = resources, .mode = mode, .backend = backend };
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .mode = mode, .backend = backend };
         const opened = std.os.linux.eventfd(0, std.os.linux.EFD.CLOEXEC | std.os.linux.EFD.NONBLOCK);
         if (std.os.linux.errno(opened) != .SUCCESS) return error.CompositorPipe;
         const fd: wire.Fd = @intCast(opened);
@@ -7271,7 +7274,7 @@ pub const Handle = struct {
             self.task.await(io);
             return error.CompositorStartup;
         }
-        process_env.set("WAYLAND_DISPLAY", std.mem.sliceTo(&self.socket, 0)) catch {
+        environ.set("WAYLAND_DISPLAY", std.mem.sliceTo(&self.socket, 0)) catch {
             self.stop();
             return error.CompositorEnvironment;
         };
@@ -7303,18 +7306,18 @@ pub const Handle = struct {
 
     fn worker(self: *Handle) void {
         const a = self.allocator;
-        const server = wire.Server.create(a, self.io) catch {
+        const server = wire.Server.create(a, self.io, self.environ) catch {
             self.failed = true;
             self.signal();
             return;
         };
         defer server.destroy();
-        var comp: Compositor = .{ .a = a, .io = self.io, .loop = self.loop, .resources = self.resources, .server = server, .show_ui = self.mode == .session, .greeter = self.mode == .greeter };
+        var comp: Compositor = .{ .a = a, .io = self.io, .environ = self.environ, .loop = self.loop, .resources = self.resources, .server = server, .show_ui = self.mode == .session, .greeter = self.mode == .greeter };
         comp.seat = .{ .comp = &comp };
         comp.ime = .{ .comp = &comp };
         defer comp.deinit();
-        const backend = self.backend orelse selectBackend();
-        comp.init(backend, self.width, self.height, if (backend == .headless) headlessOutputs() else 1) catch |err| {
+        const backend = self.backend orelse selectBackend(self.environ);
+        comp.init(backend, self.width, self.height, if (backend == .headless) headlessOutputs(self.environ) else 1) catch |err| {
             std.log.err("compositor: {s} backend: {s}", .{ @tagName(backend), @errorName(err) });
             self.failed = true;
             self.signal();
@@ -7347,8 +7350,8 @@ pub const Handle = struct {
     }
 
     /// How many headless outputs to create; WLR_HEADLESS_OUTPUTS is honoured as with wlroots.
-    fn headlessOutputs() usize {
-        const value = process_env.get("WLR_HEADLESS_OUTPUTS") orelse return 1;
+    fn headlessOutputs(environ: *Environment) usize {
+        const value = environ.get("WLR_HEADLESS_OUTPUTS") orelse return 1;
         return std.math.clamp(std.fmt.parseInt(usize, value, 10) catch 1, 1, 8);
     }
 
@@ -7376,6 +7379,7 @@ pub const Handle = struct {
 
 const TestEnv = struct {
     handle: *Handle = undefined,
+    environment: Environment = undefined,
     resources: Resources = undefined,
     loop: mainloop.MainLoop = undefined,
     runtime_buf: [64]u8 = undefined,
@@ -7385,19 +7389,21 @@ const TestEnv = struct {
     fn start(self: *TestEnv, a: std.mem.Allocator, tag: []const u8) !void {
         const dir = try std.fmt.bufPrintSentinel(&self.runtime_buf, "/tmp/desktop-native-{s}-{d}", .{ tag, linux.getpid() }, 0);
         self.runtime_len = dir.len;
+        self.environment = .init(a, std.testing.environ);
         std.Io.Dir.cwd().createDir(std.testing.io, dir, .fromMode(0o700)) catch {};
-        self.previous_runtime = process_env.get("XDG_RUNTIME_DIR");
-        try process_env.set("XDG_RUNTIME_DIR", dir);
-        self.resources = .init(a, std.heap.page_allocator, std.testing.io);
+        self.previous_runtime = self.environment.get("XDG_RUNTIME_DIR");
+        try self.environment.set("XDG_RUNTIME_DIR", dir);
+        self.resources = .init(a, std.heap.page_allocator, std.testing.io, &self.environment);
         self.loop = .init(a, std.testing.io);
-        self.handle = try Handle.startWith(a, std.testing.io, &self.loop, &self.resources, .headless, .headless);
+        self.handle = try Handle.startWith(a, std.testing.io, &self.environment, &self.loop, &self.resources, .headless, .headless);
     }
 
     fn stop(self: *TestEnv) void {
         self.handle.stop();
         self.loop.deinit();
         self.resources.deinit();
-        if (self.previous_runtime) |value| process_env.set("XDG_RUNTIME_DIR", value) catch {} else process_env.unset("XDG_RUNTIME_DIR") catch {};
+        if (self.previous_runtime) |value| self.environment.set("XDG_RUNTIME_DIR", value) catch {} else self.environment.unset("XDG_RUNTIME_DIR") catch {};
+        self.environment.deinit();
         std.Io.Dir.cwd().deleteDir(std.testing.io, self.runtime_buf[0..self.runtime_len]) catch {};
     }
 };
@@ -7426,8 +7432,8 @@ const TestClient = struct {
     fractional: ?wl.wp_fractional_scale_manager_v1 = null,
     presentation: ?wl.wp_presentation = null,
 
-    fn connect(self: *TestClient, a: std.mem.Allocator) !void {
-        self.* = .{ .conn = try client_wire.Connection.connect(a, std.testing.io) };
+    fn connect(self: *TestClient, a: std.mem.Allocator, environ: *Environment) !void {
+        self.* = .{ .conn = try client_wire.Connection.connect(a, std.testing.io, environ) };
         errdefer self.conn.deinit();
         const registry = (wl.wl_display{ .proxy = self.conn.display() }).get_registry();
         registry.listen(TestClient, self, global);
@@ -7496,7 +7502,7 @@ test "native compositor maps an xdg toplevel from shared memory and composites i
     try env.start(a, "test");
     defer env.stop();
     var client: TestClient = undefined;
-    try client.connect(a);
+    try client.connect(a, &env.environment);
     defer client.deinit();
     try std.testing.expect(client.compositor != null and client.shm != null and client.wm_base != null and client.seat != null and client.output != null);
 
@@ -7587,12 +7593,12 @@ fn sameApp(a: *const Toplevel, b: *const Toplevel) bool {
     return a == b or (a.app_id.len > 0 and std.mem.eql(u8, a.app_id, b.app_id));
 }
 
-fn launch(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, comptime command: [:0]const u8) void {
-    @import("desktop-command.zig").commandLine(a, io, loop, command, "/proc/self/exe " ++ command);
+fn launch(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, comptime command: [:0]const u8) void {
+    @import("desktop-command.zig").commandLine(a, io, environ, loop, command, "/proc/self/exe " ++ command);
 }
 
-fn launchTerminal(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop) void {
-    @import("desktop-command.zig").commandLine(a, io, loop, "Terminal", "ghostty");
+fn launchTerminal(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop) void {
+    @import("desktop-command.zig").commandLine(a, io, environ, loop, "Terminal", "ghostty");
 }
 
 /// Keysyms the compositor binds, from xkbcommon-keysyms.h.
@@ -7648,11 +7654,11 @@ test "native compositor relays text input to an input method and its keyboard gr
 
     // The application: a focused window with an enabled text input.
     var app: TestClient = undefined;
-    try app.connect(a);
+    try app.connect(a, &env.environment);
     defer app.deinit();
     // The input method, on its own connection.
     var ime: TestClient = undefined;
-    try ime.connect(a);
+    try ime.connect(a, &env.environment);
     defer ime.deinit();
     try std.testing.expect(app.texts != null and ime.methods != null);
 
@@ -7847,7 +7853,7 @@ test "native compositor carries a drag from press to drop with negotiated action
     try env.start(a, "dnd");
     defer env.stop();
     var client: TestClient = undefined;
-    try client.connect(a);
+    try client.connect(a, &env.environment);
     defer client.deinit();
     try std.testing.expect(client.data != null and client.pointers != null);
 
@@ -8048,7 +8054,7 @@ test "native compositor moves a window dragged by its title bar" {
     try env.start(a, "move");
     defer env.stop();
     var client: TestClient = undefined;
-    try client.connect(a);
+    try client.connect(a, &env.environment);
     defer client.deinit();
 
     const Window = struct {
@@ -8132,7 +8138,7 @@ test "native compositor hides the panel over a fullscreen window" {
     try env.start(a, "fullscreen");
     defer env.stop();
     var client: TestClient = undefined;
-    try client.connect(a);
+    try client.connect(a, &env.environment);
     defer client.deinit();
 
     const State = struct {
@@ -8211,7 +8217,7 @@ test "native compositor passes scroll sources, stops and wheel steps to clients"
     try env.start(a, "scroll");
     defer env.stop();
     var client: TestClient = undefined;
-    try client.connect(a);
+    try client.connect(a, &env.environment);
     defer client.deinit();
 
     const Events = struct {
@@ -8302,7 +8308,7 @@ test "native compositor shuts down cleanly with connected clients and stale capt
     try env.start(a, "teardown");
     // Stop compositor BEFORE closing client connection to exercise shutdown teardown order.
     var client: TestClient = undefined;
-    try client.connect(a);
+    try client.connect(a, &env.environment);
     defer client.deinit();
     defer env.stop();
 
@@ -8400,7 +8406,7 @@ test "native compositor keeps physical wl_output mode size when rotated" {
     try env.start(a, "rotate");
     defer env.stop();
     var client: TestClient = undefined;
-    try client.connect(a);
+    try client.connect(a, &env.environment);
     defer client.deinit();
 
     const State = struct {
@@ -8460,7 +8466,7 @@ test "native compositor frees presentation feedback and handles out-of-order sur
     try env.start(a, "lifetime");
     defer env.stop();
     var client: TestClient = undefined;
-    try client.connect(a);
+    try client.connect(a, &env.environment);
     defer client.deinit();
 
     const State = struct {

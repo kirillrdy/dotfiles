@@ -1,5 +1,6 @@
 //! Settings page input routing and teardown while native backends connect.
 const std = @import("std");
+const Environment = @import("desktop").env.Environment;
 const settings = @import("desktop").settings;
 const mainloop = @import("desktop").mainloop;
 fn pageInput(ui: *settings.Settings) !void {
@@ -53,13 +54,16 @@ fn pageInput(ui: *settings.Settings) !void {
     }
 }
 pub fn main(init: std.process.Init) !void {
+    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
+    defer process_environment.deinit();
+    const environ = &process_environment;
     var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
     defer fixture_loop.deinit();
     const loop = &fixture_loop;
-    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io);
+    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
     defer resources.deinit();
     for (0..8) |cycle| {
-        const ui = settings.Settings.create(init.gpa, init.io, loop, &resources, if (cycle % 2 == 0) .network else .sound);
+        const ui = settings.Settings.create(init.gpa, init.io, environ, loop, &resources, if (cycle % 2 == 0) .network else .sound);
         try ui.ui.setText(ui.manual.id, "Cafe: Tokyo\\5G");
         const state = ui.network_client.?.state();
         ui.renderNetwork(state);

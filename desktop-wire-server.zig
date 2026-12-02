@@ -7,6 +7,7 @@
 //! As with libwayland, descriptors passed in events are duplicated, so callers
 //! keep theirs; descriptors received in requests belong to the handler.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const fdio = @import("desktop-fd");
 const linux = std.os.linux;
@@ -949,6 +950,7 @@ pub const Loop = struct {
 
 pub const Server = struct {
     allocator: std.mem.Allocator,
+    environ: *Environment,
     loop: Loop,
     globals: std.ArrayList(*Global) = .empty,
     clients: std.ArrayList(*Client) = .empty,
@@ -969,13 +971,13 @@ pub const Server = struct {
     on_client: ?*const fn (data: ?*anyopaque, client: *Client) void = null,
     on_client_data: ?*anyopaque = null,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io) Error!*Server {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment) Error!*Server {
         const self = try allocator.create(Server);
         errdefer allocator.destroy(self);
-        const debug = if (env.get("WAYLAND_DEBUG")) |text| blk: {
+        const debug = if (environ.get("WAYLAND_DEBUG")) |text| blk: {
             break :blk std.mem.eql(u8, text, "1") or std.mem.indexOf(u8, text, "server") != null;
         } else false;
-        self.* = .{ .allocator = allocator, .loop = .init(allocator, io), .debug = debug };
+        self.* = .{ .allocator = allocator, .environ = environ, .loop = .init(allocator, io), .debug = debug };
         return self;
     }
 
@@ -1029,7 +1031,7 @@ pub const Server = struct {
 
     /// Listens on the first free wayland-N socket in XDG_RUNTIME_DIR, as wl_display_add_socket_auto.
     pub fn addSocketAuto(self: *Server) Error![:0]const u8 {
-        const runtime = env.get("XDG_RUNTIME_DIR") orelse return error.IoFailed;
+        const runtime = self.environ.get("XDG_RUNTIME_DIR") orelse return error.IoFailed;
         var index: u32 = 0;
         while (index < 32) : (index += 1) {
             const name = std.fmt.bufPrintSentinel(&self.socket_name, "wayland-{d}", .{index}, 0) catch return error.IoFailed;
@@ -1203,8 +1205,11 @@ const Thing = struct {
 };
 
 test "server runtime binds globals, dispatches typed requests and recycles destroyed ids" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     const a = std.testing.allocator;
-    const server = try Server.create(a, std.testing.io);
+    const server = try Server.create(a, std.testing.io, environ);
     defer server.destroy();
     const State = struct {
         pokes: u32 = 0,
@@ -1320,8 +1325,11 @@ test "server runtime binds globals, dispatches typed requests and recycles destr
 }
 
 test "a blocked client is written by the loop until it drains" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     const a = std.testing.allocator;
-    const server = try Server.create(a, std.testing.io);
+    const server = try Server.create(a, std.testing.io, environ);
     defer server.destroy();
     var fds: [2]Fd = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0, &fds));

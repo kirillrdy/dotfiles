@@ -3,6 +3,7 @@ const native = @import("desktop-surface.zig");
 const banner = @import("desktop-notification-banner.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const view = banner;
 const decode = @import("desktop-decode.zig");
 const mainloop = @import("desktop-loop.zig");
@@ -57,6 +58,7 @@ const Notice = struct {
 const Server = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     resources: *Resources,
     /// The shared session connection, once the service has registered its objects.
@@ -75,7 +77,7 @@ const Server = struct {
     calendar_open: bool = false,
 
     fn start(self: *Server) !void {
-        self.client = try native.Client.createInteractive(self.allocator, self.io, self.loop, .{ .added = &outputAdded, .removed = &outputRemoved, .changed = &outputChanged }, self);
+        self.client = try native.Client.createInteractive(self.allocator, self.io, self.environ, self.loop, .{ .added = &outputAdded, .removed = &outputRemoved, .changed = &outputChanged }, self);
         errdefer {
             self.client.?.destroy();
             self.client = null;
@@ -293,7 +295,7 @@ const Server = struct {
         notice.resident = hintBool(hints, "resident");
         if (hintString(hints, "desktop-entry")) |entry| {
             const id = try std.fmt.allocPrintSentinel(a, "{s}.desktop", .{entry}, 0);
-            if (@import("desktop-appinfo.zig").lookup(self.allocator, self.resources, id)) |info| {
+            if (@import("desktop-appinfo.zig").lookup(self.environ, self.allocator, self.resources, id)) |info| {
                 defer info.unref();
                 notice.app = try a.dupeSentinel(u8, info.display_name, 0);
                 if (info.icon_value) |icon| notice.icon = try a.dupeSentinel(u8, icon, 0);
@@ -475,18 +477,18 @@ pub const Service = struct {
     source: ?*dbus_loop.Source = null,
     lost_subscription: u32 = 0,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources) !*Service {
         const self = try allocator.create(Service);
         errdefer allocator.destroy(self);
         var introspection = try dbus.Introspection.parse(allocator, xml);
         errdefer introspection.deinit();
-        self.* = .{ .server = .{ .allocator = allocator, .io = io, .loop = loop, .resources = resources }, .introspection = introspection };
+        self.* = .{ .server = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources }, .introspection = introspection };
         errdefer {
             self.server.deinit();
             if (self.source) |source| dbus_loop.release(source);
         }
         try self.server.start();
-        const source = dbus_loop.acquire(allocator, io, loop, .session) catch return error.NoSessionBus;
+        const source = dbus_loop.acquire(allocator, io, environ, loop, .session) catch return error.NoSessionBus;
         self.source = source;
         const connection = source.connection;
         self.server.connection = connection;

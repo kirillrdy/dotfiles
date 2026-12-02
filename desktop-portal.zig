@@ -1,5 +1,6 @@
 //! Native portal broker, dialogs and capture for host desktop applications.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
@@ -75,6 +76,7 @@ const Session = struct {
 const Server = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     resources: *Resources,
     connection: *dbus.Connection,
@@ -104,7 +106,7 @@ const Server = struct {
         self.idle_introspection = try dbus.Introspection.parse(self.allocator, idle_portal_xml);
         try self.registrations.append(self.allocator, try self.connection.exportObject(idle_portal_path, &self.idle_introspection.?.interfaces[0], &idlePortalCall, null, self));
         try self.subscriptions.append(self.allocator, try self.connection.subscribe(bus, bus, "NameOwnerChanged", bus_path, &ownerChanged, self));
-        self.settings = try Settings.create(self.allocator, self.io, self.loop, self.resources.dirs(), self.connection);
+        self.settings = try Settings.create(self.allocator, self.io, self.environ, self.loop, self.resources.dirs(), self.connection);
         self.notifications = try Notifications.create(self.allocator, self.connection);
         self.network = netmon.Monitor.create(self.allocator, self.io, self.loop, &networkChanged, self) catch null;
     }
@@ -380,7 +382,7 @@ const Request = struct {
         if (chosen) |output| {
             session_info.width = output.width;
             session_info.height = output.height;
-            session_info.stream = Video.Stream.create(self.server.allocator, self.server.io, self.server.loop, output.name, session_info.cursor, &streamReady, session_info) catch {
+            session_info.stream = Video.Stream.create(self.server.allocator, self.server.io, self.server.environ, self.server.loop, output.name, session_info.cursor, &streamReady, session_info) catch {
                 streamReady(session_info, null);
                 return;
             };
@@ -459,7 +461,7 @@ const Request = struct {
     }
     /// Opens `uri` with its default handler and answers the request when it has started.
     fn launchUri(self: *Request, uri: []const u8, activation_token: ?[]const u8) void {
-        appinfo.launchDefaultForUri(self.server.allocator, self.server.resources, self.server.loop, uri, .{ .activation_token = activation_token, .cancellable = self.cancel }, &uriFinished, self) catch uriFinished(self, false);
+        appinfo.launchDefaultForUri(self.server.environ, self.server.allocator, self.server.resources, self.server.loop, uri, .{ .activation_token = activation_token, .cancellable = self.cancel }, &uriFinished, self) catch uriFinished(self, false);
     }
 };
 
@@ -489,7 +491,7 @@ fn screencast(server: *Server, client_info: *Client, method: []const u8, args: [
     request.session_handle = try request.arena.allocator().dupeSentinel(u8, session_info.handle, 0);
     session_info.pending = request;
     if (std.mem.eql(u8, method, "Start")) {
-        request.picker = try Capture.Picker.create(server.allocator, server.io, server.loop, server.resources, client_info.app, try cstring(message, args[1]), "Share your screen", false, &Request.picked, request);
+        request.picker = try Capture.Picker.create(server.allocator, server.io, server.environ, server.loop, server.resources, client_info.app, try cstring(message, args[1]), "Share your screen", false, &Request.picked, request);
         session_info.state = .starting;
     } else {
         session_info.state = if (std.mem.eql(u8, method, "CreateSession")) .creating else .selecting;
@@ -501,30 +503,30 @@ fn screenshot(server: *Server, client_info: *Client, method: []const u8, args: [
     const options = try dictionary(message.arena, args[1]);
     const request = try Request.create(server, client_info, "Screenshot", method, options, .dialog);
     errdefer request.destroy();
-    request.screenshot = try Capture.Operation.create(server.allocator, server.io, server.loop, server.resources, client_info.app, try cstring(message, args[0]), method, options, &Request.dialogFinished, request);
+    request.screenshot = try Capture.Operation.create(server.allocator, server.io, server.environ, server.loop, server.resources, client_info.app, try cstring(message, args[0]), method, options, &Request.dialogFinished, request);
     replyHandle(server, message, request.handle);
 }
 fn chooseFile(server: *Server, client_info: *Client, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
     const options = try dictionary(message.arena, args[2]);
     const request = try Request.create(server, client_info, "FileChooser", method, options, .dialog);
     errdefer request.destroy();
-    request.dialog = try FileChooser.create(server.allocator, server.io, server.loop, server.resources, method, try cstring(message, args[0]), try cstring(message, args[1]), options, &Request.dialogFinished, request);
+    request.dialog = try FileChooser.create(server.allocator, server.io, server.environ, server.loop, server.resources, method, try cstring(message, args[0]), try cstring(message, args[1]), options, &Request.dialogFinished, request);
     replyHandle(server, message, request.handle);
 }
 fn userInformation(server: *Server, client_info: *Client, args: []const dbus.Value, message: *const dbus.Message) !void {
     const options = try dictionary(message.arena, args[1]);
     const request = try Request.create(server, client_info, "Account", "GetUserInformation", options, .dialog);
     errdefer request.destroy();
-    request.account = try Account.create(server.allocator, server.io, server.loop, server.resources, client_info.app, try cstring(message, args[0]), options, &Request.dialogFinished, request);
+    request.account = try Account.create(server.allocator, server.io, server.environ, server.loop, server.resources, client_info.app, try cstring(message, args[0]), options, &Request.dialogFinished, request);
     replyHandle(server, message, request.handle);
 }
-fn openRemote(server: *Server, client_info: *Client, args: []const dbus.Value, message: *const dbus.Message) !void {
+fn openRemote(environ: *Environment, server: *Server, client_info: *Client, args: []const dbus.Value, message: *const dbus.Message) !void {
     const session_info = server.session(args[0].object_path, client_info.sender) orelse return error.InvalidSession;
     if (session_info.state != .started) return error.InvalidSessionState;
     // Host clients already have access to this socket. Sandboxed callers are
     // rejected before dispatch rather than receiving an unrestricted remote.
-    const runtime = env.get("XDG_RUNTIME_DIR") orelse return error.NoRuntimeDirectory;
-    const remote: []const u8 = env.get("PIPEWIRE_REMOTE") orelse "pipewire-0";
+    const runtime = environ.get("XDG_RUNTIME_DIR") orelse return error.NoRuntimeDirectory;
+    const remote: []const u8 = environ.get("PIPEWIRE_REMOTE") orelse "pipewire-0";
     var path_buf: [std.Io.net.UnixAddress.max_len]u8 = undefined;
     const socket_path = if (std.mem.startsWith(u8, remote, "/"))
         std.fmt.bufPrint(&path_buf, "{s}", .{remote}) catch return error.SocketPathTooLong
@@ -598,7 +600,7 @@ fn inhibit(server: *Server, client_info: *Client, args: []const dbus.Value, mess
     request.inhibit_idle = flags & 8 != 0;
     replyHandle(server, message, request.handle);
     server.updateIdleInhibition();
-    dbus_loop.request(server.allocator, server.io, server.loop, .system, .{ .destination = "org.freedesktop.login1", .path = "/org/freedesktop/login1", .interface = "org.freedesktop.login1.Manager", .member = "Inhibit" }, .{ buffer[0..used], @as([]const u8, request.app), why, "block" }, 10000, request.cancel, &Request.inhibitorFinished, request);
+    dbus_loop.request(server.allocator, server.io, server.environ, server.loop, .system, .{ .destination = "org.freedesktop.login1", .path = "/org/freedesktop/login1", .interface = "org.freedesktop.login1.Manager", .member = "Inhibit" }, .{ buffer[0..used], @as([]const u8, request.app), why, "block" }, 10000, request.cancel, &Request.inhibitorFinished, request);
 }
 fn network(server: *Server, client_info: *Client, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
     if (std.mem.eql(u8, method, "CanReach")) {
@@ -638,11 +640,11 @@ fn methodCall(data: ?*anyopaque, message: *const dbus.Message) void {
     const server: *Server = @ptrCast(@alignCast(data));
     // Exported methods only receive arguments matching their introspected signature.
     const args = message.values() catch return server.connection.replyError(message, "org.freedesktop.portal.Error.InvalidArgument", "InvalidArguments") catch {};
-    dispatch(server, message.sender orelse "", message.interface orelse "", message.member orelse "", args, message) catch |err| {
+    dispatch(server.environ, server, message.sender orelse "", message.interface orelse "", message.member orelse "", args, message) catch |err| {
         server.connection.replyError(message, if (err == error.SandboxedClientUnsupported) "org.freedesktop.portal.Error.NotAllowed" else if (err == error.NotSupported) "org.freedesktop.portal.Error.NotSupported" else "org.freedesktop.portal.Error.InvalidArgument", @errorName(err)) catch {};
     };
 }
-fn dispatch(server: *Server, sender: []const u8, interface: []const u8, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
+fn dispatch(environ: *Environment, server: *Server, sender: []const u8, interface: []const u8, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
     if (server.quitting) return error.PortalStopping;
     const client_info = try server.getClient(sender);
     if (std.mem.eql(u8, interface, "org.freedesktop.host.portal.Registry")) {
@@ -670,7 +672,7 @@ fn dispatch(server: *Server, sender: []const u8, interface: []const u8, method: 
     if (std.mem.eql(u8, short, "Inhibit")) return inhibit(server, client_info, args, message);
     if (std.mem.eql(u8, short, "OpenURI")) return openUri(server, client_info, method, args, message);
     if (std.mem.eql(u8, short, "NetworkMonitor")) return network(server, client_info, method, args, message);
-    if (std.mem.eql(u8, short, "ScreenCast") and std.mem.eql(u8, method, "OpenPipeWireRemote")) return openRemote(server, client_info, args, message);
+    if (std.mem.eql(u8, short, "ScreenCast") and std.mem.eql(u8, method, "OpenPipeWireRemote")) return openRemote(environ, server, client_info, args, message);
     if (std.mem.eql(u8, short, "Screenshot")) return screenshot(server, client_info, method, args, message);
     if (std.mem.eql(u8, short, "ScreenCast")) return screencast(server, client_info, method, args, message);
     return error.NotSupported;
@@ -709,18 +711,18 @@ fn quit(self: *Server) bool {
     self.quitting = true;
     return true;
 }
-pub fn run(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources) !void {
-    return runWithAllocator(allocator, io, loop, resources);
+pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources) !void {
+    return runWithAllocator(allocator, io, environ, loop, resources);
 }
 /// The broker owns a single GLib main context; fixtures supply a checked allocator.
-pub fn runWithAllocator(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources) !void {
+pub fn runWithAllocator(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources) !void {
     // Applications launched for clients must not route back through this portal.
-    try env.set("GIO_USE_PORTALS", "0");
-    try env.set("GTK_USE_PORTAL", "0");
-    const source = dbus_loop.acquire(allocator, io, loop, .session) catch return error.SessionBusUnavailable;
+    try environ.set("GIO_USE_PORTALS", "0");
+    try environ.set("GTK_USE_PORTAL", "0");
+    const source = dbus_loop.acquire(allocator, io, environ, loop, .session) catch return error.SessionBusUnavailable;
     defer dbus_loop.release(source);
     const connection = source.connection;
-    var server = Server{ .allocator = allocator, .io = io, .loop = loop, .resources = resources, .connection = connection, .introspection = try dbus.Introspection.parse(allocator, @embedFile("desktop-portal.xml")) };
+    var server = Server{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .connection = connection, .introspection = try dbus.Introspection.parse(allocator, @embedFile("desktop-portal.xml")) };
     defer server.introspection.deinit();
     defer server.deinit();
     try server.start();

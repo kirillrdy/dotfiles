@@ -2,6 +2,7 @@
 const native = @import("desktop-surface.zig");
 const raster = @import("desktop-raster.zig");
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop.zig");
 const decode = @import("desktop-decode.zig");
 const Image = decode.Image;
@@ -85,6 +86,9 @@ test "fill crops the center of wide and tall images at both buffer scales" {
 }
 
 test "integration: background layer paints wallpaper pixels on the desktop" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
@@ -94,7 +98,7 @@ test "integration: background layer paints wallpaper pixels on the desktop" {
     defer decode.free(std.testing.allocator, image);
     @memset(std.mem.bytesAsSlice(u32, image.pixels), 0xff142850);
     var app: App = .{ .allocator = std.testing.allocator, .image = image };
-    const native_client = try native.Client.create(std.testing.allocator, std.testing.io, loop, .{ .added = &App.add, .removed = &App.remove }, &app);
+    const native_client = try native.Client.create(std.testing.allocator, std.testing.io, environ, loop, .{ .added = &App.add, .removed = &App.remove }, &app);
     defer native_client.destroy();
     defer {
         for (app.backgrounds.items) |background| background.destroy();
@@ -115,7 +119,7 @@ test "integration: background layer paints wallpaper pixels on the desktop" {
     try std.testing.expect(app.backgrounds.items[0].surface.configured);
     try std.testing.expect(app.backgrounds.items[0].surface.buffers[0] != null);
     try std.testing.expectEqual(@as(usize, 1), Probe.paints);
-    const frame = try capture.capture();
+    const frame = try capture.capture(environ);
     defer frame.deinit();
     for ([_][2]u32{ .{ 1, 1 }, .{ frame.width / 2, frame.height / 2 }, .{ frame.width - 2, frame.height - 2 } }) |point| {
         try std.testing.expectEqual(@as(u32, 0x142850), frame.pixel(point[0], point[1]));
@@ -126,13 +130,13 @@ pub const Service = struct {
     app: App,
     client: *native.Client,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, path: [:0]const u8) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, path: [:0]const u8) !*Service {
         const image = decode.file(allocator, io, path, null) orelse return error.InvalidImage;
         errdefer decode.free(allocator, image);
         const self = try allocator.create(Service);
         self.* = .{ .app = .{ .allocator = allocator, .image = image }, .client = undefined };
         errdefer allocator.destroy(self);
-        self.client = try native.Client.create(allocator, io, loop, .{ .added = &App.add, .removed = &App.remove }, &self.app);
+        self.client = try native.Client.create(allocator, io, environ, loop, .{ .added = &App.add, .removed = &App.remove }, &self.app);
         errdefer self.client.destroy();
         if (self.client.shell == null) return error.LayerShellUnavailable;
         try self.client.start();

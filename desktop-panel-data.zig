@@ -1,5 +1,6 @@
 //! Typed panel updates. Each worker result owns a bounded arena.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const network = @import("desktop-network.zig");
 const audio = @import("desktop-audio.zig");
@@ -266,7 +267,7 @@ pub fn usageIcon(kind: []const u8) []const u8 {
 
 /// One bounded update, suitable for a shared session worker.
 /// Usage times are shown in `zone`.
-pub fn sample(a: std.mem.Allocator, io: std.Io, zone: *const @import("desktop-datetime.zig").Zone, kind: []const u8, demo: bool) !Update {
+pub fn sample(a: std.mem.Allocator, io: std.Io, environ: *Environment, zone: *const @import("desktop-datetime.zig").Zone, kind: []const u8, demo: bool) !Update {
     if (std.mem.eql(u8, kind, "status")) return .{ .items = if (demo) &.{
         .{ .icon = "network-wireless-signal-excellent-symbolic", .tooltip = "Wi-Fi" },
         .{ .icon = "audio-volume-high-symbolic", .tooltip = "Volume" },
@@ -280,6 +281,6 @@ pub fn sample(a: std.mem.Allocator, io: std.Io, zone: *const @import("desktop-da
         return .{ .items = items };
     }
     const now = std.Io.Clock.real.now(io).toSeconds();
-    const report = if (demo) usage.demo(now) else if (std.mem.eql(u8, kind, "claude")) claude.read(a, io, zone) else if (std.mem.eql(u8, kind, "antigravity")) antigravity.read(a, io) else codex.read(a, io);
+    const report = if (demo) usage.demo(now) else if (std.mem.eql(u8, kind, "claude")) claude.read(a, io, environ, zone) else if (std.mem.eql(u8, kind, "antigravity")) antigravity.read(a, io, environ) else codex.read(a, io, environ);
     return usage.update(a, zone, report, usageIcon(kind), now);
 }

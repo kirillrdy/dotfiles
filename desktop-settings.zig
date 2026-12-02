@@ -1,5 +1,6 @@
 //! One settings window with Wi-Fi, Network, and Sound pages.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
 pub const SoundControl = @import("desktop-sound-view.zig").Control;
@@ -27,6 +28,7 @@ const Page = struct {
 pub const Settings = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     mode: Mode = .network,
     sound: ?*Sound = null,
@@ -46,10 +48,10 @@ pub const Settings = struct {
     row_arena: std.heap.ArenaAllocator,
     dynamic_start: usize = 0,
     initial_page: bool = true,
-    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode) *Settings {
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode) *Settings {
         const self = a.create(Settings) catch @panic("out of memory");
-        const ui = native.Form.create(a, io, loop, resources, "Settings", self, &action, &fieldChanged) catch @panic("out of memory");
-        self.* = .{ .allocator = a, .io = io, .loop = loop, .row_arena = .init(a), .window = ui.window, .ui = ui, .audio_cancel = mainloop.Cancellable.create(loop), .message = undefined, .manual = undefined, .password = undefined };
+        const ui = native.Form.create(a, io, environ, loop, resources, "Settings", self, &action, &fieldChanged) catch @panic("out of memory");
+        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .row_arena = .init(a), .window = ui.window, .ui = ui, .audio_cancel = mainloop.Cancellable.create(loop), .message = undefined, .manual = undefined, .password = undefined };
         self.manual = self.add(.entry, "Wi-Fi network name", "Enter the hidden network’s name", false);
         self.password = self.add(.entry, "Password", "Leave empty for a saved or open network", true);
         self.message = ui.get(ui.addPinned(.label, "") catch @panic("out of memory"));
@@ -82,7 +84,7 @@ pub const Settings = struct {
         ui.scrolled = &scroll;
         ui.shortcut = &shortcut;
         ui.reveal = &reveal;
-        self.network_client = network.Client.create(a, io, loop, &networkChanged, self) catch null;
+        self.network_client = network.Client.create(a, io, environ, loop, &networkChanged, self) catch null;
         ui.close_callback = &destroyed;
         self.form_input = ui.window.surface.?.input;
         self.page = self.networkPage();
@@ -424,7 +426,7 @@ pub const Settings = struct {
     fn forget(self: *Settings, key: [:0]const u8) void {
         const owned_key = z(self.allocator, key);
         defer self.allocator.free(owned_key);
-        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.loop, self.window.resources, .confirm, "Forget the selected connection and its saved credentials?", .{ .title = "Forget Connection", .role = "desktop-network-forget", .accept = "Forget", .cancel = "Cancel" }) catch return;
+        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.environ, self.loop, self.window.resources, .confirm, "Forget the selected connection and its saved credentials?", .{ .title = "Forget Connection", .role = "desktop-network-forget", .accept = "Forget", .cancel = "Cancel" }) catch return;
         defer dialog.destroy();
         dialog.window.parent = self.window;
         // Hold the controller across the nested dialog loop, even if its parent closes.
@@ -475,11 +477,11 @@ pub const Settings = struct {
             if (id == row.details) {
                 const client = self.network_client orelse return;
                 if (row.profile) |path| {
-                    _ = editor.Editor.create(self.window, self.io, self.loop, client.state().profile(path) orelse return);
+                    _ = editor.Editor.create(self.window, self.io, self.environ, self.loop, client.state().profile(path) orelse return);
                 } else if (row.kind == .access_point) {
                     self.editAccessPoint(row.key);
                 } else {
-                    _ = editor.Editor.create(self.window, self.io, self.loop, null);
+                    _ = editor.Editor.create(self.window, self.io, self.environ, self.loop, null);
                 }
                 return;
             }
@@ -493,20 +495,20 @@ pub const Settings = struct {
                 .profile => self.networkAction(if (row.connected) .{ .deactivate = row.key } else .{ .activate = row.key }),
                 .device => {
                     if (row.connected) self.networkAction(.{ .disconnect = row.key }) else if (row.profile) |path| self.networkAction(.{ .activate = path }) else {
-                        _ = editor.Editor.create(self.window, self.io, self.loop, null);
+                        _ = editor.Editor.create(self.window, self.io, self.environ, self.loop, null);
                     }
                 },
             }
             return;
         }
         if (id == self.view.refresh) self.refresh() else if (id == self.view.new_connection) {
-            _ = editor.Editor.create(self.window, self.io, self.loop, null);
+            _ = editor.Editor.create(self.window, self.io, self.environ, self.loop, null);
         }
     }
     fn editAccessPoint(self: *Settings, path: [:0]const u8) void {
         const client = self.network_client orelse return;
         const ap = client.state().ap(path) orelse return;
-        _ = editor.Editor.createWireless(self.window, self.io, self.loop, ap);
+        _ = editor.Editor.createWireless(self.window, self.io, self.environ, self.loop, ap);
     }
     fn connectAccessPoint(self: *Settings, path: [:0]const u8) void {
         const client = self.network_client orelse return;
@@ -525,7 +527,7 @@ pub const Settings = struct {
         }
         const owned_path = z(self.allocator, path);
         defer self.allocator.free(owned_path);
-        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.loop, self.window.resources, .password, ap.title, .{ .title = "Authentication Required", .role = "desktop-network-auth", .accept = "Connect", .cancel = "Cancel" }) catch return;
+        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.environ, self.loop, self.window.resources, .password, ap.title, .{ .title = "Authentication Required", .role = "desktop-network-auth", .accept = "Connect", .cancel = "Cancel" }) catch return;
         defer dialog.destroy();
         dialog.window.parent = self.window;
         self.network_operations += 1;
@@ -546,6 +548,7 @@ pub const Settings = struct {
 pub const Service = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     resources: *Resources,
     windows: std.ArrayList(*Settings) = .empty,
@@ -559,7 +562,7 @@ pub const Service = struct {
             }
         }
         try self.windows.ensureUnusedCapacity(self.allocator, 1);
-        const settings = Settings.create(self.allocator, self.io, self.loop, self.resources, mode);
+        const settings = Settings.create(self.allocator, self.io, self.environ, self.loop, self.resources, mode);
         self.windows.appendAssumeCapacity(settings);
     }
 

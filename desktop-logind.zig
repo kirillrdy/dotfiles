@@ -2,6 +2,7 @@
 //! control of the session, opening DRM and input devices through TakeDevice,
 //! answering PauseDevice and ResumeDevice on VT switches, and switching VTs.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const linux = std.os.linux;
 const dbus = @import("dbus");
@@ -23,6 +24,7 @@ pub const Device = struct { fd: i32, major: u32, minor: u32 };
 
 pub const Session = struct {
     allocator: std.mem.Allocator,
+    environ: *Environment,
     connection: *dbus.Connection,
     listener: Listener,
     path_buffer: [256]u8 = undefined,
@@ -34,12 +36,12 @@ pub const Session = struct {
     backlog: bool = false,
 
     /// Finds this user's graphical session and takes control of it.
-    pub fn open(allocator: std.mem.Allocator, io: std.Io, listener: Listener) !*Session {
-        const connection = try dbus.Connection.open(allocator, io, .system);
+    pub fn open(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, listener: Listener) !*Session {
+        const connection = try dbus.Connection.open(allocator, io, environ, .system);
         errdefer connection.close();
         const self = try allocator.create(Session);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .connection = connection, .listener = listener };
+        self.* = .{ .allocator = allocator, .environ = environ, .connection = connection, .listener = listener };
         connection.on_backlog = &backlogged;
         connection.schedule_context = self;
         try self.findSession();
@@ -87,7 +89,7 @@ pub const Session = struct {
     /// session (a compositor started by the user manager is outside the session scope).
     fn findSession(self: *Session) !void {
         const connection = self.connection;
-        if (env.get("XDG_SESSION_ID")) |id| {
+        if (self.environ.get("XDG_SESSION_ID")) |id| {
             if (connection.callBlocking(.{ .destination = login, .path = manager_path, .interface = "org.freedesktop.login1.Manager", .member = "GetSession" }, .{id}, 2000)) |reply| {
                 defer reply.deinit();
                 const object = try reply.message().read(struct { dbus.ObjectPath });

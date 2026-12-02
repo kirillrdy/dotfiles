@@ -3,6 +3,7 @@
 //! client, so the sink links it without a converter in this process; the
 //! sound is resampled to the graph rate as it plays.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop.zig");
 const spa = @import("desktop-spa.zig");
 const Pod = @import("desktop-audio-pod.zig");
@@ -47,6 +48,7 @@ const quantum_limit = 8192;
 pub const Feedback = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     node: ?*pipewire.Node = null,
     bytes: ?[]u8 = null,
@@ -93,7 +95,7 @@ pub const Feedback = struct {
         stream_builder.integer(spa.SPA_FORMAT_AUDIO_channels, 2) catch unreachable;
         stream_builder.ids(spa.SPA_FORMAT_AUDIO_position, &.{ spa.SPA_AUDIO_CHANNEL_FL, spa.SPA_AUDIO_CHANNEL_FR }) catch unreachable;
         self.deadline = std.Io.Clock.awake.now(self.io).toMicroseconds() + 5_000_000 + @as(i64, @intCast(self.wave.samples.len * 1_000_000 / (self.wave.rate * self.wave.channels * 2)));
-        self.node = pipewire.Node.create(self.allocator, self.io, .{
+        self.node = pipewire.Node.create(self.allocator, self.io, self.environ, .{
             .properties = &.{
                 .{ "media.type", "Audio" },
                 .{ "media.category", "Playback" },
@@ -112,7 +114,7 @@ pub const Feedback = struct {
     pub fn deinit(self: *Feedback) void {
         if (self.node) |node| node.destroy();
         if (self.bytes) |bytes| self.allocator.free(bytes);
-        self.* = .{ .allocator = self.allocator, .io = self.io, .loop = self.loop };
+        self.* = .{ .allocator = self.allocator, .io = self.io, .environ = self.environ, .loop = self.loop };
     }
 
     fn format_buffers(_: *anyopaque, _: u32, _: []const u8, out: []align(8) u8) ?[]const u8 {
@@ -186,12 +188,15 @@ test "PCM WAV validates chunks, format, and complete frames" {
 }
 
 test "feedback resamples to the graph rate and finishes after a silent quantum" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
     var samples: [8]u8 = undefined;
     for (0..4) |index| std.mem.writeInt(i16, samples[index * 2 ..][0..2], @intCast(index * 8192), .little);
-    var player = Feedback{ .allocator = std.testing.allocator, .io = std.testing.io, .loop = loop, .wave = .{ .samples = &samples, .rate = 24000, .channels = 1 } };
+    var player = Feedback{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .wave = .{ .samples = &samples, .rate = 24000, .channels = 1 } };
     var left: [8]f32 = undefined;
     var right: [8]f32 = undefined;
     var chunks: [2]spa.spa_chunk = undefined;

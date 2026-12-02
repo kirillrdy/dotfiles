@@ -1,6 +1,7 @@
 //! Shared native toplevel connection and explicit window lifetimes.
 //! Owner callbacks run outside Wayland dispatch so they may destroy windows.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop.zig");
 pub const wire = @import("desktop-surface.zig");
 const Resources = @import("desktop-resources.zig").Resources;
@@ -15,10 +16,10 @@ const Display = struct {
 
     const key = "desktop-window.display";
 
-    fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop) !*Display {
+    fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop) !*Display {
         const self = try a.create(Display);
         errdefer a.destroy(self);
-        const client = try wire.Client.createInteractive(a, io, loop, .{ .added = &added, .removed = &removed }, self);
+        const client = try wire.Client.createInteractive(a, io, environ, loop, .{ .added = &added, .removed = &removed }, self);
         errdefer client.destroy();
         self.* = .{ .allocator = a, .loop = loop, .client = client };
         try loop.setShared(key, self);
@@ -53,6 +54,7 @@ pub fn deinit(loop: *mainloop.MainLoop) void {
 pub const Window = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     /// Fonts, icons and directories for what the window shows.
     resources: *Resources,
@@ -64,19 +66,19 @@ pub const Window = struct {
     closing: bool = false,
     idle: u32 = 0,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, title: [:0]const u8, namespace: [:0]const u8, width: u32, height: u32, paint: wire.PixelPaint, context: ?*anyopaque) !*Window {
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, title: [:0]const u8, namespace: [:0]const u8, width: u32, height: u32, paint: wire.PixelPaint, context: ?*anyopaque) !*Window {
         const self = try a.create(Window);
         errdefer a.destroy(self);
         const existing = loop.getShared(Display, Display.key);
         const fresh = existing == null;
-        const display = existing orelse try Display.create(a, io, loop);
+        const display = existing orelse try Display.create(a, io, environ, loop);
         errdefer if (fresh) display.destroy();
         const client = display.client;
         if (client.outputs.items.len == 0) return error.DisplayUnavailable;
         const output = client.outputs.items[0];
         const surface = try wire.Surface.createPixels(output, .{ .namespace = namespace, .title = title, .role = .toplevel, .width = width, .height = @min(height, @as(u32, @intCast(@max(120, output.height() - 60)))), .interactive = true, .cursor = .arrow }, paint, context);
         errdefer surface.destroy();
-        self.* = .{ .allocator = a, .io = io, .loop = loop, .resources = resources, .display = display, .surface = surface, .context = context };
+        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .resources = resources, .display = display, .surface = surface, .context = context };
         try display.windows.append(display.allocator, self);
         errdefer _ = display.windows.pop();
         if (fresh) try client.start();

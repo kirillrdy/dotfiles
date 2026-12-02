@@ -1,5 +1,6 @@
 //! Native panel modules and popup checks on a private Wayland display.
 const std = @import("std");
+const Environment = @import("desktop").env.Environment;
 const p = @import("desktop").widgets;
 const decode = @import("desktop").decode;
 const icons = @import("desktop").icons;
@@ -21,6 +22,9 @@ fn clickControl(controls: *@import("desktop").quick.Controls, target: @import("d
     controls.pointerButton(false, rect.x + rect.width / 2, rect.y + rect.height / 2);
 }
 pub fn main(process_init: std.process.Init) !void {
+    var process_environment: Environment = .init(process_init.gpa, process_init.minimal.environ);
+    defer process_environment.deinit();
+    const environ = &process_environment;
     var fixture_loop: mainloop.MainLoop = .init(process_init.gpa, process_init.io);
     defer fixture_loop.deinit();
     const loop = &fixture_loop;
@@ -37,10 +41,10 @@ pub fn main(process_init: std.process.Init) !void {
         }
         std.process.exit(0);
     }
-    var resources: @import("desktop").Resources = .init(process_init.gpa, std.heap.page_allocator, process_init.io);
+    var resources: @import("desktop").Resources = .init(process_init.gpa, std.heap.page_allocator, process_init.io, environ);
     defer resources.deinit();
     // Resolve and decode the SVGs through the native icon loader.
-    if (@import("desktop").env.get("DESKTOP_PANEL_ICON_PATH") != null) {
+    if (environ.get("DESKTOP_PANEL_ICON_PATH") != null) {
         for ([_][:0]const u8{
             "network-wireless-signal-good-symbolic",
             "battery-level-90-symbolic",
@@ -59,7 +63,7 @@ pub fn main(process_init: std.process.Init) !void {
     }
     @import("desktop").runtime.power_pkexec = args[0];
     @import("desktop").runtime.power_helper = "--power-fixture";
-    const status = p.init(process_init.gpa, process_init.io, loop, &resources, .{ .name = "gnome-status" }, null, null, null);
+    const status = p.init(process_init.gpa, process_init.io, environ, loop, &resources, .{ .name = "gnome-status" }, null, null, null);
     assert(status.quick != null);
     const initial_network_title = status.quick.?.view.model.network_title;
     p.update(status, .{ .items = &.{ .{ .icon = "audio-volume-high-symbolic" }, .{ .icon = "battery-level-80-symbolic" } } });
@@ -70,7 +74,7 @@ pub fn main(process_init: std.process.Init) !void {
     assert(status.quick.?.view.item(.wifi).?.rect.height == 48);
     const controls = status.quick.?;
     // A second panel borrows the same services and detaches independently.
-    const peer = p.init(process_init.gpa, process_init.io, loop, &resources, .{ .name = "gnome-status" }, controls.devices, null, null);
+    const peer = p.init(process_init.gpa, process_init.io, environ, loop, &resources, .{ .name = "gnome-status" }, controls.devices, null, null);
     assert(peer.quick.?.devices == controls.devices);
     assert(controls.devices.subscribers.items.len == 2);
     p.deinit(peer);
@@ -154,7 +158,7 @@ pub fn main(process_init: std.process.Init) !void {
     p.deinit(status);
     pumpEvents(process_init.io, loop, 500);
 
-    const usage = p.init(process_init.gpa, process_init.io, loop, &resources, .{ .name = "gnome-codex", .source = "codex" }, null, null, null);
+    const usage = p.init(process_init.gpa, process_init.io, environ, loop, &resources, .{ .name = "gnome-codex", .source = "codex" }, null, null, null);
     var refresh_count: usize = 0;
     usage.refresh = .{ .context = &refresh_count, .call = &refresh };
     const usage_menu = usage.usage_menu.?;
@@ -203,7 +207,7 @@ pub fn main(process_init: std.process.Init) !void {
     p.deinit(usage);
     pumpEvents(process_init.io, loop, 50);
 
-    const clock = p.init(process_init.gpa, process_init.io, loop, &resources, .{ .kind = "clock" }, null, null, null);
+    const clock = p.init(process_init.gpa, process_init.io, environ, loop, &resources, .{ .kind = "clock" }, null, null, null);
     const date = &clock.date_controls.?.view;
     const DateTime = @TypeOf(date.selected);
     date.setDate(try DateTime.local(2024, 2, 29, 12, 0, 0));
@@ -217,7 +221,7 @@ pub fn main(process_init: std.process.Init) !void {
     assert(date.selected.sameDay(try DateTime.now(process_init.io, resources.localZone())));
     p.deinit(clock);
     // Exercise graph history rollover and the native draw callback after migration.
-    const monitors = p.init(process_init.gpa, process_init.io, loop, &resources, .{ .kind = "monitors" }, null, null, null);
+    const monitors = p.init(process_init.gpa, process_init.io, environ, loop, &resources, .{ .kind = "monitors" }, null, null, null);
     for (0..130) |i| {
         p.update(monitors, .{ .monitors = &.{.{ .sequence = @intCast(i), .values = &.{@floatFromInt(i)}, .colors = &.{0x0072b3}, .maximum = 100 }} });
     }
@@ -227,7 +231,7 @@ pub fn main(process_init: std.process.Init) !void {
     monitors.view.graphs[0].paint(.{ .target = .{ .pixels = &pixels, .width = 100, .height = 32 }, .scale = 1 }, 0, 100, 32);
     assert(pixels[pixels.len - 1] != 0);
     // Verify #ffffff16 background and clipped polygon bounds on a step graph.
-    const empty_graph = p.init(process_init.gpa, process_init.io, loop, &resources, .{ .kind = "monitors" }, null, null, null);
+    const empty_graph = p.init(process_init.gpa, process_init.io, environ, loop, &resources, .{ .kind = "monitors" }, null, null, null);
     var step_pixels: [110 * 32]u32 = @splat(0);
     empty_graph.view.graphs[0].paint(.{ .target = .{ .pixels = &step_pixels, .width = 110, .height = 32 }, .scale = 1 }, 5, 100, 32);
     assert(step_pixels[4] == 0 and step_pixels[5] == 0x16161616 and step_pixels[104] == 0x16161616 and step_pixels[105] == 0);

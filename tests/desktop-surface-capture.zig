@@ -1,5 +1,6 @@
 //! Read compositor output pixels independently of the native rendering client.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const sc = @import("../desktop-screenshot.zig");
 const mainloop = @import("../desktop-loop.zig");
@@ -16,9 +17,9 @@ pub const Frame = struct {
         return std.mem.readInt(u32, self.bytes[offset..][0..4], @import("builtin").cpu.arch.endian()) & 0xffffff;
     }
 };
-pub fn capture() !Frame {
+pub fn capture(environ: *Environment) !Frame {
     var client: sc.WaylandClient = undefined;
-    try client.init(std.testing.allocator, std.testing.io);
+    try client.init(std.testing.allocator, std.testing.io, environ);
     defer client.deinit();
     var frame: sc.FrameCapture = .{
         .shm = client.shm.?,

@@ -1,5 +1,6 @@
 //! Shared, event-driven NetworkManager state and asynchronous actions on the system bus.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop.zig");
 const dbus = @import("dbus");
 const dbus_loop = @import("desktop-dbus-loop.zig");
@@ -167,6 +168,7 @@ pub var live_services: usize = 0;
 pub const Service = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     source: ?*dbus_loop.Source = null,
     manager: ?*objects.Manager = null,
@@ -211,7 +213,7 @@ pub const Service = struct {
     }
     fn connectBus(self: *Service) void {
         if (self.stopped or self.manager != null) return;
-        const source = dbus_loop.acquire(self.allocator, self.io, self.loop, .system) catch return;
+        const source = dbus_loop.acquire(self.allocator, self.io, self.environ, self.loop, .system) catch return;
         self.source = source;
         self.manager = objects.Manager.create(self.allocator, source.connection, name, "/org/freedesktop", &event, self) catch {
             self.dropManager();
@@ -445,13 +447,13 @@ pub const Client = struct {
     cancel: *mainloop.Cancellable,
     refs: usize = 1,
     dead: bool = false,
-    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, callback: *const fn (?*anyopaque, *Client) void, data: ?*anyopaque) !*Client {
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, callback: *const fn (?*anyopaque, *Client) void, data: ?*anyopaque) !*Client {
         const self = try a.create(Client);
         errdefer a.destroy(self);
         const existing = loop.getShared(Service, shared_key);
         const service = existing orelse blk: {
             const value = try a.create(Service);
-            value.* = .{ .allocator = a, .io = io, .loop = loop };
+            value.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop };
             live_services += 1;
             break :blk value;
         };
@@ -635,7 +637,7 @@ const Call = struct {
     /// Calls NetworkManager on a request connection, so cancelling still completes the call once.
     fn send(self: *Call, path: []const u8, iface: []const u8, method: []const u8, args: anytype) void {
         self.pending += 1;
-        dbus_loop.request(self.client.allocator, self.cancel.loop.io, self.cancel.loop, .system, .{ .destination = name, .path = path, .interface = iface, .member = method }, args, 30000, self.cancel, &done, self);
+        dbus_loop.request(self.client.allocator, self.cancel.loop.io, self.client.service.environ, self.cancel.loop, .system, .{ .destination = name, .path = path, .interface = iface, .member = method }, args, 30000, self.cancel, &done, self);
     }
     /// Sends settings, which are encoded before this returns.
     fn sendSettings(self: *Call, path: []const u8, iface: []const u8, method: []const u8, settings: *Settings, rest: anytype) void {

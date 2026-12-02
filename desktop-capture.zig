@@ -1,5 +1,6 @@
 //! Live, per-window captures; no screenshots of the composed desktop.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const wl = @import("wayland-client");
 const wire = @import("wayland-wire");
@@ -117,7 +118,7 @@ pub const Window = struct {
             .closed => closed(self),
             .done => self.client.changed(self.client.context),
             .title => |value| setString(self.client.allocator, &self.title, value.title),
-            .app_id => |value| appId(self, value.app_id),
+            .app_id => |value| appId(self.client.environ, self, value.app_id),
             .identifier => |value| setString(self.client.allocator, &self.id, value.identifier),
         }
     }
@@ -159,6 +160,7 @@ pub const Window = struct {
 pub const Client = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     /// Application entries and icons for window icons.
     resources: *Resources,
@@ -185,14 +187,14 @@ pub const Client = struct {
     context: ?*anyopaque,
     changed: *const fn (?*anyopaque) void,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, context: ?*anyopaque, changed: *const fn (?*anyopaque) void) !*Client {
-        const connection = wire.Connection.connect(a, io) catch return error.NoWaylandDisplay;
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, context: ?*anyopaque, changed: *const fn (?*anyopaque) void) !*Client {
+        const connection = wire.Connection.connect(a, io, environ) catch return error.NoWaylandDisplay;
         const self = a.create(Client) catch |err| {
             connection.deinit();
             return err;
         };
         const display: wl.wl_display = .{ .proxy = connection.display() };
-        self.* = .{ .allocator = a, .io = io, .loop = loop, .resources = resources, .connection = connection, .registry = display.get_registry(), .context = context, .changed = changed };
+        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .resources = resources, .connection = connection, .registry = display.get_registry(), .context = context, .changed = changed };
         errdefer self.destroy();
         self.registry.listen(Client, self, registryEvent);
         connection.roundtrip() catch return error.WaylandDisconnected;
@@ -347,14 +349,14 @@ fn closed(window: *Window) void {
     window.destroy();
     client.changed(client.context);
 }
-fn appId(w: *Window, value: [:0]const u8) void {
+fn appId(environ: *Environment, w: *Window, value: [:0]const u8) void {
     setString(w.client.allocator, &w.app_id, value);
     if (w.icon) |icon| decode.free(w.client.allocator, icon);
     w.icon = null;
     var filename: [1024]u8 = undefined;
     const path = std.fmt.bufPrintSentinel(&filename, "{s}.desktop", .{value}, 0) catch return;
     const appinfo = @import("desktop-appinfo.zig");
-    const info = appinfo.lookup(w.client.allocator, w.client.resources, path) orelse appinfo.lookup(w.client.allocator, w.client.resources, value);
+    const info = appinfo.lookup(environ, w.client.allocator, w.client.resources, path) orelse appinfo.lookup(environ, w.client.allocator, w.client.resources, value);
     defer if (info) |app| app.unref();
     w.icon = icons.loadApp(w.client.resources, w.client.allocator, if (info) |app| app.icon else null, 128, null, "application-x-executable");
 }
@@ -536,6 +538,9 @@ test "worker thumbnails downsample premultiplied capture pixels into independent
 }
 
 test "overview snapshots track focus stacking changes without changing picker order" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
@@ -546,9 +551,9 @@ test "overview snapshots track focus stacking changes without changing picker or
         }
     };
     var state: State = .{};
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
-    var client: Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .loop = loop, .resources = &resources, .connection = undefined, .registry = undefined, .context = &state, .changed = &State.change };
+    var client: Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .resources = &resources, .connection = undefined, .registry = undefined, .context = &state, .changed = &State.change };
     var older: Window = .{ .client = &client, .handle = undefined, .id = @constCast("older") };
     var newer: Window = .{ .client = &client, .handle = undefined, .id = @constCast("newer") };
     defer client.windows.deinit(std.testing.allocator);
@@ -573,6 +578,9 @@ test "overview snapshots track focus stacking changes without changing picker or
 }
 
 test "thumbnail workers publish owned pixels and discard captures detached on hide" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
@@ -583,9 +591,9 @@ test "thumbnail workers publish owned pixels and discard captures detached on hi
         }
     };
     var state: State = .{};
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
-    var client: Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .loop = loop, .resources = &resources, .connection = undefined, .registry = undefined, .context = &state, .changed = &State.change };
+    var client: Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .resources = &resources, .connection = undefined, .registry = undefined, .context = &state, .changed = &State.change };
     var window: Window = .{ .client = &client, .handle = undefined };
     defer {
         window.stop();

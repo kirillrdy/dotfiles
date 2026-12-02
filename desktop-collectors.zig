@@ -1,5 +1,6 @@
 //! Shared collectors: blocking device and API queries run on background threads.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const mainloop = @import("desktop-loop.zig");
 const data = @import("desktop-panel-data.zig");
@@ -15,6 +16,7 @@ const usage_timeout_message = "Usage refresh timed out";
 pub const Service = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     /// The local time zone for usage times.
     resources: *Resources,
@@ -62,7 +64,7 @@ pub const Service = struct {
     fn deviceChanged(ptr: ?*anyopaque, service: *devices.Service, event: devices.Event) void {
         const self: *Service = @ptrCast(@alignCast(ptr));
         if (self.dead) return;
-        if (event == .battery) if (self.battery_alerts.update(service.battery_state)) |level| battery.notifyWarning(self.allocator, self.io, self.loop, level);
+        if (event == .battery) if (self.battery_alerts.update(service.battery_state)) |level| battery.notifyWarning(self.allocator, self.io, self.environ, self.loop, level);
         self.sources[1].publish("status");
     }
     pub fn deinit(self: *Service) void {
@@ -96,7 +98,7 @@ const Source = struct {
         var arena = std.heap.ArenaAllocator.init(self.owner.allocator);
         defer arena.deinit();
         const alloc = arena.allocator();
-        if (self.index == 1 and !std.mem.eql(u8, env.get("WB_PANEL_DEMO") orelse "", "1")) {
+        if (self.index == 1 and !std.mem.eql(u8, self.owner.environ.get("WB_PANEL_DEMO") orelse "", "1")) {
             if (self.owner.devices.network_client) |client| data.addNetwork(alloc, &update, client.state()) catch return;
             data.addAudio(alloc, &update, if (self.owner.devices.audio_service) |service| service.state(.output) else null, if (self.owner.devices.audio_service) |service| service.state(.input) else null) catch return;
             data.addBattery(alloc, &update, self.owner.devices.battery_state) catch return;
@@ -131,13 +133,13 @@ const Source = struct {
         const output = self.owner.allocator.create(Output) catch return null;
         output.* = .{ .allocator = self.owner.allocator, .arena = std.heap.ArenaAllocator.init(self.owner.allocator), .value = undefined };
         const alloc = output.arena.allocator();
-        const demo = std.mem.eql(u8, env.get("WB_PANEL_DEMO") orelse "", "1");
+        const demo = std.mem.eql(u8, self.owner.environ.get("WB_PANEL_DEMO") orelse "", "1");
         const result = blk: {
             if (self.index == 0) {
                 if (self.monitor == null) self.monitor = data.Monitor.init(alloc, self.owner.io) catch break :blk null;
                 break :blk self.monitor.?.sample(alloc, self.owner.io, demo) catch null;
             }
-            break :blk data.sample(alloc, self.owner.io, self.owner.resources.localZone(), kinds[self.index], demo) catch null;
+            break :blk data.sample(alloc, self.owner.io, self.owner.environ, self.owner.resources.localZone(), kinds[self.index], demo) catch null;
         };
         // Transfer the arena and its typed update to the main thread.
         if (result) |value| {
@@ -173,6 +175,9 @@ const Output = struct {
 };
 
 test "a stalled usage refresh reports its timeout and accepts a late result" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
@@ -180,9 +185,9 @@ test "a stalled usage refresh reports its timeout and accepts a late result" {
     const allocator = std.testing.allocator;
     var panels: panel.Service = undefined;
     panels.app.panels = .empty;
-    var resources: Resources = .init(allocator, std.heap.page_allocator, io);
+    var resources: Resources = .init(allocator, std.heap.page_allocator, io, environ);
     defer resources.deinit();
-    var service: Service = .{ .allocator = allocator, .io = io, .loop = loop, .resources = &resources, .panel = &panels, .devices = undefined };
+    var service: Service = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = &resources, .panel = &panels, .devices = undefined };
     for (&service.sources, 0..) |*source, index| source.* = .{ .owner = &service, .index = index };
     const source = &service.sources[kinds.len - 1];
     source.busy = true;

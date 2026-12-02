@@ -2,6 +2,7 @@
 //! Providers parse their service's response into a `Report`;
 //! `update` renders it as remaining budget for the panel and popup.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const panel = @import("desktop-panel-data.zig");
 const Zone = @import("desktop-datetime.zig").Zone;
 
@@ -22,7 +23,7 @@ const FetchOptions = struct {
     body: ?[]const u8 = null,
 };
 
-pub fn fetch(a: std.mem.Allocator, io: std.Io, options: FetchOptions) !FetchResponse {
+pub fn fetch(a: std.mem.Allocator, io: std.Io, environ: *Environment, options: FetchOptions) !FetchResponse {
     const Result = union(enum) { response: anyerror!FetchResponse, timeout: std.Io.Cancelable!void };
     var buffer: [2]Result = undefined;
     var pending = std.Io.Select(Result).init(io, &buffer);
@@ -33,7 +34,7 @@ pub fn fetch(a: std.mem.Allocator, io: std.Io, options: FetchOptions) !FetchResp
         .timeout => {},
     };
     try pending.concurrent(.timeout, std.Io.sleep, .{ io, options.timeout, .awake });
-    try pending.concurrent(.response, fetchResponse, .{ a, io, options });
+    try pending.concurrent(.response, fetchResponse, .{ a, io, environ, options });
     return switch (try pending.await()) {
         .response => |response| response,
         .timeout => |result| blk: {
@@ -43,13 +44,13 @@ pub fn fetch(a: std.mem.Allocator, io: std.Io, options: FetchOptions) !FetchResp
     };
 }
 
-fn fetchResponse(a: std.mem.Allocator, io: std.Io, options: FetchOptions) !FetchResponse {
+fn fetchResponse(a: std.mem.Allocator, io: std.Io, environ: *Environment, options: FetchOptions) !FetchResponse {
     var proxy_arena = std.heap.ArenaAllocator.init(a);
     defer proxy_arena.deinit();
     var client = std.http.Client{ .allocator = a, .io = io };
     defer client.deinit();
     if (options.use_proxy) {
-        var environment = try @import("desktop-env").createMap(a);
+        var environment = try environ.createMap(a);
         defer environment.deinit();
         try client.initDefaultProxies(proxy_arena.allocator(), &environment);
     }
@@ -257,6 +258,9 @@ const Fixture = struct {
 };
 
 test "integration: HTTP sends auth headers and reads bounded chunked responses" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const io = std.testing.io;
     const a = std.testing.allocator;
@@ -267,7 +271,7 @@ test "integration: HTTP sends auth headers and reads bounded chunked responses" 
     defer worker.cancel(io) catch {};
     const url = try fixture.url();
     defer a.free(url);
-    const response = try fetch(a, io, .{ .url = url, .use_proxy = false, .max_bytes = 4, .headers = &.{
+    const response = try fetch(a, io, environ, .{ .url = url, .use_proxy = false, .max_bytes = 4, .headers = &.{
         .{ .name = "Authorization", .value = "Bearer fixture-token" },
         .{ .name = "ChatGPT-Account-Id", .value = "fixture-account" },
     } });
@@ -278,6 +282,9 @@ test "integration: HTTP sends auth headers and reads bounded chunked responses" 
 }
 
 test "integration: HTTP returns login failures and does not follow redirects" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const io = std.testing.io;
     const a = std.testing.allocator;
@@ -291,7 +298,7 @@ test "integration: HTTP returns login failures and does not follow redirects" {
         defer worker.cancel(io) catch {};
         const url = try fixture.url();
         defer a.free(url);
-        const response = try fetch(a, io, .{ .url = url, .use_proxy = false });
+        const response = try fetch(a, io, environ, .{ .url = url, .use_proxy = false });
         defer a.free(response.body);
         try std.testing.expectEqual(status, response.status);
         try worker.await(io);
@@ -299,6 +306,9 @@ test "integration: HTTP returns login failures and does not follow redirects" {
 }
 
 test "integration: HTTP rejects oversized responses" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const io = std.testing.io;
     const a = std.testing.allocator;
@@ -308,11 +318,14 @@ test "integration: HTTP rejects oversized responses" {
     defer worker.cancel(io) catch {};
     const url = try fixture.url();
     defer a.free(url);
-    try std.testing.expectError(error.StreamTooLong, fetch(a, io, .{ .url = url, .use_proxy = false, .max_bytes = 4 }));
+    try std.testing.expectError(error.StreamTooLong, fetch(a, io, environ, .{ .url = url, .use_proxy = false, .max_bytes = 4 }));
     try worker.await(io);
 }
 
 test "integration: HTTP sends POST payloads and reads Retry-After" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const io = std.testing.io;
     const a = std.testing.allocator;
@@ -324,7 +337,7 @@ test "integration: HTTP sends POST payloads and reads Retry-After" {
     defer worker.cancel(io) catch {};
     const url = try fixture.url();
     defer a.free(url);
-    const response = try fetch(a, io, .{ .url = url, .use_proxy = false, .body = payload });
+    const response = try fetch(a, io, environ, .{ .url = url, .use_proxy = false, .body = payload });
     defer a.free(response.body);
     try std.testing.expectEqual(.too_many_requests, response.status);
     try std.testing.expectEqual(@as(?u32, 60), response.retry_after);
@@ -332,6 +345,9 @@ test "integration: HTTP sends POST payloads and reads Retry-After" {
 }
 
 test "integration: HTTP deadline cancels a server that never responds" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const io = std.testing.io;
     const a = std.testing.allocator;
@@ -342,10 +358,13 @@ test "integration: HTTP deadline cancels a server that never responds" {
     defer worker.cancel(io) catch {};
     const url = try fixture.url();
     defer a.free(url);
-    try std.testing.expectError(error.Timeout, fetch(a, io, .{ .url = url, .use_proxy = false, .timeout = .fromMilliseconds(100) }));
+    try std.testing.expectError(error.Timeout, fetch(a, io, environ, .{ .url = url, .use_proxy = false, .timeout = .fromMilliseconds(100) }));
 }
 
 test "integration: HTTP deadline cancels a connection stalled in the accept queue" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const io = std.testing.io;
     const a = std.testing.allocator;
@@ -359,6 +378,6 @@ test "integration: HTTP deadline cancels a connection stalled in the accept queu
     const url = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}/usage", .{server.socket.address.getPort()});
     defer a.free(url);
     const started = std.Io.Clock.awake.now(io);
-    try std.testing.expectError(error.Timeout, fetch(a, io, .{ .url = url, .use_proxy = false, .timeout = .fromMilliseconds(100) }));
+    try std.testing.expectError(error.Timeout, fetch(a, io, environ, .{ .url = url, .use_proxy = false, .timeout = .fromMilliseconds(100) }));
     try std.testing.expect(started.untilNow(io, .awake).toSeconds() < 5);
 }

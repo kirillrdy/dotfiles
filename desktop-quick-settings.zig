@@ -1,5 +1,6 @@
 //! Native Wayland quick-settings popup with asynchronous desktop service controls.
 const std = @import("std");
+const Environment = @import("desktop-env").Environment;
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
 const wire = @import("desktop-surface.zig");
@@ -34,6 +35,7 @@ fn unixNow(io: std.Io) i64 {
 pub const Controls = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *Environment,
     loop: *mainloop.MainLoop,
     popup: popup.Host = undefined,
     tooltip: Tooltip = .{},
@@ -289,15 +291,16 @@ pub const Controls = struct {
         self.setSlider(target, value - (amount / 12) * 5);
     }
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, network_command: [*:0]const u8, sound_command: [*:0]const u8) *Controls {
-        return createWithDevices(a, io, loop, resources, network_command, sound_command, null);
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, network_command: [*:0]const u8, sound_command: [*:0]const u8) *Controls {
+        return createWithDevices(a, io, environ, loop, resources, network_command, sound_command, null);
     }
-    pub fn createWithDevices(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, network_command: [*:0]const u8, sound_command: [*:0]const u8, shared: ?*devices.Service) *Controls {
+    pub fn createWithDevices(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, network_command: [*:0]const u8, sound_command: [*:0]const u8, shared: ?*devices.Service) *Controls {
         const self = a.create(Controls) catch @panic("out of memory");
-        self.* = .{ .allocator = a, .io = io, .loop = loop, .view = .{ .resources = resources, .renderer = .{ .resources = resources } }, .devices = shared orelse (devices.Service.create(a, io, loop) catch @panic("out of memory")), .owns_devices = shared == null, .network_settings = a.dupeSentinel(u8, std.mem.span(network_command), 0) catch @panic("out of memory"), .sound_settings = a.dupeSentinel(u8, std.mem.span(sound_command), 0) catch @panic("out of memory"), .cancel = mainloop.Cancellable.create(loop) };
+        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .view = .{ .resources = resources, .renderer = .{ .resources = resources } }, .devices = shared orelse (devices.Service.create(a, io, environ, loop) catch @panic("out of memory")), .owns_devices = shared == null, .network_settings = a.dupeSentinel(u8, std.mem.span(network_command), 0) catch @panic("out of memory"), .sound_settings = a.dupeSentinel(u8, std.mem.span(sound_command), 0) catch @panic("out of memory"), .cancel = mainloop.Cancellable.create(loop) };
         self.popup = .{
             .allocator = a,
             .io = io,
+            .environ = environ,
             .loop = loop,
             .context = self,
             .namespace = "desktop-quick-settings",
@@ -351,7 +354,7 @@ pub const Controls = struct {
         }
         self.syncPowerDialog();
         self.hide();
-        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.loop, self.view.resources, .information, "Choose a power mode.", .{
+        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.environ, self.loop, self.view.resources, .information, "Choose a power mode.", .{
             .title = "Power Mode",
             .role = "desktop-power-settings",
             .choices = &self.power_choices,
@@ -389,7 +392,7 @@ pub const Controls = struct {
 
     fn launch(self: *Controls, command: [:0]const u8) void {
         self.hide();
-        spawnCommandLine(self.allocator, command);
+        spawnCommandLine(self.environ, self.allocator, command);
     }
     pub fn show(self: *Controls, global_x: i32, global_y: i32) !void {
         if (self.dead) return;
@@ -451,7 +454,7 @@ pub const Controls = struct {
         self.brightness_busy = true;
         self.brightness_writing = wanted != null;
         self.refs += 1;
-        self.backlight_backend.start(self.allocator, if (wanted) |value| .{ .set = value } else .read, self.cancel, &brightnessDone, self);
+        self.backlight_backend.start(self.environ, self.allocator, if (wanted) |value| .{ .set = value } else .read, self.cancel, &brightnessDone, self);
     }
     fn brightnessDone(ptr: ?*anyopaque, result: backlight.Result) void {
         const self: *Controls = @ptrCast(@alignCast(ptr));
@@ -482,7 +485,7 @@ pub const Controls = struct {
         self.view.model.session_busy = true;
         self.redraw();
         self.refs += 1;
-        session.perform(self.allocator, action, self.cancel, &sessionDone, self);
+        session.perform(self.environ, self.allocator, action, self.cancel, &sessionDone, self);
     }
     fn sessionDone(ptr: ?*anyopaque, result: session.Result) void {
         const self: *Controls = @ptrCast(@alignCast(ptr));
@@ -611,7 +614,7 @@ pub const Controls = struct {
             return;
         }
         self.hide();
-        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.loop, self.view.resources, .password, ap.title, .{
+        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.environ, self.loop, self.view.resources, .password, ap.title, .{
             .title = "Authentication Required",
             .role = "desktop-network-auth",
             .accept = "Connect",
@@ -645,7 +648,7 @@ pub const Controls = struct {
         if (!self.dead) {
             if (self.allocator.dupeSentinel(u8, @import("desktop-runtime.zig").executable, 0)) |exe| {
                 defer self.allocator.free(exe);
-                @import("desktop-command.zig").launch(self.allocator, self.io, self.loop, "Screenshot", &.{ exe, "screenshot" });
+                @import("desktop-command.zig").launch(self.allocator, self.io, self.environ, self.loop, "Screenshot", &.{ exe, "screenshot" });
             } else |_| {}
         }
         self.release();
@@ -680,7 +683,7 @@ pub const Controls = struct {
         self.hide();
         var buffer: [96]u8 = undefined;
         const title = endSessionTitle(action);
-        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.loop, self.view.resources, .confirm, endSessionDescription(&buffer, action, end_session_timeout), .{
+        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.environ, self.loop, self.view.resources, .confirm, endSessionDescription(&buffer, action, end_session_timeout), .{
             .title = title,
             .role = "desktop-session-confirm",
             .accept = title,
@@ -748,19 +751,22 @@ pub const Controls = struct {
 };
 
 /// Starts a command line detached, as g_spawn_command_line_async; failures are logged.
-pub fn spawnCommandLine(a: std.mem.Allocator, command: []const u8) void {
+pub fn spawnCommandLine(environ: *Environment, a: std.mem.Allocator, command: []const u8) void {
     const process = @import("desktop-process.zig");
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const argv = process.shellParse(arena.allocator(), command) catch |err| return std.log.warn("{s}: {s}", .{ command, @errorName(err) });
-    process.spawnDetached(a, argv, .{}) catch |err| std.log.warn("{s}: {s}", .{ command, @errorName(err) });
+    process.spawnDetached(environ, a, argv, .{}) catch |err| std.log.warn("{s}: {s}", .{ command, @errorName(err) });
 }
 
 test "timed Do Not Disturb subtitles name the weekday only past today" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
     const DateTime = @import("desktop-datetime.zig").DateTime;
     var buffer: [64]u8 = undefined;
     // Local noon keeps both instants on one day in any time zone.
-    var zone: @import("desktop-datetime.zig").Zone = .load(std.testing.allocator, std.testing.io);
+    var zone: @import("desktop-datetime.zig").Zone = .load(std.testing.allocator, std.testing.io, environ);
     defer zone.deinit();
     const noon = try DateTime.now(std.testing.io, &zone);
     const start = unixNow(std.testing.io) - @as(i64, noon.second) + 12 * 3600;
