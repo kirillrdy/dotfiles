@@ -1,6 +1,5 @@
 { pkgs }:
 let
-  audioLibraries = import ./desktop-audio-libs.nix { inherit pkgs; };
   textLibraries = import ./desktop-text-libs.nix { inherit pkgs; };
   codexIcon = pkgs.fetchurl {
     url = "https://raw.githubusercontent.com/kevinpita/codex-usage-extension/b88a5d0b02b37e9a06b8266bd5f29fa6a5f16213/codex-icon-22.png";
@@ -87,19 +86,13 @@ pkgs.stdenv.mkDerivation {
   UNICODE_DATA_DIR = "${pkgs.unicode-character-database}/share/unicode";
   # Keysym names and characters are generated from xkbcommon's keysym header.
   XKB_KEYSYMS_HEADER = "${pkgs.libxkbcommon.dev}/include/xkbcommon/xkbcommon-keysyms.h";
+  # The only C libraries linked. Text, Wayland, D-Bus, PipeWire and input are
+  # native, and DRM is checked against the kernel's own UAPI headers.
   buildInputs = [
-    # Text is matched, shaped, read and rasterized natively. HarfBuzz is the
-    # reference the shaper is tested against.
-    pkgs.harfbuzz
-    # Kernel DRM headers, the reference for desktop-drm.zig and the GL tests.
-    pkgs.libdrm
     # The native compositor composites with GLES through EGL on GBM buffers.
     pkgs.libglvnd
     pkgs.libgbm
     pkgs.linux-pam
-    # Audio and screen video use PipeWire's native protocol. Its headers are
-    # test references, and an independent libpipewire consumer is a fixture.
-    audioLibraries.pipewire
   ];
   # Compile the former launcher's environment setup into the Zig executable.
   DESKTOP_RUNTIME_POWER_HELPER = "${placeholder "out"}/bin/desktop-zig";
@@ -138,16 +131,6 @@ pkgs.stdenv.mkDerivation {
   # Keep debug information without retaining the compiler through source paths.
   postFixup = ''
     find "$out" ''${tests:+"$tests"} -type f -exec remove-references-to -t ${pkgs.zig_0_17} {} +
-    # Only test fixtures may load libpipewire; the desktop speaks the protocol itself.
-    if grep -rlF ${audioLibraries.pipewire} "$out"; then
-      echo "desktop output references libpipewire" >&2
-      exit 1
-    fi
-    # Only the shaping reference test may load HarfBuzz.
-    if grep -rlF ${pkgs.harfbuzz} "$out"; then
-      echo "desktop output references HarfBuzz" >&2
-      exit 1
-    fi
   '';
   installPhase = ''
     mkdir -p "$out/share/applications"

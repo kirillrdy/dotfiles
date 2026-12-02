@@ -17,8 +17,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     // Wayland clients and the compositor use the native wire runtime; nothing links libwayland.
-    // PipeWire is spoken natively too: its headers only serve as test references.
-    // Text is shaped, read and rasterized in Zig; HarfBuzz is only a test reference.
+    // PipeWire is spoken natively too, and text is shaped, read and rasterized in Zig.
     desktop.linkSystemLibrary("pam", .{});
     // The process environment as Zig code sees it; nothing reads or writes libc's environ.
     const env = b.createModule(.{ .root_source_file = b.path("desktop-env.zig"), .target = target, .optimize = optimize });
@@ -158,37 +157,17 @@ pub fn build(b: *std.Build) void {
     const layouts = b.addSystemCommand(&.{ "xkbcli", "compile-keymap", "--layout", "us,ru", "--options", "grp:alt_shift_toggle" });
     _ = keymap_files.addCopyFile(layouts.captureStdOut(.{}), "us-ru.xkb");
     test_module.addImport("xkb-reference", b.createModule(.{ .root_source_file = keymap_files.add("xkb-reference.zig", "pub const us_intl = @embedFile(\"us-intl.xkb\");\npub const us_ru = @embedFile(\"us-ru.xkb\");\n") }));
-    // HarfBuzz is the reference the native shaper is compared against; the desktop does not link it.
-    test_module.addImport("harfbuzz-reference", bindings(b, target, optimize, "#include <hb.h>\n", &.{"harfbuzz"}));
-    // The kernel DRM headers (through libdrm), as the reference for desktop-drm.zig.
-    test_module.addImport("gl-reference", bindings(b, target, optimize, "#include <EGL/egl.h>\n#include <EGL/eglext.h>\n#include <GLES2/gl2.h>\n#include <GLES2/gl2ext.h>\n#include <gbm.h>\n#include <drm_fourcc.h>\n", &.{ "egl", "glesv2", "gbm", "libdrm" }));
-    test_module.addImport("drm-reference", bindings(b, target, optimize, "#include <drm.h>\n#include <drm_mode.h>\n", &.{"libdrm"}));
+    // The linked EGL, GLES and GBM headers, with the kernel's DRM UAPI headers.
+    test_module.addImport("gl-reference", bindings(b, target, optimize, "#include <EGL/egl.h>\n#include <EGL/eglext.h>\n#include <GLES2/gl2.h>\n#include <GLES2/gl2ext.h>\n#include <gbm.h>\n#include <drm/drm_fourcc.h>\n", &.{ "egl", "glesv2", "gbm" }));
+    // Linux DRM kernel UAPI headers, as the reference for desktop-drm.zig and desktop-syncobj.zig.
+    test_module.addImport("drm-reference", bindings(b, target, optimize, "#include <sys/ioctl.h>\n#include <drm/drm.h>\n#include <drm/drm_mode.h>\n", &.{}));
     test_module.addImport("pam-reference", bindings(b, target, optimize, "#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n#include <security/pam_appl.h>\n#include <security/pam_modules.h>\n", &.{"pam"}));
-    // PipeWire's headers, plus its private node activation record (src/pipewire/private.h
-    // is not installed) restated over the public SPA types with its bitfield word named.
-    const pipewire_headers = "#include <pipewire/pipewire.h>\n#include <pipewire/extensions/metadata.h>\n#include <pipewire/extensions/client-node.h>\n#include <spa/monitor/device.h>\n#include <spa/param/audio/format.h>\n#include <spa/param/video/format.h>\n#include <spa/param/buffers.h>\n#include <spa/param/profile.h>\n#include <spa/param/props.h>\n#include <spa/param/route.h>\n#include <spa/node/io.h>\n#include <spa/node/command.h>\n";
-    test_module.addImport("pipewire", bindings(b, target, optimize, pipewire_headers ++
-        \\struct pw_node_activation_state { int status; int32_t required; int32_t pending; };
-        \\struct pw_node_activation {
-        \\  uint32_t status; uint32_t bits; struct pw_node_activation_state state[2];
-        \\  uint64_t signal_time; uint64_t awake_time; uint64_t finish_time; uint64_t prev_signal_time;
-        \\  struct spa_io_segment reposition; struct spa_io_segment segment; uint32_t segment_owner[16];
-        \\  uint64_t prev_awake_time; uint64_t prev_finish_time; uint32_t padding[7];
-        \\  uint32_t client_version; uint32_t server_version; uint32_t active_driver_id; uint32_t driver_id; uint32_t flags;
-        \\  struct spa_io_position position; uint64_t sync_timeout; uint64_t sync_left; float cpu_load[3];
-        \\  uint32_t xrun_count; uint64_t xrun_time; uint64_t xrun_delay; uint64_t max_delay; uint32_t command; uint32_t reposition_owner;
-        \\};
-        \\
-    , &.{"libpipewire-0.3"}));
 
     // Linux ALSA kernel UAPI headers, as the reference for desktop-alsa.zig.
     test_module.addImport("alsa-reference", bindings(b, target, optimize, "#include <sys/ioctl.h>\n#include <sound/asound.h>\n#include <sound/tlv.h>\nenum { ALSA_ELEM_VALUE_SIZE = sizeof(struct snd_ctl_elem_value) };\n", &.{}));
 
     const fixtures_module = b.createModule(.{ .root_source_file = b.path("tests/desktop-fixtures.zig"), .target = target, .optimize = optimize });
     fixtures_module.addImport("desktop", desktop);
-    // The video consumer fixture uses libpipewire as an independent implementation.
-    fixtures_module.addImport("pipewire", bindings(b, target, optimize, pipewire_headers, &.{"libpipewire-0.3"}));
-    fixtures_module.linkSystemLibrary("libpipewire-0.3", .{});
     const desktop_fixture = b.addExecutable(.{ .name = "desktop-fixture", .root_module = fixtures_module });
     const install_fixture = b.addInstallArtifact(desktop_fixture, fixture_install);
     b.getInstallStep().dependOn(&install_fixture.step);

@@ -2,10 +2,11 @@
 //!
 //! The node is a "client-node": the server owns its graph object, allocates
 //! buffers in shared memory, and wakes it through an eventfd each cycle. The
-//! client maps that memory, answers format negotiation, fills output buffers,
-//! and then signals the nodes that depend on it through their activation
-//! records (shared counters and eventfds), as libpipewire's remote-node does.
-//! A node may also drive the graph, starting each cycle itself.
+//! client maps that memory, answers format negotiation, fills output buffers
+//! or reads input buffers, and then signals the nodes that depend on it
+//! through their activation records (shared counters and eventfds), as
+//! libpipewire's remote-node does. A node may also drive the graph, starting
+//! each cycle itself.
 //!
 //! All protocol and processing work runs on one thread per node; other
 //! threads only read its published state and ask it to start a cycle.
@@ -21,22 +22,28 @@ const invalid = spa.PW_ID_ANY;
 
 pub const State = enum(u8) { connecting, paused, streaming, failed, finished };
 
-/// One output port: its properties and the formats it offers.
+pub const Direction = enum(u32) { input = spa.SPA_DIRECTION_INPUT, output = spa.SPA_DIRECTION_OUTPUT };
+
+/// One port: its direction, properties and the formats it accepts.
 pub const PortSpec = struct {
+    direction: Direction = .output,
     properties: []const [2][]const u8,
     /// A complete EnumFormat object POD.
     enum_format: []const u8,
 };
 
-/// A mapped output buffer for one cycle. Setting `chunk.size` above zero
-/// publishes it to the port's peers.
+/// A mapped buffer for one cycle. On an output port, setting `chunk.size`
+/// above zero publishes it to the port's peers. On an input port it is the
+/// buffer a peer delivered, which the handler only reads; an input port takes
+/// one link.
 pub const Buffer = struct { data: []u8, chunk: *spa.spa_chunk };
 
 pub const Cycle = struct {
     /// Samples (or ticks) in this cycle and the graph rate.
     duration: u64,
     rate: u32,
-    /// One buffer per port, or null while the port has no buffers or peers.
+    /// One buffer per port, or null while the port has no buffers or peers,
+    /// or, for an input port, while no peer delivered one this cycle.
     buffers: []?Buffer,
     /// Set by the handler once it has nothing more to play; the node then
     /// leaves the graph after this cycle.
@@ -48,7 +55,7 @@ pub const Handler = struct {
     /// The server chose `format` for `port`. Writes the port's Buffers
     /// parameter into `out` and returns it, or returns null to reject.
     format: *const fn (context: *anyopaque, port: u32, format: []const u8, out: []align(8) u8) ?[]const u8,
-    /// Fills output buffers. Runs on the node thread.
+    /// Fills output buffers and reads input buffers. Runs on the node thread.
     process: *const fn (context: *anyopaque, cycle: *Cycle) void,
 };
 
@@ -149,7 +156,7 @@ pub const Node = struct {
         errdefer self.arena.deinit();
         const arena = self.arena.allocator();
         self.ports = try arena.alloc(Port, options.ports.len);
-        for (options.ports, self.ports) |spec, *port| port.* = .{ .spec = .{ .properties = try copyProperties(arena, spec.properties), .enum_format = try arena.dupe(u8, spec.enum_format) } };
+        for (options.ports, self.ports) |spec, *port| port.* = .{ .spec = .{ .direction = spec.direction, .properties = try copyProperties(arena, spec.properties), .enum_format = try arena.dupe(u8, spec.enum_format) } };
         for (properties) |entry| {
             if (std.mem.eql(u8, entry[0], "node.driver")) self.driver = std.mem.eql(u8, entry[1], "true");
         }
@@ -199,7 +206,7 @@ pub const Node = struct {
         _ = try connection.end(spa.PW_ID_CORE, spa.PW_CORE_METHOD_CREATE_OBJECT);
         if (format) |value| self.format = try self.arena.allocator().dupe(u8, value);
         try self.updateNode(properties, true);
-        for (self.ports, 0..) |*port, index| try self.updatePort(port, @intCast(index));
+        for (self.ports) |*port| try self.updatePort(port);
         var active = connection.begin();
         active.boolean(true);
         _ = try connection.end(self.proxy, spa.PW_CLIENT_NODE_METHOD_SET_ACTIVE);
@@ -219,8 +226,8 @@ pub const Node = struct {
             update.pod(props_param);
         } else update.int(0);
         update.beginStruct();
-        update.int(0);
-        update.uint(@intCast(self.ports.len));
+        update.uint(self.portCount(.input));
+        update.uint(self.portCount(.output));
         update.long(if (initial) spa.SPA_NODE_CHANGE_MASK_FLAGS | spa.SPA_NODE_CHANGE_MASK_PROPS | spa.SPA_NODE_CHANGE_MASK_PARAMS else spa.SPA_NODE_CHANGE_MASK_PARAMS);
         update.long(spa.SPA_NODE_FLAG_RT);
         items(update, if (initial) properties else &.{});
@@ -235,13 +242,26 @@ pub const Node = struct {
         _ = try self.connection.end(self.proxy, spa.PW_CLIENT_NODE_METHOD_UPDATE);
     }
 
+    fn portCount(self: *Node, direction: Direction) u32 {
+        var count: u32 = 0;
+        for (self.ports) |port| count += @intFromBool(port.spec.direction == direction);
+        return count;
+    }
+
+    /// A port's index among the node's ports of its direction.
+    fn portIndex(self: *Node, port: *const Port) u32 {
+        var index: u32 = 0;
+        for (self.ports[0 .. port - self.ports.ptr]) |other| index += @intFromBool(other.spec.direction == port.spec.direction);
+        return index;
+    }
+
     /// Sends a port's parameters and info, as they stand.
-    fn updatePort(self: *Node, port: *Port, index: u32) !void {
+    fn updatePort(self: *Node, port: *Port) !void {
         var io: [64]u8 align(8) = undefined;
         const io_param = paramIO(&io);
         var message = self.connection.begin();
-        message.int(spa.SPA_DIRECTION_OUTPUT);
-        message.uint(index);
+        message.uint(@intFromEnum(port.spec.direction));
+        message.uint(self.portIndex(port));
         message.int(spa.PW_CLIENT_NODE_PORT_UPDATE_PARAMS | spa.PW_CLIENT_NODE_PORT_UPDATE_INFO);
         const count: i32 = 2 + @as(i32, @intFromBool(port.format != null)) + @as(i32, @intFromBool(port.buffers_param != null));
         message.int(count);
@@ -440,7 +460,7 @@ pub const Node = struct {
             },
             spa.PW_CLIENT_NODE_EVENT_PORT_USE_BUFFERS => {
                 const port = try self.findPort(try body.uint(), try body.uint());
-                _ = try body.uint(); // mix: output buffers belong to the port
+                _ = try body.uint(); // mix: a port's buffers serve its one link
                 _ = try body.int();
                 try self.useBuffers(port, body);
             },
@@ -492,8 +512,12 @@ pub const Node = struct {
     }
 
     fn findPort(self: *Node, direction: u32, index: u32) !*Port {
-        if (direction != spa.SPA_DIRECTION_OUTPUT or index >= self.ports.len) return error.Protocol;
-        return &self.ports[index];
+        var remaining = index;
+        for (self.ports) |*port| if (@intFromEnum(port.spec.direction) == direction) {
+            if (remaining == 0) return port;
+            remaining -= 1;
+        };
+        return error.Protocol;
     }
 
     fn mixEntry(self: *Node, port: *Port, id: u32) !*Mix {
@@ -513,7 +537,7 @@ pub const Node = struct {
             port.format = try arena.dupe(u8, value);
             port.buffers_param = try arena.dupe(u8, buffers);
         }
-        try self.updatePort(port, @intCast(port - self.ports.ptr));
+        try self.updatePort(port);
     }
 
     fn useBuffers(self: *Node, port: *Port, body: *wire.Reader) !void {
@@ -737,14 +761,27 @@ pub const Node = struct {
         }
     }
 
-    /// Lets the handler fill one buffer per port and publishes those it filled.
+    /// Hands the handler the buffers delivered to input ports and one buffer
+    /// per output port, then recycles the inputs and publishes the outputs filled.
     fn produce(self: *Node, done: *bool) i32 {
         const position = self.currentPosition();
+        const parity = position.clock.cycle & 1;
         var buffers: [8]?Buffer = @splat(null);
         const count = @min(self.ports.len, buffers.len);
         var chosen: [8]usize = undefined;
+        var delivered: [8]?*spa.spa_io_buffers = @splat(null);
         for (self.ports[0..count], 0..) |*value, index| {
             if (value.buffers.items.len == 0 or value.mixes.items.len == 0) continue;
+            if (value.spec.direction == .input) {
+                const io = inputIo(value, parity) orelse continue;
+                if (@atomicLoad(i32, &io.status, .seq_cst) != spa.SPA_STATUS_HAVE_DATA) continue;
+                const id = @atomicLoad(u32, &io.buffer_id, .seq_cst);
+                if (id >= value.buffers.items.len) continue;
+                const buffer = value.buffers.items[id];
+                buffers[index] = .{ .data = buffer.data, .chunk = buffer.chunk };
+                delivered[index] = io;
+                continue;
+            }
             // Each buffer is valid for a cycle; rotate so peers never see a buffer being rewritten.
             chosen[index] = value.next % value.buffers.items.len;
             value.next = chosen[index] + 1;
@@ -755,9 +792,11 @@ pub const Node = struct {
         var cycle: Cycle = .{ .duration = position.clock.duration, .rate = position.clock.rate.denom, .buffers = buffers[0..count] };
         self.handler.process(self.handler.context, &cycle);
         done.* = cycle.finished;
+        // Delivered buffers go back to the peer for its next cycle.
+        for (delivered[0..count]) |io| if (io) |value| @atomicStore(i32, &value.status, spa.SPA_STATUS_NEED_DATA, .seq_cst);
         var status: i32 = spa.SPA_STATUS_NEED_DATA;
-        const parity = position.clock.cycle & 1;
         for (self.ports[0..count], buffers[0..count], 0..) |*value, buffer, index| {
+            if (value.spec.direction == .input) continue;
             const filled = buffer orelse continue;
             if (filled.chunk.size == 0) continue;
             status = spa.SPA_STATUS_HAVE_DATA;
@@ -774,6 +813,14 @@ pub const Node = struct {
         return status;
     }
 };
+
+/// The io area through which an input port's link delivers this cycle's
+/// buffer: of an async link's two slots, the one its output side wrote last cycle.
+fn inputIo(port: *Port, parity: u64) ?*spa.spa_io_buffers {
+    const map = port.mixes.items[0].map orelse return null;
+    const slot: usize = if (map.bytes.len >= 2 * @sizeOf(spa.spa_io_buffers)) @intCast(parity) else 0;
+    return @ptrCast(@alignCast(map.bytes[slot * @sizeOf(spa.spa_io_buffers) ..].ptr));
+}
 
 const get = Pod.word;
 
@@ -800,7 +847,7 @@ fn items(message: *wire.Writer, entries: []const [2][]const u8) void {
     }
 }
 
-/// Output ports exchange buffers through a spa_io_buffers area.
+/// Ports exchange buffers through a spa_io_buffers area.
 fn paramIO(bytes: *align(8) [64]u8) []const u8 {
     var builder = Pod.Builder.init(bytes, spa.SPA_TYPE_OBJECT_ParamIO, spa.SPA_PARAM_IO) catch unreachable;
     builder.identifier(spa.SPA_PARAM_IO_id, spa.SPA_IO_Buffers) catch unreachable;

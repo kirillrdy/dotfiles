@@ -1,5 +1,5 @@
-//! SPA and PipeWire protocol constants, declared explicitly. Tests compare them
-//! with the installed PipeWire headers (tests/desktop-libc-abi.zig).
+//! SPA and PipeWire protocol constants, declared explicitly. The PipeWire
+//! integration tests exercise them against a live server.
 // POD types.
 pub const SPA_TYPE_None = 1;
 pub const SPA_TYPE_Bool = 2;
