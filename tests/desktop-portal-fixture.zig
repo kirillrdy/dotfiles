@@ -53,5 +53,5 @@ pub fn main(init: std.process.Init) !void {
         if (registration != 0) source.connection.unregister(registration);
     }
     defer if (background) |client| client.destroy();
-    try desktop.portal.runWithAllocator(allocator.allocator(), init.io, environ, loop, &resources);
+    try desktop.portal.run(allocator.allocator(), init.io, environ, loop, &resources);
 }

@@ -38,6 +38,8 @@ const Session = struct {
     background: ?*wallpaper.Service = null,
     notices: ?*notifications.Service = null,
     agent: ?polkit.Service = null,
+    /// The XDG desktop portal, on the shell's session connection.
+    desktop_portal: ?*portal.Service = null,
     inactivity: ?*idle.Service = null,
     /// Hibernates or powers off at a critically low battery.
     critical: ?*critical_battery.Guard = null,
@@ -68,6 +70,10 @@ const Session = struct {
         self.notices = try notifications.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources);
         self.panels = try panel.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources, config, self.devices.?, self.notices, .{ .context = self, .call = refreshUsage });
         try self.media.start(self.devices.?.audio_service);
+        self.desktop_portal = portal.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources, self.bus.connection) catch |err| blk: {
+            std.log.warn("portal: {s}", .{@errorName(err)});
+            break :blk null;
+        };
         self.agent = polkit.Service.init(self.allocator, self.io, self.environ, self.loop, self.resources) catch |err| blk: {
             std.log.warn("PolicyKit agent: {s}; will retry", .{@errorName(err)});
             break :blk null;
@@ -117,6 +123,7 @@ const Session = struct {
         self.device_subscribed = false;
         if (self.critical) |guard| guard.destroy();
         if (self.inactivity) |inactivity| inactivity.destroy();
+        if (self.desktop_portal) |service| service.destroy();
         if (self.data_started) self.data.deinit();
         self.dialogs.deinit();
         overview.deinit(&self.activities);
@@ -215,18 +222,12 @@ pub fn main(init: std.process.Init) !void {
             compositor = null;
             return;
         }
-        if (std.mem.eql(u8, verb, "session")) {
-            try sessionControl(a, io, environ, &.{ "systemctl", "--user", "import-environment", "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", "PATH", "DISPLAY", "XCURSOR_THEME", "XCURSOR_SIZE", "GI_TYPELIB_PATH", "GDK_PIXBUF_MODULE_FILE", "EDITOR", "NEOVIDE_FORK" });
-            try sessionControl(a, io, environ, &.{ "systemctl", "--user", "start", "desktop-session.target" });
-            managed_session = true;
-        }
         const forwarded = try arguments.dupe([:0]const u8, args);
         forwarded[1] = "serve";
         args = forwarded;
     }
     const name = std.fs.path.basename(args[0]);
-    // Executable aliases implement the portal and SSH askpass protocols.
-    if (std.mem.eql(u8, name, "xdg-desktop-portal")) return @import("desktop-portal.zig").run(a, io, environ, loop, &resources);
+    // Executable aliases implement the SSH askpass and screenshot tool interfaces.
     if (std.mem.eql(u8, name, "desktop-askpass")) return helperStatus(try @import("desktop-askpass.zig").runArgs(init, environ, loop, &resources, args));
     if (std.mem.eql(u8, name, "grim") or std.mem.eql(u8, name, "slurp")) {
         const forwarded = try arguments.dupe([]const u8, args);
@@ -304,6 +305,13 @@ pub fn main(init: std.process.Init) !void {
     defer _ = loop.remove(term);
     defer _ = loop.remove(interrupt);
     try dispatch(&session, args[1..]);
+    // Session units start once the shell owns its bus names, so autostarted
+    // applications find the portal and the notification server.
+    if (std.mem.eql(u8, verb, "session")) {
+        try sessionControl(a, io, environ, &.{ "systemctl", "--user", "import-environment", "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", "PATH", "DISPLAY", "XCURSOR_THEME", "XCURSOR_SIZE", "GI_TYPELIB_PATH", "GDK_PIXBUF_MODULE_FILE", "EDITOR", "NEOVIDE_FORK" });
+        try sessionControl(a, io, environ, &.{ "systemctl", "--user", "start", "desktop-session.target" });
+        managed_session = true;
+    }
     while (running and !bus.connection.closed) _ = loop.iteration(true);
     if (running) return error.SessionBusDisconnected;
     if (session.serving and !session.notices.?.isOwned()) return error.NotificationNameUnavailable;

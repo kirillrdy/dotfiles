@@ -43,20 +43,10 @@ let
 
 in
 {
-  nixpkgs.overlays = [
-    (final: prev: {
-      xdg-desktop-portal = import ./desktop-portal.nix {
-        pkgs = final;
-        desktop = desktopZig;
-        upstream = prev.xdg-desktop-portal;
-      };
-    })
-  ];
-  # The broker is also the implementation; no separate portal backend runs.
-  xdg.portal.extraPortals = lib.mkForce [ desktopZig ];
-  xdg.portal.config.wlroots.default = lib.mkForce [ ];
+  # The shell owns org.freedesktop.portal.Desktop while it runs, so no portal
+  # broker, backend or activation file is installed.
+  xdg.portal.enable = lib.mkForce false;
   services.graphical-desktop.enable = true;
-  xdg.portal.enable = true;
   services.xserver.desktopManager.runXdgAutostartIfNone = lib.mkDefault true;
   systemd.defaultUnit = "graphical.target";
   users.users.greeter = {
@@ -218,6 +208,8 @@ in
   environment.systemPackages = with pkgs; [
     adwaita-icon-theme
     desktopZig
+    # xdg-open, for tools that open links.
+    xdg-utils
   ];
 
   environment.etc = {

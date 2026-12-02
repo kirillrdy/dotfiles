@@ -725,27 +725,41 @@ fn quit(self: *Server) bool {
     self.quitting = true;
     return true;
 }
+
+/// The portal on a shared session connection: the shell hosts one while it
+/// serves, and `desktop-zig portal` runs one on its own for tests.
+pub const Service = struct {
+    server: Server,
+
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, connection: *dbus.Connection) !*Service {
+        const self = try allocator.create(Service);
+        errdefer allocator.destroy(self);
+        self.* = .{ .server = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .connection = connection, .introspection = try dbus.Introspection.parse(allocator, @embedFile("desktop-portal.xml")) } };
+        errdefer self.server.introspection.deinit();
+        errdefer self.server.deinit();
+        try self.server.start();
+        if ((connection.requestName("org.freedesktop.portal.Desktop", 4) catch return error.PortalNameUnavailable) != 1) return error.PortalNameUnavailable;
+        return self;
+    }
+
+    pub fn destroy(self: *Service) void {
+        const allocator = self.server.allocator;
+        self.server.deinit();
+        self.server.introspection.deinit();
+        allocator.destroy(self);
+    }
+};
+
 pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources) !void {
-    return runWithAllocator(allocator, io, environ, loop, resources);
-}
-/// The broker owns a single GLib main context; fixtures supply a checked allocator.
-pub fn runWithAllocator(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources) !void {
-    // Applications launched for clients must not route back through this portal.
-    try environ.set("GIO_USE_PORTALS", "0");
-    try environ.set("GTK_USE_PORTAL", "0");
     const source = dbus_loop.acquire(allocator, io, environ, loop, .session) catch return error.SessionBusUnavailable;
     defer dbus_loop.release(source);
-    const connection = source.connection;
-    var server = Server{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .connection = connection, .introspection = try dbus.Introspection.parse(allocator, @embedFile("desktop-portal.xml")) };
-    defer server.introspection.deinit();
-    defer server.deinit();
-    try server.start();
-    if ((connection.requestName("org.freedesktop.portal.Desktop", 4) catch return error.PortalNameUnavailable) != 1) return error.PortalNameUnavailable;
-    const term = loop.signal(mainloop.SIGTERM, &server, quit);
-    const interrupt = loop.signal(mainloop.SIGINT, &server, quit);
+    const service = try Service.create(allocator, io, environ, loop, resources, source.connection);
+    defer service.destroy();
+    const term = loop.signal(mainloop.SIGTERM, &service.server, quit);
+    const interrupt = loop.signal(mainloop.SIGINT, &service.server, quit);
     defer {
         _ = loop.remove(term);
         _ = loop.remove(interrupt);
     }
-    while (!server.quitting and !connection.closed) _ = loop.iteration(true);
+    while (!service.server.quitting and !source.connection.closed) _ = loop.iteration(true);
 }
