@@ -14,6 +14,12 @@
     sandbox = "relaxed";
   };
 
+  nix.linux-builder = {
+    enable = true;
+    package = pkgs.darwin.linux-builder-vz;
+    config.virtualisation.darwin-builder.diskSize = 200 * 1024;
+  };
+
   environment.variables.GIT_CONFIG_SYSTEM = "/etc/gitconfig";
 
   programs.bash.completion.enable = true;
