@@ -21,7 +21,6 @@ const shell_path = "/org/dotfiles/Desktop";
 const shell_xml = dbus_loop.commandXml(shell_name);
 /// Cleared to leave the main loop: on SIGTERM/SIGINT, or when the notification name is lost.
 var running = true;
-var current: ?*Session = null;
 
 const Session = struct {
     allocator: std.mem.Allocator,
@@ -61,7 +60,7 @@ const Session = struct {
         const config = try alloc.dupeSentinel(u8, if (args.len > 1) args[1] else "/etc/xdg/desktop-panel/config.json", 0);
         self.background = try wallpaper.Service.create(self.allocator, self.io, self.loop, self.image.?);
         self.devices = try device_service.Service.create(self.allocator, self.io, self.loop);
-        self.panels = try panel.Service.create(self.allocator, self.io, self.loop, self.resources, config, self.devices.?);
+        self.panels = try panel.Service.create(self.allocator, self.io, self.loop, self.resources, config, self.devices.?, .{ .context = self, .call = refreshUsage });
         self.notices = try notifications.Service.create(self.allocator, self.io, self.loop, self.resources);
         try self.media.start();
         self.media.connection = self.bus.connection;
@@ -78,8 +77,6 @@ const Session = struct {
         self.device_subscribed = true;
         devicesChanged(self, self.devices.?, .audio);
         self.serving = true;
-        current = self;
-        widgets.refresh_source = &refresh;
         self.timer = self.loop.timeoutSeconds(5, self, maintain);
     }
 
@@ -102,8 +99,6 @@ const Session = struct {
 
     fn deinit(self: *Session) void {
         self.stopping = true;
-        current = null;
-        widgets.refresh_source = null;
         if (self.timer != 0) _ = self.loop.remove(self.timer);
         if (self.device_subscribed) self.devices.?.unsubscribe(&self.device_subscription);
         self.device_subscribed = false;
@@ -122,8 +117,10 @@ const Session = struct {
         if (self.image) |image| self.allocator.free(image);
     }
 };
-fn refresh(kind: []const u8) void {
-    if (current) |session| session.data.refresh(kind);
+/// Lets usage widgets ask the session's collectors for a fresh reading.
+fn refreshUsage(context: *anyopaque, kind: []const u8) void {
+    const session: *Session = @ptrCast(@alignCast(context));
+    if (session.serving and !session.stopping) session.data.refresh(kind);
 }
 fn quit(_: void) bool {
     running = false;

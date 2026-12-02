@@ -27,6 +27,8 @@ pub const Module = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     loop: *mainloop.MainLoop,
+    /// Set by the panel when the session can refresh usage readings.
+    refresh: ?Refresh = null,
     resources: *Resources,
     refs: c_int = 1,
     dead: c_int = 0,
@@ -332,12 +334,12 @@ fn history_ready(data: ?*anyopaque, reply: dbus.Reply) void {
 pub fn usage_refresh(m: *Module) void {
     const source = std.mem.span(m.source);
     if (m.dead != 0 or !m.usage.enabled or !panel_data.isUsage(source)) return;
-    const refresh = refresh_source orelse return;
+    const refresh = m.refresh orelse return;
     m.usage.enabled = false;
     m.usage.checked.set(m.allocator, "Refreshing…");
     if (m.usage_menu) |menu| menu.redraw();
     if (m.on_redraw) |cb| cb(m.redraw_context);
-    refresh(source);
+    refresh.call(refresh.context, source);
 }
 pub fn make_usage_menu(m: *Module) callconv(.c) void {
     m.usage_menu = UsagePopup.create(m) catch @panic("cannot create usage popup");
@@ -443,7 +445,7 @@ fn device_changed(data: ?*anyopaque, _: *const dbus.Message) void {
     const m: *Module = @ptrCast(@alignCast(data));
     if (m.dead != 0) return;
     if (m.source[0] != 0) {
-        if (refresh_source) |refresh| refresh(std.mem.span(m.source));
+        if (m.refresh) |refresh| refresh.call(refresh.context, std.mem.span(m.source));
     }
 }
 /// Joins the shared session bus; without one the module works, minus live history and device updates.
@@ -567,8 +569,12 @@ pub fn deinit(m: *Module) void {
     unref_module(m);
 }
 
-/// Session callback for built-in collectors; invoked on the GLib thread.
-pub var refresh_source: ?*const fn ([]const u8) void = null;
+/// How a usage widget asks the session's collectors for a fresh reading;
+/// called on the main loop's thread.
+pub const Refresh = struct {
+    context: *anyopaque,
+    call: *const fn (*anyopaque, []const u8) void,
+};
 
 fn resize(m: *Module) void {
     m.view.prepare(m.allocator, @max(1, m.view.scale), 32) catch |err| {

@@ -47,6 +47,7 @@ const Panel = struct {
     fn appendGroup(self: *Panel, options: []const widgets.Options) usize {
         for (options) |option| {
             const module = widgets.init(self.app.allocator, self.app.io, self.app.loop, self.app.resources, option, self.app.devices, &onModuleRedraw, self);
+            module.refresh = self.app.refresh;
             self.slots.append(self.app.allocator, .{ .module = module, .on_click = option.on_click }) catch @panic("out of memory");
         }
         return options.len;
@@ -341,6 +342,8 @@ const App = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     loop: *mainloop.MainLoop,
+    /// Passed to every usage widget so it can ask for a fresh reading.
+    refresh: ?widgets.Refresh,
     resources: *Resources,
     devices: *@import("desktop-devices.zig").Service,
     config: Config,
@@ -460,7 +463,7 @@ pub const Service = struct {
     arena: std.heap.ArenaAllocator,
     app: App,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, config_path: [:0]const u8, devices: *@import("desktop-devices.zig").Service) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, config_path: [:0]const u8, devices: *@import("desktop-devices.zig").Service, refresh: ?widgets.Refresh) !*Service {
         const self = try allocator.create(Service);
         errdefer allocator.destroy(self);
         var arena = std.heap.ArenaAllocator.init(allocator);
@@ -476,7 +479,7 @@ pub const Service = struct {
             config.center = try withoutSource(arena.allocator(), config.center, "codex");
             config.right = try withoutSource(arena.allocator(), config.right, "codex");
         }
-        self.* = .{ .arena = arena, .app = .{ .allocator = allocator, .io = io, .loop = loop, .resources = resources, .config = config, .devices = devices } };
+        self.* = .{ .arena = arena, .app = .{ .allocator = allocator, .io = io, .loop = loop, .refresh = refresh, .resources = resources, .config = config, .devices = devices } };
         const client = try wire.Client.createInteractive(allocator, io, loop, .{
             .added = &App.onOutputAdded,
             .removed = &App.onOutputRemoved,

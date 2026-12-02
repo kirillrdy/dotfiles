@@ -101,6 +101,8 @@ fn score(out: []const u8, in: []const u8, in_visited: bool) u32 {
 
 const Global = struct {
     id: u32,
+    /// The session that tracks this global, for its timers.
+    session: *Session,
     kind: enum { node, port, link, client },
     props: Props,
     /// Our proxy for a bound node or client.
@@ -505,7 +507,7 @@ pub const Session = struct {
                 var dict = try body.dict();
                 const kind: @FieldType(Global, "kind") = if (std.mem.eql(u8, interface, spa.PW_TYPE_INTERFACE_Node)) .node else if (std.mem.eql(u8, interface, PW_TYPE_INTERFACE_Port)) .port else if (std.mem.eql(u8, interface, PW_TYPE_INTERFACE_Link)) .link else if (std.mem.eql(u8, interface, PW_TYPE_INTERFACE_Client)) .client else return;
                 const global = try self.allocator.create(Global);
-                global.* = .{ .id = id, .kind = kind, .props = .init(self.allocator) };
+                global.* = .{ .session = self, .id = id, .kind = kind, .props = .init(self.allocator) };
                 errdefer {
                     global.props.deinit();
                     self.allocator.destroy(global);
@@ -592,7 +594,7 @@ pub const Session = struct {
     }
     fn suspendIdle(data: ?*anyopaque, _: u32) void {
         const global: *Global = @ptrCast(@alignCast(data.?));
-        const self = current orelse return;
+        const self = global.session;
         if (global.state == PW_NODE_STATE_IDLE and global.proxy != 0) self.command(global.proxy, spa.SPA_NODE_COMMAND_Suspend);
     }
 
@@ -916,8 +918,6 @@ pub const Session = struct {
     }
 };
 
-var current: ?*Session = null;
-
 pub fn run(a: std.mem.Allocator, io: std.Io) !void {
     var loop: Loop = .init(a, io);
     const connection = wire.Connection.connect(a, io, &.{
@@ -925,9 +925,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io) !void {
         .{ "media.category", "Manager" },
     }) catch return error.PipeWireUnavailable;
     var session = Session{ .allocator = a, .io = io, .loop = &loop, .connection = connection, .state = .{ .allocator = a } };
-    current = &session;
     defer {
-        current = null;
         for (session.cards.items) |card| card.destroy();
         session.cards.deinit(a);
         // The loop's tasks stop before the descriptors they wait on close.

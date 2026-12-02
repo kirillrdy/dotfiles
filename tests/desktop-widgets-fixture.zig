@@ -10,10 +10,10 @@ const eq = fixture_util.assertEq;
 fn pumpEvents(io: std.Io, loop: *mainloop.MainLoop, milliseconds: i64) void {
     fixture_util.pumpFor(io, loop, milliseconds * 1000);
 }
-var refresh_count: usize = 0;
-fn refresh(kind: []const u8) void {
+fn refresh(context: *anyopaque, kind: []const u8) void {
     assert(std.mem.eql(u8, kind, "codex"));
-    refresh_count += 1;
+    const count: *usize = @ptrCast(@alignCast(context));
+    count.* += 1;
 }
 fn clickControl(controls: *@import("desktop").quick.Controls, target: @import("desktop").quick.Target) void {
     const rect = (controls.view.item(target) orelse std.debug.panic("quick settings control {s} is not shown", .{@tagName(target)})).rect;
@@ -155,8 +155,8 @@ pub fn main(process_init: std.process.Init) !void {
     pumpEvents(process_init.io, loop, 500);
 
     const usage = p.init(process_init.gpa, process_init.io, loop, &resources, .{ .name = "gnome-codex", .source = "codex" }, null, null, null);
-    p.refresh_source = &refresh;
-    defer p.refresh_source = null;
+    var refresh_count: usize = 0;
+    usage.refresh = .{ .context = &refresh_count, .call = &refresh };
     const usage_menu = usage.usage_menu.?;
     assert(usage_menu.module == usage);
     p.update(usage, .{});
