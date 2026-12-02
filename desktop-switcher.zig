@@ -383,7 +383,7 @@ test "application grouping counts windows without merging missing app IDs" {
 test "integration: native switcher preserves its role and icons across selection changes" {
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const probe = @import("tests/desktop-surface-capture.zig");
-    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     defer deinit(std.testing.allocator);
     var snapshot: Snapshot = .{ .len = 3, .visible = true };
@@ -490,7 +490,7 @@ test "window preview rendering fits the captured image without stretching" {
     defer image.deinit(std.testing.allocator);
     var source: capture.Window = .{ .client = undefined, .handle = undefined, .id = @constCast("test-window"), .image = image };
     var sources = [_]*capture.Window{&source};
-    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     var fake: capture.Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .resources = &resources, .connection = undefined, .registry = undefined, .context = null, .changed = &captureChanged };
     fake.windows.items = &sources;

@@ -279,7 +279,7 @@ test "integration: native notification expansion wraps markup and keeps action h
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const actions = [_]data.Action{ .{ .key = "default", .label = "Open" }, .{ .key = "reply", .label = "Reply" }, .{ .key = "archive", .label = "Archive" } };
     for ([_]u32{ 1, 2 }) |scale| {
-        var resources: Resources = .init(std.testing.allocator, std.testing.io);
+        var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
         defer resources.deinit();
         var card = View.init(std.testing.allocator, std.testing.io, &resources, .{ .id = 1, .app = "Messages", .title = "東京 — مرحبا", .body = "<b>A long notification</b> with wrapping text. This message includes enough words to occupy several lines when expanded. It should wrap naturally and preserve bold markup, while the collapsed card displays just one line. More text ensures the action row moves down with the expanded body.", .created = 0, .actions = &actions }, .{}, 529);
         defer card.deinit();
@@ -319,7 +319,7 @@ test "integration: native notification expansion wraps markup and keeps action h
 test "integration: GNOME header keeps the age beside the source and reserves button space" {
     if (!@import("options").integration_tests) return error.SkipZigTest;
     for ([_]u32{ 1, 2 }) |scale| {
-        var resources: Resources = .init(std.testing.allocator, std.testing.io);
+        var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
         defer resources.deinit();
         var card = View.init(std.testing.allocator, std.testing.io, &resources, .{ .id = 1, .app = "Terminal", .title = "Build complete", .body = "All checks passed. Your desktop is ready.", .created = @divTrunc(std.Io.Clock.real.now(std.testing.io).toMicroseconds(), 1000000) }, .{}, 529);
         defer card.deinit();
@@ -341,7 +341,7 @@ test "integration: expanded banner matches GNOME's measured line and action geom
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const actions = [_]data.Action{ .{ .key = "open", .label = "Open Settings" }, .{ .key = "later", .label = "Later" } };
     for ([_]u32{ 1, 2 }) |scale| {
-        var resources: Resources = .init(std.testing.allocator, std.testing.io);
+        var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
         defer resources.deinit();
         var card = View.init(std.testing.allocator, std.testing.io, &resources, .{ .id = 1, .app = "Terminal", .title = "A longer notification title that should fit on one line", .body = "This notification contains a longer message that wraps onto multiple lines. Expand it to read the complete notification and choose an action.", .created = @divTrunc(std.Io.Clock.real.now(std.testing.io).toMicroseconds(), 1000000), .actions = &actions }, .{}, 529);
         defer card.deinit();

@@ -411,7 +411,7 @@ const rgb = raster.Color.rgb;
 const paintMask = text.paintMask;
 
 test "quick-settings layout keeps hit regions separate and omits unavailable devices" {
-    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit(std.testing.allocator);
@@ -456,7 +456,7 @@ test "quick-settings layout keeps hit regions separate and omits unavailable dev
 test "integration: quick-settings pixels support Unicode, menu states, scaling and clipped buffers" {
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit(allocator);

@@ -9,7 +9,7 @@ pub fn main(init: std.process.Init) !void {
     defer arena.deinit();
     const args = try init.minimal.args.toSlice(arena.allocator());
     const start: usize = if (args.len > 1 and std.mem.eql(u8, args[1], "lock")) 2 else 1;
-    var resources: @import("desktop").Resources = .init(init.gpa, init.io);
+    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io);
     defer resources.deinit();
     try @import("desktop").lock.runWithAuthenticator(init.gpa, init.io, &resources, args[0], args[start..], authenticate);
 }

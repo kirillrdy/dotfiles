@@ -8,7 +8,7 @@ fn quit(_: void) bool {
     return true;
 }
 pub fn main(init: std.process.Init) !void {
-    var resources: desktop.Resources = .init(init.gpa, init.io);
+    var resources: desktop.Resources = .init(init.gpa, std.heap.page_allocator, init.io);
     defer resources.deinit();
     const service = try desktop.notifications.Service.create(init.gpa, init.io, &resources);
     defer service.destroy();

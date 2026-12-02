@@ -11,6 +11,9 @@ const datetime = @import("desktop-datetime.zig");
 
 pub const Resources = struct {
     allocator: std.mem.Allocator,
+    /// Page-granular memory for secrets that are locked with mlock; main
+    /// passes std.heap.page_allocator.
+    secret_pages: std.mem.Allocator,
     io: std.Io,
     loaded_dirs: Once(paths.Dirs) = .{},
     loaded_fonts: Once(fonts.Catalog) = .{},
@@ -21,8 +24,8 @@ pub const Resources = struct {
     /// guarded for concurrent use.
     icon_theme: ?icons.Resolver = null,
 
-    pub fn init(allocator: std.mem.Allocator, io: std.Io) Resources {
-        return .{ .allocator = allocator, .io = io };
+    pub fn init(allocator: std.mem.Allocator, secret_pages: std.mem.Allocator, io: std.Io) Resources {
+        return .{ .allocator = allocator, .secret_pages = secret_pages, .io = io };
     }
 
     pub fn deinit(self: *Resources) void {
@@ -101,7 +104,7 @@ fn Once(comptime T: type) type {
 }
 
 test "directories load once and are freed with the resources" {
-    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     const first = resources.dirs();
     try std.testing.expect(first.home.len > 0);

@@ -104,7 +104,7 @@ pub fn main(init: std.process.Init) !void {
     defer fixture_data.deinit();
     const data_allocator = fixture_data.allocator();
     defer @import("desktop").window.deinit();
-    var resources: @import("desktop").Resources = .init(a, io);
+    var resources: @import("desktop").Resources = .init(a, std.heap.page_allocator, io);
     defer resources.deinit();
     const args = try init.minimal.args.toSlice(a);
     defer a.free(args);

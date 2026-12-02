@@ -5,7 +5,7 @@ const native = desktop.dash_view;
 
 pub fn main(init: std.process.Init) !void {
     const screenshots = init.minimal.environ.getPosix("DESKTOP_DASH_SCREENSHOTS");
-    var resources: desktop.Resources = .init(init.gpa, init.io);
+    var resources: desktop.Resources = .init(init.gpa, std.heap.page_allocator, init.io);
     defer resources.deinit();
     var view: native.View = .{ .allocator = init.gpa, .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit();

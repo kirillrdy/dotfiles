@@ -278,7 +278,7 @@ pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, resources: *Resour
     // Terminating the client leaves the compositor locked; ignore ordinary logout signals.
     const ignore: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 };
     for ([_]linux.SIG{ .TERM, .HUP, .PIPE, .INT }) |sig| _ = linux.sigaction(sig, &ignore, null);
-    const password = try SecretBuffer.create();
+    const password = try SecretBuffer.create(resources.secret_pages);
     defer password.destroy();
     const user = @import("desktop-users.zig").byId(io, linux.getuid()) orelse return error.UnknownUser;
     const username = try a.dupeSentinel(u8, user.name(), 0);

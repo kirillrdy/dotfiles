@@ -251,7 +251,7 @@ fn paintMaskTint(canvas: raster.Canvas, mask: text.Mask, x: f64, y: f64, tint: u
 
 test "askpass geometry scales, wraps public text and defaults confirmation to denial" {
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     for ([_]Mode{ .password, .confirm, .information }) |mode| {
         var view = View.init(mode, &resources);
@@ -285,7 +285,7 @@ test "askpass geometry scales, wraps public text and defaults confirmation to de
 
 test "password confirmation fields, status and actions stay distinct at both scales" {
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     var view = View.init(.password, &resources);
     defer view.deinit(allocator);
@@ -319,7 +319,7 @@ test "password confirmation fields, status and actions stay distinct at both sca
 
 test "native dialog choices skip unavailable modes and keep actions below rows" {
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     var view = View.init(.information, &resources);
     defer view.deinit(allocator);

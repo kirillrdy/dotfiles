@@ -422,7 +422,7 @@ const color = raster.hex;
 
 test "sound cards clamp sliders and device menu hit testing blocks controls behind it" {
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit(allocator);
@@ -462,7 +462,7 @@ test "sound cards clamp sliders and device menu hit testing blocks controls behi
 test "integration: sound view renders long labels and empty stream page at both scales" {
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit(allocator);

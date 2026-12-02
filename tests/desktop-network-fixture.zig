@@ -35,7 +35,7 @@ pub fn main(init: std.process.Init) !void {
     fixture_allocator = init.gpa;
     const args = try init.minimal.args.toSlice(init.gpa);
     defer init.gpa.free(args);
-    var resources: @import("desktop").Resources = .init(init.gpa, init.io);
+    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io);
     defer resources.deinit();
     const client = try network.Client.create(init.gpa, init.io, &changed, null);
     defer {

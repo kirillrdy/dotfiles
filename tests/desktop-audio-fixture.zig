@@ -181,7 +181,7 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(arena.allocator());
     if (args.len < 2) return error.ExpectedCommand;
     watch = std.mem.eql(u8, args[1], "watch");
-    var resources: Resources = .init(init.gpa, init.io);
+    var resources: Resources = .init(init.gpa, std.heap.page_allocator, init.io);
     defer resources.deinit();
     const service = try audio.Service.create(init.gpa, init.io, &changed, null);
     defer {

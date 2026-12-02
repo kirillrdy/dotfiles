@@ -28,7 +28,7 @@ fn checkPrompt(dialog: *secrets.Dialog) !void {
     _ = dialog.handleKey(0xff0d, 0);
 }
 fn checkDialogs(init: std.process.Init) !void {
-    var resources: @import("desktop").Resources = .init(init.gpa, init.io);
+    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io);
     defer resources.deinit();
     const dialog = try secrets.createImportDialog(init.gpa, init.io, &resources);
     defer dialog.destroy();
@@ -85,7 +85,7 @@ pub fn main(init: std.process.Init) !void {
     }
     if (args.len != 2) return error.ExpectedDirectory;
     const mode = @import("desktop").env.get("DESKTOP_SECRETS_FIXTURE_PROMPTS");
-    var resources: @import("desktop").Resources = .init(init.gpa, init.io);
+    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io);
     defer resources.deinit();
     try secrets.runAtWithOptions(init.gpa, init.io, &resources, args[1], .{
         .prompt_ready = if (mode != null and std.mem.eql(u8, mode.?, "accept")) &ready else null,

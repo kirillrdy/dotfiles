@@ -12,7 +12,7 @@ fn waitControls(io: std.Io, controls: *quick.Controls) void {
     assert(!controls.brightness_busy and controls.brightness_timer == 0);
 }
 fn controlsTest(init: std.process.Init, backend: backlight.Backend, empty: bool, denied: bool) !void {
-    var resources: @import("desktop").Resources = .init(init.gpa, init.io);
+    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io);
     defer resources.deinit();
     const controls = quick.Controls.create(init.gpa, init.io, &resources, "true", "true");
     controls.backlight_backend = backend;

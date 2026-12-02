@@ -477,7 +477,7 @@ test "portal selection clips reverse drags and ignores input queued after cancel
     const Callback = struct {
         fn complete(_: ?*anyopaque, _: u32, _: portal_options.Dict) void {}
     };
-    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     var operation: Operation = .{
         .allocator = std.testing.allocator,

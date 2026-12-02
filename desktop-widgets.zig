@@ -417,7 +417,7 @@ test "monitor polling updates tooltips without repainting unchanged graph sample
         }
     };
     var redraws: usize = 0;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     var module: Module = .{ .allocator = std.testing.allocator, .io = std.testing.io, .resources = &resources, .monitors = 1, .usage = .{ .resources = &resources, .renderer = .{ .resources = &resources } }, .view = .{ .resources = &resources, .renderer = .{ .resources = &resources }, .monitors = true }, .on_redraw = &Counter.redraw, .redraw_context = &redraws };
     defer module.view.deinit(std.testing.allocator);
@@ -502,7 +502,7 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, opt
 }
 
 test "usage indicators are visible before either collector returns" {
-    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     const codex = init(std.testing.allocator, std.testing.io, &resources, .{ .name = "gnome-codex", .source = "codex" }, null, null, null);
     defer deinit(codex);

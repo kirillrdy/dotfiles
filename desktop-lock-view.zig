@@ -302,7 +302,7 @@ test "blur spreads a bright point without overflowing channels" {
 
 test "lock rendering is opaque in every stage and clips on small outputs" {
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(allocator, std.testing.io);
+    var resources: Resources = .init(allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     var view = try View.init(allocator, &resources, .{ .name = "Test User" });
     defer view.deinit();

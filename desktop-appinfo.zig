@@ -844,7 +844,7 @@ test "Exec field codes expand like GIO" {
 }
 
 test "missing application lookup returns null" {
-    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     try std.testing.expect(lookup(std.testing.allocator, &resources, "desktop-appinfo-test-missing.desktop") == null);
 }

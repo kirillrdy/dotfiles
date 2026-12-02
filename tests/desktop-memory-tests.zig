@@ -110,7 +110,7 @@ fn networkLifetime(settle: bool) !void {
         client.perform(.{ .connect = .{ .ssid = ap.ssid, .access_point = ap.path, .password = "memory-secret" } }, cancel, &NetworkCompletion.done, &connected);
         while (!connected.finished and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump();
         try std.testing.expect(connected.finished and connected.succeeded);
-        var resources: @import("desktop").Resources = .init(std.testing.allocator, std.testing.io);
+        var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
         defer resources.deinit();
         const ui = settings.Settings.create(std.testing.allocator, std.testing.io, &resources, .network);
         objects.watch(ui.audio_cancel);
@@ -140,7 +140,7 @@ fn networkLifetime(settle: bool) !void {
 }
 fn soundLifetime(settle: bool) !void {
     var objects = Objects{};
-    var resources: @import("desktop").Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     const shell = settings.Settings.create(std.testing.allocator, std.testing.io, &resources, .sound);
     const sound = shell.sound.?;
@@ -165,7 +165,7 @@ fn soundLifetime(settle: bool) !void {
 }
 fn widgetLifetime(name: [:0]const u8, kind: [:0]const u8, source: [:0]const u8) !void {
     var objects = Objects{};
-    var resources: @import("desktop").Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     const module = widgets.init(std.testing.allocator, std.testing.io, &resources, .{ .name = name, .kind = kind, .source = source }, null, null, null);
     if (module.quick) |controls| {

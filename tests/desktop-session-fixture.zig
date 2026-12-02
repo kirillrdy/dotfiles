@@ -90,7 +90,7 @@ test "session: private logind actions and quick-settings lifecycle" {
     const scenario = env("SESSION_CASE");
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 8_000_000;
     if (std.mem.startsWith(u8, scenario, "ui-")) {
-        var resources: @import("desktop").Resources = .init(std.testing.allocator, std.testing.io);
+        var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
         defer resources.deinit();
         const controls = quick.Controls.create(std.testing.allocator, std.testing.io, &resources, "true", "true");
         var live = true;

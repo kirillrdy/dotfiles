@@ -542,7 +542,7 @@ test "overview snapshots track focus stacking changes without changing picker or
         }
     };
     var state: State = .{};
-    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     var client: Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .resources = &resources, .connection = undefined, .registry = undefined, .context = &state, .changed = &State.change };
     var older: Window = .{ .client = &client, .handle = undefined, .id = @constCast("older") };
@@ -576,7 +576,7 @@ test "thumbnail workers publish owned pixels and discard captures detached on hi
         }
     };
     var state: State = .{};
-    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     var client: Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .resources = &resources, .connection = undefined, .registry = undefined, .context = &state, .changed = &State.change };
     var window: Window = .{ .client = &client, .handle = undefined };

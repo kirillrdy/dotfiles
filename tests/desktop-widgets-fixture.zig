@@ -36,7 +36,7 @@ pub fn main(process_init: std.process.Init) !void {
         }
         std.process.exit(0);
     }
-    var resources: @import("desktop").Resources = .init(process_init.gpa, process_init.io);
+    var resources: @import("desktop").Resources = .init(process_init.gpa, std.heap.page_allocator, process_init.io);
     defer resources.deinit();
     // Resolve and decode the SVGs through the native icon loader.
     if (@import("desktop").env.get("DESKTOP_PANEL_ICON_PATH") != null) {

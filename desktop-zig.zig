@@ -178,7 +178,7 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     env.init(a, init.minimal.environ);
     defer env.deinit();
-    var resources: Resources = .init(a, io);
+    var resources: Resources = .init(a, std.heap.page_allocator, io);
     defer resources.deinit();
     try @import("desktop-runtime.zig").setup(a);
     const arguments = init.arena.allocator();

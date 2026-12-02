@@ -101,7 +101,7 @@ test "hovered window expands without white border and paints close states, capti
     const icon = try Image.normalize(a, .{ .pixels = &rgb, .width = 64, .height = 64, .stride = 64 * 3, .format = .rgb });
     defer icon.deinit(a);
 
-    var resources: @import("../desktop-resources.zig").Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: @import("../desktop-resources.zig").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     var renderer: text.Renderer = .{ .resources = &resources };
     defer renderer.deinit();

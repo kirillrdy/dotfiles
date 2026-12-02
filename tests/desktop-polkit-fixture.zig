@@ -13,7 +13,7 @@ const Reply = struct {
     }
 };
 fn checkDialog(allocator: std.mem.Allocator, io: std.Io) !void {
-    var resources: @import("desktop").Resources = .init(allocator, io);
+    var resources: @import("desktop").Resources = .init(allocator, std.heap.page_allocator, io);
     defer resources.deinit();
     var dialog = try polkit.Dialog.create(allocator, io, &resources, "org.dotfiles.test<&>", "Authentication is required: 東京", "test<&>");
     defer dialog.destroy();

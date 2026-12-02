@@ -66,7 +66,7 @@ fn reference(a: std.mem.Allocator, data: []const u8, index: u32, design: []const
 
 test "native shaping matches HarfBuzz on the desktop fonts" {
     const a = std.testing.allocator;
-    var resources: @import("../desktop-resources.zig").Resources = .init(a, std.testing.io);
+    var resources: @import("../desktop-resources.zig").Resources = .init(a, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     var compared: usize = 0;
     for (cases) |case| {
@@ -123,7 +123,7 @@ test "native shaping matches HarfBuzz on the desktop fonts" {
 
 test "shaping survives corrupted layout, metrics and cmap tables" {
     const a = std.testing.allocator;
-    var resources: @import("../desktop-resources.zig").Resources = .init(a, std.testing.io);
+    var resources: @import("../desktop-resources.zig").Resources = .init(a, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     for ([_][]const u8{ "Adwaita Sans", "DejaVu Sans" }) |family| {
         const matches = try fonts.sort(a, resources.fontCatalog(), family, 400, false);

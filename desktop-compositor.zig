@@ -7384,7 +7384,7 @@ const TestEnv = struct {
         std.Io.Dir.cwd().createDir(std.testing.io, dir, .fromMode(0o700)) catch {};
         self.previous_runtime = process_env.get("XDG_RUNTIME_DIR");
         try process_env.set("XDG_RUNTIME_DIR", dir);
-        self.resources = .init(a, std.testing.io);
+        self.resources = .init(a, std.heap.page_allocator, std.testing.io);
         self.handle = try Handle.startWith(a, std.testing.io, &self.resources, .headless, .headless);
     }
 

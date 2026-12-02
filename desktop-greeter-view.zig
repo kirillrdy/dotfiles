@@ -549,7 +549,7 @@ pub const View = struct {
 
 test "greeter view renders every stage, status, scale, and power menu safely" {
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(allocator, std.testing.io);
+    var resources: Resources = .init(allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     var view = try View.init(allocator, &resources, &.{
         .{ .username = "alice", .display_name = "Alice Example" },

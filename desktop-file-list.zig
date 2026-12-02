@@ -179,7 +179,7 @@ fn displayName(a: std.mem.Allocator, name: []const u8) ![:0]const u8 {
 
 test "file filters preserve directories and combine glob and MIME rules" {
     const expect = std.testing.expect;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     const db = resources.mimeDatabase();
     const entry: Entry = .{ .name = "日本語.txt", .label = "日本語.txt", .content_type = "text/plain", .directory = false, .hidden = false };

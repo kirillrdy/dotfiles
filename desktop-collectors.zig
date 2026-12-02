@@ -176,7 +176,7 @@ test "a stalled usage refresh reports its timeout and accepts a late result" {
     const allocator = std.testing.allocator;
     var panels: panel.Service = undefined;
     panels.app.panels = .empty;
-    var resources: Resources = .init(allocator, io);
+    var resources: Resources = .init(allocator, std.heap.page_allocator, io);
     defer resources.deinit();
     var service: Service = .{ .allocator = allocator, .io = io, .resources = &resources, .panel = &panels, .devices = undefined };
     for (&service.sources, 0..) |*source, index| source.* = .{ .owner = &service, .index = index };

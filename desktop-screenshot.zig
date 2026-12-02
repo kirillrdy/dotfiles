@@ -750,7 +750,7 @@ test "slurp returns global coordinates while screenshot regions remain output-lo
 test "Escape during a drag ignores queued pointer events" {
     var selection: SelectionOverlay = .{ .dragging = true };
     var surface: native.Surface = undefined;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     var layer: SelectionOverlay.Layer = .{ .owner = &selection, .renderer = .{ .resources = &resources }, .surface = &surface };
     selection.active = &layer;
@@ -764,7 +764,7 @@ test "Escape during a drag ignores queued pointer events" {
 
 test "native selection composites a cached text mask at the requested baseline" {
     const a = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     var renderer: fonts.Renderer = .{ .resources = &resources };
     defer renderer.deinit();

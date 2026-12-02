@@ -53,7 +53,7 @@ fn pageInput(ui: *settings.Settings) !void {
     }
 }
 pub fn main(init: std.process.Init) !void {
-    var resources: @import("desktop").Resources = .init(init.gpa, init.io);
+    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io);
     defer resources.deinit();
     for (0..8) |cycle| {
         const ui = settings.Settings.create(init.gpa, init.io, &resources, if (cycle % 2 == 0) .network else .sound);

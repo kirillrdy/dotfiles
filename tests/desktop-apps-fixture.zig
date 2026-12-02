@@ -69,7 +69,7 @@ pub fn main(init: std.process.Init) !void {
             .data = try std.fmt.allocPrint(a, "[Desktop Entry]\nType=Application\nExec=/proc/self/exe\nComment=unrelated description\n{s}", .{fixture.text}),
         });
     }
-    var resources: Resources = .init(init.gpa, init.io);
+    var resources: Resources = .init(init.gpa, std.heap.page_allocator, init.io);
     defer resources.deinit();
     const svg = icons.load(&resources, init.gpa, "desktop-apps-fixture-icon", 96, 1, null).?;
     defer decode.free(init.gpa, svg);

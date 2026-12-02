@@ -11,7 +11,7 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len < 2) return error.ExpectedOperation;
     var changes: usize = 0;
-    var resources: d.Resources = .init(init.gpa, init.io);
+    var resources: d.Resources = .init(init.gpa, std.heap.page_allocator, init.io);
     defer resources.deinit();
     const client = try capture.Client.create(init.gpa, init.io, &resources, &changes, &changed);
     defer client.destroy();

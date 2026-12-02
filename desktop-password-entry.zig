@@ -12,19 +12,23 @@ pub const Buffer = struct {
     len: usize = 0,
     cursor: usize = 0,
     anchor: usize = 0,
+    pages: std.mem.Allocator = undefined,
 
-    pub fn create() !*Buffer {
-        // Separate pages avoid unlocking another entry's allocation on teardown.
-        const self = try std.heap.page_allocator.create(Buffer);
-        errdefer std.heap.page_allocator.destroy(self);
+    /// `pages` must hand out whole pages, such as std.heap.page_allocator:
+    /// separate pages avoid unlocking another allocation on teardown.
+    pub fn create(pages: std.mem.Allocator) !*Buffer {
+        const self = try pages.create(Buffer);
+        errdefer pages.destroy(self);
+        std.debug.assert(std.mem.isAligned(@intFromPtr(self), std.heap.pageSize()));
         if (linux.mlock(@ptrCast(self), @sizeOf(Buffer)) != 0) return error.SecretMemoryLockFailed;
-        self.* = .{};
+        self.* = .{ .pages = pages };
         return self;
     }
     pub fn destroy(self: *Buffer) void {
+        const pages = self.pages;
         std.crypto.secureZero(u8, std.mem.asBytes(self));
         _ = linux.munlock(@ptrCast(self), @sizeOf(Buffer));
-        std.heap.page_allocator.destroy(self);
+        pages.destroy(self);
     }
     pub fn clear(self: *Buffer) void {
         std.crypto.secureZero(u8, &self.bytes);
@@ -152,7 +156,7 @@ pub const Entry = struct {
     pub fn create(a: std.mem.Allocator, io: std.Io, resources: *Resources, changed: *const fn (?*anyopaque) void, data: ?*anyopaque) !*Entry {
         const self = try a.create(Entry);
         errdefer a.destroy(self);
-        self.* = .{ .allocator = a, .io = io, .renderer = .{ .resources = resources }, .buffer = try Buffer.create(), .changed = changed, .data = data };
+        self.* = .{ .allocator = a, .io = io, .renderer = .{ .resources = resources }, .buffer = try Buffer.create(resources.secret_pages), .changed = changed, .data = data };
         return self;
     }
     pub fn makePublic(self: *Entry) void {
@@ -475,7 +479,7 @@ test "native password pixels depend on character count rather than plaintext" {
     const Callback = struct {
         fn changed(_: ?*anyopaque) void {}
     };
-    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     const entry = try Entry.create(std.testing.allocator, std.testing.io, &resources, &Callback.changed, null);
     defer entry.destroy();
@@ -524,7 +528,7 @@ test "public entries shape Adwaita text and place the caret using proportional a
     const Callback = struct {
         fn changed(_: ?*anyopaque) void {}
     };
-    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     const entry = try Entry.create(std.testing.allocator, std.testing.io, &resources, &Callback.changed, null);
     defer entry.destroy();
@@ -578,7 +582,7 @@ test "native search composes without changing the committed query and validates 
     const Observer = struct {
         fn changed(_: ?*anyopaque) void {}
     };
-    var resources: Resources = .init(std.testing.allocator, std.testing.io);
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
     const entry = try Entry.create(std.testing.allocator, std.testing.io, &resources, &Observer.changed, null);
     defer entry.destroy();
