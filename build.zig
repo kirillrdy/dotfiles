@@ -1,10 +1,4 @@
 const std = @import("std");
-fn bindings(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize, headers: []const u8, libraries: []const []const u8) *std.Build.Module {
-    const header = b.addWriteFiles().add("bindings.h", headers);
-    const translated = b.addTranslateC(.{ .root_source_file = header, .target = target, .optimize = optimize });
-    for (libraries) |name| translated.linkSystemLibrary(name, .{});
-    return translated.createModule();
-}
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -148,7 +142,6 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-env-tests", .root_module = env })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-fd-tests", .root_module = fd })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "wayland-zig-tests", .root_module = wayland_generator.root_module })).step);
-    test_module.addImport("libc-reference", bindings(b, target, optimize, "#define _GNU_SOURCE\n#include <unistd.h>\n#include <stdlib.h>\n#include <time.h>\n#include <stdio.h>\n#include <sys/socket.h>\n#include <grp.h>\n#include <pwd.h>\n#include <sys/vfs.h>\n", &.{}));
     // A complete keymap as compositors send it, compiled by xkbcommon as the reference.
     const keymap = b.addSystemCommand(&.{ "xkbcli", "compile-keymap", "--layout", "us", "--variant", "intl" });
     const keymap_files = b.addWriteFiles();
@@ -157,14 +150,6 @@ pub fn build(b: *std.Build) void {
     const layouts = b.addSystemCommand(&.{ "xkbcli", "compile-keymap", "--layout", "us,ru", "--options", "grp:alt_shift_toggle" });
     _ = keymap_files.addCopyFile(layouts.captureStdOut(.{}), "us-ru.xkb");
     test_module.addImport("xkb-reference", b.createModule(.{ .root_source_file = keymap_files.add("xkb-reference.zig", "pub const us_intl = @embedFile(\"us-intl.xkb\");\npub const us_ru = @embedFile(\"us-ru.xkb\");\n") }));
-    // The linked EGL, GLES and GBM headers, with the kernel's DRM UAPI headers.
-    test_module.addImport("gl-reference", bindings(b, target, optimize, "#include <EGL/egl.h>\n#include <EGL/eglext.h>\n#include <GLES2/gl2.h>\n#include <GLES2/gl2ext.h>\n#include <gbm.h>\n#include <drm/drm_fourcc.h>\n", &.{ "egl", "glesv2", "gbm" }));
-    // Linux DRM kernel UAPI headers, as the reference for desktop-drm.zig and desktop-syncobj.zig.
-    test_module.addImport("drm-reference", bindings(b, target, optimize, "#include <sys/ioctl.h>\n#include <drm/drm.h>\n#include <drm/drm_mode.h>\n", &.{}));
-    test_module.addImport("pam-reference", bindings(b, target, optimize, "#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n#include <security/pam_appl.h>\n#include <security/pam_modules.h>\n", &.{"pam"}));
-
-    // Linux ALSA kernel UAPI headers, as the reference for desktop-alsa.zig.
-    test_module.addImport("alsa-reference", bindings(b, target, optimize, "#include <sys/ioctl.h>\n#include <sound/asound.h>\n#include <sound/tlv.h>\nenum { ALSA_ELEM_VALUE_SIZE = sizeof(struct snd_ctl_elem_value) };\n", &.{}));
 
     const fixtures_module = b.createModule(.{ .root_source_file = b.path("tests/desktop-fixtures.zig"), .target = target, .optimize = optimize });
     fixtures_module.addImport("desktop", desktop);

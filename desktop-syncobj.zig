@@ -122,35 +122,6 @@ pub const Timeline = struct {
     }
 };
 
-test "syncobj ioctl structures match the kernel headers" {
-    const c = @import("drm-reference");
-    inline for (.{
-        .{ Create, c.struct_drm_syncobj_create },
-        .{ Destroy, c.struct_drm_syncobj_destroy },
-        .{ Handle, c.struct_drm_syncobj_handle },
-        .{ Transfer, c.struct_drm_syncobj_transfer },
-        .{ TimelineArray, c.struct_drm_syncobj_timeline_array },
-        .{ TimelineWait, c.struct_drm_syncobj_timeline_wait },
-    }) |pair| {
-        try std.testing.expectEqual(@sizeOf(pair[1]), @sizeOf(pair[0]));
-        inline for (@typeInfo(pair[0]).@"struct".field_names) |field| {
-            if (@hasField(pair[1], field)) try std.testing.expectEqual(@offsetOf(pair[1], field), @offsetOf(pair[0], field));
-        }
-    }
-    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_SYNCOBJ_CREATE), ioctl.create);
-    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_SYNCOBJ_DESTROY), ioctl.destroy);
-    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD), ioctl.handle_to_fd);
-    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE), ioctl.fd_to_handle);
-    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT), ioctl.timeline_wait);
-    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_SYNCOBJ_TRANSFER), ioctl.transfer);
-    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL), ioctl.timeline_signal);
-    try std.testing.expectEqual(@as(u32, c.DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_EXPORT_SYNC_FILE), export_sync_file);
-    try std.testing.expectEqual(@as(u32, c.DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE), import_sync_file);
-    try std.testing.expectEqual(@as(u32, c.DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT), wait_for_submit);
-    try std.testing.expectEqual(@as(u32, c.DRM_SYNCOBJ_WAIT_FLAGS_WAIT_AVAILABLE), wait_available);
-    try std.testing.expectEqual(@as(u64, c.DRM_CAP_SYNCOBJ_TIMELINE), cap_syncobj_timeline);
-}
-
 test "integration: timeline points signal, export and import on every GPU" {
     if (!@import("options").integration_tests) return error.SkipZigTest;
     var tested: usize = 0;

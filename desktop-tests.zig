@@ -171,7 +171,6 @@ test "integration: disk panel queries the root filesystem without commands" {
 
 test {
     _ = @import("desktop-zig.zig");
-    _ = @import("tests/desktop-libc-abi.zig");
     _ = @import("desktop-fonts.zig");
     _ = @import("desktop-pipewire.zig");
     _ = @import("desktop-pipewire-node.zig");

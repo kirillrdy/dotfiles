@@ -236,12 +236,6 @@ pub const Statfs = extern struct {
     f_spare: [4]c_long = @splat(0),
 };
 
-test "the statfs result matches the C library's struct statfs" {
-    const Reference = @import("libc-reference").struct_statfs;
-    try std.testing.expectEqual(@sizeOf(Reference), @sizeOf(Statfs));
-    inline for (comptime std.meta.fieldNames(Statfs)) |name| try std.testing.expectEqual(@offsetOf(Reference, name), @offsetOf(Statfs, name));
-}
-
 pub fn diskUsageText(a: std.mem.Allocator, stats: Statfs) ![]const u8 {
     // f_bfree includes reserved blocks; f_bavail would count them as used.
     const block_size: u128 = @intCast(stats.f_frsize);

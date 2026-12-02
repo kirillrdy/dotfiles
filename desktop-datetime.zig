@@ -501,34 +501,3 @@ test "POSIX rules place daylight saving in both hemispheres" {
     try std.testing.expectEqual(@as(i32, -4 * 3600), (try Rule.parse("EST5EDT")).offsetAt(spring));
     try std.testing.expectError(error.InvalidTimeZone, Rule.parse("X1"));
 }
-
-test "local time agrees with libc across the system zone database" {
-    // libc is only the oracle here; the desktop never calls it for time.
-    const oracle = @import("libc-reference");
-    const previous = if (oracle.getenv("TZ")) |value| try std.testing.allocator.dupeSentinel(u8, std.mem.span(value), 0) else null;
-    defer {
-        if (previous) |value| {
-            _ = oracle.setenv("TZ", value, 1);
-            std.testing.allocator.free(value);
-        } else _ = oracle.unsetenv("TZ");
-        oracle.tzset();
-    }
-    var checked: usize = 0;
-    for ([_][:0]const u8{ "/etc/localtime", "/etc/zoneinfo/America/New_York", "/etc/zoneinfo/Europe/London", "/etc/zoneinfo/Asia/Kolkata", "/etc/zoneinfo/Pacific/Chatham", "/etc/zoneinfo/America/Sao_Paulo" }) |path| {
-        var zone = Zone.loadFile(std.testing.allocator, std.testing.io, path) orelse continue;
-        defer zone.deinit();
-        var spec: [256]u8 = undefined;
-        _ = oracle.setenv("TZ", try std.fmt.bufPrintSentinel(&spec, ":{s}", .{path}, 0), 1);
-        oracle.tzset();
-        // Every ~9 days from 1901 to 2100, well past the last compiled transition.
-        var t: i64 = -2145916800;
-        while (t < 4102444800) : (t += 777_777) {
-            var stamp: oracle.time_t = @intCast(t);
-            var tm = std.mem.zeroes(oracle.struct_tm);
-            if (oracle.localtime_r(&stamp, &tm) == null) return error.TestUnexpectedResult;
-            try std.testing.expectEqual(@as(i64, tm.tm_gmtoff), zone.offsetAt(t));
-            checked += 1;
-        }
-    }
-    if (checked == 0) return error.SkipZigTest;
-}

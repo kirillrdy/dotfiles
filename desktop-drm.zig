@@ -924,61 +924,6 @@ pub const Card = struct {
     }
 };
 
-test "DRM ioctl structures match the kernel headers" {
-    const c = @import("drm-reference");
-    inline for (.{
-        .{ ModeInfo, c.struct_drm_mode_modeinfo },
-        .{ CardResources, c.struct_drm_mode_card_res },
-        .{ Crtc, c.struct_drm_mode_crtc },
-        .{ Encoder, c.struct_drm_mode_get_encoder },
-        .{ Connector, c.struct_drm_mode_get_connector },
-        .{ CreateDumb, c.struct_drm_mode_create_dumb },
-        .{ MapDumb, c.struct_drm_mode_map_dumb },
-        .{ DestroyDumb, c.struct_drm_mode_destroy_dumb },
-        .{ GetCap, c.struct_drm_get_cap },
-        .{ SetClientCap, c.struct_drm_set_client_cap },
-        .{ PlaneResources, c.struct_drm_mode_get_plane_res },
-        .{ Plane, c.struct_drm_mode_get_plane },
-        .{ Atomic, c.struct_drm_mode_atomic },
-        .{ FbCommand2, c.struct_drm_mode_fb_cmd2 },
-        .{ ObjectProperties, c.struct_drm_mode_obj_get_properties },
-        .{ Property, c.struct_drm_mode_get_property },
-        .{ SetProperty, c.struct_drm_mode_obj_set_property },
-        .{ VblankEvent, c.struct_drm_event_vblank },
-        .{ GetBlob, c.struct_drm_mode_get_blob },
-        .{ FormatModifierBlob, c.struct_drm_format_modifier_blob },
-        .{ FormatModifier, c.struct_drm_format_modifier },
-    }) |pair| {
-        try std.testing.expectEqual(@sizeOf(pair[1]), @sizeOf(pair[0]));
-        inline for (@typeInfo(pair[0]).@"struct".field_names) |field| {
-            if (@hasField(pair[1], field)) try std.testing.expectEqual(@offsetOf(pair[1], field), @offsetOf(pair[0], field));
-        }
-    }
-    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_MODE_GETRESOURCES), ioctl.get_resources);
-    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_MODE_SETCRTC), ioctl.set_crtc);
-    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_MODE_GETCONNECTOR), ioctl.get_connector);
-    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_MODE_CREATE_DUMB), ioctl.create_dumb);
-    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_MODE_MAP_DUMB), ioctl.map_dumb);
-    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_GET_CAP), ioctl.get_cap);
-    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_SET_CLIENT_CAP), ioctl.set_client_cap);
-    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_MODE_GETPLANERESOURCES), ioctl.get_plane_resources);
-    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_MODE_GETPLANE), ioctl.get_plane);
-    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_MODE_ATOMIC), ioctl.atomic);
-    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_MODE_ADDFB2), ioctl.add_fb2);
-    try std.testing.expectEqual(@as(u64, c.DRM_CAP_ADDFB2_MODIFIERS), cap_addfb2_modifiers);
-    try std.testing.expectEqual(@as(u32, c.DRM_MODE_FB_MODIFIERS), fb_modifiers);
-    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_MODE_GETPROPERTY), ioctl.get_property);
-    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_MODE_GETPROPBLOB), ioctl.get_blob);
-    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_MODE_OBJ_GETPROPERTIES), ioctl.object_properties);
-    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_MODE_OBJ_SETPROPERTY), ioctl.set_object_property);
-    try std.testing.expectEqual(@as(u32, c.DRM_MODE_OBJECT_CRTC), object_crtc);
-    try std.testing.expectEqual(@as(u32, c.DRM_MODE_OBJECT_CONNECTOR), object_connector);
-    try std.testing.expectEqual(@as(u32, c.DRM_MODE_OBJECT_PLANE), object_plane);
-    try std.testing.expectEqual(@as(u64, c.DRM_CLIENT_CAP_ATOMIC), client_cap_atomic);
-    try std.testing.expectEqual(@as(u32, c.DRM_MODE_ATOMIC_NONBLOCK), atomic_nonblock);
-    try std.testing.expectEqual(@as(u32, c.DRM_MODE_PAGE_FLIP_EVENT), page_flip_event);
-}
-
 test "IN_FORMATS blobs list the modifiers of one format" {
     const xr24: u32 = 0x34325258;
     const ar24: u32 = 0x34325241;

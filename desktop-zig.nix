@@ -17,7 +17,7 @@ let
       ''
         sox ${pkgs.sound-theme-freedesktop}/share/sounds/freedesktop/stereo/audio-volume-change.oga -t wav -e signed-integer -b 16 "$out"
       '';
-  # Pre-build Zig's compiler_rt, build_runner, maker, and translate-c once per toolchain.
+  # Pre-build Zig's compiler_rt, build_runner and maker once per toolchain.
   zigGlobalCache =
     pkgs.runCommand "zig-0.17-global-cache"
       {
@@ -36,8 +36,6 @@ let
         pub fn build(b: *std.Build) void {
             const target = b.standardTargetOptions(.{});
             const optimize = b.standardOptimizeOption(.{});
-            const header = b.addWriteFiles().add("c.h", "#include <stddef.h>\n");
-            const tc = b.addTranslateC(.{ .root_source_file = header, .target = target, .optimize = optimize });
             const exe = b.addExecutable(.{
                 .name = "warmup",
                 .root_module = b.createModule(.{
@@ -47,7 +45,6 @@ let
                     .link_libc = true,
                 }),
             });
-            exe.root_module.addImport("c", tc.createModule());
             b.installArtifact(exe);
         }
         EOF

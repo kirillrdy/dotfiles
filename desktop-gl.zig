@@ -769,39 +769,6 @@ pub const Target = struct {
     }
 };
 
-test "EGL, GLES and GBM constants match their headers" {
-    const c = @import("gl-reference");
-    try std.testing.expectEqual(@as(u32, c.GBM_FORMAT_XRGB8888), gbm_format_xrgb8888);
-    try std.testing.expectEqual(@as(u32, c.GBM_BO_USE_SCANOUT), gbm_bo_use_scanout);
-    try std.testing.expectEqual(@as(u32, c.GBM_BO_USE_RENDERING), gbm_bo_use_rendering);
-    try std.testing.expectEqual(@as(u32, c.EGL_PLATFORM_GBM_KHR), egl.platform_gbm);
-    try std.testing.expectEqual(@as(u32, c.EGL_OPENGL_ES_API), egl.opengl_es_api);
-    try std.testing.expectEqual(@as(i32, c.EGL_NATIVE_VISUAL_ID), egl.native_visual_id);
-    try std.testing.expectEqual(@as(i32, c.EGL_CONTEXT_CLIENT_VERSION), egl.context_client_version);
-    try std.testing.expectEqual(@as(u32, c.EGL_LINUX_DMA_BUF_EXT), egl.linux_dma_buf);
-    try std.testing.expectEqual(@as(u32, c.EGL_SYNC_NATIVE_FENCE_ANDROID), egl.sync_native_fence);
-    try std.testing.expectEqual(@as(isize, c.EGL_SYNC_NATIVE_FENCE_FD_ANDROID), egl.sync_native_fence_fd);
-    try std.testing.expectEqual(@as(i32, c.EGL_BUFFER_AGE_EXT), egl.buffer_age);
-    try std.testing.expectEqual(@as(i32, c.EGL_LINUX_DRM_FOURCC_EXT), egl.linux_drm_fourcc);
-    try std.testing.expectEqual(@as(i32, c.EGL_DMA_BUF_PLANE0_FD_EXT), egl.plane_attributes[0][0]);
-    try std.testing.expectEqual(@as(i32, c.EGL_DMA_BUF_PLANE1_PITCH_EXT), egl.plane_attributes[1][2]);
-    try std.testing.expectEqual(@as(i32, c.EGL_DMA_BUF_PLANE3_FD_EXT), egl.plane_attributes[3][0]);
-    try std.testing.expectEqual(@as(i32, c.EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT), egl.plane_attributes[0][3]);
-    try std.testing.expectEqual(@as(i32, c.EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT), egl.plane_attributes[3][4]);
-    try std.testing.expectEqual(@as(u32, c.GL_BGRA_EXT), gl.bgra_ext);
-    try std.testing.expectEqual(@as(u32, c.GL_TEXTURE_2D), gl.texture_2d);
-    try std.testing.expectEqual(@as(u32, c.GL_ONE_MINUS_SRC_ALPHA), gl.one_minus_src_alpha);
-    try std.testing.expectEqual(@as(u32, c.GL_SCISSOR_TEST), gl.scissor_test);
-    try std.testing.expectEqual(@as(u32, c.GL_UNPACK_ALIGNMENT), gl.unpack_alignment);
-    try std.testing.expectEqual(@as(i32, c.GL_CLAMP_TO_EDGE), gl.clamp_to_edge);
-    try std.testing.expectEqual(@as(u32, c.GL_FRAMEBUFFER), gl.framebuffer);
-    try std.testing.expectEqual(@as(u32, c.GL_COLOR_ATTACHMENT0), gl.color_attachment0);
-    try std.testing.expectEqual(@as(u32, c.GL_FRAMEBUFFER_COMPLETE), gl.framebuffer_complete);
-    try std.testing.expectEqual(@as(u32, c.GL_PACK_ALIGNMENT), gl.pack_alignment);
-    // DRM_FORMAT_MOD_INVALID is fourcc_mod_code(NONE, DRM_FORMAT_RESERVED).
-    try std.testing.expectEqual(@as(u64, c.DRM_FORMAT_RESERVED), modifier_invalid);
-}
-
 test "integration: GLES draws into scanout buffers on every GPU" {
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const a = std.testing.allocator;

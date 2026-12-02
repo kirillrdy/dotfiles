@@ -1,6 +1,5 @@
 //! Linux-PAM application and module ABI, declared explicitly. libpam stays:
-//! modules are shared objects it loads from /etc/pam.d policy. Tests compare
-//! these declarations with the installed headers (tests/desktop-libc-abi.zig).
+//! modules are shared objects it loads from /etc/pam.d policy.
 pub const pam_handle_t = opaque {};
 
 pub const pam_message = extern struct {

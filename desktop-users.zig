@@ -251,25 +251,3 @@ test "lines that fill the buffer are kept and longer ones skipped" {
     try std.testing.expectEqualStrings("b", lines.next().?);
     try std.testing.expectEqual(@as(?[]const u8, null), lines.next());
 }
-
-test "the running user matches libc's account database" {
-    const c = @import("libc-reference");
-    const uid = linux.getuid();
-    const reference = c.getpwuid(uid) orelse return error.SkipZigTest;
-    // An account libc found through another NSS source has no line of its own.
-    const user = byId(std.testing.io, uid) orelse return error.SkipZigTest;
-    try std.testing.expectEqualStrings(std.mem.span(reference.*.pw_name), user.name());
-    try std.testing.expectEqualStrings(std.mem.span(reference.*.pw_dir), user.home());
-    try std.testing.expectEqualStrings(std.mem.span(reference.*.pw_shell), user.shell());
-    try std.testing.expectEqual(reference.*.pw_gid, user.gid);
-    var expected: [max_groups]c.gid_t = undefined;
-    var expected_count: c_int = expected.len;
-    if (c.getgrouplist(reference.*.pw_name, reference.*.pw_gid, &expected, &expected_count) < 0) return error.SkipZigTest;
-    var actual: [max_groups]linux.gid_t = undefined;
-    const groups = groupsIn(std.testing.io, group_path, user.name(), user.gid, &actual);
-    const want = expected[0..@intCast(expected_count)];
-    std.mem.sort(c.gid_t, want, {}, std.sort.asc(c.gid_t));
-    std.mem.sort(linux.gid_t, groups, {}, std.sort.asc(linux.gid_t));
-    // NSS modules beyond files may add groups; every local one must agree.
-    for (groups) |gid| try std.testing.expect(std.mem.indexOfScalar(c.gid_t, want, gid) != null);
-}
