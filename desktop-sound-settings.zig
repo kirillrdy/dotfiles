@@ -169,7 +169,7 @@ pub const Sound = struct {
     pub fn activate(self: *Sound, target: native.Target) void {
         if (self.closed or !self.view.active(target)) return;
         switch (target.control) {
-            .wifi_nav, .network_nav, .sound_nav => {
+            .wifi_nav, .network_nav, .sound_nav, .power_nav => {
                 self.navigate(self.navigation_context, target.control);
                 return;
             },
@@ -261,7 +261,7 @@ pub const Sound = struct {
     fn focus(self: *Sound) void {
         if (self.view.focus) |target| {
             const rect = self.view.rect(target);
-            if (target.control != .close and target.control != .back and target.control != .wifi_nav and target.control != .network_nav and target.control != .sound_nav) {
+            if (target.control != .close and target.control != .back and target.control != .wifi_nav and target.control != .network_nav and target.control != .sound_nav and target.control != .power_nav) {
                 if (rect.y < 54) self.view.offset = @max(0, self.view.offset + rect.y - 54);
                 if (rect.y + rect.height > @as(f64, @floatFromInt(self.view.viewport_height)) - 16) self.view.offset += rect.y + rect.height - @as(f64, @floatFromInt(self.view.viewport_height)) + 16;
                 self.view.offset = std.math.clamp(self.view.offset, 0, self.view.maxOffset());
@@ -323,6 +323,7 @@ pub const Sound = struct {
             .wifi_nav => "Wi-Fi",
             .network_nav => "Network",
             .sound_nav => "Sound",
+            .power_nav => "Power",
         } else null;
         self.tooltip.update(self.allocator, self.window.loop, x, y, tooltip, self.view.pressed == null, self, showTooltip);
         if (self.view.pressed) |target| if (target.control == .volume) self.setVolume(target.row, self.view.percent(target, x));

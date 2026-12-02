@@ -51,6 +51,15 @@ fn pageInput(ui: *settings.Settings) !void {
         try std.testing.expect(ui.mode == .network and ui.window == window);
         try std.testing.expect(sound.view.focus == null and sound.view.pressed == null);
         try std.testing.expect(ui.ui.get(ui.view.sound_nav).visible);
+
+        // Power lives on the form view and is reachable from both sidebars.
+        ui.ui.activate(ui.view.power_nav);
+        try std.testing.expect(ui.mode == .network and ui.view.page == .power);
+        ui.selectMode(.sound);
+        sound.activate(.{ .control = .power_nav });
+        try std.testing.expect(ui.mode == .network and ui.view.page == .power);
+        ui.selectMode(.power);
+        try std.testing.expect(ui.mode == .network and ui.view.page == .power);
     }
 }
 pub fn main(init: std.process.Init) !void {

@@ -172,6 +172,8 @@ fn dispatch(self: *Session, args: []const []const u8) !void {
             .network
         else if (std.mem.eql(u8, args[1], "sound"))
             .sound
+        else if (std.mem.eql(u8, args[1], "power"))
+            .power
         else if (std.mem.eql(u8, args[1], "network"))
             .network
         else
@@ -238,7 +240,7 @@ pub fn main(init: std.process.Init) !void {
         return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, environ, loop, &resources, forwarded));
     }
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help")) {
-        std.debug.print("Usage: desktop-zig compositor|session WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig serve WALLPAPER [PANEL_CONFIG]\n       desktop-zig overview | settings sound|network | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | refresh codex|claude|antigravity|status | ping\n       desktop-zig lock [--daemonize]\n       desktop-zig secrets | secrets-login | secrets-import\n       desktop-zig portal | askpass|power|screenshot [ARGS...]\n       desktop-zig files [PATH]\n", .{});
+        std.debug.print("Usage: desktop-zig compositor|session WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig serve WALLPAPER [PANEL_CONFIG]\n       desktop-zig overview | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | refresh codex|claude|antigravity|status | ping\n       desktop-zig lock [--daemonize]\n       desktop-zig secrets | secrets-login | secrets-import\n       desktop-zig portal | askpass|power|screenshot [ARGS...]\n       desktop-zig files [PATH]\n", .{});
         if (args.len < 2) return error.ExpectedCommand;
         return;
     }

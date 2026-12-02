@@ -47,8 +47,15 @@ pub fn focus(canvas: Canvas, rect: Rect) void {
     canvas.draw(&.{.{ .rounded_stroke = .{ .rect = .{ .x = rect.x + 1, .y = rect.y + 1, .width = rect.width - 2, .height = rect.height - 2 }, .radius = 7, .width = 2 } }}, raster.Color.rgb(0x868688, 1));
 }
 pub fn text(ui: *form.Form, canvas: Canvas, value: [:0]const u8, rect: Rect, size: f64, bold: bool, centered: bool, tint: u32) !void {
+    try textAligned(ui, canvas, value, rect, size, bold, if (centered) .center else .left, tint);
+}
+pub fn textAligned(ui: *form.Form, canvas: Canvas, value: [:0]const u8, rect: Rect, size: f64, bold: bool, alignment: enum { left, center, right }, tint: u32) !void {
     if (value.len == 0) return;
-    const mask = try ui.renderer.renderLayout(ui.allocator, value, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = size * canvas.scale, .dpi = 96 * canvas.scale, .width = @intFromFloat(@max(1, rect.width) * canvas.scale), .ellipsize = true, .lines = 1, .alignment = if (centered) .center else .left, .origin = .top });
+    const mask = try ui.renderer.renderLayout(ui.allocator, value, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = size * canvas.scale, .dpi = 96 * canvas.scale, .width = @intFromFloat(@max(1, rect.width) * canvas.scale), .ellipsize = true, .lines = 1, .alignment = switch (alignment) {
+        .left => .left,
+        .center => .center,
+        .right => .right,
+    }, .origin = .top });
     defer mask.deinit(ui.allocator);
     mask.paint(canvas, rect.x, rect.y + (rect.height - @as(f64, @floatFromInt(mask.logical_height)) / canvas.scale) / 2, raster.Color.rgb(tint, 1));
 }

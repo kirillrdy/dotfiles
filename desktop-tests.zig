@@ -209,6 +209,7 @@ test {
     _ = @import("desktop-popup.zig");
     _ = @import("desktop-askpass-view.zig");
     _ = @import("desktop-sound-view.zig");
+    _ = @import("desktop-network-view.zig");
     _ = @import("desktop-panel-view.zig");
     _ = @import("desktop-widgets.zig");
     _ = @import("desktop-icons.zig");

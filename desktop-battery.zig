@@ -13,6 +13,8 @@ pub const State = struct {
     energy_full: f64 = 0,
     energy_full_design: f64 = 0,
     capacity: f64 = 0,
+    /// Charge cycles reported by a single battery; zero when unknown or aggregated.
+    cycle_count: u32 = 0,
     energy_rate: f64 = 0,
     percent: f64 = 0,
     state: u32 = 0,
@@ -92,6 +94,7 @@ pub const Device = struct {
     full: ?f64 = null,
     full_design: ?f64 = null,
     capacity: ?f64 = null,
+    cycle_count: ?u32 = null,
     rate: ?f64 = null,
     time_empty: i64 = 0,
     time_full: i64 = 0,
@@ -167,9 +170,9 @@ pub const Backend = struct {
         result.full_design = energy_full_design;
         if (result.full_design == null and charge_full_design != null and voltage != null) result.full_design = charge_full_design.? * voltage.? / 1e6;
         if (energy_full_actual != null and energy_full_design != null) {
-            result.capacity = std.math.clamp(energy_full_actual.? / energy_full_design.? * 100, 0, 100);
+            result.capacity = energy_full_actual.? / energy_full_design.? * 100;
         } else if (charge_full_actual != null and charge_full_design != null) {
-            result.capacity = std.math.clamp(charge_full_actual.? / charge_full_design.? * 100, 0, 100);
+            result.capacity = charge_full_actual.? / charge_full_design.? * 100;
         }
         if ((result.energy == null or result.full == null) and charge != null and charge_full != null and voltage != null) {
             result.energy = charge.? * voltage.? / 1e6;
@@ -196,6 +199,9 @@ pub const Backend = struct {
                 if (result.time_full == 0) result.time_full = estimateSeconds(@max(0, charge_full.? - charge.?), @abs(amps));
             }
         }
+        if (self.nonnegative(io, name, "cycle_count")) |cycles| if (cycles <= std.math.maxInt(u32)) {
+            result.cycle_count = @intFromFloat(cycles);
+        };
         if (self.positive(io, name, "charge_control_end_threshold")) |threshold| result.threshold = threshold < 100;
         return result;
     }
@@ -270,7 +276,8 @@ pub const Aggregate = struct {
             .energy = if (weighted) self.energy / 1e6 else 0,
             .energy_full = if (weighted) self.full / 1e6 else 0,
             .energy_full_design = if (self.design_known) self.full_design / 1e6 else 0,
-            .capacity = if (self.count == 1) self.single.capacity orelse 0 else if (self.capacity_known and self.energy_known and self.design_known and self.full_design > 0) std.math.clamp(self.full / self.full_design * 100, 0, 100) else 0,
+            .capacity = if (self.count == 1) self.single.capacity orelse 0 else if (self.capacity_known and self.energy_known and self.design_known and self.full_design > 0) self.full / self.full_design * 100 else 0,
+            .cycle_count = if (self.count == 1) self.single.cycle_count orelse 0 else 0,
             .energy_rate = if (self.rate_known) @abs(self.rate) / 1e6 else 0,
         };
         if (self.charging and self.discharging and self.rate_known and self.rate != 0) {
@@ -490,6 +497,14 @@ pub const Service = struct {
         }
     }
 };
+
+test "cycle counts are reported only for a single battery" {
+    var aggregate = Aggregate{};
+    aggregate.add(.{ .percent = 50, .state = 2, .cycle_count = 27 });
+    try std.testing.expectEqual(@as(u32, 27), aggregate.finish(false).cycle_count);
+    aggregate.add(.{ .percent = 50, .state = 2, .cycle_count = 30 });
+    try std.testing.expectEqual(@as(u32, 0), aggregate.finish(false).cycle_count);
+}
 
 test "aggregation weights energy, nets charging rates and never mixes charge with energy" {
     var aggregate = Aggregate{};

@@ -1,4 +1,4 @@
-//! One settings window with Wi-Fi, Network, and Sound pages.
+//! One settings window with Wi-Fi, Network, Sound, and Power pages.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
 const keyboard = @import("desktop-keyboard.zig");
@@ -7,6 +7,7 @@ pub const SoundControl = @import("desktop-sound-view.zig").Control;
 pub const Sound = @import("desktop-sound-settings.zig").Sound;
 const network = @import("desktop-network.zig");
 const devices = @import("desktop-devices.zig");
+const battery = @import("desktop-battery.zig");
 const editor = @import("desktop-network-editor.zig");
 const native = @import("desktop-form.zig");
 const auth = @import("desktop-auth-dialog.zig");
@@ -18,7 +19,7 @@ const Resources = @import("desktop-resources.zig").Resources;
 fn z(a: std.mem.Allocator, value: []const u8) [:0]u8 {
     return a.dupeSentinel(u8, value, 0) catch @panic("out of memory");
 }
-pub const Mode = enum { sound, network };
+pub const Mode = enum { sound, network, power };
 const Page = struct {
     context: ?*anyopaque,
     events: input.Events,
@@ -63,6 +64,7 @@ pub const Settings = struct {
             .wifi_nav = ui.add(.button, "Wi-Fi", "", false) catch @panic("out of memory"),
             .network_nav = ui.add(.button, "Network", "", false) catch @panic("out of memory"),
             .sound_nav = ui.add(.button, "Sound", "", false) catch @panic("out of memory"),
+            .power_nav = ui.add(.button, "Power", "", false) catch @panic("out of memory"),
             .wifi = ui.add(.toggle, "Wi-Fi", "", false) catch @panic("out of memory"),
             .saved = ui.add(.button, "Saved Networks", "", false) catch @panic("out of memory"),
             .hidden = ui.add(.button, "Connect to Hidden Network…", "", false) catch @panic("out of memory"),
@@ -78,7 +80,7 @@ pub const Settings = struct {
             .refresh = ui.add(.button, "Refresh", "", false) catch @panic("out of memory"),
             .message = self.message.id,
         };
-        for ([_]usize{ self.view.wifi_nav, self.view.network_nav, self.view.sound_nav, self.view.back, self.view.close, self.view.search }) |id| ui.get(id).always_enabled = true;
+        for ([_]usize{ self.view.wifi_nav, self.view.network_nav, self.view.sound_nav, self.view.power_nav, self.view.back, self.view.close, self.view.search }) |id| ui.get(id).always_enabled = true;
         ui.get(self.view.refresh).always_enabled = true;
         self.dynamic_start = ui.items.items.len;
         self.window.surface.?.options.namespace = "org.dotfiles.Settings";
@@ -114,7 +116,7 @@ pub const Settings = struct {
         switch (event) {
             .network => if (self.network_client) |client| self.renderNetwork(client.state()),
             .audio => if (self.sound) |sound| sound.audioChanged(),
-            .battery => {},
+            .battery => if (self.mode == .network and self.view.page == .power) self.updateBattery(),
         }
     }
     fn add(self: *Settings, kind: native.Kind, title: [:0]const u8, hint: [:0]const u8, secret: bool) *native.Item {
@@ -142,6 +144,8 @@ pub const Settings = struct {
     }
     pub fn selectMode(self: *Settings, mode: Mode) void {
         if (self.closed) return;
+        // Power is a page of the form view, so it runs in network mode.
+        if (mode == .power) return self.showPage(.power);
         if (self.page.deactivate) |callback| callback(self.page.context);
         self.ui.focus = null;
         self.ui.hover = null;
@@ -149,7 +153,7 @@ pub const Settings = struct {
         self.ui.expanded = null;
         self.mode = mode;
         self.page = switch (mode) {
-            .network => self.networkPage(),
+            .network, .power => self.networkPage(),
             .sound => blk: {
                 if (self.sound == null) self.sound = Sound.create(self.allocator, self.window, self, &navigateSound, if (self.devices) |service| service.audio_service else null) catch @panic("out of memory");
                 break :blk .{
@@ -171,6 +175,7 @@ pub const Settings = struct {
             .wifi_nav => self.showPage(.wifi),
             .network_nav => self.showPage(.network),
             .sound_nav => self.sound.?.showPage(.sound),
+            .power_nav => self.showPage(.power),
             else => unreachable,
         }
     }
@@ -247,6 +252,7 @@ pub const Settings = struct {
         return false;
     }
     fn showSearch(self: *Settings) void {
+        if (self.view.page == .power) return;
         self.view.searching = true;
         self.ui.relayout();
         self.ui.focusItem(self.view.query);
@@ -260,7 +266,16 @@ pub const Settings = struct {
         self.view.offset = 0;
         self.password.entry.?.clear();
         self.ui.focus = null;
+        if (page == .power) self.readBattery();
         self.renderCurrent();
+    }
+    /// The session's reading when it shares devices; otherwise a direct sysfs read.
+    fn readBattery(self: *Settings) void {
+        self.view.battery = if (self.devices) |service| service.battery_state else (battery.Backend{}).read(self.io);
+    }
+    fn updateBattery(self: *Settings) void {
+        self.readBattery();
+        self.ui.relayout();
     }
     fn renderCurrent(self: *Settings) void {
         if (self.network_client) |client| self.renderNetwork(client.state()) else self.ui.relayout();
@@ -291,6 +306,7 @@ pub const Settings = struct {
     }
     pub fn refresh(self: *Settings) void {
         if (self.closed or self.network_operations != 0) return;
+        if (self.view.page == .power) self.updateBattery();
         if (self.network_client) |client| {
             client.refresh();
             if (client.state().available) self.networkAction(.scan) else self.renderNetwork(client.state());
@@ -472,6 +488,10 @@ pub const Settings = struct {
         }
         if (id == self.view.network_nav) {
             self.showPage(.network);
+            return;
+        }
+        if (id == self.view.power_nav) {
+            self.showPage(.power);
             return;
         }
         if (id == self.view.saved) {

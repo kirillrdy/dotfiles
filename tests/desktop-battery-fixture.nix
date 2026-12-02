@@ -156,7 +156,7 @@ import ./fixture.nix { inherit pkgs; } {
           value = read()
           assert value["energy_full_design"] == 125 and value["capacity"] == 80, value
           device("BAT0", energy_full=130000000)
-          assert read()["capacity"] == 100, "health above design must be bounded"
+          assert read()["capacity"] == 104, "health above design is reported as is"
           (supplies / "BAT0/energy_full").unlink()
           assert read()["capacity"] == 0, "missing learned full capacity must not imply perfect health"
           for invalid in ("0", "-1", "nan", "inf", "broken"):
