@@ -15,7 +15,6 @@ pub const native = @import("desktop-panel-view.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const notifications = @import("desktop-notifications.zig");
 pub const Options = struct {
-    name: [:0]const u8 = "",
     kind: [:0]const u8 = "indicator",
     source: [:0]const u8 = "",
     on_click: ?[:0]const u8 = null,
@@ -465,9 +464,9 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loo
         .loop = loop,
         .resources = resources,
         .monitors = @intFromBool(std.mem.eql(u8, options.kind, "monitors")),
-        .status = @intFromBool(std.mem.eql(u8, options.name, "gnome-status")),
+        .status = @intFromBool(std.mem.eql(u8, options.source, "status")),
         .usage = .{ .resources = resources, .renderer = .{ .resources = resources } },
-        .view = .{ .resources = resources, .renderer = .{ .resources = resources }, .monitors = std.mem.eql(u8, options.kind, "monitors"), .status = std.mem.eql(u8, options.name, "gnome-status"), .activities = std.mem.eql(u8, options.kind, "activities"), .usage = std.mem.eql(u8, options.name, "gnome-codex") or std.mem.eql(u8, options.name, "gnome-claude") or std.mem.eql(u8, options.name, "gnome-antigravity"), .disk = std.mem.eql(u8, options.name, "gnome-disk") },
+        .view = .{ .resources = resources, .renderer = .{ .resources = resources }, .monitors = std.mem.eql(u8, options.kind, "monitors"), .status = std.mem.eql(u8, options.source, "status"), .activities = std.mem.eql(u8, options.kind, "activities"), .usage = panel_data.isUsage(options.source), .disk = std.mem.eql(u8, options.source, "disk") },
         .on_redraw = on_redraw,
         .redraw_context = redraw_context,
     };
@@ -484,9 +483,9 @@ test "usage indicators are visible before either collector returns" {
     const loop = &test_loop;
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
-    const codex = init(std.testing.allocator, std.testing.io, environ, loop, &resources, .{ .name = "gnome-codex", .source = "codex" }, null, null, null);
+    const codex = init(std.testing.allocator, std.testing.io, environ, loop, &resources, .{ .source = "codex" }, null, null, null);
     defer deinit(codex);
-    const claude = init(std.testing.allocator, std.testing.io, environ, loop, &resources, .{ .name = "gnome-claude", .source = "claude" }, null, null, null);
+    const claude = init(std.testing.allocator, std.testing.io, environ, loop, &resources, .{ .source = "claude" }, null, null, null);
     defer deinit(claude);
 
     update(claude, .{ .items = &.{.{ .text = "72%" }} });

@@ -3,7 +3,6 @@
   lib,
   hostName,
   enableNvidia ? false,
-  enableLightDesktop ? false,
   ...
 }:
 {
@@ -55,28 +54,6 @@
       "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
     ];
   };
-  services.desktopManager.gnome.enable = !enableLightDesktop;
-  environment.gnome.excludePackages = lib.mkIf (!enableLightDesktop) (
-    with pkgs;
-    [
-      epiphany
-      gnome-tour
-      gnome-user-docs
-      yelp
-    ]
-  );
-  services.displayManager.gdm.enable = !enableLightDesktop;
-  services.displayManager.gdm.autoSuspend = lib.mkIf (!enableLightDesktop) false;
-  # The light desktop serves these through its settings portal instead.
-  programs.dconf.profiles.user.databases = lib.mkIf (!enableLightDesktop) [
-    {
-      settings = {
-        "org/gnome/desktop/interface" = {
-          gtk-enable-primary-paste = true;
-        };
-      };
-    }
-  ];
   hardware.enableRedistributableFirmware = true;
   hardware.firmwareCompression = "xz";
   hardware.bluetooth.enable = false;
@@ -104,8 +81,6 @@
     disable-publishing = false;
     publish-addresses = true;
   };
-  services.gnome.tinysparql.enable = false;
-  services.gnome.localsearch.enable = false;
   services.orca.enable = false;
   services.speechd.enable = false;
   services.openssh.enable = true;
@@ -141,25 +116,13 @@
   };
   hardware.nvidia-container-toolkit.enable = enableNvidia;
   hardware.graphics.extraPackages = lib.optional (!enableNvidia) pkgs.intel-compute-runtime;
-  environment.systemPackages =
-    (with pkgs; [
-      (if enableNvidia then btop-cuda else btop)
-      nvtop
-      file
-      firefox-bin
-      ghostty
-      slack
-      wl-clipboard
-    ])
-    ++ lib.optionals (!enableLightDesktop) (
-      with pkgs;
-      [
-        gnomeExtensions.battery-time
-        gnomeExtensions.codex-usage
-        gnomeExtensions.freon
-        gnomeExtensions.maximize-new-windows
-        gnomeExtensions.executor
-        gnomeExtensions.system-monitor-next
-      ]
-    );
+  environment.systemPackages = with pkgs; [
+    (if enableNvidia then btop-cuda else btop)
+    nvtop
+    file
+    firefox-bin
+    ghostty
+    slack
+    wl-clipboard
+  ];
 }

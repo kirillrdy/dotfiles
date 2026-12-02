@@ -866,7 +866,7 @@ import ./fixture.nix { inherit pkgs; } {
       write_wallpaper(root / "wallpaper.png")
       (root / "panel.json").write_text(json.dumps({
           "left": [], "center": [],
-          "right": [{"name": "gnome-codex", "source": "codex"}],
+          "right": [{"source": "codex"}],
       }))
       # The panel drops the Codex widget without a codex program; demo mode never runs it.
       (root / "bin").mkdir()

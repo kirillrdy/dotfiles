@@ -25,7 +25,6 @@
         hostName:
         {
           enableNvidia ? false,
-          enableLightDesktop ? false,
         }:
         lib.nixosSystem {
           system = "x86_64-linux";
@@ -33,7 +32,6 @@
             inherit
               hostName
               enableNvidia
-              enableLightDesktop
               ;
           };
           modules = [ ./nixos.nix ];
@@ -100,17 +98,14 @@
       checks.x86_64-linux = desktopTests;
 
       nixosConfigurations = builtins.mapAttrs mkSystem {
-        # Lenovo X1 gen9, alderlake
-        osaka = { };
         # Lenovo X1 gen13, lunarlake
-        hagi = {
-          enableLightDesktop = true;
-        };
+        hagi = { };
         # i7-13700K, raptorlake
         tsutenkaku = {
           enableNvidia = true;
-          enableLightDesktop = true;
         };
+        # legacy, osaka: Lenovo X1 gen9, alderlake
+        # legacy, yao: T460s
       };
     };
 }

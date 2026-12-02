@@ -164,11 +164,11 @@ fn soundLifetime(environ: *Environment, loop: *mainloop.MainLoop, settle: bool) 
     shell.destroy();
     try objects.wait(loop, 15_000_000);
 }
-fn widgetLifetime(environ: *Environment, loop: *mainloop.MainLoop, name: [:0]const u8, kind: [:0]const u8, source: [:0]const u8) !void {
+fn widgetLifetime(environ: *Environment, loop: *mainloop.MainLoop, kind: [:0]const u8, source: [:0]const u8) !void {
     var objects = Objects{};
     var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
-    const module = widgets.init(std.testing.allocator, std.testing.io, environ, loop, &resources, .{ .name = name, .kind = kind, .source = source }, null, null, null);
+    const module = widgets.init(std.testing.allocator, std.testing.io, environ, loop, &resources, .{ .kind = kind, .source = source }, null, null, null);
     if (module.quick) |controls| {
         objects.watch(controls.cancel);
         if (controls.devices.network_client) |client| {
@@ -251,10 +251,10 @@ test "memory: repeated asynchronous service and widget teardown releases ownersh
         try batteryLifetime(loop, true);
         try soundLifetime(environ, loop, false);
         try soundLifetime(environ, loop, true);
-        try widgetLifetime(environ, loop, "gnome-status", "indicator", "status");
-        try widgetLifetime(environ, loop, "gnome-codex", "indicator", "codex");
-        try widgetLifetime(environ, loop, "gnome-claude", "indicator", "claude");
-        try widgetLifetime(environ, loop, "gnome-antigravity", "indicator", "antigravity");
-        try widgetLifetime(environ, loop, "gnome-clock", "clock", "");
+        try widgetLifetime(environ, loop, "indicator", "status");
+        try widgetLifetime(environ, loop, "indicator", "codex");
+        try widgetLifetime(environ, loop, "indicator", "claude");
+        try widgetLifetime(environ, loop, "indicator", "antigravity");
+        try widgetLifetime(environ, loop, "clock", "");
     }
 }

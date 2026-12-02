@@ -3,9 +3,10 @@ let
   config = import ../desktop.nix {
     inherit pkgs;
     lib = pkgs.lib;
-    enableLightDesktop = true;
   };
-  panelConfig = pkgs.writeText "desktop-panel-config.json" config.content.environment.etc."xdg/desktop-panel/config.json".text;
+  panelConfig =
+    pkgs.writeText "desktop-panel-config.json"
+      config.environment.etc."xdg/desktop-panel/config.json".text;
 in
 import ./fixture.nix { inherit pkgs; } {
   name = "desktop-shell-check";
@@ -47,14 +48,14 @@ import ./fixture.nix { inherit pkgs; } {
       (root / "runtime").mkdir(mode=0o700)
       write_wallpaper(root / "wallpaper.png")
       (root / "panel.json").write_text(json.dumps({
-          "left": [{"name": "gnome-activities", "kind": "activities"}],
-          "center": [{"name": "gnome-clock", "kind": "clock"}],
+          "left": [{"kind": "activities"}],
+          "center": [{"kind": "clock"}],
           "right": [
-              {"name": "gnome-monitors", "kind": "monitors", "source": "monitors"},
-              {"name": "gnome-codex", "source": "codex"},
-              {"name": "gnome-claude", "source": "claude"},
-              {"name": "gnome-disk", "source": "disk"},
-              {"name": "gnome-status", "source": "status"},
+              {"kind": "monitors", "source": "monitors"},
+              {"source": "codex"},
+              {"source": "claude"},
+              {"source": "disk"},
+              {"source": "status"},
           ],
       }))
       env = dict(os.environ)

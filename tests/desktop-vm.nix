@@ -1,7 +1,6 @@
 { pkgs }:
 pkgs.testers.runNixOSTest {
   name = "desktop";
-  node.specialArgs.enableLightDesktop = true;
   node.pkgsReadOnly = false;
 
   nodes.machine =

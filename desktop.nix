@@ -2,7 +2,6 @@
   lib,
   pkgs,
   config ? null,
-  enableLightDesktop ? false,
   ...
 }:
 let
@@ -19,7 +18,6 @@ let
   '';
   desktopZig = import ./desktop-zig.nix { inherit pkgs; };
   secretsPam = service: {
-    enableGnomeKeyring = false;
     rules.auth = {
       # The final pam_unix is "sufficient" and ends the stack, so prompt with an
       # optional pam_unix first, capture the token, and let try_first_pass reuse it.
@@ -45,7 +43,7 @@ let
   };
 
 in
-lib.mkIf enableLightDesktop {
+{
   nixpkgs.overlays = [
     (final: prev: {
       xdg-desktop-portal = import ./desktop-portal.nix {
@@ -126,16 +124,13 @@ lib.mkIf enableLightDesktop {
   # desktop-audio-session (below) is the PipeWire session manager.
   services.pipewire.wireplumber.enable = false;
   services.dbus.packages = [ desktopZig ];
-  services.gnome.gnome-keyring.enable = false;
   security.pam.services.desktop-greeter = {
     startSession = true;
-    enableGnomeKeyring = false;
   };
   security.pam.services.desktop-login = secretsPam config.security.pam.services.desktop-login // {
     startSession = true;
   };
   security.pam.services.login = secretsPam config.security.pam.services.login;
-  services.gnome.gcr-ssh-agent.enable = false;
   programs.ssh = {
     startAgent = true;
     enableAskPassword = true;
@@ -253,41 +248,33 @@ lib.mkIf enableLightDesktop {
       height = 32;
       left = [
         {
-          name = "gnome-activities";
           kind = "activities";
           on_click = appLauncher;
         }
         {
-          name = "gnome-codex";
           source = "codex";
         }
         {
-          name = "gnome-claude";
           source = "claude";
         }
         {
-          name = "gnome-antigravity";
           source = "antigravity";
         }
       ];
       center = [
         {
-          name = "gnome-clock";
           kind = "clock";
         }
       ];
       right = [
         {
-          name = "gnome-monitors";
           kind = "monitors";
           source = "monitors";
         }
         {
-          name = "gnome-disk";
           source = "disk";
         }
         {
-          name = "gnome-status";
           source = "status";
           network_settings_command = "${shell} settings network";
           sound_settings_command = "${shell} settings sound";
