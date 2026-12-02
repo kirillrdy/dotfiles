@@ -2,6 +2,9 @@
 //! callbacks, socket watches, Unix signals, cancellation, and background tasks,
 //! dispatched serially on the thread/fiber that calls `iteration`.
 //!
+//! `main` creates one `MainLoop` with its allocator and `std.Io` and passes it
+//! to every component that adds sources or iterates.
+//!
 //! All blocking waits, sleeps, concurrency, and synchronization go through
 //! `std.Io` (`Condition`, `Mutex`, `Event`, `Clock`, `Future`, `File`, and
 //! `Operation.NetReceive`) so any `std.Io` backend (`Threaded`, `Evented`/
@@ -21,23 +24,24 @@ const Thunk = *const fn (data: ?*anyopaque, fd: c_int, conditions: u32) bool;
 
 const FdWatcher = struct {
     id: u32,
-    io: std.Io,
+    loop: *MainLoop,
     fd: c_int,
     resume_event: std.Io.Event = .unset,
     future: ?std.Io.Future(void) = null,
 
     fn run(w: *FdWatcher) void {
+        const io = w.loop.io;
         while (true) {
-            const conditions = (fdio.peekSocket(w.io, w.fd, .none) catch return).?.events();
+            const conditions = (fdio.peekSocket(io, w.fd, .none) catch return).?.events();
             w.resume_event.reset();
-            enqueueReady(w.io, w.id, conditions);
-            w.resume_event.wait(w.io) catch return;
+            w.loop.enqueueReady(w.id, conditions);
+            w.resume_event.wait(io) catch return;
         }
     }
 
-    fn stopAndDestroy(w: *FdWatcher, io: std.Io) void {
-        if (w.future) |*f| f.cancel(io);
-        allocator.destroy(w);
+    fn stopAndDestroy(w: *FdWatcher, loop: *MainLoop) void {
+        if (w.future) |*f| f.cancel(loop.io);
+        loop.allocator.destroy(w);
     }
 };
 
@@ -81,127 +85,364 @@ fn plain(comptime Context: type, comptime callback: anytype) Thunk {
     }.call;
 }
 
-const allocator = std.heap.smp_allocator;
-
-var mutex: std.Io.Mutex = .init;
-var cond: std.Io.Condition = .init;
-var sources: std.ArrayList(*Source) = .empty;
-var ready_queue: std.ArrayList(Ready) = .empty;
-var next_id: u32 = 1;
-var iteration_seq: u64 = 0;
-
-var signal_pending: [65]bool = @splat(false);
-var signal_refs: [65]u32 = @splat(0);
-var signal_total: u32 = 0;
-var signal_read_fd: linux.fd_t = -1;
+/// The write end of the signal pipe of the loop that watches signals, or -1.
+/// A signal handler gets no context argument, so this one descriptor is the
+/// only process-wide state: an atomic is all `caught` may touch while staying
+/// async-signal-safe. One loop at a time may watch signals.
 var signal_write_fd: std.atomic.Value(i32) = .init(-1);
-var signal_future: ?std.Io.Future(void) = null;
 
-fn enqueueReady(io: std.Io, id: u32, conditions: u32) void {
-    mutex.lockUncancelable(io);
-    ready_queue.append(allocator, .{ .id = id, .conditions = conditions }) catch {};
-    cond.signal(io);
-    mutex.unlock(io);
-}
+const Ready = struct { id: u32, conditions: u32 = 0 };
+const Claimed = struct { source: *Source, conditions: u32 = 0 };
 
-fn nextIdLocked() u32 {
-    const id = next_id;
-    next_id +%= 1;
-    if (next_id == 0) next_id = 1;
-    return id;
-}
+pub const MainLoop = struct {
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    mutex: std.Io.Mutex = .init,
+    cond: std.Io.Condition = .init,
+    sources: std.ArrayList(*Source) = .empty,
+    ready_queue: std.ArrayList(Ready) = .empty,
+    next_id: u32 = 1,
+    iteration_seq: u64 = 0,
 
-fn add(io: std.Io, source: Source) u32 {
-    const owned = allocator.create(Source) catch @panic("out of memory");
-    mutex.lockUncancelable(io);
-    owned.* = source;
-    owned.id = nextIdLocked();
-    sources.append(allocator, owned) catch @panic("out of memory");
-    cond.signal(io);
-    mutex.unlock(io);
-    return owned.id;
-}
+    signal_pending: [65]bool = @splat(false),
+    signal_refs: [65]u32 = @splat(0),
+    signal_total: u32 = 0,
+    signal_pipe: [2]linux.fd_t = .{ -1, -1 },
+    signal_future: ?std.Io.Future(void) = null,
 
-/// Calls `callback(context)` every `ms` milliseconds until it returns false.
-pub fn timeout(io: std.Io, ms: u32, context: anytype, comptime callback: anytype) u32 {
-    const interval = std.Io.Duration.fromMilliseconds(@intCast(ms));
-    const deadline = std.Io.Clock.awake.now(io).addDuration(interval);
-    return add(io, .{ .id = 0, .kind = .{ .timeout = .{ .interval = interval, .deadline = deadline } }, .callback = plain(@TypeOf(context), callback), .data = toData(context) });
-}
+    pub fn init(allocator: std.mem.Allocator, io: std.Io) MainLoop {
+        return .{ .allocator = allocator, .io = io };
+    }
 
-pub fn timeoutSeconds(io: std.Io, seconds: u32, context: anytype, comptime callback: anytype) u32 {
-    return timeout(io, seconds *| 1000, context, callback);
-}
-
-/// Calls `callback(context)` whenever nothing else is ready, until it returns false.
-pub fn idle(io: std.Io, context: anytype, comptime callback: anytype) u32 {
-    return add(io, .{ .id = 0, .kind = .idle, .callback = plain(@TypeOf(context), callback), .data = toData(context) });
-}
-
-/// Calls `callback(context, fd, conditions)` when blocking socket `fd` becomes
-/// readable, or reports an error or hangup, until it returns false.
-pub fn watch(io: std.Io, fd: c_int, context: anytype, comptime callback: anytype) u32 {
-    const Context = @TypeOf(context);
-    const thunk = &struct {
-        fn call(data: ?*anyopaque, descriptor: c_int, conditions: u32) bool {
-            return callback(fromData(Context, data), descriptor, conditions);
+    /// Removes every source still registered, then frees the loop's lists.
+    pub fn deinit(self: *MainLoop) void {
+        while (true) {
+            self.mutex.lockUncancelable(self.io);
+            const source = for (self.sources.items) |source| {
+                if (!source.in_call) break source;
+            } else {
+                self.mutex.unlock(self.io);
+                break;
+            };
+            var detached = self.detachLocked(source);
+            self.mutex.unlock(self.io);
+            detached.finish(self);
         }
-    }.call;
-    const watcher = allocator.create(FdWatcher) catch @panic("out of memory");
-    const owned = allocator.create(Source) catch @panic("out of memory");
-    mutex.lockUncancelable(io);
-    const id = nextIdLocked();
-    watcher.* = .{ .id = id, .io = io, .fd = fd };
-    owned.* = .{ .id = id, .kind = .{ .fd = .{ .fd = fd, .watcher = watcher } }, .callback = thunk, .data = toData(context) };
-    sources.append(allocator, owned) catch @panic("out of memory");
-    watcher.future = io.concurrent(FdWatcher.run, .{watcher}) catch @panic("std.Io concurrency unavailable");
-    cond.signal(io);
-    mutex.unlock(io);
-    return id;
-}
+        self.sources.deinit(self.allocator);
+        self.ready_queue.deinit(self.allocator);
+        self.* = undefined;
+    }
 
-fn signalReader(io: std.Io, read_fd: linux.fd_t) void {
-    const file = fdio.blockingFile(read_fd);
-    var buf: [16]u8 = undefined;
-    while (true) {
-        var bufs = [_][]u8{&buf};
-        const op = io.operate(.{ .file_read_streaming = .{ .file = file, .data = &bufs } }) catch |err| switch (err) {
-            error.Canceled => return,
+    fn enqueueReady(self: *MainLoop, id: u32, conditions: u32) void {
+        self.mutex.lockUncancelable(self.io);
+        self.ready_queue.append(self.allocator, .{ .id = id, .conditions = conditions }) catch {};
+        self.cond.signal(self.io);
+        self.mutex.unlock(self.io);
+    }
+
+    fn nextIdLocked(self: *MainLoop) u32 {
+        const id = self.next_id;
+        self.next_id +%= 1;
+        if (self.next_id == 0) self.next_id = 1;
+        return id;
+    }
+
+    fn add(self: *MainLoop, source: Source) u32 {
+        const owned = self.allocator.create(Source) catch @panic("out of memory");
+        self.mutex.lockUncancelable(self.io);
+        owned.* = source;
+        owned.id = self.nextIdLocked();
+        self.sources.append(self.allocator, owned) catch @panic("out of memory");
+        self.cond.signal(self.io);
+        self.mutex.unlock(self.io);
+        return owned.id;
+    }
+
+    /// Calls `callback(context)` every `ms` milliseconds until it returns false.
+    pub fn timeout(self: *MainLoop, ms: u32, context: anytype, comptime callback: anytype) u32 {
+        const interval = std.Io.Duration.fromMilliseconds(@intCast(ms));
+        const deadline = std.Io.Clock.awake.now(self.io).addDuration(interval);
+        return self.add(.{ .id = 0, .kind = .{ .timeout = .{ .interval = interval, .deadline = deadline } }, .callback = plain(@TypeOf(context), callback), .data = toData(context) });
+    }
+
+    pub fn timeoutSeconds(self: *MainLoop, seconds: u32, context: anytype, comptime callback: anytype) u32 {
+        return self.timeout(seconds *| 1000, context, callback);
+    }
+
+    /// Calls `callback(context)` whenever nothing else is ready, until it returns false.
+    pub fn idle(self: *MainLoop, context: anytype, comptime callback: anytype) u32 {
+        return self.add(.{ .id = 0, .kind = .idle, .callback = plain(@TypeOf(context), callback), .data = toData(context) });
+    }
+
+    /// Calls `callback(context, fd, conditions)` when blocking socket `fd` becomes
+    /// readable, or reports an error or hangup, until it returns false.
+    pub fn watch(self: *MainLoop, fd: c_int, context: anytype, comptime callback: anytype) u32 {
+        const Context = @TypeOf(context);
+        const thunk = &struct {
+            fn call(data: ?*anyopaque, descriptor: c_int, conditions: u32) bool {
+                return callback(fromData(Context, data), descriptor, conditions);
+            }
+        }.call;
+        const watcher = self.allocator.create(FdWatcher) catch @panic("out of memory");
+        const owned = self.allocator.create(Source) catch @panic("out of memory");
+        self.mutex.lockUncancelable(self.io);
+        const id = self.nextIdLocked();
+        watcher.* = .{ .id = id, .loop = self, .fd = fd };
+        owned.* = .{ .id = id, .kind = .{ .fd = .{ .fd = fd, .watcher = watcher } }, .callback = thunk, .data = toData(context) };
+        self.sources.append(self.allocator, owned) catch @panic("out of memory");
+        watcher.future = self.io.concurrent(FdWatcher.run, .{watcher}) catch @panic("std.Io concurrency unavailable");
+        self.cond.signal(self.io);
+        self.mutex.unlock(self.io);
+        return id;
+    }
+
+    fn signalReader(self: *MainLoop, read_fd: linux.fd_t) void {
+        const io = self.io;
+        const file = fdio.blockingFile(read_fd);
+        var buf: [16]u8 = undefined;
+        while (true) {
+            var bufs = [_][]u8{&buf};
+            const op = io.operate(.{ .file_read_streaming = .{ .file = file, .data = &bufs } }) catch |err| switch (err) {
+                error.Canceled => return,
+            };
+            const n = op.file_read_streaming catch return;
+            if (n == 0) return;
+            self.mutex.lockUncancelable(io);
+            for (buf[0..n]) |sig| {
+                if (sig < self.signal_pending.len) self.signal_pending[sig] = true;
+            }
+            self.cond.signal(io);
+            self.mutex.unlock(io);
+        }
+    }
+
+    /// Calls `callback(context)` on the loop after the process receives `signum`.
+    pub fn signal(self: *MainLoop, signum: u6, context: anytype, comptime callback: anytype) u32 {
+        self.mutex.lockUncancelable(self.io);
+        self.signal_refs[signum] += 1;
+        self.signal_total += 1;
+        const first_for_sig = self.signal_refs[signum] == 1;
+        const start_reader = self.signal_total == 1;
+        if (start_reader) {
+            var pipe: [2]linux.fd_t = undefined;
+            if (linux.errno(linux.pipe2(&pipe, .{ .CLOEXEC = true })) == .SUCCESS) {
+                fdio.setNonblocking(pipe[1], true) catch {};
+                self.signal_pipe = pipe;
+                if (signal_write_fd.cmpxchgStrong(-1, pipe[1], .acq_rel, .acquire) != null) @panic("another loop already watches signals");
+                self.signal_future = self.io.concurrent(signalReader, .{ self, pipe[0] }) catch null;
+            }
+        }
+        self.mutex.unlock(self.io);
+        if (first_for_sig) {
+            var action: linux.Sigaction = .{ .handler = .{ .handler = &caught }, .mask = linux.sigemptyset(), .flags = linux.SA.RESTART | linux.SA.NOCLDSTOP };
+            _ = linux.sigaction(@fromBackingInt(@intCast(signum)), &action, null);
+        }
+        return self.add(.{ .id = 0, .kind = .{ .signal = signum }, .callback = plain(@TypeOf(context), callback), .data = toData(context) });
+    }
+
+    /// Drops a signal watch reference under `mutex`; returns cleanup to perform unlocked.
+    fn releaseSignalLocked(self: *MainLoop, signum: u6) SignalCleanup {
+        var cleanup: SignalCleanup = .{};
+        self.signal_refs[signum] -= 1;
+        self.signal_total -= 1;
+        if (self.signal_refs[signum] == 0) cleanup.restore = signum;
+        if (self.signal_total == 0) {
+            if (self.signal_pipe[1] >= 0) _ = signal_write_fd.cmpxchgStrong(self.signal_pipe[1], -1, .acq_rel, .acquire);
+            cleanup.future = self.signal_future;
+            cleanup.pipe = self.signal_pipe;
+            self.signal_future = null;
+            self.signal_pipe = .{ -1, -1 };
+        }
+        return cleanup;
+    }
+
+    /// Removes a source; returns whether it existed. Safe from inside its own callback.
+    pub fn remove(self: *MainLoop, id: u32) bool {
+        self.mutex.lockUncancelable(self.io);
+        const source = for (self.sources.items) |source| {
+            if (source.id == id and !source.removed) break source;
+        } else {
+            self.mutex.unlock(self.io);
+            return false;
         };
-        const n = op.file_read_streaming catch return;
-        if (n == 0) return;
-        mutex.lockUncancelable(io);
-        for (buf[0..n]) |sig| {
-            if (sig < signal_pending.len) signal_pending[sig] = true;
-        }
-        cond.signal(io);
-        mutex.unlock(io);
+        var detached = self.detachLocked(source);
+        self.cond.signal(self.io);
+        self.mutex.unlock(self.io);
+        detached.finish(self);
+        return true;
     }
-}
 
-/// Calls `callback(context)` on the loop after the process receives `signum`.
-pub fn signal(io: std.Io, signum: u6, context: anytype, comptime callback: anytype) u32 {
-    mutex.lockUncancelable(io);
-    signal_refs[signum] += 1;
-    signal_total += 1;
-    const first_for_sig = signal_refs[signum] == 1;
-    const start_reader = signal_total == 1;
-    if (start_reader) {
-        var pipe: [2]linux.fd_t = undefined;
-        if (linux.errno(linux.pipe2(&pipe, .{ .CLOEXEC = true })) == .SUCCESS) {
-            fdio.setNonblocking(pipe[1], true) catch {};
-            signal_read_fd = pipe[0];
-            signal_write_fd.store(pipe[1], .release);
-            signal_future = io.concurrent(signalReader, .{ io, pipe[0] }) catch null;
+    /// Marks `source` removed under `mutex`, and unlinks it unless its callback
+    /// is running; `finishDispatch` detaches it again once the callback returns.
+    fn detachLocked(self: *MainLoop, source: *Source) Detached {
+        var detached: Detached = .{};
+        if (!source.removed) {
+            source.removed = true;
+            if (source.kind == .signal) detached.signal = self.releaseSignalLocked(source.kind.signal);
+        }
+        if (source.in_call) return detached;
+        for (self.sources.items, 0..) |candidate, i| if (candidate == source) {
+            _ = self.sources.swapRemove(i);
+            break;
+        };
+        if (source.kind == .fd) detached.watcher = source.kind.fd.watcher;
+        detached.source = source;
+        return detached;
+    }
+
+    fn drainSignalsLocked(self: *MainLoop) void {
+        if (std.mem.indexOfScalar(bool, &self.signal_pending, true) == null) return;
+        for (self.sources.items) |source| {
+            if (!source.removed and source.kind == .signal and self.signal_pending[source.kind.signal]) {
+                self.ready_queue.append(self.allocator, .{ .id = source.id }) catch {};
+            }
+        }
+        @memset(&self.signal_pending, false);
+    }
+
+    /// Pops one ready source from the shared queues and marks it `in_call` while
+    /// holding `mutex`. Leaving other ready entries in `ready_queue` ensures nested
+    /// `iteration()` calls inside a callback can still see and dispatch them.
+    fn popNextReadyLocked(self: *MainLoop, now: std.Io.Timestamp, seq: u64, allow_idle: bool) ?Claimed {
+        self.drainSignalsLocked();
+        var i: usize = 0;
+        while (i < self.ready_queue.items.len) {
+            const item = self.ready_queue.items[i];
+            const source = for (self.sources.items) |candidate| {
+                if (candidate.id == item.id) break candidate;
+            } else {
+                _ = self.ready_queue.orderedRemove(i);
+                continue;
+            };
+            if (source.removed) {
+                _ = self.ready_queue.orderedRemove(i);
+                continue;
+            }
+            if (source.in_call) {
+                i += 1;
+                continue;
+            }
+            _ = self.ready_queue.orderedRemove(i);
+            source.in_call = true;
+            source.last_iter = seq;
+            return .{ .source = source, .conditions = item.conditions };
+        }
+        for (self.sources.items) |source| {
+            if (source.removed or source.in_call or source.last_iter == seq) continue;
+            if (source.kind == .timeout and source.kind.timeout.deadline.nanoseconds <= now.nanoseconds) {
+                source.in_call = true;
+                source.last_iter = seq;
+                return .{ .source = source };
+            }
+        }
+        if (allow_idle) {
+            for (self.sources.items) |source| {
+                if (source.kind == .idle and !source.removed and !source.in_call and source.last_iter != seq) {
+                    source.in_call = true;
+                    source.last_iter = seq;
+                    return .{ .source = source };
+                }
+            }
+        }
+        return null;
+    }
+
+    /// Waits for and dispatches ready sources once; returns whether any callback ran.
+    pub fn iteration(self: *MainLoop, may_block: bool) bool {
+        const io = self.io;
+        self.mutex.lockUncancelable(io);
+        self.iteration_seq +%= 1;
+        if (self.iteration_seq == 0) self.iteration_seq = 1;
+        const seq = self.iteration_seq;
+
+        var now = std.Io.Clock.awake.now(io);
+        var next = self.popNextReadyLocked(now, seq, true);
+        if (next == null and may_block) {
+            var earliest: ?std.Io.Timestamp = null;
+            for (self.sources.items) |source| {
+                if (source.removed or source.in_call) continue;
+                if (source.kind == .timeout) {
+                    const d = source.kind.timeout.deadline;
+                    if (earliest == null or d.nanoseconds < earliest.?.nanoseconds) earliest = d;
+                }
+            }
+            if (earliest) |deadline| {
+                self.cond.waitTimeout(io, &self.mutex, .{ .deadline = .{ .raw = deadline, .clock = .awake } }) catch {};
+            } else {
+                self.cond.wait(io, &self.mutex) catch {};
+            }
+            now = std.Io.Clock.awake.now(io);
+            next = self.popNextReadyLocked(now, seq, true);
+        }
+
+        var dispatched = false;
+        while (next) |item| {
+            const was_idle = item.source.kind == .idle;
+            self.mutex.unlock(io);
+            self.finishDispatch(item.source, item.conditions);
+            dispatched = true;
+            self.mutex.lockUncancelable(io);
+            next = self.popNextReadyLocked(now, seq, was_idle);
+        }
+        self.mutex.unlock(io);
+        return dispatched;
+    }
+
+    fn finishDispatch(self: *MainLoop, source: *Source, conditions: u32) void {
+        const keep = source.callback(source.data, if (source.kind == .fd) source.kind.fd.fd else -1, conditions);
+
+        self.mutex.lockUncancelable(self.io);
+        source.in_call = false;
+        var detached: Detached = .{};
+        if (source.removed or !keep) {
+            detached = self.detachLocked(source);
+        } else switch (source.kind) {
+            .timeout => |*t| t.deadline = std.Io.Clock.awake.now(self.io).addDuration(t.interval),
+            // Signal the watcher while still holding `mutex` so a concurrent `remove()`
+            // cannot observe `!source.in_call` and destroy the watcher before `set(io)`.
+            .fd => |f| f.watcher.resume_event.set(self.io),
+            else => {},
+        }
+        self.mutex.unlock(self.io);
+        detached.finish(self);
+    }
+
+    /// Runs `work(context)` concurrently via `std.Io`, then `done(context, result)`
+    /// on the loop; `done(context)` when `work` returns nothing.
+    pub fn background(self: *MainLoop, context: anytype, comptime work: anytype, comptime done: anytype) void {
+        const Context = @TypeOf(context);
+        const Result = @typeInfo(@TypeOf(work)).@"fn".return_type.?;
+        const Job = struct {
+            loop: *MainLoop,
+            context: Context,
+            result: Result = undefined,
+            future: ?std.Io.Future(void) = null,
+            started: std.Io.Event = .unset,
+
+            fn run(job: *@This()) void {
+                job.result = work(job.context);
+                job.started.waitUncancelable(job.loop.io);
+                _ = job.loop.timeout(0, job, complete);
+            }
+            fn complete(job: *@This()) bool {
+                if (job.future) |*f| f.await(job.loop.io);
+                defer job.loop.allocator.destroy(job);
+                if (Result == void) done(job.context) else done(job.context, job.result);
+                return false;
+            }
+        };
+        const job = self.allocator.create(Job) catch @panic("out of memory");
+        job.* = .{ .loop = self, .context = context };
+        if (self.io.concurrent(Job.run, .{job})) |future| {
+            job.future = future;
+            job.started.set(self.io);
+        } else |_| {
+            // Without concurrency, run inline and still complete on the loop.
+            job.started.set(self.io);
+            Job.run(job);
         }
     }
-    mutex.unlock(io);
-    if (first_for_sig) {
-        var action: linux.Sigaction = .{ .handler = .{ .handler = &caught }, .mask = linux.sigemptyset(), .flags = linux.SA.RESTART | linux.SA.NOCLDSTOP };
-        _ = linux.sigaction(@fromBackingInt(@intCast(signum)), &action, null);
-    }
-    return add(io, .{ .id = 0, .kind = .{ .signal = signum }, .callback = plain(@TypeOf(context), callback), .data = toData(context) });
-}
+};
 
 fn caught(sig: linux.SIG) callconv(.c) void {
     const fd = signal_write_fd.load(.acquire);
@@ -224,40 +465,9 @@ const SignalCleanup = struct {
     }
 };
 
-/// Drops a signal watch reference under `mutex`; returns cleanup to perform unlocked.
-fn releaseSignalLocked(signum: u6) SignalCleanup {
-    var cleanup: SignalCleanup = .{};
-    signal_refs[signum] -= 1;
-    signal_total -= 1;
-    if (signal_refs[signum] == 0) cleanup.restore = signum;
-    if (signal_total == 0) {
-        cleanup.future = signal_future;
-        cleanup.pipe = .{ signal_read_fd, signal_write_fd.swap(-1, .acq_rel) };
-        signal_future = null;
-        signal_read_fd = -1;
-    }
-    return cleanup;
-}
-
 fn restoreSignal(signum: u6) void {
     var action: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.DFL }, .mask = linux.sigemptyset(), .flags = 0 };
     _ = linux.sigaction(@fromBackingInt(@intCast(signum)), &action, null);
-}
-
-/// Removes a source; returns whether it existed. Safe from inside its own callback.
-pub fn remove(io: std.Io, id: u32) bool {
-    mutex.lockUncancelable(io);
-    const source = for (sources.items) |source| {
-        if (source.id == id and !source.removed) break source;
-    } else {
-        mutex.unlock(io);
-        return false;
-    };
-    var detached = detachLocked(source);
-    cond.signal(io);
-    mutex.unlock(io);
-    detached.finish(io);
-    return true;
 }
 
 /// What tearing a source down leaves to do once `mutex` is released.
@@ -266,156 +476,22 @@ const Detached = struct {
     watcher: ?*FdWatcher = null,
     source: ?*Source = null,
 
-    fn finish(self: *Detached, io: std.Io) void {
-        self.signal.finish(io);
-        if (self.watcher) |w| w.stopAndDestroy(io);
-        if (self.source) |source| allocator.destroy(source);
+    fn finish(self: *Detached, loop: *MainLoop) void {
+        self.signal.finish(loop.io);
+        if (self.watcher) |w| w.stopAndDestroy(loop);
+        if (self.source) |source| loop.allocator.destroy(source);
     }
 };
-
-/// Marks `source` removed under `mutex`, and unlinks it unless its callback
-/// is running; `finishDispatch` detaches it again once the callback returns.
-fn detachLocked(source: *Source) Detached {
-    var detached: Detached = .{};
-    if (!source.removed) {
-        source.removed = true;
-        if (source.kind == .signal) detached.signal = releaseSignalLocked(source.kind.signal);
-    }
-    if (source.in_call) return detached;
-    for (sources.items, 0..) |candidate, i| if (candidate == source) {
-        _ = sources.swapRemove(i);
-        break;
-    };
-    if (source.kind == .fd) detached.watcher = source.kind.fd.watcher;
-    detached.source = source;
-    return detached;
-}
-
-const Ready = struct { id: u32, conditions: u32 = 0 };
-const Claimed = struct { source: *Source, conditions: u32 = 0 };
-
-fn drainSignalsLocked() void {
-    if (std.mem.indexOfScalar(bool, &signal_pending, true) == null) return;
-    for (sources.items) |source| {
-        if (!source.removed and source.kind == .signal and signal_pending[source.kind.signal]) {
-            ready_queue.append(allocator, .{ .id = source.id }) catch {};
-        }
-    }
-    @memset(&signal_pending, false);
-}
-
-/// Pops one ready source from the shared queues and marks it `in_call` while
-/// holding `mutex`. Leaving other ready entries in `ready_queue` ensures nested
-/// `iteration()` calls inside a callback can still see and dispatch them.
-fn popNextReadyLocked(now: std.Io.Timestamp, seq: u64, allow_idle: bool) ?Claimed {
-    drainSignalsLocked();
-    var i: usize = 0;
-    while (i < ready_queue.items.len) {
-        const item = ready_queue.items[i];
-        const source = for (sources.items) |candidate| {
-            if (candidate.id == item.id) break candidate;
-        } else {
-            _ = ready_queue.orderedRemove(i);
-            continue;
-        };
-        if (source.removed) {
-            _ = ready_queue.orderedRemove(i);
-            continue;
-        }
-        if (source.in_call) {
-            i += 1;
-            continue;
-        }
-        _ = ready_queue.orderedRemove(i);
-        source.in_call = true;
-        source.last_iter = seq;
-        return .{ .source = source, .conditions = item.conditions };
-    }
-    for (sources.items) |source| {
-        if (source.removed or source.in_call or source.last_iter == seq) continue;
-        if (source.kind == .timeout and source.kind.timeout.deadline.nanoseconds <= now.nanoseconds) {
-            source.in_call = true;
-            source.last_iter = seq;
-            return .{ .source = source };
-        }
-    }
-    if (allow_idle) {
-        for (sources.items) |source| {
-            if (source.kind == .idle and !source.removed and !source.in_call and source.last_iter != seq) {
-                source.in_call = true;
-                source.last_iter = seq;
-                return .{ .source = source };
-            }
-        }
-    }
-    return null;
-}
-
-/// Waits for and dispatches ready sources once; returns whether any callback ran.
-pub fn iteration(io: std.Io, may_block: bool) bool {
-    mutex.lockUncancelable(io);
-    iteration_seq +%= 1;
-    if (iteration_seq == 0) iteration_seq = 1;
-    const seq = iteration_seq;
-
-    var now = std.Io.Clock.awake.now(io);
-    var next = popNextReadyLocked(now, seq, true);
-    if (next == null and may_block) {
-        var earliest: ?std.Io.Timestamp = null;
-        for (sources.items) |source| {
-            if (source.removed or source.in_call) continue;
-            if (source.kind == .timeout) {
-                const d = source.kind.timeout.deadline;
-                if (earliest == null or d.nanoseconds < earliest.?.nanoseconds) earliest = d;
-            }
-        }
-        if (earliest) |deadline| {
-            cond.waitTimeout(io, &mutex, .{ .deadline = .{ .raw = deadline, .clock = .awake } }) catch {};
-        } else {
-            cond.wait(io, &mutex) catch {};
-        }
-        now = std.Io.Clock.awake.now(io);
-        next = popNextReadyLocked(now, seq, true);
-    }
-
-    var dispatched = false;
-    while (next) |item| {
-        const was_idle = item.source.kind == .idle;
-        mutex.unlock(io);
-        finishDispatch(io, item.source, item.conditions);
-        dispatched = true;
-        mutex.lockUncancelable(io);
-        next = popNextReadyLocked(now, seq, was_idle);
-    }
-    mutex.unlock(io);
-    return dispatched;
-}
-
-fn finishDispatch(io: std.Io, source: *Source, conditions: u32) void {
-    const keep = source.callback(source.data, if (source.kind == .fd) source.kind.fd.fd else -1, conditions);
-
-    mutex.lockUncancelable(io);
-    source.in_call = false;
-    var detached: Detached = .{};
-    if (source.removed or !keep) {
-        detached = detachLocked(source);
-    } else switch (source.kind) {
-        .timeout => |*t| t.deadline = std.Io.Clock.awake.now(io).addDuration(t.interval),
-        // Signal the watcher while still holding `mutex` so a concurrent `remove()`
-        // cannot observe `!source.in_call` and destroy the watcher before `set(io)`.
-        .fd => |f| f.watcher.resume_event.set(io),
-        else => {},
-    }
-    mutex.unlock(io);
-    detached.finish(io);
-}
 
 /// A reference-counted cancellation flag with callbacks: callbacks run on the
 /// cancelling thread, and connecting to a cancelled one runs the callback at once.
 pub const Cancellable = struct {
-    io: std.Io,
+    loop: *MainLoop,
     refs: std.atomic.Value(u32) = .init(1),
     cancelled: std.atomic.Value(bool) = .init(false),
+    handler_mutex: std.Io.Mutex = .init,
+    /// Guarded by `handler_mutex`.
+    next_handler: u64 = 1,
     /// Guarded by `handler_mutex`.
     handlers: std.ArrayList(Entry) = .empty,
     /// Run once the last reference goes away; guarded by `handler_mutex`.
@@ -423,12 +499,9 @@ pub const Cancellable = struct {
 
     const Entry = struct { id: u64, call: *const fn (?*anyopaque) void, data: ?*anyopaque };
 
-    var handler_mutex: std.Io.Mutex = .init;
-    var next_handler: u64 = 1;
-
-    pub fn create(io: std.Io) *Cancellable {
-        const self = allocator.create(Cancellable) catch @panic("out of memory");
-        self.* = .{ .io = io };
+    pub fn create(loop: *MainLoop) *Cancellable {
+        const self = loop.allocator.create(Cancellable) catch @panic("out of memory");
+        self.* = .{ .loop = loop };
         return self;
     }
 
@@ -439,6 +512,7 @@ pub const Cancellable = struct {
 
     pub fn unref(self: *Cancellable) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
+        const allocator = self.loop.allocator;
         for (self.finalizers.items) |entry| entry.call(entry.data);
         self.finalizers.deinit(allocator);
         self.handlers.deinit(allocator);
@@ -453,9 +527,11 @@ pub const Cancellable = struct {
         if (self.cancelled.swap(true, .acq_rel)) return;
         _ = self.ref();
         defer self.unref();
-        handler_mutex.lockUncancelable(self.io);
+        const io = self.loop.io;
+        const allocator = self.loop.allocator;
+        self.handler_mutex.lockUncancelable(io);
         const copy = allocator.dupe(Entry, self.handlers.items) catch &.{};
-        handler_mutex.unlock(self.io);
+        self.handler_mutex.unlock(io);
         defer allocator.free(copy);
         for (copy) |entry| entry.call(entry.data);
     }
@@ -472,18 +548,18 @@ pub const Cancellable = struct {
 
     /// Calls `handler(context)` on a later cancellation only.
     pub fn listen(self: *Cancellable, context: anytype, comptime handler: anytype) u64 {
-        handler_mutex.lockUncancelable(self.io);
-        defer handler_mutex.unlock(self.io);
-        const id = next_handler;
-        next_handler += 1;
-        self.handlers.append(allocator, makeEntry(id, context, handler)) catch @panic("out of memory");
+        self.handler_mutex.lockUncancelable(self.loop.io);
+        defer self.handler_mutex.unlock(self.loop.io);
+        const id = self.next_handler;
+        self.next_handler += 1;
+        self.handlers.append(self.loop.allocator, makeEntry(id, context, handler)) catch @panic("out of memory");
         return id;
     }
 
     pub fn disconnect(self: *Cancellable, id: u64) void {
         if (id == 0) return;
-        handler_mutex.lockUncancelable(self.io);
-        defer handler_mutex.unlock(self.io);
+        self.handler_mutex.lockUncancelable(self.loop.io);
+        defer self.handler_mutex.unlock(self.loop.io);
         for (self.handlers.items, 0..) |item, i| if (item.id == id) {
             _ = self.handlers.orderedRemove(i);
             return;
@@ -493,9 +569,9 @@ pub const Cancellable = struct {
     /// Calls `callback(context)` when the last reference is released; used by
     /// lifecycle tests to observe that a cancellable is freed.
     pub fn onFinalize(self: *Cancellable, context: anytype, comptime callback: anytype) void {
-        handler_mutex.lockUncancelable(self.io);
-        defer handler_mutex.unlock(self.io);
-        self.finalizers.append(allocator, makeEntry(0, context, callback)) catch @panic("out of memory");
+        self.handler_mutex.lockUncancelable(self.loop.io);
+        defer self.handler_mutex.unlock(self.loop.io);
+        self.finalizers.append(self.loop.allocator, makeEntry(0, context, callback)) catch @panic("out of memory");
     }
 
     fn makeEntry(id: u64, context: anytype, comptime callback: anytype) Entry {
@@ -508,45 +584,47 @@ pub const Cancellable = struct {
     }
 };
 
-/// Runs `work(context)` concurrently via `std.Io`, then `done(context, result)`
-/// on the loop; `done(context)` when `work` returns nothing.
+// Transitional: callers not yet given a loop share this one.
+var default_loop: ?MainLoop = null;
+var default_lock: std.atomic.Mutex = .unlocked;
+fn defaultLoop(io: std.Io) *MainLoop {
+    while (!default_lock.tryLock()) {}
+    defer default_lock.unlock();
+    if (default_loop == null) default_loop = .init(std.heap.smp_allocator, io);
+    return &default_loop.?;
+}
+pub fn timeout(io: std.Io, ms: u32, context: anytype, comptime callback: anytype) u32 {
+    return defaultLoop(io).timeout(ms, context, callback);
+}
+pub fn timeoutSeconds(io: std.Io, seconds: u32, context: anytype, comptime callback: anytype) u32 {
+    return defaultLoop(io).timeoutSeconds(seconds, context, callback);
+}
+pub fn idle(io: std.Io, context: anytype, comptime callback: anytype) u32 {
+    return defaultLoop(io).idle(context, callback);
+}
+pub fn watch(io: std.Io, fd: c_int, context: anytype, comptime callback: anytype) u32 {
+    return defaultLoop(io).watch(fd, context, callback);
+}
+pub fn signal(io: std.Io, signum: u6, context: anytype, comptime callback: anytype) u32 {
+    return defaultLoop(io).signal(signum, context, callback);
+}
+pub fn remove(io: std.Io, id: u32) bool {
+    return defaultLoop(io).remove(id);
+}
+pub fn iteration(io: std.Io, may_block: bool) bool {
+    return defaultLoop(io).iteration(may_block);
+}
 pub fn background(io: std.Io, context: anytype, comptime work: anytype, comptime done: anytype) void {
-    const Context = @TypeOf(context);
-    const Result = @typeInfo(@TypeOf(work)).@"fn".return_type.?;
-    const Job = struct {
-        io: std.Io,
-        context: Context,
-        result: Result = undefined,
-        future: ?std.Io.Future(void) = null,
-        started: std.Io.Event = .unset,
-
-        fn run(job: *@This()) void {
-            job.result = work(job.context);
-            job.started.waitUncancelable(job.io);
-            _ = timeout(job.io, 0, job, complete);
-        }
-        fn complete(job: *@This()) bool {
-            if (job.future) |*f| f.await(job.io);
-            defer allocator.destroy(job);
-            if (Result == void) done(job.context) else done(job.context, job.result);
-            return false;
-        }
-    };
-    const job = allocator.create(Job) catch @panic("out of memory");
-    job.* = .{ .io = io, .context = context };
-    if (io.concurrent(Job.run, .{job})) |future| {
-        job.future = future;
-        job.started.set(io);
-    } else |_| {
-        // Without concurrency, run inline and still complete on the loop.
-        job.started.set(io);
-        Job.run(job);
-    }
+    defaultLoop(io).background(context, work, done);
+}
+pub fn defaultCancellable(io: std.Io) *Cancellable {
+    return Cancellable.create(defaultLoop(io));
 }
 
-fn exerciseLoop(io: std.Io) !void {
+fn exerciseLoop(loop: *MainLoop) !void {
+    const io = loop.io;
     const State = struct {
-        io: std.Io,
+        loop: *MainLoop,
         ticks: u32 = 0,
         idles: u32 = 0,
         reads: u32 = 0,
@@ -560,7 +638,7 @@ fn exerciseLoop(io: std.Io) !void {
             // A nested iteration must not dispatch this source again.
             if (!self.nested) {
                 self.nested = true;
-                _ = iteration(self.io, false);
+                _ = self.loop.iteration(false);
             }
             return false;
         }
@@ -575,35 +653,35 @@ fn exerciseLoop(io: std.Io) !void {
             unreachable;
         }
     };
-    var state: State = .{ .io = io };
-    _ = timeout(io, 5, &state, State.tick);
-    _ = idle(io, &state, State.idled);
-    const doomed = timeout(io, 1, {}, State.never);
-    try std.testing.expect(remove(io, doomed));
-    try std.testing.expect(!remove(io, doomed));
+    var state: State = .{ .loop = loop };
+    _ = loop.timeout(5, &state, State.tick);
+    _ = loop.idle(&state, State.idled);
+    const doomed = loop.timeout(1, {}, State.never);
+    try std.testing.expect(loop.remove(doomed));
+    try std.testing.expect(!loop.remove(doomed));
     var pair: [2]linux.fd_t = undefined;
     try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &pair)));
     defer _ = linux.close(pair[0]);
     defer _ = linux.close(pair[1]);
-    const reader = watch(io, pair[0], &state, State.readable);
+    const reader = loop.watch(pair[0], &state, State.readable);
     _ = linux.write(pair[1], "x", 1);
-    while (state.ticks < 3 or state.reads == 0 or state.idles == 0) _ = iteration(io, true);
+    while (state.ticks < 3 or state.reads == 0 or state.idles == 0) _ = loop.iteration(true);
     try std.testing.expectEqual(@as(u32, 1), state.idles);
-    try std.testing.expect(remove(io, reader));
+    try std.testing.expect(loop.remove(reader));
     // Sources added from another concurrent task wake a blocked iteration.
     const Wake = struct {
         fn fire(flag: *bool) bool {
             flag.* = true;
             return false;
         }
-        fn later(task_io: std.Io, flag: *bool) void {
-            task_io.sleep(.fromMilliseconds(20), .awake) catch {};
-            _ = idle(task_io, flag, fire);
+        fn later(task_loop: *MainLoop, flag: *bool) void {
+            task_loop.io.sleep(.fromMilliseconds(20), .awake) catch {};
+            _ = task_loop.idle(flag, fire);
         }
     };
     var woken = false;
-    var wake_future = try io.concurrent(Wake.later, .{ io, &woken });
-    while (!woken) _ = iteration(io, true);
+    var wake_future = try io.concurrent(Wake.later, .{ loop, &woken });
+    while (!woken) _ = loop.iteration(true);
     wake_future.await(io);
 
     const Flags = struct {
@@ -632,12 +710,12 @@ fn exerciseLoop(io: std.Io) !void {
         }
     };
     var flags: Flags = .{};
-    const id = signal(io, @intCast(@backingInt(linux.SIG.USR1)), &flags, Flags.onSignal);
+    const id = loop.signal(@intCast(@backingInt(linux.SIG.USR1)), &flags, Flags.onSignal);
     _ = linux.kill(linux.getpid(), .USR1);
-    while (!flags.signalled) _ = iteration(io, true);
-    try std.testing.expect(remove(io, id));
+    while (!flags.signalled) _ = loop.iteration(true);
+    try std.testing.expect(loop.remove(id));
 
-    const cancellable = Cancellable.create(io);
+    const cancellable = Cancellable.create(loop);
     cancellable.onFinalize(&flags, Flags.onFinalize);
     _ = cancellable.connect(&flags, Flags.onCancel);
     const gone = cancellable.connect(&flags, Flags.onCancel);
@@ -650,23 +728,29 @@ fn exerciseLoop(io: std.Io) !void {
     cancellable.unref();
     try std.testing.expect(flags.finalized);
 
-    background(io, &flags, Flags.work, Flags.done);
-    while (!flags.finished) _ = iteration(io, true);
+    loop.background(&flags, Flags.work, Flags.done);
+    while (!flags.finished) _ = loop.iteration(true);
     try std.testing.expect(flags.result);
 }
 
 test "event loop on std.Io.Threaded" {
-    try exerciseLoop(std.testing.io);
+    var loop: MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer loop.deinit();
+    try exerciseLoop(&loop);
 }
 
 test "event loop on independent std.Io.Threaded instance" {
     var threaded: std.Io.Threaded = .init(std.heap.smp_allocator, .{});
     defer threaded.deinit();
-    try exerciseLoop(threaded.io());
+    var loop: MainLoop = .init(std.testing.allocator, threaded.io());
+    defer loop.deinit();
+    try exerciseLoop(&loop);
 }
 
 test "nested iteration dispatches another ready socket from the same batch" {
-    const io = std.testing.io;
+    var loop: MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer loop.deinit();
+    const io = loop.io;
     var pair_a: [2]linux.fd_t = undefined;
     var pair_b: [2]linux.fd_t = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &pair_a));
@@ -681,7 +765,7 @@ test "nested iteration dispatches another ready socket from the same batch" {
     }
 
     const State = struct {
-        io: std.Io,
+        loop: *MainLoop,
         got_a: bool = false,
         got_b: bool = false,
         nested_saw_b: bool = false,
@@ -691,7 +775,7 @@ test "nested iteration dispatches another ready socket from the same batch" {
             _ = linux.recvfrom(fd, &byte, 1, 0, null, null);
             self.got_a = true;
             // Enter a nested loop waiting for socket B, which was already ready in the same batch.
-            while (!self.got_b) _ = iteration(self.io, true);
+            while (!self.got_b) _ = self.loop.iteration(true);
             self.nested_saw_b = true;
             return false;
         }
@@ -704,15 +788,15 @@ test "nested iteration dispatches another ready socket from the same batch" {
         }
     };
 
-    var state: State = .{ .io = io };
-    _ = watch(io, pair_a[0], &state, State.onA);
-    _ = watch(io, pair_b[0], &state, State.onB);
+    var state: State = .{ .loop = &loop };
+    _ = loop.watch(pair_a[0], &state, State.onA);
+    _ = loop.watch(pair_b[0], &state, State.onB);
     // Make both sockets readable before calling iteration so both land in ready_queue.
     _ = linux.write(pair_a[1], "a", 1);
     _ = linux.write(pair_b[1], "b", 1);
     io.sleep(.fromMilliseconds(20), .awake) catch {};
 
-    while (!state.got_a or !state.got_b) _ = iteration(io, true);
+    while (!state.got_a or !state.got_b) _ = loop.iteration(true);
     try std.testing.expect(state.got_a);
     try std.testing.expect(state.got_b);
     // Whichever order they fired, neither hung; if A fired first, nested loop saw B.

@@ -278,7 +278,7 @@ const Request = struct {
         if (count >= 32) return error.TooManyClientRequests;
         const item = try server.allocator.create(Request);
         errdefer server.allocator.destroy(item);
-        item.* = .{ .server = server, .arena = std.heap.ArenaAllocator.init(server.allocator), .owner = undefined, .app = undefined, .handle = undefined, .interface = undefined, .method = undefined, .cancel = mainloop.Cancellable.create(server.io), .kind = kind };
+        item.* = .{ .server = server, .arena = std.heap.ArenaAllocator.init(server.allocator), .owner = undefined, .app = undefined, .handle = undefined, .interface = undefined, .method = undefined, .cancel = mainloop.defaultCancellable(server.io), .kind = kind };
         errdefer {
             item.arena.deinit();
             item.cancel.unref();

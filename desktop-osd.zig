@@ -153,7 +153,7 @@ pub const Server = struct {
         self.active = self.queue.orderedRemove(0);
         if (self.active.?.kind == .brightness) {
             self.brightness_busy = true;
-            self.cancel = mainloop.Cancellable.create(self.feedback_player.io);
+            self.cancel = mainloop.defaultCancellable(self.feedback_player.io);
             self.backlight_backend.start(self.allocator, .{ .step = self.active.?.delta }, self.cancel.?, &brightnessDone, self);
             return;
         }
@@ -161,7 +161,7 @@ pub const Server = struct {
             self.finish();
             return;
         };
-        self.cancel = mainloop.Cancellable.create(self.feedback_player.io);
+        self.cancel = mainloop.defaultCancellable(self.feedback_player.io);
         self.audio_busy = true;
         const work = self.active.?;
         service.apply(if (work.kind == .microphone) .input else .output, if (work.delta == 0) .toggle else .{ .step = work.delta }, self.cancel.?, &audioDone, self);

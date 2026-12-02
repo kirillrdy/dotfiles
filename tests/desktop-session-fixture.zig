@@ -138,7 +138,7 @@ test "session: private logind actions and quick-settings lifecycle" {
         return;
     }
     const action = std.meta.stringToEnum(session.Action, env("SESSION_ACTION")) orelse return error.UnknownAction;
-    const cancel = mainloop.Cancellable.create(std.testing.io);
+    const cancel = mainloop.defaultCancellable(std.testing.io);
     defer cancel.unref();
     var completion: Completion = .{};
     session.perform(std.testing.allocator, action, cancel, &Completion.done, &completion);

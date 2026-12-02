@@ -59,7 +59,7 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, args[1], "serve") or osd.parseCommand(args[1..]) != null) return runOsd(init, backend);
     if (std.mem.startsWith(u8, args[1], "controls")) return controlsTest(init, backend, std.mem.eql(u8, args[1], "controls-empty"), std.mem.eql(u8, args[1], "controls-denied"));
     const action: backlight.Action = if (std.mem.eql(u8, args[1], "read")) .read else if (std.mem.eql(u8, args[1], "set") and args.len == 3) .{ .set = try std.fmt.parseFloat(f64, args[2]) } else if (std.mem.eql(u8, args[1], "step") and args.len == 3) .{ .step = try std.fmt.parseInt(i16, args[2], 10) } else return error.InvalidMode;
-    const cancel = mainloop.Cancellable.create(init.io);
+    const cancel = mainloop.defaultCancellable(init.io);
     defer cancel.unref();
     var completion = Completion{};
     backend.start(init.gpa, action, cancel, &Completion.done, &completion);

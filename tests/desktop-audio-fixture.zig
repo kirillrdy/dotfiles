@@ -36,7 +36,7 @@ const Completion = struct {
     }
 };
 fn apply(io: std.Io, service: *audio.Service, target: audio.Target, change: audio.Change) !audio.State {
-    const cancel = mainloop.Cancellable.create(io);
+    const cancel = mainloop.defaultCancellable(io);
     defer cancel.unref();
     var completion = Completion{};
     service.apply(target, change, cancel, &Completion.done, &completion);
@@ -237,7 +237,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     if (std.mem.eql(u8, args[1], "cancel")) {
-        const cancel = mainloop.Cancellable.create(init.io);
+        const cancel = mainloop.defaultCancellable(init.io);
         defer cancel.unref();
         var completion = Completion{};
         service.apply(.output, .{ .volume = 25 }, cancel, &Completion.done, &completion);

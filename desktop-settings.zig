@@ -48,7 +48,7 @@ pub const Settings = struct {
     pub fn create(a: std.mem.Allocator, io: std.Io, resources: *Resources, mode: Mode) *Settings {
         const self = a.create(Settings) catch @panic("out of memory");
         const ui = native.Form.create(a, io, resources, "Settings", self, &action, &fieldChanged) catch @panic("out of memory");
-        self.* = .{ .allocator = a, .io = io, .row_arena = .init(a), .window = ui.window, .ui = ui, .audio_cancel = mainloop.Cancellable.create(io), .message = undefined, .manual = undefined, .password = undefined };
+        self.* = .{ .allocator = a, .io = io, .row_arena = .init(a), .window = ui.window, .ui = ui, .audio_cancel = mainloop.defaultCancellable(io), .message = undefined, .manual = undefined, .password = undefined };
         self.manual = self.add(.entry, "Wi-Fi network name", "Enter the hidden network’s name", false);
         self.password = self.add(.entry, "Password", "Leave empty for a saved or open network", true);
         self.message = ui.get(ui.addPinned(.label, "") catch @panic("out of memory"));

@@ -454,7 +454,7 @@ pub const Client = struct {
         };
         service.ref();
         errdefer service.unref();
-        self.* = .{ .allocator = a, .service = service, .callback = callback, .data = data, .cancel = mainloop.Cancellable.create(io) };
+        self.* = .{ .allocator = a, .service = service, .callback = callback, .data = data, .cancel = mainloop.defaultCancellable(io) };
         errdefer self.cancel.unref();
         try service.clients.append(service.allocator, self);
         if (shared == null) {
@@ -501,7 +501,7 @@ pub const Client = struct {
         }
         const call = self.allocator.create(Call) catch @panic("out of memory");
         self.refs += 1;
-        call.* = .{ .client = self, .callback = callback, .data = data, .cancel = mainloop.Cancellable.create(self.service.io), .parent = cancel.ref() };
+        call.* = .{ .client = self, .callback = callback, .data = data, .cancel = mainloop.defaultCancellable(self.service.io), .parent = cancel.ref() };
         call.parent_signal = cancel.listen(call, Call.cancelled);
         call.client_signal = self.cancel.listen(call, Call.cancelled);
         call.begin(action) catch |err| {
@@ -632,7 +632,7 @@ const Call = struct {
     /// Calls NetworkManager on a request connection, so cancelling still completes the call once.
     fn send(self: *Call, path: []const u8, iface: []const u8, method: []const u8, args: anytype) void {
         self.pending += 1;
-        loop.request(self.client.allocator, self.cancel.io, .system, .{ .destination = name, .path = path, .interface = iface, .member = method }, args, 30000, self.cancel, &done, self);
+        loop.request(self.client.allocator, self.cancel.loop.io, .system, .{ .destination = name, .path = path, .interface = iface, .member = method }, args, 30000, self.cancel, &done, self);
     }
     /// Sends settings, which are encoded before this returns.
     fn sendSettings(self: *Call, path: []const u8, iface: []const u8, method: []const u8, settings: *Settings, rest: anytype) void {

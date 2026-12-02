@@ -153,7 +153,7 @@ pub const Editor = struct {
         window.parent = parent;
         // Rows borrow their original values from these settings for the editor's lifetime.
         const base = if (initial) |value| value.ref() else if (profile) |p| p.base.ref() else template(a, io, null) catch @panic("out of memory");
-        self.* = .{ .allocator = a, .window = window, .ui = ui, .message = undefined, .save_button = undefined, .cancel = mainloop.Cancellable.create(io), .path = if (profile) |p| z(a, p.path) else null, .version = if (profile) |p| p.version else 0, .client = network.Client.create(a, io, &changed, self) catch @panic("out of memory"), .base = base };
+        self.* = .{ .allocator = a, .window = window, .ui = ui, .message = undefined, .save_button = undefined, .cancel = mainloop.defaultCancellable(io), .path = if (profile) |p| z(a, p.path) else null, .version = if (profile) |p| p.version else 0, .client = network.Client.create(a, io, &changed, self) catch @panic("out of memory"), .base = base };
         for (fields) |field| {
             if (base.group(field.group) != null or std.mem.eql(u8, field.group, "connection")) self.addRow(field, base.get(field.group, field.key));
         }

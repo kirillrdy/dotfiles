@@ -282,7 +282,7 @@ pub fn runWithOptions(options: Options, allocator: std.mem.Allocator, io: std.Io
     const source = loop.Source.open(allocator, io, .system) catch return error.NoSystemBus;
     defer source.destroy();
     const connection = source.connection;
-    var server = Server{ .allocator = allocator, .io = io, .options = options, .connection = connection, .cancel = mainloop.Cancellable.create(io), .lid = lidState(io, options.lid_root) };
+    var server = Server{ .allocator = allocator, .io = io, .options = options, .connection = connection, .cancel = mainloop.defaultCancellable(io), .lid = lidState(io, options.lid_root) };
     defer server.deinit();
     const manager = introspection.find(name) orelse return error.InvalidXml;
     const device_info = introspection.find(iface) orelse return error.InvalidXml;

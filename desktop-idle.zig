@@ -153,7 +153,7 @@ pub const Service = struct {
         const wallpaper = if (options.wallpaper) |value| try a.dupeSentinel(u8, value, 0) else null;
         errdefer if (wallpaper) |value| a.free(value);
         const self = try a.create(Service);
-        self.* = .{ .allocator = a, .io = io, .timeout_ms = options.timeout_ms, .executable = path, .wallpaper = wallpaper, .session_inhibit = options.session_inhibit, .cancel = mainloop.Cancellable.create(io) };
+        self.* = .{ .allocator = a, .io = io, .timeout_ms = options.timeout_ms, .executable = path, .wallpaper = wallpaper, .session_inhibit = options.session_inhibit, .cancel = mainloop.defaultCancellable(io) };
         self.connectWayland();
         self.connectBus();
         self.connectSessionBus();
@@ -712,7 +712,7 @@ pub const Service = struct {
 
 test "ScreenSaver inhibitors track senders and enforce ownership" {
     const a = std.testing.allocator;
-    var service = Service{ .allocator = a, .io = std.testing.io, .timeout_ms = 600_000, .executable = try a.dupeSentinel(u8, "/bin/false", 0), .session_inhibit = true, .cancel = mainloop.Cancellable.create(std.testing.io) };
+    var service = Service{ .allocator = a, .io = std.testing.io, .timeout_ms = 600_000, .executable = try a.dupeSentinel(u8, "/bin/false", 0), .session_inhibit = true, .cancel = mainloop.defaultCancellable(std.testing.io) };
     defer {
         service.stopped = true;
         service.clearScreenSaverInhibitors();

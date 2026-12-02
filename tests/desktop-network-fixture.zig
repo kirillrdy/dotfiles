@@ -9,7 +9,7 @@ var complete = false;
 var success = false;
 var watching = false;
 fn changed(_: ?*anyopaque, client: *network.Client) void {
-    const io = client.cancel.io;
+    const io = client.cancel.loop.io;
     if (!watching) return;
     const state = client.state();
     const output = std.json.Stringify.valueAlloc(client.allocator, .{ .available = state.available, .hardware = state.hardware_enabled, .strength = if (state.access_points.items.len > 0) state.access_points.items[0].strength else @as(u8, 0), .profiles = state.profiles.items.len }, .{}) catch unreachable;
@@ -191,7 +191,7 @@ pub fn main(init: std.process.Init) !void {
         }
         const values = try ui.values();
         defer values.unref();
-        const cancel = mainloop.Cancellable.create(init.io);
+        const cancel = mainloop.defaultCancellable(init.io);
         defer cancel.unref();
         client.perform(.{ .save = .{ .path = ui.path, .settings = values, .version = ui.version } }, cancel, &done, null);
         const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 8_000_000;
@@ -249,7 +249,7 @@ pub fn main(init: std.process.Init) !void {
         settle(init.io);
         return;
     }
-    const cancel = mainloop.Cancellable.create(init.io);
+    const cancel = mainloop.defaultCancellable(init.io);
     defer cancel.unref();
     const command = args[1];
     const action: network.Action = if (std.mem.eql(u8, command, "scan") or std.mem.eql(u8, command, "cancel")) .scan else if (std.mem.eql(u8, command, "wifi")) .{ .wifi = std.mem.eql(u8, args[2], "on") } else if (std.mem.eql(u8, command, "activate")) .{ .activate = args[2] } else if (std.mem.eql(u8, command, "deactivate")) .{ .deactivate = args[2] } else if (std.mem.eql(u8, command, "forget")) .{ .forget = args[2] } else if (std.mem.eql(u8, command, "disconnect")) .{ .disconnect = args[2] } else if (std.mem.eql(u8, command, "connect-ap")) blk: {
