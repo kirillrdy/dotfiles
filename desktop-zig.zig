@@ -204,7 +204,6 @@ pub fn main(init: std.process.Init) !void {
     try @import("desktop-runtime.zig").setup(environ, a);
     const arguments = init.arena.allocator();
     var args = try init.minimal.args.toSlice(arguments);
-    var managed_session = false;
     var compositor: ?*@import("desktop-compositor.zig").Handle = null;
     defer {
         if (compositor) |handle| handle.stop();
@@ -212,9 +211,8 @@ pub fn main(init: std.process.Init) !void {
         @import("desktop-switcher.zig").deinit(loop);
         window.deinit(loop);
     }
-    defer if (managed_session) sessionControl(a, io, environ, &.{ "systemctl", "--user", "stop", "desktop-session.target" }) catch {};
     const verb: []const u8 = if (args.len >= 2) args[1] else "";
-    // `session` is `compositor` started by the systemd user unit, which owns desktop-session.target.
+    // `session` is `compositor` run as the systemd user unit that binds graphical-session.target.
     if (std.mem.eql(u8, verb, "compositor") or std.mem.eql(u8, verb, "session") or std.mem.eql(u8, verb, "compositor-only")) {
         compositor = try @import("desktop-compositor.zig").Handle.start(a, io, environ, loop, &resources, if (std.mem.eql(u8, verb, "compositor-only")) .headless else .session);
         if (std.mem.eql(u8, verb, "compositor-only")) {
@@ -305,22 +303,49 @@ pub fn main(init: std.process.Init) !void {
     defer _ = loop.remove(term);
     defer _ = loop.remove(interrupt);
     try dispatch(&session, args[1..]);
-    // Session units start once the shell owns its bus names, so autostarted
-    // applications find the portal and the notification server.
-    if (std.mem.eql(u8, verb, "session")) {
-        try sessionControl(a, io, environ, &.{ "systemctl", "--user", "import-environment", "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", "PATH", "DISPLAY", "XCURSOR_THEME", "XCURSOR_SIZE", "GI_TYPELIB_PATH", "GDK_PIXBUF_MODULE_FILE", "EDITOR", "NEOVIDE_FORK" });
-        try sessionControl(a, io, environ, &.{ "systemctl", "--user", "start", "desktop-session.target" });
-        managed_session = true;
-    }
+    // Graphical session units start once the shell owns its bus names, so
+    // autostarted applications find the portal and the notification server.
+    if (std.mem.eql(u8, verb, "session")) try announceSession(a, environ, bus.connection);
     while (running and !bus.connection.closed) _ = loop.iteration(true);
     if (running) return error.SessionBusDisconnected;
     if (session.serving and !session.notices.?.isOwned()) return error.NotificationNameUnavailable;
 }
-fn sessionControl(a: std.mem.Allocator, io: std.Io, environ: *Environment, argv: []const []const u8) !void {
-    var environment = try environ.createMap(a);
-    defer environment.deinit();
-    var child = try std.process.spawn(io, .{ .argv = argv, .environ_map = &environment, .stdin = .ignore, .stdout = .ignore, .stderr = .inherit });
-    if (!(try child.wait(io)).success()) return error.SessionControlFailed;
+/// Variables that units in graphical-session.target need from this session.
+const session_variables = [_][]const u8{ "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", "PATH", "DISPLAY", "XCURSOR_THEME", "XCURSOR_SIZE", "GI_TYPELIB_PATH", "GDK_PIXBUF_MODULE_FILE", "EDITOR", "NEOVIDE_FORK" };
+
+/// Gives the user manager this session's variables, unsetting those this
+/// session lacks so a previous session's do not linger, then tells systemd
+/// the unit is ready, which starts graphical-session.target.
+fn announceSession(a: std.mem.Allocator, environ: *Environment, connection: *dbus.Connection) !void {
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var unset: std.ArrayList([]const u8) = .empty;
+    var assignments: std.ArrayList([]const u8) = .empty;
+    for (session_variables) |name| if (environ.get(name)) |value| {
+        try assignments.append(arena.allocator(), try std.fmt.allocPrint(arena.allocator(), "{s}={s}", .{ name, value }));
+    } else try unset.append(arena.allocator(), name);
+    const reply = connection.callBlocking(.{ .destination = "org.freedesktop.systemd1", .path = "/org/freedesktop/systemd1", .interface = "org.freedesktop.systemd1.Manager", .member = "UnsetAndSetEnvironment" }, .{ @as([]const []const u8, unset.items), @as([]const []const u8, assignments.items) }, 10000) catch return error.SessionEnvironmentFailed;
+    reply.deinit();
+    try notifyReady(environ);
+}
+
+/// Sends READY=1 to systemd's notification socket, as sd_notify does.
+fn notifyReady(environ: *Environment) !void {
+    const socket_path = environ.get("NOTIFY_SOCKET") orelse return error.NotStartedBySystemd;
+    var address: linux.sockaddr.un = .{ .path = @splat(0) };
+    if (socket_path.len == 0 or socket_path.len >= address.path.len) return error.InvalidNotifySocket;
+    @memcpy(address.path[0..socket_path.len], socket_path);
+    // A leading '@' names an abstract socket.
+    if (address.path[0] == '@') address.path[0] = 0;
+    const opened = linux.socket(linux.AF.UNIX, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC, 0);
+    if (linux.errno(opened) != .SUCCESS) return error.NotifyFailed;
+    const fd: i32 = @intCast(opened);
+    defer _ = linux.close(fd);
+    const message = "READY=1";
+    const length: linux.socklen_t = @intCast(@offsetOf(linux.sockaddr.un, "path") + socket_path.len);
+    if (linux.errno(linux.sendto(fd, message, message.len, 0, @ptrCast(&address), length)) != .SUCCESS) return error.NotifyFailed;
+    // Applications this session starts must not report to the unit's socket.
+    try environ.unset("NOTIFY_SOCKET");
 }
 fn helperStatus(status: u8) void {
     if (status != 0) std.process.exit(status);

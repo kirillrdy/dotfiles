@@ -127,15 +127,14 @@ in
     extraConfig = "AddKeysToAgent yes";
   };
   fonts.packages = [ pkgs.adwaita-fonts ];
-  systemd.user.targets.desktop-session = {
-    description = "Desktop compositor session";
-    bindsTo = [ "graphical-session.target" ];
-    wants = [ "graphical-session-pre.target" ];
-    after = [ "graphical-session-pre.target" ];
-  };
   systemd.user.services = {
     desktop-zig = {
       description = "Desktop compositor and shell";
+      # The session's main service, as systemd.special describes: graphical-session.target
+      # starts once the shell reports ready and stops before the compositor does.
+      bindsTo = [ "graphical-session.target" ];
+      before = [ "graphical-session.target" ];
+      wants = [ "graphical-session-pre.target" ];
       after = [ "graphical-session-pre.target" ];
       # Only the display manager starts the compositor; a switch must not restart it.
       restartIfChanged = false;
@@ -150,7 +149,7 @@ in
         PATH = lib.mkForce null;
       };
       serviceConfig = {
-        Type = "simple";
+        Type = "notify";
         # Match the former tty1 login session: environment.variables (GIO_EXTRA_MODULES,
         # XCURSOR_PATH, GTK_PATH, ...) and the full user PATH only come from /etc/profile.
         ExecStart = "${pkgs.writeShellScript "desktop-zig-session" ''

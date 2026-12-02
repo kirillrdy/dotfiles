@@ -109,11 +109,13 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds("journalctl --no-pager _SYSTEMD_USER_UNIT=desktop-zig.service | grep -q .")
 
     with subtest("production services and D-Bus activation"):
-        for service in ("desktop-zig.service", "desktop-session.target", "desktop-secrets.service"):
+        for service in ("desktop-zig.service", "graphical-session.target", "desktop-secrets.service"):
             machine.wait_until_succeeds(user("systemctl --user is-active " + service))
         machine.succeed(user("busctl --user introspect org.freedesktop.Notifications /org/freedesktop/Notifications"))
         machine.succeed(user("busctl --user introspect org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop"))
         machine.succeed(user("busctl --user introspect org.freedesktop.secrets /org/freedesktop/secrets"))
+        # The shell hands its display to the user manager before graphical-session.target starts.
+        machine.succeed(user("systemctl --user show-environment | grep -x WAYLAND_DISPLAY=wayland-0"))
 
     with subtest("the audio session opens ALSA cards, picks the default sink and links streams"):
         machine.wait_until_succeeds(user("systemctl --user is-active desktop-audio-session.service"))
