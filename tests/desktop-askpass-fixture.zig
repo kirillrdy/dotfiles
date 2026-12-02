@@ -108,7 +108,7 @@ pub fn main(init: std.process.Init) !void {
     defer fixture_loop.deinit();
     const loop = &fixture_loop;
     // Clipboard ownership keeps the shared connection after the last dialog closes.
-    defer @import("desktop").window.deinit();
+    defer @import("desktop").window.deinit(loop);
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
     const args = try init.minimal.args.toSlice(arena.allocator());

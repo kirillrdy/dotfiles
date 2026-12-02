@@ -38,7 +38,7 @@ pub fn main(init: std.process.Init) !void {
     // The portal shares this connection, so tests reach the fixture at the portal's unique name.
     var resources: desktop.Resources = .init(allocator.allocator(), std.heap.page_allocator, init.io);
     defer resources.deinit();
-    defer desktop.window.deinit();
+    defer desktop.window.deinit(loop);
     const source = try dbus_loop.acquire(allocator.allocator(), init.io, loop, .session);
     bus = source;
     defer dbus_loop.release(source);

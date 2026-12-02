@@ -107,7 +107,7 @@ pub fn main(init: std.process.Init) !void {
     var fixture_data = std.heap.ArenaAllocator.init(a);
     defer fixture_data.deinit();
     const data_allocator = fixture_data.allocator();
-    defer @import("desktop").window.deinit();
+    defer @import("desktop").window.deinit(loop);
     var resources: @import("desktop").Resources = .init(a, std.heap.page_allocator, io);
     defer resources.deinit();
     const args = try init.minimal.args.toSlice(a);

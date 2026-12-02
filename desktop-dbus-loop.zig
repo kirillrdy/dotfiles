@@ -112,28 +112,37 @@ pub const Source = struct {
     }
 };
 
-/// One long-lived connection per bus, shared by the main thread like GLib's bus singletons.
-var shared: [2]?*Source = .{ null, null };
+/// One long-lived connection per bus and loop, shared like GLib's bus
+/// singletons; the loop keeps it under this key.
+fn sharedKey(comptime bus: dbus.Bus) []const u8 {
+    return "desktop-dbus-loop." ++ @tagName(bus);
+}
 
 /// Returns the shared connection to `bus`, connecting on first use. Pair with `release`.
 /// Holders must cancel their pending calls and unsubscribe before releasing.
 /// The allocator used to create the connection must remain valid until its last release.
 pub fn acquire(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, bus: dbus.Bus) !*Source {
-    const slot = &shared[@backingInt(bus)];
-    if (slot.*) |source| if (!source.connection.closed) {
-        source.refs += 1;
-        return source;
-    };
-    // A broken connection stays with its current holders; new callers get a fresh one.
-    const source = try Source.open(allocator, io, loop, bus);
-    slot.* = source;
-    return source;
+    switch (bus) {
+        inline else => |known| {
+            const key = comptime sharedKey(known);
+            if (loop.getShared(Source, key)) |source| if (!source.connection.closed) {
+                source.refs += 1;
+                return source;
+            };
+            // A broken connection stays with its current holders; new callers get a fresh one.
+            const source = try Source.open(allocator, io, loop, bus);
+            errdefer source.destroy();
+            try loop.setShared(key, source);
+            return source;
+        },
+    }
 }
 pub fn release(source: *Source) void {
     source.refs -= 1;
     if (source.refs > 0) return;
-    for (&shared) |*slot| {
-        if (slot.* == source) slot.* = null;
+    inline for (comptime std.enums.values(dbus.Bus)) |bus| {
+        const key = comptime sharedKey(bus);
+        if (source.loop.getShared(Source, key) == source) source.loop.setShared(key, null) catch unreachable;
     }
     source.destroy();
 }

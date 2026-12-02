@@ -192,7 +192,7 @@ pub fn main(init: std.process.Init) !void {
         if (compositor) |handle| handle.stop();
         while (loop.iteration(false)) {}
         @import("desktop-switcher.zig").deinit(a);
-        window.deinit();
+        window.deinit(loop);
     }
     defer if (managed_session) sessionControl(a, io, &.{ "systemctl", "--user", "stop", "desktop-session.target" }) catch {};
     const verb: []const u8 = if (args.len >= 2) args[1] else "";

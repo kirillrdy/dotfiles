@@ -44,7 +44,7 @@ pub fn main(init: std.process.Init) !void {
     var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
     defer fixture_loop.deinit();
     const loop = &fixture_loop;
-    defer desktop.form.host.deinit();
+    defer desktop.form.host.deinit(loop);
     const args = try init.minimal.args.toSlice(init.gpa);
     defer init.gpa.free(args);
     if (args.len == 2 and std.mem.eql(u8, args[1], "forms")) return forms(init, loop);

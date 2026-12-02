@@ -109,9 +109,24 @@ pub const MainLoop = struct {
     signal_total: u32 = 0,
     signal_pipe: [2]linux.fd_t = .{ -1, -1 },
     signal_future: ?std.Io.Future(void) = null,
+    /// Objects that the components running on this loop share, such as one
+    /// connection per D-Bus bus, by key. Used from the loop's thread only;
+    /// the module that stores an entry also removes it.
+    shared: std.StringHashMapUnmanaged(*anyopaque) = .empty,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io) MainLoop {
         return .{ .allocator = allocator, .io = io };
+    }
+
+    /// The shared object stored under `key`, or null.
+    pub fn getShared(self: *MainLoop, comptime T: type, comptime key: []const u8) ?*T {
+        const value = self.shared.get(key) orelse return null;
+        return @ptrCast(@alignCast(value));
+    }
+
+    /// Stores `value` under `key`, or removes the entry when it is null.
+    pub fn setShared(self: *MainLoop, comptime key: []const u8, value: ?*anyopaque) error{OutOfMemory}!void {
+        if (value) |object| try self.shared.put(self.allocator, key, object) else _ = self.shared.remove(key);
     }
 
     /// Removes every source still registered, then frees the loop's lists.
@@ -128,6 +143,7 @@ pub const MainLoop = struct {
             self.mutex.unlock(self.io);
             detached.finish(self);
         }
+        self.shared.deinit(self.allocator);
         self.sources.deinit(self.allocator);
         self.ready_queue.deinit(self.allocator);
         self.* = undefined;

@@ -735,12 +735,15 @@ test "native buffer bounds reject empty images and oversized allocations" {
 }
 
 test "integration: passive clients do not bind input seats or accept interactive surfaces" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const Noop = struct {
         fn output(_: ?*anyopaque, _: *Output) void {}
         fn paint(_: ?*anyopaque, _: Pixels) void {}
     };
-    const client = try Client.create(std.testing.allocator, std.testing.io, .{ .added = &Noop.output, .removed = &Noop.output }, null);
+    const client = try Client.create(std.testing.allocator, std.testing.io, loop, .{ .added = &Noop.output, .removed = &Noop.output }, null);
     defer client.destroy();
     try std.testing.expectEqual(@as(usize, 0), client.seats.items.len);
     try std.testing.expect(!client.hasInput());
@@ -776,7 +779,7 @@ test "integration: frame callbacks coalesce redraws, finish animation and cancel
         }
     };
     var state: State = .{};
-    const client = try Client.create(std.testing.allocator, std.testing.io, .{ .added = &State.output, .removed = &State.output }, &state);
+    const client = try Client.create(std.testing.allocator, std.testing.io, loop, .{ .added = &State.output, .removed = &State.output }, &state);
     defer client.destroy();
     const surface = try Surface.createPixels(client.outputs.items[0], .{ .namespace = "frame-pacing-test", .layer = 3, .width = 32, .height = 32 }, &State.paint, &state);
     surface.next_frame = &State.next;

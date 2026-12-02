@@ -847,7 +847,7 @@ test "integration: native forms preserve selections, isolate passwords and navig
     defer test_loop.deinit();
     const loop = &test_loop;
     if (!@import("options").integration_tests) return error.SkipZigTest;
-    defer host.deinit();
+    defer host.deinit(loop);
     const Callbacks = struct {
         edits: usize = 0,
         actions: usize = 0,
@@ -861,7 +861,7 @@ test "integration: native forms preserve selections, isolate passwords and navig
     var callbacks: Callbacks = .{};
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
-    const form = try Form.create(std.testing.allocator, std.testing.io, &resources, "Native form", &callbacks, &Callbacks.action, &Callbacks.changed);
+    const form = try Form.create(std.testing.allocator, std.testing.io, loop, &resources, "Native form", &callbacks, &Callbacks.action, &Callbacks.changed);
     defer form.deinit();
     const name = try form.add(.entry, "Network name", "", false);
     const secret = try form.add(.entry, "Password", "", true);
@@ -950,7 +950,7 @@ test "integration: native form children share their parent connection and close 
     defer test_loop.deinit();
     const loop = &test_loop;
     if (!@import("options").integration_tests) return error.SkipZigTest;
-    defer host.deinit();
+    defer host.deinit(loop);
     const Owner = struct {
         closes: usize = 0,
         fn action(_: ?*anyopaque, _: usize) void {}
@@ -962,9 +962,9 @@ test "integration: native form children share their parent connection and close 
     var owner: Owner = .{};
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
-    const parent = try Form.create(std.testing.allocator, std.testing.io, &resources, "Parent form", &owner, &Owner.action, &Owner.changed);
+    const parent = try Form.create(std.testing.allocator, std.testing.io, loop, &resources, "Parent form", &owner, &Owner.action, &Owner.changed);
     defer parent.deinit();
-    const child = try Form.create(std.testing.allocator, std.testing.io, &resources, "Child form", &owner, &Owner.action, &Owner.changed);
+    const child = try Form.create(std.testing.allocator, std.testing.io, loop, &resources, "Child form", &owner, &Owner.action, &Owner.changed);
     defer child.deinit();
     parent.close_callback = &Owner.closed;
     child.close_callback = &Owner.closed;

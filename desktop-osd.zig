@@ -252,7 +252,7 @@ test "integration: native OSD paints on the output, coalesces buffers, and resto
     const Callbacks = struct {
         fn nothing(_: ?*anyopaque, _: *native.Output) void {}
     };
-    const client = try native.Client.create(std.testing.allocator, std.testing.io, .{ .added = &Callbacks.nothing, .removed = &Callbacks.nothing }, null);
+    const client = try native.Client.create(std.testing.allocator, std.testing.io, loop, .{ .added = &Callbacks.nothing, .removed = &Callbacks.nothing }, null);
     defer client.destroy();
     try client.start();
     const theme: view.Theme = .{};

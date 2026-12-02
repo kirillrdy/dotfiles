@@ -9,8 +9,8 @@ const editor = @import("desktop").network_editor;
 const widgets = @import("desktop").widgets;
 
 const fixture_util = @import("fixture-util.zig");
-fn pump() void {
-    fixture_util.pump(std.testing.io);
+fn pump(loop: *mainloop.MainLoop) void {
+    fixture_util.pump(std.testing.io, loop);
 }
 fn env(name: []const u8) ?[:0]const u8 {
     return @import("desktop").env.get(name);
@@ -27,9 +27,9 @@ const Objects = struct {
     fn finalized(self: *Objects) void {
         self.live -= 1;
     }
-    fn wait(self: *Objects, timeout_us: i64) !void {
+    fn wait(self: *Objects, loop: *mainloop.MainLoop, timeout_us: i64) !void {
         const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + timeout_us;
-        while (self.live != 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump();
+        while (self.live != 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
         if (self.live != 0) {
             std.debug.print("memory: {d} cancellables were not finalized\n", .{self.live});
             return error.RetainedObjects;
@@ -38,9 +38,9 @@ const Objects = struct {
 };
 fn audioChanged(_: ?*anyopaque, _: *audio.Service) void {}
 fn batteryChanged(_: ?*anyopaque, _: battery.State) void {}
-fn ready(service: *audio.Service) !void {
+fn ready(loop: *mainloop.MainLoop, service: *audio.Service) !void {
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 15_000_000;
-    while ((!service.ready or service.state(.output) == null) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump();
+    while ((!service.ready or service.state(.output) == null) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
     if (!service.ready or service.state(.output) == null) return error.PrivateAudioNotReady;
 }
 const Completion = struct {
@@ -50,10 +50,10 @@ const Completion = struct {
         self.finished = true;
     }
 };
-fn audioLifetime(settle: bool) !void {
+fn audioLifetime(loop: *mainloop.MainLoop, settle: bool) !void {
     var objects = Objects{};
-    const service = try audio.Service.create(std.testing.allocator, std.testing.io, &audioChanged, null);
-    if (settle) try ready(service);
+    const service = try audio.Service.create(std.testing.allocator, std.testing.io, loop, &audioChanged, null);
+    if (settle) try ready(loop, service);
     if (settle) {
         const cancel = mainloop.Cancellable.create(loop);
         objects.watch(cancel);
@@ -62,20 +62,20 @@ fn audioLifetime(settle: bool) !void {
         cancel.cancel();
         service.destroy();
         cancel.unref();
-        try objects.wait(15_000_000);
+        try objects.wait(loop, 15_000_000);
         try std.testing.expect(completion.finished);
     } else {
         // Native registry ownership is checked by the Zig allocator and Valgrind.
         service.destroy();
-        try objects.wait(15_000_000);
+        try objects.wait(loop, 15_000_000);
     }
 }
-fn batteryLifetime(settle: bool) !void {
+fn batteryLifetime(loop: *mainloop.MainLoop, settle: bool) !void {
     // Destroying stops the service's tasks before it returns, so nothing outlives it.
-    const service = try battery.Service.create(std.testing.allocator, std.testing.io, &batteryChanged, null);
+    const service = try battery.Service.create(std.testing.allocator, std.testing.io, loop, &batteryChanged, null);
     if (settle) {
         const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 15_000_000;
-        while (service.pending and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump();
+        while (service.pending and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
         try std.testing.expect(!service.pending);
     }
     service.destroy();
@@ -90,17 +90,17 @@ const NetworkCompletion = struct {
         self.succeeded = result == .success;
     }
 };
-fn networkLifetime(settle: bool) !void {
+fn networkLifetime(loop: *mainloop.MainLoop, settle: bool) !void {
     var objects = Objects{};
-    const client = try network.Client.create(std.testing.allocator, std.testing.io, &networkChanged, null);
-    const second = try network.Client.create(std.testing.allocator, std.testing.io, &networkChanged, null);
+    const client = try network.Client.create(std.testing.allocator, std.testing.io, loop, &networkChanged, null);
+    const second = try network.Client.create(std.testing.allocator, std.testing.io, loop, &networkChanged, null);
     try std.testing.expect(client.service == second.service);
     objects.watch(client.cancel);
     objects.watch(second.cancel);
     var activation = NetworkCompletion{};
     if (settle) {
         const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 15_000_000;
-        while ((!client.state().available or client.state().profiles.items.len == 0) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump();
+        while ((!client.state().available or client.state().profiles.items.len == 0) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
         try std.testing.expect(client.state().available and client.state().profiles.items.len != 0);
         const cancel = mainloop.Cancellable.create(loop);
         defer cancel.unref();
@@ -108,18 +108,18 @@ fn networkLifetime(settle: bool) !void {
         var connected = NetworkCompletion{};
         const ap = client.state().access_points.items[0];
         client.perform(.{ .connect = .{ .ssid = ap.ssid, .access_point = ap.path, .password = "memory-secret" } }, cancel, &NetworkCompletion.done, &connected);
-        while (!connected.finished and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump();
+        while (!connected.finished and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
         try std.testing.expect(connected.finished and connected.succeeded);
         var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
         defer resources.deinit();
-        const ui = settings.Settings.create(std.testing.allocator, std.testing.io, &resources, .network);
+        const ui = settings.Settings.create(std.testing.allocator, std.testing.io, loop, &resources, .network);
         objects.watch(ui.audio_cancel);
-        const connection_editor = editor.Editor.create(ui.window, std.testing.io, client.state().profiles.items[0]);
+        const connection_editor = editor.Editor.create(ui.window, std.testing.io, loop, client.state().profiles.items[0]);
         objects.watch(connection_editor.cancel);
         // A close during profile saving must release the editor after the reply.
         connection_editor.save();
         connection_editor.ui.close();
-        const new_connection = editor.Editor.create(ui.window, std.testing.io, null);
+        const new_connection = editor.Editor.create(ui.window, std.testing.io, loop, null);
         const new_settings = try new_connection.values();
         new_settings.unref();
         new_connection.ui.close();
@@ -127,47 +127,47 @@ fn networkLifetime(settle: bool) !void {
         ui.refresh();
         ui.ui.close();
         while (!ui.closed) _ = loop.iteration(true);
-        while (ui.network_operations != 0) pump();
+        while (ui.network_operations != 0) pump(loop);
         ui.destroy();
         client.perform(.{ .activate = client.state().profiles.items[0].path }, cancel, &NetworkCompletion.done, &activation);
-        while (!activation.finished and client.service.waiting.items.len == 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump();
+        while (!activation.finished and client.service.waiting.items.len == 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
         try std.testing.expect(activation.finished or client.service.waiting.items.len != 0);
     }
     second.destroy();
     client.destroy();
-    try objects.wait(15_000_000);
+    try objects.wait(loop, 15_000_000);
     if (settle) try std.testing.expect(activation.finished);
 }
-fn soundLifetime(settle: bool) !void {
+fn soundLifetime(loop: *mainloop.MainLoop, settle: bool) !void {
     var objects = Objects{};
     var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
-    const shell = settings.Settings.create(std.testing.allocator, std.testing.io, &resources, .sound);
+    const shell = settings.Settings.create(std.testing.allocator, std.testing.io, loop, &resources, .sound);
     const sound = shell.sound.?;
     objects.watch(shell.audio_cancel);
     objects.watch(sound.cancel);
     if (sound.service) |service| {
         if (settle) {
-            try ready(service);
+            try ready(loop, service);
             const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 15_000_000;
-            while (sound.view.rows.items.len == 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump();
+            while (sound.view.rows.items.len == 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
             try std.testing.expect(sound.view.rows.items.len != 0);
         }
     }
     sound.close();
-    while (!sound.closed) pump();
+    while (!sound.closed) pump(loop);
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 15_000_000;
-    while ((sound.operations != 0 or shell.network_operations != 0) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump();
+    while ((sound.operations != 0 or shell.network_operations != 0) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
     try std.testing.expect(sound.operations == 0 and shell.network_operations == 0);
     try std.testing.expect(shell.closed);
     shell.destroy();
-    try objects.wait(15_000_000);
+    try objects.wait(loop, 15_000_000);
 }
-fn widgetLifetime(name: [:0]const u8, kind: [:0]const u8, source: [:0]const u8) !void {
+fn widgetLifetime(loop: *mainloop.MainLoop, name: [:0]const u8, kind: [:0]const u8, source: [:0]const u8) !void {
     var objects = Objects{};
     var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
-    const module = widgets.init(std.testing.allocator, std.testing.io, &resources, .{ .name = name, .kind = kind, .source = source }, null, null, null);
+    const module = widgets.init(std.testing.allocator, std.testing.io, loop, &resources, .{ .name = name, .kind = kind, .source = source }, null, null, null);
     if (module.quick) |controls| {
         objects.watch(controls.cancel);
         if (controls.devices.network_client) |client| {
@@ -176,7 +176,7 @@ fn widgetLifetime(name: [:0]const u8, kind: [:0]const u8, source: [:0]const u8) 
         for (0..2) |cycle| {
             try controls.show(320, 32);
             const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 5_000_000;
-            while (!controls.popup.surface.?.configured and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump();
+            while (!controls.popup.surface.?.configured and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
             try std.testing.expect(controls.popup.surface.?.configured);
             if (cycle == 0) controls.hide() else _ = controls.handleKey(0xff1b, 0);
         }
@@ -185,7 +185,7 @@ fn widgetLifetime(name: [:0]const u8, kind: [:0]const u8, source: [:0]const u8) 
         for (0..2) |cycle| {
             try menu.show(320, 32);
             const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 5_000_000;
-            while (!menu.popup.surface.?.configured and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump();
+            while (!menu.popup.surface.?.configured and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
             try std.testing.expect(menu.popup.surface.?.configured);
             if (cycle == 0) menu.hide() else _ = menu.handleKey(0xff1b);
         }
@@ -196,7 +196,7 @@ fn widgetLifetime(name: [:0]const u8, kind: [:0]const u8, source: [:0]const u8) 
         for (0..2) |cycle| {
             try controls.show(320, 32);
             const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 5_000_000;
-            while (!controls.popup.surface.?.configured and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump();
+            while (!controls.popup.surface.?.configured and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
             try std.testing.expect(controls.popup.surface.?.configured);
             if (cycle == 0) controls.hide() else _ = controls.handleKey(0xff1b, 0);
         }
@@ -205,7 +205,7 @@ fn widgetLifetime(name: [:0]const u8, kind: [:0]const u8, source: [:0]const u8) 
     widgets.update(module, .{ .items = &.{.{ .icon = "audio-volume-high-symbolic", .text = "old", .command = "true" }}, .tooltip = "old" });
     widgets.update(module, .{ .items = &.{.{ .text = "new" }}, .tooltip = "new", .windows = &.{} });
     widgets.deinit(module);
-    try objects.wait(15_000_000);
+    try objects.wait(loop, 15_000_000);
 }
 
 test "memory: detector controls" {
@@ -223,28 +223,31 @@ test "memory: detector controls" {
         const retained = mainloop.Cancellable.create(loop);
         defer retained.unref();
         objects.watch(retained);
-        try objects.wait(50_000);
+        try objects.wait(loop, 50_000);
     } else return error.UnknownLeakProbe;
 }
 
 test "memory: repeated asynchronous service and widget teardown releases ownership" {
-    defer @import("desktop").window.deinit();
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
+    defer @import("desktop").window.deinit(loop);
     try fixture();
     if (env("DESKTOP_MEMORY_LEAK_PROBE") != null) return error.SkipZigTest;
     const iterations = std.fmt.parseInt(usize, env("DESKTOP_MEMORY_ITERATIONS") orelse "4", 10) catch 4;
     for (0..iterations) |_| {
-        try networkLifetime(false);
-        try networkLifetime(true);
-        try audioLifetime(false);
-        try audioLifetime(true);
-        try batteryLifetime(false);
-        try batteryLifetime(true);
-        try soundLifetime(false);
-        try soundLifetime(true);
-        try widgetLifetime("gnome-status", "indicator", "status");
-        try widgetLifetime("gnome-codex", "indicator", "codex");
-        try widgetLifetime("gnome-claude", "indicator", "claude");
-        try widgetLifetime("gnome-antigravity", "indicator", "antigravity");
-        try widgetLifetime("gnome-clock", "clock", "");
+        try networkLifetime(loop, false);
+        try networkLifetime(loop, true);
+        try audioLifetime(loop, false);
+        try audioLifetime(loop, true);
+        try batteryLifetime(loop, false);
+        try batteryLifetime(loop, true);
+        try soundLifetime(loop, false);
+        try soundLifetime(loop, true);
+        try widgetLifetime(loop, "gnome-status", "indicator", "status");
+        try widgetLifetime(loop, "gnome-codex", "indicator", "codex");
+        try widgetLifetime(loop, "gnome-claude", "indicator", "claude");
+        try widgetLifetime(loop, "gnome-antigravity", "indicator", "antigravity");
+        try widgetLifetime(loop, "gnome-clock", "clock", "");
     }
 }

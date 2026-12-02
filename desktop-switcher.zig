@@ -395,7 +395,7 @@ test "integration: native switcher preserves its role and icons across selection
     @memcpy(snapshot.items[1].app_id[0..7], "Browser");
     @memcpy(snapshot.items[2].app_id[0..7], "Browser");
     snapshot.items[0].selected = true;
-    try present(std.testing.allocator, std.testing.io, &resources, &snapshot);
+    try present(std.testing.allocator, std.testing.io, loop, &resources, &snapshot);
     probe.pump(loop);
     const original_window = window.?;
     const original_role = original_window.role;
@@ -409,7 +409,7 @@ test "integration: native switcher preserves its role and icons across selection
     try std.testing.expectEqual(@as(u32, 153), original_window.height);
     snapshot.items[0].selected = false;
     snapshot.items[1].selected = true;
-    try present(std.testing.allocator, std.testing.io, &resources, &snapshot);
+    try present(std.testing.allocator, std.testing.io, loop, &resources, &snapshot);
     probe.pump(loop);
     try std.testing.expectEqual(original_window, window.?);
     try std.testing.expectEqual(original_role, window.?.role);
@@ -426,14 +426,14 @@ test "integration: native switcher preserves its role and icons across selection
     try std.testing.expectEqual(@as(u32, 0x2e2e33), frame.pixel(x + 145, y + 10));
 
     snapshot.window_selection = true;
-    try present(std.testing.allocator, std.testing.io, &resources, &snapshot);
+    try present(std.testing.allocator, std.testing.io, loop, &resources, &snapshot);
     probe.pump(loop);
     try std.testing.expect(showing_previews and preview_window.?.configured);
     try std.testing.expectEqual(@as(usize, 2), previews.len);
     const preview_role = preview_window.?.role;
     snapshot.items[1].selected = false;
     snapshot.items[2].selected = true;
-    try present(std.testing.allocator, std.testing.io, &resources, &snapshot);
+    try present(std.testing.allocator, std.testing.io, loop, &resources, &snapshot);
     probe.pump(loop);
     try std.testing.expectEqual(preview_role, preview_window.?.role);
     try std.testing.expect(!previews.items[0].selected and previews.items[1].selected);
@@ -455,10 +455,10 @@ test "integration: native switcher preserves its role and icons across selection
     probe.pump(loop);
     try std.testing.expectEqual(@as(u32, 1), asset_scale);
     const restored_icon = if (icons[0]) |icon| icon.pixels.ptr else null;
-    try present(std.testing.allocator, std.testing.io, &resources, &.{});
+    try present(std.testing.allocator, std.testing.io, loop, &resources, &.{});
     try std.testing.expect(window.?.role == null and preview_window.?.role == null);
     try std.testing.expectEqual(@as(u32, 0), ticker);
-    try present(std.testing.allocator, std.testing.io, &resources, &snapshot);
+    try present(std.testing.allocator, std.testing.io, loop, &resources, &snapshot);
     probe.pump(loop);
     try std.testing.expectEqual(original_window, window.?);
     try std.testing.expectEqual(restored_icon, if (icons[0]) |icon| icon.pixels.ptr else null);

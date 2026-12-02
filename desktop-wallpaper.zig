@@ -85,13 +85,16 @@ test "fill crops the center of wide and tall images at both buffer scales" {
 }
 
 test "integration: background layer paints wallpaper pixels on the desktop" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const capture = @import("tests/desktop-surface-capture.zig");
     const image = try decode.create(std.testing.allocator, 2, 2);
     defer decode.free(std.testing.allocator, image);
     @memset(std.mem.bytesAsSlice(u32, image.pixels), 0xff142850);
     var app: App = .{ .allocator = std.testing.allocator, .image = image };
-    const native_client = try native.Client.create(std.testing.allocator, std.testing.io, .{ .added = &App.add, .removed = &App.remove }, &app);
+    const native_client = try native.Client.create(std.testing.allocator, std.testing.io, loop, .{ .added = &App.add, .removed = &App.remove }, &app);
     defer native_client.destroy();
     defer {
         for (app.backgrounds.items) |background| background.destroy();
@@ -107,7 +110,7 @@ test "integration: background layer paints wallpaper pixels on the desktop" {
     };
     Probe.paints = 0;
     for (app.backgrounds.items) |background| background.surface.paint = &Probe.draw;
-    capture.pump();
+    capture.pump(loop);
     try std.testing.expectEqual(@as(usize, 1), app.backgrounds.items.len);
     try std.testing.expect(app.backgrounds.items[0].surface.configured);
     try std.testing.expect(app.backgrounds.items[0].surface.buffers[0] != null);

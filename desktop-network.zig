@@ -160,7 +160,8 @@ pub fn deviceState(state: u32) [:0]const u8 {
 }
 const Record = struct { path: [:0]u8, settings: ?*Settings = null, dirty: bool = true, loading: bool = false, seen: bool = false, version: u64 = 0 };
 const Fetch = struct { service: *Service, path: [:0]u8, epoch: u64, version: u64, serial: u32 = 0 };
-var shared: ?*Service = null;
+/// Clients on one loop share a Service, which the loop keeps under this key.
+const shared_key = "desktop-network.service";
 /// Services not yet freed, so lifetime tests can wait for teardown.
 pub var live_services: usize = 0;
 pub const Service = struct {
@@ -239,7 +240,7 @@ pub const Service = struct {
     }
     fn stop(self: *Service) void {
         self.stopped = true;
-        if (shared == self) shared = null;
+        if (self.loop.getShared(Service, shared_key) == self) self.loop.setShared(shared_key, null) catch unreachable;
         if (self.idle != 0) _ = self.loop.remove(self.idle);
         if (self.timer != 0) _ = self.loop.remove(self.timer);
         self.idle = 0;
@@ -447,7 +448,8 @@ pub const Client = struct {
     pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, callback: *const fn (?*anyopaque, *Client) void, data: ?*anyopaque) !*Client {
         const self = try a.create(Client);
         errdefer a.destroy(self);
-        const service = shared orelse blk: {
+        const existing = loop.getShared(Service, shared_key);
+        const service = existing orelse blk: {
             const value = try a.create(Service);
             value.* = .{ .allocator = a, .io = io, .loop = loop };
             live_services += 1;
@@ -458,8 +460,8 @@ pub const Client = struct {
         self.* = .{ .allocator = a, .service = service, .callback = callback, .data = data, .cancel = mainloop.Cancellable.create(loop) };
         errdefer self.cancel.unref();
         try service.clients.append(service.allocator, self);
-        if (shared == null) {
-            shared = service;
+        if (existing == null) {
+            try loop.setShared(shared_key, service);
             service.start();
         }
         service.schedule();

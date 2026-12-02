@@ -79,7 +79,7 @@ fn checkPowerDialog(controls: *quick.Controls) !void {
     try std.testing.expectEqual(@as(usize, 2), profiles.calls);
     try std.testing.expectEqual(@as(usize, 1), profiles.index);
     try std.testing.expect(dialog.handleKey(0xff1b, 0));
-    pump(std.testing.io);
+    pump(std.testing.io, controls.loop);
     try std.testing.expect(controls.dialog == null);
 }
 
@@ -87,7 +87,7 @@ test "session: private logind actions and quick-settings lifecycle" {
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
-    defer @import("desktop").window.deinit();
+    defer @import("desktop").window.deinit(loop);
     try std.testing.expectEqualStrings("1", env("DESKTOP_SESSION_TEST_RUN"));
     try std.testing.expect(env("DBUS_SYSTEM_BUS_ADDRESS").len != 0);
     const scenario = env("SESSION_CASE");
@@ -95,7 +95,7 @@ test "session: private logind actions and quick-settings lifecycle" {
     if (std.mem.startsWith(u8, scenario, "ui-")) {
         var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
         defer resources.deinit();
-        const controls = quick.Controls.create(std.testing.allocator, std.testing.io, &resources, "true", "true");
+        const controls = quick.Controls.create(std.testing.allocator, std.testing.io, loop, &resources, "true", "true");
         var live = true;
         controls.cancel.onFinalize(&live, finalized);
         const network = @import("desktop").network;
@@ -110,22 +110,22 @@ test "session: private logind actions and quick-settings lifecycle" {
         try std.testing.expectEqual(@import("desktop").askpass.native.Target.accept, controls.dialog.?.view.focus);
         try std.testing.expect(std.mem.indexOf(u8, controls.dialog.?.prompt, "60 seconds") != null);
         try std.testing.expect(controls.dialog.?.handleKey(0xff1b, 0));
-        pump(std.testing.io);
+        pump(std.testing.io, loop);
         try std.testing.expect(controls.dialog == null and !controls.session_busy and controls.end_session_timer == 0);
         // Suspend has no confirmation in GNOME and sends exactly one action.
         controls.view.submenu = .power;
         controls.redraw();
         controls.activate(.suspend_action);
         try std.testing.expect(controls.dialog == null);
-        pump(std.testing.io);
+        pump(std.testing.io, loop);
         controls.sessionAction(.reboot); // A pending action must prevent duplicate requests.
         if (std.mem.eql(u8, scenario, "ui-denied")) {
-            while (controls.session_busy and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(std.testing.io);
+            while (controls.session_busy and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(std.testing.io, loop);
             try std.testing.expect(!controls.session_busy);
             try std.testing.expect(std.mem.indexOf(u8, controls.view.model.message.slice(), "denied") != null);
         } else {
             const ready = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 100_000;
-            while (std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < ready) pump(std.testing.io);
+            while (std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < ready) pump(std.testing.io, loop);
             try std.testing.expect(controls.session_busy);
         }
         // A shown native dialog must release its reference during shutdown.
@@ -136,7 +136,7 @@ test "session: private logind actions and quick-settings lifecycle" {
         controls.deinit();
         // Device workers retain their own cancellation objects after Controls
         // is freed. Drain their completion callbacks before the allocator audit.
-        while ((live or network.live_services != 0) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(std.testing.io);
+        while ((live or network.live_services != 0) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(std.testing.io, loop);
         try std.testing.expect(!live and network.live_services == 0);
         return;
     }
@@ -147,7 +147,7 @@ test "session: private logind actions and quick-settings lifecycle" {
     session.perform(std.testing.allocator, action, cancel, &Completion.done, &completion);
     if (std.mem.eql(u8, scenario, "cancel-immediate")) cancel.cancel();
     if (std.mem.startsWith(u8, scenario, "cancel-delayed")) _ = loop.timeout(100, cancel, cancelLater);
-    while (completion.count == 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(std.testing.io);
+    while (completion.count == 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(std.testing.io, loop);
     try std.testing.expectEqual(@as(usize, 1), completion.count);
     const expected = env("SESSION_EXPECT");
     if (std.mem.eql(u8, expected, "success")) {
