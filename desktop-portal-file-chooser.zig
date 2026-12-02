@@ -410,7 +410,7 @@ pub const Dialog = struct {
         if (entry.hidden and !self.ui.get(self.hidden_item).checked) return false;
         if (self.directory and !entry.directory) return false;
         const query = self.ui.get(self.view.query).value();
-        if (!@import("desktop-unicode.zig").containsCaseless(entry.label, query)) return false;
+        if (!@import("desktop-unicode.zig").containsCaseless(self.allocator, entry.label, query)) return false;
         return files.matches(entry, if (self.currentFilter()) |filter| filter.rules else &.{}, self.window.resources.mimeDatabase());
     }
     fn rebuildRows(self: *Dialog) !void {

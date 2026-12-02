@@ -222,9 +222,9 @@ fn nfkc(a: std.mem.Allocator, chars: []const u21) ![]u21 {
 }
 
 /// Whether `needle` occurs in `haystack` ignoring case, comparing their case foldings.
-pub fn containsCaseless(haystack: []const u8, needle: []const u8) bool {
+/// `a` holds the foldings while comparing.
+pub fn containsCaseless(a: std.mem.Allocator, haystack: []const u8, needle: []const u8) bool {
     if (needle.len == 0) return true;
-    const a = std.heap.smp_allocator;
     const folded_haystack = casefold(a, haystack) catch return false;
     defer a.free(folded_haystack);
     const folded_needle = casefold(a, needle) catch return false;
