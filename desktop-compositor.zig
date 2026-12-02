@@ -7493,6 +7493,83 @@ const TestClient = struct {
         defer pool.destroy();
         return pool.create_buffer(0, @intCast(width), @intCast(height), @intCast(width * 4), 0);
     }
+
+    /// Dispatches events for up to three seconds until `value` is set: true, or nonzero.
+    fn waitFor(self: *TestClient, value: anytype) !void {
+        const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
+        while (!isSet(value.*) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) _ = try self.conn.dispatchTimeout(20);
+        try std.testing.expect(isSet(value.*));
+    }
+
+    /// Dispatches events for up to three seconds until the compositor shows `color` at (x, y).
+    fn waitPixel(self: *TestClient, env: *TestEnv, x: u32, y: u32, color: u32) !void {
+        const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
+        while (env.handle.pixel(x, y).value != color and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) _ = try self.conn.dispatchTimeout(20);
+        try std.testing.expectEqual(color, env.handle.pixel(x, y).value);
+    }
+
+    fn isSet(value: anytype) bool {
+        return if (@TypeOf(value) == bool) value else value != 0;
+    }
+};
+
+/// An xdg toplevel that acknowledges its configures and records what they offer.
+const TestWindow = struct {
+    const wl = TestClient.wl;
+
+    surface: wl.wl_surface = undefined,
+    xdg: wl.xdg_surface = undefined,
+    toplevel: wl.xdg_toplevel = undefined,
+    buffer: ?wl.wl_buffer = null,
+    configures: u32 = 0,
+    activated: bool = false,
+    size: [2]i32 = .{ 0, 0 },
+
+    /// Creates the window and waits for its first configure.
+    fn open(self: *TestWindow, client: *TestClient, options: struct { title: ?[:0]const u8 = null, fullscreen: bool = false }) !void {
+        self.* = .{};
+        self.surface = client.compositor.?.create_surface();
+        self.xdg = client.wm_base.?.get_xdg_surface(self.surface);
+        self.xdg.listen(TestWindow, self, xdgEvent);
+        self.toplevel = self.xdg.get_toplevel();
+        self.toplevel.listen(TestWindow, self, toplevelEvent);
+        if (options.title) |title| self.toplevel.set_title(title);
+        if (options.fullscreen) self.toplevel.set_fullscreen(null);
+        self.surface.commit();
+        try client.conn.roundtrip();
+    }
+
+    /// Maps it with a buffer of the offered size, filled with `color` when given.
+    fn map(self: *TestWindow, client: *TestClient, color: ?u32) !void {
+        self.buffer = try client.shmBuffer(@intCast(@max(1, self.size[0])), @intCast(@max(1, self.size[1])), color);
+        self.surface.attach(self.buffer, 0, 0);
+        self.surface.commit();
+        try client.conn.roundtrip();
+    }
+
+    fn close(self: *TestWindow) void {
+        if (self.buffer) |buffer| buffer.destroy();
+        self.toplevel.destroy();
+        self.xdg.destroy();
+        self.surface.destroy();
+    }
+
+    fn xdgEvent(self: *TestWindow, surface: wl.xdg_surface, event: wl.xdg_surface.Event) void {
+        self.configures += 1;
+        surface.ack_configure(event.configure.serial);
+    }
+
+    fn toplevelEvent(self: *TestWindow, _: wl.xdg_toplevel, event: wl.xdg_toplevel.Event) void {
+        switch (event) {
+            .configure => |args| {
+                if (args.width > 0) self.size = .{ args.width, args.height };
+                for (std.mem.bytesAsSlice(u32, args.states)) |state| if (state == 4) {
+                    self.activated = true;
+                };
+            },
+            else => {},
+        }
+    }
 };
 
 test "native compositor maps an xdg toplevel from shared memory and composites it" {
@@ -7507,29 +7584,10 @@ test "native compositor maps an xdg toplevel from shared memory and composites i
     try std.testing.expect(client.compositor != null and client.shm != null and client.wm_base != null and client.seat != null and client.output != null);
 
     const Window = struct {
-        configured: u32 = 0,
-        serial: u32 = 0,
-        activated: bool = false,
         released: bool = false,
         frame_done: bool = false,
         keymap_size: u32 = 0,
         entered: bool = false,
-        fn xdgSurface(self: *@This(), surface: wl.xdg_surface, event: wl.xdg_surface.Event) void {
-            self.configured += 1;
-            self.serial = event.configure.serial;
-            surface.ack_configure(event.configure.serial);
-        }
-        fn toplevel(self: *@This(), _: wl.xdg_toplevel, event: wl.xdg_toplevel.Event) void {
-            switch (event) {
-                .configure => |args| {
-                    const states = std.mem.bytesAsSlice(u32, args.states);
-                    for (states) |state| if (state == 4) {
-                        self.activated = true;
-                    };
-                },
-                else => {},
-            }
-        }
         fn buffer(self: *@This(), _: wl.wl_buffer, _: wl.wl_buffer.Event) void {
             self.released = true;
         }
@@ -7550,42 +7608,28 @@ test "native compositor maps an xdg toplevel from shared memory and composites i
     var window: Window = .{};
     const keyboard = client.seat.?.get_keyboard();
     keyboard.listen(Window, &window, Window.keyboard);
-    const surface = client.compositor.?.create_surface();
-    const xdg_surface = client.wm_base.?.get_xdg_surface(surface);
-    xdg_surface.listen(Window, &window, Window.xdgSurface);
-    const toplevel = xdg_surface.get_toplevel();
-    toplevel.listen(Window, &window, Window.toplevel);
-    toplevel.set_title("native test");
-    surface.commit();
-    try client.conn.roundtrip();
-    try std.testing.expectEqual(@as(u32, 1), window.configured);
+    var toplevel: TestWindow = undefined;
+    try toplevel.open(&client, .{ .title = "native test" });
+    try std.testing.expectEqual(@as(u32, 1), toplevel.configures);
     try std.testing.expect(window.keymap_size > 1000);
 
     // A 100x50 opaque red buffer.
     const buffer = try client.shmBuffer(100, 50, 0xffff0000);
+    toplevel.buffer = buffer;
     buffer.listen(Window, &window, Window.buffer);
-    surface.attach(buffer, 0, 0);
-    surface.damage_buffer(0, 0, 100, 50);
-    const callback = surface.frame();
+    toplevel.surface.attach(buffer, 0, 0);
+    toplevel.surface.damage_buffer(0, 0, 100, 50);
+    const callback = toplevel.surface.frame();
     callback.listen(Window, &window, Window.frame);
-    surface.commit();
-    var deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
-    while (!window.frame_done and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) _ = try client.conn.dispatchTimeout(100);
-    try std.testing.expect(window.frame_done);
+    toplevel.surface.commit();
+    try client.waitFor(&window.frame_done);
     try std.testing.expect(window.released);
-    try std.testing.expect(window.activated);
+    try std.testing.expect(toplevel.activated);
     try std.testing.expect(window.entered);
     // Windows open maximized; this one draws less than it was offered, from the corner.
-    deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
-    while (env.handle.pixel(50, 25).value != 0xffff0000 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
-        std.testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
-    }
-    try std.testing.expectEqual(@as(u32, 0xffff0000), env.handle.pixel(50, 25).value);
+    try client.waitPixel(&env, 50, 25, 0xffff0000);
     try std.testing.expectEqual(@as(u32, 0xff303030), env.handle.pixel(640, 360).value);
-    buffer.destroy();
-    toplevel.destroy();
-    xdg_surface.destroy();
-    surface.destroy();
+    toplevel.close();
     try client.conn.roundtrip();
 }
 
@@ -7645,7 +7689,6 @@ test "bound keysyms match the names xkbcommon gives them" {
 }
 
 test "native compositor relays text input to an input method and its keyboard grab" {
-    const client_wire = @import("wayland-wire");
     const wl = @import("wayland-client");
     const a = std.testing.allocator;
     var env: TestEnv = .{};
@@ -7668,9 +7711,6 @@ test "native compositor relays text input to an input method and its keyboard gr
         committed_len: usize = 0,
         done: u32 = 0,
         keys: u32 = 0,
-        fn xdgSurface(_: *@This(), surface: wl.xdg_surface, event: wl.xdg_surface.Event) void {
-            surface.ack_configure(event.configure.serial);
-        }
         fn text(self: *@This(), _: wl.zwp_text_input_v3, event: wl.zwp_text_input_v3.Event) void {
             switch (event) {
                 .enter => self.entered = true,
@@ -7714,14 +7754,6 @@ test "native compositor relays text input to an input method and its keyboard gr
     };
     var app_state: App = .{};
     var method_state: Method = .{};
-    const pump = struct {
-        fn until(connections: []const *client_wire.Connection, flag: *const bool) !void {
-            const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
-            while (!flag.* and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
-                for (connections) |connection| _ = try connection.dispatchTimeout(20);
-            }
-        }
-    };
 
     const keyboard = app.seat.?.get_keyboard();
     keyboard.listen(App, &app_state, App.keyboard);
@@ -7732,35 +7764,22 @@ test "native compositor relays text input to an input method and its keyboard gr
     try ime.conn.roundtrip();
 
     // Map a window so it gets keyboard focus, then enable text input on it.
-    const surface = app.compositor.?.create_surface();
-    const xdg_surface = app.wm_base.?.get_xdg_surface(surface);
-    xdg_surface.listen(App, &app_state, App.xdgSurface);
-    const toplevel = xdg_surface.get_toplevel();
-    surface.commit();
-    try app.conn.roundtrip();
-    const buffer = try app.shmBuffer(1, 1, null);
-    surface.attach(buffer, 0, 0);
-    surface.commit();
-    try pump.until(&.{app.conn}, &app_state.entered);
-    try std.testing.expect(app_state.entered);
+    var window: TestWindow = undefined;
+    try window.open(&app, .{});
+    try window.map(&app, null);
+    try app.waitFor(&app_state.entered);
     text.enable();
     text.set_content_type(0, 8); // ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_EMAIL
     text.commit();
     try app.conn.roundtrip();
-    try pump.until(&.{ime.conn}, &method_state.active);
-    try std.testing.expect(method_state.active);
+    try ime.waitFor(&method_state.active);
     try std.testing.expectEqual(@as(u32, 8), method_state.purpose);
 
     // A commit answering the latest done reaches the application.
     method.commit_string("日本");
     method.commit(method_state.dones);
     try ime.conn.roundtrip();
-    var done = false;
-    const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
-    while (!done and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
-        _ = try app.conn.dispatchTimeout(20);
-        done = app_state.committed_len > 0;
-    }
+    try app.waitFor(&app_state.committed_len);
     try std.testing.expectEqualStrings("日本", app_state.committed[0..app_state.committed_len]);
 
     // With a keyboard grab, keys from another client's virtual keyboard go to the input method.
@@ -7773,13 +7792,9 @@ test "native compositor relays text input to an input method and its keyboard gr
     virtual.keymap(1, keymap.fd, keymap.size);
     virtual.key(0, 30, 1);
     virtual.key(0, 30, 0);
+    // The app's roundtrip ordered both keys before it, so one more on the method reads them.
     try app.conn.roundtrip();
-    var grabbed = false;
-    const grab_deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
-    while (!grabbed and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < grab_deadline) {
-        _ = try ime.conn.dispatchTimeout(20);
-        grabbed = method_state.grabbed_keys == 2;
-    }
+    try ime.conn.roundtrip();
     try std.testing.expectEqual(@as(u32, 2), method_state.grabbed_keys);
     try app.conn.roundtrip();
     try std.testing.expectEqual(@as(u32, 0), app_state.keys);
@@ -7788,10 +7803,7 @@ test "native compositor relays text input to an input method and its keyboard gr
     grab.release();
     method.destroy();
     text.destroy();
-    buffer.destroy();
-    toplevel.destroy();
-    xdg_surface.destroy();
-    surface.destroy();
+    window.close();
     keyboard.release();
     try app.conn.roundtrip();
     try ime.conn.roundtrip();
@@ -7846,7 +7858,6 @@ test "viewport crops and buffer transforms map to texture coordinates" {
 }
 
 test "native compositor carries a drag from press to drop with negotiated actions" {
-    const client_wire = @import("wayland-wire");
     const wl = @import("wayland-client");
     const a = std.testing.allocator;
     var env: TestEnv = .{};
@@ -7872,9 +7883,6 @@ test "native compositor carries a drag from press to drop with negotiated action
         drop_performed: bool = false,
         finished: bool = false,
         cancelled: bool = false,
-        fn xdgSurface(_: *@This(), surface: wl.xdg_surface, event: wl.xdg_surface.Event) void {
-            surface.ack_configure(event.configure.serial);
-        }
         fn pointer(self: *@This(), _: wl.wl_pointer, event: wl.wl_pointer.Event) void {
             switch (event) {
                 .enter => self.pointer_entered = true,
@@ -7923,37 +7931,24 @@ test "native compositor carries a drag from press to drop with negotiated action
     pointer.listen(Dnd, &dnd, Dnd.pointer);
     const device = client.data.?.get_data_device(client.seat.?);
     device.listen(Dnd, &dnd, Dnd.device);
-    const surface = client.compositor.?.create_surface();
-    const xdg_surface = client.wm_base.?.get_xdg_surface(surface);
-    xdg_surface.listen(Dnd, &dnd, Dnd.xdgSurface);
-    const toplevel = xdg_surface.get_toplevel();
-    surface.commit();
-    try client.conn.roundtrip();
-    const buffer = try client.shmBuffer(400, 300, null);
-    surface.attach(buffer, 0, 0);
+    var window: TestWindow = undefined;
+    try window.open(&client, .{});
+    const surface = window.surface;
+    window.buffer = try client.shmBuffer(400, 300, null);
+    surface.attach(window.buffer, 0, 0);
     // "Everything", as GL clients damage it, must not overflow the compositor.
     surface.damage(0, 0, std.math.maxInt(i32), std.math.maxInt(i32));
     surface.commit();
     try client.conn.roundtrip();
 
-    const wait = struct {
-        fn until(conn: *client_wire.Connection, flag: *const bool) !void {
-            const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
-            while (!flag.* and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) _ = try conn.dispatchTimeout(50);
-            try std.testing.expect(flag.*);
-        }
-    };
     // Press inside the window, then start dragging text from it.
     const virtual = client.pointers.?.create_virtual_pointer(client.seat.?);
     virtual.motion_absolute(0, 100, 100, 1280, 720);
     virtual.frame();
-    try wait.until(client.conn, &dnd.pointer_entered);
+    try client.waitFor(&dnd.pointer_entered);
     virtual.button(0, 0x110, 1);
     virtual.frame();
-    try client.conn.roundtrip();
-    const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
-    while (dnd.press_serial == 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) _ = try client.conn.dispatchTimeout(50);
-    try std.testing.expect(dnd.press_serial != 0);
+    try client.waitFor(&dnd.press_serial);
     const source = client.data.?.create_data_source();
     source.listen(Dnd, &dnd, Dnd.source);
     source.offer("text/plain");
@@ -7977,18 +7972,15 @@ test "native compositor carries a drag from press to drop with negotiated action
     virtual.motion_absolute(0, 150, 120, 1280, 720);
     virtual.button(0, 0x110, 0);
     virtual.frame();
-    try wait.until(client.conn, &dnd.dropped);
-    try wait.until(client.conn, &dnd.drop_performed);
+    try client.waitFor(&dnd.dropped);
+    try client.waitFor(&dnd.drop_performed);
     dnd.offer.?.finish();
-    try wait.until(client.conn, &dnd.finished);
+    try client.waitFor(&dnd.finished);
     try std.testing.expect(!dnd.cancelled);
 
     dnd.offer.?.destroy();
     source.destroy();
-    buffer.destroy();
-    toplevel.destroy();
-    xdg_surface.destroy();
-    surface.destroy();
+    window.close();
     try client.conn.roundtrip();
 }
 
@@ -8057,20 +8049,8 @@ test "native compositor moves a window dragged by its title bar" {
     try client.connect(a, &env.environment);
     defer client.deinit();
 
-    const Window = struct {
+    const Pointer = struct {
         press_serial: u32 = 0,
-        size: [2]i32 = .{ 0, 0 },
-        fn xdgSurface(_: *@This(), surface: wl.xdg_surface, event: wl.xdg_surface.Event) void {
-            surface.ack_configure(event.configure.serial);
-        }
-        fn toplevel(self: *@This(), _: wl.xdg_toplevel, event: wl.xdg_toplevel.Event) void {
-            switch (event) {
-                .configure => |args| if (args.width > 0) {
-                    self.size = .{ args.width, args.height };
-                },
-                else => {},
-            }
-        }
         fn pointer(self: *@This(), _: wl.wl_pointer, event: wl.wl_pointer.Event) void {
             switch (event) {
                 .button => |args| if (args.state == 1) {
@@ -8080,54 +8060,33 @@ test "native compositor moves a window dragged by its title bar" {
             }
         }
     };
-    var window: Window = .{};
+    var presses: Pointer = .{};
     const pointer = client.seat.?.get_pointer();
-    pointer.listen(Window, &window, Window.pointer);
-    const surface = client.compositor.?.create_surface();
-    const xdg_surface = client.wm_base.?.get_xdg_surface(surface);
-    xdg_surface.listen(Window, &window, Window.xdgSurface);
-    const toplevel = xdg_surface.get_toplevel();
-    toplevel.listen(Window, &window, Window.toplevel);
-    surface.commit();
-    try client.conn.roundtrip();
+    pointer.listen(Pointer, &presses, Pointer.pointer);
     // A red window of the size it was given (the output's usable area).
-    const buffer = try client.shmBuffer(@intCast(window.size[0]), @intCast(window.size[1]), 0xffff0000);
-    surface.attach(buffer, 0, 0);
-    surface.commit();
-    try client.conn.roundtrip();
-    var deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
-    while (env.handle.pixel(50, 50).value != 0xffff0000 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
-        _ = try client.conn.dispatchTimeout(20);
-    }
-    try std.testing.expectEqual(@as(u32, 0xffff0000), env.handle.pixel(50, 50).value);
+    var window: TestWindow = undefined;
+    try window.open(&client, .{});
+    try window.map(&client, 0xffff0000);
+    try client.waitPixel(&env, 50, 50, 0xffff0000);
 
     const virtual = client.pointers.?.create_virtual_pointer(client.seat.?);
     virtual.motion_absolute(0, 100, 100, 1280, 720);
     virtual.button(0, 0x110, 1);
     virtual.frame();
-    deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
-    while (window.press_serial == 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) _ = try client.conn.dispatchTimeout(50);
-    try std.testing.expect(window.press_serial != 0);
-    toplevel.move(client.seat.?, window.press_serial);
+    try client.waitFor(&presses.press_serial);
+    window.toplevel.move(client.seat.?, presses.press_serial);
     try client.conn.roundtrip();
     virtual.motion(0, 200, 150);
     virtual.frame();
     try client.conn.roundtrip();
     // The window keeps its size and follows the pointer; its old corner shows the background.
-    deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
-    while ((env.handle.pixel(50, 50).value != 0xff303030 or env.handle.pixel(250, 200).value != 0xffff0000) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
-        _ = try client.conn.dispatchTimeout(20);
-    }
-    try std.testing.expectEqual(@as(u32, 0xff303030), env.handle.pixel(50, 50).value);
-    try std.testing.expectEqual(@as(u32, 0xffff0000), env.handle.pixel(250, 200).value);
+    try client.waitPixel(&env, 50, 50, 0xff303030);
+    try client.waitPixel(&env, 250, 200, 0xffff0000);
     virtual.button(0, 0x110, 0);
     virtual.frame();
     try client.conn.roundtrip();
 
-    buffer.destroy();
-    toplevel.destroy();
-    xdg_surface.destroy();
-    surface.destroy();
+    window.close();
     try client.conn.roundtrip();
 }
 
@@ -8143,21 +8102,9 @@ test "native compositor hides the panel over a fullscreen window" {
 
     const State = struct {
         panel_serial: u32 = 0,
-        size: [2]i32 = .{ 0, 0 },
         fn layer(self: *@This(), _: wl.zwlr_layer_surface_v1, event: wl.zwlr_layer_surface_v1.Event) void {
             switch (event) {
                 .configure => |args| self.panel_serial = args.serial,
-                else => {},
-            }
-        }
-        fn xdgSurface(_: *@This(), surface: wl.xdg_surface, event: wl.xdg_surface.Event) void {
-            surface.ack_configure(event.configure.serial);
-        }
-        fn toplevel(self: *@This(), _: wl.xdg_toplevel, event: wl.xdg_toplevel.Event) void {
-            switch (event) {
-                .configure => |args| if (args.width > 0) {
-                    self.size = .{ args.width, args.height };
-                },
                 else => {},
             }
         }
@@ -8177,34 +8124,18 @@ test "native compositor hides the panel over a fullscreen window" {
     panel_surface.attach(panel_buffer, 0, 0);
     panel_surface.commit();
     // A red window that goes fullscreen.
-    const surface = client.compositor.?.create_surface();
-    const xdg_surface = client.wm_base.?.get_xdg_surface(surface);
-    xdg_surface.listen(State, &state, State.xdgSurface);
-    const toplevel = xdg_surface.get_toplevel();
-    toplevel.listen(State, &state, State.toplevel);
-    toplevel.set_fullscreen(null);
-    surface.commit();
-    try client.conn.roundtrip();
-    try std.testing.expectEqual([2]i32{ 1280, 720 }, state.size);
-    const buffer = try client.shmBuffer(1280, 720, 0xffff0000);
-    surface.attach(buffer, 0, 0);
-    surface.commit();
-    try client.conn.roundtrip();
-    var deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
-    while (env.handle.pixel(10, 10).value != 0xffff0000 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) _ = try client.conn.dispatchTimeout(20);
-    try std.testing.expectEqual(@as(u32, 0xffff0000), env.handle.pixel(10, 10).value);
+    var window: TestWindow = undefined;
+    try window.open(&client, .{ .fullscreen = true });
+    try std.testing.expectEqual([2]i32{ 1280, 720 }, window.size);
+    try window.map(&client, 0xffff0000);
+    try client.waitPixel(&env, 10, 10, 0xffff0000);
     // Leaving fullscreen brings the panel back over the maximized window.
-    toplevel.unset_fullscreen();
+    window.toplevel.unset_fullscreen();
     try client.conn.roundtrip();
-    deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
-    while (env.handle.pixel(10, 10).value != 0xff0000ff and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) _ = try client.conn.dispatchTimeout(20);
-    try std.testing.expectEqual(@as(u32, 0xff0000ff), env.handle.pixel(10, 10).value);
+    try client.waitPixel(&env, 10, 10, 0xff0000ff);
 
-    buffer.destroy();
+    window.close();
     panel_buffer.destroy();
-    toplevel.destroy();
-    xdg_surface.destroy();
-    surface.destroy();
     panel.destroy();
     panel_surface.destroy();
     try client.conn.roundtrip();
@@ -8228,18 +8159,6 @@ test "native compositor passes scroll sources, stops and wheel steps to clients"
         axis_values: u32 = 0,
         value120: i32 = 0,
         frames: u32 = 0,
-        size: [2]i32 = .{ 0, 0 },
-        fn xdgSurface(_: *@This(), surface: wl.xdg_surface, event: wl.xdg_surface.Event) void {
-            surface.ack_configure(event.configure.serial);
-        }
-        fn toplevel(self: *@This(), _: wl.xdg_toplevel, event: wl.xdg_toplevel.Event) void {
-            switch (event) {
-                .configure => |args| if (args.width > 0) {
-                    self.size = .{ args.width, args.height };
-                },
-                else => {},
-            }
-        }
         fn pointer(self: *@This(), _: wl.wl_pointer, event: wl.wl_pointer.Event) void {
             switch (event) {
                 .enter => self.entered = true,
@@ -8258,23 +8177,13 @@ test "native compositor passes scroll sources, stops and wheel steps to clients"
     var events: Events = .{};
     const pointer = client.seat.?.get_pointer();
     pointer.listen(Events, &events, Events.pointer);
-    const surface = client.compositor.?.create_surface();
-    const xdg_surface = client.wm_base.?.get_xdg_surface(surface);
-    xdg_surface.listen(Events, &events, Events.xdgSurface);
-    const toplevel = xdg_surface.get_toplevel();
-    toplevel.listen(Events, &events, Events.toplevel);
-    surface.commit();
-    try client.conn.roundtrip();
-    const buffer = try client.shmBuffer(@intCast(events.size[0]), @intCast(events.size[1]), null);
-    surface.attach(buffer, 0, 0);
-    surface.commit();
-    try client.conn.roundtrip();
+    var window: TestWindow = undefined;
+    try window.open(&client, .{});
+    try window.map(&client, null);
     const virtual = client.pointers.?.create_virtual_pointer(client.seat.?);
     virtual.motion_absolute(0, 200, 200, 1280, 720);
     virtual.frame();
-    const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
-    while (!events.entered and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) _ = try client.conn.dispatchTimeout(20);
-    try std.testing.expect(events.entered);
+    try client.waitFor(&events.entered);
     // Two fingers on a touchpad, both axes in one frame, then lifted.
     virtual.axis_source(1);
     virtual.axis(0, 0, 10);
@@ -8294,10 +8203,7 @@ test "native compositor passes scroll sources, stops and wheel steps to clients"
     try std.testing.expectEqual(@as(u32, 3), events.axis_values);
     try std.testing.expectEqual(@as(i32, 120), events.value120);
     try std.testing.expect(!events.finger);
-    buffer.destroy();
-    toplevel.destroy();
-    xdg_surface.destroy();
-    surface.destroy();
+    window.close();
     try client.conn.roundtrip();
 }
 
@@ -8316,21 +8222,9 @@ test "native compositor shuts down cleanly with connected clients and stale capt
         last_handle: ?wl.ext_foreign_toplevel_handle_v1 = null,
         session_stopped: bool = false,
         frame_failed: bool = false,
-        size: [2]i32 = .{ 0, 0 },
         fn listEvent(self: *@This(), _: wl.ext_foreign_toplevel_list_v1, event: wl.ext_foreign_toplevel_list_v1.Event) void {
             switch (event) {
                 .toplevel => |args| self.last_handle = args.toplevel,
-                else => {},
-            }
-        }
-        fn xdgSurface(_: *@This(), surface: wl.xdg_surface, event: wl.xdg_surface.Event) void {
-            surface.ack_configure(event.configure.serial);
-        }
-        fn toplevel(self: *@This(), _: wl.xdg_toplevel, event: wl.xdg_toplevel.Event) void {
-            switch (event) {
-                .configure => |args| if (args.width > 0) {
-                    self.size = .{ args.width, args.height };
-                },
                 else => {},
             }
         }
@@ -8346,24 +8240,13 @@ test "native compositor shuts down cleanly with connected clients and stale capt
     try client.conn.roundtrip();
 
     // Map first window, create a CaptureSource, then destroy the window before create_session.
-    const s1 = client.compositor.?.create_surface();
-    const x1 = client.wm_base.?.get_xdg_surface(s1);
-    x1.listen(State, &state, State.xdgSurface);
-    const t1 = x1.get_toplevel();
-    t1.listen(State, &state, State.toplevel);
-    s1.commit();
-    try client.conn.roundtrip();
-    const w: usize = @intCast(@max(1, state.size[0]));
-    const h: usize = @intCast(@max(1, state.size[1]));
-    const buf1 = try client.shmBuffer(w, h, null);
-    s1.attach(buf1, 0, 0);
-    s1.commit();
-    try client.conn.roundtrip();
+    var first: TestWindow = undefined;
+    try first.open(&client, .{});
+    try first.map(&client, null);
     try std.testing.expect(state.last_handle != null);
     const stale_source = client.sources.?.create_source(state.last_handle.?);
-    t1.destroy();
-    x1.destroy();
-    s1.destroy();
+    first.buffer = null; // Left live for the compositor's shutdown.
+    first.close();
     try client.conn.roundtrip();
     const stopped_session = client.copy.?.create_session(stale_source, 0);
     stopped_session.listen(State, &state, State.sessionEvent);
@@ -8374,29 +8257,21 @@ test "native compositor shuts down cleanly with connected clients and stale capt
 
     // Map second window, create a session & frame, destroy session & buffer before capture().
     state.last_handle = null;
-    const s2 = client.compositor.?.create_surface();
-    const x2 = client.wm_base.?.get_xdg_surface(s2);
-    x2.listen(State, &state, State.xdgSurface);
-    const t2 = x2.get_toplevel();
-    t2.listen(State, &state, State.toplevel);
-    s2.commit();
-    try client.conn.roundtrip();
-    const buf2 = try client.shmBuffer(w, h, null);
-    s2.attach(buf2, 0, 0);
-    s2.commit();
-    try client.conn.roundtrip();
+    var second: TestWindow = undefined;
+    try second.open(&client, .{});
+    try second.map(&client, null);
     const src2 = client.sources.?.create_source(state.last_handle.?);
     const sess2 = client.copy.?.create_session(src2, 0);
     const frame2 = sess2.create_frame();
     frame2.listen(State, &state, State.frameEvent);
-    const cap_buf = try client.shmBuffer(w, h, null);
+    const cap_buf = try client.shmBuffer(@intCast(@max(1, second.size[0])), @intCast(@max(1, second.size[1])), null);
     frame2.attach_buffer(cap_buf);
     cap_buf.destroy();
     sess2.destroy();
     frame2.capture();
     try client.conn.roundtrip();
     try std.testing.expect(state.frame_failed);
-    // Intentionally leave s2/x2/t2/buf1/buf2/src2/frame2 live when env.stop() runs.
+    // Intentionally leave the second window, both window buffers, src2 and frame2 live when env.stop() runs.
 }
 
 test "native compositor keeps physical wl_output mode size when rotated" {
@@ -8470,14 +8345,7 @@ test "native compositor frees presentation feedback and handles out-of-order sur
     defer client.deinit();
 
     const State = struct {
-        configured: bool = false,
         presented: usize = 0,
-        fn xdgEvent(self: *@This(), surface: wl.xdg_surface, event: wl.xdg_surface.Event) void {
-            if (event == .configure) {
-                surface.ack_configure(event.configure.serial);
-                self.configured = true;
-            }
-        }
         fn feedbackEvent(self: *@This(), _: wl.wp_presentation_feedback, event: wl.wp_presentation_feedback.Event) void {
             if (event == .presented) self.presented += 1;
         }
@@ -8495,31 +8363,19 @@ test "native compositor frees presentation feedback and handles out-of-order sur
     try client.conn.roundtrip();
 
     // Map a toplevel and submit presentation feedback across multiple commits.
-    const buf = try client.shmBuffer(32, 32, null);
-    const surface = client.compositor.?.create_surface();
-    const xdg = client.wm_base.?.get_xdg_surface(surface);
-    xdg.listen(State, &state, State.xdgEvent);
-    const toplevel = xdg.get_toplevel();
-    surface.commit();
-    try client.conn.roundtrip();
-    try std.testing.expect(state.configured);
+    var window: TestWindow = undefined;
+    try window.open(&client, .{});
+    try std.testing.expect(window.configures > 0);
+    window.buffer = try client.shmBuffer(32, 32, null);
     for (0..3) |_| {
-        const fb = client.presentation.?.feedback(surface);
+        const fb = client.presentation.?.feedback(window.surface);
         fb.listen(State, &state, State.feedbackEvent);
-        surface.attach(buf, 0, 0);
-        surface.damage_buffer(0, 0, 32, 32);
-        surface.commit();
+        window.surface.attach(window.buffer, 0, 0);
+        window.surface.damage_buffer(0, 0, 32, 32);
+        window.surface.commit();
         try client.conn.roundtrip();
     }
-    const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 500_000;
-    while (state.presented == 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
-        std.testing.io.sleep(.fromMilliseconds(5), .awake) catch {};
-        try client.conn.roundtrip();
-    }
-    try std.testing.expect(state.presented >= 1);
-    toplevel.destroy();
-    xdg.destroy();
-    surface.destroy();
-    buf.destroy();
+    try client.waitFor(&state.presented);
+    window.close();
     try client.conn.roundtrip();
 }
