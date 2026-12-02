@@ -2,6 +2,7 @@
 //! helpers, starting programs with exec failures reported to the caller, and
 //! watching children on the main loop through a pidfd, as GSubprocess did.
 const std = @import("std");
+const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const mainloop = @import("desktop-loop.zig");
@@ -262,7 +263,7 @@ pub fn spawnSelfReady(a: std.mem.Allocator, io: std.Io, environ: *Environment, a
     var number: [16]u8 = undefined;
     @memcpy(argv[0..args.len], args);
     argv[args.len] = std.fmt.bufPrint(&number, "{d}", .{fds[1]}) catch unreachable;
-    const report: std.Io.File = .{ .handle = fds[1], .flags = .{ .nonblocking = false } };
+    const report = fdio.blockingFile(fds[1]);
     var child = std.process.spawn(io, .{
         .exe = .{ .explicit = .{ .dir = .cwd(), .path = "/proc/self/exe" } },
         .argv = argv,
@@ -276,7 +277,7 @@ pub fn spawnSelfReady(a: std.mem.Allocator, io: std.Io, environ: *Environment, a
         return error.SpawnFailed;
     };
     _ = linux.close(fds[1]);
-    const ready: std.Io.File = .{ .handle = fds[0], .flags = .{ .nonblocking = false } };
+    const ready = fdio.blockingFile(fds[0]);
     var byte: [1]u8 = .{0};
     var buffers = [_][]u8{&byte};
     const got = ready.readStreaming(io, &buffers) catch 0;
@@ -412,7 +413,7 @@ pub const Process = struct {
             _ = failed_child.wait(io) catch {};
             return err;
         };
-        const stderr_file: ?std.Io.File = if (stderr_pipe[0] >= 0) .{ .handle = stderr_pipe[0], .flags = .{ .nonblocking = false } } else null;
+        const stderr_file: ?std.Io.File = if (stderr_pipe[0] >= 0) fdio.blockingFile(stderr_pipe[0]) else null;
         stderr_pipe[0] = -1;
         return .{
             .id = pid,

@@ -1,9 +1,9 @@
 //! Independent PipeWire consumer: require complete red and blue video frames.
 const std = @import("std");
-const linux = std.os.linux;
 const p = @import("pipewire");
 const Pod = @import("desktop").audio_pod;
 const Consumer = struct {
+    io: std.Io,
     stream: ?*p.pw_stream = null,
     width: u32,
     height: u32,
@@ -30,11 +30,11 @@ const Consumer = struct {
         const blue = pixel & 255;
         if (red > 240 and blue < 10) {
             self.red += 1;
-            if (self.red == 1) _ = linux.write(1, "red\n", 4);
+            if (self.red == 1) std.Io.File.stdout().writeStreamingAll(self.io, "red\n") catch {};
         }
         if (blue > 240 and red < 10) {
             self.blue += 1;
-            if (self.blue == 1) _ = linux.write(1, "blue\n", 5);
+            if (self.blue == 1) std.Io.File.stdout().writeStreamingAll(self.io, "blue\n") catch {};
         }
     }
     fn state(data: ?*anyopaque, _: p.pw_stream_state, value: p.pw_stream_state, _: [*c]const u8) callconv(.c) void {
@@ -49,7 +49,7 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(arena.allocator());
     if (args.len != 4) return error.ExpectedNodeAndDimensions;
     const node = try std.fmt.parseInt(u32, args[1], 10);
-    var consumer = Consumer{ .width = try std.fmt.parseInt(u32, args[2], 10), .height = try std.fmt.parseInt(u32, args[3], 10) };
+    var consumer = Consumer{ .io = init.io, .width = try std.fmt.parseInt(u32, args[2], 10), .height = try std.fmt.parseInt(u32, args[3], 10) };
     p.pw_init(null, null);
     const main_loop = p.pw_main_loop_new(null) orelse return error.NoLoop;
     defer p.pw_main_loop_destroy(main_loop);

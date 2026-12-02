@@ -3,6 +3,7 @@
 //! and a directory that does not exist yet is polled for and reported once it
 //! appears.
 const std = @import("std");
+const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop.zig");
 const linux = std.os.linux;
@@ -92,7 +93,7 @@ pub const Watcher = struct {
     }
 
     fn readLoop(self: *Watcher) void {
-        const file: std.Io.File = .{ .handle = self.fd, .flags = .{ .nonblocking = false } };
+        const file = fdio.blockingFile(self.fd);
         while (true) {
             var bufs = [_][]u8{&self.read_buf};
             const op = self.io.operate(.{ .file_read_streaming = .{ .file = file, .data = &bufs } }) catch |err| switch (err) {

@@ -1,5 +1,6 @@
 //! Bounded asynchronous text clipboard for the desktop's data-control protocol.
 const std = @import("std");
+const fdio = @import("desktop-fd");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
 const wl = @import("wayland-client");
@@ -158,17 +159,7 @@ const Source = struct {
     fn write(self: *Source, fd: c_int) void {
         defer _ = linux.close(fd);
         // Text is bounded to PIPE_BUF, so the empty transfer pipe cannot block.
-        var offset: usize = 0;
-        while (offset < self.text.len) {
-            const n = linux.write(fd, self.text.ptr + offset, self.text.len - offset);
-            const syscall_error = linux.errno(n);
-            if (syscall_error != .SUCCESS) {
-                if (syscall_error == .INTR) continue;
-                return;
-            }
-            if (n == 0) return;
-            offset += @intCast(n);
-        }
+        fdio.blockingFile(fd).writeStreamingAll(self.device.seat.client.io, self.text) catch {};
     }
     fn destroy(self: *Source) void {
         self.proxy.destroy();
@@ -190,7 +181,7 @@ const Request = struct {
 
     fn readWork(self: *Request) void {
         const io = self.device.seat.client.io;
-        const file: std.Io.File = .{ .handle = self.fd, .flags = .{ .nonblocking = false } };
+        const file = fdio.blockingFile(self.fd);
         while (true) {
             var bufs = [_][]u8{self.bytes[self.len..]};
             const op = io.operate(.{ .file_read_streaming = .{ .file = file, .data = &bufs } }) catch |err| switch (err) {

@@ -4,6 +4,7 @@ const form = @import("desktop-form.zig");
 const fonts = @import("desktop-text.zig");
 const raster = @import("desktop-raster.zig");
 const std = @import("std");
+const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop.zig");
@@ -424,7 +425,7 @@ pub const Operation = struct {
             const filename = created.path;
             defer allocator.free(filename);
             const io = self.io;
-            var file: std.Io.File = .{ .handle = created.fd, .flags = .{ .nonblocking = false } };
+            const file = fdio.blockingFile(created.fd);
             defer file.close(io);
             file.writeStreamingAll(io, encoded) catch {
                 std.Io.Dir.cwd().deleteFile(io, filename) catch {};

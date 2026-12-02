@@ -2,6 +2,7 @@
 //! desktop previously took from GLib: XDG base directories, xdg-user-dirs,
 //! lexical path canonicalization and RFC 8089 file URIs.
 const std = @import("std");
+const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const linux = std.os.linux;
@@ -430,7 +431,7 @@ test "files, links, directories and temporary files" {
     const temporary = try createTemporary(a, io, prefix);
     defer a.free(temporary.path);
     {
-        var file: std.Io.File = .{ .handle = temporary.fd, .flags = .{ .nonblocking = false } };
+        const file = fdio.blockingFile(temporary.fd);
         defer file.close(io);
         try file.writeStreamingAll(io, "hello");
     }

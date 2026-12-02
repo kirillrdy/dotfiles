@@ -1,6 +1,7 @@
 //! Native Wayland layer-shell greeter client styled after GDM.
 //! Runs unprivileged inside an embedded compositor; sends auth/power requests to desktop-dm.
 const std = @import("std");
+const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const user_db = @import("desktop-users.zig");
@@ -383,12 +384,8 @@ const State = struct {
     }
 };
 
-fn handleFile(fd: c_int) std.Io.File {
-    return .{ .handle = fd, .flags = .{ .nonblocking = false } };
-}
-
 pub fn writeAll(io: std.Io, fd: c_int, bytes: []const u8) bool {
-    handleFile(fd).writeStreamingAll(io, bytes) catch return false;
+    fdio.blockingFile(fd).writeStreamingAll(io, bytes) catch return false;
     return true;
 }
 
@@ -396,7 +393,7 @@ pub fn readAll(io: std.Io, fd: c_int, bytes: []u8) bool {
     var offset: usize = 0;
     while (offset < bytes.len) {
         var buffers = [_][]u8{bytes[offset..]};
-        offset += handleFile(fd).readStreaming(io, &buffers) catch return false;
+        offset += fdio.blockingFile(fd).readStreaming(io, &buffers) catch return false;
     }
     return true;
 }

@@ -1,5 +1,6 @@
 //! Independent ext-session-lock client. Only successful PAM authentication sends unlock.
 const std = @import("std");
+const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop.zig");
 const linux = std.os.linux;
@@ -218,7 +219,7 @@ const State = struct {
                 screenLocked(self.client.allocator, self.client.io, self.client.environ, true);
                 if (self.ready_fd >= 0) {
                     // Keep protecting the session if the requesting shell has exited.
-                    if (linux.write(self.ready_fd, "1", 1) != 1) std.log.warn("lock readiness receiver disconnected", .{});
+                    fdio.blockingFile(self.ready_fd).writeStreamingAll(self.client.io, "1") catch std.log.warn("lock readiness receiver disconnected", .{});
                     if (!self.managed_readiness) {
                         _ = linux.close(self.ready_fd);
                         self.ready_fd = -1;

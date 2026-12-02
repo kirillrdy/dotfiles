@@ -1,6 +1,7 @@
 //! Wayland screenshot tool with region selection and clipboard support.
 const native = @import("desktop-surface.zig");
 const std = @import("std");
+const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 pub const wl = @import("wayland-client");
@@ -123,8 +124,7 @@ pub const Options = struct {
 
 /// Write complete PNGs to files, pipes and clipboard receivers, retrying EINTR.
 pub fn writeAll(io: std.Io, fd: c_int, bytes: []const u8) !void {
-    var file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
-    file.writeStreamingAll(io, bytes) catch return error.WriteFailed;
+    fdio.blockingFile(fd).writeStreamingAll(io, bytes) catch return error.WriteFailed;
 }
 fn writeFile(io: std.Io, path: []const u8, bytes: []const u8) !void {
     var file = std.Io.Dir.cwd().createFile(io, path, .{ .truncate = true }) catch return error.WriteFailed;
@@ -582,7 +582,7 @@ const ClipboardOffer = struct {
 pub fn copyToClipboard(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, png_data: []const u8) !void {
     const created = linux.memfd_create("desktop-screenshot", linux.MFD.CLOEXEC);
     if (linux.errno(created) != .SUCCESS) return error.ClipboardFailed;
-    const image: std.Io.File = .{ .handle = @intCast(created), .flags = .{ .nonblocking = false } };
+    const image = fdio.blockingFile(@intCast(created));
     defer image.close(io);
     try writeAll(io, image.handle, png_data);
     if (linux.errno(linux.lseek(image.handle, 0, linux.SEEK.SET)) != .SUCCESS) return error.ClipboardFailed;

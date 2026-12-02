@@ -792,7 +792,7 @@ test "protocol errors from the server stop the connection" {
     defer connection.deinit();
     const message = [_]u32{ 1, 28 << 16 | 0, 1, 3, 8, std.mem.readInt(u32, "bad ", .little), std.mem.readInt(u32, "id!\x00", .little) };
     const bytes = std.mem.sliceAsBytes(&message);
-    try std.testing.expect(linux.write(fds[1], bytes.ptr, bytes.len) == bytes.len);
+    try fdio.blockingFile(fds[1]).writeStreamingAll(std.testing.io, bytes);
     // The connection logs the error as a warning; the build would show it as test stderr.
     std.testing.log_level = .err;
     try std.testing.expectError(error.Protocol, connection.readAndDispatch());

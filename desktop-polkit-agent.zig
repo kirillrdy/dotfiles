@@ -1,5 +1,6 @@
 //! Polkit D-Bus agent. The root-owned system helper performs PAM and grants auth.
 const std = @import("std");
+const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const linux = std.os.linux;
@@ -314,7 +315,7 @@ const Auth = struct {
     }
     fn flush(self: *Auth) bool {
         if (self.output_offset < self.output_len) {
-            const file: std.Io.File = .{ .handle = self.fd, .flags = .{ .nonblocking = false } };
+            const file = fdio.blockingFile(self.fd);
             file.writeStreamingAll(self.state.io, self.output[self.output_offset..self.output_len]) catch {
                 self.complete(false, false, "Could not contact authentication helper");
                 return false;

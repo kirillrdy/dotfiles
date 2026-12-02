@@ -6,6 +6,7 @@
 //! Shared-memory buffers are copied on commit and released at once, so clients
 //! may reuse them immediately.
 const std = @import("std");
+const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop.zig");
 const process_env = @import("desktop-env");
@@ -131,7 +132,7 @@ const Buffer = struct {
         const pool = self.pool orelse return null;
         if (self.offset + size > pool.map.len) return null;
         // The file must still cover the buffer, or reading it would fault.
-        const file: std.Io.File = .{ .handle = pool.fd, .flags = .{ .nonblocking = false } };
+        const file = fdio.blockingFile(pool.fd);
         const end = file.length(pool.comp.io) catch return null;
         if (end < self.offset + size) return null;
         return pool.map[self.offset..][0..size];
@@ -2094,11 +2095,11 @@ fn keymapFile(allocator: std.mem.Allocator, io: std.Io, text: []const u8) ?Keyma
     if (linux.errno(fd_rc) != .SUCCESS) return null;
     const fd: linux.fd_t = @intCast(fd_rc);
     const size = text.len + 1;
-    if (linux.ftruncate(fd, @intCast(size)) != 0) {
+    const file = fdio.blockingFile(fd);
+    file.setLength(io, size) catch {
         _ = linux.close(fd);
         return null;
-    }
-    const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+    };
     file.writeStreamingAll(io, text) catch {
         _ = linux.close(fd);
         return null;
@@ -5535,7 +5536,7 @@ const Compositor = struct {
         const fd: linux.fd_t = @intCast(fd_rc);
         errdefer _ = linux.close(fd);
         const bytes = std.mem.sliceAsBytes(formats);
-        const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+        const file = fdio.blockingFile(fd);
         file.writeStreamingAll(self.io, bytes) catch return error.NoMemory;
         // F_ADD_SEALS: no shrinking, growing or writing.
         _ = linux.fcntl(fd, linux.F.ADD_SEALS, linux.F.SEAL_SHRINK | linux.F.SEAL_GROW | linux.F.SEAL_WRITE);

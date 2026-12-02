@@ -1,5 +1,6 @@
 //! Native idle locking and logind suspend coordination. All callbacks run on the GLib context.
 const std = @import("std");
+const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const wl = @import("wayland-client");
@@ -662,7 +663,7 @@ pub const Service = struct {
         _ = self;
     }
     fn readReadyLoop(self: *Service) void {
-        const file: std.Io.File = .{ .handle = self.ready_fd, .flags = .{ .nonblocking = false } };
+        const file = fdio.blockingFile(self.ready_fd);
         var byte: [1]u8 = undefined;
         while (true) {
             var bufs = [_][]u8{&byte};

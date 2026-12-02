@@ -1290,7 +1290,8 @@ test "server runtime binds globals, dispatches typed requests and recycles destr
     Writer.message(&request, &len, 3, 0, &.{21}, "hi");
     Writer.message(&request, &len, 3, 1, &.{4}, null);
     Writer.message(&request, &len, 4, 2, &.{}, null);
-    try std.testing.expectEqual(@as(usize, @intCast(len)), linux.write(fds[1], &request, len));
+    const peer = fdio.blockingFile(fds[1]);
+    try peer.writeStreamingAll(std.testing.io, request[0..len]);
     server.dispatch(100);
     try std.testing.expectEqual(@as(u32, 21), state.pokes);
     try std.testing.expectEqualStrings("hi", std.mem.sliceTo(&state.last_label, 0));
@@ -1299,12 +1300,12 @@ test "server runtime binds globals, dispatches typed requests and recycles destr
 
     // Events: global(1, "t_thing", 2), poked(42, "ok"), delete_id(4).
     var reply: [512]u8 = undefined;
-    const got = linux.read(fds[1], &reply, reply.len);
-    try std.testing.expect(linux.errno(got) == .SUCCESS and got > 0);
+    var reply_buffers = [_][]u8{&reply};
+    const got = try peer.readStreaming(std.testing.io, &reply_buffers);
     var at: usize = 0;
     var seen: [3][2]u32 = undefined;
     var count: usize = 0;
-    while (at + 8 <= @as(usize, @intCast(got))) {
+    while (at + 8 <= got) {
         const id = std.mem.readInt(u32, reply[at..][0..4], .little);
         const word = std.mem.readInt(u32, reply[at + 4 ..][0..4], .little);
         if (count < seen.len) seen[count] = .{ id, word & 0xffff };
@@ -1319,7 +1320,7 @@ test "server runtime binds globals, dispatches typed requests and recycles destr
     // A request on an unknown object is a protocol error that closes the client.
     len = 0;
     Writer.message(&request, &len, 9, 0, &.{1}, null);
-    _ = linux.write(fds[1], &request, len);
+    try peer.writeStreamingAll(std.testing.io, request[0..len]);
     server.dispatch(100);
     try std.testing.expectEqual(@as(usize, 0), server.clients.items.len);
 }
@@ -1346,16 +1347,13 @@ test "a blocked client is written by the loop until it drains" {
     try std.testing.expect(client.writable_wait);
 
     // Drain the peer socket; the next dispatch must flush remaining bytes and clear writable_wait.
+    // The peer is non-blocking, so reads stop with WouldBlock once it is empty.
+    const peer = fdio.blockingFile(fds[1]);
     var sink: [4096]u8 = undefined;
-    while (true) {
-        const count = linux.read(fds[1], &sink, sink.len);
-        if (linux.errno(count) != .SUCCESS or count == 0) break;
-    }
+    var sink_buffers = [_][]u8{&sink};
+    while (true) _ = peer.readStreaming(std.testing.io, &sink_buffers) catch break;
     server.dispatch(100);
-    while (true) {
-        const count = linux.read(fds[1], &sink, sink.len);
-        if (linux.errno(count) != .SUCCESS or count == 0) break;
-    }
+    while (true) _ = peer.readStreaming(std.testing.io, &sink_buffers) catch break;
     server.dispatch(100);
     try std.testing.expect(!client.writable_wait);
 

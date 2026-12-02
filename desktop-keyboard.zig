@@ -1,6 +1,7 @@
 //! Keymap, modifier and Compose handling shared by native Wayland clients,
 //! on the Zig XKB implementation in desktop-xkb.zig.
 const std = @import("std");
+const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const linux = std.os.linux;
@@ -128,7 +129,7 @@ test "native XKB input follows modifiers, composes accents and suppresses contro
     const fd_rc = linux.memfd_create("native-keyboard-test", linux.MFD.CLOEXEC);
     try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(fd_rc));
     const fd: linux.fd_t = @intCast(fd_rc);
-    try std.testing.expectEqual(@as(usize, @intCast(keymap.len + 1)), linux.write(fd, keymap.ptr, keymap.len + 1));
+    try fdio.blockingFile(fd).writeStreamingAll(std.testing.io, keymap.ptr[0 .. keymap.len + 1]);
     var keyboard: Keyboard = .{};
     defer keyboard.deinit();
     keyboard.load(std.testing.allocator, std.testing.io, environ, fd, 1, @intCast(keymap.len + 1));

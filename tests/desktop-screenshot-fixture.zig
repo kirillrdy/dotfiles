@@ -76,7 +76,7 @@ fn roundTrip(allocator: std.mem.Allocator, io: std.Io, image: screenshot.png.Ima
     const created = try @import("desktop").paths.createTemporary(allocator, io, "/tmp/desktop-png-");
     const path = created.path;
     defer allocator.free(path);
-    defer _ = linux.unlink(path);
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
     {
         defer _ = linux.close(created.fd);
         try screenshot.writeAll(io, created.fd, encoded);
