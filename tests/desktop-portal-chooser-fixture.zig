@@ -7,9 +7,8 @@ const Dialog = @import("desktop").chooser.Dialog;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectStrings = std.testing.expectEqualStrings;
-var io: std.Io = undefined;
 const Dict = dbus.Dict([]const u8, dbus.Value);
-fn pump() void {
+fn pump(io: std.Io) void {
     while (mainloop.iteration(io, false)) {}
     io.sleep(.fromMilliseconds(5), .awake) catch {};
 }
@@ -65,17 +64,19 @@ const Done = struct {
         self.result = .{ .entries = entries };
     }
     fn accept(self: *Done, dialog: *Dialog) !void {
+        const io = dialog.window.io;
         const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 5_000_000;
         while (self.code == null and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) {
-            pump();
+            pump(io);
             dialog.accept();
         }
         try expectEqual(@as(?u32, 0), self.code);
     }
 };
 fn loaded(dialog: *Dialog) !void {
+    const io = dialog.window.io;
     const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 5_000_000;
-    while (dialog.pending != null and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) pump();
+    while (dialog.pending != null and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) pump(io);
     try expect(dialog.pending == null and dialog.listing != null);
 }
 fn select(dialog: *Dialog, paths: []const [:0]const u8) !void {
@@ -96,7 +97,7 @@ fn checkUri(data_allocator: std.mem.Allocator, result: Dict, expected: [:0]const
     try expect(found);
 }
 pub fn main(init: std.process.Init) !void {
-    io = init.io;
+    const io = init.io;
     var allocator: std.heap.DebugAllocator(.{}) = .init;
     defer if (allocator.deinit() == .leak) @panic("file chooser allocation leak");
     const a = allocator.allocator();
@@ -282,7 +283,7 @@ pub fn main(init: std.process.Init) !void {
         const dialog = try Dialog.create(a, io, &resources, "OpenFile", "", "Cancelled scan fixture", b.dict(), &Done.completed, &done);
         try dialog.navigate(root);
         dialog.destroy();
-        for (0..100) |_| pump();
+        for (0..100) |_| pump(io);
         try expect(done.code == null);
     }
     {
@@ -292,6 +293,6 @@ pub fn main(init: std.process.Init) !void {
         try std.testing.expectError(error.InvalidFileChoice, Dialog.create(a, io, &resources, "OpenFile", "", "Invalid", single(data_allocator, "choices", .{ .array = .{ .element = "(ssa(ss)s)", .items = &.{ .{ .structure = &.{ .{ .string = "same" }, .{ .string = "First" }, .{ .array = .{ .element = "(ss)", .items = &.{} } }, .{ .string = "true" } } }, .{ .structure = &.{ .{ .string = "same" }, .{ .string = "Second" }, .{ .array = .{ .element = "(ss)", .items = &.{} } }, .{ .string = "false" } } } } } }), &Done.completed, &done));
     }
     // Drain cancelled asynchronous enumeration before the leak assertion.
-    for (0..30) |_| pump();
+    for (0..30) |_| pump(io);
     std.debug.print("PASS native file dialogs: Unicode, filters, choices, read-only, overwrite consent, multi-save, multiple folders, virtual scrolling, keyboard selection, grid/list, search, hidden files, cancelled scans and invalid options\n", .{});
 }

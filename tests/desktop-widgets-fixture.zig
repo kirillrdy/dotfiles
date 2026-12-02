@@ -7,9 +7,8 @@ const mainloop = @import("desktop").mainloop;
 const assert = std.debug.assert;
 const fixture_util = @import("fixture-util.zig");
 const eq = fixture_util.assertEq;
-var fixture_io: std.Io = undefined;
-fn pumpEvents(milliseconds: i64) void {
-    fixture_util.pumpFor(fixture_io, milliseconds * 1000);
+fn pumpEvents(io: std.Io, milliseconds: i64) void {
+    fixture_util.pumpFor(io, milliseconds * 1000);
 }
 var refresh_count: usize = 0;
 fn refresh(kind: []const u8) void {
@@ -22,7 +21,6 @@ fn clickControl(controls: *@import("desktop").quick.Controls, target: @import("d
     controls.pointerButton(false, rect.x + rect.width / 2, rect.y + rect.height / 2);
 }
 pub fn main(process_init: std.process.Init) !void {
-    fixture_io = process_init.io;
     const args = try process_init.minimal.args.toSlice(process_init.arena.allocator());
     // Re-exec this fixture in place of pkexec to exercise argv, async completion,
     // error reporting and disposal without authorization or real sysfs writes.
@@ -84,12 +82,12 @@ pub fn main(process_init: std.process.Init) !void {
     p.apply_power_state(status, .{ .available = .{ true, true, true }, .active = .balanced });
     clickControl(controls, .profile0);
     assert(status.power_pending != 0 and !controls.view.enabled(.profile0));
-    pumpEvents(500);
+    pumpEvents(process_init.io, 500);
     assert(status.power_pending == 0);
     assert(controls.view.model.message.len == 0);
     p.apply_power_state(status, .{ .available = .{ true, true, true }, .active = .balanced });
     clickControl(controls, .profile2);
-    pumpEvents(500);
+    pumpEvents(process_init.io, 500);
     assert(status.power_pending == 0);
     assert(std.mem.eql(u8, controls.view.model.message.slice(), "fixture: permission denied"));
     clickControl(controls, .profiles);
@@ -105,7 +103,7 @@ pub fn main(process_init: std.process.Init) !void {
     // User clicks still dispatch once; async completion must not dispatch again.
     clickControl(controls, .profile_toggle);
     assert(status.power_pending != 0);
-    pumpEvents(500);
+    pumpEvents(process_init.io, 500);
     assert(status.power_pending == 0);
     clickControl(controls, .dnd);
     assert(controls.view.model.dnd);
@@ -151,7 +149,7 @@ pub fn main(process_init: std.process.Init) !void {
     clickControl(controls, .profiles);
     clickControl(controls, .profile0);
     p.deinit(status);
-    pumpEvents(500);
+    pumpEvents(process_init.io, 500);
 
     const usage = p.init(process_init.gpa, process_init.io, &resources, .{ .name = "gnome-codex", .source = "codex" }, null, null, null);
     p.refresh_source = &refresh;
@@ -160,7 +158,7 @@ pub fn main(process_init: std.process.Init) !void {
     assert(usage_menu.module == usage);
     p.update(usage, .{});
     try usage_menu.show(320, 32);
-    pumpEvents(50);
+    pumpEvents(process_init.io, 50);
     const refresh_rect = usage.usage.refreshRect();
     const codex_surface = usage_menu.popup.surface.?;
     const zoom = usage_menu.popup.rect.width / @as(f64, @floatFromInt(usage.usage.width));
@@ -200,7 +198,7 @@ pub fn main(process_init: std.process.Init) !void {
     assert(usage_menu.handleKey(0xff1b));
     assert(usage_menu.popup.close_idle != 0);
     p.deinit(usage);
-    pumpEvents(50);
+    pumpEvents(process_init.io, 50);
 
     const clock = p.init(process_init.gpa, process_init.io, &resources, .{ .kind = "clock" }, null, null, null);
     const date = &clock.date_controls.?.view;
