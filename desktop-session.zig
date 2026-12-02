@@ -3,7 +3,7 @@ const std = @import("std");
 const env = @import("desktop-env");
 const mainloop = @import("desktop-loop.zig");
 const dbus = @import("dbus");
-const loop = @import("desktop-dbus-loop.zig");
+const dbus_loop = @import("desktop-dbus-loop.zig");
 const name = "org.freedesktop.login1";
 const path = "/org/freedesktop/login1";
 const manager = name ++ ".Manager";
@@ -27,7 +27,7 @@ pub fn perform(a: std.mem.Allocator, action: Action, cancel: *mainloop.Cancellab
     _ = cancel.ref();
     job.cancel_handler = cancel.connect(job, Job.cancelled);
     // Connect from the main loop, so a cancellation right after `perform` sends nothing.
-    job.idle = mainloop.idle(cancel.loop.io, job, Job.start);
+    job.idle = cancel.loop.idle(job, Job.start);
 }
 
 const Job = struct {
@@ -38,14 +38,14 @@ const Job = struct {
     idle: u32 = 0,
     callback: Callback,
     data: ?*anyopaque,
-    source: ?*loop.Source = null,
+    source: ?*dbus_loop.Source = null,
     serial: u32 = 0,
     session_id: ?[:0]u8 = null,
     stage: enum { capability, session, action } = .capability,
     message: [512:0]u8 = @splat(0),
 
     fn finish(self: *Job, result: Result) void {
-        if (self.idle != 0) _ = mainloop.remove(self.cancel.loop.io, self.idle);
+        if (self.idle != 0) _ = self.cancel.loop.remove(self.idle);
         self.cancel.disconnect(self.cancel_handler);
         if (self.source) |source| {
             source.connection.cancel(self.serial);
@@ -60,10 +60,10 @@ const Job = struct {
         const text = std.fmt.bufPrintSentinel(&self.message, format, args, 0) catch "Session action failed";
         self.finish(.{ .failure = text });
     }
-    /// Runs in the cancelling thread; disconnecting there could deadlock, so finish from the loop.
+    /// Runs in the cancelling thread; disconnecting there could deadlock, so finish from the dbus_loop.
     fn cancelled(self: *Job) void {
-        if (self.idle != 0) _ = mainloop.remove(self.cancel.loop.io, self.idle);
-        self.idle = mainloop.idle(self.cancel.loop.io, self, finishCancelled);
+        if (self.idle != 0) _ = self.cancel.loop.remove(self.idle);
+        self.idle = self.cancel.loop.idle(self, finishCancelled);
     }
     fn finishCancelled(self: *Job) bool {
         self.idle = 0;
@@ -72,7 +72,7 @@ const Job = struct {
     }
     fn start(self: *Job) bool {
         self.idle = 0;
-        self.source = loop.Source.open(self.allocator, self.cancel.loop.io, .system) catch |err| {
+        self.source = dbus_loop.Source.open(self.allocator, self.cancel.loop.io, self.cancel.loop, .system) catch |err| {
             self.fail("Could not connect to the system bus: {s}", .{@errorName(err)});
             return false;
         };

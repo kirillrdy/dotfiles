@@ -309,6 +309,7 @@ pub fn powerSupplyEvent(payload: []const u8, sender_pid: u32) bool {
 pub const Service = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    loop: *mainloop.MainLoop,
     callback: *const fn (?*anyopaque, State) void,
     data: ?*anyopaque,
     backend: Backend,
@@ -331,16 +332,16 @@ pub const Service = struct {
     pending: bool = true,
     stopped: bool = false,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, callback: *const fn (?*anyopaque, State) void, data: ?*anyopaque) !*Service {
-        return createWithOptions(a, io, .{}, callback, data);
+    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, callback: *const fn (?*anyopaque, State) void, data: ?*anyopaque) !*Service {
+        return createWithOptions(a, io, loop, .{}, callback, data);
     }
-    pub fn createWithOptions(a: std.mem.Allocator, io: std.Io, options: Options, callback: *const fn (?*anyopaque, State) void, data: ?*anyopaque) !*Service {
+    pub fn createWithOptions(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, options: Options, callback: *const fn (?*anyopaque, State) void, data: ?*anyopaque) !*Service {
         if (options.poll_ms == 0) return error.InvalidPollInterval;
         const self = try a.create(Service);
         errdefer a.destroy(self);
         const root = try a.dupeSentinel(u8, options.backend.root, 0);
         errdefer a.free(root);
-        self.* = .{ .allocator = a, .io = io, .callback = callback, .data = data, .backend = .{ .root = root }, .root = root, .poll_ms = options.poll_ms, .events = options.events };
+        self.* = .{ .allocator = a, .io = io, .loop = loop, .callback = callback, .data = data, .backend = .{ .root = root }, .root = root, .poll_ms = options.poll_ms, .events = options.events };
         self.watcher = try io.concurrent(watch, .{self});
         return self;
     }
@@ -359,7 +360,7 @@ pub const Service = struct {
         self.reads.cancel(self.io);
         self.mailbox.lockUncancelable(self.io);
         defer self.mailbox.unlock(self.io);
-        if (self.delivery != 0) _ = mainloop.remove(self.io, self.delivery);
+        if (self.delivery != 0) _ = self.loop.remove(self.delivery);
         self.delivery = 0;
     }
     /// Reads the batteries again now.
@@ -382,7 +383,7 @@ pub const Service = struct {
         if (number <= self.latest_number) return;
         self.latest = state;
         self.latest_number = number;
-        if (self.delivery == 0) self.delivery = mainloop.timeout(self.io, 0, self, deliver);
+        if (self.delivery == 0) self.delivery = self.loop.timeout(0, self, deliver);
     }
 
     fn deliver(self: *Service) bool {
@@ -542,17 +543,20 @@ test "only complete kernel power-supply events trigger a scan" {
 }
 
 /// Session-only warnings; the system monitor never connects to a user bus.
-pub fn notifyWarning(a: std.mem.Allocator, io: std.Io, level: Warning) void {
+pub fn notifyWarning(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, level: Warning) void {
     const title: []const u8 = switch (level) {
         .low => "Battery Low",
         .critical => "Battery Critically Low",
         .action => "Battery Almost Empty",
         else => return,
     };
-    @import("desktop-dbus-loop.zig").notify(a, io, "desktop-zig", "battery-caution-symbolic", title, "Connect a power source.", if (level == .low) 1 else 2);
+    @import("desktop-dbus-loop.zig").notify(a, io, loop, "desktop-zig", "battery-caution-symbolic", title, "Connect a power source.", if (level == .low) 1 else 2);
 }
 
 test "destroying a service with reads in flight reports nothing afterwards" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     const Callback = struct {
         fn changed(data: ?*anyopaque, _: State) void {
             @as(*bool, @ptrCast(@alignCast(data))).* = true;
@@ -561,7 +565,7 @@ test "destroying a service with reads in flight reports nothing afterwards" {
     var delivered = false;
     // Repeated, so stopping lands in the middle of a read some of the time.
     for (0..50) |_| {
-        const service = try Service.createWithOptions(std.testing.allocator, std.testing.io, .{ .backend = .{ .root = "/nonexistent/desktop-battery-test" }, .events = false }, &Callback.changed, &delivered);
+        const service = try Service.createWithOptions(std.testing.allocator, std.testing.io, loop, .{ .backend = .{ .root = "/nonexistent/desktop-battery-test" }, .events = false }, &Callback.changed, &delivered);
         service.refresh();
         service.refresh();
         // Stopping waits for the reads, and drops a delivery they queued.
@@ -569,13 +573,16 @@ test "destroying a service with reads in flight reports nothing afterwards" {
     }
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 200000;
     while (std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
-        while (mainloop.iteration(std.testing.io, false)) {}
+        while (loop.iteration(false)) {}
         std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expect(!delivered);
 }
 
 test "a service reports its first reading, then only changes" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     const Count = struct {
         reports: u32 = 0,
         fn changed(data: ?*anyopaque, _: State) void {
@@ -583,11 +590,11 @@ test "a service reports its first reading, then only changes" {
         }
     };
     var count: Count = .{};
-    const service = try Service.createWithOptions(std.testing.allocator, std.testing.io, .{ .backend = .{ .root = "/nonexistent/desktop-battery-test" }, .events = false, .poll_ms = 10 }, &Count.changed, &count);
+    const service = try Service.createWithOptions(std.testing.allocator, std.testing.io, loop, .{ .backend = .{ .root = "/nonexistent/desktop-battery-test" }, .events = false, .poll_ms = 10 }, &Count.changed, &count);
     defer service.destroy();
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 200000;
     while (std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
-        while (mainloop.iteration(std.testing.io, false)) {}
+        while (loop.iteration(false)) {}
         std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expect(!service.pending);

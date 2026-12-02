@@ -6,7 +6,7 @@ const mainloop = @import("desktop-loop.zig");
 const netmon = @import("desktop-netmon.zig");
 const appinfo = @import("desktop-appinfo.zig");
 const dbus = @import("dbus");
-const loop = @import("desktop-dbus-loop.zig");
+const dbus_loop = @import("desktop-dbus-loop.zig");
 const path = "/org/freedesktop/portal/desktop";
 const public = "org.freedesktop.portal.";
 const Account = @import("desktop-portal-account.zig").Dialog;
@@ -75,6 +75,7 @@ const Session = struct {
 const Server = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    loop: *mainloop.MainLoop,
     resources: *Resources,
     connection: *dbus.Connection,
     introspection: dbus.Introspection,
@@ -103,9 +104,9 @@ const Server = struct {
         self.idle_introspection = try dbus.Introspection.parse(self.allocator, idle_portal_xml);
         try self.registrations.append(self.allocator, try self.connection.exportObject(idle_portal_path, &self.idle_introspection.?.interfaces[0], &idlePortalCall, null, self));
         try self.subscriptions.append(self.allocator, try self.connection.subscribe(bus, bus, "NameOwnerChanged", bus_path, &ownerChanged, self));
-        self.settings = try Settings.create(self.allocator, self.io, self.resources.dirs(), self.connection);
+        self.settings = try Settings.create(self.allocator, self.io, self.loop, self.resources.dirs(), self.connection);
         self.notifications = try Notifications.create(self.allocator, self.connection);
-        self.network = netmon.Monitor.create(self.allocator, self.io, &networkChanged, self) catch null;
+        self.network = netmon.Monitor.create(self.allocator, self.io, self.loop, &networkChanged, self) catch null;
     }
     fn deinit(self: *Server) void {
         self.quitting = true;
@@ -115,7 +116,7 @@ const Server = struct {
         self.network = null;
         for (self.subscriptions.items) |id| self.connection.unsubscribe(id);
         self.cancelRequests(null);
-        while (self.requests.items.len > 0) _ = mainloop.iteration(self.io, true);
+        while (self.requests.items.len > 0) _ = self.loop.iteration(true);
         while (self.sessions.items.len > 0) self.closeSession(self.sessions.items[0]);
         for (self.registrations.items) |id| self.connection.unregister(id);
         if (self.idle_introspection) |*idle| idle.deinit();
@@ -278,7 +279,7 @@ const Request = struct {
         if (count >= 32) return error.TooManyClientRequests;
         const item = try server.allocator.create(Request);
         errdefer server.allocator.destroy(item);
-        item.* = .{ .server = server, .arena = std.heap.ArenaAllocator.init(server.allocator), .owner = undefined, .app = undefined, .handle = undefined, .interface = undefined, .method = undefined, .cancel = mainloop.defaultCancellable(server.io), .kind = kind };
+        item.* = .{ .server = server, .arena = std.heap.ArenaAllocator.init(server.allocator), .owner = undefined, .app = undefined, .handle = undefined, .interface = undefined, .method = undefined, .cancel = mainloop.Cancellable.create(server.loop), .kind = kind };
         errdefer {
             item.arena.deinit();
             item.cancel.unref();
@@ -336,7 +337,7 @@ const Request = struct {
         const server = self.server;
         const had_idle = self.inhibit_idle;
         self.inhibit_idle = false;
-        if (self.idle != 0) _ = mainloop.remove(self.server.io, self.idle);
+        if (self.idle != 0) _ = self.server.loop.remove(self.idle);
         if (self.picker) |picker| picker.destroy();
         if (self.session_handle) |handle| if (self.server.session(handle, self.owner)) |session_info| {
             if (session_info.pending == self) session_info.pending = null;
@@ -379,7 +380,7 @@ const Request = struct {
         if (chosen) |output| {
             session_info.width = output.width;
             session_info.height = output.height;
-            session_info.stream = Video.Stream.create(self.server.allocator, self.server.io, output.name, session_info.cursor, &streamReady, session_info) catch {
+            session_info.stream = Video.Stream.create(self.server.allocator, self.server.io, self.server.loop, output.name, session_info.cursor, &streamReady, session_info) catch {
                 streamReady(session_info, null);
                 return;
             };
@@ -458,7 +459,7 @@ const Request = struct {
     }
     /// Opens `uri` with its default handler and answers the request when it has started.
     fn launchUri(self: *Request, uri: []const u8, activation_token: ?[]const u8) void {
-        appinfo.launchDefaultForUri(self.server.allocator, self.server.resources, uri, .{ .activation_token = activation_token, .cancellable = self.cancel }, &uriFinished, self) catch uriFinished(self, false);
+        appinfo.launchDefaultForUri(self.server.allocator, self.server.resources, self.server.loop, uri, .{ .activation_token = activation_token, .cancellable = self.cancel }, &uriFinished, self) catch uriFinished(self, false);
     }
 };
 
@@ -488,11 +489,11 @@ fn screencast(server: *Server, client_info: *Client, method: []const u8, args: [
     request.session_handle = try request.arena.allocator().dupeSentinel(u8, session_info.handle, 0);
     session_info.pending = request;
     if (std.mem.eql(u8, method, "Start")) {
-        request.picker = try Capture.Picker.create(server.allocator, server.io, server.resources, client_info.app, try cstring(message, args[1]), "Share your screen", false, &Request.picked, request);
+        request.picker = try Capture.Picker.create(server.allocator, server.io, server.loop, server.resources, client_info.app, try cstring(message, args[1]), "Share your screen", false, &Request.picked, request);
         session_info.state = .starting;
     } else {
         session_info.state = if (std.mem.eql(u8, method, "CreateSession")) .creating else .selecting;
-        request.idle = mainloop.idle(request.server.io, request, Request.nativeFinished);
+        request.idle = request.server.loop.idle(request, Request.nativeFinished);
     }
     replyHandle(server, message, request.handle);
 }
@@ -500,21 +501,21 @@ fn screenshot(server: *Server, client_info: *Client, method: []const u8, args: [
     const options = try dictionary(message.arena, args[1]);
     const request = try Request.create(server, client_info, "Screenshot", method, options, .dialog);
     errdefer request.destroy();
-    request.screenshot = try Capture.Operation.create(server.allocator, server.io, server.resources, client_info.app, try cstring(message, args[0]), method, options, &Request.dialogFinished, request);
+    request.screenshot = try Capture.Operation.create(server.allocator, server.io, server.loop, server.resources, client_info.app, try cstring(message, args[0]), method, options, &Request.dialogFinished, request);
     replyHandle(server, message, request.handle);
 }
 fn chooseFile(server: *Server, client_info: *Client, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
     const options = try dictionary(message.arena, args[2]);
     const request = try Request.create(server, client_info, "FileChooser", method, options, .dialog);
     errdefer request.destroy();
-    request.dialog = try FileChooser.create(server.allocator, server.io, server.resources, method, try cstring(message, args[0]), try cstring(message, args[1]), options, &Request.dialogFinished, request);
+    request.dialog = try FileChooser.create(server.allocator, server.io, server.loop, server.resources, method, try cstring(message, args[0]), try cstring(message, args[1]), options, &Request.dialogFinished, request);
     replyHandle(server, message, request.handle);
 }
 fn userInformation(server: *Server, client_info: *Client, args: []const dbus.Value, message: *const dbus.Message) !void {
     const options = try dictionary(message.arena, args[1]);
     const request = try Request.create(server, client_info, "Account", "GetUserInformation", options, .dialog);
     errdefer request.destroy();
-    request.account = try Account.create(server.allocator, server.io, server.resources, client_info.app, try cstring(message, args[0]), options, &Request.dialogFinished, request);
+    request.account = try Account.create(server.allocator, server.io, server.loop, server.resources, client_info.app, try cstring(message, args[0]), options, &Request.dialogFinished, request);
     replyHandle(server, message, request.handle);
 }
 fn openRemote(server: *Server, client_info: *Client, args: []const dbus.Value, message: *const dbus.Message) !void {
@@ -597,7 +598,7 @@ fn inhibit(server: *Server, client_info: *Client, args: []const dbus.Value, mess
     request.inhibit_idle = flags & 8 != 0;
     replyHandle(server, message, request.handle);
     server.updateIdleInhibition();
-    loop.request(server.allocator, server.io, .system, .{ .destination = "org.freedesktop.login1", .path = "/org/freedesktop/login1", .interface = "org.freedesktop.login1.Manager", .member = "Inhibit" }, .{ buffer[0..used], @as([]const u8, request.app), why, "block" }, 10000, request.cancel, &Request.inhibitorFinished, request);
+    dbus_loop.request(server.allocator, server.io, server.loop, .system, .{ .destination = "org.freedesktop.login1", .path = "/org/freedesktop/login1", .interface = "org.freedesktop.login1.Manager", .member = "Inhibit" }, .{ buffer[0..used], @as([]const u8, request.app), why, "block" }, 10000, request.cancel, &Request.inhibitorFinished, request);
 }
 fn network(server: *Server, client_info: *Client, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
     if (std.mem.eql(u8, method, "CanReach")) {
@@ -610,7 +611,7 @@ fn network(server: *Server, client_info: *Client, method: []const u8, args: []co
             request.destroy();
             return err;
         };
-        request.reach = netmon.Reach.start(server.allocator, server.io, server.network, host, @intCast(number), &Request.networkFinished, request) catch |err| {
+        request.reach = netmon.Reach.start(server.allocator, server.io, server.loop, server.network, host, @intCast(number), &Request.networkFinished, request) catch |err| {
             request.destroy();
             return err;
         };
@@ -708,27 +709,27 @@ fn quit(self: *Server) bool {
     self.quitting = true;
     return true;
 }
-pub fn run(allocator: std.mem.Allocator, io: std.Io, resources: *Resources) !void {
-    return runWithAllocator(allocator, io, resources);
+pub fn run(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources) !void {
+    return runWithAllocator(allocator, io, loop, resources);
 }
 /// The broker owns a single GLib main context; fixtures supply a checked allocator.
-pub fn runWithAllocator(allocator: std.mem.Allocator, io: std.Io, resources: *Resources) !void {
+pub fn runWithAllocator(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources) !void {
     // Applications launched for clients must not route back through this portal.
     try env.set("GIO_USE_PORTALS", "0");
     try env.set("GTK_USE_PORTAL", "0");
-    const source = loop.acquire(allocator, io, .session) catch return error.SessionBusUnavailable;
-    defer loop.release(source);
+    const source = dbus_loop.acquire(allocator, io, loop, .session) catch return error.SessionBusUnavailable;
+    defer dbus_loop.release(source);
     const connection = source.connection;
-    var server = Server{ .allocator = allocator, .io = io, .resources = resources, .connection = connection, .introspection = try dbus.Introspection.parse(allocator, @embedFile("desktop-portal.xml")) };
+    var server = Server{ .allocator = allocator, .io = io, .loop = loop, .resources = resources, .connection = connection, .introspection = try dbus.Introspection.parse(allocator, @embedFile("desktop-portal.xml")) };
     defer server.introspection.deinit();
     defer server.deinit();
     try server.start();
     if ((connection.requestName("org.freedesktop.portal.Desktop", 4) catch return error.PortalNameUnavailable) != 1) return error.PortalNameUnavailable;
-    const term = mainloop.signal(io, mainloop.SIGTERM, &server, quit);
-    const interrupt = mainloop.signal(io, mainloop.SIGINT, &server, quit);
+    const term = loop.signal(mainloop.SIGTERM, &server, quit);
+    const interrupt = loop.signal(mainloop.SIGINT, &server, quit);
     defer {
-        _ = mainloop.remove(io, term);
-        _ = mainloop.remove(io, interrupt);
+        _ = loop.remove(term);
+        _ = loop.remove(interrupt);
     }
-    while (!server.quitting and !connection.closed) _ = mainloop.iteration(io, true);
+    while (!server.quitting and !connection.closed) _ = loop.iteration(true);
 }

@@ -469,9 +469,9 @@ pub const SelectionOverlay = struct {
         const result = runForOutput(allocator, io, resources, null) orelse return null;
         return result.globalRect();
     }
-    pub fn runForOutput(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, requested: ?[]const u8) ?Result {
+    pub fn runForOutput(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, requested: ?[]const u8) ?Result {
         var self: SelectionOverlay = .{ .allocator = allocator, .resources = resources, .requested = requested };
-        const client = native.Client.createInteractive(allocator, io, .{ .added = &added, .removed = &removed }, &self) catch |err| {
+        const client = native.Client.createInteractive(allocator, io, loop, .{ .added = &added, .removed = &removed }, &self) catch |err| {
             std.log.err("screenshot selection: {s}", .{@errorName(err)});
             return null;
         };
@@ -485,7 +485,7 @@ pub const SelectionOverlay = struct {
             client.roundtrip();
         }
         client.start() catch return null;
-        while (!self.done and !client.failed and client.hasInput() and self.hasLayers()) _ = mainloop.iteration(io, true);
+        while (!self.done and !client.failed and client.hasInput() and self.hasLayers()) _ = loop.iteration(true);
         return self.selected;
     }
     fn hasLayers(self: *SelectionOverlay) bool {
@@ -694,7 +694,7 @@ pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.I
     }
 }
 
-pub fn runArgs(init: std.process.Init, resources: *Resources, args: []const []const u8) !u8 {
+pub fn runArgs(init: std.process.Init, loop: *mainloop.MainLoop, resources: *Resources, args: []const []const u8) !u8 {
     var opt = Options.parse(args);
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
@@ -707,7 +707,7 @@ pub fn runArgs(init: std.process.Init, resources: *Resources, args: []const []co
     }
 
     if (opt.slurp_mode) {
-        if (SelectionOverlay.runForOutput(init.gpa, init.io, resources, opt.output_name)) |selection| {
+        if (SelectionOverlay.runForOutput(init.gpa, init.io, loop, resources, opt.output_name)) |selection| {
             const rect = selection.globalRect() orelse return 1;
             var buf: [64]u8 = undefined;
             const text = std.fmt.bufPrint(&buf, "{d},{d} {d}x{d}\n", .{ rect.x, rect.y, rect.w, rect.h }) catch return 1;
@@ -719,7 +719,7 @@ pub fn runArgs(init: std.process.Init, resources: *Resources, args: []const []co
     }
 
     if (opt.interactive) {
-        const selection = SelectionOverlay.runForOutput(init.gpa, init.io, resources, opt.output_name) orelse return 0; // Cancelled.
+        const selection = SelectionOverlay.runForOutput(init.gpa, init.io, loop, resources, opt.output_name) orelse return 0; // Cancelled.
         opt.geometry = selection.rect;
         opt.output_name = try arena.allocator().dupe(u8, std.mem.sliceTo(&selection.output_name, 0));
     }

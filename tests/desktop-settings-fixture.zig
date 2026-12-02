@@ -53,10 +53,13 @@ fn pageInput(ui: *settings.Settings) !void {
     }
 }
 pub fn main(init: std.process.Init) !void {
+    var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
+    defer fixture_loop.deinit();
+    const loop = &fixture_loop;
     var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io);
     defer resources.deinit();
     for (0..8) |cycle| {
-        const ui = settings.Settings.create(init.gpa, init.io, &resources, if (cycle % 2 == 0) .network else .sound);
+        const ui = settings.Settings.create(init.gpa, init.io, loop, &resources, if (cycle % 2 == 0) .network else .sound);
         try ui.ui.setText(ui.manual.id, "Cafe: Tokyo\\5G");
         const state = ui.network_client.?.state();
         ui.renderNetwork(state);
@@ -65,12 +68,12 @@ pub fn main(init: std.process.Init) !void {
         try pageInput(ui);
         try std.testing.expectEqualStrings("Cafe: Tokyo\\5G", ui.manual.value());
         ui.ui.close();
-        while (!ui.closed) _ = mainloop.iteration(init.io, true);
-        while (ui.network_operations != 0 or ui.sound.?.operations != 0) _ = mainloop.iteration(init.io, true);
+        while (!ui.closed) _ = loop.iteration(true);
+        while (ui.network_operations != 0 or ui.sound.?.operations != 0) _ = loop.iteration(true);
         ui.destroy();
         const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 100000;
         while (std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) {
-            while (mainloop.iteration(init.io, false)) {}
+            while (loop.iteration(false)) {}
             init.io.sleep(.fromMilliseconds(1), .awake) catch {};
         }
     }

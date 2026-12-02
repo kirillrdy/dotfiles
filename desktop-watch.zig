@@ -15,6 +15,7 @@ const missing_poll_ms = 4000;
 pub const Watcher = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    loop: *mainloop.MainLoop,
     fd: linux.fd_t,
     reader: ?std.Io.Future(void) = null,
     resume_event: std.Io.Event = .unset,
@@ -29,14 +30,14 @@ pub const Watcher = struct {
     const Directory = struct { path: [:0]u8, wd: ?i32 = null };
 
     /// `changed` runs on the main loop after directory contents change.
-    pub fn create(a: std.mem.Allocator, io: std.Io, changed: *const fn (?*anyopaque) void, context: ?*anyopaque) !*Watcher {
+    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, changed: *const fn (?*anyopaque) void, context: ?*anyopaque) !*Watcher {
         const opened = linux.inotify_init1(linux.IN.CLOEXEC);
         if (linux.errno(opened) != .SUCCESS) return error.WatchUnavailable;
         const self = a.create(Watcher) catch |err| {
             _ = linux.close(@intCast(opened));
             return err;
         };
-        self.* = .{ .allocator = a, .io = io, .fd = @intCast(opened), .changed = changed, .context = context };
+        self.* = .{ .allocator = a, .io = io, .loop = loop, .fd = @intCast(opened), .changed = changed, .context = context };
         self.reader = io.concurrent(readLoop, .{self}) catch |err| {
             _ = linux.close(self.fd);
             a.destroy(self);
@@ -48,8 +49,8 @@ pub const Watcher = struct {
     pub fn destroy(self: *Watcher) void {
         if (self.reader) |*f| f.cancel(self.io);
         const pending = self.deliver_source.swap(0, .acq_rel);
-        if (pending != 0) _ = mainloop.remove(self.io, pending);
-        if (self.poll != 0) _ = mainloop.remove(self.io, self.poll);
+        if (pending != 0) _ = self.loop.remove(pending);
+        if (self.poll != 0) _ = self.loop.remove(self.poll);
         _ = linux.close(self.fd);
         for (self.directories.items) |directory| self.allocator.free(directory.path);
         self.directories.deinit(self.allocator);
@@ -73,7 +74,7 @@ pub const Watcher = struct {
     }
 
     fn pollMissing(self: *Watcher) void {
-        if (self.poll == 0) self.poll = mainloop.timeout(self.io, missing_poll_ms, self, checkMissing);
+        if (self.poll == 0) self.poll = self.loop.timeout(missing_poll_ms, self, checkMissing);
     }
 
     fn checkMissing(self: *Watcher) bool {
@@ -100,7 +101,7 @@ pub const Watcher = struct {
             if (got == 0) return;
             self.read_len = got;
             self.resume_event.reset();
-            self.deliver_source.store(mainloop.timeout(self.io, 0, self, deliver), .release);
+            self.deliver_source.store(self.loop.timeout(0, self, deliver), .release);
             self.resume_event.wait(self.io) catch return;
         }
     }
@@ -128,6 +129,9 @@ pub const Watcher = struct {
 };
 
 test "directory changes, deletion and late creation are reported" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     const a = std.testing.allocator;
     const paths = @import("desktop-paths.zig");
     const Count = struct {
@@ -136,17 +140,17 @@ test "directory changes, deletion and late creation are reported" {
             const self: *@This() = @ptrCast(@alignCast(data));
             self.value += 1;
         }
-        fn wait(self: *@This(), io: std.Io, above: usize, seconds: i64) !void {
+        fn wait(self: *@This(), io: std.Io, event_loop: *mainloop.MainLoop, above: usize, seconds: i64) !void {
             const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + seconds * std.time.us_per_s;
             while (self.value <= above) {
                 if (std.Io.Clock.awake.now(io).toMicroseconds() > deadline) return error.Timeout;
-                _ = mainloop.iteration(io, false);
+                _ = event_loop.iteration(false);
                 io.sleep(.fromMilliseconds(1), .awake) catch {};
             }
         }
     };
     var count: Count = .{};
-    const watcher = try Watcher.create(a, std.testing.io, &Count.changed, &count);
+    const watcher = try Watcher.create(a, std.testing.io, loop, &Count.changed, &count);
     defer watcher.destroy();
     var dirs: paths.Dirs = .load(a, std.testing.io);
     defer dirs.deinit();
@@ -161,10 +165,10 @@ test "directory changes, deletion and late creation are reported" {
     defer a.free(file);
     const created = try std.Io.Dir.cwd().createFile(std.testing.io, file, .{ .permissions = .fromMode(0o600) });
     created.close(std.testing.io);
-    try count.wait(std.testing.io, 0, 2);
+    try count.wait(std.testing.io, loop, 0, 2);
     const before = count.value;
     try paths.makeDirectories(std.testing.io, missing, 0o700);
-    try count.wait(std.testing.io, before, 6);
+    try count.wait(std.testing.io, loop, before, 6);
     std.Io.Dir.cwd().deleteFile(std.testing.io, file) catch {};
     std.Io.Dir.cwd().deleteDir(std.testing.io, missing) catch {};
     std.Io.Dir.cwd().deleteDir(std.testing.io, base) catch {};

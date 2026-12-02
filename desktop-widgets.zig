@@ -12,7 +12,7 @@ const DateTime = @import("desktop-datetime.zig").DateTime;
 const Process = @import("desktop-process.zig").Process;
 pub const native = @import("desktop-panel-view.zig");
 const dbus = @import("dbus");
-const loop = @import("desktop-dbus-loop.zig");
+const dbus_loop = @import("desktop-dbus-loop.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const notifications: dbus.Connection.Call = .{ .destination = "org.freedesktop.Notifications", .path = "/org/freedesktop/Notifications", .interface = "org.dotfiles.Notifications", .member = "" };
 pub const Options = struct {
@@ -26,6 +26,7 @@ pub const Options = struct {
 pub const Module = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    loop: *mainloop.MainLoop,
     resources: *Resources,
     refs: c_int = 1,
     dead: c_int = 0,
@@ -40,7 +41,7 @@ pub const Module = struct {
     clock_timer: u32 = 0,
     power_timer: u32 = 0,
     /// The shared session bus, for notification history and device-change signals.
-    bus: ?*loop.Source = null,
+    bus: ?*dbus_loop.Source = null,
     device_subscription: u32 = 0,
     settings_subscription: u32 = 0,
     quick: ?*quick.Controls = null,
@@ -65,6 +66,7 @@ pub const UsagePopup = struct {
         self.popup = .{
             .allocator = module.allocator,
             .io = module.io,
+            .loop = module.loop,
             .context = self,
             .namespace = "desktop-usage",
             .partial = true, // Draws only through blit.
@@ -244,7 +246,7 @@ fn select_power(m: *Module, id: [*c]const u8) void {
         "set",
         std.mem.span(id),
     };
-    m.power_process = Process.spawn(m.allocator, m.io, &argv, .{ .capture_stderr = true, .silence_stdout = true }, &power_set_ready, m) catch {
+    m.power_process = Process.spawn(m.allocator, m.io, m.loop, &argv, .{ .capture_stderr = true, .silence_stdout = true }, &power_set_ready, m) catch {
         set_power_message(m, "Could not start the power profile helper");
         return;
     };
@@ -265,7 +267,7 @@ pub fn update_clock(m: *Module) bool {
     return true;
 }
 pub fn make_calendar(m: *Module) callconv(.c) void {
-    m.date_controls = date_menu.Controls.create(m.allocator, m.io, m.resources, .{
+    m.date_controls = date_menu.Controls.create(m.allocator, m.io, m.loop, m.resources, .{
         .context = m,
         .clear = &history_clear,
         .dismiss = &history_dismiss,
@@ -410,6 +412,9 @@ pub fn update(m: *Module, value: panel_data.Update) void {
 }
 
 test "monitor polling updates tooltips without repainting unchanged graph samples" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     const Counter = struct {
         fn redraw(ptr: ?*anyopaque) void {
             const count: *usize = @ptrCast(@alignCast(ptr.?));
@@ -419,7 +424,7 @@ test "monitor polling updates tooltips without repainting unchanged graph sample
     var redraws: usize = 0;
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
-    var module: Module = .{ .allocator = std.testing.allocator, .io = std.testing.io, .resources = &resources, .monitors = 1, .usage = .{ .resources = &resources, .renderer = .{ .resources = &resources } }, .view = .{ .resources = &resources, .renderer = .{ .resources = &resources }, .monitors = true }, .on_redraw = &Counter.redraw, .redraw_context = &redraws };
+    var module: Module = .{ .allocator = std.testing.allocator, .io = std.testing.io, .loop = loop, .resources = &resources, .monitors = 1, .usage = .{ .resources = &resources, .renderer = .{ .resources = &resources } }, .view = .{ .resources = &resources, .renderer = .{ .resources = &resources }, .monitors = true }, .on_redraw = &Counter.redraw, .redraw_context = &redraws };
     defer module.view.deinit(std.testing.allocator);
     defer if (module.tooltip) |text| std.testing.allocator.free(text);
     var graph: panel_data.Graph = .{ .values = &.{10}, .sequence = 1, .maximum = 100, .tooltip = "first" };
@@ -443,7 +448,7 @@ fn device_changed(data: ?*anyopaque, _: *const dbus.Message) void {
 }
 /// Joins the shared session bus; without one the module works, minus live history and device updates.
 fn connect_session(m: *Module) void {
-    const bus = loop.acquire(m.allocator, m.io, .session) catch |err| {
+    const bus = dbus_loop.acquire(m.allocator, m.io, m.loop, .session) catch |err| {
         std.log.warn("panel: session bus unavailable: {s}", .{@errorName(err)});
         return;
     };
@@ -468,27 +473,28 @@ fn initCommon(m: *Module, options: Options, devices: ?*@import("desktop-devices.
         m.usage.checked.set(m.allocator, "Loading…");
         make_usage_menu(m);
     } else if (m.status != 0) {
-        m.quick = quick.Controls.createWithDevices(m.allocator, m.io, m.resources, if (options.network_settings_command) |command| command.ptr else options.sound_settings_command.ptr, options.sound_settings_command.ptr, devices);
+        m.quick = quick.Controls.createWithDevices(m.allocator, m.io, m.loop, m.resources, if (options.network_settings_command) |command| command.ptr else options.sound_settings_command.ptr, options.sound_settings_command.ptr, devices);
         const controls = m.quick.?;
         controls.profile_context = m;
         controls.profile_selected = &native_profile_selected;
         update_power(m);
-        m.power_timer = mainloop.timeoutSeconds(m.io, 2, m, refresh_power);
+        m.power_timer = m.loop.timeoutSeconds(2, m, refresh_power);
         connect_session(m);
     } else if (std.mem.eql(u8, options.kind, "clock")) {
         make_calendar(m);
         connect_session(m);
         _ = update_clock(m);
-        m.clock_timer = mainloop.timeoutSeconds(m.io, 1, m, update_clock);
+        m.clock_timer = m.loop.timeoutSeconds(1, m, update_clock);
     }
     resize(m);
     m.source = options.source.ptr;
 }
-pub fn init(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, options: Options, devices: ?*@import("desktop-devices.zig").Service, on_redraw: ?*const fn (?*anyopaque) void, redraw_context: ?*anyopaque) *Module {
+pub fn init(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, options: Options, devices: ?*@import("desktop-devices.zig").Service, on_redraw: ?*const fn (?*anyopaque) void, redraw_context: ?*anyopaque) *Module {
     const m = allocator.create(Module) catch @panic("out of memory");
     m.* = .{
         .allocator = allocator,
         .io = io,
+        .loop = loop,
         .resources = resources,
         .monitors = @intFromBool(std.mem.eql(u8, options.kind, "monitors")),
         .status = @intFromBool(std.mem.eql(u8, options.name, "gnome-status")),
@@ -502,11 +508,14 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, opt
 }
 
 test "usage indicators are visible before either collector returns" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
-    const codex = init(std.testing.allocator, std.testing.io, &resources, .{ .name = "gnome-codex", .source = "codex" }, null, null, null);
+    const codex = init(std.testing.allocator, std.testing.io, loop, &resources, .{ .name = "gnome-codex", .source = "codex" }, null, null, null);
     defer deinit(codex);
-    const claude = init(std.testing.allocator, std.testing.io, &resources, .{ .name = "gnome-claude", .source = "claude" }, null, null, null);
+    const claude = init(std.testing.allocator, std.testing.io, loop, &resources, .{ .name = "gnome-claude", .source = "claude" }, null, null, null);
     defer deinit(claude);
 
     update(claude, .{ .items = &.{.{ .text = "72%" }} });
@@ -543,17 +552,17 @@ pub fn deinit(m: *Module) void {
             if (id != 0) connection.unsubscribe(id);
         }
         m.bus = null;
-        loop.release(bus);
+        dbus_loop.release(bus);
     }
     if (m.clock_timer != 0) {
-        _ = mainloop.remove(m.io, m.clock_timer);
+        _ = m.loop.remove(m.clock_timer);
     }
     if (m.date_controls) |controls| controls.destroy();
     m.date_controls = null;
     if (m.usage_menu) |menu| menu.destroy();
     m.usage_menu = null;
     if (m.quick) |controls| controls.deinit();
-    if (m.power_timer != 0) _ = mainloop.remove(m.io, m.power_timer);
+    if (m.power_timer != 0) _ = m.loop.remove(m.power_timer);
     if (m.power_process) |child| child.cancel();
     unref_module(m);
 }

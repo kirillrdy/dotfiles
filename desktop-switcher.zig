@@ -41,10 +41,10 @@ var preview_width: i32 = 0;
 var preview_height: i32 = 0;
 
 // GLib's idle queue is thread safe; presentation stays on the main thread.
-pub fn publish(a: std.mem.Allocator, io: std.Io, resources: *Resources, snapshot: Snapshot) void {
+pub fn publish(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, snapshot: Snapshot) void {
     const pending = a.create(Update) catch return;
-    pending.* = .{ .allocator = a, .io = io, .resources = resources, .snapshot = snapshot };
-    _ = mainloop.idle(io, pending, update);
+    pending.* = .{ .allocator = a, .io = io, .loop = loop, .resources = resources, .snapshot = snapshot };
+    _ = loop.idle(pending, update);
 }
 pub fn deinit(a: std.mem.Allocator) void {
     stopPreviews(a);
@@ -86,15 +86,15 @@ fn outputRemoved(_: ?*anyopaque, output: *native.Output) void {
 /// The connection's context is the resources it was created with.
 fn outputChanged(context: ?*anyopaque, output: *native.Output) void {
     const resources: *Resources = @ptrCast(@alignCast(context));
-    if (monitor == output and latest.visible) present(output.client.allocator, output.client.io, resources, &latest) catch |err| std.log.warn("switcher layout: {s}", .{@errorName(err)});
+    if (monitor == output and latest.visible) present(output.client.allocator, output.client.io, output.client.loop, resources, &latest) catch |err| std.log.warn("switcher layout: {s}", .{@errorName(err)});
 }
-const Update = struct { allocator: std.mem.Allocator, io: std.Io, resources: *Resources, snapshot: Snapshot };
+const Update = struct { allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, snapshot: Snapshot };
 fn update(pending: *Update) bool {
     defer pending.allocator.destroy(pending);
-    present(pending.allocator, pending.io, pending.resources, &pending.snapshot) catch |err| std.log.warn("switcher: {s}", .{@errorName(err)});
+    present(pending.allocator, pending.io, pending.loop, pending.resources, &pending.snapshot) catch |err| std.log.warn("switcher: {s}", .{@errorName(err)});
     return false;
 }
-fn present(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, snapshot: *const Snapshot) !void {
+fn present(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, snapshot: *const Snapshot) !void {
     const a = if (connection) |existing| existing.allocator else allocator;
     if (renderer == null) renderer = .{ .resources = resources };
     if (!snapshot.visible or snapshot.len == 0) {
@@ -104,7 +104,7 @@ fn present(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, snap
         return;
     }
     if (connection == null) {
-        const value = try native.Client.create(a, io, .{ .added = &outputAdded, .removed = &outputRemoved, .changed = &outputChanged }, resources);
+        const value = try native.Client.create(a, io, loop, .{ .added = &outputAdded, .removed = &outputRemoved, .changed = &outputChanged }, resources);
         errdefer value.destroy();
         try value.start();
         connection = value;
@@ -155,7 +155,7 @@ fn present(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, snap
     try window.?.show();
     if (changed_app or leaving_windows) {
         stopPreviews(a);
-        if (changed_app) delay = mainloop.timeout(connection.?.io, 500, resources, reveal);
+        if (changed_app) delay = connection.?.loop.timeout(500, resources, reveal);
     }
     if (snapshot.window_selection) showing_previews = true;
     if (showing_previews) try showPreviews(resources);
@@ -246,8 +246,8 @@ fn draw(_: ?*anyopaque, buffer: native.Pixels) void {
 }
 fn stopPreviews(a: std.mem.Allocator) void {
     clearPreviewLabels(a);
-    if (delay != 0) _ = mainloop.remove(connection.?.io, delay);
-    if (ticker != 0) _ = mainloop.remove(connection.?.io, ticker);
+    if (delay != 0) _ = connection.?.loop.remove(delay);
+    if (ticker != 0) _ = connection.?.loop.remove(ticker);
     delay = 0;
     ticker = 0;
     showing_previews = false;
@@ -291,12 +291,12 @@ fn showPreviews(resources: *Resources) !void {
     if (preview_window == null) preview_window = try native.Surface.createPixels(output, .{ .namespace = "desktop-switcher-windows", .layer = 3, .anchors = native.top | native.left, .width = @intCast(panel_width), .height = @intCast(panel_height) }, &drawPreviews, null);
     preview_window.?.setLayout(@intCast(panel_width), @intCast(panel_height), @max(0, @min(panel_y, screen_height - panel_height)), @max(0, @min(x, screen_width - panel_width)));
     try preview_window.?.show();
-    if (client == null) client = capture.Client.create(a, connection.?.io, resources, null, &captureChanged) catch null;
+    if (client == null) client = capture.Client.create(a, connection.?.io, connection.?.loop, resources, null, &captureChanged) catch null;
     if (client) |value| {
         value.refresh();
         value.visible(true);
         value.tick();
-        if (ticker == 0) ticker = mainloop.timeout(connection.?.io, 100, {}, captureTick);
+        if (ticker == 0) ticker = connection.?.loop.timeout(100, {}, captureTick);
     }
 }
 fn captureChanged(_: ?*anyopaque) void {
@@ -381,6 +381,9 @@ test "application grouping counts windows without merging missing app IDs" {
 }
 
 test "integration: native switcher preserves its role and icons across selection changes" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const probe = @import("tests/desktop-surface-capture.zig");
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
@@ -393,7 +396,7 @@ test "integration: native switcher preserves its role and icons across selection
     @memcpy(snapshot.items[2].app_id[0..7], "Browser");
     snapshot.items[0].selected = true;
     try present(std.testing.allocator, std.testing.io, &resources, &snapshot);
-    probe.pump();
+    probe.pump(loop);
     const original_window = window.?;
     const original_role = original_window.role;
     const original_proxy = original_window.proxy;
@@ -407,7 +410,7 @@ test "integration: native switcher preserves its role and icons across selection
     snapshot.items[0].selected = false;
     snapshot.items[1].selected = true;
     try present(std.testing.allocator, std.testing.io, &resources, &snapshot);
-    probe.pump();
+    probe.pump(loop);
     try std.testing.expectEqual(original_window, window.?);
     try std.testing.expectEqual(original_role, window.?.role);
     try std.testing.expectEqual(original_proxy, window.?.proxy);
@@ -424,14 +427,14 @@ test "integration: native switcher preserves its role and icons across selection
 
     snapshot.window_selection = true;
     try present(std.testing.allocator, std.testing.io, &resources, &snapshot);
-    probe.pump();
+    probe.pump(loop);
     try std.testing.expect(showing_previews and preview_window.?.configured);
     try std.testing.expectEqual(@as(usize, 2), previews.len);
     const preview_role = preview_window.?.role;
     snapshot.items[1].selected = false;
     snapshot.items[2].selected = true;
     try present(std.testing.allocator, std.testing.io, &resources, &snapshot);
-    probe.pump();
+    probe.pump(loop);
     try std.testing.expectEqual(preview_role, preview_window.?.role);
     try std.testing.expect(!previews.items[0].selected and previews.items[1].selected);
     try std.testing.expectEqual(original_proxy, window.?.proxy);
@@ -444,19 +447,19 @@ test "integration: native switcher preserves its role and icons across selection
     }.set;
     defer scale(output_name, "1") catch {};
     try scale(output_name, "2");
-    probe.pump();
+    probe.pump(loop);
     try std.testing.expectEqual(@as(u32, 2), asset_scale);
     try std.testing.expectEqual(original_proxy, window.?.proxy);
     try std.testing.expect(window.?.buffers[0].?.width == window.?.width * 2 or (window.?.buffers[1] != null and window.?.buffers[1].?.width == window.?.width * 2));
     try scale(output_name, "1");
-    probe.pump();
+    probe.pump(loop);
     try std.testing.expectEqual(@as(u32, 1), asset_scale);
     const restored_icon = if (icons[0]) |icon| icon.pixels.ptr else null;
     try present(std.testing.allocator, std.testing.io, &resources, &.{});
     try std.testing.expect(window.?.role == null and preview_window.?.role == null);
     try std.testing.expectEqual(@as(u32, 0), ticker);
     try present(std.testing.allocator, std.testing.io, &resources, &snapshot);
-    probe.pump();
+    probe.pump(loop);
     try std.testing.expectEqual(original_window, window.?);
     try std.testing.expectEqual(restored_icon, if (icons[0]) |icon| icon.pixels.ptr else null);
 }
@@ -475,6 +478,9 @@ test "Zig switcher panels retain transparent corners and group indicators" {
 }
 
 test "window preview rendering fits the captured image without stretching" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     const saved_client = client;
     const saved_previews = previews;
     const saved_width = preview_width;
@@ -492,7 +498,7 @@ test "window preview rendering fits the captured image without stretching" {
     var sources = [_]*capture.Window{&source};
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
-    var fake: capture.Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .resources = &resources, .connection = undefined, .registry = undefined, .context = null, .changed = &captureChanged };
+    var fake: capture.Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .loop = loop, .resources = &resources, .connection = undefined, .registry = undefined, .context = null, .changed = &captureChanged };
     fake.windows.items = &sources;
     fake.windows.capacity = 1;
     client = &fake;

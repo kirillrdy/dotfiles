@@ -3,14 +3,14 @@ const std = @import("std");
 const desktop = @import("desktop");
 const mainloop = desktop.mainloop;
 
-pub fn pump(io: std.Io) void {
-    while (mainloop.iteration(io, false)) {}
+pub fn pump(io: std.Io, loop: *mainloop.MainLoop) void {
+    while (loop.iteration(false)) {}
     io.sleep(.fromMilliseconds(1), .awake) catch {};
 }
 
-pub fn pumpFor(io: std.Io, duration_us: i64) void {
+pub fn pumpFor(io: std.Io, loop: *mainloop.MainLoop, duration_us: i64) void {
     const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + duration_us;
-    while (std.Io.Clock.awake.now(io).toMicroseconds() < deadline) pump(io);
+    while (std.Io.Clock.awake.now(io).toMicroseconds() < deadline) pump(io, loop);
 }
 
 pub fn assertEq(actual: [*c]const u8, expected: []const u8) void {

@@ -9,6 +9,9 @@ fn stop(_: void) bool {
     return true;
 }
 pub fn main(init: std.process.Init) !void {
+    var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
+    defer fixture_loop.deinit();
+    const loop = &fixture_loop;
     var debug: std.heap.DebugAllocator(.{}) = .init;
     defer std.debug.assert(debug.deinit() == .ok);
     const a = debug.allocator();
@@ -19,12 +22,12 @@ pub fn main(init: std.process.Init) !void {
     const endpoint = try arena.allocator().dupeSentinel(u8, args[1], 0);
     var resources: @import("desktop").Resources = .init(a, std.heap.page_allocator, init.io);
     defer resources.deinit();
-    var service = try polkit.Service.initWithOptions(a, init.io, &resources, .{
+    var service = try polkit.Service.initWithOptions(a, init.io, loop, &resources, .{
         .socket_path = endpoint,
         .peer_uid = if (args.len == 3) try std.fmt.parseInt(u32, args[2], 10) else linux.getuid(),
     });
     defer service.deinit();
-    const signal = mainloop.signal(init.io, mainloop.SIGTERM, {}, stop);
-    defer _ = mainloop.remove(init.io, signal);
-    while (running) _ = mainloop.iteration(init.io, true);
+    const signal = loop.signal(mainloop.SIGTERM, {}, stop);
+    defer _ = loop.remove(signal);
+    while (running) _ = loop.iteration(true);
 }

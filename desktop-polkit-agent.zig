@@ -6,7 +6,7 @@ const mainloop = @import("desktop-loop.zig");
 /// The kernel's SO_PEERCRED credentials.
 const Ucred = extern struct { pid: linux.pid_t, uid: linux.uid_t, gid: linux.gid_t };
 const dbus = @import("dbus");
-const loop = @import("desktop-dbus-loop.zig");
+const dbus_loop = @import("desktop-dbus-loop.zig");
 const Dialog = @import("desktop-polkit.zig").Dialog;
 const Resources = @import("desktop-resources.zig").Resources;
 const name = "org.freedesktop.PolicyKit1";
@@ -26,17 +26,17 @@ pub const Options = struct {
 };
 pub const Service = struct {
     state: *State,
-    pub fn init(a: std.mem.Allocator, io: std.Io, resources: *Resources) !Service {
-        return initWithOptions(a, io, resources, .{});
+    pub fn init(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources) !Service {
+        return initWithOptions(a, io, loop, resources, .{});
     }
-    pub fn initWithOptions(a: std.mem.Allocator, io: std.Io, resources: *Resources, options: Options) !Service {
-        const source = loop.Source.open(a, io, .system) catch return error.PolicyKitUnavailable;
+    pub fn initWithOptions(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, options: Options) !Service {
+        const source = dbus_loop.Source.open(a, io, loop, .system) catch return error.PolicyKitUnavailable;
         errdefer source.destroy();
         var introspection = dbus.Introspection.parse(a, xml) catch unreachable;
         errdefer introspection.deinit();
         const self = try a.create(State);
         errdefer a.destroy(self);
-        self.* = .{ .allocator = a, .io = io, .resources = resources, .options = options, .source = source, .introspection = introspection };
+        self.* = .{ .allocator = a, .io = io, .loop = loop, .resources = resources, .options = options, .source = source, .introspection = introspection };
         errdefer if (self.owner) |owner| a.free(owner);
         try self.subject.find(source.connection);
         const connection = source.connection;
@@ -45,15 +45,15 @@ pub const Service = struct {
         self.subscription = try connection.subscribeArg0("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", "/org/freedesktop/DBus", name, &State.ownerChanged, self);
         errdefer connection.unsubscribe(self.subscription);
         try self.register();
-        self.timer = mainloop.timeoutSeconds(io, 2, self, State.maintain);
+        self.timer = loop.timeoutSeconds(2, self, State.maintain);
         return .{ .state = self };
     }
     pub fn deinit(self: *Service) void {
         const state = self.state;
         const connection = state.source.connection;
         state.stopping = true;
-        if (state.advance_source != 0) _ = mainloop.remove(state.io, state.advance_source);
-        _ = mainloop.remove(state.io, state.timer);
+        if (state.advance_source != 0) _ = state.loop.remove(state.advance_source);
+        _ = state.loop.remove(state.timer);
         connection.unsubscribe(state.subscription);
         state.cancelAll();
         if (state.registered and state.owner != null) {
@@ -128,9 +128,10 @@ const Subject = struct {
 const State = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    loop: *mainloop.MainLoop,
     resources: *Resources,
     options: Options,
-    source: *loop.Source,
+    source: *dbus_loop.Source,
     introspection: dbus.Introspection,
     subject: Subject = .{},
     registration: u32 = 0,
@@ -262,7 +263,7 @@ const Auth = struct {
         return self;
     }
     fn start(self: *Auth) void {
-        self.dialog = Dialog.create(self.state.allocator, self.state.io, self.state.resources, self.action, self.message, self.username) catch {
+        self.dialog = Dialog.create(self.state.allocator, self.state.io, self.state.loop, self.state.resources, self.action, self.message, self.username) catch {
             self.complete(false, false, "Could not create authentication dialog");
             return;
         };
@@ -271,7 +272,7 @@ const Auth = struct {
         self.restart();
     }
     fn closeTransport(self: *Auth) void {
-        if (self.source != 0) _ = mainloop.remove(self.state.io, self.source);
+        if (self.source != 0) _ = self.state.loop.remove(self.source);
         self.source = 0;
         if (self.fd >= 0) _ = linux.close(self.fd);
         self.fd = -1;
@@ -301,7 +302,7 @@ const Auth = struct {
             self.complete(false, false, "Authentication helper has an unexpected owner");
             return;
         }
-        self.source = mainloop.watch(self.state.io, self.fd, self, readable);
+        self.source = self.state.loop.watch(self.fd, self, readable);
         const bytes = std.fmt.bufPrint(&self.output, "{s}\n{s}\n", .{ self.username, self.cookie }) catch {
             self.complete(false, false, "Authentication request is too large");
             return;
@@ -430,7 +431,7 @@ const Auth = struct {
         const connection = state.source.connection;
         if (success) connection.answer(&self.invocation, .{}) catch {} else connection.answerError(&self.invocation, if (cancelled) name ++ ".Error.Cancelled" else name ++ ".Error.Failed", std.mem.span(message)) catch {};
         self.destroy();
-        if (!state.stopping and !state.cancelling and state.requests.items.len > 0 and state.advance_source == 0) state.advance_source = mainloop.idle(state.io, state, State.advance);
+        if (!state.stopping and !state.cancelling and state.requests.items.len > 0 and state.advance_source == 0) state.advance_source = state.loop.idle(state, State.advance);
     }
     fn destroy(self: *Auth) void {
         self.closeTransport();

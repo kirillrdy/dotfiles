@@ -2,6 +2,7 @@
 const native = @import("desktop-surface.zig");
 const raster = @import("desktop-raster.zig");
 const std = @import("std");
+const mainloop = @import("desktop-loop.zig");
 const decode = @import("desktop-decode.zig");
 const Image = decode.Image;
 
@@ -122,13 +123,13 @@ pub const Service = struct {
     app: App,
     client: *native.Client,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, path: [:0]const u8) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, path: [:0]const u8) !*Service {
         const image = decode.file(allocator, io, path, null) orelse return error.InvalidImage;
         errdefer decode.free(allocator, image);
         const self = try allocator.create(Service);
         self.* = .{ .app = .{ .allocator = allocator, .image = image }, .client = undefined };
         errdefer allocator.destroy(self);
-        self.client = try native.Client.create(allocator, io, .{ .added = &App.add, .removed = &App.remove }, &self.app);
+        self.client = try native.Client.create(allocator, io, loop, .{ .added = &App.add, .removed = &App.remove }, &self.app);
         errdefer self.client.destroy();
         if (self.client.shell == null) return error.LayerShellUnavailable;
         try self.client.start();

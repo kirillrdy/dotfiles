@@ -316,6 +316,7 @@ pub const Done = *const fn (?*anyopaque, *const Result) void;
 pub const Process = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    loop: *mainloop.MainLoop,
     child: std.process.Child,
     stderr_file: ?std.Io.File = null,
     output: std.ArrayList(u8) = .empty,
@@ -332,7 +333,7 @@ pub const Process = struct {
     done: Done,
     context: ?*anyopaque,
 
-    pub fn spawn(gpa: std.mem.Allocator, io: std.Io, args: []const [:0]const u8, options: Options, done: Done, context: ?*anyopaque) SpawnError!*Process {
+    pub fn spawn(gpa: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, args: []const [:0]const u8, options: Options, done: Done, context: ?*anyopaque) SpawnError!*Process {
         if (args.len == 0) return error.EmptyCommand;
         var child = if (options.fds.len == 0 and options.pid_variable == null and options.environment.len == 0) blk: {
             const argv = try gpa.alloc([]const u8, args.len);
@@ -363,7 +364,7 @@ pub const Process = struct {
             _ = child.wait(io) catch {};
             return err;
         };
-        self.* = .{ .allocator = gpa, .io = io, .child = child, .stderr_file = stderr_file, .done = done, .context = context, .pid = child.id.? };
+        self.* = .{ .allocator = gpa, .io = io, .loop = loop, .child = child, .stderr_file = stderr_file, .done = done, .context = context, .pid = child.id.? };
         self.wait_future = io.concurrent(waitWork, .{self}) catch |err| {
             if (self.stderr_file) |f| f.close(io);
             self.stderr_file = null;
@@ -451,7 +452,7 @@ pub const Process = struct {
         };
         if (stderr_future) |*f| f.await(self.io);
         self.term = term;
-        self.deliver_source.store(mainloop.timeout(self.io, 0, self, waitDone), .release);
+        self.deliver_source.store(self.loop.timeout(0, self, waitDone), .release);
     }
 
     fn waitDone(self: *Process) bool {
@@ -480,7 +481,7 @@ pub const Process = struct {
     /// keeps running independently and is still reaped once it exits.
     pub fn cancel(self: *Process) void {
         if (self.delivered or self.cancel_idle != 0) return;
-        self.cancel_idle = mainloop.idle(self.io, self, cancelled);
+        self.cancel_idle = self.loop.idle(self, cancelled);
     }
 
     fn cancelled(self: *Process) bool {
@@ -494,7 +495,7 @@ pub const Process = struct {
         self.wait_future = null;
         // The child may have exited first, leaving `waitDone` scheduled.
         const pending = self.deliver_source.swap(0, .acq_rel);
-        if (pending != 0) _ = mainloop.remove(self.io, pending);
+        if (pending != 0) _ = self.loop.remove(pending);
         if (self.stderr_file) |file| {
             file.close(self.io);
             self.stderr_file = null;
@@ -503,7 +504,7 @@ pub const Process = struct {
             self.destroy();
             return false;
         }
-        self.reap_timer = mainloop.timeout(self.io, reap_interval_ms, self, reap);
+        self.reap_timer = self.loop.timeout(reap_interval_ms, self, reap);
         return false;
     }
 
@@ -528,9 +529,9 @@ pub const Process = struct {
     }
 
     fn destroy(self: *Process) void {
-        if (self.cancel_idle != 0) _ = mainloop.remove(self.io, self.cancel_idle);
+        if (self.cancel_idle != 0) _ = self.loop.remove(self.cancel_idle);
         self.cancel_idle = 0;
-        if (self.reap_timer != 0) _ = mainloop.remove(self.io, self.reap_timer);
+        if (self.reap_timer != 0) _ = self.loop.remove(self.reap_timer);
         self.reap_timer = 0;
         self.output.deinit(self.allocator);
         self.allocator.destroy(self);
@@ -561,6 +562,9 @@ test "detached programs report exec failures" {
 }
 
 test "watched processes report status, standard error, descriptors and cancellation" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     const a = std.testing.allocator;
     const Outcome = struct {
         result: ?Result = null,
@@ -573,14 +577,14 @@ test "watched processes report status, standard error, descriptors and cancellat
             copy.stderr = self.stderr[0..len];
             self.result = copy;
         }
-        fn wait(self: *@This()) Result {
-            while (self.result == null) _ = mainloop.iteration(std.testing.io, true);
+        fn wait(self: *@This(), event_loop: *mainloop.MainLoop) Result {
+            while (self.result == null) _ = event_loop.iteration(true);
             return self.result.?;
         }
     };
     var failing: Outcome = .{};
-    _ = try Process.spawn(a, std.testing.io, &.{ "sh", "-c", "echo broken >&2; exit 3" }, .{ .capture_stderr = true, .silence_stdout = true }, &Outcome.done, &failing);
-    const failed = failing.wait();
+    _ = try Process.spawn(a, std.testing.io, loop, &.{ "sh", "-c", "echo broken >&2; exit 3" }, .{ .capture_stderr = true, .silence_stdout = true }, &Outcome.done, &failing);
+    const failed = failing.wait(loop);
     try std.testing.expectEqual(@as(?u8, 3), failed.code);
     try std.testing.expectEqualStrings("broken\n", failed.stderr);
     try std.testing.expect(!failed.successful());
@@ -588,25 +592,25 @@ test "watched processes report status, standard error, descriptors and cancellat
     var report: [2]linux.fd_t = undefined;
     try std.testing.expect(linux.errno(linux.pipe2(&report, .{ .CLOEXEC = true })) == .SUCCESS);
     var passing: Outcome = .{};
-    _ = try Process.spawn(a, std.testing.io, &.{ "sh", "-c", "printf ready >&3" }, .{ .fds = &.{.{ .source = report[1], .target = 3 }} }, &Outcome.done, &passing);
+    _ = try Process.spawn(a, std.testing.io, loop, &.{ "sh", "-c", "printf ready >&3" }, .{ .fds = &.{.{ .source = report[1], .target = 3 }} }, &Outcome.done, &passing);
     _ = linux.close(report[1]);
-    try std.testing.expect(passing.wait().successful());
+    try std.testing.expect(passing.wait(loop).successful());
     var buffer: [16]u8 = undefined;
     const got = linux.read(report[0], &buffer, buffer.len);
     _ = linux.close(report[0]);
     try std.testing.expectEqualStrings("ready", buffer[0..got]);
 
     var stopped: Outcome = .{};
-    const sleeper = try Process.spawn(a, std.testing.io, &.{ "sleep", "0.2" }, .{}, &Outcome.done, &stopped);
+    const sleeper = try Process.spawn(a, std.testing.io, loop, &.{ "sleep", "0.2" }, .{}, &Outcome.done, &stopped);
     const sleeper_pid = sleeper.child.id.?;
     sleeper.cancel();
-    try std.testing.expect(stopped.wait().cancelled);
+    try std.testing.expect(stopped.wait(loop).cancelled);
     // The cancelled child is still reaped once it exits (must not remain a zombie).
     // kill(pid, 0) returns ESRCH only after `waitWork` reaps the child, without reaping it here.
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 2 * std.time.us_per_s;
     var reaped = false;
     while (std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
-        _ = mainloop.iteration(std.testing.io, false);
+        _ = loop.iteration(false);
         if (linux.errno(linux.kill(sleeper_pid, @fromBackingInt(@intCast(0)))) == .SRCH) {
             reaped = true;
             break;
@@ -616,7 +620,7 @@ test "watched processes report status, standard error, descriptors and cancellat
     try std.testing.expect(reaped);
     // Drain the pending `waitDone` cleanup callback so `std.testing.allocator` sees no leak.
     for (0..5) |_| {
-        _ = mainloop.iteration(std.testing.io, false);
+        _ = loop.iteration(false);
         std.testing.io.sleep(.fromMilliseconds(5), .awake) catch {};
     }
 
@@ -624,6 +628,7 @@ test "watched processes report status, standard error, descriptors and cancellat
     const WorkerSpawn = struct {
         gpa: std.mem.Allocator,
         io: std.Io,
+        loop: *mainloop.MainLoop,
         count: std.atomic.Value(u32) = .init(0),
         fn done(data: ?*anyopaque, _: *const Result) void {
             const self: *@This() = @ptrCast(@alignCast(data));
@@ -631,14 +636,14 @@ test "watched processes report status, standard error, descriptors and cancellat
         }
         fn run(self: *@This()) void {
             for (0..8) |_| {
-                _ = Process.spawn(self.gpa, self.io, &.{"true"}, .{}, &done, self) catch unreachable;
+                _ = Process.spawn(self.gpa, self.io, self.loop, &.{"true"}, .{}, &done, self) catch unreachable;
             }
         }
     };
-    var worker_spawn: WorkerSpawn = .{ .gpa = a, .io = std.testing.io };
+    var worker_spawn: WorkerSpawn = .{ .gpa = a, .io = std.testing.io, .loop = loop };
     var spawner = try std.testing.io.concurrent(WorkerSpawn.run, .{&worker_spawn});
-    while (worker_spawn.count.load(.acquire) < 8) _ = mainloop.iteration(std.testing.io, true);
+    while (worker_spawn.count.load(.acquire) < 8) _ = loop.iteration(true);
     spawner.await(std.testing.io);
 
-    try std.testing.expectError(error.FileNotFound, Process.spawn(a, std.testing.io, &.{"desktop-process-test-missing-program"}, .{}, &Outcome.done, &stopped));
+    try std.testing.expectError(error.FileNotFound, Process.spawn(a, std.testing.io, loop, &.{"desktop-process-test-missing-program"}, .{}, &Outcome.done, &stopped));
 }

@@ -1,5 +1,6 @@
 //! Application discovery, search, selection and native Wayland hosting.
 const std = @import("std");
+const mainloop = @import("desktop-loop.zig");
 const keyboard = @import("desktop-keyboard.zig");
 pub const KeyEvent = struct { state: u32 = 0, keyval: u32 };
 const wire = @import("desktop-surface.zig");
@@ -32,6 +33,7 @@ pub const Entry = struct {
 pub const Launcher = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    loop: *mainloop.MainLoop,
     resources: *Resources,
     host: ?*Host = null,
     visible_window: bool = false,
@@ -67,12 +69,12 @@ pub const Launcher = struct {
     wheel: f64 = 0,
     wheel_time: u32 = 0,
 
-    pub fn init(allocator: std.mem.Allocator, io: std.Io, resources: *Resources) Launcher {
-        return .{ .allocator = allocator, .io = io, .resources = resources, .renderer = .{ .resources = resources }, .entries = .init(allocator), .visible = .init(allocator), .query = allocator.dupeSentinel(u8, "", 0) catch @panic("out of memory"), .status = allocator.dupeSentinel(u8, "", 0) catch @panic("out of memory") };
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources) Launcher {
+        return .{ .allocator = allocator, .io = io, .loop = loop, .resources = resources, .renderer = .{ .resources = resources }, .entries = .init(allocator), .visible = .init(allocator), .query = allocator.dupeSentinel(u8, "", 0) catch @panic("out of memory"), .status = allocator.dupeSentinel(u8, "", 0) catch @panic("out of memory") };
     }
     pub fn bind(self: *Launcher) void {
         if (self.search_input == null) {
-            self.search_input = input.Entry.create(self.allocator, self.io, self.resources, &inputChanged, self) catch @panic("out of memory");
+            self.search_input = input.Entry.create(self.allocator, self.io, self.loop, self.resources, &inputChanged, self) catch @panic("out of memory");
             self.search_input.?.makePublic();
         }
     }
@@ -245,7 +247,7 @@ pub const Launcher = struct {
             self.hide();
             return true;
         };
-        info.launch(self.allocator, self.io, .{}, null, null) catch |err| {
+        info.launch(self.allocator, self.io, self.loop, .{}, null, null) catch |err| {
             var buffer: [512]u8 = undefined;
             const reason: []const u8 = switch (err) {
                 error.FileNotFound => "No such file or directory",
@@ -502,9 +504,9 @@ pub fn paint(l: *Launcher, part: Part, target: raster.Buffer, scale: u32) void {
         }
     }
 }
-pub fn activate(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, state: *?Launcher) void {
+pub fn activate(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, state: *?Launcher) void {
     if (state.* == null) {
-        state.* = Launcher.init(allocator, io, resources);
+        state.* = Launcher.init(allocator, io, loop, resources);
         state.*.?.bind();
     }
     const self = &state.*.?;
@@ -597,7 +599,7 @@ pub const Host = struct {
         const allocator = launcher.allocator;
         const self = try allocator.create(Host);
         errdefer allocator.destroy(self);
-        const client = try wire.Client.createInteractive(allocator, launcher.io, .{ .added = &added, .removed = &removed }, self);
+        const client = try wire.Client.createInteractive(allocator, launcher.io, launcher.loop, .{ .added = &added, .removed = &removed }, self);
         errdefer client.destroy();
         if (client.outputs.items.len == 0) return error.DisplayUnavailable;
         self.* = .{ .launcher = launcher, .client = client, .surface = null };
@@ -757,6 +759,9 @@ test "in-place layout painting preserves the backdrop and adjacent rows" {
 }
 
 test "launcher owners can defer hiding until an exit animation completes" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     const State = struct {
         defer_hide: bool = true,
         hidden: bool = false,
@@ -770,7 +775,7 @@ test "launcher owners can defer hiding until an exit animation completes" {
     var state: State = .{};
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
-    var launcher = Launcher.init(std.testing.allocator, std.testing.io, &resources);
+    var launcher = Launcher.init(std.testing.allocator, std.testing.io, loop, &resources);
     defer launcher.deinit();
     launcher.bind();
     launcher.owner = &state;
@@ -785,9 +790,12 @@ test "launcher owners can defer hiding until an exit animation completes" {
 }
 
 test "overview search navigates results from the end of the query" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
-    var launcher = Launcher.init(std.testing.allocator, std.testing.io, &resources);
+    var launcher = Launcher.init(std.testing.allocator, std.testing.io, loop, &resources);
     defer launcher.deinit();
     launcher.bind();
     launcher.overview_search = true;

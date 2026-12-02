@@ -12,10 +12,10 @@ const Reply = struct {
         self.accepted = accepted;
     }
 };
-fn checkDialog(allocator: std.mem.Allocator, io: std.Io) !void {
+fn checkDialog(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop) !void {
     var resources: @import("desktop").Resources = .init(allocator, std.heap.page_allocator, io);
     defer resources.deinit();
-    var dialog = try polkit.Dialog.create(allocator, io, &resources, "org.dotfiles.test<&>", "Authentication is required: 東京", "test<&>");
+    var dialog = try polkit.Dialog.create(allocator, io, loop, &resources, "org.dotfiles.test<&>", "Authentication is required: 東京", "test<&>");
     defer dialog.destroy();
     var reply: Reply = .{};
     dialog.native.responded = &Reply.response;
@@ -47,18 +47,21 @@ fn checkDialog(allocator: std.mem.Allocator, io: std.Io) !void {
     for (dialog.native.entry.?.buffer.bytes) |byte| try std.testing.expectEqual(@as(u8, 0), byte);
     try dialog.native.entry.?.insert("123456");
     try std.testing.expect(dialog.native.handleKey(0xff0d, 0));
-    while (reply.count < 1) _ = mainloop.iteration(io, true);
+    while (reply.count < 1) _ = loop.iteration(true);
     try std.testing.expect(reply.accepted);
     dialog.clear();
     dialog.setEnabled(false);
     try std.testing.expect(dialog.native.handleKey('x', 0));
     try std.testing.expectEqualStrings("", dialog.answer());
     try std.testing.expect(dialog.native.handleKey(0xff1b, 0));
-    while (reply.count < 2) _ = mainloop.iteration(io, true);
+    while (reply.count < 2) _ = loop.iteration(true);
     try std.testing.expect(!reply.accepted);
     try std.testing.expectEqual(@as(usize, 2), reply.count);
 }
 pub fn main(init: std.process.Init) !void {
-    try checkDialog(init.gpa, init.io);
+    var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
+    defer fixture_loop.deinit();
+    const loop = &fixture_loop;
+    try checkDialog(init.gpa, init.io, loop);
     std.debug.print("desktop-polkit: native labels, locked entry, helper wait, status, MFA clearing and cancellation passed\n", .{});
 }

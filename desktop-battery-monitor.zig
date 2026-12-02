@@ -3,7 +3,7 @@ const std = @import("std");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop.zig");
 const dbus = @import("dbus");
-const loop = @import("desktop-dbus-loop.zig");
+const dbus_loop = @import("desktop-dbus-loop.zig");
 const battery = @import("desktop-battery.zig");
 const name = "org.freedesktop.UPower";
 const root = "/org/freedesktop/UPower";
@@ -62,6 +62,7 @@ fn lidState(io: std.Io, directory: [:0]const u8) Lid {
 const Server = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    loop: *mainloop.MainLoop,
     options: Options,
     connection: *dbus.Connection,
     service: ?*battery.Service = null,
@@ -179,9 +180,9 @@ const Server = struct {
         }
         if (self.service) |service| {
             service.stop();
-            while (service.pending or self.jobs.items.len > 0) _ = mainloop.iteration(self.io, true);
+            while (service.pending or self.jobs.items.len > 0) _ = self.loop.iteration(true);
             service.destroy();
-        } else while (self.jobs.items.len > 0) _ = mainloop.iteration(self.io, true);
+        } else while (self.jobs.items.len > 0) _ = self.loop.iteration(true);
         self.jobs.deinit(self.allocator);
         self.cancel.unref();
     }
@@ -250,7 +251,7 @@ const Job = struct {
         if (std.mem.eql(u8, status[0], "yes")) {
             if (self.invocation != null) return self.finish(true);
             // Re-read AC and every battery after capability negotiation, before acting.
-            mainloop.background(self.server.io, self, validateWork, validated);
+            self.server.loop.background(self, validateWork, validated);
             return;
         }
         self.index += 1;
@@ -272,34 +273,34 @@ fn quit(self: *Server) bool {
     self.stopping = true;
     return true;
 }
-pub fn run(allocator: std.mem.Allocator, io: std.Io) !void {
+pub fn run(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop) !void {
     if (linux.geteuid() != 0) return error.RequiresRoot;
-    return runWithOptions(.{}, allocator, io);
+    return runWithOptions(.{}, allocator, io, loop);
 }
-pub fn runWithOptions(options: Options, allocator: std.mem.Allocator, io: std.Io) !void {
+pub fn runWithOptions(options: Options, allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop) !void {
     var introspection = try dbus.Introspection.parse(allocator, @embedFile("desktop-battery.xml"));
     defer introspection.deinit();
-    const source = loop.Source.open(allocator, io, .system) catch return error.NoSystemBus;
+    const source = dbus_loop.Source.open(allocator, io, loop, .system) catch return error.NoSystemBus;
     defer source.destroy();
     const connection = source.connection;
-    var server = Server{ .allocator = allocator, .io = io, .options = options, .connection = connection, .cancel = mainloop.defaultCancellable(io), .lid = lidState(io, options.lid_root) };
+    var server = Server{ .allocator = allocator, .io = io, .loop = loop, .options = options, .connection = connection, .cancel = mainloop.Cancellable.create(loop), .lid = lidState(io, options.lid_root) };
     defer server.deinit();
     const manager = introspection.find(name) orelse return error.InvalidXml;
     const device_info = introspection.find(iface) orelse return error.InvalidXml;
     _ = try connection.exportObject(root, manager, &Server.methodCall, &Server.getProperty, &server);
     _ = try connection.exportObject(display, device_info, &Server.methodCall, &Server.getProperty, &server);
     _ = try connection.exportObject(device, device_info, &Server.methodCall, &Server.getProperty, &server);
-    server.service = try battery.Service.createWithOptions(allocator, io, options.source, &Server.changed, &server);
+    server.service = try battery.Service.createWithOptions(allocator, io, loop, options.source, &Server.changed, &server);
     if ((connection.requestName(name, 4) catch return error.NameUnavailable) != 1) return error.NameUnavailable;
-    const timer = mainloop.timeout(io, 250, &server, Server.tick);
-    const term = mainloop.signal(io, mainloop.SIGTERM, &server, quit);
-    const interrupt = mainloop.signal(io, mainloop.SIGINT, &server, quit);
+    const timer = loop.timeout(250, &server, Server.tick);
+    const term = loop.signal(mainloop.SIGTERM, &server, quit);
+    const interrupt = loop.signal(mainloop.SIGINT, &server, quit);
     defer {
-        _ = mainloop.remove(io, timer);
-        _ = mainloop.remove(io, term);
-        _ = mainloop.remove(io, interrupt);
+        _ = loop.remove(timer);
+        _ = loop.remove(term);
+        _ = loop.remove(interrupt);
     }
-    while (!server.stopping and !connection.closed) _ = mainloop.iteration(io, true);
+    while (!server.stopping and !connection.closed) _ = loop.iteration(true);
     if (!server.stopping) return error.SystemBusDisconnected;
 }
 

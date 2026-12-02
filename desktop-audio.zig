@@ -47,6 +47,7 @@ const Mixer = @import("desktop-audio-mixer.zig");
 pub const Service = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    loop: *mainloop.MainLoop,
     callback: *const fn (?*anyopaque, *Service) void,
     data: ?*anyopaque,
     registry: ?*Registry = null,
@@ -59,16 +60,16 @@ pub const Service = struct {
     ready: bool = false,
     stopped: bool = false,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, callback: *const fn (?*anyopaque, *Service) void, data: ?*anyopaque) !*Service {
+    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, callback: *const fn (?*anyopaque, *Service) void, data: ?*anyopaque) !*Service {
         const self = try a.create(Service);
-        self.* = .{ .allocator = a, .io = io, .callback = callback, .data = data };
+        self.* = .{ .allocator = a, .io = io, .loop = loop, .callback = callback, .data = data };
         self.connect();
-        self.timer = mainloop.timeoutSeconds(io, 5, self, maintain);
+        self.timer = loop.timeoutSeconds(5, self, maintain);
         return self;
     }
     pub fn destroy(self: *Service) void {
         self.stopped = true;
-        _ = mainloop.remove(self.io, self.timer);
+        _ = self.loop.remove(self.timer);
         self.reset();
         self.unref();
     }
@@ -83,7 +84,7 @@ pub const Service = struct {
     fn reset(self: *Service) void {
         self.epoch +%= 1;
         self.ready = false;
-        if (self.idle != 0) _ = mainloop.remove(self.io, self.idle);
+        if (self.idle != 0) _ = self.loop.remove(self.idle);
         self.idle = 0;
         if (self.registry) |registry| registry.destroy();
         self.registry = null;
@@ -95,13 +96,13 @@ pub const Service = struct {
         return true;
     }
     fn connect(self: *Service) void {
-        self.registry = Registry.create(self.allocator, self.io, &changed, self) catch null;
+        self.registry = Registry.create(self.allocator, self.io, self.loop, &changed, self) catch null;
     }
     fn changed(data: ?*anyopaque) void {
         @as(*Service, @ptrCast(@alignCast(data))).schedule();
     }
     fn schedule(self: *Service) void {
-        if (!self.stopped and self.idle == 0) self.idle = mainloop.timeout(self.io, 0, self, updated);
+        if (!self.stopped and self.idle == 0) self.idle = self.loop.timeout(0, self, updated);
     }
     fn updated(self: *Service) bool {
         self.idle = 0;
@@ -252,11 +253,11 @@ const Call = struct {
     source: u32 = 0,
     deadline: i64,
     fn wake(self: *Call) void {
-        if (self.source != 0) _ = mainloop.remove(self.service.io, self.source);
-        self.source = mainloop.idle(self.service.io, self, poll);
+        if (self.source != 0) _ = self.service.loop.remove(self.source);
+        self.source = self.service.loop.idle(self, poll);
     }
     fn again(self: *Call) void {
-        self.source = mainloop.timeout(self.service.io, 5, self, poll);
+        self.source = self.service.loop.timeout(5, self, poll);
     }
     fn poll(self: *Call) bool {
         self.source = 0;
@@ -306,8 +307,8 @@ const Call = struct {
 };
 
 /// Drive callbacks for the legacy standalone JSON stream.
-pub fn dispatch(io: std.Io) void {
-    while (mainloop.iteration(io, false)) {}
+pub fn dispatch(loop: *mainloop.MainLoop) void {
+    while (loop.iteration(false)) {}
 }
 
 pub const Feedback = @import("desktop-feedback.zig").Feedback;

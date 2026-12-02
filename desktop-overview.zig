@@ -82,12 +82,12 @@ const Overview = struct {
     workspace_rect: Rect = .{},
     monitor: raster.IntRect = .{ .x = 0, .y = 0, .width = 1728, .height = 1080 },
 
-    fn create(a: std.mem.Allocator, io: std.Io, resources: *Resources, path: [*:0]const u8) *Overview {
+    fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, path: [*:0]const u8) *Overview {
         const self = a.create(Overview) catch @panic("out of memory");
-        const native = wire.Client.createInteractive(a, io, .{ .added = &outputAdded, .removed = &outputRemoved }, self) catch @panic("native overview connection");
+        const native = wire.Client.createInteractive(a, io, loop, .{ .added = &outputAdded, .removed = &outputRemoved }, self) catch @panic("native overview connection");
         if (native.outputs.items.len == 0) @panic("overview needs an output");
         const wallpaper = decode.file(a, io, path, null);
-        self.* = .{ .allocator = a, .resources = resources, .dash_view = .{ .allocator = a, .resources = resources, .renderer = .{ .resources = resources } }, .launcher = apps.Launcher.init(a, io, resources), .native = native, .surface = null, .wallpaper = wallpaper };
+        self.* = .{ .allocator = a, .resources = resources, .dash_view = .{ .allocator = a, .resources = resources, .renderer = .{ .resources = resources } }, .launcher = apps.Launcher.init(a, io, loop, resources), .native = native, .surface = null, .wallpaper = wallpaper };
         self.gpu_previews = native.enablePreviews();
         self.surface = self.createSurface(native.outputs.items[0]) catch @panic("native overview surface");
         if (self.gpu_previews) self.background = self.createBackground(native.outputs.items[0]) catch @panic("overview background");
@@ -101,14 +101,14 @@ const Overview = struct {
         self.launcher.activate_running_fn = &activateRunning;
         self.launcher.search_context = self;
         self.launcher.overview_search = true;
-        self.client = capture.Client.create(self.allocator, io, resources, self, &changed) catch null;
+        self.client = capture.Client.create(self.allocator, io, loop, resources, self, &changed) catch null;
         native.start() catch @panic("native overview input");
         return self;
     }
     fn destroy(self: *Overview) void {
-        if (self.repaint_source != 0) _ = mainloop.remove(self.native.io, self.repaint_source);
+        if (self.repaint_source != 0) _ = self.native.loop.remove(self.repaint_source);
         self.repaint_source = 0;
-        if (self.timer != 0) _ = mainloop.remove(self.native.io, self.timer);
+        if (self.timer != 0) _ = self.native.loop.remove(self.timer);
         self.timer = 0;
         if (self.client) |client| client.destroy();
         self.client = null;
@@ -181,8 +181,8 @@ const Overview = struct {
             }
             return;
         }
-        if (self.timer == 0) self.timer = mainloop.timeout(self.native.io, 33, self, tick);
-        if (self.client == null) self.client = capture.Client.create(self.allocator, self.native.io, self.resources, self, &changed) catch null;
+        if (self.timer == 0) self.timer = self.native.loop.timeout(33, self, tick);
+        if (self.client == null) self.client = capture.Client.create(self.allocator, self.native.io, self.native.loop, self.resources, self, &changed) catch null;
         const output = self.surface.?.output;
         self.monitor = .{ .x = output.x, .y = output.y, .width = output.width(), .height = output.height() };
         self.apps_mode = false;
@@ -248,7 +248,7 @@ const Overview = struct {
         self.dash_view.add(std.mem.span(title), app, @ptrCast(window.id), window.icon) catch @panic("out of memory");
     }
     fn hideTooltip(self: *Overview) void {
-        if (self.tooltip_timer != 0) _ = mainloop.remove(self.native.io, self.tooltip_timer);
+        if (self.tooltip_timer != 0) _ = self.native.loop.remove(self.tooltip_timer);
         self.tooltip_timer = 0;
         self.tooltip_visible = false;
     }
@@ -290,14 +290,14 @@ const Overview = struct {
         if (index != self.dash_view.hover) {
             self.hideTooltip();
             self.dash_view.hover = index;
-            if (index != null) self.tooltip_timer = mainloop.timeout(self.native.io, 300, self, showTooltip);
+            if (index != null) self.tooltip_timer = self.native.loop.timeout(300, self, showTooltip);
             self.redrawSelf();
         }
     }
     fn dashLeave(self: *Overview) void {
         self.hideTooltip();
         self.dash_view.hover = null;
-        if (self.dash_view.keyboard_focus) self.tooltip_timer = mainloop.timeout(self.native.io, 300, self, showTooltip);
+        if (self.dash_view.keyboard_focus) self.tooltip_timer = self.native.loop.timeout(300, self, showTooltip);
         self.redrawSelf();
     }
 
@@ -386,9 +386,9 @@ const Overview = struct {
         self.dash_view.hover = null;
         self.dash_view.pressed = null;
         self.dash_view.keyboard_focus = false;
-        if (self.timer != 0) _ = mainloop.remove(self.native.io, self.timer);
+        if (self.timer != 0) _ = self.native.loop.remove(self.timer);
         self.timer = 0;
-        if (self.repaint_source != 0) _ = mainloop.remove(self.native.io, self.repaint_source);
+        if (self.repaint_source != 0) _ = self.native.loop.remove(self.repaint_source);
         self.repaint_source = 0;
         if (self.client) |client| client.visible(false);
         if (self.native.preview_control) |control| {
@@ -461,7 +461,7 @@ const Overview = struct {
             } else self.focusPart(.search);
             if (self.focus_part == .dash) {
                 self.hideTooltip();
-                self.tooltip_timer = mainloop.timeout(self.native.io, 300, self, showTooltip);
+                self.tooltip_timer = self.native.loop.timeout(300, self, showTooltip);
             }
             self.redrawSelf();
             return true;
@@ -485,7 +485,7 @@ const Overview = struct {
             }
             self.hideTooltip();
             if (self.dash_view.keyboard_focus and self.focus_part == .dash)
-                self.tooltip_timer = mainloop.timeout(self.native.io, 300, self, showTooltip);
+                self.tooltip_timer = self.native.loop.timeout(300, self, showTooltip);
             self.redrawSelf();
             return true;
         }
@@ -759,7 +759,7 @@ const Overview = struct {
             client.streaming = false;
         };
         for (self.native.seats.items) |seat| if (seat.text_input) |value| value.update();
-        if (!self.painting and self.launcher.visible_window and self.repaint_source == 0) self.repaint_source = mainloop.idle(self.native.io, self, repaint);
+        if (!self.painting and self.launcher.visible_window and self.repaint_source == 0) self.repaint_source = self.native.loop.idle(self, repaint);
     }
     fn repaint(self: *Overview) bool {
         self.repaint_source = 0;
@@ -1223,8 +1223,8 @@ fn pixelRect(rect: Rect) raster.Rect {
 }
 
 pub const State = struct { overview: ?*Overview = null, wallpaper: [*:0]const u8 };
-pub fn activate(a: std.mem.Allocator, io: std.Io, resources: *Resources, state: *State) void {
-    if (state.overview == null) state.overview = Overview.create(a, io, resources, state.wallpaper);
+pub fn activate(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, state: *State) void {
+    if (state.overview == null) state.overview = Overview.create(a, io, loop, resources, state.wallpaper);
     const self = state.overview.?;
     if (self.launcher.visible_window and self.transition.shown) self.launcher.hide() else self.present();
 }
@@ -1233,7 +1233,7 @@ pub fn deinit(state: *State) void {
     state.overview = null;
 }
 
-pub fn activateCorner(a: std.mem.Allocator, io: std.Io, resources: *Resources, state: *State) void {
+pub fn activateCorner(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, state: *State) void {
     if (state.overview) |self| {
         const now = std.Io.Clock.awake.now(self.native.io).toMicroseconds();
         // overview.js shouldToggleByCornerOrButton(): don't interrupt an
@@ -1241,5 +1241,5 @@ pub fn activateCorner(a: std.mem.Allocator, io: std.Io, resources: *Resources, s
         if (self.transition.active(now) or self.dragging or self.drag != null) return;
         if (self.activation_time != 0 and now - self.activation_time <= 500_000) return;
     }
-    activate(a, io, resources, state);
+    activate(a, io, loop, resources, state);
 }

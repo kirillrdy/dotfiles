@@ -34,6 +34,7 @@ fn unixNow(io: std.Io) i64 {
 pub const Controls = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    loop: *mainloop.MainLoop,
     popup: popup.Host = undefined,
     tooltip: Tooltip = .{},
     view: native.View,
@@ -114,7 +115,7 @@ pub const Controls = struct {
             .screenshot => {
                 self.hide();
                 self.refs += 1;
-                _ = mainloop.timeout(self.io, 200, self, screenshot);
+                _ = self.loop.timeout(200, self, screenshot);
             },
             .power_settings => self.powerSettings(),
             .network0, .network1, .network2, .network3, .network4, .network5, .network6, .network7 => self.connectNetwork(@backingInt(target) - @backingInt(native.Target.network0)),
@@ -142,13 +143,13 @@ pub const Controls = struct {
         switch (target) {
             .volume => {
                 self.view.model.volume = percent;
-                if (self.volume_timer != 0) _ = mainloop.remove(self.io, self.volume_timer);
-                self.volume_timer = mainloop.timeout(self.io, 75, self, writeVolume);
+                if (self.volume_timer != 0) _ = self.loop.remove(self.volume_timer);
+                self.volume_timer = self.loop.timeout(75, self, writeVolume);
             },
             .brightness => {
                 self.view.model.brightness = percent;
-                if (self.brightness_timer != 0) _ = mainloop.remove(self.io, self.brightness_timer);
-                self.brightness_timer = mainloop.timeout(self.io, 75, self, writeBrightness);
+                if (self.brightness_timer != 0) _ = self.loop.remove(self.brightness_timer);
+                self.brightness_timer = self.loop.timeout(75, self, writeBrightness);
             },
             else => return,
         }
@@ -173,7 +174,7 @@ pub const Controls = struct {
     }
     pub fn pointerButton(self: *Controls, pressed: bool, x: f64, y: f64) void {
         if (self.dead) return;
-        self.tooltip.hide(self.io);
+        self.tooltip.hide(self.loop);
         if (pressed) {
             self.view.keyboard_focus = false;
             self.view.hover = self.view.hit(x, y);
@@ -214,7 +215,7 @@ pub const Controls = struct {
         const previous_hover = self.view.hover;
         const tooltip_was_visible = self.tooltip.visible;
         // Pointer motion can repaint synchronously when the hovered control changes.
-        self.tooltip.hide(self.io);
+        self.tooltip.hide(self.loop);
         const local = self.popup.point(x, y);
         if (self.popup.contains(x, y) or native.View.slider(self.view.pressed)) {
             self.pointerMotion(local.x, local.y);
@@ -238,13 +239,13 @@ pub const Controls = struct {
             .dnd_menu => "Pause Notifications",
             else => null,
         };
-        self.tooltip.update(self.allocator, self.io, x, y, tooltip, !native.View.slider(self.view.pressed), self, showTooltip);
+        self.tooltip.update(self.allocator, self.loop, x, y, tooltip, !native.View.slider(self.view.pressed), self, showTooltip);
         if (tooltip_was_visible and previous_hover == self.view.hover) self.redraw();
     }
     fn leave(ptr: ?*anyopaque, _: *wire.Surface) void {
         const self: *Controls = @ptrCast(@alignCast(ptr));
         self.view.hover = .none;
-        self.tooltip.hide(self.io);
+        self.tooltip.hide(self.loop);
         self.redraw();
     }
     fn key(ptr: ?*anyopaque, _: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
@@ -252,7 +253,7 @@ pub const Controls = struct {
     }
     pub fn handleKey(self: *Controls, symbol: u32, modifiers: u32) bool {
         if (self.dead or self.popup.close_idle != 0) return false;
-        self.tooltip.hide(self.io);
+        self.tooltip.hide(self.loop);
         self.view.pressed = .none;
         if (symbol == 0xff1b) {
             if (self.view.submenu != .none) {
@@ -288,15 +289,16 @@ pub const Controls = struct {
         self.setSlider(target, value - (amount / 12) * 5);
     }
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, resources: *Resources, network_command: [*:0]const u8, sound_command: [*:0]const u8) *Controls {
-        return createWithDevices(a, io, resources, network_command, sound_command, null);
+    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, network_command: [*:0]const u8, sound_command: [*:0]const u8) *Controls {
+        return createWithDevices(a, io, loop, resources, network_command, sound_command, null);
     }
-    pub fn createWithDevices(a: std.mem.Allocator, io: std.Io, resources: *Resources, network_command: [*:0]const u8, sound_command: [*:0]const u8, shared: ?*devices.Service) *Controls {
+    pub fn createWithDevices(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, network_command: [*:0]const u8, sound_command: [*:0]const u8, shared: ?*devices.Service) *Controls {
         const self = a.create(Controls) catch @panic("out of memory");
-        self.* = .{ .allocator = a, .io = io, .view = .{ .resources = resources, .renderer = .{ .resources = resources } }, .devices = shared orelse (devices.Service.create(a, io) catch @panic("out of memory")), .owns_devices = shared == null, .network_settings = a.dupeSentinel(u8, std.mem.span(network_command), 0) catch @panic("out of memory"), .sound_settings = a.dupeSentinel(u8, std.mem.span(sound_command), 0) catch @panic("out of memory"), .cancel = mainloop.defaultCancellable(io) };
+        self.* = .{ .allocator = a, .io = io, .loop = loop, .view = .{ .resources = resources, .renderer = .{ .resources = resources } }, .devices = shared orelse (devices.Service.create(a, io, loop) catch @panic("out of memory")), .owns_devices = shared == null, .network_settings = a.dupeSentinel(u8, std.mem.span(network_command), 0) catch @panic("out of memory"), .sound_settings = a.dupeSentinel(u8, std.mem.span(sound_command), 0) catch @panic("out of memory"), .cancel = mainloop.Cancellable.create(loop) };
         self.popup = .{
             .allocator = a,
             .io = io,
+            .loop = loop,
             .context = self,
             .namespace = "desktop-quick-settings",
             .paint = &draw,
@@ -308,7 +310,7 @@ pub const Controls = struct {
         self.expireDnd();
         self.subscription = .{ .context = self, .changed = &deviceChanged };
         self.devices.subscribe(&self.subscription);
-        self.timer = mainloop.timeoutSeconds(io, 5, self, refreshTimer);
+        self.timer = loop.timeoutSeconds(5, self, refreshTimer);
         self.redraw();
         return self;
     }
@@ -349,7 +351,7 @@ pub const Controls = struct {
         }
         self.syncPowerDialog();
         self.hide();
-        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.view.resources, .information, "Choose a power mode.", .{
+        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.loop, self.view.resources, .information, "Choose a power mode.", .{
             .title = "Power Mode",
             .role = "desktop-power-settings",
             .choices = &self.power_choices,
@@ -374,7 +376,7 @@ pub const Controls = struct {
         self.dialog = null;
         self.dialog_power = false;
         self.end_session = null;
-        if (self.end_session_timer != 0) _ = mainloop.remove(self.io, self.end_session_timer);
+        if (self.end_session_timer != 0) _ = self.loop.remove(self.end_session_timer);
         self.end_session_timer = 0;
         dialog.destroy();
         if (self.dialog_value) |value| self.allocator.free(value);
@@ -400,7 +402,7 @@ pub const Controls = struct {
         try self.popup.show();
     }
     pub fn hide(self: *Controls) void {
-        self.tooltip.hide(self.io);
+        self.tooltip.hide(self.loop);
         self.view.submenu = .none;
         self.view.pressed = .none;
         self.view.hover = .none;
@@ -583,7 +585,7 @@ pub const Controls = struct {
     }
     pub fn monitorBattery(self: *Controls, options: battery_backend.Options) void {
         if (self.battery_service) |service| service.destroy();
-        self.battery_service = battery_backend.Service.createWithOptions(self.allocator, self.io, options, &batteryChanged, self) catch null;
+        self.battery_service = battery_backend.Service.createWithOptions(self.allocator, self.io, self.loop, options, &batteryChanged, self) catch null;
     }
     fn batteryChanged(ptr: ?*anyopaque, state: battery_backend.State) void {
         const self: *Controls = @ptrCast(@alignCast(ptr));
@@ -609,7 +611,7 @@ pub const Controls = struct {
             return;
         }
         self.hide();
-        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.view.resources, .password, ap.title, .{
+        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.loop, self.view.resources, .password, ap.title, .{
             .title = "Authentication Required",
             .role = "desktop-network-auth",
             .accept = "Connect",
@@ -643,7 +645,7 @@ pub const Controls = struct {
         if (!self.dead) {
             if (self.allocator.dupeSentinel(u8, @import("desktop-runtime.zig").executable, 0)) |exe| {
                 defer self.allocator.free(exe);
-                @import("desktop-command.zig").launch(self.allocator, self.io, "Screenshot", &.{ exe, "screenshot" });
+                @import("desktop-command.zig").launch(self.allocator, self.io, self.loop, "Screenshot", &.{ exe, "screenshot" });
             } else |_| {}
         }
         self.release();
@@ -678,7 +680,7 @@ pub const Controls = struct {
         self.hide();
         var buffer: [96]u8 = undefined;
         const title = endSessionTitle(action);
-        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.view.resources, .confirm, endSessionDescription(&buffer, action, end_session_timeout), .{
+        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.loop, self.view.resources, .confirm, endSessionDescription(&buffer, action, end_session_timeout), .{
             .title = title,
             .role = "desktop-session-confirm",
             .accept = title,
@@ -690,7 +692,7 @@ pub const Controls = struct {
         self.dialog = dialog;
         self.end_session = action;
         self.end_session_seconds = end_session_timeout;
-        self.end_session_timer = mainloop.timeout(self.io, 1000, self, endSessionTick);
+        self.end_session_timer = self.loop.timeout(1000, self, endSessionTick);
         self.refs += 1;
         // GNOME focuses the action button so Enter confirms.
         dialog.focus(.accept);
@@ -720,14 +722,14 @@ pub const Controls = struct {
     pub fn deinit(self: *Controls) void {
         self.dead = true;
         self.popup.deinit();
-        self.tooltip.hide(self.io);
+        self.tooltip.hide(self.loop);
         if (self.battery_service) |service| service.destroy();
         self.devices.unsubscribe(&self.subscription);
         if (self.owns_devices) self.devices.destroy();
         if (self.dialog) |dialog| dialog.respond(false);
-        _ = mainloop.remove(self.io, self.timer);
-        if (self.volume_timer != 0) _ = mainloop.remove(self.io, self.volume_timer);
-        if (self.brightness_timer != 0) _ = mainloop.remove(self.io, self.brightness_timer);
+        _ = self.loop.remove(self.timer);
+        if (self.volume_timer != 0) _ = self.loop.remove(self.volume_timer);
+        if (self.brightness_timer != 0) _ = self.loop.remove(self.brightness_timer);
         self.cancel.cancel();
         self.release();
     }
@@ -735,7 +737,7 @@ pub const Controls = struct {
         self.refs -= 1;
         if (self.refs == 0) {
             self.clearNetworks();
-            self.tooltip.deinit(self.allocator, self.io);
+            self.tooltip.deinit(self.allocator, self.loop);
             self.view.deinit(self.allocator);
             self.cancel.unref();
             self.allocator.free(self.network_settings);

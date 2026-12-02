@@ -91,13 +91,13 @@ pub const Server = struct {
     hide_timer: u32 = 0,
     feedback_player: audio.Feedback,
 
-    pub fn init(allocator: std.mem.Allocator, io: std.Io) Server {
-        return .{ .allocator = allocator, .feedback_player = .{ .allocator = allocator, .io = io } };
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop) Server {
+        return .{ .allocator = allocator, .feedback_player = .{ .allocator = allocator, .io = io, .loop = loop } };
     }
 
     pub fn start(self: *Server) !void {
         self.theme = .{};
-        self.client = try native.Client.create(self.allocator, self.feedback_player.io, .{ .added = &added, .removed = &removed, .changed = &changed }, self);
+        self.client = try native.Client.create(self.allocator, self.feedback_player.io, self.feedback_player.loop, .{ .added = &added, .removed = &removed, .changed = &changed }, self);
         errdefer {
             for (self.overlays.items) |overlay| overlay.destroy();
             self.overlays.clearRetainingCapacity();
@@ -105,7 +105,7 @@ pub const Server = struct {
             self.client = null;
         }
         try self.client.?.start();
-        self.audio_service = try audio.Service.create(self.allocator, self.feedback_player.io, &audioChanged, self);
+        self.audio_service = try audio.Service.create(self.allocator, self.feedback_player.io, self.feedback_player.loop, &audioChanged, self);
         self.ready = true;
     }
 
@@ -153,7 +153,7 @@ pub const Server = struct {
         self.active = self.queue.orderedRemove(0);
         if (self.active.?.kind == .brightness) {
             self.brightness_busy = true;
-            self.cancel = mainloop.defaultCancellable(self.feedback_player.io);
+            self.cancel = mainloop.Cancellable.create(self.feedback_player.loop);
             self.backlight_backend.start(self.allocator, .{ .step = self.active.?.delta }, self.cancel.?, &brightnessDone, self);
             return;
         }
@@ -161,7 +161,7 @@ pub const Server = struct {
             self.finish();
             return;
         };
-        self.cancel = mainloop.defaultCancellable(self.feedback_player.io);
+        self.cancel = mainloop.Cancellable.create(self.feedback_player.loop);
         self.audio_busy = true;
         const work = self.active.?;
         service.apply(if (work.kind == .microphone) .input else .output, if (work.delta == 0) .toggle else .{ .step = work.delta }, self.cancel.?, &audioDone, self);
@@ -197,8 +197,8 @@ pub const Server = struct {
         self.last_kind = kind;
         self.last_state = state;
         for (self.overlays.items) |overlay| overlay.show(kind, state);
-        if (self.hide_timer != 0) _ = mainloop.remove(self.feedback_player.io, self.hide_timer);
-        self.hide_timer = mainloop.timeout(self.feedback_player.io, 1500, self, hide);
+        if (self.hide_timer != 0) _ = self.feedback_player.loop.remove(self.hide_timer);
+        self.hide_timer = self.feedback_player.loop.timeout(1500, self, hide);
         if (kind == .volume and self.active.?.delta != 0 and !state.muted and state.percent > 0) self.feedback();
     }
 
@@ -219,12 +219,12 @@ pub const Server = struct {
 
     pub fn deinit(self: *Server) void {
         self.dead = true;
-        if (self.hide_timer != 0) _ = mainloop.remove(self.feedback_player.io, self.hide_timer);
+        if (self.hide_timer != 0) _ = self.feedback_player.loop.remove(self.hide_timer);
         if (self.cancel) |cancel| cancel.cancel();
         if (self.audio_service) |service| service.destroy();
         self.audio_service = null;
         self.feedback_player.deinit();
-        while (self.audio_busy or self.brightness_busy) _ = mainloop.iteration(self.feedback_player.io, true);
+        while (self.audio_busy or self.brightness_busy) _ = self.feedback_player.loop.iteration(true);
         for (self.overlays.items) |overlay| overlay.destroy();
         self.overlays.deinit(self.allocator);
         if (self.client) |client| client.destroy();
@@ -244,6 +244,9 @@ test "media key limits preserve zero volume and the five percent brightness floo
 }
 
 test "integration: native OSD paints on the output, coalesces buffers, and restores the desktop when hidden" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const capture = @import("tests/desktop-surface-capture.zig");
     const Callbacks = struct {
@@ -258,7 +261,7 @@ test "integration: native OSD paints on the output, coalesces buffers, and resto
     const before = try capture.capture();
     defer before.deinit();
     for (0..30) |_| overlay.show(.volume, .{ .percent = 75 });
-    capture.pump();
+    capture.pump(loop);
     try std.testing.expect(overlay.surface.configured);
     try std.testing.expect(overlay.surface.buffers[0] != null);
     const shown = try capture.capture();
@@ -268,7 +271,7 @@ test "integration: native OSD paints on the output, coalesces buffers, and resto
     try std.testing.expectEqual(@as(u32, 0xffffff), shown.pixel(x, y));
     try std.testing.expect(client.buffers.items.len <= 2);
     overlay.surface.hide();
-    capture.pump();
+    capture.pump(loop);
     const hidden = try capture.capture();
     defer hidden.deinit();
     try std.testing.expectEqual(before.pixel(x, y), hidden.pixel(x, y));

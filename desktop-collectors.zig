@@ -15,6 +15,7 @@ const usage_timeout_message = "Usage refresh timed out";
 pub const Service = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    loop: *mainloop.MainLoop,
     /// The local time zone for usage times.
     resources: *Resources,
     panel: *panel.Service,
@@ -31,7 +32,7 @@ pub const Service = struct {
         self.subscription = .{ .context = self, .changed = &deviceChanged };
         self.devices.subscribe(&self.subscription);
         _ = tick(self);
-        self.timer = mainloop.timeout(self.io, 500, self, tick);
+        self.timer = self.loop.timeout(500, self, tick);
     }
 
     pub fn refresh(self: *Service, kind: []const u8) void {
@@ -61,16 +62,16 @@ pub const Service = struct {
     fn deviceChanged(ptr: ?*anyopaque, service: *devices.Service, event: devices.Event) void {
         const self: *Service = @ptrCast(@alignCast(ptr));
         if (self.dead) return;
-        if (event == .battery) if (self.battery_alerts.update(service.battery_state)) |level| battery.notifyWarning(self.allocator, self.io, level);
+        if (event == .battery) if (self.battery_alerts.update(service.battery_state)) |level| battery.notifyWarning(self.allocator, self.io, self.loop, level);
         self.sources[1].publish("status");
     }
     pub fn deinit(self: *Service) void {
         self.dead = true;
         self.devices.unsubscribe(&self.subscription);
-        if (self.timer != 0) _ = mainloop.remove(self.io, self.timer);
+        if (self.timer != 0) _ = self.loop.remove(self.timer);
         for (&self.sources) |*source| {
             source.clearDeadline();
-            while (source.busy) _ = mainloop.iteration(self.io, true);
+            while (source.busy) _ = self.loop.iteration(true);
             if (source.cached) |output| output.destroy();
         }
     }
@@ -107,14 +108,14 @@ const Source = struct {
         self.remaining = intervals[self.index];
         if (data.isUsage(kinds[self.index])) {
             self.usage_error = "";
-            self.usage_deadline = mainloop.timeoutSeconds(self.owner.io, usage_timeout_seconds, self, usageTimedOut);
+            self.usage_deadline = self.owner.loop.timeoutSeconds(usage_timeout_seconds, self, usageTimedOut);
         }
-        mainloop.background(self.owner.io, self, work, done);
+        self.owner.loop.background(self, work, done);
     }
 
     fn clearDeadline(self: *Source) void {
         if (self.usage_deadline == 0) return;
-        _ = mainloop.remove(self.owner.io, self.usage_deadline);
+        _ = self.owner.loop.remove(self.usage_deadline);
         self.usage_deadline = 0;
     }
 
@@ -172,20 +173,23 @@ const Output = struct {
 };
 
 test "a stalled usage refresh reports its timeout and accepts a late result" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     const io = std.testing.io;
     const allocator = std.testing.allocator;
     var panels: panel.Service = undefined;
     panels.app.panels = .empty;
     var resources: Resources = .init(allocator, std.heap.page_allocator, io);
     defer resources.deinit();
-    var service: Service = .{ .allocator = allocator, .io = io, .resources = &resources, .panel = &panels, .devices = undefined };
+    var service: Service = .{ .allocator = allocator, .io = io, .loop = loop, .resources = &resources, .panel = &panels, .devices = undefined };
     for (&service.sources, 0..) |*source, index| source.* = .{ .owner = &service, .index = index };
     const source = &service.sources[kinds.len - 1];
     source.busy = true;
-    source.usage_deadline = mainloop.timeout(io, 0, source, Source.usageTimedOut);
+    source.usage_deadline = loop.timeout(0, source, Source.usageTimedOut);
     defer source.clearDeadline();
 
-    _ = mainloop.iteration(io, false);
+    _ = loop.iteration(false);
     try std.testing.expectEqualStrings(usage_timeout_message, source.usage_error);
     try std.testing.expectEqual(@as(u32, 0), source.usage_deadline);
     service.refresh("antigravity");

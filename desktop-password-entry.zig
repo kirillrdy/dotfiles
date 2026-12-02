@@ -124,6 +124,7 @@ pub const Rect = raster.Rect;
 pub const Entry = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    loop: *mainloop.MainLoop,
     buffer: *Buffer,
     client: ?*@import("desktop-surface.zig").Client = null,
     changed: *const fn (?*anyopaque) void,
@@ -153,10 +154,10 @@ pub const Entry = struct {
     revision: u64 = 0,
     dead: bool = false,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, resources: *Resources, changed: *const fn (?*anyopaque) void, data: ?*anyopaque) !*Entry {
+    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, changed: *const fn (?*anyopaque) void, data: ?*anyopaque) !*Entry {
         const self = try a.create(Entry);
         errdefer a.destroy(self);
-        self.* = .{ .allocator = a, .io = io, .renderer = .{ .resources = resources }, .buffer = try Buffer.create(resources.secret_pages), .changed = changed, .data = data };
+        self.* = .{ .allocator = a, .io = io, .loop = loop, .renderer = .{ .resources = resources }, .buffer = try Buffer.create(resources.secret_pages), .changed = changed, .data = data };
         return self;
     }
     pub fn makePublic(self: *Entry) void {
@@ -191,11 +192,11 @@ pub const Entry = struct {
         if (self.focused == focused or self.dead) return;
         self.focused = focused;
         if (focused) {
-            self.blink = mainloop.timeout(self.io, 500, self, tick);
+            self.blink = self.loop.timeout(500, self, tick);
         } else {
             self.resetComposition();
             self.dragging = false;
-            if (self.blink != 0) _ = mainloop.remove(self.io, self.blink);
+            if (self.blink != 0) _ = self.loop.remove(self.blink);
             self.blink = 0;
         }
         self.notify();
@@ -432,7 +433,7 @@ pub const Entry = struct {
     pub fn destroy(self: *Entry) void {
         self.dead = true;
         self.clear();
-        if (self.blink != 0) _ = mainloop.remove(self.io, self.blink);
+        if (self.blink != 0) _ = self.loop.remove(self.blink);
         self.release();
     }
     fn release(self: *Entry) void {
@@ -476,12 +477,15 @@ test "password buffer edits Unicode selections, rejects invalid input atomically
 }
 
 test "native password pixels depend on character count rather than plaintext" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     const Callback = struct {
         fn changed(_: ?*anyopaque) void {}
     };
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
-    const entry = try Entry.create(std.testing.allocator, std.testing.io, &resources, &Callback.changed, null);
+    const entry = try Entry.create(std.testing.allocator, std.testing.io, loop, &resources, &Callback.changed, null);
     defer entry.destroy();
     entry.focus(true);
     for ([_]u32{ 1, 2 }) |scale| {
@@ -524,13 +528,16 @@ test "native password pixels depend on character count rather than plaintext" {
 }
 
 test "public entries shape Adwaita text and place the caret using proportional advances" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     const allocator = std.testing.allocator;
     const Callback = struct {
         fn changed(_: ?*anyopaque) void {}
     };
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
-    const entry = try Entry.create(std.testing.allocator, std.testing.io, &resources, &Callback.changed, null);
+    const entry = try Entry.create(std.testing.allocator, std.testing.io, loop, &resources, &Callback.changed, null);
     defer entry.destroy();
     entry.makePublic();
     entry.rect = .{ .x = 20, .y = 10, .width = 360, .height = 42 };
@@ -579,12 +586,15 @@ test "public entries shape Adwaita text and place the caret using proportional a
 }
 
 test "native search composes without changing the committed query and validates UTF-8 deletions" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     const Observer = struct {
         fn changed(_: ?*anyopaque) void {}
     };
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
-    const entry = try Entry.create(std.testing.allocator, std.testing.io, &resources, &Observer.changed, null);
+    const entry = try Entry.create(std.testing.allocator, std.testing.io, loop, &resources, &Observer.changed, null);
     defer entry.destroy();
     entry.makePublic();
     try entry.insert("日本語");

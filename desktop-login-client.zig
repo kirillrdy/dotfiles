@@ -38,6 +38,7 @@ pub fn Client(comptime App: type) type {
 
         allocator: std.mem.Allocator,
         io: std.Io,
+        loop: *mainloop.MainLoop,
         connection: *wire.Connection,
         password: *login.SecretBuffer,
         compositor: ?wl.wl_compositor = null,
@@ -300,8 +301,8 @@ pub fn Client(comptime App: type) type {
             self.busy = true;
             self.failed = false;
             self.render();
-            if (self.spinner == 0) self.spinner = mainloop.timeout(self.io, 50, self, spin);
-            mainloop.background(self.io, self, authWork, authDone);
+            if (self.spinner == 0) self.spinner = self.loop.timeout(50, self, spin);
+            self.loop.background(self, authWork, authDone);
         }
 
         fn authWork(self: *Self) bool {
@@ -320,7 +321,7 @@ pub fn Client(comptime App: type) type {
                 self.failed = true;
                 if (!self.done) {
                     self.busy = true;
-                    _ = mainloop.timeout(self.io, App.retry_ms, self, retry);
+                    _ = self.loop.timeout(App.retry_ms, self, retry);
                     self.render();
                 }
             }
@@ -434,21 +435,21 @@ pub fn Client(comptime App: type) type {
         /// Runs the GLib loop until done or stopped, then lets a pending
         /// authentication finish so the worker never outlives its secrets.
         pub fn run(self: *Self) void {
-            const source = mainloop.watch(self.io, self.connection.getFd(), self, readable);
-            defer _ = mainloop.remove(self.io, source);
-            const clock = mainloop.timeoutSeconds(self.io, 1, self, tick);
-            defer _ = mainloop.remove(self.io, clock);
+            const source = self.loop.watch(self.connection.getFd(), self, readable);
+            defer _ = self.loop.remove(source);
+            const clock = self.loop.timeoutSeconds(1, self, tick);
+            defer _ = self.loop.remove(clock);
             defer if (self.spinner != 0) {
-                _ = mainloop.remove(self.io, self.spinner);
+                _ = self.loop.remove(self.spinner);
             };
             while (!self.done and !self.stopped) {
                 self.connection.flush() catch {
                     self.fatal();
                     break;
                 };
-                _ = mainloop.iteration(self.io, true);
+                _ = self.loop.iteration(true);
             }
-            while (self.busy) _ = mainloop.iteration(self.io, true);
+            while (self.busy) _ = self.loop.iteration(true);
         }
 
         pub fn deinit(self: *Self) void {

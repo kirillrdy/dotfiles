@@ -32,17 +32,18 @@ const namespaces = [_]Namespace{
 pub const Service = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    loop: *mainloop.MainLoop,
     connection: *dbus.Connection,
     fonts: ?*@import("desktop-watch.zig").Watcher = null,
     serial: i32 = 0,
     timer: u32 = 0,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, dirs: *const @import("desktop-paths.zig").Dirs, connection: *dbus.Connection) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, dirs: *const @import("desktop-paths.zig").Dirs, connection: *dbus.Connection) !*Service {
         const self = try allocator.create(Service);
-        self.* = .{ .allocator = allocator, .io = io, .connection = connection };
+        self.* = .{ .allocator = allocator, .io = io, .loop = loop, .connection = connection };
         errdefer self.destroy();
         // Font changes invalidate fontconfig caches in clients.
-        if (@import("desktop-watch.zig").Watcher.create(allocator, io, &fontsChanged, self)) |watcher| {
+        if (@import("desktop-watch.zig").Watcher.create(allocator, io, loop, &fontsChanged, self)) |watcher| {
             self.fonts = watcher;
             try watcher.watch("/etc/fonts");
             if (env.get("HOME")) |home| {
@@ -57,13 +58,13 @@ pub const Service = struct {
         return self;
     }
     pub fn destroy(self: *Service) void {
-        if (self.timer != 0) _ = mainloop.remove(self.io, self.timer);
+        if (self.timer != 0) _ = self.loop.remove(self.timer);
         if (self.fonts) |watcher| watcher.destroy();
         self.allocator.destroy(self);
     }
     fn fontsChanged(data: ?*anyopaque) void {
         const self: *Service = @ptrCast(@alignCast(data));
-        if (self.timer == 0) self.timer = mainloop.timeout(self.io, 100, self, fontsSettled);
+        if (self.timer == 0) self.timer = self.loop.timeout(100, self, fontsSettled);
     }
     fn fontsSettled(self: *Service) bool {
         self.timer = 0;

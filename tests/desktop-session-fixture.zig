@@ -84,6 +84,9 @@ fn checkPowerDialog(controls: *quick.Controls) !void {
 }
 
 test "session: private logind actions and quick-settings lifecycle" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     defer @import("desktop").window.deinit();
     try std.testing.expectEqualStrings("1", env("DESKTOP_SESSION_TEST_RUN"));
     try std.testing.expect(env("DBUS_SYSTEM_BUS_ADDRESS").len != 0);
@@ -138,12 +141,12 @@ test "session: private logind actions and quick-settings lifecycle" {
         return;
     }
     const action = std.meta.stringToEnum(session.Action, env("SESSION_ACTION")) orelse return error.UnknownAction;
-    const cancel = mainloop.defaultCancellable(std.testing.io);
+    const cancel = mainloop.Cancellable.create(loop);
     defer cancel.unref();
     var completion: Completion = .{};
     session.perform(std.testing.allocator, action, cancel, &Completion.done, &completion);
     if (std.mem.eql(u8, scenario, "cancel-immediate")) cancel.cancel();
-    if (std.mem.startsWith(u8, scenario, "cancel-delayed")) _ = mainloop.timeout(std.testing.io, 100, cancel, cancelLater);
+    if (std.mem.startsWith(u8, scenario, "cancel-delayed")) _ = loop.timeout(100, cancel, cancelLater);
     while (completion.count == 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(std.testing.io);
     try std.testing.expectEqual(@as(usize, 1), completion.count);
     const expected = env("SESSION_EXPECT");

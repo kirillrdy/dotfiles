@@ -36,6 +36,7 @@ pub const Callbacks = struct {
 pub const Client = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    loop: *mainloop.MainLoop,
     connection: *wire.Connection,
     registry: wl.wl_registry,
     compositor: ?wl.wl_compositor = null,
@@ -61,18 +62,18 @@ pub const Client = struct {
     running: bool = false,
     failed: bool = false,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, callbacks: Callbacks, data: ?*anyopaque) !*Client {
-        return createWithInput(a, io, callbacks, data, false);
+    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque) !*Client {
+        return createWithInput(a, io, loop, callbacks, data, false);
     }
-    pub fn createInteractive(a: std.mem.Allocator, io: std.Io, callbacks: Callbacks, data: ?*anyopaque) !*Client {
-        return createWithInput(a, io, callbacks, data, true);
+    pub fn createInteractive(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque) !*Client {
+        return createWithInput(a, io, loop, callbacks, data, true);
     }
-    fn createWithInput(a: std.mem.Allocator, io: std.Io, callbacks: Callbacks, data: ?*anyopaque, enabled: bool) !*Client {
+    fn createWithInput(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque, enabled: bool) !*Client {
         const self = try a.create(Client);
         errdefer a.destroy(self);
         const connection = wire.Connection.connect(a, io) catch return error.WaylandConnection;
         const display: wl.wl_display = .{ .proxy = connection.display() };
-        self.* = .{ .allocator = a, .io = io, .connection = connection, .registry = display.get_registry(), .callbacks = callbacks, .data = data, .input_enabled = enabled };
+        self.* = .{ .allocator = a, .io = io, .loop = loop, .connection = connection, .registry = display.get_registry(), .callbacks = callbacks, .data = data, .input_enabled = enabled };
         errdefer self.clear();
         self.registry.listen(Client, self, registryEvent);
         connection.roundtrip() catch return error.WaylandDispatch;
@@ -84,7 +85,7 @@ pub const Client = struct {
         return self;
     }
     pub fn start(self: *Client) !void {
-        self.source = mainloop.watch(self.io, self.connection.getFd(), self, dispatch);
+        self.source = self.loop.watch(self.connection.getFd(), self, dispatch);
         if (self.source == 0) return error.WaylandEventSource;
         self.running = true;
         for (self.outputs.items) |output| {
@@ -101,7 +102,7 @@ pub const Client = struct {
     fn clear(self: *Client) void {
         self.running = false;
         self.failed = true;
-        if (self.source != 0) _ = mainloop.remove(self.io, self.source);
+        if (self.source != 0) _ = self.loop.remove(self.source);
         while (self.surfaces.items.len > 0) self.surfaces.items[0].destroy();
         for (self.seats.items) |seat| seat.destroy();
         self.seats.deinit(self.allocator);
@@ -750,6 +751,9 @@ test "integration: passive clients do not bind input seats or accept interactive
 }
 
 test "integration: frame callbacks coalesce redraws, finish animation and cancel on hide" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const State = struct {
         paints: usize = 0,
@@ -781,7 +785,7 @@ test "integration: frame callbacks coalesce redraws, finish animation and cancel
     try surface.show();
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 2_000_000;
     while (state.paints == 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
-        while (mainloop.iteration(std.testing.io, false)) {}
+        while (loop.iteration(false)) {}
         std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expect(surface.frame_callback != null);
@@ -790,7 +794,7 @@ test "integration: frame callbacks coalesce redraws, finish animation and cancel
     try std.testing.expectEqual(paints, state.paints);
     try std.testing.expect(surface.pending);
     while ((state.frames < 4 or surface.frame_callback != null or surface.pending) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
-        while (mainloop.iteration(std.testing.io, false)) {}
+        while (loop.iteration(false)) {}
         std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expectEqual(@as(usize, 4), state.frames);
@@ -803,11 +807,11 @@ test "integration: frame callbacks coalesce redraws, finish animation and cancel
     surface.hide();
     try std.testing.expect(surface.frame_callback == null and !surface.pending);
     const hidden_paints = state.paints;
-    @import("tests/desktop-surface-capture.zig").pump();
+    @import("tests/desktop-surface-capture.zig").pump(loop);
     try std.testing.expectEqual(hidden_paints, state.paints);
     // Remapping must start a fresh callback rather than await the cancelled one.
     try surface.show();
-    @import("tests/desktop-surface-capture.zig").pump();
+    @import("tests/desktop-surface-capture.zig").pump(loop);
     try std.testing.expect(state.paints > hidden_paints);
 }
 

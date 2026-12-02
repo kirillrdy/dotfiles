@@ -18,7 +18,7 @@ fn checkPrompt(dialog: *secrets.Dialog) !void {
     try dialog.entry.?.insert("wrong-password");
     if (dialog.confirmation) |entry| try entry.insert("different-password");
     dialog.respond(true);
-    while (dialog.response_idle != 0) _ = mainloop.iteration(dialog.window.io, true);
+    while (dialog.response_idle != 0) _ = dialog.window.loop.iteration(true);
     try cleared(dialog);
     try std.testing.expect(dialog.view.status_error);
     try std.testing.expectEqual(@import("desktop").askpass.native.Target.entry, dialog.view.focus);
@@ -27,10 +27,10 @@ fn checkPrompt(dialog: *secrets.Dialog) !void {
     // The successful response is delivered after this callback returns.
     _ = dialog.handleKey(0xff0d, 0);
 }
-fn checkDialogs(init: std.process.Init) !void {
+fn checkDialogs(init: std.process.Init, loop: *mainloop.MainLoop) !void {
     var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io);
     defer resources.deinit();
-    const dialog = try secrets.createImportDialog(init.gpa, init.io, &resources);
+    const dialog = try secrets.createImportDialog(init.gpa, init.io, loop, &resources);
     defer dialog.destroy();
     try dialog.entry.?.insert("private-surrounding-text");
     dialog.focus(.entry);
@@ -45,7 +45,7 @@ fn checkDialogs(init: std.process.Init) !void {
     dialog.clear();
     dialog.window.setSize(560, dialog.view.height);
     for (0..100) |_| {
-        while (mainloop.iteration(init.io, false)) {}
+        while (loop.iteration(false)) {}
         init.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expectEqual(dialog.window.surface.?.width, dialog.view.width);
@@ -76,10 +76,13 @@ fn checkDialogs(init: std.process.Init) !void {
     std.debug.print("Secret Service dialogs: creation/import confirmation, focus, Unicode edits, mismatch and cancellation clearing passed\n", .{});
 }
 pub fn main(init: std.process.Init) !void {
+    var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
+    defer fixture_loop.deinit();
+    const loop = &fixture_loop;
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
     const args = try init.minimal.args.toSlice(arena.allocator());
-    if (args.len == 2 and std.mem.eql(u8, args[1], "dialogs")) return checkDialogs(init);
+    if (args.len == 2 and std.mem.eql(u8, args[1], "dialogs")) return checkDialogs(init, loop);
     if (args.len == 3 and std.mem.eql(u8, args[1], "import")) {
         return secrets.importAt(init.gpa, init.io, args[2], "integration-vault-password");
     }
@@ -87,7 +90,7 @@ pub fn main(init: std.process.Init) !void {
     const mode = @import("desktop").env.get("DESKTOP_SECRETS_FIXTURE_PROMPTS");
     var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io);
     defer resources.deinit();
-    try secrets.runAtWithOptions(init.gpa, init.io, &resources, args[1], .{
+    try secrets.runAtWithOptions(init.gpa, init.io, loop, &resources, args[1], .{
         .prompt_ready = if (mode != null and std.mem.eql(u8, mode.?, "accept")) &ready else null,
     });
 }

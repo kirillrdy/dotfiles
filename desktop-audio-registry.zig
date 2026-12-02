@@ -194,6 +194,7 @@ pub const Object = struct {
 pub const Registry = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    loop: *mainloop.MainLoop,
     callback: *const fn (?*anyopaque) void,
     data: ?*anyopaque,
     connection: ?*wire.Connection = null,
@@ -207,9 +208,9 @@ pub const Registry = struct {
     ready: bool = false,
     failed: bool = false,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, callback: *const fn (?*anyopaque) void, data: ?*anyopaque) !*Registry {
+    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, callback: *const fn (?*anyopaque) void, data: ?*anyopaque) !*Registry {
         const self = try a.create(Registry);
-        self.* = .{ .allocator = a, .io = io, .callback = callback, .data = data };
+        self.* = .{ .allocator = a, .io = io, .loop = loop, .callback = callback, .data = data };
         errdefer self.destroy();
         const connection = wire.Connection.connect(a, io, &.{ .{ "application.name", "desktop-zig" }, .{ "media.category", "Manager" } }) catch return error.AudioDisconnected;
         self.connection = connection;
@@ -219,11 +220,11 @@ pub const Registry = struct {
         message.uint(self.proxy);
         _ = connection.end(spa.PW_ID_CORE, spa.PW_CORE_METHOD_GET_REGISTRY) catch return error.AudioRegistryUnavailable;
         self.initial = self.sync() orelse return error.AudioSyncFailed;
-        self.source = mainloop.watch(io, connection.fd, self, dispatch);
+        self.source = loop.watch(connection.fd, self, dispatch);
         return self;
     }
     pub fn destroy(self: *Registry) void {
-        if (self.source != 0) _ = mainloop.remove(self.io, self.source);
+        if (self.source != 0) _ = self.loop.remove(self.source);
         for (self.objects.items) |object| object.destroy();
         self.objects.deinit(self.allocator);
         self.barriers.deinit(self.allocator);
@@ -441,8 +442,11 @@ test "unrelated parameter changes preserve Props while serial changes invalidate
     try std.testing.expectEqual(@as(usize, 0), object.params.items.len);
 }
 test "core barriers complete only matching round trips and release earlier tickets" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     const a = std.testing.allocator;
-    var registry = Registry{ .allocator = a, .io = std.testing.io, .callback = undefined, .data = null, .ready = true };
+    var registry = Registry{ .allocator = a, .io = std.testing.io, .loop = loop, .callback = undefined, .data = null, .ready = true };
     defer registry.barriers.deinit(a);
     try registry.barriers.append(a, .{ .sequence = 100, .ticket = 1 });
     try registry.barriers.append(a, .{ .sequence = 101, .ticket = 2 });

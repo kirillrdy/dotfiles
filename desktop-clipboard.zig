@@ -89,7 +89,7 @@ pub const Device = struct {
             request.finish(null);
             return;
         };
-        request.timer = mainloop.timeout(self.seat.client.io, 5000, request, Request.timeout);
+        request.timer = self.seat.client.loop.timeout(5000, request, Request.timeout);
         self.seat.client.flush();
     }
     fn deviceEvent(self: *Device, _: wl.zwlr_data_control_device_v1, event: wl.zwlr_data_control_device_v1.Event) void {
@@ -210,7 +210,7 @@ const Request = struct {
                 break;
             }
         }
-        self.deliver_source.store(mainloop.timeout(io, 0, self, deliver), .release);
+        self.deliver_source.store(self.device.seat.client.loop.timeout(0, self, deliver), .release);
     }
     fn deliver(self: *Request) bool {
         self.deliver_source.store(0, .release);
@@ -228,8 +228,8 @@ const Request = struct {
         if (self.reader) |*f| f.cancel(io);
         self.reader = null;
         const pending = self.deliver_source.swap(0, .acq_rel);
-        if (pending != 0) _ = mainloop.remove(io, pending);
-        if (self.timer != 0) _ = mainloop.remove(io, self.timer);
+        if (pending != 0) _ = self.device.seat.client.loop.remove(pending);
+        if (self.timer != 0) _ = self.device.seat.client.loop.remove(self.timer);
         _ = linux.close(self.fd);
         for (self.device.requests.items, 0..) |request, index| if (request == self) {
             _ = self.device.requests.orderedRemove(index);

@@ -7,7 +7,7 @@ const view = banner;
 const decode = @import("desktop-decode.zig");
 const mainloop = @import("desktop-loop.zig");
 const dbus = @import("dbus");
-const loop = @import("desktop-dbus-loop.zig");
+const dbus_loop = @import("desktop-dbus-loop.zig");
 const path = "/org/freedesktop/Notifications";
 const name = "org.freedesktop.Notifications";
 const control = "org.dotfiles.Notifications";
@@ -57,6 +57,7 @@ const Notice = struct {
 const Server = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    loop: *mainloop.MainLoop,
     resources: *Resources,
     /// The shared session connection, once the service has registered its objects.
     connection: ?*dbus.Connection = null,
@@ -74,7 +75,7 @@ const Server = struct {
     calendar_open: bool = false,
 
     fn start(self: *Server) !void {
-        self.client = try native.Client.createInteractive(self.allocator, self.io, .{ .added = &outputAdded, .removed = &outputRemoved, .changed = &outputChanged }, self);
+        self.client = try native.Client.createInteractive(self.allocator, self.io, self.loop, .{ .added = &outputAdded, .removed = &outputRemoved, .changed = &outputChanged }, self);
         errdefer {
             self.client.?.destroy();
             self.client = null;
@@ -150,7 +151,7 @@ const Server = struct {
             surface.redraw();
         }
         self.hovered = true;
-        if (self.timer != 0) _ = mainloop.remove(self.io, self.timer);
+        if (self.timer != 0) _ = self.loop.remove(self.timer);
         self.timer = 0;
     }
     fn button(data: ?*anyopaque, surface: *native.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
@@ -190,7 +191,7 @@ const Server = struct {
         if (self.connection) |connection| connection.emit(path, control, "Changed", .{}) catch {};
     }
     fn hide(self: *Server) void {
-        if (self.timer != 0) _ = mainloop.remove(self.io, self.timer);
+        if (self.timer != 0) _ = self.loop.remove(self.timer);
         self.timer = 0;
         self.active = null;
         if (self.surface) |surface| surface.destroy();
@@ -211,7 +212,7 @@ const Server = struct {
         notice.pending = false;
         self.active = notice;
         self.present() catch |err| std.log.err("notification banner: {s}", .{@errorName(err)});
-        if (!notice.critical) self.timer = mainloop.timeout(self.io, 4000, self, expired);
+        if (!notice.critical) self.timer = self.loop.timeout(4000, self, expired);
     }
     fn close(self: *Server, id: u32, reason: u32) void {
         for (self.notices.items, 0..) |notice, i| if (notice.id == id) {
@@ -259,8 +260,8 @@ const Server = struct {
     fn resetHover(self: *Server) void {
         self.hovered = false;
         if (self.active) |notice| if (!notice.critical) {
-            if (self.timer != 0) _ = mainloop.remove(self.io, self.timer);
-            self.timer = mainloop.timeout(self.io, 200, self, expired);
+            if (self.timer != 0) _ = self.loop.remove(self.timer);
+            self.timer = self.loop.timeout(200, self, expired);
         };
     }
     fn deinit(self: *Server) void {
@@ -471,21 +472,21 @@ pub var on_lost: ?*const fn () void = null;
 pub const Service = struct {
     server: Server,
     introspection: dbus.Introspection,
-    source: ?*loop.Source = null,
+    source: ?*dbus_loop.Source = null,
     lost_subscription: u32 = 0,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, resources: *Resources) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources) !*Service {
         const self = try allocator.create(Service);
         errdefer allocator.destroy(self);
         var introspection = try dbus.Introspection.parse(allocator, xml);
         errdefer introspection.deinit();
-        self.* = .{ .server = .{ .allocator = allocator, .io = io, .resources = resources }, .introspection = introspection };
+        self.* = .{ .server = .{ .allocator = allocator, .io = io, .loop = loop, .resources = resources }, .introspection = introspection };
         errdefer {
             self.server.deinit();
-            if (self.source) |source| loop.release(source);
+            if (self.source) |source| dbus_loop.release(source);
         }
         try self.server.start();
-        const source = loop.acquire(allocator, io, .session) catch return error.NoSessionBus;
+        const source = dbus_loop.acquire(allocator, io, loop, .session) catch return error.NoSessionBus;
         self.source = source;
         const connection = source.connection;
         self.server.connection = connection;
@@ -509,7 +510,7 @@ pub const Service = struct {
             if (self.server.owned) connection.send(.{ .destination = "org.freedesktop.DBus", .path = "/org/freedesktop/DBus", .interface = "org.freedesktop.DBus", .member = "ReleaseName" }, .{name}) catch {};
         }
         self.server.deinit();
-        if (self.source) |source| loop.release(source);
+        if (self.source) |source| dbus_loop.release(source);
         self.introspection.deinit();
         self.server.allocator.destroy(self);
     }

@@ -60,21 +60,21 @@ pub const Tooltip = struct {
     x: f64 = 0,
     y: f64 = 0,
 
-    pub fn deinit(self: *Tooltip, a: std.mem.Allocator, io: std.Io) void {
-        self.hide(io);
+    pub fn deinit(self: *Tooltip, a: std.mem.Allocator, loop: *mainloop.MainLoop) void {
+        self.hide(loop);
         self.label.deinit(a);
     }
-    pub fn hide(self: *Tooltip, io: std.Io) void {
-        if (self.timer != 0) _ = mainloop.remove(io, self.timer);
+    pub fn hide(self: *Tooltip, loop: *mainloop.MainLoop) void {
+        if (self.timer != 0) _ = loop.remove(self.timer);
         self.timer = 0;
         self.visible = false;
     }
-    pub fn update(self: *Tooltip, a: std.mem.Allocator, io: std.Io, x: f64, y: f64, value: ?[:0]const u8, active: bool, context: anytype, comptime callback: anytype) void {
+    pub fn update(self: *Tooltip, a: std.mem.Allocator, loop: *mainloop.MainLoop, x: f64, y: f64, value: ?[:0]const u8, active: bool, context: anytype, comptime callback: anytype) void {
         self.x = x;
         self.y = y;
-        self.hide(io);
+        self.hide(loop);
         self.label.set(a, value orelse "");
-        if (active and value != null) self.timer = mainloop.timeout(io, 500, context, callback);
+        if (active and value != null) self.timer = loop.timeout(500, context, callback);
     }
     pub fn show(self: *Tooltip) void {
         self.timer = 0;

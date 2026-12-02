@@ -30,9 +30,9 @@ pub fn capture() !Frame {
     try std.testing.expect(!frame.failed and frame.memory != null);
     return .{ .bytes = try std.testing.allocator.dupe(u8, frame.memory.?[0..frame.length]), .width = frame.width, .height = frame.height, .stride = frame.stride };
 }
-pub fn pump() void {
+pub fn pump(loop: *mainloop.MainLoop) void {
     for (0..20) |_| {
-        while (mainloop.iteration(std.testing.io, false)) {}
+        while (loop.iteration(false)) {}
         _ = linux.poll(&.{}, 0, 10);
     }
 }

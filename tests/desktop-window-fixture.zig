@@ -41,15 +41,18 @@ const State = struct {
     }
 };
 pub fn main(init: std.process.Init) !void {
+    var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
+    defer fixture_loop.deinit();
+    const loop = &fixture_loop;
     defer desktop.form.host.deinit();
     const args = try init.minimal.args.toSlice(init.gpa);
     defer init.gpa.free(args);
-    if (args.len == 2 and std.mem.eql(u8, args[1], "forms")) return forms(init);
-    if (args.len == 2 and std.mem.eql(u8, args[1], "consent")) return consent(init);
-    if (args.len == 2 and std.mem.eql(u8, args[1], "frames")) return frames(init);
-    if (args.len == 2 and std.mem.eql(u8, args[1], "idle")) return idle(init);
+    if (args.len == 2 and std.mem.eql(u8, args[1], "forms")) return forms(init, loop);
+    if (args.len == 2 and std.mem.eql(u8, args[1], "consent")) return consent(init, loop);
+    if (args.len == 2 and std.mem.eql(u8, args[1], "frames")) return frames(init, loop);
+    if (args.len == 2 and std.mem.eql(u8, args[1], "idle")) return idle(init, loop);
     var state: State = .{};
-    const client = try wire.Client.createInteractive(init.gpa, init.io, .{ .added = &State.output, .removed = &State.output }, &state);
+    const client = try wire.Client.createInteractive(init.gpa, init.io, loop, .{ .added = &State.output, .removed = &State.output }, &state);
     defer client.destroy();
     if (client.outputs.items.len == 0) return error.NoOutputs;
     const surface = try wire.Surface.createPixels(client.outputs.items[0], .{ .namespace = "desktop-native-fixture", .title = "Native Wayland fixture", .role = .toplevel, .width = 480, .height = 320, .interactive = true, .cursor = .arrow }, &State.paint, &state);
@@ -59,7 +62,7 @@ pub fn main(init: std.process.Init) !void {
     try surface.show();
     const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 8_000_000;
     while (!state.closed and std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) {
-        while (mainloop.iteration(init.io, false)) {}
+        while (loop.iteration(false)) {}
         try init.io.sleep(.fromMilliseconds(5), .awake);
     }
     if (!state.closed or !state.painted) {
@@ -70,7 +73,7 @@ pub fn main(init: std.process.Init) !void {
     std.debug.print("PASS GTK-free native window: configure, SHM pixels, focus, Unicode keyboard input and close\n", .{});
 }
 
-fn idle(init: std.process.Init) !void {
+fn idle(init: std.process.Init, loop: *mainloop.MainLoop) !void {
     const Probe = struct {
         paints: usize = 0,
         fn output(_: ?*anyopaque, _: *wire.Output) void {}
@@ -78,16 +81,16 @@ fn idle(init: std.process.Init) !void {
             if (ptr) |value| @as(*@This(), @ptrCast(@alignCast(value))).paints += 1;
             @memset(pixels.pixels, 0xff245b98);
         }
-        fn pump(io: std.Io, milliseconds: i64) !void {
+        fn pump(io: std.Io, event_loop: *mainloop.MainLoop, milliseconds: i64) !void {
             const until = std.Io.Clock.awake.now(io).toMicroseconds() + milliseconds * 1000;
             while (std.Io.Clock.awake.now(io).toMicroseconds() < until) {
-                while (mainloop.iteration(io, false)) {}
+                while (event_loop.iteration(false)) {}
                 try io.sleep(.fromMilliseconds(1), .awake);
             }
         }
     };
     var probe: Probe = .{};
-    const client = try wire.Client.create(init.gpa, init.io, .{ .added = &Probe.output, .removed = &Probe.output }, null);
+    const client = try wire.Client.create(init.gpa, init.io, loop, .{ .added = &Probe.output, .removed = &Probe.output }, null);
     defer client.destroy();
     try client.start();
     const output = client.outputs.items[0];
@@ -95,25 +98,25 @@ fn idle(init: std.process.Init) !void {
     try window.show();
     const panel = try wire.Surface.createPixels(output, .{ .namespace = "idle-panel", .layer = 2, .anchors = wire.top | wire.left | wire.right, .height = 32, .exclusive_zone = 32 }, &Probe.paint, null);
     try panel.show();
-    try Probe.pump(init.io, 500);
+    try Probe.pump(init.io, loop, 500);
     try std.testing.expect(probe.paints > 0);
     try std.testing.expectEqual(@as(u32, @intCast(output.height() - 32)), window.height);
     const paints = probe.paints;
     for (0..5) |_| {
         panel.redraw();
-        try Probe.pump(init.io, 80);
+        try Probe.pump(init.io, loop, 80);
     }
     try std.testing.expectEqual(paints, probe.paints);
     panel.hide();
-    try Probe.pump(init.io, 200);
+    try Probe.pump(init.io, loop, 200);
     try std.testing.expectEqual(@as(u32, @intCast(output.height())), window.height);
     try panel.show();
-    try Probe.pump(init.io, 200);
+    try Probe.pump(init.io, loop, 200);
     try std.testing.expectEqual(@as(u32, @intCast(output.height() - 32)), window.height);
     std.debug.print("PASS idle window: panel repaints preserve sleep; panel map/unmap updates exclusive space\n", .{});
 }
 
-fn frames(init: std.process.Init) !void {
+fn frames(init: std.process.Init, loop: *mainloop.MainLoop) !void {
     const Animation = struct {
         frames: u32 = 0,
         first: u32 = 0,
@@ -131,7 +134,7 @@ fn frames(init: std.process.Init) !void {
         }
     };
     var animation: Animation = .{};
-    const client = try wire.Client.create(init.gpa, init.io, .{ .added = &Animation.output, .removed = &Animation.output }, &animation);
+    const client = try wire.Client.create(init.gpa, init.io, loop, .{ .added = &Animation.output, .removed = &Animation.output }, &animation);
     defer client.destroy();
     const surface = try wire.Surface.createPixels(client.outputs.items[0], .{ .namespace = "desktop-frame-fixture", .layer = 3, .width = 32, .height = 32 }, &Animation.paint, &animation);
     surface.next_frame = &Animation.next;
@@ -139,14 +142,14 @@ fn frames(init: std.process.Init) !void {
     try surface.show();
     const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 5_000_000;
     while (animation.frames < 60 and std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) {
-        while (mainloop.iteration(init.io, false)) {}
+        while (loop.iteration(false)) {}
         try init.io.sleep(.fromMilliseconds(1), .awake);
     }
     try std.testing.expectEqual(@as(u32, 60), animation.frames);
     std.debug.print("PASS native frame pacing: {d} callbacks, {d:.2} ms/frame\n", .{ animation.frames, @as(f64, @floatFromInt(animation.last -% animation.first)) / 59 });
 }
 
-fn consent(init: std.process.Init) !void {
+fn consent(init: std.process.Init, loop: *mainloop.MainLoop) !void {
     const Done = struct {
         accepted: ?bool = null,
         fn completed(ptr: ?*anyopaque, accepted: bool) void {
@@ -158,18 +161,18 @@ fn consent(init: std.process.Init) !void {
     defer if (allocator.deinit() == .leak) @panic("native consent allocation leak");
     var resources: desktop.Resources = .init(allocator.allocator(), std.heap.page_allocator, init.io);
     defer resources.deinit();
-    const dialog = try desktop.auth_dialog.Dialog.createWithOptions(allocator.allocator(), init.io, &resources, .confirm, "An application requests your account information.\nName: 日本語", .{ .title = "Native consent fixture", .role = "desktop-consent", .accept = "Share", .cancel = "Cancel", .response_context = &done, .responded = &Done.completed });
+    const dialog = try desktop.auth_dialog.Dialog.createWithOptions(allocator.allocator(), init.io, loop, &resources, .confirm, "An application requests your account information.\nName: 日本語", .{ .title = "Native consent fixture", .role = "desktop-consent", .accept = "Share", .cancel = "Cancel", .response_context = &done, .responded = &Done.completed });
     defer dialog.destroy();
     const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 8_000_000;
     while (done.accepted == null and std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) {
-        while (mainloop.iteration(init.io, false)) {}
+        while (loop.iteration(false)) {}
         try init.io.sleep(.fromMilliseconds(5), .awake);
     }
     if (done.accepted == null) return error.ConsentNotExercised;
     std.debug.print("PASS GTK-free consent accepted={}\n", .{done.accepted.?});
 }
 
-fn forms(init: std.process.Init) !void {
+fn forms(init: std.process.Init, loop: *mainloop.MainLoop) !void {
     const allocator = init.gpa;
     const Owner = struct {
         fn action(_: ?*anyopaque, _: usize) void {}
@@ -177,14 +180,14 @@ fn forms(init: std.process.Init) !void {
     };
     var resources: desktop.Resources = .init(allocator, std.heap.page_allocator, init.io);
     defer resources.deinit();
-    const previous = try desktop.form.Form.create(allocator, init.io, &resources, "Clipboard owner", null, &Owner.action, &Owner.changed);
+    const previous = try desktop.form.Form.create(allocator, init.io, loop, &resources, "Clipboard owner", null, &Owner.action, &Owner.changed);
     const previous_field = try previous.add(.entry, "Name", "", false);
     try previous.setText(previous_field, "Clipboard after window close");
     previous.focusItem(previous_field);
     try std.testing.expect(previous.handleKey('a', 4));
     try std.testing.expect(previous.handleKey('c', 4));
     previous.deinit();
-    const form = try desktop.form.Form.create(allocator, init.io, &resources, "Native form fixture", null, &Owner.action, &Owner.changed);
+    const form = try desktop.form.Form.create(allocator, init.io, loop, &resources, "Native form fixture", null, &Owner.action, &Owner.changed);
     defer form.deinit();
     const field = try form.add(.entry, "Name", "", false);
     form.focusItem(field);
@@ -197,24 +200,24 @@ fn forms(init: std.process.Init) !void {
     try form.setText(field, "");
     try std.testing.expect(form.handleKey('v', 4));
     try std.testing.expectEqualStrings("日本語 clipboard", form.get(field).value());
-    const external = try wire.Client.createInteractive(allocator, init.io, .{ .added = &State.output, .removed = &State.output }, null);
+    const external = try wire.Client.createInteractive(allocator, init.io, loop, .{ .added = &State.output, .removed = &State.output }, null);
     defer external.destroy();
     try external.start();
     const device = form.get(field).entry.?.clipboard().?;
     external.seats.items[0].clipboard.?.copy("Text from another client");
     const clipboard_deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 2_000_000;
     while ((device.source != null or device.selection == null) and std.Io.Clock.awake.now(init.io).toMicroseconds() < clipboard_deadline) {
-        _ = mainloop.iteration(init.io, false);
+        _ = loop.iteration(false);
         init.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try form.setText(field, "");
     form.get(field).entry.?.paste();
     while (device.requests.items.len != 0 and std.Io.Clock.awake.now(init.io).toMicroseconds() < clipboard_deadline) {
-        _ = mainloop.iteration(init.io, false);
+        _ = loop.iteration(false);
         init.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expectEqualStrings("Text from another client", form.get(field).value());
-    const dialog = try desktop.auth_dialog.Dialog.create(allocator, init.io, &resources, .password, "Native authentication fixture");
+    const dialog = try desktop.auth_dialog.Dialog.create(allocator, init.io, loop, &resources, .password, "Native authentication fixture");
     defer dialog.destroy();
     try dialog.entry.?.insert("synthetic-password");
     try std.testing.expect(dialog.handleKey(0xff1b, 0));
@@ -222,18 +225,18 @@ fn forms(init: std.process.Init) !void {
     dialog.entry.?.paste();
     dialog.clear();
     while (device.requests.items.len != 0 and std.Io.Clock.awake.now(init.io).toMicroseconds() < clipboard_deadline) {
-        _ = mainloop.iteration(init.io, false);
+        _ = loop.iteration(false);
         init.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expectEqualStrings("", dialog.entry.?.buffer.value());
     form.show();
     const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 2_000_000;
     while (!form.window.surface.?.configured and std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) {
-        _ = mainloop.iteration(init.io, false);
+        _ = loop.iteration(false);
         init.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expect(form.window.surface.?.configured);
     form.close();
-    while (!form.closed) _ = mainloop.iteration(init.io, true);
+    while (!form.closed) _ = loop.iteration(true);
     std.debug.print("PASS GTK-free production forms, clipboard and authentication\n", .{});
 }

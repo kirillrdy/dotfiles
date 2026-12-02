@@ -159,6 +159,7 @@ pub const Window = struct {
 pub const Client = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    loop: *mainloop.MainLoop,
     /// Application entries and icons for window icons.
     resources: *Resources,
     connection: *wire.Connection,
@@ -184,24 +185,24 @@ pub const Client = struct {
     context: ?*anyopaque,
     changed: *const fn (?*anyopaque) void,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, resources: *Resources, context: ?*anyopaque, changed: *const fn (?*anyopaque) void) !*Client {
+    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, context: ?*anyopaque, changed: *const fn (?*anyopaque) void) !*Client {
         const connection = wire.Connection.connect(a, io) catch return error.NoWaylandDisplay;
         const self = a.create(Client) catch |err| {
             connection.deinit();
             return err;
         };
         const display: wl.wl_display = .{ .proxy = connection.display() };
-        self.* = .{ .allocator = a, .io = io, .resources = resources, .connection = connection, .registry = display.get_registry(), .context = context, .changed = changed };
+        self.* = .{ .allocator = a, .io = io, .loop = loop, .resources = resources, .connection = connection, .registry = display.get_registry(), .context = context, .changed = changed };
         errdefer self.destroy();
         self.registry.listen(Client, self, registryEvent);
         connection.roundtrip() catch return error.WaylandDisconnected;
         connection.roundtrip() catch return error.WaylandDisconnected;
         if (self.shm == null or self.list == null or self.sources == null or self.captures == null or self.control == null) return error.OverviewProtocolUnavailable;
-        self.fd_source = mainloop.watch(io, connection.getFd(), self, dispatch);
+        self.fd_source = loop.watch(connection.getFd(), self, dispatch);
         return self;
     }
     pub fn destroy(self: *Client) void {
-        if (self.fd_source != 0) _ = mainloop.remove(self.io, self.fd_source);
+        if (self.fd_source != 0) _ = self.loop.remove(self.fd_source);
         self.connected = false;
         for (self.windows.items) |window| window.stop();
         self.drainThumbnails();
@@ -217,7 +218,7 @@ pub const Client = struct {
         self.allocator.destroy(self);
     }
     fn drainThumbnails(self: *Client) void {
-        while (self.thumbnails != 0) _ = mainloop.iteration(self.io, true);
+        while (self.thumbnails != 0) _ = self.loop.iteration(true);
     }
     pub fn visible(self: *Client, active: bool) void {
         self.active = active;
@@ -258,7 +259,7 @@ pub const Client = struct {
     }
     fn disconnect(self: *Client) void {
         self.connected = false;
-        if (self.fd_source != 0) _ = mainloop.remove(self.io, self.fd_source);
+        if (self.fd_source != 0) _ = self.loop.remove(self.fd_source);
         self.fd_source = 0;
     }
     pub fn activate(self: *Client, window: *Window) void {
@@ -432,7 +433,7 @@ const Thumbnail = struct {
         self.* = .{ .client = client, .owner = window, .source = source };
         window.thumbnail = self;
         client.thumbnails += 1;
-        mainloop.background(client.io, self, work, completed);
+        client.loop.background(self, work, completed);
     }
 
     fn work(self: *Thumbnail) void {
@@ -535,6 +536,9 @@ test "worker thumbnails downsample premultiplied capture pixels into independent
 }
 
 test "overview snapshots track focus stacking changes without changing picker order" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     const State = struct {
         changes: usize = 0,
         fn change(data: ?*anyopaque) void {
@@ -544,7 +548,7 @@ test "overview snapshots track focus stacking changes without changing picker or
     var state: State = .{};
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
-    var client: Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .resources = &resources, .connection = undefined, .registry = undefined, .context = &state, .changed = &State.change };
+    var client: Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .loop = loop, .resources = &resources, .connection = undefined, .registry = undefined, .context = &state, .changed = &State.change };
     var older: Window = .{ .client = &client, .handle = undefined, .id = @constCast("older") };
     var newer: Window = .{ .client = &client, .handle = undefined, .id = @constCast("newer") };
     defer client.windows.deinit(std.testing.allocator);
@@ -569,6 +573,9 @@ test "overview snapshots track focus stacking changes without changing picker or
 }
 
 test "thumbnail workers publish owned pixels and discard captures detached on hide" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     const State = struct {
         changed: bool = false,
         fn change(data: ?*anyopaque) void {
@@ -578,7 +585,7 @@ test "thumbnail workers publish owned pixels and discard captures detached on hi
     var state: State = .{};
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io);
     defer resources.deinit();
-    var client: Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .resources = &resources, .connection = undefined, .registry = undefined, .context = &state, .changed = &State.change };
+    var client: Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .loop = loop, .resources = &resources, .connection = undefined, .registry = undefined, .context = &state, .changed = &State.change };
     var window: Window = .{ .client = &client, .handle = undefined };
     defer {
         window.stop();
@@ -601,7 +608,7 @@ test "thumbnail workers publish owned pixels and discard captures detached on hi
     Thumbnail.start(&window, source);
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 2_000_000;
     while (window.thumbnail != null and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
-        while (mainloop.iteration(std.testing.io, false)) {}
+        while (loop.iteration(false)) {}
         std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expect(window.thumbnail == null and state.changed);

@@ -12,11 +12,12 @@ var alerts = battery.Alerts{};
 const AlertContext = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    loop: *mainloop.MainLoop,
 };
 fn changed(data_ptr: ?*anyopaque, state: battery.State) void {
     const context: *const AlertContext = @ptrCast(@alignCast(data_ptr));
     latest = state;
-    if (alerts.update(state)) |level| battery.notifyWarning(context.allocator, context.io, level);
+    if (alerts.update(state)) |level| battery.notifyWarning(context.allocator, context.io, context.loop, level);
 }
 fn stop(_: void) bool {
     stopping = true;
@@ -56,6 +57,9 @@ fn report(context: *const AlertContext) bool {
     return true;
 }
 pub fn main(init: std.process.Init) !void {
+    var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
+    defer fixture_loop.deinit();
+    const loop = &fixture_loop;
     const allocator = init.gpa;
     const a = allocator;
     var arena = std.heap.ArenaAllocator.init(a);
@@ -65,7 +69,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.len != 3) return error.ExpectedModeAndFixtureRoot;
     const root = try arena.allocator().dupeSentinel(u8, args[2], 0);
     const options = battery.Options{ .backend = .{ .root = root }, .poll_ms = 100, .events = false };
-    var alert_context: AlertContext = .{ .allocator = allocator, .io = init.io };
+    var alert_context: AlertContext = .{ .allocator = allocator, .io = init.io, .loop = loop };
     if (std.mem.eql(u8, args[1], "--read")) {
         latest = options.backend.read(init.io);
         _ = report(&alert_context);
@@ -75,36 +79,36 @@ pub fn main(init: std.process.Init) !void {
         var checked: std.heap.DebugAllocator(.{}) = .init;
         defer if (checked.deinit() == .leak) @panic("battery monitor allocation leak");
         const lid = try std.fmt.allocPrintSentinel(arena.allocator(), "{s}/../lid", .{root}, 0);
-        try @import("desktop").battery_monitor.runWithOptions(.{ .source = options, .lid_root = lid, .action_delay_us = 750000 }, checked.allocator(), init.io);
+        try @import("desktop").battery_monitor.runWithOptions(.{ .source = options, .lid_root = lid, .action_delay_us = 750000 }, checked.allocator(), init.io, loop);
         return;
     }
     var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io);
     defer resources.deinit();
-    controls = quick.Controls.create(init.gpa, init.io, &resources, "true", "true");
+    controls = quick.Controls.create(init.gpa, init.io, loop, &resources, "true", "true");
     controls.?.monitorBattery(options);
-    const service = try battery.Service.createWithOptions(allocator, init.io, options, &changed, &alert_context);
+    const service = try battery.Service.createWithOptions(allocator, init.io, loop, options, &changed, &alert_context);
     if (std.mem.eql(u8, args[1], "--dispose")) {
         controls.?.deinit();
         service.destroy();
         const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 500000;
         while (std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) {
-            while (mainloop.iteration(init.io, false)) {}
+            while (loop.iteration(false)) {}
             init.io.sleep(.fromMilliseconds(1), .awake) catch {};
         }
         return;
     }
-    const timer = mainloop.timeout(init.io, 20, &alert_context, report);
-    const term = mainloop.signal(init.io, mainloop.SIGTERM, {}, stop);
-    while (!stopping) _ = mainloop.iteration(init.io, true);
-    _ = mainloop.remove(init.io, timer);
-    _ = mainloop.remove(init.io, term);
+    const timer = loop.timeout(20, &alert_context, report);
+    const term = loop.signal(mainloop.SIGTERM, {}, stop);
+    while (!stopping) _ = loop.iteration(true);
+    _ = loop.remove(timer);
+    _ = loop.remove(term);
     service.stop();
-    while (service.pending) _ = mainloop.iteration(init.io, true);
+    while (service.pending) _ = loop.iteration(true);
     service.destroy();
     controls.?.deinit();
     const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 250000;
     while (std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) {
-        while (mainloop.iteration(init.io, false)) {}
+        while (loop.iteration(false)) {}
         init.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
 }

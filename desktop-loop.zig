@@ -584,43 +584,6 @@ pub const Cancellable = struct {
     }
 };
 
-// Transitional: callers not yet given a loop share this one.
-var default_loop: ?MainLoop = null;
-var default_lock: std.atomic.Mutex = .unlocked;
-fn defaultLoop(io: std.Io) *MainLoop {
-    while (!default_lock.tryLock()) {}
-    defer default_lock.unlock();
-    if (default_loop == null) default_loop = .init(std.heap.smp_allocator, io);
-    return &default_loop.?;
-}
-pub fn timeout(io: std.Io, ms: u32, context: anytype, comptime callback: anytype) u32 {
-    return defaultLoop(io).timeout(ms, context, callback);
-}
-pub fn timeoutSeconds(io: std.Io, seconds: u32, context: anytype, comptime callback: anytype) u32 {
-    return defaultLoop(io).timeoutSeconds(seconds, context, callback);
-}
-pub fn idle(io: std.Io, context: anytype, comptime callback: anytype) u32 {
-    return defaultLoop(io).idle(context, callback);
-}
-pub fn watch(io: std.Io, fd: c_int, context: anytype, comptime callback: anytype) u32 {
-    return defaultLoop(io).watch(fd, context, callback);
-}
-pub fn signal(io: std.Io, signum: u6, context: anytype, comptime callback: anytype) u32 {
-    return defaultLoop(io).signal(signum, context, callback);
-}
-pub fn remove(io: std.Io, id: u32) bool {
-    return defaultLoop(io).remove(id);
-}
-pub fn iteration(io: std.Io, may_block: bool) bool {
-    return defaultLoop(io).iteration(may_block);
-}
-pub fn background(io: std.Io, context: anytype, comptime work: anytype, comptime done: anytype) void {
-    defaultLoop(io).background(context, work, done);
-}
-pub fn defaultCancellable(io: std.Io) *Cancellable {
-    return Cancellable.create(defaultLoop(io));
-}
-
 fn exerciseLoop(loop: *MainLoop) !void {
     const io = loop.io;
     const State = struct {

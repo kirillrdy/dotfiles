@@ -5,12 +5,12 @@ const desktop = @import("desktop");
 const commands = desktop.commands;
 const mainloop = desktop.mainloop;
 
-fn work(allocator: std.mem.Allocator, io: std.Io, binary: [:0]const u8) void {
-    commands.launch(allocator, io, "Successful command", &.{ binary, "success" });
-    commands.launch(allocator, io, "Nonzero command", &.{ binary, "failure" });
-    commands.launch(allocator, io, "Signaled command", &.{ binary, "signal" });
-    commands.commandLine(allocator, io, "Missing command", "/nonexistent/desktop-command-fixture");
-    commands.commandLine(allocator, io, "Invalid command", "'");
+fn work(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, binary: [:0]const u8) void {
+    commands.launch(allocator, io, loop, "Successful command", &.{ binary, "success" });
+    commands.launch(allocator, io, loop, "Nonzero command", &.{ binary, "failure" });
+    commands.launch(allocator, io, loop, "Signaled command", &.{ binary, "signal" });
+    commands.commandLine(allocator, io, loop, "Missing command", "/nonexistent/desktop-command-fixture");
+    commands.commandLine(allocator, io, loop, "Invalid command", "'");
 }
 
 fn stop(done: *bool) bool {
@@ -19,6 +19,9 @@ fn stop(done: *bool) bool {
 }
 
 pub fn main(init: std.process.Init) !void {
+    var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
+    defer fixture_loop.deinit();
+    const loop = &fixture_loop;
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
     const args = try init.minimal.args.toSlice(arena.allocator());
@@ -30,9 +33,9 @@ pub fn main(init: std.process.Init) !void {
         }
         return;
     }
-    const thread = try std.Thread.spawn(.{}, work, .{ init.gpa, init.io, args[0] });
+    const thread = try std.Thread.spawn(.{}, work, .{ init.gpa, init.io, loop, args[0] });
     thread.join();
     var done = false;
-    _ = mainloop.timeout(init.io, 1500, &done, stop);
-    while (!done) _ = mainloop.iteration(init.io, true);
+    _ = loop.timeout(1500, &done, stop);
+    while (!done) _ = loop.iteration(true);
 }

@@ -1,5 +1,6 @@
 //! Independent ext-session-lock client. Only successful PAM authentication sends unlock.
 const std = @import("std");
+const mainloop = @import("desktop-loop.zig");
 const linux = std.os.linux;
 const wl = @import("wayland-client");
 const wire = @import("wayland-wire");
@@ -230,12 +231,12 @@ const State = struct {
 };
 
 /// `program` is this process's argv[0], which a daemonized locker keeps.
-pub fn run(a: std.mem.Allocator, io: std.Io, resources: *Resources, program: []const u8, args: []const []const u8) !void {
-    return runWithAuthenticator(a, io, resources, program, args, auth.authenticate);
+pub fn run(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, program: []const u8, args: []const []const u8) !void {
+    return runWithAuthenticator(a, io, loop, resources, program, args, auth.authenticate);
 }
 
 /// Isolated protocol tests supply an authenticator without changing the module graph.
-pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, resources: *Resources, program: []const u8, args: []const []const u8, authenticator: *const fn ([*:0]const u8, [*:0]const u8) bool) !void {
+pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, program: []const u8, args: []const []const u8, authenticator: *const fn ([*:0]const u8, [*:0]const u8) bool) !void {
     var daemonize = false;
     var ready_fd: c_int = -1;
     var wallpaper: ?[]const u8 = null;
@@ -299,7 +300,7 @@ pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, resources: *Resour
     });
     defer lock_view.deinit();
     var state = State{
-        .client = .{ .allocator = a, .io = io, .connection = connection, .password = password },
+        .client = .{ .allocator = a, .io = io, .loop = loop, .connection = connection, .password = password },
         .view = &lock_view,
         .user = username.ptr,
         .authenticator = authenticator,

@@ -11,6 +11,7 @@ const Image = @import("desktop-image.zig").Image;
 pub const Stream = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    loop: *mainloop.MainLoop,
     name: [:0]u8,
     cursor: bool,
     capture: ?*Capture = null,
@@ -29,15 +30,15 @@ pub const Stream = struct {
     /// Set on the node thread when a frame does not fit its buffer.
     broken: std.atomic.Value(bool) = .init(false),
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, name: []const u8, cursor: bool, callback: *const fn (?*anyopaque, ?u32) void, data: ?*anyopaque) !*Stream {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, name: []const u8, cursor: bool, callback: *const fn (?*anyopaque, ?u32) void, data: ?*anyopaque) !*Stream {
         const self = try allocator.create(Stream);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .io = io, .name = try allocator.dupeSentinel(u8, name, 0), .cursor = cursor, .callback = callback, .data = data };
-        self.timer = mainloop.timeout(io, 10, self, tick);
+        self.* = .{ .allocator = allocator, .io = io, .loop = loop, .name = try allocator.dupeSentinel(u8, name, 0), .cursor = cursor, .callback = callback, .data = data };
+        self.timer = loop.timeout(10, self, tick);
         return self;
     }
     pub fn destroy(self: *Stream) void {
-        if (self.timer != 0) _ = mainloop.remove(self.io, self.timer);
+        if (self.timer != 0) _ = self.loop.remove(self.timer);
         if (self.capture) |capture| capture.destroy();
         if (self.node) |node| node.destroy();
         if (self.image) |image| image.deinit(self.allocator);
@@ -90,7 +91,7 @@ pub const Stream = struct {
     fn tick(self: *Stream) bool {
         self.ticks +%= 1;
         if (self.capture == null and self.ticks >= 15) {
-            self.capture = Capture.create(self.allocator, self.io, self.name, self.cursor, &captured, self) catch null;
+            self.capture = Capture.create(self.allocator, self.io, self.loop, self.name, self.cursor, &captured, self) catch null;
             if (self.capture == null) self.failed = true;
         }
         const state: pipewire.State = if (self.node) |node| node.state.load(.acquire) else .connecting;

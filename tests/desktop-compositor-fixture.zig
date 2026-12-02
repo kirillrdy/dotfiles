@@ -8,12 +8,15 @@ fn changed(data: ?*anyopaque) void {
     count.* += 1;
 }
 pub fn main(init: std.process.Init) !void {
+    var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
+    defer fixture_loop.deinit();
+    const loop = &fixture_loop;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len < 2) return error.ExpectedOperation;
     var changes: usize = 0;
     var resources: d.Resources = .init(init.gpa, std.heap.page_allocator, init.io);
     defer resources.deinit();
-    const client = try capture.Client.create(init.gpa, init.io, &resources, &changes, &changed);
+    const client = try capture.Client.create(init.gpa, init.io, loop, &resources, &changes, &changed);
     defer client.destroy();
     client.refresh();
     client.connection.roundtrip() catch return error.Disconnected;
@@ -34,7 +37,7 @@ pub fn main(init: std.process.Init) !void {
         const timer = std.Io.Clock.awake.now(init.io);
         while (timer.untilNow(init.io, .awake).toNanoseconds() < 5 * std.time.ns_per_s) {
             client.tick();
-            while (mainloop.iteration(init.io, false)) {}
+            while (loop.iteration(false)) {}
             var complete = client.windows.items.len > 0;
             for (client.windows.items) |window| if (window.image == null) {
                 complete = false;
@@ -62,7 +65,7 @@ pub fn main(init: std.process.Init) !void {
         const resumed = std.Io.Clock.awake.now(init.io);
         while (changes == previous and resumed.untilNow(init.io, .awake).toNanoseconds() < 5 * std.time.ns_per_s) {
             client.tick();
-            while (mainloop.iteration(init.io, false)) {}
+            while (loop.iteration(false)) {}
             init.io.sleep(.fromMilliseconds(10), .awake) catch {};
         }
         if (changes == previous) return error.CaptureDidNotResume;

@@ -104,12 +104,12 @@ pub const Form = struct {
     closed: bool = false,
     renderer: text.Renderer,
     title_mask: ?text.Mask = null,
-    pub fn create(a: std.mem.Allocator, io: std.Io, resources: *Resources, title: [:0]const u8, context: ?*anyopaque, action: *const fn (?*anyopaque, usize) void, changed: *const fn (?*anyopaque, usize) void) !*Form {
+    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, title: [:0]const u8, context: ?*anyopaque, action: *const fn (?*anyopaque, usize) void, changed: *const fn (?*anyopaque, usize) void) !*Form {
         const self = try a.create(Form);
         errdefer a.destroy(self);
         const owned_title = try a.dupeSentinel(u8, title, 0);
         errdefer a.free(owned_title);
-        const window = try host.Window.create(a, io, resources, owned_title, "desktop-form", 620, 700, &draw, self);
+        const window = try host.Window.create(a, io, loop, resources, owned_title, "desktop-form", 620, 700, &draw, self);
         self.* = .{ .allocator = a, .window = window, .renderer = .{ .resources = resources }, .title = owned_title, .context = context, .action = action, .changed = changed };
         window.context = self;
         window.closed = &destroyed;
@@ -121,7 +121,7 @@ pub const Form = struct {
     }
     pub fn deinit(self: *Form) void {
         self.closed = true;
-        if (self.action_idle != 0) _ = mainloop.remove(self.window.io, self.action_idle);
+        if (self.action_idle != 0) _ = self.window.loop.remove(self.action_idle);
         self.actions.deinit(self.allocator);
         for (self.items.items) |item| {
             if (item.entry) |entry| entry.destroy();
@@ -152,7 +152,7 @@ pub const Form = struct {
         errdefer self.allocator.free(owned_hint);
         item.* = .{ .owner = self, .id = self.items.items.len, .kind = kind, .title = owned_title, .hint = owned_hint };
         if (kind == .entry) {
-            item.entry = try input.Entry.create(self.allocator, self.window.io, self.window.resources, &entryChanged, item);
+            item.entry = try input.Entry.create(self.allocator, self.window.io, self.window.loop, self.window.resources, &entryChanged, item);
             item.entry.?.client = self.window.surface.?.client;
             if (!secret) item.entry.?.makePublic();
         }
@@ -180,7 +180,7 @@ pub const Form = struct {
         std.debug.assert(count <= self.items.items.len);
         // IDs in the dynamic suffix may be reused by the next listing.
         self.actions.clearRetainingCapacity();
-        if (self.action_idle != 0) _ = mainloop.remove(self.window.io, self.action_idle);
+        if (self.action_idle != 0) _ = self.window.loop.remove(self.action_idle);
         self.action_idle = 0;
         if (self.focus) |id| if (id >= count) {
             self.focus = null;
@@ -403,7 +403,7 @@ pub const Form = struct {
                         self.close();
                         return;
                     };
-                    if (self.action_idle == 0) self.action_idle = mainloop.idle(self.window.io, self, deliverAction);
+                    if (self.action_idle == 0) self.action_idle = self.window.loop.idle(self, deliverAction);
                 } else self.action(self.context, id);
             },
             .toggle => {
@@ -529,7 +529,7 @@ pub const Form = struct {
     fn deliverAction(self: *Form) bool {
         self.action_idle = 0;
         const id = self.actions.orderedRemove(0);
-        if (self.actions.items.len != 0) self.action_idle = mainloop.idle(self.window.io, self, deliverAction);
+        if (self.actions.items.len != 0) self.action_idle = self.window.loop.idle(self, deliverAction);
         if (!self.closed and id < self.items.items.len) self.activate(id);
         return false;
     }
@@ -843,6 +843,9 @@ fn drawText(canvas: raster.Canvas, mask_value: text.Mask, x: f64, y: f64, tint: 
 }
 
 test "integration: native forms preserve selections, isolate passwords and navigate controls" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     if (!@import("options").integration_tests) return error.SkipZigTest;
     defer host.deinit();
     const Callbacks = struct {
@@ -886,7 +889,7 @@ test "integration: native forms preserve selections, isolate passwords and navig
     try std.testing.expect(form.handleKey('v', keyboard.control));
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 2_000_000;
     while (form.get(name).value().len == 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
-        _ = mainloop.iteration(std.testing.io, false);
+        _ = loop.iteration(false);
         std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expectEqualStrings("Cafe 東京", form.get(name).value());
@@ -938,11 +941,14 @@ test "integration: native forms preserve selections, isolate passwords and navig
     const previous_actions = callbacks.actions;
     form.activate(button);
     try std.testing.expectEqual(previous_actions, callbacks.actions);
-    while (!form.closed) _ = mainloop.iteration(std.testing.io, true);
+    while (!form.closed) _ = loop.iteration(true);
     try std.testing.expect(form.closed);
 }
 
 test "integration: native form children share their parent connection and close before parent teardown" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     if (!@import("options").integration_tests) return error.SkipZigTest;
     defer host.deinit();
     const Owner = struct {
@@ -970,7 +976,7 @@ test "integration: native form children share their parent connection and close 
     parent.close();
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 2_000_000;
     while (owner.closes != 2 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
-        _ = mainloop.iteration(std.testing.io, false);
+        _ = loop.iteration(false);
         std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expectEqual(@as(usize, 2), owner.closes);

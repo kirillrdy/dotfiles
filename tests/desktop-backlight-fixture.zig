@@ -6,42 +6,42 @@ const osd = @import("desktop").osd;
 const quick = @import("desktop").quick;
 const assert = std.debug.assert;
 const pump = @import("fixture-util.zig").pump;
-fn waitControls(io: std.Io, controls: *quick.Controls) void {
+fn waitControls(io: std.Io, loop: *mainloop.MainLoop, controls: *quick.Controls) void {
     const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 8_000_000;
-    while ((controls.brightness_busy or controls.brightness_timer != 0) and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) pump(io);
+    while ((controls.brightness_busy or controls.brightness_timer != 0) and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) pump(io, loop);
     assert(!controls.brightness_busy and controls.brightness_timer == 0);
 }
-fn controlsTest(init: std.process.Init, backend: backlight.Backend, empty: bool, denied: bool) !void {
+fn controlsTest(init: std.process.Init, loop: *mainloop.MainLoop, backend: backlight.Backend, empty: bool, denied: bool) !void {
     var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io);
     defer resources.deinit();
-    const controls = quick.Controls.create(init.gpa, init.io, &resources, "true", "true");
+    const controls = quick.Controls.create(init.gpa, init.io, loop, &resources, "true", "true");
     controls.backlight_backend = backend;
     controls.refresh();
-    waitControls(init.io, controls);
+    waitControls(init.io, loop, controls);
     if (empty) {
         assert(controls.view.model.brightness == null);
     } else if (denied) {
         controls.setSlider(.brightness, 75);
-        waitControls(init.io, controls);
+        waitControls(init.io, loop, controls);
         assert(@abs(controls.view.model.brightness.? - 20) < 0.01);
     } else {
         assert(controls.view.model.brightness != null);
         assert(@abs(controls.view.model.brightness.? - 20) < 0.01);
         controls.setSlider(.brightness, 75);
         const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 3_000_000;
-        while (!controls.brightness_busy and std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) pump(init.io);
+        while (!controls.brightness_busy and std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) pump(init.io, loop);
         assert(controls.brightness_busy);
         controls.setSlider(.brightness, 38);
-        waitControls(init.io, controls);
+        waitControls(init.io, loop, controls);
         assert(@abs(controls.view.model.brightness.? - 38) < 0.01);
         controls.setSlider(.brightness, 0);
-        waitControls(init.io, controls);
+        waitControls(init.io, loop, controls);
         assert(@abs(controls.view.model.brightness.? - 1) < 0.01);
         controls.refresh(); // Exercise disposal while a native read is in flight.
     }
     controls.deinit();
     const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 250_000;
-    while (std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) pump(init.io);
+    while (std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) pump(init.io, loop);
 }
 const Completion = struct {
     result: ?backlight.Result = null,
@@ -50,20 +50,23 @@ const Completion = struct {
     }
 };
 pub fn main(init: std.process.Init) !void {
+    var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
+    defer fixture_loop.deinit();
+    const loop = &fixture_loop;
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
     const args = try init.minimal.args.toSlice(arena.allocator());
     const root = @import("desktop").env.get("DESKTOP_BACKLIGHT_FIXTURE_ROOT") orelse return error.ExpectedFixtureRoot;
     const backend = backlight.Backend{ .root = root };
     if (args.len < 2) return error.ExpectedMode;
-    if (std.mem.eql(u8, args[1], "serve") or osd.parseCommand(args[1..]) != null) return runOsd(init, backend);
-    if (std.mem.startsWith(u8, args[1], "controls")) return controlsTest(init, backend, std.mem.eql(u8, args[1], "controls-empty"), std.mem.eql(u8, args[1], "controls-denied"));
+    if (std.mem.eql(u8, args[1], "serve") or osd.parseCommand(args[1..]) != null) return runOsd(init, loop, backend);
+    if (std.mem.startsWith(u8, args[1], "controls")) return controlsTest(init, loop, backend, std.mem.eql(u8, args[1], "controls-empty"), std.mem.eql(u8, args[1], "controls-denied"));
     const action: backlight.Action = if (std.mem.eql(u8, args[1], "read")) .read else if (std.mem.eql(u8, args[1], "set") and args.len == 3) .{ .set = try std.fmt.parseFloat(f64, args[2]) } else if (std.mem.eql(u8, args[1], "step") and args.len == 3) .{ .step = try std.fmt.parseInt(i16, args[2], 10) } else return error.InvalidMode;
-    const cancel = mainloop.defaultCancellable(init.io);
+    const cancel = mainloop.Cancellable.create(loop);
     defer cancel.unref();
     var completion = Completion{};
     backend.start(init.gpa, action, cancel, &Completion.done, &completion);
-    while (completion.result == null) _ = mainloop.iteration(init.io, true);
+    while (completion.result == null) _ = loop.iteration(true);
     switch (completion.result.?) {
         .failure => |err| return err,
         .value => |device| {
@@ -74,7 +77,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 const dbus = @import("desktop").dbus;
-const loop = @import("desktop").dbus_loop;
+const dbus_loop = @import("desktop").dbus_loop;
 const osd_name = "org.dotfiles.DesktopOsd";
 const osd_path = "/org/dotfiles/DesktopOsd";
 var running = true;
@@ -106,7 +109,7 @@ fn quit(_: void) bool {
     return true;
 }
 
-fn runOsd(init: std.process.Init, backend: backlight.Backend) !void {
+fn runOsd(init: std.process.Init, loop: *mainloop.MainLoop, backend: backlight.Backend) !void {
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
     const args = try init.minimal.args.toSlice(arena.allocator());
@@ -117,27 +120,27 @@ fn runOsd(init: std.process.Init, backend: backlight.Backend) !void {
     }
     const forwarded = try arena.allocator().alloc([]const u8, args.len - 1);
     for (forwarded, args[1..]) |*out, arg| out.* = arg;
-    if (!serve) return loop.forwardCommand(init.gpa, init.io, "desktop-osd", osd_name, osd_path, forwarded);
-    const bus = try loop.acquire(init.gpa, init.io, .session);
-    defer loop.release(bus);
-    if (try bus.connection.requestName(osd_name, 4) != 1) return loop.forwardCommand(init.gpa, init.io, "desktop-osd", osd_name, osd_path, forwarded);
-    var introspection = try dbus.Introspection.parse(init.gpa, loop.commandXml(osd_name));
+    if (!serve) return dbus_loop.forwardCommand(init.gpa, init.io, "desktop-osd", osd_name, osd_path, forwarded);
+    const bus = try dbus_loop.acquire(init.gpa, init.io, loop, .session);
+    defer dbus_loop.release(bus);
+    if (try bus.connection.requestName(osd_name, 4) != 1) return dbus_loop.forwardCommand(init.gpa, init.io, "desktop-osd", osd_name, osd_path, forwarded);
+    var introspection = try dbus.Introspection.parse(init.gpa, dbus_loop.commandXml(osd_name));
     defer introspection.deinit();
-    var server = osd.Server.init(init.gpa, init.io);
+    var server = osd.Server.init(init.gpa, init.io, loop);
     server.backlight_backend = backend;
     server.connection = bus.connection;
     defer server.deinit();
     var instance: Instance = .{ .server = &server, .connection = bus.connection };
     const exported = try bus.connection.exportObject(osd_path, &introspection.interfaces[0], &Instance.command, null, &instance);
     defer bus.connection.unregister(exported);
-    const term = mainloop.signal(init.io, mainloop.SIGTERM, {}, quit);
-    const interrupt = mainloop.signal(init.io, mainloop.SIGINT, {}, quit);
-    defer _ = mainloop.remove(init.io, term);
-    defer _ = mainloop.remove(init.io, interrupt);
+    const term = loop.signal(mainloop.SIGTERM, {}, quit);
+    const interrupt = loop.signal(mainloop.SIGINT, {}, quit);
+    defer _ = loop.remove(term);
+    defer _ = loop.remove(interrupt);
     const failure = try run(&server, forwarded);
     if (failure.len > 0) {
         std.debug.print("desktop-osd: {s}\n", .{failure});
         return error.CommandFailed;
     }
-    while (running and !bus.connection.closed) _ = mainloop.iteration(init.io, true);
+    while (running and !bus.connection.closed) _ = loop.iteration(true);
 }

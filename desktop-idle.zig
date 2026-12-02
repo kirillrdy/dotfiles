@@ -5,7 +5,7 @@ const wl = @import("wayland-client");
 const wire = @import("wayland-wire");
 const mainloop = @import("desktop-loop.zig");
 const dbus = @import("dbus");
-const loop = @import("desktop-dbus-loop.zig");
+const dbus_loop = @import("desktop-dbus-loop.zig");
 const login_name = "org.freedesktop.login1";
 const login_path = "/org/freedesktop/login1";
 const login_interface = "org.freedesktop.login1.Manager";
@@ -75,7 +75,7 @@ const Call = struct {
     sleep_serial: u64,
     portal_epoch: u64,
     /// The connection carrying the call and its serial, so a disconnect can cancel it.
-    source: ?*loop.Source = null,
+    source: ?*dbus_loop.Source = null,
     serial: u32 = 0,
     fn create(self: *Service) *Call {
         const call = self.allocator.create(Call) catch @panic("out of memory");
@@ -111,7 +111,7 @@ pub const Service = struct {
     notifier_name: u32 = 0,
     seats: ?*Seat = null,
     wayland_source: u32 = 0,
-    bus: ?*loop.Source = null,
+    bus: ?*dbus_loop.Source = null,
     login_watch: ?*dbus.NameWatcher = null,
     sleep_signal: u32 = 0,
     owner: ?[:0]u8 = null,
@@ -120,7 +120,7 @@ pub const Service = struct {
     sleeping: bool = false,
     inhibitor: c_int = -1,
     inhibit_pending: bool = false,
-    session_bus: ?*loop.Source = null,
+    session_bus: ?*dbus_loop.Source = null,
     /// Calls awaiting replies; each holds a reference on the service.
     calls: std.ArrayList(*Call) = .empty,
     screensaver_introspection: ?dbus.Introspection = null,
@@ -137,6 +137,7 @@ pub const Service = struct {
     last_inhibited: bool = false,
     cancel: *mainloop.Cancellable,
     io: std.Io,
+    loop: *mainloop.MainLoop,
     process: ?*Process = null,
     ready_fd: c_int = -1,
     ready_reader: ?std.Io.Future(void) = null,
@@ -145,7 +146,7 @@ pub const Service = struct {
     ready_byte: ?u8 = null,
     lock_ready: bool = false,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, options: Options) !*Service {
+    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, options: Options) !*Service {
         const path = if (options.lock_executable) |path| try a.dupeSentinel(u8, path, 0) else blk: {
             break :blk @import("desktop-paths.zig").readLink(a, io, "/proc/self/exe") catch return error.ExecutablePathUnavailable;
         };
@@ -153,16 +154,16 @@ pub const Service = struct {
         const wallpaper = if (options.wallpaper) |value| try a.dupeSentinel(u8, value, 0) else null;
         errdefer if (wallpaper) |value| a.free(value);
         const self = try a.create(Service);
-        self.* = .{ .allocator = a, .io = io, .timeout_ms = options.timeout_ms, .executable = path, .wallpaper = wallpaper, .session_inhibit = options.session_inhibit, .cancel = mainloop.defaultCancellable(io) };
+        self.* = .{ .allocator = a, .io = io, .loop = loop, .timeout_ms = options.timeout_ms, .executable = path, .wallpaper = wallpaper, .session_inhibit = options.session_inhibit, .cancel = mainloop.Cancellable.create(loop) };
         self.connectWayland();
         self.connectBus();
         self.connectSessionBus();
-        self.timer = mainloop.timeoutSeconds(io, 5, self, maintain);
+        self.timer = loop.timeoutSeconds(5, self, maintain);
         return self;
     }
     pub fn destroy(self: *Service) void {
         self.stopped = true;
-        if (self.timer != 0) _ = mainloop.remove(self.io, self.timer);
+        if (self.timer != 0) _ = self.loop.remove(self.timer);
         self.disconnectWayland();
         self.disconnectBus();
         self.disconnectSessionBus();
@@ -255,11 +256,11 @@ pub const Service = struct {
         connection.roundtrip() catch return self.disconnectWayland();
         connection.roundtrip() catch return self.disconnectWayland();
         if (self.notifier == null) std.log.warn("idle: ext-idle-notify unavailable", .{});
-        self.wayland_source = mainloop.watch(self.io, connection.getFd(), self, dispatch);
+        self.wayland_source = self.loop.watch(connection.getFd(), self, dispatch);
         self.flushWayland();
     }
     fn disconnectWayland(self: *Service) void {
-        if (self.wayland_source != 0) _ = mainloop.remove(self.io, self.wayland_source);
+        if (self.wayland_source != 0) _ = self.loop.remove(self.wayland_source);
         self.wayland_source = 0;
         while (self.seats) |seat| {
             self.seats = seat.next;
@@ -322,7 +323,7 @@ pub const Service = struct {
         return true;
     }
     /// Sends a call that holds a reference on the service until it is answered or cancelled.
-    fn send(self: *Service, source: *loop.Source, target: dbus.Connection.Call, args: anytype, handler: dbus.ReplyHandler) bool {
+    fn send(self: *Service, source: *dbus_loop.Source, target: dbus.Connection.Call, args: anytype, handler: dbus.ReplyHandler) bool {
         const call = Call.create(self);
         call.source = source;
         self.calls.ensureUnusedCapacity(self.allocator, 1) catch {
@@ -344,7 +345,7 @@ pub const Service = struct {
             break;
         };
     }
-    fn cancelCalls(self: *Service, source: *loop.Source) void {
+    fn cancelCalls(self: *Service, source: *dbus_loop.Source) void {
         var i: usize = 0;
         while (i < self.calls.items.len) {
             const call = self.calls.items[i];
@@ -359,7 +360,7 @@ pub const Service = struct {
     }
     fn connectBus(self: *Service) void {
         if (self.stopped) return;
-        const source = loop.acquire(self.allocator, self.io, .system) catch {
+        const source = dbus_loop.acquire(self.allocator, self.io, self.loop, .system) catch {
             std.log.warn("idle: system bus unavailable; will retry", .{});
             return;
         };
@@ -385,7 +386,7 @@ pub const Service = struct {
         self.resetOwner();
         if (self.bus) |bus| {
             self.cancelCalls(bus);
-            loop.release(bus);
+            dbus_loop.release(bus);
         }
         self.bus = null;
     }
@@ -455,7 +456,7 @@ pub const Service = struct {
     }
     fn connectSessionBus(self: *Service) void {
         if (!self.session_inhibit or self.stopped) return;
-        const source = loop.acquire(self.allocator, self.io, .session) catch {
+        const source = dbus_loop.acquire(self.allocator, self.io, self.loop, .session) catch {
             std.log.warn("idle: session bus unavailable; will retry", .{});
             return;
         };
@@ -491,7 +492,7 @@ pub const Service = struct {
         self.screensaver_introspection = null;
         self.clearScreenSaverInhibitors();
         self.cancelCalls(source);
-        loop.release(source);
+        dbus_loop.release(source);
         self.session_bus = null;
     }
     fn resetPortal(self: *Service) void {
@@ -634,7 +635,7 @@ pub const Service = struct {
         const with_wallpaper = [_][:0]const u8{ self.executable, "lock", "--ready-fd", "3", "--wallpaper", self.wallpaper orelse "" };
         const argv = if (self.wallpaper != null) with_wallpaper[0..] else with_wallpaper[0..4];
         // The child receives the pipe's write end as descriptor 3.
-        const spawned = Process.spawn(self.allocator, self.io, argv, .{ .fds = &.{.{ .source = fds[1], .target = 3 }} }, &exited, self);
+        const spawned = Process.spawn(self.allocator, self.io, self.loop, argv, .{ .fds = &.{.{ .source = fds[1], .target = 3 }} }, &exited, self);
         _ = linux.close(fds[1]);
         self.process = spawned catch {
             _ = linux.close(fds[0]);
@@ -650,7 +651,7 @@ pub const Service = struct {
         if (self.ready_reader) |*f| f.cancel(self.io);
         self.ready_reader = null;
         const pending = self.ready_deliver.swap(0, .acq_rel);
-        if (pending != 0) _ = mainloop.remove(self.io, pending);
+        if (pending != 0) _ = self.loop.remove(pending);
         if (self.ready_fd >= 0) _ = linux.close(self.ready_fd);
         self.ready_fd = -1;
         self.lock_ready = false;
@@ -668,17 +669,17 @@ pub const Service = struct {
             };
             const count = op.file_read_streaming catch {
                 self.ready_byte = null;
-                self.ready_deliver.store(mainloop.timeout(self.io, 0, self, onReadyByte), .release);
+                self.ready_deliver.store(self.loop.timeout(0, self, onReadyByte), .release);
                 return;
             };
             if (count == 0) {
                 self.ready_byte = null;
-                self.ready_deliver.store(mainloop.timeout(self.io, 0, self, onReadyByte), .release);
+                self.ready_deliver.store(self.loop.timeout(0, self, onReadyByte), .release);
                 return;
             }
             self.ready_byte = byte[0];
             self.ready_resume.reset();
-            self.ready_deliver.store(mainloop.timeout(self.io, 0, self, onReadyByte), .release);
+            self.ready_deliver.store(self.loop.timeout(0, self, onReadyByte), .release);
             self.ready_resume.wait(self.io) catch return;
         }
     }
@@ -711,8 +712,11 @@ pub const Service = struct {
 };
 
 test "ScreenSaver inhibitors track senders and enforce ownership" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     const a = std.testing.allocator;
-    var service = Service{ .allocator = a, .io = std.testing.io, .timeout_ms = 600_000, .executable = try a.dupeSentinel(u8, "/bin/false", 0), .session_inhibit = true, .cancel = mainloop.defaultCancellable(std.testing.io) };
+    var service = Service{ .allocator = a, .io = std.testing.io, .loop = loop, .timeout_ms = 600_000, .executable = try a.dupeSentinel(u8, "/bin/false", 0), .session_inhibit = true, .cancel = mainloop.Cancellable.create(loop) };
     defer {
         service.stopped = true;
         service.clearScreenSaverInhibitors();

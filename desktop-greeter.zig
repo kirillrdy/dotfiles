@@ -425,12 +425,12 @@ fn onSignal(self: *LoginClient) bool {
 }
 
 /// `dm_fd` is the display manager control socket, or -1 when run standalone.
-pub fn run(a: std.mem.Allocator, io: std.Io, resources: *Resources, dm_fd: c_int) !void {
+pub fn run(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, dm_fd: c_int) !void {
     if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
     const own_compositor = env.get("WAYLAND_DISPLAY") == null;
     var compositor: ?*@import("desktop-compositor.zig").Handle = null;
     if (own_compositor) {
-        compositor = try @import("desktop-compositor.zig").Handle.start(a, io, resources, .greeter);
+        compositor = try @import("desktop-compositor.zig").Handle.start(a, io, loop, resources, .greeter);
     }
     defer if (compositor) |handle| handle.stop();
 
@@ -463,7 +463,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, resources: *Resources, dm_fd: c_int
     defer connection.deinit();
 
     var state: State = .{
-        .client = .{ .allocator = a, .io = io, .connection = connection, .password = password },
+        .client = .{ .allocator = a, .io = io, .loop = loop, .connection = connection, .password = password },
         .view = &greeter_view,
         .users = users,
         .dm_fd = dm_fd,
@@ -476,10 +476,10 @@ pub fn run(a: std.mem.Allocator, io: std.Io, resources: *Resources, dm_fd: c_int
     state.client.attachAll();
     connection.roundtrip() catch return error.WaylandDisconnected;
 
-    const term = mainloop.signal(io, mainloop.SIGTERM, &state.client, onSignal);
-    const interrupt = mainloop.signal(io, mainloop.SIGINT, &state.client, onSignal);
-    defer _ = mainloop.remove(io, term);
-    defer _ = mainloop.remove(io, interrupt);
+    const term = loop.signal(mainloop.SIGTERM, &state.client, onSignal);
+    const interrupt = loop.signal(mainloop.SIGINT, &state.client, onSignal);
+    defer _ = loop.remove(term);
+    defer _ = loop.remove(interrupt);
 
     state.client.run();
     if (!state.accepted) return error.NotAuthenticated;

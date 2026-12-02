@@ -31,6 +31,7 @@ const refresh_delay_ms = 200;
 const Browser = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    loop: *mainloop.MainLoop,
     ui: *form.Form,
     up: usize,
     close: usize,
@@ -71,15 +72,15 @@ const Browser = struct {
     fn navigate(self: *Browser, path: []const u8) !void {
         const folder = try self.allocator.dupeSentinel(u8, path, 0);
         errdefer self.allocator.free(folder);
-        const scan = try files.Scan.start(self.allocator, self.io, self.ui.window.resources, folder, self, &scanned);
+        const scan = try files.Scan.start(self.allocator, self.io, self.loop, self.ui.window.resources, folder, self, &scanned);
         if (self.pending) |previous| previous.cancel();
         self.pending = scan;
         self.refreshing = false;
         // A refresh armed by the previous folder must not relist this one in place.
-        if (self.refresh_timer != 0) _ = mainloop.remove(self.io, self.refresh_timer);
+        if (self.refresh_timer != 0) _ = self.loop.remove(self.refresh_timer);
         self.refresh_timer = 0;
         if (self.watcher) |old| old.destroy();
-        self.watcher = Watcher.create(self.allocator, self.io, &folderChanged, self) catch null;
+        self.watcher = Watcher.create(self.allocator, self.io, self.loop, &folderChanged, self) catch null;
         if (self.watcher) |watcher| watcher.watch(folder) catch {};
         self.allocator.free(self.folder);
         self.folder = folder;
@@ -89,7 +90,7 @@ const Browser = struct {
 
     fn folderChanged(ptr: ?*anyopaque) void {
         const self: *Browser = @ptrCast(@alignCast(ptr));
-        if (self.refresh_timer == 0) self.refresh_timer = mainloop.timeout(self.io, refresh_delay_ms, self, refreshNow);
+        if (self.refresh_timer == 0) self.refresh_timer = self.loop.timeout(refresh_delay_ms, self, refreshNow);
     }
 
     fn refreshNow(self: *Browser) bool {
@@ -103,7 +104,7 @@ const Browser = struct {
         // The navigation scan still pending lists the folder fresh, and must
         // reset the view; restarting it as a refresh would keep the old one.
         if (self.pending != null and !self.refreshing) return;
-        const scan = files.Scan.start(self.allocator, self.io, self.ui.window.resources, self.folder, self, &scanned) catch return self.fail();
+        const scan = files.Scan.start(self.allocator, self.io, self.loop, self.ui.window.resources, self.folder, self, &scanned) catch return self.fail();
         if (self.pending) |previous| previous.cancel();
         self.pending = scan;
         self.refreshing = true;
@@ -237,7 +238,7 @@ const Browser = struct {
         const uri = paths.fileUri(self.allocator, self.menu_path orelse return) catch return self.fail();
         defer self.allocator.free(uri);
         const list = [_][]const u8{uri};
-        app.launch(self.allocator, self.io, .{ .uris = &list }, null, null) catch {
+        app.launch(self.allocator, self.io, self.loop, .{ .uris = &list }, null, null) catch {
             self.status = "Unable to start the application";
         };
     }
@@ -274,7 +275,7 @@ const Browser = struct {
         if (entry.directory) return self.navigate(full) catch self.fail();
         const uri = paths.fileUri(self.allocator, full) catch return self.fail();
         defer self.allocator.free(uri);
-        appinfo.launchDefaultForUri(self.allocator, self.ui.window.resources, uri, .{}, null, null) catch {
+        appinfo.launchDefaultForUri(self.allocator, self.ui.window.resources, self.ui.window.loop, uri, .{}, null, null) catch {
             self.status = "No application can open this file";
             self.ui.redraw();
         };
@@ -473,7 +474,7 @@ const Browser = struct {
     }
 };
 
-pub fn runArgs(init: std.process.Init, resources: *Resources, args: []const []const u8) !u8 {
+pub fn runArgs(init: std.process.Init, loop: *mainloop.MainLoop, resources: *Resources, args: []const []const u8) !u8 {
     const allocator = init.gpa;
     const start = if (args.len > 1) blk: {
         const argument = if (paths.pathFromUri(allocator, args[1])) |path| path else try allocator.dupeSentinel(u8, args[1], 0);
@@ -482,12 +483,12 @@ pub fn runArgs(init: std.process.Init, resources: *Resources, args: []const []co
     } else try allocator.dupeSentinel(u8, resources.dirs().home, 0);
     const self = try allocator.create(Browser);
     defer allocator.destroy(self);
-    const ui = try form.Form.create(allocator, init.io, resources, "Files", self, &Browser.action, &Browser.changed);
-    self.* = .{ .allocator = allocator, .io = init.io, .ui = ui, .up = 0, .close = 0, .rows_start = 0, .folder = try allocator.dupeSentinel(u8, "", 0) };
+    const ui = try form.Form.create(allocator, init.io, loop, resources, "Files", self, &Browser.action, &Browser.changed);
+    self.* = .{ .allocator = allocator, .io = init.io, .loop = loop, .ui = ui, .up = 0, .close = 0, .rows_start = 0, .folder = try allocator.dupeSentinel(u8, "", 0) };
     defer {
         self.closeMenu();
         if (self.watcher) |watcher| watcher.destroy();
-        if (self.refresh_timer != 0) _ = mainloop.remove(init.io, self.refresh_timer);
+        if (self.refresh_timer != 0) _ = loop.remove(self.refresh_timer);
         if (self.listing) |listing| listing.destroy();
         if (self.pending) |pending| pending.cancel();
         if (self.reselect) |name| allocator.free(name);
@@ -518,6 +519,6 @@ pub fn runArgs(init: std.process.Init, resources: *Resources, args: []const []co
     }
     allocator.free(start);
     ui.show();
-    while (!self.done) _ = mainloop.iteration(init.io, true);
+    while (!self.done) _ = loop.iteration(true);
     return 0;
 }

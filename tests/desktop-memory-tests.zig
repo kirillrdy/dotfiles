@@ -55,7 +55,7 @@ fn audioLifetime(settle: bool) !void {
     const service = try audio.Service.create(std.testing.allocator, std.testing.io, &audioChanged, null);
     if (settle) try ready(service);
     if (settle) {
-        const cancel = mainloop.defaultCancellable(std.testing.io);
+        const cancel = mainloop.Cancellable.create(loop);
         objects.watch(cancel);
         var completion = Completion{};
         service.apply(.output, .{ .volume = 43 }, cancel, &Completion.done, &completion);
@@ -102,7 +102,7 @@ fn networkLifetime(settle: bool) !void {
         const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 15_000_000;
         while ((!client.state().available or client.state().profiles.items.len == 0) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump();
         try std.testing.expect(client.state().available and client.state().profiles.items.len != 0);
-        const cancel = mainloop.defaultCancellable(std.testing.io);
+        const cancel = mainloop.Cancellable.create(loop);
         defer cancel.unref();
         objects.watch(cancel);
         var connected = NetworkCompletion{};
@@ -126,7 +126,7 @@ fn networkLifetime(settle: bool) !void {
         // Start a real asynchronous action, then cancel it during window teardown.
         ui.refresh();
         ui.ui.close();
-        while (!ui.closed) _ = mainloop.iteration(std.testing.io, true);
+        while (!ui.closed) _ = loop.iteration(true);
         while (ui.network_operations != 0) pump();
         ui.destroy();
         client.perform(.{ .activate = client.state().profiles.items[0].path }, cancel, &NetworkCompletion.done, &activation);
@@ -209,6 +209,9 @@ fn widgetLifetime(name: [:0]const u8, kind: [:0]const u8, source: [:0]const u8) 
 }
 
 test "memory: detector controls" {
+    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer test_loop.deinit();
+    const loop = &test_loop;
     try fixture();
     const probe = env("DESKTOP_MEMORY_LEAK_PROBE") orelse return;
     if (std.mem.eql(u8, probe, "zig")) {
@@ -217,7 +220,7 @@ test "memory: detector controls" {
         std.mem.doNotOptimizeAway(std.c.malloc(37));
     } else if (std.mem.eql(u8, probe, "object")) {
         var objects = Objects{};
-        const retained = mainloop.defaultCancellable(std.testing.io);
+        const retained = mainloop.Cancellable.create(loop);
         defer retained.unref();
         objects.watch(retained);
         try objects.wait(50_000);

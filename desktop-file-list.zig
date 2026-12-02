@@ -89,13 +89,13 @@ pub const Scan = struct {
     context: ?*anyopaque,
     completed: *const fn (?*anyopaque, *Scan, ?anyerror) void,
 
-    pub fn start(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, path: [:0]const u8, context: ?*anyopaque, completed: *const fn (?*anyopaque, *Scan, ?anyerror) void) !*Scan {
+    pub fn start(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, path: [:0]const u8, context: ?*anyopaque, completed: *const fn (?*anyopaque, *Scan, ?anyerror) void) !*Scan {
         const self = try allocator.create(Scan);
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .io = io, .resources = resources, .arena = .init(allocator), .path = undefined, .context = context, .completed = completed };
         errdefer self.arena.deinit();
         self.path = try self.arena.allocator().dupeSentinel(u8, path, 0);
-        mainloop.background(io, self, work, deliver);
+        loop.background(self, work, deliver);
         return self;
     }
 

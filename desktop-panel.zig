@@ -46,7 +46,7 @@ const Panel = struct {
 
     fn appendGroup(self: *Panel, options: []const widgets.Options) usize {
         for (options) |option| {
-            const module = widgets.init(self.app.allocator, self.app.io, self.app.resources, option, self.app.devices, &onModuleRedraw, self);
+            const module = widgets.init(self.app.allocator, self.app.io, self.app.loop, self.app.resources, option, self.app.devices, &onModuleRedraw, self);
             self.slots.append(self.app.allocator, .{ .module = module, .on_click = option.on_click }) catch @panic("out of memory");
         }
         return options.len;
@@ -155,7 +155,7 @@ const Panel = struct {
     }
 
     fn hideTooltip(self: *Panel) void {
-        if (self.tooltip_timer != 0) _ = mainloop.remove(self.app.io, self.tooltip_timer);
+        if (self.tooltip_timer != 0) _ = self.app.loop.remove(self.tooltip_timer);
         self.tooltip_timer = 0;
         if (self.tooltip_surface) |surface| surface.hide();
         self.clearTooltipText();
@@ -243,7 +243,7 @@ const Panel = struct {
                 self.tooltip_text = self.app.allocator.dupeSentinel(u8, text, 0) catch return;
                 self.tooltip_owned = true;
                 self.tooltip_x = @intFromFloat(@round(x));
-                self.tooltip_timer = mainloop.timeout(self.app.io, 500, self, onTooltipTimer);
+                self.tooltip_timer = self.app.loop.timeout(500, self, onTooltipTimer);
             } else {
                 self.tooltip_x = @intFromFloat(@round(x));
             }
@@ -340,6 +340,7 @@ const Panel = struct {
 const App = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    loop: *mainloop.MainLoop,
     resources: *Resources,
     devices: *@import("desktop-devices.zig").Service,
     config: Config,
@@ -459,7 +460,7 @@ pub const Service = struct {
     arena: std.heap.ArenaAllocator,
     app: App,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, config_path: [:0]const u8, devices: *@import("desktop-devices.zig").Service) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, config_path: [:0]const u8, devices: *@import("desktop-devices.zig").Service) !*Service {
         const self = try allocator.create(Service);
         errdefer allocator.destroy(self);
         var arena = std.heap.ArenaAllocator.init(allocator);
@@ -475,8 +476,8 @@ pub const Service = struct {
             config.center = try withoutSource(arena.allocator(), config.center, "codex");
             config.right = try withoutSource(arena.allocator(), config.right, "codex");
         }
-        self.* = .{ .arena = arena, .app = .{ .allocator = allocator, .io = io, .resources = resources, .config = config, .devices = devices } };
-        const client = try wire.Client.createInteractive(allocator, io, .{
+        self.* = .{ .arena = arena, .app = .{ .allocator = allocator, .io = io, .loop = loop, .resources = resources, .config = config, .devices = devices } };
+        const client = try wire.Client.createInteractive(allocator, io, loop, .{
             .added = &App.onOutputAdded,
             .removed = &App.onOutputRemoved,
             .changed = &App.onOutputChanged,
