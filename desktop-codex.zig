@@ -1,7 +1,6 @@
 //! Codex allowance data using the existing login. Credentials stay in memory.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const env = @import("desktop-env");
 const usage = @import("desktop-usage.zig");
 
 fn unavailable(message: []const u8) usage.Report {

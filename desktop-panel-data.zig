@@ -275,6 +275,6 @@ pub fn sample(a: std.mem.Allocator, io: std.Io, environ: *Environment, zone: *co
         return .{ .items = items };
     }
     const now = std.Io.Clock.real.now(io).toSeconds();
-    const report = if (demo) usage.demo(now) else if (std.mem.eql(u8, kind, "claude")) claude.read(a, io, environ, zone) else if (std.mem.eql(u8, kind, "antigravity")) antigravity.read(a, io, environ) else codex.read(a, io, environ);
+    const report = if (demo) usage.demo(now) else if (std.mem.eql(u8, kind, "claude")) claude.read(a, io, environ) else if (std.mem.eql(u8, kind, "antigravity")) antigravity.read(a, io, environ) else codex.read(a, io, environ);
     return usage.update(a, zone, report, usageIcon(kind), now);
 }

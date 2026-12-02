@@ -2,7 +2,6 @@
 //! agy owns refreshing the token. Credentials stay in a scratch arena for each report.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const env = @import("desktop-env");
 const dbus = @import("dbus");
 const datetime = @import("desktop-datetime.zig");
 const usage = @import("desktop-usage.zig");
@@ -46,15 +45,6 @@ fn tighter(current: ?usage.Window, candidate: usage.Window) usage.Window {
         return candidate;
     }
     return prev;
-}
-
-/// Combines two window sets, keeping the tightest bucket for each slot.
-pub fn mergeWindows(first: [2]?usage.Window, second: [2]?usage.Window) [2]?usage.Window {
-    var result = first;
-    for (second, 0..) |maybe, i| {
-        if (maybe) |w| result[i] = tighter(result[i], w);
-    }
-    return result;
 }
 
 fn mentions(text: []const u8, word: []const u8) bool {
@@ -182,7 +172,6 @@ pub fn read(a: std.mem.Allocator, io: std.Io, environ: *Environment) usage.Repor
     const report = fetch(arena.allocator(), io, environ) catch |err| switch (err) {
         error.NoToken => unavailable("Sign in with agy to see account usage"),
         error.Locked => unavailable("Unlock the keyring to see Antigravity usage"),
-        error.Timeout => unavailable("Antigravity usage request timed out"),
         else => unavailable("Antigravity usage is unavailable; check login and network"),
     };
     var copy = report;
