@@ -15,7 +15,7 @@
   };
 
   nix.linux-builder = {
-    enable = true;
+    enable = false;
     package = pkgs.darwin.linux-builder-vz;
     # x86_64-linux runs in the guest through Rosetta.
     systems = [
