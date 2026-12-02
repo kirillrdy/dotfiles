@@ -65,7 +65,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     if (std.mem.eql(u8, args[1], "ui-parity")) {
-        const window = settings.Settings.create(init.gpa, init.io, environ, loop, &resources, .network);
+        const window = settings.Settings.create(init.gpa, init.io, environ, loop, &resources, .network, null);
         settle(init.io, loop);
         try std.testing.expect(window.rows.items.len > 0);
         for (window.ui.items.items) |item| try std.testing.expect(item.kind != .choice);
@@ -143,7 +143,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     if (std.mem.startsWith(u8, args[1], "preview")) {
-        const window = settings.Settings.create(init.gpa, init.io, environ, loop, &resources, .network);
+        const window = settings.Settings.create(init.gpa, init.io, environ, loop, &resources, .network, null);
         if (std.mem.eql(u8, args[1], "preview-network")) window.showPage(.network);
         if (std.mem.eql(u8, args[1], "preview-search")) {
             window.ui.activate(window.view.search);
@@ -211,7 +211,7 @@ pub fn main(init: std.process.Init) !void {
     }
     if (std.mem.eql(u8, args[1], "ui")) {
         const controls = quick.Controls.create(init.gpa, init.io, environ, loop, &resources, "true", "true");
-        const ui = settings.Settings.create(init.gpa, init.io, environ, loop, &resources, .network);
+        const ui = settings.Settings.create(init.gpa, init.io, environ, loop, &resources, .network, null);
         try std.testing.expect(ui.network_client.?.service == client.service);
         try std.testing.expect(controls.devices.network_client.?.service == client.service);
         settle(init.io, loop);

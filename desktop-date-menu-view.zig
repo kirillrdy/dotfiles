@@ -34,7 +34,8 @@ fn chromeTarget(target: Target) Target {
 }
 const Snapshot = struct {
     arena: std.heap.ArenaAllocator,
-    raw: []const u8 = "",
+    /// The history revision these cards show; null before the first load.
+    revision: ?u64 = null,
     cards: std.ArrayList(Card) = .empty,
     fn deinit(self: *Snapshot, a: std.mem.Allocator) void {
         for (self.cards.items) |*card| {
@@ -148,58 +149,39 @@ pub const View = struct {
     pub fn count(self: *const View) usize {
         return self.snapshot.cards.items.len;
     }
-    pub fn load(self: *View, raw: []const u8) !void {
-        if (self.snapshot.raw.len != 0 and std.mem.eql(u8, self.snapshot.raw, raw)) {
+    /// Shows `notices`, oldest first, newest at the top. A snapshot with the
+    /// same `revision` is only laid out again.
+    pub fn load(self: *View, notices: []const data.Data, revision: u64) !void {
+        if (self.snapshot.revision == revision) {
             self.pressed = .none;
             self.hover = .none;
             try self.layout();
             self.ensureFocusVisible();
             return;
         }
-        // Commit only a fully parsed, prepared snapshot. Existing cards own the
+        // Commit only a fully prepared snapshot. Existing cards own the
         // strings referenced by their masks and callbacks until replacement.
-        var next: Snapshot = .{ .arena = std.heap.ArenaAllocator.init(self.allocator) };
+        var next: Snapshot = .{ .arena = std.heap.ArenaAllocator.init(self.allocator), .revision = revision };
         errdefer next.deinit(self.allocator);
         const a = next.arena.allocator();
-        next.raw = try a.dupe(u8, raw);
-        const parsed = try std.json.parseFromSlice(std.json.Value, a, raw, .{});
-        if (parsed.value != .array) return error.InvalidHistory;
-        var i = parsed.value.array.items.len;
+        var i = notices.len;
         while (i > 0) {
             i -= 1;
-            const item = parsed.value.array.items[i];
-            if (item != .object) continue;
-            const id_value = item.object.get("id") orelse continue;
-            const created = item.object.get("created") orelse continue;
-            if (id_value != .integer or created != .integer) continue;
-            if (created.integer < 0) continue;
-            const id = std.math.cast(u32, id_value.integer) orelse continue;
-            var duplicate = false;
-            for (next.cards.items) |card| if (card.view.notice.id == id) {
-                duplicate = true;
-                break;
-            };
-            if (duplicate) continue;
-            var actions: std.ArrayList(data.Action) = .empty;
-            if (item.object.get("actions")) |values| if (values == .array) {
-                for (values.array.items) |action| {
-                    if (actions.items.len == 32) break;
-                    if (action != .object) continue;
-                    try actions.append(a, .{ .key = try jsonString(a, action.object.get("key")), .label = try jsonString(a, action.object.get("label")) });
-                }
-            };
+            const notice = notices[i];
+            const actions = try a.alloc(data.Action, notice.actions.len);
+            for (actions, notice.actions) |*copy, action| copy.* = .{ .key = try a.dupeSentinel(u8, action.key, 0), .label = try a.dupeSentinel(u8, action.label, 0) };
             var view = banner.View.init(self.allocator, self.io, self.resources, .{
-                .id = id,
-                .created = created.integer,
-                .app = try jsonString(a, item.object.get("app")),
-                .title = try jsonString(a, item.object.get("title")),
-                .body = try jsonString(a, item.object.get("body")),
-                .icon = try jsonString(a, item.object.get("icon")),
-                .actions = actions.items,
+                .id = notice.id,
+                .created = notice.created,
+                .app = try a.dupeSentinel(u8, notice.app, 0),
+                .title = try a.dupeSentinel(u8, notice.title, 0),
+                .body = try a.dupeSentinel(u8, notice.body, 0),
+                .icon = try a.dupeSentinel(u8, notice.icon, 0),
+                .actions = actions,
             }, .{}, 424);
             errdefer view.deinit();
             view.history = true;
-            if (self.cardById(id)) |old| view.expanded = old.view.expanded;
+            if (self.cardById(notice.id)) |old| view.expanded = old.view.expanded;
             try view.prepare(@max(1, self.scale));
             try next.cards.append(self.allocator, .{ .view = view });
         }
@@ -510,10 +492,6 @@ fn sameDate(first: ?DateTime, second: ?DateTime) bool {
     return a.sameDay(b);
 }
 const color = raster.hex;
-fn jsonString(a: std.mem.Allocator, value: ?std.json.Value) ![:0]const u8 {
-    if (value) |v| if (v == .string) return a.dupeSentinel(u8, v.string, 0);
-    return "";
-}
 
 test "native calendar navigates leap days and years with keyboard focus at both scales" {
     var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
@@ -565,17 +543,17 @@ test "integration: native history preserves expansion and focus across snapshots
     defer test_environment.deinit();
     const environ = &test_environment;
     if (!@import("options").integration_tests) return error.SkipZigTest;
-    const test_history =
-        \\[{"id":1,"created":1,"app":"First","title":"Older","body":"One"},
-        \\ {"id":2,"created":2,"app":"Second","title":"Middle","body":"Two"},
-        \\ {"id":3,"created":3,"app":"Messages 東京","title":"مرحبا <&>","body":"<b>Long body</b> &amp; 東京 long long long long long long long long long long long long long long long long long long long long long long long long long long", "actions":[{"key":"default","label":"Open"},{"key":"reply","label":"Reply"},{"key":"archive","label":"Archive"}]}]
-    ;
+    const test_history = [_]data.Data{
+        .{ .id = 1, .created = 1, .app = "First", .title = "Older", .body = "One", .icon = "" },
+        .{ .id = 2, .created = 2, .app = "Second", .title = "Middle", .body = "Two", .icon = "" },
+        .{ .id = 3, .created = 3, .app = "Messages 東京", .title = "مرحبا <&>", .body = "<b>Long body</b> &amp; 東京 long long long long long long long long long long long long long long long long long long long long long long long long long long", .icon = "", .actions = &.{ .{ .key = "default", .label = "Open" }, .{ .key = "reply", .label = "Reply" }, .{ .key = "archive", .label = "Archive" } } },
+    };
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var view = try View.init(std.testing.allocator, std.testing.io, &resources);
     defer view.deinit();
     try view.prepare(1);
-    try view.load(test_history);
+    try view.load(&test_history, 1);
     try std.testing.expectEqual(@as(usize, 3), view.count());
     try std.testing.expectEqual(@as(u32, 3), view.snapshot.cards.items[0].view.notice.id);
     view.focus = .{ .notice = .{ .id = 3, .part = .expand } };
@@ -585,10 +563,9 @@ test "integration: native history preserves expansion and focus across snapshots
     try std.testing.expectEqual(@as(u32, 3), activated.activate.id);
     try std.testing.expectEqualStrings("reply", activated.activate.key);
     view.focus = action;
-    try view.load(test_history);
+    try view.load(&test_history, 2);
     try std.testing.expect(view.snapshot.cards.items[0].view.expanded);
     try std.testing.expect(std.meta.eql(view.focus, action));
-    try std.testing.expectError(error.InvalidHistory, view.load("{}"));
     try std.testing.expectEqual(@as(usize, 3), view.count());
     for ([_]u32{ 1, 2 }) |scale| {
         try view.prepare(scale);
@@ -615,13 +592,11 @@ test "integration: native history preserves expansion and focus across snapshots
     const dismissal = try view.activate(.{ .notice = .{ .id = 2, .part = .close } });
     try std.testing.expectEqual(@as(u32, 2), dismissal.dismiss);
     try std.testing.expect((try view.activate(.clear)) == .clear);
-    try view.load("[]");
+    try view.load(&.{}, 3);
     try std.testing.expectEqual(@as(usize, 0), view.count());
     try std.testing.expectEqual(@as(f64, 0), view.scroll);
     try std.testing.expect((try view.activate(.clear)) == .none);
     try std.testing.expect(view.focus == .month);
-    try view.load("[{\"id\":-1,\"created\":1},{\"id\":4294967296,\"created\":1},{\"id\":7,\"created\":1},{\"id\":7,\"created\":1}]");
-    try std.testing.expectEqual(@as(usize, 1), view.count());
 }
 test "cached calendar chrome and cards paint the same pixels as a full repaint while scrolling, hovering and expanding" {
     var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
@@ -632,11 +607,14 @@ test "cached calendar chrome and cards paint the same pixels as a full repaint w
     var view = try View.init(std.testing.allocator, std.testing.io, &resources);
     defer view.deinit();
     try view.prepare(1);
-    try view.load(
-        \\[{"id":1,"created":1,"app":"A","title":"One","body":"Body"},{"id":2,"created":2,"app":"B","title":"Two","body":"Body"},
-        \\ {"id":3,"created":3,"app":"C","title":"Three","body":"Body"},{"id":4,"created":4,"app":"D","title":"Four","body":"Body"},
-        \\ {"id":5,"created":5,"app":"E","title":"Five","body":"Body"},{"id":6,"created":6,"app":"F","title":"Six","body":"Body","actions":[{"key":"reply","label":"Reply"}]}]
-    );
+    try view.load(&.{
+        .{ .id = 1, .created = 1, .app = "A", .title = "One", .body = "Body", .icon = "" },
+        .{ .id = 2, .created = 2, .app = "B", .title = "Two", .body = "Body", .icon = "" },
+        .{ .id = 3, .created = 3, .app = "C", .title = "Three", .body = "Body", .icon = "" },
+        .{ .id = 4, .created = 4, .app = "D", .title = "Four", .body = "Body", .icon = "" },
+        .{ .id = 5, .created = 5, .app = "E", .title = "Five", .body = "Body", .icon = "" },
+        .{ .id = 6, .created = 6, .app = "F", .title = "Six", .body = "Body", .icon = "", .actions = &.{.{ .key = "reply", .label = "Reply" }} },
+    }, 1);
     for ([_]u32{ 1, 2 }) |scale| {
         try view.prepare(scale);
         const len = view.width * view.height * scale * scale;

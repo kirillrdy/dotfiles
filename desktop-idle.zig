@@ -19,9 +19,6 @@ const screensaver_xml =
     "<method name=\"UnInhibit\"><arg type=\"u\" name=\"cookie\" direction=\"in\"/></method>" ++
     "<method name=\"SimulateUserActivity\"/>" ++
     "</interface></node>";
-const portal_name = "org.freedesktop.portal.Desktop";
-const portal_path = "/org/dotfiles/Portal";
-const portal_interface = "org.dotfiles.Portal";
 const Process = @import("desktop-process.zig").Process;
 
 pub const Options = struct {
@@ -75,21 +72,17 @@ const Call = struct {
     service: *Service,
     epoch: u64,
     sleep_serial: u64,
-    portal_epoch: u64,
     /// The connection carrying the call and its serial, so a disconnect can cancel it.
     source: ?*dbus_loop.Source = null,
     serial: u32 = 0,
     fn create(self: *Service) *Call {
         const call = self.allocator.create(Call) catch @panic("out of memory");
         self.refs += 1;
-        call.* = .{ .service = self, .epoch = self.epoch, .sleep_serial = self.sleep_serial, .portal_epoch = self.portal_epoch };
+        call.* = .{ .service = self, .epoch = self.epoch, .sleep_serial = self.sleep_serial };
         return call;
     }
     fn current(self: *Call) bool {
         return !self.service.stopped and self.epoch == self.service.epoch;
-    }
-    fn currentPortal(self: *Call) bool {
-        return !self.service.stopped and self.portal_epoch == self.service.portal_epoch;
     }
     fn deinit(self: *Call) void {
         const service = self.service;
@@ -128,13 +121,8 @@ pub const Service = struct {
     screensaver_introspection: ?dbus.Introspection = null,
     screensaver_regs: [screensaver_paths.len]u32 = @splat(0),
     name_signal: u32 = 0,
-    portal_watch: ?*dbus.NameWatcher = null,
-    portal_signal: u32 = 0,
-    portal_owner: ?[:0]u8 = null,
-    portal_epoch: u64 = 0,
     screensaver_inhibitors: std.ArrayList(ScreenSaverInhibitor) = .empty,
     screensaver_serial: u32 = 0,
-    portal_inhibited: bool = false,
     audio_inhibited: bool = false,
     last_inhibited: bool = false,
     cancel: *mainloop.Cancellable,
@@ -205,7 +193,7 @@ pub const Service = struct {
         self.syncInhibition();
     }
     pub fn idleInhibited(self: *const Service) bool {
-        return self.portal_inhibited or self.audio_inhibited or self.screensaver_inhibitors.items.len > 0;
+        return self.audio_inhibited or self.screensaver_inhibitors.items.len > 0;
     }
     fn flushWayland(self: *Service) void {
         const connection = self.connection orelse return;
@@ -473,12 +461,8 @@ pub const Service = struct {
         // Like g_bus_own_name without flags: queue behind any current owner.
         connection.send(.{ .destination = "org.freedesktop.DBus", .path = "/org/freedesktop/DBus", .interface = "org.freedesktop.DBus", .member = "RequestName" }, .{ screensaver_name, @as(u32, 0) }) catch {};
         self.name_signal = connection.subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", "/org/freedesktop/DBus", &sessionOwnerChanged, self) catch 0;
-        self.portal_watch = dbus.NameWatcher.create(connection, portal_name, &portalAppeared, &portalVanished, self) catch null;
     }
     fn disconnectSessionBus(self: *Service) void {
-        if (self.portal_watch) |watch| watch.destroy();
-        self.portal_watch = null;
-        self.resetPortal();
         const source = self.session_bus orelse {
             self.clearScreenSaverInhibitors();
             return;
@@ -497,44 +481,6 @@ pub const Service = struct {
         self.cancelCalls(source);
         dbus_loop.release(source);
         self.session_bus = null;
-    }
-    fn resetPortal(self: *Service) void {
-        self.portal_epoch +%= 1;
-        if (self.portal_signal != 0) if (self.session_bus) |bus| bus.connection.unsubscribe(self.portal_signal);
-        self.portal_signal = 0;
-        if (self.portal_owner) |owner| self.allocator.free(owner);
-        self.portal_owner = null;
-        self.portal_inhibited = false;
-        self.syncInhibition();
-    }
-    fn portalAppeared(data: ?*anyopaque, owner: []const u8) void {
-        const self: *Service = @ptrCast(@alignCast(data));
-        self.resetPortal();
-        self.portal_owner = self.allocator.dupeSentinel(u8, owner, 0) catch @panic("out of memory");
-        const source = self.session_bus.?;
-        self.portal_signal = source.connection.subscribe(self.portal_owner.?, portal_interface, "IdleInhibitedChanged", portal_path, &portalChanged, self) catch 0;
-        _ = self.send(source, .{ .destination = self.portal_owner.?, .path = portal_path, .interface = portal_interface, .member = "IdleInhibited" }, .{}, &portalRead);
-    }
-    fn portalVanished(data: ?*anyopaque) void {
-        @as(*Service, @ptrCast(@alignCast(data))).resetPortal();
-    }
-    fn portalRead(data: ?*anyopaque, reply: dbus.Reply) void {
-        const call: *Call = @ptrCast(@alignCast(data));
-        Service.answered(call);
-        defer call.deinit();
-        const message = switch (reply) {
-            .ok => |message| message,
-            .failed => return,
-        };
-        if (!call.currentPortal()) return;
-        call.service.portal_inhibited = (message.read(struct { bool }) catch return)[0];
-        call.service.syncInhibition();
-    }
-    fn portalChanged(data: ?*anyopaque, message: *const dbus.Message) void {
-        const self: *Service = @ptrCast(@alignCast(data));
-        if (self.portal_owner == null or !std.mem.eql(u8, message.sender orelse "", self.portal_owner.?)) return;
-        self.portal_inhibited = (message.read(struct { bool }) catch return)[0];
-        self.syncInhibition();
     }
     fn clearScreenSaverInhibitors(self: *Service) void {
         for (self.screensaver_inhibitors.items) |item| self.allocator.free(item.sender);
@@ -741,9 +687,6 @@ test "ScreenSaver inhibitors track senders and enforce ownership" {
     try std.testing.expect(service.idleInhibited());
     service.removeScreenSaverSender(":1.11");
     try std.testing.expect(!service.idleInhibited());
-    service.portal_inhibited = true;
-    try std.testing.expect(service.idleInhibited());
-    service.portal_inhibited = false;
     service.audio_inhibited = true;
     try std.testing.expect(service.idleInhibited());
     service.audio_inhibited = false;

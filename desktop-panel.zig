@@ -22,9 +22,9 @@ const Slot = struct {
     width: f64 = 0,
 };
 
-fn spawnAsync(environ: *Environment, allocator: std.mem.Allocator, command: [:0]const u8) void {
+fn spawnAsync(environ: *Environment, allocator: std.mem.Allocator, loop: *mainloop.MainLoop, command: [:0]const u8) void {
     if (command.len == 0) return;
-    @import("desktop-quick-settings.zig").spawnCommandLine(environ, allocator, command);
+    @import("desktop-command.zig").spawnConfigured(allocator, environ, loop, command);
 }
 
 const Panel = struct {
@@ -49,6 +49,7 @@ const Panel = struct {
         for (options) |option| {
             const module = widgets.init(self.app.allocator, self.app.io, self.app.environ, self.app.loop, self.app.resources, option, self.app.devices, &onModuleRedraw, self);
             module.refresh = self.app.refresh;
+            if (self.app.notices) |notices| widgets.attachNotifications(module, notices);
             self.slots.append(self.app.allocator, .{ .module = module, .on_click = option.on_click }) catch @panic("out of memory");
         }
         return options.len;
@@ -274,7 +275,7 @@ const Panel = struct {
         const global_x = self.output.x + @as(i32, @intFromFloat(@round(slot.x + slot.width / 2)));
         const global_y = self.output.y + @as(i32, @intCast(self.app.config.height));
         if (slot.on_click) |command| {
-            spawnAsync(self.app.environ, self.app.allocator, command);
+            spawnAsync(self.app.environ, self.app.allocator, self.app.loop, command);
             return;
         }
         if (m.status != 0) {
@@ -300,7 +301,7 @@ const Panel = struct {
             self.toggleUsage(m, global_x, global_y) catch |err| std.log.err("usage popup: {s}", .{@errorName(err)});
             return;
         }
-        if (m.view.hit(x - slot.x, y)) |item_idx| spawnAsync(self.app.environ, self.app.allocator, m.view.items[item_idx].command.value);
+        if (m.view.hit(x - slot.x, y)) |item_idx| spawnAsync(self.app.environ, self.app.allocator, self.app.loop, m.view.items[item_idx].command.value);
     }
 
     fn usageVisible(self: *const Panel) bool {
@@ -348,6 +349,8 @@ const App = struct {
     refresh: ?widgets.Refresh,
     resources: *Resources,
     devices: *@import("desktop-devices.zig").Service,
+    /// The session's notification history, for clock calendars.
+    notices: ?*@import("desktop-notifications.zig").Service,
     config: Config,
     client: *wire.Client = undefined,
     panels: std.ArrayList(*Panel) = .empty,
@@ -457,7 +460,7 @@ pub const Service = struct {
     arena: std.heap.ArenaAllocator,
     app: App,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, config_path: [:0]const u8, devices: *@import("desktop-devices.zig").Service, refresh: ?widgets.Refresh) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, config_path: [:0]const u8, devices: *@import("desktop-devices.zig").Service, notices: ?*@import("desktop-notifications.zig").Service, refresh: ?widgets.Refresh) !*Service {
         const self = try allocator.create(Service);
         errdefer allocator.destroy(self);
         var arena = std.heap.ArenaAllocator.init(allocator);
@@ -473,7 +476,7 @@ pub const Service = struct {
             config.center = try withoutSource(arena.allocator(), config.center, "codex");
             config.right = try withoutSource(arena.allocator(), config.right, "codex");
         }
-        self.* = .{ .arena = arena, .app = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .refresh = refresh, .resources = resources, .config = config, .devices = devices } };
+        self.* = .{ .arena = arena, .app = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .refresh = refresh, .resources = resources, .config = config, .devices = devices, .notices = notices } };
         const client = try wire.Client.createInteractive(allocator, io, environ, loop, .{
             .added = &App.onOutputAdded,
             .removed = &App.onOutputRemoved,

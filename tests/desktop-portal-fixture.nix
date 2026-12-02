@@ -95,7 +95,7 @@ import ./fixture.nix { inherit pkgs; } {
 
 
       backend = connection()
-      for name in (GTK, WLR, "org.freedesktop.login1", "org.freedesktop.Notifications", "org.dotfiles.PortalFixture"):
+      for name in (GTK, WLR, "org.freedesktop.login1", "org.freedesktop.Notifications", "org.freedesktop.ScreenSaver", "org.dotfiles.PortalFixture"):
           backend.call_sync(BUS, "/org/freedesktop/DBus", BUS, "RequestName", GLib.Variant("(su)", (name, 4)), None, 0, 1000, None)
       registrations = []
       log = []
@@ -108,6 +108,9 @@ import ./fixture.nix { inherit pkgs; } {
       application_actions = []
       next_notice = 10
       inhibitor_reads = []
+      # The shell's idle service, as the portal sees it: True per Inhibit, False per UnInhibit.
+      screensaver_events = []
+      screensaver_cookies = set()
       inhibitor_whats = []
 
 
@@ -156,6 +159,17 @@ import ./fixture.nix { inherit pkgs; } {
           if interface == "org.freedesktop.Application":
               application_actions.append((method, values))
               invocation.return_value(None)
+              return
+          if interface == "org.freedesktop.ScreenSaver":
+              if method == "Inhibit":
+                  cookie = 100 + len(screensaver_events)
+                  screensaver_cookies.add(cookie)
+                  screensaver_events.append(True)
+                  invocation.return_value(GLib.Variant("(u)", (cookie,)))
+              else:
+                  screensaver_cookies.discard(values[0])
+                  screensaver_events.append(False)
+                  invocation.return_value(None)
               return
           if interface == "org.freedesktop.Notifications":
               global next_notice
@@ -228,6 +242,8 @@ import ./fixture.nix { inherit pkgs; } {
       register("Notification", [("AddNotification", "ssa{sv}", ""), ("RemoveNotification", "ss", "")])
       inhibit_info = Gio.DBusNodeInfo.new_for_xml('<node><interface name="org.freedesktop.login1.Manager"><method name="Inhibit"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="h" direction="out"/></method></interface></node>').interfaces[0]
       registrations.append(backend.register_object("/org/freedesktop/login1", inhibit_info, backend_call, None, None))
+      screensaver_info = Gio.DBusNodeInfo.new_for_xml('<node><interface name="org.freedesktop.ScreenSaver"><method name="Inhibit"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="u" direction="out"/></method><method name="UnInhibit"><arg type="u" direction="in"/></method></interface></node>').interfaces[0]
+      registrations.append(backend.register_object("/org/freedesktop/ScreenSaver", screensaver_info, backend_call, None, None))
       notice_xml = interface_xml("Placeholder", [("Notify", "susssasa{sv}i", "u"), ("CloseNotification", "u", "")]).replace(IMP + "Placeholder", "org.freedesktop.Notifications")
       notice_info = Gio.DBusNodeInfo.new_for_xml(notice_xml).interfaces[0]
       registrations.append(backend.register_object("/org/freedesktop/Notifications", notice_info, backend_call, None, None))
@@ -357,23 +373,15 @@ import ./fixture.nix { inherit pkgs; } {
           assert set(reply.unpack()[0]) == {"available", "metered", "connectivity"}
           reply, _ = call(client, PUB + "NetworkMonitor", "CanReach", GLib.Variant("(su)", ("localhost", 80)))
           assert isinstance(reply.unpack()[0], bool)
-          portal_idle_changes = []
-          client.signal_subscribe(
-              None,
-              "org.dotfiles.Portal",
-              "IdleInhibitedChanged",
-              "/org/dotfiles/Portal",
-              None,
-              0,
-              lambda _c, _s, _p, _i, _sig, params: portal_idle_changes.append(params.unpack()[0]),
-          )
-          assert call(client, "org.dotfiles.Portal", "IdleInhibited", path="/org/dotfiles/Portal")[0].unpack() == (False,)
+          idle_start = len(screensaver_events)
+          portal_idle_changes = lambda: screensaver_events[idle_start:]
+          assert not screensaver_cookies, screensaver_cookies
           sleep_only = request("Inhibit", "Inhibit", "(sua{sv})", ("", 4, {"reason": GLib.Variant("s", "fixture audio")}), expect_response=False)
           wait(lambda: inhibitor_reads, "sleep-only logind inhibitor acquired")
           assert inhibitor_whats == ["sleep"], inhibitor_whats
           sleep_fd = inhibitor_reads[-1]
-          assert call(client, "org.dotfiles.Portal", "IdleInhibited", path="/org/dotfiles/Portal")[0].unpack() == (False,)
-          assert not portal_idle_changes, portal_idle_changes
+          assert not screensaver_cookies, screensaver_cookies
+          assert not portal_idle_changes(), portal_idle_changes()
           call(client, PUB + "Request", "Close", path=sleep_only)
           wait(lambda: select.select([sleep_fd], [], [], 0)[0], "Close releases sleep-only logind inhibitor")
           assert os.read(sleep_fd, 1) == b""
@@ -382,8 +390,8 @@ import ./fixture.nix { inherit pkgs; } {
           handle = request("Inhibit", "Inhibit", "(sua{sv})", ("", 12, {"reason": GLib.Variant("s", "fixture playback")}), expect_response=False)
           wait(lambda: len(inhibitor_reads) > before_reads, "logind inhibitor acquired")
           assert inhibitor_whats == ["sleep", "sleep:idle"], inhibitor_whats
-          wait(lambda: portal_idle_changes == [True], "portal idle inhibition signal emitted")
-          assert call(client, "org.dotfiles.Portal", "IdleInhibited", path="/org/dotfiles/Portal")[0].unpack() == (True,)
+          wait(lambda: portal_idle_changes() == [True], "portal holds a ScreenSaver inhibitor")
+          assert len(screensaver_cookies) == 1, screensaver_cookies
           for _ in range(20):
               while context.pending(): context.iteration(False)
               time.sleep(0.002)
@@ -391,8 +399,8 @@ import ./fixture.nix { inherit pkgs; } {
           assert not select.select([read_fd], [], [], 0)[0], "inhibitor released too early"
           call(client, PUB + "Request", "Close", path=handle)
           wait(lambda: select.select([read_fd], [], [], 0)[0], "Close releases logind inhibitor")
-          wait(lambda: portal_idle_changes == [True, False], "portal idle uninhibition signal emitted")
-          assert call(client, "org.dotfiles.Portal", "IdleInhibited", path="/org/dotfiles/Portal")[0].unpack() == (False,)
+          wait(lambda: portal_idle_changes() == [True, False], "portal releases its ScreenSaver inhibitor")
+          assert not screensaver_cookies, screensaver_cookies
           assert os.read(read_fd, 1) == b""
           os.close(read_fd)
           print("PASS native logind and session idle inhibition and release on Close", flush=True)

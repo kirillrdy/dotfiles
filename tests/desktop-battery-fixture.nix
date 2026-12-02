@@ -32,9 +32,8 @@ import ./fixture.nix { inherit pkgs; } {
       args = parser.parse_args()
       root = Path(tempfile.mkdtemp(prefix="desktop-native-battery-", dir="/tmp"))
       print(f"Artifacts: {root}", flush=True)
-      for directory in ("runtime", "config", "cache", "data", "home", "supplies", "lid/LID0"):
+      for directory in ("runtime", "config", "cache", "data", "home", "supplies"):
           (root / directory).mkdir(parents=True, exist_ok=True, mode=0o700)
-      (root / "lid/LID0/state").write_text("state: open\n")
       supplies = root / "supplies"
       env = dict(os.environ, XDG_RUNTIME_DIR=str(root / "runtime"), XDG_CONFIG_HOME=str(root / "config"),
                  XDG_CACHE_HOME=str(root / "cache"), XDG_DATA_HOME=str(root / "data"), HOME=str(root / "home"),
@@ -142,24 +141,6 @@ import ./fixture.nix { inherit pkgs; } {
       def read():
           result = sp.run([args.fixture, "--read", str(supplies)], env=env, check=True, capture_output=True, text=True, timeout=5)
           return json.loads(result.stdout.splitlines()[-1])
-
-
-      def call(iface, method, params=None, path="/org/freedesktop/UPower"):
-          result = []
-          def completed(conn, task):
-              try:
-                  result.append(conn.call_finish(task))
-              except GLib.Error as error:
-                  result.append(error)
-          connection.call("org.freedesktop.UPower", path, iface, method, params, None, 0, 5000, None, completed)
-          wait(lambda: result, method + " reply")
-          if isinstance(result[0], GLib.Error):
-              raise result[0]
-          return result[0].unpack()
-
-
-      def properties(path="/org/freedesktop/UPower/devices/DisplayDevice", iface="org.freedesktop.UPower.Device"):
-          return call("org.freedesktop.DBus.Properties", "GetAll", GLib.Variant("(s)", (iface,)), path)[0]
 
 
       def critical(percent=1, online=0):
@@ -290,43 +271,22 @@ import ./fixture.nix { inherit pkgs; } {
           assert ui.wait(timeout=5) == 0, logs()
           print("PASS live Wayland widgets, charge limits, hotplug, warning notifications and cancellation", flush=True)
 
+          # The monitor polls every 100 ms and acts after 750 ms at the critical level;
+          # 0.3 s lets it see a change well inside that grace period.
+          settle = 0.3
           monitor = start([args.fixture, "--monitor", str(supplies)], "monitor.log")
-          wait(lambda: connection.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", GLib.Variant("(s)", ("org.freedesktop.UPower",)), None, 0, 2000, None).unpack()[0], "native power-status name")
-          wait(lambda: properties()["Percentage"] == 50, "native power-status service")
-          assert call("org.freedesktop.UPower", "GetDisplayDevice") == ("/org/freedesktop/UPower/devices/DisplayDevice",)
-          assert call("org.freedesktop.UPower", "EnumerateDevices")[0] == ["/org/freedesktop/UPower/devices/battery_system"]
-          assert properties("/org/freedesktop/UPower", "org.freedesktop.UPower")["OnBattery"]
-          assert call("org.freedesktop.UPower", "GetCriticalAction") == ("HybridSleep",)
-          (root / "lid/LID0/state").write_text("state: closed\n")
-          wait(lambda: properties("/org/freedesktop/UPower", "org.freedesktop.UPower")["LidIsClosed"], "lid compatibility")
-          changed = []
-          connection.signal_subscribe("org.freedesktop.UPower", "org.freedesktop.DBus.Properties", "PropertiesChanged", "/org/freedesktop/UPower/devices/DisplayDevice", None, 0, lambda *event: changed.append(event[-1].unpack()))
+          pump(settle)
           critical(20)
-          wait(lambda: properties()["WarningLevel"] == 3, "compatibility warning")
-          wait(lambda: changed, "power status change signal")
-          assert not actions, "critical action above action threshold"
-          device("BAT0", energy_full_design=125000000)
-          wait(lambda: properties()["EnergyFullDesign"] == 125, "design capacity property")
-          assert properties()["Capacity"] == 80
-          physical = properties("/org/freedesktop/UPower/devices/battery_system")
-          assert physical["EnergyFullDesign"] == 125 and physical["Capacity"] == 80, physical
-          changed.clear()
-          device("BAT0", energy_full_design=200000000)
-          wait(lambda: properties()["EnergyFullDesign"] == 200, "design-only update")
-          assert properties()["Capacity"] == 50
-          wait(lambda: any(event[1].get("EnergyFullDesign") == 200 for event in changed), "design change signal")
-          print("PASS core UPower status queries, enumeration, lid state, warning levels and change signals", flush=True)
-
+          pump(1.0)
+          assert not queries and not actions, "critical action above action threshold"
           device("BAT0", energy_now=1000000, status="Charging")
-          wait(lambda: properties()["State"] == 1, "charging with stale AC reading")
           pump(1.0)
           assert not actions, "charging battery triggered a critical action"
           critical(1)
-          wait(lambda: properties()["State"] == 2 and properties()["Percentage"] == 1, "critical countdown starts")
+          pump(settle)
           device("AC", online=1)
-          wait(lambda: not properties("/org/freedesktop/UPower", "org.freedesktop.UPower")["OnBattery"], "AC cancels critical countdown")
           pump(1.0)
-          assert not actions
+          assert not actions, "AC did not cancel the critical countdown"
           hold_capability = True
           device("AC", online=0)
           wait(lambda: held, "critical capability request held")
@@ -343,7 +303,7 @@ import ./fixture.nix { inherit pkgs; } {
           pump(1.0)
           assert actions == ["PowerOff"], "critical action repeated in one episode"
           device("AC", online=1)
-          wait(lambda: properties()["WarningLevel"] == 1, "critical episode reset")
+          pump(settle)
           capabilities["CanHybridSleep"] = "yes"
           capabilities["CanHibernate"] = "yes"
           fail_actions.add("HybridSleep")
@@ -351,7 +311,7 @@ import ./fixture.nix { inherit pkgs; } {
           wait(lambda: actions == ["PowerOff", "HybridSleep", "Hibernate"], "failed hybrid sleep falls back to hibernate")
           print("PASS critical grace, AC cancellation, capability negotiation, fallback and one action per episode", flush=True)
           device("AC", online=1)
-          wait(lambda: properties()["WarningLevel"] == 1, "reset before pending-call shutdown")
+          pump(settle)
           hold_capability = True
           device("AC", online=0)
           wait(lambda: held, "pending logind call before shutdown")

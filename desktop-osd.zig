@@ -73,8 +73,6 @@ const Overlay = struct {
 pub const Server = struct {
     allocator: std.mem.Allocator,
     environ: *Environment,
-    /// The shell's session connection, for DeviceChanged.
-    connection: ?*@import("dbus").Connection = null,
     backlight_backend: backlight.Backend = .{},
     brightness_busy: bool = false,
     ready: bool = false,
@@ -88,6 +86,8 @@ pub const Server = struct {
     last_kind: Kind = .volume,
     last_state: State = .{ .percent = 0 },
     audio_service: ?*audio.Service = null,
+    /// False when the session lends its device service's connection.
+    owns_audio: bool = false,
     audio_busy: bool = false,
     cancel: ?*mainloop.Cancellable = null,
     hide_timer: u32 = 0,
@@ -97,7 +97,8 @@ pub const Server = struct {
         return .{ .allocator = allocator, .environ = environ, .feedback_player = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop } };
     }
 
-    pub fn start(self: *Server) !void {
+    /// Uses `shared` for volume keys when the session has one; otherwise opens its own.
+    pub fn start(self: *Server, shared: ?*audio.Service) !void {
         self.theme = .{};
         self.client = try native.Client.create(self.allocator, self.feedback_player.io, self.feedback_player.environ, self.feedback_player.loop, .{ .added = &added, .removed = &removed, .changed = &changed }, self);
         errdefer {
@@ -107,7 +108,8 @@ pub const Server = struct {
             self.client = null;
         }
         try self.client.?.start();
-        self.audio_service = try audio.Service.create(self.allocator, self.feedback_player.io, self.feedback_player.environ, self.feedback_player.loop, &audioChanged, self);
+        self.audio_service = shared orelse try audio.Service.create(self.allocator, self.feedback_player.io, self.feedback_player.environ, self.feedback_player.loop, &audioChanged, self);
+        self.owns_audio = shared == null;
         self.ready = true;
     }
 
@@ -195,7 +197,6 @@ pub const Server = struct {
         self.finish();
     }
     fn present(self: *Server, kind: Kind, state: State) void {
-        if (self.connection) |connection| connection.emit("/org/dotfiles/DesktopOsd", "org.dotfiles.DesktopOsd", "DeviceChanged", .{@as([]const u8, @tagName(kind))}) catch {};
         self.last_kind = kind;
         self.last_state = state;
         for (self.overlays.items) |overlay| overlay.show(kind, state);
@@ -223,10 +224,10 @@ pub const Server = struct {
         self.dead = true;
         if (self.hide_timer != 0) _ = self.feedback_player.loop.remove(self.hide_timer);
         if (self.cancel) |cancel| cancel.cancel();
-        if (self.audio_service) |service| service.destroy();
-        self.audio_service = null;
+        if (self.owns_audio) if (self.audio_service) |service| service.destroy();
         self.feedback_player.deinit();
         while (self.audio_busy or self.brightness_busy) _ = self.feedback_player.loop.iteration(true);
+        self.audio_service = null;
         for (self.overlays.items) |overlay| overlay.destroy();
         self.overlays.deinit(self.allocator);
         if (self.client) |client| client.destroy();

@@ -290,27 +290,21 @@ import ./fixture.nix { inherit pkgs; } {
           env["DBUS_SESSION_BUS_ADDRESS"] = session_address
 
           (root / "delay").write_text("0.05")
-          portal_inhibited = [True]
+          # The portal holds one ScreenSaver inhibitor while applications ask it to.
           portal_conn = connection(session_address)
-          portal_info = Gio.DBusNodeInfo.new_for_xml(
-              "<node><interface name='org.dotfiles.Portal'>"
-              "<method name='IdleInhibited'><arg type='b' direction='out'/></method>"
-              "<signal name='IdleInhibitedChanged'><arg type='b'/></signal>"
-              "</interface></node>"
-          )
-          def portal_method(conn, sender, obj, iface, method, parameters, invocation):
-              if method == "IdleInhibited":
-                  invocation.return_value(GLib.Variant("(b)", (portal_inhibited[0],)))
-              else:
-                  invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
-          portal_reg = portal_conn.register_object("/org/dotfiles/Portal", portal_info.interfaces[0], portal_method, None, None)
-          assert portal_reg != 0
-          portal_conn.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
-                                "RequestName", GLib.Variant("(su)", ("org.freedesktop.portal.Desktop", 4)), None, 0, 3000, None)
+          portal_cookie = [0]
           def set_portal_inhibited(value):
-              portal_inhibited[0] = value
-              portal_conn.emit_signal(None, "/org/dotfiles/Portal", "org.dotfiles.Portal", "IdleInhibitedChanged", GLib.Variant("(b)", (value,)))
-              portal_conn.flush_sync(None)
+              if value and not portal_cookie[0]:
+                  portal_cookie[0] = portal_conn.call_sync(
+                      "org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver",
+                      "Inhibit", GLib.Variant("(ss)", ("xdg-desktop-portal", "Application requested inhibition")), None, 0, 3000, None
+                  ).unpack()[0]
+              elif not value and portal_cookie[0]:
+                  portal_conn.call_sync(
+                      "org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver",
+                      "UnInhibit", GLib.Variant("(u)", (portal_cookie[0],)), None, 0, 3000, None
+                  )
+                  portal_cookie[0] = 0
 
           session_client = connection(session_address)
           session_other = connection(session_address)

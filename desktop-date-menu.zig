@@ -83,8 +83,8 @@ pub const Controls = struct {
         self.view.keyboard_focus = true;
         self.redraw();
     }
-    pub fn load(self: *Controls, raw: []const u8) void {
-        self.view.load(raw) catch |err| return self.failed(err);
+    pub fn load(self: *Controls, notices: []const native.banner.Data, revision: u64) void {
+        self.view.load(notices, revision) catch |err| return self.failed(err);
         self.redraw();
     }
     pub fn tick(self: *Controls) void {

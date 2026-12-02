@@ -392,7 +392,7 @@ pub const Controls = struct {
 
     fn launch(self: *Controls, command: [:0]const u8) void {
         self.hide();
-        spawnCommandLine(self.environ, self.allocator, command);
+        @import("desktop-command.zig").spawnConfigured(self.allocator, self.environ, self.loop, command);
     }
     pub fn show(self: *Controls, global_x: i32, global_y: i32) !void {
         if (self.dead) return;
@@ -749,15 +749,6 @@ pub const Controls = struct {
         }
     }
 };
-
-/// Starts a command line detached, as g_spawn_command_line_async; failures are logged.
-pub fn spawnCommandLine(environ: *Environment, a: std.mem.Allocator, command: []const u8) void {
-    const process = @import("desktop-process.zig");
-    var arena = std.heap.ArenaAllocator.init(a);
-    defer arena.deinit();
-    const argv = process.shellParse(arena.allocator(), command) catch |err| return std.log.warn("{s}: {s}", .{ command, @errorName(err) });
-    process.spawnDetached(environ, a, argv, .{}) catch |err| std.log.warn("{s}: {s}", .{ command, @errorName(err) });
-}
 
 test "timed Do Not Disturb subtitles name the weekday only past today" {
     var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);

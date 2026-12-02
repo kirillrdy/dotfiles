@@ -90,7 +90,7 @@ var running = true;
 fn run(self: *osd.Server, args: []const []const u8) ![]const u8 {
     if ((args.len == 1 or args.len == 2) and std.mem.eql(u8, args[0], "serve")) {
         if (self.ready) return "";
-        self.start() catch |err| return @errorName(err);
+        self.start(null) catch |err| return @errorName(err);
         return "";
     }
     if (!self.ready) return "session service is not running";
@@ -132,7 +132,6 @@ fn runOsd(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLoo
     defer introspection.deinit();
     var server = osd.Server.init(init.gpa, init.io, environ, loop);
     server.backlight_backend = backend;
-    server.connection = bus.connection;
     defer server.deinit();
     var instance: Instance = .{ .server = &server, .connection = bus.connection };
     const exported = try bus.connection.exportObject(osd_path, &introspection.interfaces[0], &Instance.command, null, &instance);

@@ -126,26 +126,6 @@ lib.mkIf enableLightDesktop {
   # desktop-audio-session (below) is the PipeWire session manager.
   services.pipewire.wireplumber.enable = false;
   services.dbus.packages = [ desktopZig ];
-  systemd.services.desktop-battery = {
-    description = "Native battery monitoring and critical power protection";
-    wantedBy = [ "multi-user.target" ];
-    after = [ "dbus.service" ];
-    serviceConfig = {
-      Type = "dbus";
-      BusName = "org.freedesktop.UPower";
-      ExecStart = "${shell} battery-monitor";
-      Restart = "on-failure";
-      RestartSec = 2;
-      NoNewPrivileges = true;
-      ProtectSystem = "strict";
-      ProtectHome = true;
-      PrivateTmp = true;
-      RestrictAddressFamilies = [
-        "AF_UNIX"
-        "AF_NETLINK"
-      ];
-    };
-  };
   services.gnome.gnome-keyring.enable = false;
   security.pam.services.desktop-greeter = {
     startSession = true;

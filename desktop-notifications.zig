@@ -75,6 +75,9 @@ const Server = struct {
     timer: u32 = 0,
     hovered: bool = false,
     calendar_open: bool = false,
+    /// Counts history changes, so viewers can skip unchanged snapshots.
+    revision: u64 = 0,
+    listeners: std.ArrayList(*Listener) = .empty,
 
     fn start(self: *Server) !void {
         self.client = try native.Client.createInteractive(self.allocator, self.io, self.environ, self.loop, .{ .added = &outputAdded, .removed = &outputRemoved, .changed = &outputChanged }, self);
@@ -190,7 +193,25 @@ const Server = struct {
         return null;
     }
     fn changed(self: *Server) void {
+        self.revision +%= 1;
         if (self.connection) |connection| connection.emit(path, control, "Changed", .{}) catch {};
+        var i: usize = 0;
+        while (i < self.listeners.items.len) {
+            const listener = self.listeners.items[i];
+            listener.changed(listener.context);
+            if (i < self.listeners.items.len and self.listeners.items[i] == listener) i += 1;
+        }
+    }
+    fn clear(self: *Server) void {
+        while (self.notices.items.len > 0) self.close(self.notices.items[0].id, 2);
+    }
+    /// While the calendar shows the history, banners wait and new ones go straight to it.
+    fn setCalendarOpen(self: *Server, open: bool) void {
+        self.calendar_open = open;
+        if (open) {
+            self.hide();
+            for (self.notices.items) |notice| notice.pending = false;
+        }
     }
     fn hide(self: *Server) void {
         if (self.timer != 0) _ = self.loop.remove(self.timer);
@@ -271,6 +292,8 @@ const Server = struct {
         if (self.client) |client| client.destroy();
         for (self.notices.items) |notice| notice.destroy();
         self.notices.deinit(self.allocator);
+        std.debug.assert(self.listeners.items.len == 0);
+        self.listeners.deinit(self.allocator);
         if (self.connection) |connection| {
             for (self.registrations) |id| {
                 if (id != 0) connection.unregister(id);
@@ -437,13 +460,9 @@ fn method(data: ?*anyopaque, message: *const dbus.Message) void {
             defer self.allocator.free(json);
             return connection.reply(message, .{@as([]const u8, json)}) catch {};
         } else if (eq(u8, member, "Clear")) {
-            while (self.notices.items.len > 0) self.close(self.notices.items[0].id, 2);
+            self.clear();
         } else if (eq(u8, member, "CalendarOpen")) {
-            self.calendar_open = (message.read(struct { bool }) catch return)[0];
-            if (self.calendar_open) {
-                self.hide();
-                for (self.notices.items) |notice| notice.pending = false;
-            }
+            self.setCalendarOpen((message.read(struct { bool }) catch return)[0]);
         } else if (eq(u8, member, "Dismiss")) {
             self.close((message.read(struct { u32 }) catch return)[0], 2);
         } else if (eq(u8, member, "Activate")) {
@@ -469,6 +488,11 @@ fn method(data: ?*anyopaque, message: *const dbus.Message) void {
         connection.reply(message, .{}) catch {};
     }
 }
+/// An in-process history viewer, such as the panel's calendar.
+pub const Listener = struct {
+    context: ?*anyopaque,
+    changed: *const fn (?*anyopaque) void,
+};
 /// Called when another process takes the notification name; the shell quits, as before.
 pub var on_lost: ?*const fn () void = null;
 pub const Service = struct {
@@ -503,6 +527,42 @@ pub const Service = struct {
 
     pub fn isOwned(self: *Service) bool {
         return self.server.owned;
+    }
+
+    /// Calls `listener` on the main loop whenever the history changes.
+    pub fn subscribe(self: *Service, listener: *Listener) void {
+        self.server.listeners.append(self.server.allocator, listener) catch @panic("out of memory");
+    }
+    pub fn unsubscribe(self: *Service, listener: *Listener) void {
+        for (self.server.listeners.items, 0..) |entry, i| if (entry == listener) {
+            _ = self.server.listeners.orderedRemove(i);
+            return;
+        };
+    }
+    pub fn revision(self: *const Service) u64 {
+        return self.server.revision;
+    }
+    /// The history, oldest first. The strings stay valid until the next change.
+    pub fn history(self: *Service, a: std.mem.Allocator) ![]view.Data {
+        const items = try a.alloc(view.Data, self.server.notices.items.len);
+        for (items, self.server.notices.items) |*item, notice| {
+            item.* = notice.data();
+            // History cards show the icon; images stay with the banner.
+            item.image = null;
+        }
+        return items;
+    }
+    pub fn clear(self: *Service) void {
+        self.server.clear();
+    }
+    pub fn dismiss(self: *Service, id: u32) void {
+        self.server.close(id, 2);
+    }
+    pub fn activate(self: *Service, id: u32, key: [:0]const u8) void {
+        Server.activate(&self.server, id, key);
+    }
+    pub fn setCalendarOpen(self: *Service, open: bool) void {
+        self.server.setCalendarOpen(open);
     }
 
     pub fn destroy(self: *Service) void {

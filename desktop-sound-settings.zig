@@ -15,6 +15,7 @@ pub const Sound = struct {
     tooltip: Tooltip = .{},
     view: native.View,
     service: ?*audio.Service = null,
+    owns_service: bool = true,
     cancel: *mainloop.Cancellable,
     closed: bool = false,
     operations: usize = 0,
@@ -26,11 +27,12 @@ pub const Sound = struct {
     flushing: bool = false,
     feedback: audio.Feedback,
     // The settings shell owns window lifetime, drawing, and input dispatch.
-    pub fn create(a: std.mem.Allocator, window: *host.Window, context: ?*anyopaque, navigate: *const fn (?*anyopaque, native.Control) void) !*Sound {
+    /// Uses `shared` when the session lends its audio connection; the owner then reports changes through `audioChanged`.
+    pub fn create(a: std.mem.Allocator, window: *host.Window, context: ?*anyopaque, navigate: *const fn (?*anyopaque, native.Control) void, shared: ?*audio.Service) !*Sound {
         const self = try a.create(Sound);
-        self.* = .{ .allocator = a, .feedback = .{ .allocator = a, .io = window.io, .environ = window.environ, .loop = window.loop }, .view = .{ .resources = window.resources, .renderer = .{ .resources = window.resources } }, .window = window, .navigation_context = context, .navigate = navigate, .cancel = mainloop.Cancellable.create(window.loop) };
+        self.* = .{ .allocator = a, .feedback = .{ .allocator = a, .io = window.io, .environ = window.environ, .loop = window.loop }, .view = .{ .resources = window.resources, .renderer = .{ .resources = window.resources } }, .window = window, .navigation_context = context, .navigate = navigate, .cancel = mainloop.Cancellable.create(window.loop), .owns_service = shared == null };
         self.view.test_enabled = @import("desktop-runtime.zig").sound_file.len > 0;
-        self.service = audio.Service.create(a, window.io, window.environ, window.loop, &changed, self) catch null;
+        self.service = shared orelse audio.Service.create(a, window.io, window.environ, window.loop, &changed, self) catch null;
         self.refresh() catch self.renderFailure();
         return self;
     }
@@ -61,7 +63,7 @@ pub const Sound = struct {
         if (self.timer != 0) _ = self.window.loop.remove(self.timer);
         self.timer = 0;
         self.feedback.deinit();
-        if (self.service) |service| service.destroy();
+        if (self.owns_service) if (self.service) |service| service.destroy();
         self.service = null;
     }
     fn setMessage(self: *Sound, message: [:0]const u8) !void {
@@ -74,7 +76,9 @@ pub const Sound = struct {
         self.view.message_mask = null;
     }
     fn changed(ptr: ?*anyopaque, _: *audio.Service) void {
-        const self: *Sound = @ptrCast(@alignCast(ptr));
+        @as(*Sound, @ptrCast(@alignCast(ptr))).audioChanged();
+    }
+    pub fn audioChanged(self: *Sound) void {
         if (!self.closed) self.refresh() catch self.renderFailure();
     }
     fn renderFailure(self: *Sound) void {
@@ -234,14 +238,8 @@ pub const Sound = struct {
                 self.failed = true;
                 self.setMessage(@errorName(err)) catch {};
             },
-            .value => {
-                // Panels refresh their device menus from this signal.
-                const loop = @import("desktop-dbus-loop.zig");
-                if (loop.acquire(self.allocator, self.window.io, self.window.environ, self.window.loop, .session)) |bus| {
-                    defer loop.release(bus);
-                    bus.connection.emit("/org/dotfiles/DesktopSettings", "org.dotfiles.DesktopSettings", "DeviceChanged", .{}) catch {};
-                } else |_| {}
-            },
+            // Panels follow PipeWire's own change events.
+            .value => {},
         }
         self.refresh() catch self.renderFailure();
         self.window.redraw();

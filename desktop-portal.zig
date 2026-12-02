@@ -18,15 +18,12 @@ const Settings = @import("desktop-portal-settings.zig").Service;
 const Email = @import("desktop-portal-email.zig");
 const Capture = @import("desktop-portal-capture.zig");
 const Video = @import("desktop-portal-screencast.zig");
+/// The shell's idle service; a portal inhibitor is one more ScreenSaver client.
+fn screensaver(member: []const u8) dbus.Connection.Call {
+    return .{ .destination = "org.freedesktop.ScreenSaver", .path = "/org/freedesktop/ScreenSaver", .interface = "org.freedesktop.ScreenSaver", .member = member };
+}
 const bus = "org.freedesktop.DBus";
 const bus_path = "/org/freedesktop/DBus";
-const idle_portal_path = "/org/dotfiles/Portal";
-const idle_portal_interface = "org.dotfiles.Portal";
-const idle_portal_xml =
-    "<node><interface name=\"org.dotfiles.Portal\">" ++
-    "<method name=\"IdleInhibited\"><arg type=\"b\" name=\"inhibited\" direction=\"out\"/></method>" ++
-    "<signal name=\"IdleInhibitedChanged\"><arg type=\"b\" name=\"inhibited\"/></signal>" ++
-    "</interface></node>";
 const portal_options = @import("desktop-portal-options.zig");
 const Dict = portal_options.Dict;
 const dictionary = portal_options.fromValue;
@@ -81,7 +78,6 @@ const Server = struct {
     resources: *Resources,
     connection: *dbus.Connection,
     introspection: dbus.Introspection,
-    idle_introspection: ?dbus.Introspection = null,
     registrations: std.ArrayList(u32) = .empty,
     subscriptions: std.ArrayList(u32) = .empty,
     clients: std.ArrayList(*Client) = .empty,
@@ -91,7 +87,11 @@ const Server = struct {
     notifications: ?*Notifications = null,
     /// Null when rtnetlink is unavailable; every host then counts as reachable, as with GIO's fallback.
     network: ?*netmon.Monitor = null,
+    /// Whether a request or a started screencast should keep the session awake.
     idle_inhibited: bool = false,
+    /// The session's ScreenSaver cookie held for `idle_inhibited`, and the Inhibit call awaiting one.
+    screensaver_cookie: u32 = 0,
+    screensaver_call: u32 = 0,
     serial: u64 = 0,
     quitting: bool = false,
 
@@ -103,8 +103,6 @@ const Server = struct {
             if (std.mem.eql(u8, item.name, public ++ "Request") or std.mem.eql(u8, item.name, public ++ "Session")) continue;
             try self.registrations.append(self.allocator, try self.connection.exportObject(path, item, &methodCall, &getProperty, self));
         }
-        self.idle_introspection = try dbus.Introspection.parse(self.allocator, idle_portal_xml);
-        try self.registrations.append(self.allocator, try self.connection.exportObject(idle_portal_path, &self.idle_introspection.?.interfaces[0], &idlePortalCall, null, self));
         try self.subscriptions.append(self.allocator, try self.connection.subscribe(bus, bus, "NameOwnerChanged", bus_path, &ownerChanged, self));
         self.settings = try Settings.create(self.allocator, self.io, self.environ, self.loop, self.resources.dirs(), self.connection);
         self.notifications = try Notifications.create(self.allocator, self.connection);
@@ -120,8 +118,9 @@ const Server = struct {
         self.cancelRequests(null);
         while (self.requests.items.len > 0) _ = self.loop.iteration(true);
         while (self.sessions.items.len > 0) self.closeSession(self.sessions.items[0]);
+        if (self.screensaver_call != 0) self.connection.cancel(self.screensaver_call);
+        if (self.screensaver_cookie != 0) self.connection.send(screensaver("UnInhibit"), .{self.screensaver_cookie}) catch {};
         for (self.registrations.items) |id| self.connection.unregister(id);
-        if (self.idle_introspection) |*idle| idle.deinit();
         for (self.clients.items) |client| client.destroy();
         self.registrations.deinit(self.allocator);
         self.subscriptions.deinit(self.allocator);
@@ -199,7 +198,27 @@ const Server = struct {
         const next = self.hasIdleInhibitor();
         if (next == self.idle_inhibited) return;
         self.idle_inhibited = next;
-        self.connection.emit(idle_portal_path, idle_portal_interface, "IdleInhibitedChanged", .{next}) catch {};
+        self.syncScreenSaver();
+    }
+    /// Holds one ScreenSaver inhibitor in the shell while `idle_inhibited`. A call
+    /// in flight finishes first; its reply brings the cookie back in line.
+    fn syncScreenSaver(self: *Server) void {
+        if (self.screensaver_call != 0) return;
+        if (self.idle_inhibited and self.screensaver_cookie == 0) {
+            self.screensaver_call = self.connection.call(screensaver("Inhibit"), .{ "xdg-desktop-portal", "Application requested inhibition" }, 5000, &screensaverInhibited, self) catch 0;
+        } else if (!self.idle_inhibited and self.screensaver_cookie != 0) {
+            self.connection.send(screensaver("UnInhibit"), .{self.screensaver_cookie}) catch {};
+            self.screensaver_cookie = 0;
+        }
+    }
+    fn screensaverInhibited(data: ?*anyopaque, reply: dbus.Reply) void {
+        const self: *Server = @ptrCast(@alignCast(data));
+        self.screensaver_call = 0;
+        switch (reply) {
+            .ok => |message| self.screensaver_cookie = (message.read(struct { u32 }) catch return)[0],
+            .failed => |failure| return std.log.warn("portal: ScreenSaver.Inhibit: {s}", .{failure.text}),
+        }
+        self.syncScreenSaver();
     }
     fn createSession(self: *Server, client_info: *Client, options: Dict) !*Session {
         if (self.sessions.items.len >= 64) return error.TooManySessions;
@@ -701,11 +720,6 @@ fn closeSessionCall(data: ?*anyopaque, message: *const dbus.Message) void {
     if (!std.mem.eql(u8, session_info.owner, message.sender orelse "")) return errorReply(server.connection, message, "Session belongs to another client");
     server.closeSession(session_info);
     server.connection.reply(message, .{}) catch {};
-}
-fn idlePortalCall(data: ?*anyopaque, message: *const dbus.Message) void {
-    const server: *Server = @ptrCast(@alignCast(data));
-    if (std.mem.eql(u8, message.member orelse "", "IdleInhibited")) return server.connection.reply(message, .{server.idle_inhibited}) catch {};
-    server.connection.replyError(message, "org.freedesktop.DBus.Error.UnknownMethod", "Unknown method") catch {};
 }
 fn quit(self: *Server) bool {
     self.quitting = true;

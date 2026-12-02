@@ -53,14 +53,8 @@ pkgs.testers.runNixOSTest {
       # The production reader and its systemd sandbox remain unchanged.
       systemd.services.test-power-supply = {
         path = [ pkgs.util-linux ];
-        before = [
-          "desktop-battery.service"
-          "desktop-display-manager.service"
-        ];
-        requiredBy = [
-          "desktop-battery.service"
-          "desktop-display-manager.service"
-        ];
+        before = [ "desktop-display-manager.service" ];
+        requiredBy = [ "desktop-display-manager.service" ];
         serviceConfig.Type = "oneshot";
         serviceConfig.RemainAfterExit = true;
         script = ''
@@ -90,16 +84,8 @@ pkgs.testers.runNixOSTest {
             "WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=wayland " + command
         )
 
-    def power_property(name):
-        return machine.succeed(
-            "busctl --system get-property org.freedesktop.UPower "
-            "/org/freedesktop/UPower/devices/DisplayDevice "
-            "org.freedesktop.UPower.Device " + name
-        ).strip()
-
     machine.start()
     machine.wait_for_unit("desktop-display-manager.service")
-    machine.wait_for_unit("desktop-battery.service")
     machine.wait_until_succeeds(
         "journalctl --no-pager | grep -F 'greeter: keyboard focus ready'",
         timeout=timedelta(seconds=60),
@@ -140,17 +126,15 @@ pkgs.testers.runNixOSTest {
         machine.succeed(user("systemctl --user stop test-playback.service"))
         print(machine.succeed("journalctl --no-pager _SYSTEMD_USER_UNIT=desktop-audio-session.service"))
 
-    with subtest("full battery below 100 percent resolves to a real rendered icon"):
-        assert power_property("State") == "u 4"
-        assert power_property("IconName") == 's "battery-level-100-charged-symbolic"'
+    with subtest("the session reads the battery and guards against a critical level"):
+        # Icon names are unit-tested; here the production panel renders them.
         machine.succeed("test -s ${pkgs.adwaita-icon-theme}/share/icons/Adwaita/symbolic/status/battery-level-100-charged-symbolic.svg")
         machine.screenshot("desktop-charged-battery")
         machine.succeed("echo Discharging > /run/test-power/BAT0/status; echo 0 > /run/test-power/AC/online; echo 72000000 > /run/test-power/BAT0/energy_now")
-        machine.wait_until_succeeds(
-            "busctl --system get-property org.freedesktop.UPower "
-            "/org/freedesktop/UPower/devices/DisplayDevice "
-            "org.freedesktop.UPower.Device IconName | grep battery-level-70-symbolic"
-        )
+        machine.sleep(1)
+        machine.screenshot("desktop-discharging-battery")
+        # The guard reaches logind on the system bus from the user session.
+        machine.fail("journalctl -b | grep -F 'critical battery:'")
 
     with subtest("settings opens through the production session"):
         machine.succeed(user("desktop-zig settings"))

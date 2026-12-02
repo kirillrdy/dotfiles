@@ -25,6 +25,26 @@ fn stop(_: void) bool {
     stopping = true;
     return true;
 }
+/// The session's critical-battery guard, fed by its own reader until SIGTERM.
+fn runMonitor(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, options: battery.Options) !void {
+    const critical = @import("desktop").critical_battery;
+    const guard = try critical.Guard.create(allocator, io, environ, loop, .{ .backend = options.backend, .action_delay_us = 750000 });
+    defer guard.destroy();
+    const Feed = struct {
+        fn changed(ptr: ?*anyopaque, state: battery.State) void {
+            @as(*critical.Guard, @ptrCast(@alignCast(ptr))).update(state);
+        }
+    };
+    const service = try battery.Service.createWithOptions(allocator, io, loop, options, &Feed.changed, guard);
+    defer {
+        service.stop();
+        while (service.pending) _ = loop.iteration(true);
+        service.destroy();
+    }
+    const term = loop.signal(mainloop.SIGTERM, {}, stop);
+    defer _ = loop.remove(term);
+    while (!stopping) _ = loop.iteration(true);
+}
 fn report(context: *const AlertContext) bool {
     const a = context.allocator;
     var arena = std.heap.ArenaAllocator.init(a);
@@ -83,8 +103,7 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, args[1], "--monitor")) {
         var checked: std.heap.DebugAllocator(.{}) = .init;
         defer if (checked.deinit() == .leak) @panic("battery monitor allocation leak");
-        const lid = try std.fmt.allocPrintSentinel(arena.allocator(), "{s}/../lid", .{root}, 0);
-        try @import("desktop").battery_monitor.runWithOptions(.{ .source = options, .lid_root = lid, .action_delay_us = 750000 }, checked.allocator(), init.io, environ, loop);
+        try runMonitor(checked.allocator(), init.io, environ, loop, options);
         return;
     }
     var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);

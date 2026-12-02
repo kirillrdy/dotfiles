@@ -234,7 +234,7 @@ test {
     _ = @import("desktop-audio-session.zig");
     _ = @import("desktop-alsa.zig");
     _ = @import("desktop-battery.zig");
-    _ = @import("desktop-battery-monitor.zig");
+    _ = @import("desktop-critical-battery.zig");
     _ = @import("desktop-backlight.zig");
     _ = @import("desktop-network.zig");
     _ = @import("desktop-portal-capture.zig");

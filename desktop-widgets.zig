@@ -12,10 +12,8 @@ const mainloop = @import("desktop-loop.zig");
 const DateTime = @import("desktop-datetime.zig").DateTime;
 const Process = @import("desktop-process.zig").Process;
 pub const native = @import("desktop-panel-view.zig");
-const dbus = @import("dbus");
-const dbus_loop = @import("desktop-dbus-loop.zig");
 const Resources = @import("desktop-resources.zig").Resources;
-const notifications: dbus.Connection.Call = .{ .destination = "org.freedesktop.Notifications", .path = "/org/freedesktop/Notifications", .interface = "org.dotfiles.Notifications", .member = "" };
+const notifications = @import("desktop-notifications.zig");
 pub const Options = struct {
     name: [:0]const u8 = "",
     kind: [:0]const u8 = "indicator",
@@ -37,17 +35,13 @@ pub const Module = struct {
     monitors: c_int = 0,
     status: c_int = 0,
     date_controls: ?*date_menu.Controls = null,
-    history_subscription: u32 = 0,
-    history_serial: u32 = 0,
-    history_busy: bool = false,
-    history_dirty: bool = false,
+    /// The session's notification history, for a clock's calendar.
+    notices: ?*notifications.Service = null,
+    history_listener: notifications.Listener = undefined,
+    history_idle: u32 = 0,
     source: [*:0]const u8 = "",
     clock_timer: u32 = 0,
     power_timer: u32 = 0,
-    /// The shared session bus, for notification history and device-change signals.
-    bus: ?*dbus_loop.Source = null,
-    device_subscription: u32 = 0,
-    settings_subscription: u32 = 0,
     quick: ?*quick.Controls = null,
     power_pending: c_int = 0,
     power_process: ?*Process = null,
@@ -282,57 +276,48 @@ pub fn make_calendar(m: *Module) callconv(.c) void {
 }
 pub fn historyOpen(m: *Module, open: bool) void {
     if (open) history_reload(m);
-    history_call(m, "CalendarOpen", .{open});
+    if (m.dead == 0) if (m.notices) |notices| notices.setCalendarOpen(open);
 }
 fn calendar_closed(data: ?*anyopaque) void {
     const m: *Module = @ptrCast(@alignCast(data));
-    history_call(m, "CalendarOpen", .{false});
-}
-/// Sends a history request whose reply is not needed.
-fn history_call(m: *Module, member: []const u8, args: anytype) void {
-    if (m.dead != 0) return;
-    const bus = m.bus orelse return;
-    var target = notifications;
-    target.member = member;
-    bus.connection.send(target, args) catch {};
+    if (m.dead == 0) if (m.notices) |notices| notices.setCalendarOpen(false);
 }
 fn history_clear(data: ?*anyopaque) void {
-    history_call(@ptrCast(@alignCast(data)), "Clear", .{});
+    const m: *Module = @ptrCast(@alignCast(data));
+    if (m.notices) |notices| notices.clear();
 }
 fn history_dismiss(data: ?*anyopaque, id: u32) void {
-    history_call(@ptrCast(@alignCast(data)), "Dismiss", .{id});
+    const m: *Module = @ptrCast(@alignCast(data));
+    if (m.notices) |notices| notices.dismiss(id);
 }
 fn history_activate(data: ?*anyopaque, id: u32, key: [:0]const u8) void {
-    history_call(@ptrCast(@alignCast(data)), "Activate", .{ id, @as([]const u8, key) });
+    const m: *Module = @ptrCast(@alignCast(data));
+    if (m.notices) |notices| notices.activate(id, key);
 }
-fn history_changed(data: ?*anyopaque, _: *const dbus.Message) void {
-    history_reload(@ptrCast(@alignCast(data)));
+/// Reloads after the change finishes, as the change may come from this calendar's own click.
+fn history_changed(data: ?*anyopaque) void {
+    const m: *Module = @ptrCast(@alignCast(data));
+    if (m.dead == 0 and m.history_idle == 0) m.history_idle = m.loop.idle(m, history_pending);
+}
+fn history_pending(m: *Module) bool {
+    m.history_idle = 0;
+    history_reload(m);
+    return false;
 }
 fn history_reload(m: *Module) void {
     if (m.dead != 0) return;
-    const bus = m.bus orelse return;
-    if (m.history_busy) {
-        m.history_dirty = true;
-        return;
-    }
-    var target = notifications;
-    target.member = "List";
-    m.history_serial = bus.connection.call(target, .{}, 2000, &history_ready, m) catch return;
-    m.history_busy = true;
-    m.history_dirty = false;
+    const notices = m.notices orelse return;
+    const controls = m.date_controls orelse return;
+    const items = notices.history(m.allocator) catch return;
+    defer m.allocator.free(items);
+    controls.load(items, notices.revision());
 }
-/// Teardown cancels this call by serial, so the module is alive whenever it runs.
-fn history_ready(data: ?*anyopaque, reply: dbus.Reply) void {
-    const m: *Module = @ptrCast(@alignCast(data));
-    m.history_serial = 0;
-    m.history_busy = false;
-    switch (reply) {
-        .ok => |message| if (message.read(struct { []const u8 })) |value| {
-            if (m.date_controls) |controls| controls.load(value[0]);
-        } else |_| {},
-        .failed => {},
-    }
-    if (m.history_dirty) history_reload(m);
+/// Gives a clock its calendar's notification history; the session calls it once after `init`.
+pub fn attachNotifications(m: *Module, notices: *notifications.Service) void {
+    if (m.date_controls == null) return;
+    m.notices = notices;
+    m.history_listener = .{ .context = m, .changed = &history_changed };
+    notices.subscribe(&m.history_listener);
 }
 pub fn usage_refresh(m: *Module) void {
     const source = std.mem.span(m.source);
@@ -447,30 +432,6 @@ test "monitor polling updates tooltips without repainting unchanged graph sample
     try std.testing.expectEqual(@as(usize, 2), redraws);
     try std.testing.expectEqual(@as(u32, 2), module.view.graphs[0].count);
 }
-fn device_changed(data: ?*anyopaque, _: *const dbus.Message) void {
-    const m: *Module = @ptrCast(@alignCast(data));
-    if (m.dead != 0) return;
-    if (m.source[0] != 0) {
-        if (m.refresh) |refresh| refresh.call(refresh.context, std.mem.span(m.source));
-    }
-}
-/// Joins the shared session bus; without one the module works, minus live history and device updates.
-fn connect_session(m: *Module) void {
-    const bus = dbus_loop.acquire(m.allocator, m.io, m.environ, m.loop, .session) catch |err| {
-        std.log.warn("panel: session bus unavailable: {s}", .{@errorName(err)});
-        return;
-    };
-    m.bus = bus;
-    const connection = bus.connection;
-    if (m.status != 0) {
-        m.device_subscription = connection.subscribe(null, "org.dotfiles.DesktopOsd", "DeviceChanged", "/org/dotfiles/DesktopOsd", &device_changed, m) catch 0;
-        m.settings_subscription = connection.subscribe(null, "org.dotfiles.DesktopSettings", "DeviceChanged", "/org/dotfiles/DesktopSettings", &device_changed, m) catch 0;
-    }
-    if (m.date_controls != null) {
-        m.history_subscription = connection.subscribe("org.freedesktop.Notifications", "org.dotfiles.Notifications", "Changed", "/org/freedesktop/Notifications", &history_changed, m) catch 0;
-        history_reload(m);
-    }
-}
 fn initCommon(m: *Module, options: Options, devices: ?*@import("desktop-devices.zig").Service) void {
     if (m.monitors != 0) {
         resize(m);
@@ -487,10 +448,8 @@ fn initCommon(m: *Module, options: Options, devices: ?*@import("desktop-devices.
         controls.profile_selected = &native_profile_selected;
         update_power(m);
         m.power_timer = m.loop.timeoutSeconds(2, m, refresh_power);
-        connect_session(m);
     } else if (std.mem.eql(u8, options.kind, "clock")) {
         make_calendar(m);
-        connect_session(m);
         _ = update_clock(m);
         m.clock_timer = m.loop.timeoutSeconds(1, m, update_clock);
     }
@@ -552,20 +511,15 @@ test "usage indicators are visible before either collector returns" {
 }
 
 pub fn deinit(m: *Module) void {
-    // Closing a clock during panel/output teardown must restore banners even
-    // though its outstanding history requests are about to be cancelled.
-    if (m.date_controls != null and m.date_controls.?.popup.visible) history_call(m, "CalendarOpen", .{false});
-    m.dead = 1;
-    if (m.bus) |bus| {
-        // The shared connection outlives this module: drop everything that points back at it.
-        const connection = bus.connection;
-        if (m.history_serial != 0) connection.cancel(m.history_serial);
-        for ([_]u32{ m.device_subscription, m.settings_subscription, m.history_subscription }) |id| {
-            if (id != 0) connection.unsubscribe(id);
-        }
-        m.bus = null;
-        dbus_loop.release(bus);
+    if (m.notices) |notices| {
+        // Closing a clock during panel/output teardown must restore banners.
+        if (m.date_controls.?.popup.visible) notices.setCalendarOpen(false);
+        notices.unsubscribe(&m.history_listener);
+        m.notices = null;
     }
+    m.dead = 1;
+    if (m.history_idle != 0) _ = m.loop.remove(m.history_idle);
+    m.history_idle = 0;
     if (m.clock_timer != 0) {
         _ = m.loop.remove(m.clock_timer);
     }

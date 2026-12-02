@@ -205,7 +205,7 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, args[1], "dispose")) return;
     try ready(init.io, loop, service);
     if (std.mem.startsWith(u8, args[1], "preview")) {
-        const shell = settings.Settings.create(init.gpa, init.io, environ, loop, &resources, .sound);
+        const shell = settings.Settings.create(init.gpa, init.io, environ, loop, &resources, .sound, null);
         const sound = shell.sound.?;
         defer {
             shell.ui.close();

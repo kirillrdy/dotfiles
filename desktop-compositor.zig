@@ -4525,7 +4525,7 @@ const Compositor = struct {
         if (self.locked or self.greeter) return false;
         if (sym == keysyms.Super_L) {
             if (pressed) self.super_alone = true else {
-                if (self.super_alone) launch(self.a, self.io, self.environ, self.loop, "overview");
+                if (self.super_alone) shellCommand(self, "overview");
                 self.super_alone = false;
             }
             return true;
@@ -4568,7 +4568,7 @@ const Compositor = struct {
         if (mods.logo) {
             switch (sym) {
                 keysyms.Return => launchTerminal(self.a, self.io, self.environ, self.loop),
-                keysyms.d, keysyms.a => launch(self.a, self.io, self.environ, self.loop, "overview"),
+                keysyms.d, keysyms.a => shellCommand(self, "overview"),
                 keysyms.l => launch(self.a, self.io, self.environ, self.loop, "lock --daemonize"),
                 keysyms.e, keysyms.E => {
                     if (!mods.shift) return false;
@@ -4585,12 +4585,12 @@ const Compositor = struct {
             return true;
         }
         switch (sym) {
-            keysyms.XF86AudioRaiseVolume => launch(self.a, self.io, self.environ, self.loop, "volume up"),
-            keysyms.XF86AudioLowerVolume => launch(self.a, self.io, self.environ, self.loop, "volume down"),
-            keysyms.XF86AudioMute => launch(self.a, self.io, self.environ, self.loop, "volume mute"),
-            keysyms.XF86AudioMicMute => launch(self.a, self.io, self.environ, self.loop, "microphone mute"),
-            keysyms.XF86MonBrightnessUp => launch(self.a, self.io, self.environ, self.loop, "brightness up"),
-            keysyms.XF86MonBrightnessDown => launch(self.a, self.io, self.environ, self.loop, "brightness down"),
+            keysyms.XF86AudioRaiseVolume => shellCommand(self, "volume up"),
+            keysyms.XF86AudioLowerVolume => shellCommand(self, "volume down"),
+            keysyms.XF86AudioMute => shellCommand(self, "volume mute"),
+            keysyms.XF86AudioMicMute => shellCommand(self, "microphone mute"),
+            keysyms.XF86MonBrightnessUp => shellCommand(self, "brightness up"),
+            keysyms.XF86MonBrightnessDown => shellCommand(self, "brightness down"),
             keysyms.Print => launch(self.a, self.io, self.environ, self.loop, "screenshot"),
             else => return false,
         }
@@ -4848,7 +4848,7 @@ const Compositor = struct {
             const fullscreen = if (self.frontToplevel(output)) |front| front.fullscreen else false;
             if (triggered and (!fullscreen or in_overview)) toggle = true;
         }
-        if (toggle) launch(self.a, self.io, self.environ, self.loop, "overview-corner");
+        if (toggle) shellCommand(self, "overview-corner");
         return .{ next_x, next_y };
     }
 
@@ -7640,6 +7640,12 @@ fn sameApp(a: *const Toplevel, b: *const Toplevel) bool {
 
 fn launch(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, comptime command: [:0]const u8) void {
     @import("desktop-command.zig").commandLine(a, io, environ, loop, command, "/proc/self/exe " ++ command);
+}
+
+/// A shell verb: handed to the shell on the UI thread when this process runs one.
+/// A bare compositor's shell is another process, reached by a forwarding child.
+fn shellCommand(self: *Compositor, comptime command: [:0]const u8) void {
+    if (self.show_ui) @import("desktop-command.zig").shell(self.a, self.io, self.environ, self.loop, command) else launch(self.a, self.io, self.environ, self.loop, command);
 }
 
 fn launchTerminal(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop) void {

@@ -39,6 +39,8 @@ const Session = struct {
     notices: ?*notifications.Service = null,
     agent: ?polkit.Service = null,
     inactivity: ?*idle.Service = null,
+    /// Hibernates or powers off at a critically low battery.
+    critical: ?*critical_battery.Guard = null,
     media: osd.Server,
     activities: overview.State = .{ .wallpaper = "" },
     dialogs: settings.Service,
@@ -62,10 +64,10 @@ const Session = struct {
         const config = try alloc.dupeSentinel(u8, if (args.len > 1) args[1] else "/etc/xdg/desktop-panel/config.json", 0);
         self.background = try wallpaper.Service.create(self.allocator, self.io, self.environ, self.loop, self.image.?);
         self.devices = try device_service.Service.create(self.allocator, self.io, self.environ, self.loop);
-        self.panels = try panel.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources, config, self.devices.?, .{ .context = self, .call = refreshUsage });
+        self.dialogs.devices = self.devices;
         self.notices = try notifications.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources);
-        try self.media.start();
-        self.media.connection = self.bus.connection;
+        self.panels = try panel.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources, config, self.devices.?, self.notices, .{ .context = self, .call = refreshUsage });
+        try self.media.start(self.devices.?.audio_service);
         self.agent = polkit.Service.init(self.allocator, self.io, self.environ, self.loop, self.resources) catch |err| blk: {
             std.log.warn("PolicyKit agent: {s}; will retry", .{@errorName(err)});
             break :blk null;
@@ -74,6 +76,10 @@ const Session = struct {
         self.data.start();
         self.data_started = true;
         self.inactivity = try idle.Service.create(self.allocator, self.io, self.environ, self.loop, .{ .session_inhibit = true, .wallpaper = self.image.? });
+        self.critical = critical_battery.Guard.create(self.allocator, self.io, self.environ, self.loop, .{}) catch |err| blk: {
+            std.log.warn("critical battery: {s}; will retry", .{@errorName(err)});
+            break :blk null;
+        };
         self.device_subscription = .{ .context = self, .changed = &devicesChanged };
         self.devices.?.subscribe(&self.device_subscription);
         self.device_subscribed = true;
@@ -83,8 +89,9 @@ const Session = struct {
     }
 
     fn devicesChanged(ptr: ?*anyopaque, source: *device_service.Service, event: device_service.Event) void {
-        if (event != .audio) return;
         const self: *Session = @ptrCast(@alignCast(ptr));
+        if (event == .battery) if (self.critical) |guard| guard.update(source.battery_state);
+        if (event != .audio) return;
         const inactivity = self.inactivity orelse return;
         const audio_service = source.audio_service orelse {
             inactivity.setAudioInhibited(false);
@@ -96,6 +103,10 @@ const Session = struct {
     fn maintain(self: *Session) bool {
         self.dialogs.reap();
         if (self.agent == null) self.agent = polkit.Service.init(self.allocator, self.io, self.environ, self.loop, self.resources) catch null;
+        if (self.critical == null) if (critical_battery.Guard.create(self.allocator, self.io, self.environ, self.loop, .{})) |guard| {
+            self.critical = guard;
+            guard.update(self.devices.?.battery_state);
+        } else |_| {};
         return true;
     }
 
@@ -104,6 +115,7 @@ const Session = struct {
         if (self.timer != 0) _ = self.loop.remove(self.timer);
         if (self.device_subscribed) self.devices.?.unsubscribe(&self.device_subscription);
         self.device_subscribed = false;
+        if (self.critical) |guard| guard.destroy();
         if (self.inactivity) |inactivity| inactivity.destroy();
         if (self.data_started) self.data.deinit();
         self.dialogs.deinit();
@@ -138,6 +150,9 @@ fn command(ptr: ?*anyopaque, message: *const dbus.Message) void {
     const args = message.read(struct { []const []const u8 }) catch return connection.replyError(message, "org.freedesktop.DBus.Error.InvalidArgs", "Expected (as)") catch {};
     dispatch(self, args[0]) catch |err| return connection.replyError(message, shell_name ++ ".Error.Failed", @errorName(err)) catch {};
     connection.reply(message, .{}) catch {};
+}
+fn runCommand(context: *anyopaque, args: []const []const u8) anyerror!void {
+    return dispatch(@ptrCast(@alignCast(context)), args);
 }
 fn forward(a: std.mem.Allocator, io: std.Io, environ: *Environment, args: []const []const u8) !void {
     return dbus_loop.forwardCommand(a, io, environ, "desktop-zig", shell_name, shell_path, args);
@@ -223,7 +238,7 @@ pub fn main(init: std.process.Init) !void {
         return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, environ, loop, &resources, forwarded));
     }
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help")) {
-        std.debug.print("Usage: desktop-zig compositor|session WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig serve WALLPAPER [PANEL_CONFIG]\n       desktop-zig overview | settings sound|network | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | refresh codex|claude|antigravity|status | ping\n       desktop-zig lock [--daemonize]\n       desktop-zig secrets | secrets-login | secrets-import\n       desktop-zig battery-monitor | portal | askpass|power|screenshot [ARGS...]\n       desktop-zig files [PATH]\n", .{});
+        std.debug.print("Usage: desktop-zig compositor|session WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig serve WALLPAPER [PANEL_CONFIG]\n       desktop-zig overview | settings sound|network | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | refresh codex|claude|antigravity|status | ping\n       desktop-zig lock [--daemonize]\n       desktop-zig secrets | secrets-login | secrets-import\n       desktop-zig portal | askpass|power|screenshot [ARGS...]\n       desktop-zig files [PATH]\n", .{});
         if (args.len < 2) return error.ExpectedCommand;
         return;
     }
@@ -261,10 +276,6 @@ pub fn main(init: std.process.Init) !void {
         if (length == 0 or length > 4096) return error.InvalidPassword;
         return @import("desktop-secrets.zig").loginUnlock(a, io, environ, password[0..length]);
     }
-    if (std.mem.eql(u8, args[1], "battery-monitor")) {
-        if (args.len != 2) return error.InvalidBatteryMonitorArguments;
-        return @import("desktop-battery-monitor.zig").run(a, io, environ, loop);
-    }
     if (std.mem.eql(u8, args[1], "portal")) return @import("desktop-portal.zig").run(a, io, environ, loop, &resources);
     if (std.mem.eql(u8, args[1], "audio-session")) {
         if (args.len != 2) return error.InvalidAudioSessionArguments;
@@ -287,6 +298,10 @@ pub fn main(init: std.process.Init) !void {
     defer session.deinit();
     const exported = try bus.connection.exportObject(shell_path, &introspection.interfaces[0], &command, null, &session);
     defer bus.connection.unregister(exported);
+    // The compositor thread in this process hands its key bindings straight to the shell.
+    var shell_commands: commands.Shell = .{ .context = &session, .run = &runCommand };
+    try loop.setShared(commands.Shell.key, &shell_commands);
+    defer loop.setShared(commands.Shell.key, null) catch unreachable;
     notifications.on_lost = &stop;
     const term = loop.signal(mainloop.SIGTERM, {}, quit);
     const interrupt = loop.signal(mainloop.SIGINT, {}, quit);
@@ -323,7 +338,7 @@ pub const network = @import("desktop-network.zig");
 pub const audio = @import("desktop-audio.zig");
 pub const audio_pod = @import("desktop-audio-pod.zig");
 pub const battery = @import("desktop-battery.zig");
-pub const battery_monitor = @import("desktop-battery-monitor.zig");
+pub const critical_battery = @import("desktop-critical-battery.zig");
 pub const backlight = @import("desktop-backlight.zig");
 pub const wayland = @import("desktop-wayland-client.zig");
 pub const quick = @import("desktop-quick-settings.zig");

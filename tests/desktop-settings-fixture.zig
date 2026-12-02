@@ -63,7 +63,7 @@ pub fn main(init: std.process.Init) !void {
     var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
     defer resources.deinit();
     for (0..8) |cycle| {
-        const ui = settings.Settings.create(init.gpa, init.io, environ, loop, &resources, if (cycle % 2 == 0) .network else .sound);
+        const ui = settings.Settings.create(init.gpa, init.io, environ, loop, &resources, if (cycle % 2 == 0) .network else .sound, null);
         try ui.ui.setText(ui.manual.id, "Cafe: Tokyo\\5G");
         const state = ui.network_client.?.state();
         ui.renderNetwork(state);
