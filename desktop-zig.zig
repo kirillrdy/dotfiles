@@ -191,7 +191,7 @@ pub fn main(init: std.process.Init) !void {
     defer {
         if (compositor) |handle| handle.stop();
         while (loop.iteration(false)) {}
-        @import("desktop-switcher.zig").deinit(a);
+        @import("desktop-switcher.zig").deinit(loop);
         window.deinit(loop);
     }
     defer if (managed_session) sessionControl(a, io, &.{ "systemctl", "--user", "stop", "desktop-session.target" }) catch {};
