@@ -166,7 +166,7 @@ test "integration: disk panel queries the root filesystem without commands" {
     const label = entry.text;
     try expect(!std.mem.eql(u8, label, "—/—"));
     try expect(std.mem.indexOfScalar(u8, label, '/') != null);
-    try strings("", entry.command);
+    try expect(entry.action == null);
 }
 
 test {
@@ -257,6 +257,7 @@ test {
     _ = @import("desktop-dm.zig");
     _ = @import("desktop-idle.zig");
     _ = @import("desktop-osd.zig");
+    _ = @import("desktop-command.zig");
     _ = @import("desktop-settings.zig");
     _ = @import("desktop-lock-auth.zig");
     _ = @import("desktop-wayland-client.zig");

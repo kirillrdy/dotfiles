@@ -47,8 +47,6 @@ pub const Controls = struct {
     devices: *devices.Service,
     owns_devices: bool = false,
     subscription: devices.Subscriber = undefined,
-    network_settings: [:0]u8,
-    sound_settings: [:0]u8,
     /// Unix seconds when Do Not Disturb turns itself off; 0 when untimed.
     dnd_until: i64 = 0,
     timer: u32 = 0,
@@ -111,9 +109,9 @@ pub const Controls = struct {
                 if (self.view.keyboard_focus) self.view.focus = .dnd_menu;
             },
             .mute => self.audioAction(.toggle),
-            .sound => self.launch(self.sound_settings),
-            .settings, .network_settings => self.launch(self.network_settings),
-            .lock => self.launch("desktop-zig lock --daemonize"),
+            .sound => self.open(.{ .settings = .sound }),
+            .settings, .network_settings => self.open(.{ .settings = .network }),
+            .lock => self.lock(),
             .screenshot => {
                 self.hide();
                 self.refs += 1;
@@ -291,12 +289,12 @@ pub const Controls = struct {
         self.setSlider(target, value - (amount / 12) * 5);
     }
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, network_command: [*:0]const u8, sound_command: [*:0]const u8) *Controls {
-        return createWithDevices(a, io, environ, loop, resources, network_command, sound_command, null);
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources) *Controls {
+        return createWithDevices(a, io, environ, loop, resources, null);
     }
-    pub fn createWithDevices(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, network_command: [*:0]const u8, sound_command: [*:0]const u8, shared: ?*devices.Service) *Controls {
+    pub fn createWithDevices(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, shared: ?*devices.Service) *Controls {
         const self = a.create(Controls) catch @panic("out of memory");
-        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .view = .{ .resources = resources, .renderer = .{ .resources = resources } }, .devices = shared orelse (devices.Service.create(a, io, environ, loop) catch @panic("out of memory")), .owns_devices = shared == null, .network_settings = a.dupeSentinel(u8, std.mem.span(network_command), 0) catch @panic("out of memory"), .sound_settings = a.dupeSentinel(u8, std.mem.span(sound_command), 0) catch @panic("out of memory"), .cancel = mainloop.Cancellable.create(loop) };
+        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .view = .{ .resources = resources, .renderer = .{ .resources = resources } }, .devices = shared orelse (devices.Service.create(a, io, environ, loop) catch @panic("out of memory")), .owns_devices = shared == null, .cancel = mainloop.Cancellable.create(loop) };
         self.popup = .{
             .allocator = a,
             .io = io,
@@ -390,9 +388,16 @@ pub const Controls = struct {
         @as(*Controls, @ptrCast(@alignCast(ptr))).closeDialog();
     }
 
-    fn launch(self: *Controls, command: [:0]const u8) void {
+    fn open(self: *Controls, action: @import("desktop-command.zig").Action) void {
         self.hide();
-        @import("desktop-command.zig").spawnConfigured(self.allocator, self.environ, self.loop, command);
+        @import("desktop-command.zig").run(self.allocator, self.io, self.environ, self.loop, action);
+    }
+    /// Locks in its own process, so the screen stays locked if the shell fails.
+    fn lock(self: *Controls) void {
+        self.hide();
+        const exe = self.allocator.dupeSentinel(u8, @import("desktop-runtime.zig").executable, 0) catch return;
+        defer self.allocator.free(exe);
+        @import("desktop-command.zig").launch(self.allocator, self.io, self.environ, self.loop, "Lock", &.{ exe, "lock", "--daemonize" });
     }
     pub fn show(self: *Controls, global_x: i32, global_y: i32) !void {
         if (self.dead) return;
@@ -743,8 +748,6 @@ pub const Controls = struct {
             self.tooltip.deinit(self.allocator, self.loop);
             self.view.deinit(self.allocator);
             self.cancel.unref();
-            self.allocator.free(self.network_settings);
-            self.allocator.free(self.sound_settings);
             self.allocator.destroy(self);
         }
     }

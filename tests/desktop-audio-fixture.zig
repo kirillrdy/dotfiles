@@ -60,7 +60,7 @@ fn click(sound: *settings.Sound, row: usize, control: @import("desktop").setting
     sound.pointerButton(false, rect.x + rect.width / 2, rect.y + rect.height / 2);
 }
 fn ui(service: *audio.Service, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources) !void {
-    const controls = quick.Controls.create(service.allocator, io, environ, loop, resources, "true", "true");
+    const controls = quick.Controls.create(service.allocator, io, environ, loop, resources);
     var dialogs: settings.Service = .{ .allocator = service.allocator, .io = io, .environ = environ, .loop = loop, .resources = resources };
     defer {
         controls.deinit();

@@ -203,7 +203,7 @@ fn widgetLifetime(environ: *Environment, loop: *mainloop.MainLoop, kind: [:0]con
         }
     }
     // Updating owned strings exercises replacement allocations and final cleanup.
-    widgets.update(module, .{ .items = &.{.{ .icon = "audio-volume-high-symbolic", .text = "old", .command = "true" }}, .tooltip = "old" });
+    widgets.update(module, .{ .items = &.{.{ .icon = "audio-volume-high-symbolic", .text = "old" }}, .tooltip = "old" });
     widgets.update(module, .{ .items = &.{.{ .text = "new" }}, .tooltip = "new", .windows = &.{} });
     widgets.deinit(module);
     try objects.wait(loop, 15_000_000);

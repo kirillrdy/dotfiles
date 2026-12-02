@@ -6,6 +6,7 @@ const wl = @import("wayland-client");
 const raster = @import("desktop-raster.zig");
 const wire = @import("desktop-surface.zig");
 const widgets = @import("desktop-widgets.zig");
+const commands = @import("desktop-command.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 
 pub const Config = struct {
@@ -17,15 +18,9 @@ pub const Config = struct {
 
 const Slot = struct {
     module: *widgets.Module,
-    on_click: ?[:0]const u8 = null,
     x: f64 = 0,
     width: f64 = 0,
 };
-
-fn spawnAsync(environ: *Environment, allocator: std.mem.Allocator, loop: *mainloop.MainLoop, command: [:0]const u8) void {
-    if (command.len == 0) return;
-    @import("desktop-command.zig").spawnConfigured(allocator, environ, loop, command);
-}
 
 const Panel = struct {
     app: *App,
@@ -50,7 +45,7 @@ const Panel = struct {
             const module = widgets.init(self.app.allocator, self.app.io, self.app.environ, self.app.loop, self.app.resources, option, self.app.devices, &onModuleRedraw, self);
             module.refresh = self.app.refresh;
             if (self.app.notices) |notices| widgets.attachNotifications(module, notices);
-            self.slots.append(self.app.allocator, .{ .module = module, .on_click = option.on_click }) catch @panic("out of memory");
+            self.slots.append(self.app.allocator, .{ .module = module }) catch @panic("out of memory");
         }
         return options.len;
     }
@@ -274,8 +269,8 @@ const Panel = struct {
         const m = slot.module;
         const global_x = self.output.x + @as(i32, @intFromFloat(@round(slot.x + slot.width / 2)));
         const global_y = self.output.y + @as(i32, @intCast(self.app.config.height));
-        if (slot.on_click) |command| {
-            spawnAsync(self.app.environ, self.app.allocator, self.app.loop, command);
+        if (m.view.activities) {
+            commands.run(self.app.allocator, self.app.io, self.app.environ, self.app.loop, .overview);
             return;
         }
         if (m.status != 0) {
@@ -301,7 +296,7 @@ const Panel = struct {
             self.toggleUsage(m, global_x, global_y) catch |err| std.log.err("usage popup: {s}", .{@errorName(err)});
             return;
         }
-        if (m.view.hit(x - slot.x, y)) |item_idx| spawnAsync(self.app.environ, self.app.allocator, self.app.loop, m.view.items[item_idx].command.value);
+        if (m.view.hit(x - slot.x, y)) |item_idx| if (m.view.items[item_idx].action) |action| commands.run(self.app.allocator, self.app.io, self.app.environ, self.app.loop, action);
     }
 
     fn usageVisible(self: *const Panel) bool {

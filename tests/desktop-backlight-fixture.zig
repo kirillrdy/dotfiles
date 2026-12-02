@@ -15,7 +15,7 @@ fn waitControls(io: std.Io, loop: *mainloop.MainLoop, controls: *quick.Controls)
 fn controlsTest(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLoop, backend: backlight.Backend, empty: bool, denied: bool) !void {
     var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
     defer resources.deinit();
-    const controls = quick.Controls.create(init.gpa, init.io, environ, loop, &resources, "true", "true");
+    const controls = quick.Controls.create(init.gpa, init.io, environ, loop, &resources);
     controls.backlight_backend = backend;
     controls.refresh();
     waitControls(init.io, loop, controls);

@@ -151,42 +151,36 @@ fn command(ptr: ?*anyopaque, message: *const dbus.Message) void {
     dispatch(self, args[0]) catch |err| return connection.replyError(message, shell_name ++ ".Error.Failed", @errorName(err)) catch {};
     connection.reply(message, .{}) catch {};
 }
-fn runCommand(context: *anyopaque, args: []const []const u8) anyerror!void {
-    return dispatch(@ptrCast(@alignCast(context)), args);
+fn runCommand(context: *anyopaque, action: commands.Action) anyerror!void {
+    const self: *Session = @ptrCast(@alignCast(context));
+    if (self.stopping) return error.SessionStopping;
+    if (!self.serving) return error.SessionNotRunning;
+    return perform(self, action);
 }
 fn forward(a: std.mem.Allocator, io: std.Io, environ: *Environment, args: []const []const u8) !void {
     return dbus_loop.forwardCommand(a, io, environ, "desktop-zig", shell_name, shell_path, args);
 }
+/// Runs a command line forwarded by another `desktop-zig` invocation.
 fn dispatch(self: *Session, args: []const []const u8) !void {
     if (self.stopping) return error.SessionStopping;
     if (args.len == 0) return error.ExpectedCommand;
     const verb = args[0];
     if (std.mem.eql(u8, verb, "serve")) return self.start(args[1..]);
     if (!self.serving) return error.SessionNotRunning;
-    if (std.mem.eql(u8, verb, "overview") and args.len == 1) {
-        overview.activate(self.allocator, self.io, self.environ, self.loop, self.resources, &self.activities);
-    } else if (std.mem.eql(u8, verb, "overview-corner") and args.len == 1) {
-        overview.activateCorner(self.allocator, self.io, self.environ, self.loop, self.resources, &self.activities);
-    } else if (std.mem.eql(u8, verb, "settings") and (args.len == 1 or args.len == 2)) {
-        const mode: settings.Mode = if (args.len == 1)
-            .network
-        else if (std.mem.eql(u8, args[1], "sound"))
-            .sound
-        else if (std.mem.eql(u8, args[1], "power"))
-            .power
-        else if (std.mem.eql(u8, args[1], "network"))
-            .network
-        else
-            return error.InvalidSettingsMode;
-        try self.dialogs.show(mode);
-    } else if (std.mem.eql(u8, verb, "refresh") and args.len == 2) {
+    if (std.mem.eql(u8, verb, "refresh") and args.len == 2) {
         if (!panel_data.isUsage(args[1]) and !std.mem.eql(u8, args[1], "status")) return error.InvalidSource;
         self.data.refresh(args[1]);
     } else if (std.mem.eql(u8, verb, "ping") and args.len == 1) {
         return;
-    } else if (osd.parseCommand(args)) |work| {
-        if (!self.media.enqueue(work)) return error.QueueFull;
-    } else return error.InvalidCommand;
+    } else return perform(self, commands.Action.parse(args) orelse return error.InvalidCommand);
+}
+fn perform(self: *Session, action: commands.Action) !void {
+    switch (action) {
+        .overview => overview.activate(self.allocator, self.io, self.environ, self.loop, self.resources, &self.activities),
+        .overview_corner => overview.activateCorner(self.allocator, self.io, self.environ, self.loop, self.resources, &self.activities),
+        .settings => |page| try self.dialogs.show(page),
+        .media => |work| if (!self.media.enqueue(work)) return error.QueueFull,
+    }
 }
 
 pub fn main(init: std.process.Init) !void {

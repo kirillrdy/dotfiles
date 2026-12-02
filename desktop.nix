@@ -10,7 +10,6 @@ let
   # Use the same default as the NixOS GNOME desktop module.
   gnomeWallpaper = pkgs.nixos-artwork.wallpapers.simple-blue.gnomeFilePath;
   shell = "${desktopZig}/bin/desktop-zig";
-  appLauncher = "${shell} overview";
   gtkCursorSettings = ''
     [Settings]
     gtk-cursor-theme-name=${cursorTheme}
@@ -249,7 +248,6 @@ in
       left = [
         {
           kind = "activities";
-          on_click = appLauncher;
         }
         {
           source = "codex";
@@ -276,8 +274,6 @@ in
         }
         {
           source = "status";
-          network_settings_command = "${shell} settings network";
-          sound_settings_command = "${shell} settings sound";
         }
       ];
     };

@@ -98,7 +98,7 @@ pub const Item = struct {
     label: Label = .{},
     icon: Label = .{},
     tooltip: Label = .{},
-    command: Label = .{},
+    action: ?@import("desktop-command.zig").Action = null,
     image: ?decode.Image = null,
     icon_scale: u32 = 0,
     visible: bool = false,
@@ -107,7 +107,6 @@ pub const Item = struct {
         self.label.deinit(a);
         self.icon.deinit(a);
         self.tooltip.deinit(a);
-        self.command.deinit(a);
         if (self.image) |image| decode.free(a, image);
         self.image = null;
     }

@@ -9,11 +9,12 @@ const codex = @import("desktop-codex.zig");
 const claude = @import("desktop-claude.zig");
 const antigravity = @import("desktop-antigravity.zig");
 const usage = @import("desktop-usage.zig");
+const Action = @import("desktop-command.zig").Action;
 pub const Item = struct {
     icon: []const u8 = "",
     text: []const u8 = "",
     tooltip: []const u8 = "",
-    command: []const u8 = "",
+    action: ?Action = null,
 };
 pub const Graph = struct {
     values: []const f64,
@@ -190,7 +191,7 @@ fn append(a: std.mem.Allocator, out: *Update, value: Item) !void {
 }
 pub fn addNetwork(a: std.mem.Allocator, out: *Update, state: *const network.State) !void {
     const info = state.indicator();
-    try append(a, out, .{ .icon = info.icon, .tooltip = info.title, .command = "desktop-zig settings network" });
+    try append(a, out, .{ .icon = info.icon, .tooltip = info.title, .action = .{ .settings = .network } });
 }
 pub fn batteryInfo(a: std.mem.Allocator, state: battery.State) !Status {
     var icon_buffer: [100]u8 = undefined;
@@ -205,7 +206,7 @@ pub fn addBattery(a: std.mem.Allocator, out: *Update, state: battery.State) !voi
 pub fn addAudio(a: std.mem.Allocator, out: *Update, output: ?audio.State, input: ?audio.State) !void {
     if (output) |state| {
         const level = if (state.muted or state.percent == 0) "muted" else if (state.percent >= 66) "high" else if (state.percent >= 33) "medium" else "low";
-        try append(a, out, .{ .icon = try std.fmt.allocPrint(a, "audio-volume-{s}-symbolic", .{level}), .tooltip = try std.fmt.allocPrint(a, "Volume: {d:.0}%", .{state.percent}), .command = "desktop-zig settings sound" });
+        try append(a, out, .{ .icon = try std.fmt.allocPrint(a, "audio-volume-{s}-symbolic", .{level}), .tooltip = try std.fmt.allocPrint(a, "Volume: {d:.0}%", .{state.percent}), .action = .{ .settings = .sound } });
     }
     if (input) |state| if (state.muted) {
         try append(a, out, .{ .icon = "microphone-sensitivity-muted-symbolic", .tooltip = "Microphone muted" });

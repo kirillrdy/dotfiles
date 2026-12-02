@@ -210,7 +210,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     if (std.mem.eql(u8, args[1], "ui")) {
-        const controls = quick.Controls.create(init.gpa, init.io, environ, loop, &resources, "true", "true");
+        const controls = quick.Controls.create(init.gpa, init.io, environ, loop, &resources);
         const ui = settings.Settings.create(init.gpa, init.io, environ, loop, &resources, .network, null);
         try std.testing.expect(ui.network_client.?.service == client.service);
         try std.testing.expect(controls.devices.network_client.?.service == client.service);

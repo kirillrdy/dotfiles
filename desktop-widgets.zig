@@ -17,9 +17,6 @@ const notifications = @import("desktop-notifications.zig");
 pub const Options = struct {
     kind: [:0]const u8 = "indicator",
     source: [:0]const u8 = "",
-    on_click: ?[:0]const u8 = null,
-    network_settings_command: ?[:0]const u8 = null,
-    sound_settings_command: [:0]const u8 = "desktop-zig settings sound",
 };
 pub const Module = struct {
     allocator: std.mem.Allocator,
@@ -358,7 +355,7 @@ fn update_items(m: *Module, items: []const panel_data.Item) void {
         item.setIcon(m.allocator, value.icon);
         item.label.set(m.allocator, value.text);
         item.tooltip.set(m.allocator, value.tooltip);
-        item.command.set(m.allocator, value.command);
+        item.action = value.action;
     }
 }
 
@@ -441,7 +438,7 @@ fn initCommon(m: *Module, options: Options, devices: ?*@import("desktop-devices.
         m.usage.checked.set(m.allocator, "Loading…");
         make_usage_menu(m);
     } else if (m.status != 0) {
-        m.quick = quick.Controls.createWithDevices(m.allocator, m.io, m.environ, m.loop, m.resources, if (options.network_settings_command) |command| command.ptr else options.sound_settings_command.ptr, options.sound_settings_command.ptr, devices);
+        m.quick = quick.Controls.createWithDevices(m.allocator, m.io, m.environ, m.loop, m.resources, devices);
         const controls = m.quick.?;
         controls.profile_context = m;
         controls.profile_selected = &native_profile_selected;

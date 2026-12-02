@@ -108,7 +108,7 @@ pub fn main(init: std.process.Init) !void {
     }
     var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
     defer resources.deinit();
-    controls = quick.Controls.create(init.gpa, init.io, environ, loop, &resources, "true", "true");
+    controls = quick.Controls.create(init.gpa, init.io, environ, loop, &resources);
     controls.?.monitorBattery(options);
     const service = try battery.Service.createWithOptions(allocator, init.io, loop, options, &changed, &alert_context);
     if (std.mem.eql(u8, args[1], "--dispose")) {
