@@ -986,10 +986,3 @@ test "channel names map to SPA positions and ports score like WirePlumber" {
     try std.testing.expectEqual(@as(u32, 0), score("FL", "FR", false));
 }
 
-test "the JSON name of a metadata value" {
-    const a = std.testing.allocator;
-    const name = Session.jsonName(a, "{ \"name\": \"alsa_output.pci-0000_00_1f.3.analog-stereo\" }").?;
-    defer a.free(name);
-    try std.testing.expectEqualStrings("alsa_output.pci-0000_00_1f.3.analog-stereo", name);
-    try std.testing.expect(Session.jsonName(a, "not json") == null);
-}

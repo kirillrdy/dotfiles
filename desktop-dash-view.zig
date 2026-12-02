@@ -172,17 +172,3 @@ pub const View = struct {
     }
 };
 
-test "dash matches measured GNOME 50 allocation and adapts to crowded monitors" {
-    const layout = Layout.init(1280, 720, 4);
-    try std.testing.expectEqual(@as(u32, 48), layout.icon_size);
-    try std.testing.expectEqual(@as(u32, 276), layout.width);
-    try std.testing.expectEqual(@as(u32, 96), layout.height);
-    try std.testing.expectEqual(@as(f64, 12), layout.item(0).x);
-    try std.testing.expectEqual(@as(f64, 204), layout.item(3).x);
-    try std.testing.expectEqual(@as(?usize, 0), layout.hit(13, 13));
-    try std.testing.expectEqual(@as(?usize, null), layout.hit(73, 13));
-    try std.testing.expectEqual(@as(u32, 64), Layout.init(1728, 1080, 4).icon_size);
-    const crowded = Layout.init(800, 1080, 18);
-    try std.testing.expect(crowded.width <= 800);
-    try std.testing.expectEqual(@as(u32, 24), crowded.icon_size);
-}

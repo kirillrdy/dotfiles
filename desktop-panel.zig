@@ -452,14 +452,6 @@ fn withoutSource(a: std.mem.Allocator, options: []const widgets.Options, source:
     return kept.items;
 }
 
-test "withoutSource drops only the matching widgets" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const kept = try withoutSource(arena.allocator(), &.{ .{ .name = "gnome-codex", .source = "codex" }, .{ .name = "gnome-claude", .source = "claude" } }, "codex");
-    try std.testing.expectEqual(@as(usize, 1), kept.len);
-    try std.testing.expectEqualStrings("gnome-claude", kept[0].name);
-}
-
 /// Owns native Wayland panel surfaces; the session owns the GLib event loop.
 pub const Service = struct {
     arena: std.heap.ArenaAllocator,

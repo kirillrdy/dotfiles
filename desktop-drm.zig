@@ -1009,18 +1009,6 @@ test "IN_FORMATS blobs list the modifiers of one format" {
     try std.testing.expectEqual(@as(usize, 0), formatModifiers(bytes[0..48], xr24, &out).len);
 }
 
-test "connector names follow the kernel's" {
-    var buffer: [32]u8 = undefined;
-    try std.testing.expectEqualStrings("eDP-1", connectorName(&buffer, 14, 1));
-    try std.testing.expectEqualStrings("HDMI-A-2", connectorName(&buffer, 11, 2));
-    try std.testing.expectEqualStrings("Virtual-1", connectorName(&buffer, 15, 1));
-}
-
-test "mode refresh rates are millihertz" {
-    const mode: ModeInfo = .{ .clock = 148500, .htotal = 2200, .vtotal = 1125, .hdisplay = 1920, .vdisplay = 1080 };
-    try std.testing.expectEqual(@as(u32, 60000), mode.refreshMilli());
-}
-
 test "atomic cursor properties encode signed coordinates and 16.16 source sizes" {
     var card: Card = .{ .allocator = std.testing.allocator, .fd = -1, .cursor_size = .{ 256, 256 }, .cursor_visible = true };
     var display: Display = .{

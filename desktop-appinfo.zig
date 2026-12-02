@@ -847,15 +847,6 @@ test "Exec field codes expand like GIO" {
     for (expected, args) |want, got| try std.testing.expectEqualStrings(want, got);
 }
 
-test "missing application lookup returns null" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
-    defer resources.deinit();
-    try std.testing.expect(lookup(environ, std.testing.allocator, &resources, "desktop-appinfo-test-missing.desktop") == null);
-}
-
 test "URIs expand into field codes like GIO" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

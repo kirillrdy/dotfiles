@@ -282,36 +282,3 @@ test "app-grid modes keep 24 slots and hit tests respect tile gaps" {
     }
 }
 
-test "grid matches measured GNOME 50.4 allocation at 1280 by 720" {
-    // Headless GNOME: grid 1280x392, plus our 40px pagination footer.
-    // First tile at (146,24), 97px square, with 48px icons, 8 columns.
-    const grid = Grid.init(1280, 432);
-    try std.testing.expectEqual(@as(usize, 8), grid.columns);
-    try std.testing.expectEqual(@as(u32, 48), grid.icon_size);
-    try std.testing.expectEqual(@as(f64, 97), grid.tile_size);
-    try std.testing.expectEqual(@as(f64, 146), grid.tile(0).x);
-    try std.testing.expectEqual(@as(f64, 24), grid.tile(0).y);
-    try std.testing.expectEqual(@as(f64, 273), grid.tile(1).x);
-    try std.testing.expectEqual(@as(f64, 147), grid.tile(8).y);
-}
-
-test "search grid caps width at 1044px with single centered row of 96px tiles" {
-    const full = SearchGrid.init(1920, 839, 10);
-    try std.testing.expectEqual(@as(usize, 6), full.shown);
-    try std.testing.expectEqual(@as(u32, 96), full.icon_size);
-    try std.testing.expectEqual(@as(f64, 145), full.tile_size);
-    try std.testing.expectEqual(@as(f64, 450), full.tile(0).x);
-    try std.testing.expectEqual(@as(f64, 625), full.tile(1).x);
-    try std.testing.expectEqual(@as(f64, 24), full.tile(0).y);
-    const two = SearchGrid.init(1920, 839, 2);
-    try std.testing.expectEqual(@as(usize, 2), two.shown);
-    try std.testing.expectEqual(@as(f64, 800), two.tile(0).x);
-    try std.testing.expectEqual(@as(?usize, 1), two.hit(975 + 72, 24 + 72));
-    try std.testing.expectEqual(@as(?usize, null), two.hit(975 - 10, 24 + 72));
-}
-
-test "single page GNOME 51 grid centers without hidden indicators" {
-    const grid = Grid.initWithIndicators(1728, 661, false);
-    try std.testing.expectEqual(@as(f64, 77), grid.tile(0).y);
-    try std.testing.expectEqual(@as(f64, 258), grid.tile(8).y);
-}

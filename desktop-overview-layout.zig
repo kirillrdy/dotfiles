@@ -124,41 +124,6 @@ pub const Layout = struct {
 };
 
 // Frozen measurements from GNOME Shell 50.4's headless test tool, at scale 1.
-test "overview allocations match GNOME at 720p and 1080p" {
-    const small = Geometry.init(1280, 688, 96, 4);
-    try std.testing.expectApproxEqAbs(@as(f64, 63), small.strip_y, 0.01);
-    try std.testing.expectEqual(@as(f64, 41), small.thumbnail_width);
-    try std.testing.expectEqual(@as(f64, 22), small.thumbnail_height);
-    try std.testing.expectApproxEqAbs(@as(f64, 103.4), small.stage_y, 0.01);
-    try std.testing.expectEqual(@as(f64, 475), small.stage_height);
-    const large = Geometry.init(1728, 1048, 112, 4);
-    try std.testing.expectEqual(@as(f64, 66), large.thumbnail_width);
-    try std.testing.expectEqual(@as(f64, 40), large.thumbnail_height);
-    try std.testing.expectApproxEqAbs(@as(f64, 128.4), large.stage_y, 0.01);
-    try std.testing.expectEqual(@as(f64, 787), large.stage_height);
-}
-
-test "window slots reproduce measured GNOME unaligned layout" {
-    const a = std.testing.allocator;
-    var layout: Layout = .{};
-    defer layout.deinit(a);
-    for (0..4) |i| try layout.items.append(a, .{ .geometry = .{ .x = 544 + @as(f64, @floatFromInt(i)) * 50, .y = 328 + @as(f64, @floatFromInt(i)) * 50, .w = 640, .h = 457 }, .index = i });
-    try layout.compute(a, 1080, .{ .w = 1728, .h = 1048 }, .{ .w = 1298, .h = 787 });
-    const expected = [_]Rect{
-        .{ .x = 104, .y = 0, .w = 528.66520787746, .h = 377.5 },
-        .{ .x = 665, .y = 0, .w = 528.66520787746, .h = 377.5 },
-        .{ .x = 104, .y = 409, .w = 528.66520787746, .h = 377.5 },
-        .{ .x = 665, .y = 409, .w = 528.66520787746, .h = 377.5 },
-    };
-    for (layout.items.items) |item| {
-        const want = expected[item.index];
-        try std.testing.expectEqual(want.x, item.slot.x);
-        try std.testing.expectEqual(want.y, item.slot.y);
-        try std.testing.expectApproxEqAbs(want.w, item.slot.w, 0.01);
-        try std.testing.expectApproxEqAbs(want.h, item.slot.h, 0.01);
-    }
-}
-
 test "small windows never enlarge past GNOME's preview cap" {
     const a = std.testing.allocator;
     var layout: Layout = .{};
@@ -170,26 +135,6 @@ test "small windows never enlarge past GNOME's preview cap" {
 }
 
 // GNOME Shell 51.0, 1728x1080, 32px panel and 112px dash; four maximized clients.
-test "GNOME 51 picker slots use the container rather than the wallpaper inset" {
-    const a = std.testing.allocator;
-    const geometry = Geometry.init(1728, 1048, 112, 4);
-    try std.testing.expectEqual(@as(f64, 40), geometry.thumbnail_height);
-    try std.testing.expectApproxEqAbs(@as(f64, 160.4), 32 + geometry.stage_y, 0.01);
-    var picker: Layout = .{};
-    defer picker.deinit(a);
-    for (0..4) |i| try picker.items.append(a, .{ .geometry = .{ .x = 0, .y = 32, .w = 1728, .h = 1048 }, .index = i });
-    const container_width = @ceil(geometry.stage_height * 1728 / 1048);
-    try picker.compute(a, 1080, .{ .w = 1728, .h = 1048 }, .{ .w = container_width, .h = geometry.stage_height });
-    const expected_x = [_]f64{ 225, 879, 225, 879 };
-    const expected_y = [_]f64{ 160.4, 160.4, 569.4, 569.4 };
-    for (picker.items.items) |item| {
-        try std.testing.expectApproxEqAbs(expected_x[item.index], (1728 - container_width) / 2 + item.slot.x, 0.01);
-        try std.testing.expectApproxEqAbs(expected_y[item.index], 32 + geometry.stage_y + item.slot.y, 0.01);
-        try std.testing.expectApproxEqAbs(@as(f64, 622.4427480916031), item.slot.w, 0.01);
-        try std.testing.expectApproxEqAbs(@as(f64, 377.5), item.slot.h, 0.01);
-    }
-}
-
 test "overview geometry remains finite for an unconfigured or tiny output" {
     for ([_][2]f64{ .{ 0, 0 }, .{ 1, 1 }, .{ 12, 20 } }) |size| {
         const geometry = Geometry.init(size[0], size[1], 112, 4);

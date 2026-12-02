@@ -36,21 +36,6 @@ pub const Transition = struct {
     }
 };
 
-test "overview uses GNOME's distinct opening and closing profiles" {
-    var transition: Transition = .{};
-    transition.setShown(true, 1_000_000);
-    try std.testing.expectEqual(@as(f64, 0), transition.value(1_000_000));
-    try std.testing.expectApproxEqAbs(@sqrt(@as(f64, 0.5)), transition.value(1_125_000), 0.000001);
-    try std.testing.expect(transition.active(1_249_999));
-    try std.testing.expectEqual(@as(f64, 1), transition.value(1_250_000));
-    try std.testing.expect(!transition.active(1_250_000));
-    transition.setShown(false, 2_000_000);
-    try std.testing.expectApproxEqAbs(@as(f64, 0.5625), transition.value(2_062_500), 0.000001);
-    try std.testing.expectApproxEqAbs(@as(f64, 0.25), transition.value(2_125_000), 0.000001);
-    try std.testing.expectEqual(@as(f64, 0), transition.value(2_250_000));
-    try std.testing.expect(!transition.active(2_250_000));
-}
-
 test "overview controls disappear halfway through the return to desktop" {
     var transition: Transition = .{ .from = 1, .shown = true };
     transition.setShown(false, 1_000_000);

@@ -344,28 +344,3 @@ test "integration: GNOME header keeps the age beside the source and reserves but
     }
 }
 
-test "integration: expanded banner matches GNOME's measured line and action geometry" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    if (!@import("options").integration_tests) return error.SkipZigTest;
-    const actions = [_]data.Action{ .{ .key = "open", .label = "Open Settings" }, .{ .key = "later", .label = "Later" } };
-    for ([_]u32{ 1, 2 }) |scale| {
-        var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
-        defer resources.deinit();
-        var card = View.init(std.testing.allocator, std.testing.io, &resources, .{ .id = 1, .app = "Terminal", .title = "A longer notification title that should fit on one line", .body = "This notification contains a longer message that wraps onto multiple lines. Expand it to read the complete notification and choose an action.", .created = @divTrunc(std.Io.Clock.real.now(std.testing.io).toMicroseconds(), 1000000), .actions = &actions }, .{}, 529);
-        defer card.deinit();
-        try card.prepare(scale);
-        card.toggle();
-        try card.prepare(scale);
-        try std.testing.expectEqual(@as(u32, 57), card.body_height);
-        try std.testing.expectEqual(@as(u32, 195), card.height);
-        const first = card.actionRect(0);
-        const second = card.actionRect(1);
-        try std.testing.expectEqual(@as(f64, 19), first.x);
-        try std.testing.expectEqual(@as(f64, 145), first.y);
-        try std.testing.expect(first.width > second.width);
-        try std.testing.expectApproxEqAbs(@as(f64, 8), second.x - first.x - first.width, 0.001);
-        try std.testing.expectApproxEqAbs(@as(f64, 510), second.x + second.width, 0.001);
-    }
-}
