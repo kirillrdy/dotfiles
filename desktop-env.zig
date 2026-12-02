@@ -9,17 +9,39 @@ const builtin = @import("builtin");
 const Environ = std.process.Environ;
 
 var inherited: Environ = .{ .block = .empty };
-/// Copied from the inherited block on first use. Replaced values are never
-/// freed, so slices returned by `get` stay valid.
+/// Copied from the inherited block on first use. Replaced values are freed
+/// only by `deinit`, so slices returned by `get` stay valid until then.
 var vars: ?std.StringArrayHashMapUnmanaged([:0]const u8) = null;
 var lock: std.atomic.Mutex = .unlocked;
-/// Holds `vars` and its strings, which are never freed; callers hold `lock`.
-var storage_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+/// Holds `vars` and its strings, in the allocator main passed to `init`;
+/// callers hold `lock`.
+var storage: ?std.heap.ArenaAllocator = null;
 
-/// Adopts the environment passed to main. Call once, before other threads start.
-pub fn init(environ: Environ) void {
+/// Adopts the environment and an allocator from main. Call once, before
+/// other threads start; `deinit` after the last use.
+pub fn init(allocator: std.mem.Allocator, environ: Environ) void {
     inherited = environ;
     vars = null;
+    storage = .init(allocator);
+}
+
+/// Frees the copied environment; slices from `get` are invalid afterwards.
+pub fn deinit() void {
+    if (storage) |*copy| copy.deinit();
+    storage = null;
+    vars = null;
+}
+
+/// Callers hold `lock`.
+fn arena() *std.heap.ArenaAllocator {
+    if (storage == null) {
+        // Test binaries start from the test runner's main, which calls no init;
+        // the copy outlives every test, so it cannot use the leak-checked
+        // std.testing.allocator.
+        if (!builtin.is_test) @panic("desktop-env: used before main called init");
+        storage = .init(std.heap.page_allocator);
+    }
+    return &storage.?;
 }
 
 /// Callers hold `lock`.
@@ -27,7 +49,7 @@ fn current() error{OutOfMemory}!*std.StringArrayHashMapUnmanaged([:0]const u8) {
     if (vars) |*loaded| return loaded;
     // Test binaries start from the test runner's main, which keeps the block in std.testing.
     const base = if (builtin.is_test and inherited.block.isEmpty()) std.testing.environ else inherited;
-    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var scratch = std.heap.ArenaAllocator.init(arena().child_allocator);
     defer scratch.deinit();
     var block = Environ.Map.init(scratch.allocator());
     try block.putPosixBlock(base.block.view());
@@ -38,10 +60,10 @@ fn current() error{OutOfMemory}!*std.StringArrayHashMapUnmanaged([:0]const u8) {
 }
 
 fn put(map: *std.StringArrayHashMapUnmanaged([:0]const u8), name: []const u8, value: []const u8) error{OutOfMemory}!void {
-    const storage = storage_arena.allocator();
-    const entry = try map.getOrPut(storage, name);
-    if (!entry.found_existing) entry.key_ptr.* = try storage.dupe(u8, name);
-    entry.value_ptr.* = try storage.dupeSentinel(u8, value, 0);
+    const a = arena().allocator();
+    const entry = try map.getOrPut(a, name);
+    if (!entry.found_existing) entry.key_ptr.* = try a.dupe(u8, name);
+    entry.value_ptr.* = try a.dupeSentinel(u8, value, 0);
 }
 
 fn acquire() void {

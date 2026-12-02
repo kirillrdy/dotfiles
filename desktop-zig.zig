@@ -176,7 +176,8 @@ fn dispatch(self: *Session, args: []const []const u8) !void {
 pub fn main(init: std.process.Init) !void {
     const a = init.gpa;
     const io = init.io;
-    env.init(init.minimal.environ);
+    env.init(a, init.minimal.environ);
+    defer env.deinit();
     var resources: Resources = .init(a, io);
     defer resources.deinit();
     try @import("desktop-runtime.zig").setup(a);
