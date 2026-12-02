@@ -19,6 +19,7 @@ pub const gbm_bo_use_rendering: u32 = 1 << 2;
 pub extern fn gbm_create_device(fd: c_int) ?*GbmDevice;
 pub extern fn gbm_device_destroy(*GbmDevice) void;
 pub extern fn gbm_surface_create(*GbmDevice, width: u32, height: u32, format: u32, flags: u32) ?*GbmSurface;
+pub extern fn gbm_surface_create_with_modifiers2(*GbmDevice, width: u32, height: u32, format: u32, modifiers: [*]const u64, count: c_uint, flags: u32) ?*GbmSurface;
 pub extern fn gbm_surface_destroy(*GbmSurface) void;
 pub extern fn gbm_surface_lock_front_buffer(*GbmSurface) ?*GbmBo;
 pub extern fn gbm_surface_release_buffer(*GbmSurface, *GbmBo) void;
@@ -711,14 +712,20 @@ pub const Renderer = struct {
         return gbm_surface_lock_front_buffer(target.gbm_surface);
     }
 
-    pub fn createTarget(self: *Renderer, width: u32, height: u32) Error!*Target {
-        const surface = gbm_surface_create(self.gbm, width, height, gbm_format_xrgb8888, gbm_bo_use_scanout | gbm_bo_use_rendering) orelse return error.NoSurface;
+    /// A scanout target in one of `modifiers`, the layouts the display takes;
+    /// with none (or when the driver can't), the implicit layout, which some
+    /// drivers (xe) can only make linear: costly to scan out and to flip.
+    pub fn createTarget(self: *Renderer, width: u32, height: u32, modifiers: []const u64) Error!*Target {
+        const flags = gbm_bo_use_scanout | gbm_bo_use_rendering;
+        const tiled: ?*GbmSurface = if (modifiers.len > 0) gbm_surface_create_with_modifiers2(self.gbm, width, height, gbm_format_xrgb8888, modifiers.ptr, @intCast(modifiers.len), flags) else null;
+        const explicit = tiled != null;
+        const surface = tiled orelse gbm_surface_create(self.gbm, width, height, gbm_format_xrgb8888, flags) orelse return error.NoSurface;
         errdefer gbm_surface_destroy(surface);
         const egl_surface = eglCreatePlatformWindowSurface(self.display, self.config, surface, null);
         if (egl_surface == null) return error.NoSurface;
         errdefer _ = eglDestroySurface(self.display, egl_surface);
         const target = try self.allocator.create(Target);
-        target.* = .{ .renderer = self, .gbm_surface = surface, .surface = egl_surface, .width = width, .height = height };
+        target.* = .{ .renderer = self, .gbm_surface = surface, .surface = egl_surface, .width = width, .height = height, .explicit = explicit };
         return target;
     }
 };
@@ -733,9 +740,14 @@ pub const Target = struct {
     /// The buffer on screen, and the one waiting for its flip.
     front: ?*GbmBo = null,
     pending: ?*GbmBo = null,
+    /// Whether the buffers were allocated with explicit layout modifiers.
+    explicit: bool = false,
+    /// Whether any of its frames reached the screen.
+    shown: bool = false,
 
     /// The pending buffer reached the screen; the old front can be drawn again.
     pub fn flipped(self: *Target) void {
+        if (self.pending != null) self.shown = true;
         if (self.front) |bo| gbm_surface_release_buffer(self.gbm_surface, bo);
         self.front = self.pending;
         self.pending = null;
@@ -805,7 +817,7 @@ test "integration: GLES draws into scanout buffers on every GPU" {
             continue;
         };
         defer renderer.deinit();
-        const target = try renderer.createTarget(256, 128);
+        const target = try renderer.createTarget(256, 128, &.{});
         defer target.destroy();
         try std.testing.expect(renderer.begin(target, 0xff336699, null, 0));
         const pixels: [4]u32 = @splat(0xffff0000);

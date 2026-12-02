@@ -181,6 +181,55 @@ pub const SetProperty = extern struct {
     obj_type: u32 = 0,
 };
 
+pub const GetBlob = extern struct {
+    blob_id: u32 = 0,
+    length: u32 = 0,
+    data: u64 = 0,
+};
+
+/// struct drm_format_modifier_blob, the header of a plane's IN_FORMATS.
+const FormatModifierBlob = extern struct {
+    version: u32,
+    flags: u32,
+    count_formats: u32,
+    formats_offset: u32,
+    count_modifiers: u32,
+    modifiers_offset: u32,
+};
+
+/// struct drm_format_modifier: `modifier` applies to the formats whose bits
+/// are set in `formats`, counted from the format list's index `offset`.
+const FormatModifier = extern struct {
+    formats: u64,
+    offset: u32,
+    pad: u32,
+    modifier: u64,
+};
+
+/// The modifiers an IN_FORMATS blob allows with `format`, written to `out`.
+pub fn formatModifiers(blob: []const u8, format: u32, out: []u64) []u64 {
+    if (blob.len < @sizeOf(FormatModifierBlob)) return out[0..0];
+    const header = std.mem.bytesToValue(FormatModifierBlob, blob[0..@sizeOf(FormatModifierBlob)]);
+    const formats_end = @as(u64, header.formats_offset) + @as(u64, header.count_formats) * 4;
+    const modifiers_end = @as(u64, header.modifiers_offset) + @as(u64, header.count_modifiers) * @sizeOf(FormatModifier);
+    if (formats_end > blob.len or modifiers_end > blob.len) return out[0..0];
+    const index = for (0..header.count_formats) |i| {
+        const at = header.formats_offset + i * 4;
+        if (std.mem.readInt(u32, blob[at..][0..4], .little) == format) break i;
+    } else return out[0..0];
+    var count: usize = 0;
+    for (0..header.count_modifiers) |i| {
+        if (count == out.len) break;
+        const at = header.modifiers_offset + i * @sizeOf(FormatModifier);
+        const entry = std.mem.bytesToValue(FormatModifier, blob[at..][0..@sizeOf(FormatModifier)]);
+        if (index < entry.offset or index - entry.offset >= 64) continue;
+        if (entry.formats & (@as(u64, 1) << @intCast(index - entry.offset)) == 0) continue;
+        out[count] = entry.modifier;
+        count += 1;
+    }
+    return out[0..count];
+}
+
 pub const object_crtc: u32 = 0xcccccccc;
 pub const object_connector: u32 = 0xc0c0c0c0;
 pub const object_plane: u32 = 0xeeeeeeee;
@@ -205,6 +254,7 @@ pub const ioctl = struct {
     pub const get_connector = ioctlNumber(read_write, 0xa7, Connector);
     pub const remove_fb = ioctlNumber(read_write, 0xaf, u32);
     pub const get_property = ioctlNumber(read_write, 0xaa, Property);
+    pub const get_blob = ioctlNumber(read_write, 0xac, GetBlob);
     pub const get_plane_resources = ioctlNumber(read_write, 0xb5, PlaneResources);
     pub const get_plane = ioctlNumber(read_write, 0xb6, Plane);
     pub const object_properties = ioctlNumber(read_write, 0xb9, ObjectProperties);
@@ -291,6 +341,8 @@ pub const Dumb = struct {
 const PrimaryPlane = struct {
     id: u32 = 0,
     fb_id: u32 = 0,
+    /// The IN_FORMATS blob: the formats and layout modifiers the plane scans out.
+    in_formats: u32 = 0,
 };
 
 const CursorPlane = struct {
@@ -721,7 +773,8 @@ pub const Card = struct {
                     if (display.primary_plane.id == plane_id) break true;
                 } else false;
                 if (!used) if (self.findProperty(plane_id, object_plane, "FB_ID")) |fb_prop| {
-                    result.primary = .{ .id = plane_id, .fb_id = fb_prop.id };
+                    const in_formats: u32 = if (self.findProperty(plane_id, object_plane, "IN_FORMATS")) |prop| @truncate(prop.value) else 0;
+                    result.primary = .{ .id = plane_id, .fb_id = fb_prop.id, .in_formats = in_formats };
                 };
             } else if (kind == plane_type_cursor and result.cursor.id == 0) {
                 const used = for (self.displays.items) |display| {
@@ -787,6 +840,20 @@ pub const Card = struct {
         if (modifier != modifier_invalid and self.modifiers) command.flags = fb_modifiers;
         if (!call(self.fd, ioctl.add_fb2, &command)) return null;
         return command.fb_id;
+    }
+
+    /// The layout modifiers `display`'s primary plane scans out `format` in,
+    /// written to `out`; empty when the driver doesn't list them.
+    pub fn scanoutModifiers(self: *Card, display: *const Display, format: u32, out: []u64) []u64 {
+        const blob_id = display.primary_plane.in_formats;
+        if (!self.modifiers or blob_id == 0) return out[0..0];
+        var request: GetBlob = .{ .blob_id = blob_id };
+        if (!call(self.fd, ioctl.get_blob, &request) or request.length == 0) return out[0..0];
+        const data = self.allocator.alloc(u8, request.length) catch return out[0..0];
+        defer self.allocator.free(data);
+        request.data = @intFromPtr(data.ptr);
+        if (!call(self.fd, ioctl.get_blob, &request) or request.length > data.len) return out[0..0];
+        return formatModifiers(data[0..request.length], format, out);
     }
 
     pub fn removeFramebuffer(self: *Card, fb: u32) void {
@@ -878,6 +945,9 @@ test "DRM ioctl structures match the kernel headers" {
         .{ Property, c.struct_drm_mode_get_property },
         .{ SetProperty, c.struct_drm_mode_obj_set_property },
         .{ VblankEvent, c.struct_drm_event_vblank },
+        .{ GetBlob, c.struct_drm_mode_get_blob },
+        .{ FormatModifierBlob, c.struct_drm_format_modifier_blob },
+        .{ FormatModifier, c.struct_drm_format_modifier },
     }) |pair| {
         try std.testing.expectEqual(@sizeOf(pair[1]), @sizeOf(pair[0]));
         inline for (@typeInfo(pair[0]).@"struct".field_names) |field| {
@@ -898,6 +968,7 @@ test "DRM ioctl structures match the kernel headers" {
     try std.testing.expectEqual(@as(u64, c.DRM_CAP_ADDFB2_MODIFIERS), cap_addfb2_modifiers);
     try std.testing.expectEqual(@as(u32, c.DRM_MODE_FB_MODIFIERS), fb_modifiers);
     try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_MODE_GETPROPERTY), ioctl.get_property);
+    try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_MODE_GETPROPBLOB), ioctl.get_blob);
     try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_MODE_OBJ_GETPROPERTIES), ioctl.object_properties);
     try std.testing.expectEqual(@as(u32, c.DRM_IOCTL_MODE_OBJ_SETPROPERTY), ioctl.set_object_property);
     try std.testing.expectEqual(@as(u32, c.DRM_MODE_OBJECT_CRTC), object_crtc);
@@ -906,6 +977,36 @@ test "DRM ioctl structures match the kernel headers" {
     try std.testing.expectEqual(@as(u64, c.DRM_CLIENT_CAP_ATOMIC), client_cap_atomic);
     try std.testing.expectEqual(@as(u32, c.DRM_MODE_ATOMIC_NONBLOCK), atomic_nonblock);
     try std.testing.expectEqual(@as(u32, c.DRM_MODE_PAGE_FLIP_EVENT), page_flip_event);
+}
+
+test "IN_FORMATS blobs list the modifiers of one format" {
+    const xr24: u32 = 0x34325258;
+    const ar24: u32 = 0x34325241;
+    const nv12: u32 = 0x3231564e;
+    const Blob = extern struct {
+        header: FormatModifierBlob,
+        formats: [3]u32,
+        pad: u32 = 0,
+        modifiers: [3]FormatModifier,
+    };
+    const blob: Blob = .{
+        .header = .{ .version = 1, .flags = 0, .count_formats = 3, .formats_offset = 24, .count_modifiers = 3, .modifiers_offset = 40 },
+        .formats = .{ ar24, xr24, nv12 },
+        .modifiers = .{
+            .{ .formats = 0b111, .offset = 0, .pad = 0, .modifier = 0 },
+            .{ .formats = 0b011, .offset = 0, .pad = 0, .modifier = 0x0100000000000009 },
+            .{ .formats = 0b100, .offset = 0, .pad = 0, .modifier = 0x0100000000000002 },
+        },
+    };
+    try std.testing.expectEqual(@as(usize, 24), @offsetOf(Blob, "formats"));
+    try std.testing.expectEqual(@as(usize, 40), @offsetOf(Blob, "modifiers"));
+    const bytes = std.mem.asBytes(&blob);
+    var out: [8]u64 = undefined;
+    try std.testing.expectEqualSlices(u64, &.{ 0, 0x0100000000000009 }, formatModifiers(bytes, xr24, &out));
+    try std.testing.expectEqualSlices(u64, &.{ 0, 0x0100000000000002 }, formatModifiers(bytes, nv12, &out));
+    try std.testing.expectEqual(@as(usize, 0), formatModifiers(bytes, 0x36314752, &out).len);
+    // A truncated blob lists nothing rather than reading past its end.
+    try std.testing.expectEqual(@as(usize, 0), formatModifiers(bytes[0..48], xr24, &out).len);
 }
 
 test "connector names follow the kernel's" {

@@ -1633,6 +1633,9 @@ const Output = struct {
     pressure: @import("desktop-hot-corner.zig").Pressure = .{},
     /// The GPU scanout target, when the DRM backend renders with GLES.
     target: ?*Gl.Target = null,
+    /// The display rejected buffers with explicit layout modifiers; targets
+    /// use the driver's implicit layout from then on.
+    implicit_scanout: bool = false,
     /// Whether `pixels` holds the latest frame; GPU frames are drawn again
     /// on the CPU when a capture needs them.
     pixels_valid: bool = false,
@@ -6482,7 +6485,9 @@ const Drm = struct {
         const renderer = self.renderer orelse return false;
         const display = output.display orelse return false;
         if (output.target != null) return true;
-        output.target = renderer.createTarget(display.width(), display.height()) catch |err| {
+        var buffer: [64]u64 = undefined;
+        const modifiers = if (output.implicit_scanout) buffer[0..0] else self.card.scanoutModifiers(display, Gl.gbm_format_xrgb8888, &buffer);
+        output.target = renderer.createTarget(display.width(), display.height(), modifiers) catch |err| {
             std.log.err("compositor: {s}: the GPU cannot draw for this display ({s})", .{ display.name(), @errorName(err) });
             return false;
         };
@@ -6502,7 +6507,11 @@ const Drm = struct {
         const display = output.display orelse return;
         const frame_lock_serial: ?u32 = if (self.comp.locked) self.comp.lock_serial else null;
         const bo = renderer.finish(target) orelse return;
-        const fb = self.framebuffer(bo) orelse return target.discard(bo);
+        const fb = self.framebuffer(bo) orelse {
+            target.discard(bo);
+            _ = self.fallBackToImplicit(output, target);
+            return;
+        };
         switch (display.show(fb)) {
             .shown => {
                 // A mode set shows the frame at once, without a flip event.
@@ -6521,10 +6530,24 @@ const Drm = struct {
             },
             .failed => {
                 target.discard(bo);
+                if (self.card.active and self.fallBackToImplicit(output, target)) return;
                 output.unpresented = true;
                 if (self.card.active) output.scheduleRepaint();
             },
         }
+    }
+
+    /// Replaces a target in explicit layouts that never reached the screen
+    /// with one in the driver's implicit layout, which displays always take.
+    fn fallBackToImplicit(self: *Drm, output: *Output, target: *Gl.Target) bool {
+        if (!target.explicit or target.shown or output.implicit_scanout) return false;
+        std.log.warn("compositor: {s} rejected tiled buffers; drawing in the implicit layout", .{output.name()});
+        output.implicit_scanout = true;
+        self.detachTarget(output);
+        if (!self.attachTarget(output)) return false;
+        output.damage_full = true;
+        output.scheduleRepaint();
+        return true;
     }
 
     const Framebuffer = struct { allocator: std.mem.Allocator, card: *kms.Card, id: u32 };
