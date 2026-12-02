@@ -384,7 +384,6 @@ pub const chooser = @import("desktop-portal-file-chooser.zig");
 pub const runtime = @import("desktop-runtime.zig");
 pub const icons = @import("desktop-icons.zig");
 pub const Resources = @import("desktop-resources.zig").Resources;
-pub const pam = @import("desktop-pam.zig");
 pub const form = @import("desktop-form.zig");
 pub const auth_dialog = @import("desktop-auth-dialog.zig");
 pub const network_editor = @import("desktop-network-editor.zig");

@@ -89,7 +89,6 @@ pkgs.stdenv.mkDerivation {
     # The native compositor composites with GLES through EGL on GBM buffers.
     pkgs.libglvnd
     pkgs.libgbm
-    pkgs.linux-pam
   ];
   # Compile the former launcher's environment setup into the Zig executable.
   DESKTOP_RUNTIME_POWER_HELPER = "${placeholder "out"}/bin/desktop-zig";
@@ -156,9 +155,8 @@ pkgs.stdenv.mkDerivation {
     Terminal=false
     EOF_FILES
     # Keep test programs outside the desktop output.
-    mkdir -p "$tests/lib"
+    mkdir -p "$tests"
     mv "$out/libexec/desktop-tests" "$tests/bin"
-    mv "$out/lib/libdesktop_secrets_test_token.so" "$tests/lib/"
     rmdir "$out/libexec"
     for name in $("$tests/bin/desktop-fixture" --list); do
       ln -sf desktop-fixture "$tests/bin/$name"

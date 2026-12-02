@@ -511,10 +511,7 @@ pub const Form = struct {
         const id = self.focus orelse return null;
         return if (!self.closed and !self.window.closing and self.active(id)) self.get(id).entry else null;
     }
-    fn syncInput(self: *Form) void {
-        const surface = self.window.surface orelse return;
-        for (surface.client.seats.items) |seat| if (seat.text_input) |im| if (im.surface == surface) im.update();
-    }
+    fn syncInput(_: *Form) void {}
     fn key(ptr: ?*anyopaque, _: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
         const self: *Form = @ptrCast(@alignCast(ptr));
         self.input_modifiers = modifiers;

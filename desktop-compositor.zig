@@ -1,7 +1,7 @@
 //! The desktop compositor: Wayland server state on desktop-wire-server.zig,
 //! composition on the GPU with desktop-gl.zig or in software with
 //! desktop-raster.zig, and displays and input through DRM, evdev and logind.
-//! Outputs are headless, windows of another Wayland session, or real displays.
+//! Outputs are headless or real displays.
 //!
 //! Shared-memory buffers are copied on commit and released at once, so clients
 //! may reuse them immediately.
@@ -105,10 +105,6 @@ const Buffer = struct {
 
     /// Copies premultiplied ARGB into the buffer, as capture clients receive it.
     fn write(self: *Buffer, pixels: []const u32, opaque_pixels: bool) bool {
-        return self.writeRect(pixels, self.width, 0, 0, opaque_pixels);
-    }
-
-    fn writeRect(self: *Buffer, pixels: []const u32, source_stride: usize, x: usize, y: usize, opaque_pixels: bool) bool {
         if (self.bytes() == null) return false;
         const size = self.offset + self.stride * self.height;
         const pool = self.pool orelse return false;
@@ -119,7 +115,7 @@ const Buffer = struct {
         const target: [*]u8 = @ptrCast(memory);
         for (0..self.height) |row| {
             const line = target[self.offset + row * self.stride ..][0 .. self.width * 4];
-            for (pixels[(y + row) * source_stride + x ..][0..self.width], 0..) |pixel, column|
+            for (pixels[row * self.width ..][0..self.width], 0..) |pixel, column|
                 std.mem.writeInt(u32, line[column * 4 ..][0..4], if (opaque_pixels) pixel | 0xff000000 else pixel, .little);
         }
         return true;
@@ -172,7 +168,7 @@ const Region = struct {
     }
 };
 
-const Role = enum { none, toplevel, popup, subsurface, cursor, layer, lock, ime_popup, drag_icon };
+const Role = enum { none, toplevel, popup, subsurface, cursor, layer, lock, drag_icon };
 
 const Surface = struct {
     comp: *Compositor,
@@ -182,7 +178,6 @@ const Surface = struct {
     subsurface: ?*Subsurface = null,
     layer: ?*Layer = null,
     lock_surface: ?*LockSurface = null,
-    ime_popup: ?*ImePopup = null,
     /// Pending state, applied on commit.
     /// Input regions; null accepts input everywhere on the surface.
     pending_input: ?[]Region.Op = null,
@@ -534,10 +529,6 @@ const Surface = struct {
         if (self.xdg) |xdg| xdg.committed();
         if (self.layer) |layer| layer.committed();
         if (self.lock_surface) |lock_surface| lock_surface.committed();
-        if (self.ime_popup != null) self.comp.ime.placePopups();
-        for (self.comp.presentations.items) |entry| if (entry.surface == self) {
-            entry.committed = true;
-        };
         if (self.comp.seat.cursor == self) self.comp.cursorChanged();
     }
 
@@ -583,22 +574,8 @@ const Surface = struct {
         if (self.input) |ops| comp.a.free(ops);
         if (self.pending_input) |ops| comp.a.free(ops);
         comp.seat.surfaceGone(self);
-        if (self.ime_popup) |popup| popup.surface = null;
-        for (comp.ime.texts.items) |text| if (text.entered == self) {
-            text.entered = null;
-        };
         if (self.viewport) |viewport| viewport.setHandler(Compositor, comp, Compositor.inertViewportRequest, null);
         if (self.fractional) |fractional| fractional.setHandler(Surface, self, null, null);
-        // Feedback for a surface that goes away is discarded.
-        var feedback = comp.presentations.items.len;
-        while (feedback > 0) {
-            feedback -= 1;
-            const entry = comp.presentations.items[feedback];
-            if (entry.surface != self) continue;
-            entry.surface = null;
-            _ = comp.presentations.swapRemove(feedback);
-            entry.resource.sendDiscarded();
-        }
         for (comp.idle_inhibitors.items) |inhibitor| if (inhibitor.surface == self) {
             inhibitor.surface = null;
         };
@@ -1616,8 +1593,6 @@ const Output = struct {
     pending_lock_serial: ?u32 = null,
     enabled: bool = true,
     global: ?*wire.Global = null,
-    /// The window showing this output, with the nested backend.
-    nested: ?*Nested.Window = null,
     /// The display showing this output, with the DRM backend.
     display: ?*Drm.kms.Display = null,
     /// A rendered frame waits for the display's previous flip.
@@ -1935,11 +1910,8 @@ const Output = struct {
             }
         } else if (self.display == null) {
             self.drawCpu();
-            if (self.nested) |window| window.present();
             if (comp.locked) self.confirmLock(comp.lock_serial);
         }
-        // Displays report when the frame is on screen, at its page flip.
-        if (self.display != null and self.target != null) comp.drawnFor(self) else comp.presented(self);
         self.frames += 1;
         self.sendFrameDone();
     }
@@ -2435,7 +2407,6 @@ const Seat = struct {
             keyboard.sendEnter(server.nextSerial(), new.resource, &.{});
             keyboard.sendModifiers(server.nextSerial(), self.modifiers[0], self.modifiers[1], self.modifiers[2], self.modifiers[3]);
         };
-        self.comp.ime.focusChanged();
     }
 
     /// Sends `keymap` to every keyboard unless clients already have it.
@@ -2443,7 +2414,6 @@ const Seat = struct {
         if (keymap.fd == self.active_keymap.fd) return;
         self.active_keymap = keymap;
         for (self.keyboards.items) |keyboard| keyboard.sendKeymap(ws.wl_keyboard.KeymapFormat.xkb_v1, keymap.fd, keymap.size);
-        if (self.comp.ime.method) |method| if (method.grab) |grab| grab.sendKeymap(ws.wl_keyboard.KeymapFormat.xkb_v1, keymap.fd, keymap.size);
         // Modifiers are re-read under the new keymap, as wlroots does when the seat changes keyboards.
         const surface = self.keyboard_focus orelse return;
         for (self.keyboards.items) |keyboard| {
@@ -2451,7 +2421,7 @@ const Seat = struct {
         }
     }
 
-    fn key(self: *Seat, keymap: Keymap, time: u32, code: u32, state: u32, source: ?*wire.Client) void {
+    fn key(self: *Seat, keymap: Keymap, time: u32, code: u32, state: u32, _: ?*wire.Client) void {
         self.comp.activity();
         self.useKeymap(keymap);
         const pressed = state == ws.wl_keyboard.KeyState.pressed;
@@ -2471,10 +2441,6 @@ const Seat = struct {
                 self.consumed[code] = false;
             }
         }
-        if (!handled) if (self.comp.ime.grabFor(source)) |grab| {
-            grab.sendKey(self.comp.server.nextSerial(), time, code, state);
-            handled = true;
-        };
         if (!handled) if (self.keyboard_focus) |surface| for (self.keyboards.items) |keyboard| {
             if (keyboard.client() == surface.resource.client()) keyboard.sendKey(self.comp.server.nextSerial(), time, code, state);
         };
@@ -2524,7 +2490,6 @@ const Seat = struct {
         self.useKeymap(keymap);
         self.modifiers = values;
         if (self.comp.drm) |backend| if (keymap.map) |map| backend.updateLeds(map, values[2]);
-        if (self.comp.ime.grabFor(null)) |grab| grab.sendModifiers(self.comp.server.nextSerial(), values[0], values[1], values[2], values[3]);
         // Releasing Alt or Super confirms the switcher selection.
         if (self.comp.cycling) if (keymap.map) |map| {
             var xkb_state: xkb.State = .{ .keymap = map };
@@ -2812,75 +2777,6 @@ const ForeignHandle = struct {
         };
         resource.setHandler(ForeignHandle, self, handle, destroyed);
         self.describe(true);
-    }
-};
-
-// ------------------------------------------------------------------ Screen capture
-
-/// A zwlr_screencopy_frame_v1: one copy of the output, or a region of it, into a client buffer.
-const CaptureFrame = struct {
-    comp: *Compositor,
-    output: *Output,
-    rect: Rect,
-    used: bool = false,
-
-    fn handle(self: *CaptureFrame, resource: ws.zwlr_screencopy_frame_v1, request: ws.zwlr_screencopy_frame_v1.Request) void {
-        switch (request) {
-            .copy => |args| self.copy(resource, args.buffer, false),
-            .copy_with_damage => |args| self.copy(resource, args.buffer, true),
-            .destroy => {},
-        }
-    }
-
-    fn copy(self: *CaptureFrame, resource: ws.zwlr_screencopy_frame_v1, buffer_resource: ws.wl_buffer, damage: bool) void {
-        if (self.used) return resource.postError(ws.zwlr_screencopy_frame_v1.Error.already_used, "frame already used", .{});
-        self.used = true;
-        const buffer = buffer_resource.data(Buffer) orelse return resource.sendFailed();
-        const width: u32 = @intCast(self.rect.width);
-        const height: u32 = @intCast(self.rect.height);
-        if (buffer.width != width or buffer.height != height or buffer.stride < width * 4 or (buffer.format != ws.wl_shm.Format.xrgb8888 and buffer.format != ws.wl_shm.Format.argb8888))
-            return resource.postError(ws.zwlr_screencopy_frame_v1.Error.invalid_buffer, "buffer does not match the frame", .{});
-        // Show pending commits, as the next frame would.
-        const output = self.output;
-        if (!output.enabled) return resource.sendFailed();
-        output.capturePixels();
-        if (self.rect.x < 0 or self.rect.y < 0 or @as(usize, @intCast(self.rect.x)) + width > output.width or @as(usize, @intCast(self.rect.y)) + height > output.height or output.pixels.len < @as(usize, output.width) * output.height)
-            return resource.sendFailed();
-        if (!buffer.writeRect(output.pixels, output.width, @intCast(self.rect.x), @intCast(self.rect.y), true))
-            return resource.sendFailed();
-        resource.sendFlags(0);
-        if (damage) resource.sendDamage(0, 0, width, height);
-        const now = std.Io.Clock.awake.now(self.comp.io).toMicroseconds();
-        const seconds: u64 = @intCast(@divTrunc(now, std.time.us_per_s));
-        resource.sendReady(@truncate(seconds >> 32), @truncate(seconds), @intCast(@mod(now, std.time.us_per_s) * 1000));
-    }
-
-    fn destroyed(self: *CaptureFrame, _: ws.zwlr_screencopy_frame_v1) void {
-        self.comp.a.destroy(self);
-    }
-
-    fn start(comp: *Compositor, resource: ws.zwlr_screencopy_frame_v1, output_resource: ws.wl_output, logical: ?Rect) void {
-        const output = comp.findOutput(output_resource) orelse {
-            resource.setHandler(Compositor, comp, null, null);
-            return resource.sendFailed();
-        };
-        const full: Rect = .{ .width = @intCast(output.width), .height = @intCast(output.height) };
-        var rect = full;
-        if (logical) |l| {
-            // Regions are logical; the frame holds output pixels.
-            const r: Rect = .{ .x = @intFromFloat(@floor(@as(f64, @floatFromInt(l.x)) * output.scale)), .y = @intFromFloat(@floor(@as(f64, @floatFromInt(l.y)) * output.scale)), .width = @intFromFloat(@ceil(@as(f64, @floatFromInt(l.width)) * output.scale)), .height = @intFromFloat(@ceil(@as(f64, @floatFromInt(l.height)) * output.scale)) };
-            // Clip the requested region to the output.
-            const x0 = std.math.clamp(r.x, 0, full.width);
-            const y0 = std.math.clamp(r.y, 0, full.height);
-            const x1 = std.math.clamp(r.x +| r.width, 0, full.width);
-            const y1 = std.math.clamp(r.y +| r.height, 0, full.height);
-            rect = .{ .x = x0, .y = y0, .width = x1 - x0, .height = y1 - y0 };
-        }
-        const self = create(CaptureFrame, comp, .{ .comp = comp, .output = output, .rect = rect }) orelse return;
-        resource.setHandler(CaptureFrame, self, handle, destroyed);
-        if (rect.width <= 0 or rect.height <= 0) return resource.sendFailed();
-        resource.sendBuffer(ws.wl_shm.Format.xrgb8888, @intCast(rect.width), @intCast(rect.height), @intCast(rect.width * 4));
-        if (resource.version() >= 3) resource.sendBufferDone();
     }
 };
 
@@ -3600,301 +3496,6 @@ const IdleInhibitor = struct {
     }
 };
 
-// ------------------------------------------------------------------ Presentation
-
-/// A wp_presentation_feedback waiting for its surface's commit to be shown.
-const Presentation = struct {
-    comp: *Compositor,
-    resource: ws.wp_presentation_feedback,
-    surface: ?*Surface,
-    /// Set by the surface's next commit; earlier frames do not show it.
-    committed: bool = false,
-    /// Drawn into a frame still waiting to reach a display.
-    in_frame: ?*Output = null,
-
-    fn destroyed(self: *Presentation, _: ws.wp_presentation_feedback) void {
-        removeItem(*Presentation, &self.comp.presentations, self);
-        self.comp.a.destroy(self);
-    }
-};
-
-// ------------------------------------------------------------------ Input method
-
-/// A zwp_text_input_v3 with its double-buffered state.
-const TextInput = struct {
-    comp: *Compositor,
-    resource: ws.zwp_text_input_v3,
-    pending: State = .{},
-    current: State = .{},
-    commits: u32 = 0,
-    /// The surface this text input was sent enter for.
-    entered: ?*Surface = null,
-
-    const State = struct {
-        enabled: bool = false,
-        surrounding: [4000]u8 = undefined,
-        surrounding_len: usize = 0,
-        has_surrounding: bool = false,
-        cursor: i32 = 0,
-        anchor: i32 = 0,
-        cause: u32 = 0,
-        hint: u32 = 0,
-        purpose: u32 = 0,
-        rect: Rect = .{},
-    };
-
-    fn handle(self: *TextInput, _: ws.zwp_text_input_v3, request: ws.zwp_text_input_v3.Request) void {
-        switch (request) {
-            // Enabling starts from a fresh state, as the protocol requires.
-            .enable => self.pending = .{ .enabled = true },
-            .disable => self.pending.enabled = false,
-            .set_surrounding_text => |args| {
-                const length = @min(args.text.len, self.pending.surrounding.len);
-                @memcpy(self.pending.surrounding[0..length], args.text[0..length]);
-                self.pending.surrounding_len = length;
-                self.pending.has_surrounding = true;
-                self.pending.cursor = args.cursor;
-                self.pending.anchor = args.anchor;
-            },
-            .set_text_change_cause => |args| self.pending.cause = args.cause,
-            .set_content_type => |args| {
-                self.pending.hint = args.hint;
-                self.pending.purpose = args.purpose;
-            },
-            .set_cursor_rectangle => |args| self.pending.rect = .{ .x = args.x, .y = args.y, .width = args.width, .height = args.height },
-            .commit => {
-                self.current = self.pending;
-                self.commits +%= 1;
-                self.comp.ime.sync();
-            },
-            .set_available_actions, .show_input_panel, .hide_input_panel, .destroy => {},
-        }
-    }
-
-    /// Sends enter or leave so the text input follows keyboard focus.
-    fn follow(self: *TextInput, focus: ?*Surface) void {
-        const target = if (focus) |surface| (if (surface.resource.client() == self.resource.client()) surface else null) else null;
-        if (target == self.entered) return;
-        if (self.entered) |old| self.resource.sendLeave(old.resource);
-        self.entered = target;
-        if (target) |surface| self.resource.sendEnter(surface.resource);
-    }
-
-    fn destroyed(self: *TextInput, _: ws.zwp_text_input_v3) void {
-        const ime = &self.comp.ime;
-        removeItem(*TextInput, &ime.texts, self);
-        if (ime.active == self) ime.active = null;
-        ime.sync();
-        self.comp.a.destroy(self);
-    }
-};
-
-/// The zwp_input_method_v2 of the seat, if an input method is running.
-const InputMethod = struct {
-    comp: *Compositor,
-    resource: ws.zwp_input_method_v2,
-    commit_text: ?[]u8 = null,
-    preedit: ?[]u8 = null,
-    preedit_begin: i32 = 0,
-    preedit_end: i32 = 0,
-    delete_before: u32 = 0,
-    delete_after: u32 = 0,
-    /// Whether the compositor told it activate.
-    active: bool = false,
-    done_count: u32 = 0,
-    grab: ?ws.zwp_input_method_keyboard_grab_v2 = null,
-
-    fn handle(self: *InputMethod, _: ws.zwp_input_method_v2, request: ws.zwp_input_method_v2.Request) void {
-        const a = self.comp.a;
-        const ime = &self.comp.ime;
-        switch (request) {
-            .commit_string => |args| {
-                if (self.commit_text) |old| a.free(old);
-                self.commit_text = a.dupe(u8, args.text) catch null;
-            },
-            .set_preedit_string => |args| {
-                if (self.preedit) |old| a.free(old);
-                self.preedit = a.dupe(u8, args.text) catch null;
-                self.preedit_begin = args.cursor_begin;
-                self.preedit_end = args.cursor_end;
-            },
-            .delete_surrounding_text => |args| {
-                self.delete_before = args.before_length;
-                self.delete_after = args.after_length;
-            },
-            .commit => |args| {
-                defer self.reset();
-                // Only a commit answering the latest done applies to the focused text input.
-                if (args.serial != self.done_count or !self.active) return;
-                const text = ime.active orelse return;
-                if (!text.current.enabled or text.entered != self.comp.seat.keyboard_focus) return;
-                text.resource.sendPreeditString(self.preedit, self.preedit_begin, self.preedit_end);
-                text.resource.sendCommitString(self.commit_text);
-                text.resource.sendDeleteSurroundingText(self.delete_before, self.delete_after);
-                text.resource.sendDone(text.commits);
-            },
-            .get_input_popup_surface => |args| {
-                const surface = args.surface.data(Surface) orelse return;
-                if (surface.role != .none) return args.surface.postError(ws.zwp_input_method_v2.Error.role, "surface already has a role", .{});
-                const popup = create(ImePopup, self.comp, .{ .comp = self.comp, .resource = args.id, .surface = surface }) orelse return;
-                surface.role = .ime_popup;
-                surface.ime_popup = popup;
-                ime.popups.append(a, popup) catch {};
-                args.id.setHandler(ImePopup, popup, null, ImePopup.destroyed);
-                ime.placePopups();
-            },
-            .grab_keyboard => |args| {
-                if (self.grab) |old| old.setHandler(InputMethod, self, null, null);
-                const grab = args.keyboard;
-                grab.setHandler(InputMethod, self, null, grabGone);
-                self.grab = grab;
-                const keymap = self.comp.seat.active_keymap;
-                grab.sendKeymap(ws.wl_keyboard.KeymapFormat.xkb_v1, keymap.fd, keymap.size);
-                grab.sendRepeatInfo(25, 600);
-                const m = self.comp.seat.modifiers;
-                grab.sendModifiers(self.comp.server.nextSerial(), m[0], m[1], m[2], m[3]);
-            },
-            .destroy => {},
-        }
-    }
-
-    fn reset(self: *InputMethod) void {
-        const a = self.comp.a;
-        if (self.commit_text) |old| a.free(old);
-        if (self.preedit) |old| a.free(old);
-        self.commit_text = null;
-        self.preedit = null;
-        self.preedit_begin = 0;
-        self.preedit_end = 0;
-        self.delete_before = 0;
-        self.delete_after = 0;
-    }
-
-    fn grabGone(self: *InputMethod, _: ws.zwp_input_method_keyboard_grab_v2) void {
-        self.grab = null;
-    }
-
-    fn done(self: *InputMethod) void {
-        self.resource.sendDone();
-        self.done_count +%= 1;
-    }
-
-    fn destroyed(self: *InputMethod, _: ws.zwp_input_method_v2) void {
-        const ime = &self.comp.ime;
-        if (ime.method == self) {
-            ime.method = null;
-            // The text input loses the composition in progress.
-            if (ime.active) |text| {
-                text.resource.sendPreeditString("", 0, 0);
-                text.resource.sendDone(text.commits);
-            }
-        }
-        if (self.grab) |grab| grab.setHandler(InputMethod, self, null, null);
-        self.reset();
-        self.comp.a.destroy(self);
-    }
-};
-
-/// A zwp_input_popup_surface_v2, shown at the text cursor of the active text input.
-const ImePopup = struct {
-    comp: *Compositor,
-    resource: ws.zwp_input_popup_surface_v2,
-    surface: ?*Surface,
-    x: i32 = 0,
-    y: i32 = 0,
-    visible: bool = false,
-
-    fn destroyed(self: *ImePopup, _: ws.zwp_input_popup_surface_v2) void {
-        removeItem(*ImePopup, &self.comp.ime.popups, self);
-        if (self.surface) |surface| {
-            surface.ime_popup = null;
-            surface.role = .none;
-        }
-        self.comp.scheduleRepaint();
-        self.comp.a.destroy(self);
-    }
-};
-
-/// Relays between text inputs and the input method.
-const Ime = struct {
-    comp: *Compositor,
-    texts: std.ArrayList(*TextInput) = .empty,
-    popups: std.ArrayList(*ImePopup) = .empty,
-    method: ?*InputMethod = null,
-    active: ?*TextInput = null,
-
-    fn deinit(self: *Ime) void {
-        self.texts.deinit(self.comp.a);
-        self.popups.deinit(self.comp.a);
-    }
-
-    /// Keyboard focus moved: text inputs follow it, then the method is updated.
-    fn focusChanged(self: *Ime) void {
-        for (self.texts.items) |text| text.follow(self.comp.seat.keyboard_focus);
-        self.sync();
-    }
-
-    /// Activates the input method for the enabled text input on the focused surface.
-    fn sync(self: *Ime) void {
-        const focus = self.comp.seat.keyboard_focus;
-        var next: ?*TextInput = null;
-        for (self.texts.items) |text| if (text.current.enabled and text.entered != null and text.entered == focus) {
-            next = text;
-            break;
-        };
-        const previous = self.active;
-        self.active = next;
-        if (self.method) |method| {
-            if ((previous != next or next == null) and method.active) {
-                method.active = false;
-                method.resource.sendDeactivate();
-                method.done();
-            }
-            if (next) |text| {
-                if (!method.active) {
-                    method.active = true;
-                    method.resource.sendActivate();
-                }
-                const state = &text.current;
-                if (state.has_surrounding) method.resource.sendSurroundingText(state.surrounding[0..state.surrounding_len], @intCast(@max(0, state.cursor)), @intCast(@max(0, state.anchor)));
-                method.resource.sendTextChangeCause(state.cause);
-                method.resource.sendContentType(state.hint, state.purpose);
-                method.done();
-            }
-        }
-        self.placePopups();
-    }
-
-    /// The keyboard grab keys go to instead of the focused client, if any.
-    /// Keys from the input method's own virtual keyboard still reach the client.
-    fn grabFor(self: *Ime, source: ?*wire.Client) ?ws.zwp_input_method_keyboard_grab_v2 {
-        const method = self.method orelse return null;
-        if (self.active == null or !method.active) return null;
-        if (source) |client| if (client == method.resource.client()) return null;
-        return method.grab;
-    }
-
-    /// Positions popups below the text cursor, or above it when there is no room.
-    fn placePopups(self: *Ime) void {
-        for (self.popups.items) |popup| {
-            popup.visible = false;
-            const text = self.active orelse continue;
-            const surface = text.entered orelse continue;
-            const popup_surface = popup.surface orelse continue;
-            const origin = self.comp.surfaceOrigin(surface) orelse continue;
-            const box: Rect = .{ .x = origin[0], .y = origin[1], .width = surface.logicalWidth(), .height = surface.logicalHeight() };
-            const rect = text.current.rect;
-            const width = popup_surface.logicalWidth();
-            const height = popup_surface.logicalHeight();
-            popup.x = std.math.clamp(box.x + rect.x, box.x, @max(box.x, box.x + box.width - width));
-            popup.y = if (rect.y + rect.height + height <= box.height) box.y + rect.y + rect.height else @max(box.y, box.y + rect.y - height);
-            popup.visible = true;
-            popup.resource.sendTextInputRectangle(rect.x + box.x - popup.x, rect.y + box.y - popup.y, rect.width, rect.height);
-        }
-        self.comp.scheduleRepaint();
-    }
-};
-
 // ------------------------------------------------------------------ Clipboard
 
 /// Which protocol a clipboard object belongs to.
@@ -4188,7 +3789,6 @@ const Compositor = struct {
     /// The greeter serves the login screen without desktop shortcuts.
     greeter: bool = false,
     outputs: std.ArrayList(*Output) = .empty,
-    nested: ?*Nested = null,
     drm: ?*Drm = null,
     /// linux-dmabuf: the formats GPU buffers may use, shared as a sealed table.
     dmabuf_formats: []Gl.FormatModifier = &.{},
@@ -4214,7 +3814,6 @@ const Compositor = struct {
     /// Set once start-up finished; later outputs are hotplugged.
     started: bool = false,
     seat: Seat = undefined,
-    ime: Ime = undefined,
     surfaces: std.ArrayList(*Surface) = .empty,
     /// Mapped toplevels, bottom to top.
     toplevels: std.ArrayList(*Toplevel) = .empty,
@@ -4249,8 +3848,6 @@ const Compositor = struct {
     copy_frames: std.ArrayList(*CopyFrame) = .empty,
     activation_tokens: std.ArrayList([24]u8) = .empty,
     next_token: u64 = 0,
-    presentations: std.ArrayList(*Presentation) = .empty,
-    frame_sequence: u64 = 0,
     /// Changes whenever the output configuration does.
     output_serial: u32 = 1,
     background: u32 = 0xff303030,
@@ -4258,8 +3855,6 @@ const Compositor = struct {
     /// Creates `count` outputs side by side, as wlroots lays them out, shown by `backend`.
     fn init(self: *Compositor, backend: Backend, width: u32, height: u32, count: usize) !void {
         self.seat = .{ .comp = self };
-        self.ime = .{ .comp = self };
-        if (backend == .wayland) self.nested = try Nested.create(self);
         if (backend == .drm) self.drm = try Drm.create(self.environ, self);
         for (0..if (backend == .drm) 0 else count) |index| {
             const output = try Output.create(self, index, width, height);
@@ -4267,7 +3862,6 @@ const Compositor = struct {
             output.x = @intCast(index * width);
             output.usable = output.box();
             try self.outputs.append(self.a, output);
-            if (self.nested) |nested| try nested.addOutput(output);
         }
         try self.seat.init();
         self.blank_timer = try self.server.loop.timer(self, &blankTimeout);
@@ -4285,10 +3879,8 @@ const Compositor = struct {
         try self.expose(ws.zwp_virtual_keyboard_manager_v1, 1, virtualKeyboardManagerRequest);
         try self.expose(ws.zwlr_virtual_pointer_manager_v1, 2, virtualPointerManagerRequest);
         _ = try server.createGlobal(&ws.zwlr_foreign_toplevel_manager_v1.interface, 3, self, &bindForeignManager);
-        try self.expose(ws.zwlr_screencopy_manager_v1, 3, screencopyRequest);
         _ = try server.createGlobal(&ws.zwlr_output_manager_v1.interface, 4, self, &bindOutputManagement);
         try self.expose(ws.zxdg_decoration_manager_v1, 1, decorationManagerRequest);
-        _ = try server.createGlobal(&ws.org_kde_kwin_server_decoration_manager.interface, 1, self, &bindKdeDecoration);
         _ = try server.createGlobal(&ws.ext_foreign_toplevel_list_v1.interface, 1, self, &bindToplevelList);
         try self.expose(ws.ext_foreign_toplevel_image_capture_source_manager_v1, 1, captureSourceRequest);
         try self.expose(ws.ext_image_copy_capture_manager_v1, 1, imageCopyRequest);
@@ -4302,9 +3894,6 @@ const Compositor = struct {
         try self.expose(ws.wp_single_pixel_buffer_manager_v1, 1, singlePixelRequest);
         try self.expose(ws.wp_cursor_shape_manager_v1, 1, cursorShapeRequest);
         try self.expose(ws.xdg_activation_v1, 1, activationRequest);
-        _ = try server.createGlobal(&ws.wp_presentation.interface, 1, self, &bindPresentation);
-        try self.expose(ws.zwp_text_input_manager_v3, 1, textInputRequest);
-        try self.expose(ws.zwp_input_method_manager_v2, 1, inputMethodRequest);
         for (self.outputs.items) |output| output.render();
         self.cursorChanged();
         self.started = true;
@@ -4323,7 +3912,6 @@ const Compositor = struct {
     fn deinit(self: *Compositor) void {
         // Disconnect clients while compositor lists and the GPU renderer are still live.
         self.server.disconnectAll();
-        if (self.nested) |nested| nested.destroy();
         if (self.drm) |backend| backend.destroy();
         // Clients' surfaces are already gone; clear pointers before freeing the rest.
         self.drm = null;
@@ -4333,7 +3921,6 @@ const Compositor = struct {
         for (self.cursor_cache.items) |entry| if (entry.image) |image| image.deinit(self.a);
         self.cursor_cache.deinit(self.a);
         self.seat.deinit();
-        self.ime.deinit();
         self.surfaces.deinit(self.a);
         self.toplevels.deinit(self.a);
         self.recent.deinit(self.a);
@@ -4349,7 +3936,6 @@ const Compositor = struct {
         self.output_sessions.deinit(self.a);
         self.copy_frames.deinit(self.a);
         self.activation_tokens.deinit(self.a);
-        self.presentations.deinit(self.a);
         for (self.outputs.items) |output| output.destroy();
         self.outputs.deinit(self.a);
     }
@@ -4913,7 +4499,6 @@ const Compositor = struct {
             const geometry = xdg.windowGeometry();
             add(out, &count, xdg.surface, origin[0] + popup.rect.x - geometry.x, origin[1] + popup.rect.y - geometry.y);
         }
-        for (self.ime.popups.items) |popup| if (popup.visible) add(out, &count, popup.surface, popup.x, popup.y);
         for (self.layers.items) |layer| {
             if (layer.mapped and layer.current.layer == 3) add(out, &count, layer.surface, layer.rect.x, layer.rect.y);
         }
@@ -5660,98 +5245,6 @@ const Compositor = struct {
         }
     }
 
-    fn textInputRequest(self: *Compositor, _: ws.zwp_text_input_manager_v3, request: ws.zwp_text_input_manager_v3.Request) void {
-        switch (request) {
-            .destroy => {},
-            .get_text_input => |args| {
-                const text = create(TextInput, self, .{ .comp = self, .resource = args.id }) orelse return;
-                args.id.setHandler(TextInput, text, TextInput.handle, TextInput.destroyed);
-                self.ime.texts.append(self.a, text) catch {};
-                text.follow(self.seat.keyboard_focus);
-            },
-        }
-    }
-
-    fn inputMethodRequest(self: *Compositor, _: ws.zwp_input_method_manager_v2, request: ws.zwp_input_method_manager_v2.Request) void {
-        switch (request) {
-            .destroy => {},
-            .get_input_method => |args| {
-                const method = create(InputMethod, self, .{ .comp = self, .resource = args.input_method }) orelse return;
-                args.input_method.setHandler(InputMethod, method, InputMethod.handle, InputMethod.destroyed);
-                // One input method per seat; later ones are told it is taken.
-                if (self.ime.method != null) return args.input_method.sendUnavailable();
-                self.ime.method = method;
-                self.ime.sync();
-            },
-        }
-    }
-
-    fn bindPresentation(data: ?*anyopaque, resource: wire.Resource) void {
-        const self: *Compositor = @ptrCast(@alignCast(data));
-        const presentation: ws.wp_presentation = .{ .resource = resource };
-        presentation.setHandler(Compositor, self, presentationRequest, null);
-        presentation.sendClockId(1); // CLOCK_MONOTONIC
-    }
-
-    fn presentationRequest(self: *Compositor, _: ws.wp_presentation, request: ws.wp_presentation.Request) void {
-        switch (request) {
-            .destroy => {},
-            .feedback => |args| {
-                const entry = create(Presentation, self, .{ .comp = self, .resource = args.callback, .surface = args.surface.data(Surface) }) orelse return;
-                args.callback.setHandler(Presentation, entry, null, Presentation.destroyed);
-                self.presentations.append(self.a, entry) catch {};
-            },
-        }
-    }
-
-    /// Reports frames as presented once an output has drawn them.
-    /// Marks feedback for this frame, to be presented when it reaches the screen.
-    fn drawnFor(self: *Compositor, output: *Output) void {
-        for (self.presentations.items) |entry| {
-            const surface = entry.surface orelse continue;
-            if (entry.committed and entry.in_frame == null and surface.entered == output) entry.in_frame = output;
-        }
-    }
-
-    /// A display shows the frame drawn for `output`: feedback gets the vblank's
-    /// time and sequence, from the hardware.
-    fn flipPresented(self: *Compositor, output: *Output, display: *Drm.kms.Display) void {
-        self.frame_sequence +%= 1;
-        const seconds: u64 = display.flip_time[0];
-        const nanoseconds: u32 = display.flip_time[1] * 1000;
-        const refresh_mhz = display.mode.refreshMilli();
-        const refresh: u32 = if (refresh_mhz > 0) @intCast(@min(1_000_000_000_000 / @as(u64, refresh_mhz), std.math.maxInt(u32))) else 0;
-        const Kind = ws.wp_presentation_feedback.Kind;
-        const flags = Kind.vsync | Kind.hw_clock | Kind.hw_completion;
-        var index = self.presentations.items.len;
-        while (index > 0) {
-            index -= 1;
-            const entry = self.presentations.items[index];
-            if (entry.in_frame != output) continue;
-            _ = self.presentations.swapRemove(index);
-            for (output.resources.items) |resource| if (resource.client() == entry.resource.client()) entry.resource.sendSyncOutput(resource);
-            entry.resource.sendPresented(@truncate(seconds >> 32), @truncate(seconds), nanoseconds, refresh, 0, display.flip_sequence, flags);
-        }
-    }
-
-    fn presented(self: *Compositor, output: *Output) void {
-        self.frame_sequence +%= 1;
-        const now = std.Io.Clock.awake.now(self.io).toMicroseconds();
-        const seconds: u64 = @intCast(@divTrunc(now, std.time.us_per_s));
-        const nanoseconds: u32 = @intCast(@mod(now, std.time.us_per_s) * 1000);
-        var index = self.presentations.items.len;
-        while (index > 0) {
-            index -= 1;
-            const entry = self.presentations.items[index];
-            const surface = entry.surface orelse continue;
-            if (!entry.committed) continue;
-            if (surface.entered != output) continue;
-            _ = self.presentations.swapRemove(index);
-            for (output.resources.items) |resource| if (resource.client() == entry.resource.client()) entry.resource.sendSyncOutput(resource);
-            entry.resource.sendPresented(@truncate(seconds >> 32), @truncate(seconds), nanoseconds, 16_666_666, @truncate(self.frame_sequence >> 32), @truncate(self.frame_sequence), 0);
-        }
-    }
-
     fn viewporterRequest(_: *Compositor, resource: ws.wp_viewporter, request: ws.wp_viewporter.Request) void {
         switch (request) {
             .destroy => {},
@@ -5908,32 +5401,6 @@ const Compositor = struct {
         }
     }
 
-    /// KDE's decoration protocol, for clients that only speak it: windows
-    /// draw their own decorations, as with xdg-decoration.
-    fn bindKdeDecoration(data: ?*anyopaque, resource: wire.Resource) void {
-        const self: *Compositor = @ptrCast(@alignCast(data));
-        const manager: ws.org_kde_kwin_server_decoration_manager = .{ .resource = resource };
-        manager.setHandler(Compositor, self, kdeDecorationRequest, null);
-        manager.sendDefaultMode(1); // Client
-    }
-
-    fn kdeDecorationRequest(self: *Compositor, _: ws.org_kde_kwin_server_decoration_manager, request: ws.org_kde_kwin_server_decoration_manager.Request) void {
-        switch (request) {
-            .create => |args| {
-                args.id.setHandler(Compositor, self, kdeDecoration, null);
-                args.id.sendMode(1);
-            },
-        }
-    }
-
-    fn kdeDecoration(_: *Compositor, resource: ws.org_kde_kwin_server_decoration, request: ws.org_kde_kwin_server_decoration.Request) void {
-        switch (request) {
-            .release => {},
-            // Every request is answered with client-side decoration.
-            .request_mode => resource.sendMode(1),
-        }
-    }
-
     fn decorationGone(toplevel: *Toplevel, _: ws.zxdg_toplevel_decoration_v1) void {
         toplevel.decoration = null;
     }
@@ -5964,14 +5431,6 @@ const Compositor = struct {
                     session.stop();
                 }
             }
-            var feedback = self.presentations.items.len;
-            while (feedback > 0) {
-                feedback -= 1;
-                const entry = self.presentations.items[feedback];
-                if (entry.in_frame != output) continue;
-                _ = self.presentations.swapRemove(feedback);
-                entry.resource.sendDiscarded();
-            }
             for (self.layers.items) |layer| if (layer.output == output) layer.close();
             for (self.surfaces.items) |surface| if (surface.entered == output) {
                 surface.entered = null;
@@ -5998,14 +5457,6 @@ const Compositor = struct {
     fn outputChanged(self: *Compositor) void {
         self.output_serial +%= 1;
         for (self.head_managers.items) |manager| manager.describe();
-    }
-
-    fn screencopyRequest(self: *Compositor, _: ws.zwlr_screencopy_manager_v1, request: ws.zwlr_screencopy_manager_v1.Request) void {
-        switch (request) {
-            .capture_output => |args| CaptureFrame.start(self, args.frame, args.output, null),
-            .capture_output_region => |args| CaptureFrame.start(self, args.frame, args.output, .{ .x = args.x, .y = args.y, .width = args.width, .height = args.height }),
-            .destroy => {},
-        }
     }
 
     fn bindForeignManager(data: ?*anyopaque, resource: wire.Resource) void {
@@ -6461,7 +5912,6 @@ const Drm = struct {
                 output.pending_lock_serial = null;
                 output.confirmLock(serial);
             }
-            if (output.display) |display| if (output.target != null) output.comp.flipPresented(output, display);
         }
         if (output.unpresented) {
             output.unpresented = false;
@@ -6525,10 +5975,6 @@ const Drm = struct {
                 // A mode set shows the frame at once, without a flip event.
                 target.pending = bo;
                 target.flipped();
-                const now = std.Io.Clock.awake.now(self.comp.io).toMicroseconds();
-                display.flip_time = .{ @intCast(@divTrunc(now, std.time.us_per_s)), @intCast(@mod(now, std.time.us_per_s)) };
-                self.comp.drawnFor(output);
-                self.comp.flipPresented(output, display);
                 output.pending_lock_serial = null;
                 if (frame_lock_serial) |serial| output.confirmLock(serial);
             },
@@ -6935,300 +6381,19 @@ const default_cursor = blk: {
     };
 };
 
-// ------------------------------------------------------------------ Nested backend
-
-/// Runs the compositor as windows of another Wayland session, as wlroots'
-/// wayland backend: one window per output, with that session's keyboard and pointer.
-const Nested = struct {
-    const client_wire = @import("wayland-wire");
-    const wl = @import("wayland-client");
-
-    comp: *Compositor,
-    connection: *client_wire.Connection,
-    compositor: ?wl.wl_compositor = null,
-    shm: ?wl.wl_shm = null,
-    wm_base: ?wl.xdg_wm_base = null,
-    seat: ?wl.wl_seat = null,
-    pointer: ?wl.wl_pointer = null,
-    keyboard: ?wl.wl_keyboard = null,
-    keymap: ?Keymap = null,
-    windows: std.ArrayList(*Window) = .empty,
-    /// The window the parent pointer is over.
-    hovered: ?*Window = null,
-    /// The parent's scroll details within a pointer frame.
-    scroll_source: ?u32 = null,
-    value120: [2]?i32 = .{ null, null },
-    inverted: [2]bool = .{ false, false },
-    source: ?*wire.Loop.Source = null,
-
-    const Window = struct {
-        nested: *Nested,
-        output: *Output,
-        surface: wl.wl_surface,
-        xdg_surface: wl.xdg_surface,
-        toplevel: wl.xdg_toplevel,
-        buffers: [2]Frame = .{ .{}, .{} },
-        configured: bool = false,
-
-        const Frame = struct {
-            buffer: ?wl.wl_buffer = null,
-            memory: ?[*]u8 = null,
-            length: usize = 0,
-            width: u32 = 0,
-            height: u32 = 0,
-            busy: bool = false,
-
-            fn release(self: *Frame, _: wl.wl_buffer, _: wl.wl_buffer.Event) void {
-                self.busy = false;
-            }
-
-            fn free(self: *Frame) void {
-                if (self.buffer) |buffer| buffer.destroy();
-                if (self.memory) |memory| _ = linux.munmap(@ptrCast(memory), self.length);
-                self.* = .{};
-            }
-        };
-
-        fn xdgEvent(self: *Window, surface: wl.xdg_surface, event: wl.xdg_surface.Event) void {
-            surface.ack_configure(event.configure.serial);
-            self.configured = true;
-            self.output.scheduleRepaint();
-        }
-
-        fn toplevelEvent(self: *Window, _: wl.xdg_toplevel, event: wl.xdg_toplevel.Event) void {
-            switch (event) {
-                // The window's size is the output's mode.
-                .configure => |args| if (args.width > 0 and args.height > 0) {
-                    self.output.configure(self.output.scale, .{ @intCast(args.width), @intCast(args.height) }, null);
-                    self.nested.comp.outputChanged();
-                },
-                .close => self.nested.comp.server.quit = true,
-                else => {},
-            }
-        }
-
-        /// Shows a rendered frame in the window.
-        fn present(self: *Window) void {
-            if (!self.configured) return;
-            const output = self.output;
-            const frame = for (&self.buffers) |*candidate| {
-                if (!candidate.busy) break candidate;
-            } else return output.scheduleRepaint();
-            if (frame.buffer == null or frame.width != output.width or frame.height != output.height) {
-                frame.free();
-                self.allocate(frame, output.width, output.height) catch return;
-            }
-            const pixels: [*]u32 = @ptrCast(@alignCast(frame.memory.?));
-            @memcpy(pixels[0..output.pixels.len], output.pixels);
-            frame.busy = true;
-            self.surface.attach(frame.buffer.?, 0, 0);
-            self.surface.damage(0, 0, @intCast(output.width), @intCast(output.height));
-            self.surface.commit();
-        }
-
-        fn allocate(self: *Window, frame: *Frame, width: u32, height: u32) !void {
-            const shm = self.nested.shm orelse return error.NoShm;
-            const length = @as(usize, width) * height * 4;
-            const fd_rc = linux.memfd_create("desktop-nested", linux.MFD.CLOEXEC);
-            if (linux.errno(fd_rc) != .SUCCESS) return error.NoMemory;
-            const fd: linux.fd_t = @intCast(fd_rc);
-            defer _ = linux.close(fd);
-            if (linux.ftruncate(fd, @intCast(length)) != 0) return error.NoMemory;
-            const memory_rc = linux.mmap(null, length, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, 0);
-            if (linux.errno(memory_rc) != .SUCCESS) return error.NoMemory;
-            const memory: [*]u8 = @ptrFromInt(memory_rc);
-            const pool = shm.create_pool(fd, @intCast(length));
-            const buffer = pool.create_buffer(0, @intCast(width), @intCast(height), @intCast(width * 4), wl.wl_shm.Format.xrgb8888);
-            pool.destroy();
-            frame.* = .{ .buffer = buffer, .memory = @ptrCast(memory), .length = length, .width = width, .height = height };
-            buffer.listen(Frame, frame, Frame.release);
-        }
-
-        fn destroy(self: *Window) void {
-            for (&self.buffers) |*frame| frame.free();
-            self.toplevel.destroy();
-            self.xdg_surface.destroy();
-            self.surface.destroy();
-        }
-    };
-
-    /// Connects to the session in WAYLAND_DISPLAY, before this compositor replaces it for clients.
-    fn create(comp: *Compositor) !*Nested {
-        const connection = client_wire.Connection.connect(comp.a, comp.io, comp.environ) catch return error.NoParentDisplay;
-        errdefer connection.deinit();
-        const self = try comp.a.create(Nested);
-        errdefer comp.a.destroy(self);
-        self.* = .{ .comp = comp, .connection = connection };
-        const registry = (wl.wl_display{ .proxy = connection.display() }).get_registry();
-        registry.listen(Nested, self, global);
-        try connection.roundtrip();
-        if (self.compositor == null or self.shm == null or self.wm_base == null) return error.MissingParentGlobals;
-        try connection.roundtrip();
-        self.source = try comp.server.loop.add(connection.getFd(), self, &readable);
-        return self;
-    }
-
-    fn global(self: *Nested, registry: wl.wl_registry, event: wl.wl_registry.Event) void {
-        switch (event) {
-            .global => |g| {
-                if (std.mem.eql(u8, g.interface, "wl_compositor")) self.compositor = registry.bind(g.name, wl.wl_compositor, 4);
-                if (std.mem.eql(u8, g.interface, "wl_shm")) self.shm = registry.bind(g.name, wl.wl_shm, 1);
-                if (std.mem.eql(u8, g.interface, "xdg_wm_base")) {
-                    const base = registry.bind(g.name, wl.xdg_wm_base, 1);
-                    base.listen(Nested, self, ping);
-                    self.wm_base = base;
-                }
-                if (std.mem.eql(u8, g.interface, "wl_seat") and self.seat == null) {
-                    const seat = registry.bind(g.name, wl.wl_seat, @min(g.version, 9));
-                    seat.listen(Nested, self, seatEvent);
-                    self.seat = seat;
-                }
-            },
-            .global_remove => {},
-        }
-    }
-
-    fn ping(_: *Nested, base: wl.xdg_wm_base, event: wl.xdg_wm_base.Event) void {
-        base.pong(event.ping.serial);
-    }
-
-    fn seatEvent(self: *Nested, seat: wl.wl_seat, event: wl.wl_seat.Event) void {
-        switch (event) {
-            .capabilities => |args| {
-                if (args.capabilities & wl.wl_seat.Capability.pointer != 0 and self.pointer == null) {
-                    const pointer = seat.get_pointer();
-                    pointer.listen(Nested, self, pointerEvent);
-                    self.pointer = pointer;
-                }
-                if (args.capabilities & wl.wl_seat.Capability.keyboard != 0 and self.keyboard == null) {
-                    const keyboard = seat.get_keyboard();
-                    keyboard.listen(Nested, self, keyboardEvent);
-                    self.keyboard = keyboard;
-                }
-            },
-            .name => {},
-        }
-    }
-
-    /// Opens a window for an output.
-    fn addOutput(self: *Nested, output: *Output) !void {
-        const window = try self.comp.a.create(Window);
-        errdefer self.comp.a.destroy(window);
-        const surface = self.compositor.?.create_surface();
-        const xdg_surface = self.wm_base.?.get_xdg_surface(surface);
-        const toplevel = xdg_surface.get_toplevel();
-        window.* = .{ .nested = self, .output = output, .surface = surface, .xdg_surface = xdg_surface, .toplevel = toplevel };
-        xdg_surface.listen(Window, window, Window.xdgEvent);
-        toplevel.listen(Window, window, Window.toplevelEvent);
-        var title: [64]u8 = undefined;
-        toplevel.set_title(std.fmt.bufPrintSentinel(&title, "Desktop compositor — {s}", .{output.name()}, 0) catch "Desktop compositor");
-        toplevel.set_app_id("org.dotfiles.Compositor");
-        surface.commit();
-        try self.windows.append(self.comp.a, window);
-        output.nested = window;
-    }
-
-    fn windowFor(self: *Nested, surface: wl.wl_surface) ?*Window {
-        for (self.windows.items) |window| if (window.surface.proxy.id == surface.proxy.id) return window;
-        return null;
-    }
-
-    fn pointerEvent(self: *Nested, _: wl.wl_pointer, event: wl.wl_pointer.Event) void {
-        const seat = &self.comp.seat;
-        switch (event) {
-            .enter => |args| {
-                self.hovered = self.windowFor(args.surface);
-                if (self.hovered) |window| seat.moveTo(@as(f64, @floatFromInt(window.output.x)) + args.surface_x, @as(f64, @floatFromInt(window.output.y)) + args.surface_y, nowMs(self.comp.io));
-            },
-            .leave => self.hovered = null,
-            .motion => |args| if (self.hovered) |window| {
-                seat.moveTo(@as(f64, @floatFromInt(window.output.x)) + args.surface_x, @as(f64, @floatFromInt(window.output.y)) + args.surface_y, args.time);
-            },
-            .button => |args| seat.button(args.time, args.button, args.state == 1),
-            // The parent session's scrolling passes through with its source and steps.
-            .axis => |args| seat.scroll(.{ .time = args.time, .axis = args.axis, .value = args.value, .value120 = self.value120[@min(args.axis, 1)], .source = self.scroll_source, .inverted = self.inverted[@min(args.axis, 1)] }),
-            .axis_source => |args| self.scroll_source = args.axis_source,
-            .axis_value120 => |args| self.value120[@min(args.axis, 1)] = args.value120,
-            .axis_discrete => |args| self.value120[@min(args.axis, 1)] = args.discrete * 120,
-            .axis_relative_direction => |args| self.inverted[@min(args.axis, 1)] = args.direction == 1,
-            .axis_stop => |args| seat.scroll(.{ .time = args.time, .axis = args.axis, .source = self.scroll_source, .stop = true }),
-            .frame => {
-                self.scroll_source = null;
-                self.value120 = .{ null, null };
-                self.inverted = .{ false, false };
-                seat.frame();
-            },
-            else => {},
-        }
-    }
-
-    fn keyboardEvent(self: *Nested, _: wl.wl_keyboard, event: wl.wl_keyboard.Event) void {
-        const seat = &self.comp.seat;
-        switch (event) {
-            // The parent session's keymap becomes this keyboard's.
-            .keymap => |args| {
-                if (self.keymap) |old| {
-                    if (seat.active_keymap.fd == old.fd) seat.useKeymap(seat.default_keymap);
-                    old.deinit();
-                }
-                self.keymap = clientKeymap(self.comp.a, self.comp.io, args.fd, args.size);
-            },
-            .key => |args| if (self.keymap) |keymap| seat.key(keymap, args.time, args.key, args.state, null),
-            .modifiers => |args| if (self.keymap) |keymap| seat.setModifiers(keymap, .{ args.mods_depressed, args.mods_latched, args.mods_locked, args.group }),
-            // Keys held when focus leaves the window are released.
-            .leave => if (self.keymap) |keymap| {
-                seat.held = @splat(0);
-                seat.setModifiers(keymap, .{ 0, 0, seat.modifiers[2], seat.modifiers[3] });
-            },
-            .enter, .repeat_info => {},
-        }
-    }
-
-    fn readable(data: ?*anyopaque, _: u32) void {
-        const self: *Nested = @ptrCast(@alignCast(data));
-        self.connection.readAndDispatch() catch {
-            // The parent session went away.
-            self.comp.server.quit = true;
-        };
-    }
-
-    /// Sends requests queued while handling clients.
-    fn flush(self: *Nested) void {
-        self.connection.flush() catch {
-            self.comp.server.quit = true;
-        };
-    }
-
-    fn destroy(self: *Nested) void {
-        for (self.windows.items) |window| {
-            window.destroy();
-            self.comp.a.destroy(window);
-        }
-        self.windows.deinit(self.comp.a);
-        if (self.keymap) |keymap| keymap.deinit();
-        if (self.source) |source| self.comp.server.loop.remove(source);
-        self.connection.flush() catch {};
-        self.connection.deinit();
-        self.comp.a.destroy(self);
-    }
-};
-
 // ------------------------------------------------------------------ Thread
 
 pub const Mode = enum { session, headless, greeter };
 
-/// Where outputs are shown: memory only, windows of another session, or displays.
-pub const Backend = enum { headless, wayland, drm };
+/// Where outputs are shown: memory only, or real displays.
+pub const Backend = enum { headless, drm };
 
-/// Chooses the backend as wlroots does: WLR_BACKENDS, else nested when a
-/// session is running, else the displays.
+/// Chooses the backend: WLR_BACKENDS=headless for headless, else DRM displays.
 fn selectBackend(environ: *Environment) Backend {
     if (environ.get("WLR_BACKENDS")) |text| {
         if (std.mem.indexOf(u8, text, "headless") != null) return .headless;
-        if (std.mem.indexOf(u8, text, "wayland") != null) return .wayland;
-        return .drm;
     }
-    return if (environ.get("WAYLAND_DISPLAY") != null or environ.get("WAYLAND_SOCKET") != null) .wayland else .drm;
+    return .drm;
 }
 
 pub const Handle = struct {
@@ -7315,7 +6480,6 @@ pub const Handle = struct {
         defer server.destroy();
         var comp: Compositor = .{ .a = a, .io = self.io, .environ = self.environ, .loop = self.loop, .resources = self.resources, .server = server, .show_ui = self.mode == .session, .greeter = self.mode == .greeter };
         comp.seat = .{ .comp = &comp };
-        comp.ime = .{ .comp = &comp };
         defer comp.deinit();
         const backend = self.backend orelse selectBackend(self.environ);
         comp.init(backend, self.width, self.height, if (backend == .headless) headlessOutputs(self.environ) else 1) catch |err| {
@@ -7341,9 +6505,8 @@ pub const Handle = struct {
             const output = comp.outputs.items[0];
             const before = output.frames;
             server.dispatch(-1);
-            // Headless tests read frames back; displays and nested windows do not need a copy of each.
-            if (output.frames != before and comp.drm == null and comp.nested == null) self.publish(output);
-            if (comp.nested) |nested| nested.flush();
+            // Headless tests read frames back; displays do not need a copy of each.
+            if (output.frames != before and comp.drm == null) self.publish(output);
             if (comp.drm) |display_backend| display_backend.idle();
         }
         // A shortcut or failure that ends the compositor also ends the UI and the session.
@@ -7423,15 +6586,12 @@ const TestClient = struct {
     data: ?wl.wl_data_device_manager = null,
     pointers: ?wl.zwlr_virtual_pointer_manager_v1 = null,
     keyboards: ?wl.zwp_virtual_keyboard_manager_v1 = null,
-    texts: ?wl.zwp_text_input_manager_v3 = null,
-    methods: ?wl.zwp_input_method_manager_v2 = null,
     list: ?wl.ext_foreign_toplevel_list_v1 = null,
     sources: ?wl.ext_foreign_toplevel_image_capture_source_manager_v1 = null,
     copy: ?wl.ext_image_copy_capture_manager_v1 = null,
     output_manager: ?wl.zwlr_output_manager_v1 = null,
     viewporter: ?wl.wp_viewporter = null,
     fractional: ?wl.wp_fractional_scale_manager_v1 = null,
-    presentation: ?wl.wp_presentation = null,
 
     fn connect(self: *TestClient, a: std.mem.Allocator, environ: *Environment) !void {
         self.* = .{ .conn = try client_wire.Connection.connect(a, std.testing.io, environ) };
@@ -7458,15 +6618,12 @@ const TestClient = struct {
                     .{ "wl_data_device_manager", "data", wl.wl_data_device_manager, 3 },
                     .{ "zwlr_virtual_pointer_manager_v1", "pointers", wl.zwlr_virtual_pointer_manager_v1, 2 },
                     .{ "zwp_virtual_keyboard_manager_v1", "keyboards", wl.zwp_virtual_keyboard_manager_v1, 1 },
-                    .{ "zwp_text_input_manager_v3", "texts", wl.zwp_text_input_manager_v3, 1 },
-                    .{ "zwp_input_method_manager_v2", "methods", wl.zwp_input_method_manager_v2, 1 },
                     .{ "ext_foreign_toplevel_list_v1", "list", wl.ext_foreign_toplevel_list_v1, 1 },
                     .{ "ext_foreign_toplevel_image_capture_source_manager_v1", "sources", wl.ext_foreign_toplevel_image_capture_source_manager_v1, 1 },
                     .{ "ext_image_copy_capture_manager_v1", "copy", wl.ext_image_copy_capture_manager_v1, 1 },
                     .{ "zwlr_output_manager_v1", "output_manager", wl.zwlr_output_manager_v1, 4 },
                     .{ "wp_viewporter", "viewporter", wl.wp_viewporter, 1 },
                     .{ "wp_fractional_scale_manager_v1", "fractional", wl.wp_fractional_scale_manager_v1, 1 },
-                    .{ "wp_presentation", "presentation", wl.wp_presentation, 1 },
                 };
                 inline for (binds) |entry| {
                     if (std.mem.eql(u8, g.interface, entry[0])) @field(self, entry[1]) = registry.bind(g.name, entry[2], entry[3]);
@@ -7693,127 +6850,6 @@ test "bound keysyms match the names xkbcommon gives them" {
     inline for (@typeInfo(keysyms).@"struct".decl_names) |name| {
         try std.testing.expectEqual(@as(?u32, @field(keysyms, name)), xkb.keysymFromName(name));
     }
-}
-
-test "native compositor relays text input to an input method and its keyboard grab" {
-    const wl = @import("wayland-client");
-    const a = std.testing.allocator;
-    var env: TestEnv = .{};
-    try env.start(a, "ime");
-    defer env.stop();
-
-    // The application: a focused window with an enabled text input.
-    var app: TestClient = undefined;
-    try app.connect(a, &env.environment);
-    defer app.deinit();
-    // The input method, on its own connection.
-    var ime: TestClient = undefined;
-    try ime.connect(a, &env.environment);
-    defer ime.deinit();
-    try std.testing.expect(app.texts != null and ime.methods != null);
-
-    const App = struct {
-        entered: bool = false,
-        committed: [64]u8 = @splat(0),
-        committed_len: usize = 0,
-        done: u32 = 0,
-        keys: u32 = 0,
-        fn text(self: *@This(), _: wl.zwp_text_input_v3, event: wl.zwp_text_input_v3.Event) void {
-            switch (event) {
-                .enter => self.entered = true,
-                .commit_string => |args| if (args.text) |value| {
-                    @memcpy(self.committed[0..value.len], value);
-                    self.committed_len = value.len;
-                },
-                .done => self.done += 1,
-                else => {},
-            }
-        }
-        fn keyboard(self: *@This(), _: wl.wl_keyboard, event: wl.wl_keyboard.Event) void {
-            switch (event) {
-                .keymap => |args| _ = linux.close(args.fd),
-                .key => self.keys += 1,
-                else => {},
-            }
-        }
-    };
-    const Method = struct {
-        active: bool = false,
-        purpose: u32 = 0,
-        dones: u32 = 0,
-        grabbed_keys: u32 = 0,
-        fn method(self: *@This(), _: wl.zwp_input_method_v2, event: wl.zwp_input_method_v2.Event) void {
-            switch (event) {
-                .activate => self.active = true,
-                .deactivate => self.active = false,
-                .content_type => |args| self.purpose = args.purpose,
-                .done => self.dones += 1,
-                else => {},
-            }
-        }
-        fn grab(self: *@This(), _: wl.zwp_input_method_keyboard_grab_v2, event: wl.zwp_input_method_keyboard_grab_v2.Event) void {
-            switch (event) {
-                .keymap => |args| _ = linux.close(args.fd),
-                .key => self.grabbed_keys += 1,
-                else => {},
-            }
-        }
-    };
-    var app_state: App = .{};
-    var method_state: Method = .{};
-
-    const keyboard = app.seat.?.get_keyboard();
-    keyboard.listen(App, &app_state, App.keyboard);
-    const text = app.texts.?.get_text_input(app.seat.?);
-    text.listen(App, &app_state, App.text);
-    const method = ime.methods.?.get_input_method(ime.seat.?);
-    method.listen(Method, &method_state, Method.method);
-    try ime.conn.roundtrip();
-
-    // Map a window so it gets keyboard focus, then enable text input on it.
-    var window: TestWindow = undefined;
-    try window.open(&app, .{});
-    try window.map(&app, null);
-    try app.waitFor(&app_state.entered);
-    text.enable();
-    text.set_content_type(0, 8); // ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_EMAIL
-    text.commit();
-    try app.conn.roundtrip();
-    try ime.waitFor(&method_state.active);
-    try std.testing.expectEqual(@as(u32, 8), method_state.purpose);
-
-    // A commit answering the latest done reaches the application.
-    method.commit_string("日本");
-    method.commit(method_state.dones);
-    try ime.conn.roundtrip();
-    try app.waitFor(&app_state.committed_len);
-    try std.testing.expectEqualStrings("日本", app_state.committed[0..app_state.committed_len]);
-
-    // With a keyboard grab, keys from another client's virtual keyboard go to the input method.
-    const grab = method.grab_keyboard();
-    grab.listen(Method, &method_state, Method.grab);
-    try ime.conn.roundtrip();
-    const virtual = app.keyboards.?.create_virtual_keyboard(app.seat.?);
-    const keymap = keymapFile(std.testing.allocator, std.testing.io, keymap_text).?;
-    defer keymap.deinit();
-    virtual.keymap(1, keymap.fd, keymap.size);
-    virtual.key(0, 30, 1);
-    virtual.key(0, 30, 0);
-    // The app's roundtrip ordered both keys before it, so one more on the method reads them.
-    try app.conn.roundtrip();
-    try ime.conn.roundtrip();
-    try std.testing.expectEqual(@as(u32, 2), method_state.grabbed_keys);
-    try app.conn.roundtrip();
-    try std.testing.expectEqual(@as(u32, 0), app_state.keys);
-
-    virtual.destroy();
-    grab.release();
-    method.destroy();
-    text.destroy();
-    window.close();
-    keyboard.release();
-    try app.conn.roundtrip();
-    try ime.conn.roundtrip();
 }
 
 test "popups flip, slide and shrink into the output as their positioner allows" {
@@ -8341,8 +7377,7 @@ test "native compositor keeps physical wl_output mode size when rotated" {
     }
 }
 
-test "native compositor frees presentation feedback and handles out-of-order surface destruction" {
-    const wl = @import("wayland-client");
+test "native compositor handles out-of-order surface destruction" {
     const a = std.testing.allocator;
     var env: TestEnv = .{};
     try env.start(a, "lifetime");
@@ -8350,14 +7385,6 @@ test "native compositor frees presentation feedback and handles out-of-order sur
     var client: TestClient = undefined;
     try client.connect(a, &env.environment);
     defer client.deinit();
-
-    const State = struct {
-        presented: usize = 0,
-        fn feedbackEvent(self: *@This(), _: wl.wp_presentation_feedback, event: wl.wp_presentation_feedback.Event) void {
-            if (event == .presented) self.presented += 1;
-        }
-    };
-    var state: State = .{};
 
     // Destroy wl_surface before its wp_viewport and wp_fractional_scale_v1.
     const doomed = client.compositor.?.create_surface();
@@ -8367,22 +7394,5 @@ test "native compositor frees presentation feedback and handles out-of-order sur
     try client.conn.roundtrip();
     vp.destroy();
     fs.destroy();
-    try client.conn.roundtrip();
-
-    // Map a toplevel and submit presentation feedback across multiple commits.
-    var window: TestWindow = undefined;
-    try window.open(&client, .{});
-    try std.testing.expect(window.configures > 0);
-    window.buffer = try client.shmBuffer(32, 32, null);
-    for (0..3) |_| {
-        const fb = client.presentation.?.feedback(window.surface);
-        fb.listen(State, &state, State.feedbackEvent);
-        window.surface.attach(window.buffer, 0, 0);
-        window.surface.damage_buffer(0, 0, 32, 32);
-        window.surface.commit();
-        try client.conn.roundtrip();
-    }
-    try client.waitFor(&state.presented);
-    window.close();
     try client.conn.roundtrip();
 }

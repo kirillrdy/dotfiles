@@ -134,6 +134,7 @@ fn writeFile(io: std.Io, path: []const u8, bytes: []const u8) !void {
 
 pub const Output = struct {
     wl_out: wl.wl_output,
+    xdg_out: ?wl.zxdg_output_v1 = null,
     global_name: u32 = 0,
     available: bool = true,
     name: [64:0]u8 = @splat(0),
@@ -141,6 +142,8 @@ pub const Output = struct {
     y: i32 = 0,
     width: i32 = 0,
     height: i32 = 0,
+    logical_width: i32 = 0,
+    logical_height: i32 = 0,
     scale: i32 = 1,
 
     fn outputEvent(out: *Output, _: wl.wl_output, event: wl.wl_output.Event) void {
@@ -161,6 +164,16 @@ pub const Output = struct {
             else => {},
         }
     }
+
+    fn xdgOutputEvent(out: *Output, _: wl.zxdg_output_v1, event: wl.zxdg_output_v1.Event) void {
+        switch (event) {
+            .logical_size => |value| {
+                out.logical_width = value.width;
+                out.logical_height = value.height;
+            },
+            else => {},
+        }
+    }
 };
 
 pub const WaylandClient = struct {
@@ -168,10 +181,16 @@ pub const WaylandClient = struct {
     connection: *wire.Connection,
     registry: wl.wl_registry,
     shm: ?wl.wl_shm = null,
-    screencopy_mgr: ?wl.zwlr_screencopy_manager_v1 = null,
+    output_source_mgr: ?wl.ext_output_image_capture_source_manager_v1 = null,
+    copy_capture_mgr: ?wl.ext_image_copy_capture_manager_v1 = null,
+    xdg_output_mgr: ?wl.zxdg_output_manager_v1 = null,
     data_control_mgr: ?wl.zwlr_data_control_manager_v1 = null,
     seat: ?wl.wl_seat = null,
     outputs: std.ArrayList(Output) = .empty,
+
+    pub fn hasCapture(self: *const WaylandClient) bool {
+        return self.output_source_mgr != null and self.copy_capture_mgr != null;
+    }
 
     /// Initialize in the final location: Wayland listeners retain this address.
     pub fn init(self: *WaylandClient, allocator: std.mem.Allocator, io: std.Io, environ: *Environment) !void {
@@ -189,13 +208,25 @@ pub const WaylandClient = struct {
         errdefer self.outputs.deinit(allocator);
         self.registry.listen(WaylandClient, self, registryEvent);
         connection.roundtrip() catch return error.DispatchFailed;
+        if (self.xdg_output_mgr) |mgr| {
+            for (self.outputs.items) |*out| {
+                const xdg = mgr.get_xdg_output(out.wl_out);
+                out.xdg_out = xdg;
+                xdg.listen(Output, out, Output.xdgOutputEvent);
+            }
+        }
         connection.roundtrip() catch return error.DispatchFailed;
     }
 
     pub fn deinit(self: *WaylandClient) void {
-        for (self.outputs.items) |out| out.wl_out.destroy();
+        for (self.outputs.items) |out| {
+            if (out.xdg_out) |xdg| xdg.destroy();
+            out.wl_out.destroy();
+        }
         self.outputs.deinit(self.allocator);
-        if (self.screencopy_mgr) |mgr| mgr.destroy();
+        if (self.output_source_mgr) |mgr| mgr.destroy();
+        if (self.copy_capture_mgr) |mgr| mgr.destroy();
+        if (self.xdg_output_mgr) |mgr| mgr.destroy();
         if (self.data_control_mgr) |mgr| mgr.destroy();
         if (self.shm) |s| s.destroy();
         if (self.seat) |seat| seat.destroy();
@@ -215,8 +246,12 @@ pub const WaylandClient = struct {
                 const iface = value.interface;
                 if (std.mem.eql(u8, iface, "wl_shm")) {
                     self.shm = registry.bind(name, wl.wl_shm, 1);
-                } else if (std.mem.eql(u8, iface, "zwlr_screencopy_manager_v1")) {
-                    self.screencopy_mgr = registry.bind(name, wl.zwlr_screencopy_manager_v1, @min(value.version, 3));
+                } else if (std.mem.eql(u8, iface, "ext_output_image_capture_source_manager_v1")) {
+                    self.output_source_mgr = registry.bind(name, wl.ext_output_image_capture_source_manager_v1, 1);
+                } else if (std.mem.eql(u8, iface, "ext_image_copy_capture_manager_v1")) {
+                    self.copy_capture_mgr = registry.bind(name, wl.ext_image_copy_capture_manager_v1, 1);
+                } else if (std.mem.eql(u8, iface, "zxdg_output_manager_v1")) {
+                    self.xdg_output_mgr = registry.bind(name, wl.zxdg_output_manager_v1, @min(value.version, 3));
                 } else if (std.mem.eql(u8, iface, "zwlr_data_control_manager_v1")) {
                     self.data_control_mgr = registry.bind(name, wl.zwlr_data_control_manager_v1, @min(value.version, 2));
                 } else if (std.mem.eql(u8, iface, "wl_seat")) {
@@ -238,8 +273,11 @@ pub const WaylandClient = struct {
 
 pub const FrameCapture = struct {
     shm: wl.wl_shm,
-    frame: wl.zwlr_screencopy_frame_v1,
+    source: ?wl.ext_image_capture_source_v1 = null,
+    session: ?wl.ext_image_copy_capture_session_v1 = null,
+    frame: ?wl.ext_image_copy_capture_frame_v1 = null,
     format: u32 = 0,
+    has_format: bool = false,
     width: u32 = 0,
     height: u32 = 0,
     stride: u32 = 0,
@@ -250,63 +288,97 @@ pub const FrameCapture = struct {
     failed: bool = false,
     y_invert: bool = false,
 
-    /// Starts receiving frame events; `self` must stay at this address.
-    pub fn listen(self: *FrameCapture) void {
-        self.frame.listen(FrameCapture, self, frameEvent);
+    /// Starts capturing `output`; `self` must stay at this address.
+    pub fn start(self: *FrameCapture, client: *const WaylandClient, output: wl.wl_output, paint_cursors: bool) !void {
+        const source_mgr = client.output_source_mgr orelse return error.NoScreencopy;
+        const copy_mgr = client.copy_capture_mgr orelse return error.NoScreencopy;
+        const source = source_mgr.create_source(output);
+        const options: u32 = if (paint_cursors) wl.ext_image_copy_capture_manager_v1.Options.paint_cursors else 0;
+        const session = copy_mgr.create_session(source, options);
+        self.source = source;
+        self.session = session;
+        session.listen(FrameCapture, self, sessionEvent);
     }
 
-    /// Destroys the frame and releases any buffer it was copied into.
+    /// Destroys the frame, session, source and releases any buffer it was copied into.
     pub fn deinit(self: *FrameCapture) void {
-        self.frame.destroy();
+        if (self.frame) |frame| frame.destroy();
+        if (self.session) |session| session.destroy();
+        if (self.source) |source| source.destroy();
         if (self.buffer) |buffer| buffer.destroy();
         if (self.memory) |memory| _ = linux.munmap(@ptrCast(memory), self.length);
+        self.frame = null;
+        self.session = null;
+        self.source = null;
         self.buffer = null;
         self.memory = null;
     }
 
-    fn frameEvent(self: *FrameCapture, frame: wl.zwlr_screencopy_frame_v1, event: wl.zwlr_screencopy_frame_v1.Event) void {
+    fn formatRank(format: u32) u8 {
+        const formats = wl.wl_shm.Format;
+        return switch (format) {
+            formats.xrgb8888 => 5,
+            formats.argb8888 => 4,
+            formats.xbgr8888 => 3,
+            formats.abgr8888 => 2,
+            formats.bgr888 => 1,
+            else => 0,
+        };
+    }
+
+    fn sessionEvent(self: *FrameCapture, session: wl.ext_image_copy_capture_session_v1, event: wl.ext_image_copy_capture_session_v1.Event) void {
         switch (event) {
-            .buffer => |value| self.onBuffer(frame, value.format, value.width, value.height, value.stride),
-            .buffer_done => {
-                if (self.failed) return;
-                const buffer = self.buffer orelse {
+            .buffer_size => |value| {
+                self.width = value.width;
+                self.height = value.height;
+            },
+            .shm_format => |value| {
+                const rank = formatRank(value.format);
+                if (rank > 0 and (!self.has_format or rank > formatRank(self.format))) {
+                    self.format = value.format;
+                    self.has_format = true;
+                }
+            },
+            .done => {
+                if (self.frame != null or self.failed) return;
+                if (!self.has_format or self.width == 0 or self.height == 0 or self.width > 16384 or self.height > 16384) {
+                    self.failed = true;
+                    return;
+                }
+                const packed_bgr = self.format == wl.wl_shm.Format.bgr888;
+                const stride = self.width * @as(u32, if (packed_bgr) 3 else 4);
+                if (@as(u64, @max(stride, self.width * 4)) * self.height > 256 * 1024 * 1024) {
+                    self.failed = true;
+                    return;
+                }
+                self.stride = stride;
+                self.length = @as(usize, @max(stride, self.width * 4)) * self.height;
+                const shm = helpers.shmBufferLayout(self.shm, "desktop-screenshot", self.length, self.width, self.height, stride, self.format) catch {
                     self.failed = true;
                     return;
                 };
-                frame.copy(buffer);
+                self.memory = shm.memory;
+                self.buffer = shm.buffer;
+                const frame = session.create_frame();
+                self.frame = frame;
+                frame.listen(FrameCapture, self, frameEvent);
+                frame.attach_buffer(shm.buffer);
+                frame.damage_buffer(0, 0, @intCast(self.width), @intCast(self.height));
+                frame.capture();
             },
-            .flags => |value| self.y_invert = (value.flags & wl.zwlr_screencopy_frame_v1.Flags.y_invert) != 0,
-            .ready => self.onReady(),
-            .failed => self.failed = true,
+            .stopped => if (!self.done) {
+                self.failed = true;
+            },
             else => {},
         }
     }
 
-    fn onBuffer(self: *FrameCapture, frame: wl.zwlr_screencopy_frame_v1, format: u32, width: u32, height: u32, stride: u32) void {
-        const formats = wl.wl_shm.Format;
-        const packed_bgr = format == formats.bgr888;
-        if (self.buffer != null or width == 0 or height == 0 or width > 16384 or height > 16384 or stride < width * @as(u32, if (packed_bgr) 3 else 4) or @as(u64, @max(stride, width * 4)) * height > 256 * 1024 * 1024 or
-            (format != formats.argb8888 and format != formats.xrgb8888 and
-                format != formats.abgr8888 and format != formats.xbgr8888 and !packed_bgr))
-        {
-            self.failed = true;
-            return;
+    fn frameEvent(self: *FrameCapture, _: wl.ext_image_copy_capture_frame_v1, event: wl.ext_image_copy_capture_frame_v1.Event) void {
+        switch (event) {
+            .ready => self.onReady(),
+            .failed => self.failed = true,
+            else => {},
         }
-        self.format = format;
-        self.width = width;
-        self.height = height;
-        self.stride = stride;
-        // Reserve room to expand packed GPU readback pixels after ready. The
-        // compositor still receives its advertised format and source stride.
-        self.length = @as(usize, @max(stride, width * 4)) * height;
-        const shm = helpers.shmBufferLayout(self.shm, "desktop-screenshot", self.length, width, height, stride, format) catch {
-            self.failed = true;
-            return;
-        };
-        self.memory = shm.memory;
-        self.buffer = shm.buffer;
-
-        if (frame.version() < 3) frame.copy(shm.buffer);
     }
 
     /// Normalizes received pixels to XRGB/ARGB; runs on the ready event.
@@ -631,7 +703,7 @@ pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.I
     try client.init(allocator, io, environ);
     defer client.deinit();
 
-    const screencopy_mgr = client.screencopy_mgr orelse return error.NoScreencopy;
+    if (!client.hasCapture()) return error.NoScreencopy;
     if (client.outputs.items.len == 0) return error.NoOutputs;
 
     var target_output: *Output = &client.outputs.items[0];
@@ -644,23 +716,40 @@ pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.I
         }
     }
 
-    var capture = FrameCapture{
-        .shm = client.shm orelse return error.NoShm,
-        .frame = if (options.geometry) |geom|
-            screencopy_mgr.capture_output_region(1, target_output.wl_out, geom.x, geom.y, geom.w, geom.h)
-        else
-            screencopy_mgr.capture_output(1, target_output.wl_out),
-    };
+    var capture = FrameCapture{ .shm = client.shm orelse return error.NoShm };
     defer capture.deinit();
-    capture.listen();
+    try capture.start(&client, target_output.wl_out, true);
 
     while (!capture.done and !capture.failed) try client.dispatch();
     if (capture.failed or capture.memory == null) return error.CaptureFailed;
 
+    var pixels = capture.memory.?[0..capture.length];
+    var width = capture.width;
+    var height = capture.height;
+    if (options.geometry) |geom| {
+        const logical_w: f64 = @floatFromInt(if (target_output.logical_width > 0) target_output.logical_width else @divTrunc(@max(target_output.width, 1), @max(target_output.scale, 1)));
+        const logical_h: f64 = @floatFromInt(if (target_output.logical_height > 0) target_output.logical_height else @divTrunc(@max(target_output.height, 1), @max(target_output.scale, 1)));
+        const sx = @as(f64, @floatFromInt(capture.width)) / @max(logical_w, 1);
+        const sy = @as(f64, @floatFromInt(capture.height)) / @max(logical_h, 1);
+        const rx: i32 = @intFromFloat(@floor(@as(f64, @floatFromInt(geom.x)) * sx));
+        const ry: i32 = @intFromFloat(@floor(@as(f64, @floatFromInt(geom.y)) * sy));
+        const rw: i32 = @intFromFloat(@ceil(@as(f64, @floatFromInt(geom.w)) * sx));
+        const rh: i32 = @intFromFloat(@ceil(@as(f64, @floatFromInt(geom.h)) * sy));
+        const x0: u32 = @intCast(std.math.clamp(rx, 0, @as(i32, @intCast(capture.width))));
+        const y0: u32 = @intCast(std.math.clamp(ry, 0, @as(i32, @intCast(capture.height))));
+        const x1: u32 = @intCast(std.math.clamp(rx +| rw, 0, @as(i32, @intCast(capture.width))));
+        const y1: u32 = @intCast(std.math.clamp(ry +| rh, 0, @as(i32, @intCast(capture.height))));
+        if (x1 <= x0 or y1 <= y0) return error.CaptureFailed;
+        width = x1 - x0;
+        height = y1 - y0;
+        const offset = @as(usize, y0) * capture.stride + @as(usize, x0) * 4;
+        pixels = pixels[offset..];
+    }
+
     const encoded = try png.encode(allocator, .{
-        .pixels = capture.memory.?[0..capture.length],
-        .width = capture.width,
-        .height = capture.height,
+        .pixels = pixels,
+        .width = width,
+        .height = height,
         .stride = capture.stride,
         .y_invert = capture.y_invert,
     });

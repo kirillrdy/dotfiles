@@ -98,7 +98,7 @@ pkgs.testers.runNixOSTest {
         machine.screenshot("desktop-greeter-password")
         machine.send_chars("wrong-password\n")
         machine.wait_until_succeeds(
-            "journalctl --no-pager | grep 'pam_unix(desktop-login:auth): authentication failure'",
+            "journalctl --no-pager | grep -F 'auth: authentication failure for alice'",
             timeout=timedelta(seconds=60),
         )
         machine.sleep(4)
@@ -204,7 +204,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("systemctl is-active desktop-display-manager.service")
         machine.succeed(user("systemctl --user is-active desktop-zig.service"))
 
-    with subtest("production lock authenticates using the VM's real PAM policy"):
+    with subtest("production lock authenticates against the VM's shadow password"):
         machine.succeed(user("systemd-run --user --unit=test-lock --setenv=WAYLAND_DEBUG=client desktop-zig lock"))
         machine.wait_until_succeeds("journalctl --no-pager _SYSTEMD_USER_UNIT=test-lock.service | grep -F '.locked()'")
         # Displays turn off 10 s after the lock screen shows, and input wakes them.
@@ -215,7 +215,7 @@ pkgs.testers.runNixOSTest {
         machine.sleep(1)
         machine.screenshot("desktop-lock-woken")
         machine.succeed(user("wtype -d 10 incorrect -k Return"))
-        machine.wait_until_succeeds("journalctl --no-pager | grep 'pam_unix(desktop-lock:auth): authentication failure'")
+        machine.wait_until_succeeds("journalctl --no-pager _SYSTEMD_USER_UNIT=test-lock.service | grep -F 'auth: authentication failure for alice'")
         machine.succeed(user("systemctl --user is-active test-lock.service"))
         # PAM's randomized failure delay precedes the lock client's own retry delay.
         machine.sleep(5)

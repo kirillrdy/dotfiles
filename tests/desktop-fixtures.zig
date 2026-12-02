@@ -10,7 +10,6 @@ const entries = [_]Entry{
     .{ .name = "desktop-compositor-fixture", .run = @import("desktop-compositor-fixture.zig").main },
     .{ .name = "desktop-decoration-fixture", .run = @import("desktop-decoration-fixture.zig").main },
     .{ .name = "desktop-window-fixture", .run = @import("desktop-window-fixture.zig").main },
-    .{ .name = "desktop-secrets-pam-fixture", .run = @import("desktop-secrets-pam-fixture.zig").main },
     .{ .name = "desktop-secrets-fixture", .run = @import("desktop-secrets-fixture.zig").main },
     .{ .name = "desktop-portal-fixture", .run = @import("desktop-portal-fixture.zig").main },
     .{ .name = "desktop-portal-chooser-fixture", .run = @import("desktop-portal-chooser-fixture.zig").main },

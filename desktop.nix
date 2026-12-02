@@ -16,30 +16,6 @@ let
     gtk-cursor-theme-size=${toString cursorSize}
   '';
   desktopZig = import ./desktop-zig.nix { inherit pkgs; };
-  secretsPam = service: {
-    rules.auth = {
-      # The final pam_unix is "sufficient" and ends the stack, so prompt with an
-      # optional pam_unix first, capture the token, and let try_first_pass reuse it.
-      desktop-secrets-unix = {
-        order = service.rules.auth.unix.order - 20;
-        control = "optional";
-        modulePath = config.security.pam.pam_unixModulePath;
-        settings.nullok = service.allowNullPassword;
-      };
-      desktop-secrets = {
-        order = service.rules.auth.unix.order - 10;
-        control = "optional";
-        modulePath = "${desktopZig}/lib/libpam_desktop_secrets.so";
-      };
-    };
-    # After pam_systemd, which provides XDG_SESSION_ID.
-    rules.session.desktop-secrets = {
-      order = service.rules.session.systemd.order + 1;
-      control = "optional";
-      modulePath = "${desktopZig}/lib/libpam_desktop_secrets.so";
-      settings.helper = "${shell}";
-    };
-  };
 
 in
 {
@@ -90,7 +66,6 @@ in
   systemd.services."getty@tty1".enable = false;
   networking.networkmanager.enable = true;
   services.power-profiles-daemon.enable = false;
-  security.pam.services.desktop-lock = { };
   security.polkit.enable = true;
   security.polkit.enablePkexecWrapper = true;
   systemd.services.desktop-power-restore = {
@@ -113,13 +88,6 @@ in
   # desktop-audio-session (below) is the PipeWire session manager.
   services.pipewire.wireplumber.enable = false;
   services.dbus.packages = [ desktopZig ];
-  security.pam.services.desktop-greeter = {
-    startSession = true;
-  };
-  security.pam.services.desktop-login = secretsPam config.security.pam.services.desktop-login // {
-    startSession = true;
-  };
-  security.pam.services.login = secretsPam config.security.pam.services.login;
   programs.ssh = {
     startAgent = true;
     enableAskPassword = true;

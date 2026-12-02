@@ -40,18 +40,15 @@ pub const Capture = struct {
     }
     pub fn next(self: *Capture, name: []const u8, cursor: bool) !void {
         self.clearFrame();
-        const mgr = self.client.screencopy_mgr orelse return error.NoScreencopy;
+        if (!self.client.hasCapture()) return error.NoScreencopy;
         var output: ?*sc.Output = null;
         for (self.client.outputs.items) |*item| if (item.available and std.mem.eql(u8, std.mem.sliceTo(&item.name, 0), name)) {
             output = item;
             break;
         };
         const target = output orelse return error.OutputUnavailable;
-        self.frame = .{
-            .shm = self.client.shm orelse return error.NoShm,
-            .frame = mgr.capture_output(@intFromBool(cursor), target.wl_out),
-        };
-        self.frame.?.listen();
+        self.frame = .{ .shm = self.client.shm orelse return error.NoShm };
+        try self.frame.?.start(&self.client, target.wl_out, cursor);
         self.client.connection.flush() catch return error.CaptureFailed;
         self.source = self.loop.watch(self.client.connection.getFd(), self, dispatch);
         self.timeout = self.loop.timeoutSeconds(10, self, expired);
@@ -121,7 +118,7 @@ pub const Picker = struct {
         var probe: sc.WaylandClient = undefined;
         try probe.init(allocator, io, environ);
         defer probe.deinit();
-        if (probe.screencopy_mgr == null) return error.CaptureUnavailable;
+        if (!probe.hasCapture()) return error.CaptureUnavailable;
         const self = try allocator.create(Picker);
         errdefer allocator.destroy(self);
         const owned_parent = try allocator.dupeSentinel(u8, parent, 0);

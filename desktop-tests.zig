@@ -127,10 +127,10 @@ test "disk usage uses fragment sizes and excludes free reserved blocks" {
 }
 
 test "only the C library bindings call into libc" {
-    // The C libraries still linked (PAM, EGL and GBM) bring libc with them;
+    // The C libraries still linked (EGL and GBM) bring libc with them;
     // their binding modules may use it, and everything else goes through Zig
     // and the kernel.
-    const bindings = [_][]const u8{ "desktop-pam.zig", "desktop-gl.zig", "desktop-tests.zig" };
+    const bindings = [_][]const u8{ "desktop-gl.zig", "desktop-tests.zig" };
     const forbidden = [_][]const u8{ "std.c.", "extern \"c\"", "extern fn", "c_allocator", "std.DynLib" };
     const io = std.testing.io;
     var dir = std.Io.Dir.cwd().openDir(io, ".", .{ .iterate = true }) catch return error.SkipZigTest;

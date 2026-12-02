@@ -21,12 +21,9 @@ pub fn capture(environ: *Environment) !Frame {
     var client: sc.WaylandClient = undefined;
     try client.init(std.testing.allocator, std.testing.io, environ);
     defer client.deinit();
-    var frame: sc.FrameCapture = .{
-        .shm = client.shm.?,
-        .frame = client.screencopy_mgr.?.capture_output(0, client.outputs.items[0].wl_out),
-    };
+    var frame: sc.FrameCapture = .{ .shm = client.shm.? };
     defer frame.deinit();
-    frame.listen();
+    try frame.start(&client, client.outputs.items[0].wl_out, false);
     while (!frame.done and !frame.failed) try client.dispatch();
     try std.testing.expect(!frame.failed and frame.memory != null);
     return .{ .bytes = try std.testing.allocator.dupe(u8, frame.memory.?[0..frame.length]), .width = frame.width, .height = frame.height, .stride = frame.stride };

@@ -169,10 +169,7 @@ pub const Dialog = struct {
         self.window.redraw();
         self.syncInput();
     }
-    fn syncInput(self: *Dialog) void {
-        const surface = self.window.surface orelse return;
-        for (surface.client.seats.items) |seat| if (seat.text_input) |im| if (im.surface == surface) im.update();
-    }
+    fn syncInput(_: *Dialog) void {}
     pub fn focus(self: *Dialog, target: native.Target) void {
         self.view.focus = target;
         if (self.entry) |entry| entry.focus(self.enabled and target == .entry);

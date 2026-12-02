@@ -759,7 +759,6 @@ const Overview = struct {
         if (self.previewsPaused(std.Io.Clock.awake.now(self.native.io).toMicroseconds())) if (self.client) |client| {
             client.streaming = false;
         };
-        for (self.native.seats.items) |seat| if (seat.text_input) |value| value.update();
         if (!self.painting and self.launcher.visible_window and self.repaint_source == 0) self.repaint_source = self.native.loop.idle(self, repaint);
     }
     fn repaint(self: *Overview) bool {

@@ -1,17 +1,15 @@
 //! Native Zig display manager daemon (`desktop-zig dm`).
 //! Owns the login VT, runs the unprivileged GDM-styled greeter inside a logind
-//! greeter session, authenticates users via PAM (unlocking desktop-secrets),
-//! and runs the user's `desktop-zig.service` under `systemd --user`.
+//! greeter session, authenticates users via unix_chkpwd, opens logind sessions
+//! directly over D-Bus, unlocks desktop-secrets, and runs `desktop-zig.service`
+//! under `systemd --user`.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
-const pam = @import("desktop-pam.zig");
 const users = @import("desktop-users.zig");
 const dbus = @import("dbus");
 const greeter = @import("desktop-greeter.zig");
-const pam_auth = @import("desktop-lock-auth.zig");
-
-const PamHandle = ?*pam.pam_handle_t;
+const auth_check = @import("desktop-lock-auth.zig");
 
 /// An environment for execve built without allocating, so a forked child
 /// can assemble one before it execs. Entries that do not fit are dropped.
@@ -49,14 +47,14 @@ const ChildEnv = struct {
 
 test "child environments replace, keep and terminate entries" {
     var env: ChildEnv = .{};
-    env.put("PATH=/pam/bin", true);
+    env.put("PATH=/usr/bin", true);
     env.set("HOME", "/home/user", true);
     env.set("HOME", "/root", true);
     env.set("PATH", "/default/bin", false);
     env.set("PATHS", "x", false);
     env.put("=ignored", true);
     try std.testing.expectEqual(@as(usize, 3), env.count);
-    try std.testing.expectEqualStrings("PATH=/pam/bin", std.mem.span(env.entries[0].?));
+    try std.testing.expectEqualStrings("PATH=/usr/bin", std.mem.span(env.entries[0].?));
     try std.testing.expectEqualStrings("HOME=/root", std.mem.span(env.entries[1].?));
     try std.testing.expectEqualStrings("PATHS=x", std.mem.span(env.entries[2].?));
     try std.testing.expectEqual(@as(?[*:0]const u8, null), env.entries[3]);
@@ -75,11 +73,10 @@ fn handleSignal(_: linux.SIG) callconv(.c) void {
     if (pid > 0) _ = linux.kill(pid, .TERM);
 }
 
-fn nullConverse(count: c_int, _: [*c][*c]const pam.pam_message, responses: [*c][*c]pam.pam_response, _: ?*anyopaque) callconv(.c) c_int {
-    if (count <= 0 or count > 32 or responses == null) return pam.PAM_CONV_ERR;
-    const result = pam.calloc(@intCast(count), @sizeOf(pam.pam_response)) orelse return pam.PAM_BUF_ERR;
-    responses.* = @ptrCast(@alignCast(result));
-    return pam.PAM_SUCCESS;
+fn forkProcess() ?linux.pid_t {
+    const rc = linux.fork();
+    if (linux.errno(rc) != .SUCCESS) return null;
+    return @intCast(rc);
 }
 
 fn activateVt(io: std.Io, vt: c_int) void {
@@ -100,35 +97,84 @@ fn attachControllingTty(tty_path: [*:0]const u8) void {
     }
 }
 
-fn closePamSession(handle: PamHandle) void {
-    if (handle == null) return;
-    _ = pam.pam_close_session(handle, 0);
-    _ = pam.pam_setcred(handle, pam.PAM_DELETE_CRED);
-    _ = pam.pam_end(handle, pam.PAM_SUCCESS);
-}
+/// A systemd-logind session opened directly over the system D-Bus, replacing pam_systemd.
+const LogindSession = struct {
+    conn: *dbus.Connection,
+    id: [128:0]u8 = @splat(0),
+    id_len: usize = 0,
+    runtime_dir: [128:0]u8 = @splat(0),
+    runtime_len: usize = 0,
+    fifo_fd: linux.fd_t = -1,
 
-fn openPamSession(handle: PamHandle, tty_path: [*:0]const u8, class: []const u8, vt_str: []const u8) bool {
-    _ = pam.pam_set_item(handle, pam.PAM_TTY, tty_path);
-    var buf: [128:0]u8 = undefined;
-    const entries = [_]struct { key: []const u8, val: []const u8 }{
-        .{ .key = "XDG_SESSION_TYPE", .val = "wayland" },
-        .{ .key = "XDG_SESSION_CLASS", .val = class },
-        .{ .key = "XDG_SEAT", .val = "seat0" },
-        .{ .key = "XDG_VTNR", .val = vt_str },
-        .{ .key = "XDG_SESSION_DESKTOP", .val = "desktop" },
-        .{ .key = "XDG_CURRENT_DESKTOP", .val = "desktop:wlroots" },
-    };
-    for (entries) |e| {
-        const kv = std.fmt.bufPrintSentinel(&buf, "{s}={s}", .{ e.key, e.val }, 0) catch continue;
-        _ = pam.pam_putenv(handle, kv.ptr);
+    fn open(a: std.mem.Allocator, io: std.Io, environ: *Environment, uid: u32, service: []const u8, class: []const u8, vtnr: u32, tty: []const u8) ?LogindSession {
+        const conn = dbus.Connection.open(a, io, environ, .system) catch return null;
+        errdefer conn.close();
+        const Prop = struct { []const u8, dbus.Value };
+        const empty_props: []const Prop = &.{};
+        const reply = conn.callBlocking(.{
+            .destination = "org.freedesktop.login1",
+            .path = "/org/freedesktop/login1",
+            .interface = "org.freedesktop.login1.Manager",
+            .member = "CreateSession",
+        }, .{
+            uid,
+            @as(u32, 0),
+            service,
+            @as([]const u8, "wayland"),
+            class,
+            @as([]const u8, "desktop"),
+            @as([]const u8, "seat0"),
+            vtnr,
+            tty,
+            @as([]const u8, ""),
+            false,
+            @as([]const u8, ""),
+            @as([]const u8, ""),
+            empty_props,
+        }, 30000) catch return null;
+        defer reply.deinit();
+
+        const Reply = struct {
+            []const u8,
+            dbus.ObjectPath,
+            []const u8,
+            dbus.Fd,
+            u32,
+            []const u8,
+            u32,
+            bool,
+        };
+        const parsed = reply.value.read(Reply) catch return null;
+        var session: LogindSession = .{ .conn = conn };
+        const id_len = @min(parsed[0].len, session.id.len);
+        @memcpy(session.id[0..id_len], parsed[0][0..id_len]);
+        session.id[id_len] = 0;
+        session.id_len = id_len;
+        const rt_len = @min(parsed[2].len, session.runtime_dir.len);
+        @memcpy(session.runtime_dir[0..rt_len], parsed[2][0..rt_len]);
+        session.runtime_dir[rt_len] = 0;
+        session.runtime_len = rt_len;
+        const duped = linux.fcntl(parsed[3].value, linux.F.DUPFD_CLOEXEC, 3);
+        if (linux.errno(duped) == .SUCCESS) session.fifo_fd = @intCast(duped);
+        return session;
     }
-    if (pam.pam_setcred(handle, pam.PAM_ESTABLISH_CRED) != pam.PAM_SUCCESS) return false;
-    if (pam.pam_open_session(handle, 0) != pam.PAM_SUCCESS) {
-        _ = pam.pam_setcred(handle, pam.PAM_DELETE_CRED);
-        return false;
+
+    fn close(self: *LogindSession) void {
+        if (self.fifo_fd >= 0) {
+            _ = linux.close(self.fifo_fd);
+            self.fifo_fd = -1;
+        }
+        if (self.id_len > 0) {
+            if (self.conn.callBlocking(.{
+                .destination = "org.freedesktop.login1",
+                .path = "/org/freedesktop/login1",
+                .interface = "org.freedesktop.login1.Manager",
+                .member = "ReleaseSession",
+            }, .{self.id[0..self.id_len]}, 10000)) |reply| reply.deinit() else |_| {}
+        }
+        self.conn.close();
     }
-    return true;
-}
+};
 
 fn performPower(a: std.mem.Allocator, io: std.Io, environ: *Environment, action_byte: u8) bool {
     const member: []const u8 = switch (action_byte) {
@@ -150,13 +196,19 @@ fn performPower(a: std.mem.Allocator, io: std.Io, environ: *Environment, action_
 }
 
 const AuthResult = struct {
-    handle: PamHandle,
     username: [256:0]u8 = @splat(0),
     username_len: usize = 0,
+    password: [1024:0]u8 = @splat(0),
+    password_len: usize = 0,
+
+    fn clearPassword(self: *AuthResult) void {
+        std.crypto.secureZero(u8, &self.password);
+        self.password_len = 0;
+    }
 };
 
 fn waitPid(pid: linux.pid_t) void {
-    var status: c_int = 0;
+    var status: i32 = 0;
     while (linux.errno(linux.waitpid(pid, &status, 0)) == .INTR) {}
 }
 
@@ -176,7 +228,54 @@ fn copyZ(comptime N: usize, value: ?[*:0]const u8) [N:0]u8 {
     return out;
 }
 
-fn runGreeterRound(a: std.mem.Allocator, io: std.Io, environ: *Environment, tty_path: [*:0]const u8, vt_str: []const u8) ?AuthResult {
+/// Unlocks desktop-secrets for `username` by feeding `password` over a private
+/// socketpair to `/proc/self/exe secrets-login` running as the user's UID/GID.
+fn unlockSecrets(io: std.Io, username: []const u8, uid: u32, gid: u32, home: []const u8, runtime_dir: []const u8, session_id: []const u8, password: []const u8) void {
+    if (uid == 0 or password.len == 0) return;
+    var fds: [2]c_int = undefined;
+    if (linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds) != 0) return;
+    const child = forkProcess() orelse {
+        _ = linux.close(fds[0]);
+        _ = linux.close(fds[1]);
+        return;
+    };
+    if (child == 0) {
+        _ = linux.close(fds[1]);
+        if (linux.errno(linux.dup2(fds[0], 0)) != .SUCCESS or linux.errno(linux.fcntl(0, linux.F.SETFD, 0)) != .SUCCESS) linux.exit_group(1);
+        if (fds[0] != 0) _ = linux.close(fds[0]);
+        const opened = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
+        if (linux.errno(opened) != .SUCCESS) linux.exit_group(1);
+        const nullfd: linux.fd_t = @intCast(opened);
+        if (linux.errno(linux.dup2(nullfd, 1)) != .SUCCESS or linux.errno(linux.dup2(nullfd, 2)) != .SUCCESS) linux.exit_group(1);
+        if (nullfd > 2) _ = linux.close(nullfd);
+        _ = linux.close_range(3, -1, .{ .UNSHARE = false, .CLOEXEC = false });
+
+        var env: ChildEnv = .{};
+        env.set("HOME", home, true);
+        env.set("XDG_RUNTIME_DIR", runtime_dir, true);
+        var bus_buf: [96]u8 = undefined;
+        if (std.fmt.bufPrint(&bus_buf, "unix:path=/run/user/{d}/bus", .{uid})) |bus_addr| env.set("DBUS_SESSION_BUS_ADDRESS", bus_addr, true) else |_| {}
+        env.set("XDG_SESSION_ID", session_id, true);
+
+        users.setIdentity(io, username, uid, gid) catch linux.exit_group(1);
+        const argv = [_:null]?[*:0]const u8{ "/proc/self/exe", "secrets-login" };
+        _ = linux.execve("/proc/self/exe", &argv, &env.entries);
+        linux.exit_group(1);
+    }
+    _ = linux.close(fds[0]);
+    var offset: usize = 0;
+    while (offset < password.len) {
+        const n = linux.sendto(fds[1], password[offset..].ptr, password.len - offset, linux.MSG.NOSIGNAL, null, 0);
+        const send_error = linux.errno(n);
+        if (send_error == .INTR) continue;
+        if (send_error != .SUCCESS or n == 0) break;
+        offset += @intCast(n);
+    }
+    _ = linux.close(fds[1]);
+    waitPid(child);
+}
+
+fn runGreeterRound(a: std.mem.Allocator, io: std.Io, environ: *Environment, tty_path: [*:0]const u8, vt_num: u32, vt_str: []const u8) ?AuthResult {
     const greeter_pw = users.byName(io, "greeter") orelse {
         std.log.err("dm: user 'greeter' does not exist", .{});
         return null;
@@ -188,35 +287,26 @@ fn runGreeterRound(a: std.mem.Allocator, io: std.Io, environ: *Environment, tty_
     var fds: [2]c_int = undefined;
     if (linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM, 0, &fds) != 0) return null;
 
-    // Fork a dedicated session leader so pam_systemd never moves the DM daemon
-    // itself into the greeter's logind session scope.
-    const session_pid = pam.fork();
-    if (session_pid < 0) {
+    // Fork a dedicated session leader so logind never moves the DM daemon
+    // itself into the greeter's session scope.
+    const session_pid = forkProcess() orelse {
         _ = linux.close(fds[0]);
         _ = linux.close(fds[1]);
         return null;
-    }
+    };
     if (session_pid == 0) {
         _ = linux.close(fds[0]);
         attachControllingTty(tty_path);
 
-        var conv: pam.pam_conv = .{ .conv = &nullConverse, .appdata_ptr = null };
-        var greeter_pam: PamHandle = null;
-        if (pam.pam_start("desktop-greeter", "greeter", &conv, &greeter_pam) != pam.PAM_SUCCESS) {
-            std.log.err("dm: pam_start(desktop-greeter) failed", .{});
+        var session = LogindSession.open(a, io, environ, greeter_uid, "desktop-greeter", "greeter", vt_num, "tty1") orelse {
+            std.log.err("dm: logind CreateSession(desktop-greeter) failed", .{});
             linux.exit_group(1);
-        }
-        if (!openPamSession(greeter_pam, tty_path, "greeter", vt_str)) {
-            std.log.err("dm: pam_open_session(desktop-greeter) failed", .{});
-            _ = pam.pam_end(greeter_pam, pam.PAM_SYSTEM_ERR);
-            linux.exit_group(1);
-        }
+        };
 
-        const child_pid = pam.fork();
-        if (child_pid < 0) {
-            closePamSession(greeter_pam);
+        const child_pid = forkProcess() orelse {
+            session.close();
             linux.exit_group(1);
-        }
+        };
         if (child_pid == 0) {
             const target_fd: c_int = 3;
             if (fds[1] != target_fd) {
@@ -226,19 +316,17 @@ fn runGreeterRound(a: std.mem.Allocator, io: std.Io, environ: *Environment, tty_
             _ = linux.fcntl(target_fd, linux.F.SETFD, 0);
             _ = linux.close_range(4, -1, .{ .UNSHARE = false, .CLOEXEC = false });
 
-            const runtime_dir_val = pam.pam_getenv(greeter_pam, "XDG_RUNTIME_DIR");
-            const session_id_val = pam.pam_getenv(greeter_pam, "XDG_SESSION_ID");
-            var runtime_buf: [64:0]u8 = undefined;
-            const runtime_fallback = std.fmt.bufPrintSentinel(&runtime_buf, "/run/user/{d}", .{greeter_uid}, 0) catch "/tmp";
-
+            var runtime_buf: [64]u8 = undefined;
+            const runtime_fallback = std.fmt.bufPrint(&runtime_buf, "/run/user/{d}", .{greeter_uid}) catch "/tmp";
+            const runtime_dir = if (session.runtime_len > 0) session.runtime_dir[0..session.runtime_len] else runtime_fallback;
             const saved_home = copyZ(256, greeter_home);
 
             var env: ChildEnv = .{};
             env.set("HOME", std.mem.span(greeter_home), true);
             env.set("USER", "greeter", true);
             env.set("LOGNAME", "greeter", true);
-            env.set("XDG_RUNTIME_DIR", std.mem.span(runtime_dir_val orelse runtime_fallback.ptr), true);
-            if (session_id_val) |id| if (id[0] != 0) env.set("XDG_SESSION_ID", std.mem.span(id), true);
+            env.set("XDG_RUNTIME_DIR", runtime_dir, true);
+            if (session.id_len > 0) env.set("XDG_SESSION_ID", session.id[0..session.id_len], true);
             env.set("XDG_SEAT", "seat0", true);
             env.set("XDG_VTNR", vt_str, true);
             env.set("XDG_SESSION_TYPE", "wayland", true);
@@ -256,7 +344,7 @@ fn runGreeterRound(a: std.mem.Allocator, io: std.Io, environ: *Environment, tty_
         _ = linux.close(fds[1]);
         // Session leaders inherit handleSignal; forward the DM's SIGTERM to the greeter.
         waitChild(child_pid);
-        closePamSession(greeter_pam);
+        session.close();
         linux.exit_group(0);
     }
 
@@ -288,26 +376,15 @@ fn runGreeterRound(a: std.mem.Allocator, io: std.Io, environ: *Environment, tty_
             user_buf[user_len] = 0;
             pass_buf[pass_len] = 0;
 
-            var attempt: pam_auth.Attempt = .{ .user = &user_buf, .password = &pass_buf };
-            var user_conv: pam.pam_conv = .{ .conv = &pam_auth.converse, .appdata_ptr = &attempt };
-            var user_pam: PamHandle = null;
-            var status = pam.pam_start("desktop-login", &user_buf, &user_conv, &user_pam);
-            if (status == pam.PAM_SUCCESS) {
-                status = pam.pam_authenticate(user_pam, pam.PAM_DISALLOW_NULL_AUTHTOK);
-            }
-            std.crypto.secureZero(u8, &pass_buf);
-            if (status == pam.PAM_SUCCESS) {
-                status = pam.pam_acct_mgmt(user_pam, 0);
-            }
-            if (status == pam.PAM_SUCCESS) {
+            if (auth_check.authenticate(&user_buf, &pass_buf)) {
                 const reply = [1]u8{@backingInt(greeter.Reply.ok)};
                 _ = greeter.writeAll(io, fds[0], &reply);
-                var res: AuthResult = .{ .handle = user_pam, .username_len = user_len };
+                var res: AuthResult = .{ .username_len = user_len, .password_len = pass_len };
                 @memcpy(res.username[0..user_len], user_buf[0..user_len]);
+                @memcpy(res.password[0..pass_len], pass_buf[0..pass_len]);
                 auth_result = res;
                 break;
             } else {
-                if (user_pam != null) _ = pam.pam_end(user_pam, status);
                 const reply = [1]u8{@backingInt(greeter.Reply.failed)};
                 if (!greeter.writeAll(io, fds[0], &reply)) break;
             }
@@ -319,61 +396,58 @@ fn runGreeterRound(a: std.mem.Allocator, io: std.Io, environ: *Environment, tty_
     return auth_result;
 }
 
-fn runUserSession(io: std.Io, auth: AuthResult, tty_path: [*:0]const u8, vt_str: []const u8) void {
+fn runUserSession(a: std.mem.Allocator, io: std.Io, environ: *Environment, auth_in: AuthResult, tty_path: [*:0]const u8, vt_num: u32, vt_str: []const u8) void {
+    var auth = auth_in;
+    defer auth.clearPassword();
     const username: [*:0]const u8 = &auth.username;
-    const pw = users.byName(io, std.mem.span(username)) orelse {
-        _ = pam.pam_end(auth.handle, pam.PAM_USER_UNKNOWN);
-        return;
-    };
+    const pw = users.byName(io, std.mem.span(username)) orelse return;
     const uid = pw.uid;
     const gid = pw.gid;
     const home: [*:0]const u8 = if (pw.home().len > 0) pw.home().ptr else "/";
     const shell: [*:0]const u8 = if (pw.shell().len > 0) pw.shell().ptr else "/bin/sh";
 
-    // Fork a dedicated user session leader so pam_systemd puts it (not the DM
+    // Fork a dedicated user session leader so logind puts it (not the DM
     // daemon) in the user's session-N.scope and starts user@<uid>.service.
-    const session_pid = pam.fork();
-    if (session_pid < 0) {
-        _ = pam.pam_end(auth.handle, pam.PAM_SYSTEM_ERR);
-        return;
-    }
+    const session_pid = forkProcess() orelse return;
     if (session_pid == 0) {
         attachControllingTty(tty_path);
-        if (!openPamSession(auth.handle, tty_path, "user", vt_str)) {
-            std.log.err("dm: pam_open_session(desktop-login) failed for {s}", .{auth.username[0..auth.username_len]});
-            _ = pam.pam_end(auth.handle, pam.PAM_SESSION_ERR);
+        var session = LogindSession.open(a, io, environ, uid, "desktop-login", "user", vt_num, "tty1") orelse {
+            std.log.err("dm: logind CreateSession(desktop-login) failed for {s}", .{auth.username[0..auth.username_len]});
+            auth.clearPassword();
             linux.exit_group(1);
-        }
+        };
 
-        const child_pid = pam.fork();
-        if (child_pid < 0) {
-            closePamSession(auth.handle);
+        var runtime_buf: [64]u8 = undefined;
+        const runtime_fallback = std.fmt.bufPrint(&runtime_buf, "/run/user/{d}", .{uid}) catch "/tmp";
+        const runtime_dir = if (session.runtime_len > 0) session.runtime_dir[0..session.runtime_len] else runtime_fallback;
+        unlockSecrets(io, auth.username[0..auth.username_len], uid, gid, std.mem.span(home), runtime_dir, session.id[0..session.id_len], auth.password[0..auth.password_len]);
+        auth.clearPassword();
+
+        const child_pid = forkProcess() orelse {
+            session.close();
             linux.exit_group(1);
-        }
+        };
         if (child_pid == 0) {
             _ = linux.close_range(3, -1, .{ .UNSHARE = false, .CLOEXEC = false });
 
             const saved_home = copyZ(256, home);
 
             var env: ChildEnv = .{};
-            if (pam.pam_getenvlist(auth.handle)) |list| {
-                var i: usize = 0;
-                while (list[i] != null) : (i += 1) {
-                    env.put(std.mem.span(list[i]), true);
-                    pam.free(list[i]);
-                }
-                pam.free(@ptrCast(list));
-            }
-
             env.set("HOME", std.mem.span(home), true);
             env.set("USER", std.mem.span(username), true);
             env.set("LOGNAME", std.mem.span(username), true);
             env.set("SHELL", std.mem.span(shell), true);
-            var runtime_buf: [64]u8 = undefined;
-            env.set("XDG_RUNTIME_DIR", std.fmt.bufPrint(&runtime_buf, "/run/user/{d}", .{uid}) catch "/tmp", false);
+            env.set("XDG_RUNTIME_DIR", runtime_dir, true);
+            if (session.id_len > 0) env.set("XDG_SESSION_ID", session.id[0..session.id_len], true);
+            env.set("XDG_SEAT", "seat0", true);
+            env.set("XDG_VTNR", vt_str, true);
+            env.set("XDG_SESSION_TYPE", "wayland", true);
+            env.set("XDG_SESSION_CLASS", "user", true);
+            env.set("XDG_SESSION_DESKTOP", "desktop", true);
+            env.set("XDG_CURRENT_DESKTOP", "desktop:wlroots", true);
             var bus_buf: [96]u8 = undefined;
-            if (std.fmt.bufPrint(&bus_buf, "unix:path=/run/user/{d}/bus", .{uid})) |bus_addr| env.set("DBUS_SESSION_BUS_ADDRESS", bus_addr, false) else |_| {}
-            env.set("PATH", "/run/wrappers/bin:/run/current-system/sw/bin", false);
+            if (std.fmt.bufPrint(&bus_buf, "unix:path=/run/user/{d}/bus", .{uid})) |bus_addr| env.set("DBUS_SESSION_BUS_ADDRESS", bus_addr, true) else |_| {}
+            env.set("PATH", "/run/wrappers/bin:/run/current-system/sw/bin", true);
 
             users.setIdentity(io, std.mem.span(username), uid, gid) catch linux.exit_group(1);
             _ = linux.chdir(&saved_home);
@@ -397,12 +471,11 @@ fn runUserSession(io: std.Io, auth: AuthResult, tty_path: [*:0]const u8, vt_str:
 
         // Forward the DM's SIGTERM so the shell's trap stops desktop-zig.service.
         waitChild(child_pid);
-        closePamSession(auth.handle);
+        session.close();
         linux.exit_group(0);
     }
 
-    // The child owns and closes the PAM session; end only the parent's copy of the handle.
-    _ = pam.pam_end(auth.handle, pam.PAM_SUCCESS);
+    auth.clearPassword();
     waitChild(session_pid);
 }
 
@@ -413,13 +486,13 @@ pub fn run(a: std.mem.Allocator, io: std.Io, environ: *Environment) !void {
 
     // desktop.nix runs the display manager on tty1.
     const vt_str = "1";
-    const vt_num: c_int = 1;
+    const vt_num: u32 = 1;
     const tty_path: [:0]const u8 = "/dev/tty1";
 
     while (dm_running.load(.acquire)) {
-        activateVt(io, vt_num);
-        if (runGreeterRound(a, io, environ, tty_path.ptr, vt_str)) |auth| {
-            runUserSession(io, auth, tty_path.ptr, vt_str);
+        activateVt(io, @intCast(vt_num));
+        if (runGreeterRound(a, io, environ, tty_path.ptr, vt_num, vt_str)) |auth| {
+            runUserSession(a, io, environ, auth, tty_path.ptr, vt_num, vt_str);
         } else if (dm_running.load(.acquire)) {
             io.sleep(.fromMilliseconds(500), .awake) catch {};
         }

@@ -81,9 +81,6 @@ pub const Launcher = struct {
         }
     }
     pub fn redraw(self: *Launcher) void {
-        if (self.host) |host| for (host.client.seats.items) |seat| {
-            if (seat.text_input) |value| value.update();
-        };
         if (self.redraw_fn) |callback| callback(self.owner) else if (self.host) |host| if (host.surface) |surface| surface.redraw();
     }
     pub fn hide(self: *Launcher) void {

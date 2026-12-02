@@ -40,18 +40,12 @@ pub const Seat = struct {
     repeat_delay: u32 = 0,
     repeat_code: ?u32 = null,
     repeat_source: u32 = 0,
-    text_input: ?*TextInput = null,
     clipboard: ?*@import("desktop-clipboard.zig").Device = null,
 
     pub fn bindClipboard(self: *Seat) void {
         if (self.clipboard != null) return;
         const manager = self.client.clipboard_manager orelse return;
         self.clipboard = @import("desktop-clipboard.zig").Device.create(self, manager) catch null;
-    }
-    pub fn bindTextInput(self: *Seat) void {
-        if (self.text_input != null) return;
-        const manager = self.client.text_manager orelse return;
-        self.text_input = TextInput.create(self, manager) catch @panic("text input allocation");
     }
     pub fn bindCursorShape(self: *Seat) void {
         if (self.cursor_shape != null) return;
@@ -69,7 +63,6 @@ pub const Seat = struct {
     }
     pub fn destroy(self: *Seat) void {
         if (self.clipboard) |value| value.destroy();
-        if (self.text_input) |value| value.destroy();
         self.leaveFocus();
         self.stopRepeat();
         self.xkb.deinit();
@@ -87,7 +80,6 @@ pub const Seat = struct {
         if (value.version() >= 3) value.release() else value.destroy();
     }
     pub fn forget(self: *Seat, surface: *native.Surface) void {
-        if (self.text_input) |value| if (value.surface == surface) value.leaveSurface();
         if (self.pointer_focus == surface) self.pointer_focus = null;
         if (self.keyboard_focus == surface) {
             self.keyboard_focus = null;
@@ -242,177 +234,3 @@ pub const Seat = struct {
         return self.repeat_source != 0;
     }
 };
-
-pub const TextInput = struct {
-    seat: *Seat,
-    proxy: wl.zwp_text_input_v3,
-    surface: ?*native.Surface = null,
-    enabled: bool = false,
-    serial: u32 = 0,
-    enabled_since: u32 = 0,
-    applying: bool = false,
-    state_blocked: bool = false,
-    state_hash: ?u64 = null,
-    commit_bytes: [4096:0]u8 = @splat(0),
-    commit_len: ?usize = null,
-    preedit_bytes: [4096:0]u8 = @splat(0),
-    preedit_len: ?usize = null,
-    cursor: i32 = 0,
-    before: u32 = 0,
-    after: u32 = 0,
-    fn create(seat: *Seat, manager: wl.zwp_text_input_manager_v3) !*TextInput {
-        const self = try seat.client.allocator.create(TextInput);
-        self.* = .{ .seat = seat, .proxy = manager.get_text_input(seat.proxy) };
-        self.proxy.listen(TextInput, self, textEvent);
-        return self;
-    }
-    fn clear(self: *TextInput) void {
-        self.commit_len = null;
-        self.preedit_len = null;
-        self.before = 0;
-        self.after = 0;
-    }
-    fn leaveSurface(self: *TextInput) void {
-        if (self.enabled) {
-            self.proxy.disable();
-            self.proxy.commit();
-            self.serial +%= 1;
-        }
-        self.enabled = false;
-        self.state_blocked = false;
-        self.state_hash = null;
-        self.clear();
-        self.surface = null;
-    }
-    fn destroy(self: *TextInput) void {
-        self.proxy.destroy();
-        self.seat.client.allocator.destroy(self);
-    }
-    pub fn update(self: *TextInput) void {
-        if (self.applying) return;
-        const surface = self.surface orelse return;
-        const state = if (surface.input.surrounding) |callback| callback(surface.data, surface) else null;
-        if (state) |value| {
-            if (self.state_blocked) return;
-            var hash = std.hash.Wyhash.init(0);
-            hash.update(value.text);
-            hash.update(std.mem.asBytes(&value.private));
-            hash.update(std.mem.asBytes(&value.cursor));
-            hash.update(std.mem.asBytes(&value.anchor));
-            hash.update(std.mem.asBytes(&value.rect));
-            const current = hash.final();
-            if (self.enabled and self.state_hash == current) return;
-            const enabling = !self.enabled;
-            if (enabling) self.proxy.enable();
-            self.proxy.set_surrounding_text(value.text, @intCast(value.cursor), @intCast(value.anchor));
-            self.proxy.set_text_change_cause(0);
-            self.proxy.set_content_type(if (value.private) 0xc0 else 0, if (value.private) 8 else 0);
-            self.proxy.set_cursor_rectangle(value.rect.x, value.rect.y, value.rect.width, value.rect.height);
-            self.proxy.commit();
-            self.serial +%= 1;
-            if (enabling) self.enabled_since = self.serial;
-            self.enabled = true;
-            self.state_hash = current;
-        } else if (self.enabled) {
-            self.proxy.disable();
-            self.proxy.commit();
-            self.serial +%= 1;
-            self.enabled = false;
-            self.state_blocked = false;
-            self.state_hash = null;
-            self.clear();
-        }
-        self.seat.client.flush();
-    }
-    fn textEvent(self: *TextInput, _: wl.zwp_text_input_v3, event: wl.zwp_text_input_v3.Event) void {
-        switch (event) {
-            .enter => |value| {
-                self.surface = self.seat.find(value.surface);
-                self.state_hash = null;
-                self.update();
-            },
-            .leave => self.leaveSurface(),
-            .preedit_string => |value| self.preedit(value.text, value.cursor_begin),
-            .commit_string => |value| self.commit(value.text),
-            .delete_surrounding_text => |value| self.delete(value.before_length, value.after_length),
-            .done => |value| self.done(value.serial),
-            else => {},
-        }
-    }
-    fn preedit(self: *TextInput, value: ?[]const u8, cursor: i32) void {
-        const bytes = value orelse "";
-        if (bytes.len > self.preedit_bytes.len or !std.unicode.utf8ValidateSlice(bytes)) return;
-        @memcpy(self.preedit_bytes[0..bytes.len], bytes);
-        self.preedit_len = bytes.len;
-        self.cursor = cursor;
-    }
-    fn commit(self: *TextInput, value: ?[]const u8) void {
-        const bytes = value orelse {
-            self.commit_len = null;
-            return;
-        };
-        if (bytes.len > self.commit_bytes.len or !std.unicode.utf8ValidateSlice(bytes)) return;
-        @memcpy(self.commit_bytes[0..bytes.len], bytes);
-        self.commit_len = bytes.len;
-    }
-    fn delete(self: *TextInput, before: u32, after: u32) void {
-        self.before = before;
-        self.after = after;
-    }
-    fn done(self: *TextInput, serial: u32) void {
-        defer self.clear();
-        const surface = self.surface orelse return;
-        if (!self.enabled or serial -% self.enabled_since >= 0x80000000) return;
-        // In-flight edits still apply, but v3 forbids publishing new state
-        // until done acknowledges our latest commit. Focus generations differ.
-        self.state_blocked = serial != self.serial;
-        self.applying = true;
-        if (surface.input.delete) |callback| if (self.before > 0 or self.after > 0) callback(surface.data, surface, self.before, self.after);
-        if (self.commit_len) |len| if (surface.input.commit) |callback| callback(surface.data, surface, self.commit_bytes[0..len]);
-        if (self.preedit_len) |len| if (surface.input.preedit) |callback| callback(surface.data, surface, self.preedit_bytes[0..len], self.cursor);
-        self.applying = false;
-        if (surface.input.surrounding != null) self.update();
-    }
-};
-
-test "native text input applies in-flight edits, rejects old focus and ignores absent commits" {
-    const State = struct {
-        commits: usize = 0,
-        composition: usize = 0,
-        deletions: u32 = 0,
-        fn paint(_: ?*anyopaque, _: native.Pixels) void {}
-        fn commit(data: ?*anyopaque, _: *native.Surface, value: []const u8) void {
-            const self: *@This() = @ptrCast(@alignCast(data));
-            self.commits += value.len;
-        }
-        fn preedit(data: ?*anyopaque, _: *native.Surface, value: []const u8, _: i32) void {
-            const self: *@This() = @ptrCast(@alignCast(data));
-            self.composition += value.len;
-        }
-        fn delete(data: ?*anyopaque, _: *native.Surface, before: u32, after: u32) void {
-            @as(*@This(), @ptrCast(@alignCast(data))).deletions += before + after;
-        }
-    };
-    var state: State = .{};
-    var surface: native.Surface = .{ .client = undefined, .output = undefined, .options = .{ .namespace = "test" }, .paint = &State.paint, .data = &state, .input = .{ .commit = &State.commit, .preedit = &State.preedit, .delete = &State.delete } };
-    var input: TextInput = .{ .seat = undefined, .proxy = undefined, .surface = &surface, .enabled = true, .serial = 2 };
-    input.commit("東京");
-    input.done(1);
-    try std.testing.expectEqual(@as(usize, 6), state.commits);
-    try std.testing.expect(input.state_blocked);
-    input.enabled_since = 2;
-    input.commit("old focus");
-    input.done(1);
-    try std.testing.expectEqual(@as(usize, 6), state.commits);
-    input.commit(null);
-    input.preedit("とうきょう", 15);
-    input.done(2);
-    try std.testing.expectEqual(@as(usize, 6), state.commits);
-    try std.testing.expect(!input.state_blocked);
-    try std.testing.expectEqual(@as(usize, 15), state.composition);
-    input.commit("東京");
-    input.delete(3, 0);
-    input.done(2);
-    try std.testing.expectEqual(@as(usize, 12), state.commits);
-    try std.testing.expectEqual(@as(u32, 3), state.deletions);
-}

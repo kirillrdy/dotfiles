@@ -47,9 +47,7 @@ pub const Client = struct {
     wm_base: ?wl.xdg_wm_base = null,
     activation: ?wl.xdg_activation_v1 = null,
     clipboard_manager: ?wl.zwlr_data_control_manager_v1 = null,
-    importer: ?wl.zxdg_importer_v2 = null,
     output_manager: ?wl.zxdg_output_manager_v1 = null,
-    text_manager: ?wl.zwp_text_input_manager_v3 = null,
     cursor_manager: ?wl.wp_cursor_shape_manager_v1 = null,
     overview_global: u32 = 0,
     preview_control: ?wl.dotfiles_overview_v1 = null,
@@ -114,14 +112,12 @@ pub const Client = struct {
         self.surfaces.deinit(self.allocator);
         self.buffers.deinit(self.allocator);
         if (self.output_manager) |value| value.destroy();
-        if (self.text_manager) |value| value.destroy();
         if (self.cursor_manager) |value| value.destroy();
         if (self.preview_control) |value| value.destroy();
         if (self.shell) |value| value.proxy.forget();
         if (self.wm_base) |value| value.destroy();
         if (self.activation) |value| value.destroy();
         if (self.clipboard_manager) |value| value.destroy();
-        if (self.importer) |value| value.destroy();
         if (self.shm) |value| value.destroy();
         if (self.compositor) |value| value.destroy();
         self.registry.destroy();
@@ -182,21 +178,15 @@ pub const Client = struct {
             for (self.seats.items) |seat| seat.bindClipboard();
         } else if (self.input_enabled and std.mem.eql(u8, kind, "xdg_activation_v1")) {
             self.activation = registry.bind(name, wl.xdg_activation_v1, 1);
-        } else if (std.mem.eql(u8, kind, "zxdg_importer_v2")) {
-            self.importer = registry.bind(name, wl.zxdg_importer_v2, 1);
         } else if (std.mem.eql(u8, kind, "zxdg_output_manager_v1")) {
             // Version 2 has an explicit done event, independent of wl_output.
             self.output_manager = registry.bind(name, wl.zxdg_output_manager_v1, @min(version, 2));
-        } else if (self.input_enabled and std.mem.eql(u8, kind, "zwp_text_input_manager_v3")) {
-            self.text_manager = registry.bind(name, wl.zwp_text_input_manager_v3, 1);
-            for (self.seats.items) |seat| seat.bindTextInput();
         } else if (self.input_enabled and std.mem.eql(u8, kind, "wp_cursor_shape_manager_v1")) {
             self.cursor_manager = registry.bind(name, wl.wp_cursor_shape_manager_v1, 1);
             for (self.seats.items) |seat| seat.bindCursorShape();
         } else if (self.input_enabled and std.mem.eql(u8, kind, "wl_seat")) {
             const seat = input.Seat.create(self, registry, name, version) catch @panic("Wayland seat allocation");
             self.seats.append(self.allocator, seat) catch @panic("out of memory");
-            seat.bindTextInput();
             seat.bindCursorShape();
             seat.bindClipboard();
         } else if (std.mem.eql(u8, kind, "dotfiles_overview_v1")) {
@@ -439,7 +429,6 @@ pub const Surface = struct {
     layer: ?wl.zwlr_layer_surface_v1 = null,
     toplevel: ?wl.xdg_toplevel = null,
     xdg_surface: ?wl.xdg_surface = null,
-    imported_parent: ?wl.zxdg_imported_v2 = null,
     activation_token: ?wl.xdg_activation_token_v1 = null,
     close: ?*const fn (?*anyopaque) void = null,
     /// Opt into compositor-paced commits. Return true to animate another frame;
@@ -502,12 +491,6 @@ pub const Surface = struct {
             toplevel.set_title(self.options.title);
             toplevel.set_app_id(self.options.namespace);
             if (self.options.maximized) toplevel.set_maximized();
-            if (std.mem.startsWith(u8, self.options.parent, "wayland:")) if (self.client.importer) |importer| {
-                const imported = importer.import_toplevel(self.options.parent[8..]);
-                self.imported_parent = imported;
-                imported.listen(Surface, self, parentEvent);
-                imported.set_parent_of(surface);
-            };
             toplevel.set_min_size(self.options.min_width, self.options.min_height);
             self.pending_width = @max(1, self.options.width);
             self.pending_height = @max(1, self.options.height);
@@ -561,14 +544,12 @@ pub const Surface = struct {
         for (self.client.seats.items) |seat| seat.forget(self);
         if (self.layer) |layer| layer.destroy();
         if (self.toplevel) |toplevel| toplevel.destroy();
-        if (self.imported_parent) |imported| imported.destroy();
         if (self.xdg_surface) |xdg| xdg.destroy();
         if (self.proxy) |surface| surface.destroy();
         self.role = null;
         self.layer = null;
         self.toplevel = null;
         self.xdg_surface = null;
-        self.imported_parent = null;
         self.proxy = null;
         self.configured = false;
         self.pending = false;
@@ -722,10 +703,6 @@ pub const Surface = struct {
             },
             else => {},
         }
-    }
-    fn parentEvent(self: *Surface, imported: wl.zxdg_imported_v2, _: wl.zxdg_imported_v2.Event) void {
-        imported.destroy();
-        self.imported_parent = null;
     }
 };
 

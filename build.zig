@@ -12,7 +12,6 @@ pub fn build(b: *std.Build) void {
     });
     // Wayland clients and the compositor use the native wire runtime; nothing links libwayland.
     // PipeWire is spoken natively too, and text is shaped, read and rasterized in Zig.
-    desktop.linkSystemLibrary("pam", .{});
     // The process environment as Zig code sees it; nothing reads or writes libc's environ.
     const env = b.createModule(.{ .root_source_file = b.path("desktop-env.zig"), .target = target, .optimize = optimize });
     desktop.addImport("desktop-env", env);
@@ -29,9 +28,7 @@ pub fn build(b: *std.Build) void {
         .{ .cwd_relative = b.fmt("{s}/staging/linux-drm-syncobj/linux-drm-syncobj-v1.xml", .{protocol_dir}) },
         .{ .cwd_relative = b.fmt("{s}/staging/fractional-scale/fractional-scale-v1.xml", .{protocol_dir}) },
         .{ .cwd_relative = b.fmt("{s}/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml", .{protocol_dir}) },
-        .{ .cwd_relative = b.fmt("{s}/unstable/xdg-foreign/xdg-foreign-unstable-v2.xml", .{protocol_dir}) },
         .{ .cwd_relative = b.fmt("{s}/unstable/wlr-layer-shell-unstable-v1.xml", .{wlr_protocols}) },
-        .{ .cwd_relative = b.fmt("{s}/unstable/wlr-screencopy-unstable-v1.xml", .{wlr_protocols}) },
         .{ .cwd_relative = b.fmt("{s}/unstable/wlr-data-control-unstable-v1.xml", .{wlr_protocols}) },
         .{ .cwd_relative = b.fmt("{s}/staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml", .{protocol_dir}) },
         .{ .cwd_relative = b.fmt("{s}/staging/ext-image-capture-source/ext-image-capture-source-v1.xml", .{protocol_dir}) },
@@ -39,16 +36,10 @@ pub fn build(b: *std.Build) void {
         b.path("desktop-overview-v1.xml"),
         // From wlroots: neither wayland-protocols nor wlr-protocols ships these.
         b.path("virtual-keyboard-unstable-v1.xml"),
-        // KDE's decoration negotiation, vendored from wlroots as it is not in wayland-protocols.
-        b.path("server-decoration.xml"),
-        b.path("input-method-unstable-v2.xml"),
         .{ .cwd_relative = b.fmt("{s}/unstable/primary-selection/primary-selection-unstable-v1.xml", .{protocol_dir}) },
         .{ .cwd_relative = b.fmt("{s}/staging/single-pixel-buffer/single-pixel-buffer-v1.xml", .{protocol_dir}) },
-        .{ .cwd_relative = b.fmt("{s}/stable/presentation-time/presentation-time.xml", .{protocol_dir}) },
         .{ .cwd_relative = b.fmt("{s}/staging/xdg-activation/xdg-activation-v1.xml", .{protocol_dir}) },
-        .{ .cwd_relative = b.fmt("{s}/unstable/text-input/text-input-unstable-v3.xml", .{protocol_dir}) },
         .{ .cwd_relative = b.fmt("{s}/staging/cursor-shape/cursor-shape-v1.xml", .{protocol_dir}) },
-        .{ .cwd_relative = b.fmt("{s}/unstable/tablet/tablet-unstable-v2.xml", .{protocol_dir}) },
         .{ .cwd_relative = b.fmt("{s}/unstable/wlr-virtual-pointer-unstable-v1.xml", .{wlr_protocols}) },
         .{ .cwd_relative = b.fmt("{s}/unstable/wlr-foreign-toplevel-management-unstable-v1.xml", .{wlr_protocols}) },
         .{ .cwd_relative = b.fmt("{s}/staging/ext-session-lock/ext-session-lock-v1.xml", .{protocol_dir}) },
@@ -157,20 +148,14 @@ pub fn build(b: *std.Build) void {
     const install_fixture = b.addInstallArtifact(desktop_fixture, fixture_install);
     b.getInstallStep().dependOn(&install_fixture.step);
     b.step("fixtures", "Build multi-call test fixture binary").dependOn(&install_fixture.step);
-    for ([_]struct { name: []const u8, source: []const u8, step: []const u8, library: bool = false }{
-        .{ .name = "pam_desktop_secrets", .source = "desktop-secrets-pam.zig", .step = "secrets-pam", .library = true },
-        .{ .name = "desktop_secrets_test_token", .source = "tests/desktop-secrets-pam-token.zig", .step = "secrets-pam-fixture", .library = true },
+    for ([_]struct { name: []const u8, source: []const u8, step: []const u8 }{
         .{ .name = "desktop-session-fixture", .source = "tests/desktop-session-fixture.zig", .step = "session-fixture" },
         .{ .name = "desktop-memory-tests", .source = "tests/desktop-memory-tests.zig", .step = "memory-tests" },
     }) |target_spec| {
         const module = b.createModule(.{ .root_source_file = b.path(target_spec.source), .target = target, .optimize = optimize });
         module.addImport("desktop", desktop);
-        const artifact = if (target_spec.library)
-            b.addLibrary(.{ .name = target_spec.name, .root_module = module, .linkage = .dynamic })
-        else
-            b.addTest(.{ .name = target_spec.name, .root_module = module, .filters = if (std.mem.eql(u8, target_spec.step, "memory-tests")) &.{"memory:"} else &.{"session:"} });
-        const install = b.addInstallArtifact(artifact, if (target_spec.library) .{} else fixture_install);
-        if (target_spec.library) b.getInstallStep().dependOn(&install.step);
+        const artifact = b.addTest(.{ .name = target_spec.name, .root_module = module, .filters = if (std.mem.eql(u8, target_spec.step, "memory-tests")) &.{"memory:"} else &.{"session:"} });
+        const install = b.addInstallArtifact(artifact, fixture_install);
         const step = if (b.top_level_steps.get(target_spec.step)) |existing| &existing.step else b.step(target_spec.step, "Build isolated test client");
         step.dependOn(&install.step);
     }
