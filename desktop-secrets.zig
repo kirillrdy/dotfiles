@@ -118,7 +118,6 @@ const Server = struct {
     stopping: bool = false,
     screen_locked: bool = false,
     sleeping: bool = false,
-    logind: ?[]const u8 = null,
     fn object(self: *Server, path: []const u8, kind: Kind) ?*Object {
         for (self.objects.items) |o| {
             if (o.kind == kind and std.mem.eql(u8, o.path, path)) return o;
@@ -716,31 +715,12 @@ fn ownerChanged(data: ?*anyopaque, message: *const dbus.Message) void {
         if (o.owner.len != 0 and std.mem.eql(u8, o.owner, args[0])) self.remove(o) else i += 1;
     }
 }
-fn sessionSignal(data: ?*anyopaque, message: *const dbus.Message) void {
+/// Sleep locks every collection. The screen lock arrives as SetScreenLocked: this
+/// user service runs outside the login session, so logind's session signals never name it.
+fn prepareForSleep(data: ?*anyopaque, message: *const dbus.Message) void {
     const self: *Server = @ptrCast(@alignCast(data));
-    const member = message.member orelse "";
-    const path = message.path orelse "";
-    if (std.mem.eql(u8, member, "PrepareForSleep")) {
-        self.sleeping = (message.read(struct { bool }) catch return)[0];
-        if (self.sleeping) self.lock();
-    } else if (self.logind != null and std.mem.eql(u8, self.logind.?, path)) {
-        if (std.mem.eql(u8, member, "Lock")) {
-            self.screen_locked = true;
-            self.lock();
-        }
-        if (std.mem.eql(u8, member, "Unlock")) self.screen_locked = false;
-        if (std.mem.eql(u8, member, "PropertiesChanged")) {
-            const args = message.read(struct { []const u8, Properties, []const []const u8 }) catch return;
-            if (!std.mem.eql(u8, args[0], "org.freedesktop.login1.Session")) return;
-            for (args[1].entries) |entry| if (std.mem.eql(u8, entry.key, "LockedHint")) switch (entry.value) {
-                .boolean => |locked| {
-                    self.screen_locked = locked;
-                    if (self.screen_locked) self.lock();
-                },
-                else => {},
-            };
-        }
-    }
+    self.sleeping = (message.read(struct { bool }) catch return)[0];
+    if (self.sleeping) self.lock();
 }
 fn quit(self: *Server) bool {
     self.stopping = true;
@@ -768,7 +748,6 @@ pub fn runAtWithOptions(allocator: std.mem.Allocator, io: std.Io, environ: *Envi
         while (server.objects.items.len != 0) server.remove(server.objects.items[server.objects.items.len - 1]);
         server.objects.deinit(allocator);
         server.vault.deinit();
-        if (server.logind) |v| allocator.free(v);
     }
     _ = try server.register(.service, 0, root, "");
     _ = try server.register(.login, 0, root, "");
@@ -779,21 +758,12 @@ pub fn runAtWithOptions(allocator: std.mem.Allocator, io: std.Io, environ: *Envi
     const owners = try bus.subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", "/org/freedesktop/DBus", &ownerChanged, &server);
     defer bus.unsubscribe(owners);
     const system: ?*dbus_loop.Source = dbus_loop.acquire(allocator, io, environ, loop, .system) catch null;
-    var subscriptions: [3]u32 = .{ 0, 0, 0 };
+    var sleep_subscription: u32 = 0;
     defer if (system) |held| {
-        for (subscriptions) |id| if (id != 0) held.connection.unsubscribe(id);
+        if (sleep_subscription != 0) held.connection.unsubscribe(sleep_subscription);
         dbus_loop.release(held);
     };
-    if (system) |held| {
-        const connection = held.connection;
-        if (connection.callBlocking(.{ .destination = "org.freedesktop.login1", .path = "/org/freedesktop/login1", .interface = "org.freedesktop.login1.Manager", .member = "GetSessionByPID" }, .{@as(u32, @intCast(linux.getpid()))}, 3000)) |reply| {
-            defer reply.deinit();
-            if (reply.message().read(struct { dbus.ObjectPath })) |args| server.logind = try allocator.dupe(u8, args[0].value) else |_| {}
-        } else |_| {}
-        subscriptions[0] = try connection.subscribe("org.freedesktop.login1", "org.freedesktop.login1.Session", null, null, &sessionSignal, &server);
-        subscriptions[1] = try connection.subscribe("org.freedesktop.login1", "org.freedesktop.DBus.Properties", "PropertiesChanged", null, &sessionSignal, &server);
-        subscriptions[2] = try connection.subscribe("org.freedesktop.login1", "org.freedesktop.login1.Manager", "PrepareForSleep", "/org/freedesktop/login1", &sessionSignal, &server);
-    }
+    if (system) |held| sleep_subscription = try held.connection.subscribe("org.freedesktop.login1", "org.freedesktop.login1.Manager", "PrepareForSleep", "/org/freedesktop/login1", &prepareForSleep, &server);
     const term = loop.signal(mainloop.SIGTERM, &server, quit);
     const interrupt = loop.signal(mainloop.SIGINT, &server, quit);
     defer {

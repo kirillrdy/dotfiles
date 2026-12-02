@@ -222,7 +222,7 @@ pub fn main(init: std.process.Init) !void {
             return;
         }
         if (std.mem.eql(u8, verb, "session")) {
-            try sessionControl(a, io, environ, &.{ "systemctl", "--user", "import-environment", "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", "XDG_SESSION_ID", "PATH", "DISPLAY", "XCURSOR_THEME", "XCURSOR_SIZE" });
+            try sessionControl(a, io, environ, &.{ "systemctl", "--user", "import-environment", "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", "PATH", "DISPLAY", "XCURSOR_THEME", "XCURSOR_SIZE", "GI_TYPELIB_PATH", "GDK_PIXBUF_MODULE_FILE", "EDITOR", "NEOVIDE_FORK" });
             try sessionControl(a, io, environ, &.{ "systemctl", "--user", "start", "desktop-session.target" });
             managed_session = true;
         }

@@ -378,15 +378,11 @@ fn runUserSession(io: std.Io, auth: AuthResult, tty_path: [*:0]const u8, vt_str:
             users.setIdentity(io, std.mem.span(username), uid, gid) catch linux.exit_group(1);
             _ = linux.chdir(&saved_home);
 
-            // Source login profile so NixOS environment.variables & sessionVariables
-            // are imported into systemd --user before starting desktop-zig.service.
+            // Only this login knows its logind session; hand it to systemd --user.
+            // desktop-zig.service sources /etc/profile and exports the rest itself.
             const script =
                 \\set -e
-                \\[ -r /etc/profile ] && . /etc/profile
-                \\for v in XDG_SESSION_ID XDG_SEAT XDG_VTNR XDG_SESSION_TYPE XDG_SESSION_DESKTOP XDG_CURRENT_DESKTOP GI_TYPELIB_PATH GDK_PIXBUF_MODULE_FILE EDITOR NEOVIDE_FORK; do
-                \\  eval "val=\${$v:-}"
-                \\  if [ -n "$val" ]; then systemctl --user import-environment "$v"; fi
-                \\done
+                \\systemctl --user import-environment XDG_SESSION_ID XDG_SEAT XDG_VTNR
                 \\trap 'systemctl --user stop desktop-zig.service 2>/dev/null || true' TERM INT HUP
                 \\# Traps run only between commands, and `wait` is the one a signal interrupts:
                 \\# a foreground `start --wait` would hold off the trap until the session ends.
