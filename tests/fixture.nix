@@ -225,6 +225,7 @@ let
     KNOWN = '/net/connman/iwd/43616665_psk'
     LINK_ETH = '/org/freedesktop/network1/link/_2'
     LINK_WIFI = '/org/freedesktop/network1/link/_4'
+    LINK_VPN = '/org/freedesktop/network1/link/_5'
     OM = 'org.freedesktop.DBus.ObjectManager'
     PROPS = 'org.freedesktop.DBus.Properties'
     V = GLib.Variant
@@ -254,6 +255,7 @@ let
             self.add('/org/freedesktop/network1', NETWORKD+'.Manager', {'OperationalState': V('s', 'routable')}, {'ListLinks': ("", 'a(iso)')})
             self.add(LINK_ETH, NETWORKD+'.Link', {'OperationalState': V('s', 'routable'), 'AdministrativeState': V('s', 'configured')}, {})
             self.add(LINK_WIFI, NETWORKD+'.Link', {'OperationalState': V('s', 'no-carrier'), 'AdministrativeState': V('s', 'configured')}, {})
+            self.add(LINK_VPN, NETWORKD+'.Link', {'OperationalState': V('s', 'routable'), 'AdministrativeState': V('s', 'unmanaged')}, {})
             self.own()
 
         def own(self):
@@ -314,7 +316,7 @@ let
                 iwd_objs = {p: i for p, i in self.objects.items() if p.startswith('/net/connman/iwd')}
                 invocation.return_value(V('(a{oa{sa{sv}}})', (iwd_objs,)))
             elif method == 'ListLinks':
-                invocation.return_value(V('(a(iso))', ([(2, 'eth0', LINK_ETH), (4, 'wlan0', LINK_WIFI)],)))
+                invocation.return_value(V('(a(iso))', ([(2, 'eth0', LINK_ETH), (4, 'wlan0', LINK_WIFI), (5, 'tailscale0', LINK_VPN)],)))
             elif method == 'GetOrderedNetworks':
                 invocation.return_value(V('(a(on))', ([(NETWORK, self.rssi)],)))
             elif method == 'RegisterAgent':

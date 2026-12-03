@@ -52,6 +52,7 @@ import ./fixture.nix { inherit pkgs; } {
                   assert state['indicator'] == 'Wired', state
                   assert any(d['iface'] == 'eth0' and not d['is_wifi'] and d['connected'] for d in state['devices']), state
                   assert any(d['iface'] == 'wlan0' and d['is_wifi'] for d in state['devices']), state
+                  assert not any(d['iface'] == 'tailscale0' for d in state['devices']), state
 
                   watcher = subprocess.Popen([opt.binary, 'events'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
                   def event(predicate):

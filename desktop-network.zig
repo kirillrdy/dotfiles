@@ -471,11 +471,17 @@ pub const Service = struct {
         const Props = dbus.Dict([]const u8, dbus.Value);
         const parsed = message.read(struct { Props }) catch return;
         var op_state: []const u8 = "off";
+        var admin_state: []const u8 = "";
         for (parsed[0].entries) |entry| {
             if (std.mem.eql(u8, entry.key, "OperationalState")) {
                 if (entry.value == .string) op_state = entry.value.string;
+            } else if (std.mem.eql(u8, entry.key, "AdministrativeState")) {
+                if (entry.value == .string) admin_state = entry.value.string;
             }
         }
+        // Skip unmanaged virtual/tunnel links (e.g. tailscale0, lo) so they are
+        // not mistaken for connected wired interfaces.
+        if (std.mem.eql(u8, admin_state, "unmanaged")) return;
         const connected = std.mem.eql(u8, op_state, "routable") or std.mem.eql(u8, op_state, "degraded");
         self.links.append(self.allocator, .{
             .path = z(self.allocator, fetch.path),
