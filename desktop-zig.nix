@@ -83,8 +83,7 @@ pkgs.stdenv.mkDerivation {
   UNICODE_DATA_DIR = "${pkgs.unicode-character-database}/share/unicode";
   # Keysym names and characters are generated from xkbcommon's keysym header.
   XKB_KEYSYMS_HEADER = "${pkgs.libxkbcommon.dev}/include/xkbcommon/xkbcommon-keysyms.h";
-  # The only C libraries linked. Text, Wayland, D-Bus, PipeWire and input are
-  # native, and DRM is checked against the kernel's own UAPI headers.
+  # The only C libraries linked; text, Wayland, D-Bus, PipeWire and input are native.
   buildInputs = [
     # The native compositor composites with GLES through EGL on GBM buffers.
     pkgs.libglvnd

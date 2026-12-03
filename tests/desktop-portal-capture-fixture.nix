@@ -8,6 +8,7 @@ import ./fixture.nix { inherit pkgs; } {
   fonts = true;
   nativeBuildInputs = [
     pkgs.dbus
+    pkgs.wtype
     pkgs.pipewire
     pkgs.wireplumber
     pkgs.wlr-randr
@@ -38,7 +39,7 @@ import ./fixture.nix { inherit pkgs; } {
       gi.require_version("GdkPixbuf", "2.0")
       from gi.repository import Gio, GLib, GdkPixbuf
       from audio_server import PW_CONFIG
-      from wayland_ui import WaylandUI, VirtualKeyboard
+      from wayland_ui import WaylandUI
 
       parser = argparse.ArgumentParser()
       parser.add_argument("--binary", required=True)
@@ -127,8 +128,7 @@ import ./fixture.nix { inherit pkgs; } {
           wait(lambda: ui.window(title), "dialog " + title)
           ui.focus(title)
           if area:
-              with VirtualKeyboard(env) as keyboard:
-                  keyboard.key(30, 8)
+              ui.key("alt+a")
           ui.key(key or ("alt+s" if accepted else "Escape"))
           wait(lambda: not ui.window(title), "dialog dismissed " + title)
 

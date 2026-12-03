@@ -122,8 +122,7 @@ in
         # XCURSOR_PATH, GTK_PATH, ...) and the full user PATH only come from /etc/profile.
         ExecStart = "${pkgs.writeShellScript "desktop-zig-session" ''
           . /etc/profile
-          # A dead compositor's WAYLAND_DISPLAY lingers in the user manager; inheriting
-          # it makes the compositor pick the nested Wayland backend instead of DRM.
+          # Drop any stale display variables inherited from the user manager.
           unset WAYLAND_DISPLAY DISPLAY
           exec ${shell} session ${gnomeWallpaper}
         ''}";

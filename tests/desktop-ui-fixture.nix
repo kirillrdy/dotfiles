@@ -855,7 +855,7 @@ import ./fixture.nix { inherit pkgs; } {
       import tempfile
       import time
       from session_fixture import VirtualPointer, read_png, wait_until, write_wallpaper
-      from wayland_ui import VirtualKeyboard
+      from wayland_ui import WaylandUI
 
       bin_dir = Path(sys.argv[1]).resolve()
       root = Path(tempfile.mkdtemp(prefix="desktop-codex-check-", dir="/tmp"))
@@ -922,7 +922,7 @@ import ./fixture.nix { inherit pkgs; } {
 
 
       run("wlr-randr", "--output", "HEADLESS-1", "--scale", "1")
-      keyboard = VirtualKeyboard(env)
+      ui = WaylandUI(env)
       pointer = VirtualPointer(bin_dir / "desktop-pointer-fixture", env=env, delay=.07)
       with log.open("w") as output:
           shell = sp.Popen([str(bin_dir / "desktop-zig"), "serve", str(root / "wallpaper.png"),
@@ -939,12 +939,12 @@ import ./fixture.nix { inherit pkgs; } {
           wait_for(visible, "native Codex popup")
           pointer.click(width - 348 + 70, 32 + 242)
           assert visible(), "refresh closed the popup"
-          keyboard.key(1, 0)
+          ui.key("Escape")
           wait_for(lambda: not visible(), "keyboard dismissal")
           pointer.click(width - 30, 16)
           wait_for(visible, "stationary reopening")
-          keyboard.key(15, 0)
-          keyboard.key(28, 0)
+          ui.key("Tab")
+          ui.key("Return")
           assert visible(), "keyboard refresh closed the popup"
           pointer.click(width - 30, 16)
           wait_for(lambda: not visible(), "outside dismissal over the panel")
@@ -976,7 +976,8 @@ import ./fixture.nix { inherit pkgs; } {
               shell.terminate()
               shell.wait(timeout=10)
           pointer.close()
-          keyboard.socket.close()
+          ui.keyboard.terminate()
+          ui.keyboard.wait(timeout=5)
           run("wlr-randr", "--output", "HEADLESS-1", "--on", "--scale", "1")
       PY
     '';

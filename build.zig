@@ -127,7 +127,7 @@ pub fn build(b: *std.Build) void {
     test_module.link_objects.appendSlice(b.graph.arena, desktop.link_objects.items) catch @panic("OOM");
     const tests = b.addTest(.{ .name = "desktop-tests", .root_module = test_module, .filters = if (integration_tests) &.{"integration:"} else &.{} });
     b.step("test-binary", "Build tests for execution in a NixOS VM").dependOn(&b.addInstallArtifact(tests, fixture_install).step);
-    const test_step = b.step("test", "Run unit, ABI and protocol checks");
+    const test_step = b.step("test", "Run unit and protocol checks");
     const unit_run = b.addRunArtifact(tests);
     test_step.dependOn(&unit_run.step);
     // The wire runtime is its own module, so its tests need their own root.

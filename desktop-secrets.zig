@@ -772,7 +772,7 @@ pub fn runAtWithOptions(allocator: std.mem.Allocator, io: std.Io, environ: *Envi
     }
     while (!server.stopping and !bus.closed) _ = loop.iteration(true);
 }
-/// Called by PAM's dropped-privilege helper. Passwords travel through stdin, never argv or environment.
+/// Called by the display manager's dropped-privilege helper. Passwords travel through stdin, never argv or environment.
 pub fn loginUnlock(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, password: []const u8) !void {
     const bus = dbus.Connection.open(allocator, io, environ, .session) catch return error.NoSessionBus;
     defer bus.close();
