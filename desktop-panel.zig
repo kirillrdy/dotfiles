@@ -355,7 +355,6 @@ const App = struct {
     workspace_active: u8 = 0,
     pending_count: u8 = 0,
     pending_active: u8 = 0,
-    registry: ?wl.wl_registry = null,
     overview: ?wl.dotfiles_overview_v1 = null,
 
     fn syncPanels(self: *App) void {
@@ -363,31 +362,16 @@ const App = struct {
     }
 
     fn connectOverview(self: *App) void {
-        // A second registry on the shared connection finds the overview global.
-        const display: wl.wl_display = .{ .proxy = self.client.connection.display() };
-        const registry = display.get_registry();
-        self.registry = registry;
-        registry.listen(App, self, registryEvent);
+        if (self.client.overview_global == 0) return;
+        const overview = self.client.registry.bind(self.client.overview_global, wl.dotfiles_overview_v1, 2);
+        self.overview = overview;
+        overview.listen(App, self, overviewEvent);
         self.client.roundtrip();
     }
 
     fn deinitOverview(self: *App) void {
         if (self.overview) |overview| overview.destroy();
-        if (self.registry) |registry| registry.destroy();
         self.overview = null;
-        self.registry = null;
-    }
-
-    fn registryEvent(self: *App, registry: wl.wl_registry, event: wl.wl_registry.Event) void {
-        const global = switch (event) {
-            .global => |value| value,
-            .global_remove => return,
-        };
-        if (self.overview == null and global.version >= 2 and std.mem.eql(u8, global.interface, "dotfiles_overview_v1")) {
-            const overview = registry.bind(global.name, wl.dotfiles_overview_v1, 2);
-            self.overview = overview;
-            overview.listen(App, self, overviewEvent);
-        }
     }
 
     fn overviewEvent(self: *App, _: wl.dotfiles_overview_v1, event: wl.dotfiles_overview_v1.Event) void {

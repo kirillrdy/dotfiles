@@ -55,6 +55,7 @@ pub const Client = struct {
     output_capture: ?wl.ext_output_image_capture_source_manager_v1 = null,
     copy_capture: ?wl.ext_image_copy_capture_manager_v1 = null,
     overview_global: u32 = 0,
+    toplevel_list_global: u32 = 0,
     preview_control: ?wl.dotfiles_overview_v1 = null,
     outputs: std.ArrayList(*Output) = .empty,
     surfaces: std.ArrayList(*Surface) = .empty,
@@ -205,6 +206,8 @@ pub const Client = struct {
             self.copy_capture = registry.bind(name, wl.ext_image_copy_capture_manager_v1, 1);
         } else if (std.mem.eql(u8, kind, "dotfiles_overview_v1")) {
             if (version >= 3) self.overview_global = name;
+        } else if (std.mem.eql(u8, kind, "ext_foreign_toplevel_list_v1")) {
+            self.toplevel_list_global = name;
         } else if (std.mem.eql(u8, kind, "wl_output")) {
             if (version < 2) return; // Buffer scale requires wl_output version 2.
             const output = self.allocator.create(Output) catch @panic("out of memory");

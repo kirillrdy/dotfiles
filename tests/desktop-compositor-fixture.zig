@@ -20,10 +20,12 @@ pub fn main(init: std.process.Init) !void {
     var changes: usize = 0;
     var resources: d.Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
     defer resources.deinit();
-    const client = try capture.Client.create(init.gpa, init.io, environ, loop, &resources, &changes, &changed);
+    const native = try d.window.wire.Client.create(init.gpa, init.io, environ, loop, .{}, null);
+    defer native.destroy();
+    const client = try capture.Client.create(native, &resources, &changes, &changed);
     defer client.destroy();
-    client.refresh();
-    client.connection.roundtrip() catch return error.Disconnected;
+    client.refreshBeforeShow();
+    if (native.failed) return error.Disconnected;
     if (std.mem.eql(u8, args[1], "workspace")) {
         client.switchWorkspace(try std.fmt.parseInt(u32, args[2], 10));
     } else if (args.len > 2) {
@@ -36,8 +38,8 @@ pub fn main(init: std.process.Init) !void {
         }
         if (!found) return error.WindowNotFound;
     }
-    client.refresh();
-    client.connection.roundtrip() catch return error.Disconnected;
+    client.refreshBeforeShow();
+    if (native.failed) return error.Disconnected;
     @import("fixture-util.zig").printOut(init.io, "workspace {d}/{d}\n", .{ client.current, client.count });
     for (client.windows.items) |window| @import("fixture-util.zig").printOut(init.io, "window {s} workspace {d} size {d}x{d}\n", .{ std.mem.span(window.title), window.workspace, @as(u32, @intFromFloat(window.geometry.w)), @as(u32, @intFromFloat(window.geometry.h)) });
 }

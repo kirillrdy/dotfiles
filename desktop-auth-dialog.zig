@@ -71,7 +71,7 @@ pub const Dialog = struct {
         self.* = .{ .allocator = alloc, .window = window, .prompt = prompt, .parent = parent, .response_context = options.response_context, .responded = options.responded, .mode = mode, .view = view };
         window.closed = &closed;
         window.surface.?.close = &closeRequested;
-        window.surface.?.input = .{ .button = &button, .motion = &motion, .leave = &leave, .scroll = &scroll, .symbol = &key, .text = &commit, .commit = &commit, .preedit = &preedit, .surrounding = &surrounding, .focus = &focusChanged };
+        window.surface.?.input = .{ .button = &button, .motion = &motion, .leave = &leave, .scroll = &scroll, .symbol = &key, .text = &commit, .focus = &focusChanged };
         if (mode == .password) self.entry = try password.Entry.create(alloc, io, loop, resources, &changed, self);
         errdefer if (self.entry) |entry| entry.destroy();
         if (options.confirmation) self.confirmation = try password.Entry.create(alloc, io, loop, resources, &changed, self);
@@ -282,17 +282,6 @@ pub const Dialog = struct {
     fn commit(ptr: ?*anyopaque, _: *wire.Surface, value: []const u8) void {
         const self: *Dialog = @ptrCast(@alignCast(ptr));
         if (self.enabled and self.response == null) if (self.focusedEntry()) |entry| entry.insert(value) catch {};
-    }
-    fn preedit(ptr: ?*anyopaque, _: *wire.Surface, value: []const u8, _: i32) void {
-        const self: *Dialog = @ptrCast(@alignCast(ptr));
-        if (self.enabled and self.response == null) if (self.focusedEntry()) |entry| entry.setPreedit(value);
-    }
-    fn surrounding(ptr: ?*anyopaque, _: *wire.Surface) ?@import("desktop-input.zig").TextState {
-        const self: *Dialog = @ptrCast(@alignCast(ptr));
-        if (!self.enabled) return null;
-        const entry = self.focusedEntry() orelse return null;
-        const rect = entry.location;
-        return .{ .text = "", .cursor = 0, .anchor = 0, .private = true, .rect = .{ .x = rect.x, .y = rect.y - @as(i32, @intFromFloat(self.offset)), .width = rect.width, .height = rect.height } };
     }
     fn closed(ptr: ?*anyopaque) void {
         @as(*Dialog, @ptrCast(@alignCast(ptr))).respond(false);

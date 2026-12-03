@@ -7,7 +7,6 @@ import ./fixture.nix { inherit pkgs; } {
     pkgs.wireplumber
     pkgs.wlr-randr
     pkgs.wtype
-    pkgs.wlrctl
   ];
   gtkEnv = true;
   headless = true;
@@ -219,7 +218,7 @@ import ./fixture.nix { inherit pkgs; } {
                   if scale == 1:
                       run(["wtype", "-k", "Escape"])
                   else:
-                      ui.run("wlrctl", "toplevel", "close", "title:Settings")
+                      ui.close("Settings")
                   assert preview.wait(timeout=10) == 0, (root / f"sound-scale-{scale}.log").read_text()
               print("PASS native Sound Wayland pixels, pointer drag, keyboard, tooltips, HiDPI and close requests", flush=True)
           finally:

@@ -124,6 +124,7 @@ pub const Service = struct {
     screensaver_inhibitors: std.ArrayList(ScreenSaverInhibitor) = .empty,
     screensaver_serial: u32 = 0,
     audio_inhibited: bool = false,
+    portal_inhibited: bool = false,
     last_inhibited: bool = false,
     cancel: *mainloop.Cancellable,
     io: std.Io,
@@ -192,8 +193,13 @@ pub const Service = struct {
         self.audio_inhibited = active;
         self.syncInhibition();
     }
+    pub fn setPortalInhibited(self: *Service, active: bool) void {
+        if (self.stopped or self.portal_inhibited == active) return;
+        self.portal_inhibited = active;
+        self.syncInhibition();
+    }
     pub fn idleInhibited(self: *const Service) bool {
-        return self.audio_inhibited or self.screensaver_inhibitors.items.len > 0;
+        return self.audio_inhibited or self.portal_inhibited or self.screensaver_inhibitors.items.len > 0;
     }
     fn flushWayland(self: *Service) void {
         const connection = self.connection orelse return;

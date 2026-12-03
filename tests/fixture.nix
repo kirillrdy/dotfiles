@@ -611,16 +611,15 @@ let
             return result
 
         def window(self, title):
-            result = self.run("wlrctl", "toplevel", "find", "title:" + title, check=False)
+            result = self.run("${desktop.tests}/bin/desktop-compositor-fixture", "find", title, check=False)
             assert result.returncode in (0, 1), result.stderr
             return title if result.returncode == 0 else None
 
         def focus(self, title):
-            self.run("wlrctl", "toplevel", "focus", "title:" + title)
-            deadline = time.monotonic() + 5
-            while self.run("wlrctl", "toplevel", "find", "title:" + title, "state:active", check=False).returncode:
-                assert time.monotonic() < deadline, "focus: " + title
-                time.sleep(0.01)
+            self.run("${desktop.tests}/bin/desktop-compositor-fixture", "activate", title)
+
+        def close(self, title):
+            self.run("${desktop.tests}/bin/desktop-compositor-fixture", "close", title)
 
         def key(self, combination):
             *modifiers, key = combination.split("+")

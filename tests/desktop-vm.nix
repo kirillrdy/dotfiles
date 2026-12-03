@@ -33,7 +33,7 @@ pkgs.testers.runNixOSTest {
       };
       environment.systemPackages = with pkgs; [
         wtype
-        wlrctl
+        (import ../desktop-zig.nix { inherit pkgs; }).tests
         wayland-utils
         mesa-demos
         wlr-randr
@@ -139,11 +139,11 @@ pkgs.testers.runNixOSTest {
 
     with subtest("settings opens through the production session"):
         machine.succeed(user("desktop-zig settings"))
-        machine.wait_until_succeeds(user("wlrctl toplevel find title:Settings"))
+        machine.wait_until_succeeds(user("desktop-compositor-fixture find Settings"))
         machine.succeed(user("desktop-zig settings sound"))
-        machine.wait_until_succeeds(user("wlrctl toplevel find title:Settings"))
+        machine.wait_until_succeeds(user("desktop-compositor-fixture find Settings"))
         machine.screenshot("desktop-sound-settings")
-        machine.succeed(user("wlrctl toplevel close title:Settings"))
+        machine.succeed(user("desktop-compositor-fixture close Settings"))
 
     with subtest("the compositor composites on the GPU"):
         machine.succeed("journalctl -b | grep -F 'compositor: rendering with GLES'")
@@ -180,14 +180,14 @@ pkgs.testers.runNixOSTest {
 
     with subtest("overview previews draw on the GPU and the panel turns opaque again"):
         machine.succeed(user("desktop-zig settings"))
-        machine.wait_until_succeeds(user("wlrctl toplevel find title:Settings"))
+        machine.wait_until_succeeds(user("desktop-compositor-fixture find Settings"))
         machine.succeed(user("desktop-zig overview"))
         machine.sleep(2)
         machine.screenshot("desktop-overview-open")
         machine.send_key("esc")
         machine.sleep(2)
         machine.screenshot("desktop-overview-closed")
-        machine.succeed(user("wlrctl toplevel close title:Settings"))
+        machine.succeed(user("desktop-compositor-fixture close Settings"))
     with subtest("the session survives switching to another VT and back"):
         machine.send_key("ctrl-alt-f2")
         machine.wait_until_succeeds("test \"$(cat /sys/class/tty/tty0/active)\" = tty2")

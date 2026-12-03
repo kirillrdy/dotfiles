@@ -207,24 +207,6 @@ import ./fixture.nix { inherit pkgs; } {
               directory.chmod(0o700)
           assert bytes(call(item, prefix + "Item", "GetSecret", "(o)", (session,))[0][2]) == b"replacement"
           assert (directory / "secrets.json").read_bytes() == before_failure
-          imported = directory.parent / "imported-vault"
-          if args.compositor:
-              destination = directory.parent / "import-ui"
-              importer = subprocess.Popen([args.compositor, "secrets-import"],
-                  env=dict(os.environ, XDG_DATA_HOME=str(destination)))
-              try:
-                  keys("first", "-k", "Tab", "different", "-k", "Return")
-                  assert importer.poll() is None and not (destination / "desktop-secrets/secrets.json").exists()
-                  keys(password.decode(), "-k", "Tab", password.decode(), "-k", "Return")
-                  assert importer.wait(timeout=30) == 0
-              finally:
-                  if importer.poll() is None:
-                      importer.kill()
-                      importer.wait()
-              imported = destination / "desktop-secrets"
-          else:
-              subprocess.run([args.fixture, "import", str(imported)], check=True, timeout=30)
-          assert b"replacement" not in (imported / "secrets.json").read_bytes()
           call(root, prefix + "Service", "Lock", "(ao)", ([collection],))
           assert prop(item, prefix + "Item", "Locked")
           expect_error("IsLocked", item, prefix + "Item", "GetSecret", "(o)", (session,))
@@ -301,15 +283,6 @@ import ./fixture.nix { inherit pkgs; } {
               assert prop(collection, prefix + "Collection", "Locked")
               unlock_prompt()
           stop()
-          original_directory = directory
-          directory = imported
-          start()
-          locked_items = call(root, prefix + "Service", "SearchItems", "(a{ss})", ({},))
-          assert locked_items[0] == [] and len(locked_items[1]) == 1
-          call(root, "org.dotfiles.Desktop.Secrets", "LoginUnlock", "(ay)", (password,))
-          assert subprocess.check_output(tool + ["lookup", "account", "alice"], timeout=30).rstrip(b"\n") == b"replacement"
-          stop()
-          directory = original_directory
           vault_file = directory / "secrets.json"
           damaged = json.loads(vault_file.read_text())
           damaged["index"]["collections"][0]["label"] = "tampered"

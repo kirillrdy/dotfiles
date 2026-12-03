@@ -18,6 +18,7 @@ const Settings = @import("desktop-portal-settings.zig").Service;
 const Email = @import("desktop-portal-email.zig");
 const Capture = @import("desktop-portal-capture.zig");
 const Video = @import("desktop-portal-screencast.zig");
+const idle = @import("desktop-idle.zig");
 /// The shell's idle service; a portal inhibitor is one more ScreenSaver client.
 fn screensaver(member: []const u8) dbus.Connection.Call {
     return .{ .destination = "org.freedesktop.ScreenSaver", .path = "/org/freedesktop/ScreenSaver", .interface = "org.freedesktop.ScreenSaver", .member = member };
@@ -87,6 +88,8 @@ const Server = struct {
     notifications: ?*Notifications = null,
     /// Null when rtnetlink is unavailable; every host then counts as reachable, as with GIO's fallback.
     network: ?*netmon.Monitor = null,
+    /// In-process idle service when hosted by the shell; avoids D-Bus ScreenSaver self-calls.
+    inactivity: ?*idle.Service = null,
     /// Whether a request or a started screencast should keep the session awake.
     idle_inhibited: bool = false,
     /// The session's ScreenSaver cookie held for `idle_inhibited`, and the Inhibit call awaiting one.
@@ -118,6 +121,7 @@ const Server = struct {
         self.cancelRequests(null);
         while (self.requests.items.len > 0) _ = self.loop.iteration(true);
         while (self.sessions.items.len > 0) self.closeSession(self.sessions.items[0]);
+        if (self.inactivity) |inactivity| inactivity.setPortalInhibited(false);
         if (self.screensaver_call != 0) self.connection.cancel(self.screensaver_call);
         if (self.screensaver_cookie != 0) self.connection.send(screensaver("UnInhibit"), .{self.screensaver_cookie}) catch {};
         for (self.registrations.items) |id| self.connection.unregister(id);
@@ -200,9 +204,10 @@ const Server = struct {
         self.idle_inhibited = next;
         self.syncScreenSaver();
     }
-    /// Holds one ScreenSaver inhibitor in the shell while `idle_inhibited`. A call
-    /// in flight finishes first; its reply brings the cookie back in line.
+    /// Holds one ScreenSaver inhibitor in the shell while `idle_inhibited`. When
+    /// hosted inside the shell, updates `idle.Service` directly without D-Bus.
     fn syncScreenSaver(self: *Server) void {
+        if (self.inactivity) |inactivity| return inactivity.setPortalInhibited(self.idle_inhibited);
         if (self.screensaver_call != 0) return;
         if (self.idle_inhibited and self.screensaver_cookie == 0) {
             self.screensaver_call = self.connection.call(screensaver("Inhibit"), .{ "xdg-desktop-portal", "Application requested inhibition" }, 5000, &screensaverInhibited, self) catch 0;
@@ -731,10 +736,10 @@ fn quit(self: *Server) bool {
 pub const Service = struct {
     server: Server,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, connection: *dbus.Connection) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, connection: *dbus.Connection, inactivity: ?*idle.Service) !*Service {
         const self = try allocator.create(Service);
         errdefer allocator.destroy(self);
-        self.* = .{ .server = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .connection = connection, .introspection = try dbus.Introspection.parse(allocator, @embedFile("desktop-portal.xml")) } };
+        self.* = .{ .server = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .connection = connection, .inactivity = inactivity, .introspection = try dbus.Introspection.parse(allocator, @embedFile("desktop-portal.xml")) } };
         errdefer self.server.introspection.deinit();
         errdefer self.server.deinit();
         try self.server.start();
@@ -753,7 +758,7 @@ pub const Service = struct {
 pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources) !void {
     const source = dbus_loop.acquire(allocator, io, environ, loop, .session) catch return error.SessionBusUnavailable;
     defer dbus_loop.release(source);
-    const service = try Service.create(allocator, io, environ, loop, resources, source.connection);
+    const service = try Service.create(allocator, io, environ, loop, resources, source.connection, null);
     defer service.destroy();
     const term = loop.signal(mainloop.SIGTERM, &service.server, quit);
     const interrupt = loop.signal(mainloop.SIGINT, &service.server, quit);

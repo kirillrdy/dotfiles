@@ -70,7 +70,8 @@ const Session = struct {
         self.notices = try notifications.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources);
         self.panels = try panel.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources, config, self.devices.?, self.notices, .{ .context = self, .call = refreshUsage });
         try self.media.start(self.devices.?.audio_service);
-        self.desktop_portal = portal.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources, self.bus.connection) catch |err| blk: {
+        self.inactivity = try idle.Service.create(self.allocator, self.io, self.environ, self.loop, .{ .session_inhibit = true, .wallpaper = self.image.? });
+        self.desktop_portal = portal.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources, self.bus.connection, self.inactivity) catch |err| blk: {
             std.log.warn("portal: {s}", .{@errorName(err)});
             break :blk null;
         };
@@ -81,7 +82,6 @@ const Session = struct {
         self.data = .{ .allocator = self.allocator, .io = self.io, .environ = self.environ, .loop = self.loop, .resources = self.resources, .devices = self.devices.?, .panel = self.panels.? };
         self.data.start();
         self.data_started = true;
-        self.inactivity = try idle.Service.create(self.allocator, self.io, self.environ, self.loop, .{ .session_inhibit = true, .wallpaper = self.image.? });
         self.critical = critical_battery.Guard.create(self.allocator, self.io, self.environ, self.loop, .{}) catch |err| blk: {
             std.log.warn("critical battery: {s}; will retry", .{@errorName(err)});
             break :blk null;
@@ -122,8 +122,8 @@ const Session = struct {
         if (self.device_subscribed) self.devices.?.unsubscribe(&self.device_subscription);
         self.device_subscribed = false;
         if (self.critical) |guard| guard.destroy();
-        if (self.inactivity) |inactivity| inactivity.destroy();
         if (self.desktop_portal) |service| service.destroy();
+        if (self.inactivity) |inactivity| inactivity.destroy();
         if (self.data_started) self.data.deinit();
         self.dialogs.deinit();
         overview.deinit(&self.activities);
@@ -233,7 +233,7 @@ pub fn main(init: std.process.Init) !void {
         return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, environ, loop, &resources, forwarded));
     }
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help")) {
-        std.debug.print("Usage: desktop-zig compositor|session WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig serve WALLPAPER [PANEL_CONFIG]\n       desktop-zig overview | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | refresh codex|claude|antigravity|status | ping\n       desktop-zig lock [--daemonize]\n       desktop-zig secrets | secrets-login | secrets-import\n       desktop-zig portal | askpass|power|screenshot [ARGS...]\n       desktop-zig files [PATH]\n", .{});
+        std.debug.print("Usage: desktop-zig compositor|session WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig serve WALLPAPER [PANEL_CONFIG]\n       desktop-zig overview | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | refresh codex|claude|antigravity|status | ping\n       desktop-zig lock [--daemonize]\n       desktop-zig secrets | secrets-login\n       desktop-zig portal | askpass|power|screenshot [ARGS...]\n       desktop-zig files [PATH]\n", .{});
         if (args.len < 2) return error.ExpectedCommand;
         return;
     }
@@ -246,10 +246,6 @@ pub fn main(init: std.process.Init) !void {
         if (args.len > 3) return error.InvalidGreeterArguments;
         const dm_fd: c_int = if (args.len == 3) std.fmt.parseInt(c_int, args[2], 10) catch return error.InvalidGreeterArguments else -1;
         return @import("desktop-greeter.zig").run(a, io, environ, loop, &resources, dm_fd);
-    }
-    if (std.mem.eql(u8, args[1], "secrets-import")) {
-        if (args.len != 2) return error.InvalidSecretsArguments;
-        return @import("desktop-secrets.zig").runImport(a, io, environ, loop, &resources);
     }
     if (std.mem.eql(u8, args[1], "secrets")) {
         if (args.len != 2) return error.InvalidSecretsArguments;

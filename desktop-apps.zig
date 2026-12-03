@@ -313,7 +313,7 @@ pub fn keyPress(self: *Launcher, event: *KeyEvent) bool {
         search_mode and self.searchGrid().shown > 1)
     {
         const entry = self.search_input.?;
-        if (entry.buffer.cursor == entry.buffer.len and !entry.buffer.selected() and entry.composition.len == 0) {
+        if (entry.buffer.cursor == entry.buffer.len and !entry.buffer.selected()) {
             // The first result is already highlighted while the query has focus.
             self.selected = 1;
             self.hover = null;
@@ -468,8 +468,7 @@ fn searchPoint(self: *Launcher, x: f64) usize {
 pub fn paint(l: *Launcher, part: Part, target: raster.Buffer, scale: u32) void {
     @memset(target.pixels, 0xff222226);
     if (part == .search) {
-        var buffer = l.search_input.?.presentation();
-        const state = .{ .buffer = &buffer, .focused = l.search_input.?.focused, .caret = l.search_input.?.caret and (l.search_input.?.composition.len == 0 or l.search_input.?.composition_caret) };
+        const state = .{ .buffer = l.search_input.?.buffer, .focused = l.search_input.?.focused, .caret = l.search_input.?.caret };
         view.paintSearch(l.resources, l.allocator, target, scale, &l.renderer, &l.search_view, &state, l.search_hover, &l.search_offset) catch {};
     } else if (part == .message) {
         view.centerText(l.allocator, target, scale, &l.renderer, l.status, 0xb6b6b9) catch {};
@@ -618,7 +617,7 @@ pub const Host = struct {
     fn createSurface(self: *Host, output: *wire.Output) !*wire.Surface {
         const surface = try wire.Surface.createPixels(output, .{ .namespace = "desktop-apps", .title = "Applications", .role = .toplevel, .width = 1040, .height = 720, .interactive = true, .cursor = .arrow, .maximized = true }, &draw, self);
         surface.close = &closed;
-        surface.input = .{ .symbol = &symbol, .text = &text, .button = &button, .motion = &Host.motion, .leave = &leave, .focus = &focus, .scroll = &Host.scroll, .surrounding = &surrounding, .preedit = &preedit, .commit = &commit, .delete = &delete };
+        surface.input = .{ .symbol = &symbol, .text = &text, .button = &button, .motion = &Host.motion, .leave = &leave, .focus = &focus, .scroll = &Host.scroll };
         return surface;
     }
     fn removed(data: ?*anyopaque, output: *wire.Output) void {
@@ -685,30 +684,9 @@ pub const Host = struct {
     fn scroll(data: ?*anyopaque, _: *wire.Surface, _: u32, amount: f64) void {
         @import("desktop-apps.zig").scroll(@as(*Host, @ptrCast(@alignCast(data))).launcher, amount);
     }
-    fn surrounding(data: ?*anyopaque, _: *wire.Surface) ?@import("desktop-input.zig").TextState {
-        const self: *Host = @ptrCast(@alignCast(data));
-        return textState(self.launcher, self.search);
-    }
-    fn preedit(data: ?*anyopaque, _: *wire.Surface, value: []const u8, cursor: i32) void {
-        @as(*Host, @ptrCast(@alignCast(data))).launcher.search_input.?.preedit(value, cursor);
-    }
-    fn commit(data: ?*anyopaque, _: *wire.Surface, value: []const u8) void {
-        @as(*Host, @ptrCast(@alignCast(data))).launcher.search_input.?.insert(value) catch {};
-    }
-    fn delete(data: ?*anyopaque, _: *wire.Surface, before: u32, after: u32) void {
-        @as(*Host, @ptrCast(@alignCast(data))).launcher.search_input.?.deleteSurrounding(before, after);
-    }
 };
 pub fn paintPart(context: struct { *Launcher, Part }, target: raster.Buffer, scale: u32) void {
     paint(context[0], context[1], target, scale);
-}
-pub fn textState(launcher: *Launcher, region: Region) ?@import("desktop-input.zig").TextState {
-    const entry = launcher.search_input orelse return null;
-    if (!entry.focused) return null;
-    const display = entry.presentation();
-    const advance = view.measure(launcher.allocator, &launcher.renderer, display.value()[0..display.cursor], 1) catch 0;
-    const caret = std.math.clamp(advance - launcher.search_offset, 0, @as(f64, @floatFromInt(region.width -| 82)));
-    return .{ .text = entry.buffer.valueZ(), .cursor = @intCast(entry.buffer.cursor), .anchor = @intCast(entry.buffer.anchor), .rect = .{ .x = @intFromFloat(region.x + 41 + caret), .y = @intFromFloat(region.y), .width = 1, .height = @intCast(region.height) } };
 }
 
 test "native layout compositing clips regions and preserves transparent pixels" {

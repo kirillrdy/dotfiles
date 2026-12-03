@@ -117,7 +117,7 @@ pub const Form = struct {
         window.surface.?.options.min_width = 480;
         window.surface.?.options.min_height = 200;
         window.surface.?.close = &closeRequested;
-        window.surface.?.input = .{ .button = &button, .motion = &motion, .leave = &leave, .scroll = &scrollEvent, .symbol = &key, .text = &commit, .commit = &commit, .preedit = &preedit, .surrounding = &surrounding, .delete = &deleteSurrounding, .focus = &focusChanged };
+        window.surface.?.input = .{ .button = &button, .motion = &motion, .leave = &leave, .scroll = &scrollEvent, .symbol = &key, .text = &commit, .focus = &focusChanged };
         return self;
     }
     pub fn deinit(self: *Form) void {
@@ -534,21 +534,6 @@ pub const Form = struct {
     fn commit(ptr: ?*anyopaque, _: *wire.Surface, value: []const u8) void {
         const self: *Form = @ptrCast(@alignCast(ptr));
         if (!self.window.blocked()) if (self.focusedEntry()) |entry| entry.insert(value) catch {};
-    }
-    fn preedit(ptr: ?*anyopaque, _: *wire.Surface, value: []const u8, _: i32) void {
-        const self: *Form = @ptrCast(@alignCast(ptr));
-        if (self.focusedEntry()) |entry| entry.setPreedit(value);
-    }
-    fn surrounding(ptr: ?*anyopaque, _: *wire.Surface) ?@import("desktop-input.zig").TextState {
-        const self: *Form = @ptrCast(@alignCast(ptr));
-        if (self.window.blocked()) return null;
-        const entry = self.focusedEntry() orelse return null;
-        const rect = entry.location;
-        return .{ .text = if (entry.public_text) entry.buffer.valueZ() else "", .cursor = if (entry.public_text) @intCast(entry.buffer.cursor) else 0, .anchor = if (entry.public_text) @intCast(entry.buffer.anchor) else 0, .rect = .{ .x = rect.x, .y = rect.y - @as(i32, @intFromFloat(self.offset)), .width = rect.width, .height = rect.height }, .private = !entry.public_text };
-    }
-    fn deleteSurrounding(ptr: ?*anyopaque, _: *wire.Surface, before: u32, after: u32) void {
-        const self: *Form = @ptrCast(@alignCast(ptr));
-        if (self.focusedEntry()) |entry| entry.deleteSurrounding(before, after);
     }
     fn focusChanged(ptr: ?*anyopaque, _: *wire.Surface, focused: bool) void {
         const self: *Form = @ptrCast(@alignCast(ptr));

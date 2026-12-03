@@ -994,7 +994,6 @@ const Toplevel = struct {
     max_size: [2]i32 = .{ 0, 0 },
     /// The last configure sent, so unchanged layouts do not wake the client.
     sent: ?struct { width: i32, height: i32, states: u32, activated: bool } = null,
-    handles: std.ArrayList(*ForeignHandle) = .empty,
     list_handles: std.ArrayList(*ListHandle) = .empty,
     workspace: u32 = 0,
     /// Distinguishes windows in ext-foreign-toplevel-list and the overview protocol.
@@ -1009,10 +1008,6 @@ const Toplevel = struct {
             .set_title => |args| {
                 a.free(self.title);
                 self.title = a.dupe(u8, args.title) catch &.{};
-                for (self.handles.items) |h| {
-                    h.resource.sendTitle(self.title);
-                    h.resource.sendDone();
-                }
                 for (self.list_handles.items) |h| {
                     h.resource.sendTitle(self.title);
                     h.resource.sendDone();
@@ -1021,10 +1016,6 @@ const Toplevel = struct {
             .set_app_id => |args| {
                 a.free(self.app_id);
                 self.app_id = a.dupe(u8, args.app_id) catch &.{};
-                for (self.handles.items) |h| {
-                    h.resource.sendAppId(self.app_id);
-                    h.resource.sendDone();
-                }
                 for (self.list_handles.items) |h| {
                     h.resource.sendAppId(self.app_id);
                     h.resource.sendDone();
@@ -1121,7 +1112,6 @@ const Toplevel = struct {
         if (self.decoration) |decoration| decoration.sendConfigure(ws.zxdg_toplevel_decoration_v1.Mode.client_side);
         self.resource.sendConfigure(width, height, std.mem.sliceAsBytes(states[0..count]));
         if (self.xdg) |xdg| xdg.sendConfigure();
-        for (self.handles.items) |h| h.describe(false);
         self.place();
         self.comp.scheduleRepaint();
     }
@@ -1174,7 +1164,6 @@ const Toplevel = struct {
             self.place();
             comp.toplevels.append(comp.a, self) catch {};
             comp.recent.append(comp.a, self) catch {};
-            for (comp.foreign_managers.items) |manager| ForeignHandle.announce(comp, manager, self);
             if (self.serial == 0) {
                 comp.next_window +%= 1;
                 self.serial = comp.next_window;
@@ -1194,11 +1183,6 @@ const Toplevel = struct {
             if (comp.cycle_origin == self) comp.cycle_origin = null;
             removeItem(*Toplevel, &comp.recent, self);
             if (comp.cycling) comp.showSwitcher();
-            for (self.handles.items) |h| {
-                h.resource.sendClosed();
-                h.toplevel = null;
-            }
-            self.handles.clearRetainingCapacity();
             self.detachLists();
             if (comp.focused == self) {
                 comp.focused = null;
@@ -1220,8 +1204,6 @@ const Toplevel = struct {
         if (self.comp.cycle_origin == self) self.comp.cycle_origin = null;
         self.comp.a.free(self.title);
         self.comp.a.free(self.app_id);
-        for (self.handles.items) |h| h.toplevel = null;
-        self.handles.deinit(self.comp.a);
         self.detachLists();
         self.list_handles.deinit(self.comp.a);
         if (self.decoration) |decoration| decoration.setHandler(Toplevel, self, null, null);
@@ -2719,65 +2701,6 @@ const VirtualPointer = struct {
     }
 };
 
-// ------------------------------------------------------------------ Foreign toplevels
-
-/// A zwlr_foreign_toplevel_handle_v1 describing one window to a task list or wlrctl.
-const ForeignHandle = struct {
-    comp: *Compositor,
-    resource: ws.zwlr_foreign_toplevel_handle_v1,
-    toplevel: ?*Toplevel,
-
-    fn handle(self: *ForeignHandle, _: ws.zwlr_foreign_toplevel_handle_v1, request: ws.zwlr_foreign_toplevel_handle_v1.Request) void {
-        const toplevel = self.toplevel orelse return;
-        switch (request) {
-            .activate => {
-                self.comp.focused_layer = null;
-                self.comp.focus(toplevel);
-            },
-            .close => toplevel.resource.sendClose(),
-            else => {},
-        }
-    }
-
-    fn destroyed(self: *ForeignHandle, _: ws.zwlr_foreign_toplevel_handle_v1) void {
-        if (self.toplevel) |toplevel| removeItem(*ForeignHandle, &toplevel.handles, self);
-        self.comp.a.destroy(self);
-    }
-
-    /// Sends the window's state, then done.
-    fn describe(self: *ForeignHandle, full: bool) void {
-        const toplevel = self.toplevel orelse return;
-        if (full) {
-            self.resource.sendTitle(toplevel.title);
-            self.resource.sendAppId(toplevel.app_id);
-            if (toplevel.output) |on| for (on.resources.items) |output| if (output.client() == self.resource.client()) self.resource.sendOutputEnter(output);
-        }
-        // Task lists see whether the window is active, maximized or fullscreen.
-        var states: [3]u32 = undefined;
-        var count: usize = 0;
-        const State = ws.zwlr_foreign_toplevel_handle_v1.State;
-        for ([_]struct { bool, u32 }{ .{ toplevel.activated, State.activated }, .{ toplevel.maximized and !toplevel.fullscreen, State.maximized }, .{ toplevel.fullscreen, State.fullscreen } }) |entry| if (entry[0]) {
-            states[count] = entry[1];
-            count += 1;
-        };
-        self.resource.sendState(std.mem.sliceAsBytes(states[0..count]));
-        self.resource.sendDone();
-    }
-
-    /// Announces `toplevel` to one manager.
-    fn announce(comp: *Compositor, manager: ws.zwlr_foreign_toplevel_manager_v1, toplevel: *Toplevel) void {
-        const resource = manager.sendToplevel();
-        if (!resource.alive()) return;
-        const self = create(ForeignHandle, comp, .{ .comp = comp, .resource = resource, .toplevel = toplevel }) orelse return resource.destroyResource();
-        toplevel.handles.append(comp.a, self) catch {
-            comp.a.destroy(self);
-            return resource.destroyResource();
-        };
-        resource.setHandler(ForeignHandle, self, handle, destroyed);
-        self.describe(true);
-    }
-};
-
 // ------------------------------------------------------------------ Output management
 
 /// One zwlr_output_manager_v1, with the head and current mode it was shown per output.
@@ -3815,7 +3738,6 @@ const Compositor = struct {
     selection: ?*DataSource = null,
     primary_selection: ?*DataSource = null,
     data_devices: std.ArrayList(*DataDevice) = .empty,
-    foreign_managers: std.ArrayList(ws.zwlr_foreign_toplevel_manager_v1) = .empty,
     head_managers: std.ArrayList(*HeadManager) = .empty,
     output_sessions: std.ArrayList(*CaptureSession) = .empty,
     copy_frames: std.ArrayList(*CopyFrame) = .empty,
@@ -3851,7 +3773,6 @@ const Compositor = struct {
         try self.expose(ws.zwlr_layer_shell_v1, 4, layerShellRequest);
         try self.expose(ws.zwp_virtual_keyboard_manager_v1, 1, virtualKeyboardManagerRequest);
         try self.expose(ws.zwlr_virtual_pointer_manager_v1, 2, virtualPointerManagerRequest);
-        _ = try server.createGlobal(&ws.zwlr_foreign_toplevel_manager_v1.interface, 3, self, &bindForeignManager);
         _ = try server.createGlobal(&ws.zwlr_output_manager_v1.interface, 4, self, &bindOutputManagement);
         try self.expose(ws.zxdg_decoration_manager_v1, 1, decorationManagerRequest);
         _ = try server.createGlobal(&ws.ext_foreign_toplevel_list_v1.interface, 1, self, &bindToplevelList);
@@ -3903,7 +3824,6 @@ const Compositor = struct {
         self.popups.deinit(self.a);
         self.layers.deinit(self.a);
         self.data_devices.deinit(self.a);
-        self.foreign_managers.deinit(self.a);
         self.head_managers.deinit(self.a);
         self.output_sessions.deinit(self.a);
         self.copy_frames.deinit(self.a);
@@ -5408,28 +5328,6 @@ const Compositor = struct {
     fn outputChanged(self: *Compositor) void {
         self.output_serial +%= 1;
         for (self.head_managers.items) |manager| manager.describe();
-    }
-
-    fn bindForeignManager(data: ?*anyopaque, resource: wire.Resource) void {
-        const self: *Compositor = @ptrCast(@alignCast(data));
-        const manager: ws.zwlr_foreign_toplevel_manager_v1 = .{ .resource = resource };
-        manager.setHandler(Compositor, self, foreignManagerRequest, foreignManagerGone);
-        self.foreign_managers.append(self.a, manager) catch {};
-        for (self.toplevels.items) |toplevel| ForeignHandle.announce(self, manager, toplevel);
-    }
-
-    fn foreignManagerRequest(self: *Compositor, resource: ws.zwlr_foreign_toplevel_manager_v1, request: ws.zwlr_foreign_toplevel_manager_v1.Request) void {
-        switch (request) {
-            .stop => {
-                removeItem(ws.zwlr_foreign_toplevel_manager_v1, &self.foreign_managers, resource);
-                resource.sendFinished();
-                resource.destroyResource();
-            },
-        }
-    }
-
-    fn foreignManagerGone(self: *Compositor, resource: ws.zwlr_foreign_toplevel_manager_v1) void {
-        removeItem(ws.zwlr_foreign_toplevel_manager_v1, &self.foreign_managers, resource);
     }
 
     fn dataDeviceManagerRequest(self: *Compositor, _: ws.wl_data_device_manager, request: ws.wl_data_device_manager.Request) void {

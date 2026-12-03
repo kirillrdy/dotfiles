@@ -3,10 +3,9 @@
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
 const wl = @import("wayland-client");
-const wire = @import("wayland-wire");
+const native_surface = @import("desktop-surface.zig");
 const decode = @import("desktop-decode.zig");
 const icons = @import("desktop-icons.zig");
-const mainloop = @import("desktop-loop");
 const Resources = @import("desktop-resources.zig").Resources;
 pub const Rect = struct { x: f64 = 0, y: f64 = 0, w: f64 = 1, h: f64 = 1 };
 pub const Workspace = struct { name: [128:0]u8 = @splat(0) };
@@ -46,13 +45,11 @@ pub const Window = struct {
 
 pub const Client = struct {
     allocator: std.mem.Allocator,
-    io: std.Io,
     environ: *Environment,
-    loop: *mainloop.MainLoop,
     /// Application entries and icons for window icons.
     resources: *Resources,
-    connection: *wire.Connection,
-    registry: wl.wl_registry,
+    /// Shared native Wayland connection owned by the overview.
+    native: ?*native_surface.Client = null,
     list: ?wl.ext_foreign_toplevel_list_v1 = null,
     control: ?wl.dotfiles_overview_v1 = null,
     windows: std.ArrayList(*Window) = .empty,
@@ -63,40 +60,34 @@ pub const Client = struct {
     pending_current: u32 = 0,
     pending_stacking: usize = 0,
     snapshot_dirty: bool = false,
-    connected: bool = true,
-    fd_source: u32 = 0,
     context: ?*anyopaque,
     changed: *const fn (?*anyopaque) void,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, context: ?*anyopaque, changed: *const fn (?*anyopaque) void) !*Client {
-        const connection = wire.Connection.connect(a, io, environ) catch return error.NoWaylandDisplay;
-        const self = a.create(Client) catch |err| {
-            connection.deinit();
-            return err;
-        };
-        const display: wl.wl_display = .{ .proxy = connection.display() };
-        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .resources = resources, .connection = connection, .registry = display.get_registry(), .context = context, .changed = changed };
+    pub fn create(native: *native_surface.Client, resources: *Resources, context: ?*anyopaque, changed: *const fn (?*anyopaque) void) !*Client {
+        if (native.toplevel_list_global == 0 or native.overview_global == 0) return error.OverviewProtocolUnavailable;
+        const self = try native.allocator.create(Client);
+        self.* = .{ .allocator = native.allocator, .environ = native.environ, .resources = resources, .native = native, .context = context, .changed = changed };
         errdefer self.destroy();
-        self.registry.listen(Client, self, registryEvent);
-        connection.roundtrip() catch return error.WaylandDisconnected;
-        connection.roundtrip() catch return error.WaylandDisconnected;
-        if (self.list == null or self.control == null) return error.OverviewProtocolUnavailable;
-        self.fd_source = loop.watch(connection.getFd(), self, dispatch);
+        const list = native.registry.bind(native.toplevel_list_global, wl.ext_foreign_toplevel_list_v1, 1);
+        self.list = list;
+        list.listen(Client, self, listEvent);
+        const control = native.registry.bind(native.overview_global, wl.dotfiles_overview_v1, 1);
+        self.control = control;
+        control.listen(Client, self, controlEvent);
+        native.roundtrip();
+        if (native.failed) return error.WaylandDisconnected;
         return self;
     }
     pub fn destroy(self: *Client) void {
-        if (self.fd_source != 0) _ = self.loop.remove(self.fd_source);
-        self.connected = false;
         for (self.windows.items) |window| window.destroy();
         self.windows.deinit(self.allocator);
         if (self.control) |control| control.destroy();
         if (self.list) |list| list.destroy();
-        self.registry.destroy();
-        self.connection.deinit();
         self.allocator.destroy(self);
     }
     pub fn refresh(self: *Client) void {
-        if (!self.connected) return;
+        const native = self.native orelse return;
+        if (native.failed) return;
         self.pending_count = 0;
         self.pending_current = self.current;
         self.snapshot_dirty = false;
@@ -106,15 +97,10 @@ pub const Client = struct {
     /// Resolve desktop geometry and stacking before mapping the opening frame.
     pub fn refreshBeforeShow(self: *Client) void {
         self.refresh();
-        if (self.connected) self.connection.roundtrip() catch self.disconnect();
+        if (self.native) |native| native.roundtrip();
     }
     pub fn flush(self: *Client) void {
-        if (self.connected) self.connection.flush() catch self.disconnect();
-    }
-    fn disconnect(self: *Client) void {
-        self.connected = false;
-        if (self.fd_source != 0) _ = self.loop.remove(self.fd_source);
-        self.fd_source = 0;
+        if (self.native) |native| native.flush();
     }
     pub fn activate(self: *Client, window: *Window) void {
         if (window.id == null) return;
@@ -139,22 +125,6 @@ pub const Client = struct {
         self.flush();
         self.refresh();
     }
-    fn registryEvent(self: *Client, registry: wl.wl_registry, event: wl.wl_registry.Event) void {
-        const value = switch (event) {
-            .global => |global| global,
-            .global_remove => return,
-        };
-        const s = value.interface;
-        if (std.mem.eql(u8, s, "ext_foreign_toplevel_list_v1")) {
-            const list = registry.bind(value.name, wl.ext_foreign_toplevel_list_v1, 1);
-            self.list = list;
-            list.listen(Client, self, listEvent);
-        } else if (std.mem.eql(u8, s, "dotfiles_overview_v1")) {
-            const control = registry.bind(value.name, wl.dotfiles_overview_v1, 1);
-            self.control = control;
-            control.listen(Client, self, controlEvent);
-        }
-    }
     fn listEvent(self: *Client, _: wl.ext_foreign_toplevel_list_v1, event: wl.ext_foreign_toplevel_list_v1.Event) void {
         switch (event) {
             .toplevel => |value| {
@@ -176,16 +146,6 @@ pub const Client = struct {
     }
 };
 
-fn dispatch(self: *Client, _: c_int, condition: u32) bool {
-    const ok = condition & (mainloop.HUP | mainloop.ERR) == 0 and if (self.connection.readAndDispatch()) |_| true else |_| false;
-    if (!ok) {
-        self.connected = false;
-        self.fd_source = 0;
-        self.changed(self.context);
-        return false;
-    }
-    return true;
-}
 fn closed(window: *Window) void {
     const client = window.client;
     for (client.windows.items, 0..) |item, i| if (item == window) {
@@ -256,9 +216,6 @@ test "overview snapshots track focus stacking changes without changing picker or
     var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
     defer test_environment.deinit();
     const environ = &test_environment;
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
     const State = struct {
         changes: usize = 0,
         fn change(data: ?*anyopaque) void {
@@ -268,7 +225,7 @@ test "overview snapshots track focus stacking changes without changing picker or
     var state: State = .{};
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
-    var client: Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .resources = &resources, .connection = undefined, .registry = undefined, .context = &state, .changed = &State.change };
+    var client: Client = .{ .allocator = std.testing.allocator, .environ = environ, .resources = &resources, .context = &state, .changed = &State.change };
     var older: Window = .{ .client = &client, .handle = undefined, .id = @constCast("older") };
     var newer: Window = .{ .client = &client, .handle = undefined, .id = @constCast("newer") };
     defer client.windows.deinit(std.testing.allocator);

@@ -5,8 +5,6 @@ const wl = @import("wayland-client");
 const native = @import("desktop-surface.zig");
 const keyboard = @import("desktop-keyboard.zig");
 
-pub const TextState = struct { text: [:0]const u8, cursor: u32, anchor: u32, rect: @import("desktop-raster.zig").IntRect, private: bool = false };
-
 pub const Events = struct {
     leave: ?*const fn (?*anyopaque, *native.Surface) void = null,
     motion: ?*const fn (?*anyopaque, *native.Surface, f64, f64) void = null,
@@ -16,10 +14,6 @@ pub const Events = struct {
     text: ?*const fn (?*anyopaque, *native.Surface, []const u8) void = null,
     focus: ?*const fn (?*anyopaque, *native.Surface, bool) void = null,
     scroll: ?*const fn (?*anyopaque, *native.Surface, u32, f64) void = null,
-    surrounding: ?*const fn (?*anyopaque, *native.Surface) ?TextState = null,
-    preedit: ?*const fn (?*anyopaque, *native.Surface, []const u8, i32) void = null,
-    commit: ?*const fn (?*anyopaque, *native.Surface, []const u8) void = null,
-    delete: ?*const fn (?*anyopaque, *native.Surface, u32, u32) void = null,
 };
 
 pub const Seat = struct {

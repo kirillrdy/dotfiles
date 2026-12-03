@@ -101,7 +101,7 @@ const Overview = struct {
         self.launcher.activate_running_fn = &activateRunning;
         self.launcher.search_context = self;
         self.launcher.overview_search = true;
-        self.client = capture.Client.create(self.allocator, io, environ, loop, resources, self, &changed) catch null;
+        self.client = capture.Client.create(native, resources, self, &changed) catch null;
         native.start() catch @panic("native overview input");
         return self;
     }
@@ -181,7 +181,7 @@ const Overview = struct {
             return;
         }
         if (self.timer == 0) self.timer = self.native.loop.timeout(33, self, tick);
-        if (self.client == null) self.client = capture.Client.create(self.allocator, self.native.io, self.native.environ, self.native.loop, self.resources, self, &changed) catch null;
+        if (self.client == null) self.client = capture.Client.create(self.native, self.resources, self, &changed) catch null;
         const output = self.surface.?.output;
         self.monitor = .{ .x = output.x, .y = output.y, .width = output.width(), .height = output.height() };
         self.apps_mode = false;
@@ -216,7 +216,7 @@ const Overview = struct {
         self.dash_view.apps_mode = self.apps_mode;
         if (self.surface) |surface| self.layoutRegions(surface.width, surface.height);
         self.redrawSelf();
-        if (self.client == null or !self.client.?.connected) {
+        if (self.client == null or self.native.failed) {
             self.launcher.setMessage("The Activities overview requires the updated desktop compositor. Log out and back in after switching the configuration.");
         }
     }
@@ -664,7 +664,7 @@ const Overview = struct {
         surface.next_frame = &nextFrame;
         surface.render_scale = &renderScale;
         surface.ready = &surfaceReady;
-        surface.input = .{ .symbol = &symbol, .text = &inputText, .motion = &inputMotion, .button = &inputButton, .scroll = &inputScroll, .leave = &inputLeave, .focus = &inputFocus, .surrounding = &surrounding, .preedit = &preedit, .commit = &commit, .delete = &delete };
+        surface.input = .{ .symbol = &symbol, .text = &inputText, .motion = &inputMotion, .button = &inputButton, .scroll = &inputScroll, .leave = &inputLeave, .focus = &inputFocus };
         return surface;
     }
     fn createBackground(self: *Overview, output: *wire.Output) !*wire.Surface {
@@ -779,23 +779,6 @@ const Overview = struct {
     fn inputFocus(data: ?*anyopaque, _: *wire.Surface, focused: bool) void {
         const self: *Overview = @ptrCast(@alignCast(data));
         self.launcher.search_input.?.focus(focused and self.transition.shown and self.focus_part == .search);
-    }
-    fn surrounding(data: ?*anyopaque, _: *wire.Surface) ?@import("desktop-input.zig").TextState {
-        const self: *Overview = @ptrCast(@alignCast(data));
-        if (!self.transition.shown) return null;
-        return apps.textState(&self.launcher, self.search);
-    }
-    fn preedit(data: ?*anyopaque, _: *wire.Surface, value: []const u8, cursor: i32) void {
-        const self: *Overview = @ptrCast(@alignCast(data));
-        if (self.transition.shown) self.launcher.search_input.?.preedit(value, cursor);
-    }
-    fn commit(data: ?*anyopaque, _: *wire.Surface, value: []const u8) void {
-        const self: *Overview = @ptrCast(@alignCast(data));
-        if (self.transition.shown) self.launcher.search_input.?.insert(value) catch {};
-    }
-    fn delete(data: ?*anyopaque, _: *wire.Surface, before: u32, after: u32) void {
-        const self: *Overview = @ptrCast(@alignCast(data));
-        if (self.transition.shown) self.launcher.search_input.?.deleteSurrounding(before, after);
     }
     fn partRegion(self: *Overview, part: Part) apps.Region {
         return switch (part) {

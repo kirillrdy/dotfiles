@@ -1,8 +1,6 @@
 //! Native capture requests on the broker's GLib context.
 const native = @import("desktop-surface.zig");
 const form = @import("desktop-form.zig");
-const fonts = @import("desktop-text.zig");
-const raster = @import("desktop-raster.zig");
 const std = @import("std");
 const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
@@ -195,23 +193,13 @@ pub const Operation = struct {
     resources: *Resources,
     picker: ?*Picker = null,
     capture: ?*Capture = null,
-    overlay_client: ?*native.Client = null,
-    overlay: ?*native.Surface = null,
-    renderer: fonts.Renderer,
-    hint: ?fonts.Mask = null,
-    hint_scale: u32 = 0,
-    selection_done: bool = false,
+    selection: ?*sc.SelectionOverlay = null,
     timer: u32 = 0,
     name: ?[:0]u8 = null,
     point: bool,
     region: ?sc.Rect = null,
     width: i32 = 0,
     height: i32 = 0,
-    start_x: f64 = 0,
-    start_y: f64 = 0,
-    current_x: f64 = 0,
-    current_y: f64 = 0,
-    dragging: bool = false,
     callback: Completion,
     data: ?*anyopaque,
 
@@ -220,7 +208,7 @@ pub const Operation = struct {
         _ = try Options.boolean(options, "modal", true);
         const self = try allocator.create(Operation);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .renderer = .{ .resources = resources }, .point = std.mem.eql(u8, method, "PickColor"), .callback = callback, .data = data };
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .point = std.mem.eql(u8, method, "PickColor"), .callback = callback, .data = data };
         self.picker = try Picker.create(allocator, io, environ, loop, resources, app, parent, if (self.point) "Pick a color" else "Share a screenshot", interactive and !self.point, &picked, self);
         return self;
     }
@@ -228,9 +216,7 @@ pub const Operation = struct {
         if (self.timer != 0) _ = self.loop.remove(self.timer);
         if (self.capture) |capture| capture.destroy();
         if (self.picker) |picker| picker.destroy();
-        if (self.overlay_client) |client| client.destroy();
-        if (self.hint) |mask| mask.deinit(self.allocator);
-        self.renderer.deinit();
+        if (self.selection) |selection| selection.destroy();
         if (self.name) |name| self.allocator.free(name);
         self.allocator.destroy(self);
     }
@@ -241,112 +227,30 @@ pub const Operation = struct {
         self.width = chosen.width;
         self.height = chosen.height;
         if (area or self.point) {
-            self.overlay_client = native.Client.createInteractive(self.allocator, self.io, self.environ, self.loop, .{ .added = &outputAdded, .removed = &outputRemoved }, self) catch return self.finish(2, null);
-            self.overlay_client.?.start() catch return self.finish(2, null);
-            if (self.overlay == null) return self.finish(2, null);
+            self.selection = sc.SelectionOverlay.start(self.allocator, self.io, self.environ, self.loop, self.resources, .{
+                .requested = self.name.?,
+                .namespace = "desktop-portal-selection",
+                .point = self.point,
+                .hint = if (self.point) "Click to pick a color. Esc to cancel." else "Drag to select an area. Esc to cancel.",
+                .min_size = 0,
+                .cancel_on_other_button = true,
+            }) catch return self.finish(2, null);
             // Completion runs outside Wayland dispatch: callbacks can destroy
             // the operation, its input seats, and the private connection.
             self.timer = self.loop.timeout(16, self, selectionFinished);
         } else self.schedule();
     }
-    fn outputAdded(data: ?*anyopaque, output: *native.Output) void {
-        const self: *Operation = @ptrCast(@alignCast(data));
-        if (self.selection_done or self.overlay != null or !std.mem.eql(u8, std.mem.sliceTo(&output.label, 0), self.name.?)) return;
-        const surface = native.Surface.createPixels(output, .{
-            .namespace = "desktop-portal-selection",
-            .layer = 3,
-            .anchors = native.top | native.bottom | native.left | native.right,
-            .interactive = true,
-            .keyboard = .exclusive,
-        }, &draw, self) catch return;
-        self.overlay = surface;
-        surface.input = .{ .motion = &motion, .button = &button, .key = &key };
-        surface.close = &overlayClosed;
-        surface.show() catch {
-            self.overlay = null;
-            surface.destroy();
-        };
-    }
-    fn outputRemoved(data: ?*anyopaque, output: *native.Output) void {
-        const self: *Operation = @ptrCast(@alignCast(data));
-        if (self.overlay) |surface| if (surface.output == output) {
-            self.overlay = null; // Client destroys the surface after this callback.
-            self.region = null;
-            self.selection_done = true;
-        };
-    }
-    fn overlayClosed(data: ?*anyopaque) void {
-        const self: *Operation = @ptrCast(@alignCast(data));
-        self.region = null;
-        self.selection_done = true;
-    }
-    fn draw(data: ?*anyopaque, target: native.Pixels) void {
-        const self: *Operation = @ptrCast(@alignCast(data));
-        const surface = self.overlay orelse return;
-        const scale = surface.buffer_scale;
-        sc.paintSelectionRegion(target, scale, if (self.dragging and !self.point) self.rectangle(surface.width, surface.height) else null);
-        if (self.hint == null or self.hint_scale != scale) {
-            const mask = self.renderer.render(self.allocator, "Adwaita Sans Bold", 16 * scale, if (self.point) "Click to pick a color. Esc to cancel." else "Drag to select an area. Esc to cancel.") catch return;
-            if (self.hint) |old| old.deinit(self.allocator);
-            self.hint = mask;
-            self.hint_scale = scale;
-        }
-        self.hint.?.paint(.{ .target = target, .scale = 1 }, @floatFromInt(32 * scale), @floatFromInt(40 * scale), raster.hex(0xffffff));
-    }
-    fn rectangle(self: *const Operation, width: u32, height: u32) sc.Rect {
-        return sc.Rect.between(self.start_x, self.start_y, self.current_x, self.current_y, width, height);
-    }
-    fn motion(data: ?*anyopaque, surface: *native.Surface, x: f64, y: f64) void {
-        const self: *Operation = @ptrCast(@alignCast(data));
-        if (self.selection_done or !self.dragging) return;
-        self.current_x = x;
-        self.current_y = y;
-        surface.redraw();
-    }
-    fn button(data: ?*anyopaque, surface: *native.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
-        const self: *Operation = @ptrCast(@alignCast(data));
-        if (self.selection_done) return;
-        if (code != 272) {
-            if (pressed) overlayClosed(self);
-            return;
-        }
-        if (pressed) {
-            self.start_x = x;
-            self.start_y = y;
-            self.current_x = x;
-            self.current_y = y;
-            self.dragging = true;
-            surface.redraw();
-        } else if (self.dragging) {
-            self.current_x = x;
-            self.current_y = y;
-            self.dragging = false;
-            self.width = @intCast(surface.width);
-            self.height = @intCast(surface.height);
-            const rect = if (self.point) sc.Rect{
-                .x = @intFromFloat(std.math.clamp(x, 0, @as(f64, @floatFromInt(surface.width -| 1)))),
-                .y = @intFromFloat(std.math.clamp(y, 0, @as(f64, @floatFromInt(surface.height -| 1)))),
-                .w = 1,
-                .h = 1,
-            } else self.rectangle(surface.width, surface.height);
-            self.region = if (rect.w > 0 and rect.h > 0) rect else null;
-            self.selection_done = true;
-        }
-    }
-    fn key(data: ?*anyopaque, _: *native.Surface, code: u32, pressed: bool) void {
-        if (code == 1 and pressed) overlayClosed(data);
-    }
     fn selectionFinished(self: *Operation) bool {
-        const client = self.overlay_client.?;
-        const mapped = if (self.overlay) |surface| surface.role != null else false;
-        if (client.failed or !client.hasInput() or !mapped) {
-            self.region = null;
-            self.selection_done = true;
-        }
-        if (!self.selection_done) return true;
+        const selection = self.selection.?;
+        if (selection.isActive()) return true;
         self.timer = 0;
-        if (self.overlay) |surface| surface.hide();
-        if (self.region == null) self.finish(1, null) else self.schedule();
+        selection.hide();
+        if (selection.selected) |result| {
+            self.width = result.width;
+            self.height = result.height;
+            self.region = result.rect;
+            self.schedule();
+        } else self.finish(1, null);
         return false;
     }
     fn schedule(self: *Operation) void {
@@ -465,46 +369,4 @@ test "capture images normalize inverted rows and preserve padding and RGB channe
     invalid = frame;
     invalid.format = 0xdeadbeef;
     try std.testing.expectError(error.UnsupportedFormat, image(std.testing.allocator, &invalid));
-}
-
-test "portal selection clips reverse drags and ignores input queued after cancellation" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
-    const Callback = struct {
-        fn complete(_: ?*anyopaque, _: u32, _: portal_options.Dict) void {}
-    };
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var operation: Operation = .{
-        .allocator = std.testing.allocator,
-        .io = std.testing.io,
-        .environ = environ,
-        .loop = loop,
-        .resources = &resources,
-        .renderer = .{ .resources = &resources },
-        .point = false,
-        .callback = &Callback.complete,
-        .data = null,
-        .start_x = 400,
-        .start_y = 300,
-        .current_x = 100,
-        .current_y = 100,
-        .dragging = true,
-    };
-    try std.testing.expectEqual(sc.Rect{ .x = 100, .y = 100, .w = 300, .h = 200 }, operation.rectangle(864, 540));
-    operation.start_x = -20;
-    operation.start_y = -10;
-    operation.current_x = 1000;
-    operation.current_y = 700;
-    try std.testing.expectEqual(sc.Rect{ .x = 0, .y = 0, .w = 864, .h = 540 }, operation.rectangle(864, 540));
-    var surface: native.Surface = undefined;
-    Operation.key(&operation, &surface, 1, true);
-    Operation.motion(&operation, &surface, 200, 150);
-    Operation.button(&operation, &surface, 272, false, 200, 150);
-    try std.testing.expect(operation.selection_done);
-    try std.testing.expect(operation.region == null);
 }

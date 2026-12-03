@@ -8,7 +8,6 @@ import ./fixture.nix { inherit pkgs; } {
   cacheDir = true;
   nativeBuildInputs = [
     pkgs.dbus
-    pkgs.wlrctl
     pkgs.wtype
   ];
   script =

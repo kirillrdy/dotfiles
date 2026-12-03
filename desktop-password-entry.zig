@@ -131,7 +131,6 @@ pub const Entry = struct {
     changed: *const fn (?*anyopaque) void,
     data: ?*anyopaque,
     rect: Rect = .{ .x = 0, .y = 0, .width = 400, .height = 42 },
-    location: raster.IntRect = .{ .x = 0, .y = 0, .width = 1, .height = 42 },
     focused: bool = false,
     // Echoed PAM challenges and public form fields use visible glyphs.
     // Only explicitly public fields may copy their text to the clipboard.
@@ -140,10 +139,6 @@ pub const Entry = struct {
     dragging: bool = false,
     caret: bool = true,
     blink: u32 = 0,
-    preedit_count: usize = 0,
-    composition: Buffer = .{},
-    composition_cursor: usize = 0,
-    composition_caret: bool = true,
     first: usize = 0,
     advance: f64 = 10,
     text_offset: f64 = 0,
@@ -165,37 +160,12 @@ pub const Entry = struct {
         self.echo = true;
         self.public_text = true;
     }
-    pub fn setPreedit(self: *Entry, value: []const u8) void {
-        self.preedit(value, -1);
-    }
-    pub fn preedit(self: *Entry, value: []const u8, cursor: i32) void {
-        var replacement: Buffer = .{};
-        replacement.insert(value) catch return;
-        if (cursor < -1 or cursor > value.len) return;
-        if (cursor >= 0 and cursor < value.len and value[@intCast(cursor)] & 0xc0 == 0x80) return;
-        self.composition = replacement;
-        self.composition_cursor = if (cursor < 0) value.len else @intCast(cursor);
-        self.composition_caret = cursor >= 0;
-        self.preedit_count = replacement.characters(replacement.len);
-        self.notify();
-    }
-    pub fn presentation(self: *Entry) Buffer {
-        var buffer = self.buffer.*;
-        if (self.composition.len > 0) {
-            const start = @min(buffer.cursor, buffer.anchor);
-            buffer.insert(self.composition.value()) catch return self.buffer.*;
-            buffer.cursor = start + self.composition_cursor;
-            buffer.anchor = buffer.cursor;
-        }
-        return buffer;
-    }
     pub fn focus(self: *Entry, focused: bool) void {
         if (self.focused == focused or self.dead) return;
         self.focused = focused;
         if (focused) {
             self.blink = self.loop.timeout(500, self, tick);
         } else {
-            self.resetComposition();
             self.dragging = false;
             if (self.blink != 0) _ = self.loop.remove(self.blink);
             self.blink = 0;
@@ -213,7 +183,6 @@ pub const Entry = struct {
     }
     pub fn clear(self: *Entry) void {
         self.buffer.clear();
-        self.resetComposition();
         self.first = 0;
         self.text_offset = 0;
         self.revision += 1;
@@ -222,57 +191,31 @@ pub const Entry = struct {
     pub fn insert(self: *Entry, value_to_insert: []const u8) !void {
         try self.buffer.insert(value_to_insert);
         self.revision += 1;
-        self.resetComposition();
-        self.notify();
-    }
-    pub fn deleteSurrounding(self: *Entry, before: u32, after: u32) void {
-        if (!self.public_text or before > self.buffer.cursor or after > self.buffer.len - self.buffer.cursor) return;
-        const start = self.buffer.cursor - before;
-        const end = self.buffer.cursor + after;
-        const bytes = self.buffer.value();
-        if ((start < bytes.len and bytes[start] & 0xc0 == 0x80) or (end < bytes.len and bytes[end] & 0xc0 == 0x80)) return;
-        self.buffer.cursor = start;
-        self.buffer.anchor = end;
-        self.buffer.insert("") catch return;
-        self.revision += 1;
         self.notify();
     }
     pub fn key(self: *Entry, symbol: u32, modifiers: keyboard.Modifiers) bool {
         const control = modifiers & keyboard.control != 0;
         const shift = modifiers & keyboard.shift != 0;
         switch (symbol) {
-            0xff51, 0xff53 => {
-                self.resetComposition();
-                self.buffer.move(symbol == 0xff53, shift, control);
-            },
-            0xff50, 0xff57 => {
-                self.resetComposition();
-                self.buffer.end(symbol == 0xff57, shift);
-            },
-            0xff08, 0xffff => {
-                self.resetComposition();
-                self.buffer.erase(symbol == 0xffff, control);
-            },
+            0xff51, 0xff53 => self.buffer.move(symbol == 0xff53, shift, control),
+            0xff50, 0xff57 => self.buffer.end(symbol == 0xff57, shift),
+            0xff08, 0xffff => self.buffer.erase(symbol == 0xffff, control),
             'a', 'A' => {
                 if (!control) return false;
-                self.resetComposition();
                 self.buffer.selectAll();
             },
             'u', 'U' => {
                 if (!control) return false;
-                self.resetComposition();
                 self.buffer.end(false, true);
                 self.buffer.erase(false, false);
             },
             'k', 'K' => {
                 if (!control) return false;
-                self.resetComposition();
                 self.buffer.end(true, true);
                 self.buffer.erase(true, false);
             },
             'w', 'W' => {
                 if (!control) return false;
-                self.resetComposition();
                 self.buffer.erase(false, true);
             },
             'c', 'C', 'x', 'X' => {
@@ -302,17 +245,12 @@ pub const Entry = struct {
         return true;
     }
     const Paste = struct { entry: *Entry, revision: u64 };
-    fn resetComposition(self: *Entry) void {
-        self.preedit_count = 0;
-        self.composition.clear();
-    }
     pub fn clipboard(self: *Entry) ?*@import("desktop-clipboard.zig").Device {
         const client = self.client orelse return null;
         for (client.seats.items) |seat| if (seat.clipboard) |device| return device;
         return null;
     }
     pub fn paste(self: *Entry) void {
-        self.resetComposition();
         const device = self.clipboard() orelse return;
         const request = self.allocator.create(Paste) catch return;
         request.* = .{ .entry = self, .revision = self.revision };
@@ -327,7 +265,6 @@ pub const Entry = struct {
         if (!self.dead and self.focused and self.revision == request.revision and value_to_insert != null) self.insert(value_to_insert.?) catch {};
     }
     pub fn point(self: *Entry, x: f64, extend: bool) void {
-        self.resetComposition();
         if (self.public_text) {
             const position = x - self.rect.x - 12 + self.text_offset;
             var offset: usize = 0;
@@ -364,17 +301,16 @@ pub const Entry = struct {
         const cursor = self.buffer.characters(self.buffer.cursor);
         const anchor = self.buffer.characters(self.buffer.anchor);
         const visible: usize = @intFromFloat(@max(1, @floor((rect.width - 28) / self.advance)));
-        const caret_index = cursor + self.preedit_count;
-        if (caret_index < self.first) self.first = caret_index;
-        if (caret_index >= self.first + visible) self.first = caret_index - visible + 1;
-        const total = self.buffer.characters(self.buffer.len) + self.preedit_count;
+        if (cursor < self.first) self.first = cursor;
+        if (cursor >= self.first + visible) self.first = cursor - visible + 1;
+        const total = self.buffer.characters(self.buffer.len);
         const last = @min(total, self.first + visible);
         for (self.first..@max(self.first, last)) |index| {
             const x = rect.x + 12 + @as(f64, @floatFromInt(index - self.first)) * self.advance;
             if (index >= @min(cursor, anchor) and index < @max(cursor, anchor)) canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = x, .y = rect.y + 9, .width = self.advance, .height = rect.height - 18 }, .radius = 0 } }}, color(0x3584e4));
             var glyph: ?text.Mask = null;
             defer if (glyph) |mask| mask.deinit(self.allocator);
-            if (self.echo and index < self.buffer.characters(self.buffer.len)) {
+            if (self.echo) {
                 const start = self.buffer.byteOffset(index);
                 const end = self.buffer.byteOffset(index + 1);
                 var bytes: [4:0]u8 = @splat(0);
@@ -386,10 +322,8 @@ pub const Entry = struct {
             const mask = glyph orelse self.bullet.?;
             raster.mask(target, .{ .x = @as(i32, @intFromFloat(x * canvas.scale)) + mask.left, .y = @as(i32, @intFromFloat((rect.y + (rect.height - @as(f64, @floatFromInt(mask.logical_height)) / canvas.scale) / 2) * canvas.scale)) + mask.top, .width = mask.width, .height = mask.height }, mask.pixels, color(0xffffff));
         }
-        const caret_x = rect.x + 12 + @as(f64, @floatFromInt(caret_index - self.first)) * self.advance;
+        const caret_x = rect.x + 12 + @as(f64, @floatFromInt(cursor - self.first)) * self.advance;
         if (self.focused and self.caret) canvas.draw(&.{.{ .line = .{ .start = .{ .x = caret_x, .y = rect.y + 11 }, .end = .{ .x = caret_x, .y = rect.y + rect.height - 11 }, .radius = 0.65 } }}, color(0xffffff));
-        const location: raster.IntRect = .{ .x = @intFromFloat(caret_x), .y = @intFromFloat(rect.y), .width = 1, .height = @intFromFloat(rect.height) };
-        self.location = location;
     }
     fn paintFrame(self: *const Entry, canvas: raster.Canvas) void {
         const rect = self.rect;
@@ -428,8 +362,6 @@ pub const Entry = struct {
         mask.paint(canvas, -self.text_offset, y, color(0xffffff));
         if (self.focused and self.caret) canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = cursor - self.text_offset, .y = 7, .width = 1, .height = @max(1, rect.height - 14) }, .radius = 0 } }}, color(0xffffff));
         try raster.blit(target, .{ .pixels = std.mem.sliceAsBytes(pixels), .width = width, .height = height, .stride = width * 4, .format = .argb }, .{ .x = (rect.x + 12) * factor, .y = rect.y * factor, .width = @floatFromInt(width), .height = @floatFromInt(height) }, null);
-        const location: raster.IntRect = .{ .x = @intFromFloat(rect.x + 12 + cursor - self.text_offset), .y = @intFromFloat(rect.y), .width = 1, .height = @intFromFloat(rect.height) };
-        self.location = location;
     }
     pub fn destroy(self: *Entry) void {
         self.dead = true;
@@ -522,9 +454,6 @@ test "native password pixels depend on character count rather than plaintext" {
     entry.clear();
     try entry.insert("東京🔑");
     try std.testing.expectEqualStrings("東京🔑", entry.buffer.value());
-    entry.setPreedit("とうきょう");
-    try std.testing.expectEqual(@as(usize, 5), entry.preedit_count);
-    try std.testing.expectEqualStrings("東京🔑", entry.buffer.value());
     try std.testing.expect(entry.key('a', keyboard.control));
     try entry.insert("x");
     try std.testing.expectEqualStrings("x", entry.buffer.value());
@@ -590,41 +519,4 @@ test "public entries shape Adwaita text and place the caret using proportional a
         try std.testing.expect(entry.buffer.cursor > 0);
         entry.rect.width = 360;
     }
-}
-
-test "native search composes without changing the committed query and validates UTF-8 deletions" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
-    const Observer = struct {
-        fn changed(_: ?*anyopaque) void {}
-    };
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
-    defer resources.deinit();
-    const entry = try Entry.create(std.testing.allocator, std.testing.io, loop, &resources, &Observer.changed, null);
-    defer entry.destroy();
-    entry.makePublic();
-    try entry.insert("日本語");
-    entry.preedit("とうきょう", 15);
-    try std.testing.expectEqualStrings("日本語", entry.buffer.value());
-    const pending = entry.presentation();
-    try std.testing.expectEqualStrings("日本語とうきょう", pending.value());
-    entry.preedit("", -1);
-    try std.testing.expectEqual(@as(usize, 0), entry.composition.len);
-    entry.preedit("とうきょう", -1);
-    try std.testing.expect(!entry.composition_caret);
-    try entry.insert("東京");
-    try std.testing.expectEqualStrings("日本語東京", entry.buffer.value());
-    try std.testing.expectEqual(@as(usize, 0), entry.composition.len);
-    entry.deleteSurrounding(1, 0); // Reject a split UTF-8 codepoint.
-    try std.testing.expectEqualStrings("日本語東京", entry.buffer.value());
-    entry.deleteSurrounding(6, 0);
-    try std.testing.expectEqualStrings("日本語", entry.buffer.value());
-    try std.testing.expect(entry.key('a', 4));
-    try entry.insert("café");
-    try std.testing.expect(entry.key(0xff08, 0));
-    try std.testing.expectEqualStrings("caf", entry.buffer.value());
 }

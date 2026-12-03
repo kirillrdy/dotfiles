@@ -31,18 +31,14 @@ fn checkPrompt(dialog: *secrets.Dialog) !void {
 fn checkDialogs(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLoop) !void {
     var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
     defer resources.deinit();
-    const dialog = try secrets.createImportDialog(init.gpa, init.io, environ, loop, &resources);
+    const dialog = try secrets.Dialog.createWithOptions(init.gpa, init.io, environ, loop, &resources, .password, "Choose a password for the new keyring.", .{
+        .title = "Create Keyring",
+        .role = "desktop-secrets-create",
+        .accept = "Continue",
+        .confirmation = true,
+    });
     defer dialog.destroy();
-    try dialog.entry.?.insert("private-surrounding-text");
     dialog.focus(.entry);
-    const surface = dialog.window.surface.?;
-    const surrounding = surface.input.surrounding.?(surface.data, surface).?;
-    try std.testing.expect(surrounding.private);
-    try std.testing.expectEqualStrings("", surrounding.text);
-    try std.testing.expectEqual(@as(u32, 0), surrounding.cursor);
-    dialog.entry.?.echo = true;
-    try std.testing.expect(surface.input.surrounding.?(surface.data, surface).?.private);
-    dialog.entry.?.echo = false;
     dialog.clear();
     dialog.window.setSize(560, dialog.view.height);
     for (0..100) |_| {
@@ -51,7 +47,7 @@ fn checkDialogs(init: std.process.Init, environ: *Environment, loop: *mainloop.M
     }
     try std.testing.expectEqual(dialog.window.surface.?.width, dialog.view.width);
     try std.testing.expect(dialog.view.entryRect().width >= 512);
-    try std.testing.expectEqualStrings("Import Saved Passwords", dialog.view.title);
+    try std.testing.expectEqualStrings("Create Keyring", dialog.view.title);
     try std.testing.expectEqualStrings("Continue", dialog.view.accept_label.?);
     try std.testing.expect(!try dialog.validatePassword());
     try cleared(dialog);
@@ -87,9 +83,6 @@ pub fn main(init: std.process.Init) !void {
     defer arena.deinit();
     const args = try init.minimal.args.toSlice(arena.allocator());
     if (args.len == 2 and std.mem.eql(u8, args[1], "dialogs")) return checkDialogs(init, environ, loop);
-    if (args.len == 3 and std.mem.eql(u8, args[1], "import")) {
-        return secrets.importAt(init.gpa, init.io, environ, args[2], "integration-vault-password");
-    }
     if (args.len != 2) return error.ExpectedDirectory;
     const mode = environ.get("DESKTOP_SECRETS_FIXTURE_PROMPTS");
     var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);

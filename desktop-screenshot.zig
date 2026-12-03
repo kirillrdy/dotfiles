@@ -281,11 +281,21 @@ pub const FrameCapture = struct {
 };
 
 pub const SelectionOverlay = struct {
+    pub const Config = struct {
+        requested: ?[]const u8 = null,
+        namespace: [:0]const u8 = "desktop-selection",
+        point: bool = false,
+        hint: ?[:0]const u8 = null,
+        min_size: i32 = 4,
+        cancel_on_other_button: bool = false,
+    };
     pub const Result = struct {
         rect: Rect,
         output_name: [64:0]u8,
         origin_x: i32,
         origin_y: i32,
+        width: i32 = 0,
+        height: i32 = 0,
         fn globalRect(self: Result) ?Rect {
             var rect = self.rect;
             rect.x = std.math.add(i32, rect.x, self.origin_x) catch return null;
@@ -300,12 +310,14 @@ pub const SelectionOverlay = struct {
         label: ?fonts.Mask = null,
         label_size: [2]i32 = .{ 0, 0 },
         label_scale: u32 = 0,
+        hint: ?fonts.Mask = null,
+        hint_scale: u32 = 0,
         fn create(owner: *SelectionOverlay, output: *native.Output) !*Layer {
             const allocator = owner.allocator;
             const self = try allocator.create(Layer);
             errdefer allocator.destroy(self);
             self.* = .{ .owner = owner, .renderer = .{ .resources = owner.resources }, .surface = try native.Surface.createPixels(output, .{
-                .namespace = "desktop-selection",
+                .namespace = owner.options.namespace,
                 .layer = 3,
                 .anchors = native.top | native.bottom | native.left | native.right,
                 .interactive = true,
@@ -313,11 +325,13 @@ pub const SelectionOverlay = struct {
             }, &paint, self) };
             errdefer self.surface.destroy();
             self.surface.input = .{ .motion = &motion, .button = &button, .key = &key };
+            self.surface.close = &closed;
             try self.surface.show();
             return self;
         }
         fn destroy(self: *Layer) void {
             if (self.label) |label| label.deinit(self.owner.allocator);
+            if (self.hint) |mask| mask.deinit(self.owner.allocator);
             self.renderer.deinit();
             self.surface.destroy();
             self.owner.allocator.destroy(self);
@@ -325,6 +339,10 @@ pub const SelectionOverlay = struct {
         fn paint(data: ?*anyopaque, buffer: native.Pixels) void {
             const self: *Layer = @ptrCast(@alignCast(data));
             self.owner.draw(self, buffer);
+        }
+        fn closed(data: ?*anyopaque) void {
+            const owner = @as(*Layer, @ptrCast(@alignCast(data))).owner;
+            owner.cancel();
         }
         fn updateLabel(self: *Layer, rect: Rect) void {
             const scale = self.surface.output.scale;
@@ -349,10 +367,13 @@ pub const SelectionOverlay = struct {
             self.surface.redraw();
         }
         fn button(data: ?*anyopaque, _: *native.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
-            if (code != 272) return; // BTN_LEFT, independent of keyboard layout.
             const self: *Layer = @ptrCast(@alignCast(data));
             const owner = self.owner;
             if (owner.done) return;
+            if (code != 272) { // BTN_LEFT, independent of keyboard layout.
+                if (pressed and owner.options.cancel_on_other_button) owner.cancel();
+                return;
+            }
             if (pressed) {
                 if (owner.dragging) return;
                 owner.active = self;
@@ -365,12 +386,20 @@ pub const SelectionOverlay = struct {
             } else if (owner.dragging and owner.active == self) {
                 owner.current_x = x;
                 owner.current_y = y;
-                const rect = owner.rectangle(self.surface.width, self.surface.height);
-                if (rect.w > 4 and rect.h > 4) owner.selected = .{
+                const rect = if (owner.options.point) Rect{
+                    .x = @intFromFloat(std.math.clamp(x, 0, @as(f64, @floatFromInt(self.surface.width -| 1)))),
+                    .y = @intFromFloat(std.math.clamp(y, 0, @as(f64, @floatFromInt(self.surface.height -| 1)))),
+                    .w = 1,
+                    .h = 1,
+                } else owner.rectangle(self.surface.width, self.surface.height);
+                const min_size = if (owner.options.point) 0 else owner.options.min_size;
+                if (rect.w > min_size and rect.h > min_size) owner.selected = .{
                     .rect = rect,
                     .output_name = self.surface.output.label,
                     .origin_x = self.surface.output.x,
                     .origin_y = self.surface.output.y,
+                    .width = @intCast(self.surface.width),
+                    .height = @intCast(self.surface.height),
                 };
                 owner.dragging = false;
                 owner.done = true;
@@ -378,18 +407,15 @@ pub const SelectionOverlay = struct {
         }
         fn key(data: ?*anyopaque, _: *native.Surface, code: u32, pressed: bool) void {
             if (code != 1 or !pressed) return; // KEY_ESC.
-            const owner = @as(*Layer, @ptrCast(@alignCast(data))).owner;
-            if (owner.done) return;
-            owner.dragging = false;
-            owner.selected = null;
-            owner.done = true;
+            @as(*Layer, @ptrCast(@alignCast(data))).owner.cancel();
         }
     };
     allocator: std.mem.Allocator = undefined,
-    /// Fonts for the size labels.
+    /// Fonts for the size labels and optional prompt hint.
     resources: *Resources = undefined,
+    client: ?*native.Client = null,
     layers: std.ArrayList(*Layer) = .empty,
-    requested: ?[]const u8 = null,
+    options: Config = .{},
     active: ?*Layer = null,
     start_x: f64 = 0,
     start_y: f64 = 0,
@@ -399,24 +425,55 @@ pub const SelectionOverlay = struct {
     selected: ?Result = null,
     done: bool = false,
 
+    pub fn start(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, options: Config) !*SelectionOverlay {
+        const self = try allocator.create(SelectionOverlay);
+        errdefer allocator.destroy(self);
+        self.* = .{ .allocator = allocator, .resources = resources, .options = options };
+        const client = try native.Client.createInteractive(allocator, io, environ, loop, .{ .added = &added, .removed = &removed }, self);
+        self.client = client;
+        errdefer self.destroy();
+        try client.start();
+        if (!self.hasLayers()) return error.NoOutputs;
+        return self;
+    }
+    pub fn hide(self: *SelectionOverlay) void {
+        for (self.layers.items) |layer| layer.surface.hide();
+    }
+    pub fn destroy(self: *SelectionOverlay) void {
+        const allocator = self.allocator;
+        self.done = true;
+        while (self.layers.pop()) |layer| layer.destroy();
+        self.layers.deinit(allocator);
+        self.layers = .empty;
+        if (self.client) |client| {
+            // Ensure overlays are gone before a new connection captures pixels.
+            client.roundtrip();
+            client.destroy();
+        }
+        allocator.destroy(self);
+    }
+    pub fn isActive(self: *SelectionOverlay) bool {
+        const client = self.client orelse return false;
+        if (client.failed or !client.hasInput() or !self.hasLayers()) {
+            self.cancel();
+            return false;
+        }
+        return !self.done;
+    }
     pub fn runForOutput(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, requested: ?[]const u8) ?Result {
-        var self: SelectionOverlay = .{ .allocator = allocator, .resources = resources, .requested = requested };
-        const client = native.Client.createInteractive(allocator, io, environ, loop, .{ .added = &added, .removed = &removed }, &self) catch |err| {
+        const self = start(allocator, io, environ, loop, resources, .{ .requested = requested }) catch |err| {
             std.log.err("screenshot selection: {s}", .{@errorName(err)});
             return null;
         };
-        defer client.destroy();
-        defer {
-            self.done = true;
-            while (self.layers.pop()) |layer| layer.destroy();
-            self.layers.deinit(allocator);
-            self.layers = .empty;
-            // Ensure overlays are gone before a new connection captures pixels.
-            client.roundtrip();
-        }
-        client.start() catch return null;
-        while (!self.done and !client.failed and client.hasInput() and self.hasLayers()) _ = loop.iteration(true);
+        defer self.destroy();
+        while (self.isActive()) _ = loop.iteration(true);
         return self.selected;
+    }
+    fn cancel(self: *SelectionOverlay) void {
+        if (self.done) return;
+        self.dragging = false;
+        self.selected = null;
+        self.done = true;
     }
     fn hasLayers(self: *SelectionOverlay) bool {
         for (self.layers.items) |layer| if (layer.surface.role != null) return true;
@@ -425,7 +482,7 @@ pub const SelectionOverlay = struct {
     fn added(data: ?*anyopaque, output: *native.Output) void {
         const self: *SelectionOverlay = @ptrCast(@alignCast(data));
         if (self.done) return;
-        if (self.requested) |name| if (!std.mem.eql(u8, name, std.mem.sliceTo(&output.label, 0))) return;
+        if (self.options.requested) |name| if (!std.mem.eql(u8, name, std.mem.sliceTo(&output.label, 0))) return;
         const layer = Layer.create(self, output) catch |err| {
             std.log.err("screenshot selection: {s}", .{@errorName(err)});
             self.done = true;
@@ -450,7 +507,19 @@ pub const SelectionOverlay = struct {
         return Rect.between(self.start_x, self.start_y, self.current_x, self.current_y, width, height);
     }
     fn draw(self: *SelectionOverlay, layer: *Layer, buffer: native.Pixels) void {
-        const selected = if (self.dragging and self.active == layer) self.rectangle(layer.surface.width, layer.surface.height) else null;
+        const selected = if (self.dragging and self.active == layer and !self.options.point) self.rectangle(layer.surface.width, layer.surface.height) else null;
+        if (self.options.hint) |text| {
+            const scale = layer.surface.buffer_scale;
+            paintSelectionRegion(buffer, scale, selected);
+            if (layer.hint == null or layer.hint_scale != scale) {
+                const mask = layer.renderer.render(self.allocator, "Adwaita Sans Bold", 16 * scale, text) catch return;
+                if (layer.hint) |old| old.deinit(self.allocator);
+                layer.hint = mask;
+                layer.hint_scale = scale;
+            }
+            layer.hint.?.paint(.{ .target = buffer, .scale = 1 }, @floatFromInt(32 * scale), @floatFromInt(40 * scale), raster.hex(0xffffff));
+            return;
+        }
         if (selected) |rect| if (rect.w > 1 and rect.h > 1) layer.updateLabel(rect);
         paintSelection(buffer, layer.surface.output.scale, selected, layer.label);
     }

@@ -17,7 +17,6 @@ import ./fixture.nix { inherit pkgs; } {
   nativeBuildInputs = [
     pkgs.dbus
     pkgs.wtype
-    pkgs.wlrctl
     pkgs.wlr-randr
   ];
   script =
@@ -86,7 +85,7 @@ import ./fixture.nix { inherit pkgs; } {
               if close_with_escape:
                   ui.key("Escape")
               else:
-                  ui.run("wlrctl", "toplevel", "close", "title:" + title)
+                  ui.close(title)
               out, err = process.communicate(timeout=10)
               assert process.returncode == 0, out + err
               assert "PASS GTK-free native window" in err, out + err

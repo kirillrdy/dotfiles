@@ -144,8 +144,6 @@ pub fn main(init: std.process.Init) !void {
     pump(init.io, loop);
     // A headless compositor may have no keyboard device/focus yet.
     launcher.search_input.?.focus(true);
-    launcher.search_input.?.preedit("とうきょう", 15);
-    eq(launcher.searchText(), "");
     try launcher.search_input.?.insert("東京");
     eq(launcher.searchText(), "東京");
     assert(launcher.visible.items.len == 0);
