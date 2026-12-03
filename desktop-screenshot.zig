@@ -538,10 +538,6 @@ pub const SelectionOverlay = struct {
     selected: ?Result = null,
     done: bool = false,
 
-    pub fn run(allocator: std.mem.Allocator, io: std.Io, resources: *Resources) ?Rect {
-        const result = runForOutput(allocator, io, resources, null) orelse return null;
-        return result.globalRect();
-    }
     pub fn runForOutput(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, requested: ?[]const u8) ?Result {
         var self: SelectionOverlay = .{ .allocator = allocator, .resources = resources, .requested = requested };
         const client = native.Client.createInteractive(allocator, io, environ, loop, .{ .added = &added, .removed = &removed }, &self) catch |err| {
