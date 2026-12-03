@@ -1,7 +1,7 @@
 //! Shared native popup surface, output selection, and deferred dismissal.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const wire = @import("desktop-surface.zig");
 const raster = @import("desktop-raster.zig");
 const input = @import("desktop-input.zig");

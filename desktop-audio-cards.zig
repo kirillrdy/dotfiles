@@ -11,7 +11,7 @@ const spa = @import("desktop-spa.zig");
 const wire = @import("desktop-pipewire.zig");
 const Pod = @import("desktop-audio-pod.zig");
 const Session = @import("desktop-audio-session.zig").Session;
-const Loop = @import("wayland-server-wire").Loop;
+const mainloop = @import("desktop-loop");
 
 /// Owned string pairs in insertion order.
 pub const Props = struct {
@@ -253,7 +253,7 @@ pub const Card = struct {
     active_profile: i32 = 0,
     nodes: std.ArrayList(CardNode) = .empty,
     /// Reads the control's events; null once the card stops answering.
-    control_source: ?*Loop.Source = null,
+    control_source: u32 = 0,
     /// Toggled with each params change: the daemon caches a device's params
     /// and re-reads, and tells subscribers about, only those whose flags change.
     params_serial: u32 = 0,
@@ -305,13 +305,13 @@ pub const Card = struct {
         // The session maps the proxy to this card once create returns.
         self.proxy = try session.createObject("client-device", "Spa:Pointer:Interface:Device", spa.SPA_VERSION_DEVICE, &self.props);
         self.emitInfo(spa.SPA_DEVICE_CHANGE_MASK_FLAGS | spa.SPA_DEVICE_CHANGE_MASK_PROPS | spa.SPA_DEVICE_CHANGE_MASK_PARAMS);
-        self.control_source = session.loop.addReader(self.control.fd, 16 * @sizeOf(alsa.abi.snd_ctl_event), self, &onControlEvent) catch null;
+        self.control_source = session.loop.read(self.control.fd, 16 * @sizeOf(alsa.abi.snd_ctl_event), self, onControlEvent);
         return self;
     }
 
     pub fn destroy(self: *Card) void {
         const session = self.session;
-        if (self.control_source) |source| session.loop.remove(source);
+        if (self.control_source != 0) _ = session.loop.remove(self.control_source);
         self.clearNodes();
         self.nodes.deinit(session.allocator);
         session.destroyProxy(self.proxy);
@@ -373,26 +373,23 @@ pub const Card = struct {
         }
     }
 
-    fn onControlEvent(data: ?*anyopaque, events: u32) void {
-        const self: *Card = @ptrCast(@alignCast(data.?));
-        const source = self.control_source.?;
+    fn onControlEvent(self: *Card, bytes: []const u8, events: u32) bool {
         // A disconnected card's control fails every read; stop watching it
         // and leave the card to the /dev/snd rescan.
-        if (events & Loop.IN == 0) {
-            self.session.loop.remove(source);
-            self.control_source = null;
-            return;
+        if (events & mainloop.IN == 0) {
+            self.control_source = 0;
+            return false;
         }
         // Our own mixer writes come back as value events too; only jack, ELD
         // and element changes alter the state reported below. The kernel
         // reads whole events.
         const Event = alsa.abi.snd_ctl_event;
-        const read: []align(8) const u8 = @alignCast(source.bytes());
+        const read: []align(8) const u8 = @alignCast(bytes);
         var changed = false;
         for (std.mem.bytesAsSlice(Event, read[0 .. read.len - read.len % @sizeOf(Event)])) |event| {
             changed = changed or alsa.eventAffectsState(&self.topo, event);
         }
-        if (!changed) return;
+        if (!changed) return true;
         alsa.refreshHardwareState(&self.control, &self.topo);
         // Auto-switch route on jack plug/unplug for each active device.
         var route_switched = false;
@@ -410,6 +407,7 @@ pub const Card = struct {
         if (route_switched) self.restoreActiveRoutes();
         self.emitInfo(spa.SPA_DEVICE_CHANGE_MASK_PARAMS);
         self.session.scheduleRescan();
+        return true;
     }
 
     fn clearNodes(self: *Card) void {

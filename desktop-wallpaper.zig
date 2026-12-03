@@ -3,7 +3,7 @@ const native = @import("desktop-surface.zig");
 const raster = @import("desktop-raster.zig");
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const decode = @import("desktop-decode.zig");
 const Image = decode.Image;
 

@@ -1,7 +1,7 @@
 //! Session-owned device connections shared by panel indicators and controls.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const audio = @import("desktop-audio.zig");
 const battery = @import("desktop-battery.zig");
 const network = @import("desktop-network.zig");

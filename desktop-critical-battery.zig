@@ -2,7 +2,7 @@
 //! at the action level, ask logind for hybrid sleep, hibernation or power-off.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const dbus = @import("dbus");
 const dbus_loop = @import("desktop-dbus-loop.zig");
 const battery = @import("desktop-battery.zig");

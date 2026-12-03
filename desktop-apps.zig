@@ -1,7 +1,7 @@
 //! Application discovery, search, selection and native Wayland hosting.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const keyboard = @import("desktop-keyboard.zig");
 pub const KeyEvent = struct { state: u32 = 0, keyval: u32 };
 const wire = @import("desktop-surface.zig");

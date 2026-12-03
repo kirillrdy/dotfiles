@@ -3,7 +3,7 @@
 //! broker's main loop; frames are copied into PipeWire buffers on the node thread.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const spa = @import("desktop-spa.zig");
 const Pod = @import("desktop-audio-pod.zig");
 const pipewire = @import("desktop-pipewire-node.zig");

@@ -1,7 +1,7 @@
 //! PolicyKit prompts rendered with native pixels and a locked password buffer.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const auth = @import("desktop-auth-dialog.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 

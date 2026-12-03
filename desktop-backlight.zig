@@ -1,7 +1,7 @@
 //! Shared backlight discovery and asynchronous, session-authorized brightness changes.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const dbus = @import("dbus");
 // Test builds account for service state and asynchronous callback allocations.
 

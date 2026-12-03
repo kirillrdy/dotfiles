@@ -5,7 +5,7 @@ const std = @import("std");
 const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
 
 /// Splits a command line as g_shell_parse_argv: blanks separate words, single

@@ -1,7 +1,7 @@
 //! Direct PipeWire audio control and event-driven discovery on the main context.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const Registry = @import("desktop-audio-registry.zig").Registry;
 // Test builds account for service state and asynchronous callback allocations.
 pub const Class = enum { output, input, playback, recording };

@@ -1,7 +1,7 @@
 //! Native Wayland calendar and notification-history popup.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const keyboard = @import("desktop-keyboard.zig");
 const wire = @import("desktop-surface.zig");
 const popup = @import("desktop-popup.zig");

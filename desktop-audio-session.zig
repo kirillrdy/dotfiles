@@ -12,7 +12,7 @@ const std = @import("std");
 const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const linux = std.os.linux;
-const Loop = @import("wayland-server-wire").Loop;
+const mainloop = @import("desktop-loop");
 const spa = @import("desktop-spa.zig");
 const wire = @import("desktop-pipewire.zig");
 const Pod = @import("desktop-audio-pod.zig");
@@ -109,7 +109,7 @@ const Global = struct {
     /// Our proxy for a bound node or client.
     proxy: u32 = 0,
     state: i32 = 0,
-    suspend_timer: ?*Loop.Source = null,
+    suspend_timer: u32 = 0,
     /// The node and channel layout a stream's ports were last configured for.
     configured_for: u32 = 0,
     configured_layout: u64 = 0,
@@ -137,7 +137,7 @@ pub const Session = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     environ: *Environment,
-    loop: *Loop,
+    loop: *mainloop.MainLoop,
     connection: *wire.Connection,
     state: State,
     state_path: ?[]u8 = null,
@@ -153,10 +153,10 @@ pub const Session = struct {
     meta: std.ArrayList(MetaEntry) = .empty,
     /// The defaults last published, per kind.
     published: [2]?[]u8 = .{ null, null },
-    rescan_timer: ?*Loop.Source = null,
-    card_timer: ?*Loop.Source = null,
+    rescan_timer: u32 = 0,
+    card_timer: u32 = 0,
     inotify: c_int = -1,
-    inotify_source: ?*Loop.Source = null,
+    inotify_source: u32 = 0,
     failed: bool = false,
 
     pub fn fail(self: *Session) void {
@@ -329,8 +329,7 @@ pub const Session = struct {
 
     // Cards.
 
-    fn scanCards(data: ?*anyopaque, _: u32) void {
-        const self: *Session = @ptrCast(@alignCast(data.?));
+    fn scanCards(self: *Session) void {
         const paths = @import("desktop-paths.zig");
         const entries = paths.list(self.allocator, self.io, "/sys/class/sound") catch &.{};
         defer {
@@ -390,7 +389,7 @@ pub const Session = struct {
                 card.destroy();
             } else index += 1;
         }
-        if (retry) if (self.card_timer) |timer| Loop.arm(timer, card_retry_ms);
+        if (retry) self.loop.arm(self.card_timer, card_retry_ms);
     }
     fn uniqueDeviceName(self: *Session, props: *Props) !void {
         const base = try self.allocator.dupe(u8, props.get("device.name") orelse return);
@@ -409,30 +408,29 @@ pub const Session = struct {
         self.inotify = @intCast(fd);
         _ = linux.inotify_add_watch(self.inotify, "/dev/snd", linux.IN.CREATE | linux.IN.DELETE | linux.IN.ATTRIB);
         _ = linux.inotify_add_watch(self.inotify, "/dev", linux.IN.CREATE | linux.IN.ONLYDIR);
-        self.inotify_source = self.loop.addReader(self.inotify, 4096, self, &cardsChanged) catch null;
+        self.inotify_source = self.loop.read(self.inotify, 4096, self, cardsChanged);
     }
     /// Any change rescans the cards; the events themselves are not needed.
-    fn cardsChanged(data: ?*anyopaque, events: u32) void {
-        const self: *Session = @ptrCast(@alignCast(data.?));
-        if (events & Loop.IN == 0) {
-            self.loop.remove(self.inotify_source.?);
-            self.inotify_source = null;
-            return;
+    fn cardsChanged(self: *Session, _: []const u8, events: u32) bool {
+        if (events & mainloop.IN == 0) {
+            self.inotify_source = 0;
+            return false;
         }
         // /dev/snd may appear after start; watching it again is harmless.
         _ = linux.inotify_add_watch(self.inotify, "/dev/snd", linux.IN.CREATE | linux.IN.DELETE | linux.IN.ATTRIB);
-        if (self.card_timer) |timer| Loop.arm(timer, 500);
+        self.loop.arm(self.card_timer, 500);
+        return true;
     }
 
     // Registry.
 
-    fn receive(data: ?*anyopaque, events: u32) void {
-        const self: *Session = @ptrCast(@alignCast(data.?));
+    fn receive(self: *Session, _: linux.fd_t, events: u32) bool {
         self.dispatch() catch |err| {
             std.log.err("PipeWire connection: {s}", .{@errorName(err)});
             self.failed = true;
         };
-        if (events & (Loop.ERR | Loop.HUP) != 0) self.failed = true;
+        if (events & (mainloop.ERR | mainloop.HUP) != 0) self.failed = true;
+        return !self.failed;
     }
     fn dispatch(self: *Session) !void {
         try self.connection.read();
@@ -534,7 +532,7 @@ pub const Session = struct {
                 const id = try body.uint();
                 const entry = self.globals.fetchSwapRemove(id) orelse return;
                 const global = entry.value;
-                if (global.suspend_timer) |timer| self.loop.remove(timer);
+                if (global.suspend_timer != 0) _ = self.loop.remove(global.suspend_timer);
                 if (global.kind == .node) {
                     if (self.targets.fetchRemove(id)) |target| self.allocator.free(target.value);
                 }
@@ -590,12 +588,11 @@ pub const Session = struct {
     fn idleChanged(self: *Session, global: *Global) void {
         if (global.props.get("api.alsa.path") == null) return;
         if (global.state == PW_NODE_STATE_IDLE) {
-            if (global.suspend_timer == null) global.suspend_timer = self.loop.timer(global, &suspendIdle) catch return;
-            if (global.suspend_timer.?.deadline == null) Loop.arm(global.suspend_timer.?, suspend_ms);
-        } else if (global.suspend_timer) |timer| Loop.arm(timer, 0);
+            if (global.suspend_timer == 0) global.suspend_timer = self.loop.timer(global, suspendIdle);
+            if (!self.loop.armed(global.suspend_timer)) self.loop.arm(global.suspend_timer, suspend_ms);
+        } else self.loop.arm(global.suspend_timer, 0);
     }
-    fn suspendIdle(data: ?*anyopaque, _: u32) void {
-        const global: *Global = @ptrCast(@alignCast(data.?));
+    fn suspendIdle(global: *Global) void {
         const self = global.session;
         if (global.state == PW_NODE_STATE_IDLE and global.proxy != 0) self.command(global.proxy, spa.SPA_NODE_COMMAND_Suspend);
     }
@@ -707,11 +704,9 @@ pub const Session = struct {
     // Linking.
 
     pub fn scheduleRescan(self: *Session) void {
-        const timer = self.rescan_timer orelse return;
-        if (timer.deadline == null) Loop.arm(timer, rescan_ms);
+        if (!self.loop.armed(self.rescan_timer)) self.loop.arm(self.rescan_timer, rescan_ms);
     }
-    fn rescan(data: ?*anyopaque, _: u32) void {
-        const self: *Session = @ptrCast(@alignCast(data.?));
+    fn rescan(self: *Session) void {
         for (self.globals.values()) |global| if (global.kind == .node) self.configureDevice(global);
         self.publishDefaults();
         for (self.globals.values()) |global| {
@@ -921,7 +916,7 @@ pub const Session = struct {
 };
 
 pub fn run(a: std.mem.Allocator, io: std.Io, environ: *Environment) !void {
-    var loop: Loop = .init(a, io);
+    var loop: mainloop.MainLoop = .init(a, io);
     const connection = wire.Connection.connect(a, io, environ, &.{
         .{ "application.name", "Desktop audio session" },
         .{ "media.category", "Manager" },
@@ -950,8 +945,8 @@ pub fn run(a: std.mem.Allocator, io: std.Io, environ: *Environment) !void {
         if (session.inotify >= 0) _ = linux.close(session.inotify);
         connection.destroy();
     }
-    session.card_timer = try loop.timer(&session, &Session.scanCards);
-    session.rescan_timer = try loop.timer(&session, &Session.rescan);
+    session.card_timer = loop.timer(&session, Session.scanCards);
+    session.rescan_timer = loop.timer(&session, Session.rescan);
     session.loadState();
     session.registry = connection.newId();
     var message = connection.begin();
@@ -964,10 +959,10 @@ pub fn run(a: std.mem.Allocator, io: std.Io, environ: *Environment) !void {
     session.metadata = try session.createObject("metadata", spa.PW_TYPE_INTERFACE_Metadata, 3, &metadata);
     try session.proxies.put(a, session.metadata, .metadata);
     session.publishConfigured();
-    _ = try loop.add(connection.fd, &session, &Session.receive);
+    _ = loop.watch(connection.fd, &session, Session.receive);
     session.watchCards();
-    Session.scanCards(&session, 0);
-    while (!session.failed) loop.iterate(-1);
+    session.scanCards();
+    while (!session.failed) _ = loop.iteration(true);
     return error.PipeWireDisconnected;
 }
 

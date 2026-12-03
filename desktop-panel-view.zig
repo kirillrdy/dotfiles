@@ -5,7 +5,7 @@ const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
 const decode = @import("desktop-decode.zig");
 const imaging = @import("desktop-image.zig");
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const Resources = @import("desktop-resources.zig").Resources;
 pub const Rect = raster.Rect;
 const white: raster.Color = .{ .red = 1, .green = 1, .blue = 1 };

@@ -352,7 +352,7 @@ fn helperStatus(status: u8) void {
 }
 
 // Shared production namespace for isolated protocol and lifecycle clients.
-pub const mainloop = @import("desktop-loop.zig");
+pub const mainloop = @import("desktop-loop");
 pub const keyboard = @import("desktop-keyboard.zig");
 pub const imaging = @import("desktop-image.zig");
 pub const paths = @import("desktop-paths.zig");

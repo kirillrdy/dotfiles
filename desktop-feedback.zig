@@ -4,7 +4,7 @@
 //! sound is resampled to the graph rate as it plays.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const spa = @import("desktop-spa.zig");
 const Pod = @import("desktop-audio-pod.zig");
 const pipewire = @import("desktop-pipewire-node.zig");

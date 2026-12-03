@@ -2,7 +2,7 @@
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
 const keyboard = @import("desktop-keyboard.zig");
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 pub const native = @import("desktop-askpass-view.zig");
 pub const password = @import("desktop-password-entry.zig");
 pub const Mode = native.Mode;

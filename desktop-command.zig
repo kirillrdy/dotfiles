@@ -1,7 +1,7 @@
 //! Observe desktop commands without blocking the compositor or UI thread.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const process = @import("desktop-process.zig");
 
 pub fn commandLine(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, name: [:0]const u8, command: [:0]const u8) void {

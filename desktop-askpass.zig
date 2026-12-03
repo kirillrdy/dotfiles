@@ -1,7 +1,7 @@
 //! OpenSSH askpass protocol with native pixels and a locked, masked text entry.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const env = @import("desktop-env");
 const linux = std.os.linux;
 pub const native = @import("desktop-askpass-view.zig");

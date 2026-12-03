@@ -1,7 +1,7 @@
 //! Shared collectors: blocking device and API queries run on background threads.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const data = @import("desktop-panel-data.zig");
 const devices = @import("desktop-devices.zig");
 const battery = @import("desktop-battery.zig");

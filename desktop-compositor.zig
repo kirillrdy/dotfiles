@@ -8,7 +8,7 @@
 const std = @import("std");
 const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const process_env = @import("desktop-env");
 const linux = std.os.linux;
 const wire = @import("wayland-server-wire");
@@ -1582,7 +1582,7 @@ const Output = struct {
     usable: Rect = .{},
     resources: std.ArrayList(ws.wl_output) = .empty,
     xdg_outputs: std.ArrayList(ws.zxdg_output_v1) = .empty,
-    repaint: *wire.Loop.Source = undefined,
+    repaint: u32 = 0,
     scheduled: bool = false,
     /// Frames rendered so far; tests wait on it.
     frames: u64 = 0,
@@ -1634,8 +1634,8 @@ const Output = struct {
         self.* = .{ .comp = comp, .width = width, .height = height, .pixels = try comp.a.alloc(u32, @as(usize, width) * height) };
         errdefer comp.a.free(self.pixels);
         self.name_len = (std.fmt.bufPrint(&self.name_buffer, "HEADLESS-{d}", .{index + 1}) catch unreachable).len;
-        self.repaint = try comp.server.loop.timer(self, &repaintReady);
-        errdefer comp.server.loop.remove(self.repaint);
+        self.repaint = comp.server.loop.timer(self, repaintReady);
+        errdefer _ = comp.server.loop.remove(self.repaint);
         self.global = try comp.server.createGlobal(&ws.wl_output.interface, 4, self, &bind);
         return self;
     }
@@ -1845,7 +1845,7 @@ const Output = struct {
         // Displays are paced by their page flips (a frame waits for the last one),
         // so draw almost at once and keep up with fast panels. Headless and
         // nested outputs composite at most once per 60 Hz frame.
-        wire.Loop.arm(self.repaint, if (self.display != null) 1 else 16);
+        self.comp.server.loop.arm(self.repaint, if (self.display != null) 1 else 16);
     }
 
     /// Answers frame callbacks at the display's next refresh, for commits that
@@ -1855,7 +1855,7 @@ const Output = struct {
         if (self.scheduled or !self.enabled) return;
         self.scheduled = true;
         self.frame_only = true;
-        wire.Loop.arm(self.repaint, self.msToRefresh());
+        self.comp.server.loop.arm(self.repaint, self.msToRefresh());
     }
 
     /// Milliseconds until the display's next refresh, judged from its last flip.
@@ -1873,7 +1873,7 @@ const Output = struct {
     fn flush(self: *Output) void {
         if (!self.scheduled) return;
         self.scheduled = false;
-        wire.Loop.arm(self.repaint, 0);
+        self.comp.server.loop.arm(self.repaint, 0);
         self.render();
     }
 
@@ -1889,7 +1889,7 @@ const Output = struct {
         };
         if (self.scheduled) {
             self.scheduled = false;
-            wire.Loop.arm(self.repaint, 0);
+            comp.server.loop.arm(self.repaint, 0);
         }
         if (self.frame_only) {
             self.frame_only = false;
@@ -1983,8 +1983,7 @@ const Output = struct {
         if (!self.pixels_valid) self.drawCpu();
     }
 
-    fn repaintReady(data: ?*anyopaque, _: u32) void {
-        const self: *Output = @ptrCast(@alignCast(data));
+    fn repaintReady(self: *Output) void {
         self.scheduled = false;
         self.render();
     }
@@ -3426,18 +3425,17 @@ const IdleNotification = struct {
     comp: *Compositor,
     resource: ws.ext_idle_notification_v1,
     timeout: u32,
-    timer: *wire.Loop.Source,
+    timer: u32,
     /// Input idle notifications (version 2) ignore idle inhibitors.
     input_only: bool,
     idle: bool = false,
 
     fn arm(self: *IdleNotification) void {
         const inhibited = self.comp.idle_inhibited and !self.input_only;
-        wire.Loop.arm(self.timer, if (inhibited) 0 else @max(1, self.timeout));
+        self.comp.server.loop.arm(self.timer, if (inhibited) 0 else @max(1, self.timeout));
     }
 
-    fn expired(data: ?*anyopaque, _: u32) void {
-        const self: *IdleNotification = @ptrCast(@alignCast(data));
+    fn expired(self: *IdleNotification) void {
         if (self.idle or (self.comp.idle_inhibited and !self.input_only)) return;
         self.idle = true;
         self.resource.sendIdled();
@@ -3454,7 +3452,7 @@ const IdleNotification = struct {
 
     fn destroyed(self: *IdleNotification, _: ws.ext_idle_notification_v1) void {
         removeItem(*IdleNotification, &self.comp.idle_notifications, self);
-        self.comp.server.loop.remove(self.timer);
+        _ = self.comp.server.loop.remove(self.timer);
         self.comp.a.destroy(self);
     }
 };
@@ -3784,7 +3782,7 @@ const Compositor = struct {
     grab: ?struct { toplevel: *Toplevel, edges: u32, start: [2]f64, box: Rect } = null,
     /// GNOME's enable-hot-corners setting, read in sessions.
     /// Turns displays off while locked; set while they are off.
-    blank_timer: ?*wire.Loop.Source = null,
+    blank_timer: u32 = 0,
     blanked: bool = false,
     /// Set once start-up finished; later outputs are hotplugged.
     started: bool = false,
@@ -3839,7 +3837,7 @@ const Compositor = struct {
             try self.outputs.append(self.a, output);
         }
         try self.seat.init();
-        self.blank_timer = try self.server.loop.timer(self, &blankTimeout);
+        self.blank_timer = self.server.loop.timer(self, blankTimeout);
         const server = self.server;
         try self.expose(ws.wl_compositor, 6, compositorRequest);
         try self.expose(ws.wl_subcompositor, 1, subcompositorRequest);
@@ -4776,11 +4774,10 @@ const Compositor = struct {
     const lock_blank_ms = 10_000;
 
     fn armBlank(self: *Compositor) void {
-        if (self.blank_timer) |timer| wire.Loop.arm(timer, lock_blank_ms);
+        self.server.loop.arm(self.blank_timer, lock_blank_ms);
     }
 
-    fn blankTimeout(data: ?*anyopaque, _: u32) void {
-        const self: *Compositor = @ptrCast(@alignCast(data));
+    fn blankTimeout(self: *Compositor) void {
         if (!self.locked) return;
         const lock = self.lock orelse return;
         // Not before the lock screen has been shown.
@@ -4791,7 +4788,7 @@ const Compositor = struct {
     }
 
     fn wakeDisplays(self: *Compositor, rearm: bool) void {
-        if (self.blank_timer) |timer| wire.Loop.arm(timer, if (rearm) lock_blank_ms else 0);
+        self.server.loop.arm(self.blank_timer, if (rearm) lock_blank_ms else 0);
         if (!self.blanked) return;
         self.blanked = false;
         if (self.drm != null) std.log.info("compositor: displays on", .{});
@@ -4828,10 +4825,7 @@ const Compositor = struct {
 
     fn idleNotification(self: *Compositor, resource: ws.ext_idle_notification_v1, timeout: u32, input_only: bool) void {
         const notification = self.a.create(IdleNotification) catch return resource.setHandler(Compositor, self, null, null);
-        const timer = self.server.loop.timer(notification, &IdleNotification.expired) catch {
-            self.a.destroy(notification);
-            return resource.setHandler(Compositor, self, null, null);
-        };
+        const timer = self.server.loop.timer(notification, IdleNotification.expired);
         notification.* = .{ .comp = self, .resource = resource, .timeout = timeout, .timer = timer, .input_only = input_only };
         resource.setHandler(IdleNotification, notification, null, IdleNotification.destroyed);
         self.idle_notifications.append(self.a, notification) catch {};
@@ -5685,15 +5679,13 @@ const Drm = struct {
     session: *logind.Session,
     card: *kms.Card,
     card_device: logind.Device,
-    /// Reads the card's page flip events.
-    card_source: ?*wire.Loop.Source = null,
     drm_monitor: ?evdev.UeventMonitor = null,
     input: ?*evdev.Context = null,
     /// Input devices opened through the session, closed with it.
     devices: std.ArrayList(logind.Device) = .empty,
     leds: u32 = 0,
     pointer_moved: bool = false,
-    sources: std.ArrayList(*wire.Loop.Source) = .empty,
+    sources: std.ArrayList(u32) = .empty,
     active: bool = true,
     /// GLES on the card, which draws every display.
     renderer: ?*Gl.Renderer = null,
@@ -5746,13 +5738,14 @@ const Drm = struct {
         };
         if (comp.dmabuf_formats.len > 0) comp.enableExplicitSync(renderer, self.card.fd);
         errdefer {
-            for (self.sources.items) |source| comp.server.loop.remove(source);
+            for (self.sources.items) |source| _ = comp.server.loop.remove(source);
             self.sources.deinit(a);
             if (self.input) |input| input.destroy();
             if (self.drm_monitor) |*mon| mon.close();
         }
         try self.watch(self.session.getFd(), sessionReadable);
-        try self.watchCard();
+        // Page flip events are read by the loop: the card is not a socket.
+        try self.sources.append(a, comp.server.loop.read(self.card.fd, 1024, self, cardReadable));
         // Display hotplug arrives as kernel "change" uevents on the drm subsystem.
         if (evdev.UeventMonitor.open()) |monitor| {
             self.drm_monitor = monitor;
@@ -5796,16 +5789,14 @@ const Drm = struct {
         return error.NoDisplays;
     }
 
-    fn watch(self: *Drm, fd: i32, callback: *const fn (?*anyopaque, u32) void) !void {
-        try self.sources.append(self.comp.a, try self.comp.server.loop.add(fd, self, callback));
-    }
-
-    /// Page flip events are read by the loop: the card is not a socket.
-    fn watchCard(self: *Drm) !void {
-        const source = try self.comp.server.loop.addReader(self.card.fd, 1024, self, cardReadable);
-        errdefer self.comp.server.loop.remove(source);
-        try self.sources.append(self.comp.a, source);
-        self.card_source = source;
+    fn watch(self: *Drm, fd: i32, comptime callback: fn (*Drm) void) !void {
+        const ready = struct {
+            fn ready(drm: *Drm, _: i32, _: u32) bool {
+                callback(drm);
+                return true;
+            }
+        }.ready;
+        try self.sources.append(self.comp.a, self.comp.server.loop.watch(fd, self, ready));
     }
 
     /// Shows a display as an output: a returning one gets its old output back.
@@ -6089,8 +6080,7 @@ const Drm = struct {
 
     // ---------------------------------------------------------- Session
 
-    fn sessionReadable(data: ?*anyopaque, _: u32) void {
-        const self: *Drm = @ptrCast(@alignCast(data));
+    fn sessionReadable(self: *Drm) void {
         self.session.dispatch();
     }
 
@@ -6148,18 +6138,14 @@ const Drm = struct {
 
     // ---------------------------------------------------------- Displays
 
-    fn cardReadable(data: ?*anyopaque, events: u32) void {
-        const self: *Drm = @ptrCast(@alignCast(data));
-        const source = self.card_source orelse return;
-        if (events & wire.Loop.IN != 0) return self.card.handleEvents(source.bytes());
-        // The card is gone or failed; stop reading it.
-        removeItem(*wire.Loop.Source, &self.sources, source);
-        self.comp.server.loop.remove(source);
-        self.card_source = null;
+    /// Stops reading once the card is gone or failed.
+    fn cardReadable(self: *Drm, bytes: []const u8, events: u32) bool {
+        if (events & mainloop.IN == 0) return false;
+        self.card.handleEvents(bytes);
+        return true;
     }
 
-    fn hotplug(data: ?*anyopaque, _: u32) void {
-        const self: *Drm = @ptrCast(@alignCast(data));
+    fn hotplug(self: *Drm) void {
         const monitor = &(self.drm_monitor orelse return);
         var buf: [4096]u8 = undefined;
         var drm_event = false;
@@ -6276,7 +6262,7 @@ const Drm = struct {
 
     fn destroy(self: *Drm) void {
         const a = self.comp.a;
-        for (self.sources.items) |source| self.comp.server.loop.remove(source);
+        for (self.sources.items) |source| _ = self.comp.server.loop.remove(source);
         self.sources.deinit(a);
         if (self.input) |input| input.destroy();
         for (self.devices.items) |device| self.session.releaseDevice(device);
@@ -6422,9 +6408,9 @@ pub const Handle = struct {
         self.ready.set(self.io);
     }
 
-    fn stopReady(data: ?*anyopaque, _: u32) void {
-        const running: *bool = @ptrCast(@alignCast(data));
+    fn stopReady(running: *bool, _: []const u8, _: u32) bool {
         running.* = false;
+        return false;
     }
 
     fn worker(self: *Handle) void {
@@ -6452,11 +6438,7 @@ pub const Handle = struct {
         };
         @memcpy(self.socket[0..name.len], name);
         var running = true;
-        _ = server.loop.addReader(self.stop_fd, 8, &running, &stopReady) catch {
-            self.failed = true;
-            self.signal();
-            return;
-        };
+        _ = server.loop.read(self.stop_fd, 8, &running, stopReady);
         self.signal();
         while (running and !server.quit) {
             const output = comp.outputs.items[0];

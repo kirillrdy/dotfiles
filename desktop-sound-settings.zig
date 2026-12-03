@@ -1,7 +1,7 @@
 //! Native Wayland sound settings with asynchronous PipeWire controls.
 const std = @import("std");
 const keyboard = @import("desktop-keyboard.zig");
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const audio = @import("desktop-audio.zig");
 pub const native = @import("desktop-sound-view.zig");
 const host = @import("desktop-window.zig");

@@ -2,7 +2,7 @@
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
 const keyboard = @import("desktop-keyboard.zig");
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 pub const SoundControl = @import("desktop-sound-view.zig").Control;
 pub const Sound = @import("desktop-sound-settings.zig").Sound;
 const network = @import("desktop-network.zig");

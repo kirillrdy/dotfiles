@@ -5,7 +5,7 @@
 //! its addresses falls inside a known route.
 const std = @import("std");
 const linux = std.os.linux;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 
 const RTM_NEWROUTE = 24;
 const RTM_DELROUTE = 25;

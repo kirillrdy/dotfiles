@@ -4,7 +4,7 @@ const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const linux = std.os.linux;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 /// The kernel's SO_PEERCRED credentials.
 const Ucred = extern struct { pid: linux.pid_t, uid: linux.uid_t, gid: linux.gid_t };
 const dbus = @import("dbus");

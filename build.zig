@@ -18,6 +18,10 @@ pub fn build(b: *std.Build) void {
     // Descriptor and socket helpers shared by the loops, Wayland and D-Bus.
     const fd = b.createModule(.{ .root_source_file = b.path("desktop-fd.zig"), .target = target, .optimize = optimize });
     desktop.addImport("desktop-fd", fd);
+    // The event loop that the shell, the compositor thread and the audio session each run.
+    const loop = b.createModule(.{ .root_source_file = b.path("desktop-loop.zig"), .target = target, .optimize = optimize });
+    loop.addImport("desktop-fd", fd);
+    desktop.addImport("desktop-loop", loop);
     const protocol_dir = b.graph.environ_map.get("WAYLAND_PROTOCOLS_DIR") orelse "/usr/share/wayland-protocols";
     const wlr_protocols = b.graph.environ_map.get("WLR_PROTOCOLS_DIR") orelse "/usr/share/wlr-protocols";
     const protocol_files = [_]std.Build.LazyPath{
@@ -55,6 +59,7 @@ pub fn build(b: *std.Build) void {
     const wire_server = b.createModule(.{ .root_source_file = b.path("desktop-wire-server.zig"), .target = target, .optimize = optimize });
     wire_server.addImport("desktop-env", env);
     wire_server.addImport("desktop-fd", fd);
+    wire_server.addImport("desktop-loop", loop);
     wire_server.addImport("wayland-wire", wire);
     const wayland_generator = b.addExecutable(.{ .name = "wayland-zig", .root_module = b.createModule(.{ .root_source_file = b.path("tools/wayland-zig.zig"), .target = b.graph.host, .optimize = optimize }) });
     const client_command = b.addRunArtifact(wayland_generator);
@@ -132,6 +137,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-dbus-tests", .root_module = dbus })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-env-tests", .root_module = env })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-fd-tests", .root_module = fd })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-loop-tests", .root_module = loop })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "wayland-zig-tests", .root_module = wayland_generator.root_module })).step);
     // A complete keymap as compositors send it, compiled by xkbcommon as the reference.
     const keymap = b.addSystemCommand(&.{ "xkbcli", "compile-keymap", "--layout", "us", "--variant", "intl" });

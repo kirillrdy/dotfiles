@@ -4,7 +4,7 @@
 //! from /dev/input/event* through kernel ioctls and structs.
 const std = @import("std");
 const linux = std.os.linux;
-const Loop = @import("wayland-server-wire").Loop;
+const mainloop = @import("desktop-loop");
 
 // ------------------------------------------------------------------ Linux evdev ABI
 
@@ -645,7 +645,7 @@ pub const Device = struct {
     fd: linux.fd_t,
     path_buf: [64]u8 = @splat(0),
     /// The loop source reading the device, and the context it belongs to.
-    source: ?*Loop.Source = null,
+    source: u32 = 0,
     context: ?*Context = null,
 
     is_keyboard: bool = false,
@@ -1301,15 +1301,15 @@ pub const Context = struct {
     interface: Interface,
     user_data: ?*anyopaque,
     /// Reads devices and hotplug events, and calls the interface back.
-    loop: *Loop,
+    loop: *mainloop.MainLoop,
     uevent: ?UeventMonitor = null,
-    uevent_source: ?*Loop.Source = null,
+    uevent_source: u32 = 0,
     devices: std.ArrayList(*Device) = .empty,
     leds: u32 = 0,
     suspended: bool = false,
     activity: Activity = .{},
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *Loop, interface: Interface, user_data: ?*anyopaque) !*Context {
+    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, interface: Interface, user_data: ?*anyopaque) !*Context {
         const self = try a.create(Context);
         errdefer a.destroy(self);
         self.* = .{
@@ -1321,7 +1321,7 @@ pub const Context = struct {
         };
         if (UeventMonitor.open()) |mon| {
             self.uevent = mon;
-            self.uevent_source = loop.add(mon.fd, self, ueventReady) catch null;
+            self.uevent_source = loop.watch(mon.fd, self, ueventReady);
         } else |_| {}
         self.scan();
         return self;
@@ -1331,20 +1331,18 @@ pub const Context = struct {
         return .{ .handler = self.interface.event, .user_data = self.user_data };
     }
 
-    fn ueventReady(data: ?*anyopaque, _: u32) void {
-        const self: *Context = @ptrCast(@alignCast(data));
+    fn ueventReady(self: *Context, _: linux.fd_t, _: u32) bool {
         self.drainUevents();
+        return true;
     }
 
     /// A batch read from a device: its events, or its removal once reading fails.
-    fn deviceReady(data: ?*anyopaque, events: u32) void {
-        const dev: *Device = @ptrCast(@alignCast(data));
+    fn deviceReady(dev: *Device, bytes: []const u8, events: u32) bool {
         const self = dev.context.?;
-        if (events & Loop.IN == 0) {
+        if (events & mainloop.IN == 0) {
             if (std.mem.indexOfScalar(*Device, self.devices.items, dev)) |index| self.removeDeviceAt(index);
-            return;
+            return false;
         }
-        const bytes = dev.source.?.bytes();
         var offset: usize = 0;
         while (offset + @sizeOf(InputEvent) <= bytes.len) : (offset += @sizeOf(InputEvent)) {
             const ev = std.mem.bytesToValue(InputEvent, bytes[offset..][0..@sizeOf(InputEvent)]);
@@ -1352,12 +1350,13 @@ pub const Context = struct {
             self.notifyPalmArbitration(dev, ev);
         }
         self.interface.frame(self.user_data);
+        return true;
     }
 
     pub fn destroy(self: *Context) void {
         self.closeAllDevices();
         self.devices.deinit(self.allocator);
-        if (self.uevent_source) |source| self.loop.remove(source);
+        if (self.uevent_source != 0) _ = self.loop.remove(self.uevent_source);
         if (self.uevent) |*mon| mon.close();
         self.allocator.destroy(self);
     }
@@ -1386,7 +1385,7 @@ pub const Context = struct {
     }
 
     fn closeDevice(self: *Context, dev: *Device) void {
-        if (dev.source) |source| self.loop.remove(source);
+        if (dev.source != 0) _ = self.loop.remove(dev.source);
         self.interface.close_restricted(dev.fd, self.user_data);
         self.allocator.destroy(dev);
     }
@@ -1427,7 +1426,7 @@ pub const Context = struct {
         errdefer _ = self.devices.pop();
         dev.context = self;
         dev.activity = &self.activity;
-        dev.source = try self.loop.addReader(fd, 64 * @sizeOf(InputEvent), dev, deviceReady);
+        dev.source = self.loop.read(fd, 64 * @sizeOf(InputEvent), dev, deviceReady);
         dev.setLeds(self.leds);
     }
 

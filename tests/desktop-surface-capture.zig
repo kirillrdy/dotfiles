@@ -3,7 +3,7 @@ const std = @import("std");
 const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const sc = @import("../desktop-screenshot.zig");
-const mainloop = @import("../desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 pub const Frame = struct {
     bytes: []u8,
     width: u32,

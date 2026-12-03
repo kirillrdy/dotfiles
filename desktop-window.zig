@@ -2,7 +2,7 @@
 //! Owner callbacks run outside Wayland dispatch so they may destroy windows.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 pub const wire = @import("desktop-surface.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 

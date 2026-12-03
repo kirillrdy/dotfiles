@@ -2,7 +2,7 @@
 //! show are carried over from the loaded connection unchanged.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const dbus = @import("dbus");
 const native = @import("desktop-form.zig");
 const network = @import("desktop-network.zig");

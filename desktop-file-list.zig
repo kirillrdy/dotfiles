@@ -3,7 +3,7 @@
 //! local file enumerator reported, and results are delivered on the main loop.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const paths = @import("desktop-paths.zig");
 const mime = @import("desktop-mime.zig");
 const Resources = @import("desktop-resources.zig").Resources;

@@ -4,7 +4,7 @@
 //! then deferred until the connection has finished dispatching.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const dbus = @import("dbus");
 
 pub const Source = struct {

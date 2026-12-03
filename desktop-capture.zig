@@ -6,7 +6,7 @@ const wl = @import("wayland-client");
 const wire = @import("wayland-wire");
 const decode = @import("desktop-decode.zig");
 const icons = @import("desktop-icons.zig");
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const Resources = @import("desktop-resources.zig").Resources;
 pub const Rect = struct { x: f64 = 0, y: f64 = 0, w: f64 = 1, h: f64 = 1 };
 pub const Workspace = struct { name: [128:0]u8 = @splat(0) };

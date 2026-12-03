@@ -2,7 +2,7 @@
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const fdio = @import("desktop-fd");
 // Test builds account for service state and asynchronous callback allocations.
 

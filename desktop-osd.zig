@@ -4,7 +4,7 @@ const native = @import("desktop-surface.zig");
 const view = @import("desktop-osd-view.zig");
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const mainloop = @import("desktop-loop.zig");
+const mainloop = @import("desktop-loop");
 const audio = @import("desktop-audio.zig");
 const backlight = @import("desktop-backlight.zig");
 
