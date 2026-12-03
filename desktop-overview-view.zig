@@ -17,8 +17,6 @@ pub const WindowState = struct {
     close_hovered: bool = false,
     close_pressed: bool = false,
     ease: f64 = 1,
-    animated: bool = false,
-    external_content: bool = false,
     caption: ?Caption = null,
     bounds_width: f64 = 0,
 };
@@ -45,59 +43,18 @@ fn physRegion(r: Rect) raster.Region {
     return .{ .x = x0, .y = y0, .width = @intCast(@max(0, x1 - x0)), .height = @intCast(@max(0, y1 - y0)) };
 }
 
-fn drawImage(canvas: Canvas, image: ?raster.Image, r: Rect, clip: ?Rect, clip_radius: f64, opacity: f64, animated: bool) void {
+fn drawImage(canvas: Canvas, pixels: raster.Image, r: Rect, clip: Rect, clip_radius: f64, opacity: f64, animated: bool) void {
     if (opacity <= 0 or r.width <= 0 or r.height <= 0) return;
     const pr = physRect(canvas, r);
-    const clip_rect = clip orelse r;
-    const pc = physRect(canvas, clip_rect);
-    if (image) |pixels| {
-        std.debug.assert(pixels.format == .argb);
-        raster.blitWithOptions(canvas.target, pixels, pr, .{
-            .clip = physRegion(pc),
-            .shape = if (clip_radius > 0) pc.shape(clip_radius * canvas.scale) else null,
-            .opacity = opacity,
-            .filter = if (animated) .bilinear else .good,
-            .extend = .pad,
-        }) catch {};
-    } else {
-        const gray: raster.Color = .{ .red = 0.3, .green = 0.3, .blue = 0.33, .alpha = opacity };
-        const x0 = @max(r.x, clip_rect.x);
-        const y0 = @max(r.y, clip_rect.y);
-        const x1 = @min(r.x + r.width, clip_rect.x + clip_rect.width);
-        const y1 = @min(r.y + r.height, clip_rect.y + clip_rect.height);
-        if (x1 <= x0 or y1 <= y0) return;
-        const inter: Rect = .{ .x = x0, .y = y0, .width = x1 - x0, .height = y1 - y0 };
-        if (clip_radius <= 0) {
-            canvas.draw(&.{inter.shape(0)}, gray);
-        } else if (inter.x == clip_rect.x and inter.y == clip_rect.y and inter.width == clip_rect.width and inter.height == clip_rect.height) {
-            canvas.draw(&.{clip_rect.shape(clip_radius)}, gray);
-        } else {
-            const rad = @max(0, @min(clip_radius, @min(clip_rect.width, clip_rect.height) / 2));
-            const shape = clip_rect.shape(rad);
-            const width_f: f64 = @floatFromInt(canvas.target.width);
-            const height_f: f64 = @floatFromInt(canvas.target.height);
-            const px0: usize = @intFromFloat(std.math.clamp(@floor((inter.x + canvas.origin.x) * canvas.scale - 1), 0, width_f));
-            const py0: usize = @intFromFloat(std.math.clamp(@floor((inter.y + canvas.origin.y) * canvas.scale - 1), 0, height_f));
-            const px1: usize = @intFromFloat(std.math.clamp(@ceil((inter.x + inter.width + canvas.origin.x) * canvas.scale + 1), 0, width_f));
-            const py1: usize = @intFromFloat(std.math.clamp(@ceil((inter.y + inter.height + canvas.origin.y) * canvas.scale + 1), 0, height_f));
-            const solid = raster.colorPixel(gray, 1);
-            for (py0..py1) |y| {
-                const py = (@as(f64, @floatFromInt(y)) + 0.5) / canvas.scale - canvas.origin.y;
-                for (px0..px1) |x| {
-                    const px = (@as(f64, @floatFromInt(x)) + 0.5) / canvas.scale - canvas.origin.x;
-                    const d = @max(inter.shape(0).distance(.{ .x = px, .y = py }), shape.distance(.{ .x = px, .y = py }));
-                    const cov = std.math.clamp(0.5 - d * canvas.scale, 0, 1);
-                    if (cov == 0) continue;
-                    const dest = &canvas.target.pixels[y * canvas.target.width + x];
-                    dest.* = if (cov >= 1) (if (solid >> 24 == 255) solid else raster.over(dest.*, solid)) else raster.over(dest.*, raster.colorPixel(gray, cov));
-                }
-            }
-        }
-    }
-}
-
-pub fn miniatureRounded(canvas: Canvas, source: ?raster.Image, rect: Rect, clip: Rect, radius: f64, animated: bool) void {
-    drawImage(canvas, source, rect, clip, radius, 1, animated);
+    const pc = physRect(canvas, clip);
+    std.debug.assert(pixels.format == .argb);
+    raster.blitWithOptions(canvas.target, pixels, pr, .{
+        .clip = physRegion(pc),
+        .shape = if (clip_radius > 0) pc.shape(clip_radius * canvas.scale) else null,
+        .opacity = opacity,
+        .filter = if (animated) .bilinear else .good,
+        .extend = .pad,
+    }) catch {};
 }
 
 /// Cover the corners of GPU previews without repainting their content.
@@ -393,10 +350,9 @@ pub fn workspaceCard(canvas: Canvas, r: Rect, wallpaper: ?raster.Image, corner_r
     }
 }
 
-pub fn window(canvas: Canvas, r: Rect, captured: ?raster.Image, icon_image: ?Image, state: WindowState) void {
+/// Decorations around a window preview the compositor draws beneath this surface.
+pub fn window(canvas: Canvas, r: Rect, icon_image: ?Image, state: WindowState) void {
     const preview = previewRect(r, state.hovered, state.ease);
-    // Captures already contain client decoration and corner transparency.
-    if (!state.external_content) drawImage(canvas, captured, preview, preview, 0, 1, state.animated);
     if (icon_image) |icon| {
         const icon_x = preview.x + preview.width / 2 - icon_size / 2;
         const icon_y = preview.y + preview.height - icon_size * icon_overlap;

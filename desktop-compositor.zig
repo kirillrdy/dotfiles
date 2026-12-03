@@ -996,8 +996,6 @@ const Toplevel = struct {
     sent: ?struct { width: i32, height: i32, states: u32, activated: bool } = null,
     handles: std.ArrayList(*ForeignHandle) = .empty,
     list_handles: std.ArrayList(*ListHandle) = .empty,
-    sources: std.ArrayList(*CaptureSource) = .empty,
-    sessions: std.ArrayList(*CaptureSession) = .empty,
     workspace: u32 = 0,
     /// Distinguishes windows in ext-foreign-toplevel-list and the overview protocol.
     serial: u64 = 0,
@@ -1139,10 +1137,6 @@ const Toplevel = struct {
             h.toplevel = null;
         }
         self.list_handles.clearRetainingCapacity();
-        for (self.sessions.items) |session| session.stop();
-        self.sessions.clearRetainingCapacity();
-        for (self.sources.items) |source| source.toplevel = null;
-        self.sources.clearRetainingCapacity();
     }
 
     fn identifier(self: *Toplevel) []const u8 {
@@ -1152,6 +1146,13 @@ const Toplevel = struct {
     fn scale(self: *const Toplevel) f64 {
         const output = self.output orelse self.comp.primary() orelse return 1;
         return output.scale;
+    }
+
+    /// Window geometry in output pixels.
+    fn pixelSize(self: *Toplevel) [2]u32 {
+        const geometry = if (self.xdg) |xdg| xdg.windowGeometry() else Rect{};
+        const s = self.scale();
+        return .{ @intFromFloat(@max(1, @round(@as(f64, @floatFromInt(geometry.width)) * s))), @intFromFloat(@max(1, @round(@as(f64, @floatFromInt(geometry.height)) * s))) };
     }
 
     /// Draws the window geometry into `target` at the output scale.
@@ -1223,8 +1224,6 @@ const Toplevel = struct {
         self.handles.deinit(self.comp.a);
         self.detachLists();
         self.list_handles.deinit(self.comp.a);
-        self.sources.deinit(self.comp.a);
-        self.sessions.deinit(self.comp.a);
         if (self.decoration) |decoration| decoration.setHandler(Toplevel, self, null, null);
         self.comp.a.destroy(self);
     }
@@ -1512,7 +1511,7 @@ const Layer = struct {
                 surface.drawGpu(target.gl, dest_x - @as(f64, @floatFromInt(geometry.x)) * fx, dest_y - @as(f64, @floatFromInt(geometry.y)) * fy, fx, fy, gl_clip, @floatCast(v[8]));
                 continue;
             }
-            const size = CaptureSession.size(toplevel);
+            const size = toplevel.pixelSize();
             const pixels = comp.a.alloc(u32, @as(usize, size[0]) * size[1]) catch continue;
             defer comp.a.free(pixels);
             @memset(pixels, 0);
@@ -3142,41 +3141,28 @@ const ListHandle = struct {
     }
 };
 
-/// An ext_image_capture_source_v1 for one window.
+/// An ext_image_capture_source_v1 for one output.
 const CaptureSource = struct {
     comp: *Compositor,
-    toplevel: ?*Toplevel,
-    output: ?*Output = null,
+    output: ?*Output,
 
     fn destroyed(self: *CaptureSource, _: ws.ext_image_capture_source_v1) void {
-        if (self.toplevel) |toplevel| removeItem(*CaptureSource, &toplevel.sources, self);
         self.comp.a.destroy(self);
     }
 };
 
-/// An ext_image_copy_capture_session_v1 copying one window.
+/// An ext_image_copy_capture_session_v1 copying one output.
 const CaptureSession = struct {
     comp: *Compositor,
     resource: ws.ext_image_copy_capture_session_v1,
-    toplevel: ?*Toplevel,
-    /// Set for output captures instead of `toplevel`.
-    output: ?*Output = null,
+    output: ?*Output,
     width: u32 = 0,
     height: u32 = 0,
 
-    /// Window geometry in output pixels.
-    fn size(toplevel: *Toplevel) [2]u32 {
-        const geometry = if (toplevel.xdg) |xdg| xdg.windowGeometry() else Rect{};
-        const scale = toplevel.scale();
-        const width: u32 = @intFromFloat(@max(1, @round(@as(f64, @floatFromInt(geometry.width)) * scale)));
-        const height: u32 = @intFromFloat(@max(1, @round(@as(f64, @floatFromInt(geometry.height)) * scale)));
-        return .{ width, height };
-    }
-
     fn constraints(self: *CaptureSession) void {
-        const dimensions: [2]u32 = if (self.output) |output| .{ output.width, output.height } else if (self.toplevel) |toplevel| size(toplevel) else return;
-        self.width = dimensions[0];
-        self.height = dimensions[1];
+        const output = self.output orelse return;
+        self.width = output.width;
+        self.height = output.height;
         self.resource.sendBufferSize(self.width, self.height);
         self.resource.sendShmFormat(ws.wl_shm.Format.argb8888);
         self.resource.sendShmFormat(ws.wl_shm.Format.xrgb8888);
@@ -3198,7 +3184,6 @@ const CaptureSession = struct {
     }
 
     fn stop(self: *CaptureSession) void {
-        self.toplevel = null;
         self.output = null;
         self.resource.sendStopped();
     }
@@ -3208,7 +3193,6 @@ const CaptureSession = struct {
             frame.session = null;
         };
         removeItem(*CaptureSession, &self.comp.output_sessions, self);
-        if (self.toplevel) |toplevel| removeItem(*CaptureSession, &toplevel.sessions, self);
         self.comp.a.destroy(self);
     }
 };
@@ -3235,22 +3219,12 @@ const CopyFrame = struct {
         const Reason = ws.ext_image_copy_capture_frame_v1.FailureReason;
         const session = self.session orelse return resource.sendFailed(Reason.stopped);
         const buffer = self.buffer orelse return resource.sendFailed(Reason.buffer_constraints);
-        if (session.output == null and session.toplevel == null) return resource.sendFailed(Reason.stopped);
+        const output = session.output orelse return resource.sendFailed(Reason.stopped);
         if (buffer.width != session.width or buffer.height != session.height or buffer.stride < buffer.width * 4 or (buffer.format != ws.wl_shm.Format.argb8888 and buffer.format != ws.wl_shm.Format.xrgb8888))
             return resource.sendFailed(Reason.buffer_constraints);
-        const comp = session.comp;
-        const opaque_pixels = buffer.format == ws.wl_shm.Format.xrgb8888;
-        if (session.output) |output| {
-            output.capturePixels();
-            if (output.pixels.len != @as(usize, buffer.width) * buffer.height) return resource.sendFailed(Reason.buffer_constraints);
-            if (!buffer.write(output.pixels, opaque_pixels)) return resource.sendFailed(Reason.unknown);
-        } else {
-            const pixels = comp.a.alloc(u32, @as(usize, buffer.width) * buffer.height) catch return resource.sendFailed(Reason.unknown);
-            defer comp.a.free(pixels);
-            @memset(pixels, 0);
-            if (!session.toplevel.?.render(.{ .pixels = pixels, .width = buffer.width, .height = buffer.height })) return resource.sendFailed(Reason.unknown);
-            if (!buffer.write(pixels, opaque_pixels)) return resource.sendFailed(Reason.unknown);
-        }
+        output.capturePixels();
+        if (output.pixels.len != @as(usize, buffer.width) * buffer.height) return resource.sendFailed(Reason.buffer_constraints);
+        if (!buffer.write(output.pixels, buffer.format == ws.wl_shm.Format.xrgb8888)) return resource.sendFailed(Reason.unknown);
         resource.sendTransform(ws.wl_output.Transform.normal);
         resource.sendDamage(0, 0, @intCast(buffer.width), @intCast(buffer.height));
         const now = std.Io.Clock.awake.now(self.comp.io).toMicroseconds();
@@ -3315,7 +3289,8 @@ const OverviewControl = struct {
                     return;
                 };
                 const layer = surface.layer orelse return;
-                if (!std.mem.eql(u8, layer.namespace, "desktop-overview") or surface.resource.client() != resource.client()) return;
+                const allowed = std.mem.eql(u8, layer.namespace, "desktop-overview") or std.mem.eql(u8, layer.namespace, "desktop-switcher-windows");
+                if (!allowed or surface.resource.client() != resource.client()) return;
                 layer.preview_owner = self;
                 layer.pending_previews.clearRetainingCapacity();
                 layer.previews_pending = true;
@@ -3882,7 +3857,6 @@ const Compositor = struct {
         _ = try server.createGlobal(&ws.zwlr_output_manager_v1.interface, 4, self, &bindOutputManagement);
         try self.expose(ws.zxdg_decoration_manager_v1, 1, decorationManagerRequest);
         _ = try server.createGlobal(&ws.ext_foreign_toplevel_list_v1.interface, 1, self, &bindToplevelList);
-        try self.expose(ws.ext_foreign_toplevel_image_capture_source_manager_v1, 1, captureSourceRequest);
         try self.expose(ws.ext_image_copy_capture_manager_v1, 1, imageCopyRequest);
         _ = try server.createGlobal(&ws.dotfiles_overview_v1.interface, 3, self, &bindOverview);
         try self.expose(ws.wp_viewporter, 1, viewporterRequest);
@@ -4236,6 +4210,11 @@ const Compositor = struct {
             @memcpy(item.id[0..@min(id.len, 255)], id[0..@min(id.len, 255)]);
             @memcpy(item.app_id[0..@min(toplevel.app_id.len, 255)], toplevel.app_id[0..@min(toplevel.app_id.len, 255)]);
             @memcpy(item.title[0..@min(label.len, 255)], label[0..@min(label.len, 255)]);
+            if (toplevel.xdg) |xdg| {
+                const geometry = xdg.windowGeometry();
+                item.width = @intCast(@max(0, geometry.width));
+                item.height = @intCast(@max(0, geometry.height));
+            }
             item.selected = toplevel == self.cycle_selected;
             snapshot.len += 1;
         }
@@ -4874,7 +4853,7 @@ const Compositor = struct {
     fn outputSourceRequest(self: *Compositor, _: ws.ext_output_image_capture_source_manager_v1, request: ws.ext_output_image_capture_source_manager_v1.Request) void {
         switch (request) {
             .create_source => |args| {
-                const source = create(CaptureSource, self, .{ .comp = self, .toplevel = null, .output = self.findOutput(args.output) }) orelse return;
+                const source = create(CaptureSource, self, .{ .comp = self, .output = self.findOutput(args.output) }) orelse return;
                 args.source.setHandler(CaptureSource, source, null, CaptureSource.destroyed);
             },
             .destroy => {},
@@ -5330,38 +5309,16 @@ const Compositor = struct {
         removeItem(ws.ext_foreign_toplevel_list_v1, &self.toplevel_lists, resource);
     }
 
-    fn captureSourceRequest(self: *Compositor, _: ws.ext_foreign_toplevel_image_capture_source_manager_v1, request: ws.ext_foreign_toplevel_image_capture_source_manager_v1.Request) void {
-        switch (request) {
-            .create_source => |args| {
-                const handle = args.toplevel_handle.data(ListHandle);
-                const toplevel = if (handle) |h| h.toplevel else null;
-                const source = create(CaptureSource, self, .{ .comp = self, .toplevel = toplevel }) orelse return;
-                if (toplevel) |owner| owner.sources.append(self.a, source) catch {
-                    source.toplevel = null;
-                };
-                args.source.setHandler(CaptureSource, source, null, CaptureSource.destroyed);
-            },
-            .destroy => {},
-        }
-    }
-
     fn imageCopyRequest(self: *Compositor, _: ws.ext_image_copy_capture_manager_v1, request: ws.ext_image_copy_capture_manager_v1.Request) void {
         switch (request) {
             .create_session => |args| {
-                const source = args.source.data(CaptureSource);
-                const toplevel = if (source) |s| s.toplevel else null;
-                const output = if (source) |s| s.output else null;
-                const session = create(CaptureSession, self, .{ .comp = self, .resource = args.session, .toplevel = toplevel, .output = output }) orelse return;
+                const output = if (args.source.data(CaptureSource)) |s| s.output else null;
+                const session = create(CaptureSession, self, .{ .comp = self, .resource = args.session, .output = output }) orelse return;
                 args.session.setHandler(CaptureSession, session, CaptureSession.handle, CaptureSession.destroyed);
-                if (output) |o| {
-                    if (!o.enabled) return session.stop();
-                    self.output_sessions.append(self.a, session) catch return session.stop();
-                    return session.constraints();
-                }
-                // A window that is gone, or still unknown, stops the session at once.
-                const owner = toplevel orelse return args.session.sendStopped();
-                if (!owner.mapped) return session.stop();
-                owner.sessions.append(self.a, session) catch return session.stop();
+                // An output that is gone, or still unknown, stops the session at once.
+                const o = output orelse return args.session.sendStopped();
+                if (!o.enabled) return session.stop();
+                self.output_sessions.append(self.a, session) catch return session.stop();
                 session.constraints();
             },
             .create_pointer_cursor_session => |args| args.session.setHandler(Compositor, self, null, null),
@@ -6587,8 +6544,6 @@ const TestClient = struct {
     pointers: ?wl.zwlr_virtual_pointer_manager_v1 = null,
     keyboards: ?wl.zwp_virtual_keyboard_manager_v1 = null,
     list: ?wl.ext_foreign_toplevel_list_v1 = null,
-    sources: ?wl.ext_foreign_toplevel_image_capture_source_manager_v1 = null,
-    copy: ?wl.ext_image_copy_capture_manager_v1 = null,
     output_manager: ?wl.zwlr_output_manager_v1 = null,
     viewporter: ?wl.wp_viewporter = null,
     fractional: ?wl.wp_fractional_scale_manager_v1 = null,
@@ -6619,8 +6574,6 @@ const TestClient = struct {
                     .{ "zwlr_virtual_pointer_manager_v1", "pointers", wl.zwlr_virtual_pointer_manager_v1, 2 },
                     .{ "zwp_virtual_keyboard_manager_v1", "keyboards", wl.zwp_virtual_keyboard_manager_v1, 1 },
                     .{ "ext_foreign_toplevel_list_v1", "list", wl.ext_foreign_toplevel_list_v1, 1 },
-                    .{ "ext_foreign_toplevel_image_capture_source_manager_v1", "sources", wl.ext_foreign_toplevel_image_capture_source_manager_v1, 1 },
-                    .{ "ext_image_copy_capture_manager_v1", "copy", wl.ext_image_copy_capture_manager_v1, 1 },
                     .{ "zwlr_output_manager_v1", "output_manager", wl.zwlr_output_manager_v1, 4 },
                     .{ "wp_viewporter", "viewporter", wl.wp_viewporter, 1 },
                     .{ "wp_fractional_scale_manager_v1", "fractional", wl.wp_fractional_scale_manager_v1, 1 },
@@ -7250,8 +7203,7 @@ test "native compositor passes scroll sources, stops and wheel steps to clients"
     try client.conn.roundtrip();
 }
 
-test "native compositor shuts down cleanly with connected clients and stale capture objects" {
-    const wl = @import("wayland-client");
+test "native compositor shuts down cleanly with connected clients" {
     const a = std.testing.allocator;
     var env: TestEnv = .{};
     try env.start(a, "teardown");
@@ -7260,61 +7212,14 @@ test "native compositor shuts down cleanly with connected clients and stale capt
     try client.connect(a, &env.environment);
     defer client.deinit();
     defer env.stop();
-
-    const State = struct {
-        last_handle: ?wl.ext_foreign_toplevel_handle_v1 = null,
-        session_stopped: bool = false,
-        frame_failed: bool = false,
-        fn listEvent(self: *@This(), _: wl.ext_foreign_toplevel_list_v1, event: wl.ext_foreign_toplevel_list_v1.Event) void {
-            switch (event) {
-                .toplevel => |args| self.last_handle = args.toplevel,
-                else => {},
-            }
-        }
-        fn sessionEvent(self: *@This(), _: wl.ext_image_copy_capture_session_v1, event: wl.ext_image_copy_capture_session_v1.Event) void {
-            if (event == .stopped) self.session_stopped = true;
-        }
-        fn frameEvent(self: *@This(), _: wl.ext_image_copy_capture_frame_v1, event: wl.ext_image_copy_capture_frame_v1.Event) void {
-            if (event == .failed) self.frame_failed = true;
-        }
-    };
-    var state: State = .{};
-    client.list.?.listen(State, &state, State.listEvent);
-    try client.conn.roundtrip();
-
-    // Map first window, create a CaptureSource, then destroy the window before create_session.
     var first: TestWindow = undefined;
     try first.open(&client, .{});
     try first.map(&client, null);
-    try std.testing.expect(state.last_handle != null);
-    const stale_source = client.sources.?.create_source(state.last_handle.?);
-    first.buffer = null; // Left live for the compositor's shutdown.
-    first.close();
-    try client.conn.roundtrip();
-    const stopped_session = client.copy.?.create_session(stale_source, 0);
-    stopped_session.listen(State, &state, State.sessionEvent);
-    try client.conn.roundtrip();
-    try std.testing.expect(state.session_stopped);
-    stopped_session.destroy();
-    stale_source.destroy();
-
-    // Map second window, create a session & frame, destroy session & buffer before capture().
-    state.last_handle = null;
     var second: TestWindow = undefined;
     try second.open(&client, .{});
     try second.map(&client, null);
-    const src2 = client.sources.?.create_source(state.last_handle.?);
-    const sess2 = client.copy.?.create_session(src2, 0);
-    const frame2 = sess2.create_frame();
-    frame2.listen(State, &state, State.frameEvent);
-    const cap_buf = try client.shmBuffer(@intCast(@max(1, second.size[0])), @intCast(@max(1, second.size[1])), null);
-    frame2.attach_buffer(cap_buf);
-    cap_buf.destroy();
-    sess2.destroy();
-    frame2.capture();
     try client.conn.roundtrip();
-    try std.testing.expect(state.frame_failed);
-    // Intentionally leave the second window, both window buffers, src2 and frame2 live when env.stop() runs.
+    // Intentionally leave both windows and their buffers live when env.stop() runs.
 }
 
 test "native compositor keeps physical wl_output mode size when rotated" {

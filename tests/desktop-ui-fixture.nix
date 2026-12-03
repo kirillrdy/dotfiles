@@ -264,13 +264,11 @@ import ./fixture.nix { inherit pkgs; } {
               "second", [bin + "desktop-switcher-fixture", "com.dotfiles.Second", "Second"]
           )
           wait(lambda: "First" in probe("list") and "Second" in probe("list"), "windows")
-          print(probe("capture"), flush=True)
           assert "workspace 0/4" in probe("list")
           run(["wlr-randr", "--output", "HEADLESS-1", "--scale", "1.25"])
           print("output scale applied", flush=True)
           probe("move", "First", "1")
           assert "window First workspace 1" in probe("list")
-          print("hidden capture:", probe("capture"), flush=True)
           probe("activate", "First")
           assert "workspace 1/4" in probe("list")
           probe("workspace", "0")

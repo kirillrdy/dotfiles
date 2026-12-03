@@ -4,7 +4,6 @@ const Environment = @import("desktop-env").Environment;
 const decode = @import("desktop-decode.zig");
 const mainloop = @import("desktop-loop.zig");
 const native = @import("desktop-surface.zig");
-const capture = @import("desktop-capture.zig");
 const raster = @import("desktop-raster.zig");
 const fonts = @import("desktop-text.zig");
 const Resources = @import("desktop-resources.zig").Resources;
@@ -14,6 +13,9 @@ pub const Item = struct {
     title: [256:0]u8 = @splat(0),
     selected: bool = false,
     count: usize = 1,
+    /// Window geometry, for fitting its live preview.
+    width: u32 = 0,
+    height: u32 = 0,
 };
 pub const Snapshot = struct { items: [64]Item = @splat(.{}), len: usize = 0, visible: bool = false, window_selection: bool = false, output_x: c_int = 0, output_y: c_int = 0 };
 /// The switcher's surfaces, assets and preview state for one loop, which
@@ -31,9 +33,7 @@ const Switcher = struct {
     displayed: Snapshot = .{},
     latest: Snapshot = .{},
     previews: Snapshot = .{},
-    client: ?*capture.Client = null,
     delay: u32 = 0,
-    ticker: u32 = 0,
     showing_previews: bool = false,
     icon_size: i32 = 96,
     asset_scale: u32 = 0,
@@ -67,8 +67,6 @@ pub fn deinit(loop: *mainloop.MainLoop) void {
 fn release(self: *Switcher) void {
     const a = self.allocator;
     stopPreviews(self, a);
-    if (self.client) |value| value.destroy();
-    self.client = null;
     if (self.connection) |value| value.destroy();
     self.connection = null;
     self.window = null;
@@ -136,6 +134,7 @@ fn present(self: *Switcher, snapshot: *const Snapshot) !void {
         const value = try native.Client.create(a, self.io, self.environ, self.loop, .{ .added = &outputAdded, .removed = &outputRemoved, .changed = &outputChanged }, self);
         errdefer value.destroy();
         try value.start();
+        if (!value.enablePreviews()) return error.OverviewProtocolUnavailable;
         self.connection = value;
     }
     var output: ?*native.Output = null;
@@ -277,12 +276,9 @@ fn draw(context: ?*anyopaque, buffer: native.Pixels) void {
 fn stopPreviews(self: *Switcher, a: std.mem.Allocator) void {
     clearPreviewLabels(self, a);
     if (self.delay != 0) _ = self.loop.remove(self.delay);
-    if (self.ticker != 0) _ = self.loop.remove(self.ticker);
     self.delay = 0;
-    self.ticker = 0;
     self.showing_previews = false;
     if (self.preview_window) |value| value.hide();
-    if (self.client) |value| value.visible(false);
 }
 fn reveal(self: *Switcher) bool {
     self.delay = 0;
@@ -321,47 +317,39 @@ fn showPreviews(self: *Switcher) !void {
     if (self.preview_window == null) self.preview_window = try native.Surface.createPixels(output, .{ .namespace = "desktop-switcher-windows", .layer = 3, .anchors = native.top | native.left, .width = @intCast(panel_width), .height = @intCast(panel_height) }, &drawPreviews, self);
     self.preview_window.?.setLayout(@intCast(panel_width), @intCast(panel_height), @max(0, @min(panel_y, screen_height - panel_height)), @max(0, @min(x, screen_width - panel_width)));
     try self.preview_window.?.show();
-    if (self.client == null) self.client = capture.Client.create(a, self.io, self.environ, self.loop, self.resources, self, &captureChanged) catch null;
-    if (self.client) |value| {
-        value.refresh();
-        value.visible(true);
-        value.tick();
-        if (self.ticker == 0) self.ticker = self.loop.timeout(100, self, captureTick);
-    }
 }
-fn captureChanged(context: ?*anyopaque) void {
-    const self: *Switcher = @ptrCast(@alignCast(context));
-    if (self.preview_window) |value| value.redraw();
-}
-fn captureTick(self: *Switcher) bool {
-    if (self.client) |value| value.tick();
-    return true;
-}
+/// Paints the panel with a transparent hole per window; the compositor draws
+/// each live window into its hole, beneath this surface.
 fn drawPreviews(context: ?*anyopaque, buffer: native.Pixels) void {
     const self: *Switcher = @ptrCast(@alignCast(context));
-    const scale = if (self.preview_window) |value| value.output.scale else 1;
-    const canvas: raster.Canvas = .{ .target = buffer, .scale = @floatFromInt(scale) };
+    const surface = self.preview_window orelse return;
+    const control = self.connection.?.preview_control.?;
+    control.begin_previews(surface.proxy);
+    const canvas: raster.Canvas = .{ .target = buffer, .scale = @floatFromInt(surface.output.scale) };
     panel(canvas);
     for (self.previews.items[0..self.previews.len], 0..) |item, i| {
         const x: f64 = @floatFromInt(13 + i * @as(usize, @intCast(self.preview_width + 28)));
         highlight(canvas, x, @floatFromInt(self.preview_width + 16), @floatFromInt(self.preview_height + 41), self.latest.window_selection and item.selected, false);
         paintLabel(canvas, self.preview_masks[i], x + 6, @floatFromInt(23 + self.preview_height));
-        const value = self.client orelse continue;
-        for (value.windows.items) |view| {
-            if (view.id == null or !std.mem.eql(u8, std.mem.span(view.id), std.mem.sliceTo(&item.id, 0))) continue;
-            const image = view.image orelse break;
-            const iw = image.width;
-            const ih = image.height;
-            const source = image.view();
-            const ratio = @min(@as(f64, @floatFromInt(self.preview_width)) / @as(f64, @floatFromInt(iw)), @as(f64, @floatFromInt(self.preview_height)) / @as(f64, @floatFromInt(ih)));
-            const w = @as(f64, @floatFromInt(iw)) * ratio;
-            const h = @as(f64, @floatFromInt(ih)) * ratio;
-            const pw: f64 = @floatFromInt(self.preview_width + 4);
-            const ph: f64 = @floatFromInt(self.preview_height + 4);
-            raster.blit(buffer, source, .{ .x = (x + 6 + (pw - w) / 2) * canvas.scale, .y = (19 + (ph - h) / 2) * canvas.scale, .width = w * canvas.scale, .height = h * canvas.scale }, .{ .x = @intFromFloat((x + 6) * canvas.scale), .y = @intFromFloat(19 * canvas.scale), .width = @intFromFloat(pw * canvas.scale), .height = @intFromFloat(ph * canvas.scale) }) catch |err| std.log.warn("switcher preview: {s}", .{@errorName(err)});
-            break;
-        }
+        const fit = previewRect(item, x, self.preview_width, self.preview_height) orelse continue;
+        const s = canvas.scale;
+        const x0: i32 = @intFromFloat(@round(fit.x * s));
+        const y0: i32 = @intFromFloat(@round(fit.y * s));
+        raster.fill(buffer, .{ .x = x0, .y = y0, .width = @intFromFloat(@round((fit.x + fit.width) * s) - @as(f64, @floatFromInt(x0))), .height = @intFromFloat(@round((fit.y + fit.height) * s) - @as(f64, @floatFromInt(y0))) }, 0, .source);
+        var fixed: [9]i32 = undefined;
+        for (&fixed, [_]f64{ fit.x, fit.y, fit.width, fit.height, fit.x, fit.y, fit.width, fit.height, 1 }) |*out, value| out.* = @intFromFloat(@round(value * 256));
+        control.preview(std.mem.sliceTo(&item.id, 0), std.mem.asBytes(&fixed));
     }
+}
+/// Where a window's preview sits in the slot at `x`, fitted without stretching.
+fn previewRect(item: Item, x: f64, width: i32, height: i32) ?raster.Rect {
+    if (item.width == 0 or item.height == 0 or item.id[0] == 0) return null;
+    const iw: f64 = @floatFromInt(item.width);
+    const ih: f64 = @floatFromInt(item.height);
+    const ratio = @min(@as(f64, @floatFromInt(width)) / iw, @as(f64, @floatFromInt(height)) / ih);
+    const w = iw * ratio;
+    const h = ih * ratio;
+    return .{ .x = x + 6 + (@as(f64, @floatFromInt(width + 4)) - w) / 2, .y = 19 + (@as(f64, @floatFromInt(height + 4)) - h) / 2, .width = w, .height = h };
 }
 fn sameApp(left: *const Item, right: *const Item) bool {
     if (left.app_id[0] != 0) return std.mem.eql(u8, std.mem.sliceTo(&left.app_id, 0), std.mem.sliceTo(&right.app_id, 0));
@@ -493,7 +481,6 @@ test "integration: native switcher preserves its role and icons across selection
     const restored_icon = if (switcher.icons[0]) |icon| icon.pixels.ptr else null;
     try present(&switcher, &.{});
     try std.testing.expect(switcher.window.?.role == null and switcher.preview_window.?.role == null);
-    try std.testing.expectEqual(@as(u32, 0), switcher.ticker);
     try present(&switcher, &snapshot);
     probe.pump(loop);
     try std.testing.expectEqual(original_window, switcher.window.?);
@@ -513,41 +500,14 @@ test "Zig switcher panels retain transparent corners and group indicators" {
     try std.testing.expectEqual(@as(u32, 255), pixels[292 + 14] >> 24);
 }
 
-test "window preview rendering fits the captured image without stretching" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
-    const green: [64 * 32]u32 = @splat(0xff00ff00);
-    const image = try capture.Image.thumbnail(std.testing.allocator, .{ .pixels = std.mem.sliceAsBytes(&green), .width = 64, .height = 32, .stride = 64 * 4, .format = .argb });
-    defer image.deinit(std.testing.allocator);
-    var source: capture.Window = .{ .client = undefined, .handle = undefined, .id = @constCast("test-window"), .image = image };
-    var sources = [_]*capture.Window{&source};
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var switcher: Switcher = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .resources = &resources };
-    var fake: capture.Client = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .resources = &resources, .connection = undefined, .registry = undefined, .context = &switcher, .changed = &captureChanged };
-    fake.windows.items = &sources;
-    fake.windows.capacity = 1;
-    switcher.client = &fake;
-    switcher.previews = .{ .len = 1 };
-    @memcpy(switcher.previews.items[0].id[0..11], "test-window");
-    @memcpy(switcher.previews.items[0].title[0..12], "Preview 🌍");
-    switcher.preview_width = 128;
-    switcher.preview_height = 128;
-    var pixels: [170 * 195]u32 = @splat(0);
-    switcher.renderer = .{ .resources = &resources };
-    defer {
-        switcher.renderer.?.deinit();
-        switcher.renderer = null;
-    }
-    preparePreviewLabels(&switcher, std.testing.allocator, &switcher.previews, 1);
-    defer clearPreviewLabels(&switcher, std.testing.allocator);
-    try std.testing.expect(switcher.preview_masks[0] != null);
-    drawPreviews(&switcher, .{ .pixels = &pixels, .width = 170, .height = 195 });
-    try std.testing.expectEqual(@as(u32, 0xff00ff00), pixels[85 * 170 + 85]);
-    try std.testing.expectEqual(@as(u32, 0xff2e2e33), pixels[25 * 170 + 85]);
-    try std.testing.expectEqual(@as(u32, 0xff2e2e33), pixels[135 * 170 + 85]);
+test "window previews fit their slot without stretching" {
+    var item: Item = .{ .width = 64, .height = 32 };
+    item.id[0] = 'w';
+    const wide = previewRect(item, 13, 128, 128).?;
+    try std.testing.expectEqual(@as(f64, 128), wide.width);
+    try std.testing.expectEqual(@as(f64, 64), wide.height);
+    try std.testing.expectEqual(@as(f64, 21), wide.x);
+    try std.testing.expectEqual(@as(f64, 53), wide.y);
+    item.width = 0;
+    try std.testing.expect(previewRect(item, 13, 128, 128) == null);
 }

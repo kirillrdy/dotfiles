@@ -38,7 +38,6 @@ const Overview = struct {
     surface: ?*wire.Surface,
     background: ?*wire.Surface = null,
     painting_background: bool = false,
-    gpu_previews: bool = false,
     strip: apps.Region = .{ .y = 100, .width = 1728, .height = 64 },
     stage: apps.Region = .{ .y = 172, .width = 1728, .height = 775 },
     search: apps.Region = .{ .y = 44, .width = 370, .height = 37 },
@@ -89,9 +88,9 @@ const Overview = struct {
         if (native.outputs.items.len == 0) @panic("overview needs an output");
         const wallpaper = decode.file(a, io, path, null);
         self.* = .{ .allocator = a, .resources = resources, .dash_view = .{ .allocator = a, .resources = resources, .renderer = .{ .resources = resources } }, .launcher = apps.Launcher.init(a, io, environ, loop, resources), .native = native, .surface = null, .wallpaper = wallpaper };
-        self.gpu_previews = native.enablePreviews();
+        if (!native.enablePreviews()) @panic("overview needs dotfiles_overview_v1");
         self.surface = self.createSurface(native.outputs.items[0]) catch @panic("native overview surface");
-        if (self.gpu_previews) self.background = self.createBackground(native.outputs.items[0]) catch @panic("overview background");
+        self.background = self.createBackground(native.outputs.items[0]) catch @panic("overview background");
         self.launcher.bind();
         self.launcher.search_input.?.client = native;
         self.launcher.owner = self;
@@ -176,7 +175,6 @@ const Overview = struct {
         if (self.launcher.visible_window) {
             if (!self.transition.shown) {
                 self.transition.setShown(true, std.Io.Clock.awake.now(self.native.io).toMicroseconds());
-                if (self.client) |client| client.visible(!self.gpu_previews);
                 self.focusPart(.stage);
                 self.redrawSelf();
             }
@@ -194,7 +192,6 @@ const Overview = struct {
         self.launcher.reload() catch |err| std.log.err("loading applications: {s}", .{@errorName(err)});
         self.launcher.setSearch("") catch {};
         if (self.client) |client| {
-            client.visible(!self.gpu_previews);
             client.refreshBeforeShow();
             var top: ?usize = null;
             for (client.windows.items, 0..) |window, index| {
@@ -202,7 +199,6 @@ const Overview = struct {
                 if (top == null or window.stacking > client.windows.items[top.?].stacking) top = index;
             }
             self.selected = top orelse 0;
-            if (!self.gpu_previews) client.captureMissing();
         }
         self.transition.setShown(true, std.Io.Clock.awake.now(self.native.io).toMicroseconds());
         self.activation_time = std.Io.Clock.awake.now(self.native.io).toMicroseconds();
@@ -343,18 +339,9 @@ const Overview = struct {
     }
     fn tick(self: *Overview) bool {
         if (!self.launcher.visible_window) return true;
-        // Existing previews are sufficient during the short transition. Avoid
-        // capture readbacks competing with high-refresh animation frames.
-        const now = std.Io.Clock.awake.now(self.native.io).toMicroseconds();
-        if (self.previewsPaused(now)) {
-            if (self.client) |client| client.streaming = false;
-            return true;
-        }
+        if (self.previewsPaused(std.Io.Clock.awake.now(self.native.io).toMicroseconds())) return true;
         self.tick_count +%= 1;
-        if (self.client) |client| {
-            if (self.tick_count % 8 == 0) client.refresh();
-            if (!self.gpu_previews) client.tick();
-        }
+        if (self.tick_count % 8 == 0) if (self.client) |client| client.refresh();
         return true;
     }
     fn previewsPaused(self: *Overview, now: i64) bool {
@@ -375,7 +362,6 @@ const Overview = struct {
         self.drag = null;
         self.dragging = false;
         self.launcher.search_input.?.focus(false);
-        if (self.client) |client| client.visible(false);
         self.redrawSelf();
         return true;
     }
@@ -391,10 +377,7 @@ const Overview = struct {
         self.timer = 0;
         if (self.repaint_source != 0) _ = self.native.loop.remove(self.repaint_source);
         self.repaint_source = 0;
-        if (self.client) |client| client.visible(false);
-        if (self.native.preview_control) |control| {
-            control.begin_previews(null);
-        }
+        self.native.preview_control.?.begin_previews(null);
         if (self.surface) |surface| surface.hide();
         if (self.background) |background| background.hide();
     }
@@ -732,7 +715,7 @@ const Overview = struct {
     fn outputAdded(data: ?*anyopaque, output: *wire.Output) void {
         const self: *Overview = @ptrCast(@alignCast(data));
         if (self.surface == null) self.surface = self.createSurface(output) catch null;
-        if (self.gpu_previews and self.background == null) self.background = self.createBackground(output) catch null;
+        if (self.background == null) self.background = self.createBackground(output) catch null;
     }
     fn outputRemoved(data: ?*anyopaque, output: *wire.Output) void {
         const self: *Overview = @ptrCast(@alignCast(data));
@@ -756,9 +739,6 @@ const Overview = struct {
         @as(*Overview, @ptrCast(@alignCast(data))).redrawSelf();
     }
     fn redrawSelf(self: *Overview) void {
-        if (self.previewsPaused(std.Io.Clock.awake.now(self.native.io).toMicroseconds())) if (self.client) |client| {
-            client.streaming = false;
-        };
         if (!self.painting and self.launcher.visible_window and self.repaint_source == 0) self.repaint_source = self.native.loop.idle(self, repaint);
     }
     fn repaint(self: *Overview) bool {
@@ -951,22 +931,16 @@ const Overview = struct {
         const footer = self.dash_view.layout.height;
         const status: u32 = if (self.launcher.status.len > 0) 64 else 0;
         self.layoutRegions(width, height);
-        if (self.gpu_previews) {
-            self.native.preview_control.?.begin_previews(self.surface.?.proxy);
-            if (self.background) |background| background.redraw();
-        }
-        @memset(target.pixels, if (self.gpu_previews) 0 else 0xff222226);
+        self.native.preview_control.?.begin_previews(self.surface.?.proxy);
+        if (self.background) |background| background.redraw();
+        @memset(target.pixels, 0);
         if (self.launcher.searchText().len == 0) {
             self.paintStage(.{ .target = target, .scale = @floatFromInt(scale), .origin = .{ .x = 0, .y = self.stage.y } }, @floatFromInt(width), @floatFromInt(self.stage.height));
         }
         const opacity = animation.controlsOpacity(self.progress);
         apps.paintRegionOpacity(self.allocator, target, scale, self.search, .{ &self.launcher, apps.Part.search }, apps.paintPart, opacity);
         if (self.strip.width > 0 and self.strip.height > 0) {
-            if (opacity == 1 or self.gpu_previews) {
-                apps.paintRegionInPlace(self.allocator, target, scale, self.strip, .{ self, Part.strip }, paintPart);
-            } else {
-                apps.paintRegionOpacity(self.allocator, target, scale, self.strip, .{ self, Part.strip }, paintPart, opacity);
-            }
+            apps.paintRegionInPlace(self.allocator, target, scale, self.strip, .{ self, Part.strip }, paintPart);
         }
         apps.paintRegionOpacity(self.allocator, target, scale, self.dash, .{ self, Part.dash }, paintPart, opacity);
         if (self.apps_mode or self.launcher.searchText().len != 0) {
@@ -1011,16 +985,16 @@ const Overview = struct {
     }
     fn paintStrip(self: *Overview, canvas: raster.Canvas, width: f64) void {
         const client = self.client orelse return;
-        const now = std.Io.Clock.awake.now(self.native.io).toMicroseconds();
-        const animated = self.transition.active(now) or !self.transition.shown or now - self.workspace_started < 250000;
         const geom = self.stripGeometry(width, client.count);
         const work_w: f64 = @floatFromInt(self.monitor.width);
         const work_h: f64 = @floatFromInt(@max(1, self.monitor.height - 32));
         for (0..client.count) |i| {
             const x = geom.left + @as(f64, @floatFromInt(i)) * geom.step;
             const rect = Rect{ .x = x, .y = 6, .w = geom.thumb_w, .h = geom.thumb_h };
-            if (!self.gpu_previews or self.painting_background) canvas.draw(&.{pixelRect(rect).shape(4)}, raster.Color.rgb(0x46464e, 1));
-            if (self.painting_background) continue;
+            if (self.painting_background) {
+                canvas.draw(&.{pixelRect(rect).shape(4)}, raster.Color.rgb(0x46464e, 1));
+                continue;
+            }
             self.window_paints.clearRetainingCapacity();
             for (client.windows.items) |window| {
                 if (window.workspace != i and !window.sticky) continue;
@@ -1033,13 +1007,13 @@ const Overview = struct {
                 const sx = geom.thumb_w / work_w;
                 const sy = geom.thumb_h / work_h;
                 const r = Rect{ .x = x + (g.x - @as(f64, @floatFromInt(self.monitor.x))) * sx, .y = 6 + (g.y - @as(f64, @floatFromInt(self.monitor.y + 32))) * sy, .w = g.w * sx, .h = g.h * sy };
-                if (self.gpu_previews) self.emitPreview(window, r, rect, self.strip.x, self.strip.y, animation.controlsOpacity(self.progress)) else view.miniatureRounded(canvas, if (window.image) |image| image.view() else null, pixelRect(r), pixelRect(rect), 4, animated);
+                self.emitPreview(window, r, rect, self.strip.x, self.strip.y, animation.controlsOpacity(self.progress));
             }
-            if (self.gpu_previews) view.roundedMask(canvas, pixelRect(rect), 4, animation.controlsOpacity(self.progress));
+            view.roundedMask(canvas, pixelRect(rect), 4, animation.controlsOpacity(self.progress));
         }
         if (client.count > 0 and !self.painting_background) {
             const ind_x = geom.left + self.workspacePosition() * geom.step;
-            view.thumbnailIndicator(canvas, pixelRect(.{ .x = ind_x, .y = 6, .w = geom.thumb_w, .h = geom.thumb_h }), if (self.gpu_previews) animation.controlsOpacity(self.progress) else 1);
+            view.thumbnailIndicator(canvas, pixelRect(.{ .x = ind_x, .y = 6, .w = geom.thumb_w, .h = geom.thumb_h }), animation.controlsOpacity(self.progress));
         }
     }
     const FitAllLayout = struct {
@@ -1098,7 +1072,7 @@ const Overview = struct {
                 const bg = layout.cardRect(i, position);
                 if (bg.x > width or bg.x + bg.w < 0) continue;
                 const radius = @max(10.0, 30.0 * (bg.h / @max(1.0, work_h * 0.74)));
-                if (!self.gpu_previews or self.painting_background) view.workspaceCard(canvas, pixelRect(bg), if (self.wallpaper) |image| image.view() else null, radius, true, animated);
+                if (self.painting_background) view.workspaceCard(canvas, pixelRect(bg), if (self.wallpaper) |image| image.view() else null, radius, true, animated);
                 if (self.painting_background) continue;
                 self.window_paints.clearRetainingCapacity();
                 for (client.windows.items) |window| {
@@ -1112,9 +1086,9 @@ const Overview = struct {
                     const window = item.window;
                     const g = window.geometry;
                     const r = Rect{ .x = bg.x + (g.x - @as(f64, @floatFromInt(self.monitor.x))) * sx, .y = bg.y + (g.y - @as(f64, @floatFromInt(self.monitor.y + 32))) * sy, .w = g.w * sx, .h = g.h * sy };
-                    if (self.gpu_previews) self.emitPreview(window, r, bg, 0, self.stage.y, animation.controlsOpacity(self.progress)) else view.miniatureRounded(canvas, if (window.image) |image| image.view() else null, pixelRect(r), pixelRect(bg), radius, animated);
+                    self.emitPreview(window, r, bg, 0, self.stage.y, animation.controlsOpacity(self.progress));
                 }
-                if (self.gpu_previews) view.roundedMaskShadow(canvas, pixelRect(bg), radius);
+                view.roundedMaskShadow(canvas, pixelRect(bg), radius);
             }
             return;
         }
@@ -1135,12 +1109,12 @@ const Overview = struct {
                 .h = start.h + (base.h * ratio - start.h) * ease,
             };
             if (background.x > width or background.x + background.w < 0) continue;
-            if (!self.gpu_previews or self.painting_background) view.workspaceProgress(canvas, pixelRect(background), if (self.wallpaper) |image| image.view() else null, ease, animated);
+            if (self.painting_background) view.workspaceProgress(canvas, pixelRect(background), if (self.wallpaper) |image| image.view() else null, ease, animated);
             if (self.painting_background) continue;
-            self.drawWindows(canvas, client, @intCast(i), background, height, ratio, if (i == client.current) ease else 1, animated, width);
+            self.drawWindows(canvas, client, @intCast(i), background, height, ratio, if (i == client.current) ease else 1, width);
         }
     }
-    fn drawWindows(self: *Overview, canvas: raster.Canvas, client: *capture.Client, workspace_index: u32, background: Rect, height: f64, ratio: f64, ease: f64, animated: bool, stage_width: f64) void {
+    fn drawWindows(self: *Overview, canvas: raster.Canvas, client: *capture.Client, workspace_index: u32, background: Rect, height: f64, ratio: f64, ease: f64, stage_width: f64) void {
         if (background.w <= 168 * ratio or height <= 0) return;
         var count: usize = 0;
         for (client.windows.items) |window| if (window.workspace == workspace_index or window.sticky) {
@@ -1184,10 +1158,8 @@ const Overview = struct {
         std.mem.sort(WindowPaint, self.window_paints.items, {}, WindowPaint.below);
         for (self.window_paints.items) |item| {
             const window = item.window;
-            if (self.gpu_previews) {
-                const r = view.previewRect(pixelRect(item.rect), item.hovered, ease);
-                self.emitPreview(window, .{ .x = r.x, .y = r.y, .w = r.width, .h = r.height }, .{ .x = 0, .y = @as(f64, 32) - self.stage.y, .w = @floatFromInt(self.monitor.width), .h = @floatFromInt(self.monitor.height -| 32) }, 0, self.stage.y, 1);
-            }
+            const r = view.previewRect(pixelRect(item.rect), item.hovered, ease);
+            self.emitPreview(window, .{ .x = r.x, .y = r.y, .w = r.width, .h = r.height }, .{ .x = 0, .y = @as(f64, 32) - self.stage.y, .w = @floatFromInt(self.monitor.width), .h = @floatFromInt(self.monitor.height -| 32) }, 0, self.stage.y, 1);
             var caption: ?view.Caption = null;
             if (item.hovered and ease > 0.01) {
                 const title_str: []const u8 = if (window.title != null and window.title[0] != 0)
@@ -1199,13 +1171,11 @@ const Overview = struct {
                 const max_w: u32 = @intFromFloat(@round(@max(140, item.rect.w + 40)));
                 caption = self.prepareCaption(title_str, max_w, @intFromFloat(@round(canvas.scale)));
             }
-            view.window(canvas, pixelRect(item.rect), if (window.image) |image| image.view() else null, window.icon, .{
+            view.window(canvas, pixelRect(item.rect), window.icon, .{
                 .hovered = item.hovered,
                 .close_hovered = item.hovered and self.close_hover,
                 .close_pressed = item.hovered and self.close_pressed,
                 .ease = ease,
-                .animated = animated,
-                .external_content = self.gpu_previews,
                 .caption = caption,
                 .bounds_width = stage_width,
             });

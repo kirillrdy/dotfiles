@@ -20,13 +20,8 @@ test "GPU preview corner masks match rounded content over the cached background"
         @memset(expected, 0xff222226);
         const bounds: raster.Rect = .{ .x = 10, .y = 12, .width = 80, .height = 55 };
         view.roundedMask(.{ .target = .{ .pixels = foreground, .width = width, .height = height }, .scale = @floatFromInt(scale) }, bounds, 12, 1);
-        view.miniatureRounded(.{ .target = .{ .pixels = expected, .width = width, .height = height }, .scale = @floatFromInt(scale) }, .{
-            .pixels = std.mem.sliceAsBytes(&color),
-            .width = 1,
-            .height = 1,
-            .stride = 4,
-            .format = .argb,
-        }, bounds, bounds, 12, false);
+        const reference: raster.Canvas = .{ .target = .{ .pixels = expected, .width = width, .height = height }, .scale = @floatFromInt(scale) };
+        reference.draw(&.{bounds.shape(12)}, raster.Color.rgb(color[0] & 0xffffff, 1));
         for (expected, foreground, 0..) |reference_pixel, mask_pixel, i| {
             const x = i % width;
             const y = i / width;
@@ -130,7 +125,7 @@ test "hovered window expands without white border and paints close states, capti
     const close_sample_y: usize = @intFromFloat(close_r.y + view.close_button_radius);
     for (states) |entry| {
         @memset(pixels, 0xff222226);
-        view.window(canvas, win, null, icon, entry.state);
+        view.window(canvas, win, icon, entry.state);
         // No white hover border stroke along bottom/left edges of preview.
         try std.testing.expect(pixels[@as(usize, @intFromFloat(expanded.y + expanded.height - 2)) * width + @as(usize, @intFromFloat(expanded.x + 20))] != 0xffffffff);
         try std.testing.expect(pixels[@as(usize, @intFromFloat(expanded.y + 40)) * width + @as(usize, @intFromFloat(expanded.x))] != 0xffffffff);
@@ -170,18 +165,14 @@ test "tiny wallpaper stays opaque and uniformly colored when enlarged" {
     for ([_]usize{ 2 * 200 + 100, 60 * 200 + 2, 60 * 200 + 100, 60 * 200 + 197, 117 * 200 + 100 }) |i| try std.testing.expectEqual(@as(u32, 0xff142850), pixels[i]);
 }
 
-test "window previews retain client corners and do not add a second frame" {
+test "window previews leave the compositor-drawn content uncovered and add no frame" {
     for ([_]u32{ 1, 2 }) |scale| {
         const width = 240 * scale;
         const height = 180 * scale;
         const pixels = try std.testing.allocator.alloc(u32, width * height);
         defer std.testing.allocator.free(pixels);
         @memset(pixels, 0);
-        var source: [4]u32 = @splat(0xffaabbcc);
-        const captured: raster.Image = .{ .pixels = std.mem.sliceAsBytes(&source), .width = 2, .height = 2, .stride = 8, .format = .argb };
-        view.window(.{ .target = .{ .pixels = pixels, .width = width, .height = height }, .scale = @floatFromInt(scale) }, .{ .x = 40, .y = 40, .width = 120, .height = 80 }, captured, null, .{});
-        try std.testing.expectEqual(@as(u32, 0), pixels[39 * scale * width + 40 * scale]);
-        try std.testing.expectEqual(@as(u32, 255), pixels[40 * scale * width + 40 * scale] >> 24);
-        try std.testing.expectEqual(@as(u32, 0), pixels[80 * scale * width + 170 * scale]);
+        view.window(.{ .target = .{ .pixels = pixels, .width = width, .height = height }, .scale = @floatFromInt(scale) }, .{ .x = 40, .y = 40, .width = 120, .height = 80 }, null, .{});
+        for (pixels) |pixel| try std.testing.expectEqual(@as(u32, 0), pixel);
     }
 }
