@@ -119,7 +119,7 @@ test "integration: background layer paints wallpaper pixels on the desktop" {
     try std.testing.expect(app.backgrounds.items[0].surface.configured);
     try std.testing.expect(app.backgrounds.items[0].surface.buffers[0] != null);
     try std.testing.expectEqual(@as(usize, 1), Probe.paints);
-    const frame = try capture.capture(environ);
+    const frame = try capture.capture(environ, loop);
     defer frame.deinit();
     for ([_][2]u32{ .{ 1, 1 }, .{ frame.width / 2, frame.height / 2 }, .{ frame.width - 2, frame.height - 2 } }) |point| {
         try std.testing.expectEqual(@as(u32, 0x142850), frame.pixel(point[0], point[1]));

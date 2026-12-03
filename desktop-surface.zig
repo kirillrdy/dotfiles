@@ -28,9 +28,11 @@ pub fn same(first: anytype, second: anytype) bool {
     return x.proxy.id == y.proxy.id;
 }
 
+/// Output notifications once the client has started; clients that only
+/// read `outputs` pass none.
 pub const Callbacks = struct {
-    added: *const fn (?*anyopaque, *Output) void,
-    removed: *const fn (?*anyopaque, *Output) void,
+    added: ?*const fn (?*anyopaque, *Output) void = null,
+    removed: ?*const fn (?*anyopaque, *Output) void = null,
     changed: ?*const fn (?*anyopaque, *Output) void = null,
 };
 
@@ -49,6 +51,9 @@ pub const Client = struct {
     clipboard_manager: ?wl.zwlr_data_control_manager_v1 = null,
     output_manager: ?wl.zxdg_output_manager_v1 = null,
     cursor_manager: ?wl.wp_cursor_shape_manager_v1 = null,
+    /// Output capture, for screenshots and the portal.
+    output_capture: ?wl.ext_output_image_capture_source_manager_v1 = null,
+    copy_capture: ?wl.ext_image_copy_capture_manager_v1 = null,
     overview_global: u32 = 0,
     preview_control: ?wl.dotfiles_overview_v1 = null,
     outputs: std.ArrayList(*Output) = .empty,
@@ -90,7 +95,7 @@ pub const Client = struct {
         self.running = true;
         for (self.outputs.items) |output| {
             output.announced = true;
-            self.callbacks.added(self.data, output);
+            if (self.callbacks.added) |added| added(self.data, output);
         }
         self.connection.dispatchPending() catch self.fail();
         self.flush();
@@ -113,6 +118,8 @@ pub const Client = struct {
         self.buffers.deinit(self.allocator);
         if (self.output_manager) |value| value.destroy();
         if (self.cursor_manager) |value| value.destroy();
+        if (self.output_capture) |value| value.destroy();
+        if (self.copy_capture) |value| value.destroy();
         if (self.preview_control) |value| value.destroy();
         if (self.shell) |value| value.proxy.forget();
         if (self.wm_base) |value| value.destroy();
@@ -135,6 +142,9 @@ pub const Client = struct {
     pub fn roundtrip(self: *Client) void {
         if (self.failed) return;
         self.connection.roundtrip() catch self.fail();
+    }
+    pub fn hasCapture(self: *const Client) bool {
+        return self.output_capture != null and self.copy_capture != null;
     }
     pub fn enablePreviews(self: *Client) bool {
         if (self.preview_control != null) return true;
@@ -189,6 +199,10 @@ pub const Client = struct {
             self.seats.append(self.allocator, seat) catch @panic("out of memory");
             seat.bindCursorShape();
             seat.bindClipboard();
+        } else if (std.mem.eql(u8, kind, "ext_output_image_capture_source_manager_v1")) {
+            self.output_capture = registry.bind(name, wl.ext_output_image_capture_source_manager_v1, 1);
+        } else if (std.mem.eql(u8, kind, "ext_image_copy_capture_manager_v1")) {
+            self.copy_capture = registry.bind(name, wl.ext_image_copy_capture_manager_v1, 1);
         } else if (std.mem.eql(u8, kind, "dotfiles_overview_v1")) {
             if (version >= 3) self.overview_global = name;
         } else if (std.mem.eql(u8, kind, "wl_output")) {
@@ -202,7 +216,7 @@ pub const Client = struct {
     }
     fn remove(self: *Client, name: u32) void {
         for (self.outputs.items) |output| if (output.name == name) {
-            if (self.running and output.announced) self.callbacks.removed(self.data, output);
+            if (self.running and output.announced) if (self.callbacks.removed) |removed| removed(self.data, output);
             // Also revoke any surfaces whose owner did not remove them.
             var i: usize = 0;
             while (i < self.surfaces.items.len) {
@@ -269,7 +283,7 @@ pub const Output = struct {
         if (!self.client.running) return;
         if (!self.announced) {
             self.announced = true;
-            self.client.callbacks.added(self.client.data, self);
+            if (self.client.callbacks.added) |added| added(self.client.data, self);
         } else if (self.client.callbacks.changed) |callback| callback(self.client.data, self);
         for (self.client.surfaces.items) |surface| if (surface.output == self) surface.redraw();
     }
@@ -722,10 +736,9 @@ test "integration: passive clients do not bind input seats or accept interactive
     const loop = &test_loop;
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const Noop = struct {
-        fn output(_: ?*anyopaque, _: *Output) void {}
         fn paint(_: ?*anyopaque, _: Pixels) void {}
     };
-    const client = try Client.create(std.testing.allocator, std.testing.io, environ, loop, .{ .added = &Noop.output, .removed = &Noop.output }, null);
+    const client = try Client.create(std.testing.allocator, std.testing.io, environ, loop, .{}, null);
     defer client.destroy();
     try std.testing.expectEqual(@as(usize, 0), client.seats.items.len);
     try std.testing.expect(!client.hasInput());
@@ -747,7 +760,6 @@ test "integration: frame callbacks coalesce redraws, finish animation and cancel
         paints: usize = 0,
         frames: usize = 0,
         sizes: u8 = 0,
-        fn output(_: ?*anyopaque, _: *Output) void {}
         fn paint(data: ?*anyopaque, pixels: Pixels) void {
             const self: *@This() = @ptrCast(@alignCast(data));
             self.paints += 1;
@@ -764,7 +776,7 @@ test "integration: frame callbacks coalesce redraws, finish animation and cancel
         }
     };
     var state: State = .{};
-    const client = try Client.create(std.testing.allocator, std.testing.io, environ, loop, .{ .added = &State.output, .removed = &State.output }, &state);
+    const client = try Client.create(std.testing.allocator, std.testing.io, environ, loop, .{}, &state);
     defer client.destroy();
     const surface = try Surface.createPixels(client.outputs.items[0], .{ .namespace = "frame-pacing-test", .layer = 3, .width = 32, .height = 32 }, &State.paint, &state);
     surface.next_frame = &State.next;

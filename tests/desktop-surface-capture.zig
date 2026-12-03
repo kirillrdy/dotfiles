@@ -17,14 +17,13 @@ pub const Frame = struct {
         return std.mem.readInt(u32, self.bytes[offset..][0..4], @import("builtin").cpu.arch.endian()) & 0xffffff;
     }
 };
-pub fn capture(environ: *Environment) !Frame {
-    var client: sc.WaylandClient = undefined;
-    try client.init(std.testing.allocator, std.testing.io, environ);
-    defer client.deinit();
+pub fn capture(environ: *Environment, loop: *mainloop.MainLoop) !Frame {
+    const client = try @import("../desktop-surface.zig").Client.create(std.testing.allocator, std.testing.io, environ, loop, .{}, null);
+    defer client.destroy();
     var frame: sc.FrameCapture = .{ .shm = client.shm.? };
     defer frame.deinit();
-    try frame.start(&client, client.outputs.items[0].wl_out, false);
-    while (!frame.done and !frame.failed) try client.dispatch();
+    try frame.start(client, client.outputs.items[0].proxy, false);
+    while (!frame.done and !frame.failed) try client.connection.dispatch();
     try std.testing.expect(!frame.failed and frame.memory != null);
     return .{ .bytes = try std.testing.allocator.dupe(u8, frame.memory.?[0..frame.length]), .width = frame.width, .height = frame.height, .stride = frame.stride };
 }

@@ -255,22 +255,19 @@ test "integration: native OSD paints on the output, coalesces buffers, and resto
     const loop = &test_loop;
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const capture = @import("tests/desktop-surface-capture.zig");
-    const Callbacks = struct {
-        fn nothing(_: ?*anyopaque, _: *native.Output) void {}
-    };
-    const client = try native.Client.create(std.testing.allocator, std.testing.io, environ, loop, .{ .added = &Callbacks.nothing, .removed = &Callbacks.nothing }, null);
+    const client = try native.Client.create(std.testing.allocator, std.testing.io, environ, loop, .{}, null);
     defer client.destroy();
     try client.start();
     const theme: view.Theme = .{};
     const overlay = try Overlay.create(client.outputs.items[0], &theme);
     defer overlay.destroy();
-    const before = try capture.capture(environ);
+    const before = try capture.capture(environ, loop);
     defer before.deinit();
     for (0..30) |_| overlay.show(.volume, .{ .percent = 75 });
     capture.pump(loop);
     try std.testing.expect(overlay.surface.configured);
     try std.testing.expect(overlay.surface.buffers[0] != null);
-    const shown = try capture.capture(environ);
+    const shown = try capture.capture(environ, loop);
     defer shown.deinit();
     const x = shown.width / 2;
     const y = shown.height - @as(u32, @intCast(overlay.surface.options.bottom_margin)) - theme.height() / 2;
@@ -278,7 +275,7 @@ test "integration: native OSD paints on the output, coalesces buffers, and resto
     try std.testing.expect(client.buffers.items.len <= 2);
     overlay.surface.hide();
     capture.pump(loop);
-    const hidden = try capture.capture(environ);
+    const hidden = try capture.capture(environ, loop);
     defer hidden.deinit();
     try std.testing.expectEqual(before.pixel(x, y), hidden.pixel(x, y));
     try std.testing.expectEqual(@as(usize, 0), client.buffers.items.len);

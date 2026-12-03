@@ -45,7 +45,7 @@ pub const Host = struct {
     }
     pub fn prepare(self: *Host, global_x: i32, global_y: i32) !void {
         if (self.client == null) {
-            self.client = try wire.Client.createInteractive(self.allocator, self.io, self.environ, self.loop, .{ .added = &added, .removed = &removed, .changed = &changed }, self);
+            self.client = try wire.Client.createInteractive(self.allocator, self.io, self.environ, self.loop, .{ .removed = &removed, .changed = &changed }, self);
             errdefer {
                 self.client.?.destroy();
                 self.client = null;
@@ -164,7 +164,6 @@ pub const Host = struct {
     fn paced(_: ?*anyopaque, _: *wire.Surface, _: u32) bool {
         return false; // Pace only; popups never animate on their own.
     }
-    fn added(_: ?*anyopaque, _: *wire.Output) void {}
     fn removed(ptr: ?*anyopaque, output: *wire.Output) void {
         const self: *Host = @ptrCast(@alignCast(ptr));
         if (self.surface) |surface| if (surface.output == output) {

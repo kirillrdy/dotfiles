@@ -90,7 +90,6 @@ fn clearAssets(self: *Switcher, a: std.mem.Allocator) void {
     }
     self.asset_scale = 0;
 }
-fn outputAdded(_: ?*anyopaque, _: *native.Output) void {}
 /// The connection's context is the switcher that created it.
 fn outputRemoved(context: ?*anyopaque, output: *native.Output) void {
     const self: *Switcher = @ptrCast(@alignCast(context));
@@ -131,7 +130,7 @@ fn present(self: *Switcher, snapshot: *const Snapshot) !void {
         return;
     }
     if (self.connection == null) {
-        const value = try native.Client.create(a, self.io, self.environ, self.loop, .{ .added = &outputAdded, .removed = &outputRemoved, .changed = &outputChanged }, self);
+        const value = try native.Client.create(a, self.io, self.environ, self.loop, .{ .removed = &outputRemoved, .changed = &outputChanged }, self);
         errdefer value.destroy();
         try value.start();
         if (!value.enablePreviews()) return error.OverviewProtocolUnavailable;
@@ -443,7 +442,7 @@ test "integration: native switcher preserves its role and icons across selection
     try std.testing.expectEqual(original_mask, switcher.label_masks[0].?.pixels.ptr);
     try std.testing.expect(!switcher.displayed.items[0].selected and switcher.displayed.items[1].selected);
     // Confirm the native layer is visible on the composed desktop.
-    const frame = try probe.capture(environ);
+    const frame = try probe.capture(environ, loop);
     defer frame.deinit();
     const x = (frame.width - switcher.window.?.width) / 2;
     const y = (frame.height - switcher.window.?.height) / 2;

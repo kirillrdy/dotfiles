@@ -15,7 +15,6 @@ fn added(_: ?*anyopaque, output: *wire.Output) void {
     const surface = wire.Surface.createPixels(output, .{ .namespace = "capture-fixture", .layer = 0, .anchors = wire.top | wire.bottom | wire.left | wire.right }, &draw, null) catch @panic("background allocation");
     surface.show() catch @panic("background surface");
 }
-fn removed(_: ?*anyopaque, _: *wire.Output) void {}
 const dbus = desktop.dbus;
 const dbus_loop = desktop.dbus_loop;
 var bus: ?*dbus_loop.Source = null;
@@ -24,7 +23,7 @@ fn method(_: ?*anyopaque, message: *const dbus.Message) void {
     const args = message.read(struct { f64, f64, f64 }) catch return connection.replyError(message, "org.freedesktop.DBus.Error.InvalidArgs", "Expected (ddd)") catch {};
     color = .{ args[0], args[1], args[2] };
     if (background == null) {
-        background = wire.Client.create(bus.?.allocator, bus.?.io, bus.?.environ, bus.?.loop, .{ .added = &added, .removed = &removed }, null) catch @panic("background client");
+        background = wire.Client.create(bus.?.allocator, bus.?.io, bus.?.environ, bus.?.loop, .{ .added = &added }, null) catch @panic("background client");
         background.?.start() catch @panic("background dispatch");
     }
     for (background.?.surfaces.items) |surface| surface.redraw();

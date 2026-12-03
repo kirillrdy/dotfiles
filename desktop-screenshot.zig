@@ -132,145 +132,6 @@ fn writeFile(io: std.Io, path: []const u8, bytes: []const u8) !void {
     file.writeStreamingAll(io, bytes) catch return error.WriteFailed;
 }
 
-pub const Output = struct {
-    wl_out: wl.wl_output,
-    xdg_out: ?wl.zxdg_output_v1 = null,
-    global_name: u32 = 0,
-    available: bool = true,
-    name: [64:0]u8 = @splat(0),
-    x: i32 = 0,
-    y: i32 = 0,
-    width: i32 = 0,
-    height: i32 = 0,
-    logical_width: i32 = 0,
-    logical_height: i32 = 0,
-    scale: i32 = 1,
-
-    fn outputEvent(out: *Output, _: wl.wl_output, event: wl.wl_output.Event) void {
-        switch (event) {
-            .geometry => |value| {
-                out.x = value.x;
-                out.y = value.y;
-            },
-            .mode => |value| if (value.flags & wl.wl_output.Mode.current != 0) {
-                out.width = value.width;
-                out.height = value.height;
-            },
-            .scale => |value| out.scale = value.factor,
-            .name => |value| if (value.name.len < out.name.len) {
-                @memcpy(out.name[0..value.name.len], value.name);
-                out.name[value.name.len] = 0;
-            },
-            else => {},
-        }
-    }
-
-    fn xdgOutputEvent(out: *Output, _: wl.zxdg_output_v1, event: wl.zxdg_output_v1.Event) void {
-        switch (event) {
-            .logical_size => |value| {
-                out.logical_width = value.width;
-                out.logical_height = value.height;
-            },
-            else => {},
-        }
-    }
-};
-
-pub const WaylandClient = struct {
-    allocator: std.mem.Allocator,
-    connection: *wire.Connection,
-    registry: wl.wl_registry,
-    shm: ?wl.wl_shm = null,
-    output_source_mgr: ?wl.ext_output_image_capture_source_manager_v1 = null,
-    copy_capture_mgr: ?wl.ext_image_copy_capture_manager_v1 = null,
-    xdg_output_mgr: ?wl.zxdg_output_manager_v1 = null,
-    data_control_mgr: ?wl.zwlr_data_control_manager_v1 = null,
-    seat: ?wl.wl_seat = null,
-    outputs: std.ArrayList(Output) = .empty,
-
-    pub fn hasCapture(self: *const WaylandClient) bool {
-        return self.output_source_mgr != null and self.copy_capture_mgr != null;
-    }
-
-    /// Initialize in the final location: Wayland listeners retain this address.
-    pub fn init(self: *WaylandClient, allocator: std.mem.Allocator, io: std.Io, environ: *Environment) !void {
-        const connection = wire.Connection.connect(allocator, io, environ) catch return error.ConnectFailed;
-        errdefer connection.deinit();
-        const display: wl.wl_display = .{ .proxy = connection.display() };
-        self.* = WaylandClient{
-            .allocator = allocator,
-            .connection = connection,
-            .registry = display.get_registry(),
-        };
-
-        // Output listeners also need stable addresses while globals arrive.
-        try self.outputs.ensureTotalCapacity(allocator, 64);
-        errdefer self.outputs.deinit(allocator);
-        self.registry.listen(WaylandClient, self, registryEvent);
-        connection.roundtrip() catch return error.DispatchFailed;
-        if (self.xdg_output_mgr) |mgr| {
-            for (self.outputs.items) |*out| {
-                const xdg = mgr.get_xdg_output(out.wl_out);
-                out.xdg_out = xdg;
-                xdg.listen(Output, out, Output.xdgOutputEvent);
-            }
-        }
-        connection.roundtrip() catch return error.DispatchFailed;
-    }
-
-    pub fn deinit(self: *WaylandClient) void {
-        for (self.outputs.items) |out| {
-            if (out.xdg_out) |xdg| xdg.destroy();
-            out.wl_out.destroy();
-        }
-        self.outputs.deinit(self.allocator);
-        if (self.output_source_mgr) |mgr| mgr.destroy();
-        if (self.copy_capture_mgr) |mgr| mgr.destroy();
-        if (self.xdg_output_mgr) |mgr| mgr.destroy();
-        if (self.data_control_mgr) |mgr| mgr.destroy();
-        if (self.shm) |s| s.destroy();
-        if (self.seat) |seat| seat.destroy();
-        self.registry.destroy();
-        self.connection.deinit();
-    }
-
-    /// Blocks for the next batch of events.
-    pub fn dispatch(self: *WaylandClient) !void {
-        self.connection.dispatch() catch return error.DispatchFailed;
-    }
-
-    fn registryEvent(self: *WaylandClient, registry: wl.wl_registry, event: wl.wl_registry.Event) void {
-        switch (event) {
-            .global => |value| {
-                const name = value.name;
-                const iface = value.interface;
-                if (std.mem.eql(u8, iface, "wl_shm")) {
-                    self.shm = registry.bind(name, wl.wl_shm, 1);
-                } else if (std.mem.eql(u8, iface, "ext_output_image_capture_source_manager_v1")) {
-                    self.output_source_mgr = registry.bind(name, wl.ext_output_image_capture_source_manager_v1, 1);
-                } else if (std.mem.eql(u8, iface, "ext_image_copy_capture_manager_v1")) {
-                    self.copy_capture_mgr = registry.bind(name, wl.ext_image_copy_capture_manager_v1, 1);
-                } else if (std.mem.eql(u8, iface, "zxdg_output_manager_v1")) {
-                    self.xdg_output_mgr = registry.bind(name, wl.zxdg_output_manager_v1, @min(value.version, 3));
-                } else if (std.mem.eql(u8, iface, "zwlr_data_control_manager_v1")) {
-                    self.data_control_mgr = registry.bind(name, wl.zwlr_data_control_manager_v1, @min(value.version, 2));
-                } else if (std.mem.eql(u8, iface, "wl_seat")) {
-                    self.seat = registry.bind(name, wl.wl_seat, 1);
-                } else if (std.mem.eql(u8, iface, "wl_output")) {
-                    if (self.outputs.items.len == self.outputs.capacity) return;
-                    const out = registry.bind(name, wl.wl_output, @min(value.version, 4));
-                    self.outputs.appendAssumeCapacity(.{ .wl_out = out, .global_name = name });
-                    const item = &self.outputs.items[self.outputs.items.len - 1];
-                    out.listen(Output, item, Output.outputEvent);
-                }
-            },
-            .global_remove => |value| for (self.outputs.items) |*output| if (output.global_name == value.name) {
-                output.available = false;
-            },
-        }
-    }
-};
-
 pub const FrameCapture = struct {
     shm: wl.wl_shm,
     source: ?wl.ext_image_capture_source_v1 = null,
@@ -289,9 +150,9 @@ pub const FrameCapture = struct {
     y_invert: bool = false,
 
     /// Starts capturing `output`; `self` must stay at this address.
-    pub fn start(self: *FrameCapture, client: *const WaylandClient, output: wl.wl_output, paint_cursors: bool) !void {
-        const source_mgr = client.output_source_mgr orelse return error.NoScreencopy;
-        const copy_mgr = client.copy_capture_mgr orelse return error.NoScreencopy;
+    pub fn start(self: *FrameCapture, client: *const native.Client, output: wl.wl_output, paint_cursors: bool) !void {
+        const source_mgr = client.output_capture orelse return error.NoScreencopy;
+        const copy_mgr = client.copy_capture orelse return error.NoScreencopy;
         const source = source_mgr.create_source(output);
         const options: u32 = if (paint_cursors) wl.ext_image_copy_capture_manager_v1.Options.paint_cursors else 0;
         const session = copy_mgr.create_session(source, options);
@@ -664,16 +525,17 @@ pub fn copyToClipboard(allocator: std.mem.Allocator, io: std.Io, environ: *Envir
 
 /// The clipboard server started by `copyToClipboard`: the PNG arrives on
 /// standard input, and `ready_fd` learns when the selection is set.
-fn serveClipboard(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, ready_fd: c_int) !void {
+fn serveClipboard(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, ready_fd: c_int) !void {
     var chunk: [64 * 1024]u8 = undefined;
     var stdin = std.Io.File.stdin().readerStreaming(io, &chunk);
     const png_data = try stdin.interface.allocRemaining(allocator, .unlimited);
     defer allocator.free(png_data);
-    var client: WaylandClient = undefined;
-    try client.init(allocator, io, environ);
-    defer client.deinit();
-    const mgr = client.data_control_mgr orelse return error.NoDataControl;
-    const seat = client.seat orelse return error.NoSeat;
+    // Interactive, for the seat and data-control manager.
+    const client = try native.Client.createInteractive(allocator, io, environ, loop, .{}, null);
+    defer client.destroy();
+    const mgr = client.clipboard_manager orelse return error.NoDataControl;
+    if (client.seats.items.len == 0) return error.NoSeat;
+    const seat = client.seats.items[0].proxy;
 
     const source = mgr.create_data_source();
     source.offer("image/png");
@@ -688,43 +550,40 @@ fn serveClipboard(allocator: std.mem.Allocator, io: std.Io, environ: *Environmen
     try writeAll(io, ready_fd, "1");
     _ = linux.close(ready_fd);
 
-    while (!offer.cancelled) client.dispatch() catch break;
+    while (!offer.cancelled) client.connection.dispatch() catch break;
     source.destroy();
     device.destroy();
-    client.connection.flush() catch {};
+    client.flush();
 }
 
-pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.Io, environ: *Environment, resources: *Resources) !void {
-    var client: WaylandClient = undefined;
-    try client.init(allocator, io, environ);
-    defer client.deinit();
+pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources) !void {
+    const client = try native.Client.create(allocator, io, environ, loop, .{}, null);
+    defer client.destroy();
 
     if (!client.hasCapture()) return error.NoScreencopy;
     if (client.outputs.items.len == 0) return error.NoOutputs;
 
-    var target_output: *Output = &client.outputs.items[0];
-    if (options.output_name) |name| {
-        for (client.outputs.items) |*out| {
-            if (std.mem.eql(u8, std.mem.sliceTo(&out.name, 0), name)) {
-                target_output = out;
-                break;
-            }
+    var target_output = client.outputs.items[0];
+    if (options.output_name) |name| for (client.outputs.items) |out| {
+        if (std.mem.eql(u8, std.mem.sliceTo(&out.label, 0), name)) {
+            target_output = out;
+            break;
         }
-    }
+    };
 
-    var capture = FrameCapture{ .shm = client.shm orelse return error.NoShm };
+    var capture = FrameCapture{ .shm = client.shm.? };
     defer capture.deinit();
-    try capture.start(&client, target_output.wl_out, true);
+    try capture.start(client, target_output.proxy, true);
 
-    while (!capture.done and !capture.failed) try client.dispatch();
+    while (!capture.done and !capture.failed) client.connection.dispatch() catch return error.DispatchFailed;
     if (capture.failed or capture.memory == null) return error.CaptureFailed;
 
     var pixels = capture.memory.?[0..capture.length];
     var width = capture.width;
     var height = capture.height;
     if (options.geometry) |geom| {
-        const logical_w: f64 = @floatFromInt(if (target_output.logical_width > 0) target_output.logical_width else @divTrunc(@max(target_output.width, 1), @max(target_output.scale, 1)));
-        const logical_h: f64 = @floatFromInt(if (target_output.logical_height > 0) target_output.logical_height else @divTrunc(@max(target_output.height, 1), @max(target_output.scale, 1)));
+        const logical_w: f64 = @floatFromInt(target_output.width());
+        const logical_h: f64 = @floatFromInt(target_output.height());
         const sx = @as(f64, @floatFromInt(capture.width)) / @max(logical_w, 1);
         const sy = @as(f64, @floatFromInt(capture.height)) / @max(logical_h, 1);
         const rx: i32 = @intFromFloat(@floor(@as(f64, @floatFromInt(geom.x)) * sx));
@@ -785,7 +644,7 @@ pub fn runArgs(init: std.process.Init, environ: *Environment, loop: *mainloop.Ma
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
     if (opt.serve_clipboard) |fd| {
-        serveClipboard(arena.allocator(), init.io, environ, fd) catch |err| {
+        serveClipboard(arena.allocator(), init.io, environ, loop, fd) catch |err| {
             std.debug.print("desktop-screenshot clipboard error: {s}\n", .{@errorName(err)});
             return 1;
         };
@@ -810,7 +669,7 @@ pub fn runArgs(init: std.process.Init, environ: *Environment, loop: *mainloop.Ma
         opt.output_name = try arena.allocator().dupe(u8, std.mem.sliceTo(&selection.output_name, 0));
     }
 
-    captureAndWrite(opt, arena.allocator(), init.io, environ, resources) catch |err| {
+    captureAndWrite(opt, arena.allocator(), init.io, environ, loop, resources) catch |err| {
         std.debug.print("desktop-screenshot error: {s}\n", .{@errorName(err)});
         return 1;
     };

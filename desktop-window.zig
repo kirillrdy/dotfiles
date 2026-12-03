@@ -19,7 +19,7 @@ const Display = struct {
     fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop) !*Display {
         const self = try a.create(Display);
         errdefer a.destroy(self);
-        const client = try wire.Client.createInteractive(a, io, environ, loop, .{ .added = &added, .removed = &removed }, self);
+        const client = try wire.Client.createInteractive(a, io, environ, loop, .{ .removed = &removed }, self);
         errdefer client.destroy();
         self.* = .{ .allocator = a, .loop = loop, .client = client };
         try loop.setShared(key, self);
@@ -33,7 +33,6 @@ const Display = struct {
         self.allocator.destroy(self);
     }
 
-    fn added(_: ?*anyopaque, _: *wire.Output) void {}
     fn removed(context: ?*anyopaque, output: *wire.Output) void {
         const self: *Display = @ptrCast(@alignCast(context));
         for (self.windows.items) |window| if (window.surface) |surface| if (surface.output == output) {

@@ -21,7 +21,7 @@ pub const Capture = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     loop: *mainloop.MainLoop,
-    client: sc.WaylandClient,
+    client: *native.Client,
     frame: ?sc.FrameCapture = null,
     source: u32 = 0,
     timeout: u32 = 0,
@@ -32,23 +32,19 @@ pub const Capture = struct {
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, name: []const u8, cursor: bool, callback: *const fn (?*anyopaque, ?Image) void, data: ?*anyopaque) !*Capture {
         const self = try allocator.create(Capture);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .io = io, .loop = loop, .client = undefined, .callback = callback, .data = data };
-        try self.client.init(allocator, io, environ);
-        errdefer self.client.deinit();
+        self.* = .{ .allocator = allocator, .io = io, .loop = loop, .client = try native.Client.create(allocator, io, environ, loop, .{}, null), .callback = callback, .data = data };
+        errdefer self.client.destroy();
         try self.next(name, cursor);
         return self;
     }
     pub fn next(self: *Capture, name: []const u8, cursor: bool) !void {
         self.clearFrame();
         if (!self.client.hasCapture()) return error.NoScreencopy;
-        var output: ?*sc.Output = null;
-        for (self.client.outputs.items) |*item| if (item.available and std.mem.eql(u8, std.mem.sliceTo(&item.name, 0), name)) {
-            output = item;
-            break;
-        };
-        const target = output orelse return error.OutputUnavailable;
-        self.frame = .{ .shm = self.client.shm orelse return error.NoShm };
-        try self.frame.?.start(&self.client, target.wl_out, cursor);
+        const target = for (self.client.outputs.items) |item| {
+            if (std.mem.eql(u8, std.mem.sliceTo(&item.label, 0), name)) break item;
+        } else return error.OutputUnavailable;
+        self.frame = .{ .shm = self.client.shm.? };
+        try self.frame.?.start(self.client, target.proxy, cursor);
         self.client.connection.flush() catch return error.CaptureFailed;
         self.source = self.loop.watch(self.client.connection.getFd(), self, dispatch);
         self.timeout = self.loop.timeoutSeconds(10, self, expired);
@@ -61,7 +57,7 @@ pub const Capture = struct {
         if (self.source != 0) _ = self.loop.remove(self.source);
         if (self.timeout != 0) _ = self.loop.remove(self.timeout);
         self.clearFrame();
-        self.client.deinit();
+        self.client.destroy();
         self.allocator.destroy(self);
     }
     fn expired(self: *Capture) bool {
@@ -113,12 +109,6 @@ pub const Picker = struct {
     data: ?*anyopaque,
 
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, app: [:0]const u8, parent: [:0]const u8, title: [:0]const u8, interactive: bool, callback: *const fn (?*anyopaque, ?Picked, bool) void, data: ?*anyopaque) !*Picker {
-        // Check capture support before displaying a consent window. This probe
-        // is synchronous; the form's native connection tracks live outputs.
-        var probe: sc.WaylandClient = undefined;
-        try probe.init(allocator, io, environ);
-        defer probe.deinit();
-        if (!probe.hasCapture()) return error.CaptureUnavailable;
         const self = try allocator.create(Picker);
         errdefer allocator.destroy(self);
         const owned_parent = try allocator.dupeSentinel(u8, parent, 0);
@@ -130,6 +120,8 @@ pub const Picker = struct {
         var choices: std.ArrayList(form.Option) = .empty;
         defer choices.deinit(allocator);
         const surface = ui.window.surface orelse return error.DisplayUnavailable;
+        // Checked before the consent window is shown.
+        if (!surface.client.hasCapture()) return error.CaptureUnavailable;
         for (surface.client.outputs.items) |item| {
             if (item.width() <= 0 or item.height() <= 0) continue;
             const name = std.mem.sliceTo(&item.label, 0);

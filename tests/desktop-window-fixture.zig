@@ -12,7 +12,6 @@ const State = struct {
     key_events: usize = 0,
     typed: [256]u8 = @splat(0),
     len: usize = 0,
-    fn output(_: ?*anyopaque, _: *wire.Output) void {}
     fn paint(ptr: ?*anyopaque, pixels: wire.Pixels) void {
         const self: *State = @ptrCast(@alignCast(ptr));
         @memset(pixels.pixels, 0xff245b98);
@@ -56,7 +55,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.len == 2 and std.mem.eql(u8, args[1], "frames")) return frames(init, environ, loop);
     if (args.len == 2 and std.mem.eql(u8, args[1], "idle")) return idle(init, environ, loop);
     var state: State = .{};
-    const client = try wire.Client.createInteractive(init.gpa, init.io, environ, loop, .{ .added = &State.output, .removed = &State.output }, &state);
+    const client = try wire.Client.createInteractive(init.gpa, init.io, environ, loop, .{}, &state);
     defer client.destroy();
     if (client.outputs.items.len == 0) return error.NoOutputs;
     const surface = try wire.Surface.createPixels(client.outputs.items[0], .{ .namespace = "desktop-native-fixture", .title = "Native Wayland fixture", .role = .toplevel, .width = 480, .height = 320, .interactive = true, .cursor = .arrow }, &State.paint, &state);
@@ -80,8 +79,7 @@ pub fn main(init: std.process.Init) !void {
 fn idle(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLoop) !void {
     const Probe = struct {
         paints: usize = 0,
-        fn output(_: ?*anyopaque, _: *wire.Output) void {}
-        fn paint(ptr: ?*anyopaque, pixels: wire.Pixels) void {
+            fn paint(ptr: ?*anyopaque, pixels: wire.Pixels) void {
             if (ptr) |value| @as(*@This(), @ptrCast(@alignCast(value))).paints += 1;
             @memset(pixels.pixels, 0xff245b98);
         }
@@ -94,7 +92,7 @@ fn idle(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLoop)
         }
     };
     var probe: Probe = .{};
-    const client = try wire.Client.create(init.gpa, init.io, environ, loop, .{ .added = &Probe.output, .removed = &Probe.output }, null);
+    const client = try wire.Client.create(init.gpa, init.io, environ, loop, .{}, null);
     defer client.destroy();
     try client.start();
     const output = client.outputs.items[0];
@@ -125,8 +123,7 @@ fn frames(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLoo
         frames: u32 = 0,
         first: u32 = 0,
         last: u32 = 0,
-        fn output(_: ?*anyopaque, _: *wire.Output) void {}
-        fn paint(_: ?*anyopaque, pixels: wire.Pixels) void {
+            fn paint(_: ?*anyopaque, pixels: wire.Pixels) void {
             @memset(pixels.pixels, 0xff245b98);
         }
         fn next(ptr: ?*anyopaque, _: *wire.Surface, time: u32) bool {
@@ -138,7 +135,7 @@ fn frames(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLoo
         }
     };
     var animation: Animation = .{};
-    const client = try wire.Client.create(init.gpa, init.io, environ, loop, .{ .added = &Animation.output, .removed = &Animation.output }, &animation);
+    const client = try wire.Client.create(init.gpa, init.io, environ, loop, .{}, &animation);
     defer client.destroy();
     const surface = try wire.Surface.createPixels(client.outputs.items[0], .{ .namespace = "desktop-frame-fixture", .layer = 3, .width = 32, .height = 32 }, &Animation.paint, &animation);
     surface.next_frame = &Animation.next;
@@ -204,7 +201,7 @@ fn forms(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLoop
     try form.setText(field, "");
     try std.testing.expect(form.handleKey('v', 4));
     try std.testing.expectEqualStrings("日本語 clipboard", form.get(field).value());
-    const external = try wire.Client.createInteractive(allocator, init.io, environ, loop, .{ .added = &State.output, .removed = &State.output }, null);
+    const external = try wire.Client.createInteractive(allocator, init.io, environ, loop, .{}, null);
     defer external.destroy();
     try external.start();
     const device = form.get(field).entry.?.clipboard().?;
