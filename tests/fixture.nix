@@ -217,12 +217,14 @@ let
     cat > "$out/network_server.py" <<'PY'
     from gi.repository import Gio, GLib
 
-    NAME = 'org.freedesktop.NetworkManager'
-    ROOT = '/org/freedesktop/NetworkManager'
-    DEVICE = ROOT + '/Devices/1'
-    AP = ROOT + '/AccessPoint/1'
-    PROFILE = ROOT + '/Settings/1'
-    ACTIVE = ROOT + '/ActiveConnection/1'
+    IWD = 'net.connman.iwd'
+    NETWORKD = 'org.freedesktop.network1'
+    ADAPTER = '/net/connman/iwd/0'
+    DEVICE = '/net/connman/iwd/0/4'
+    NETWORK = '/net/connman/iwd/0/4/43616665_psk'
+    KNOWN = '/net/connman/iwd/43616665_psk'
+    LINK_ETH = '/org/freedesktop/network1/link/_2'
+    LINK_WIFI = '/org/freedesktop/network1/link/_4'
     OM = 'org.freedesktop.DBus.ObjectManager'
     PROPS = 'org.freedesktop.DBus.Properties'
     V = GLib.Variant
@@ -235,31 +237,28 @@ let
             self.registrations = []
             self.calls = []
             self.deny = False
-            self.activation_fail = False
+            self.connect_fail = False
             self.delay = False
-            self.stale = False
-            self.secret_reads = []
-            self.secrets = {'802-11-wireless-security': {'psk': V('s', 'stored-wifi-secret')}, '802-1x': {'private-key-password': V('s', 'stored-key-secret')}}
-            self.settings = {
-                'connection': {'id': V('s', 'Saved'), 'uuid': V('s', 'test-uuid'), 'type': V('s', '802-11-wireless')},
-                '802-11-wireless': {'ssid': V('ay', b'Saved')},
-                '802-11-wireless-security': {'key-mgmt': V('s', 'wpa-psk')},
-                '802-1x': {'eap': V('as', ['tls'])},
-                'proxy': {'method': V('i', 0), 'pac-url': V('s', 'https://proxy.example/config')},
-                'ipv4': {'method': V('s', 'manual'), 'dns': V('au', [0x01010101])},
-            }
-            self.add('/org/freedesktop', OM, {}, {'GetManagedObjects': ("", 'a{oa{sa{sv}}}')})
-            self.add(ROOT, NAME, {'WirelessEnabled': V('b', True), 'WirelessHardwareEnabled': V('b', True), 'PrimaryConnection': V('o', '/')}, {
-                'ActivateConnection': ('ooo', 'o'), 'AddAndActivateConnection': ('a{sa{sv}}oo', 'oo'), 'DeactivateConnection': ('o', "")})
-            self.add(DEVICE, NAME+'.Device', {'DeviceType': V('u', 2), 'Interface': V('s', 'wlan0'), 'State': V('u', 30), 'Managed': V('b', True), 'ActiveConnection': V('o', '/')}, {'Disconnect': ("", "")})
-            self.add(DEVICE, NAME+'.Device.Wireless', {'AccessPoints': V('ao', [AP]), 'ActiveAccessPoint': V('o', '/')}, {'RequestScan': ('a{sv}', "")})
-            self.add(AP, NAME+'.AccessPoint', {'Ssid': V('ay', b'Cafe: Tokyo\\5G'), 'Strength': V('y', 83), 'Flags': V('u', 1), 'WpaFlags': V('u', 0), 'RsnFlags': V('u', 0x100)}, {})
-            self.add(ROOT+'/Settings', NAME+'.Settings', {}, {'AddConnection': ('a{sa{sv}}', 'o')})
-            self.add(PROFILE, NAME+'.Settings.Connection', {'VersionId': V('t', 1)}, {'GetSettings': ("", 'a{sa{sv}}'), 'GetSecrets': ('s', 'a{sa{sv}}'), 'Update2': ('a{sa{sv}}ua{sv}', 'a{sv}'), 'Update': ('a{sa{sv}}', ""), 'Delete': ("", "")}, '<signal name="Updated"/>')
+            self.rssi = -4000
+            self.agent = None
+            self.last_passphrase = None
+            self.last_hidden = None
+            self.add('/', OM, {}, {'GetManagedObjects': ("", 'a{oa{sa{sv}}}')})
+            self.add('/net/connman/iwd', IWD+'.AgentManager', {}, {'RegisterAgent': ('o', ""), 'UnregisterAgent': ('o', "")})
+            self.add(ADAPTER, IWD+'.Adapter', {'Powered': V('b', True), 'Name': V('s', 'phy0')}, {})
+            self.add(DEVICE, IWD+'.Device', {'Name': V('s', 'wlan0'), 'Powered': V('b', True), 'Mode': V('s', 'station'), 'Adapter': V('o', ADAPTER)}, {})
+            self.add(DEVICE, IWD+'.Station', {'State': V('s', 'disconnected'), 'Scanning': V('b', False)}, {
+                'Scan': ("", ""), 'Disconnect': ("", ""), 'GetOrderedNetworks': ("", 'a(on)'), 'ConnectHiddenNetwork': ('s', "")})
+            self.add(NETWORK, IWD+'.Network', {'Name': V('s', 'Cafe: Tokyo\\5G'), 'Connected': V('b', False), 'Device': V('o', DEVICE), 'Type': V('s', 'psk')}, {'Connect': ("", "")})
+            self.add(KNOWN, IWD+'.KnownNetwork', {'Name': V('s', 'Saved'), 'Type': V('s', 'psk'), 'AutoConnect': V('b', True)}, {'Forget': ("", "")})
+            self.add('/org/freedesktop/network1', NETWORKD+'.Manager', {'OperationalState': V('s', 'routable')}, {'ListLinks': ("", 'a(iso)')})
+            self.add(LINK_ETH, NETWORKD+'.Link', {'OperationalState': V('s', 'routable'), 'AdministrativeState': V('s', 'configured')}, {})
+            self.add(LINK_WIFI, NETWORKD+'.Link', {'OperationalState': V('s', 'no-carrier'), 'AdministrativeState': V('s', 'configured')}, {})
             self.own()
 
         def own(self):
-            self.bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'RequestName', V('(su)', (NAME, 0)), None, 0, -1, None)
+            self.bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'RequestName', V('(su)', (IWD, 0)), None, 0, -1, None)
+            self.bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'RequestName', V('(su)', (NETWORKD, 0)), None, 0, -1, None)
 
         def add(self, path, iface, properties, methods, signals=""):
             def args(signature, direction):
@@ -286,8 +285,8 @@ let
             reg = self.bus.register_object(path, info, self.method, self.get, self.set)
             self.registrations.append(reg)
             self.objects.setdefault(path, {})[iface] = properties
-            if path != '/org/freedesktop':
-                self.bus.emit_signal(None, '/org/freedesktop', OM, 'InterfacesAdded', V('(oa{sa{sv}})', (path, {iface: properties})))
+            if path.startswith('/net/connman/iwd') and path != '/net/connman/iwd':
+                self.bus.emit_signal(None, '/', OM, 'InterfacesAdded', V('(oa{sa{sv}})', (path, {iface: properties})))
 
         def get(self, bus, sender, path, iface, key): return self.objects[path][iface][key]
 
@@ -295,6 +294,8 @@ let
             self.calls.append(('Set', key, value.unpack()))
             if self.deny: return False
             self.change(path, iface, {key: value})
+            if path == ADAPTER and key == 'Powered':
+                self.change(DEVICE, IWD+'.Device', {'Powered': value})
             return True
 
         def change(self, path, iface, values):
@@ -303,48 +304,59 @@ let
 
         def method(self, bus, sender, path, iface, method, params, invocation):
             self.calls.append((method, params.unpack()))
-            if self.deny and method not in ('GetManagedObjects', 'GetSettings'):
-                invocation.return_dbus_error(NAME+'.PermissionDenied', 'fixture permission denied')
+            if self.deny and method not in ('GetManagedObjects', 'GetOrderedNetworks', 'ListLinks'):
+                invocation.return_dbus_error(IWD+'.PermissionDenied', 'fixture permission denied')
                 return
-            if self.delay and method in ('RequestScan', 'GetSecrets', 'Update2'):
-                reply = V('(a{sa{sv}})', ({},)) if method == 'GetSecrets' else V('(a{sv})', ({},)) if method == 'Update2' else V('()', ())
-                GLib.timeout_add(500, lambda: (invocation.return_value(reply), False)[1])
+            if self.delay and method in ('Scan', 'Connect'):
+                GLib.timeout_add(500, lambda: (invocation.return_value(V('()', ())), False)[1])
                 return
             if method == 'GetManagedObjects':
-                invocation.return_value(V('(a{oa{sa{sv}}})', ({p:i for p,i in self.objects.items() if p != '/org/freedesktop'},)))
-            elif method == 'GetSettings': invocation.return_value(V('(a{sa{sv}})', (self.settings,)))
-            elif method == 'GetSecrets':
-                group = params.unpack()[0]
-                self.secret_reads.append(group)
-                invocation.return_value(V('(a{sa{sv}})', ({group: self.secrets.get(group, {})},)))
-            elif method == 'AddConnection':
-                self.last_added = params.unpack()[0]
-                invocation.return_value(V('(o)', (ROOT+'/Settings/2',)))
-            elif method == 'Update2' and (self.stale or params.unpack()[2].get('version-id') != self.objects[PROFILE][NAME+'.Settings.Connection']['VersionId'].unpack()):
-                invocation.return_dbus_error(NAME+'.Settings.VersionIdMismatch', 'Profile changed since the editor opened')
-            elif method in ('Update', 'Update2'):
-                self.settings = {group: {key: params.get_child_value(0).lookup_value(group, None).lookup_value(key, None) for key in values} for group, values in params.unpack()[0].items()}
-                self.change(PROFILE, NAME+'.Settings.Connection', {'VersionId': V('t', self.objects[PROFILE][NAME+'.Settings.Connection']['VersionId'].unpack()+1)})
-                self.bus.emit_signal(None, path, iface, 'Updated', None)
-                invocation.return_value(V('(a{sv})', ({},)) if method == 'Update2' else V('()', ()))
-            elif method in ('ActivateConnection', 'AddAndActivateConnection'):
-                if method == 'AddAndActivateConnection':
-                    self.last_added = params.unpack()[0]
-                    profile = PROFILE
-                else: profile = params.unpack()[0]
-                if ACTIVE not in self.objects:
-                    self.add(ACTIVE, NAME+'.Connection.Active', {'Connection': V('o', profile), 'Id': V('s', 'Connected'), 'Type': V('s', '802-11-wireless'), 'State': V('u', 1)}, {})
-                else: self.change(ACTIVE, NAME+'.Connection.Active', {'State': V('u', 1)})
-                invocation.return_value(V('(o)', (ACTIVE,)) if method == 'ActivateConnection' else V('(oo)', (profile, ACTIVE)))
-                def activated():
-                    self.change(ACTIVE, NAME+'.Connection.Active', {'State': V('u', 4 if self.activation_fail else 2)})
-                    return False
-                GLib.timeout_add(50, activated)
-            elif method == 'Delete':
-                interfaces = self.objects.pop(path)
-                self.bus.emit_signal(None, '/org/freedesktop', OM, 'InterfacesRemoved', V('(oas)', (path, list(interfaces))))
+                iwd_objs = {p: i for p, i in self.objects.items() if p.startswith('/net/connman/iwd')}
+                invocation.return_value(V('(a{oa{sa{sv}}})', (iwd_objs,)))
+            elif method == 'ListLinks':
+                invocation.return_value(V('(a(iso))', ([(2, 'eth0', LINK_ETH), (4, 'wlan0', LINK_WIFI)],)))
+            elif method == 'GetOrderedNetworks':
+                invocation.return_value(V('(a(on))', ([(NETWORK, self.rssi)],)))
+            elif method == 'RegisterAgent':
+                self.agent = (sender, params.unpack()[0])
                 invocation.return_value(V('()', ()))
-            else: invocation.return_value(V('()', ()))
+            elif method == 'UnregisterAgent':
+                if self.agent and self.agent[0] == sender:
+                    self.agent = None
+                invocation.return_value(V('()', ()))
+            elif method in ('Connect', 'ConnectHiddenNetwork'):
+                if method == 'ConnectHiddenNetwork':
+                    self.last_hidden = params.unpack()[0]
+                if self.connect_fail:
+                    invocation.return_dbus_error(IWD+'.Failed', 'connection failed')
+                    return
+                if self.agent:
+                    agent_sender, agent_path = self.agent
+                    def got_passphrase(conn, res):
+                        try:
+                            pw = conn.call_finish(res).unpack()[0]
+                            self.last_passphrase = pw
+                            self.change(NETWORK, IWD+'.Network', {'Connected': V('b', True)})
+                            self.change(DEVICE, IWD+'.Station', {'State': V('s', 'connected')})
+                            invocation.return_value(V('()', ()))
+                        except Exception as e:
+                            invocation.return_dbus_error(IWD+'.Aborted', str(e))
+                    self.bus.call(agent_sender, agent_path, IWD+'.Agent', 'RequestPassphrase',
+                        V('(o)', (NETWORK,)), GLib.VariantType('(s)'), 0, 5000, None, got_passphrase)
+                else:
+                    self.change(NETWORK, IWD+'.Network', {'Connected': V('b', True)})
+                    self.change(DEVICE, IWD+'.Station', {'State': V('s', 'connected')})
+                    invocation.return_value(V('()', ()))
+            elif method == 'Disconnect':
+                self.change(NETWORK, IWD+'.Network', {'Connected': V('b', False)})
+                self.change(DEVICE, IWD+'.Station', {'State': V('s', 'disconnected')})
+                invocation.return_value(V('()', ()))
+            elif method == 'Forget':
+                interfaces = self.objects.pop(path)
+                self.bus.emit_signal(None, '/', OM, 'InterfacesRemoved', V('(oas)', (path, list(interfaces))))
+                invocation.return_value(V('()', ()))
+            else:
+                invocation.return_value(V('()', ()))
     PY
     cat > "$out/session_fixture.py" <<'PY'
     import json
@@ -551,7 +563,6 @@ let
     class NotificationsClient:
         name = "org.freedesktop.Notifications"
         path = "/org/freedesktop/Notifications"
-        control = "org.dotfiles.Notifications"
 
         def __init__(self):
             from gi.repository import Gio, GLib
@@ -571,16 +582,16 @@ let
 
         def call(self, member, parameters=None, iface=None):
             return self.bus.call_sync(
-                self.name, self.path, iface or self.control, member, parameters,
+                self.name, self.path, iface or self.name, member, parameters,
                 None, self.Gio.DBusCallFlags.NONE, 5000, None,
             ).unpack()
 
-        def history(self):
-            return json.loads(self.call("List")[0])
+        def closed_ids(self):
+            self.pump()
+            return {args[0] for member, args in self.signals if member == "NotificationClosed"}
 
-        def clear(self):
-            self.call("Clear")
-            time.sleep(0.1)
+        def close_notification(self, identifier):
+            self.call("CloseNotification", self.GLib.Variant("(u)", (identifier,)))
 
         def owned(self):
             return self.bus.call_sync(

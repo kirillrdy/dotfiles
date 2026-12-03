@@ -8,7 +8,6 @@ pub const Sound = @import("desktop-sound-settings.zig").Sound;
 const network = @import("desktop-network.zig");
 const devices = @import("desktop-devices.zig");
 const battery = @import("desktop-battery.zig");
-const editor = @import("desktop-network-editor.zig");
 const native = @import("desktop-form.zig");
 const auth = @import("desktop-auth-dialog.zig");
 const network_view = @import("desktop-network-view.zig");
@@ -68,12 +67,10 @@ pub const Settings = struct {
             .wifi = ui.add(.toggle, "Wi-Fi", "", false) catch @panic("out of memory"),
             .saved = ui.add(.button, "Saved Networks", "", false) catch @panic("out of memory"),
             .hidden = ui.add(.button, "Connect to Hidden Network…", "", false) catch @panic("out of memory"),
-            .hotspot = ui.add(.label, "Turn On Wi-Fi Hotspot…", "", false) catch @panic("out of memory"),
             .back = ui.add(.button, "Back", "", false) catch @panic("out of memory"),
             .close = ui.add(.button, "Close", "", false) catch @panic("out of memory"),
             .search = ui.add(.button, "Search Networks", "", false) catch @panic("out of memory"),
             .query = ui.add(.entry, "Search Networks", "", false) catch @panic("out of memory"),
-            .new_connection = ui.add(.button, "New connection…", "", false) catch @panic("out of memory"),
             .manual = self.manual.id,
             .password = self.password.id,
             .connect = ui.add(.button, "Connect", "", false) catch @panic("out of memory"),
@@ -309,9 +306,9 @@ pub const Settings = struct {
         if (self.view.page == .power) self.updateBattery();
         if (self.network_client) |client| {
             client.refresh();
-            if (client.state().available) self.networkAction(.scan) else self.renderNetwork(client.state());
+            if (client.state().iwd_available and client.state().has_wifi) self.networkAction(.scan) else self.renderNetwork(client.state());
         } else {
-            self.setMessage("NetworkManager unavailable");
+            self.setMessage("Network unavailable");
             self.sensitivity();
         }
     }
@@ -322,7 +319,7 @@ pub const Settings = struct {
     fn networkAction(self: *Settings, command: network.Action) void {
         if (self.closed or self.network_operations != 0) return;
         const client = self.network_client orelse {
-            self.setMessage("NetworkManager unavailable");
+            self.setMessage("Network unavailable");
             return;
         };
         self.network_operations += 1;
@@ -340,11 +337,11 @@ pub const Settings = struct {
     }
     pub fn renderNetwork(self: *Settings, state: *const network.State) void {
         var focused_path: ?[:0]u8 = null;
-        var focused_part: enum { row, details, remove } = .row;
+        var focused_part: enum { row, remove } = .row;
         if (self.ui.focus) |id| for (self.rows.items) |row| {
-            if (id != row.item and id != row.details and row.remove != id) continue;
+            if (id != row.item and row.remove != id) continue;
             focused_path = z(self.allocator, row.key);
-            focused_part = if (id == row.details) .details else if (row.remove == id) .remove else .row;
+            focused_part = if (row.remove == id) .remove else .row;
             break;
         };
         defer if (focused_path) |path| self.allocator.free(path);
@@ -359,7 +356,6 @@ pub const Settings = struct {
             if (focused_path) |path| for (self.rows.items) |row| if (std.mem.eql(u8, row.key, path)) {
                 self.ui.focusItem(switch (focused_part) {
                     .row => row.item,
-                    .details => row.details,
                     .remove => row.remove orelse row.item,
                 });
                 break;
@@ -369,16 +365,13 @@ pub const Settings = struct {
         self.view.available = state.available;
         self.view.radio = state.wifi_enabled;
         self.view.hardware = state.hardware_enabled;
-        self.view.has_wifi = false;
-        for (state.devices.items) |device| if (device.kind == 2) {
-            self.view.has_wifi = true;
-        };
-        if (self.initial_page and state.available and state.devices.items.len > 0) {
+        self.view.has_wifi = state.has_wifi;
+        if (self.initial_page and state.available and (state.has_wifi or state.devices.items.len > 0)) {
             self.view.page = if (self.view.has_wifi) .wifi else .network;
             self.initial_page = false;
         }
         self.ui.get(self.view.wifi).checked = state.wifi_enabled;
-        self.ui.get(self.view.wifi).enabled = state.hardware_enabled;
+        self.ui.get(self.view.wifi).enabled = state.has_wifi and state.hardware_enabled;
         self.rebuildRows(state);
         self.sensitivity();
     }
@@ -387,46 +380,29 @@ pub const Settings = struct {
         // Rows outlive the backend snapshot, including while a dialog runs.
         const allocator = self.row_arena.allocator();
         next.key = allocator.dupeSentinel(u8, row.key, 0) catch @panic("out of memory");
-        if (row.profile) |path| next.profile = allocator.dupeSentinel(u8, path, 0) catch @panic("out of memory");
         next.item = self.ui.add(.button, title, "", false) catch @panic("out of memory");
-        next.details = self.ui.add(.button, "Network Options", "", false) catch @panic("out of memory");
         if (self.view.page == .saved) next.remove = self.ui.add(.button, "Forget", "", false) catch @panic("out of memory");
         self.rows.append(self.allocator, next) catch @panic("out of memory");
     }
     fn rebuildRows(self: *Settings, state: *const network.State) void {
         const query = self.ui.get(self.view.query).value();
-        if (self.view.page == .wifi and state.available and state.wifi_enabled and state.hardware_enabled) {
+        if (self.view.page == .wifi and state.iwd_available and state.wifi_enabled and state.hardware_enabled) {
             var seen: std.StringHashMap(void) = .init(self.row_arena.allocator());
             for (state.access_points.items) |ap| {
                 if (ap.ssid.len == 0 or seen.contains(ap.ssid)) continue;
                 seen.put(ap.ssid, {}) catch @panic("out of memory");
                 if (!matches(self.allocator, ap.title, query)) continue;
-                var profile: ?[:0]const u8 = null;
-                for (state.profiles.items) |saved| if (std.mem.eql(u8, saved.ssid, ap.ssid) and std.mem.eql(u8, saved.kind, "802-11-wireless")) {
-                    profile = saved.path;
-                    break;
-                };
-                self.addNetworkRow(ap.title, .{ .item = 0, .details = 0, .key = ap.path, .profile = profile, .kind = .access_point, .icon = network.wifiIcon(ap.strength), .subtitle = if (ap.connected) "Connected" else "", .connected = ap.connected, .secure = ap.passwordRequired(), .strength = ap.strength });
+                self.addNetworkRow(ap.title, .{ .item = 0, .key = ap.path, .kind = .access_point, .icon = network.wifiIcon(ap.strength), .subtitle = if (ap.connected) "Connected" else "", .connected = ap.connected, .secure = ap.passwordRequired(), .strength = ap.strength });
             }
         } else if (self.view.page == .saved) {
             for (state.profiles.items) |profile| {
-                if (!std.mem.eql(u8, profile.kind, "802-11-wireless")) continue;
                 if (!matches(self.allocator, profile.title, query)) continue;
-                self.addNetworkRow(profile.title, .{ .item = 0, .details = 0, .key = profile.path, .profile = profile.path, .kind = .profile, .icon = "network-wireless-symbolic", .subtitle = if (profile.active) "Connected" else "", .connected = profile.active });
+                self.addNetworkRow(profile.title, .{ .item = 0, .key = profile.path, .kind = .profile, .icon = "network-wireless-symbolic", .subtitle = if (profile.active) "Connected" else "", .connected = profile.active });
             }
         } else if (self.view.page == .network) {
             for (state.devices.items) |device| {
-                if (device.kind == 2 or device.kind == 32 or std.mem.eql(u8, device.interface, "lo")) continue;
-                var profile: ?[:0]const u8 = null;
-                for (state.profiles.items) |saved| if (std.mem.eql(u8, saved.kind, "802-3-ethernet")) {
-                    profile = saved.path;
-                    break;
-                };
-                self.addNetworkRow(if (device.kind == 1) "Wired" else device.interface, .{ .item = 0, .details = 0, .key = device.path, .profile = profile, .kind = .device, .icon = "network-wired-symbolic", .subtitle = network.deviceState(device.state), .connected = device.state == 100 });
-            }
-            for (state.profiles.items) |profile| {
-                if (std.mem.eql(u8, profile.kind, "802-11-wireless") or std.mem.eql(u8, profile.kind, "802-3-ethernet")) continue;
-                self.addNetworkRow(profile.title, .{ .item = 0, .details = 0, .key = profile.path, .profile = profile.path, .kind = .profile, .icon = "network-vpn-symbolic", .subtitle = if (profile.active) "Connected" else "Not connected", .connected = profile.active });
+                if (device.is_wifi or std.mem.eql(u8, device.interface, "lo")) continue;
+                self.addNetworkRow(device.interface, .{ .item = 0, .key = device.path, .kind = .device, .icon = "network-wired-symbolic", .subtitle = device.operational_state, .connected = device.connected });
             }
         }
         if (self.view.page == .wifi or self.view.page == .saved) std.mem.sort(network_view.Row, self.rows.items, self, lessRow);
@@ -511,55 +487,25 @@ pub const Settings = struct {
             return;
         }
         for (self.rows.items) |row| {
-            if (id == row.details) {
-                const client = self.network_client orelse return;
-                if (row.profile) |path| {
-                    _ = editor.Editor.create(self.window, self.io, self.environ, self.loop, client.state().profile(path) orelse return);
-                } else if (row.kind == .access_point) {
-                    self.editAccessPoint(row.key);
-                } else {
-                    _ = editor.Editor.create(self.window, self.io, self.environ, self.loop, null);
-                }
-                return;
-            }
             if (row.remove == id) {
                 self.forget(row.key);
                 return;
             }
             if (id != row.item) continue;
             switch (row.kind) {
-                .access_point => if (!row.connected) self.connectAccessPoint(row.key),
-                .profile => self.networkAction(if (row.connected) .{ .deactivate = row.key } else .{ .activate = row.key }),
-                .device => {
-                    if (row.connected) self.networkAction(.{ .disconnect = row.key }) else if (row.profile) |path| self.networkAction(.{ .activate = path }) else {
-                        _ = editor.Editor.create(self.window, self.io, self.environ, self.loop, null);
-                    }
-                },
+                .access_point => if (row.connected) self.networkAction(.disconnect) else self.connectAccessPoint(row.key),
+                .profile => if (row.connected) self.networkAction(.disconnect),
+                .device => {},
             }
             return;
         }
-        if (id == self.view.refresh) self.refresh() else if (id == self.view.new_connection) {
-            _ = editor.Editor.create(self.window, self.io, self.environ, self.loop, null);
-        }
-    }
-    fn editAccessPoint(self: *Settings, path: [:0]const u8) void {
-        const client = self.network_client orelse return;
-        const ap = client.state().ap(path) orelse return;
-        _ = editor.Editor.createWireless(self.window, self.io, self.environ, self.loop, ap);
+        if (id == self.view.refresh) self.refresh();
     }
     fn connectAccessPoint(self: *Settings, path: [:0]const u8) void {
         const client = self.network_client orelse return;
         const ap = client.state().ap(path) orelse return;
-        for (client.state().profiles.items) |profile| if (std.mem.eql(u8, profile.kind, "802-11-wireless") and std.mem.eql(u8, profile.ssid, ap.ssid)) {
-            self.networkAction(.{ .connect = .{ .ssid = ap.ssid, .access_point = ap.path } });
-            return;
-        };
-        if (ap.security == .enterprise) {
-            self.editAccessPoint(path);
-            return;
-        }
         if (!ap.passwordRequired()) {
-            self.networkAction(.{ .connect = .{ .ssid = ap.ssid, .access_point = ap.path } });
+            self.networkAction(.{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid } });
             return;
         }
         const owned_path = z(self.allocator, path);
@@ -577,7 +523,7 @@ pub const Settings = struct {
         if (self.closed) return;
         self.sensitivity();
         if (dialog.accepted) if (self.network_client) |current| if (current.state().ap(owned_path)) |point| {
-            self.networkAction(.{ .connect = .{ .ssid = point.ssid, .access_point = point.path, .password = dialog.entry.?.buffer.value() } });
+            self.networkAction(.{ .connect = .{ .network_path = point.path, .ssid = point.ssid, .password = dialog.entry.?.buffer.value() } });
         };
     }
 };

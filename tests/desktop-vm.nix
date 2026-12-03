@@ -27,7 +27,6 @@ pkgs.testers.runNixOSTest {
         password = "vm-password";
         extraGroups = [
           "wheel"
-          "networkmanager"
           "video"
         ];
       };

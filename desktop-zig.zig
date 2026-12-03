@@ -217,9 +217,11 @@ pub fn main(init: std.process.Init) !void {
         args = forwarded;
     }
     const name = std.fs.path.basename(args[0]);
-    // Executable aliases implement the SSH askpass, xdg-open and screenshot tool interfaces.
+    // Executable aliases implement the SSH askpass, xdg-open, clipboard and screenshot tool interfaces.
     if (std.mem.eql(u8, name, "desktop-askpass")) return helperStatus(try @import("desktop-askpass.zig").runArgs(init, environ, loop, &resources, args));
     if (std.mem.eql(u8, name, "xdg-open")) return helperStatus(try runOpen(a, io, environ, loop, &resources, args[1..]));
+    if (std.mem.eql(u8, name, "wl-copy")) return helperStatus(try @import("desktop-clipboard.zig").runCopy(a, io, environ, loop, args[1..]));
+    if (std.mem.eql(u8, name, "wl-paste")) return helperStatus(try @import("desktop-clipboard.zig").runPaste(a, io, environ, loop, args[1..]));
     if (std.mem.eql(u8, name, "grim") or std.mem.eql(u8, name, "slurp")) {
         const forwarded = try arguments.dupe([]const u8, args);
         forwarded[0] = name;
@@ -267,6 +269,8 @@ pub fn main(init: std.process.Init) !void {
     }
     if (std.mem.eql(u8, args[1], "power")) return @import("desktop-power.zig").runArgs(init, args[1..]);
     if (std.mem.eql(u8, args[1], "open")) return helperStatus(try runOpen(a, io, environ, loop, &resources, args[2..]));
+    if (std.mem.eql(u8, args[1], "wl-copy")) return helperStatus(try @import("desktop-clipboard.zig").runCopy(a, io, environ, loop, args[2..]));
+    if (std.mem.eql(u8, args[1], "wl-paste")) return helperStatus(try @import("desktop-clipboard.zig").runPaste(a, io, environ, loop, args[2..]));
     if (std.mem.eql(u8, args[1], "askpass")) return helperStatus(try @import("desktop-askpass.zig").runArgs(init, environ, loop, &resources, args[1..]));
     if (std.mem.eql(u8, args[1], "screenshot")) return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, environ, loop, &resources, args[1..]));
     if (std.mem.eql(u8, args[1], "lock")) return @import("desktop-lock.zig").run(a, io, environ, loop, &resources, args[0], args[2..]);
@@ -400,7 +404,6 @@ pub const icons = @import("desktop-icons.zig");
 pub const Resources = @import("desktop-resources.zig").Resources;
 pub const form = @import("desktop-form.zig");
 pub const auth_dialog = @import("desktop-auth-dialog.zig");
-pub const network_editor = @import("desktop-network-editor.zig");
 pub const session_actions = @import("desktop-session.zig");
 pub const commands = @import("desktop-command.zig");
 pub const dbus_loop = @import("desktop-dbus-loop.zig");

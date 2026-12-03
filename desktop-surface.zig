@@ -185,7 +185,7 @@ pub const Client = struct {
             self.wm_base = base;
             base.listen(Client, self, ping);
         } else if (self.input_enabled and std.mem.eql(u8, kind, "zwlr_data_control_manager_v1")) {
-            self.clipboard_manager = registry.bind(name, wl.zwlr_data_control_manager_v1, 1);
+            self.clipboard_manager = registry.bind(name, wl.zwlr_data_control_manager_v1, @min(version, 2));
             for (self.seats.items) |seat| seat.bindClipboard();
         } else if (self.input_enabled and std.mem.eql(u8, kind, "xdg_activation_v1")) {
             self.activation = registry.bind(name, wl.xdg_activation_v1, 1);

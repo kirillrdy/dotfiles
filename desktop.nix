@@ -64,7 +64,35 @@ in
   # stop the display manager. NixOS' display-manager module disables it the same way.
   systemd.services."autovt@tty1".enable = false;
   systemd.services."getty@tty1".enable = false;
-  networking.networkmanager.enable = true;
+  # systemd-logind checks polkit for active-session VT switching, sleep inhibition, and power actions.
+  security.polkit.enable = true;
+  networking.useDHCP = false;
+  systemd.network = {
+    enable = true;
+    wait-online.enable = false;
+    networks = {
+      "10-wired" = {
+        matchConfig.Type = "ether";
+        networkConfig = {
+          DHCP = "yes";
+          MulticastDNS = true;
+        };
+        dhcpV4Config.RouteMetric = 100;
+      };
+      "20-wireless" = {
+        matchConfig.Type = "wlan";
+        networkConfig = {
+          DHCP = "yes";
+          MulticastDNS = true;
+        };
+        dhcpV4Config.RouteMetric = 600;
+      };
+    };
+  };
+  networking.wireless.iwd = {
+    enable = true;
+    settings.General.EnableNetworkConfiguration = false;
+  };
   services.power-profiles-daemon.enable = false;
   systemd.tmpfiles.rules = [
     "d /var/lib/desktop-power 0775 root wheel -"

@@ -497,8 +497,8 @@ import ./fixture.nix { inherit pkgs; } {
       root = Path(tempfile.mkdtemp(prefix="desktop-notifications-check-", dir="/tmp"))
       print(f"Notification artifacts: {root}", flush=True)
       client = NotificationsClient()
-      name, control, signals = client.name, client.control, client.signals
-      history, clear = client.history, client.clear
+      name, signals = client.name, client.signals
+      closed_ids = client.closed_ids
 
 
       def call(member, parameters=None, iface=name):
@@ -571,52 +571,47 @@ import ./fixture.nix { inherit pkgs; } {
           click(left + 70, expanded_bottom - 27)
           wait_for(lambda: ("ActionInvoked", (identifier, "reply")) in signals, "Action button signal")
           wait_for(lambda: ("NotificationClosed", (identifier, 2)) in signals, "Action closes notification")
-          assert not history()
 
           identifier = notify(actions=("default", "Open"), resident=True)
           time.sleep(0.15)
           click(left + 180, 65)
           wait_for(lambda: ("ActionInvoked", (identifier, "default")) in signals, "Default action")
-          assert history()[0]["id"] == identifier
+          assert identifier not in closed_ids()
           move(left + 490, 28)
           pointer_command("button 1")
           move(left + 180, 65)
           pointer_command("button 0")
-          assert history()[0]["id"] == identifier, "Drag out must cancel dismissal"
+          assert identifier not in closed_ids(), "Drag out must cancel dismissal"
           assert notify("Replacement <invalid markup", replace=identifier, resident=True) == identifier
-          assert history()[0]["body"] == "Replacement <invalid markup"
           time.sleep(0.15)
           capture("replacement-invalid-markup")
           click(left + 490, 28)
-          wait_for(lambda: not history(), "Close button")
+          wait_for(lambda: ("NotificationClosed", (identifier, 2)) in signals, "Close button")
 
           identifier = notify(critical=False, transient=True)
           time.sleep(0.15)
           move(left + 180, 65)
           time.sleep(4.2)
-          assert history()[0]["id"] == identifier
+          assert identifier not in closed_ids()
           assert card_bottom(capture("hovered")[2]) > 90
           move(0, height - 1)
           wait_for(lambda: ("NotificationClosed", (identifier, 1)) in signals, "Transient expiry after pointer leave")
-          assert not history()
           identifier = notify(critical=False)
           time.sleep(4.3)
-          assert history()[0]["id"] == identifier, "Non-transient expiry retains history"
+          assert identifier not in closed_ids(), "Non-transient expiry retains history"
           assert card_bottom(capture("expired-history")[2]) == -1
-          clear()
+          client.close_notification(identifier)
+          wait_for(lambda: ("NotificationClosed", (identifier, 3)) in signals, "CloseNotification")
 
-          notify("Ordinary queued message", critical=False)
+          queued = notify("Ordinary queued message", critical=False)
           identifier = notify("Critical message", resident=True, actions=("default", "Open"))
           time.sleep(4.2)
           assert card_bottom(capture("critical")[2]) > 90
           click(left + 180, 65)
           wait_for(lambda: ("ActionInvoked", (identifier, "default")) in signals, "Critical preemption")
-          call("CalendarOpen", GLib.Variant("(b)", (True,)), iface=control)
-          time.sleep(0.1)
-          assert card_bottom(capture("calendar-open")[2]) == -1
-          assert len(history()) == 2
-          clear()
-          call("CalendarOpen", GLib.Variant("(b)", (False,)), iface=control)
+          client.close_notification(identifier)
+          client.close_notification(queued)
+          wait_for(lambda: identifier in closed_ids() and queued in closed_ids(), "Clear queued notifications")
 
           identifier = notify(actions=("default", "Open"), resident=True)
           time.sleep(0.15)
@@ -627,7 +622,7 @@ import ./fixture.nix { inherit pkgs; } {
           assert card_bottom(scaled_rows) > 180
           pointer_command(f"size {width // 2} {height // 2}")
           click((width // 2 - 529) // 2 + 490, 28)
-          wait_for(lambda: not history(), "Scaled close button")
+          wait_for(lambda: ("NotificationClosed", (identifier, 2)) in signals, "Scaled close button")
           sp.run(["wlr-randr", "--output", "HEADLESS-1", "--scale", "1"], check=True, timeout=10)
           scaled = False
           service.terminate()
@@ -656,8 +651,8 @@ import ./fixture.nix { inherit pkgs; } {
       root = Path(tempfile.mkdtemp(prefix="desktop-date-menu-check-", dir="/tmp"))
       print(f"Date menu artifacts: {root}", flush=True)
       client = NotificationsClient()
-      bus, name, control, signals = client.bus, client.name, client.control, client.signals
-      call, history = client.call, client.history
+      bus, name, signals = client.bus, client.name, client.signals
+      call, closed_ids = client.call, client.closed_ids
 
 
       def wait_for(predicate, description):
@@ -775,7 +770,7 @@ import ./fixture.nix { inherit pkgs; } {
           bottom = card_bottom()
           click(60, bottom - 26)
           wait_for(lambda: ("ActionInvoked", (identifier, "reply")) in signals, "Named history action")
-          assert len(history()) == 1, "Resident action must retain the notification"
+          assert identifier not in closed_ids(), "Resident action must retain the notification"
           notify("Replacement <invalid markup", ("default", "Open", "reply", "Reply"), resident=True, replace=identifier)
           time.sleep(.2)
           replaced = capture("replacement")[2]
@@ -787,16 +782,15 @@ import ./fixture.nix { inherit pkgs; } {
           pointer_command("button 1")
           move(left + 440, top + 40)
           pointer_command("button 0")
-          assert len(history()) == 1, "Dragging away from Close must cancel dismissal"
+          assert identifier not in closed_ids(), "Dragging away from Close must cancel dismissal"
           click(400, 40)
-          wait_for(lambda: not history(), "History dismissal")
+          wait_for(lambda: ("NotificationClosed", (identifier, 2)) in signals, "History dismissal")
 
-          for i in range(8):
-              notify(f"History item {i}")
+          burst = [notify(f"History item {i}") for i in range(8)]
           wait_for(card_ready, "History burst rendering")
           time.sleep(.2)
           click(160, 90)
-          wait_for(lambda: len(history()) == 7, "Non-resident history activation")
+          wait_for(lambda: len(set(burst) & closed_ids()) == 1, "Non-resident history activation")
           time.sleep(.2)
           move(0, height - 1)
           unscrolled = capture("history-top")[2]
@@ -811,7 +805,7 @@ import ./fixture.nix { inherit pkgs; } {
           scrolled = wait_for_scroll(unscrolled, "history-scrolled", "History did not scroll")
           assert pane(unscrolled, 460, 280) == pane(scrolled, 460, 280), "History scrolling changed calendar pixels"
           click(55, 390)
-          wait_for(lambda: not history(), "Clear notification history")
+          wait_for(lambda: set(burst) <= closed_ids(), "Clear notification history")
           time.sleep(.15)
           capture("cleared")
           sp.run(["wtype", "-k", "Escape"], check=True, timeout=5)

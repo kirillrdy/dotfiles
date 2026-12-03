@@ -231,3 +231,323 @@ const Request = struct {
         a.destroy(self);
     }
 };
+
+const Environment = @import("desktop-env").Environment;
+const native = @import("desktop-surface.zig");
+const process = @import("desktop-process.zig");
+
+/// Hands `data` to a background `desktop-zig wl-copy` process that owns the
+/// selection until another client replaces it. Returns once the selection is set.
+pub fn copyBytes(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, data: []const u8, mime: ?[]const u8, primary: bool, paste_once: bool) !void {
+    const created = linux.memfd_create("desktop-clipboard", linux.MFD.CLOEXEC);
+    if (linux.errno(created) != .SUCCESS) return error.ClipboardFailed;
+    const mem = fdio.blockingFile(@intCast(created));
+    defer mem.close(io);
+    mem.writeStreamingAll(io, data) catch return error.ClipboardFailed;
+    if (linux.errno(linux.lseek(mem.handle, 0, linux.SEEK.SET)) != .SUCCESS) return error.ClipboardFailed;
+    var argv_buf: [10][]const u8 = undefined;
+    var n: usize = 0;
+    argv_buf[n] = "desktop-zig";
+    n += 1;
+    argv_buf[n] = "wl-copy";
+    n += 1;
+    argv_buf[n] = "--foreground";
+    n += 1;
+    if (primary) {
+        argv_buf[n] = "--primary";
+        n += 1;
+    }
+    if (paste_once) {
+        argv_buf[n] = "--paste-once";
+        n += 1;
+    }
+    if (mime) |m| {
+        argv_buf[n] = "--type";
+        n += 1;
+        argv_buf[n] = m;
+        n += 1;
+    }
+    argv_buf[n] = "--ready-fd";
+    n += 1;
+    process.spawnSelfReady(allocator, io, environ, argv_buf[0..n], .{ .stdin = .{ .file = mem }, .stdout = .ignore }) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.PipeFailed, error.SpawnFailed, error.NotReady => error.ClipboardFailed,
+    };
+}
+
+const CliSource = struct {
+    io: std.Io,
+    data: []const u8,
+    paste_once: bool,
+    done: bool = false,
+
+    fn sourceEvent(self: *CliSource, _: wl.zwlr_data_control_source_v1, event: wl.zwlr_data_control_source_v1.Event) void {
+        switch (event) {
+            .send => |value| {
+                defer _ = linux.close(value.fd);
+                fdio.blockingFile(value.fd).writeStreamingAll(self.io, self.data) catch {};
+                if (self.paste_once) self.done = true;
+            },
+            .cancelled => self.done = true,
+        }
+    }
+};
+
+pub fn runCopy(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, args: []const [:0]const u8) !u8 {
+    var foreground = false;
+    var primary = false;
+    var clear = false;
+    var trim_newline = false;
+    var paste_once = false;
+    var mime: ?[:0]const u8 = null;
+    var ready_fd: ?c_int = null;
+    var text_args: std.ArrayList([]const u8) = .empty;
+    defer text_args.deinit(allocator);
+
+    var i: usize = 0;
+    var literal = false;
+    while (i < args.len) : (i += 1) {
+        const arg: [:0]const u8 = args[i];
+        if (!literal and std.mem.eql(u8, arg, "--")) {
+            literal = true;
+        } else if (!literal and (std.mem.eql(u8, arg, "-f") or std.mem.eql(u8, arg, "--foreground"))) {
+            foreground = true;
+        } else if (!literal and (std.mem.eql(u8, arg, "-p") or std.mem.eql(u8, arg, "--primary"))) {
+            primary = true;
+        } else if (!literal and (std.mem.eql(u8, arg, "-c") or std.mem.eql(u8, arg, "--clear"))) {
+            clear = true;
+        } else if (!literal and (std.mem.eql(u8, arg, "-n") or std.mem.eql(u8, arg, "--trim-newline"))) {
+            trim_newline = true;
+        } else if (!literal and (std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "--paste-once"))) {
+            paste_once = true;
+        } else if (!literal and (std.mem.eql(u8, arg, "-t") or std.mem.eql(u8, arg, "--type")) and i + 1 < args.len) {
+            i += 1;
+            mime = args[i];
+        } else if (!literal and std.mem.eql(u8, arg, "--ready-fd") and i + 1 < args.len) {
+            i += 1;
+            ready_fd = std.fmt.parseInt(c_int, args[i], 10) catch return 1;
+        } else if (!literal and std.mem.startsWith(u8, arg, "-")) {
+            continue;
+        } else {
+            try text_args.append(allocator, arg);
+        }
+    }
+
+    if (clear) {
+        const client = native.Client.createInteractive(allocator, io, environ, loop, .{}, null) catch return 1;
+        defer client.destroy();
+        const mgr = client.clipboard_manager orelse return 1;
+        if (client.seats.items.len == 0) return 1;
+        const device = mgr.get_data_device(client.seats.items[0].proxy);
+        defer device.destroy();
+        if (primary) device.set_primary_selection(null) else device.set_selection(null);
+        client.connection.roundtrip() catch return 1;
+        return 0;
+    }
+
+    var owned_data: []u8 = undefined;
+    if (text_args.items.len > 0) {
+        owned_data = try std.mem.join(allocator, " ", text_args.items);
+    } else {
+        var chunk: [64 * 1024]u8 = undefined;
+        var stdin = std.Io.File.stdin().readerStreaming(io, &chunk);
+        owned_data = try stdin.interface.allocRemaining(allocator, .unlimited);
+    }
+    defer allocator.free(owned_data);
+
+    var data: []const u8 = owned_data;
+    if (trim_newline) {
+        if (std.mem.endsWith(u8, data, "\r\n")) {
+            data = data[0 .. data.len - 2];
+        } else if (std.mem.endsWith(u8, data, "\n")) {
+            data = data[0 .. data.len - 1];
+        }
+    }
+
+    if (!foreground) {
+        copyBytes(allocator, io, environ, data, if (mime) |m| m else null, primary, paste_once) catch return 1;
+        return 0;
+    }
+
+    const client = native.Client.createInteractive(allocator, io, environ, loop, .{}, null) catch return 1;
+    defer client.destroy();
+    const mgr = client.clipboard_manager orelse return 1;
+    if (client.seats.items.len == 0) return 1;
+
+    const source = mgr.create_data_source();
+    defer source.destroy();
+    if (mime) |m| {
+        source.offer(m);
+        if (std.mem.eql(u8, m, "image/png")) source.offer("image/x-png");
+    } else {
+        source.offer(utf8);
+        source.offer("text/plain");
+        source.offer("UTF8_STRING");
+        source.offer("STRING");
+        source.offer("TEXT");
+    }
+
+    var offer = CliSource{ .io = io, .data = data, .paste_once = paste_once };
+    source.listen(CliSource, &offer, CliSource.sourceEvent);
+
+    const device = mgr.get_data_device(client.seats.items[0].proxy);
+    defer device.destroy();
+    if (primary) device.set_primary_selection(source) else device.set_selection(source);
+    client.connection.roundtrip() catch return 1;
+    if (ready_fd) |fd| {
+        fdio.blockingFile(fd).writeStreamingAll(io, "1") catch {};
+        _ = linux.close(fd);
+    }
+
+    while (!offer.done) client.connection.dispatch() catch break;
+    client.flush();
+    return 0;
+}
+
+const PasteOffer = struct {
+    allocator: std.mem.Allocator,
+    proxy: wl.zwlr_data_control_offer_v1,
+    mimes: std.ArrayList([:0]u8) = .empty,
+
+    fn offerEvent(self: *PasteOffer, _: wl.zwlr_data_control_offer_v1, event: wl.zwlr_data_control_offer_v1.Event) void {
+        const dup = self.allocator.dupeSentinel(u8, event.offer.mime_type, 0) catch return;
+        self.mimes.append(self.allocator, dup) catch self.allocator.free(dup);
+    }
+
+    fn destroy(self: *PasteOffer) void {
+        for (self.mimes.items) |m| self.allocator.free(m);
+        self.mimes.deinit(self.allocator);
+        self.proxy.destroy();
+        self.allocator.destroy(self);
+    }
+};
+
+const PasteDevice = struct {
+    allocator: std.mem.Allocator,
+    offers: std.ArrayList(*PasteOffer) = .empty,
+    selection: ?*PasteOffer = null,
+    primary_selection: ?*PasteOffer = null,
+
+    fn deviceEvent(self: *PasteDevice, _: wl.zwlr_data_control_device_v1, event: wl.zwlr_data_control_device_v1.Event) void {
+        switch (event) {
+            .data_offer => |value| {
+                const offer = self.allocator.create(PasteOffer) catch return;
+                offer.* = .{ .allocator = self.allocator, .proxy = value.id };
+                self.offers.append(self.allocator, offer) catch {
+                    self.allocator.destroy(offer);
+                    return;
+                };
+                value.id.listen(PasteOffer, offer, PasteOffer.offerEvent);
+            },
+            .selection => |value| {
+                self.selection = null;
+                if (value.id) |id| for (self.offers.items) |o| if (o.proxy.proxy.id == id.proxy.id) {
+                    self.selection = o;
+                    break;
+                };
+            },
+            .primary_selection => |value| {
+                self.primary_selection = null;
+                if (value.id) |id| for (self.offers.items) |o| if (o.proxy.proxy.id == id.proxy.id) {
+                    self.primary_selection = o;
+                    break;
+                };
+            },
+            .finished => {},
+        }
+    }
+
+    fn deinit(self: *PasteDevice) void {
+        for (self.offers.items) |o| o.destroy();
+        self.offers.deinit(self.allocator);
+    }
+};
+
+fn isTextMime(mime: []const u8) bool {
+    return std.mem.startsWith(u8, mime, "text/") or
+        std.mem.eql(u8, mime, "UTF8_STRING") or
+        std.mem.eql(u8, mime, "STRING") or
+        std.mem.eql(u8, mime, "TEXT");
+}
+
+pub fn runPaste(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, args: []const [:0]const u8) !u8 {
+    var primary = false;
+    var no_newline = false;
+    var list_types = false;
+    var requested: ?[:0]const u8 = null;
+
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg: [:0]const u8 = args[i];
+        if (std.mem.eql(u8, arg, "-p") or std.mem.eql(u8, arg, "--primary")) {
+            primary = true;
+        } else if (std.mem.eql(u8, arg, "-n") or std.mem.eql(u8, arg, "--no-newline")) {
+            no_newline = true;
+        } else if (std.mem.eql(u8, arg, "-l") or std.mem.eql(u8, arg, "--list-types")) {
+            list_types = true;
+        } else if ((std.mem.eql(u8, arg, "-t") or std.mem.eql(u8, arg, "--type")) and i + 1 < args.len) {
+            i += 1;
+            requested = args[i];
+        }
+    }
+
+    const client = native.Client.createInteractive(allocator, io, environ, loop, .{}, null) catch return 1;
+    defer client.destroy();
+    const mgr = client.clipboard_manager orelse return 1;
+    if (client.seats.items.len == 0) return 1;
+
+    var state = PasteDevice{ .allocator = allocator };
+    defer state.deinit();
+    const device = mgr.get_data_device(client.seats.items[0].proxy);
+    defer device.destroy();
+    device.listen(PasteDevice, &state, PasteDevice.deviceEvent);
+    client.connection.roundtrip() catch return 1;
+
+    const offer = (if (primary) state.primary_selection else state.selection) orelse return 1;
+    const stdout = std.Io.File.stdout();
+    if (list_types) {
+        for (offer.mimes.items) |m| {
+            stdout.writeStreamingAll(io, m) catch return 1;
+            stdout.writeStreamingAll(io, "\n") catch return 1;
+        }
+        return 0;
+    }
+
+    const chosen: [:0]const u8 = blk: {
+        if (requested) |req| {
+            for (offer.mimes.items) |m| if (std.mem.eql(u8, m, req)) break :blk m;
+            return 1;
+        }
+        const preferred = [_][]const u8{ utf8, "UTF8_STRING", "text/plain", "TEXT", "STRING" };
+        for (preferred) |pref| {
+            for (offer.mimes.items) |m| if (std.mem.eql(u8, m, pref)) break :blk m;
+        }
+        if (offer.mimes.items.len == 0) return 1;
+        break :blk offer.mimes.items[0];
+    };
+
+    var fds: [2]c_int = undefined;
+    if (linux.pipe2(&fds, .{ .CLOEXEC = true }) != 0) return 1;
+    offer.proxy.receive(chosen, fds[1]);
+    _ = linux.close(fds[1]);
+    client.flush();
+
+    const read_file = fdio.blockingFile(fds[0]);
+    defer read_file.close(io);
+    var buf: [64 * 1024]u8 = undefined;
+    var last_byte: ?u8 = null;
+    while (true) {
+        var bufs = [_][]u8{&buf};
+        const n = read_file.readStreaming(io, &bufs) catch |err| switch (err) {
+            error.EndOfStream => break,
+            else => return 1,
+        };
+        if (n == 0) break;
+        stdout.writeStreamingAll(io, buf[0..n]) catch return 1;
+        last_byte = buf[n - 1];
+    }
+    if (!no_newline and isTextMime(chosen) and last_byte != '\n') {
+        stdout.writeStreamingAll(io, "\n") catch return 1;
+    }
+    return 0;
+}

@@ -1,272 +1,195 @@
-//! Isolated D-Bus integration driver; never run against the host system bus.
+//! Private system-bus test harness for the networkd + iwd backend and UI.
 const std = @import("std");
 const Environment = @import("desktop").env.Environment;
 const mainloop = @import("desktop").mainloop;
 const network = @import("desktop").network;
-const settings = @import("desktop").settings;
-const editor = @import("desktop").network_editor;
 const quick = @import("desktop").quick;
-var complete = false;
-var success = false;
-var watching = false;
-fn changed(_: ?*anyopaque, client: *network.Client) void {
-    const io = client.cancel.loop.io;
-    if (!watching) return;
-    const state = client.state();
-    const output = std.json.Stringify.valueAlloc(client.allocator, .{ .available = state.available, .hardware = state.hardware_enabled, .strength = if (state.access_points.items.len > 0) state.access_points.items[0].strength else @as(u8, 0), .profiles = state.profiles.items.len }, .{}) catch unreachable;
-    defer client.allocator.free(output);
-    std.Io.File.stdout().writeStreamingAll(io, output) catch return;
-    std.Io.File.stdout().writeStreamingAll(io, "\n") catch return;
+const settings = @import("desktop").settings;
+const Resources = @import("desktop").Resources;
+
+const Wait = struct {
+    done: bool = false,
+    ok: bool = false,
+    message: []u8 = &.{},
+    allocator: std.mem.Allocator,
+
+    fn finished(ptr: ?*anyopaque, result: network.Result) void {
+        const self: *@This() = @ptrCast(@alignCast(ptr));
+        self.done = true;
+        switch (result) {
+            .success => self.ok = true,
+            .failure => |msg| {
+                self.ok = false;
+                self.message = self.allocator.dupe(u8, msg) catch &.{};
+            },
+        }
+    }
+};
+
+fn waitReady(io: std.Io, loop: *mainloop.MainLoop, client: *network.Client) !void {
+    const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 8_000_000;
+    while (std.Io.Clock.awake.now(io).toMicroseconds() < deadline) {
+        const s = client.state();
+        if (s.iwd_available and s.networkd_available and s.access_points.items.len > 0 and s.access_points.items[0].strength > 0 and s.devices.items.len > 0) return;
+        _ = loop.iteration(false);
+        io.sleep(.fromMilliseconds(10), .awake) catch {};
+    }
+    return error.Timeout;
 }
-fn done(_: ?*anyopaque, result: network.Result) void {
-    success = result == .success;
-    if (result == .failure) std.debug.print("{s}\n", .{result.failure});
-    complete = true;
+
+fn writeJsonState(a: std.mem.Allocator, io: std.Io, s: *const network.State) !void {
+    const ApJson = struct { path: []const u8, title: []const u8, strength: u8, connected: bool, secure: bool };
+    const DevJson = struct { iface: []const u8, is_wifi: bool, state: []const u8, connected: bool };
+    var aps = try a.alloc(ApJson, s.access_points.items.len);
+    defer a.free(aps);
+    for (s.access_points.items, 0..) |ap, i| {
+        aps[i] = .{ .path = ap.path, .title = ap.title, .strength = ap.strength, .connected = ap.connected, .secure = ap.passwordRequired() };
+    }
+    var devs = try a.alloc(DevJson, s.devices.items.len);
+    defer a.free(devs);
+    for (s.devices.items, 0..) |d, i| {
+        devs[i] = .{ .iface = d.interface, .is_wifi = d.is_wifi, .state = d.operational_state, .connected = d.connected };
+    }
+    const payload = .{
+        .available = s.available,
+        .wifi = s.wifi_enabled,
+        .has_wifi = s.has_wifi,
+        .profiles = s.profiles.items.len,
+        .strength = if (s.access_points.items.len > 0) s.access_points.items[0].strength else @as(u8, 0),
+        .indicator = s.indicator().title,
+        .aps = aps,
+        .devices = devs,
+    };
+    const json = try std.json.Stringify.valueAlloc(a, payload, .{});
+    defer a.free(json);
+    const stdout = std.Io.File.stdout();
+    try stdout.writeStreamingAll(io, json);
+    try stdout.writeStreamingAll(io, "\n");
 }
-const fixture_util = @import("fixture-util.zig");
-fn pump(io: std.Io, loop: *mainloop.MainLoop) void {
-    fixture_util.pump(io, loop);
+
+const EventPrinter = struct {
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    count: usize = 0,
+    fn changed(ptr: ?*anyopaque, client: *network.Client) void {
+        const self: *@This() = @ptrCast(@alignCast(ptr));
+        self.count += 1;
+        writeJsonState(self.allocator, self.io, client.state()) catch {};
+    }
+};
+
+fn runAction(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, client: *network.Client, action: network.Action, cancel: ?*mainloop.Cancellable) !void {
+    var wait = Wait{ .allocator = a };
+    defer if (wait.message.len > 0) a.free(wait.message);
+    client.perform(action, cancel, &Wait.finished, &wait);
+    const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 8_000_000;
+    while (!wait.done and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) {
+        _ = loop.iteration(false);
+        io.sleep(.fromMilliseconds(10), .awake) catch {};
+    }
+    if (!wait.done) return error.Timeout;
+    if (!wait.ok) {
+        std.debug.print("action failed: {s}\n", .{wait.message});
+        return error.ActionFailed;
+    }
 }
-fn settle(io: std.Io, loop: *mainloop.MainLoop) void {
-    fixture_util.pumpFor(io, loop, 100_000);
-}
+
 pub fn main(init: std.process.Init) !void {
-    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
-    defer process_environment.deinit();
-    const environ = &process_environment;
-    var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
-    defer fixture_loop.deinit();
-    const loop = &fixture_loop;
-    const args = try init.minimal.args.toSlice(init.gpa);
-    defer init.gpa.free(args);
-    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
-    defer resources.deinit();
-    const client = try network.Client.create(init.gpa, init.io, environ, loop, &changed, null);
-    defer {
-        client.destroy();
-        settle(init.io, loop);
-    }
-    const limit = std.Io.Clock.awake.now(init.io).toMicroseconds() + 5_000_000;
-    while ((!client.state().available or client.state().profiles.items.len == 0) and std.Io.Clock.awake.now(init.io).toMicroseconds() < limit) pump(init.io, loop);
-    try std.testing.expect(client.state().available);
-    const state = client.state();
-    if (std.mem.eql(u8, args[1], "events")) {
-        watching = true;
-        changed(null, client);
-        const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 8_000_000;
-        while (std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) pump(init.io, loop);
-        watching = false;
+    const a = init.gpa;
+    const io = init.io;
+    var process_env: Environment = .init(a, init.minimal.environ);
+    defer process_env.deinit();
+    const environ = &process_env;
+    var loop_state: mainloop.MainLoop = .init(a, io);
+    defer loop_state.deinit();
+    const loop = &loop_state;
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    if (args.len < 2) return error.ExpectedCommand;
+    const cmd = args[1];
+
+    if (std.mem.eql(u8, cmd, "events")) {
+        var printer = EventPrinter{ .allocator = a, .io = io };
+        const client = try network.Client.create(a, io, environ, loop, &EventPrinter.changed, &printer);
+        defer client.destroy();
+        const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 10_000_000;
+        while (std.Io.Clock.awake.now(io).toMicroseconds() < deadline) {
+            _ = loop.iteration(false);
+            io.sleep(.fromMilliseconds(10), .awake) catch {};
+            if (printer.count >= 6) break;
+        }
         return;
     }
-    if (std.mem.eql(u8, args[1], "state")) {
-        const output = try std.json.Stringify.valueAlloc(init.gpa, .{ .available = state.available, .wifi = state.wifi_enabled, .hardware = state.hardware_enabled, .aps = state.access_points.items, .devices = state.devices.items, .profiles = state.profiles.items.len, .icon = state.indicator().icon }, .{});
-        defer init.gpa.free(output);
-        try std.Io.File.stdout().writeStreamingAll(init.io, output);
-        return;
-    }
-    if (std.mem.eql(u8, args[1], "ui-parity")) {
-        const window = settings.Settings.create(init.gpa, init.io, environ, loop, &resources, .network, null);
-        settle(init.io, loop);
-        try std.testing.expect(window.rows.items.len > 0);
-        for (window.ui.items.items) |item| try std.testing.expect(item.kind != .choice);
-        // Duplicate and hidden APs must not produce extra rows. Row paths must
-        // survive replacement of the snapshot while keyboard focus is restored.
-        const allocator = init.arena.allocator();
-        const temporary_path = try allocator.dupeSentinel(u8, state.access_points.items[0].path, 0);
-        var points: [3]network.AccessPoint = @splat(state.access_points.items[0]);
-        points[0].path = temporary_path;
-        points[2].ssid = &.{};
-        var snapshot = state.*;
-        snapshot.access_points.items = &points;
-        window.renderNetwork(&snapshot);
-        try std.testing.expectEqual(@as(usize, 1), window.rows.items.len);
-        window.ui.focusItem(window.rows.items[0].item);
-        allocator.free(temporary_path);
-        try std.testing.expectEqualStrings(state.access_points.items[0].path, window.rows.items[0].key);
-        window.renderNetwork(state);
-        try std.testing.expectEqual(window.rows.items[0].item, window.ui.focus.?);
-        try std.testing.expect(!window.manual.visible);
-        window.showPage(.hidden);
-        try std.testing.expect(window.manual.visible);
-        try std.testing.expect(window.ui.get(window.view.connect).visible);
-        window.showPage(.saved);
-        try std.testing.expect(!window.manual.visible);
-        window.showPage(.wifi);
-        window.ui.activate(window.view.search);
-        try std.testing.expect(window.ui.get(window.view.query).entry.?.public_text);
-        try window.ui.setText(window.view.query, "no matching network");
-        window.ui.changed(window.ui.context, window.view.query);
-        try std.testing.expectEqual(@as(usize, 0), window.rows.items.len);
-        try std.testing.expect(window.ui.shortcut.?(window.ui.context, 0xff1b, 0));
-        try std.testing.expect(!window.view.searching and window.rows.items.len > 0);
-        const native_window = window.window;
-        window.ui.activate(window.view.sound_nav);
-        try std.testing.expect(window.mode == .sound);
-        try std.testing.expect(window.sound.?.window == native_window);
-        try std.testing.expect(!window.manual.visible);
-        // Navigation still works with no PipeWire daemon in this fixture.
-        window.sound.?.activate(.{ .control = .network_nav });
-        try std.testing.expect(window.mode == .network and window.view.page == .network);
-        window.showPage(.wifi);
-        try std.testing.expect(window.ui.get(window.view.sound_nav).visible);
-        try std.testing.expect(window.rows.items.len > 0);
-        try window.ui.setText(window.view.refresh, "Reload networks");
-        window.ui.activate(window.view.refresh);
-        try std.testing.expect(window.network_operations > 0);
-        while (window.network_operations != 0) pump(init.io, loop);
-        const properties = editor.Editor.create(window.window, init.io, environ, loop, state.profiles.items[0]);
-        settle(init.io, loop);
-        properties.ui.activate(properties.view.tabs[2]);
-        try std.testing.expect(properties.view.page == .ipv4);
-        try std.testing.expect(properties.ui.select(properties.view.ipv4, "manual"));
-        properties.ui.changed(properties.ui.context, properties.view.ipv4);
-        try std.testing.expectEqualStrings("manual", properties.row("ipv4", "method").?.widget.value());
-        try std.testing.expect(properties.row("ipv4", "address-data").?.widget.visible);
-        try properties.setValue("ipv4", "address-data", "192.0.2.15/24");
-        properties.ui.activate(properties.view.tabs[3]);
-        try std.testing.expect(properties.ui.select(properties.view.ipv6, "disabled"));
-        properties.ui.changed(properties.ui.context, properties.view.ipv6);
-        try std.testing.expect(!properties.row("ipv6", "address-data").?.widget.visible);
-        properties.ui.activate(properties.view.tabs[4]);
-        try std.testing.expect(properties.ui.select(properties.view.security, ""));
-        properties.ui.changed(properties.ui.context, properties.view.security);
-        try std.testing.expect(properties.row("802-11-wireless-security", "key-mgmt").?.cleared);
-        const values = try properties.values();
-        defer values.unref();
-        try std.testing.expect(values.group("802-11-wireless-security") == null);
-        properties.ui.close();
-        window.ui.close();
-        while (!window.closed) pump(init.io, loop);
-        while (window.network_operations != 0 or (window.sound != null and window.sound.?.operations != 0)) pump(init.io, loop);
-        window.destroy();
-        settle(init.io, loop);
-        return;
-    }
-    if (std.mem.startsWith(u8, args[1], "preview")) {
-        const window = settings.Settings.create(init.gpa, init.io, environ, loop, &resources, .network, null);
-        if (std.mem.eql(u8, args[1], "preview-network")) window.showPage(.network);
-        if (std.mem.eql(u8, args[1], "preview-search")) {
-            window.ui.activate(window.view.search);
-            try window.ui.setText(window.view.query, "Home Wi-Fi");
-            window.ui.changed(window.ui.context, window.view.query);
-        }
-        if (std.mem.startsWith(u8, args[1], "preview-editor")) {
-            const properties = editor.Editor.create(window.window, init.io, environ, loop, state.profiles.items[0]);
-            if (std.mem.endsWith(u8, args[1], "ipv4")) properties.view.page = .ipv4;
-            if (std.mem.endsWith(u8, args[1], "security")) properties.view.page = .security;
-            properties.ui.relayout();
-        }
-        while (!window.closed) _ = loop.iteration(true);
-        while (window.network_operations != 0 or (window.sound != null and window.sound.?.operations != 0)) pump(init.io, loop);
-        window.destroy();
-        return;
-    }
-    if (std.mem.eql(u8, args[1], "edit") or std.mem.eql(u8, args[1], "new") or std.mem.eql(u8, args[1], "edit-secret") or std.mem.eql(u8, args[1], "edit-cancel")) {
-        const Noop = struct {
-            fn paint(_: ?*anyopaque, _: @import("desktop").window.wire.Pixels) void {}
-        };
-        const parent = try @import("desktop").window.Window.create(init.gpa, init.io, environ, loop, &resources, "Fixture parent", "fixture-parent", 620, 700, &Noop.paint, null);
-        defer parent.destroy();
-        const is_new = std.mem.eql(u8, args[1], "new");
-        const ui = editor.Editor.create(parent, init.io, environ, loop, if (is_new) null else state.profiles.items[0]);
-        if (std.mem.eql(u8, args[1], "edit-cancel")) {
-            try ui.setValue("802-11-wireless-security", "psk", "cancel-secret");
-            ui.save();
-            ui.ui.close();
-            settle(init.io, loop);
-            return;
-        }
-        try ui.setValue("connection", "id", "Native connection");
-        if (is_new) {
-            try ui.setValue("connection", "type", "802-11-wireless");
-            try ui.setValue("connection", "interface-name", "fixture-wlan0");
-            try ui.setValue("802-11-wireless", "ssid", "Fixture Wi-Fi");
-            ui.ui.activate(ui.row("802-11-wireless", "hidden").?.widget.id);
-            try std.testing.expect(!ui.row("802-11-wireless", "hidden").?.cleared);
-        } else {
-            try ui.setValue("ipv4", "address-data", "invalid-address");
-            try std.testing.expectError(error.AddressNeedsPrefix, ui.values());
-            try ui.setValue("ipv4", "address-data", "192.0.2.10/24, 192.0.2.11/24");
-            try ui.setValue("ipv4", "dns-data", "1.1.1.1, 9.9.9.9");
-            try ui.setValue("ipv6", "method", "manual");
-            try ui.setValue("ipv6", "address-data", "2001:db8::10/64");
-            if (std.mem.eql(u8, args[1], "edit-secret")) {
-                const row = ui.row("802-11-wireless-security", "psk").?;
-                try std.testing.expect(!row.widget.entry.?.echo);
-                try ui.setValue("802-11-wireless-security", "psk", "updated-wifi-secret");
-            }
-        }
-        const values = try ui.values();
-        defer values.unref();
+
+    const client = try network.Client.create(a, io, environ, loop, null, null);
+    defer client.destroy();
+    try waitReady(io, loop, client);
+
+    if (std.mem.eql(u8, cmd, "state")) {
+        try writeJsonState(a, io, client.state());
+    } else if (std.mem.eql(u8, cmd, "wifi") and args.len == 3) {
+        try runAction(a, io, loop, client, .{ .wifi = std.mem.eql(u8, args[2], "on") }, null);
+    } else if (std.mem.eql(u8, cmd, "scan")) {
+        try runAction(a, io, loop, client, .scan, null);
+    } else if (std.mem.eql(u8, cmd, "connect-ap") and args.len >= 4) {
+        const ap = client.state().ap(args[2]) orelse return error.ApNotFound;
+        try runAction(a, io, loop, client, .{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid, .password = args[3] } }, null);
+    } else if (std.mem.eql(u8, cmd, "connect-hidden") and args.len >= 4) {
+        try runAction(a, io, loop, client, .{ .connect = .{ .ssid = args[2], .password = args[3], .hidden = true } }, null);
+    } else if (std.mem.eql(u8, cmd, "disconnect")) {
+        try runAction(a, io, loop, client, .disconnect, null);
+    } else if (std.mem.eql(u8, cmd, "forget") and args.len >= 3) {
+        try runAction(a, io, loop, client, .{ .forget = args[2] }, null);
+    } else if (std.mem.eql(u8, cmd, "cancel")) {
         const cancel = mainloop.Cancellable.create(loop);
         defer cancel.unref();
-        client.perform(.{ .save = .{ .path = ui.path, .settings = values, .version = ui.version } }, cancel, &done, null);
-        const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 8_000_000;
-        while (!complete and std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) pump(init.io, loop);
-        ui.ui.close();
-        settle(init.io, loop);
-        try std.testing.expect(complete);
-        try std.testing.expect(success);
-        return;
-    }
-    if (std.mem.eql(u8, args[1], "ui")) {
-        const controls = quick.Controls.create(init.gpa, init.io, environ, loop, &resources);
-        const ui = settings.Settings.create(init.gpa, init.io, environ, loop, &resources, .network, null);
-        try std.testing.expect(ui.network_client.?.service == client.service);
-        try std.testing.expect(controls.devices.network_client.?.service == client.service);
-        settle(init.io, loop);
-        try std.testing.expect(ui.rows.items.len > 0);
-        ui.showPage(.hidden);
-        try ui.ui.setText(ui.manual.id, "Cafe: Tokyo\\5G");
-        try ui.ui.setText(ui.password.id, "ui-secret");
-        // Actions use IDs even when the displayed wording changes.
-        try ui.ui.setText(ui.view.connect, "Join network");
-        ui.ui.activate(ui.view.connect);
-        try std.testing.expectEqualStrings("", ui.password.value());
-        ui.ui.close();
-        while (!ui.closed) _ = loop.iteration(true);
-        while (ui.network_operations != 0) pump(init.io, loop);
-        ui.destroy();
+        var wait = Wait{ .allocator = a };
+        defer if (wait.message.len > 0) a.free(wait.message);
+        client.perform(.scan, cancel, &Wait.finished, &wait);
+        cancel.cancel();
+        const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 2_000_000;
+        while (!wait.done and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) {
+            _ = loop.iteration(false);
+            io.sleep(.fromMilliseconds(5), .awake) catch {};
+        }
+        if (!wait.done or wait.ok) return error.CancelFailed;
+    } else if (std.mem.eql(u8, cmd, "ui")) {
+        defer @import("desktop").window.deinit(loop);
+        var resources: Resources = .init(a, std.heap.page_allocator, io, environ);
+        defer resources.deinit();
+        const controls = quick.Controls.create(a, io, environ, loop, &resources);
+        const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 5_000_000;
+        while (controls.view.model.network_count == 0 and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) {
+            _ = loop.iteration(false);
+            io.sleep(.fromMilliseconds(10), .awake) catch {};
+        }
+        try std.testing.expect(controls.view.model.network_count > 0);
         controls.view.submenu = .network;
         controls.redraw();
         controls.activate(.network0);
-        try std.testing.expect(controls.dialog != null);
-        try std.testing.expectEqualStrings(state.access_points.items[0].title, controls.dialog.?.prompt);
-        // Empty submissions stay open and display an inline error.
-        try std.testing.expect(controls.dialog.?.handleKey(0xff0d, 0));
-        pump(init.io, loop);
-        try std.testing.expect(controls.dialog.?.view.status_error);
-        try controls.dialog.?.entry.?.insert("cancelled-quick-secret");
-        try std.testing.expect(controls.dialog.?.handleKey(0xff1b, 0));
-        pump(init.io, loop);
-        try std.testing.expect(controls.dialog == null);
-        controls.view.submenu = .network;
-        controls.redraw();
-        controls.activate(.network0);
+        if (controls.dialog == null) {
+            controls.deinit();
+            return error.DialogNotOpened;
+        }
         try controls.dialog.?.entry.?.insert("quick-native-secret");
-        try std.testing.expect(controls.dialog.?.handleKey(0xff0d, 0));
-        pump(init.io, loop);
-        try std.testing.expect(controls.dialog == null);
-        settle(init.io, loop);
-        controls.view.submenu = .network;
-        controls.redraw();
-        controls.activate(.network0);
-        try controls.dialog.?.entry.?.insert("teardown-quick-secret");
+        controls.dialog.?.respond(true);
+        while ((controls.dialog != null or controls.refs > 1) and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) {
+            _ = loop.iteration(false);
+            io.sleep(.fromMilliseconds(10), .awake) catch {};
+        }
         controls.deinit();
-        settle(init.io, loop);
-        return;
+        const ui = settings.Settings.create(a, io, environ, loop, &resources, .network, null);
+        ui.showPage(.wifi);
+        ui.showPage(.saved);
+        ui.showPage(.network);
+        ui.ui.close();
+        const close_deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 5_000_000;
+        while ((!ui.closed or ui.network_operations != 0) and std.Io.Clock.awake.now(io).toMicroseconds() < close_deadline) {
+            _ = loop.iteration(false);
+            io.sleep(.fromMilliseconds(10), .awake) catch {};
+        }
+        try std.testing.expect(ui.closed and ui.network_operations == 0);
+        ui.destroy();
+    } else {
+        return error.UnknownCommand;
     }
-    const cancel = mainloop.Cancellable.create(loop);
-    defer cancel.unref();
-    const command = args[1];
-    const action: network.Action = if (std.mem.eql(u8, command, "scan") or std.mem.eql(u8, command, "cancel")) .scan else if (std.mem.eql(u8, command, "wifi")) .{ .wifi = std.mem.eql(u8, args[2], "on") } else if (std.mem.eql(u8, command, "activate")) .{ .activate = args[2] } else if (std.mem.eql(u8, command, "deactivate")) .{ .deactivate = args[2] } else if (std.mem.eql(u8, command, "forget")) .{ .forget = args[2] } else if (std.mem.eql(u8, command, "disconnect")) .{ .disconnect = args[2] } else if (std.mem.eql(u8, command, "connect-ap")) blk: {
-        const ap = state.ap(args[2]) orelse return error.MissingAP;
-        break :blk .{ .connect = .{ .ssid = ap.ssid, .access_point = ap.path, .password = if (args.len > 3) args[3] else "" } };
-    } else .{ .connect = .{ .ssid = args[2], .password = if (args.len > 3) args[3] else "", .hidden = true } };
-    client.perform(action, cancel, &done, null);
-    if (std.mem.eql(u8, command, "cancel")) cancel.cancel();
-    const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 8_000_000;
-    while (!complete and std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) pump(init.io, loop);
-    try std.testing.expect(complete);
-    if (std.mem.eql(u8, command, "cancel")) try std.testing.expect(!success) else try std.testing.expect(success);
 }

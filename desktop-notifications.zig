@@ -11,7 +11,6 @@ const dbus = @import("dbus");
 const dbus_loop = @import("desktop-dbus-loop.zig");
 const path = "/org/freedesktop/Notifications";
 const name = "org.freedesktop.Notifications";
-const control = "org.dotfiles.Notifications";
 const xml =
     \\<node><interface name="org.freedesktop.Notifications">
     \\<method name="GetCapabilities"><arg type="as" direction="out"/></method>
@@ -20,13 +19,6 @@ const xml =
     \\<method name="CloseNotification"><arg type="u" direction="in"/></method>
     \\<signal name="NotificationClosed"><arg type="u"/><arg type="u"/></signal>
     \\<signal name="ActionInvoked"><arg type="u"/><arg type="s"/></signal>
-    \\</interface><interface name="org.dotfiles.Notifications">
-    \\<method name="List"><arg type="s" direction="out"/></method>
-    \\<method name="Dismiss"><arg type="u" direction="in"/></method>
-    \\<method name="Activate"><arg type="u" direction="in"/><arg type="s" direction="in"/></method>
-    \\<method name="Clear"/>
-    \\<method name="CalendarOpen"><arg type="b" direction="in"/></method>
-    \\<signal name="Changed"/>
     \\</interface></node>
 ;
 const Notice = struct {
@@ -63,7 +55,7 @@ const Server = struct {
     resources: *Resources,
     /// The shared session connection, once the service has registered its objects.
     connection: ?*dbus.Connection = null,
-    registrations: [2]u32 = .{ 0, 0 },
+    registration: u32 = 0,
     owned: bool = false,
     notices: std.ArrayList(*Notice) = .empty,
     next_id: u32 = 1,
@@ -194,7 +186,6 @@ const Server = struct {
     }
     fn changed(self: *Server) void {
         self.revision +%= 1;
-        if (self.connection) |connection| connection.emit(path, control, "Changed", .{}) catch {};
         var i: usize = 0;
         while (i < self.listeners.items.len) {
             const listener = self.listeners.items[i];
@@ -295,9 +286,7 @@ const Server = struct {
         std.debug.assert(self.listeners.items.len == 0);
         self.listeners.deinit(self.allocator);
         if (self.connection) |connection| {
-            for (self.registrations) |id| {
-                if (id != 0) connection.unregister(id);
-            }
+            if (self.registration != 0) connection.unregister(self.registration);
         }
     }
     fn notify(self: *Server, sender: []const u8, args: NotifyArgs) !u32 {
@@ -352,15 +341,6 @@ const Server = struct {
         self.changed();
         self.showNext();
         return notice.id;
-    }
-    fn list(self: *Server) ![:0]u8 {
-        const Record = struct { id: u32, app: []const u8, title: []const u8, body: []const u8, icon: []const u8, created: i64, actions: []view.Action };
-        const records = try self.allocator.alloc(Record, self.notices.items.len);
-        defer self.allocator.free(records);
-        for (records, self.notices.items) |*record, notice| record.* = .{ .id = notice.id, .app = notice.app, .title = notice.title, .body = notice.body, .icon = notice.icon, .created = notice.created, .actions = notice.actions };
-        const json = try std.json.Stringify.valueAlloc(self.allocator, records, .{});
-        defer self.allocator.free(json);
-        return self.allocator.dupeSentinel(u8, json, 0);
     }
 };
 const Hints = dbus.Dict([]const u8, dbus.Value);
@@ -450,29 +430,9 @@ fn imageHint(a: std.mem.Allocator, io: std.Io, hints: Hints) ?decode.Image {
 fn method(data: ?*anyopaque, message: *const dbus.Message) void {
     const self: *Server = @ptrCast(@alignCast(data));
     const connection = self.connection.?;
-    const interface = message.interface orelse name;
     const member = message.member orelse "";
     const sender = message.sender orelse "";
     const eq = std.mem.eql;
-    if (eq(u8, interface, control)) {
-        if (eq(u8, member, "List")) {
-            const json = self.list() catch return connection.replyError(message, "org.freedesktop.DBus.Error.NoMemory", "Cannot serialize notifications") catch {};
-            defer self.allocator.free(json);
-            return connection.reply(message, .{@as([]const u8, json)}) catch {};
-        } else if (eq(u8, member, "Clear")) {
-            self.clear();
-        } else if (eq(u8, member, "CalendarOpen")) {
-            self.setCalendarOpen((message.read(struct { bool }) catch return)[0]);
-        } else if (eq(u8, member, "Dismiss")) {
-            self.close((message.read(struct { u32 }) catch return)[0], 2);
-        } else if (eq(u8, member, "Activate")) {
-            const args = message.read(struct { u32, []const u8 }) catch return;
-            const key = self.allocator.dupeSentinel(u8, args[1], 0) catch return;
-            defer self.allocator.free(key);
-            Server.activate(self, args[0], key);
-        }
-        return connection.reply(message, .{}) catch {};
-    }
     if (eq(u8, member, "Notify")) {
         const args = message.read(NotifyArgs) catch return connection.replyError(message, "org.freedesktop.DBus.Error.InvalidArgs", "Invalid notification") catch {};
         const id = self.notify(sender, args) catch return connection.replyError(message, "org.freedesktop.DBus.Error.NoMemory", "Cannot create notification") catch {};
@@ -516,7 +476,7 @@ pub const Service = struct {
         self.source = source;
         const connection = source.connection;
         self.server.connection = connection;
-        for (self.introspection.interfaces, 0..) |*info, i| self.server.registrations[i] = try connection.exportObject(path, info, &method, null, &self.server);
+        self.server.registration = try connection.exportObject(path, &self.introspection.interfaces[0], &method, null, &self.server);
         self.lost_subscription = try connection.subscribeArg0("org.freedesktop.DBus", "org.freedesktop.DBus", "NameLost", "/org/freedesktop/DBus", name, &lost, self);
         // Like g_bus_own_name without flags: wait in the queue if another daemon owns the name.
         const code = connection.requestName(name, 0) catch 0;

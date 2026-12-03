@@ -36,16 +36,6 @@
   i18n.defaultLocale = "en_AU.UTF-8";
   networking.firewall.enable = false;
   networking.hostId = "00000000";
-  networking.networkmanager.plugins = lib.mkForce [ ];
-  # No machine has a cellular modem.
-  networking.modemmanager.enable = false;
-  networking.networkmanager.package = pkgs.networkmanager.overrideAttrs (old: {
-    mesonFlags = map (
-      flag: if flag == "-Dmodem_manager=true" then "-Dmodem_manager=false" else flag
-    ) old.mesonFlags;
-    buildInputs = lib.remove pkgs.modemmanager old.buildInputs;
-    disallowedRequisites = [ pkgs.modemmanager ];
-  });
   networking.hostName = hostName;
   nix.settings = {
     allow-import-from-derivation = false;
@@ -79,7 +69,6 @@
     enable = true;
     settings.Resolve.MulticastDNS = "yes";
   };
-  networking.networkmanager.connectionConfig."connection.mdns" = 2;
   services.orca.enable = false;
   services.speechd.enable = false;
   services.openssh.enable = true;
@@ -95,7 +84,6 @@
     initialPassword = "password";
     extraGroups = [
       "wheel"
-      "networkmanager"
     ];
   };
   system.activationScripts.ghosttyConfig = ''
@@ -122,6 +110,5 @@
     firefox-bin
     ghostty
     slack
-    wl-clipboard
   ];
 }

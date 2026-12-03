@@ -7,7 +7,7 @@ const linux = std.os.linux;
 pub const wl = @import("wayland-client");
 const wire = @import("wayland-wire");
 const helpers = @import("desktop-wayland-client.zig");
-const process = @import("desktop-process.zig");
+const clipboard = @import("desktop-clipboard.zig");
 const mainloop = @import("desktop-loop");
 pub const png = @import("desktop-png.zig");
 const raster = @import("desktop-raster.zig");
@@ -60,8 +60,6 @@ pub const Options = struct {
     slurp_mode: bool = false,
     file_path: ?[]const u8 = null,
     save_default: bool = false,
-    /// Internal: serve a PNG read from standard input as the clipboard selection.
-    serve_clipboard: ?c_int = null,
 
     pub fn parse(args: []const []const u8) Options {
         var opt = Options{};
@@ -95,9 +93,6 @@ pub const Options = struct {
             } else if (std.mem.eql(u8, arg, "-f") and i + 1 < args.len) {
                 i += 1;
                 // ignore slurp format
-            } else if (std.mem.eql(u8, arg, "--serve-clipboard") and i + 1 < args.len) {
-                i += 1;
-                opt.serve_clipboard = std.fmt.parseInt(c_int, args[i], 10) catch null;
             } else if (std.mem.eql(u8, arg, "-c") or std.mem.eql(u8, arg, "--clipboard")) {
                 opt.clipboard = true;
             } else if (std.mem.eql(u8, arg, "-i") or std.mem.eql(u8, arg, "--interactive") or std.mem.eql(u8, arg, "--select")) {
@@ -556,75 +551,6 @@ fn paintSelection(buffer: raster.Buffer, scale: u32, selected: ?Rect, label: ?fo
     if (label) |value| raster.mask(buffer, .{ .x = label_x + 8 * factor + value.left, .y = label_y + 15 * factor + value.top, .width = value.width, .height = value.height }, value.pixels, .{ .red = 1, .green = 1, .blue = 1 });
 }
 
-const ClipboardOffer = struct {
-    io: std.Io,
-    png_data: []const u8,
-    cancelled: bool = false,
-
-    fn sourceEvent(self: *ClipboardOffer, _: wl.zwlr_data_control_source_v1, event: wl.zwlr_data_control_source_v1.Event) void {
-        switch (event) {
-            .send => |value| {
-                defer _ = linux.close(value.fd);
-                if (std.mem.eql(u8, value.mime_type, "image/png") or std.mem.eql(u8, value.mime_type, "image/x-png")) {
-                    writeAll(self.io, value.fd, self.png_data) catch {};
-                }
-            },
-            .cancelled => self.cancelled = true,
-        }
-    }
-};
-
-/// Hands the PNG to a fresh image of this program in its own process group,
-/// which owns the selection and answers paste requests until another client
-/// replaces it. Returns once the compositor has the selection.
-pub fn copyToClipboard(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, png_data: []const u8) !void {
-    const created = linux.memfd_create("desktop-screenshot", linux.MFD.CLOEXEC);
-    if (linux.errno(created) != .SUCCESS) return error.ClipboardFailed;
-    const image = fdio.blockingFile(@intCast(created));
-    defer image.close(io);
-    try writeAll(io, image.handle, png_data);
-    if (linux.errno(linux.lseek(image.handle, 0, linux.SEEK.SET)) != .SUCCESS) return error.ClipboardFailed;
-    // spawnSelfReady appends the ready pipe's descriptor number.
-    const argv = [_][]const u8{ "desktop-zig", "screenshot", "--serve-clipboard" };
-    process.spawnSelfReady(allocator, io, environ, &argv, .{ .stdin = .{ .file = image }, .stdout = .ignore }) catch |err| return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.PipeFailed, error.SpawnFailed, error.NotReady => error.ClipboardFailed,
-    };
-}
-
-/// The clipboard server started by `copyToClipboard`: the PNG arrives on
-/// standard input, and `ready_fd` learns when the selection is set.
-fn serveClipboard(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, ready_fd: c_int) !void {
-    var chunk: [64 * 1024]u8 = undefined;
-    var stdin = std.Io.File.stdin().readerStreaming(io, &chunk);
-    const png_data = try stdin.interface.allocRemaining(allocator, .unlimited);
-    defer allocator.free(png_data);
-    // Interactive, for the seat and data-control manager.
-    const client = try native.Client.createInteractive(allocator, io, environ, loop, .{}, null);
-    defer client.destroy();
-    const mgr = client.clipboard_manager orelse return error.NoDataControl;
-    if (client.seats.items.len == 0) return error.NoSeat;
-    const seat = client.seats.items[0].proxy;
-
-    const source = mgr.create_data_source();
-    source.offer("image/png");
-    source.offer("image/x-png");
-
-    var offer = ClipboardOffer{ .io = io, .png_data = png_data };
-    source.listen(ClipboardOffer, &offer, ClipboardOffer.sourceEvent);
-
-    const device = mgr.get_data_device(seat);
-    device.set_selection(source);
-    client.connection.roundtrip() catch return error.DispatchFailed;
-    try writeAll(io, ready_fd, "1");
-    _ = linux.close(ready_fd);
-
-    while (!offer.cancelled) client.connection.dispatch() catch break;
-    source.destroy();
-    device.destroy();
-    client.flush();
-}
-
 pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources) !void {
     const client = try native.Client.create(allocator, io, environ, loop, .{}, null);
     defer client.destroy();
@@ -704,7 +630,7 @@ pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.I
     }
 
     if (options.clipboard) {
-        try copyToClipboard(allocator, io, environ, encoded);
+        try clipboard.copyBytes(allocator, io, environ, encoded, "image/png", false, false);
     }
 }
 
@@ -712,13 +638,6 @@ pub fn runArgs(init: std.process.Init, environ: *Environment, loop: *mainloop.Ma
     var opt = Options.parse(args);
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
-    if (opt.serve_clipboard) |fd| {
-        serveClipboard(arena.allocator(), init.io, environ, loop, fd) catch |err| {
-            std.debug.print("desktop-screenshot clipboard error: {s}\n", .{@errorName(err)});
-            return 1;
-        };
-        return 0;
-    }
 
     if (opt.slurp_mode) {
         if (SelectionOverlay.runForOutput(init.gpa, init.io, environ, loop, resources, opt.output_name)) |selection| {

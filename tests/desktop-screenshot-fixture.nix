@@ -4,7 +4,6 @@ import ./fixture.nix { inherit pkgs; } {
   withDesktop = true;
   nativeBuildInputs = [
     pkgs.dbus
-    pkgs.wl-clipboard
     pkgs.wlr-randr
     pkgs.wtype
   ];

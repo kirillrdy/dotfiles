@@ -611,7 +611,7 @@ pub const Controls = struct {
         const client = self.devices.network_client orelse return;
         const ap = client.state().ap(std.mem.span(ssid)) orelse return;
         if (!ap.passwordRequired()) {
-            self.networkAction(.{ .connect = .{ .ssid = ap.ssid, .access_point = ap.path } });
+            self.networkAction(.{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid } });
             return;
         }
         if (self.dialog) |dialog| {
@@ -643,7 +643,7 @@ pub const Controls = struct {
                 return;
             })) return;
             if (self.devices.network_client) |client| if (client.state().ap(ssid)) |ap| {
-                self.networkAction(.{ .connect = .{ .ssid = ap.ssid, .access_point = ap.path, .password = dialog.entry.?.buffer.value() } });
+                self.networkAction(.{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid, .password = dialog.entry.?.buffer.value() } });
             };
         }
         self.closeDialog();

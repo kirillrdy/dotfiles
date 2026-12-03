@@ -44,12 +44,14 @@ pub const Dirs = struct {
             parseUserDirs(a, home_dir, contents, &specials);
         } else |_| {}
         if (specials[@backingInt(Special.desktop)] == null) specials[@backingInt(Special.desktop)] = join(a, home_dir, "Desktop");
+        const real_name = a.dupeSentinel(u8, full_name, 0) catch "";
+        const data = nonEmpty(environ, "XDG_DATA_HOME") orelse join(a, home_dir, ".local/share");
         return .{
             .arena = arena,
             .home = home_dir,
             .user_name = if (name.len > 0) name else "somebody",
-            .real_name = a.dupeSentinel(u8, full_name, 0) catch "",
-            .data = nonEmpty(environ, "XDG_DATA_HOME") orelse join(a, home_dir, ".local/share"),
+            .real_name = real_name,
+            .data = data,
             .config = config,
             .cache = cache,
             .runtime = nonEmpty(environ, "XDG_RUNTIME_DIR") orelse cache,

@@ -6,7 +6,6 @@ const audio = @import("desktop").audio;
 const network = @import("desktop").network;
 const battery = @import("desktop").battery;
 const settings = @import("desktop").settings;
-const editor = @import("desktop").network_editor;
 const widgets = @import("desktop").widgets;
 
 const fixture_util = @import("fixture-util.zig");
@@ -96,48 +95,38 @@ fn networkLifetime(environ: *Environment, loop: *mainloop.MainLoop, settle: bool
     const client = try network.Client.create(std.testing.allocator, std.testing.io, environ, loop, &networkChanged, null);
     const second = try network.Client.create(std.testing.allocator, std.testing.io, environ, loop, &networkChanged, null);
     try std.testing.expect(client.service == second.service);
-    objects.watch(client.cancel);
-    objects.watch(second.cancel);
-    var activation = NetworkCompletion{};
+    var scan_done = NetworkCompletion{};
     if (settle) {
         const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 15_000_000;
-        while ((!client.state().available or client.state().profiles.items.len == 0) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
-        try std.testing.expect(client.state().available and client.state().profiles.items.len != 0);
+        while ((!client.state().available or client.state().access_points.items.len == 0) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
+        try std.testing.expect(client.state().available and client.state().access_points.items.len != 0);
         const cancel = mainloop.Cancellable.create(loop);
         defer cancel.unref();
         objects.watch(cancel);
         var connected = NetworkCompletion{};
         const ap = client.state().access_points.items[0];
-        client.perform(.{ .connect = .{ .ssid = ap.ssid, .access_point = ap.path, .password = "memory-secret" } }, cancel, &NetworkCompletion.done, &connected);
+        client.perform(.{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid, .password = "memory-secret" } }, cancel, &NetworkCompletion.done, &connected);
         while (!connected.finished and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
         try std.testing.expect(connected.finished and connected.succeeded);
         var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
         defer resources.deinit();
         const ui = settings.Settings.create(std.testing.allocator, std.testing.io, environ, loop, &resources, .network, null);
         objects.watch(ui.audio_cancel);
-        const connection_editor = editor.Editor.create(ui.window, std.testing.io, environ, loop, client.state().profiles.items[0]);
-        objects.watch(connection_editor.cancel);
-        // A close during profile saving must release the editor after the reply.
-        connection_editor.save();
-        connection_editor.ui.close();
-        const new_connection = editor.Editor.create(ui.window, std.testing.io, environ, loop, null);
-        const new_settings = try new_connection.values();
-        new_settings.unref();
-        new_connection.ui.close();
         // Start a real asynchronous action, then cancel it during window teardown.
         ui.refresh();
         ui.ui.close();
         while (!ui.closed) _ = loop.iteration(true);
         while (ui.network_operations != 0) pump(loop);
         ui.destroy();
-        client.perform(.{ .activate = client.state().profiles.items[0].path }, cancel, &NetworkCompletion.done, &activation);
-        while (!activation.finished and client.service.waiting.items.len == 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
-        try std.testing.expect(activation.finished or client.service.waiting.items.len != 0);
+        client.perform(.scan, cancel, &NetworkCompletion.done, &scan_done);
+        cancel.cancel();
+        while (!scan_done.finished and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
+        try std.testing.expect(scan_done.finished);
     }
     second.destroy();
     client.destroy();
     try objects.wait(loop, 15_000_000);
-    if (settle) try std.testing.expect(activation.finished);
+    if (settle) try std.testing.expect(scan_done.finished);
 }
 fn soundLifetime(environ: *Environment, loop: *mainloop.MainLoop, settle: bool) !void {
     var objects = Objects{};
@@ -171,9 +160,6 @@ fn widgetLifetime(environ: *Environment, loop: *mainloop.MainLoop, kind: [:0]con
     const module = widgets.init(std.testing.allocator, std.testing.io, environ, loop, &resources, .{ .kind = kind, .source = source }, null, null, null);
     if (module.quick) |controls| {
         objects.watch(controls.cancel);
-        if (controls.devices.network_client) |client| {
-            objects.watch(client.cancel);
-        }
         for (0..2) |cycle| {
             try controls.show(320, 32);
             const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 5_000_000;
