@@ -349,6 +349,9 @@ fn runGreeterRound(a: std.mem.Allocator, io: std.Io, environ: *Environment, tty_
     }
 
     _ = linux.close(fds[1]);
+    active_child.store(session_pid, .release);
+    defer active_child.store(0, .release);
+    if (!dm_running.load(.acquire)) _ = linux.kill(session_pid, .TERM);
     var auth_result: ?AuthResult = null;
     while (dm_running.load(.acquire)) {
         var op_byte: [1]u8 = undefined;
@@ -392,12 +395,11 @@ fn runGreeterRound(a: std.mem.Allocator, io: std.Io, environ: *Environment, tty_
     }
     _ = linux.close(fds[0]);
     // Wait for the greeter session leader (and compositor) to exit and close its logind session.
-    waitChild(session_pid);
+    waitPid(session_pid);
     return auth_result;
 }
 
-fn runUserSession(a: std.mem.Allocator, io: std.Io, environ: *Environment, auth_in: AuthResult, tty_path: [*:0]const u8, vt_num: u32, vt_str: []const u8) void {
-    var auth = auth_in;
+fn runUserSession(a: std.mem.Allocator, io: std.Io, environ: *Environment, auth: *AuthResult, tty_path: [*:0]const u8, vt_num: u32, vt_str: []const u8) void {
     defer auth.clearPassword();
     const username: [*:0]const u8 = &auth.username;
     const pw = users.byName(io, std.mem.span(username)) orelse return;
@@ -491,8 +493,10 @@ pub fn run(a: std.mem.Allocator, io: std.Io, environ: *Environment) !void {
 
     while (dm_running.load(.acquire)) {
         activateVt(io, @intCast(vt_num));
-        if (runGreeterRound(a, io, environ, tty_path.ptr, vt_num, vt_str)) |auth| {
-            runUserSession(a, io, environ, auth, tty_path.ptr, vt_num, vt_str);
+        if (runGreeterRound(a, io, environ, tty_path.ptr, vt_num, vt_str)) |auth_val| {
+            var auth = auth_val;
+            defer auth.clearPassword();
+            runUserSession(a, io, environ, &auth, tty_path.ptr, vt_num, vt_str);
         } else if (dm_running.load(.acquire)) {
             io.sleep(.fromMilliseconds(500), .awake) catch {};
         }

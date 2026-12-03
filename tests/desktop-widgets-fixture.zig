@@ -29,13 +29,12 @@ pub fn main(process_init: std.process.Init) !void {
     defer fixture_loop.deinit();
     const loop = &fixture_loop;
     const args = try process_init.minimal.args.toSlice(process_init.arena.allocator());
-    // Re-exec this fixture in place of pkexec to exercise argv, async completion,
-    // error reporting and disposal without authorization or real sysfs writes.
-    if (args.len == 5 and std.mem.eql(u8, args[1], "--power-fixture")) {
-        assert(std.mem.eql(u8, args[2], "power"));
-        assert(std.mem.eql(u8, args[3], "set"));
-        _ = try @import("desktop").power.Profile.parse(args[4]);
-        if (std.mem.eql(u8, args[4], "power-saver")) {
+    // Re-exec this fixture as the power helper to exercise argv, async completion,
+    // error reporting and disposal without real sysfs writes.
+    if (args.len == 4 and std.mem.eql(u8, args[1], "power")) {
+        assert(std.mem.eql(u8, args[2], "set"));
+        _ = try @import("desktop").power.Profile.parse(args[3]);
+        if (std.mem.eql(u8, args[3], "power-saver")) {
             std.debug.print("fixture: permission denied", .{});
             std.process.exit(1);
         }
@@ -61,8 +60,7 @@ pub fn main(process_init: std.process.Init) !void {
             }
         }
     }
-    @import("desktop").runtime.power_pkexec = args[0];
-    @import("desktop").runtime.power_helper = "--power-fixture";
+    @import("desktop").runtime.power_helper = args[0];
     const status = p.init(process_init.gpa, process_init.io, environ, loop, &resources, .{ .source = "status" }, null, null, null);
     assert(status.quick != null);
     const initial_network_title = status.quick.?.view.model.network_title;

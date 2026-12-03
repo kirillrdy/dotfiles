@@ -11,7 +11,6 @@
   "memory"
   "network"
   "output"
-  "polkit"
   "portal"
   "portal-capture"
   "screenshot"

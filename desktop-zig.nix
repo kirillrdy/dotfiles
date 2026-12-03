@@ -87,7 +87,6 @@ pkgs.stdenv.mkDerivation {
   ];
   # Compile the former launcher's environment setup into the Zig executable.
   DESKTOP_RUNTIME_POWER_HELPER = "${placeholder "out"}/bin/desktop-zig";
-  DESKTOP_RUNTIME_POWER_PKEXEC = "/run/wrappers/bin/pkexec";
   DESKTOP_RUNTIME_SOUND_FILE = "${feedbackSound}";
   DESKTOP_RUNTIME_CODEX_ICON = "${codexIcon}";
   DESKTOP_RUNTIME_XLOCALE_DIR = "${textLibraries.composeData}/share/X11/locale";
@@ -99,8 +98,8 @@ pkgs.stdenv.mkDerivation {
     # pkg-config supplies the declared libraries. Zig also turns every -L in
     # NIX_LDFLAGS into an RPATH, including unused propagated dependencies.
     NIX_LDFLAGS= zig build install --prefix "$out" -Dtest-bin=libexec/desktop-tests --release=safe
-    # Executable interfaces required by SSH and the screenshot portal.
-    for name in desktop-askpass grim slurp; do
+    # Executable interfaces required by SSH, xdg-open and the screenshot portal.
+    for name in desktop-askpass grim slurp xdg-open; do
       ln -s desktop-zig "$out/bin/$name"
     done
   '';
@@ -150,23 +149,5 @@ pkgs.stdenv.mkDerivation {
     Exec=$out/bin/desktop-zig secrets
     SystemdService=desktop-secrets.service
     EOF_SECRETS_SERVICE
-    mkdir -p "$out/share/polkit-1/actions"
-    cat > "$out/share/polkit-1/actions/org.dotfiles.desktop-power.policy" <<EOF
-    <?xml version="1.0" encoding="UTF-8"?>
-    <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
-    <policyconfig>
-      <action id="org.dotfiles.desktop-power">
-        <description>Change the desktop power profile</description>
-        <message>Authentication is required to change the power profile</message>
-        <defaults>
-          <allow_any>auth_admin</allow_any>
-          <allow_inactive>auth_admin</allow_inactive>
-          <allow_active>yes</allow_active>
-        </defaults>
-        <annotate key="org.freedesktop.policykit.exec.path">$out/bin/desktop-zig</annotate>
-        <annotate key="org.freedesktop.policykit.exec.argv1">power</annotate>
-      </action>
-    </policyconfig>
-    EOF
   '';
 }

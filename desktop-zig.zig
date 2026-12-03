@@ -8,7 +8,6 @@ const panel = @import("desktop-panel.zig");
 const wallpaper = @import("desktop-wallpaper.zig");
 pub const notifications = @import("desktop-notifications.zig");
 pub const osd = @import("desktop-osd.zig");
-pub const polkit = @import("desktop-polkit.zig");
 const overview = @import("desktop-overview.zig");
 pub const settings = @import("desktop-settings.zig");
 pub const window = @import("desktop-window.zig");
@@ -37,7 +36,6 @@ const Session = struct {
     panels: ?*panel.Service = null,
     background: ?*wallpaper.Service = null,
     notices: ?*notifications.Service = null,
-    agent: ?polkit.Service = null,
     /// The XDG desktop portal, on the shell's session connection.
     desktop_portal: ?*portal.Service = null,
     inactivity: ?*idle.Service = null,
@@ -75,10 +73,6 @@ const Session = struct {
             std.log.warn("portal: {s}", .{@errorName(err)});
             break :blk null;
         };
-        self.agent = polkit.Service.init(self.allocator, self.io, self.environ, self.loop, self.resources) catch |err| blk: {
-            std.log.warn("PolicyKit agent: {s}; will retry", .{@errorName(err)});
-            break :blk null;
-        };
         self.data = .{ .allocator = self.allocator, .io = self.io, .environ = self.environ, .loop = self.loop, .resources = self.resources, .devices = self.devices.?, .panel = self.panels.? };
         self.data.start();
         self.data_started = true;
@@ -108,7 +102,6 @@ const Session = struct {
 
     fn maintain(self: *Session) bool {
         self.dialogs.reap();
-        if (self.agent == null) self.agent = polkit.Service.init(self.allocator, self.io, self.environ, self.loop, self.resources) catch null;
         if (self.critical == null) if (critical_battery.Guard.create(self.allocator, self.io, self.environ, self.loop, .{})) |guard| {
             self.critical = guard;
             guard.update(self.devices.?.battery_state);
@@ -128,7 +121,6 @@ const Session = struct {
         self.dialogs.deinit();
         overview.deinit(&self.activities);
         self.media.deinit();
-        if (self.agent) |*agent| agent.deinit();
         if (self.panels) |panels| panels.destroy();
         if (self.devices) |devices| devices.destroy();
         if (self.notices) |notices| notices.destroy();
@@ -225,8 +217,9 @@ pub fn main(init: std.process.Init) !void {
         args = forwarded;
     }
     const name = std.fs.path.basename(args[0]);
-    // Executable aliases implement the SSH askpass and screenshot tool interfaces.
+    // Executable aliases implement the SSH askpass, xdg-open and screenshot tool interfaces.
     if (std.mem.eql(u8, name, "desktop-askpass")) return helperStatus(try @import("desktop-askpass.zig").runArgs(init, environ, loop, &resources, args));
+    if (std.mem.eql(u8, name, "xdg-open")) return helperStatus(try runOpen(a, io, environ, loop, &resources, args[1..]));
     if (std.mem.eql(u8, name, "grim") or std.mem.eql(u8, name, "slurp")) {
         const forwarded = try arguments.dupe([]const u8, args);
         forwarded[0] = name;
@@ -273,6 +266,7 @@ pub fn main(init: std.process.Init) !void {
         return @import("desktop-audio-session.zig").run(a, io, environ);
     }
     if (std.mem.eql(u8, args[1], "power")) return @import("desktop-power.zig").runArgs(init, args[1..]);
+    if (std.mem.eql(u8, args[1], "open")) return helperStatus(try runOpen(a, io, environ, loop, &resources, args[2..]));
     if (std.mem.eql(u8, args[1], "askpass")) return helperStatus(try @import("desktop-askpass.zig").runArgs(init, environ, loop, &resources, args[1..]));
     if (std.mem.eql(u8, args[1], "screenshot")) return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, environ, loop, &resources, args[1..]));
     if (std.mem.eql(u8, args[1], "lock")) return @import("desktop-lock.zig").run(a, io, environ, loop, &resources, args[0], args[2..]);
@@ -341,6 +335,31 @@ fn notifyReady(environ: *Environment) !void {
     if (linux.errno(linux.sendto(fd, message, message.len, 0, @ptrCast(&address), length)) != .SUCCESS) return error.NotifyFailed;
     // Applications this session starts must not report to the unit's socket.
     try environ.unset("NOTIFY_SOCKET");
+}
+fn runOpen(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, args: []const [:0]const u8) !u8 {
+    if (args.len != 1 or args[0].len == 0) return 1;
+    var arena_state = std.heap.ArenaAllocator.init(a);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const target: []const u8 = args[0];
+    const is_uri = std.mem.indexOfScalar(u8, target, ':') != null and target[0] != '/' and target[0] != '.';
+    const uri = if (is_uri) target else blk: {
+        const abs = std.Io.Dir.cwd().realPathFileAlloc(io, target, arena) catch if (target[0] == '/') target else return 1;
+        break :blk @import("desktop-paths.zig").fileUri(arena, abs) catch return 1;
+    };
+    const State = struct {
+        done: bool = false,
+        ok: bool = false,
+        fn finished(data: ?*anyopaque, ok: bool) void {
+            const self: *@This() = @ptrCast(@alignCast(data));
+            self.ok = ok;
+            self.done = true;
+        }
+    };
+    var state: State = .{};
+    @import("desktop-appinfo.zig").launchDefaultForUri(environ, a, resources, loop, uri, .{}, &State.finished, &state) catch return 1;
+    while (!state.done) _ = loop.iteration(true);
+    return if (state.ok) 0 else 1;
 }
 fn helperStatus(status: u8) void {
     if (status != 0) std.process.exit(status);

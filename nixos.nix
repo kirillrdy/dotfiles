@@ -75,12 +75,11 @@
       tailscale switch "$target"
     }
   '';
-  services.avahi.enable = true;
-  services.avahi.nssmdns4 = true;
-  services.avahi.settings.publish = {
-    disable-publishing = false;
-    publish-addresses = true;
+  services.resolved = {
+    enable = true;
+    settings.Resolve.MulticastDNS = "yes";
   };
+  networking.networkmanager.connectionConfig."connection.mdns" = 2;
   services.orca.enable = false;
   services.speechd.enable = false;
   services.openssh.enable = true;

@@ -66,8 +66,10 @@ in
   systemd.services."getty@tty1".enable = false;
   networking.networkmanager.enable = true;
   services.power-profiles-daemon.enable = false;
-  security.polkit.enable = true;
-  security.polkit.enablePkexecWrapper = true;
+  systemd.tmpfiles.rules = [
+    "d /var/lib/desktop-power 0775 root wheel -"
+    "f /var/lib/desktop-power/profile 0664 root wheel -"
+  ];
   systemd.services.desktop-power-restore = {
     description = "Restore the selected desktop power profile";
     wantedBy = [ "multi-user.target" ];
@@ -75,10 +77,15 @@ in
     before = [ "systemd-user-sessions.service" ];
     serviceConfig = {
       Type = "oneshot";
+      ExecStartPre = "${pkgs.writeShellScript "desktop-power-perms" ''
+        for path in /sys/firmware/acpi/platform_profile /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference; do
+          [ -e "$path" ] && chgrp wheel "$path" && chmod g+w "$path" || true
+        done
+      ''}";
       ExecStart = "${shell} power restore";
       StateDirectory = "desktop-power";
-      StateDirectoryMode = "0755";
-      UMask = "0022";
+      StateDirectoryMode = "0775";
+      UMask = "0002";
     };
   };
   powerManagement.resumeCommands = ''
@@ -174,8 +181,6 @@ in
   environment.systemPackages = with pkgs; [
     adwaita-icon-theme
     desktopZig
-    # xdg-open, for tools that open links.
-    xdg-utils
   ];
 
   environment.etc = {

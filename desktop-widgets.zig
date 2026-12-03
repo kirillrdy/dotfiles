@@ -225,18 +225,15 @@ pub fn power_set_ready(data: ?*anyopaque, result: *const @import("desktop-proces
 fn select_power(m: *Module, id: [*c]const u8) void {
     if (m.dead != 0 or m.power_pending != 0) return;
     const runtime = @import("desktop-runtime.zig");
-    const helper = runtime.power_helper;
-    const pkexec = runtime.power_pkexec;
-    if (helper == null or pkexec == null) {
+    const helper = runtime.power_helper orelse {
         set_power_message(m, "Power profile helper unavailable");
         return;
-    }
+    };
     var arena = std.heap.ArenaAllocator.init(m.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const argv = [_][:0]const u8{
-        a.dupeSentinel(u8, pkexec.?, 0) catch return,
-        a.dupeSentinel(u8, helper.?, 0) catch return,
+        a.dupeSentinel(u8, helper, 0) catch return,
         "power",
         "set",
         std.mem.span(id),

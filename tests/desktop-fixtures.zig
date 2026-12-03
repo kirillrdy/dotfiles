@@ -27,8 +27,6 @@ const entries = [_]Entry{
     .{ .name = "desktop-switcher-fixture", .run = @import("desktop-switcher-fixture.zig").main },
     .{ .name = "desktop-settings-fixture", .run = @import("desktop-settings-fixture.zig").main },
     .{ .name = "desktop-askpass-fixture", .run = @import("desktop-askpass-fixture.zig").main },
-    .{ .name = "desktop-polkit-fixture", .run = @import("desktop-polkit-fixture.zig").main },
-    .{ .name = "desktop-polkit-agent-fixture", .run = @import("desktop-polkit-agent-fixture.zig").main },
     .{ .name = "desktop-screenshot-fixture", .run = @import("desktop-screenshot-fixture.zig").main },
     .{ .name = "desktop-command-fixture", .run = @import("desktop-command-fixture.zig").main },
     .{ .name = "desktop-notifications-fixture", .run = @import("desktop-notifications-fixture.zig").main },
