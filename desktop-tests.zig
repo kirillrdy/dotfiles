@@ -215,7 +215,6 @@ test {
     _ = @import("desktop-decode.zig");
     _ = @import("desktop-form.zig");
     _ = @import("desktop-file-list.zig");
-    _ = @import("desktop-trash.zig");
     _ = @import("desktop-keyboard.zig");
     _ = @import("desktop-input.zig");
     _ = @import("desktop-apps-view.zig");
@@ -224,7 +223,6 @@ test {
     _ = @import("desktop-password-entry.zig");
     _ = @import("desktop-runtime.zig");
     _ = @import("desktop-secrets.zig");
-    _ = @import("desktop-portal-email.zig");
     _ = @import("desktop-portal-options.zig");
     _ = @import("desktop-audio.zig");
     _ = @import("desktop-audio-pod.zig");
@@ -244,7 +242,6 @@ test {
     _ = @import("desktop-datetime.zig");
     _ = @import("desktop-paths.zig");
     _ = @import("desktop-users.zig");
-    _ = @import("desktop-netmon.zig");
     _ = @import("desktop-appinfo.zig");
     _ = @import("desktop-mime.zig");
     _ = @import("desktop-process.zig");

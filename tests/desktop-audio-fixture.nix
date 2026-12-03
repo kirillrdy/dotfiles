@@ -223,7 +223,8 @@ import ./fixture.nix { inherit pkgs; } {
               print("PASS native Sound Wayland pixels, pointer drag, keyboard, tooltips, HiDPI and close requests", flush=True)
           finally:
               pointer.close()
-              ui.keyboard.socket.close()
+              ui.keyboard.terminate()
+              ui.keyboard.wait(timeout=5)
               run(["wlr-randr", "--output", "HEADLESS-1", "--scale", "1"], check=False)
           for process in (playback, recording):
               process.terminate()

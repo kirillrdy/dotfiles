@@ -81,38 +81,6 @@
     <property name="AvailableCursorModes" type="u" access="read" />
     <property name="version" type="u" access="read" />
   </interface>
-  <interface name="org.freedesktop.portal.Account">
-    <method name="GetUserInformation">
-      <arg type="s" name="window" direction="in" />
-      <arg type="a{sv}" name="options" direction="in" />
-      <arg type="o" name="handle" direction="out" />
-    </method>
-    <property name="version" type="u" access="read" />
-  </interface>
-  <interface name="org.freedesktop.portal.Email">
-    <method name="ComposeEmail">
-      <arg type="s" name="parent_window" direction="in" />
-      <arg type="a{sv}" name="options" direction="in" />
-      <arg type="o" name="handle" direction="out" />
-    </method>
-    <property name="version" type="u" access="read" />
-  </interface>
-  <interface name="org.freedesktop.portal.Notification">
-    <method name="AddNotification">
-      <arg type="s" name="id" direction="in" />
-      <arg type="a{sv}" name="notification" direction="in" />
-    </method>
-    <method name="RemoveNotification">
-      <arg type="s" name="id" direction="in" />
-    </method>
-    <property name="SupportedOptions" type="a{sv}" access="read" />
-    <signal name="ActionInvoked">
-      <arg type="s" name="id" />
-      <arg type="s" name="action" />
-      <arg type="av" name="parameter" />
-    </signal>
-    <property name="version" type="u" access="read" />
-  </interface>
   <interface name="org.freedesktop.portal.OpenURI">
     <method name="OpenURI">
       <arg type="s" name="parent_window" direction="in" />
@@ -136,27 +104,6 @@
       <arg type="s" name="scheme" direction="in" />
       <arg type="a{sv}" name="options" direction="in" />
       <arg type="b" name="supported" direction="out" />
-    </method>
-    <property name="version" type="u" access="read" />
-  </interface>
-  <interface name="org.freedesktop.portal.NetworkMonitor">
-    <signal name="changed" />
-    <method name="GetAvailable">
-      <arg type="b" name="available" direction="out" />
-    </method>
-    <method name="GetMetered">
-      <arg type="b" name="metered" direction="out" />
-    </method>
-    <method name="GetConnectivity">
-      <arg type="u" name="connectivity" direction="out" />
-    </method>
-    <method name="GetStatus">
-      <arg type="a{sv}" name="status" direction="out" />
-    </method>
-    <method name="CanReach">
-      <arg type="s" name="hostname" direction="in" />
-      <arg type="u" name="port" direction="in" />
-      <arg type="b" name="reachable" direction="out" />
     </method>
     <property name="version" type="u" access="read" />
   </interface>
