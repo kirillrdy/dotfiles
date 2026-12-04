@@ -185,6 +185,10 @@ const Surface = struct {
     input: ?[]Region.Op = null,
     pending_buffer: ?*Buffer = null,
     pending_attach: bool = false,
+    cached_buffer: ?*Buffer = null,
+    cached_attach: bool = false,
+    cached_acquire: ?SyncPoint = null,
+    cached_release: ?SyncPoint = null,
     pending_scale: i32 = 1,
     pending_frames: std.ArrayList(ws.wl_callback) = .empty,
     pending_releases: std.ArrayList(ws.wl_callback) = .empty,
@@ -271,6 +275,22 @@ const Surface = struct {
         const fence = if (self.comp.drm) |backend| if (backend.renderer) |renderer| renderer.last_fence else -1 else -1;
         if (fence >= 0 and point.timeline.timeline.importPoint(point.value, fence)) return;
         _ = point.timeline.timeline.signal(point.value);
+    }
+
+    fn clearCached(self: *Surface) void {
+        if (self.cached_acquire) |point| point.timeline.unref();
+        self.cached_acquire = null;
+        if (self.cached_release) |point| {
+            _ = point.timeline.timeline.signal(point.value);
+            point.timeline.unref();
+        }
+        self.cached_release = null;
+        if (self.cached_buffer) |buffer| {
+            if (buffer != self.held and buffer.alive) buffer.resource.sendRelease();
+            buffer.unref();
+        }
+        self.cached_buffer = null;
+        self.cached_attach = false;
     }
 
     /// Checks and takes the explicit sync points of a commit; false after a protocol error.
@@ -404,8 +424,11 @@ const Surface = struct {
         switch (request) {
             .destroy => {},
             .attach => |args| {
+                const next = if (args.buffer) |buffer| buffer.data(Buffer) else null;
+                if (next) |buffer| buffer.refs += 1;
+                if (self.pending_buffer) |old| old.unref();
+                self.pending_buffer = next;
                 self.pending_attach = true;
-                self.pending_buffer = if (args.buffer) |buffer| buffer.data(Buffer) else null;
                 if (resource.version() >= 5 and (args.x != 0 or args.y != 0)) {
                     resource.postError(ws.wl_surface.Error.invalid_offset, "attach offsets are set with wl_surface.offset", .{});
                 }
@@ -450,6 +473,16 @@ const Surface = struct {
     }
 
     fn commit(self: *Surface) void {
+        const points = self.takeSyncPoints() orelse return;
+        if (self.pending_attach) {
+            self.clearCached();
+            self.cached_attach = true;
+            self.cached_buffer = self.pending_buffer;
+            self.cached_acquire = points.acquire;
+            self.cached_release = points.release;
+            self.pending_attach = false;
+            self.pending_buffer = null;
+        }
         // Synchronized subsurfaces apply their state with the parent.
         if (self.subsurface) |sub| if (sub.synchronized()) {
             sub.has_cache = true;
@@ -459,12 +492,11 @@ const Surface = struct {
     }
 
     fn apply(self: *Surface) void {
-        const points = self.takeSyncPoints() orelse return;
         // A commit that maps, unmaps or resizes redraws everything; otherwise
         // only what the client damaged.
         const was_mapped = self.mapped();
         const old_size = [2]i32{ self.logicalWidth(), self.logicalHeight() };
-        const attached = self.pending_attach;
+        const attached = self.cached_attach;
         defer {
             var damage = self.pending_damage;
             self.pending_damage = null;
@@ -481,16 +513,23 @@ const Surface = struct {
             const unchanged = was_mapped == self.mapped() and old_size[0] == self.logicalWidth() and old_size[1] == self.logicalHeight();
             if (unchanged) self.comp.surfaceDamaged(self, damage) else self.comp.scheduleRepaint();
         }
-        if (self.pending_attach) {
-            self.pending_attach = false;
+        if (self.cached_attach) {
+            self.cached_attach = false;
+            const buffer = self.cached_buffer;
+            self.cached_buffer = null;
+            const acquire = self.cached_acquire;
+            self.cached_acquire = null;
+            const release = self.cached_release;
+            self.cached_release = null;
+            defer if (buffer) |b| b.unref();
             self.texture_stale = true;
-            if (self.pending_buffer) |buffer| {
-                if (buffer.image != null) {
-                    self.hold(buffer);
+            if (buffer) |b| {
+                if (b.image != null) {
+                    self.hold(b);
                     // A re-committed buffer's earlier release point is released now.
                     self.signalRelease();
-                    self.release = points.release;
-                    if (points.acquire) |acquire| self.useAcquirePoint(acquire);
+                    self.release = release;
+                    if (acquire) |point| self.useAcquirePoint(point);
                     // GPU buffers stay held until replaced; release callbacks fire then.
                     self.held_releases.appendSlice(self.comp.a, self.pending_releases.items) catch {
                         for (self.pending_releases.items) |callback| callback.sendDone(0);
@@ -498,8 +537,8 @@ const Surface = struct {
                     self.pending_releases.clearRetainingCapacity();
                 } else {
                     self.releaseHeld();
-                    self.copy(buffer);
-                    buffer.resource.sendRelease();
+                    self.copy(b);
+                    if (b.alive) b.resource.sendRelease();
                     // SHM buffers are copied at commit, so release callbacks fire with it.
                     for (self.pending_releases.items) |callback| callback.sendDone(0);
                     self.pending_releases.clearRetainingCapacity();
@@ -511,7 +550,6 @@ const Surface = struct {
                 self.width = 0;
                 self.height = 0;
             }
-            self.pending_buffer = null;
         }
         self.scale = self.pending_scale;
         self.destination = self.pending_destination;
@@ -592,6 +630,8 @@ const Surface = struct {
         self.frames.deinit(comp.a);
         self.pending_frames.deinit(comp.a);
         if (self.texture != 0) if (comp.drm) |backend| if (backend.renderer) |renderer| renderer.deleteTexture(self.texture);
+        if (self.pending_buffer) |buffer| buffer.unref();
+        self.clearCached();
         self.releaseHeld();
         if (self.acquire_fence >= 0) _ = linux.close(self.acquire_fence);
         if (self.sync) |sync| sync.surface = null;
@@ -4551,9 +4591,6 @@ const Compositor = struct {
     fn bufferGone(buffer: *Buffer, _: ws.wl_buffer) void {
         const comp = buffer.comp;
         buffer.alive = false;
-        for (comp.surfaces.items) |surface| {
-            if (surface.pending_buffer == buffer) surface.pending_buffer = null;
-        }
         for (comp.copy_frames.items) |frame| {
             if (frame.buffer == buffer) frame.buffer = null;
         }
