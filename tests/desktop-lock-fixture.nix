@@ -11,10 +11,11 @@ import ./fixture.nix { inherit pkgs; } {
     ''
       ${dbusRun} python3 - \
         --fixture ${desktop.tests}/bin/desktop-lock-fixture \
-        --compositor ${desktop}/bin/desktop-zig <<'PY'
+        --window ${desktop.tests}/bin/desktop-switcher-fixture <<'PY'
       import argparse
       import os
       from pathlib import Path
+      import signal
       import subprocess as sp
       import tempfile
       import time
@@ -22,7 +23,7 @@ import ./fixture.nix { inherit pkgs; } {
 
       parser = argparse.ArgumentParser()
       parser.add_argument("--fixture", required=True)
-      parser.add_argument("--compositor", default="desktop-zig")
+      parser.add_argument("--window", required=True)
       parser.add_argument("--wtype", default="wtype")
       parser.add_argument("--randr", default="wlr-randr")
       args = parser.parse_args()
@@ -58,50 +59,42 @@ import ./fixture.nix { inherit pkgs; } {
           run([args.wtype, "-s", "200", "-d", "10", password, "-k", "Return"])
 
       try:
-          compositor = start([args.compositor, "compositor-only"], "compositor.log")
-          env["WAYLAND_DISPLAY"] = wait_wayland(root / "runtime", compositor, root / "compositor.log")
           locker = start([args.fixture], "lock.log")
-          wait_until(lambda: "ext_session_lock_v1" in text("lock.log") and ".locked()" in text("lock.log"), "Lock not acquired")
+          env["WAYLAND_DISPLAY"] = wait_wayland(root / "runtime", locker, root / "lock.log")
+          behind = start([args.window, "com.dotfiles.Behind", "Behind"], "behind.log")
+          wait_until(lambda: "Behind" in text("behind.log"), "Window behind lock did not map")
+          locker.send_signal(signal.SIGUSR1)
+          wait_until(lambda: "lock: locked" in text("lock.log"), "Lock not acquired")
+          wait_until(lambda: "duplicate-lock: rejected" in text("lock.log"), "Duplicate lock was not rejected")
           wait_until(lambda: text("lock.log").count(".ack_configure(") >= 2, "Both outputs were not configured")
           run([args.randr, "--output", "HEADLESS-2", "--off"])
           run([args.randr, "--output", "HEADLESS-2", "--on"])
           wait_until(lambda: text("lock.log").count(".ack_configure(") >= 3, "Re-enabled output was not locked")
+          run([args.wtype, "-s", "100", "-M", "alt", "-k", "F4", "-m", "alt"])
+          assert behind.poll() is None, "Shortcut escaped lock"
           type_password("incorrect")
           wait_until(lambda: "fixture-auth: rejected" in text("lock.log"), "Wrong password did not reach authenticator")
-          assert locker.poll() is None
-          assert "unlock_and_destroy" not in text("lock.log")
+          assert "lock: unlocked" not in text("lock.log")
           type_password("fixture-password")
           time.sleep(0.1)
-          assert locker.poll() is None, "Retry delay accepted input too early"
+          assert "lock: unlocked" not in text("lock.log"), "Retry delay accepted input too early"
           time.sleep(1.7)
-          # The compositor refuses a second lock while the session is locked.
-          rejected = sp.run([args.fixture], env=env, capture_output=True, timeout=10)
-          assert rejected.returncode != 0, rejected.stderr
           type_password("fixture-password")
+          wait_until(lambda: "lock: unlocked" in text("lock.log"), "Correct password did not unlock")
+          run([args.wtype, "-s", "100", "-M", "alt", "-k", "F4", "-m", "alt"])
+          behind.wait(timeout=5)
+          locker.terminate()
           assert locker.wait(timeout=10) == 0, text("lock.log")
-          assert text("lock.log").count("unlock_and_destroy()") == 1
-          crashed = start([args.fixture], "crashed.log")
-          wait_until(lambda: ".locked()" in text("crashed.log"), "Second lock not acquired")
-          crashed.kill()
-          crashed.wait(timeout=5)
-          assert "unlock_and_destroy" not in text("crashed.log"), "Crash unlocked the session"
-          recovery = start([args.fixture], "recovery.log")
-          wait_until(lambda: ".locked()" in text("recovery.log"), "Abandoned lock could not be recovered")
-          type_password("fixture-password")
-          assert recovery.wait(timeout=10) == 0, text("recovery.log")
-          print("PASS: multiple outputs, output disable/enable, wrong password, retry delay, successful unlock, duplicate rejection and crash recovery")
+          print("PASS: multiple outputs, output disable/enable, shortcut isolation, wrong password, retry delay, duplicate rejection and unlock")
       finally:
-          if "compositor" in locals() and compositor.poll() is None:
-              compositor.terminate()
-              try:
-                  compositor.wait(timeout=5)
-              except sp.TimeoutExpired:
-                  compositor.kill()
-                  compositor.wait()
           for process in reversed(processes):
               if process.poll() is None:
-                  process.kill()
-                  process.wait()
+                  process.terminate()
+                  try:
+                      process.wait(timeout=5)
+                  except sp.TimeoutExpired:
+                      process.kill()
+                      process.wait()
       PY
     '';
 }

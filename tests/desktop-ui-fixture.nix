@@ -282,69 +282,9 @@ import ./fixture.nix { inherit pkgs; } {
           run([wtype, "-s", "100", "-M", "alt", "-k", "F4", "-m", "alt"])
           wait(lambda: second.poll() is not None, "Alt-F4")
           assert first.poll() is None, "Alt-F4 closed the window without focus"
-          lock_log = (root / "lock.log").open("w")
-          logs.append(lock_log)
-          r, w = os.pipe()
-          locker = subprocess.Popen(
-              [bin + "desktop-lock-fixture", "--ready-fd", str(w)],
-              env=env,
-              pass_fds=(w,),
-              stdout=lock_log,
-              stderr=lock_log,
-          )
-          children.append(locker)
-          os.close(w)
-          assert select.select([r], [], [], 10)[0], "lock readiness timeout"
-          assert os.read(r, 1) == b"1"
-          os.close(r)
-          print("lock ready", flush=True)
-          run([wtype, "-s", "100", "-M", "alt", "-k", "F4", "-m", "alt"])
-          assert first.poll() is None, "shortcut escaped lock"
-          run([wtype, "-s", "100", "incorrect", "-k", "Return"])
-          time.sleep(2)
-          assert locker.poll() is None, "wrong password unlocked"
-          run([wtype, "-s", "100", "fixture-password", "-k", "Return"])
-          locker.wait(timeout=10)
-          assert locker.returncode == 0
-          print("authenticated unlock passed", flush=True)
-          r, w = os.pipe()
-          crashed = subprocess.Popen(
-              [bin + "desktop-lock-fixture", "--ready-fd", str(w)],
-              env=env,
-              pass_fds=(w,),
-              stdout=lock_log,
-              stderr=lock_log,
-          )
-          children.append(crashed)
-          os.close(w)
-          assert select.select([r], [], [], 10)[0] and os.read(r, 1) == b"1"
-          os.close(r)
-          crashed.kill()
-          crashed.wait()
-          time.sleep(0.1)
-          run([wtype, "-s", "100", "-M", "alt", "-k", "F4", "-m", "alt"])
-          assert first.poll() is None
-          r, w = os.pipe()
-          replacement_log = (root / "replacement-lock.log").open("w")
-          logs.append(replacement_log)
-          replacement = subprocess.Popen(
-              [bin + "desktop-lock-fixture", "--ready-fd", str(w)],
-              env=env,
-              pass_fds=(w,),
-              stdout=replacement_log,
-              stderr=replacement_log,
-          )
-          children.append(replacement)
-          os.close(w)
-          assert select.select([r], [], [], 10)[0] and os.read(r, 1) == b"1"
-          os.close(r)
-          run([wtype, "-s", "100", "fixture-password", "-k", "Return"])
-          replacement.wait(timeout=10)
-          assert replacement.returncode == 0
-          print("crashed-lock isolation and recovery passed", flush=True)
           run([wtype, "-s", "100", "-M", "alt", "-k", "F4", "-m", "alt"])
           first.wait(timeout=5)
-          print("window lifecycle, capture, keyboard, lock PASS", flush=True)
+          print("window lifecycle, capture, keyboard PASS", flush=True)
       finally:
           for child in reversed(children):
               if child.poll() is None:

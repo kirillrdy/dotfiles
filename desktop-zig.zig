@@ -5,7 +5,6 @@ pub const env = @import("desktop-env");
 const Environment = env.Environment;
 pub const users = @import("desktop-users.zig");
 const panel = @import("desktop-panel.zig");
-const wallpaper = @import("desktop-wallpaper.zig");
 pub const notifications = @import("desktop-notifications.zig");
 pub const osd = @import("desktop-osd.zig");
 const overview = @import("desktop-overview.zig");
@@ -33,7 +32,6 @@ const Session = struct {
     device_subscription: device_service.Subscriber = undefined,
     device_subscribed: bool = false,
     panels: ?*panel.Service = null,
-    background: ?*wallpaper.Service = null,
     notices: ?*notifications.Service = null,
     /// The XDG desktop portal, on the shell's session connection.
     desktop_portal: ?*portal.Service = null,
@@ -57,7 +55,8 @@ const Session = struct {
         if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
         self.image = try self.allocator.dupeSentinel(u8, args[0], 0);
         self.activities.wallpaper = self.image.?.ptr;
-        self.background = try wallpaper.Service.create(self.allocator, self.io, self.environ, self.loop, self.image.?);
+        const desk = self.loop.getShared(compositor.Desk, compositor.Desk.key) orelse return error.NoCompositorInProcess;
+        if (!desk.setWallpaper(self.image.?)) return error.InvalidImage;
         self.devices = try device_service.Service.create(self.allocator, self.io, self.environ, self.loop);
         self.dialogs.devices = self.devices;
         self.notices = try notifications.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources);
@@ -119,7 +118,6 @@ const Session = struct {
         if (self.panels) |panels| panels.destroy();
         if (self.devices) |devices| devices.destroy();
         if (self.notices) |notices| notices.destroy();
-        if (self.background) |background| background.destroy();
         // Drain cancelled widget reads while their reference-counted states survive.
         while (self.loop.iteration(false)) {}
         if (self.image) |image| self.allocator.free(image);

@@ -14,6 +14,7 @@ const linux = std.os.linux;
 const wire = @import("wayland-server-wire");
 const ws = @import("wayland-server");
 const raster = @import("desktop-raster.zig");
+const decode = @import("desktop-decode.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const Xcursor = @import("desktop-xcursor.zig");
 const Gl = @import("desktop-gl.zig");
@@ -168,7 +169,7 @@ const Region = struct {
     }
 };
 
-const Role = enum { none, toplevel, popup, subsurface, cursor, layer, lock, drag_icon };
+const Role = enum { none, toplevel, popup, subsurface, cursor, layer, drag_icon };
 
 const Surface = struct {
     comp: *Compositor,
@@ -177,7 +178,6 @@ const Surface = struct {
     xdg: ?*XdgSurface = null,
     subsurface: ?*Subsurface = null,
     layer: ?*Layer = null,
-    lock_surface: ?*LockSurface = null,
     /// Pending state, applied on commit.
     /// Input regions; null accepts input everywhere on the surface.
     pending_input: ?[]Region.Op = null,
@@ -566,7 +566,6 @@ const Surface = struct {
         for (self.children.items) |child| child.parentCommitted();
         if (self.xdg) |xdg| xdg.committed();
         if (self.layer) |layer| layer.committed();
-        if (self.lock_surface) |lock_surface| lock_surface.committed();
         if (self.comp.seat.cursor == self) self.comp.cursorChanged();
     }
 
@@ -608,7 +607,6 @@ const Surface = struct {
         if (self.xdg) |xdg| xdg.surfaceGone();
         if (self.subsurface) |sub| sub.surfaceGone();
         if (self.layer) |layer| layer.surfaceGone();
-        if (self.lock_surface) |lock_surface| lock_surface.surfaceGone();
         if (self.input) |ops| comp.a.free(ops);
         if (self.pending_input) |ops| comp.a.free(ops);
         comp.seat.surfaceGone(self);
@@ -1575,10 +1573,6 @@ const Output = struct {
     scheduled: bool = false,
     /// Frames rendered so far; tests wait on it.
     frames: u64 = 0,
-    /// The lock serial of the last frame shown on screen while locked.
-    lock_serial: u32 = 0,
-    /// The lock serial of a frame queued for a page flip, not yet on screen.
-    pending_lock_serial: ?u32 = null,
     enabled: bool = true,
     global: ?*wire.Global = null,
     /// The display showing this output, with the DRM backend.
@@ -1898,16 +1892,9 @@ const Output = struct {
             }
         } else if (self.display == null) {
             self.drawCpu();
-            if (comp.locked) self.confirmLock(comp.lock_serial);
         }
         self.frames += 1;
         self.sendFrameDone();
-    }
-
-    /// Records that `serial` is now visible on this output and acknowledges any pending lock.
-    fn confirmLock(self: *Output, serial: u32) void {
-        self.lock_serial = serial;
-        if (self.comp.lock) |lock| lock.acknowledge();
     }
 
     fn sendFrameDone(self: *Output) void {
@@ -1938,7 +1925,41 @@ const Output = struct {
         return if (self.comp.locked) 0xff000000 else self.comp.background;
     }
 
+    fn coverUv(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) Gl.UvMap {
+        if (src_w == 0 or src_h == 0 or dst_w == 0 or dst_h == 0) return Gl.UvMap.identity;
+        const sw: f64 = @floatFromInt(src_w);
+        const sh: f64 = @floatFromInt(src_h);
+        const dw: f64 = @floatFromInt(dst_w);
+        const dh: f64 = @floatFromInt(dst_h);
+        if (sw * dh > dw * sh) {
+            const du: f32 = @floatCast((dw * sh) / (sw * dh));
+            return .{ .origin = .{ (1.0 - du) * 0.5, 0 }, .x = .{ du, 0 }, .y = .{ 0, 1 } };
+        }
+        const dv: f32 = @floatCast((sw * dh) / (dw * sh));
+        return .{ .origin = .{ 0, (1.0 - dv) * 0.5 }, .x = .{ 1, 0 }, .y = .{ 0, dv } };
+    }
+
+    fn drawWallpaper(self: *Output, canvas: Canvas) bool {
+        if (self.comp.locked) return false;
+        const image = self.comp.wallpaper orelse return false;
+        switch (canvas) {
+            .cpu => |target| raster.cover(target, image.view()) catch return false,
+            .gl => |renderer| {
+                if (self.comp.wallpaper_texture == 0) {
+                    const texture = Gl.Renderer.createTexture();
+                    if (texture == 0) return false;
+                    renderer.upload(texture, std.mem.bytesAsSlice(u32, image.pixels), image.width, image.height);
+                    self.comp.wallpaper_texture = texture;
+                }
+                const rect: Gl.Rect = .{ .x = 0, .y = 0, .width = @floatFromInt(self.width), .height = @floatFromInt(self.height) };
+                renderer.drawMapped(self.comp.wallpaper_texture, rect, coverUv(image.width, image.height, self.width, self.height), null, 1, true);
+            },
+        }
+        return true;
+    }
+
     fn drawScene(self: *Output, canvas: Canvas) void {
+        if (canvas == .gl) _ = self.drawWallpaper(canvas);
         var roots: [256]Root = undefined;
         for (self.comp.stack(&roots)) |root| {
             // Previews sit beneath their layer, which draws icons and captions over them.
@@ -1953,8 +1974,9 @@ const Output = struct {
     }
 
     fn drawCpu(self: *Output) void {
-        @memset(self.pixels, self.backgroundColor());
-        self.drawScene(.{ .cpu = .{ .pixels = self.pixels, .width = self.width, .height = self.height } });
+        const buffer: raster.Buffer = .{ .pixels = self.pixels, .width = self.width, .height = self.height };
+        if (!self.drawWallpaper(.{ .cpu = buffer })) @memset(self.pixels, self.backgroundColor());
+        self.drawScene(.{ .cpu = buffer });
         self.pixels_valid = true;
     }
 
@@ -3243,6 +3265,8 @@ pub const Desk = struct {
         move: struct { id: []const u8, workspace: u32 },
         clear: Target,
         idle_timeout: ?u32,
+        set_locked: bool,
+        set_wallpaper: [:0]const u8,
     };
     const Call = struct {
         desk: *Desk,
@@ -3294,6 +3318,8 @@ pub const Desk = struct {
                 },
                 .clear => |target| for (comp.layers.items) |layer| if (layer.preview_target == target) layer.clearPreviews(),
                 .idle_timeout => |timeout| comp.setIdleTimeout(timeout),
+                .set_locked => |locked| return comp.setLocked(locked),
+                .set_wallpaper => |path| return comp.setWallpaper(path),
             }
             return true;
         }
@@ -3366,6 +3392,16 @@ pub const Desk = struct {
         _ = self.call(.{ .idle_timeout = timeout_ms });
     }
 
+    /// Locks or unlocks the session on the compositor; locking fails if already locked.
+    pub fn setLocked(self: *Desk, locked: bool) bool {
+        return self.call(.{ .set_locked = locked });
+    }
+
+    /// Loads `path` as the desktop background image drawn behind every output.
+    pub fn setWallpaper(self: *Desk, path: [:0]const u8) bool {
+        return self.call(.{ .set_wallpaper = path });
+    }
+
     /// Replaces the previews drawn beneath `target`'s surface from its next commit.
     pub fn setPreviews(self: *Desk, target: Target, previews: []const Preview) void {
         self.mutex.lockUncancelable(self.io);
@@ -3430,147 +3466,7 @@ pub const Desk = struct {
     }
 };
 
-// ------------------------------------------------------------------ Session lock
-
-/// An ext_session_lock_v1. While locked only lock surfaces are drawn and get
-/// input. A lock client that goes away without unlocking leaves the session
-/// locked and blank until a replacement unlocks it.
-const Lock = struct {
-    comp: *Compositor,
-    resource: ws.ext_session_lock_v1,
-    surfaces: std.ArrayList(*LockSurface) = .empty,
-    acknowledged: bool = false,
-
-    fn handle(self: *Lock, resource: ws.ext_session_lock_v1, request: ws.ext_session_lock_v1.Request) void {
-        const comp = self.comp;
-        switch (request) {
-            .get_lock_surface => |args| {
-                const surface = args.surface.data(Surface) orelse return;
-                if (surface.role != .none) return resource.postError(ws.ext_session_lock_v1.Error.role, "surface already has a role", .{});
-                if (surface.mapped()) return resource.postError(ws.ext_session_lock_v1.Error.already_constructed, "surface already has a buffer", .{});
-                const output = comp.findOutput(args.output) orelse return args.id.setHandler(Compositor, comp, null, null);
-                for (self.surfaces.items) |existing| if (existing.output == output) return resource.postError(ws.ext_session_lock_v1.Error.duplicate_output, "output already has a lock surface", .{});
-                const lock_surface = create(LockSurface, comp, .{ .comp = comp, .output = output, .lock = self, .resource = args.id, .surface = surface }) orelse return;
-                surface.role = .lock;
-                surface.lock_surface = lock_surface;
-                self.surfaces.append(comp.a, lock_surface) catch {};
-                args.id.setHandler(LockSurface, lock_surface, LockSurface.handle, LockSurface.destroyed);
-                lock_surface.configure();
-            },
-            .unlock_and_destroy => {
-                if (!self.acknowledged) return resource.postError(ws.ext_session_lock_v1.Error.invalid_unlock, "unlock before locked", .{});
-                comp.locked = false;
-                comp.wakeDisplays(false);
-                comp.updateInhibition();
-                comp.refocus();
-                comp.updateKeyboardFocus();
-                comp.scheduleRepaint();
-            },
-            .destroy => {},
-        }
-    }
-
-    /// Sends locked once an output has shown an opaque locked frame.
-    fn acknowledge(self: *Lock) void {
-        if (self.acknowledged) return;
-        for (self.comp.outputs.items) |output| if (output.enabled and output.lock_serial != self.comp.lock_serial) return;
-        self.acknowledged = true;
-        self.resource.sendLocked();
-    }
-
-    fn focus(self: *Lock) ?*Surface {
-        for (self.surfaces.items) |lock_surface| if (lock_surface.surface) |surface| if (surface.mapped()) return surface;
-        return null;
-    }
-
-    fn destroyed(self: *Lock, _: ws.ext_session_lock_v1) void {
-        const comp = self.comp;
-        for (self.surfaces.items) |lock_surface| lock_surface.lock = null;
-        self.surfaces.deinit(comp.a);
-        if (comp.lock == self) comp.lock = null;
-        comp.updateKeyboardFocus();
-        comp.scheduleRepaint();
-        comp.a.destroy(self);
-    }
-};
-
-const LockSurface = struct {
-    comp: *Compositor,
-    lock: ?*Lock,
-    output: *Output,
-    resource: ws.ext_session_lock_surface_v1,
-    surface: ?*Surface,
-
-    fn configure(self: *LockSurface) void {
-        const lock = self.lock orelse return;
-        const output = self.output;
-        self.resource.sendConfigure(lock.comp.server.nextSerial(), @intCast(output.logicalWidth()), @intCast(output.logicalHeight()));
-    }
-
-    fn handle(_: *LockSurface, _: ws.ext_session_lock_surface_v1, _: ws.ext_session_lock_surface_v1.Request) void {}
-
-    fn committed(self: *LockSurface) void {
-        const lock = self.lock orelse return;
-        lock.comp.updateKeyboardFocus();
-        lock.comp.scheduleRepaint();
-    }
-
-    fn surfaceGone(self: *LockSurface) void {
-        self.surface = null;
-        if (self.lock) |lock| lock.comp.updateKeyboardFocus();
-    }
-
-    fn destroyed(self: *LockSurface, _: ws.ext_session_lock_surface_v1) void {
-        if (self.surface) |surface| {
-            surface.lock_surface = null;
-            surface.role = .none;
-        }
-        if (self.lock) |lock| removeItem(*LockSurface, &lock.surfaces, self);
-        self.comp.updateKeyboardFocus();
-        self.comp.scheduleRepaint();
-        self.comp.a.destroy(self);
-    }
-};
-
 // ------------------------------------------------------------------ Idle
-
-/// For other clients, such as browsers and swayidle; the shell uses the desk.
-/// An ext_idle_notification_v1 with its own timer, as wlroots' idle notifier.
-const IdleNotification = struct {
-    comp: *Compositor,
-    resource: ws.ext_idle_notification_v1,
-    timeout: u32,
-    timer: u32,
-    /// Input idle notifications (version 2) ignore idle inhibitors.
-    input_only: bool,
-    idle: bool = false,
-
-    fn arm(self: *IdleNotification) void {
-        const inhibited = self.comp.idle_inhibited and !self.input_only;
-        self.comp.server.loop.arm(self.timer, if (inhibited) 0 else @max(1, self.timeout));
-    }
-
-    fn expired(self: *IdleNotification) void {
-        if (self.idle or (self.comp.idle_inhibited and !self.input_only)) return;
-        self.idle = true;
-        self.resource.sendIdled();
-    }
-
-    /// User input: idled notifications resume, and every timer starts again.
-    fn activity(self: *IdleNotification) void {
-        if (self.idle) {
-            self.idle = false;
-            self.resource.sendResumed();
-        }
-        self.arm();
-    }
-
-    fn destroyed(self: *IdleNotification, _: ws.ext_idle_notification_v1) void {
-        removeItem(*IdleNotification, &self.comp.idle_notifications, self);
-        _ = self.comp.server.loop.remove(self.timer);
-        self.comp.a.destroy(self);
-    }
-};
 
 const IdleInhibitor = struct {
     comp: *Compositor,
@@ -3915,8 +3811,6 @@ const Compositor = struct {
     workspace: u32 = 0,
     next_window: u64 = 0,
     locked: bool = false,
-    lock: ?*Lock = null,
-    idle_notifications: std.ArrayList(*IdleNotification) = .empty,
     /// The shell's idle timeout through the desk, if it watches for idleness.
     idle_timeout: ?u32 = null,
     idle_timer: u32 = 0,
@@ -3924,7 +3818,6 @@ const Compositor = struct {
     idle: bool = false,
     idle_inhibitors: std.ArrayList(*IdleInhibitor) = .empty,
     idle_inhibited: bool = false,
-    lock_serial: u32 = 0,
     /// The in-process shell's workspaces, windows and previews.
     desk: ?*Desk = null,
     layers: std.ArrayList(*Layer) = .empty,
@@ -3941,6 +3834,8 @@ const Compositor = struct {
     /// Changes whenever the output configuration does.
     output_serial: u32 = 1,
     background: u32 = 0xff303030,
+    wallpaper: ?decode.Image = null,
+    wallpaper_texture: u32 = 0,
 
     /// Creates `count` outputs side by side, as wlroots lays them out, shown by `backend`.
     fn init(self: *Compositor, backend: Backend, width: u32, height: u32, count: usize) !void {
@@ -3973,9 +3868,7 @@ const Compositor = struct {
         try self.expose(ws.zxdg_decoration_manager_v1, 1, decorationManagerRequest);
         try self.expose(ws.ext_image_copy_capture_manager_v1, 1, imageCopyRequest);
         try self.expose(ws.wp_viewporter, 1, viewporterRequest);
-        try self.expose(ws.ext_session_lock_manager_v1, 1, lockManagerRequest);
         try self.expose(ws.wp_fractional_scale_manager_v1, 1, fractionalScaleRequest);
-        try self.expose(ws.ext_idle_notifier_v1, 2, idleNotifierRequest);
         try self.expose(ws.zwp_idle_inhibit_manager_v1, 1, idleInhibitRequest);
         try self.expose(ws.ext_output_image_capture_source_manager_v1, 1, outputSourceRequest);
         try self.expose(ws.wp_single_pixel_buffer_manager_v1, 1, singlePixelRequest);
@@ -3999,7 +3892,13 @@ const Compositor = struct {
     fn deinit(self: *Compositor) void {
         // Disconnect clients while compositor lists and the GPU renderer are still live.
         self.server.disconnectAll();
-        if (self.drm) |backend| backend.destroy();
+        if (self.drm) |backend| {
+            if (backend.renderer) |renderer| renderer.deleteTexture(self.wallpaper_texture);
+            self.wallpaper_texture = 0;
+            backend.destroy();
+        }
+        if (self.wallpaper) |image| decode.free(self.a, image);
+        self.wallpaper = null;
         // Clients' surfaces are already gone; clear pointers before freeing the rest.
         self.drm = null;
         self.sync_device = -1;
@@ -4011,7 +3910,6 @@ const Compositor = struct {
         self.surfaces.deinit(self.a);
         self.toplevels.deinit(self.a);
         self.recent.deinit(self.a);
-        self.idle_notifications.deinit(self.a);
         self.idle_inhibitors.deinit(self.a);
         self.popups.deinit(self.a);
         self.layers.deinit(self.a);
@@ -4338,8 +4236,11 @@ const Compositor = struct {
     fn updateKeyboardFocus(self: *Compositor) void {
         var target: ?*Surface = null;
         if (self.locked) {
-            const surface = if (self.lock) |lock| lock.focus() else null;
-            if (surface != self.seat.keyboard_focus) self.seat.focusSurface(surface);
+            for (self.layers.items) |layer| if (layer.mapped and std.mem.eql(u8, layer.namespace, "desktop-lock")) {
+                target = layer.surface;
+                break;
+            };
+            if (target != self.seat.keyboard_focus) self.seat.focusSurface(target);
             return;
         }
         for ([_]u32{ 3, 2 }) |level| {
@@ -4550,7 +4451,7 @@ const Compositor = struct {
             }
         }.f;
         if (self.locked) {
-            if (self.lock) |lock| for (lock.surfaces.items) |lock_surface| add(out, &count, lock_surface.surface, lock_surface.output.x, lock_surface.output.y);
+            for (self.layers.items) |layer| if (layer.mapped and std.mem.eql(u8, layer.namespace, "desktop-lock")) add(out, &count, layer.surface, layer.rect.x, layer.rect.y);
             return out[0..count];
         }
         for ([_]u32{ 0, 1 }) |level| for (self.layers.items) |layer| {
@@ -4831,41 +4732,51 @@ const Compositor = struct {
         resource.setHandler(VirtualPointer, pointer, VirtualPointer.handle, VirtualPointer.destroyed);
     }
 
-    fn lockManagerRequest(self: *Compositor, _: ws.ext_session_lock_manager_v1, request: ws.ext_session_lock_manager_v1.Request) void {
-        switch (request) {
-            .destroy => {},
-            .lock => |args| {
-                const lock = create(Lock, self, .{ .comp = self, .resource = args.id }) orelse return;
-                args.id.setHandler(Lock, lock, Lock.handle, Lock.destroyed);
-                // One lock at a time; a crashed lock can be replaced while still locked.
-                if (self.lock != null) return args.id.sendFinished();
-                self.lock = lock;
-                self.locked = true;
-                self.armBlank();
-                self.updateInhibition();
-                self.lock_serial +%= 1;
-                self.cycling = false;
-                self.cycle_origin = null;
-                self.cycle_selected = null;
-                self.super_alone = false;
-                self.grab = null;
-                if (self.drag) |drag| {
-                    self.dragLeave();
-                    if (drag.source) |source| source.cancel();
-                    self.endDrag();
-                }
-                self.dismissPopups();
-                if (self.show_ui) @import("desktop-switcher.zig").publish(self.a, self.io, self.environ, self.loop, self.resources, .{});
-                self.seat.focusSurface(null);
-                self.seat.updatePointerFocus();
-                self.scheduleRepaint();
-            },
+    fn setLocked(self: *Compositor, locked: bool) bool {
+        if (locked) {
+            if (self.locked) return false;
+            self.locked = true;
+            self.armBlank();
+            self.updateInhibition();
+            self.cycling = false;
+            self.cycle_origin = null;
+            self.cycle_selected = null;
+            self.super_alone = false;
+            self.grab = null;
+            if (self.drag) |drag| {
+                self.dragLeave();
+                if (drag.source) |source| source.cancel();
+                self.endDrag();
+            }
+            self.dismissPopups();
+            if (self.show_ui) @import("desktop-switcher.zig").publish(self.a, self.io, self.environ, self.loop, self.resources, .{});
+            self.seat.focusSurface(null);
+            self.seat.updatePointerFocus();
+            self.scheduleRepaint();
+            return true;
         }
+        if (!self.locked) return true;
+        self.locked = false;
+        self.wakeDisplays(false);
+        self.updateInhibition();
+        self.refocus();
+        self.updateKeyboardFocus();
+        self.scheduleRepaint();
+        return true;
+    }
+
+    fn setWallpaper(self: *Compositor, path: [:0]const u8) bool {
+        const image = decode.file(self.a, self.io, path, null) orelse return false;
+        if (self.wallpaper) |old| decode.free(self.a, old);
+        self.wallpaper = image;
+        if (self.drm) |backend| if (backend.renderer) |renderer| renderer.deleteTexture(self.wallpaper_texture);
+        self.wallpaper_texture = 0;
+        self.scheduleRepaint();
+        return true;
     }
 
     /// User input ends idleness and restarts the idle timer.
     fn activity(self: *Compositor) void {
-        for (self.idle_notifications.items) |notification| notification.activity();
         self.armIdle();
         // Input on the lock screen lights the displays for another while.
         if (self.locked) self.wakeDisplays(true);
@@ -4881,9 +4792,6 @@ const Compositor = struct {
 
     fn blankTimeout(self: *Compositor) void {
         if (!self.locked) return;
-        const lock = self.lock orelse return;
-        // Not before the lock screen has been shown.
-        if (!lock.acknowledged) return self.armBlank();
         self.blanked = true;
         for (self.outputs.items) |output| if (output.display) |display| display.disable();
         if (self.drm != null) std.log.info("compositor: displays off on the lock screen", .{});
@@ -4914,7 +4822,6 @@ const Compositor = struct {
         };
         if (inhibited == self.idle_inhibited) return;
         self.idle_inhibited = inhibited;
-        for (self.idle_notifications.items) |notification| notification.arm();
         self.armIdle();
     }
 
@@ -4937,23 +4844,6 @@ const Compositor = struct {
         if (self.idle or self.idle_timeout == null or self.idle_inhibited) return;
         self.idle = true;
         self.publishDesk();
-    }
-
-    fn idleNotifierRequest(self: *Compositor, _: ws.ext_idle_notifier_v1, request: ws.ext_idle_notifier_v1.Request) void {
-        switch (request) {
-            .destroy => {},
-            .get_idle_notification => |args| self.idleNotification(args.id, args.timeout, false),
-            .get_input_idle_notification => |args| self.idleNotification(args.id, args.timeout, true),
-        }
-    }
-
-    fn idleNotification(self: *Compositor, resource: ws.ext_idle_notification_v1, timeout: u32, input_only: bool) void {
-        const notification = self.a.create(IdleNotification) catch return resource.setHandler(Compositor, self, null, null);
-        const timer = self.server.loop.timer(notification, IdleNotification.expired);
-        notification.* = .{ .comp = self, .resource = resource, .timeout = timeout, .timer = timer, .input_only = input_only };
-        resource.setHandler(IdleNotification, notification, null, IdleNotification.destroyed);
-        self.idle_notifications.append(self.a, notification) catch {};
-        notification.arm();
     }
 
     fn idleInhibitRequest(self: *Compositor, _: ws.zwp_idle_inhibit_manager_v1, request: ws.zwp_idle_inhibit_manager_v1.Request) void {
@@ -5924,10 +5814,6 @@ const Drm = struct {
         const output: *Output = @ptrCast(@alignCast(context));
         if (primary) {
             if (output.target) |target| target.flipped();
-            if (output.pending_lock_serial) |serial| {
-                output.pending_lock_serial = null;
-                output.confirmLock(serial);
-            }
         }
         if (output.unpresented) {
             output.unpresented = false;
@@ -5972,14 +5858,12 @@ const Drm = struct {
         _ = self;
         if (output.target) |target| target.destroy();
         output.target = null;
-        output.pending_lock_serial = null;
     }
 
     /// Scans out the frame just drawn into `target`.
     fn showGpu(self: *Drm, output: *Output, target: *Gl.Target) void {
         const renderer = self.renderer orelse return;
         const display = output.display orelse return;
-        const frame_lock_serial: ?u32 = if (self.comp.locked) self.comp.lock_serial else null;
         const bo = renderer.finish(target) orelse return;
         const fb = self.framebuffer(bo) orelse {
             target.discard(bo);
@@ -5991,12 +5875,9 @@ const Drm = struct {
                 // A mode set shows the frame at once, without a flip event.
                 target.pending = bo;
                 target.flipped();
-                output.pending_lock_serial = null;
-                if (frame_lock_serial) |serial| output.confirmLock(serial);
             },
             .flipping => {
                 target.pending = bo;
-                output.pending_lock_serial = frame_lock_serial;
             },
             .failed => {
                 target.discard(bo);
@@ -6615,7 +6496,6 @@ const TestClient = struct {
     output_manager: ?wl.zwlr_output_manager_v1 = null,
     viewporter: ?wl.wp_viewporter = null,
     fractional: ?wl.wp_fractional_scale_manager_v1 = null,
-    idle: ?wl.ext_idle_notifier_v1 = null,
 
     fn connect(self: *TestClient, a: std.mem.Allocator, environ: *Environment) !void {
         self.* = .{ .conn = try client_wire.Connection.connect(a, std.testing.io, environ) };
@@ -6645,7 +6525,6 @@ const TestClient = struct {
                     .{ "zwlr_output_manager_v1", "output_manager", wl.zwlr_output_manager_v1, 4 },
                     .{ "wp_viewporter", "viewporter", wl.wp_viewporter, 1 },
                     .{ "wp_fractional_scale_manager_v1", "fractional", wl.wp_fractional_scale_manager_v1, 1 },
-                    .{ "ext_idle_notifier_v1", "idle", wl.ext_idle_notifier_v1, 1 },
                 };
                 inline for (binds) |entry| {
                     if (std.mem.eql(u8, g.interface, entry[0])) @field(self, entry[1]) = registry.bind(g.name, entry[2], entry[3]);
@@ -7104,38 +6983,17 @@ test "shared-memory formats convert to premultiplied ARGB" {
     try std.testing.expectEqualSlices(u32, &.{ F.argb8888, F.xrgb8888, F.abgr8888, F.xbgr8888, F.rgb565, F.argb2101010, F.xrgb2101010, F.abgr2101010, F.xbgr2101010 }, &shm_formats);
 }
 
-test "other clients still get ext-idle-notify alongside the shell's desk timer" {
-    const wl = @import("wayland-client");
-    const a = std.testing.allocator;
-    var env: TestEnv = .{};
-    try env.start(a, "idle");
-    defer env.stop();
-    var client: TestClient = undefined;
-    try client.connect(a, &env.environment);
-    defer client.deinit();
-
-    const State = struct {
-        idled: u32 = 0,
-        resumed: u32 = 0,
-        fn event(self: *@This(), _: wl.ext_idle_notification_v1, value: wl.ext_idle_notification_v1.Event) void {
-            switch (value) {
-                .idled => self.idled += 1,
-                .resumed => self.resumed += 1,
-            }
-        }
-    };
-    var state: State = .{};
-    const notification = client.idle.?.get_idle_notification(20, client.seat.?);
-    defer notification.destroy();
-    notification.listen(State, &state, State.event);
-    try client.conn.roundtrip();
-    try client.waitFor(&state.idled);
-    // Input resumes it, as for a browser or swayidle.
-    const virtual = client.pointers.?.create_virtual_pointer(client.seat.?);
-    defer virtual.destroy();
-    virtual.motion(0, 5, 5);
-    virtual.frame();
-    try client.waitFor(&state.resumed);
+test "wallpaper cover UV crops wide and tall images around the center" {
+    const wide = Output.coverUv(12, 4, 4, 4);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0 / 3.0), wide.origin[0], 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.0), wide.origin[1], 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0 / 3.0), wide.x[0], 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), wide.y[1], 1e-5);
+    const tall = Output.coverUv(4, 12, 4, 4);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.0), tall.origin[0], 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0 / 3.0), tall.origin[1], 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), tall.x[0], 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0 / 3.0), tall.y[1], 1e-5);
 }
 
 test "native compositor moves a window dragged by its title bar" {

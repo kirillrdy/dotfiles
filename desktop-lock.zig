@@ -1,14 +1,14 @@
-//! The session's lock screen: an ext-session-lock client on the shell's shared
-//! Wayland connection. Only successful authentication sends unlock; a lock the
-//! shell abandons leaves the session locked until the compositor stops.
+//! The session's lock screen: overlay layer surfaces guarded by the
+//! compositor's in-process desk lock state. Only successful authentication
+//! unlocks; destroying a locker without unlocking leaves the session locked.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
-const wl = @import("wayland-client");
 const dbus = @import("dbus");
 const dbus_loop = @import("desktop-dbus-loop.zig");
 const native = @import("desktop-surface.zig");
+const Desk = @import("desktop-compositor.zig").Desk;
 const auth = @import("desktop-lock-auth.zig");
 const view = @import("desktop-lock-view.zig");
 const Resources = @import("desktop-resources.zig").Resources;
@@ -112,10 +112,10 @@ pub const Locker = struct {
     environ: *Environment,
     loop: *mainloop.MainLoop,
     client: *native.Client,
+    desk: *Desk,
     listener: native.Listener = undefined,
     /// For telling the secrets service that the screen is locked.
     bus: ?*dbus_loop.Source = null,
-    lock: ?wl.ext_session_lock_v1 = null,
     screens: std.ArrayList(*Screen) = .empty,
     view: view.View,
     prompt: login.Prompt(Locker),
@@ -151,21 +151,23 @@ pub const Locker = struct {
             .name = if (gecos.len > 0 and std.unicode.utf8ValidateSlice(gecos)) gecos else username,
         });
         errdefer lock_view.deinit();
+        const desk = loop.getShared(Desk, Desk.key) orelse return error.SessionLockUnavailable;
         const client = try native.Client.acquire(a, io, environ, loop);
         errdefer client.release();
-        const manager = client.session_lock orelse return error.SessionLockUnavailable;
+        if (client.shell == null) return error.SessionLockUnavailable;
         const self = try a.create(Locker);
         errdefer a.destroy(self);
-        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .client = client, .view = lock_view, .prompt = .{ .loop = loop, .io = io, .password = password }, .user = username, .authenticator = options.authenticator, .callbacks = callbacks };
+        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .client = client, .desk = desk, .view = lock_view, .prompt = .{ .loop = loop, .io = io, .password = password }, .user = username, .authenticator = options.authenticator, .callbacks = callbacks };
+        if (!desk.setLocked(true)) return error.AlreadyLocked;
+        self.locked = true;
         self.bus = dbus_loop.acquire(a, io, environ, loop, .session) catch null;
-        const lock = manager.lock();
-        self.lock = lock;
-        lock.listen(Locker, self, lockEvent);
         self.listener = .{ .callbacks = .{ .added = &outputAdded, .removed = &outputRemoved }, .data = self };
         try client.subscribe(&self.listener);
         client.flush();
         self.clock = loop.timeoutSeconds(1, self, tick);
-        std.log.info("lock: requested", .{});
+        std.log.info("lock: locked", .{});
+        self.screenLocked(true);
+        self.callbacks.locked(self.callbacks.context);
         return self;
     }
 
@@ -179,7 +181,6 @@ pub const Locker = struct {
         self.client.unsubscribe(&self.listener);
         for (self.screens.items) |screen| screen.destroy();
         self.screens.deinit(a);
-        if (self.lock) |lock| lock.listen(native.Client, self.client, abandoned);
         self.client.flush();
         self.client.release();
         if (self.bus) |bus| dbus_loop.release(bus);
@@ -189,14 +190,22 @@ pub const Locker = struct {
         a.destroy(self);
     }
 
-    fn abandoned(_: *native.Client, _: wl.ext_session_lock_v1, _: wl.ext_session_lock_v1.Event) void {}
-
     fn outputAdded(data: ?*anyopaque, output: *native.Output) void {
         const self: *Locker = @ptrCast(@alignCast(data));
-        const lock = self.lock orelse return;
+        if (!self.locked or self.unlocked) return;
         const screen = self.allocator.create(Screen) catch return;
         screen.* = .{ .locker = self, .surface = undefined };
-        screen.surface = native.Surface.createPixels(output, .{ .namespace = "desktop-lock", .role = .lock, .lock = lock, .interactive = true, .cursor = .arrow, .clear_buffer = false, .fully_opaque = true }, &Screen.paint, screen) catch {
+        screen.surface = native.Surface.createPixels(output, .{
+            .namespace = "desktop-lock",
+            .layer = 3,
+            .anchors = native.top | native.bottom | native.left | native.right,
+            .exclusive_zone = -1,
+            .interactive = true,
+            .keyboard = .exclusive,
+            .cursor = .arrow,
+            .clear_buffer = false,
+            .fully_opaque = true,
+        }, &Screen.paint, screen) catch {
             self.allocator.destroy(screen);
             return;
         };
@@ -215,23 +224,6 @@ pub const Locker = struct {
             screen.destroy();
             return;
         };
-    }
-
-    fn lockEvent(self: *Locker, _: wl.ext_session_lock_v1, event: wl.ext_session_lock_v1.Event) void {
-        switch (event) {
-            .locked => {
-                self.locked = true;
-                std.log.info("lock: locked", .{});
-                self.screenLocked(true);
-                self.callbacks.locked(self.callbacks.context);
-            },
-            // Refused, or another lock replaced this one: never unlock.
-            .finished => {
-                self.lock = null;
-                std.log.info("lock: finished without unlocking", .{});
-                self.end();
-            },
-        }
     }
 
     /// Reports the end outside Wayland dispatch, so the owner may destroy the locker.
@@ -264,18 +256,17 @@ pub const Locker = struct {
     }
 
     pub fn acceptAuth(self: *Locker) bool {
-        return self.locked and self.lock != null;
+        return self.locked and !self.unlocked;
     }
 
     pub fn authenticated(self: *Locker) void {
-        self.lock.?.unlock_and_destroy();
-        self.lock = null;
-        self.client.flush();
+        _ = self.desk.setLocked(false);
         self.unlocked = true;
         std.log.info("lock: unlocked", .{});
         self.screenLocked(false);
         for (self.screens.items) |screen| screen.destroy();
         self.screens.clearRetainingCapacity();
+        self.client.flush();
         self.end();
     }
 

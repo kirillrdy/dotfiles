@@ -165,7 +165,12 @@ import ./fixture.nix { inherit pkgs; } {
           env["WAYLAND_DISPLAY"] = wait_wayland(root / "runtime", shell, root / "shell.log")
           wait_for(lambda: run([binary, "ping"], ok=False).returncode == 0, "shell ready")
           wait_for(lambda: shell_log().count('"desktop-panel"') >= 2, "panel on both outputs")
-          wait_for(lambda: shell_log().count('"desktop-wallpaper"') >= 2, "wallpaper on both outputs")
+          for output in ("HEADLESS-1", "HEADLESS-2"):
+              shot = root / (output + ".png")
+              run([binary, "screenshot", "-o", output, str(shot)])
+              from session_fixture import read_png_pixels
+              w, h, pixel = read_png_pixels(shot)
+              assert pixel(w // 2, h // 2) == (20, 40, 80), (output, pixel(w // 2, h // 2))
           wait_for(lambda: 'idle: locking after' in shell_log(), "idle watching through the desk")
           assert owner_pid("org.dotfiles.Desktop") == shell.pid
           wait_for(lambda: "org.freedesktop.Notifications" in run([
