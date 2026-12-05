@@ -126,7 +126,6 @@ import ./fixture.nix { inherit pkgs; } {
 
       def reply(title, accepted=True, area=False, key=None):
           wait(lambda: ui.window(title), "dialog " + title)
-          ui.focus(title)
           if area:
               ui.key("alt+a")
           ui.key(key or ("alt+s" if accepted else "Escape"))

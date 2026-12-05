@@ -618,16 +618,14 @@ let
             assert not check or result.returncode == 0, (command, result.stderr)
             return result
 
+        # Tests act as a person would: they see window titles, as a taskbar
+        # lists them, and use the keyboard. New windows take the focus.
         def window(self, title):
-            result = self.run("${desktop.tests}/bin/desktop-compositor-fixture", "find", title, check=False)
-            assert result.returncode in (0, 1), result.stderr
-            return title if result.returncode == 0 else None
+            result = self.run("${pkgs.lswt}/bin/lswt", "-c", "t")
+            return title if title in result.stdout.splitlines() else None
 
-        def focus(self, title):
-            self.run("${desktop.tests}/bin/desktop-compositor-fixture", "activate", title)
-
-        def close(self, title):
-            self.run("${desktop.tests}/bin/desktop-compositor-fixture", "close", title)
+        def close(self):
+            self.key("alt+F4")
 
         def key(self, combination):
             *modifiers, key = combination.split("+")

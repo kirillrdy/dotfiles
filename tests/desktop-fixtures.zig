@@ -7,7 +7,6 @@ const Entry = struct {
 };
 
 const entries = [_]Entry{
-    .{ .name = "desktop-compositor-fixture", .run = @import("desktop-compositor-fixture.zig").main },
     .{ .name = "desktop-decoration-fixture", .run = @import("desktop-decoration-fixture.zig").main },
     .{ .name = "desktop-window-fixture", .run = @import("desktop-window-fixture.zig").main },
     .{ .name = "desktop-secrets-fixture", .run = @import("desktop-secrets-fixture.zig").main },

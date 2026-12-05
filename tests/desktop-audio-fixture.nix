@@ -184,7 +184,6 @@ import ./fixture.nix { inherit pkgs; } {
                   run(["wlr-randr", "--output", "HEADLESS-1", "--scale", str(scale)])
                   preview = start([args.fixture, "preview"], f"sound-scale-{scale}.log")
                   wait(lambda: ui.window("Settings"), "native Sound window maps")
-                  ui.focus("Settings")
                   time.sleep(.2)
                   filename = root / f"sound-scale-{scale}.png"
                   run([args.desktop, "screenshot", "-o", "HEADLESS-1", str(filename)])
@@ -218,7 +217,7 @@ import ./fixture.nix { inherit pkgs; } {
                   if scale == 1:
                       run(["wtype", "-k", "Escape"])
                   else:
-                      ui.close("Settings")
+                      ui.close()
                   assert preview.wait(timeout=10) == 0, (root / f"sound-scale-{scale}.log").read_text()
               print("PASS native Sound Wayland pixels, pointer drag, keyboard, tooltips, HiDPI and close requests", flush=True)
           finally:

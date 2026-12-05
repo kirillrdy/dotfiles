@@ -16,13 +16,14 @@ import ./fixture.nix { inherit pkgs; } {
     pkgs.glib
     pkgs.pipewire
     pkgs.wireplumber
+    pkgs.wtype
   ];
   script =
     { desktop, dbusRun, ... }:
     ''
       ${dbusRun} python3 - \
         --binary ${desktop}/bin/desktop-zig \
-        --compositor ${desktop}/bin/desktop-zig \
+        --windows ${desktop.tests}/bin/desktop-switcher-fixture \
         --panel-config ${panelConfig} <<'PY'
       import argparse
       import json
@@ -35,11 +36,11 @@ import ./fixture.nix { inherit pkgs; } {
       import tempfile
       import time
       from audio_server import AudioServer
-      from session_fixture import Processes, wait_until, wait_wayland, write_wallpaper
+      from session_fixture import Processes, read_png, wait_until, wait_wayland, write_wallpaper
 
       parser = argparse.ArgumentParser()
       parser.add_argument("--binary", required=True, type=Path)
-      parser.add_argument("--compositor", default="desktop-zig")
+      parser.add_argument("--windows", required=True)
       parser.add_argument("--panel-config", type=Path)
       args = parser.parse_args()
       binary = str(args.binary.resolve())
@@ -110,14 +111,83 @@ import ./fixture.nix { inherit pkgs; } {
           return int(re.search(r"uint32 (\d+)", output)[1])
 
 
+      def screen_row(y):
+          path = root / "screen.png"
+          run([binary, "screenshot", "-o", "HEADLESS-1", str(path)])
+          width, _, rows = read_png(path, max_rows=y + 1)
+          bpp = len(rows[y]) // width
+          return [bytes(rows[y][x * bpp:x * bpp + 3]) for x in range(width)]
+
+
+      def panel_opaque():
+          # The panel is black, and lets the overview show through while it is open.
+          row = screen_row(28)
+          return row.count(b"\0\0\0") > len(row) // 2
+
+
+      def overview_shown(shown):
+          wait_for(lambda: panel_opaque() != shown, "overview " + ("opens" if shown else "closes"))
+
+
+      def focus_events():
+          events = []
+          for log in (root / "First.log", root / "Second.log"):
+              for line in (log.read_text() if log.exists() else "").splitlines():
+                  stamp, _, name = line.partition(" ")
+                  if stamp.isdigit():
+                      events.append((int(stamp), name))
+          return sorted(events)
+
+
+      def focused():
+          return (focus_events() or [(0, "")])[-1][1]
+
+
+      def keys(*chord):
+          run(["wtype", "-s", "50", *chord])
+
+
+      def workspace_checks():
+          windows = []
+          for title in ("First", "Second"):
+              windows.append(start([args.windows, "com.dotfiles." + title, title], title + ".log"))
+              wait_for(lambda: focused() == title, title + " focused")
+          try:
+              # The overview selects the front window, Second; Left selects
+              # First, and Shift+Page Down moves it to the next workspace.
+              seen = len(focus_events())
+              keys("-k", "Super_L")
+              overview_shown(True)
+              keys("-k", "Left", "-M", "shift", "-k", "Page_Down", "-m", "shift", "-k", "Escape")
+              overview_shown(False)
+              wait_for(lambda: len(focus_events()) > seen, "focus back from the overview")
+              assert focused() == "Second", "the window left on the first workspace keeps the focus"
+              # Page Down goes to the next workspace, where First takes the focus.
+              keys("-k", "Super_L")
+              overview_shown(True)
+              keys("-k", "Page_Down", "-k", "Escape")
+              overview_shown(False)
+              wait_for(lambda: focused() == "First", "First on the second workspace")
+              keys("-k", "Super_L")
+              overview_shown(True)
+              keys("-k", "Page_Up", "-k", "Escape")
+              overview_shown(False)
+              wait_for(lambda: focused() == "Second", "Second on the first workspace")
+          finally:
+              for window in windows:
+                  window.terminate()
+                  window.wait(timeout=5)
+
+
       try:
           audio.start()
-          compositor = start([args.compositor, "compositor-only"], "compositor.log")
-          env["WAYLAND_DISPLAY"] = wait_wayland(root / "runtime", compositor, root / "compositor.log")
           assert run([binary, "ping"], ok=False).returncode != 0, "client must not start a desktop"
-          command = [binary, "serve", str(root / "wallpaper.png"),
-                     str(args.panel_config or root / "panel.json")]
+          serve = [binary, "serve", str(root / "wallpaper.png"),
+                   str(args.panel_config or root / "panel.json")]
+          # The session: the compositor and the shell in one process.
+          command = [binary, "compositor", *serve[2:]]
           shell = start(command, "shell.log")
+          env["WAYLAND_DISPLAY"] = wait_wayland(root / "runtime", shell, root / "shell.log")
           wait_for(lambda: run([binary, "ping"], ok=False).returncode == 0, "shell ready")
           wait_for(lambda: shell_log().count('"desktop-panel"') >= 2, "panel on both outputs")
           wait_for(lambda: shell_log().count('"desktop-wallpaper"') >= 2, "wallpaper on both outputs")
@@ -128,7 +198,7 @@ import ./fixture.nix { inherit pkgs; } {
               "/org/freedesktop/DBus", "--method", "org.freedesktop.DBus.ListNames"]).stdout,
               "notification service")
           assert owner_pid("org.freedesktop.Notifications") == shell.pid
-          assert run(command, ok=False).returncode != 0, "second serve must not create another shell"
+          assert run(serve, ok=False).returncode != 0, "second serve must not create another shell"
           assert run([binary, "invalid-command"], ok=False).returncode != 0
           run([binary, "refresh", "codex"])
           run([binary, "refresh", "claude"])
@@ -153,6 +223,8 @@ import ./fixture.nix { inherit pkgs; } {
                "Notifications share the shell", "[]", "{}", "1000"])
           time.sleep(1)
           check_shell()
+          workspace_checks()
+          check_shell()
           children = Path(f"/proc/{shell.pid}/task/{shell.pid}/children").read_text().split()
           for child in children:
               cmdline = Path(f"/proc/{child}/cmdline").read_bytes().replace(b"\0", b" ")
@@ -160,7 +232,6 @@ import ./fixture.nix { inherit pkgs; } {
           shell.send_signal(signal.SIGTERM)
           assert shell.wait(timeout=15) == 0, shell_log()[-8000:]
           assert not re.search(r"CRITICAL|assertion|panic:|Segmentation|backend failed", shell_log()), shell_log()[-8000:]
-          assert compositor.poll() is None, "shell shutdown must leave compositor running"
           shell = start(command, "restart.log")
           def restarted():
               assert shell.poll() is None, (root / "restart.log").read_text()[-8000:]
@@ -169,7 +240,7 @@ import ./fixture.nix { inherit pkgs; } {
           assert owner_pid("org.dotfiles.Desktop") == shell.pid
           shell.terminate()
           assert shell.wait(timeout=15) == 0, (root / "restart.log").read_text()[-8000:]
-          print("desktop-zig: two outputs, shared services, command forwarding, settings, media keys, overview, "
+          print("desktop-zig: two outputs, shared services, command forwarding, settings, media keys, overview, workspaces, "
                 "notifications, shutdown and restart passed")
       finally:
           audio.stop()

@@ -489,7 +489,6 @@ import ./fixture.nix { inherit pkgs; } {
           wait(lambda: name_owned(PUB + "Desktop"), "native broker name")
           assert not name_owned("org.freedesktop.impl.portal.desktop.gtk")
           handle, title = request("Native portal open")
-          ui.focus(title)
           ui.key("ctrl+l")
           ui.type(str(selected))
           ui.key("Return")
@@ -499,13 +498,11 @@ import ./fixture.nix { inherit pkgs; } {
           assert values["writable"] is True
           assert not name_owned("org.freedesktop.impl.portal.desktop.gtk"), "chooser used external GTK backend"
           handle, title = request("Native portal save", "SaveFile", {"current_name": GLib.Variant("s", "ui-save.txt")})
-          ui.focus(title)
           ui.key("alt+s")
           wait(lambda: handle in responses, "save response")
           assert responses[handle][0] == 0 and responses[handle][1]["uris"] == [(root / "ui-save.txt").as_uri()], responses[handle]
           assert not (root / "ui-save.txt").exists(), "portal wrote the application's output file"
           handle, title = request("Native portal cancel")
-          ui.focus(title)
           ui.key("Escape")
           wait(lambda: handle in responses, "cancel response")
           assert responses[handle][0] == 1

@@ -54,9 +54,7 @@ pub const Client = struct {
     /// Output capture, for screenshots and the portal.
     output_capture: ?wl.ext_output_image_capture_source_manager_v1 = null,
     copy_capture: ?wl.ext_image_copy_capture_manager_v1 = null,
-    overview_global: u32 = 0,
     toplevel_list_global: u32 = 0,
-    preview_control: ?wl.dotfiles_overview_v1 = null,
     outputs: std.ArrayList(*Output) = .empty,
     surfaces: std.ArrayList(*Surface) = .empty,
     buffers: std.ArrayList(*Buffer) = .empty,
@@ -121,7 +119,6 @@ pub const Client = struct {
         if (self.cursor_manager) |value| value.destroy();
         if (self.output_capture) |value| value.destroy();
         if (self.copy_capture) |value| value.destroy();
-        if (self.preview_control) |value| value.destroy();
         if (self.shell) |value| value.proxy.forget();
         if (self.wm_base) |value| value.destroy();
         if (self.activation) |value| value.destroy();
@@ -146,13 +143,6 @@ pub const Client = struct {
     }
     pub fn hasCapture(self: *const Client) bool {
         return self.output_capture != null and self.copy_capture != null;
-    }
-    pub fn enablePreviews(self: *Client) bool {
-        if (self.preview_control != null) return true;
-        if (self.overview_global == 0) return false;
-        // Events on this object are not needed; the overview only sends requests.
-        self.preview_control = self.registry.bind(self.overview_global, wl.dotfiles_overview_v1, 3);
-        return true;
     }
     fn dispatch(self: *Client, _: c_int, condition: u32) bool {
         if (condition & (mainloop.ERR | mainloop.HUP) != 0) {
@@ -204,8 +194,6 @@ pub const Client = struct {
             self.output_capture = registry.bind(name, wl.ext_output_image_capture_source_manager_v1, 1);
         } else if (std.mem.eql(u8, kind, "ext_image_copy_capture_manager_v1")) {
             self.copy_capture = registry.bind(name, wl.ext_image_copy_capture_manager_v1, 1);
-        } else if (std.mem.eql(u8, kind, "dotfiles_overview_v1")) {
-            if (version >= 3) self.overview_global = name;
         } else if (std.mem.eql(u8, kind, "ext_foreign_toplevel_list_v1")) {
             self.toplevel_list_global = name;
         } else if (std.mem.eql(u8, kind, "wl_output")) {

@@ -2,12 +2,12 @@
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
-const wl = @import("wayland-client");
 const raster = @import("desktop-raster.zig");
 const wire = @import("desktop-surface.zig");
 const widgets = @import("desktop-widgets.zig");
 const commands = @import("desktop-command.zig");
 const Resources = @import("desktop-resources.zig").Resources;
+const Desk = @import("desktop-compositor.zig").Desk;
 
 pub const Config = struct {
     height: u16 = 32,
@@ -353,48 +353,37 @@ const App = struct {
     overview_active: bool = false,
     workspace_count: u8 = 2,
     workspace_active: u8 = 0,
-    pending_count: u8 = 0,
-    pending_active: u8 = 0,
-    overview: ?wl.dotfiles_overview_v1 = null,
+    /// The compositor in this process, when the shell runs with one.
+    desk: ?*Desk = null,
+    desk_listener: Desk.Listener = undefined,
 
     fn syncPanels(self: *App) void {
         for (self.panels.items) |panel| panel.applyOverview(self.overview_active, self.workspace_count, self.workspace_active);
     }
 
     fn connectOverview(self: *App) void {
-        if (self.client.overview_global == 0) return;
-        const overview = self.client.registry.bind(self.client.overview_global, wl.dotfiles_overview_v1, 2);
-        self.overview = overview;
-        overview.listen(App, self, overviewEvent);
-        self.client.roundtrip();
+        const desk = self.loop.getShared(Desk, Desk.key) orelse return;
+        self.desk = desk;
+        self.desk_listener = .{ .context = self, .changed = &deskChanged };
+        desk.subscribe(&self.desk_listener);
+        self.applyDesk(desk.current());
     }
 
     fn deinitOverview(self: *App) void {
-        if (self.overview) |overview| overview.destroy();
-        self.overview = null;
+        if (self.desk) |desk| desk.unsubscribe(&self.desk_listener);
+        self.desk = null;
     }
 
-    fn overviewEvent(self: *App, _: wl.dotfiles_overview_v1, event: wl.dotfiles_overview_v1.Event) void {
-        switch (event) {
-            .workspace => |value| {
-                self.pending_count = @max(self.pending_count, @as(u8, @intCast(@min(value.index + 1, 16))));
-                if (value.active != 0) self.pending_active = @intCast(@min(value.index, 15));
-            },
-            .window => {},
-            .done => if (self.pending_count > 0) {
-                self.workspace_count = self.pending_count;
-                self.workspace_active = @min(self.pending_active, self.workspace_count - 1);
-                self.pending_count = 0;
-                self.pending_active = 0;
-                self.syncPanels();
-            },
-            .overview => |value| {
-                const next = value.active != 0;
-                if (self.overview_active == next) return;
-                self.overview_active = next;
-                self.syncPanels();
-            },
-        }
+    fn deskChanged(context: *anyopaque, state: Desk.State) void {
+        const self: *App = @ptrCast(@alignCast(context));
+        self.applyDesk(state);
+    }
+
+    fn applyDesk(self: *App, state: Desk.State) void {
+        self.overview_active = state.overview;
+        self.workspace_count = Desk.workspaces;
+        self.workspace_active = @intCast(@min(state.current, Desk.workspaces - 1));
+        self.syncPanels();
     }
 
     fn onOutputAdded(data: ?*anyopaque, output: *wire.Output) void {

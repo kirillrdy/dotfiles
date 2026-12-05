@@ -1340,11 +1340,11 @@ const Layer = struct {
     mapped: bool = false,
     /// Sent closed when its output went away; the client must destroy it.
     closed: bool = false,
-    /// The overview's live window previews, applied with its surface commits.
-    preview_owner: ?*OverviewControl = null,
-    pending_previews: std.ArrayList(Preview) = .empty,
+    /// Set for the shell's overview and switcher surfaces: the live window
+    /// previews drawn beneath them, taken from the desk as they commit.
+    preview_target: ?Desk.Target = null,
+    preview_serial: u64 = 0,
     previews: std.ArrayList(Preview) = .empty,
-    previews_pending: bool = false,
 
     const Config = struct {
         layer: u32,
@@ -1393,11 +1393,7 @@ const Layer = struct {
     fn committed(self: *Layer) void {
         const surface = self.surface orelse return;
         if (self.closed) return;
-        if (self.previews_pending) {
-            self.previews_pending = false;
-            std.mem.swap(std.ArrayList(Preview), &self.previews, &self.pending_previews);
-            self.pending_previews.clearRetainingCapacity();
-        }
+        if (self.preview_target) |target| if (self.comp.desk) |desk| desk.latch(target, &self.previews, &self.preview_serial);
         const cfg = self.pending;
         const horizontal = cfg.anchor & (A.left | A.right) == A.left | A.right;
         const vertical = cfg.anchor & (A.top | A.bottom) == A.top | A.bottom;
@@ -1416,7 +1412,7 @@ const Layer = struct {
         self.mapped = mapped;
         self.comp.arrange();
         if (changed) {
-            if (std.mem.eql(u8, self.namespace, "desktop-overview")) self.comp.broadcastOverview();
+            if (std.mem.eql(u8, self.namespace, "desktop-overview")) self.comp.publishDesk();
             if (mapped) self.output.enter(surface);
             // A layer that takes the keyboard gets it when it appears, as before.
             if (mapped and !self.comp.locked and self.current.interactivity != 0) self.comp.focused_layer = self;
@@ -1488,17 +1484,14 @@ const Layer = struct {
         if (self.closed) return;
         self.closed = true;
         self.mapped = false;
-        self.comp.broadcastOverview();
+        self.comp.publishDesk();
         self.resource.sendClosed();
         for (self.comp.popups.items) |popup| if (popup.layer_parent == self and popup.mapped) popup.resource.sendPopupDone();
         if (self.comp.focused_layer == self) self.comp.focused_layer = null;
     }
 
     fn clearPreviews(self: *Layer) void {
-        self.preview_owner = null;
         self.previews.clearRetainingCapacity();
-        self.pending_previews.clearRetainingCapacity();
-        self.previews_pending = false;
         self.comp.scheduleRepaint();
     }
 
@@ -1554,7 +1547,7 @@ const Layer = struct {
     fn surfaceGone(self: *Layer) void {
         self.surface = null;
         self.mapped = false;
-        self.comp.broadcastOverview();
+        self.comp.publishDesk();
         if (self.comp.focused_layer == self) self.comp.focused_layer = null;
         self.comp.arrange();
         self.comp.updateKeyboardFocus();
@@ -1570,16 +1563,12 @@ const Layer = struct {
             surface.layer = null;
             surface.role = .none;
         }
-        if (self.preview_owner) |owner| if (owner.building == self) {
-            owner.building = null;
-        };
         if (comp.focused_layer == self) comp.focused_layer = null;
         comp.a.free(self.namespace);
         self.previews.deinit(comp.a);
-        self.pending_previews.deinit(comp.a);
         comp.a.destroy(self);
         // The layer is out of the list, so the overview state is current.
-        comp.broadcastOverview();
+        comp.publishDesk();
         comp.arrange();
         comp.updateKeyboardFocus();
         comp.scheduleRepaint();
@@ -3201,81 +3190,269 @@ const CopyFrame = struct {
     }
 };
 
-/// A live window drawn into the overview surface, from dotfiles_overview_v1 previews.
-const Preview = struct {
+/// A live window that the compositor draws beneath a shell surface, at
+/// coordinates local to that surface.
+pub const Preview = struct {
     id: [128]u8 = @splat(0),
     id_len: usize = 0,
     /// Destination x, y, width, height, clip x, y, width, height, opacity.
     values: [9]f64 = @splat(0),
+
+    pub fn init(id: []const u8, values: [9]f64) ?Preview {
+        if (id.len == 0 or id.len > 128) return null;
+        for (values) |value| if (!std.math.isFinite(value)) return null;
+        if (values[2] <= 0 or values[3] <= 0 or values[6] <= 0 or values[7] <= 0) return null;
+        var preview: Preview = .{ .id_len = id.len, .values = values };
+        @memcpy(preview.id[0..id.len], id);
+        preview.values[8] = std.math.clamp(values[8], 0, 1);
+        return preview;
+    }
 };
 
-/// A dotfiles_overview_v1: workspaces, windows and live previews for the overview UI.
-const OverviewControl = struct {
-    comp: *Compositor,
-    resource: ws.dotfiles_overview_v1,
-    /// The overview layer whose pending previews this resource is building.
-    building: ?*Layer = null,
+/// Workspaces, windows and live previews for the shell running in this
+/// process. The shell calls it from its own loop; anything that reads or
+/// changes compositor state runs on the compositor's thread while the shell
+/// waits, and state changes reach the shell's loop as `Listener` calls.
+pub const Desk = struct {
+    pub const key = "desktop-desk";
+    pub const workspaces: u32 = workspace_count;
 
-    fn sendWorkspaces(self: *OverviewControl) void {
-        const names = [_][]const u8{ "1", "2", "3", "4" };
-        for (names, 0..) |name, index| self.resource.sendWorkspace(@intCast(index), name, @intFromBool(index == self.comp.workspace));
-    }
-
-    fn handle(self: *OverviewControl, resource: ws.dotfiles_overview_v1, request: ws.dotfiles_overview_v1.Request) void {
-        const comp = self.comp;
-        switch (request) {
-            .destroy => {},
-            .refresh => {
-                self.sendWorkspaces();
-                for (comp.toplevels.items) |toplevel| {
-                    const geometry = if (toplevel.xdg) |xdg| xdg.windowGeometry() else Rect{};
-                    resource.sendWindow(toplevel.identifier(), toplevel.workspace, toplevel.x, toplevel.y, geometry.width, geometry.height, 0);
-                }
-                resource.sendDone();
-            },
-            .activate => |args| if (comp.findWindow(args.identifier)) |toplevel| {
-                comp.focused_layer = null;
-                comp.focus(toplevel);
-            },
-            .close => |args| if (comp.findWindow(args.identifier)) |toplevel| toplevel.resource.sendClose(),
-            .switch_workspace => |args| comp.switchWorkspace(args.index),
-            .move => |args| if (args.index < workspace_count) if (comp.findWindow(args.identifier)) |toplevel| {
-                toplevel.workspace = args.index;
-                if (comp.focused == toplevel and args.index != comp.workspace) comp.refocus();
-                comp.scheduleRepaint();
-            },
-            .begin_previews => |args| {
-                self.building = null;
-                const surface = (if (args.surface) |s| s.data(Surface) else null) orelse {
-                    for (comp.layers.items) |layer| if (layer.preview_owner == self) layer.clearPreviews();
-                    return;
-                };
-                const layer = surface.layer orelse return;
-                const allowed = std.mem.eql(u8, layer.namespace, "desktop-overview") or std.mem.eql(u8, layer.namespace, "desktop-switcher-windows");
-                if (!allowed or surface.resource.client() != resource.client()) return;
-                layer.preview_owner = self;
-                layer.pending_previews.clearRetainingCapacity();
-                layer.previews_pending = true;
-                self.building = layer;
-            },
-            .preview => |args| {
-                const layer = self.building orelse return;
-                if (args.rectangles.len != 9 * 4 or args.identifier.len >= 128 or layer.pending_previews.items.len >= 512) return;
-                var spec: Preview = .{ .id_len = args.identifier.len };
-                @memcpy(spec.id[0..args.identifier.len], args.identifier);
-                for (&spec.values, 0..) |*value, index| value.* = @as(f64, @floatFromInt(std.mem.readInt(i32, args.rectangles[index * 4 ..][0..4], .little))) / 256;
-                if (spec.values[2] <= 0 or spec.values[3] <= 0 or spec.values[6] <= 0 or spec.values[7] <= 0) return;
-                spec.values[8] = std.math.clamp(spec.values[8], 0, 1);
-                layer.pending_previews.append(comp.a, spec) catch {};
-            },
+    /// The shell surfaces that show previews, by layer namespace.
+    pub const Target = enum {
+        overview,
+        switcher,
+        fn of(namespace: []const u8) ?Target {
+            if (std.mem.eql(u8, namespace, "desktop-overview")) return .overview;
+            if (std.mem.eql(u8, namespace, "desktop-switcher-windows")) return .switcher;
+            return null;
         }
+    };
+    pub const Window = struct {
+        id: [128]u8 = @splat(0),
+        id_len: usize = 0,
+        workspace: u32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        pub fn identifier(self: *const Window) []const u8 {
+            return self.id[0..self.id_len];
+        }
+    };
+    /// Windows in stacking order, bottom to top, and the active workspace.
+    pub const Snapshot = struct {
+        current: u32 = 0,
+        windows: std.ArrayList(Window) = .empty,
+        pub fn deinit(self: *Snapshot, a: std.mem.Allocator) void {
+            self.windows.deinit(a);
+        }
+    };
+    pub const State = struct { overview: bool = false, current: u32 = 0 };
+    pub const Listener = struct {
+        context: *anyopaque,
+        changed: *const fn (*anyopaque, State) void,
+    };
+
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    /// The shell's loop, where listeners run.
+    shell_loop: *mainloop.MainLoop,
+    /// The compositor's loop and state; set while the compositor runs.
+    comp: ?*Compositor = null,
+    mutex: std.Io.Mutex = .init,
+    /// Guarded by `mutex`.
+    closed: bool = false,
+    calls: std.ArrayList(*Call) = .empty,
+    state: State = .{},
+    notify: u32 = 0,
+    slots: [2]Slot = .{ .{}, .{} },
+    /// Used on the shell's loop only.
+    listeners: std.ArrayList(*Listener) = .empty,
+
+    const Slot = struct { previews: std.ArrayList(Preview) = .empty, serial: u64 = 0 };
+    const Op = union(enum) {
+        snapshot: struct { a: std.mem.Allocator, out: *Snapshot },
+        activate: []const u8,
+        close: []const u8,
+        switch_workspace: u32,
+        move: struct { id: []const u8, workspace: u32 },
+        clear: Target,
+    };
+    const Call = struct {
+        desk: *Desk,
+        op: Op,
+        done: std.Io.Event = .unset,
+        ok: bool = false,
+        idle: u32 = 0,
+
+        fn run(self: *Call) bool {
+            const desk = self.desk;
+            desk.mutex.lockUncancelable(desk.io);
+            const pending = for (desk.calls.items, 0..) |queued, index| {
+                if (queued == self) break index;
+            } else null;
+            if (pending) |index| _ = desk.calls.swapRemove(index);
+            const comp = desk.comp;
+            desk.mutex.unlock(desk.io);
+            // Closed while queued: `close` has already failed it.
+            if (pending == null) return false;
+            self.ok = if (comp) |c| self.apply(c) else false;
+            self.done.set(desk.io);
+            return false;
+        }
+
+        fn apply(self: *Call, comp: *Compositor) bool {
+            switch (self.op) {
+                .snapshot => |args| {
+                    args.out.current = comp.workspace;
+                    args.out.windows.clearRetainingCapacity();
+                    for (comp.toplevels.items) |toplevel| {
+                        const geometry = if (toplevel.xdg) |xdg| xdg.windowGeometry() else Rect{};
+                        const id = toplevel.identifier();
+                        var window: Window = .{ .id_len = @min(id.len, 128), .workspace = toplevel.workspace, .x = toplevel.x, .y = toplevel.y, .width = geometry.width, .height = geometry.height };
+                        @memcpy(window.id[0..window.id_len], id[0..window.id_len]);
+                        args.out.windows.append(args.a, window) catch return false;
+                    }
+                },
+                .activate => |id| if (comp.findWindow(id)) |toplevel| {
+                    comp.focused_layer = null;
+                    comp.focus(toplevel);
+                },
+                .close => |id| if (comp.findWindow(id)) |toplevel| toplevel.resource.sendClose(),
+                .switch_workspace => |index| comp.switchWorkspace(index),
+                .move => |args| if (args.workspace < workspace_count) if (comp.findWindow(args.id)) |toplevel| {
+                    toplevel.workspace = args.workspace;
+                    if (comp.focused == toplevel and args.workspace != comp.workspace) comp.refocus();
+                    comp.scheduleRepaint();
+                },
+                .clear => |target| for (comp.layers.items) |layer| if (layer.preview_target == target) layer.clearPreviews(),
+            }
+            return true;
+        }
+    };
+
+    fn create(allocator: std.mem.Allocator, io: std.Io, shell_loop: *mainloop.MainLoop) !*Desk {
+        const self = try allocator.create(Desk);
+        self.* = .{ .allocator = allocator, .io = io, .shell_loop = shell_loop };
+        return self;
     }
 
-    fn destroyed(self: *OverviewControl, _: ws.dotfiles_overview_v1) void {
-        const comp = self.comp;
-        for (comp.layers.items) |layer| if (layer.preview_owner == self) layer.clearPreviews();
-        removeItem(*OverviewControl, &comp.overviews, self);
-        comp.a.destroy(self);
+    /// Frees the desk on the shell's loop, after the compositor has closed it.
+    fn destroy(self: *Desk) void {
+        if (self.notify != 0) _ = self.shell_loop.remove(self.notify);
+        for (&self.slots) |*slot| slot.previews.deinit(self.allocator);
+        self.calls.deinit(self.allocator);
+        self.listeners.deinit(self.allocator);
+        self.allocator.destroy(self);
+    }
+
+    /// Called on the compositor's thread as it stops: queued calls fail and later ones are refused.
+    fn shutdown(self: *Desk) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.closed = true;
+        const comp = self.comp orelse return;
+        self.comp = null;
+        for (self.calls.items) |queued| {
+            _ = comp.server.loop.remove(queued.idle);
+            queued.done.set(self.io);
+        }
+        self.calls.clearRetainingCapacity();
+    }
+
+    /// Runs `op` on the compositor's thread and waits for it; false once the compositor has stopped.
+    fn call(self: *Desk, op: Op) bool {
+        var pending: Call = .{ .desk = self, .op = op };
+        {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            const comp = self.comp orelse return false;
+            if (self.closed) return false;
+            self.calls.append(self.allocator, &pending) catch return false;
+            pending.idle = comp.server.loop.idle(&pending, Call.run);
+        }
+        pending.done.waitUncancelable(self.io);
+        return pending.ok;
+    }
+
+    /// The active workspace and every window, bottom to top, into `out`.
+    pub fn snapshot(self: *Desk, a: std.mem.Allocator, out: *Snapshot) bool {
+        return self.call(.{ .snapshot = .{ .a = a, .out = out } });
+    }
+    pub fn activate(self: *Desk, id: []const u8) void {
+        _ = self.call(.{ .activate = id });
+    }
+    pub fn close(self: *Desk, id: []const u8) void {
+        _ = self.call(.{ .close = id });
+    }
+    pub fn switchWorkspace(self: *Desk, index: u32) void {
+        _ = self.call(.{ .switch_workspace = index });
+    }
+    pub fn move(self: *Desk, id: []const u8, workspace: u32) void {
+        _ = self.call(.{ .move = .{ .id = id, .workspace = workspace } });
+    }
+
+    /// Replaces the previews drawn beneath `target`'s surface from its next commit.
+    pub fn setPreviews(self: *Desk, target: Target, previews: []const Preview) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const slot = &self.slots[@intFromEnum(target)];
+        slot.previews.clearRetainingCapacity();
+        slot.previews.appendSlice(self.allocator, previews[0..@min(previews.len, 512)]) catch {};
+        slot.serial +%= 1;
+    }
+
+    /// Removes `target`'s previews now, without waiting for a commit.
+    pub fn clearPreviews(self: *Desk, target: Target) void {
+        self.setPreviews(target, &.{});
+        _ = self.call(.{ .clear = target });
+    }
+
+    /// The overview's visibility and the active workspace.
+    pub fn current(self: *Desk) State {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.state;
+    }
+
+    /// Calls `listener` on the shell's loop whenever `current` changes.
+    pub fn subscribe(self: *Desk, listener: *Listener) void {
+        self.listeners.append(self.allocator, listener) catch @panic("out of memory");
+    }
+    pub fn unsubscribe(self: *Desk, listener: *Listener) void {
+        for (self.listeners.items, 0..) |entry, index| if (entry == listener) {
+            _ = self.listeners.orderedRemove(index);
+            return;
+        };
+    }
+
+    /// On the compositor's thread: records `state` and tells the shell if it changed.
+    fn publish(self: *Desk, state: State) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (std.meta.eql(state, self.state)) return;
+        self.state = state;
+        if (self.notify == 0 and !self.closed) self.notify = self.shell_loop.idle(self, deliver);
+    }
+
+    fn deliver(self: *Desk) bool {
+        self.mutex.lockUncancelable(self.io);
+        self.notify = 0;
+        const state = self.state;
+        self.mutex.unlock(self.io);
+        for (self.listeners.items) |listener| listener.changed(listener.context, state);
+        return false;
+    }
+
+    /// On the compositor's thread, as `target`'s surface commits: takes newer previews into `into`.
+    fn latch(self: *Desk, target: Target, into: *std.ArrayList(Preview), serial: *u64) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const slot = &self.slots[@intFromEnum(target)];
+        if (slot.serial == serial.*) return;
+        serial.* = slot.serial;
+        into.clearRetainingCapacity();
+        into.appendSlice(self.allocator, slot.previews.items) catch {};
     }
 };
 
@@ -3733,8 +3910,6 @@ const Compositor = struct {
     dmabuf_device: [8]u8 = @splat(0),
     /// The DRM device clients' timelines are imported into.
     sync_device: i32 = -1,
-    /// The overview state last broadcast.
-    overview_sent: bool = false,
     /// Themed cursors by shape and size, and where themes are searched.
     cursor_cache: std.ArrayList(struct { shape: u32, size: u32, image: ?Xcursor.Image }) = .empty,
     cursor_path: [4096]u8 = undefined,
@@ -3771,7 +3946,8 @@ const Compositor = struct {
     idle_inhibited: bool = false,
     lock_serial: u32 = 0,
     toplevel_lists: std.ArrayList(ws.ext_foreign_toplevel_list_v1) = .empty,
-    overviews: std.ArrayList(*OverviewControl) = .empty,
+    /// The in-process shell's workspaces, windows and previews.
+    desk: ?*Desk = null,
     layers: std.ArrayList(*Layer) = .empty,
     /// A layer surface given keyboard focus by a click (on-demand interactivity).
     focused_layer: ?*Layer = null,
@@ -3817,7 +3993,6 @@ const Compositor = struct {
         try self.expose(ws.zxdg_decoration_manager_v1, 1, decorationManagerRequest);
         _ = try server.createGlobal(&ws.ext_foreign_toplevel_list_v1.interface, 1, self, &bindToplevelList);
         try self.expose(ws.ext_image_copy_capture_manager_v1, 1, imageCopyRequest);
-        _ = try server.createGlobal(&ws.dotfiles_overview_v1.interface, 3, self, &bindOverview);
         try self.expose(ws.wp_viewporter, 1, viewporterRequest);
         try self.expose(ws.ext_session_lock_manager_v1, 1, lockManagerRequest);
         try self.expose(ws.wp_fractional_scale_manager_v1, 1, fractionalScaleRequest);
@@ -3860,7 +4035,6 @@ const Compositor = struct {
         self.toplevel_lists.deinit(self.a);
         self.idle_notifications.deinit(self.a);
         self.idle_inhibitors.deinit(self.a);
-        self.overviews.deinit(self.a);
         self.popups.deinit(self.a);
         self.layers.deinit(self.a);
         self.data_devices.deinit(self.a);
@@ -3974,7 +4148,7 @@ const Compositor = struct {
         self.focused = toplevel;
         if (toplevel) |new| if (new.workspace != self.workspace) {
             self.workspace = new.workspace;
-            self.broadcastWorkspaces();
+            self.publishDesk();
             self.scheduleRepaint();
         };
         if (toplevel) |new| {
@@ -4005,7 +4179,7 @@ const Compositor = struct {
         self.workspace = index;
         self.updateInhibition();
         self.refocus();
-        self.broadcastWorkspaces();
+        self.publishDesk();
         self.scheduleRepaint();
     }
 
@@ -4019,19 +4193,9 @@ const Compositor = struct {
         return false;
     }
 
-    fn broadcastWorkspaces(self: *Compositor) void {
-        for (self.overviews.items) |overview| if (overview.resource.version() >= 2) {
-            overview.sendWorkspaces();
-            overview.resource.sendDone();
-        };
-    }
-
-    /// Tells overview clients (the panel) when the overview opens or closes.
-    fn broadcastOverview(self: *Compositor) void {
-        const active = self.overviewActive();
-        if (active == self.overview_sent) return;
-        self.overview_sent = active;
-        for (self.overviews.items) |overview| if (overview.resource.version() >= 2) overview.resource.sendOverview(@intFromBool(active));
+    /// Tells the shell when the overview opens or closes, or the workspace changes.
+    fn publishDesk(self: *Compositor) void {
+        if (self.desk) |desk| desk.publish(.{ .overview = self.overviewActive(), .current = self.workspace });
     }
 
     // ---------------------------------------------------------- Shortcuts
@@ -4657,6 +4821,8 @@ const Compositor = struct {
                     self.a.free(namespace);
                     return;
                 };
+                // Previews show other clients' windows, so only this process's shell gets them.
+                if (resource.client().pid == linux.getpid()) layer.preview_target = Desk.Target.of(namespace);
                 surface.role = .layer;
                 surface.layer = layer;
                 self.layers.append(self.a, layer) catch {};
@@ -5274,18 +5440,6 @@ const Compositor = struct {
             },
             .create_pointer_cursor_session => |args| args.session.setHandler(Compositor, self, null, null),
             .destroy => {},
-        }
-    }
-
-    fn bindOverview(data: ?*anyopaque, resource: wire.Resource) void {
-        const self: *Compositor = @ptrCast(@alignCast(data));
-        const control = create(OverviewControl, self, .{ .comp = self, .resource = .{ .resource = resource } }) orelse return;
-        control.resource.setHandler(OverviewControl, control, OverviewControl.handle, OverviewControl.destroyed);
-        self.overviews.append(self.a, control) catch {};
-        if (control.resource.version() >= 2) {
-            control.sendWorkspaces();
-            control.resource.sendDone();
-            control.resource.sendOverview(@intFromBool(self.overviewActive()));
         }
     }
 
@@ -6296,6 +6450,8 @@ pub const Handle = struct {
     snapshot_lock: std.Io.Mutex = .init,
     snapshot: []u32 = &.{},
     snapshot_frames: u64 = 0,
+    /// Shared with the shell on `loop` while the compositor runs.
+    desk: *Desk = undefined,
 
     /// Starts the compositor thread and sets WAYLAND_DISPLAY for clients.
     pub fn start(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode) !*Handle {
@@ -6307,6 +6463,8 @@ pub const Handle = struct {
         const self = try allocator.create(Handle);
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .mode = mode, .backend = backend };
+        self.desk = try Desk.create(allocator, io, loop);
+        errdefer self.desk.destroy();
         const opened = std.os.linux.eventfd(0, std.os.linux.EFD.CLOEXEC | std.os.linux.EFD.NONBLOCK);
         if (std.os.linux.errno(opened) != .SUCCESS) return error.CompositorPipe;
         const fd: wire.Fd = @intCast(opened);
@@ -6322,6 +6480,10 @@ pub const Handle = struct {
             self.stop();
             return error.CompositorEnvironment;
         };
+        loop.setShared(Desk.key, self.desk) catch {
+            self.stop();
+            return error.OutOfMemory;
+        };
         return self;
     }
 
@@ -6334,6 +6496,8 @@ pub const Handle = struct {
 
     pub fn wait(self: *Handle) void {
         self.task.await(self.io);
+        self.loop.setShared(Desk.key, null) catch unreachable;
+        self.desk.destroy();
         _ = linux.close(self.stop_fd);
         self.allocator.free(self.snapshot);
         self.allocator.destroy(self);
@@ -6357,8 +6521,11 @@ pub const Handle = struct {
         };
         defer server.destroy();
         var comp: Compositor = .{ .a = a, .io = self.io, .environ = self.environ, .loop = self.loop, .resources = self.resources, .server = server, .show_ui = self.mode == .session, .greeter = self.mode == .greeter };
+        comp.desk = self.desk;
         comp.seat = .{ .comp = &comp };
         defer comp.deinit();
+        // Runs before comp.deinit: no shell call may reach a compositor being torn down.
+        defer self.desk.shutdown();
         const backend = self.backend orelse selectBackend(self.environ);
         comp.init(backend, self.width, self.height, if (backend == .headless) headlessOutputs(self.environ) else 1) catch |err| {
             std.log.err("compositor: {s} backend: {s}", .{ @tagName(backend), @errorName(err) });
@@ -6372,6 +6539,9 @@ pub const Handle = struct {
             return;
         };
         @memcpy(self.socket[0..name.len], name);
+        self.desk.mutex.lockUncancelable(self.io);
+        self.desk.comp = &comp;
+        self.desk.mutex.unlock(self.io);
         var running = true;
         _ = server.loop.read(self.stop_fd, 8, &running, stopReady);
         self.signal();
@@ -7216,5 +7386,97 @@ test "native compositor handles out-of-order surface destruction" {
     try client.conn.roundtrip();
     vp.destroy();
     fs.destroy();
+    try client.conn.roundtrip();
+}
+
+test "the desk places windows, switches workspaces and draws previews under the shell's surfaces" {
+    const wl = @import("wayland-client");
+    const a = std.testing.allocator;
+    var env: TestEnv = .{};
+    try env.start(a, "desk");
+    defer env.stop();
+    var client: TestClient = undefined;
+    try client.connect(a, &env.environment);
+    defer client.deinit();
+    const desk = env.loop.getShared(Desk, Desk.key).?;
+
+    var first: TestWindow = undefined;
+    try first.open(&client, .{ .title = "First" });
+    try first.map(&client, 0xffff0000);
+    var second: TestWindow = undefined;
+    try second.open(&client, .{ .title = "Second" });
+    try second.map(&client, 0xff00ff00);
+    var snapshot: Desk.Snapshot = .{};
+    defer snapshot.deinit(a);
+    try std.testing.expect(desk.snapshot(a, &snapshot));
+    try std.testing.expectEqual(@as(usize, 2), snapshot.windows.items.len);
+    try std.testing.expectEqual(@as(u32, 0), snapshot.current);
+    var first_id: [128]u8 = undefined;
+    const id = first_id[0..snapshot.windows.items[0].id_len];
+    @memcpy(id, snapshot.windows.items[0].identifier());
+
+    const Seen = struct {
+        state: Desk.State = .{},
+        calls: u32 = 0,
+        fn changed(context: *anyopaque, state: Desk.State) void {
+            const self: *@This() = @ptrCast(@alignCast(context));
+            self.state = state;
+            self.calls += 1;
+        }
+    };
+    var seen: Seen = .{};
+    var listener: Desk.Listener = .{ .context = &seen, .changed = &Seen.changed };
+    desk.subscribe(&listener);
+    defer desk.unsubscribe(&listener);
+
+    // The first window moves to the second workspace, which then becomes active.
+    desk.move(id, 1);
+    try std.testing.expect(desk.snapshot(a, &snapshot));
+    try std.testing.expectEqual(@as(u32, 1), snapshot.windows.items[0].workspace);
+    desk.switchWorkspace(1);
+    while (env.loop.iteration(false)) {}
+    try std.testing.expectEqual(@as(u32, 1), seen.state.current);
+    try std.testing.expectEqual(@as(u32, 1), desk.current().current);
+    desk.switchWorkspace(0);
+    while (env.loop.iteration(false)) {}
+    try std.testing.expectEqual(@as(u32, 0), seen.state.current);
+
+    // A transparent overview surface from this process shows the hidden window
+    // in the rectangle it asks for, from the commit that follows.
+    const State = struct {
+        serial: u32 = 0,
+        fn layer(self: *@This(), _: wl.zwlr_layer_surface_v1, event: wl.zwlr_layer_surface_v1.Event) void {
+            switch (event) {
+                .configure => |args| self.serial = args.serial,
+                else => {},
+            }
+        }
+    };
+    var state: State = .{};
+    const surface = client.compositor.?.create_surface();
+    const layer = client.layers.?.get_layer_surface(surface, null, 3, "desktop-overview");
+    layer.listen(State, &state, State.layer);
+    layer.set_size(200, 200);
+    layer.set_anchor(1 | 4);
+    surface.commit();
+    try client.conn.roundtrip();
+    layer.ack_configure(state.serial);
+    const preview = Preview.init(id, .{ 0, 0, 100, 100, 0, 0, 100, 100, 1 }).?;
+    desk.setPreviews(.overview, &.{preview});
+    const buffer = try client.shmBuffer(200, 200, 0);
+    surface.attach(buffer, 0, 0);
+    surface.commit();
+    try client.waitPixel(&env, 50, 50, 0xffff0000);
+    try std.testing.expect(env.handle.pixel(150, 150).value != 0xffff0000);
+    desk.clearPreviews(.overview);
+    const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
+    while (env.handle.pixel(50, 50).value == 0xffff0000 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) _ = try client.conn.dispatchTimeout(20);
+    try std.testing.expect(env.handle.pixel(50, 50).value != 0xffff0000);
+
+    buffer.destroy();
+    layer.destroy();
+    surface.destroy();
+    first.close();
+    second.close();
     try client.conn.roundtrip();
 }

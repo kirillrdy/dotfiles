@@ -51,7 +51,7 @@ const Switcher = struct {
     const key = "desktop-switcher";
 };
 
-// GLib's idle queue is thread safe; presentation stays on the main thread.
+// The loop's idle queue is thread safe; presentation stays on the main thread.
 pub fn publish(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, snapshot: Snapshot) void {
     const pending = a.create(Update) catch return;
     pending.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .resources = resources, .snapshot = snapshot };
@@ -133,7 +133,6 @@ fn present(self: *Switcher, snapshot: *const Snapshot) !void {
         const value = try native.Client.create(a, self.io, self.environ, self.loop, .{ .removed = &outputRemoved, .changed = &outputChanged }, self);
         errdefer value.destroy();
         try value.start();
-        if (!value.enablePreviews()) return error.OverviewProtocolUnavailable;
         self.connection = value;
     }
     var output: ?*native.Output = null;
@@ -322,8 +321,11 @@ fn showPreviews(self: *Switcher) !void {
 fn drawPreviews(context: ?*anyopaque, buffer: native.Pixels) void {
     const self: *Switcher = @ptrCast(@alignCast(context));
     const surface = self.preview_window orelse return;
-    const control = self.connection.?.preview_control.?;
-    control.begin_previews(surface.proxy);
+    const compositor = @import("desktop-compositor.zig");
+    // The compositor in this process draws the previews with the buffer this paint commits.
+    var previews: [64]compositor.Preview = undefined;
+    var count: usize = 0;
+    defer if (self.loop.getShared(compositor.Desk, compositor.Desk.key)) |desk| desk.setPreviews(.switcher, previews[0..count]);
     const canvas: raster.Canvas = .{ .target = buffer, .scale = @floatFromInt(surface.output.scale) };
     panel(canvas);
     for (self.previews.items[0..self.previews.len], 0..) |item, i| {
@@ -335,9 +337,8 @@ fn drawPreviews(context: ?*anyopaque, buffer: native.Pixels) void {
         const x0: i32 = @intFromFloat(@round(fit.x * s));
         const y0: i32 = @intFromFloat(@round(fit.y * s));
         raster.fill(buffer, .{ .x = x0, .y = y0, .width = @intFromFloat(@round((fit.x + fit.width) * s) - @as(f64, @floatFromInt(x0))), .height = @intFromFloat(@round((fit.y + fit.height) * s) - @as(f64, @floatFromInt(y0))) }, 0, .source);
-        var fixed: [9]i32 = undefined;
-        for (&fixed, [_]f64{ fit.x, fit.y, fit.width, fit.height, fit.x, fit.y, fit.width, fit.height, 1 }) |*out, value| out.* = @intFromFloat(@round(value * 256));
-        control.preview(std.mem.sliceTo(&item.id, 0), std.mem.asBytes(&fixed));
+        previews[count] = compositor.Preview.init(std.mem.sliceTo(&item.id, 0), .{ fit.x, fit.y, fit.width, fit.height, fit.x, fit.y, fit.width, fit.height, 1 }) orelse continue;
+        count += 1;
     }
 }
 /// Where a window's preview sits in the slot at `x`, fitted without stretching.

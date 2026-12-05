@@ -1,14 +1,16 @@
 //! The overview's model of the desktop: windows, workspaces and window actions.
-//! The compositor draws live window previews itself (dotfiles_overview_v1).
+//! Window names and icons come from ext-foreign-toplevel-list; placement and
+//! actions from the compositor's desk in this process, which also draws live
+//! window previews itself.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
 const wl = @import("wayland-client");
 const native_surface = @import("desktop-surface.zig");
 const decode = @import("desktop-decode.zig");
 const icons = @import("desktop-icons.zig");
+const Desk = @import("desktop-compositor.zig").Desk;
 const Resources = @import("desktop-resources.zig").Resources;
 pub const Rect = struct { x: f64 = 0, y: f64 = 0, w: f64 = 1, h: f64 = 1 };
-pub const Workspace = struct { name: [128:0]u8 = @splat(0) };
 
 pub const Window = struct {
     client: *Client,
@@ -17,7 +19,6 @@ pub const Window = struct {
     title: [*c]u8 = null,
     app_id: [*c]u8 = null,
     workspace: u32 = 0,
-    sticky: bool = false,
     stacking: usize = 0,
     geometry: Rect = .{},
     target: Rect = .{},
@@ -50,30 +51,25 @@ pub const Client = struct {
     resources: *Resources,
     /// Shared native Wayland connection owned by the overview.
     native: ?*native_surface.Client = null,
+    desk: ?*Desk = null,
     list: ?wl.ext_foreign_toplevel_list_v1 = null,
-    control: ?wl.dotfiles_overview_v1 = null,
     windows: std.ArrayList(*Window) = .empty,
-    workspaces: [32]Workspace = @splat(.{}),
-    count: u32 = 0,
+    /// The last placement snapshot, reused between refreshes.
+    snapshot: Desk.Snapshot = .{},
+    count: u32 = Desk.workspaces,
     current: u32 = 0,
-    pending_count: u32 = 0,
-    pending_current: u32 = 0,
-    pending_stacking: usize = 0,
-    snapshot_dirty: bool = false,
     context: ?*anyopaque,
     changed: *const fn (?*anyopaque) void,
 
     pub fn create(native: *native_surface.Client, resources: *Resources, context: ?*anyopaque, changed: *const fn (?*anyopaque) void) !*Client {
-        if (native.toplevel_list_global == 0 or native.overview_global == 0) return error.OverviewProtocolUnavailable;
+        if (native.toplevel_list_global == 0) return error.ToplevelListUnavailable;
+        const desk = native.loop.getShared(Desk, Desk.key) orelse return error.NoCompositorInProcess;
         const self = try native.allocator.create(Client);
-        self.* = .{ .allocator = native.allocator, .environ = native.environ, .resources = resources, .native = native, .context = context, .changed = changed };
+        self.* = .{ .allocator = native.allocator, .environ = native.environ, .resources = resources, .native = native, .desk = desk, .context = context, .changed = changed };
         errdefer self.destroy();
         const list = native.registry.bind(native.toplevel_list_global, wl.ext_foreign_toplevel_list_v1, 1);
         self.list = list;
         list.listen(Client, self, listEvent);
-        const control = native.registry.bind(native.overview_global, wl.dotfiles_overview_v1, 1);
-        self.control = control;
-        control.listen(Client, self, controlEvent);
         native.roundtrip();
         if (native.failed) return error.WaylandDisconnected;
         return self;
@@ -81,48 +77,46 @@ pub const Client = struct {
     pub fn destroy(self: *Client) void {
         for (self.windows.items) |window| window.destroy();
         self.windows.deinit(self.allocator);
-        if (self.control) |control| control.destroy();
+        self.snapshot.deinit(self.allocator);
         if (self.list) |list| list.destroy();
         self.allocator.destroy(self);
     }
+    /// Reads placement and stacking from the compositor, calling `changed` if they moved.
     pub fn refresh(self: *Client) void {
-        const native = self.native orelse return;
-        if (native.failed) return;
-        self.pending_count = 0;
-        self.pending_current = self.current;
-        self.snapshot_dirty = false;
-        self.control.?.refresh();
-        self.flush();
+        const desk = self.desk orelse return;
+        if (!desk.snapshot(self.allocator, &self.snapshot)) return;
+        self.apply(self.snapshot);
     }
-    /// Resolve desktop geometry and stacking before mapping the opening frame.
+    /// Takes in windows the compositor announced since the last refresh, then refreshes.
     pub fn refreshBeforeShow(self: *Client) void {
-        self.refresh();
         if (self.native) |native| native.roundtrip();
+        self.refresh();
     }
     pub fn flush(self: *Client) void {
         if (self.native) |native| native.flush();
     }
     pub fn activate(self: *Client, window: *Window) void {
         if (window.id == null) return;
-        self.control.?.activate(std.mem.span(window.id));
+        const desk = self.desk orelse return;
+        desk.activate(std.mem.span(window.id));
         // The closing transition must already have the newly raised window
         // above its neighbours, even before the next periodic refresh.
-        self.refreshBeforeShow();
+        self.refresh();
     }
     pub fn close(self: *Client, window: *Window) void {
         if (window.id == null) return;
-        self.control.?.close(std.mem.span(window.id));
-        self.flush();
+        const desk = self.desk orelse return;
+        desk.close(std.mem.span(window.id));
     }
     pub fn switchWorkspace(self: *Client, index: u32) void {
-        self.control.?.switch_workspace(index);
-        self.flush();
+        const desk = self.desk orelse return;
+        desk.switchWorkspace(index);
         self.refresh();
     }
     pub fn move(self: *Client, window: *Window, index: u32) void {
         if (window.id == null) return;
-        self.control.?.move(std.mem.span(window.id), index);
-        self.flush();
+        const desk = self.desk orelse return;
+        desk.move(std.mem.span(window.id), index);
         self.refresh();
     }
     fn listEvent(self: *Client, _: wl.ext_foreign_toplevel_list_v1, event: wl.ext_foreign_toplevel_list_v1.Event) void {
@@ -136,13 +130,23 @@ pub const Client = struct {
             .finished => {},
         }
     }
-    fn controlEvent(self: *Client, _: wl.dotfiles_overview_v1, event: wl.dotfiles_overview_v1.Event) void {
-        switch (event) {
-            .workspace => |value| workspace(self, value.index, value.name, value.active),
-            .window => |value| placement(self, value.identifier, value.workspace, value.x, value.y, value.width, value.height, value.sticky),
-            .done => snapshotDone(self),
-            .overview => {},
+    /// Applies a snapshot to the known windows, calling `changed` if anything moved.
+    fn apply(self: *Client, snapshot: Desk.Snapshot) void {
+        var dirty = self.current != snapshot.current;
+        self.current = snapshot.current;
+        for (snapshot.windows.items, 0..) |placed, stacking| {
+            for (self.windows.items) |w| if (w.id != null and std.mem.eql(u8, std.mem.span(w.id), placed.identifier())) {
+                const geom = Rect{ .x = @floatFromInt(placed.x), .y = @floatFromInt(placed.y), .w = @floatFromInt(@max(1, placed.width)), .h = @floatFromInt(@max(1, placed.height)) };
+                if (w.stacking != stacking or w.workspace != placed.workspace or !std.meta.eql(w.geometry, geom)) {
+                    w.stacking = stacking;
+                    w.workspace = placed.workspace;
+                    w.geometry = geom;
+                    dirty = true;
+                }
+                break;
+            };
         }
+        if (dirty) self.changed(self.context);
     }
 };
 
@@ -166,52 +170,6 @@ fn appId(environ: *Environment, w: *Window, value: [:0]const u8) void {
     defer if (info) |app| app.unref();
     w.icon = icons.loadApp(w.client.resources, w.client.allocator, if (info) |app| app.icon else null, 128, null, "application-x-executable");
 }
-fn workspace(self: *Client, index: u32, name: [:0]const u8, active: u32) void {
-    if (index >= self.workspaces.len) return;
-    if (index == 0) {
-        self.pending_count = 0;
-        self.pending_stacking = 0;
-    }
-    if (!std.mem.eql(u8, std.mem.sliceTo(&self.workspaces[index].name, 0), name)) {
-        const slot = &self.workspaces[index].name;
-        const len = @min(name.len, slot.len - 1);
-        @memcpy(slot[0..len], name[0..len]);
-        slot[len] = 0;
-        self.snapshot_dirty = true;
-    }
-    self.pending_count = @max(self.pending_count, index + 1);
-    if (active != 0) self.pending_current = index;
-}
-fn placement(self: *Client, id: [:0]const u8, index: u32, x: i32, y: i32, width: i32, height: i32, sticky: u32) void {
-    const stacking = self.pending_stacking;
-    self.pending_stacking += 1;
-    for (self.windows.items) |w| if (std.mem.eql(u8, std.mem.span(w.id), id)) {
-        if (w.stacking != stacking) {
-            w.stacking = stacking;
-            self.snapshot_dirty = true;
-        }
-        const is_sticky = sticky != 0;
-        const geom = Rect{ .x = @floatFromInt(x), .y = @floatFromInt(y), .w = @floatFromInt(@max(1, width)), .h = @floatFromInt(@max(1, height)) };
-        if (w.workspace != index or w.sticky != is_sticky or w.geometry.x != geom.x or w.geometry.y != geom.y or w.geometry.w != geom.w or w.geometry.h != geom.h) {
-            w.workspace = index;
-            w.sticky = is_sticky;
-            w.geometry = geom;
-            self.snapshot_dirty = true;
-        }
-        break;
-    };
-}
-fn snapshotDone(self: *Client) void {
-    if (self.count != self.pending_count or self.current != self.pending_current) {
-        self.count = self.pending_count;
-        self.current = self.pending_current;
-        self.snapshot_dirty = true;
-    }
-    if (self.snapshot_dirty) {
-        self.snapshot_dirty = false;
-        self.changed(self.context);
-    }
-}
 test "overview snapshots track focus stacking changes without changing picker order" {
     var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
     defer test_environment.deinit();
@@ -230,23 +188,30 @@ test "overview snapshots track focus stacking changes without changing picker or
     var newer: Window = .{ .client = &client, .handle = undefined, .id = @constCast("newer") };
     defer client.windows.deinit(std.testing.allocator);
     try client.windows.appendSlice(std.testing.allocator, &.{ &older, &newer });
-
-    workspace(&client, 0, "1", 1);
-    placement(&client, "older", 0, 0, 32, 800, 600, 0);
-    placement(&client, "newer", 0, 0, 32, 800, 600, 0);
-    snapshotDone(&client);
+    const placed = struct {
+        fn window(id: []const u8) Desk.Window {
+            var value: Desk.Window = .{ .id_len = id.len, .workspace = 0, .x = 0, .y = 32, .width = 800, .height = 600 };
+            @memcpy(value.id[0..id.len], id);
+            return value;
+        }
+    };
+    var snapshot: Desk.Snapshot = .{};
+    defer snapshot.deinit(std.testing.allocator);
+    try snapshot.windows.appendSlice(std.testing.allocator, &.{ placed.window("older"), placed.window("newer") });
+    client.apply(snapshot);
     try std.testing.expect(older.stacking < newer.stacking);
     state.changes = 0;
 
     // Reactivate the older window with identical geometry.
-    workspace(&client, 0, "1", 1);
-    placement(&client, "newer", 0, 0, 32, 800, 600, 0);
-    placement(&client, "older", 0, 0, 32, 800, 600, 0);
-    snapshotDone(&client);
+    snapshot.windows.clearRetainingCapacity();
+    try snapshot.windows.appendSlice(std.testing.allocator, &.{ placed.window("newer"), placed.window("older") });
+    client.apply(snapshot);
     try std.testing.expect(older.stacking > newer.stacking);
     try std.testing.expectEqual(@as(usize, 1), state.changes);
     try std.testing.expectEqual(&older, client.windows.items[0]);
     try std.testing.expectEqual(&newer, client.windows.items[1]);
+    client.apply(snapshot);
+    try std.testing.expectEqual(@as(usize, 1), state.changes);
 }
 
 /// Replaces a window string owned by the client's allocator.

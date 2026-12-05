@@ -16,6 +16,7 @@ const animation = @import("desktop-overview-animation.zig");
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop");
 const Resources = @import("desktop-resources.zig").Resources;
+const Desk = @import("desktop-compositor.zig").Desk;
 const Rect = capture.Rect;
 const Part = enum { search, grid, stage, strip, dash, tooltip };
 const Pointer = struct { x: f64, y: f64, button: u32 = 1 };
@@ -60,6 +61,10 @@ const Overview = struct {
     apps_mode: bool = false,
     selected: usize = 0,
     window_paints: std.ArrayList(WindowPaint) = .empty,
+    /// The compositor in this process, which draws the live window previews.
+    desk: *Desk,
+    /// Previews for the frame being painted, handed to the desk with it.
+    previews: std.ArrayList(@import("desktop-compositor.zig").Preview) = .empty,
     picker_layout: picker.Layout = .{},
     caption_mask: ?text.Mask = null,
     caption_title: ?[:0]u8 = null,
@@ -87,8 +92,7 @@ const Overview = struct {
         const native = wire.Client.createInteractive(a, io, environ, loop, .{ .added = &outputAdded, .removed = &outputRemoved }, self) catch @panic("native overview connection");
         if (native.outputs.items.len == 0) @panic("overview needs an output");
         const wallpaper = decode.file(a, io, path, null);
-        self.* = .{ .allocator = a, .resources = resources, .dash_view = .{ .allocator = a, .resources = resources, .renderer = .{ .resources = resources } }, .launcher = apps.Launcher.init(a, io, environ, loop, resources), .native = native, .surface = null, .wallpaper = wallpaper };
-        if (!native.enablePreviews()) @panic("overview needs dotfiles_overview_v1");
+        self.* = .{ .allocator = a, .resources = resources, .dash_view = .{ .allocator = a, .resources = resources, .renderer = .{ .resources = resources } }, .launcher = apps.Launcher.init(a, io, environ, loop, resources), .native = native, .surface = null, .wallpaper = wallpaper, .desk = loop.getShared(Desk, Desk.key).? };
         self.surface = self.createSurface(native.outputs.items[0]) catch @panic("native overview surface");
         self.background = self.createBackground(native.outputs.items[0]) catch @panic("overview background");
         self.launcher.bind();
@@ -117,6 +121,7 @@ const Overview = struct {
         self.launcher.deinit();
         self.dash_view.deinit();
         self.window_paints.deinit(self.allocator);
+        self.previews.deinit(self.allocator);
         self.picker_layout.deinit(self.allocator);
         self.clearCaption();
         if (self.wallpaper) |image| decode.free(self.allocator, image);
@@ -195,7 +200,7 @@ const Overview = struct {
             client.refreshBeforeShow();
             var top: ?usize = null;
             for (client.windows.items, 0..) |window, index| {
-                if (window.workspace != client.current and !window.sticky) continue;
+                if (window.workspace != client.current) continue;
                 if (top == null or window.stacking > client.windows.items[top.?].stacking) top = index;
             }
             self.selected = top orelse 0;
@@ -318,9 +323,9 @@ const Overview = struct {
                     self.dragging = false;
                 }
             }
-            if (self.selected >= client.windows.items.len or (client.windows.items[self.selected].workspace != client.current and !client.windows.items[self.selected].sticky)) {
+            if (self.selected >= client.windows.items.len or (client.windows.items[self.selected].workspace != client.current)) {
                 self.selected = 0;
-                for (client.windows.items, 0..) |window, i| if (window.workspace == client.current or window.sticky) {
+                for (client.windows.items, 0..) |window, i| if (window.workspace == client.current) {
                     self.selected = i;
                     break;
                 };
@@ -377,7 +382,7 @@ const Overview = struct {
         self.timer = 0;
         if (self.repaint_source != 0) _ = self.native.loop.remove(self.repaint_source);
         self.repaint_source = 0;
-        self.native.preview_control.?.begin_previews(null);
+        self.desk.clearPreviews(.overview);
         if (self.surface) |surface| surface.hide();
         if (self.background) |background| background.hide();
     }
@@ -485,7 +490,7 @@ const Overview = struct {
         }
         if (!self.apps_mode and self.launcher.searchText().len == 0) {
             if (event.keyval == keyboard.keys.Return or event.keyval == keyboard.keys.KP_Enter) {
-                if (self.client) |client| if (self.selected < client.windows.items.len and (client.windows.items[self.selected].workspace == client.current or client.windows.items[self.selected].sticky)) {
+                if (self.client) |client| if (self.selected < client.windows.items.len and (client.windows.items[self.selected].workspace == client.current)) {
                     client.activate(client.windows.items[self.selected]);
                     self.launcher.hide();
                 };
@@ -514,7 +519,7 @@ const Overview = struct {
         for (0..count) |_| {
             index = if (direction > 0) (index + 1) % count else (index + count - 1) % count;
             const window = client.windows.items[index];
-            if (window.workspace == client.current or window.sticky) {
+            if (window.workspace == client.current) {
                 self.selected = index;
                 self.hover = index;
                 self.close_hover = false;
@@ -583,14 +588,14 @@ const Overview = struct {
         const client = self.client orelse return null;
         if (self.hover) |current| if (current < client.windows.items.len) {
             const w = client.windows.items[current];
-            if (w.workspace == client.current or w.sticky) {
+            if (w.workspace == client.current) {
                 const preview = view.previewRect(.{ .x = w.target.x, .y = w.target.y, .width = w.target.w, .height = w.target.h }, true, 1);
                 if (closeHit(w.target, true, x, y) or preview.contains(x, y)) return current;
             }
         };
         var best: ?usize = null;
         for (client.windows.items, 0..) |w, i| {
-            if (w.workspace != client.current and !w.sticky) continue;
+            if (w.workspace != client.current) continue;
             const r = w.target;
             if (x >= r.x and x <= r.x + r.w and y >= r.y and y <= r.y + r.h) {
                 if (best == null or w.stacking >= client.windows.items[best.?].stacking) best = i;
@@ -914,7 +919,9 @@ const Overview = struct {
         const footer = self.dash_view.layout.height;
         const status: u32 = if (self.launcher.status.len > 0) 64 else 0;
         self.layoutRegions(width, height);
-        self.native.preview_control.?.begin_previews(self.surface.?.proxy);
+        // The previews apply with the buffer this paint commits.
+        self.previews.clearRetainingCapacity();
+        defer self.desk.setPreviews(.overview, self.previews.items);
         if (self.background) |background| background.redraw();
         @memset(target.pixels, 0);
         if (self.launcher.searchText().len == 0) {
@@ -947,13 +954,8 @@ const Overview = struct {
     fn emitPreview(self: *Overview, window: *capture.Window, rect: Rect, clip: Rect, origin_x: f64, origin_y: f64, opacity: f64) void {
         if (window.id == null) return;
         const values = [_]f64{ rect.x + origin_x, rect.y + origin_y, rect.w, rect.h, clip.x + origin_x, clip.y + origin_y, clip.w, clip.h, opacity };
-        var fixed: [9]i32 = undefined;
-        for (&fixed, values) |*out, value| {
-            if (!std.math.isFinite(value)) return;
-            out.* = @intFromFloat(@round(std.math.clamp(value * 256, -2147483648, 2147483647)));
-        }
-        const control = self.native.preview_control orelse return;
-        control.preview(std.mem.span(window.id), std.mem.asBytes(&fixed));
+        const preview = @import("desktop-compositor.zig").Preview.init(std.mem.span(window.id), values) orelse return;
+        self.previews.append(self.allocator, preview) catch {};
     }
     fn paintPart(context: struct { *Overview, Part }, target: raster.Buffer, scale: u32) void {
         const self = context[0];
@@ -980,7 +982,7 @@ const Overview = struct {
             }
             self.window_paints.clearRetainingCapacity();
             for (client.windows.items) |window| {
-                if (window.workspace != i and !window.sticky) continue;
+                if (window.workspace != i) continue;
                 self.window_paints.append(self.allocator, .{ .window = window, .rect = .{}, .hovered = false }) catch @panic("out of memory");
             }
             std.mem.sort(WindowPaint, self.window_paints.items, {}, WindowPaint.below);
@@ -1059,7 +1061,7 @@ const Overview = struct {
                 if (self.painting_background) continue;
                 self.window_paints.clearRetainingCapacity();
                 for (client.windows.items) |window| {
-                    if (window.workspace != i and !window.sticky) continue;
+                    if (window.workspace != i) continue;
                     self.window_paints.append(self.allocator, .{ .window = window, .rect = .{}, .hovered = false }) catch @panic("out of memory");
                 }
                 std.mem.sort(WindowPaint, self.window_paints.items, {}, WindowPaint.below);
@@ -1100,7 +1102,7 @@ const Overview = struct {
     fn drawWindows(self: *Overview, canvas: raster.Canvas, client: *capture.Client, workspace_index: u32, background: Rect, height: f64, ratio: f64, ease: f64, stage_width: f64) void {
         if (background.w <= 168 * ratio or height <= 0) return;
         var count: usize = 0;
-        for (client.windows.items) |window| if (window.workspace == workspace_index or window.sticky) {
+        for (client.windows.items) |window| if (window.workspace == workspace_index) {
             count += 1;
         };
         if (count == 0) return;
@@ -1109,7 +1111,7 @@ const Overview = struct {
         const container_x = background.x + background.w / 2 - container_width * ratio / 2;
         self.picker_layout.items.clearRetainingCapacity();
         for (client.windows.items, 0..) |window, index| {
-            if (window.workspace != workspace_index and !window.sticky) continue;
+            if (window.workspace != workspace_index) continue;
             self.picker_layout.items.append(self.allocator, .{ .geometry = window.geometry, .index = index }) catch @panic("out of memory");
         }
         self.picker_layout.compute(self.allocator, @floatFromInt(self.monitor.height), .{ .w = @floatFromInt(self.monitor.width), .h = @floatFromInt(self.monitor.height - 32) }, .{ .w = container_width, .h = height }) catch @panic("out of memory");
@@ -1177,6 +1179,7 @@ fn pixelRect(rect: Rect) raster.Rect {
 
 pub const State = struct { overview: ?*Overview = null, wallpaper: [*:0]const u8 };
 pub fn activate(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, state: *State) void {
+    if (loop.getShared(Desk, Desk.key) == null) return std.log.err("overview: the compositor is not in this process", .{});
     if (state.overview == null) state.overview = Overview.create(a, io, environ, loop, resources, state.wallpaper);
     const self = state.overview.?;
     if (self.launcher.visible_window and self.transition.shown) self.launcher.hide() else self.present();

@@ -37,7 +37,6 @@ pub fn build(b: *std.Build) void {
         .{ .cwd_relative = b.fmt("{s}/staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml", .{protocol_dir}) },
         .{ .cwd_relative = b.fmt("{s}/staging/ext-image-capture-source/ext-image-capture-source-v1.xml", .{protocol_dir}) },
         .{ .cwd_relative = b.fmt("{s}/staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml", .{protocol_dir}) },
-        b.path("desktop-overview-v1.xml"),
         // From wlroots: neither wayland-protocols nor wlr-protocols ships these.
         b.path("virtual-keyboard-unstable-v1.xml"),
         .{ .cwd_relative = b.fmt("{s}/unstable/primary-selection/primary-selection-unstable-v1.xml", .{protocol_dir}) },

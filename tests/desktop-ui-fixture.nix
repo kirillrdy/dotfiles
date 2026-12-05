@@ -80,12 +80,11 @@ import ./fixture.nix { inherit pkgs; } {
                   time.sleep(0.02)
               loaded = Path(f"/proc/{process.pid}/maps").read_text()
               assert "libgtk-" not in loaded and "libgdk-3" not in loaded, "native window loaded GTK/GDK"
-              ui.focus(title)
               ui.type("Cafe 日本語")
               if close_with_escape:
                   ui.key("Escape")
               else:
-                  ui.close(title)
+                  ui.close()
               out, err = process.communicate(timeout=10)
               assert process.returncode == 0, out + err
               assert "PASS GTK-free native window" in err, out + err
@@ -105,7 +104,6 @@ import ./fixture.nix { inherit pkgs; } {
                   time.sleep(0.02)
               loaded = Path(f"/proc/{process.pid}/maps").read_text()
               assert "libgtk-" not in loaded and "libgdk-3" not in loaded, "native consent loaded GTK/GDK"
-              ui.focus("Native consent fixture")
               ui.key("alt+s" if accepted else "Return")
               out, err = process.communicate(timeout=10)
               assert process.returncode == 0, out + err
@@ -174,8 +172,9 @@ import ./fixture.nix { inherit pkgs; } {
           return result.stdout
 
 
-      def probe(*args):
-          return run([bin + "desktop-compositor-fixture", *args])
+      def titles():
+          # Window titles, as a taskbar sees them through ext-foreign-toplevel-list.
+          return run(["${pkgs.lswt}/bin/lswt", "-c", "t"]).splitlines()
 
 
       def wait(test, label):
@@ -256,25 +255,20 @@ import ./fixture.nix { inherit pkgs; } {
           wait(lambda: (root / "runtime/wayland-0").exists(), "socket")
           print(run([bin + "desktop-decoration-fixture"]), flush=True)
           switcher_checks()
+          # Second maps last, so it has the focus; closing it leaves First focused.
           first = start(
               "first", [bin + "desktop-switcher-fixture", "com.dotfiles.First", "First"]
           )
+          wait(lambda: "First" in titles(), "first window")
           second = start(
               "second", [bin + "desktop-switcher-fixture", "com.dotfiles.Second", "Second"]
           )
-          wait(lambda: "First" in probe("list") and "Second" in probe("list"), "windows")
-          assert "workspace 0/4" in probe("list")
+          wait(lambda: "Second" in titles(), "second window")
           run(["wlr-randr", "--output", "HEADLESS-1", "--scale", "1.25"])
           print("output scale applied", flush=True)
-          probe("move", "First", "1")
-          assert "window First workspace 1" in probe("list")
-          probe("activate", "First")
-          assert "workspace 1/4" in probe("list")
-          probe("workspace", "0")
-          assert "workspace 0/4" in probe("list")
           run([wtype, "-s", "100", "-M", "alt", "-k", "F4", "-m", "alt"])
           wait(lambda: second.poll() is not None, "Alt-F4")
-          probe("activate", "First")
+          assert first.poll() is None, "Alt-F4 closed the window without focus"
           lock_log = (root / "lock.log").open("w")
           logs.append(lock_log)
           r, w = os.pipe()
@@ -335,10 +329,10 @@ import ./fixture.nix { inherit pkgs; } {
           replacement.wait(timeout=10)
           assert replacement.returncode == 0
           print("crashed-lock isolation and recovery passed", flush=True)
-          probe("close", "First")
+          run([wtype, "-s", "100", "-M", "alt", "-k", "F4", "-m", "alt"])
           first.wait(timeout=5)
-          assert not any("window " in line for line in probe("list").splitlines())
-          print("window lifecycle, workspaces, capture, keyboard, lock PASS", flush=True)
+          wait(lambda: not titles(), "no windows left")
+          print("window lifecycle, capture, keyboard, lock PASS", flush=True)
       finally:
           for child in reversed(children):
               if child.poll() is None:

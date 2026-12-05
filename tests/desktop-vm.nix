@@ -36,6 +36,7 @@ pkgs.testers.runNixOSTest {
         wayland-utils
         mesa-demos
         wlr-randr
+        lswt
       ];
       fonts.packages = [ pkgs.dejavu_fonts ];
       # A virtual ALSA card for the audio session to open.
@@ -138,11 +139,12 @@ pkgs.testers.runNixOSTest {
 
     with subtest("settings opens through the production session"):
         machine.succeed(user("desktop-zig settings"))
-        machine.wait_until_succeeds(user("desktop-compositor-fixture find Settings"))
+        machine.wait_until_succeeds(user("lswt -c t | grep -qx Settings"))
         machine.succeed(user("desktop-zig settings sound"))
-        machine.wait_until_succeeds(user("desktop-compositor-fixture find Settings"))
+        machine.wait_until_succeeds(user("lswt -c t | grep -qx Settings"))
         machine.screenshot("desktop-sound-settings")
-        machine.succeed(user("desktop-compositor-fixture close Settings"))
+        machine.send_key("alt-f4")
+        machine.wait_until_fails(user("lswt -c t | grep -qx Settings"))
 
     with subtest("the compositor composites on the GPU"):
         machine.succeed("journalctl -b | grep -F 'compositor: rendering with GLES'")
@@ -179,14 +181,15 @@ pkgs.testers.runNixOSTest {
 
     with subtest("overview previews draw on the GPU and the panel turns opaque again"):
         machine.succeed(user("desktop-zig settings"))
-        machine.wait_until_succeeds(user("desktop-compositor-fixture find Settings"))
+        machine.wait_until_succeeds(user("lswt -c t | grep -qx Settings"))
         machine.succeed(user("desktop-zig overview"))
         machine.sleep(2)
         machine.screenshot("desktop-overview-open")
         machine.send_key("esc")
         machine.sleep(2)
         machine.screenshot("desktop-overview-closed")
-        machine.succeed(user("desktop-compositor-fixture close Settings"))
+        machine.send_key("alt-f4")
+        machine.wait_until_fails(user("lswt -c t | grep -qx Settings"))
     with subtest("the session survives switching to another VT and back"):
         machine.send_key("ctrl-alt-f2")
         machine.wait_until_succeeds("test \"$(cat /sys/class/tty/tty0/active)\" = tty2")

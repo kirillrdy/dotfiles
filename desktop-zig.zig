@@ -373,7 +373,6 @@ pub const keyboard = @import("desktop-keyboard.zig");
 pub const imaging = @import("desktop-image.zig");
 pub const paths = @import("desktop-paths.zig");
 pub const appinfo = @import("desktop-appinfo.zig");
-pub const capture = @import("desktop-capture.zig");
 pub const decode = @import("desktop-decode.zig");
 pub const png = @import("desktop-png.zig");
 pub const power = @import("desktop-power.zig");
