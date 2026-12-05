@@ -238,7 +238,6 @@ test {
     _ = @import("desktop-lock.zig");
     _ = @import("desktop-lock-view.zig");
     _ = @import("desktop-login-ui.zig");
-    _ = @import("desktop-login-client.zig");
     _ = @import("desktop-datetime.zig");
     _ = @import("desktop-paths.zig");
     _ = @import("desktop-users.zig");

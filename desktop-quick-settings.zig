@@ -392,12 +392,8 @@ pub const Controls = struct {
         self.hide();
         @import("desktop-command.zig").run(self.allocator, self.io, self.environ, self.loop, action);
     }
-    /// Locks in its own process, so the screen stays locked if the shell fails.
     fn lock(self: *Controls) void {
-        self.hide();
-        const exe = self.allocator.dupeSentinel(u8, @import("desktop-runtime.zig").executable, 0) catch return;
-        defer self.allocator.free(exe);
-        @import("desktop-command.zig").launch(self.allocator, self.io, self.environ, self.loop, "Lock", &.{ exe, "lock", "--daemonize" });
+        self.open(.lock);
     }
     pub fn show(self: *Controls, global_x: i32, global_y: i32) !void {
         if (self.dead) return;

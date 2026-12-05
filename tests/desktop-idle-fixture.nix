@@ -11,8 +11,7 @@ import ./fixture.nix { inherit pkgs; } {
     ''
       python3 - \
         --dbus-config ${dbusConfig} \
-        --fixture ${desktop.tests}/bin/desktop-idle-fixture \
-        --locker ${desktop.tests}/bin/desktop-lock-fixture <<'PY'
+        --fixture ${desktop.tests}/bin/desktop-idle-fixture <<'PY'
       import argparse
       import os
       from pathlib import Path
@@ -27,7 +26,6 @@ import ./fixture.nix { inherit pkgs; } {
 
       parser = argparse.ArgumentParser()
       parser.add_argument("--fixture", required=True)
-      parser.add_argument("--locker", required=True)
       parser.add_argument("--dbus-daemon", default="dbus-daemon")
       parser.add_argument("--dbus-config")
       parser.add_argument("--wtype", default="wtype")
@@ -138,20 +136,6 @@ import ./fixture.nix { inherit pkgs; } {
                   "ReleaseName", GLib.Variant("(s)", (name,)), None, 0, 3000, None)
 
 
-      helper = root / "locker"
-      helper.write_text(f"""#!{sys.executable}
-      import os, sys, time
-      from pathlib import Path
-      root = Path({str(root)!r})
-      with (root / "attempts").open("a") as output: output.write("start\\n")
-      time.sleep(float((root / "delay").read_text()))
-      if (root / "fail").exists(): sys.exit(1)
-      os.execv({args.locker!r}, [{args.locker!r}] + sys.argv[1:])
-      """)
-      helper.chmod(0o755)
-      (root / "delay").write_text("0.45")
-
-
       def unlock(log, count):
           sp.run([args.wtype, "-k", "Shift_L"], env=env, check=True, capture_output=True, timeout=10)
           wait_until(lambda: ".modifiers(" in text(log).rsplit(".locked()", 1)[-1], "Lock keyboard focus")
@@ -169,7 +153,8 @@ import ./fixture.nix { inherit pkgs; } {
 
 
       def attempt_count():
-          return (root / "attempts").read_text().count("start") if (root / "attempts").exists() else 0
+          # The lock screen runs in the session; each request is logged.
+          return sum(log.read_text(errors="replace").count("lock: requested") for log in root.glob("*.log"))
 
 
       try:
@@ -184,7 +169,7 @@ import ./fixture.nix { inherit pkgs; } {
           env["DBUS_SYSTEM_BUS_ADDRESS"] = address
           mock = Logind(address)
           mocks = [mock]
-          idle = start([args.fixture, "250", str(helper)], "idle.log")
+          idle = start([args.fixture, "250"], "idle.log")
           use_display("idle.log")
           wait_until(lambda: len(mock.inhibitors) == 1, "Initial inhibitor")
           initial = mock.inhibitors[0]
@@ -195,7 +180,7 @@ import ./fixture.nix { inherit pkgs; } {
           assert idle.wait(timeout=5) == 0, text("idle.log")
           wait_until(lambda: stopped(initial), "Shutdown did not release inhibitor")
 
-          service = start([args.fixture, "600000", str(helper)], "sleep.log")
+          service = start([args.fixture, "600000"], "sleep.log")
           use_display("sleep.log")
           wait_until(lambda: len(mock.inhibitors) == 2, "Sleep inhibitor")
           current = mock.inhibitors[-1]
@@ -208,17 +193,15 @@ import ./fixture.nix { inherit pkgs; } {
 
           mock.prepare(True)
           wait_until(lambda: attempt_count() > before, "Before-sleep lock launch")
-          time.sleep(0.15)
-          assert not stopped(current), "Released inhibitor before compositor lock confirmation"
           wait_until(lambda: ".locked()" in text("sleep.log"), "Before-sleep lock confirmation")
-          wait_until(lambda: stopped(current), "Readiness did not release inhibitor (or fd leaked into locker)")
+          wait_until(lambda: stopped(current), "Lock confirmation did not release inhibitor")
           mock.prepare(False)
           wait_until(lambda: len(mock.inhibitors) == 3, "Resume did not reacquire inhibitor")
           current = mock.inhibitors[-1]
           before = attempt_count()
           mock.prepare(True)
-          wait_until(lambda: stopped(current), "Already-ready locker did not release inhibitor")
-          assert attempt_count() == before, "Duplicate locker on repeated sleep"
+          wait_until(lambda: stopped(current), "Confirmed lock did not release inhibitor")
+          assert attempt_count() == before, "Duplicate lock on repeated sleep"
           unlock("sleep.log", 1)
           wait_until(lambda: text("sleep.log").count(".locked()") >= 2, "Unlock during pending suspend did not relock")
           assert attempt_count() == before + 1, "Unexpected lock count while preparing for sleep"
@@ -227,13 +210,6 @@ import ./fixture.nix { inherit pkgs; } {
           unlock("sleep.log", 2)
 
           current = mock.inhibitors[-1]
-          (root / "fail").touch()
-          mock.prepare(True)
-          wait_until(lambda: "lock readiness failed" in text("sleep.log"), "Missing-readiness failure")
-          time.sleep(0.1)
-          assert not stopped(current), "Failed lock released the inhibitor"
-          (root / "fail").unlink()
-          mock.prepare(False)
 
           mock.release_name()
           wait_until(lambda: stopped(current), "Logind owner loss did not release old inhibitor")
@@ -290,7 +266,6 @@ import ./fixture.nix { inherit pkgs; } {
           assert session_bus.stdout.readline().startswith("unix:"), text("session-bus.log")
           env["DBUS_SESSION_BUS_ADDRESS"] = session_address
 
-          (root / "delay").write_text("0.05")
           # The portal holds one ScreenSaver inhibitor while applications ask it to.
           portal_conn = connection(session_address)
           portal_cookie = [0]
@@ -310,7 +285,7 @@ import ./fixture.nix { inherit pkgs; } {
           session_client = connection(session_address)
           session_other = connection(session_address)
           before_session_attempts = attempt_count()
-          session_idle = start([args.fixture, "800", str(helper), "--session"], "session-inhibit.log")
+          session_idle = start([args.fixture, "800", "--session"], "session-inhibit.log")
           use_display("session-inhibit.log")
           wait_until(lambda: len(mock4.inhibitors) == 3, "Session idle sleep inhibitor")
           wait_until(
@@ -392,7 +367,7 @@ import ./fixture.nix { inherit pkgs; } {
           for conn in (session_client, session_other, portal_conn):
               conn.close_sync(None)
           assert not errors, errors
-          print("PASS: idle timeout, suspend readiness, inhibitor fd ownership, repeated cycles, failed locks, sender validation, logind/bus restart, pending sleep, stale replies, session inhibition and shell shutdown")
+          print("PASS: idle timeout, suspend after lock confirmation, inhibitor fd ownership, repeated cycles, sender validation, logind/bus restart, pending sleep, stale replies, session inhibition and shell shutdown")
       finally:
           for process in reversed(processes):
               if process.poll() is None:

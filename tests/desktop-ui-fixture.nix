@@ -70,8 +70,25 @@ import ./fixture.nix { inherit pkgs; } {
       print(forms.stderr.strip(), flush=True)
       ui = WaylandUI(dict(os.environ))
       title = "Native Wayland fixture"
+      launched = [0]
+
+
+      def launch(*arguments):
+          # The window reports itself on stderr, which the check reads while it runs.
+          launched[0] += 1
+          log = Path(f"window-{launched[0]}.log")
+          ui.logs = [log]
+          with log.open("w") as stderr:
+              return subprocess.Popen([args.binary, *arguments], stdout=subprocess.PIPE, stderr=stderr, text=True)
+
+
+      def finish(process):
+          out, _ = process.communicate(timeout=10)
+          return out, ui.logs[0].read_text()
+
+
       for close_with_escape in (True, False):
-          process = subprocess.Popen([args.binary], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+          process = launch()
           try:
               deadline = time.monotonic() + 10
               while not ui.window(title):
@@ -85,7 +102,7 @@ import ./fixture.nix { inherit pkgs; } {
                   ui.key("Escape")
               else:
                   ui.close()
-              out, err = process.communicate(timeout=10)
+              out, err = finish(process)
               assert process.returncode == 0, out + err
               assert "PASS GTK-free native window" in err, out + err
               print(err.strip(), flush=True)
@@ -95,7 +112,7 @@ import ./fixture.nix { inherit pkgs; } {
                   process.communicate(timeout=5)
 
       for accepted in (False, True):
-          process = subprocess.Popen([args.binary, "consent"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+          process = launch("consent")
           try:
               deadline = time.monotonic() + 10
               while not ui.window("Native consent fixture"):
@@ -105,7 +122,7 @@ import ./fixture.nix { inherit pkgs; } {
               loaded = Path(f"/proc/{process.pid}/maps").read_text()
               assert "libgtk-" not in loaded and "libgdk-3" not in loaded, "native consent loaded GTK/GDK"
               ui.key("alt+s" if accepted else "Return")
-              out, err = process.communicate(timeout=10)
+              out, err = finish(process)
               assert process.returncode == 0, out + err
               assert f"PASS GTK-free consent accepted={str(accepted).lower()}" in err, out + err
               print(err.strip(), flush=True)
@@ -170,11 +187,6 @@ import ./fixture.nix { inherit pkgs; } {
           if result.returncode:
               raise RuntimeError(str(args) + "\n" + result.stdout)
           return result.stdout
-
-
-      def titles():
-          # Window titles, as a taskbar sees them through ext-foreign-toplevel-list.
-          return run(["${pkgs.lswt}/bin/lswt", "-c", "t"]).splitlines()
 
 
       def wait(test, label):
@@ -259,11 +271,12 @@ import ./fixture.nix { inherit pkgs; } {
           first = start(
               "first", [bin + "desktop-switcher-fixture", "com.dotfiles.First", "First"]
           )
-          wait(lambda: "First" in titles(), "first window")
+          # Each window logs its title when it takes the focus.
+          wait(lambda: "First" in (root / "first.log").read_text(), "first window")
           second = start(
               "second", [bin + "desktop-switcher-fixture", "com.dotfiles.Second", "Second"]
           )
-          wait(lambda: "Second" in titles(), "second window")
+          wait(lambda: "Second" in (root / "second.log").read_text(), "second window")
           run(["wlr-randr", "--output", "HEADLESS-1", "--scale", "1.25"])
           print("output scale applied", flush=True)
           run([wtype, "-s", "100", "-M", "alt", "-k", "F4", "-m", "alt"])
@@ -331,7 +344,6 @@ import ./fixture.nix { inherit pkgs; } {
           print("crashed-lock isolation and recovery passed", flush=True)
           run([wtype, "-s", "100", "-M", "alt", "-k", "F4", "-m", "alt"])
           first.wait(timeout=5)
-          wait(lambda: not titles(), "no windows left")
           print("window lifecycle, capture, keyboard, lock PASS", flush=True)
       finally:
           for child in reversed(children):
@@ -638,7 +650,7 @@ import ./fixture.nix { inherit pkgs; } {
       import tempfile
       import time
       from gi.repository import GLib
-      from session_fixture import NotificationsClient, VirtualPointer, read_png, terminate_processes, wait_until, write_wallpaper
+      from session_fixture import NotificationsClient, VirtualPointer, read_png, terminate_processes, wait_until, wait_wayland, write_wallpaper
 
       bin_dir = Path(sys.argv[1]).resolve()
       root = Path(tempfile.mkdtemp(prefix="desktop-date-menu-check-", dir="/tmp"))
@@ -721,10 +733,15 @@ import ./fixture.nix { inherit pkgs; } {
                  XDG_CACHE_HOME=str(root / "cache"), XDG_STATE_HOME=str(root / "state"),
                  DBUS_SYSTEM_BUS_ADDRESS="unix:path=" + str(root / "no-system-bus"))
       log = root / "service.log"
+      # The session: its own compositor with the shell in one process. Helpers
+      # started without an explicit environment reach it through os.environ.
+      (root / "runtime").mkdir(mode=0o700)
+      env["XDG_RUNTIME_DIR"] = os.environ["XDG_RUNTIME_DIR"] = str(root / "runtime")
+      with log.open("w") as output:
+          service = sp.Popen([str(bin_dir / "desktop-zig"), "compositor", str(root / "wallpaper.png")], stdout=output, stderr=sp.STDOUT, env=env)
+      env["WAYLAND_DISPLAY"] = os.environ["WAYLAND_DISPLAY"] = wait_wayland(root / "runtime", service, log)
       keyboard = sp.Popen(["wtype", "-s", "120000"])
       time.sleep(.1)
-      with log.open("w") as output:
-          service = sp.Popen([str(bin_dir / "desktop-zig"), "serve", str(root / "wallpaper.png")], stdout=output, stderr=sp.STDOUT, env=env)
       pointer = VirtualPointer(bin_dir / "desktop-pointer-fixture", delay=0.07)
       try:
           wait_for(client.owned, "Notification owner")
@@ -836,7 +853,7 @@ import ./fixture.nix { inherit pkgs; } {
       import sys
       import tempfile
       import time
-      from session_fixture import VirtualPointer, read_png, wait_until, write_wallpaper
+      from session_fixture import VirtualPointer, read_png, wait_until, wait_wayland, write_wallpaper
       from wayland_ui import WaylandUI
 
       bin_dir = Path(sys.argv[1]).resolve()
@@ -894,9 +911,11 @@ import ./fixture.nix { inherit pkgs; } {
           popup_width = 340 * zoom * scale
           # Popups stay 8 logical pixels inside the output, with wallpaper beside them.
           inside = int(left + 10 * zoom * scale)
+          right_inside = int(left + popup_width - 10 * zoom * scale)
           outside = left - 4 * scale
           return (8 * scale - 2 <= left and left + popup_width <= width - 8 * scale + 2 and
                   row[inside * 3:inside * 3 + 3] == POPUP and
+                  row[right_inside * 3:right_inside * 3 + 3] == POPUP and
                   outside >= 0 and row[outside * 3:outside * 3 + 3] == WALLPAPER)
 
 
@@ -925,11 +944,14 @@ import ./fixture.nix { inherit pkgs; } {
           wait_until(predicate, description, timeout=10, interval=.05, on_error=alive)
 
 
-      run("wlr-randr", "--output", "HEADLESS-1", "--scale", "1")
+      # The session: its own compositor with the shell in one process.
+      (root / "runtime").mkdir(mode=0o700)
+      env["XDG_RUNTIME_DIR"] = str(root / "runtime")
+      with log.open("w") as output:
+          shell = sp.Popen([str(bin_dir / "desktop-zig"), "compositor", str(root / "wallpaper.png")], env=env, stdout=output, stderr=sp.STDOUT)
+      env["WAYLAND_DISPLAY"] = wait_wayland(root / "runtime", shell, log)
       ui = WaylandUI(env)
       pointer = VirtualPointer(bin_dir / "desktop-pointer-fixture", env=env, delay=.07)
-      with log.open("w") as output:
-          shell = sp.Popen([str(bin_dir / "desktop-zig"), "serve", str(root / "wallpaper.png")], env=env, stdout=output, stderr=sp.STDOUT)
       try:
           wait_for(lambda: sp.run([str(bin_dir / "desktop-zig"), "ping"], env=env,
                                  capture_output=True).returncode == 0, "Codex shell ready")
@@ -984,7 +1006,6 @@ import ./fixture.nix { inherit pkgs; } {
           pointer.close()
           ui.keyboard.terminate()
           ui.keyboard.wait(timeout=5)
-          run("wlr-randr", "--output", "HEADLESS-1", "--on", "--scale", "1")
       PY
     '';
 }

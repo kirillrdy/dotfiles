@@ -63,6 +63,8 @@ pub const Client = struct {
     /// Output capture, for screenshots and the portal.
     output_capture: ?wl.ext_output_image_capture_source_manager_v1 = null,
     copy_capture: ?wl.ext_image_copy_capture_manager_v1 = null,
+    /// For the session's lock screen.
+    session_lock: ?wl.ext_session_lock_manager_v1 = null,
     outputs: std.ArrayList(*Output) = .empty,
     surfaces: std.ArrayList(*Surface) = .empty,
     buffers: std.ArrayList(*Buffer) = .empty,
@@ -178,6 +180,7 @@ pub const Client = struct {
         if (self.cursor_manager) |value| value.destroy();
         if (self.output_capture) |value| value.destroy();
         if (self.copy_capture) |value| value.destroy();
+        if (self.session_lock) |value| value.destroy();
         if (self.shell) |value| value.proxy.forget();
         if (self.wm_base) |value| value.destroy();
         if (self.activation) |value| value.destroy();
@@ -253,6 +256,8 @@ pub const Client = struct {
             self.output_capture = registry.bind(name, wl.ext_output_image_capture_source_manager_v1, 1);
         } else if (std.mem.eql(u8, kind, "ext_image_copy_capture_manager_v1")) {
             self.copy_capture = registry.bind(name, wl.ext_image_copy_capture_manager_v1, 1);
+        } else if (self.input_enabled and std.mem.eql(u8, kind, "ext_session_lock_manager_v1")) {
+            self.session_lock = registry.bind(name, wl.ext_session_lock_manager_v1, 1);
         } else if (std.mem.eql(u8, kind, "wl_output")) {
             if (version < 2) return; // Buffer scale requires wl_output version 2.
             const output = self.allocator.create(Output) catch @panic("out of memory");
@@ -427,7 +432,9 @@ pub const Options = struct {
     namespace: [:0]const u8,
     layer: u32 = 2,
     anchors: u32 = 0,
-    role: enum { layer, toplevel } = .layer,
+    role: enum { layer, toplevel, lock } = .layer,
+    /// The session lock a `.lock` surface covers its output for.
+    lock: ?wl.ext_session_lock_v1 = null,
     title: [:0]const u8 = "Desktop",
     parent: [:0]const u8 = "",
     width: u32 = 0,
@@ -491,6 +498,7 @@ pub const Surface = struct {
     layer: ?wl.zwlr_layer_surface_v1 = null,
     toplevel: ?wl.xdg_toplevel = null,
     xdg_surface: ?wl.xdg_surface = null,
+    lock_surface: ?wl.ext_session_lock_surface_v1 = null,
     activation_token: ?wl.xdg_activation_token_v1 = null,
     close: ?*const fn (?*anyopaque) void = null,
     /// Opt into compositor-paced commits. Return true to animate another frame;
@@ -508,6 +516,8 @@ pub const Surface = struct {
     width: u32 = 0,
     height: u32 = 0,
     configured: bool = false,
+    /// Whether this toplevel has logged `window: shown` and owes a matching `closed`.
+    reported: bool = false,
     pending: bool = false,
     rendering: bool = false,
     buffers: [2]?*Buffer = .{ null, null },
@@ -540,6 +550,16 @@ pub const Surface = struct {
             const region = compositor.create_region();
             surface.set_input_region(region);
             region.destroy();
+        }
+        if (self.options.role == .lock) {
+            const lock = self.options.lock orelse return error.MissingWaylandGlobals;
+            const lock_surface = lock.get_lock_surface(surface, self.output.proxy);
+            self.lock_surface = lock_surface;
+            self.role = lock_surface.proxy;
+            lock_surface.listen(Surface, self, lockEvent);
+            // The compositor sizes lock surfaces; the first buffer follows its configure.
+            self.client.flush();
+            return;
         }
         if (self.options.role == .toplevel) {
             const base = self.client.wm_base orelse return error.MissingWaylandGlobals;
@@ -599,6 +619,10 @@ pub const Surface = struct {
         self.client.flush();
     }
     pub fn hide(self: *Surface) void {
+        if (self.reported) {
+            self.reported = false;
+            std.log.info("window: closed “{s}”", .{self.options.title});
+        }
         if (self.activation_token) |token| token.destroy();
         self.activation_token = null;
         if (self.frame_callback) |callback| callback.destroy();
@@ -607,11 +631,13 @@ pub const Surface = struct {
         if (self.layer) |layer| layer.destroy();
         if (self.toplevel) |toplevel| toplevel.destroy();
         if (self.xdg_surface) |xdg| xdg.destroy();
+        if (self.lock_surface) |lock_surface| lock_surface.destroy();
         if (self.proxy) |surface| surface.destroy();
         self.role = null;
         self.layer = null;
         self.toplevel = null;
         self.xdg_surface = null;
+        self.lock_surface = null;
         self.proxy = null;
         self.configured = false;
         self.pending = false;
@@ -746,6 +772,15 @@ pub const Surface = struct {
             .closed => self.hide(),
         }
     }
+    fn lockEvent(self: *Surface, lock_surface: wl.ext_session_lock_surface_v1, event: wl.ext_session_lock_surface_v1.Event) void {
+        const value = event.configure;
+        lock_surface.ack_configure(value.serial);
+        const changed = !self.configured or self.width != value.width or self.height != value.height;
+        self.width = value.width;
+        self.height = value.height;
+        self.configured = true;
+        if (changed) self.redraw() else self.client.flush();
+    }
     fn xdgEvent(self: *Surface, xdg: wl.xdg_surface, event: wl.xdg_surface.Event) void {
         xdg.ack_configure(event.configure.serial);
         self.width = self.pending_width;
@@ -758,6 +793,17 @@ pub const Surface = struct {
             .configure => |value| {
                 if (value.width > 0) self.pending_width = @intCast(value.width);
                 if (value.height > 0) self.pending_height = @intCast(value.height);
+                if (!self.reported and self.options.title.len != 0) {
+                    const endian = @import("builtin").cpu.arch.endian();
+                    var offset: usize = 0;
+                    while (offset + 4 <= value.states.len) : (offset += 4) {
+                        if (std.mem.readInt(u32, value.states[offset..][0..4], endian) == wl.xdg_toplevel.State.activated) {
+                            self.reported = true;
+                            std.log.info("window: shown “{s}”", .{self.options.title});
+                            break;
+                        }
+                    }
+                }
             },
             .close => {
                 self.hide();

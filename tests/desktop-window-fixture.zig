@@ -21,8 +21,12 @@ const State = struct {
         @as(*State, @ptrCast(@alignCast(ptr))).closed = true;
     }
     fn focus(ptr: ?*anyopaque, _: *wire.Surface, active: bool) void {
-        @as(*State, @ptrCast(@alignCast(ptr))).focused = active;
-        if (active) @as(*State, @ptrCast(@alignCast(ptr))).focus_events += 1;
+        const self: *State = @ptrCast(@alignCast(ptr));
+        self.focused = active;
+        if (!active) return;
+        // Mapped and focused: what the checks wait for before typing, in the shell's window log format.
+        if (self.focus_events == 0) std.debug.print("window: shown “Native Wayland fixture”\n", .{});
+        self.focus_events += 1;
     }
     fn text(ptr: ?*anyopaque, _: *wire.Surface, value: []const u8) void {
         const self: *State = @ptrCast(@alignCast(ptr));

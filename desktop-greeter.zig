@@ -1,4 +1,4 @@
-//! Native Wayland layer-shell greeter client styled after GDM.
+//! The GDM-like greeter: layer surfaces on every output over the shared Wayland client.
 //! Runs unprivileged inside an embedded compositor; sends auth/power requests to desktop-dm.
 const std = @import("std");
 const fdio = @import("desktop-fd");
@@ -6,13 +6,11 @@ const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const user_db = @import("desktop-users.zig");
 const linux = std.os.linux;
-const wl = @import("wayland-client");
-const wire = @import("wayland-wire");
 const mainloop = @import("desktop-loop");
 const view = @import("desktop-greeter-view.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const login = @import("desktop-login-ui.zig");
-const login_client = @import("desktop-login-client.zig");
+const native = @import("desktop-surface.zig");
 const raster = @import("desktop-raster.zig");
 
 const SecretBuffer = login.SecretBuffer;
@@ -78,109 +76,141 @@ fn discoverUsers(a: std.mem.Allocator, io: std.Io) ![]DiscoveredUser {
     return list.toOwnedSlice(a);
 }
 
-const LoginClient = login_client.Client(State);
-const Output = LoginClient.Output;
-const Seat = LoginClient.Seat;
+/// The greeter on one output; only the primary one shows the prompt.
+const Screen = struct {
+    state: *State,
+    surface: *native.Surface,
+
+    fn destroy(self: *Screen) void {
+        self.surface.destroy();
+        self.state.allocator.destroy(self);
+    }
+    fn paint(data: ?*anyopaque, target: native.Pixels) void {
+        const self: *Screen = @ptrCast(@alignCast(data));
+        if (self.state.isPrimary(self)) {
+            self.state.view.paint(target, self.surface.buffer_scale, self.state.frame());
+        } else view.View.paintSecondary(target);
+    }
+    fn motion(data: ?*anyopaque, _: *native.Surface, x: f64, y: f64) void {
+        const self: *Screen = @ptrCast(@alignCast(data));
+        const state = self.state;
+        // The prompt follows the pointer to its output.
+        if (state.primary != self) {
+            state.primary = self;
+            state.render();
+        }
+        state.updateHover(self, x, y);
+    }
+    fn leave(data: ?*anyopaque, _: *native.Surface) void {
+        const self: *Screen = @ptrCast(@alignCast(data));
+        const state = self.state;
+        if (std.meta.eql(state.hover, view.Target.none)) return;
+        state.hover = .none;
+        state.render();
+    }
+    fn button(data: ?*anyopaque, _: *native.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
+        const self: *Screen = @ptrCast(@alignCast(data));
+        if (pressed and code == 0x110) self.state.click(self, x, y);
+    }
+    fn symbol(data: ?*anyopaque, surface: *native.Surface, sym: u32, _: u32, pressed: bool) bool {
+        const self: *Screen = @ptrCast(@alignCast(data));
+        return self.state.key(surface, sym, pressed);
+    }
+    fn text(data: ?*anyopaque, _: *native.Surface, value: []const u8) void {
+        const self: *Screen = @ptrCast(@alignCast(data));
+        self.state.typed(value);
+    }
+    fn focus(_: ?*anyopaque, _: *native.Surface, focused: bool) void {
+        if (focused) std.log.info("greeter: keyboard focus ready", .{});
+    }
+};
 
 const State = struct {
-    client: LoginClient,
-    layer_shell: ?wl.zwlr_layer_shell_v1 = null,
-    primary_output: ?*Output = null,
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    loop: *mainloop.MainLoop,
+    client: *native.Client,
+    listener: native.Listener = undefined,
+    screens: std.ArrayList(*Screen) = .empty,
+    primary: ?*Screen = null,
     view: *view.View,
     users: []const DiscoveredUser,
     custom_username: SecretBuffer = .{},
+    prompt: login.Prompt(State),
     dm_fd: c_int,
     stage: view.Stage = .user_list,
     selected: usize = 0,
     active_user: ?usize = null,
     accepted: bool = false,
+    stopped: bool = false,
     power_menu_open: bool = false,
     hover: view.Target = .none,
 
-    pub const name = "desktop-greeter";
-    pub const fail_closed = false;
-    pub const cursor_shapes = true;
     pub const retry_ms = 1000;
-    pub const Role = wl.zwlr_layer_surface_v1;
 
-    pub fn canAttach(self: *State) bool {
-        return self.layer_shell != null;
+    fn outputAdded(data: ?*anyopaque, output: *native.Output) void {
+        const self: *State = @ptrCast(@alignCast(data));
+        const screen = self.allocator.create(Screen) catch return;
+        screen.* = .{ .state = self, .surface = undefined };
+        screen.surface = native.Surface.createPixels(output, .{
+            .namespace = "desktop-greeter",
+            .layer = 3,
+            .anchors = native.top | native.bottom | native.left | native.right,
+            .interactive = true,
+            .keyboard = .exclusive,
+            .cursor = .arrow,
+            .clear_buffer = false,
+            .fully_opaque = true,
+        }, &Screen.paint, screen) catch {
+            self.allocator.destroy(screen);
+            return;
+        };
+        screen.surface.input = .{ .motion = &Screen.motion, .leave = &Screen.leave, .button = &Screen.button, .symbol = &Screen.symbol, .text = &Screen.text, .focus = &Screen.focus };
+        self.screens.append(self.allocator, screen) catch {
+            screen.destroy();
+            return;
+        };
+        if (self.primary == null) self.primary = screen;
+        screen.surface.show() catch |err| std.log.err("greeter surface: {s}", .{@errorName(err)});
     }
 
-    pub fn attachRole(self: *State, output: *Output, surface: wl.wl_surface) Role {
-        const layer = self.layer_shell.?.get_layer_surface(surface, output.output, wl.zwlr_layer_shell_v1.Layer.overlay, "desktop-greeter");
-        const anchor = wl.zwlr_layer_surface_v1.Anchor.top | wl.zwlr_layer_surface_v1.Anchor.bottom | wl.zwlr_layer_surface_v1.Anchor.left | wl.zwlr_layer_surface_v1.Anchor.right;
-        layer.set_anchor(anchor);
-        layer.set_exclusive_zone(-1);
-        layer.set_keyboard_interactivity(wl.zwlr_layer_surface_v1.KeyboardInteractivity.exclusive);
-        layer.set_size(0, 0);
-        layer.listen(Output, output, layerEvent);
-        surface.commit();
-        return layer;
+    fn outputRemoved(data: ?*anyopaque, output: *native.Output) void {
+        const self: *State = @ptrCast(@alignCast(data));
+        for (self.screens.items, 0..) |screen, index| if (screen.surface.output == output) {
+            _ = self.screens.orderedRemove(index);
+            if (self.primary == screen) self.primary = null;
+            screen.destroy();
+            self.render();
+            return;
+        };
     }
 
-    fn layerEvent(output: *Output, layer: wl.zwlr_layer_surface_v1, event: wl.zwlr_layer_surface_v1.Event) void {
-        switch (event) {
-            .configure => |value| {
-                layer.ack_configure(value.serial);
-                output.configure(value.width, value.height);
-            },
-            .closed => output.client.done = true,
-        }
+    fn isPrimary(self: *const State, screen: *const Screen) bool {
+        if (self.primary) |primary| return primary == screen;
+        return self.screens.items.len > 0 and self.screens.items[0] == screen;
     }
 
-    pub fn bindGlobal(self: *State, registry: wl.wl_registry, global: u32, interface: []const u8, version: u32) void {
-        if (std.mem.eql(u8, interface, "zwlr_layer_shell_v1")) {
-            self.layer_shell = registry.bind(global, wl.zwlr_layer_shell_v1, @min(version, 4));
-        }
+    pub fn render(self: *State) void {
+        for (self.screens.items) |screen| screen.surface.redraw();
     }
 
-    pub fn outputAdded(self: *State, output: *Output) void {
-        if (self.primary_output == null) self.primary_output = output;
-    }
-
-    pub fn outputRemoved(self: *State, output: *Output) void {
-        if (self.primary_output == output) self.primary_output = null;
-    }
-
-    fn isPrimary(self: *const State, output: *const Output) bool {
-        if (self.primary_output) |primary| return primary == output;
-        return self.client.outputs == output;
-    }
-
-    pub fn paint(self: *State, output: *Output, target: raster.Buffer, scale: u32) void {
-        if (self.isPrimary(output)) {
-            self.view.paint(target, scale, self.frame());
-        } else {
-            view.View.paintSecondary(target);
-        }
-    }
-
-    pub fn pointer(self: *State, seat: *Seat, event: login_client.Pointer) void {
-        switch (event) {
-            .enter => {
-                if (self.client.pointer_output) |output| self.primary_output = output;
-                self.updateHover(seat);
-                self.render();
-            },
-            .leave => if (!std.meta.eql(self.hover, view.Target.none)) {
-                self.hover = .none;
-                self.render();
-            },
-            .motion => self.updateHover(seat),
-            .button => |button| if (button == 0x110) self.click(),
-        }
-    }
-
-    pub fn key(self: *State, seat: *Seat, code: u32, symbol: u32) void {
+    fn key(self: *State, surface: *native.Surface, symbol: u32, pressed: bool) bool {
+        for (self.client.seats.items) |seat| if (seat.keyboard_focus == surface) {
+            if (seat.xkb.capsLock() != self.prompt.caps_lock) {
+                self.prompt.caps_lock = seat.xkb.capsLock();
+                if (self.stage == .password) self.render();
+            }
+        };
+        if (!pressed or !self.prompt.accepting()) return true;
+        // Modifiers alone, including Caps Lock, neither reveal nor edit the prompt.
+        if (symbol >= 0xffe1 and symbol <= 0xffee) return true;
         if (self.power_menu_open) {
             if (symbol == 0xff1b) {
                 self.power_menu_open = false;
                 self.render();
             }
-            return;
+            return true;
         }
-
         switch (self.stage) {
             .user_list => {
                 const count = self.users.len + 1;
@@ -196,46 +226,44 @@ const State = struct {
                     0xff0d, 0xff8d, 0x0020 => self.activateSelected(),
                     else => {},
                 }
+                return true;
             },
             .username => switch (symbol) {
                 0xff1b => self.showUserList(),
                 0xff0d, 0xff8d => self.confirmUsername(),
                 0xff08 => {
                     self.custom_username.backspace();
-                    self.client.failed = false;
+                    self.prompt.failed = false;
                     self.render();
                 },
-                else => {
-                    seat.typeInto(&self.custom_username, code);
-                    self.client.failed = false;
-                    self.render();
-                },
+                else => return false,
             },
             .password => switch (symbol) {
                 0xff1b => self.goBackFromPassword(),
                 0xff0d, 0xff8d => self.submitPassword(),
-                0xff08 => {
-                    self.client.password.backspace();
-                    self.client.changed();
-                },
-                else => {
-                    seat.typeInto(self.client.password, code);
-                    self.client.changed();
-                },
+                0xff08 => self.prompt.backspace(),
+                else => return false,
             },
+        }
+        return true;
+    }
+
+    /// Text typed into the username or password entry.
+    fn typed(self: *State, value: []const u8) void {
+        if (self.power_menu_open or !self.prompt.accepting()) return;
+        switch (self.stage) {
+            .username => {
+                self.custom_username.append(value);
+                self.prompt.failed = false;
+                self.render();
+            },
+            .password => self.prompt.insert(value),
+            .user_list => {},
         }
     }
 
-    pub fn keyboardEnter(_: *State) void {
-        std.log.info("greeter: keyboard focus ready", .{});
-    }
-
-    pub fn capsLockChanged(self: *State) void {
-        if (self.stage == .password) self.render();
-    }
-
     pub fn verify(self: *State) bool {
-        return sendAuth(self.client.io, self.dm_fd, self.activeUsername(), self.client.password.slice());
+        return sendAuth(self.io, self.dm_fd, self.activeUsername(), self.prompt.password.slice());
     }
 
     pub fn acceptAuth(_: *State) bool {
@@ -246,38 +274,32 @@ const State = struct {
         self.accepted = true;
     }
 
-    pub fn tick(self: *State) void {
+    fn tick(self: *State) bool {
         if (self.view.tick()) self.render();
-    }
-
-    fn render(self: *State) void {
-        self.client.render();
+        return true;
     }
 
     fn frame(self: *const State) view.Frame {
         return .{
             .stage = self.stage,
-            .status = self.client.status(),
+            .status = self.prompt.status(),
             .selected = self.selected,
             .active_user = self.active_user,
             .username_text = self.custom_username.slice(),
-            .typed = self.client.typed,
-            .caps_lock = self.client.caps_lock,
-            .spin = login.spinPhase(self.client.io),
+            .typed = self.prompt.typed,
+            .caps_lock = self.prompt.caps_lock,
+            .spin = login.spinPhase(self.io),
             .power_menu_open = self.power_menu_open,
             .hover = self.hover,
         };
     }
 
-    fn updateHover(self: *State, seat: *Seat) void {
-        const output = self.client.pointer_output orelse return;
-        const layout = view.Layout.compute(@floatFromInt(output.width), @floatFromInt(output.height), self.users.len);
-        const target = layout.hitTest(self.frame(), self.client.pointer_x, self.client.pointer_y);
-        seat.setCursor(switch (target) {
-            .none => wl.wp_cursor_shape_device_v1.Shape.default,
-            .entry => wl.wp_cursor_shape_device_v1.Shape.text,
-            else => wl.wp_cursor_shape_device_v1.Shape.pointer,
-        });
+    fn layout(self: *const State, screen: *const Screen) view.Layout {
+        return view.Layout.compute(@floatFromInt(screen.surface.width), @floatFromInt(screen.surface.height), self.users.len);
+    }
+
+    fn updateHover(self: *State, screen: *Screen, x: f64, y: f64) void {
+        const target = self.layout(screen).hitTest(self.frame(), x, y);
         if (!std.meta.eql(target, self.hover)) {
             self.hover = target;
             self.render();
@@ -295,7 +317,7 @@ const State = struct {
     fn selectUser(self: *State, index: usize) void {
         self.active_user = index;
         self.selected = index;
-        self.client.resetPassword();
+        self.prompt.reset();
         self.stage = .password;
         self.render();
     }
@@ -303,14 +325,14 @@ const State = struct {
     fn openCustomUsername(self: *State) void {
         self.active_user = null;
         self.custom_username.clear();
-        self.client.resetPassword();
+        self.prompt.reset();
         self.stage = .username;
         self.render();
     }
 
     fn showUserList(self: *State) void {
-        if (self.client.busy) return;
-        self.client.resetPassword();
+        if (self.prompt.busy) return;
+        self.prompt.reset();
         self.stage = if (self.users.len > 0) .user_list else .username;
         self.render();
     }
@@ -324,23 +346,21 @@ const State = struct {
                 break;
             }
         }
-        self.client.resetPassword();
+        self.prompt.reset();
         self.stage = .password;
         self.render();
     }
 
     fn goBackFromPassword(self: *State) void {
-        if (self.client.busy) return;
-        self.client.resetPassword();
+        if (self.prompt.busy) return;
+        self.prompt.reset();
         self.stage = if (self.active_user == null) .username else .user_list;
         self.render();
     }
 
-    fn click(self: *State) void {
-        if (self.client.busy or self.client.done) return;
-        const output = self.client.pointer_output orelse return;
-        const layout = view.Layout.compute(@floatFromInt(output.width), @floatFromInt(output.height), self.users.len);
-        const target = layout.hitTest(self.frame(), self.client.pointer_x, self.client.pointer_y);
+    fn click(self: *State, screen: *Screen, x: f64, y: f64) void {
+        if (self.prompt.busy or self.prompt.done) return;
+        const target = self.layout(screen).hitTest(self.frame(), x, y);
         if (self.power_menu_open) {
             self.power_menu_open = false;
             switch (target) {
@@ -366,14 +386,14 @@ const State = struct {
     fn sendPower(self: *State, action: view.PowerAction) void {
         if (self.dm_fd < 0) return;
         const payload = [2]u8{ @backingInt(Op.power), @backingInt(action) };
-        _ = writeAll(self.client.io, self.dm_fd, &payload);
+        _ = writeAll(self.io, self.dm_fd, &payload);
         var reply: [1]u8 = .{1};
-        _ = readAll(self.client.io, self.dm_fd, &reply);
+        _ = readAll(self.io, self.dm_fd, &reply);
     }
 
     fn submitPassword(self: *State) void {
         if (self.activeUsername().len == 0) return;
-        self.client.authenticate();
+        self.prompt.authenticate();
     }
 
     fn activeUsername(self: *const State) []const u8 {
@@ -417,7 +437,7 @@ fn sendAuth(io: std.Io, fd: c_int, username: []const u8, password: []const u8) b
     return reply[0] == @backingInt(Reply.ok);
 }
 
-fn onSignal(self: *LoginClient) bool {
+fn onSignal(self: *State) bool {
     self.stopped = true;
     return false;
 }
@@ -457,28 +477,39 @@ pub fn run(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainl
     var greeter_view = try view.View.init(a, resources, view_entries);
     defer greeter_view.deinit();
 
-    const connection = wire.Connection.connect(a, io, environ) catch return error.NoWaylandDisplay;
-    defer connection.deinit();
+    const client = native.Client.acquire(a, io, environ, loop) catch return error.NoWaylandDisplay;
+    defer client.release();
+    if (client.shell == null) return error.MissingWaylandGlobals;
 
     var state: State = .{
-        .client = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .connection = connection, .password = password },
+        .allocator = a,
+        .io = io,
+        .loop = loop,
+        .client = client,
         .view = &greeter_view,
         .users = users,
+        .prompt = .{ .loop = loop, .io = io, .password = password },
         .dm_fd = dm_fd,
         .stage = if (users.len > 0) .user_list else .username,
     };
-    defer state.client.deinit();
+    defer {
+        state.prompt.deinit();
+        client.unsubscribe(&state.listener);
+        for (state.screens.items) |screen| screen.destroy();
+        state.screens.deinit(a);
+        state.custom_username.clear();
+    }
+    state.listener = .{ .callbacks = .{ .added = &State.outputAdded, .removed = &State.outputRemoved }, .data = &state };
+    try client.subscribe(&state.listener);
+    client.roundtrip();
 
-    try state.client.connect();
-    if (state.client.compositor == null or state.client.shm == null or state.layer_shell == null) return error.MissingWaylandGlobals;
-    state.client.attachAll();
-    connection.roundtrip() catch return error.WaylandDisconnected;
-
-    const term = loop.signal(mainloop.SIGTERM, &state.client, onSignal);
-    const interrupt = loop.signal(mainloop.SIGINT, &state.client, onSignal);
+    const term = loop.signal(mainloop.SIGTERM, &state, onSignal);
+    const interrupt = loop.signal(mainloop.SIGINT, &state, onSignal);
     defer _ = loop.remove(term);
     defer _ = loop.remove(interrupt);
+    const clock = loop.timeoutSeconds(1, &state, State.tick);
+    defer _ = loop.remove(clock);
 
-    state.client.run();
+    while (!state.prompt.done and !state.stopped and !client.failed) _ = loop.iteration(true);
     if (!state.accepted) return error.NotAuthenticated;
 }

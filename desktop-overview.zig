@@ -6,7 +6,7 @@ const decode = @import("desktop-decode.zig");
 const Image = decode.Image;
 const apps = @import("desktop-apps.zig");
 const appinfo = @import("desktop-appinfo.zig");
-const capture = @import("desktop-capture.zig");
+const icons = @import("desktop-icons.zig");
 const native_dash = @import("desktop-dash-view.zig");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
@@ -17,11 +17,11 @@ const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop");
 const Resources = @import("desktop-resources.zig").Resources;
 const Desk = @import("desktop-compositor.zig").Desk;
-const Rect = capture.Rect;
+const Rect = picker.Rect;
 const Part = enum { search, grid, stage, strip, dash, tooltip };
 const Pointer = struct { x: f64, y: f64, button: u32 = 1 };
 const WindowPaint = struct {
-    window: *capture.Window,
+    window: *Window,
     rect: Rect,
     hovered: bool,
 
@@ -34,7 +34,7 @@ const Overview = struct {
     allocator: std.mem.Allocator,
     resources: *Resources,
     launcher: apps.Launcher,
-    client: ?*capture.Client = null,
+    client: ?*Windows = null,
     native: *wire.Client,
     listener: wire.Listener = undefined,
     surface: ?*wire.Surface,
@@ -74,7 +74,7 @@ const Overview = struct {
     hover: ?usize = null,
     close_hover: bool = false,
     close_pressed: bool = false,
-    drag: ?*capture.Window = null,
+    drag: ?*Window = null,
     drag_x: f64 = 0,
     drag_y: f64 = 0,
     dragging: bool = false,
@@ -106,7 +106,7 @@ const Overview = struct {
         self.launcher.activate_running_fn = &activateRunning;
         self.launcher.search_context = self;
         self.launcher.overview_search = true;
-        self.client = capture.Client.create(a, environ, loop, resources, self, &changed) catch null;
+        self.client = Windows.create(a, environ, self.desk, resources, self, &changed) catch @panic("out of memory");
         self.listener = .{ .callbacks = .{ .added = &outputAdded, .removed = &outputRemoved }, .data = self };
         native.subscribe(&self.listener) catch @panic("overview outputs");
         return self;
@@ -191,7 +191,6 @@ const Overview = struct {
             return;
         }
         if (self.timer == 0) self.timer = self.native.loop.timeout(33, self, tick);
-        if (self.client == null) self.client = capture.Client.create(self.allocator, self.native.environ, self.native.loop, self.resources, self, &changed) catch null;
         const output = self.surface.?.output;
         self.monitor = .{ .x = output.x, .y = output.y, .width = output.width(), .height = output.height() };
         self.apps_mode = false;
@@ -226,9 +225,6 @@ const Overview = struct {
         self.dash_view.apps_mode = self.apps_mode;
         if (self.surface) |surface| self.layoutRegions(surface.width, surface.height);
         self.redrawSelf();
-        if (self.client == null or self.native.failed) {
-            self.launcher.setMessage("The Activities overview requires the updated desktop compositor. Log out and back in after switching the configuration.");
-        }
     }
     fn rebuildDash(self: *Overview) void {
         self.hideTooltip();
@@ -245,7 +241,7 @@ const Overview = struct {
         self.dash_view.relayout(@intCast(@max(1, self.monitor.width)), @intCast(@max(1, self.monitor.height)));
         self.redrawSelf();
     }
-    fn appendDash(self: *Overview, window: *capture.Window) void {
+    fn appendDash(self: *Overview, window: *Window) void {
         var app: ?*appinfo.App = null;
         for (self.launcher.entries.items) |candidate| if (candidate.info.id.len > 0 and matchesApp(window.app_id, candidate.info.id)) {
             app = candidate.info;
@@ -414,7 +410,7 @@ const Overview = struct {
         const self: *Overview = @ptrCast(@alignCast(data));
         const client = self.client orelse return false;
         if (app.id.len == 0) return false;
-        var best: ?*capture.Window = null;
+        var best: ?*Window = null;
         for (client.windows.items) |window| if (matchesApp(window.app_id, app.id)) {
             if (best == null or window.stacking > best.?.stacking) best = window;
         };
@@ -956,7 +952,7 @@ const Overview = struct {
         if (self.launcher.searchText().len == 0) self.paintStage(.{ .target = target, .scale = @floatFromInt(scale), .origin = .{ .x = 0, .y = self.stage.y } }, @floatFromInt(width), @floatFromInt(self.stage.height));
         apps.paintRegionOpacity(self.allocator, target, scale, self.strip, .{ self, Part.strip }, paintPart, animation.controlsOpacity(self.progress));
     }
-    fn emitPreview(self: *Overview, window: *capture.Window, rect: Rect, clip: Rect, origin_x: f64, origin_y: f64, opacity: f64) void {
+    fn emitPreview(self: *Overview, window: *Window, rect: Rect, clip: Rect, origin_x: f64, origin_y: f64, opacity: f64) void {
         const values = [_]f64{ rect.x + origin_x, rect.y + origin_y, rect.w, rect.h, clip.x + origin_x, clip.y + origin_y, clip.w, clip.h, opacity };
         const preview = @import("desktop-compositor.zig").Preview.init(window.id, values) orelse return;
         self.previews.append(self.allocator, preview) catch {};
@@ -1103,7 +1099,7 @@ const Overview = struct {
             self.drawWindows(canvas, client, @intCast(i), background, height, ratio, if (i == client.current) ease else 1, width);
         }
     }
-    fn drawWindows(self: *Overview, canvas: raster.Canvas, client: *capture.Client, workspace_index: u32, background: Rect, height: f64, ratio: f64, ease: f64, stage_width: f64) void {
+    fn drawWindows(self: *Overview, canvas: raster.Canvas, client: *Windows, workspace_index: u32, background: Rect, height: f64, ratio: f64, ease: f64, stage_width: f64) void {
         if (background.w <= 168 * ratio or height <= 0) return;
         var count: usize = 0;
         for (client.windows.items) |window| if (window.workspace == workspace_index) {
@@ -1176,7 +1172,6 @@ fn pixelRect(rect: Rect) raster.Rect {
 
 pub const State = struct { overview: ?*Overview = null, wallpaper: [*:0]const u8 };
 pub fn activate(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, state: *State) void {
-    if (loop.getShared(Desk, Desk.key) == null) return std.log.err("overview: the compositor is not in this process", .{});
     if (state.overview == null) state.overview = Overview.create(a, io, environ, loop, resources, state.wallpaper);
     const self = state.overview.?;
     if (self.launcher.visible_window and self.transition.shown) self.launcher.hide() else self.present();
@@ -1195,4 +1190,227 @@ pub fn activateCorner(a: std.mem.Allocator, io: std.Io, environ: *Environment, l
         if (self.activation_time != 0 and now - self.activation_time <= 500_000) return;
     }
     activate(a, io, environ, loop, resources, state);
+}
+
+// ------------------------------------------------------------------ Windows
+
+/// The desktop as the overview shows it: windows, workspaces and window actions,
+/// all read from and applied through the compositor's desk in this process,
+/// which also draws live window previews itself.
+const Window = struct {
+    windows: *Windows,
+    id: [:0]const u8 = "",
+    title: [:0]const u8 = "",
+    app_id: [:0]const u8 = "",
+    workspace: u32 = 0,
+    stacking: usize = 0,
+    geometry: Rect = .{},
+    target: Rect = .{},
+    icon: ?decode.Image = null,
+
+    fn destroy(self: *Window) void {
+        const a = self.windows.allocator;
+        if (self.icon) |icon| decode.free(a, icon);
+        for ([_][:0]const u8{ self.id, self.title, self.app_id }) |value| freeString(a, value);
+        a.destroy(self);
+    }
+};
+
+const Windows = struct {
+    allocator: std.mem.Allocator,
+    environ: *Environment,
+    /// Application entries and icons for window icons.
+    resources: *Resources,
+    desk: *Desk,
+    /// Windows in the order the overview first saw them, which keeps picker order stable.
+    windows: std.ArrayList(*Window) = .empty,
+    /// The last snapshot, reused between refreshes.
+    snapshot: Desk.Snapshot = .{},
+    count: u32 = Desk.workspaces,
+    current: u32 = 0,
+    context: ?*anyopaque,
+    changed: *const fn (?*anyopaque) void,
+
+    pub fn create(allocator: std.mem.Allocator, environ: *Environment, desk: *Desk, resources: *Resources, context: ?*anyopaque, changed: *const fn (?*anyopaque) void) !*Windows {
+        const self = try allocator.create(Windows);
+        self.* = .{ .allocator = allocator, .environ = environ, .resources = resources, .desk = desk, .context = context, .changed = changed };
+        self.refresh();
+        return self;
+    }
+    pub fn destroy(self: *Windows) void {
+        for (self.windows.items) |window| window.destroy();
+        self.windows.deinit(self.allocator);
+        self.snapshot.deinit(self.allocator);
+        self.allocator.destroy(self);
+    }
+    /// Reads windows, names and placement from the compositor, calling `changed` if any differ.
+    pub fn refresh(self: *Windows) void {
+        const desk = self.desk;
+        if (!desk.snapshot(self.allocator, &self.snapshot)) return;
+        self.apply(self.snapshot);
+    }
+    pub fn activate(self: *Windows, window: *Window) void {
+        const desk = self.desk;
+        desk.activate(window.id);
+        // The closing transition must already have the newly raised window
+        // above its neighbours, even before the next periodic refresh.
+        self.refresh();
+    }
+    pub fn close(self: *Windows, window: *Window) void {
+        const desk = self.desk;
+        desk.close(window.id);
+    }
+    pub fn switchWorkspace(self: *Windows, index: u32) void {
+        const desk = self.desk;
+        desk.switchWorkspace(index);
+        self.refresh();
+    }
+    pub fn move(self: *Windows, window: *Window, index: u32) void {
+        const desk = self.desk;
+        desk.move(window.id, index);
+        self.refresh();
+    }
+    fn find(self: *Windows, id: []const u8) ?*Window {
+        for (self.windows.items) |window| if (std.mem.eql(u8, window.id, id)) return window;
+        return null;
+    }
+    /// Brings the known windows in line with a snapshot, calling `changed` if anything differs.
+    fn apply(self: *Windows, snapshot: Desk.Snapshot) void {
+        var dirty = self.current != snapshot.current;
+        self.current = snapshot.current;
+        // Closed windows leave; the rest keep their order.
+        var index: usize = 0;
+        while (index < self.windows.items.len) {
+            const window = self.windows.items[index];
+            const open = for (snapshot.windows.items) |placed| {
+                if (std.mem.eql(u8, placed.identifier(), window.id)) break true;
+            } else false;
+            if (open) {
+                index += 1;
+            } else {
+                _ = self.windows.orderedRemove(index);
+                window.destroy();
+                dirty = true;
+            }
+        }
+        for (snapshot.windows.items, 0..) |*placed, stacking| {
+            const known = self.find(placed.identifier());
+            const window = known orelse created: {
+                const window = self.allocator.create(Window) catch return;
+                window.* = .{ .windows = self };
+                window.id = dupeString(self.allocator, placed.identifier()) catch {
+                    self.allocator.destroy(window);
+                    return;
+                };
+                self.windows.append(self.allocator, window) catch {
+                    window.destroy();
+                    return;
+                };
+                dirty = true;
+                break :created window;
+            };
+            if (!std.mem.eql(u8, window.title, placed.name())) {
+                setString(self.allocator, &window.title, placed.name());
+                dirty = true;
+            }
+            if (!std.mem.eql(u8, window.app_id, placed.appId()) or known == null) {
+                setString(self.allocator, &window.app_id, placed.appId());
+                self.loadIcon(window);
+                dirty = true;
+            }
+            const geom = Rect{ .x = @floatFromInt(placed.x), .y = @floatFromInt(placed.y), .w = @floatFromInt(@max(1, placed.width)), .h = @floatFromInt(@max(1, placed.height)) };
+            if (window.stacking != stacking or window.workspace != placed.workspace or !std.meta.eql(window.geometry, geom)) {
+                window.stacking = stacking;
+                window.workspace = placed.workspace;
+                window.geometry = geom;
+                dirty = true;
+            }
+        }
+        if (dirty) self.changed(self.context);
+    }
+    fn loadIcon(self: *Windows, window: *Window) void {
+        if (window.icon) |icon| decode.free(self.allocator, icon);
+        window.icon = null;
+        var filename: [1024]u8 = undefined;
+        const info = if (std.fmt.bufPrintSentinel(&filename, "{s}.desktop", .{window.app_id}, 0)) |path|
+            appinfo.lookup(self.environ, self.allocator, self.resources, path) orelse appinfo.lookup(self.environ, self.allocator, self.resources, window.app_id)
+        else |_|
+            null;
+        defer if (info) |app| app.unref();
+        window.icon = icons.loadApp(self.resources, self.allocator, if (info) |app| app.icon else null, 128, null, "application-x-executable");
+    }
+};
+
+/// Window strings are owned by the client's allocator, except the shared empty string.
+fn dupeString(a: std.mem.Allocator, value: []const u8) ![:0]const u8 {
+    return if (value.len == 0) "" else try a.dupeSentinel(u8, value, 0);
+}
+fn setString(a: std.mem.Allocator, slot: *[:0]const u8, value: []const u8) void {
+    freeString(a, slot.*);
+    slot.* = dupeString(a, value) catch "";
+}
+fn freeString(a: std.mem.Allocator, value: [:0]const u8) void {
+    if (value.len > 0) a.free(value);
+}
+
+test "overview snapshots add, rename and remove windows and track stacking without changing picker order" {
+    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    defer test_environment.deinit();
+    const environ = &test_environment;
+    const Changes = struct {
+        changes: usize = 0,
+        fn change(data: ?*anyopaque) void {
+            @as(*@This(), @ptrCast(@alignCast(data))).changes += 1;
+        }
+    };
+    var state: Changes = .{};
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    defer resources.deinit();
+    // The desk is only needed for refreshing and actions, which this test leaves out.
+    var client: Windows = .{ .allocator = std.testing.allocator, .environ = environ, .desk = undefined, .resources = &resources, .context = &state, .changed = &Changes.change };
+    defer {
+        for (client.windows.items) |window| window.destroy();
+        client.windows.deinit(std.testing.allocator);
+    }
+    const placed = struct {
+        fn window(id: []const u8, title: []const u8) Desk.Window {
+            var value: Desk.Window = .{ .workspace = 0, .x = 0, .y = 32, .width = 800, .height = 600 };
+            value.setText(.id, id);
+            value.setText(.title, title);
+            return value;
+        }
+    };
+    var snapshot: Desk.Snapshot = .{};
+    defer snapshot.deinit(std.testing.allocator);
+    try snapshot.windows.appendSlice(std.testing.allocator, &.{ placed.window("older", "Older"), placed.window("newer", "Newer") });
+    client.apply(snapshot);
+    try std.testing.expectEqual(@as(usize, 2), client.windows.items.len);
+    const older = client.windows.items[0];
+    const newer = client.windows.items[1];
+    try std.testing.expectEqualStrings("Older", older.title);
+    try std.testing.expect(older.stacking < newer.stacking);
+    state.changes = 0;
+
+    // Reactivate the older window with identical geometry.
+    snapshot.windows.clearRetainingCapacity();
+    try snapshot.windows.appendSlice(std.testing.allocator, &.{ placed.window("newer", "Newer"), placed.window("older", "Older") });
+    client.apply(snapshot);
+    try std.testing.expect(older.stacking > newer.stacking);
+    try std.testing.expectEqual(@as(usize, 1), state.changes);
+    try std.testing.expectEqual(older, client.windows.items[0]);
+    try std.testing.expectEqual(newer, client.windows.items[1]);
+    client.apply(snapshot);
+    try std.testing.expectEqual(@as(usize, 1), state.changes);
+
+    // A retitled window keeps its place; a closed one leaves.
+    snapshot.windows.items[1] = placed.window("older", "Renamed");
+    client.apply(snapshot);
+    try std.testing.expectEqual(@as(usize, 2), state.changes);
+    try std.testing.expectEqualStrings("Renamed", older.title);
+    try std.testing.expectEqual(older, client.windows.items[0]);
+    _ = snapshot.windows.orderedRemove(0);
+    client.apply(snapshot);
+    try std.testing.expectEqual(@as(usize, 3), state.changes);
+    try std.testing.expectEqual(@as(usize, 1), client.windows.items.len);
+    try std.testing.expectEqual(older, client.windows.items[0]);
 }

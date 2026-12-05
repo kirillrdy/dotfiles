@@ -53,7 +53,7 @@ const Session = struct {
     fn start(self: *Session, args: []const []const u8) !void {
         if (self.stopping) return error.SessionStopping;
         if (self.serving) return error.AlreadyRunning;
-        if (args.len != 1) return error.InvalidServeArguments;
+        if (args.len != 1) return error.InvalidSessionArguments;
         if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
         self.image = try self.allocator.dupeSentinel(u8, args[0], 0);
         self.activities.wallpaper = self.image.?.ptr;
@@ -63,7 +63,7 @@ const Session = struct {
         self.notices = try notifications.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources);
         self.panels = try panel.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources, self.devices.?, self.notices, .{ .context = self, .call = refreshUsage });
         try self.media.start(self.devices.?.audio_service);
-        self.inactivity = try idle.Service.create(self.allocator, self.io, self.environ, self.loop, .{ .session_inhibit = true, .wallpaper = self.image.? });
+        self.inactivity = try idle.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources, .{ .session_inhibit = true, .wallpaper = self.image.? });
         self.desktop_portal = portal.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources, self.bus.connection, self.inactivity) catch |err| blk: {
             std.log.warn("portal: {s}", .{@errorName(err)});
             break :blk null;
@@ -157,7 +157,6 @@ fn dispatch(self: *Session, args: []const []const u8) !void {
     if (self.stopping) return error.SessionStopping;
     if (args.len == 0) return error.ExpectedCommand;
     const verb = args[0];
-    if (std.mem.eql(u8, verb, "serve")) return self.start(args[1..]);
     if (!self.serving) return error.SessionNotRunning;
     if (std.mem.eql(u8, verb, "refresh") and args.len == 2) {
         if (!panel_data.isUsage(args[1]) and !std.mem.eql(u8, args[1], "status")) return error.InvalidSource;
@@ -170,6 +169,7 @@ fn perform(self: *Session, action: commands.Action) !void {
     switch (action) {
         .overview => overview.activate(self.allocator, self.io, self.environ, self.loop, self.resources, &self.activities),
         .overview_corner => overview.activateCorner(self.allocator, self.io, self.environ, self.loop, self.resources, &self.activities),
+        .lock => (self.inactivity orelse return error.SessionNotRunning).lockScreen(),
         .settings => |page| try self.dialogs.show(page),
         .media => |work| if (!self.media.enqueue(work)) return error.QueueFull,
     }
@@ -188,7 +188,7 @@ pub fn main(init: std.process.Init) !void {
     const loop = &main_loop;
     try @import("desktop-runtime.zig").setup(environ, a);
     const arguments = init.arena.allocator();
-    var args = try init.minimal.args.toSlice(arguments);
+    const args = try init.minimal.args.toSlice(arguments);
     var handle: ?*compositor.Handle = null;
     defer {
         if (handle) |started| started.stop();
@@ -205,9 +205,6 @@ pub fn main(init: std.process.Init) !void {
             handle = null;
             return;
         }
-        const forwarded = try arguments.dupe([:0]const u8, args);
-        forwarded[1] = "serve";
-        args = forwarded;
     }
     const name = std.fs.path.basename(args[0]);
     // Executable aliases implement the SSH askpass, xdg-open, clipboard and screenshot tool interfaces.
@@ -221,7 +218,7 @@ pub fn main(init: std.process.Init) !void {
         return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, environ, loop, &resources, forwarded));
     }
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help")) {
-        std.debug.print("Usage: desktop-zig compositor|session WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig serve WALLPAPER\n       desktop-zig overview | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | refresh codex|claude|antigravity|status | ping\n       desktop-zig lock [--daemonize]\n       desktop-zig secrets | secrets-login\n       desktop-zig portal | askpass|power|screenshot [ARGS...]\n", .{});
+        std.debug.print("Usage: desktop-zig compositor|session WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig overview | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | refresh codex|claude|antigravity|status | ping\n       desktop-zig lock\n       desktop-zig secrets | secrets-login\n       desktop-zig portal | askpass|power|screenshot [ARGS...]\n", .{});
         if (args.len < 2) return error.ExpectedCommand;
         return;
     }
@@ -266,13 +263,12 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, args[1], "wl-paste")) return helperStatus(try @import("desktop-clipboard.zig").runPaste(a, io, environ, loop, args[2..]));
     if (std.mem.eql(u8, args[1], "askpass")) return helperStatus(try @import("desktop-askpass.zig").runArgs(init, environ, loop, &resources, args[1..]));
     if (std.mem.eql(u8, args[1], "screenshot")) return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, environ, loop, &resources, args[1..]));
-    if (std.mem.eql(u8, args[1], "lock")) return @import("desktop-lock.zig").run(a, io, environ, loop, &resources, args[0], args[2..]);
-    // Every command but serve goes to the running shell.
-    if (!std.mem.eql(u8, args[1], "serve")) return forward(a, io, environ, args[1..]);
+    // Every other command goes to the running shell.
+    if (handle == null) return forward(a, io, environ, args[1..]);
     const bus = dbus_loop.acquire(a, io, environ, loop, .session) catch return error.NoSessionBus;
     defer dbus_loop.release(bus);
-    // A second serve must not create another shell: forwarded, the running one rejects it.
-    if ((bus.connection.requestName(shell_name, 4) catch return error.NoSessionBus) != 1) return forward(a, io, environ, args[1..]);
+    // A second compositor must not start another shell.
+    if ((bus.connection.requestName(shell_name, 4) catch return error.NoSessionBus) != 1) return error.AlreadyRunning;
     var introspection = try dbus.Introspection.parse(a, shell_xml);
     defer introspection.deinit();
     var session = Session{ .allocator = a, .io = io, .environ = environ, .loop = loop, .resources = &resources, .bus = bus, .media = .init(a, io, environ, loop), .dialogs = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .resources = &resources } };
@@ -288,7 +284,7 @@ pub fn main(init: std.process.Init) !void {
     const interrupt = loop.signal(mainloop.SIGINT, &running, quit);
     defer _ = loop.remove(term);
     defer _ = loop.remove(interrupt);
-    try dispatch(&session, args[1..]);
+    try session.start(args[2..]);
     // Graphical session units start once the shell owns its bus names, so
     // autostarted applications find the portal and the notification server.
     if (std.mem.eql(u8, verb, "session")) try announceSession(a, environ, bus.connection);

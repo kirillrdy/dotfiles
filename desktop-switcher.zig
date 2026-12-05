@@ -435,7 +435,8 @@ test "integration: native switcher preserves its role and icons across selection
     const original_label = switcher.labels[0].?.ptr;
     const original_mask = switcher.label_masks[0].?.pixels.ptr;
     try std.testing.expect(original_icon != null);
-    try std.testing.expectEqual(@as(usize, 0), switcher.connection.?.seats.items.len);
+    // The switcher shows the compositor's cycling and never takes input itself.
+    try std.testing.expect(!original_window.options.interactive);
     try std.testing.expectEqual(@as(u32, 292), original_window.width);
     try std.testing.expectEqual(@as(u32, 153), original_window.height);
     snapshot.items[0].selected = false;

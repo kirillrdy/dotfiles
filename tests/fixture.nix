@@ -596,11 +596,14 @@ let
             self.bus.signal_unsubscribe(self.subscription)
     PY
     cat > "$out/wayland_ui.py" <<'PY'
+    from pathlib import Path
     import subprocess as sp
 
     class WaylandUI:
-        def __init__(self, env):
+        def __init__(self, env, logs=()):
             self.env = env
+            # Logs of the programs whose windows the checks look for.
+            self.logs = [Path(log) for log in logs]
             self.keyboard = sp.Popen(["wtype", "-s", "120000"], env=env, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
 
         def run(self, *command, check=True):
@@ -608,11 +611,17 @@ let
             assert not check or result.returncode == 0, (command, result.stderr)
             return result
 
-        # Tests act as a person would: they see window titles, as a taskbar
-        # lists them, and use the keyboard. New windows take the focus.
+        # Tests act as a person would: they see which windows are open, as
+        # their programs report them, and use the keyboard. New windows take the focus.
         def window(self, title):
-            result = self.run("${pkgs.lswt}/bin/lswt", "-c", "t")
-            return title if title in result.stdout.splitlines() else None
+            state = None
+            for log in self.logs:
+                if log.exists():
+                    for line in log.read_text(errors="replace").splitlines():
+                        for word in ("shown", "closed"):
+                            if f"window: {word} “{title}”" in line:
+                                state = word
+            return title if state == "shown" else None
 
         def close(self):
             self.key("alt+F4")

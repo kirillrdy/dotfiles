@@ -1034,9 +1034,8 @@ const Toplevel = struct {
     max_size: [2]i32 = .{ 0, 0 },
     /// The last configure sent, so unchanged layouts do not wake the client.
     sent: ?struct { width: i32, height: i32, states: u32, activated: bool } = null,
-    list_handles: std.ArrayList(*ListHandle) = .empty,
     workspace: u32 = 0,
-    /// Distinguishes windows in ext-foreign-toplevel-list and the desk.
+    /// Distinguishes windows in the desk.
     serial: u64 = 0,
     id_buffer: [24]u8 = undefined,
     /// xdg-decoration: clients always decorate themselves, as with the wlroots compositor.
@@ -1048,18 +1047,10 @@ const Toplevel = struct {
             .set_title => |args| {
                 a.free(self.title);
                 self.title = a.dupe(u8, args.title) catch &.{};
-                for (self.list_handles.items) |h| {
-                    h.resource.sendTitle(self.title);
-                    h.resource.sendDone();
-                }
             },
             .set_app_id => |args| {
                 a.free(self.app_id);
                 self.app_id = a.dupe(u8, args.app_id) catch &.{};
-                for (self.list_handles.items) |h| {
-                    h.resource.sendAppId(self.app_id);
-                    h.resource.sendDone();
-                }
             },
             .set_parent => |args| self.parent = if (args.parent) |p| p.data(Toplevel) else null,
             .set_min_size => |args| self.min_size = .{ args.width, args.height },
@@ -1160,15 +1151,6 @@ const Toplevel = struct {
         self.reconfigure(true);
     }
 
-    /// Tells window lists and capture sessions that the window went away.
-    fn detachLists(self: *Toplevel) void {
-        for (self.list_handles.items) |h| {
-            h.resource.sendClosed();
-            h.toplevel = null;
-        }
-        self.list_handles.clearRetainingCapacity();
-    }
-
     fn identifier(self: *Toplevel) []const u8 {
         return std.fmt.bufPrint(&self.id_buffer, "native-{d}", .{self.serial}) catch "native";
     }
@@ -1209,7 +1191,6 @@ const Toplevel = struct {
                 self.serial = comp.next_window;
                 self.workspace = comp.workspace;
             }
-            for (comp.toplevel_lists.items) |list| ListHandle.announce(comp, list, self);
             if (self.output) |output| if (self.xdg) |xdg| if (xdg.surface) |surface| output.enter(surface);
             comp.focus(self);
             comp.updateInhibition();
@@ -1223,7 +1204,6 @@ const Toplevel = struct {
             if (comp.cycle_origin == self) comp.cycle_origin = null;
             removeItem(*Toplevel, &comp.recent, self);
             if (comp.cycling) comp.showSwitcher();
-            self.detachLists();
             if (comp.focused == self) {
                 comp.focused = null;
                 comp.refocus();
@@ -1244,8 +1224,6 @@ const Toplevel = struct {
         if (self.comp.cycle_origin == self) self.comp.cycle_origin = null;
         self.comp.a.free(self.title);
         self.comp.a.free(self.app_id);
-        self.detachLists();
-        self.list_handles.deinit(self.comp.a);
         if (self.decoration) |decoration| decoration.setHandler(Toplevel, self, null, null);
         self.comp.a.destroy(self);
     }
@@ -3056,41 +3034,9 @@ const ConfigHead = struct {
     }
 };
 
-// ------------------------------------------------------------------ Window list and capture
+// ------------------------------------------------------------------ Workspaces and capture
 
 const workspace_count = 4;
-
-/// An ext_foreign_toplevel_handle_v1; capture sources refer to windows through it.
-const ListHandle = struct {
-    comp: *Compositor,
-    resource: ws.ext_foreign_toplevel_handle_v1,
-    toplevel: ?*Toplevel,
-
-    fn destroyed(self: *ListHandle, _: ws.ext_foreign_toplevel_handle_v1) void {
-        if (self.toplevel) |toplevel| removeItem(*ListHandle, &toplevel.list_handles, self);
-        self.comp.a.destroy(self);
-    }
-
-    fn describe(self: *ListHandle) void {
-        const toplevel = self.toplevel orelse return;
-        self.resource.sendIdentifier(toplevel.identifier());
-        self.resource.sendTitle(toplevel.title);
-        self.resource.sendAppId(toplevel.app_id);
-        self.resource.sendDone();
-    }
-
-    fn announce(comp: *Compositor, list: ws.ext_foreign_toplevel_list_v1, toplevel: *Toplevel) void {
-        const resource = list.sendToplevel();
-        if (!resource.alive()) return;
-        const self = create(ListHandle, comp, .{ .comp = comp, .resource = resource, .toplevel = toplevel }) orelse return resource.destroyResource();
-        toplevel.list_handles.append(comp.a, self) catch {
-            comp.a.destroy(self);
-            return resource.destroyResource();
-        };
-        resource.setHandler(ListHandle, self, null, destroyed);
-        self.describe();
-    }
-};
 
 /// An ext_image_capture_source_v1 for one output.
 const CaptureSource = struct {
@@ -3979,7 +3925,6 @@ const Compositor = struct {
     idle_inhibitors: std.ArrayList(*IdleInhibitor) = .empty,
     idle_inhibited: bool = false,
     lock_serial: u32 = 0,
-    toplevel_lists: std.ArrayList(ws.ext_foreign_toplevel_list_v1) = .empty,
     /// The in-process shell's workspaces, windows and previews.
     desk: ?*Desk = null,
     layers: std.ArrayList(*Layer) = .empty,
@@ -4026,7 +3971,6 @@ const Compositor = struct {
         try self.expose(ws.zwlr_virtual_pointer_manager_v1, 2, virtualPointerManagerRequest);
         _ = try server.createGlobal(&ws.zwlr_output_manager_v1.interface, 4, self, &bindOutputManagement);
         try self.expose(ws.zxdg_decoration_manager_v1, 1, decorationManagerRequest);
-        _ = try server.createGlobal(&ws.ext_foreign_toplevel_list_v1.interface, 1, self, &bindToplevelList);
         try self.expose(ws.ext_image_copy_capture_manager_v1, 1, imageCopyRequest);
         try self.expose(ws.wp_viewporter, 1, viewporterRequest);
         try self.expose(ws.ext_session_lock_manager_v1, 1, lockManagerRequest);
@@ -4067,7 +4011,6 @@ const Compositor = struct {
         self.surfaces.deinit(self.a);
         self.toplevels.deinit(self.a);
         self.recent.deinit(self.a);
-        self.toplevel_lists.deinit(self.a);
         self.idle_notifications.deinit(self.a);
         self.idle_inhibitors.deinit(self.a);
         self.popups.deinit(self.a);
@@ -4286,7 +4229,7 @@ const Compositor = struct {
             switch (sym) {
                 keysyms.Return => launchTerminal(self.a, self.io, self.environ, self.loop),
                 keysyms.d, keysyms.a => shellCommand(self, .overview),
-                keysyms.l => launch(self.a, self.io, self.environ, self.loop, "lock --daemonize"),
+                keysyms.l => shellCommand(self, .lock),
                 keysyms.e, keysyms.E => {
                     if (!mods.shift) return false;
                     // The UI thread ends a session; a bare compositor stops its loop.
@@ -5460,28 +5403,6 @@ const Compositor = struct {
 
     fn fractionalGone(surface: *Surface, _: ws.wp_fractional_scale_v1) void {
         surface.fractional = null;
-    }
-
-    fn bindToplevelList(data: ?*anyopaque, resource: wire.Resource) void {
-        const self: *Compositor = @ptrCast(@alignCast(data));
-        const list: ws.ext_foreign_toplevel_list_v1 = .{ .resource = resource };
-        list.setHandler(Compositor, self, toplevelListRequest, toplevelListGone);
-        self.toplevel_lists.append(self.a, list) catch {};
-        for (self.toplevels.items) |toplevel| ListHandle.announce(self, list, toplevel);
-    }
-
-    fn toplevelListRequest(self: *Compositor, resource: ws.ext_foreign_toplevel_list_v1, request: ws.ext_foreign_toplevel_list_v1.Request) void {
-        switch (request) {
-            .stop => {
-                removeItem(ws.ext_foreign_toplevel_list_v1, &self.toplevel_lists, resource);
-                resource.sendFinished();
-            },
-            .destroy => {},
-        }
-    }
-
-    fn toplevelListGone(self: *Compositor, resource: ws.ext_foreign_toplevel_list_v1) void {
-        removeItem(ws.ext_foreign_toplevel_list_v1, &self.toplevel_lists, resource);
     }
 
     fn imageCopyRequest(self: *Compositor, _: ws.ext_image_copy_capture_manager_v1, request: ws.ext_image_copy_capture_manager_v1.Request) void {
@@ -6691,7 +6612,6 @@ const TestClient = struct {
     data: ?wl.wl_data_device_manager = null,
     pointers: ?wl.zwlr_virtual_pointer_manager_v1 = null,
     keyboards: ?wl.zwp_virtual_keyboard_manager_v1 = null,
-    list: ?wl.ext_foreign_toplevel_list_v1 = null,
     output_manager: ?wl.zwlr_output_manager_v1 = null,
     viewporter: ?wl.wp_viewporter = null,
     fractional: ?wl.wp_fractional_scale_manager_v1 = null,
@@ -6722,7 +6642,6 @@ const TestClient = struct {
                     .{ "wl_data_device_manager", "data", wl.wl_data_device_manager, 3 },
                     .{ "zwlr_virtual_pointer_manager_v1", "pointers", wl.zwlr_virtual_pointer_manager_v1, 2 },
                     .{ "zwp_virtual_keyboard_manager_v1", "keyboards", wl.zwp_virtual_keyboard_manager_v1, 1 },
-                    .{ "ext_foreign_toplevel_list_v1", "list", wl.ext_foreign_toplevel_list_v1, 1 },
                     .{ "zwlr_output_manager_v1", "output_manager", wl.zwlr_output_manager_v1, 4 },
                     .{ "wp_viewporter", "viewporter", wl.wp_viewporter, 1 },
                     .{ "wp_fractional_scale_manager_v1", "fractional", wl.wp_fractional_scale_manager_v1, 1 },

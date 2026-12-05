@@ -460,7 +460,8 @@ import ./fixture.nix { inherit pkgs; } {
           raise AssertionError("invalid operation accepted")
 
 
-      ui = WaylandUI(env)
+      # The broker logs its dialogs as they are shown and closed.
+      ui = WaylandUI(env, [root / "broker.log"])
       window = ui.window
 
 

@@ -10,13 +10,11 @@ import ./fixture.nix { inherit pkgs; } {
     { desktop, dbusRun, ... }:
     ''
       ${dbusRun} python3 - \
-        --binary ${desktop}/bin/desktop-zig \
         --fixture ${desktop.tests}/bin/desktop-lock-fixture \
         --compositor ${desktop}/bin/desktop-zig <<'PY'
       import argparse
       import os
       from pathlib import Path
-      import signal
       import subprocess as sp
       import tempfile
       import time
@@ -24,7 +22,6 @@ import ./fixture.nix { inherit pkgs; } {
 
       parser = argparse.ArgumentParser()
       parser.add_argument("--fixture", required=True)
-      parser.add_argument("--binary", required=True)
       parser.add_argument("--compositor", default="desktop-zig")
       parser.add_argument("--wtype", default="wtype")
       parser.add_argument("--randr", default="wlr-randr")
@@ -77,29 +74,22 @@ import ./fixture.nix { inherit pkgs; } {
           time.sleep(0.1)
           assert locker.poll() is None, "Retry delay accepted input too early"
           time.sleep(1.7)
-          locker.send_signal(signal.SIGTERM)
-          time.sleep(0.1)
-          assert locker.poll() is None, "SIGTERM terminated the locker"
-          rejected = sp.run([args.fixture, "--daemonize"], env=env, capture_output=True, timeout=10)
+          # The compositor refuses a second lock while the session is locked.
+          rejected = sp.run([args.fixture], env=env, capture_output=True, timeout=10)
           assert rejected.returncode != 0, rejected.stderr
           type_password("fixture-password")
           assert locker.wait(timeout=10) == 0, text("lock.log")
           assert text("lock.log").count("unlock_and_destroy()") == 1
-          daemon = start([args.fixture, "--daemonize"], "daemon.log")
-          assert daemon.wait(timeout=10) == 0, text("daemon.log")
-          assert ".locked()" in text("daemon.log"), "Daemon returned before compositor lock confirmation"
-          type_password("fixture-password")
-          wait_until(lambda: "unlock_and_destroy()" in text("daemon.log"), "Daemon did not unlock")
-          production = start([args.binary, "lock"], "production.log")
-          wait_until(lambda: ".locked()" in text("production.log"), "Production command did not lock")
-          production.kill()
-          production.wait(timeout=5)
-          assert "unlock_and_destroy" not in text("production.log"), "Crash unlocked the session"
+          crashed = start([args.fixture], "crashed.log")
+          wait_until(lambda: ".locked()" in text("crashed.log"), "Second lock not acquired")
+          crashed.kill()
+          crashed.wait(timeout=5)
+          assert "unlock_and_destroy" not in text("crashed.log"), "Crash unlocked the session"
           recovery = start([args.fixture], "recovery.log")
           wait_until(lambda: ".locked()" in text("recovery.log"), "Abandoned lock could not be recovered")
           type_password("fixture-password")
           assert recovery.wait(timeout=10) == 0, text("recovery.log")
-          print("PASS: multiple outputs, output disable/enable, wrong password, successful unlock, signals, duplicate rejection, daemon readiness, production CLI and crash recovery")
+          print("PASS: multiple outputs, output disable/enable, wrong password, retry delay, successful unlock, duplicate rejection and crash recovery")
       finally:
           if "compositor" in locals() and compositor.poll() is None:
               compositor.terminate()

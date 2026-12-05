@@ -358,7 +358,7 @@ const App = struct {
     overview_active: bool = false,
     workspace_count: u8 = 2,
     workspace_active: u8 = 0,
-    /// The compositor in this process, when the shell runs with one.
+    /// The compositor in this process.
     desk: ?*Desk = null,
     desk_listener: Desk.Listener = undefined,
 
@@ -366,8 +366,8 @@ const App = struct {
         for (self.panels.items) |panel| panel.applyOverview(self.overview_active, self.workspace_count, self.workspace_active);
     }
 
-    fn connectOverview(self: *App) void {
-        const desk = self.loop.getShared(Desk, Desk.key) orelse return;
+    fn connectOverview(self: *App) !void {
+        const desk = self.loop.getShared(Desk, Desk.key) orelse return error.NoCompositorInProcess;
         self.desk = desk;
         self.desk_listener = .{ .context = self, .changed = &deskChanged };
         desk.subscribe(&self.desk_listener);
@@ -437,7 +437,7 @@ pub const Service = struct {
         errdefer client.release();
         if (client.shell == null) return error.LayerShellUnavailable;
         self.app.client = client;
-        self.app.connectOverview();
+        try self.app.connectOverview();
         errdefer self.app.deinitOverview();
         self.app.listener = .{ .callbacks = .{ .added = &App.onOutputAdded, .removed = &App.onOutputRemoved, .changed = &App.onOutputChanged }, .data = &self.app };
         try client.subscribe(&self.app.listener);

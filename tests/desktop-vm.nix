@@ -36,7 +36,6 @@ pkgs.testers.runNixOSTest {
         wayland-utils
         mesa-demos
         wlr-randr
-        lswt
       ];
       fonts.packages = [ pkgs.dejavu_fonts ];
       # A virtual ALSA card for the audio session to open.
@@ -81,6 +80,13 @@ pkgs.testers.runNixOSTest {
             "env XDG_RUNTIME_DIR=/run/user/1000 "
             "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "
             "WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=wayland " + command
+        )
+
+    def settings(state):
+        # The shell logs its own windows as a person sees them come and go.
+        return (
+            "journalctl --no-pager -o cat _SYSTEMD_USER_UNIT=desktop-zig.service"
+            " | grep -F '“Settings”' | tail -n 1 | grep -qF 'window: " + state + "'"
         )
 
     machine.start()
@@ -139,12 +145,12 @@ pkgs.testers.runNixOSTest {
 
     with subtest("settings opens through the production session"):
         machine.succeed(user("desktop-zig settings"))
-        machine.wait_until_succeeds(user("lswt -c t | grep -qx Settings"))
+        machine.wait_until_succeeds(settings("shown"))
         machine.succeed(user("desktop-zig settings sound"))
-        machine.wait_until_succeeds(user("lswt -c t | grep -qx Settings"))
+        machine.wait_until_succeeds(settings("shown"))
         machine.screenshot("desktop-sound-settings")
         machine.send_key("alt-f4")
-        machine.wait_until_fails(user("lswt -c t | grep -qx Settings"))
+        machine.wait_until_succeeds(settings("closed"))
 
     with subtest("the compositor composites on the GPU"):
         machine.succeed("journalctl -b | grep -F 'compositor: rendering with GLES'")
@@ -181,7 +187,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("overview previews draw on the GPU and the panel turns opaque again"):
         machine.succeed(user("desktop-zig settings"))
-        machine.wait_until_succeeds(user("lswt -c t | grep -qx Settings"))
+        machine.wait_until_succeeds(settings("shown"))
         machine.succeed(user("desktop-zig overview"))
         machine.sleep(2)
         machine.screenshot("desktop-overview-open")
@@ -189,7 +195,7 @@ pkgs.testers.runNixOSTest {
         machine.sleep(2)
         machine.screenshot("desktop-overview-closed")
         machine.send_key("alt-f4")
-        machine.wait_until_fails(user("lswt -c t | grep -qx Settings"))
+        machine.wait_until_succeeds(settings("closed"))
     with subtest("the session survives switching to another VT and back"):
         machine.send_key("ctrl-alt-f2")
         machine.wait_until_succeeds("test \"$(cat /sys/class/tty/tty0/active)\" = tty2")
@@ -207,8 +213,9 @@ pkgs.testers.runNixOSTest {
         machine.succeed(user("systemctl --user is-active desktop-zig.service"))
 
     with subtest("production lock authenticates against the VM's shadow password"):
-        machine.succeed(user("systemd-run --user --unit=test-lock --setenv=WAYLAND_DEBUG=client desktop-zig lock"))
-        machine.wait_until_succeeds("journalctl --no-pager _SYSTEMD_USER_UNIT=test-lock.service | grep -F '.locked()'")
+        # The shell locks the screen itself, as Super+L does.
+        machine.succeed(user("desktop-zig lock"))
+        machine.wait_until_succeeds("journalctl --no-pager _SYSTEMD_USER_UNIT=desktop-zig.service | grep -F 'lock: locked'")
         # Displays turn off 10 s after the lock screen shows, and input wakes them.
         machine.wait_until_succeeds("journalctl -b | grep -F 'compositor: displays off on the lock screen'", timeout=30)
         machine.screenshot("desktop-lock-blanked")
@@ -217,14 +224,13 @@ pkgs.testers.runNixOSTest {
         machine.sleep(1)
         machine.screenshot("desktop-lock-woken")
         machine.succeed(user("wtype -d 10 incorrect -k Return"))
-        machine.wait_until_succeeds("journalctl --no-pager _SYSTEMD_USER_UNIT=test-lock.service | grep -F 'auth: authentication failure for alice'")
-        machine.succeed(user("systemctl --user is-active test-lock.service"))
+        machine.wait_until_succeeds("journalctl --no-pager _SYSTEMD_USER_UNIT=desktop-zig.service | grep -F 'auth: authentication failure for alice'")
+        machine.fail("journalctl --no-pager _SYSTEMD_USER_UNIT=desktop-zig.service | grep -F 'lock: unlocked'")
         # PAM's randomized failure delay precedes the lock client's own retry delay.
         machine.sleep(5)
         # The physical keyboard still reaches clients after the VT round trip.
         machine.send_chars("vm-password\n")
-        machine.wait_until_succeeds("journalctl --no-pager _SYSTEMD_USER_UNIT=test-lock.service | grep unlock_and_destroy")
-        machine.wait_until_fails(user("systemctl --user is-active test-lock.service"))
+        machine.wait_until_succeeds("journalctl --no-pager _SYSTEMD_USER_UNIT=desktop-zig.service | grep -F 'lock: unlocked'")
         machine.succeed(user("desktop-zig ping"))
 
     with subtest("stopping the display manager ends the session instead of orphaning it"):

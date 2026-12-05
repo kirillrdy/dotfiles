@@ -4,6 +4,7 @@ const std = @import("std");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
 const decode = @import("desktop-decode.zig");
+const mainloop = @import("desktop-loop");
 pub const SecretBuffer = @import("desktop-password-entry.zig").Buffer;
 
 pub const Status = enum { ready, authenticating, failed };
@@ -108,4 +109,124 @@ pub fn paintSpinner(canvas: raster.Canvas, cx: f64, cy: f64, spin: f64) void {
     const track: raster.Rect = .{ .x = cx - 8, .y = cy - 8, .width = 16, .height = 16 };
     canvas.draw(&.{track.stroke(8, 2)}, raster.Color.rgb(0xffffff, 0.15));
     canvas.draw(&.{.{ .arc = .{ .center = .{ .x = cx, .y = cy }, .radius = 8, .start = spin, .end = spin + std.math.pi * 0.75, .stroke = 2 } }}, raster.Color.rgb(0xffffff, 0.9));
+}
+
+/// The password prompt the greeter and the lock screen share: the password,
+/// the dots shown for it, and the authentication round trip on a worker thread.
+/// `App` embeds a `Prompt(App)` as its `prompt` field and declares:
+///   retry_ms: u32                  pause after a rejected password
+///   fn render(*App) void           repaints every screen
+///   fn verify(*App) bool           runs on the worker thread, which owns the password
+///   fn acceptAuth(*App) bool       main thread; false treats a success as a failure
+///   fn authenticated(*App) void    after `done` is set
+pub fn Prompt(comptime App: type) type {
+    return struct {
+        const Self = @This();
+        loop: *mainloop.MainLoop,
+        io: std.Io,
+        password: *SecretBuffer,
+        /// Characters shown as dots, tracked on the main thread so rendering never
+        /// reads the password while the authentication thread may be clearing it.
+        typed: usize = 0,
+        caps_lock: bool = false,
+        busy: bool = false,
+        failed: bool = false,
+        done: bool = false,
+        spinner: u32 = 0,
+        retry_timer: u32 = 0,
+
+        fn app(self: *Self) *App {
+            return @fieldParentPtr("prompt", self);
+        }
+        pub fn status(self: *const Self) Status {
+            return if (self.failed) .failed else if (self.busy) .authenticating else .ready;
+        }
+        /// Whether typing reaches the password now.
+        pub fn accepting(self: *const Self) bool {
+            return !self.busy and !self.done;
+        }
+        /// Recounts typed characters; returns whether the count changed.
+        pub fn recount(self: *Self) bool {
+            const count = self.password.charCount();
+            if (count == self.typed) return false;
+            self.typed = count;
+            // Typing again after a rejection returns to the normal prompt.
+            if (count > 0) self.failed = false;
+            return true;
+        }
+        pub fn insert(self: *Self, value: []const u8) void {
+            if (!self.accepting()) return;
+            self.password.append(value);
+            if (self.recount()) App.render(self.app());
+        }
+        pub fn backspace(self: *Self) void {
+            if (!self.accepting()) return;
+            self.password.backspace();
+            if (self.recount()) App.render(self.app());
+        }
+        /// Follows Caps Lock for the warning under the entry.
+        pub fn setCapsLock(self: *Self, on: bool) void {
+            if (on == self.caps_lock) return;
+            self.caps_lock = on;
+            App.render(self.app());
+        }
+        /// Forgets the typed password and any rejection; the caller re-renders.
+        pub fn reset(self: *Self) void {
+            self.password.clear();
+            self.typed = 0;
+            self.failed = false;
+        }
+        /// Hands the password to `App.verify` on a worker thread.
+        pub fn authenticate(self: *Self) void {
+            if (self.password.len == 0 or !self.accepting()) return;
+            self.busy = true;
+            self.failed = false;
+            App.render(self.app());
+            if (self.spinner == 0) self.spinner = self.loop.timeout(50, self, spin);
+            self.loop.background(self, authWork, authDone);
+        }
+        /// Lets a running authentication finish, so the worker never outlives its secrets.
+        pub fn deinit(self: *Self) void {
+            while (self.busy and self.retry_timer == 0) _ = self.loop.iteration(true);
+            if (self.retry_timer != 0) _ = self.loop.remove(self.retry_timer);
+            if (self.spinner != 0) _ = self.loop.remove(self.spinner);
+            self.retry_timer = 0;
+            self.spinner = 0;
+            self.reset();
+        }
+        fn authWork(self: *Self) bool {
+            const success = App.verify(self.app());
+            self.password.clear();
+            return success;
+        }
+        fn authDone(self: *Self, success: bool) void {
+            self.busy = false;
+            self.typed = 0;
+            if (success and !self.done and App.acceptAuth(self.app())) {
+                self.done = true;
+                App.authenticated(self.app());
+            } else {
+                self.failed = true;
+                if (!self.done) {
+                    self.busy = true;
+                    self.retry_timer = self.loop.timeout(App.retry_ms, self, retry);
+                    App.render(self.app());
+                }
+            }
+        }
+        fn retry(self: *Self) bool {
+            self.retry_timer = 0;
+            self.busy = false;
+            App.render(self.app());
+            return false;
+        }
+        fn spin(self: *Self) bool {
+            if (!self.busy or self.failed or self.done) {
+                self.spinner = 0;
+                return false;
+            }
+            App.render(self.app());
+            return true;
+        }
+    };
 }

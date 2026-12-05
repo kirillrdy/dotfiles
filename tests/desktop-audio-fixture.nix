@@ -183,6 +183,7 @@ import ./fixture.nix { inherit pkgs; } {
               for scale in (1, 2):
                   run(["wlr-randr", "--output", "HEADLESS-1", "--scale", str(scale)])
                   preview = start([args.fixture, "preview"], f"sound-scale-{scale}.log")
+                  ui.logs = [root / f"sound-scale-{scale}.log"]
                   wait(lambda: ui.window("Settings"), "native Sound window maps")
                   time.sleep(.2)
                   filename = root / f"sound-scale-{scale}.png"

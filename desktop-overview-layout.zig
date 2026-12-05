@@ -1,6 +1,6 @@
 //! GNOME 51 overview geometry and unaligned window layout (workspace.js).
 const std = @import("std");
-pub const Rect = @import("desktop-capture.zig").Rect;
+pub const Rect = struct { x: f64 = 0, y: f64 = 0, w: f64 = 1, h: f64 = 1 };
 
 pub const Geometry = struct {
     strip_y: f64,

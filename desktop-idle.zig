@@ -1,6 +1,5 @@
 //! Native idle locking and logind suspend coordination. All callbacks run on the MainLoop.
 const std = @import("std");
-const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const Desk = @import("desktop-compositor.zig").Desk;
@@ -18,12 +17,13 @@ const screensaver_xml =
     "<method name=\"UnInhibit\"><arg type=\"u\" name=\"cookie\" direction=\"in\"/></method>" ++
     "<method name=\"SimulateUserActivity\"/>" ++
     "</interface></node>";
-const Process = @import("desktop-process.zig").Process;
+const screen_lock = @import("desktop-lock.zig");
+const Resources = @import("desktop-resources.zig").Resources;
 
 pub const Options = struct {
     timeout_ms: u32 = 10 * 60 * 1000,
-    // Explicit dependency injection for the standalone compositor fixture.
-    lock_executable: ?[:0]const u8 = null,
+    /// PAM in the session; fixtures substitute their own.
+    authenticator: screen_lock.Authenticator = @import("desktop-lock-auth.zig").authenticate,
     session_inhibit: bool = false,
     /// Shown blurred behind the lock screen, as GNOME does.
     wallpaper: ?[:0]const u8 = null,
@@ -60,7 +60,8 @@ const Call = struct {
 pub const Service = struct {
     allocator: std.mem.Allocator,
     timeout_ms: u32,
-    executable: [:0]u8,
+    resources: *Resources,
+    authenticator: screen_lock.Authenticator,
     wallpaper: ?[:0]u8 = null,
     session_inhibit: bool = false,
     refs: usize = 1,
@@ -96,24 +97,17 @@ pub const Service = struct {
     io: std.Io,
     environ: *Environment,
     loop: *mainloop.MainLoop,
-    process: ?*Process = null,
-    ready_fd: c_int = -1,
-    ready_reader: ?std.Io.Future(void) = null,
-    ready_deliver: std.atomic.Value(u32) = .init(0),
-    ready_resume: std.Io.Event = .unset,
-    ready_byte: ?u8 = null,
+    /// The lock screen while it is up, and whether the compositor has confirmed it.
+    locker: ?*screen_lock.Locker = null,
     lock_ready: bool = false,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, options: Options) !*Service {
-        const path = if (options.lock_executable) |path| try a.dupeSentinel(u8, path, 0) else blk: {
-            break :blk @import("desktop-paths.zig").readLink(a, io, "/proc/self/exe") catch return error.ExecutablePathUnavailable;
-        };
-        errdefer a.free(path);
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, options: Options) !*Service {
+        const desk = loop.getShared(Desk, Desk.key) orelse return error.NoCompositorInProcess;
         const wallpaper = if (options.wallpaper) |value| try a.dupeSentinel(u8, value, 0) else null;
         errdefer if (wallpaper) |value| a.free(value);
         const self = try a.create(Service);
-        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .timeout_ms = options.timeout_ms, .executable = path, .wallpaper = wallpaper, .session_inhibit = options.session_inhibit, .cancel = mainloop.Cancellable.create(loop) };
-        self.connectDesk();
+        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .timeout_ms = options.timeout_ms, .resources = resources, .authenticator = options.authenticator, .wallpaper = wallpaper, .session_inhibit = options.session_inhibit, .cancel = mainloop.Cancellable.create(loop) };
+        self.connectDesk(desk);
         self.connectBus();
         self.connectSessionBus();
         self.timer = loop.timeoutSeconds(5, self, maintain);
@@ -125,10 +119,10 @@ pub const Service = struct {
         self.disconnectDesk();
         self.disconnectBus();
         self.disconnectSessionBus();
-        self.closeReady();
-        // A running locker continues independently when the shell exits.
+        // The lock screen goes with the session's compositor.
+        if (self.locker) |locker| locker.destroy();
+        self.locker = null;
         self.cancel.cancel();
-        if (self.process) |child| child.cancel();
         self.unref();
     }
     fn unref(self: *Service) void {
@@ -137,7 +131,6 @@ pub const Service = struct {
             self.cancel.unref();
             self.screensaver_inhibitors.deinit(self.allocator);
             self.calls.deinit(self.allocator);
-            self.allocator.free(self.executable);
             if (self.wallpaper) |value| self.allocator.free(value);
             self.allocator.destroy(self);
         }
@@ -150,7 +143,7 @@ pub const Service = struct {
             if (self.session_bus == null) self.connectSessionBus();
         }
         self.acquire();
-        if (self.sleeping or self.allIdle()) self.ensureLocked();
+        if (self.sleeping or self.allIdle()) self.lockScreen();
         return true;
     }
     pub fn setAudioInhibited(self: *Service, active: bool) void {
@@ -194,11 +187,7 @@ pub const Service = struct {
     fn allIdle(self: *Service) bool {
         return !self.idleInhibited() and self.watching and self.idle;
     }
-    fn connectDesk(self: *Service) void {
-        const desk = self.loop.getShared(Desk, Desk.key) orelse {
-            std.log.warn("idle: no compositor in this process; idle locking is off", .{});
-            return;
-        };
+    fn connectDesk(self: *Service, desk: *Desk) void {
         self.desk = desk;
         self.desk_listener = .{ .context = self, .changed = &deskChanged };
         desk.subscribe(&self.desk_listener);
@@ -215,7 +204,7 @@ pub const Service = struct {
         const self: *Service = @ptrCast(@alignCast(context));
         if (!self.watching or self.idle == state.idle) return;
         self.idle = state.idle;
-        if (self.allIdle()) self.ensureLocked();
+        if (self.allIdle()) self.lockScreen();
     }
     fn send(self: *Service, source: *dbus_loop.Source, target: dbus.Connection.Call, args: anytype, handler: dbus.ReplyHandler) bool {
         const call = Call.create(self);
@@ -326,7 +315,6 @@ pub const Service = struct {
             std.log.warn("idle: invalid sleep inhibitor fd", .{});
             return;
         }
-        self.refreshReady();
         if (self.sleeping and self.lock_ready) self.release();
     }
     fn release(self: *Service) void {
@@ -472,94 +460,33 @@ pub const Service = struct {
     fn setPreparing(self: *Service, sleeping: bool) void {
         self.sleeping = sleeping;
         if (sleeping) {
-            self.ensureLocked();
-            self.refreshReady();
+            self.lockScreen();
             if (self.lock_ready) self.release();
         } else self.acquire();
     }
-    fn ensureLocked(self: *Service) void {
-        if (self.stopped or self.process != null) return;
-        var fds: [2]c_int = undefined;
-        if (linux.pipe2(&fds, .{ .CLOEXEC = true }) != 0) {
-            std.log.warn("idle: lock readiness pipe failed", .{});
-            return;
-        }
-        const with_wallpaper = [_][:0]const u8{ self.executable, "lock", "--ready-fd", "3", "--wallpaper", self.wallpaper orelse "" };
-        const argv = if (self.wallpaper != null) with_wallpaper[0..] else with_wallpaper[0..4];
-        // The child receives the pipe's write end as descriptor 3.
-        const spawned = Process.spawn(self.allocator, self.io, self.environ, self.loop, argv, .{ .fds = &.{.{ .source = fds[1], .target = 3 }} }, &exited, self);
-        _ = linux.close(fds[1]);
-        self.process = spawned catch {
-            _ = linux.close(fds[0]);
-            std.log.warn("idle: could not start lock client; retaining sleep inhibitor", .{});
+    /// Locks the screen unless it already is, as idleness, suspend or the lock command ask.
+    pub fn lockScreen(self: *Service) void {
+        if (self.stopped or self.locker != null) return;
+        self.lock_ready = false;
+        self.locker = screen_lock.Locker.create(self.allocator, self.io, self.environ, self.loop, self.resources, .{ .wallpaper = self.wallpaper, .authenticator = self.authenticator }, .{ .context = self, .locked = &screenLocked, .finished = &lockFinished }) catch |err| {
+            std.log.warn("idle: could not lock the screen ({s}); retaining sleep inhibitor", .{@errorName(err)});
             return;
         };
-        self.lock_ready = false;
-        self.ready_fd = fds[0];
-        self.ready_reader = self.io.concurrent(readReadyLoop, .{self}) catch null;
-        self.refs += 1;
     }
-    fn closeReady(self: *Service) void {
-        if (self.ready_reader) |*f| f.cancel(self.io);
-        self.ready_reader = null;
-        const pending = self.ready_deliver.swap(0, .acq_rel);
-        if (pending != 0) _ = self.loop.remove(pending);
-        if (self.ready_fd >= 0) _ = linux.close(self.ready_fd);
-        self.ready_fd = -1;
-        self.lock_ready = false;
-    }
-    fn refreshReady(self: *Service) void {
-        _ = self;
-    }
-    fn readReadyLoop(self: *Service) void {
-        const file = fdio.blockingFile(self.ready_fd);
-        var byte: [1]u8 = undefined;
-        while (true) {
-            var bufs = [_][]u8{&byte};
-            const op = self.io.operate(.{ .file_read_streaming = .{ .file = file, .data = &bufs } }) catch |err| switch (err) {
-                error.Canceled => return,
-            };
-            const count = op.file_read_streaming catch {
-                self.ready_byte = null;
-                self.ready_deliver.store(self.loop.timeout(0, self, onReadyByte), .release);
-                return;
-            };
-            if (count == 0) {
-                self.ready_byte = null;
-                self.ready_deliver.store(self.loop.timeout(0, self, onReadyByte), .release);
-                return;
-            }
-            self.ready_byte = byte[0];
-            self.ready_resume.reset();
-            self.ready_deliver.store(self.loop.timeout(0, self, onReadyByte), .release);
-            self.ready_resume.wait(self.io) catch return;
-        }
-    }
-    fn onReadyByte(self: *Service) bool {
-        self.ready_deliver.store(0, .release);
-        if (self.ready_byte) |byte| {
-            if (byte == '1') {
-                self.lock_ready = true;
-                if (self.sleeping) self.release();
-                self.ready_resume.set(self.io);
-                return false;
-            }
-        }
-        const was_ready = self.lock_ready;
-        self.closeReady();
-        if (!was_ready) std.log.warn("idle: lock readiness failed; retaining sleep inhibitor", .{});
-        return false;
-    }
-    fn exited(data: ?*anyopaque, result: *const @import("desktop-process.zig").Result) void {
+    fn screenLocked(data: ?*anyopaque) void {
         const self: *Service = @ptrCast(@alignCast(data));
-        defer self.unref();
-        const waited = !result.cancelled;
-        const successful = result.successful();
-        if (!self.stopped and waited and !successful) std.log.warn("idle: lock client failed; retaining sleep inhibitor", .{});
-        self.closeReady();
+        self.lock_ready = true;
+        if (self.sleeping) self.release();
+    }
+    fn lockFinished(data: ?*anyopaque, unlocked: bool) void {
+        const self: *Service = @ptrCast(@alignCast(data));
+        const locker = self.locker orelse return;
+        self.locker = null;
         self.lock_ready = false;
-        self.process = null;
-        if (!self.stopped and self.sleeping and successful) self.ensureLocked();
+        locker.destroy();
+        if (!unlocked) std.log.warn("idle: the lock screen was refused; retaining sleep inhibitor", .{});
+        // Unlocked while the system is about to sleep: lock again before it does.
+        if (!self.stopped and self.sleeping and unlocked) self.lockScreen();
     }
 };
 
@@ -571,13 +498,12 @@ test "ScreenSaver inhibitors track senders and enforce ownership" {
     defer test_loop.deinit();
     const loop = &test_loop;
     const a = std.testing.allocator;
-    var service = Service{ .allocator = a, .io = std.testing.io, .environ = environ, .loop = loop, .timeout_ms = 600_000, .executable = try a.dupeSentinel(u8, "/bin/false", 0), .session_inhibit = true, .cancel = mainloop.Cancellable.create(loop) };
+    var service = Service{ .allocator = a, .io = std.testing.io, .environ = environ, .loop = loop, .timeout_ms = 600_000, .resources = undefined, .authenticator = undefined, .session_inhibit = true, .cancel = mainloop.Cancellable.create(loop) };
     defer {
         service.stopped = true;
         service.clearScreenSaverInhibitors();
         service.screensaver_inhibitors.deinit(a);
         service.cancel.unref();
-        a.free(service.executable);
     }
     try std.testing.expect(!service.idleInhibited());
     const first = try service.addScreenSaverInhibitor(":1.10");

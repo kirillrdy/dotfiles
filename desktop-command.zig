@@ -33,6 +33,7 @@ pub fn launch(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *ma
 pub const Action = union(enum) {
     overview,
     overview_corner,
+    lock,
     settings: Page,
     media: Media,
 
@@ -49,6 +50,7 @@ pub const Action = union(enum) {
     pub fn parse(args: []const []const u8) ?Action {
         if (args.len == 1 and std.mem.eql(u8, args[0], "overview")) return .overview;
         if (args.len == 1 and std.mem.eql(u8, args[0], "overview-corner")) return .overview_corner;
+        if (args.len == 1 and std.mem.eql(u8, args[0], "lock")) return .lock;
         if (args.len >= 1 and args.len <= 2 and std.mem.eql(u8, args[0], "settings")) {
             if (args.len == 1) return .{ .settings = .network };
             return .{ .settings = std.meta.stringToEnum(Page, args[1]) orelse return null };
@@ -62,6 +64,7 @@ pub const Action = union(enum) {
         return switch (self) {
             .overview => &.{"overview"},
             .overview_corner => &.{"overview-corner"},
+            .lock => &.{"lock"},
             .settings => |page| switch (page) {
                 inline else => |p| &.{ "settings", @tagName(p) },
             },
@@ -113,7 +116,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainl
 }
 
 test "actions read back from their command-line words" {
-    const actions = [_]Action{ .overview, .overview_corner, .{ .settings = .network }, .{ .settings = .sound }, .{ .settings = .power }, .{ .media = .{ .kind = .volume, .delta = 5 } }, .{ .media = .{ .kind = .volume, .delta = -5 } }, .{ .media = .{ .kind = .volume } }, .{ .media = .{ .kind = .microphone } }, .{ .media = .{ .kind = .brightness, .delta = 5 } }, .{ .media = .{ .kind = .brightness, .delta = -5 } } };
+    const actions = [_]Action{ .overview, .overview_corner, .lock, .{ .settings = .network }, .{ .settings = .sound }, .{ .settings = .power }, .{ .media = .{ .kind = .volume, .delta = 5 } }, .{ .media = .{ .kind = .volume, .delta = -5 } }, .{ .media = .{ .kind = .volume } }, .{ .media = .{ .kind = .microphone } }, .{ .media = .{ .kind = .brightness, .delta = 5 } }, .{ .media = .{ .kind = .brightness, .delta = -5 } } };
     for (actions) |action| {
         const verb = action.words();
         var args: [2][]const u8 = undefined;
@@ -122,7 +125,7 @@ test "actions read back from their command-line words" {
     }
     try std.testing.expectEqual(Action{ .settings = .network }, Action.parse(&.{"settings"}).?);
     try std.testing.expect(Action.parse(&.{ "settings", "bogus" }) == null);
-    try std.testing.expect(Action.parse(&.{"lock"}) == null);
+    try std.testing.expect(Action.parse(&.{ "lock", "now" }) == null);
 }
 
 const Pending = struct {

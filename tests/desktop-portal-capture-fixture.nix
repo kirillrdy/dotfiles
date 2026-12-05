@@ -177,6 +177,7 @@ import ./fixture.nix { inherit pkgs; } {
           wait(lambda: (root / "runtime/pipewire-0").exists(), "private PipeWire")
           session = start(["desktop-zig", "audio-session"], "session.log", stdout=sp.DEVNULL)
           broker = start([args.binary], "broker.log", stdout=sp.DEVNULL)
+          ui.logs = [root / "broker.log"]
           def owned():
               return client.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", GLib.Variant("(s)", (PUB + "Desktop",)), None, 0, 1000, None).unpack()[0]
           wait(owned, "native broker")

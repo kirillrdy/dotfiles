@@ -159,9 +159,8 @@ import ./fixture.nix { inherit pkgs; } {
       try:
           audio.start()
           assert run([binary, "ping"], ok=False).returncode != 0, "client must not start a desktop"
-          serve = [binary, "serve", str(root / "wallpaper.png")]
           # The session: the compositor and the shell in one process.
-          command = [binary, "compositor", *serve[2:]]
+          command = [binary, "compositor", str(root / "wallpaper.png")]
           shell = start(command, "shell.log")
           env["WAYLAND_DISPLAY"] = wait_wayland(root / "runtime", shell, root / "shell.log")
           wait_for(lambda: run([binary, "ping"], ok=False).returncode == 0, "shell ready")
@@ -174,7 +173,7 @@ import ./fixture.nix { inherit pkgs; } {
               "/org/freedesktop/DBus", "--method", "org.freedesktop.DBus.ListNames"]).stdout,
               "notification service")
           assert owner_pid("org.freedesktop.Notifications") == shell.pid
-          assert run(serve, ok=False).returncode != 0, "second serve must not create another shell"
+          assert run(command, ok=False).returncode != 0, "a second session must not start another shell"
           assert run([binary, "invalid-command"], ok=False).returncode != 0
           run([binary, "refresh", "codex"])
           run([binary, "refresh", "claude"])

@@ -1,322 +1,343 @@
-//! Independent ext-session-lock client. Only successful PAM authentication sends unlock.
+//! The session's lock screen: an ext-session-lock client on the shell's shared
+//! Wayland connection. Only successful authentication sends unlock; a lock the
+//! shell abandons leaves the session locked until the compositor stops.
 const std = @import("std");
-const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
 const wl = @import("wayland-client");
-const wire = @import("wayland-wire");
 const dbus = @import("dbus");
-const process = @import("desktop-process.zig");
+const dbus_loop = @import("desktop-dbus-loop.zig");
+const native = @import("desktop-surface.zig");
 const auth = @import("desktop-lock-auth.zig");
 const view = @import("desktop-lock-view.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const login = @import("desktop-login-ui.zig");
-const login_client = @import("desktop-login-client.zig");
-const SecretBuffer = login.SecretBuffer;
 const raster = @import("desktop-raster.zig");
 
-/// Calls the session's secrets service and waits; used outside the MainLoop,
-/// including from the authentication thread, so it uses a private connection.
-fn secretsCall(a: std.mem.Allocator, io: std.Io, environ: *Environment, member: []const u8, args: anytype, timeout_ms: u32) void {
-    const connection = dbus.Connection.open(a, io, environ, .session) catch return;
-    defer connection.close();
-    const reply = connection.callBlocking(.{ .destination = "org.freedesktop.secrets", .path = "/org/freedesktop/secrets", .interface = "org.dotfiles.Desktop.Secrets", .member = member, .no_auto_start = true }, args, timeout_ms) catch return;
-    reply.deinit();
-}
-fn screenLocked(a: std.mem.Allocator, io: std.Io, environ: *Environment, locked: bool) void {
-    secretsCall(a, io, environ, "SetScreenLocked", .{locked}, 3000);
-}
-fn unlockSecrets(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, password: []const u8) void {
-    secretsCall(allocator, io, environ, "LoginUnlock", .{dbus.Bytes{ .value = password }}, 30000);
-}
-const LoginClient = login_client.Client(State);
-const Output = LoginClient.Output;
-const Seat = LoginClient.Seat;
+pub const Authenticator = *const fn ([*:0]const u8, [*:0]const u8) bool;
 
-/// The blurred wallpaper at an output's current buffer size, painted once per size.
-const Backdrop = struct {
-    pixels: []u32 = &.{},
-    width: u32 = 0,
-    height: u32 = 0,
+pub const Options = struct {
+    /// Shown blurred behind the lock screen, as GNOME does.
+    wallpaper: ?[]const u8 = null,
+    /// PAM in the session; fixtures substitute their own.
+    authenticator: Authenticator = auth.authenticate,
+};
 
-    pub fn deinit(self: *Backdrop, a: std.mem.Allocator) void {
-        a.free(self.pixels);
-        self.* = .{};
-    }
+/// Both run on the locker's loop.
+pub const Callbacks = struct {
+    context: ?*anyopaque,
+    /// The compositor now shows only the lock screen.
+    locked: *const fn (?*anyopaque) void,
+    /// The lock ended: unlocked after authentication (true), or refused or lost.
+    /// The locker may be destroyed from here.
+    finished: *const fn (?*anyopaque, bool) void,
 };
 
 /// GNOME returns an unattended prompt to the clock after two minutes.
 const prompt_timeout_us = 120 * std.time.us_per_s;
-const State = struct {
-    client: LoginClient,
-    manager: ?wl.ext_session_lock_manager_v1 = null,
-    lock: ?wl.ext_session_lock_v1 = null,
-    view: *view.View,
-    stage: view.Stage = .clock,
-    last_activity: i64 = 0,
-    user: [*:0]const u8,
-    authenticator: *const fn ([*:0]const u8, [*:0]const u8) bool = auth.authenticate,
-    ready_fd: c_int = -1,
-    managed_readiness: bool = false,
-    locked: bool = false,
-    unlocked: bool = false,
 
-    pub const name = "desktop-lock";
-    pub const fail_closed = true;
-    pub const cursor_shapes = false;
-    pub const retry_ms = 1500;
-    pub const Role = wl.ext_session_lock_surface_v1;
-    pub const OutputData = Backdrop;
+/// Unlocks the session's secrets with the password that unlocked the screen.
+/// It runs on the authentication thread, which owns the password, so it uses a
+/// private connection rather than the loop's.
+fn unlockSecrets(a: std.mem.Allocator, io: std.Io, environ: *Environment, password: []const u8) void {
+    const connection = dbus.Connection.open(a, io, environ, .session) catch return;
+    defer connection.close();
+    const reply = connection.callBlocking(.{ .destination = "org.freedesktop.secrets", .path = "/org/freedesktop/secrets", .interface = "org.dotfiles.Desktop.Secrets", .member = "LoginUnlock", .no_auto_start = true }, .{dbus.Bytes{ .value = password }}, 30000) catch return;
+    reply.deinit();
+}
 
-    pub fn canAttach(self: *State) bool {
-        return self.lock != null;
+/// The lock surface on one output, with the wallpaper blurred to its size.
+const Screen = struct {
+    locker: *Locker,
+    surface: *native.Surface,
+    backdrop: []u32 = &.{},
+    backdrop_width: u32 = 0,
+    backdrop_height: u32 = 0,
+
+    fn destroy(self: *Screen) void {
+        self.surface.destroy();
+        self.locker.allocator.free(self.backdrop);
+        self.locker.allocator.destroy(self);
     }
 
-    pub fn attachRole(self: *State, output: *Output, surface: wl.wl_surface) Role {
-        const lock_surface = self.lock.?.get_lock_surface(surface, output.output);
-        lock_surface.listen(Output, output, configured);
-        return lock_surface;
-    }
-
-    fn configured(output: *Output, lock_surface: wl.ext_session_lock_surface_v1, event: wl.ext_session_lock_surface_v1.Event) void {
-        const value = event.configure;
-        lock_surface.ack_configure(value.serial);
-        output.configure(value.width, value.height);
-    }
-
-    pub fn bindGlobal(self: *State, registry: wl.wl_registry, global: u32, interface: []const u8, _: u32) void {
-        if (std.mem.eql(u8, interface, "ext_session_lock_manager_v1")) {
-            self.manager = registry.bind(global, wl.ext_session_lock_manager_v1, 1);
-        }
-    }
-
-    pub fn paint(self: *State, output: *Output, target: raster.Buffer, scale: u32) void {
-        const backdrop = &output.data;
-        if (backdrop.width != target.width or backdrop.height != target.height) {
-            backdrop.deinit(self.client.allocator);
-            if (self.client.allocator.alloc(u32, target.pixels.len)) |memory| {
-                self.view.background(.{ .pixels = memory, .width = target.width, .height = target.height });
-                backdrop.* = .{ .pixels = memory, .width = target.width, .height = target.height };
+    fn paint(data: ?*anyopaque, target: native.Pixels) void {
+        const self: *Screen = @ptrCast(@alignCast(data));
+        const locker = self.locker;
+        if (self.backdrop_width != target.width or self.backdrop_height != target.height) {
+            locker.allocator.free(self.backdrop);
+            self.backdrop = &.{};
+            self.backdrop_width = 0;
+            self.backdrop_height = 0;
+            if (locker.allocator.alloc(u32, target.pixels.len)) |memory| {
+                locker.view.background(.{ .pixels = memory, .width = target.width, .height = target.height });
+                self.backdrop = memory;
+                self.backdrop_width = target.width;
+                self.backdrop_height = target.height;
             } else |_| {}
         }
-        if (backdrop.pixels.len == target.pixels.len) @memcpy(target.pixels, backdrop.pixels) else self.view.background(target);
-        self.view.paint(target, scale, self.frame());
+        if (self.backdrop.len == target.pixels.len) @memcpy(target.pixels, self.backdrop) else locker.view.background(target);
+        locker.view.paint(target, self.surface.buffer_scale, locker.frame());
     }
 
-    pub fn pointer(self: *State, _: *Seat, event: login_client.Pointer) void {
-        if (event == .button) self.click();
+    fn symbol(data: ?*anyopaque, surface: *native.Surface, sym: u32, _: u32, pressed: bool) bool {
+        const self: *Screen = @ptrCast(@alignCast(data));
+        return self.locker.key(surface, sym, pressed);
     }
 
-    pub fn keyboardLeave(self: *State) void {
-        if (self.client.busy) return;
-        self.client.password.clear();
-        self.client.changed();
+    fn text(data: ?*anyopaque, _: *native.Surface, value: []const u8) void {
+        const self: *Screen = @ptrCast(@alignCast(data));
+        const locker = self.locker;
+        if (locker.locked and locker.stage == .prompt) locker.prompt.insert(value);
     }
 
-    pub fn key(self: *State, seat: *Seat, code: u32, symbol: u32) void {
-        if (!self.locked) return;
-        self.last_activity = std.Io.Clock.awake.now(self.client.io).toMicroseconds();
-        if (self.stage == .clock) {
-            // Like GNOME, any key raises the prompt and a printable one starts the password.
-            self.stage = .prompt;
-            if (symbol != 0xff0d and symbol != 0xff8d and symbol != 0xff1b and symbol != 0xff08) seat.typeInto(self.client.password, code);
-            _ = self.client.recount();
-            self.render();
+    fn button(data: ?*anyopaque, _: *native.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
+        const self: *Screen = @ptrCast(@alignCast(data));
+        if (pressed and code == 0x110) self.locker.click(self, x, y);
+    }
+
+    fn focus(data: ?*anyopaque, _: *native.Surface, focused: bool) void {
+        const self: *Screen = @ptrCast(@alignCast(data));
+        const locker = self.locker;
+        // Leaving the keyboard forgets what was typed, unless it is being checked.
+        if (focused or locker.prompt.busy) return;
+        locker.prompt.reset();
+        locker.render();
+    }
+};
+
+pub const Locker = struct {
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    environ: *Environment,
+    loop: *mainloop.MainLoop,
+    client: *native.Client,
+    listener: native.Listener = undefined,
+    /// For telling the secrets service that the screen is locked.
+    bus: ?*dbus_loop.Source = null,
+    lock: ?wl.ext_session_lock_v1 = null,
+    screens: std.ArrayList(*Screen) = .empty,
+    view: view.View,
+    prompt: login.Prompt(Locker),
+    stage: view.Stage = .clock,
+    last_activity: i64 = 0,
+    user: [:0]u8,
+    authenticator: Authenticator,
+    callbacks: Callbacks,
+    clock: u32 = 0,
+    report: u32 = 0,
+    locked: bool = false,
+    unlocked: bool = false,
+    ended: bool = false,
+
+    pub const retry_ms = 1500;
+
+    /// Asks the compositor to lock the session, covering every output.
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, options: Options, callbacks: Callbacks) !*Locker {
+        const account = @import("desktop-users.zig").byId(io, linux.getuid()) orelse return error.UnknownUser;
+        const username = try a.dupeSentinel(u8, account.name(), 0);
+        errdefer a.free(username);
+        const password = try login.SecretBuffer.create(resources.secret_pages);
+        errdefer password.destroy();
+        const wallpaper = if (options.wallpaper) |path| try a.dupeSentinel(u8, path, 0) else null;
+        defer if (wallpaper) |path| a.free(path);
+        const avatar = try std.fmt.allocPrintSentinel(a, "/var/lib/AccountsService/icons/{s}", .{username}, 0);
+        defer a.free(avatar);
+        // GECOS starts with the full name, as GNOME's user widget shows it.
+        const gecos = account.fullName();
+        var lock_view = try view.View.init(a, resources, .{
+            .wallpaper = if (wallpaper) |path| path.ptr else null,
+            .avatar = avatar.ptr,
+            .name = if (gecos.len > 0 and std.unicode.utf8ValidateSlice(gecos)) gecos else username,
+        });
+        errdefer lock_view.deinit();
+        const client = try native.Client.acquire(a, io, environ, loop);
+        errdefer client.release();
+        const manager = client.session_lock orelse return error.SessionLockUnavailable;
+        const self = try a.create(Locker);
+        errdefer a.destroy(self);
+        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .client = client, .view = lock_view, .prompt = .{ .loop = loop, .io = io, .password = password }, .user = username, .authenticator = options.authenticator, .callbacks = callbacks };
+        self.bus = dbus_loop.acquire(a, io, environ, loop, .session) catch null;
+        const lock = manager.lock();
+        self.lock = lock;
+        lock.listen(Locker, self, lockEvent);
+        self.listener = .{ .callbacks = .{ .added = &outputAdded, .removed = &outputRemoved }, .data = self };
+        try client.subscribe(&self.listener);
+        client.flush();
+        self.clock = loop.timeoutSeconds(1, self, tick);
+        std.log.info("lock: requested", .{});
+        return self;
+    }
+
+    /// Stops drawing the lock screen. A lock still held stays with the
+    /// compositor, which keeps the session locked.
+    pub fn destroy(self: *Locker) void {
+        const a = self.allocator;
+        if (self.clock != 0) _ = self.loop.remove(self.clock);
+        if (self.report != 0) _ = self.loop.remove(self.report);
+        self.prompt.deinit();
+        self.client.unsubscribe(&self.listener);
+        for (self.screens.items) |screen| screen.destroy();
+        self.screens.deinit(a);
+        if (self.lock) |lock| lock.listen(native.Client, self.client, abandoned);
+        self.client.flush();
+        self.client.release();
+        if (self.bus) |bus| dbus_loop.release(bus);
+        self.view.deinit();
+        self.prompt.password.destroy();
+        a.free(self.user);
+        a.destroy(self);
+    }
+
+    fn abandoned(_: *native.Client, _: wl.ext_session_lock_v1, _: wl.ext_session_lock_v1.Event) void {}
+
+    fn outputAdded(data: ?*anyopaque, output: *native.Output) void {
+        const self: *Locker = @ptrCast(@alignCast(data));
+        const lock = self.lock orelse return;
+        const screen = self.allocator.create(Screen) catch return;
+        screen.* = .{ .locker = self, .surface = undefined };
+        screen.surface = native.Surface.createPixels(output, .{ .namespace = "desktop-lock", .role = .lock, .lock = lock, .interactive = true, .cursor = .arrow, .clear_buffer = false, .fully_opaque = true }, &Screen.paint, screen) catch {
+            self.allocator.destroy(screen);
             return;
-        }
-        switch (symbol) {
-            0xff0d, 0xff8d => self.client.authenticate(),
-            0xff1b => self.showClock(),
-            0xff08 => {
-                self.client.password.backspace();
-                self.client.changed();
-            },
-            else => {
-                seat.typeInto(self.client.password, code);
-                self.client.changed();
-            },
-        }
+        };
+        screen.surface.input = .{ .symbol = &Screen.symbol, .text = &Screen.text, .button = &Screen.button, .focus = &Screen.focus };
+        self.screens.append(self.allocator, screen) catch {
+            screen.destroy();
+            return;
+        };
+        screen.surface.show() catch |err| std.log.err("lock surface: {s}", .{@errorName(err)});
     }
 
-    pub fn capsLockChanged(self: *State) void {
-        if (self.stage == .prompt) self.render();
-    }
-
-    pub fn verify(self: *State) bool {
-        const password = self.client.password;
-        const success = self.authenticator(self.user, &password.bytes);
-        if (success) {
-            screenLocked(self.client.allocator, self.client.io, self.client.environ, false);
-            unlockSecrets(self.client.allocator, self.client.io, self.client.environ, password.slice());
-        }
-        return success;
-    }
-
-    pub fn acceptAuth(self: *State) bool {
-        return self.locked;
-    }
-
-    pub fn authenticated(self: *State) void {
-        // Revoke managed readiness before the compositor processes unlock.
-        if (self.ready_fd >= 0) {
-            _ = linux.close(self.ready_fd);
-            self.ready_fd = -1;
-        }
-        self.lock.?.unlock_and_destroy();
-        self.lock = null;
-        self.client.connection.roundtrip() catch std.process.exit(1);
-        self.unlocked = true;
-    }
-
-    /// Once a second: advance the clock and retire an unattended prompt.
-    pub fn tick(self: *State) void {
-        if (self.stage == .prompt and !self.client.busy and std.Io.Clock.awake.now(self.client.io).toMicroseconds() - self.last_activity > prompt_timeout_us) {
-            _ = self.view.tick();
-            self.showClock();
-        } else if (self.view.tick() and self.stage == .clock) self.render();
-    }
-
-    fn render(self: *State) void {
-        self.client.render();
-    }
-
-    fn frame(self: *const State) view.Frame {
-        return .{
-            .stage = self.stage,
-            .status = self.client.status(),
-            .typed = self.client.typed,
-            .caps_lock = self.client.caps_lock,
-            .spin = login.spinPhase(self.client.io),
+    fn outputRemoved(data: ?*anyopaque, output: *native.Output) void {
+        const self: *Locker = @ptrCast(@alignCast(data));
+        for (self.screens.items, 0..) |screen, index| if (screen.surface.output == output) {
+            _ = self.screens.orderedRemove(index);
+            screen.destroy();
+            return;
         };
     }
 
-    fn showClock(self: *State) void {
-        // The worker thread owns the password while PAM runs.
-        if (self.client.busy) return;
-        self.client.resetPassword();
+    fn lockEvent(self: *Locker, _: wl.ext_session_lock_v1, event: wl.ext_session_lock_v1.Event) void {
+        switch (event) {
+            .locked => {
+                self.locked = true;
+                std.log.info("lock: locked", .{});
+                self.screenLocked(true);
+                self.callbacks.locked(self.callbacks.context);
+            },
+            // Refused, or another lock replaced this one: never unlock.
+            .finished => {
+                self.lock = null;
+                std.log.info("lock: finished without unlocking", .{});
+                self.end();
+            },
+        }
+    }
+
+    /// Reports the end outside Wayland dispatch, so the owner may destroy the locker.
+    fn end(self: *Locker) void {
+        if (self.ended) return;
+        self.ended = true;
+        self.report = self.loop.idle(self, deliverEnd);
+    }
+
+    fn deliverEnd(self: *Locker) bool {
+        self.report = 0;
+        self.callbacks.finished(self.callbacks.context, self.unlocked);
+        return false;
+    }
+
+    fn screenLocked(self: *Locker, locked: bool) void {
+        const bus = self.bus orelse return;
+        bus.connection.send(.{ .destination = "org.freedesktop.secrets", .path = "/org/freedesktop/secrets", .interface = "org.dotfiles.Desktop.Secrets", .member = "SetScreenLocked", .no_auto_start = true }, .{locked}) catch {};
+    }
+
+    pub fn render(self: *Locker) void {
+        for (self.screens.items) |screen| screen.surface.redraw();
+    }
+
+    pub fn verify(self: *Locker) bool {
+        const password = self.prompt.password;
+        const success = self.authenticator(self.user.ptr, password.valueZ().ptr);
+        if (success) unlockSecrets(self.allocator, self.io, self.environ, password.value());
+        return success;
+    }
+
+    pub fn acceptAuth(self: *Locker) bool {
+        return self.locked and self.lock != null;
+    }
+
+    pub fn authenticated(self: *Locker) void {
+        self.lock.?.unlock_and_destroy();
+        self.lock = null;
+        self.client.flush();
+        self.unlocked = true;
+        std.log.info("lock: unlocked", .{});
+        self.screenLocked(false);
+        for (self.screens.items) |screen| screen.destroy();
+        self.screens.clearRetainingCapacity();
+        self.end();
+    }
+
+    fn key(self: *Locker, surface: *native.Surface, symbol: u32, pressed: bool) bool {
+        for (self.client.seats.items) |seat| if (seat.keyboard_focus == surface) self.prompt.setCapsLock(seat.xkb.capsLock());
+        if (!pressed or !self.locked) return true;
+        // Modifiers alone, including Caps Lock, neither reveal nor edit the prompt.
+        if (symbol >= 0xffe1 and symbol <= 0xffee) return true;
+        self.last_activity = std.Io.Clock.awake.now(self.io).toMicroseconds();
+        const enter = symbol == 0xff0d or symbol == 0xff8d;
+        if (self.stage == .clock) {
+            // Like GNOME, any key raises the prompt and a printable one starts the password.
+            self.stage = .prompt;
+            self.render();
+            return enter or symbol == 0xff1b or symbol == 0xff08;
+        }
+        if (enter) {
+            self.prompt.authenticate();
+        } else if (symbol == 0xff1b) {
+            self.showClock();
+        } else if (symbol == 0xff08) {
+            self.prompt.backspace();
+        } else return false;
+        return true;
+    }
+
+    fn click(self: *Locker, screen: *Screen, x: f64, y: f64) void {
+        if (self.prompt.busy or !self.locked or self.prompt.done) return;
+        self.last_activity = std.Io.Clock.awake.now(self.io).toMicroseconds();
+        if (self.stage == .clock) {
+            self.stage = .prompt;
+            self.render();
+            return;
+        }
+        const layout = view.Layout.compute(@floatFromInt(screen.surface.width), @floatFromInt(screen.surface.height));
+        if (layout.back.contains(x, y)) self.showClock();
+    }
+
+    fn showClock(self: *Locker) void {
+        // The worker thread owns the password while authentication runs.
+        if (self.prompt.busy) return;
+        self.prompt.reset();
         self.stage = .clock;
         self.render();
     }
 
-    fn click(self: *State) void {
-        if (self.client.busy or !self.locked or self.client.done) return;
-        self.last_activity = std.Io.Clock.awake.now(self.client.io).toMicroseconds();
-        if (self.stage == .clock) {
-            self.stage = .prompt;
-            self.render();
-            return;
-        }
-        const output = self.client.pointer_output orelse return;
-        const layout = view.Layout.compute(@floatFromInt(output.width), @floatFromInt(output.height));
-        if (layout.back.contains(self.client.pointer_x, self.client.pointer_y)) self.showClock();
+    /// Once a second: advance the clock and retire an unattended prompt.
+    fn tick(self: *Locker) bool {
+        if (self.stage == .prompt and !self.prompt.busy and std.Io.Clock.awake.now(self.io).toMicroseconds() - self.last_activity > prompt_timeout_us) {
+            _ = self.view.tick();
+            self.showClock();
+        } else if (self.view.tick() and self.stage == .clock) self.render();
+        return true;
     }
 
-    fn lockEvent(self: *State, _: wl.ext_session_lock_v1, event: wl.ext_session_lock_v1.Event) void {
-        switch (event) {
-            .locked => {
-                self.locked = true;
-                screenLocked(self.client.allocator, self.client.io, self.client.environ, true);
-                if (self.ready_fd >= 0) {
-                    // Keep protecting the session if the requesting shell has exited.
-                    fdio.blockingFile(self.ready_fd).writeStreamingAll(self.client.io, "1") catch std.log.warn("lock readiness receiver disconnected", .{});
-                    if (!self.managed_readiness) {
-                        _ = linux.close(self.ready_fd);
-                        self.ready_fd = -1;
-                    }
-                }
-            },
-            // Never send unlock on rejection or compositor termination.
-            .finished => self.client.done = true,
-        }
+    fn frame(self: *const Locker) view.Frame {
+        return .{
+            .stage = self.stage,
+            .status = self.prompt.status(),
+            .typed = self.prompt.typed,
+            .caps_lock = self.prompt.caps_lock,
+            .spin = login.spinPhase(self.io),
+        };
     }
 };
-
-/// `program` is this process's argv[0], which a daemonized locker keeps.
-pub fn run(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, program: []const u8, args: []const []const u8) !void {
-    return runWithAuthenticator(a, io, environ, loop, resources, program, args, auth.authenticate);
-}
-
-/// Isolated protocol tests supply an authenticator without changing the module graph.
-pub fn runWithAuthenticator(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, program: []const u8, args: []const []const u8, authenticator: *const fn ([*:0]const u8, [*:0]const u8) bool) !void {
-    var daemonize = false;
-    var ready_fd: c_int = -1;
-    var wallpaper: ?[]const u8 = null;
-    var index: usize = 0;
-    while (index < args.len) : (index += 1) {
-        const arg = args[index];
-        if (std.mem.eql(u8, arg, "--daemonize") or std.mem.eql(u8, arg, "-f")) {
-            daemonize = true;
-        } else if (std.mem.eql(u8, arg, "--wallpaper") and index + 1 < args.len and wallpaper == null) {
-            index += 1;
-            wallpaper = args[index];
-        } else if (std.mem.eql(u8, arg, "--ready-fd") and index + 1 < args.len and ready_fd < 0) {
-            index += 1;
-            ready_fd = std.fmt.parseInt(c_int, args[index], 10) catch return error.InvalidReadyFd;
-            if (ready_fd < 3) return error.InvalidReadyFd;
-        } else return error.InvalidLockArguments;
-    }
-    if (daemonize and ready_fd >= 0) return error.InvalidLockArguments;
-    if (daemonize) {
-        // The locker runs as a fresh image of this program in its own process
-        // group, reporting on a pipe once the compositor confirms the lock.
-        var argv: std.ArrayList([]const u8) = .empty;
-        defer argv.deinit(a);
-        try argv.appendSlice(a, &.{ program, "lock" });
-        if (wallpaper) |path| try argv.appendSlice(a, &.{ "--wallpaper", path });
-        // spawnSelfReady appends the pipe's descriptor number.
-        try argv.append(a, "--ready-fd");
-        process.spawnSelfReady(a, io, environ, argv.items, .{ .stdin = .ignore }) catch |err| return switch (err) {
-            error.PipeFailed => error.PipeFailed,
-            error.SpawnFailed => error.ForkFailed,
-            error.NotReady => error.LockNotAcquired,
-            error.OutOfMemory => error.OutOfMemory,
-        };
-        return;
-    }
-    defer {
-        if (ready_fd >= 0) _ = linux.close(ready_fd);
-    }
-    if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
-    // Terminating the client leaves the compositor locked; ignore ordinary logout signals.
-    const ignore: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 };
-    for ([_]linux.SIG{ .TERM, .HUP, .PIPE, .INT }) |sig| _ = linux.sigaction(sig, &ignore, null);
-    const password = try SecretBuffer.create(resources.secret_pages);
-    defer password.destroy();
-    const user = @import("desktop-users.zig").byId(io, linux.getuid()) orelse return error.UnknownUser;
-    const username = try a.dupeSentinel(u8, user.name(), 0);
-    defer a.free(username);
-    const connection = wire.Connection.connect(a, io, environ) catch return error.NoWaylandDisplay;
-    defer connection.deinit();
-    // Prepare public labels and the blurred wallpaper before requesting the session lock.
-    const wallpaper_path = if (wallpaper) |path| try a.dupeSentinel(u8, path, 0) else null;
-    defer if (wallpaper_path) |path| a.free(path);
-    const avatar_path = try std.fmt.allocPrintSentinel(a, "/var/lib/AccountsService/icons/{s}", .{username}, 0);
-    defer a.free(avatar_path);
-    // GECOS starts with the full name, as GNOME's user widget shows it.
-    const gecos = user.fullName();
-    var lock_view = try view.View.init(a, resources, .{
-        .wallpaper = if (wallpaper_path) |path| path.ptr else null,
-        .avatar = avatar_path.ptr,
-        .name = if (gecos.len > 0 and std.unicode.utf8ValidateSlice(gecos)) gecos else username,
-    });
-    defer lock_view.deinit();
-    var state = State{
-        .client = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .connection = connection, .password = password },
-        .view = &lock_view,
-        .user = username.ptr,
-        .authenticator = authenticator,
-        .ready_fd = ready_fd,
-        .managed_readiness = !daemonize and ready_fd >= 0,
-    };
-    defer state.client.deinit();
-    try state.client.connect();
-    if (state.manager == null or state.client.compositor == null or state.client.shm == null) return error.SessionLockUnavailable;
-    const lock = state.manager.?.lock();
-    state.lock = lock;
-    lock.listen(State, &state, State.lockEvent);
-    state.client.attachAll();
-    state.client.run();
-    ready_fd = state.ready_fd;
-    if (!state.unlocked) return error.LockNotAcquired;
-}
