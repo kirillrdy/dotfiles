@@ -9,12 +9,11 @@ const commands = @import("desktop-command.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const Desk = @import("desktop-compositor.zig").Desk;
 
-pub const Config = struct {
-    height: u16 = 32,
-    left: []const widgets.Options = &.{},
-    center: []const widgets.Options = &.{},
-    right: []const widgets.Options = &.{},
-};
+/// The panel's height and widgets, left to right within each group.
+const panel_height: u16 = 32;
+const left_widgets = [_]widgets.Options{ .{ .kind = "activities" }, .{ .source = "codex" }, .{ .source = "claude" }, .{ .source = "antigravity" } };
+const center_widgets = [_]widgets.Options{.{ .kind = "clock" }};
+const right_widgets = [_]widgets.Options{ .{ .kind = "monitors", .source = "monitors" }, .{ .source = "disk" }, .{ .source = "status" } };
 
 const Slot = struct {
     module: *widgets.Module,
@@ -41,13 +40,17 @@ const Panel = struct {
     tooltip_height: u32 = 0,
 
     fn appendGroup(self: *Panel, options: []const widgets.Options) usize {
+        var count: usize = 0;
         for (options) |option| {
+            // Machines without the Codex CLI have no Codex usage to show.
+            if (!self.app.codex and std.mem.eql(u8, option.source, "codex")) continue;
+            count += 1;
             const module = widgets.init(self.app.allocator, self.app.io, self.app.environ, self.app.loop, self.app.resources, option, self.app.devices, &onModuleRedraw, self);
             module.refresh = self.app.refresh;
             if (self.app.notices) |notices| widgets.attachNotifications(module, notices);
             self.slots.append(self.app.allocator, .{ .module = module }) catch @panic("out of memory");
         }
-        return options.len;
+        return count;
     }
 
     fn create(app: *App, output: *wire.Output) !*Panel {
@@ -59,8 +62,8 @@ const Panel = struct {
             .layer = 2,
             .anchors = wire.top | wire.left | wire.right,
             .width = 0,
-            .height = app.config.height,
-            .exclusive_zone = @intCast(app.config.height),
+            .height = panel_height,
+            .exclusive_zone = @intCast(panel_height),
             .interactive = true,
             .keyboard = .on_demand,
             .cursor = .arrow,
@@ -69,9 +72,9 @@ const Panel = struct {
         errdefer surface.destroy();
         surface.input = .{ .motion = &motion, .leave = &leave, .button = &button };
         self.surface = surface;
-        self.left_count = self.appendGroup(app.config.left);
-        self.center_count = self.appendGroup(app.config.center);
-        _ = self.appendGroup(app.config.right);
+        self.left_count = self.appendGroup(&left_widgets);
+        self.center_count = self.appendGroup(&center_widgets);
+        _ = self.appendGroup(&right_widgets);
         self.applyOverview(app.overview_active, app.workspace_count, app.workspace_active);
         try surface.show();
         return self;
@@ -83,7 +86,7 @@ const Panel = struct {
     }
 
     fn layout(self: *Panel, scale: u32) void {
-        const height: f64 = @floatFromInt(self.app.config.height);
+        const height: f64 = @floatFromInt(panel_height);
         for (self.slots.items) |*slot| {
             slot.module.view.prepare(self.app.allocator, scale, height) catch |err| std.log.err("panel layout: {s}", .{@errorName(err)});
             slot.width = @floatFromInt(slot.module.view.width);
@@ -192,7 +195,7 @@ const Panel = struct {
         self.tooltip_width = w;
         self.tooltip_height = h;
         const x = std.math.clamp(self.tooltip_x - @as(i32, @intCast(w / 2)), 4, @max(4, self.output.width() - @as(i32, @intCast(w)) - 4));
-        const y: i32 = @as(i32, @intCast(self.app.config.height)) + 4;
+        const y: i32 = @as(i32, @intCast(panel_height)) + 4;
         if (self.tooltip_surface == null) {
             self.tooltip_surface = try wire.Surface.createPixels(self.output, .{
                 .namespace = "desktop-tooltip",
@@ -268,7 +271,7 @@ const Panel = struct {
         const slot = self.slots.items[idx];
         const m = slot.module;
         const global_x = self.output.x + @as(i32, @intFromFloat(@round(slot.x + slot.width / 2)));
-        const global_y = self.output.y + @as(i32, @intCast(self.app.config.height));
+        const global_y = self.output.y + @as(i32, @intCast(panel_height));
         if (m.view.activities) {
             commands.run(self.app.allocator, self.app.io, self.app.environ, self.app.loop, .overview);
             return;
@@ -346,8 +349,10 @@ const App = struct {
     devices: *@import("desktop-devices.zig").Service,
     /// The session's notification history, for clock calendars.
     notices: ?*@import("desktop-notifications.zig").Service,
-    config: Config,
+    /// Whether the Codex CLI is installed.
+    codex: bool,
     client: *wire.Client = undefined,
+    listener: wire.Listener = undefined,
     panels: std.ArrayList(*Panel) = .empty,
     revision: u64 = 0,
     overview_active: bool = false,
@@ -416,45 +421,26 @@ const App = struct {
     }
 };
 
-/// Drops the widgets fed by `source`.
-fn withoutSource(a: std.mem.Allocator, options: []const widgets.Options, source: []const u8) ![]const widgets.Options {
-    var kept: std.ArrayList(widgets.Options) = .empty;
-    for (options) |option| if (!std.mem.eql(u8, option.source, source)) try kept.append(a, option);
-    return kept.items;
-}
-
 /// Owns native Wayland panel surfaces; the session owns the MainLoop.
 pub const Service = struct {
-    arena: std.heap.ArenaAllocator,
     app: App,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, config_path: [:0]const u8, devices: *@import("desktop-devices.zig").Service, notices: ?*@import("desktop-notifications.zig").Service, refresh: ?widgets.Refresh) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, devices: *@import("desktop-devices.zig").Service, notices: ?*@import("desktop-notifications.zig").Service, refresh: ?widgets.Refresh) !*Service {
         const self = try allocator.create(Service);
         errdefer allocator.destroy(self);
-        var arena = std.heap.ArenaAllocator.init(allocator);
-        errdefer arena.deinit();
-        // Parsed strings may refer to the file contents, so both live in the arena.
-        const contents = @import("desktop-paths.zig").readFile(arena.allocator(), io, config_path, 1 << 20) catch return error.InvalidConfig;
-        const parsed = try std.json.parseFromSlice(Config, arena.allocator(), contents, .{});
-        if (parsed.value.height == 0) return error.InvalidConfig;
-        var config = parsed.value;
-        // Hide the Codex usage indicator on machines without the Codex CLI.
-        if (@import("desktop-paths.zig").findProgram(arena.allocator(), io, environ, "codex") == null) {
-            config.left = try withoutSource(arena.allocator(), config.left, "codex");
-            config.center = try withoutSource(arena.allocator(), config.center, "codex");
-            config.right = try withoutSource(arena.allocator(), config.right, "codex");
-        }
-        self.* = .{ .arena = arena, .app = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .refresh = refresh, .resources = resources, .config = config, .devices = devices, .notices = notices } };
-        const client = try wire.Client.createInteractive(allocator, io, environ, loop, .{
-            .added = &App.onOutputAdded,
-            .removed = &App.onOutputRemoved,
-            .changed = &App.onOutputChanged,
-        }, &self.app);
-        errdefer client.destroy();
+        const codex = if (@import("desktop-paths.zig").findProgram(allocator, io, environ, "codex")) |found| blk: {
+            allocator.free(found);
+            break :blk true;
+        } else false;
+        self.* = .{ .app = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .refresh = refresh, .resources = resources, .codex = codex, .devices = devices, .notices = notices } };
+        const client = try wire.Client.acquire(allocator, io, environ, loop);
+        errdefer client.release();
         if (client.shell == null) return error.LayerShellUnavailable;
         self.app.client = client;
         self.app.connectOverview();
-        try client.start();
+        errdefer self.app.deinitOverview();
+        self.app.listener = .{ .callbacks = .{ .added = &App.onOutputAdded, .removed = &App.onOutputRemoved, .changed = &App.onOutputChanged }, .data = &self.app };
+        try client.subscribe(&self.app.listener);
         return self;
     }
 
@@ -469,14 +455,14 @@ pub const Service = struct {
     }
 
     pub fn destroy(self: *Service) void {
+        self.app.client.unsubscribe(&self.app.listener);
         self.app.deinitOverview();
         while (self.app.panels.items.len > 0) {
             const panel = self.app.panels.pop().?;
             panel.destroy();
         }
         self.app.panels.deinit(self.app.allocator);
-        self.app.client.destroy();
-        self.arena.deinit();
+        self.app.client.release();
         self.app.allocator.destroy(self);
     }
 };

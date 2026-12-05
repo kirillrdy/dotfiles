@@ -12,8 +12,7 @@ import ./fixture.nix { inherit pkgs; } {
       python3 - \
         --dbus-config ${dbusConfig} \
         --fixture ${desktop.tests}/bin/desktop-idle-fixture \
-        --locker ${desktop.tests}/bin/desktop-lock-fixture \
-        --compositor ${desktop}/bin/desktop-zig <<'PY'
+        --locker ${desktop.tests}/bin/desktop-lock-fixture <<'PY'
       import argparse
       import os
       from pathlib import Path
@@ -29,7 +28,6 @@ import ./fixture.nix { inherit pkgs; } {
       parser = argparse.ArgumentParser()
       parser.add_argument("--fixture", required=True)
       parser.add_argument("--locker", required=True)
-      parser.add_argument("--compositor", default="desktop-zig")
       parser.add_argument("--dbus-daemon", default="dbus-daemon")
       parser.add_argument("--dbus-config")
       parser.add_argument("--wtype", default="wtype")
@@ -163,6 +161,13 @@ import ./fixture.nix { inherit pkgs; } {
           time.sleep(0.1)
 
 
+      def use_display(log):
+          # Each fixture runs its own compositor, as the session does; input and
+          # the lock screen go to that one.
+          wait_until(lambda: "display: " in text(log), "Compositor startup")
+          env["WAYLAND_DISPLAY"] = text(log).split("display: ", 1)[1].split("\n", 1)[0]
+
+
       def attempt_count():
           return (root / "attempts").read_text().count("start") if (root / "attempts").exists() else 0
 
@@ -179,16 +184,11 @@ import ./fixture.nix { inherit pkgs; } {
           env["DBUS_SYSTEM_BUS_ADDRESS"] = address
           mock = Logind(address)
           mocks = [mock]
-          compositor = start([args.compositor, "compositor-only"], "compositor.log")
-          wait_until(lambda: list((root / "runtime").glob("wayland-*.lock")), "Compositor startup")
-          env["WAYLAND_DISPLAY"] = next((root / "runtime").glob("wayland-*.lock")).stem
-
           idle = start([args.fixture, "250", str(helper)], "idle.log")
+          use_display("idle.log")
           wait_until(lambda: len(mock.inhibitors) == 1, "Initial inhibitor")
           initial = mock.inhibitors[0]
           wait_until(lambda: ".locked()" in text("idle.log"), "Idle locking")
-          assert ".get_idle_notification(" in text("idle.log")
-          assert "get_input_idle_notification" not in text("idle.log")
           assert not stopped(initial), "Idle locking released the suspend inhibitor"
           unlock("idle.log", 1)
           idle.terminate()
@@ -196,6 +196,7 @@ import ./fixture.nix { inherit pkgs; } {
           wait_until(lambda: stopped(initial), "Shutdown did not release inhibitor")
 
           service = start([args.fixture, "600000", str(helper)], "sleep.log")
+          use_display("sleep.log")
           wait_until(lambda: len(mock.inhibitors) == 2, "Sleep inhibitor")
           current = mock.inhibitors[-1]
           spoof = connection(address)
@@ -276,10 +277,10 @@ import ./fixture.nix { inherit pkgs; } {
           attempts_before = attempt_count()
           mock4.prepare(True)
           wait_until(lambda: attempt_count() > attempts_before, "Final lock launch")
+          wait_until(lambda: text("sleep.log").count(".locked()") > before, "Final before-sleep lock")
+          # The lock screen goes with the session's compositor.
           service.terminate()
           assert service.wait(timeout=5) == 0, text("sleep.log")
-          wait_until(lambda: text("sleep.log").count(".locked()") > before, "Locker died with shell")
-          unlock("sleep.log", 5)
           mock4.prepare(False)
 
           session_address = "unix:path=" + str(root / "session-bus")
@@ -308,9 +309,9 @@ import ./fixture.nix { inherit pkgs; } {
 
           session_client = connection(session_address)
           session_other = connection(session_address)
-          sp.run([args.wtype, "-k", "Shift_L"], env=env, check=True, capture_output=True, timeout=10)
           before_session_attempts = attempt_count()
           session_idle = start([args.fixture, "800", str(helper), "--session"], "session-inhibit.log")
+          use_display("session-inhibit.log")
           wait_until(lambda: len(mock4.inhibitors) == 3, "Session idle sleep inhibitor")
           wait_until(
               lambda: session_client.call_sync(
@@ -393,9 +394,6 @@ import ./fixture.nix { inherit pkgs; } {
           assert not errors, errors
           print("PASS: idle timeout, suspend readiness, inhibitor fd ownership, repeated cycles, failed locks, sender validation, logind/bus restart, pending sleep, stale replies, session inhibition and shell shutdown")
       finally:
-          if "compositor" in locals() and compositor.poll() is None:
-              compositor.terminate()
-              compositor.wait(timeout=5)
           for process in reversed(processes):
               if process.poll() is None:
                   process.kill()

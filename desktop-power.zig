@@ -1,6 +1,5 @@
-//! Direct Linux power controls. Only main() runs privileged; the panel uses inspect().
+//! Direct Linux power controls. The session writes them itself; boot and resume run `power restore`.
 const std = @import("std");
-const linux = std.os.linux;
 
 pub const Profile = enum {
     performance,
@@ -83,7 +82,7 @@ const Plan = struct {
 };
 
 pub const Backend = struct {
-    // These paths are fixed in the installed helper, never taken from arguments/environment.
+    // Fixed paths, never taken from arguments or the environment; fixtures substitute private trees.
     root: []const u8 = "/sys",
     state: []const u8 = "/var/lib/desktop-power",
 
@@ -197,24 +196,34 @@ pub const Backend = struct {
             error.FileNotFound => "balanced",
             else => return err,
         };
-        try self.apply(a, io, try Profile.parse(value));
+        // tmpfiles creates the file empty; nothing chosen yet means balanced.
+        try self.apply(a, io, try Profile.parse(if (value.len == 0) "balanced" else value));
+    }
+
+    /// Serializes changes between the session and the boot/resume restore.
+    fn lock(self: Backend, io: std.Io) !std.Io.File {
+        var name: Path = undefined;
+        const file = std.Io.Dir.cwd().createFile(io, try path(&name, "{s}/lock", .{self.state}), .{ .truncate = false, .permissions = .fromMode(0o664) }) catch return error.LockFailed;
+        errdefer file.close(io);
+        file.lock(io, .exclusive) catch return error.LockFailed;
+        return file;
+    }
+
+    /// Applies and saves a profile chosen in the session.
+    pub fn set(self: Backend, a: std.mem.Allocator, io: std.Io, profile: Profile) !void {
+        const held = try self.lock(io);
+        defer held.close(io);
+        try self.apply(a, io, profile);
     }
 };
 
+/// `desktop-zig power restore`, run by the boot and resume units.
 pub fn runArgs(init: std.process.Init, args: []const []const u8) !void {
-    var arena = std.heap.ArenaAllocator.init(init.gpa);
-    defer arena.deinit();
-    // Validate before opening files. No arbitrary paths or commands are accepted.
-    const restore = args.len == 2 and std.mem.eql(u8, args[1], "restore");
-    const profile: ?Profile = if (args.len == 3 and std.mem.eql(u8, args[1], "set")) try Profile.parse(args[2]) else if (restore) null else return error.InvalidArguments;
-    if (linux.geteuid() != 0) return error.RootRequired;
-    var lock_file = std.Io.Dir.cwd().createFile(init.io, "/var/lib/desktop-power/lock", .{ .truncate = false, .permissions = .fromMode(0o600) }) catch return error.LockFailed;
-    defer lock_file.close(init.io);
-    lock_file.lock(init.io, .exclusive) catch return error.LockFailed;
+    if (args.len != 2 or !std.mem.eql(u8, args[1], "restore")) return error.InvalidArguments;
     const backend = Backend{};
-    if (profile) |selected| {
-        try backend.apply(init.gpa, init.io, selected);
-    } else backend.restore(init.gpa, init.io) catch |err| switch (err) {
+    const held = try backend.lock(init.io);
+    defer held.close(init.io);
+    backend.restore(init.gpa, init.io) catch |err| switch (err) {
         error.NoSupportedControls => {},
         else => return err,
     };

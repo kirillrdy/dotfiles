@@ -21,6 +21,30 @@ fn clickControl(controls: *@import("desktop").quick.Controls, target: @import("d
     controls.pointerButton(true, rect.x + rect.width / 2, rect.y + rect.height / 2);
     controls.pointerButton(false, rect.x + rect.width / 2, rect.y + rect.height / 2);
 }
+/// A private sysfs and state tree, so profile changes run the real backend without touching /sys.
+fn powerTree(a: std.mem.Allocator, io: std.Io, environ: *Environment) !@import("desktop").power.Backend {
+    const root = try @import("desktop").paths.createTemporaryDirectory(a, io, environ, "desktop-widgets-power-");
+    const files = [_][2][]const u8{
+        .{ "firmware/acpi/platform_profile_choices", "low-power balanced performance\n" },
+        .{ "firmware/acpi/platform_profile", "balanced\n" },
+        .{ "devices/system/cpu/cpufreq/policy0/energy_performance_available_preferences", "performance balance_performance power\n" },
+        .{ "devices/system/cpu/cpufreq/policy0/energy_performance_preference", "balance_performance\n" },
+        .{ "devices/system/cpu/cpufreq/policy0/scaling_driver", "acpi-cpufreq\n" },
+    };
+    for (files) |entry| {
+        const name = try std.fs.path.join(a, &.{ root, entry[0] });
+        defer a.free(name);
+        try std.Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(name).?);
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = name, .data = entry[1] });
+    }
+    const state = try std.fs.path.join(a, &.{ root, "state" });
+    try std.Io.Dir.cwd().createDirPath(io, state);
+    return .{ .root = root, .state = state };
+}
+fn savedProfile(a: std.mem.Allocator, io: std.Io, backend: @import("desktop").power.Backend) ![]const u8 {
+    const name = try std.fs.path.join(a, &.{ backend.state, "profile" });
+    return std.Io.Dir.cwd().readFileAlloc(io, name, a, .limited(64));
+}
 pub fn main(process_init: std.process.Init) !void {
     var process_environment: Environment = .init(process_init.gpa, process_init.minimal.environ);
     defer process_environment.deinit();
@@ -28,18 +52,6 @@ pub fn main(process_init: std.process.Init) !void {
     var fixture_loop: mainloop.MainLoop = .init(process_init.gpa, process_init.io);
     defer fixture_loop.deinit();
     const loop = &fixture_loop;
-    const args = try process_init.minimal.args.toSlice(process_init.arena.allocator());
-    // Re-exec this fixture as the power helper to exercise argv, async completion,
-    // error reporting and disposal without real sysfs writes.
-    if (args.len == 4 and std.mem.eql(u8, args[1], "power")) {
-        assert(std.mem.eql(u8, args[2], "set"));
-        _ = try @import("desktop").power.Profile.parse(args[3]);
-        if (std.mem.eql(u8, args[3], "power-saver")) {
-            std.debug.print("fixture: permission denied", .{});
-            std.process.exit(1);
-        }
-        std.process.exit(0);
-    }
     var resources: @import("desktop").Resources = .init(process_init.gpa, std.heap.page_allocator, process_init.io, environ);
     defer resources.deinit();
     // Resolve and decode the SVGs through the native icon loader.
@@ -60,7 +72,9 @@ pub fn main(process_init: std.process.Init) !void {
             }
         }
     }
-    const status = p.init(process_init.gpa, process_init.io, environ, loop, &resources, .{ .source = "status", .power_helper = args[0] }, null, null, null);
+    const power_tree = try powerTree(process_init.arena.allocator(), process_init.io, environ);
+    defer std.Io.Dir.cwd().deleteTree(process_init.io, power_tree.root) catch {};
+    const status = p.init(process_init.gpa, process_init.io, environ, loop, &resources, .{ .source = "status", .power = power_tree }, null, null, null);
     assert(status.quick != null);
     const initial_network_title = status.quick.?.view.model.network_title;
     p.update(status, .{ .items = &.{ .{ .icon = "audio-volume-high-symbolic" }, .{ .icon = "battery-level-80-symbolic" } } });
@@ -70,8 +84,9 @@ pub fn main(process_init: std.process.Init) !void {
     assert(std.mem.eql(u8, status.quick.?.view.model.network_title.slice(), initial_network_title.slice()));
     assert(status.quick.?.view.item(.wifi).?.rect.height == 48);
     const controls = status.quick.?;
+    assert(controls.view.model.power_state.active == .balanced);
     // A second panel borrows the same services and detaches independently.
-    const peer = p.init(process_init.gpa, process_init.io, environ, loop, &resources, .{ .source = "status", .power_helper = args[0] }, controls.devices, null, null);
+    const peer = p.init(process_init.gpa, process_init.io, environ, loop, &resources, .{ .source = "status", .power = power_tree }, controls.devices, null, null);
     assert(peer.quick.?.devices == controls.devices);
     assert(controls.devices.subscribers.items.len == 2);
     p.deinit(peer);
@@ -83,32 +98,33 @@ pub fn main(process_init: std.process.Init) !void {
     p.apply_power_state(status, .{ .available = .{ false, true, true }, .active = .balanced });
     assert(controls.view.item(.profile0) == null and controls.view.item(.profile1) != null);
     assert(std.mem.eql(u8, controls.view.item(.profile_toggle).?.subtitle, "Balanced"));
-    p.apply_power_state(status, .{ .available = .{ true, true, true }, .active = .balanced });
+    p.update_power(status);
+    // A click writes the controls and saves the choice before the tile refreshes.
     clickControl(controls, .profile0);
-    assert(status.power_pending != 0 and !controls.view.enabled(.profile0));
-    pumpEvents(process_init.io, loop, 500);
-    assert(status.power_pending == 0);
+    assert(controls.view.model.power_state.active == .performance);
     assert(controls.view.model.message.len == 0);
-    p.apply_power_state(status, .{ .available = .{ true, true, true }, .active = .balanced });
+    assert(std.mem.eql(u8, try savedProfile(process_init.arena.allocator(), process_init.io, power_tree), "performance"));
+    // A failed change reports why and leaves the previous profile in place.
+    const state = status.power.state;
+    status.power.state = try std.fs.path.join(process_init.arena.allocator(), &.{ power_tree.root, "missing" });
     clickControl(controls, .profile2);
-    pumpEvents(process_init.io, loop, 500);
-    assert(status.power_pending == 0);
-    assert(std.mem.eql(u8, controls.view.model.message.slice(), "fixture: permission denied"));
+    status.power.state = state;
+    assert(std.mem.startsWith(u8, controls.view.model.message.slice(), "Could not change the power profile"));
+    assert(controls.view.model.power_state.active == .performance);
     clickControl(controls, .profiles);
 
-    const refs_before_refresh = status.refs;
     // Refreshing the tile must never launch another profile change, including
     // transitions between balanced (inactive) and either active toggle state.
     for ([_]?@import("desktop").power.Profile{ .performance, .balanced, .@"power-saver", .balanced, null }) |profile| {
         p.apply_power_state(status, .{ .available = .{ true, true, true }, .active = profile });
-        assert(status.power_pending == 0 and status.refs == refs_before_refresh);
         assert(controls.view.item(.profile_toggle).?.active == (profile != null and profile.? != .balanced));
     }
-    // User clicks still dispatch once; async completion must not dispatch again.
+    assert(std.mem.eql(u8, try savedProfile(process_init.arena.allocator(), process_init.io, power_tree), "performance"));
+    // A toggle click changes the profile once.
+    p.update_power(status);
     clickControl(controls, .profile_toggle);
-    assert(status.power_pending != 0);
-    pumpEvents(process_init.io, loop, 500);
-    assert(status.power_pending == 0);
+    assert(!std.mem.eql(u8, try savedProfile(process_init.arena.allocator(), process_init.io, power_tree), "performance"));
+    assert(controls.view.model.power_state.active != .performance);
     clickControl(controls, .dnd);
     assert(controls.view.model.dnd);
     clickControl(controls, .dnd);

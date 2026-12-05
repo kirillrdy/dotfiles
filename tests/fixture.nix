@@ -361,7 +361,6 @@ let
                 invocation.return_value(V('()', ()))
     PY
     cat > "$out/session_fixture.py" <<'PY'
-    import json
     from pathlib import Path
     import select
     import struct
@@ -404,15 +403,6 @@ let
         header = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
         Path(path).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
         return Path(path)
-
-    def command(binary, root, wallpaper=None, panel_config=None):
-        root = Path(root)
-        if wallpaper is None:
-            wallpaper = write_wallpaper(root / "session-wallpaper.png")
-        if panel_config is None:
-            panel_config = root / "session-panel.json"
-            panel_config.write_text(json.dumps({"left": [], "center": [], "right": []}))
-        return [str(binary), "serve", str(wallpaper), str(panel_config)]
 
     def wait_ready(binary, env, process):
         deadline = time.monotonic() + 15

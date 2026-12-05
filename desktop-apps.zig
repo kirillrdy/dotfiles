@@ -589,6 +589,7 @@ pub fn paintRegionOpacity(allocator: std.mem.Allocator, target: raster.Buffer, s
 pub const Host = struct {
     launcher: *Launcher,
     client: *wire.Client,
+    listener: wire.Listener = undefined,
     surface: ?*wire.Surface,
     search: Region = .{ .width = 370, .height = 37 },
     grid: Region = .{ .width = 1040, .height = 600 },
@@ -597,17 +598,21 @@ pub const Host = struct {
         const allocator = launcher.allocator;
         const self = try allocator.create(Host);
         errdefer allocator.destroy(self);
-        const client = try wire.Client.createInteractive(allocator, launcher.io, launcher.environ, launcher.loop, .{ .added = &added, .removed = &removed }, self);
-        errdefer client.destroy();
+        const client = try wire.Client.acquire(allocator, launcher.io, launcher.environ, launcher.loop);
+        errdefer client.release();
         if (client.outputs.items.len == 0) return error.DisplayUnavailable;
         self.* = .{ .launcher = launcher, .client = client, .surface = null };
         self.surface = try self.createSurface(client.outputs.items[0]);
+        errdefer self.surface.?.destroy();
         if (launcher.search_input) |entry| entry.client = client;
-        try client.start();
+        self.listener = .{ .callbacks = .{ .added = &added, .removed = &removed }, .data = self };
+        try client.subscribe(&self.listener);
         return self;
     }
     fn destroy(self: *Host) void {
-        self.client.destroy();
+        self.client.unsubscribe(&self.listener);
+        if (self.surface) |surface| surface.destroy();
+        self.client.release();
         self.launcher.allocator.destroy(self);
     }
     fn added(data: ?*anyopaque, output: *wire.Output) void {

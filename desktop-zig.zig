@@ -1,4 +1,4 @@
-//! Session shell. Compositor-specific operations stay behind Wayland protocols.
+//! The desktop-zig executable: the compositor and the shell on it run in one process; other verbs are helpers or forward to that shell.
 const std = @import("std");
 const linux = std.os.linux;
 pub const env = @import("desktop-env");
@@ -11,6 +11,7 @@ pub const osd = @import("desktop-osd.zig");
 const overview = @import("desktop-overview.zig");
 pub const settings = @import("desktop-settings.zig");
 pub const window = @import("desktop-window.zig");
+pub const compositor = @import("desktop-compositor.zig");
 const collectors = @import("desktop-collectors.zig");
 pub const widgets = @import("desktop-widgets.zig");
 pub const idle = @import("desktop-idle.zig");
@@ -52,19 +53,15 @@ const Session = struct {
     fn start(self: *Session, args: []const []const u8) !void {
         if (self.stopping) return error.SessionStopping;
         if (self.serving) return error.AlreadyRunning;
-        if (args.len != 1 and args.len != 2) return error.InvalidServeArguments;
+        if (args.len != 1) return error.InvalidServeArguments;
         if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
         self.image = try self.allocator.dupeSentinel(u8, args[0], 0);
         self.activities.wallpaper = self.image.?.ptr;
-        var temporary = std.heap.ArenaAllocator.init(self.allocator);
-        defer temporary.deinit();
-        const alloc = temporary.allocator();
-        const config = try alloc.dupeSentinel(u8, if (args.len > 1) args[1] else "/etc/xdg/desktop-panel/config.json", 0);
         self.background = try wallpaper.Service.create(self.allocator, self.io, self.environ, self.loop, self.image.?);
         self.devices = try device_service.Service.create(self.allocator, self.io, self.environ, self.loop);
         self.dialogs.devices = self.devices;
         self.notices = try notifications.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources);
-        self.panels = try panel.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources, config, self.devices.?, self.notices, .{ .context = self, .call = refreshUsage });
+        self.panels = try panel.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources, self.devices.?, self.notices, .{ .context = self, .call = refreshUsage });
         try self.media.start(self.devices.?.audio_service);
         self.inactivity = try idle.Service.create(self.allocator, self.io, self.environ, self.loop, .{ .session_inhibit = true, .wallpaper = self.image.? });
         self.desktop_portal = portal.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources, self.bus.connection, self.inactivity) catch |err| blk: {
@@ -192,9 +189,9 @@ pub fn main(init: std.process.Init) !void {
     try @import("desktop-runtime.zig").setup(environ, a);
     const arguments = init.arena.allocator();
     var args = try init.minimal.args.toSlice(arguments);
-    var compositor: ?*@import("desktop-compositor.zig").Handle = null;
+    var handle: ?*compositor.Handle = null;
     defer {
-        if (compositor) |handle| handle.stop();
+        if (handle) |started| started.stop();
         while (loop.iteration(false)) {}
         @import("desktop-switcher.zig").deinit(loop);
         window.deinit(loop);
@@ -202,10 +199,10 @@ pub fn main(init: std.process.Init) !void {
     const verb: []const u8 = if (args.len >= 2) args[1] else "";
     // `session` is `compositor` run as the systemd user unit that binds graphical-session.target.
     if (std.mem.eql(u8, verb, "compositor") or std.mem.eql(u8, verb, "session") or std.mem.eql(u8, verb, "compositor-only")) {
-        compositor = try @import("desktop-compositor.zig").Handle.start(a, io, environ, loop, &resources, if (std.mem.eql(u8, verb, "compositor-only")) .headless else .session);
+        handle = try compositor.Handle.start(a, io, environ, loop, &resources, if (std.mem.eql(u8, verb, "compositor-only")) .headless else .session);
         if (std.mem.eql(u8, verb, "compositor-only")) {
-            compositor.?.wait();
-            compositor = null;
+            handle.?.wait();
+            handle = null;
             return;
         }
         const forwarded = try arguments.dupe([:0]const u8, args);
@@ -224,7 +221,7 @@ pub fn main(init: std.process.Init) !void {
         return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, environ, loop, &resources, forwarded));
     }
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help")) {
-        std.debug.print("Usage: desktop-zig compositor|session WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig serve WALLPAPER [PANEL_CONFIG]\n       desktop-zig overview | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | refresh codex|claude|antigravity|status | ping\n       desktop-zig lock [--daemonize]\n       desktop-zig secrets | secrets-login\n       desktop-zig portal | askpass|power|screenshot [ARGS...]\n", .{});
+        std.debug.print("Usage: desktop-zig compositor|session WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig serve WALLPAPER\n       desktop-zig overview | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | refresh codex|claude|antigravity|status | ping\n       desktop-zig lock [--daemonize]\n       desktop-zig secrets | secrets-login\n       desktop-zig portal | askpass|power|screenshot [ARGS...]\n", .{});
         if (args.len < 2) return error.ExpectedCommand;
         return;
     }

@@ -17,7 +17,7 @@ pkgs.mkShell {
     DESKTOP_RUNTIME_CODEX_ICON
     DESKTOP_RUNTIME_XLOCALE_DIR
     ;
-  DESKTOP_RUNTIME_POWER_HELPER = "${devPrefix}/bin/desktop-zig";
+  DESKTOP_RUNTIME_EXECUTABLE = "${devPrefix}/bin/desktop-zig";
   DESKTOP_RUNTIME_DATA_DIRS =
     builtins.replaceStrings
       [ (builtins.placeholder "out") ]

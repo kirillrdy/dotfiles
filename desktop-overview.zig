@@ -36,6 +36,7 @@ const Overview = struct {
     launcher: apps.Launcher,
     client: ?*capture.Client = null,
     native: *wire.Client,
+    listener: wire.Listener = undefined,
     surface: ?*wire.Surface,
     background: ?*wire.Surface = null,
     painting_background: bool = false,
@@ -89,7 +90,7 @@ const Overview = struct {
 
     fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, path: [*:0]const u8) *Overview {
         const self = a.create(Overview) catch @panic("out of memory");
-        const native = wire.Client.createInteractive(a, io, environ, loop, .{ .added = &outputAdded, .removed = &outputRemoved }, self) catch @panic("native overview connection");
+        const native = wire.Client.acquire(a, io, environ, loop) catch @panic("native overview connection");
         if (native.outputs.items.len == 0) @panic("overview needs an output");
         const wallpaper = decode.file(a, io, path, null);
         self.* = .{ .allocator = a, .resources = resources, .dash_view = .{ .allocator = a, .resources = resources, .renderer = .{ .resources = resources } }, .launcher = apps.Launcher.init(a, io, environ, loop, resources), .native = native, .surface = null, .wallpaper = wallpaper, .desk = loop.getShared(Desk, Desk.key).? };
@@ -105,8 +106,9 @@ const Overview = struct {
         self.launcher.activate_running_fn = &activateRunning;
         self.launcher.search_context = self;
         self.launcher.overview_search = true;
-        self.client = capture.Client.create(native, resources, self, &changed) catch null;
-        native.start() catch @panic("native overview input");
+        self.client = capture.Client.create(a, environ, loop, resources, self, &changed) catch null;
+        self.listener = .{ .callbacks = .{ .added = &outputAdded, .removed = &outputRemoved }, .data = self };
+        native.subscribe(&self.listener) catch @panic("overview outputs");
         return self;
     }
     fn destroy(self: *Overview) void {
@@ -117,8 +119,11 @@ const Overview = struct {
         if (self.client) |client| client.destroy();
         self.client = null;
         self.hideTooltip();
-        self.native.destroy();
+        self.native.unsubscribe(&self.listener);
         self.launcher.deinit();
+        if (self.surface) |surface| surface.destroy();
+        if (self.background) |surface| surface.destroy();
+        self.native.release();
         self.dash_view.deinit();
         self.window_paints.deinit(self.allocator);
         self.previews.deinit(self.allocator);
@@ -186,7 +191,7 @@ const Overview = struct {
             return;
         }
         if (self.timer == 0) self.timer = self.native.loop.timeout(33, self, tick);
-        if (self.client == null) self.client = capture.Client.create(self.native, self.resources, self, &changed) catch null;
+        if (self.client == null) self.client = capture.Client.create(self.allocator, self.native.environ, self.native.loop, self.resources, self, &changed) catch null;
         const output = self.surface.?.output;
         self.monitor = .{ .x = output.x, .y = output.y, .width = output.width(), .height = output.height() };
         self.apps_mode = false;
@@ -197,7 +202,7 @@ const Overview = struct {
         self.launcher.reload() catch |err| std.log.err("loading applications: {s}", .{@errorName(err)});
         self.launcher.setSearch("") catch {};
         if (self.client) |client| {
-            client.refreshBeforeShow();
+            client.refresh();
             var top: ?usize = null;
             for (client.windows.items, 0..) |window, index| {
                 if (window.workspace != client.current) continue;
@@ -231,7 +236,7 @@ const Overview = struct {
         // The dash lists running applications, one entry per app id.
         if (self.client) |client| for (client.windows.items, 0..) |window, i| {
             const duplicate = for (client.windows.items[0..i]) |previous| {
-                if (std.mem.orderZ(u8, previous.app_id, window.app_id) == .eq) break true;
+                if (std.mem.eql(u8, previous.app_id, window.app_id)) break true;
             } else false;
             if (!duplicate) self.appendDash(window);
         };
@@ -242,12 +247,12 @@ const Overview = struct {
     }
     fn appendDash(self: *Overview, window: *capture.Window) void {
         var app: ?*appinfo.App = null;
-        for (self.launcher.entries.items) |candidate| if (candidate.info.id.len > 0 and matchesApp(window.app_id, candidate.info.id.ptr)) {
+        for (self.launcher.entries.items) |candidate| if (candidate.info.id.len > 0 and matchesApp(window.app_id, candidate.info.id)) {
             app = candidate.info;
             break;
         };
-        const title: [*c]const u8 = if (app) |application| application.display_name.ptr else window.title;
-        self.dash_view.add(std.mem.span(title), app, @ptrCast(window.id), window.icon) catch @panic("out of memory");
+        const title: [:0]const u8 = if (app) |application| application.display_name else window.title;
+        self.dash_view.add(title, app, window.id.ptr, window.icon) catch @panic("out of memory");
     }
     fn hideTooltip(self: *Overview) void {
         if (self.tooltip_timer != 0) _ = self.native.loop.remove(self.tooltip_timer);
@@ -332,8 +337,8 @@ const Overview = struct {
             }
             var hash = std.hash.Wyhash.init(0);
             for (client.windows.items) |window| {
-                if (window.id != null) hash.update(std.mem.span(window.id));
-                if (window.app_id != null) hash.update(std.mem.span(window.app_id));
+                hash.update(window.id);
+                hash.update(window.app_id);
             }
             const value = hash.final();
             if (value != self.dash_hash) {
@@ -410,7 +415,7 @@ const Overview = struct {
         const client = self.client orelse return false;
         if (app.id.len == 0) return false;
         var best: ?*capture.Window = null;
-        for (client.windows.items) |window| if (matchesApp(window.app_id, app.id.ptr)) {
+        for (client.windows.items) |window| if (matchesApp(window.app_id, app.id)) {
             if (best == null or window.stacking > best.?.stacking) best = window;
         };
         client.activate(best orelse return false);
@@ -424,7 +429,7 @@ const Overview = struct {
             self.toggleApps();
             return;
         }
-        if (item.window_id) |id| if (self.client) |client| for (client.windows.items) |window| if (std.mem.orderZ(u8, window.id, id) == .eq) {
+        if (item.window_id) |id| if (self.client) |client| for (client.windows.items) |window| if (std.mem.eql(u8, window.id, id)) {
             client.activate(window);
             self.launcher.hide();
             return;
@@ -952,9 +957,8 @@ const Overview = struct {
         apps.paintRegionOpacity(self.allocator, target, scale, self.strip, .{ self, Part.strip }, paintPart, animation.controlsOpacity(self.progress));
     }
     fn emitPreview(self: *Overview, window: *capture.Window, rect: Rect, clip: Rect, origin_x: f64, origin_y: f64, opacity: f64) void {
-        if (window.id == null) return;
         const values = [_]f64{ rect.x + origin_x, rect.y + origin_y, rect.w, rect.h, clip.x + origin_x, clip.y + origin_y, clip.w, clip.h, opacity };
-        const preview = @import("desktop-compositor.zig").Preview.init(std.mem.span(window.id), values) orelse return;
+        const preview = @import("desktop-compositor.zig").Preview.init(window.id, values) orelse return;
         self.previews.append(self.allocator, preview) catch {};
     }
     fn paintPart(context: struct { *Overview, Part }, target: raster.Buffer, scale: u32) void {
@@ -1147,12 +1151,7 @@ const Overview = struct {
             self.emitPreview(window, .{ .x = r.x, .y = r.y, .w = r.width, .h = r.height }, .{ .x = 0, .y = @as(f64, 32) - self.stage.y, .w = @floatFromInt(self.monitor.width), .h = @floatFromInt(self.monitor.height -| 32) }, 0, self.stage.y, 1);
             var caption: ?view.Caption = null;
             if (item.hovered and ease > 0.01) {
-                const title_str: []const u8 = if (window.title != null and window.title[0] != 0)
-                    std.mem.span(window.title)
-                else if (window.app_id != null and window.app_id[0] != 0)
-                    std.mem.span(window.app_id)
-                else
-                    "";
+                const title_str: []const u8 = if (window.title.len > 0) window.title else window.app_id;
                 const max_w: u32 = @intFromFloat(@round(@max(140, item.rect.w + 40)));
                 caption = self.prepareCaption(title_str, max_w, @intFromFloat(@round(canvas.scale)));
             }
@@ -1167,10 +1166,8 @@ const Overview = struct {
         }
     }
 };
-fn matchesApp(app_id: [*c]const u8, desktop_id: [*c]const u8) bool {
-    if (app_id == null or desktop_id == null) return false;
-    const id = std.mem.span(desktop_id);
-    const app = std.mem.span(app_id);
+fn matchesApp(app: []const u8, id: []const u8) bool {
+    if (app.len == 0) return false;
     return std.mem.eql(u8, app, id) or (std.mem.endsWith(u8, id, ".desktop") and std.mem.eql(u8, app, id[0 .. id.len - 8]));
 }
 fn pixelRect(rect: Rect) raster.Rect {

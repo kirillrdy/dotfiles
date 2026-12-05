@@ -51,7 +51,7 @@ const Job = struct {
         self.cancel.disconnect(self.cancel_handler);
         if (self.source) |source| {
             source.connection.cancel(self.serial);
-            source.destroy();
+            dbus_loop.release(source);
         }
         self.callback(self.data, result);
         self.cancel.unref();
@@ -74,7 +74,7 @@ const Job = struct {
     }
     fn start(self: *Job) bool {
         self.idle = 0;
-        self.source = dbus_loop.Source.open(self.allocator, self.cancel.loop.io, self.environ, self.cancel.loop, .system) catch |err| {
+        self.source = dbus_loop.acquire(self.allocator, self.cancel.loop.io, self.environ, self.cancel.loop, .system) catch |err| {
             self.fail("Could not connect to the system bus: {s}", .{@errorName(err)});
             return false;
         };

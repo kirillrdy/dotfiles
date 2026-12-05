@@ -1036,7 +1036,7 @@ const Toplevel = struct {
     sent: ?struct { width: i32, height: i32, states: u32, activated: bool } = null,
     list_handles: std.ArrayList(*ListHandle) = .empty,
     workspace: u32 = 0,
-    /// Distinguishes windows in ext-foreign-toplevel-list and the overview protocol.
+    /// Distinguishes windows in ext-foreign-toplevel-list and the desk.
     serial: u64 = 0,
     id_buffer: [24]u8 = undefined,
     /// xdg-decoration: clients always decorate themselves, as with the wlroots compositor.
@@ -3230,6 +3230,10 @@ pub const Desk = struct {
     pub const Window = struct {
         id: [128]u8 = @splat(0),
         id_len: usize = 0,
+        title: [256]u8 = @splat(0),
+        title_len: usize = 0,
+        app_id: [256]u8 = @splat(0),
+        app_id_len: usize = 0,
         workspace: u32,
         x: i32,
         y: i32,
@@ -3237,6 +3241,20 @@ pub const Desk = struct {
         height: i32,
         pub fn identifier(self: *const Window) []const u8 {
             return self.id[0..self.id_len];
+        }
+        pub fn name(self: *const Window) []const u8 {
+            return self.title[0..self.title_len];
+        }
+        pub fn appId(self: *const Window) []const u8 {
+            return self.app_id[0..self.app_id_len];
+        }
+        /// Copies `value`, cut at a character boundary if it does not fit.
+        pub fn setText(self: *Window, comptime field: enum { id, title, app_id }, value: []const u8) void {
+            const buffer = &@field(self, @tagName(field));
+            var len = @min(value.len, buffer.len);
+            while (len < value.len and len > 0 and value[len] & 0xc0 == 0x80) len -= 1;
+            @memcpy(buffer[0..len], value[0..len]);
+            @field(self, @tagName(field) ++ "_len") = len;
         }
     };
     /// Windows in stacking order, bottom to top, and the active workspace.
@@ -3247,7 +3265,8 @@ pub const Desk = struct {
             self.windows.deinit(a);
         }
     };
-    pub const State = struct { overview: bool = false, current: u32 = 0 };
+    /// `idle`: no input for the timeout given to `setIdleTimeout`, and no window inhibiting idling.
+    pub const State = struct { overview: bool = false, current: u32 = 0, idle: bool = false };
     pub const Listener = struct {
         context: *anyopaque,
         changed: *const fn (*anyopaque, State) void,
@@ -3277,6 +3296,7 @@ pub const Desk = struct {
         switch_workspace: u32,
         move: struct { id: []const u8, workspace: u32 },
         clear: Target,
+        idle_timeout: ?u32,
     };
     const Call = struct {
         desk: *Desk,
@@ -3308,9 +3328,10 @@ pub const Desk = struct {
                     args.out.windows.clearRetainingCapacity();
                     for (comp.toplevels.items) |toplevel| {
                         const geometry = if (toplevel.xdg) |xdg| xdg.windowGeometry() else Rect{};
-                        const id = toplevel.identifier();
-                        var window: Window = .{ .id_len = @min(id.len, 128), .workspace = toplevel.workspace, .x = toplevel.x, .y = toplevel.y, .width = geometry.width, .height = geometry.height };
-                        @memcpy(window.id[0..window.id_len], id[0..window.id_len]);
+                        var window: Window = .{ .workspace = toplevel.workspace, .x = toplevel.x, .y = toplevel.y, .width = geometry.width, .height = geometry.height };
+                        window.setText(.id, toplevel.identifier());
+                        window.setText(.title, toplevel.title);
+                        window.setText(.app_id, toplevel.app_id);
                         args.out.windows.append(args.a, window) catch return false;
                     }
                 },
@@ -3326,6 +3347,7 @@ pub const Desk = struct {
                     comp.scheduleRepaint();
                 },
                 .clear => |target| for (comp.layers.items) |layer| if (layer.preview_target == target) layer.clearPreviews(),
+                .idle_timeout => |timeout| comp.setIdleTimeout(timeout),
             }
             return true;
         }
@@ -3390,6 +3412,12 @@ pub const Desk = struct {
     }
     pub fn move(self: *Desk, id: []const u8, workspace: u32) void {
         _ = self.call(.{ .move = .{ .id = id, .workspace = workspace } });
+    }
+
+    /// Reports `State.idle` after `timeout_ms` without input, or stops with null.
+    /// Setting it again restarts the timer, as after user activity.
+    pub fn setIdleTimeout(self: *Desk, timeout_ms: ?u32) void {
+        _ = self.call(.{ .idle_timeout = timeout_ms });
     }
 
     /// Replaces the previews drawn beneath `target`'s surface from its next commit.
@@ -3560,6 +3588,7 @@ const LockSurface = struct {
 
 // ------------------------------------------------------------------ Idle
 
+/// For other clients, such as browsers and swayidle; the shell uses the desk.
 /// An ext_idle_notification_v1 with its own timer, as wlroots' idle notifier.
 const IdleNotification = struct {
     comp: *Compositor,
@@ -3942,6 +3971,11 @@ const Compositor = struct {
     locked: bool = false,
     lock: ?*Lock = null,
     idle_notifications: std.ArrayList(*IdleNotification) = .empty,
+    /// The shell's idle timeout through the desk, if it watches for idleness.
+    idle_timeout: ?u32 = null,
+    idle_timer: u32 = 0,
+    /// No input for `idle_timeout`, while nothing inhibits idling.
+    idle: bool = false,
     idle_inhibitors: std.ArrayList(*IdleInhibitor) = .empty,
     idle_inhibited: bool = false,
     lock_serial: u32 = 0,
@@ -3976,6 +4010,7 @@ const Compositor = struct {
         }
         try self.seat.init();
         self.blank_timer = self.server.loop.timer(self, blankTimeout);
+        self.idle_timer = self.server.loop.timer(self, idleTimeout);
         const server = self.server;
         try self.expose(ws.wl_compositor, 6, compositorRequest);
         try self.expose(ws.wl_subcompositor, 1, subcompositorRequest);
@@ -4195,7 +4230,7 @@ const Compositor = struct {
 
     /// Tells the shell when the overview opens or closes, or the workspace changes.
     fn publishDesk(self: *Compositor) void {
-        if (self.desk) |desk| desk.publish(.{ .overview = self.overviewActive(), .current = self.workspace });
+        if (self.desk) |desk| desk.publish(.{ .overview = self.overviewActive(), .current = self.workspace, .idle = self.idle });
     }
 
     // ---------------------------------------------------------- Shortcuts
@@ -4885,9 +4920,10 @@ const Compositor = struct {
         }
     }
 
-    /// User input resets idle timers.
+    /// User input ends idleness and restarts the idle timer.
     fn activity(self: *Compositor) void {
         for (self.idle_notifications.items) |notification| notification.activity();
+        self.armIdle();
         // Input on the lock screen lights the displays for another while.
         if (self.locked) self.wakeDisplays(true);
     }
@@ -4936,6 +4972,28 @@ const Compositor = struct {
         if (inhibited == self.idle_inhibited) return;
         self.idle_inhibited = inhibited;
         for (self.idle_notifications.items) |notification| notification.arm();
+        self.armIdle();
+    }
+
+    /// Sets or clears the shell's idle timeout; either way the session is no longer idle.
+    fn setIdleTimeout(self: *Compositor, timeout: ?u32) void {
+        self.idle_timeout = timeout;
+        self.armIdle();
+    }
+
+    /// Restarts the idle timer, which an inhibiting window holds off, and ends idleness.
+    fn armIdle(self: *Compositor) void {
+        const timeout = self.idle_timeout orelse 0;
+        self.server.loop.arm(self.idle_timer, if (self.idle_inhibited) 0 else timeout);
+        if (!self.idle) return;
+        self.idle = false;
+        self.publishDesk();
+    }
+
+    fn idleTimeout(self: *Compositor) void {
+        if (self.idle or self.idle_timeout == null or self.idle_inhibited) return;
+        self.idle = true;
+        self.publishDesk();
     }
 
     fn idleNotifierRequest(self: *Compositor, _: ws.ext_idle_notifier_v1, request: ws.ext_idle_notifier_v1.Request) void {
@@ -6637,6 +6695,7 @@ const TestClient = struct {
     output_manager: ?wl.zwlr_output_manager_v1 = null,
     viewporter: ?wl.wp_viewporter = null,
     fractional: ?wl.wp_fractional_scale_manager_v1 = null,
+    idle: ?wl.ext_idle_notifier_v1 = null,
 
     fn connect(self: *TestClient, a: std.mem.Allocator, environ: *Environment) !void {
         self.* = .{ .conn = try client_wire.Connection.connect(a, std.testing.io, environ) };
@@ -6667,6 +6726,7 @@ const TestClient = struct {
                     .{ "zwlr_output_manager_v1", "output_manager", wl.zwlr_output_manager_v1, 4 },
                     .{ "wp_viewporter", "viewporter", wl.wp_viewporter, 1 },
                     .{ "wp_fractional_scale_manager_v1", "fractional", wl.wp_fractional_scale_manager_v1, 1 },
+                    .{ "ext_idle_notifier_v1", "idle", wl.ext_idle_notifier_v1, 1 },
                 };
                 inline for (binds) |entry| {
                     if (std.mem.eql(u8, g.interface, entry[0])) @field(self, entry[1]) = registry.bind(g.name, entry[2], entry[3]);
@@ -7125,6 +7185,40 @@ test "shared-memory formats convert to premultiplied ARGB" {
     try std.testing.expectEqualSlices(u32, &.{ F.argb8888, F.xrgb8888, F.abgr8888, F.xbgr8888, F.rgb565, F.argb2101010, F.xrgb2101010, F.abgr2101010, F.xbgr2101010 }, &shm_formats);
 }
 
+test "other clients still get ext-idle-notify alongside the shell's desk timer" {
+    const wl = @import("wayland-client");
+    const a = std.testing.allocator;
+    var env: TestEnv = .{};
+    try env.start(a, "idle");
+    defer env.stop();
+    var client: TestClient = undefined;
+    try client.connect(a, &env.environment);
+    defer client.deinit();
+
+    const State = struct {
+        idled: u32 = 0,
+        resumed: u32 = 0,
+        fn event(self: *@This(), _: wl.ext_idle_notification_v1, value: wl.ext_idle_notification_v1.Event) void {
+            switch (value) {
+                .idled => self.idled += 1,
+                .resumed => self.resumed += 1,
+            }
+        }
+    };
+    var state: State = .{};
+    const notification = client.idle.?.get_idle_notification(20, client.seat.?);
+    defer notification.destroy();
+    notification.listen(State, &state, State.event);
+    try client.conn.roundtrip();
+    try client.waitFor(&state.idled);
+    // Input resumes it, as for a browser or swayidle.
+    const virtual = client.pointers.?.create_virtual_pointer(client.seat.?);
+    defer virtual.destroy();
+    virtual.motion(0, 5, 5);
+    virtual.frame();
+    try client.waitFor(&state.resumed);
+}
+
 test "native compositor moves a window dragged by its title bar" {
     const wl = @import("wayland-client");
     const a = std.testing.allocator;
@@ -7414,6 +7508,7 @@ test "the desk places windows, switches workspaces and draws previews under the 
     try std.testing.expect(desk.snapshot(a, &snapshot));
     try std.testing.expectEqual(@as(usize, 2), snapshot.windows.items.len);
     try std.testing.expectEqual(@as(u32, 0), snapshot.current);
+    try std.testing.expectEqualStrings("First", snapshot.windows.items[0].name());
     var first_id: [128]u8 = undefined;
     const id = first_id[0..snapshot.windows.items[0].id_len];
     @memcpy(id, snapshot.windows.items[0].identifier());
@@ -7443,6 +7538,16 @@ test "the desk places windows, switches workspaces and draws previews under the 
     desk.switchWorkspace(0);
     while (env.loop.iteration(false)) {}
     try std.testing.expectEqual(@as(u32, 0), seen.state.current);
+
+    // Without input, the desk reports idleness after the shell's timeout, and
+    // clearing the timeout ends it.
+    desk.setIdleTimeout(20);
+    const idle_deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 2_000_000;
+    while (!seen.state.idle and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < idle_deadline) _ = env.loop.iteration(true);
+    try std.testing.expect(seen.state.idle);
+    desk.setIdleTimeout(null);
+    while (env.loop.iteration(false)) {}
+    try std.testing.expect(!seen.state.idle);
 
     // A transparent overview surface from this process shows the hidden window
     // in the rectangle it asks for, from the commit that follows.

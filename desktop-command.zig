@@ -153,9 +153,7 @@ fn report(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainlo
     escapeMarkup(a, &message, name) catch return;
     message.appendSlice(a, ": ") catch return;
     escapeMarkup(a, &message, reason) catch return;
-    // The reply is ignored, so a missing notification service cannot interfere
-    // with the original command's status reporting.
-    @import("desktop-dbus-loop.zig").notify(a, io, environ, loop, "Desktop", "dialog-error-symbolic", "Desktop command failed", message.items, null);
+    @import("desktop-notifications.zig").send(a, io, environ, loop, .{ .app = "Desktop", .icon = "dialog-error-symbolic", .summary = "Desktop command failed", .body = message.items });
 }
 
 /// Escapes text for notification body markup, as g_markup_escape_text.

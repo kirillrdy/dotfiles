@@ -1,4 +1,4 @@
-//! Shared native toplevel connection and explicit window lifetimes.
+//! Toplevel windows on the loop's shared Wayland connection, with explicit lifetimes.
 //! Owner callbacks run outside Wayland dispatch so they may destroy windows.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
@@ -6,12 +6,13 @@ const mainloop = @import("desktop-loop");
 pub const wire = @import("desktop-surface.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 
-/// The toplevel connection that the windows on one loop share, and those
-/// windows. The loop keeps it under `key` while it exists.
+/// The windows on one loop and their hold on its shared connection.
+/// The loop keeps it under `key` while it exists.
 const Display = struct {
     allocator: std.mem.Allocator,
     loop: *mainloop.MainLoop,
     client: *wire.Client,
+    listener: wire.Listener = undefined,
     windows: std.ArrayList(*Window) = .empty,
 
     const key = "desktop-window.display";
@@ -19,9 +20,12 @@ const Display = struct {
     fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop) !*Display {
         const self = try a.create(Display);
         errdefer a.destroy(self);
-        const client = try wire.Client.createInteractive(a, io, environ, loop, .{ .removed = &removed }, self);
-        errdefer client.destroy();
+        const client = try wire.Client.acquire(a, io, environ, loop);
+        errdefer client.release();
         self.* = .{ .allocator = a, .loop = loop, .client = client };
+        self.listener = .{ .callbacks = .{ .removed = &removed }, .data = self };
+        try client.subscribe(&self.listener);
+        errdefer client.unsubscribe(&self.listener);
         try loop.setShared(key, self);
         return self;
     }
@@ -29,7 +33,8 @@ const Display = struct {
     fn destroy(self: *Display) void {
         self.loop.setShared(key, null) catch unreachable;
         self.windows.deinit(self.allocator);
-        self.client.destroy();
+        self.client.unsubscribe(&self.listener);
+        self.client.release();
         self.allocator.destroy(self);
     }
 
@@ -80,7 +85,6 @@ pub const Window = struct {
         self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .resources = resources, .display = display, .surface = surface, .context = context };
         try display.windows.append(display.allocator, self);
         errdefer _ = display.windows.pop();
-        if (fresh) try client.start();
         return self;
     }
     pub fn show(self: *Window) !void {

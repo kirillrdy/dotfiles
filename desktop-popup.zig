@@ -18,6 +18,7 @@ pub const Host = struct {
     resized: *const fn (?*anyopaque) void,
     dismiss: *const fn (?*anyopaque) void,
     client: ?*wire.Client = null,
+    listener: wire.Listener = undefined,
     surface: ?*wire.Surface = null,
     pixels: std.ArrayList(u32) = .empty,
     rect: raster.Rect = .{},
@@ -37,20 +38,23 @@ pub const Host = struct {
     pub fn deinit(self: *Host) void {
         self.visible = false;
         self.cancelHide();
-        if (self.client) |client| client.destroy();
-        self.client = null;
+        if (self.surface) |surface| surface.destroy();
         self.surface = null;
+        if (self.client) |client| {
+            client.unsubscribe(&self.listener);
+            client.release();
+        }
+        self.client = null;
         self.pixels.deinit(self.allocator);
         self.pixels = .empty;
     }
     pub fn prepare(self: *Host, global_x: i32, global_y: i32) !void {
         if (self.client == null) {
-            self.client = try wire.Client.createInteractive(self.allocator, self.io, self.environ, self.loop, .{ .removed = &removed, .changed = &changed }, self);
-            errdefer {
-                self.client.?.destroy();
-                self.client = null;
-            }
-            try self.client.?.start();
+            const client = try wire.Client.acquire(self.allocator, self.io, self.environ, self.loop);
+            errdefer client.release();
+            self.listener = .{ .callbacks = .{ .removed = &removed, .changed = &changed }, .data = self };
+            try client.subscribe(&self.listener);
+            self.client = client;
         }
         const client = self.client.?;
         if (client.failed or client.outputs.items.len == 0) return error.DisplayUnavailable;

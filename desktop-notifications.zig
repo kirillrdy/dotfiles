@@ -62,22 +62,24 @@ const Server = struct {
     active: ?*Notice = null,
     card: ?banner.View = null,
     client: ?*native.Client = null,
+    output_listener: native.Listener = undefined,
     surface: ?*native.Surface = null,
     theme: banner.Theme = .{},
     timer: u32 = 0,
     hovered: bool = false,
     calendar_open: bool = false,
+    /// Off while Do Not Disturb is on; it lasts for the session, so banners return after a restart.
+    banners_enabled: bool = true,
     /// Counts history changes, so viewers can skip unchanged snapshots.
     revision: u64 = 0,
     listeners: std.ArrayList(*Listener) = .empty,
 
     fn start(self: *Server) !void {
-        self.client = try native.Client.createInteractive(self.allocator, self.io, self.environ, self.loop, .{ .added = &outputAdded, .removed = &outputRemoved, .changed = &outputChanged }, self);
-        errdefer {
-            self.client.?.destroy();
-            self.client = null;
-        }
-        try self.client.?.start();
+        const client = try native.Client.acquire(self.allocator, self.io, self.environ, self.loop);
+        errdefer client.release();
+        self.output_listener = .{ .callbacks = .{ .added = &outputAdded, .removed = &outputRemoved, .changed = &outputChanged }, .data = self };
+        try client.subscribe(&self.output_listener);
+        self.client = client;
     }
     fn outputAdded(data: ?*anyopaque, _: *native.Output) void {
         const self: *Server = @ptrCast(@alignCast(data));
@@ -231,7 +233,7 @@ const Server = struct {
     fn close(self: *Server, id: u32, reason: u32) void {
         for (self.notices.items, 0..) |notice, i| if (notice.id == id) {
             if (self.active == notice) self.hide();
-            if (self.connection) |connection| connection.emitTo(notice.sender, path, name, "NotificationClosed", .{ id, reason }) catch {};
+            if (notice.sender.len > 0) if (self.connection) |connection| connection.emitTo(notice.sender, path, name, "NotificationClosed", .{ id, reason }) catch {};
             _ = self.notices.orderedRemove(i);
             notice.destroy();
             self.changed();
@@ -247,7 +249,7 @@ const Server = struct {
             exists = true;
             break;
         };
-        if (exists) if (self.connection) |connection| connection.emitTo(notice.sender, path, name, "ActionInvoked", .{ id, @as([]const u8, key) }) catch {};
+        if (exists and notice.sender.len > 0) if (self.connection) |connection| connection.emitTo(notice.sender, path, name, "ActionInvoked", .{ id, @as([]const u8, key) }) catch {};
         if (!notice.resident) self.close(id, 2);
     }
     fn expired(self: *Server) bool {
@@ -280,7 +282,10 @@ const Server = struct {
     }
     fn deinit(self: *Server) void {
         self.hide();
-        if (self.client) |client| client.destroy();
+        if (self.client) |client| {
+            client.unsubscribe(&self.output_listener);
+            client.release();
+        }
         for (self.notices.items) |notice| notice.destroy();
         self.notices.deinit(self.allocator);
         std.debug.assert(self.listeners.items.len == 0);
@@ -326,7 +331,7 @@ const Server = struct {
                 break;
             };
             old.destroy();
-            if (self.calendar_open or (!notice.critical and !@import("desktop-quick-settings.zig").bannersEnabled())) notice.pending = false;
+            if (self.calendar_open or (!notice.critical and !self.banners_enabled)) notice.pending = false;
             self.changed();
             self.showNext();
             return notice.id;
@@ -336,7 +341,7 @@ const Server = struct {
         self.next_id +%= 1;
         if (self.notices.items.len >= 100) self.close(self.notices.items[0].id, 1);
         try self.notices.append(self.allocator, notice);
-        if (self.calendar_open or (!notice.critical and !@import("desktop-quick-settings.zig").bannersEnabled())) notice.pending = false;
+        if (self.calendar_open or (!notice.critical and !self.banners_enabled)) notice.pending = false;
         if (notice.critical and self.active != null and !self.active.?.critical) self.hide();
         self.changed();
         self.showNext();
@@ -454,6 +459,7 @@ pub const Listener = struct {
     changed: *const fn (?*anyopaque) void,
 };
 pub const Service = struct {
+    pub const shared_key = "desktop-notifications";
     server: Server,
     introspection: dbus.Introspection,
     source: ?*dbus_loop.Source = null,
@@ -482,6 +488,7 @@ pub const Service = struct {
         const code = connection.requestName(name, 0) catch 0;
         self.server.owned = code == 1;
         if (!self.server.owned) std.log.warn("notifications: {s} is owned by another process", .{name});
+        try loop.setShared(shared_key, self);
         return self;
     }
 
@@ -520,8 +527,21 @@ pub const Service = struct {
     pub fn setCalendarOpen(self: *Service, open: bool) void {
         self.server.setCalendarOpen(open);
     }
+    pub fn bannersEnabled(self: *const Service) bool {
+        return self.server.banners_enabled;
+    }
+    /// Do Not Disturb: later notifications go to the history without a banner unless critical.
+    pub fn setBannersEnabled(self: *Service, enabled: bool) void {
+        self.server.banners_enabled = enabled;
+    }
+    /// Shows a notification raised by the shell itself, as if sent over D-Bus.
+    pub fn post(self: *Service, note: Note) void {
+        const entries = [_]Hints.Entry{.{ .key = "urgency", .value = .{ .byte = note.urgency } }};
+        _ = self.server.notify("", .{ note.app, 0, note.icon, note.summary, note.body, &.{}, .{ .entries = &entries }, -1 }) catch |err| std.log.err("notification: {s}", .{@errorName(err)});
+    }
 
     pub fn destroy(self: *Service) void {
+        if (self.server.loop.getShared(Service, shared_key) == self) self.server.loop.setShared(shared_key, null) catch unreachable;
         if (self.source) |source| {
             const connection = source.connection;
             if (self.lost_subscription != 0) connection.unsubscribe(self.lost_subscription);
@@ -538,3 +558,50 @@ pub const Service = struct {
         self.name_lost = true;
     }
 };
+
+/// A notification this process raises itself.
+pub const Note = struct {
+    app: []const u8,
+    icon: []const u8,
+    summary: []const u8,
+    body: []const u8,
+    /// 0 low, 1 normal, 2 critical.
+    urgency: u8 = 1,
+};
+
+/// Shows `note` from any thread: on `loop`'s thread, through the shell's own
+/// server when it runs on that loop, and otherwise through the session's
+/// notification daemon, as from a bare compositor.
+pub fn send(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, note: Note) void {
+    const Posted = struct {
+        allocator: std.mem.Allocator,
+        io: std.Io,
+        environ: *Environment,
+        loop: *mainloop.MainLoop,
+        arena: std.heap.ArenaAllocator,
+        note: Note,
+        fn run(self: *@This()) bool {
+            defer {
+                self.arena.deinit();
+                self.allocator.destroy(self);
+            }
+            if (self.loop.getShared(Service, Service.shared_key)) |service| {
+                service.post(self.note);
+            } else {
+                dbus_loop.notify(self.allocator, self.io, self.environ, self.loop, self.note.app, self.note.icon, self.note.summary, self.note.body, self.note.urgency);
+            }
+            return false;
+        }
+    };
+    const posted = a.create(Posted) catch return;
+    posted.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .arena = .init(a), .note = undefined };
+    const copy = posted.arena.allocator();
+    posted.note = .{
+        .app = copy.dupe(u8, note.app) catch "",
+        .icon = copy.dupe(u8, note.icon) catch "",
+        .summary = copy.dupe(u8, note.summary) catch "",
+        .body = copy.dupe(u8, note.body) catch "",
+        .urgency = note.urgency,
+    };
+    _ = loop.idle(posted, Posted.run);
+}

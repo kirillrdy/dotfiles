@@ -631,7 +631,6 @@ import ./fixture.nix { inherit pkgs; } {
           terminate_processes([service], timeout=8)
       PY
       ${dbusRun} python3 - clients <<'PY'
-      import json
       import os
       from pathlib import Path
       import subprocess as sp
@@ -717,9 +716,6 @@ import ./fixture.nix { inherit pkgs; } {
 
 
       write_wallpaper(root / "wallpaper.png")
-      (root / "panel.json").write_text(json.dumps({
-          "left": [], "center": [{"kind": "clock"}], "right": [],
-      }))
       env = dict(os.environ, G_DEBUG="fatal-criticals", WB_PANEL_DEMO="1",
                  GSETTINGS_BACKEND="memory", XDG_CONFIG_HOME=str(root / "config"),
                  XDG_CACHE_HOME=str(root / "cache"), XDG_STATE_HOME=str(root / "state"),
@@ -728,8 +724,7 @@ import ./fixture.nix { inherit pkgs; } {
       keyboard = sp.Popen(["wtype", "-s", "120000"])
       time.sleep(.1)
       with log.open("w") as output:
-          service = sp.Popen([str(bin_dir / "desktop-zig"), "serve", str(root / "wallpaper.png"),
-                              str(root / "panel.json")], stdout=output, stderr=sp.STDOUT, env=env)
+          service = sp.Popen([str(bin_dir / "desktop-zig"), "serve", str(root / "wallpaper.png")], stdout=output, stderr=sp.STDOUT, env=env)
       pointer = VirtualPointer(bin_dir / "desktop-pointer-fixture", delay=0.07)
       try:
           wait_for(client.owned, "Notification owner")
@@ -834,7 +829,6 @@ import ./fixture.nix { inherit pkgs; } {
           terminate_processes([keyboard, service])
       PY
       ${dbusRun} python3 - clients <<'PY'
-      import json
       import math
       import os
       from pathlib import Path
@@ -849,10 +843,6 @@ import ./fixture.nix { inherit pkgs; } {
       root = Path(tempfile.mkdtemp(prefix="desktop-codex-check-", dir="/tmp"))
       print(f"Codex artifacts: {root}", flush=True)
       write_wallpaper(root / "wallpaper.png")
-      (root / "panel.json").write_text(json.dumps({
-          "left": [], "center": [],
-          "right": [{"source": "codex"}],
-      }))
       # The panel drops the Codex widget without a codex program; demo mode never runs it.
       (root / "bin").mkdir()
       (root / "bin" / "codex").write_text("#!/bin/sh\nexit 0\n")
@@ -879,16 +869,42 @@ import ./fixture.nix { inherit pkgs; } {
           return at_scale(current_scale)
 
 
-      def at_scale(scale, frame=None):
-          width, height, rows = frame if frame is not None else capture()
+      POPUP = bytes([54, 54, 58])
+      BAR = bytes([156, 163, 175])
+      WALLPAPER = bytes([20, 40, 80])
+
+
+      def popup_left(scale, frame):
+          # The popup's first background pixel in a row across its body, as
+          # where it opens depends on where the Codex widget sits in the panel.
+          width, height, rows = frame
           zoom = min(1, (width / scale - 16) / 340, (height / scale - 16) / 280)
-          left = math.floor(width / scale - 340 * zoom - 8) * scale
           top = math.floor(min(32, max(8, height / scale - 280 * zoom - 8))) * scale
-          y = int(top + 80 * zoom * scale)
-          x = int(left + 10 * zoom * scale)
-          outside = int(left - 20 * scale)
-          return (rows[y][x * 3:x * 3 + 3] == bytes([54, 54, 58]) and
-                  rows[y][outside * 3:outside * 3 + 3] == bytes([20, 40, 80]))
+          row = rows[int(top + 80 * zoom * scale)]
+          left = next((x for x in range(width) if row[x * 3:x * 3 + 3] == POPUP), None)
+          return left, zoom, row
+
+
+      def at_scale(scale, frame=None):
+          frame = frame if frame is not None else capture()
+          width = frame[0]
+          left, zoom, row = popup_left(scale, frame)
+          if left is None:
+              return False
+          popup_width = 340 * zoom * scale
+          # Popups stay 8 logical pixels inside the output, with wallpaper beside them.
+          inside = int(left + 10 * zoom * scale)
+          outside = left - 4 * scale
+          return (8 * scale - 2 <= left and left + popup_width <= width - 8 * scale + 2 and
+                  row[inside * 3:inside * 3 + 3] == POPUP and
+                  outside >= 0 and row[outside * 3:outside * 3 + 3] == WALLPAPER)
+
+
+      def codex_x():
+          # Codex is the first usage widget after Activities, so its pace bars
+          # are the leftmost in the panel.
+          width, _, rows = capture()
+          return next((x + 2 for x in range(width) if any(row[x * 3:x * 3 + 3] == BAR for row in rows[:32])), None)
 
 
       def tooltip_visible():
@@ -913,32 +929,34 @@ import ./fixture.nix { inherit pkgs; } {
       ui = WaylandUI(env)
       pointer = VirtualPointer(bin_dir / "desktop-pointer-fixture", env=env, delay=.07)
       with log.open("w") as output:
-          shell = sp.Popen([str(bin_dir / "desktop-zig"), "serve", str(root / "wallpaper.png"),
-                            str(root / "panel.json")], env=env, stdout=output, stderr=sp.STDOUT)
+          shell = sp.Popen([str(bin_dir / "desktop-zig"), "serve", str(root / "wallpaper.png")], env=env, stdout=output, stderr=sp.STDOUT)
       try:
           wait_for(lambda: sp.run([str(bin_dir / "desktop-zig"), "ping"], env=env,
                                  capture_output=True).returncode == 0, "Codex shell ready")
           wait_for(usage_bars, "Codex panel usage bars")
+          codex = codex_x()
+          assert codex is not None, "Codex widget position"
           width, height, _ = capture()
           pointer.command(f"size {width} {height}")
-          pointer.move(width - 30, 16)
+          pointer.move(codex, 16)
           wait_for(tooltip_visible, "native panel tooltip on hover")
-          pointer.click(width - 30, 16)
+          pointer.click(codex, 16)
           wait_for(visible, "native Codex popup")
-          pointer.click(width - 348 + 70, 32 + 242)
+          left = popup_left(1, capture())[0]
+          pointer.click(left + 70, 32 + 242)
           assert visible(), "refresh closed the popup"
           ui.key("Escape")
           wait_for(lambda: not visible(), "keyboard dismissal")
-          pointer.click(width - 30, 16)
+          pointer.click(codex, 16)
           wait_for(visible, "stationary reopening")
           ui.key("Tab")
           ui.key("Return")
           assert visible(), "keyboard refresh closed the popup"
-          pointer.click(width - 30, 16)
+          pointer.click(codex, 16)
           wait_for(lambda: not visible(), "outside dismissal over the panel")
-          pointer.move(width - 29, 16)
+          pointer.move(codex + 1, 16)
           wait_for(tooltip_visible, "panel tooltip after hovering again")
-          pointer.click(width - 30, 16)
+          pointer.click(codex, 16)
           wait_for(visible, "reopening after outside dismissal")
           for scale in (2, 4, 1):
               current_scale = scale
@@ -946,14 +964,14 @@ import ./fixture.nix { inherit pkgs; } {
               wait_for(lambda: at_scale(scale), f"popup geometry at scale {scale}")
           pointer.click(1, height - 1)
           wait_for(lambda: not visible(), "outside dismissal after scaling")
-          pointer.click(width - 30, 16)
+          pointer.click(codex, 16)
           wait_for(visible, "popup before output removal")
           run("wlr-randr", "--output", "HEADLESS-1", "--off")
           time.sleep(.15)
           run("wlr-randr", "--output", "HEADLESS-1", "--on")
           wait_for(lambda: not visible(), "popup revoked with its output")
           wait_for(usage_bars, "replacement panel")
-          pointer.click(width - 30, 16)
+          pointer.click(codex, 16)
           wait_for(visible, "popup on replacement output")
           shell.terminate()
           assert shell.wait(timeout=10) == 0, log.read_text()[-8000:]

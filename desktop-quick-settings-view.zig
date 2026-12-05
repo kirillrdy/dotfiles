@@ -78,7 +78,6 @@ pub const Model = struct {
     networks: [8]Network = @splat(.{}),
     network_count: usize = 0,
     power_state: power.State = .{},
-    power_pending: bool = false,
     message: Text = .{},
     dnd: bool = false,
     /// Shown under the Do Not Disturb title while it ends on its own.
@@ -240,7 +239,7 @@ pub const View = struct {
         for (0..2) |i| {
             const x = 25 + @as(f64, @floatFromInt(i)) * (tile_width + 12);
             const active = if (i == 0) m.wifi_enabled else m.power_state.active != null and m.power_state.active.? != .balanced;
-            self.add(.{ .target = if (i == 0) .wifi else .profile_toggle, .rect = .{ .x = x, .y = y, .width = tile_width - 36, .height = 48 }, .title = titles[i], .subtitle = subtitles[i], .icon = if (i == 0) "network-wireless-symbolic" else if (m.power_state.active) |profile| profile_icons[@backingInt(profile)] else profile_icons[1], .enabled = if (i == 0) m.wifi_sensitive else !m.power_pending and m.power_state.available[1] and (m.power_state.active != .balanced or m.power_state.available[2]), .active = active });
+            self.add(.{ .target = if (i == 0) .wifi else .profile_toggle, .rect = .{ .x = x, .y = y, .width = tile_width - 36, .height = 48 }, .title = titles[i], .subtitle = subtitles[i], .icon = if (i == 0) "network-wireless-symbolic" else if (m.power_state.active) |profile| profile_icons[@backingInt(profile)] else profile_icons[1], .enabled = if (i == 0) m.wifi_sensitive else m.power_state.available[1] and (m.power_state.active != .balanced or m.power_state.available[2]), .active = active });
             self.add(.{ .target = if (i == 0) .network else .profiles, .rect = .{ .x = x + tile_width - 36, .y = y, .width = 36, .height = 48 }, .icon = "go-next-symbolic", .active = active });
         }
         y += 60;
@@ -261,7 +260,7 @@ pub const View = struct {
         switch (self.submenu) {
             .profiles => {
                 for (0..3) |i| if (self.model.power_state.available[i]) {
-                    self.add(.{ .target = @fromBackingInt(@intCast(@backingInt(Target.profile0) + i)), .rect = .{ .x = 37, .y = row_y, .width = width - 24, .height = 36 }, .title = profile_names[i], .icon = profile_icons[i], .row = true, .check = if (self.model.power_state.active) |active| @backingInt(active) == i else false, .enabled = !self.model.power_pending });
+                    self.add(.{ .target = @fromBackingInt(@intCast(@backingInt(Target.profile0) + i)), .rect = .{ .x = 37, .y = row_y, .width = width - 24, .height = 36 }, .title = profile_names[i], .icon = profile_icons[i], .row = true, .check = if (self.model.power_state.active) |active| @backingInt(active) == i else false });
                     row_y += 36;
                 };
                 self.add(.{ .target = .power_settings, .rect = .{ .x = 37, .y = row_y + 12, .width = width - 24, .height = 36 }, .title = "Power Settings", .row = true });

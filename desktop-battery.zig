@@ -558,7 +558,7 @@ test "only complete kernel power-supply events trigger a scan" {
     try std.testing.expect(!powerSupplyEvent("NOT_SUBSYSTEM=power_supply\x00", 0));
 }
 
-/// Session-only warnings; the system monitor never connects to a user bus.
+/// Session-only warnings, shown by the shell; the system monitor never raises them.
 pub fn notifyWarning(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, level: Warning) void {
     const title: []const u8 = switch (level) {
         .low => "Battery Low",
@@ -566,7 +566,7 @@ pub fn notifyWarning(a: std.mem.Allocator, io: std.Io, environ: *Environment, lo
         .action => "Battery Almost Empty",
         else => return,
     };
-    @import("desktop-dbus-loop.zig").notify(a, io, environ, loop, "desktop-zig", "battery-caution-symbolic", title, "Connect a power source.", if (level == .low) 1 else 2);
+    @import("desktop-notifications.zig").send(a, io, environ, loop, .{ .app = "desktop-zig", .icon = "battery-caution-symbolic", .summary = title, .body = "Connect a power source.", .urgency = if (level == .low) 1 else 2 });
 }
 
 test "destroying a service with reads in flight reports nothing afterwards" {

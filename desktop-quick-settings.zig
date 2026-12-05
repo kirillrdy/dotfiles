@@ -17,11 +17,7 @@ const native = @import("desktop-quick-settings-view.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 pub const Target = native.Target;
 const power_backend = @import("desktop-power.zig");
-/// Do Not Disturb lasts for the session: banners are shown again after a restart.
-var banners_enabled = true;
-pub fn bannersEnabled() bool {
-    return banners_enabled;
-}
+const notifications = @import("desktop-notifications.zig");
 /// "Until 14:30", with the weekday when the deadline is not today.
 fn dndSubtitle(buffer: []u8, zone: *const @import("desktop-datetime.zig").Zone, deadline: i64, now: i64) []const u8 {
     const DateTime = @import("desktop-datetime.zig").DateTime;
@@ -79,14 +75,13 @@ pub const Controls = struct {
         self.view.model.message.set(message);
         self.redraw();
     }
-    pub fn setPowerState(self: *Controls, state: power_backend.State, pending: bool) void {
+    pub fn setPowerState(self: *Controls, state: power_backend.State) void {
         self.view.model.power_state = state;
-        self.view.model.power_pending = pending;
         self.syncPowerDialog();
         self.redraw();
     }
     fn selectProfile(self: *Controls, index: usize) void {
-        if (self.dead or self.view.model.power_pending or !self.view.model.power_state.available[index]) return;
+        if (self.dead or !self.view.model.power_state.available[index]) return;
         if (self.profile_selected) |callback| callback(self.profile_context, index);
     }
     pub fn activate(self: *Controls, target: native.Target) void {
@@ -315,8 +310,12 @@ pub const Controls = struct {
         self.redraw();
         return self;
     }
+    /// The shell's notification server, which owns Do Not Disturb; absent in fixtures.
+    fn notices(self: *Controls) ?*notifications.Service {
+        return self.loop.getShared(notifications.Service, notifications.Service.shared_key);
+    }
     fn syncPreferences(self: *Controls) void {
-        self.view.model.dnd = !banners_enabled;
+        if (self.notices()) |service| self.view.model.dnd = !service.bannersEnabled();
         var buffer: [64]u8 = undefined;
         self.view.model.dnd_subtitle.set(if (self.dnd_until != 0) dndSubtitle(&buffer, self.view.resources.localZone(), self.dnd_until, unixNow(self.io)) else "");
         self.redraw();
@@ -324,7 +323,8 @@ pub const Controls = struct {
     /// Turns Do Not Disturb on for `duration` seconds (null: until turned off) or off.
     fn setDnd(self: *Controls, enabled: bool, duration: ?i64) void {
         self.dnd_until = if (enabled) if (duration) |seconds| unixNow(self.io) + seconds else 0 else 0;
-        banners_enabled = !enabled;
+        self.view.model.dnd = enabled;
+        if (self.notices()) |service| service.setBannersEnabled(!enabled);
         self.syncPreferences();
     }
     /// Checked against the wall clock, so time spent suspended counts.
@@ -337,7 +337,7 @@ pub const Controls = struct {
     }
     fn syncPowerDialog(self: *Controls) void {
         for (&self.power_choices, 0..) |*choice, i| {
-            choice.enabled = self.view.model.power_state.available[i] and !self.view.model.power_pending;
+            choice.enabled = self.view.model.power_state.available[i];
             choice.selected = if (self.view.model.power_state.active) |active| @backingInt(active) == i else false;
         }
         if (self.dialog_power) if (self.dialog) |dialog| {

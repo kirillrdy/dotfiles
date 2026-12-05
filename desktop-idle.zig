@@ -3,8 +3,7 @@ const std = @import("std");
 const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
-const wl = @import("wayland-client");
-const wire = @import("wayland-wire");
+const Desk = @import("desktop-compositor.zig").Desk;
 const mainloop = @import("desktop-loop");
 const dbus = @import("dbus");
 const dbus_loop = @import("desktop-dbus-loop.zig");
@@ -32,39 +31,6 @@ pub const Options = struct {
 const ScreenSaverInhibitor = struct {
     cookie: u32,
     sender: [:0]u8,
-};
-const Seat = struct {
-    service: *Service,
-    name: u32,
-    proxy: wl.wl_seat,
-    notification: ?wl.ext_idle_notification_v1 = null,
-    idle: bool = false,
-    next: ?*Seat = null,
-    fn watch(self: *Seat) void {
-        if (self.service.idleInhibited() or self.notification != null) return;
-        const notifier = self.service.notifier orelse return;
-        const notification = notifier.get_idle_notification(self.service.timeout_ms, self.proxy);
-        self.notification = notification;
-        notification.listen(Seat, self, idleEvent);
-    }
-    fn unwatch(self: *Seat) void {
-        if (self.notification) |notification| notification.destroy();
-        self.notification = null;
-    }
-    fn idleEvent(self: *Seat, _: wl.ext_idle_notification_v1, event: wl.ext_idle_notification_v1.Event) void {
-        switch (event) {
-            .idled => {
-                self.idle = true;
-                if (self.service.allIdle()) self.service.ensureLocked();
-            },
-            .resumed => self.idle = false,
-        }
-    }
-    fn deinit(self: *Seat) void {
-        self.unwatch();
-        self.proxy.destroy();
-        self.service.allocator.destroy(self);
-    }
 };
 
 // An epoch prevents replies from a previous logind owner from changing current state.
@@ -100,12 +66,12 @@ pub const Service = struct {
     refs: usize = 1,
     stopped: bool = false,
     timer: u32 = 0,
-    connection: ?*wire.Connection = null,
-    registry: ?wl.wl_registry = null,
-    notifier: ?wl.ext_idle_notifier_v1 = null,
-    notifier_name: u32 = 0,
-    seats: ?*Seat = null,
-    wayland_source: u32 = 0,
+    /// The compositor in this process, which reports idleness.
+    desk: ?*Desk = null,
+    desk_listener: Desk.Listener = undefined,
+    /// Whether the desk has this service's idle timeout, and the idleness it last reported.
+    watching: bool = false,
+    idle: bool = false,
     bus: ?*dbus_loop.Source = null,
     login_watch: ?*dbus.NameWatcher = null,
     sleep_signal: u32 = 0,
@@ -147,7 +113,7 @@ pub const Service = struct {
         errdefer if (wallpaper) |value| a.free(value);
         const self = try a.create(Service);
         self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .timeout_ms = options.timeout_ms, .executable = path, .wallpaper = wallpaper, .session_inhibit = options.session_inhibit, .cancel = mainloop.Cancellable.create(loop) };
-        self.connectWayland();
+        self.connectDesk();
         self.connectBus();
         self.connectSessionBus();
         self.timer = loop.timeoutSeconds(5, self, maintain);
@@ -156,7 +122,7 @@ pub const Service = struct {
     pub fn destroy(self: *Service) void {
         self.stopped = true;
         if (self.timer != 0) _ = self.loop.remove(self.timer);
-        self.disconnectWayland();
+        self.disconnectDesk();
         self.disconnectBus();
         self.disconnectSessionBus();
         self.closeReady();
@@ -177,7 +143,6 @@ pub const Service = struct {
         }
     }
     fn maintain(self: *Service) bool {
-        if (self.connection == null) self.connectWayland();
         if (self.bus) |bus| if (bus.connection.closed) self.disconnectBus();
         if (self.bus == null) self.connectBus();
         if (self.session_inhibit) {
@@ -201,125 +166,57 @@ pub const Service = struct {
     pub fn idleInhibited(self: *const Service) bool {
         return self.audio_inhibited or self.portal_inhibited or self.screensaver_inhibitors.items.len > 0;
     }
-    fn flushWayland(self: *Service) void {
-        const connection = self.connection orelse return;
-        connection.flush() catch self.disconnectWayland();
+    /// Watches for idleness through the compositor in this process, unless inhibited.
+    fn watchIdle(self: *Service) void {
+        const desk = self.desk orelse return;
+        if (self.stopped or self.idleInhibited()) return;
+        self.watching = true;
+        self.idle = false;
+        desk.setIdleTimeout(self.timeout_ms);
+    }
+    fn unwatchIdle(self: *Service) void {
+        const desk = self.desk orelse return;
+        self.watching = false;
+        self.idle = false;
+        desk.setIdleTimeout(null);
     }
     fn syncInhibition(self: *Service) void {
         if (self.stopped) return;
         const active = self.idleInhibited();
         if (active == self.last_inhibited) return;
         self.last_inhibited = active;
-        var seat = self.seats;
-        if (active) {
-            while (seat) |s| : (seat = s.next) {
-                s.idle = false;
-                s.unwatch();
-            }
-        } else {
-            while (seat) |s| : (seat = s.next) s.watch();
-        }
-        self.flushWayland();
+        if (active) self.unwatchIdle() else self.watchIdle();
     }
     fn resetIdleTimer(self: *Service) void {
         if (self.stopped or self.idleInhibited()) return;
-        var seat = self.seats;
-        while (seat) |s| : (seat = s.next) {
-            s.idle = false;
-            s.unwatch();
-            s.watch();
-        }
-        self.flushWayland();
+        self.watchIdle();
     }
     fn allIdle(self: *Service) bool {
-        if (self.idleInhibited()) return false;
-        var seat = self.seats orelse return false;
-        while (true) {
-            if (!seat.idle or seat.notification == null) return false;
-            seat = seat.next orelse return true;
-        }
+        return !self.idleInhibited() and self.watching and self.idle;
     }
-    fn connectWayland(self: *Service) void {
-        const connection = wire.Connection.connect(self.allocator, self.io, self.environ) catch {
-            std.log.warn("idle: Wayland connection unavailable; will retry", .{});
+    fn connectDesk(self: *Service) void {
+        const desk = self.loop.getShared(Desk, Desk.key) orelse {
+            std.log.warn("idle: no compositor in this process; idle locking is off", .{});
             return;
         };
-        self.connection = connection;
-        const display: wl.wl_display = .{ .proxy = connection.display() };
-        const registry = display.get_registry();
-        self.registry = registry;
-        registry.listen(Service, self, registryEvent);
-        // The second round trip delivers the seats' initial idle state.
-        connection.roundtrip() catch return self.disconnectWayland();
-        connection.roundtrip() catch return self.disconnectWayland();
-        if (self.notifier == null) std.log.warn("idle: ext-idle-notify unavailable", .{});
-        self.wayland_source = self.loop.watch(connection.getFd(), self, dispatch);
-        self.flushWayland();
+        self.desk = desk;
+        self.desk_listener = .{ .context = self, .changed = &deskChanged };
+        desk.subscribe(&self.desk_listener);
+        std.log.info("idle: locking after {d} ms without input", .{self.timeout_ms});
+        self.watchIdle();
     }
-    fn disconnectWayland(self: *Service) void {
-        if (self.wayland_source != 0) _ = self.loop.remove(self.wayland_source);
-        self.wayland_source = 0;
-        while (self.seats) |seat| {
-            self.seats = seat.next;
-            seat.deinit();
-        }
-        if (self.notifier) |notifier| notifier.destroy();
-        self.notifier = null;
-        if (self.registry) |registry| registry.destroy();
-        self.registry = null;
-        if (self.connection) |connection| connection.deinit();
-        self.connection = null;
+    fn disconnectDesk(self: *Service) void {
+        const desk = self.desk orelse return;
+        self.unwatchIdle();
+        desk.unsubscribe(&self.desk_listener);
+        self.desk = null;
     }
-    fn registryEvent(self: *Service, registry: wl.wl_registry, event: wl.wl_registry.Event) void {
-        switch (event) {
-            .global => |value| self.global(registry, value.name, value.interface),
-            .global_remove => |value| self.globalRemove(value.name),
-        }
-    }
-    fn global(self: *Service, registry: wl.wl_registry, name: u32, kind: []const u8) void {
-        if (std.mem.eql(u8, kind, "ext_idle_notifier_v1")) {
-            self.notifier = registry.bind(name, wl.ext_idle_notifier_v1, 1);
-            self.notifier_name = name;
-            var seat = self.seats;
-            while (seat) |s| : (seat = s.next) s.watch();
-        } else if (std.mem.eql(u8, kind, "wl_seat")) {
-            const seat = self.allocator.create(Seat) catch @panic("out of memory");
-            seat.* = .{ .service = self, .name = name, .proxy = registry.bind(name, wl.wl_seat, 1), .next = self.seats };
-            self.seats = seat;
-            seat.watch();
-        }
-    }
-    fn globalRemove(self: *Service, name: u32) void {
-        var seat = &self.seats;
-        while (seat.*) |s| {
-            if (s.name == name) {
-                seat.* = s.next;
-                s.deinit();
-                break;
-            }
-            seat = &s.next;
-        }
-        if (self.notifier != null and self.notifier_name == name) {
-            var current = self.seats;
-            while (current) |s| : (current = s.next) {
-                s.unwatch();
-                s.idle = false;
-            }
-            self.notifier.?.destroy();
-            self.notifier = null;
-        }
+    fn deskChanged(context: *anyopaque, state: Desk.State) void {
+        const self: *Service = @ptrCast(@alignCast(context));
+        if (!self.watching or self.idle == state.idle) return;
+        self.idle = state.idle;
         if (self.allIdle()) self.ensureLocked();
     }
-    fn dispatch(self: *Service, _: c_int, flags: u32) bool {
-        const ok = flags & (mainloop.HUP | mainloop.ERR) == 0 and if (self.connection) |connection| if (connection.readAndDispatch()) |_| true else |_| false else false;
-        if (!ok) {
-            self.wayland_source = 0;
-            self.disconnectWayland();
-            return false;
-        }
-        return true;
-    }
-    /// Sends a call that holds a reference on the service until it is answered or cancelled.
     fn send(self: *Service, source: *dbus_loop.Source, target: dbus.Connection.Call, args: anytype, handler: dbus.ReplyHandler) bool {
         const call = Call.create(self);
         call.source = source;

@@ -129,24 +129,26 @@ test "integration: background layer paints wallpaper pixels on the desktop" {
 pub const Service = struct {
     app: App,
     client: *native.Client,
+    listener: native.Listener,
 
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, path: [:0]const u8) !*Service {
         const image = decode.file(allocator, io, path, null) orelse return error.InvalidImage;
         errdefer decode.free(allocator, image);
         const self = try allocator.create(Service);
-        self.* = .{ .app = .{ .allocator = allocator, .image = image }, .client = undefined };
         errdefer allocator.destroy(self);
-        self.client = try native.Client.create(allocator, io, environ, loop, .{ .added = &App.add, .removed = &App.remove }, &self.app);
-        errdefer self.client.destroy();
-        if (self.client.shell == null) return error.LayerShellUnavailable;
-        try self.client.start();
+        const client = try native.Client.acquire(allocator, io, environ, loop);
+        errdefer client.release();
+        if (client.shell == null) return error.LayerShellUnavailable;
+        self.* = .{ .app = .{ .allocator = allocator, .image = image }, .client = client, .listener = .{ .callbacks = .{ .added = &App.add, .removed = &App.remove }, .data = &self.app } };
+        try client.subscribe(&self.listener);
         return self;
     }
 
     pub fn destroy(self: *Service) void {
+        self.client.unsubscribe(&self.listener);
         for (self.app.backgrounds.items) |background| background.destroy();
         self.app.backgrounds.deinit(self.app.allocator);
-        self.client.destroy();
+        self.client.release();
         decode.free(self.app.allocator, self.app.image);
         self.app.allocator.destroy(self);
     }

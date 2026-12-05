@@ -97,6 +97,7 @@ in
   systemd.tmpfiles.rules = [
     "d /var/lib/desktop-power 0775 root wheel -"
     "f /var/lib/desktop-power/profile 0664 root wheel -"
+    "f /var/lib/desktop-power/lock 0664 root wheel -"
   ];
   systemd.services.desktop-power-restore = {
     description = "Restore the selected desktop power profile";
@@ -106,7 +107,7 @@ in
     serviceConfig = {
       Type = "oneshot";
       ExecStartPre = "${pkgs.writeShellScript "desktop-power-perms" ''
-        for path in /sys/firmware/acpi/platform_profile /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference; do
+        for path in /sys/firmware/acpi/platform_profile /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
           [ -e "$path" ] && chgrp wheel "$path" && chmod g+w "$path" || true
         done
       ''}";
@@ -234,39 +235,5 @@ in
     # Keep GTK clients and compositor-rendered Wayland cursors consistent.
     "xdg/gtk-3.0/settings.ini".text = gtkCursorSettings;
     "xdg/gtk-4.0/settings.ini".text = gtkCursorSettings;
-    "xdg/desktop-panel/config.json".text = builtins.toJSON {
-      height = 32;
-      left = [
-        {
-          kind = "activities";
-        }
-        {
-          source = "codex";
-        }
-        {
-          source = "claude";
-        }
-        {
-          source = "antigravity";
-        }
-      ];
-      center = [
-        {
-          kind = "clock";
-        }
-      ];
-      right = [
-        {
-          kind = "monitors";
-          source = "monitors";
-        }
-        {
-          source = "disk";
-        }
-        {
-          source = "status";
-        }
-      ];
-    };
   };
 }

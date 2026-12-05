@@ -1,13 +1,4 @@
 { pkgs }:
-let
-  config = import ../desktop.nix {
-    inherit pkgs;
-    lib = pkgs.lib;
-  };
-  panelConfig =
-    pkgs.writeText "desktop-panel-config.json"
-      config.environment.etc."xdg/desktop-panel/config.json".text;
-in
 import ./fixture.nix { inherit pkgs; } {
   name = "desktop-shell-check";
   iconTheme = true;
@@ -23,10 +14,8 @@ import ./fixture.nix { inherit pkgs; } {
     ''
       ${dbusRun} python3 - \
         --binary ${desktop}/bin/desktop-zig \
-        --windows ${desktop.tests}/bin/desktop-switcher-fixture \
-        --panel-config ${panelConfig} <<'PY'
+        --windows ${desktop.tests}/bin/desktop-switcher-fixture <<'PY'
       import argparse
-      import json
       import os
       from pathlib import Path
       import re
@@ -41,24 +30,12 @@ import ./fixture.nix { inherit pkgs; } {
       parser = argparse.ArgumentParser()
       parser.add_argument("--binary", required=True, type=Path)
       parser.add_argument("--windows", required=True)
-      parser.add_argument("--panel-config", type=Path)
       args = parser.parse_args()
       binary = str(args.binary.resolve())
       root = Path(tempfile.mkdtemp(prefix="desktop-shell-check-", dir="/tmp"))
       print(f"Artifacts: {root}", flush=True)
       (root / "runtime").mkdir(mode=0o700)
       write_wallpaper(root / "wallpaper.png")
-      (root / "panel.json").write_text(json.dumps({
-          "left": [{"kind": "activities"}],
-          "center": [{"kind": "clock"}],
-          "right": [
-              {"kind": "monitors", "source": "monitors"},
-              {"source": "codex"},
-              {"source": "claude"},
-              {"source": "disk"},
-              {"source": "status"},
-          ],
-      }))
       env = dict(os.environ)
       for name in ("DISPLAY", "WAYLAND_DISPLAY"):
           env.pop(name, None)
@@ -182,8 +159,7 @@ import ./fixture.nix { inherit pkgs; } {
       try:
           audio.start()
           assert run([binary, "ping"], ok=False).returncode != 0, "client must not start a desktop"
-          serve = [binary, "serve", str(root / "wallpaper.png"),
-                   str(args.panel_config or root / "panel.json")]
+          serve = [binary, "serve", str(root / "wallpaper.png")]
           # The session: the compositor and the shell in one process.
           command = [binary, "compositor", *serve[2:]]
           shell = start(command, "shell.log")
@@ -191,7 +167,7 @@ import ./fixture.nix { inherit pkgs; } {
           wait_for(lambda: run([binary, "ping"], ok=False).returncode == 0, "shell ready")
           wait_for(lambda: shell_log().count('"desktop-panel"') >= 2, "panel on both outputs")
           wait_for(lambda: shell_log().count('"desktop-wallpaper"') >= 2, "wallpaper on both outputs")
-          wait_for(lambda: '.get_idle_notification(' in shell_log(), "native idle notification")
+          wait_for(lambda: 'idle: locking after' in shell_log(), "idle watching through the desk")
           assert owner_pid("org.dotfiles.Desktop") == shell.pid
           wait_for(lambda: "org.freedesktop.Notifications" in run([
               "gdbus", "call", "--session", "--dest", "org.freedesktop.DBus", "--object-path",

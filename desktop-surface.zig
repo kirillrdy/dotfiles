@@ -1,5 +1,6 @@
 //! Native Wayland layer surfaces and application windows with SHM rendering.
-//! Each client has a private connection over the Zig wire runtime, driven by the MainLoop.
+//! The shell's modules share one connection per MainLoop through `Client.acquire`;
+//! helpers and tests may open private ones. Both use the Zig wire runtime.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
@@ -36,6 +37,14 @@ pub const Callbacks = struct {
     changed: ?*const fn (?*anyopaque, *Output) void = null,
 };
 
+/// A holder of the shared client that follows outputs; see `Client.subscribe`.
+pub const Listener = struct {
+    callbacks: Callbacks,
+    data: ?*anyopaque,
+};
+
+const shared_key = "desktop-surface.client";
+
 pub const Client = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -54,14 +63,18 @@ pub const Client = struct {
     /// Output capture, for screenshots and the portal.
     output_capture: ?wl.ext_output_image_capture_source_manager_v1 = null,
     copy_capture: ?wl.ext_image_copy_capture_manager_v1 = null,
-    toplevel_list_global: u32 = 0,
     outputs: std.ArrayList(*Output) = .empty,
     surfaces: std.ArrayList(*Surface) = .empty,
     buffers: std.ArrayList(*Buffer) = .empty,
     seats: std.ArrayList(*input.Seat) = .empty,
     input_enabled: bool = false,
+    /// A private owner's output callbacks; the shared client has none.
     callbacks: Callbacks,
     data: ?*anyopaque,
+    /// Holders of the shared client that follow outputs.
+    listeners: std.ArrayList(*Listener) = .empty,
+    /// Holders of the shared client; zero for a private one.
+    refs: usize = 0,
     source: u32 = 0,
     running: bool = false,
     failed: bool = false,
@@ -88,13 +101,58 @@ pub const Client = struct {
         connection.roundtrip() catch return error.WaylandDispatch;
         return self;
     }
+    /// The interactive connection shared by everything on `loop`, connecting
+    /// and starting it on first use, like `dbus_loop.acquire`. Pair with `release`.
+    /// Holders destroy their own surfaces before releasing.
+    pub fn acquire(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop) !*Client {
+        if (loop.getShared(Client, shared_key)) |client| if (!client.failed) {
+            client.refs += 1;
+            return client;
+        };
+        // A failed connection stays with its current holders; new callers get a fresh one.
+        const client = try createInteractive(a, io, environ, loop, .{}, null);
+        errdefer client.destroy();
+        try client.start();
+        try loop.setShared(shared_key, client);
+        client.refs = 1;
+        return client;
+    }
+    pub fn release(self: *Client) void {
+        std.debug.assert(self.refs > 0);
+        self.refs -= 1;
+        if (self.refs > 0) return;
+        if (self.loop.getShared(Client, shared_key) == self) self.loop.setShared(shared_key, null) catch unreachable;
+        std.debug.assert(self.listeners.items.len == 0);
+        self.destroy();
+    }
+    /// Calls `listener` as outputs come, change and go, starting with those already announced.
+    pub fn subscribe(self: *Client, listener: *Listener) !void {
+        try self.listeners.append(self.allocator, listener);
+        if (self.running) if (listener.callbacks.added) |added| for (self.outputs.items) |output| {
+            if (output.announced) added(listener.data, output);
+        };
+    }
+    pub fn unsubscribe(self: *Client, listener: *Listener) void {
+        erase(*Listener, &self.listeners, listener);
+    }
+    /// Tells the private owner and every listener; a callback may unsubscribe any listener.
+    fn notify(self: *Client, comptime event: enum { added, removed, changed }, output: *Output) void {
+        if (@field(self.callbacks, @tagName(event))) |callback| callback(self.data, output);
+        var snapshot: [32]*Listener = undefined;
+        const count = @min(self.listeners.items.len, snapshot.len);
+        @memcpy(snapshot[0..count], self.listeners.items[0..count]);
+        for (snapshot[0..count]) |listener| {
+            if (std.mem.indexOfScalar(*Listener, self.listeners.items, listener) == null) continue;
+            if (@field(listener.callbacks, @tagName(event))) |callback| callback(listener.data, output);
+        }
+    }
     pub fn start(self: *Client) !void {
         self.source = self.loop.watch(self.connection.getFd(), self, dispatch);
         if (self.source == 0) return error.WaylandEventSource;
         self.running = true;
         for (self.outputs.items) |output| {
             output.announced = true;
-            if (self.callbacks.added) |added| added(self.data, output);
+            self.notify(.added, output);
         }
         self.connection.dispatchPending() catch self.fail();
         self.flush();
@@ -114,6 +172,7 @@ pub const Client = struct {
         for (self.outputs.items) |output| output.destroy();
         self.outputs.deinit(self.allocator);
         self.surfaces.deinit(self.allocator);
+        self.listeners.deinit(self.allocator);
         self.buffers.deinit(self.allocator);
         if (self.output_manager) |value| value.destroy();
         if (self.cursor_manager) |value| value.destroy();
@@ -194,8 +253,6 @@ pub const Client = struct {
             self.output_capture = registry.bind(name, wl.ext_output_image_capture_source_manager_v1, 1);
         } else if (std.mem.eql(u8, kind, "ext_image_copy_capture_manager_v1")) {
             self.copy_capture = registry.bind(name, wl.ext_image_copy_capture_manager_v1, 1);
-        } else if (std.mem.eql(u8, kind, "ext_foreign_toplevel_list_v1")) {
-            self.toplevel_list_global = name;
         } else if (std.mem.eql(u8, kind, "wl_output")) {
             if (version < 2) return; // Buffer scale requires wl_output version 2.
             const output = self.allocator.create(Output) catch @panic("out of memory");
@@ -207,7 +264,7 @@ pub const Client = struct {
     }
     fn remove(self: *Client, name: u32) void {
         for (self.outputs.items) |output| if (output.name == name) {
-            if (self.running and output.announced) if (self.callbacks.removed) |removed| removed(self.data, output);
+            if (self.running and output.announced) self.notify(.removed, output);
             // Also revoke any surfaces whose owner did not remove them.
             var i: usize = 0;
             while (i < self.surfaces.items.len) {
@@ -274,8 +331,8 @@ pub const Output = struct {
         if (!self.client.running) return;
         if (!self.announced) {
             self.announced = true;
-            if (self.client.callbacks.added) |added| added(self.client.data, self);
-        } else if (self.client.callbacks.changed) |callback| callback(self.client.data, self);
+            self.client.notify(.added, self);
+        } else self.client.notify(.changed, self);
         for (self.client.surfaces.items) |surface| if (surface.output == self) surface.redraw();
     }
     fn outputEvent(self: *Output, _: wl.wl_output, event: wl.wl_output.Event) void {

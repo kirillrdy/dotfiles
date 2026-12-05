@@ -47,6 +47,7 @@ const Switcher = struct {
     renderer: ?fonts.Renderer = null,
     preview_width: i32 = 0,
     preview_height: i32 = 0,
+    listener: native.Listener = undefined,
 
     const key = "desktop-switcher";
 };
@@ -67,10 +68,15 @@ pub fn deinit(loop: *mainloop.MainLoop) void {
 fn release(self: *Switcher) void {
     const a = self.allocator;
     stopPreviews(self, a);
-    if (self.connection) |value| value.destroy();
-    self.connection = null;
+    if (self.window) |value| value.destroy();
+    if (self.preview_window) |value| value.destroy();
     self.window = null;
     self.preview_window = null;
+    if (self.connection) |value| {
+        value.unsubscribe(&self.listener);
+        value.release();
+    }
+    self.connection = null;
     self.monitor = null;
     clearAssets(self, a);
     if (self.renderer) |*value| value.deinit();
@@ -90,7 +96,7 @@ fn clearAssets(self: *Switcher, a: std.mem.Allocator) void {
     }
     self.asset_scale = 0;
 }
-/// The connection's context is the switcher that created it.
+/// Output callbacks' context is the switcher.
 fn outputRemoved(context: ?*anyopaque, output: *native.Output) void {
     const self: *Switcher = @ptrCast(@alignCast(context));
     if (self.monitor != output) return;
@@ -130,9 +136,10 @@ fn present(self: *Switcher, snapshot: *const Snapshot) !void {
         return;
     }
     if (self.connection == null) {
-        const value = try native.Client.create(a, self.io, self.environ, self.loop, .{ .removed = &outputRemoved, .changed = &outputChanged }, self);
-        errdefer value.destroy();
-        try value.start();
+        const value = try native.Client.acquire(a, self.io, self.environ, self.loop);
+        errdefer value.release();
+        self.listener = .{ .callbacks = .{ .removed = &outputRemoved, .changed = &outputChanged }, .data = self };
+        try value.subscribe(&self.listener);
         self.connection = value;
     }
     var output: ?*native.Output = null;

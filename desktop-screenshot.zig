@@ -143,6 +143,10 @@ pub const FrameCapture = struct {
     done: bool = false,
     failed: bool = false,
     y_invert: bool = false,
+    /// Called once, during Wayland dispatch, when the frame is done or has failed.
+    finished: ?*const fn (?*anyopaque) void = null,
+    finished_context: ?*anyopaque = null,
+    reported: bool = false,
 
     /// Starts capturing `output`; `self` must stay at this address.
     pub fn start(self: *FrameCapture, client: *const native.Client, output: wl.wl_output, paint_cursors: bool) !void {
@@ -182,7 +186,14 @@ pub const FrameCapture = struct {
         };
     }
 
+    fn report(self: *FrameCapture) void {
+        if (self.reported or !(self.done or self.failed)) return;
+        self.reported = true;
+        if (self.finished) |callback| callback(self.finished_context);
+    }
+
     fn sessionEvent(self: *FrameCapture, session: wl.ext_image_copy_capture_session_v1, event: wl.ext_image_copy_capture_session_v1.Event) void {
+        defer self.report();
         switch (event) {
             .buffer_size => |value| {
                 self.width = value.width;
@@ -230,6 +241,7 @@ pub const FrameCapture = struct {
     }
 
     fn frameEvent(self: *FrameCapture, _: wl.ext_image_copy_capture_frame_v1, event: wl.ext_image_copy_capture_frame_v1.Event) void {
+        defer self.report();
         switch (event) {
             .ready => self.onReady(),
             .failed => self.failed = true,

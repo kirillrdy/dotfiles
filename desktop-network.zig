@@ -642,7 +642,7 @@ const Operation = struct {
             }
             op.cancel_id = c.connect(op, cancelled);
         }
-        op.connection = dbus_loop.Source.open(a, service.io, service.environ, service.loop, .system) catch {
+        op.connection = dbus_loop.acquire(a, service.io, service.environ, service.loop, .system) catch {
             op.finish(.{ .failure = "System bus unavailable" });
             return;
         };
@@ -763,7 +763,7 @@ const Operation = struct {
                 bus.connection.send(.{ .destination = iwd_name, .path = iwd_agent_manager_path, .interface = iwd_agent_manager_iface, .member = "UnregisterAgent" }, .{dbus.ObjectPath{ .value = iwd_agent_path }}) catch {};
             }
             if (self.agent_reg != 0) bus.connection.unregister(self.agent_reg);
-            bus.destroy();
+            dbus_loop.release(bus);
         }
         if (self.introspection) |*i| i.deinit();
         if (self.passphrase) |pw| {

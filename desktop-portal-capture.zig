@@ -14,14 +14,16 @@ const dbus = @import("dbus");
 const Options = portal_options.Options(error.InvalidScreenshotOptions);
 pub const Completion = portal_options.Completion;
 
-/// A private Wayland connection keeps capture traffic off the main event queue.
+/// Captures through the loop's shared Wayland connection, finishing from the
+/// main loop once the frame is ready.
 pub const Capture = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     loop: *mainloop.MainLoop,
     client: *native.Client,
     frame: ?sc.FrameCapture = null,
-    source: u32 = 0,
+    /// Completes the capture after the dispatch that finished its frame.
+    complete_idle: u32 = 0,
     timeout: u32 = 0,
     // A successful callback owns the image and frees it with this allocator.
     callback: *const fn (?*anyopaque, ?Image) void,
@@ -30,8 +32,9 @@ pub const Capture = struct {
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, name: []const u8, cursor: bool, callback: *const fn (?*anyopaque, ?Image) void, data: ?*anyopaque) !*Capture {
         const self = try allocator.create(Capture);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .io = io, .loop = loop, .client = try native.Client.create(allocator, io, environ, loop, .{}, null), .callback = callback, .data = data };
-        errdefer self.client.destroy();
+        const client = try native.Client.acquire(allocator, io, environ, loop);
+        errdefer client.release();
+        self.* = .{ .allocator = allocator, .io = io, .loop = loop, .client = client, .callback = callback, .data = data };
         try self.next(name, cursor);
         return self;
     }
@@ -41,38 +44,45 @@ pub const Capture = struct {
         const target = for (self.client.outputs.items) |item| {
             if (std.mem.eql(u8, std.mem.sliceTo(&item.label, 0), name)) break item;
         } else return error.OutputUnavailable;
-        self.frame = .{ .shm = self.client.shm.? };
+        self.frame = .{ .shm = self.client.shm.?, .finished = &finished, .finished_context = self };
         try self.frame.?.start(self.client, target.proxy, cursor);
-        self.client.connection.flush() catch return error.CaptureFailed;
-        self.source = self.loop.watch(self.client.connection.getFd(), self, dispatch);
+        self.client.flush();
+        if (self.client.failed) return error.CaptureFailed;
         self.timeout = self.loop.timeoutSeconds(10, self, expired);
     }
+    /// Whether a frame is still on its way.
+    pub fn busy(self: *const Capture) bool {
+        return self.timeout != 0 or self.complete_idle != 0;
+    }
     fn clearFrame(self: *Capture) void {
+        if (self.complete_idle != 0) _ = self.loop.remove(self.complete_idle);
+        self.complete_idle = 0;
         if (self.frame) |*frame| frame.deinit();
         self.frame = null;
     }
     pub fn destroy(self: *Capture) void {
-        if (self.source != 0) _ = self.loop.remove(self.source);
         if (self.timeout != 0) _ = self.loop.remove(self.timeout);
         self.clearFrame();
-        self.client.destroy();
+        self.client.release();
         self.allocator.destroy(self);
     }
     fn expired(self: *Capture) bool {
         self.timeout = 0;
-        if (self.source != 0) _ = self.loop.remove(self.source);
-        self.source = 0;
+        if (self.complete_idle != 0) _ = self.loop.remove(self.complete_idle);
+        self.complete_idle = 0;
         self.callback(self.data, null);
         return false;
     }
-    fn dispatch(self: *Capture, _: c_int, condition: u32) bool {
-        const ok = condition & (mainloop.ERR | mainloop.HUP) == 0 and if (self.client.connection.readAndDispatch()) |_| true else |_| false;
-        const frame = &self.frame.?;
-        if (ok and !frame.done and !frame.failed) return true;
-        self.source = 0;
+    fn finished(context: ?*anyopaque) void {
+        const self: *Capture = @ptrCast(@alignCast(context));
+        if (self.complete_idle == 0) self.complete_idle = self.loop.idle(self, complete);
+    }
+    fn complete(self: *Capture) bool {
+        self.complete_idle = 0;
         if (self.timeout != 0) _ = self.loop.remove(self.timeout);
         self.timeout = 0;
-        const result = if (ok and frame.done and !frame.failed) image(self.allocator, frame) catch null else null;
+        const frame = &self.frame.?;
+        const result = if (frame.done and !frame.failed) image(self.allocator, frame) catch null else null;
         // Ownership passes to the callback, which may destroy this capture.
         self.callback(self.data, result);
         return false;

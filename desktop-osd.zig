@@ -79,6 +79,7 @@ pub const Server = struct {
     dead: bool = false,
     overlays: std.ArrayList(*Overlay) = .empty,
     client: ?*native.Client = null,
+    listener: native.Listener = undefined,
     theme: view.Theme = .{},
     queue: std.ArrayList(Work) = .empty,
     active: ?Work = null,
@@ -100,14 +101,17 @@ pub const Server = struct {
     /// Uses `shared` for volume keys when the session has one; otherwise opens its own.
     pub fn start(self: *Server, shared: ?*audio.Service) !void {
         self.theme = .{};
-        self.client = try native.Client.create(self.allocator, self.feedback_player.io, self.feedback_player.environ, self.feedback_player.loop, .{ .added = &added, .removed = &removed, .changed = &changed }, self);
+        const client = try native.Client.acquire(self.allocator, self.feedback_player.io, self.feedback_player.environ, self.feedback_player.loop);
+        self.client = client;
+        self.listener = .{ .callbacks = .{ .added = &added, .removed = &removed, .changed = &changed }, .data = self };
         errdefer {
+            client.unsubscribe(&self.listener);
             for (self.overlays.items) |overlay| overlay.destroy();
             self.overlays.clearRetainingCapacity();
-            self.client.?.destroy();
+            client.release();
             self.client = null;
         }
-        try self.client.?.start();
+        try client.subscribe(&self.listener);
         self.audio_service = shared orelse try audio.Service.create(self.allocator, self.feedback_player.io, self.feedback_player.environ, self.feedback_player.loop, &audioChanged, self);
         self.owns_audio = shared == null;
         self.ready = true;
@@ -228,9 +232,10 @@ pub const Server = struct {
         self.feedback_player.deinit();
         while (self.audio_busy or self.brightness_busy) _ = self.feedback_player.loop.iteration(true);
         self.audio_service = null;
+        if (self.client) |client| client.unsubscribe(&self.listener);
         for (self.overlays.items) |overlay| overlay.destroy();
         self.overlays.deinit(self.allocator);
-        if (self.client) |client| client.destroy();
+        if (self.client) |client| client.release();
         self.client = null;
         self.queue.deinit(self.allocator);
     }

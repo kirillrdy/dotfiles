@@ -1,7 +1,9 @@
+//! The session's idle service with the compositor in the same process, as in the session.
 const std = @import("std");
-const Environment = @import("desktop").env.Environment;
-const mainloop = @import("desktop").mainloop;
-const idle = @import("desktop").idle;
+const desktop = @import("desktop");
+const Environment = desktop.env.Environment;
+const mainloop = desktop.mainloop;
+const idle = desktop.idle;
 var stopping = false;
 var service_ptr: ?*idle.Service = null;
 var audio_inhibited = false;
@@ -27,6 +29,15 @@ pub fn main(init: std.process.Init) !void {
     const session = args.len == 4 and std.mem.eql(u8, args[3], "--session");
     if (args.len != 3 and !session) return error.ExpectedTimeoutAndLocker;
     const locker = try arena.allocator().dupeSentinel(u8, args[2], 0);
+    var resources: desktop.Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
+    defer resources.deinit();
+    const compositor = try desktop.compositor.Handle.start(init.gpa, init.io, environ, loop, &resources, .headless);
+    defer {
+        compositor.stop();
+        while (loop.iteration(false)) {}
+    }
+    // The checks drive input and the lock screen through this display.
+    std.debug.print("display: {s}\n", .{environ.get("WAYLAND_DISPLAY").?});
     const service = try idle.Service.create(init.gpa, init.io, environ, loop, .{
         .timeout_ms = try std.fmt.parseInt(u32, args[1], 10),
         .lock_executable = locker,

@@ -113,7 +113,7 @@ pub const Stream = struct {
             }
         }
         if (self.announced and self.ticks % (if (state == .streaming) @as(u32, 3) else @as(u32, 100)) == 0) {
-            if (self.capture.?.source == 0) self.capture.?.next(self.name, self.cursor) catch {
+            if (!self.capture.?.busy()) self.capture.?.next(self.name, self.cursor) catch {
                 self.failed = true;
                 return true;
             };

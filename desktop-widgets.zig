@@ -10,15 +10,14 @@ const quick = @import("desktop-quick-settings.zig");
 pub const date_menu = @import("desktop-date-menu.zig");
 const mainloop = @import("desktop-loop");
 const DateTime = @import("desktop-datetime.zig").DateTime;
-const Process = @import("desktop-process.zig").Process;
 pub const native = @import("desktop-panel-view.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const notifications = @import("desktop-notifications.zig");
 pub const Options = struct {
     kind: [:0]const u8 = "indicator",
     source: [:0]const u8 = "",
-    /// The executable run as `HELPER power set ID`; fixtures substitute their own.
-    power_helper: ?[]const u8 = @import("desktop-runtime.zig").power_helper,
+    /// The sysfs and state trees power profiles change; fixtures substitute their own.
+    power: power_backend.Backend = .{},
 };
 pub const Module = struct {
     allocator: std.mem.Allocator,
@@ -28,7 +27,6 @@ pub const Module = struct {
     /// Set by the panel when the session can refresh usage readings.
     refresh: ?Refresh = null,
     resources: *Resources,
-    refs: c_int = 1,
     dead: c_int = 0,
     monitors: c_int = 0,
     status: c_int = 0,
@@ -41,9 +39,7 @@ pub const Module = struct {
     clock_timer: u32 = 0,
     power_timer: u32 = 0,
     quick: ?*quick.Controls = null,
-    power_pending: c_int = 0,
-    power_process: ?*Process = null,
-    power_helper: ?[]const u8 = null,
+    power: power_backend.Backend = .{},
     usage_menu: ?*UsagePopup = null,
     view: native.View,
     usage: native.Usage,
@@ -169,85 +165,44 @@ pub const UsagePopup = struct {
     }
 };
 
-pub fn unref_module(m: *Module) callconv(.c) void {
-    m.refs -= 1;
-    if (m.refs != 0) return;
+fn destroy(m: *Module) void {
     if (m.tooltip) |text| m.allocator.free(text);
     m.view.deinit(m.allocator);
     m.usage.deinit(m.allocator);
     m.allocator.destroy(m);
 }
-pub var power_ids: [3][*c]const u8 = [3][*c]const u8{
-    "performance",
-    "balanced",
-    "power-saver",
-};
 pub fn apply_power_state(m: *Module, state: power_backend.State) void {
     if (m.quick) |controls| {
-        controls.setPowerState(state, m.power_pending != 0);
+        controls.setPowerState(state);
         const available = state.available[0] or state.available[1] or state.available[2];
         if (!available) controls.setMessage("Power profiles unavailable") else if (std.mem.eql(u8, controls.view.model.message.slice(), "Power profiles unavailable")) controls.setMessage("");
-        return;
     }
 }
-pub fn update_power(m: *Module) callconv(.c) void {
-    apply_power_state(m, (power_backend.Backend{}).inspect(m.allocator, m.io));
+pub fn update_power(m: *Module) void {
+    apply_power_state(m, m.power.inspect(m.allocator, m.io));
 }
 fn refresh_power(m: *Module) bool {
     if (m.dead != 0) return false;
     update_power(m);
     return true;
 }
-fn set_power_message(m: *Module, message: [*c]const u8) void {
-    if (m.quick) |controls| controls.setMessage(std.mem.span(message));
-}
 fn native_profile_selected(data: ?*anyopaque, index: usize) void {
-    if (index < 3) select_power(@as(*Module, @ptrCast(@alignCast(data))), power_ids[index]);
+    const profiles = comptime std.meta.tags(power_backend.Profile);
+    if (index < profiles.len) select_power(@as(*Module, @ptrCast(@alignCast(data))), profiles[index]);
 }
-pub fn power_set_ready(data: ?*anyopaque, result: *const @import("desktop-process.zig").Result) void {
-    const m: *Module = @ptrCast(@alignCast(data));
-    m.power_process = null;
-    if (m.dead == 0) {
-        m.power_pending = 0;
-        update_power(m);
-        var buffer: [512]u8 = undefined;
-        // The helper's own explanation, made displayable, is the most useful message.
-        const reason = std.unicode.fmtUtf8(std.mem.trimEnd(u8, result.stderr, "\n"));
-        const message: [:0]const u8 = if (result.cancelled)
-            "Operation was cancelled"
-        else if (result.successful())
-            ""
-        else if (result.stderr.len > 0)
-            std.fmt.bufPrintSentinel(&buffer, "{f}", .{reason}, 0) catch "Could not change the power profile"
-        else
-            "Could not change the power profile";
-        set_power_message(m, message.ptr);
+/// The session has write access to the profile controls (see desktop.nix), so a
+/// change is a few direct sysfs writes rather than a privileged helper.
+fn select_power(m: *Module, profile: power_backend.Profile) void {
+    if (m.dead != 0) return;
+    const controls = m.quick orelse return;
+    if (m.power.set(m.allocator, m.io, profile)) {
+        controls.setMessage("");
+    } else |err| {
+        std.log.err("power profile {s}: {s}", .{ @tagName(profile), @errorName(err) });
+        var buffer: [128]u8 = undefined;
+        controls.setMessage(std.fmt.bufPrint(&buffer, "Could not change the power profile ({s})", .{@errorName(err)}) catch "Could not change the power profile");
     }
-    unref_module(m);
-}
-fn select_power(m: *Module, id: [*c]const u8) void {
-    if (m.dead != 0 or m.power_pending != 0) return;
-    const helper = m.power_helper orelse {
-        set_power_message(m, "Power profile helper unavailable");
-        return;
-    };
-    var arena = std.heap.ArenaAllocator.init(m.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const argv = [_][:0]const u8{
-        a.dupeSentinel(u8, helper, 0) catch return,
-        "power",
-        "set",
-        std.mem.span(id),
-    };
-    m.power_process = Process.spawn(m.allocator, m.io, m.environ, m.loop, &argv, .{ .capture_stderr = true, .silence_stdout = true }, &power_set_ready, m) catch {
-        set_power_message(m, "Could not start the power profile helper");
-        return;
-    };
-    m.power_pending = 1;
     update_power(m);
-    set_power_message(m, "Switching…");
-    m.refs += 1;
 }
 pub fn update_clock(m: *Module) bool {
     var buffer: [64]u8 = undefined;
@@ -459,7 +414,7 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loo
         .environ = environ,
         .loop = loop,
         .resources = resources,
-        .power_helper = options.power_helper,
+        .power = options.power,
         .monitors = @intFromBool(std.mem.eql(u8, options.kind, "monitors")),
         .status = @intFromBool(std.mem.eql(u8, options.source, "status")),
         .usage = .{ .resources = resources, .renderer = .{ .resources = resources } },
@@ -525,8 +480,7 @@ pub fn deinit(m: *Module) void {
     m.usage_menu = null;
     if (m.quick) |controls| controls.deinit();
     if (m.power_timer != 0) _ = m.loop.remove(m.power_timer);
-    if (m.power_process) |child| child.cancel();
-    unref_module(m);
+    destroy(m);
 }
 
 /// How a usage widget asks the session's collectors for a fresh reading;

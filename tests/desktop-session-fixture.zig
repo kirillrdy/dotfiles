@@ -55,7 +55,7 @@ fn checkPowerDialog(controls: *quick.Controls) !void {
         controls.profile_context = null;
         controls.profile_selected = null;
     }
-    controls.setPowerState(.{ .available = .{ false, true, true }, .active = .balanced }, false);
+    controls.setPowerState(.{ .available = .{ false, true, true }, .active = .balanced });
     controls.view.submenu = .profiles;
     controls.redraw();
     controls.activate(.power_settings);
@@ -70,11 +70,7 @@ fn checkPowerDialog(controls: *quick.Controls) !void {
     try std.testing.expect(dialog.handleKey(0xff0d, 0));
     try std.testing.expectEqual(@as(usize, 1), profiles.calls);
     try std.testing.expectEqual(@as(usize, 2), profiles.index);
-    controls.setPowerState(.{ .available = .{ false, true, true }, .active = .balanced }, true);
-    try std.testing.expectEqual(@import("desktop").askpass.native.Target.accept, dialog.view.focus);
-    click(dialog, .choice2);
-    try std.testing.expectEqual(@as(usize, 1), profiles.calls);
-    controls.setPowerState(.{ .available = .{ false, true, true }, .active = .@"power-saver" }, false);
+    controls.setPowerState(.{ .available = .{ false, true, true }, .active = .@"power-saver" });
     try std.testing.expect(dialog.view.choices[2].selected and !dialog.view.choices[1].selected);
     click(dialog, .choice1);
     try std.testing.expectEqual(@as(usize, 2), profiles.calls);
