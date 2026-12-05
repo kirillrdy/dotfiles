@@ -453,13 +453,13 @@ pub const Listener = struct {
     context: ?*anyopaque,
     changed: *const fn (?*anyopaque) void,
 };
-/// Called when another process takes the notification name; the shell quits, as before.
-pub var on_lost: ?*const fn () void = null;
 pub const Service = struct {
     server: Server,
     introspection: dbus.Introspection,
     source: ?*dbus_loop.Source = null,
     lost_subscription: u32 = 0,
+    /// Set when another process takes the notification name; the shell then quits.
+    name_lost: bool = false,
 
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources) !*Service {
         const self = try allocator.create(Service);
@@ -539,6 +539,6 @@ pub const Service = struct {
     fn lost(data: ?*anyopaque, _: *const dbus.Message) void {
         const self: *Service = @ptrCast(@alignCast(data));
         self.server.owned = false;
-        if (on_lost) |quit| quit();
+        self.name_lost = true;
     }
 };

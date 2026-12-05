@@ -1,4 +1,4 @@
-//! Drives a native D-Bus connection from the GLib main context.
+//! Drives a native D-Bus connection from a MainLoop.
 //!
 //! Owners may destroy a source from inside any of its callbacks; teardown is
 //! then deferred until the connection has finished dispatching.

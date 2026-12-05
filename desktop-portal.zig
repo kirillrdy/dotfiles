@@ -451,7 +451,7 @@ const Request = struct {
     }
 };
 
-/// A string argument as a C string for GLib, allocated from the message's arena.
+/// A string argument as a C string, allocated from the message's arena.
 fn cstring(message: *const dbus.Message, value: dbus.Value) ![:0]const u8 {
     return message.arena.dupeSentinel(u8, value.string, 0);
 }

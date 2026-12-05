@@ -434,7 +434,7 @@ fn withoutSource(a: std.mem.Allocator, options: []const widgets.Options, source:
     return kept.items;
 }
 
-/// Owns native Wayland panel surfaces; the session owns the GLib event loop.
+/// Owns native Wayland panel surfaces; the session owns the MainLoop.
 pub const Service = struct {
     arena: std.heap.ArenaAllocator,
     app: App,

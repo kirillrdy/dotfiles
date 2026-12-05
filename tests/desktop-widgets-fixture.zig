@@ -60,8 +60,7 @@ pub fn main(process_init: std.process.Init) !void {
             }
         }
     }
-    @import("desktop").runtime.power_helper = args[0];
-    const status = p.init(process_init.gpa, process_init.io, environ, loop, &resources, .{ .source = "status" }, null, null, null);
+    const status = p.init(process_init.gpa, process_init.io, environ, loop, &resources, .{ .source = "status", .power_helper = args[0] }, null, null, null);
     assert(status.quick != null);
     const initial_network_title = status.quick.?.view.model.network_title;
     p.update(status, .{ .items = &.{ .{ .icon = "audio-volume-high-symbolic" }, .{ .icon = "battery-level-80-symbolic" } } });
@@ -72,7 +71,7 @@ pub fn main(process_init: std.process.Init) !void {
     assert(status.quick.?.view.item(.wifi).?.rect.height == 48);
     const controls = status.quick.?;
     // A second panel borrows the same services and detaches independently.
-    const peer = p.init(process_init.gpa, process_init.io, environ, loop, &resources, .{ .source = "status" }, controls.devices, null, null);
+    const peer = p.init(process_init.gpa, process_init.io, environ, loop, &resources, .{ .source = "status", .power_helper = args[0] }, controls.devices, null, null);
     assert(peer.quick.?.devices == controls.devices);
     assert(controls.devices.subscribers.items.len == 2);
     p.deinit(peer);

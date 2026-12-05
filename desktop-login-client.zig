@@ -434,7 +434,7 @@ pub fn Client(comptime App: type) type {
             while (output) |o| : (output = o.next) o.attach();
         }
 
-        /// Runs the GLib loop until done or stopped, then lets a pending
+        /// Runs the MainLoop until done or stopped, then lets a pending
         /// authentication finish so the worker never outlives its secrets.
         pub fn run(self: *Self) void {
             const source = self.loop.watch(self.connection.getFd(), self, readable);

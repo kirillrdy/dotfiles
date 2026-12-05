@@ -17,6 +17,8 @@ const notifications = @import("desktop-notifications.zig");
 pub const Options = struct {
     kind: [:0]const u8 = "indicator",
     source: [:0]const u8 = "",
+    /// The executable run as `HELPER power set ID`; fixtures substitute their own.
+    power_helper: ?[]const u8 = @import("desktop-runtime.zig").power_helper,
 };
 pub const Module = struct {
     allocator: std.mem.Allocator,
@@ -41,6 +43,7 @@ pub const Module = struct {
     quick: ?*quick.Controls = null,
     power_pending: c_int = 0,
     power_process: ?*Process = null,
+    power_helper: ?[]const u8 = null,
     usage_menu: ?*UsagePopup = null,
     view: native.View,
     usage: native.Usage,
@@ -224,8 +227,7 @@ pub fn power_set_ready(data: ?*anyopaque, result: *const @import("desktop-proces
 }
 fn select_power(m: *Module, id: [*c]const u8) void {
     if (m.dead != 0 or m.power_pending != 0) return;
-    const runtime = @import("desktop-runtime.zig");
-    const helper = runtime.power_helper orelse {
+    const helper = m.power_helper orelse {
         set_power_message(m, "Power profile helper unavailable");
         return;
     };
@@ -457,6 +459,7 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loo
         .environ = environ,
         .loop = loop,
         .resources = resources,
+        .power_helper = options.power_helper,
         .monitors = @intFromBool(std.mem.eql(u8, options.kind, "monitors")),
         .status = @intFromBool(std.mem.eql(u8, options.source, "status")),
         .usage = .{ .resources = resources, .renderer = .{ .resources = resources } },

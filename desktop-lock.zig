@@ -16,7 +16,7 @@ const login_client = @import("desktop-login-client.zig");
 const SecretBuffer = login.SecretBuffer;
 const raster = @import("desktop-raster.zig");
 
-/// Calls the session's secrets service and waits; used outside the GLib loop,
+/// Calls the session's secrets service and waits; used outside the MainLoop,
 /// including from the authentication thread, so it uses a private connection.
 fn secretsCall(a: std.mem.Allocator, io: std.Io, environ: *Environment, member: []const u8, args: anytype, timeout_ms: u32) void {
     const connection = dbus.Connection.open(a, io, environ, .session) catch return;

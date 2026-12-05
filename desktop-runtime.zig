@@ -12,8 +12,8 @@ pub const codex_icon: ?[]const u8 = options.CODEX_ICON;
 pub const xlocale_dir: ?[]const u8 = options.XLOCALE_DIR;
 /// This executable, for starting its other commands.
 pub const executable: []const u8 = options.POWER_HELPER orelse "desktop-zig";
-/// The power profile helper executable; fixtures substitute it.
-pub var power_helper: ?[]const u8 = options.POWER_HELPER;
+/// The power profile helper executable, when the package was built with one.
+pub const power_helper: ?[]const u8 = options.POWER_HELPER;
 
 /// Prepends package data directories to XDG_DATA_DIRS, which launched
 /// applications also read.

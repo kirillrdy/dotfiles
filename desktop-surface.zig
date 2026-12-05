@@ -1,5 +1,5 @@
 //! Native Wayland layer surfaces and application windows with SHM rendering.
-//! Each client has a private connection over the Zig wire runtime, driven by GLib.
+//! Each client has a private connection over the Zig wire runtime, driven by the MainLoop.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");

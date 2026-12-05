@@ -1,4 +1,4 @@
-//! Native idle locking and logind suspend coordination. All callbacks run on the GLib context.
+//! Native idle locking and logind suspend coordination. All callbacks run on the MainLoop.
 const std = @import("std");
 const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;

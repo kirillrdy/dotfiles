@@ -19,8 +19,6 @@ pub const dbus = @import("dbus");
 const shell_name = "org.dotfiles.Desktop";
 const shell_path = "/org/dotfiles/Desktop";
 const shell_xml = dbus_loop.commandXml(shell_name);
-/// Cleared to leave the main loop: on SIGTERM/SIGINT, or when the notification name is lost.
-var running = true;
 
 const Session = struct {
     allocator: std.mem.Allocator,
@@ -54,7 +52,7 @@ const Session = struct {
     fn start(self: *Session, args: []const []const u8) !void {
         if (self.stopping) return error.SessionStopping;
         if (self.serving) return error.AlreadyRunning;
-        if (args.len != 1 and args.len != 2 and args.len != 5) return error.InvalidServeArguments;
+        if (args.len != 1 and args.len != 2) return error.InvalidServeArguments;
         if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
         self.image = try self.allocator.dupeSentinel(u8, args[0], 0);
         self.activities.wallpaper = self.image.?.ptr;
@@ -135,12 +133,10 @@ fn refreshUsage(context: *anyopaque, kind: []const u8) void {
     const session: *Session = @ptrCast(@alignCast(context));
     if (session.serving and !session.stopping) session.data.refresh(kind);
 }
-fn quit(_: void) bool {
-    running = false;
+/// Clears the main loop's `running` flag on SIGTERM/SIGINT.
+fn quit(running: *bool) bool {
+    running.* = false;
     return true;
-}
-fn stop() void {
-    running = false;
 }
 /// Runs a command forwarded by another `desktop-zig` invocation.
 fn command(ptr: ?*anyopaque, message: *const dbus.Message) void {
@@ -290,18 +286,20 @@ pub fn main(init: std.process.Init) !void {
     var shell_commands: commands.Shell = .{ .context = &session, .run = &runCommand };
     try loop.setShared(commands.Shell.key, &shell_commands);
     defer loop.setShared(commands.Shell.key, null) catch unreachable;
-    notifications.on_lost = &stop;
-    const term = loop.signal(mainloop.SIGTERM, {}, quit);
-    const interrupt = loop.signal(mainloop.SIGINT, {}, quit);
+    var running = true;
+    const term = loop.signal(mainloop.SIGTERM, &running, quit);
+    const interrupt = loop.signal(mainloop.SIGINT, &running, quit);
     defer _ = loop.remove(term);
     defer _ = loop.remove(interrupt);
     try dispatch(&session, args[1..]);
     // Graphical session units start once the shell owns its bus names, so
     // autostarted applications find the portal and the notification server.
     if (std.mem.eql(u8, verb, "session")) try announceSession(a, environ, bus.connection);
-    while (running and !bus.connection.closed) _ = loop.iteration(true);
+    // The shell quits when another process takes the notification name.
+    const notices = session.notices.?;
+    while (running and !bus.connection.closed and !notices.name_lost) _ = loop.iteration(true);
+    if (notices.name_lost) return error.NotificationNameUnavailable;
     if (running) return error.SessionBusDisconnected;
-    if (session.serving and !session.notices.?.isOwned()) return error.NotificationNameUnavailable;
 }
 /// Variables that units in graphical-session.target need from this session.
 const session_variables = [_][]const u8{ "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", "PATH", "DISPLAY", "XCURSOR_THEME", "XCURSOR_SIZE", "GI_TYPELIB_PATH", "GDK_PIXBUF_MODULE_FILE", "EDITOR", "NEOVIDE_FORK" };
