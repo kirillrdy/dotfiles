@@ -485,10 +485,6 @@ pub const Service = struct {
         return self;
     }
 
-    pub fn isOwned(self: *Service) bool {
-        return self.server.owned;
-    }
-
     /// Calls `listener` on the main loop whenever the history changes.
     pub fn subscribe(self: *Service, listener: *Listener) void {
         self.server.listeners.append(self.server.allocator, listener) catch @panic("out of memory");

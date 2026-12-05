@@ -1393,7 +1393,7 @@ const Layer = struct {
     fn committed(self: *Layer) void {
         const surface = self.surface orelse return;
         if (self.closed) return;
-        if (self.preview_target) |target| if (self.comp.desk) |desk| desk.latch(target, &self.previews, &self.preview_serial);
+        if (self.preview_target) |target| if (self.comp.desk) |desk| desk.latch(self.comp.a, target, &self.previews, &self.preview_serial);
         const cfg = self.pending;
         const horizontal = cfg.anchor & (A.left | A.right) == A.left | A.right;
         const vertical = cfg.anchor & (A.top | A.bottom) == A.top | A.bottom;
@@ -3445,14 +3445,14 @@ pub const Desk = struct {
     }
 
     /// On the compositor's thread, as `target`'s surface commits: takes newer previews into `into`.
-    fn latch(self: *Desk, target: Target, into: *std.ArrayList(Preview), serial: *u64) void {
+    fn latch(self: *Desk, a: std.mem.Allocator, target: Target, into: *std.ArrayList(Preview), serial: *u64) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         const slot = &self.slots[@intFromEnum(target)];
         if (slot.serial == serial.*) return;
         serial.* = slot.serial;
         into.clearRetainingCapacity();
-        into.appendSlice(self.allocator, slot.previews.items) catch {};
+        into.appendSlice(a, slot.previews.items) catch {};
     }
 };
 
@@ -6476,21 +6476,24 @@ pub const Handle = struct {
             self.task.await(io);
             return error.CompositorStartup;
         }
-        environ.set("WAYLAND_DISPLAY", std.mem.sliceTo(&self.socket, 0)) catch {
-            self.stop();
-            return error.CompositorEnvironment;
-        };
-        loop.setShared(Desk.key, self.desk) catch {
-            self.stop();
-            return error.OutOfMemory;
-        };
+        errdefer {
+            self.requestStop();
+            self.task.await(io);
+            allocator.free(self.snapshot);
+        }
+        environ.set("WAYLAND_DISPLAY", std.mem.sliceTo(&self.socket, 0)) catch return error.CompositorEnvironment;
+        try loop.setShared(Desk.key, self.desk);
         return self;
     }
 
-    pub fn stop(self: *Handle) void {
+    fn requestStop(self: *Handle) void {
         self.stopping.store(true, .release);
         const one: u64 = 1;
         _ = linux.write(self.stop_fd, std.mem.asBytes(&one), 8);
+    }
+
+    pub fn stop(self: *Handle) void {
+        self.requestStop();
         self.wait();
     }
 
