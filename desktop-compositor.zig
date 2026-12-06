@@ -5063,11 +5063,9 @@ const Compositor = struct {
         }
     }
 
-    /// Offers linux-drm-syncobj on NVIDIA, whose clients synchronise
-    /// explicitly; DESKTOP_EXPLICIT_SYNC=1 or 0 overrides the choice.
+    /// Offers linux-drm-syncobj on NVIDIA, whose clients synchronise explicitly.
     fn enableExplicitSync(self: *Compositor, renderer: *Gl.Renderer, card_fd: i32) void {
-        const wanted = if (self.environ.get("DESKTOP_EXPLICIT_SYNC")) |value| std.mem.eql(u8, value, "1") else std.mem.indexOf(u8, renderer.name(), "NVIDIA") != null;
-        if (!wanted) return;
+        if (std.mem.indexOf(u8, renderer.name(), "NVIDIA") == null) return;
         if (renderer.dup_fence == null or !Syncobj.supported(card_fd)) {
             std.log.warn("compositor: explicit sync needs native fences and timeline syncobjs", .{});
             return;

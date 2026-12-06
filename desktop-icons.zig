@@ -244,7 +244,7 @@ pub fn userTheme(a: std.mem.Allocator, io: std.Io, environ: *Environment, dirs: 
     defer arena.deinit();
     const alloc = arena.allocator();
     var roots: std.ArrayList([]const u8) = .empty;
-    for ([_][:0]const u8{ "DESKTOP_PANEL_ICON_PATH", "DESKTOP_APPS_ICON_PATH" }) |name| if (environ.get(name)) |path| try roots.append(alloc, path);
+    if (environ.get("DESKTOP_PANEL_ICON_PATH")) |path| try roots.append(alloc, path);
     try roots.append(alloc, try std.fmt.allocPrint(alloc, "{s}/.icons", .{dirs.home}));
     try roots.append(alloc, try std.fmt.allocPrint(alloc, "{s}/icons", .{dirs.data}));
     const system = environ.get("XDG_DATA_DIRS") orelse "/usr/local/share:/usr/share";

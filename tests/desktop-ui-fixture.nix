@@ -28,7 +28,6 @@ import ./fixture.nix { inherit pkgs; } {
     }:
     ''
       export DESKTOP_PANEL_ICON_PATH=${pkgs.adwaita-icon-theme}/share/icons
-      export DESKTOP_APPS_ICON_PATH=${pkgs.adwaita-icon-theme}/share/icons
       export G_DEBUG=fatal-criticals
 
       # Fixtures exit successfully even when their checking allocator reports
