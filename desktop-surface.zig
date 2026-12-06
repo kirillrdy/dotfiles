@@ -713,7 +713,15 @@ pub const Surface = struct {
         }
         self.damage_hint = null;
         self.painting = buffer;
-        self.paint(self.data, .{ .pixels = buffer.pixels(), .width = width, .height = height });
+        {
+            // This frame is already being rendered, even mid-batch (a frame
+            // callback), so surfaces it redraws while painting, such as the
+            // overview's background, render with it instead of after the batch.
+            const dispatching = self.client.dispatching;
+            self.client.dispatching = false;
+            defer self.client.dispatching = dispatching;
+            self.paint(self.data, .{ .pixels = buffer.pixels(), .width = width, .height = height });
+        }
         self.painting = null;
         if (self.next_frame != null) {
             const callback = surface.frame();
