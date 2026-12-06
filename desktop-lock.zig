@@ -39,10 +39,14 @@ const prompt_timeout_us = 120 * std.time.us_per_s;
 
 /// Unlocks the session's secrets with the password that unlocked the screen.
 /// It runs on the authentication thread, which owns the password, so it uses a
-/// private connection rather than the loop's.
+/// private connection rather than the loop's. The service refuses LoginUnlock
+/// while it believes the screen is locked, so clear that first on the same
+/// connection to keep the two calls ordered.
 fn unlockSecrets(a: std.mem.Allocator, io: std.Io, environ: *Environment, password: []const u8) void {
     const connection = dbus.Connection.open(a, io, environ, .session) catch return;
     defer connection.close();
+    const cleared = connection.callBlocking(.{ .destination = "org.freedesktop.secrets", .path = "/org/freedesktop/secrets", .interface = "org.dotfiles.Desktop.Secrets", .member = "SetScreenLocked", .no_auto_start = true }, .{false}, 3000) catch return;
+    cleared.deinit();
     const reply = connection.callBlocking(.{ .destination = "org.freedesktop.secrets", .path = "/org/freedesktop/secrets", .interface = "org.dotfiles.Desktop.Secrets", .member = "LoginUnlock", .no_auto_start = true }, .{dbus.Bytes{ .value = password }}, 30000) catch return;
     reply.deinit();
 }
