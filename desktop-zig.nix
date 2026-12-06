@@ -98,8 +98,8 @@ pkgs.stdenv.mkDerivation {
     # pkg-config supplies the declared libraries. Zig also turns every -L in
     # NIX_LDFLAGS into an RPATH, including unused propagated dependencies.
     NIX_LDFLAGS= zig build install --prefix "$out" -Dtest-bin=libexec/desktop-tests --release=safe
-    # Executable interfaces required by SSH, xdg-open, clipboard and the screenshot portal.
-    for name in desktop-askpass grim slurp wl-copy wl-paste xdg-open; do
+    # Executable interfaces required by SSH, xdg-open and clipboard clients.
+    for name in desktop-askpass wl-copy wl-paste xdg-open; do
       ln -s desktop-zig "$out/bin/$name"
     done
   '';

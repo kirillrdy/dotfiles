@@ -92,19 +92,13 @@ import ./fixture.nix { inherit pkgs; } {
           start(["wtype", "-s", "55000"], "keyboard.log", stdout=sp.DEVNULL)
 
           def choose(arguments, name, steps):
-              slurp = "--slurp" in arguments
-              capture = start([*command, *arguments], name + ".log", stdout=sp.PIPE if slurp else sp.DEVNULL, text=True)
+              capture = start([*command, *arguments], name + ".log", stdout=sp.DEVNULL)
               time.sleep(0.5)
               for instruction in steps:
                   point(instruction)
-              if slurp:
-                  stdout, _ = capture.communicate(timeout=10)
-              else:
-                  capture.wait(timeout=10)
-                  stdout = ""
-              return capture.returncode, stdout
+              return capture.wait(timeout=10)
 
-          code, _ = choose([], "interactive", ("move 100 90", "button 1", "move 400 270", "button 0"))
+          code = choose([], "interactive", ("move 100 90", "button 1", "move 400 270", "button 0"))
           assert code == 0, (root / "interactive.log").read_text()
           assert len(saved()) == 3
           newest = max(saved(), key=lambda path: path.stat().st_mtime_ns)
@@ -113,10 +107,12 @@ import ./fixture.nix { inherit pkgs; } {
           assert clipboard.startswith(b"\x89PNG\r\n\x1a\n"), "Clipboard image missing"
           print("PASS: region capture, default saving, native selection, and clipboard", flush=True)
 
-          code, text = choose(["--slurp"], "reverse", ("move 400 270", "button 1", "move 100 90", "button 0"))
-          assert code == 0 and text.strip() == "100,90 300x180", (code, text)
-          code, text = choose(["--slurp"], "tiny", ("move 100 90", "button 1", "move 103 93", "button 0"))
-          assert code == 1 and not text
+          reverse = root / "reverse.png"
+          code = choose(["-i", str(reverse)], "reverse", ("move 400 270", "button 1", "move 100 90", "button 0"))
+          assert code == 0 and dimensions(reverse) == (300, 180), (root / "reverse.log").read_text()
+          tiny = root / "tiny.png"
+          code = choose(["-i", str(tiny)], "tiny", ("move 100 90", "button 1", "move 103 93", "button 0"))
+          assert code == 0 and not tiny.exists(), "a tiny selection was captured"
 
           previous = len(saved())
           cancelled = start(command, "cancelled.log", stdout=sp.DEVNULL)
@@ -131,17 +127,15 @@ import ./fixture.nix { inherit pkgs; } {
           print("PASS: reverse drags, tiny selection rejection, and Escape cancellation", flush=True)
 
           second = root / "second.png"
-          code, _ = choose(["-i", "-o", "HEADLESS-2", str(second)], "second", ("move 1380 90", "button 1", "move 1680 270", "button 0"))
+          code = choose(["-i", "-o", "HEADLESS-2", str(second)], "second", ("move 1380 90", "button 1", "move 1680 270", "button 0"))
           assert code == 0 and dimensions(second) == (300, 180)
-          code, text = choose(["--slurp", "-o", "HEADLESS-2"], "global", ("move 1380 90", "button 1", "move 1680 270", "button 0"))
-          assert code == 0 and text.strip() == "1380,90 300x180", (code, text)
-          print("PASS: requested output and global slurp coordinates", flush=True)
+          print("PASS: requested output", flush=True)
 
           run(["wlr-randr", "--output", "HEADLESS-2", "--scale", "2"])
           time.sleep(0.2)
           point("size 1920 720")
           scaled = root / "scaled.png"
-          code, _ = choose(["-i", "-o", "HEADLESS-2", str(scaled)], "scaled", ("move 1440 90", "button 1", "move 1680 270", "button 0"))
+          code = choose(["-i", "-o", "HEADLESS-2", str(scaled)], "scaled", ("move 1440 90", "button 1", "move 1680 270", "button 0"))
           assert code == 0 and dimensions(scaled) == (480, 360)
           print("PASS: scaled selection uses logical input coordinates and physical capture pixels", flush=True)
 

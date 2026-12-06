@@ -195,8 +195,7 @@ pub fn main(init: std.process.Init) !void {
         window.deinit(loop);
     }
     const verb: []const u8 = if (args.len >= 2) args[1] else "";
-    // `session` is `compositor` run as the systemd user unit that binds graphical-session.target.
-    if (std.mem.eql(u8, verb, "compositor") or std.mem.eql(u8, verb, "session") or std.mem.eql(u8, verb, "compositor-only")) {
+    if (std.mem.eql(u8, verb, "compositor") or std.mem.eql(u8, verb, "compositor-only")) {
         handle = try compositor.Handle.start(a, io, environ, loop, &resources, if (std.mem.eql(u8, verb, "compositor-only")) .headless else .session);
         if (std.mem.eql(u8, verb, "compositor-only")) {
             handle.?.wait();
@@ -205,18 +204,13 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     const name = std.fs.path.basename(args[0]);
-    // Executable aliases implement the SSH askpass, xdg-open, clipboard and screenshot tool interfaces.
+    // Executable aliases implement the SSH askpass, xdg-open and clipboard tool interfaces.
     if (std.mem.eql(u8, name, "desktop-askpass")) return helperStatus(try @import("desktop-askpass.zig").runArgs(init, environ, loop, &resources, args));
     if (std.mem.eql(u8, name, "xdg-open")) return helperStatus(try runOpen(a, io, environ, loop, &resources, args[1..]));
     if (std.mem.eql(u8, name, "wl-copy")) return helperStatus(try @import("desktop-clipboard.zig").runCopy(a, io, environ, loop, args[1..]));
     if (std.mem.eql(u8, name, "wl-paste")) return helperStatus(try @import("desktop-clipboard.zig").runPaste(a, io, environ, loop, args[1..]));
-    if (std.mem.eql(u8, name, "grim") or std.mem.eql(u8, name, "slurp")) {
-        const forwarded = try arguments.dupe([]const u8, args);
-        forwarded[0] = name;
-        return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, environ, loop, &resources, forwarded));
-    }
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help")) {
-        std.debug.print("Usage: desktop-zig compositor|session WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig overview | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | refresh codex|claude|antigravity|status | ping\n       desktop-zig lock\n       desktop-zig secrets | secrets-login\n       desktop-zig askpass|power|screenshot [ARGS...]\n", .{});
+        std.debug.print("Usage: desktop-zig compositor WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig overview | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | refresh codex|claude|antigravity|status | ping\n       desktop-zig lock\n       desktop-zig secrets | secrets-login\n       desktop-zig power|screenshot [ARGS...]\n", .{});
         if (args.len < 2) return error.ExpectedCommand;
         return;
     }
@@ -255,10 +249,6 @@ pub fn main(init: std.process.Init) !void {
         return @import("desktop-audio-session.zig").run(a, io, environ);
     }
     if (std.mem.eql(u8, args[1], "power")) return @import("desktop-power.zig").runArgs(init, args[1..]);
-    if (std.mem.eql(u8, args[1], "open")) return helperStatus(try runOpen(a, io, environ, loop, &resources, args[2..]));
-    if (std.mem.eql(u8, args[1], "wl-copy")) return helperStatus(try @import("desktop-clipboard.zig").runCopy(a, io, environ, loop, args[2..]));
-    if (std.mem.eql(u8, args[1], "wl-paste")) return helperStatus(try @import("desktop-clipboard.zig").runPaste(a, io, environ, loop, args[2..]));
-    if (std.mem.eql(u8, args[1], "askpass")) return helperStatus(try @import("desktop-askpass.zig").runArgs(init, environ, loop, &resources, args[1..]));
     if (std.mem.eql(u8, args[1], "screenshot")) return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, environ, loop, &resources, args[1..]));
     // Every other command goes to the running shell.
     if (handle == null) return forward(a, io, environ, args[1..]);
@@ -282,9 +272,10 @@ pub fn main(init: std.process.Init) !void {
     defer _ = loop.remove(term);
     defer _ = loop.remove(interrupt);
     try session.start(args[2..]);
-    // Graphical session units start once the shell owns its bus names, so
-    // autostarted applications find the portal and the notification server.
-    if (std.mem.eql(u8, verb, "session")) try announceSession(a, environ, bus.connection);
+    // Under the systemd user unit, graphical session units start once the shell
+    // owns its bus names, so autostarted applications find the portal and the
+    // notification server.
+    if (environ.get("NOTIFY_SOCKET")) |socket_path| try announceSession(a, environ, bus.connection, socket_path);
     // The shell quits when another process takes the notification name.
     const notices = session.notices.?;
     while (running and !bus.connection.closed and !notices.name_lost) _ = loop.iteration(true);
@@ -297,7 +288,7 @@ const session_variables = [_][]const u8{ "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP
 /// Gives the user manager this session's variables, unsetting those this
 /// session lacks so a previous session's do not linger, then tells systemd
 /// the unit is ready, which starts graphical-session.target.
-fn announceSession(a: std.mem.Allocator, environ: *Environment, connection: *dbus.Connection) !void {
+fn announceSession(a: std.mem.Allocator, environ: *Environment, connection: *dbus.Connection, socket_path: []const u8) !void {
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     var unset: std.ArrayList([]const u8) = .empty;
@@ -307,12 +298,11 @@ fn announceSession(a: std.mem.Allocator, environ: *Environment, connection: *dbu
     } else try unset.append(arena.allocator(), name);
     const reply = connection.callBlocking(.{ .destination = "org.freedesktop.systemd1", .path = "/org/freedesktop/systemd1", .interface = "org.freedesktop.systemd1.Manager", .member = "UnsetAndSetEnvironment" }, .{ @as([]const []const u8, unset.items), @as([]const []const u8, assignments.items) }, 10000) catch return error.SessionEnvironmentFailed;
     reply.deinit();
-    try notifyReady(environ);
+    try notifyReady(environ, socket_path);
 }
 
 /// Sends READY=1 to systemd's notification socket, as sd_notify does.
-fn notifyReady(environ: *Environment) !void {
-    const socket_path = environ.get("NOTIFY_SOCKET") orelse return error.NotStartedBySystemd;
+fn notifyReady(environ: *Environment, socket_path: []const u8) !void {
     var address: linux.sockaddr.un = .{ .path = @splat(0) };
     if (socket_path.len == 0 or socket_path.len >= address.path.len) return error.InvalidNotifySocket;
     @memcpy(address.path[0..socket_path.len], socket_path);

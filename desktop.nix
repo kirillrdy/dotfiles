@@ -160,7 +160,7 @@ in
           . /etc/profile
           # Drop any stale display variables inherited from the user manager.
           unset WAYLAND_DISPLAY DISPLAY
-          exec ${shell} session ${gnomeWallpaper}
+          exec ${shell} compositor ${gnomeWallpaper}
         ''}";
         Slice = "session.slice";
         Restart = "no";

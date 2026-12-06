@@ -49,7 +49,7 @@ import ./fixture.nix { inherit pkgs; } {
       for name in apps dash widgets settings screenshot; do
         no_leaks ${desktop.tests}/bin/desktop-$name-fixture
       done
-      no_leaks ${desktop.tests}/bin/desktop-askpass-fixture ${desktop}/bin/desktop-zig
+      no_leaks ${desktop.tests}/bin/desktop-askpass-fixture ${desktop}/bin/desktop-askpass
       mkdir clients
       ln -s ${desktop.tests}/bin/* clients/
       ln -s ${desktop}/bin/desktop-zig clients/desktop-zig
@@ -326,7 +326,7 @@ import ./fixture.nix { inherit pkgs; } {
           child_env = dict(env, SSH_ASKPASS_PROMPT=hint, WAYLAND_DEBUG="client")
           path = root / (name + ".log")
           with path.open("w") as log:
-              child = sp.Popen([args.binary, "askpass", "Synthetic prompt: 東京 <key> 100%"],
+              child = sp.Popen([str(Path(args.binary).with_name("desktop-askpass")), "Synthetic prompt: 東京 <key> 100%"],
                                env=child_env, stdout=sp.PIPE, stderr=log)
               try:
                   deadline = time.monotonic() + 10

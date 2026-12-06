@@ -57,23 +57,15 @@ pub const Options = struct {
     scale: f64 = 1.0,
     clipboard: bool = false,
     interactive: bool = false,
-    slurp_mode: bool = false,
     file_path: ?[]const u8 = null,
     save_default: bool = false,
 
     pub fn parse(args: []const []const u8) Options {
         var opt = Options{};
-        const prog = if (args.len > 0) std.fs.path.basename(args[0]) else "";
-        if (std.mem.eql(u8, prog, "slurp")) {
-            opt.slurp_mode = true;
-        }
-
         var i: usize = 1;
         while (i < args.len) : (i += 1) {
             const arg = args[i];
-            if (std.mem.eql(u8, arg, "--slurp")) {
-                opt.slurp_mode = true;
-            } else if (std.mem.eql(u8, arg, "--")) {
+            if (std.mem.eql(u8, arg, "--")) {
                 if (i + 1 < args.len) {
                     i += 1;
                     opt.file_path = args[i];
@@ -90,9 +82,6 @@ pub const Options = struct {
             } else if (std.mem.eql(u8, arg, "-t") and i + 1 < args.len) {
                 i += 1;
                 // ignore format
-            } else if (std.mem.eql(u8, arg, "-f") and i + 1 < args.len) {
-                i += 1;
-                // ignore slurp format
             } else if (std.mem.eql(u8, arg, "-c") or std.mem.eql(u8, arg, "--clipboard")) {
                 opt.clipboard = true;
             } else if (std.mem.eql(u8, arg, "-i") or std.mem.eql(u8, arg, "--interactive") or std.mem.eql(u8, arg, "--select")) {
@@ -106,7 +95,7 @@ pub const Options = struct {
                 opt.file_path = arg;
             }
         }
-        if (!opt.slurp_mode and opt.file_path == null) {
+        if (opt.file_path == null) {
             opt.save_default = !opt.clipboard;
             if (opt.geometry == null) {
                 opt.interactive = true;
@@ -299,16 +288,8 @@ pub const SelectionOverlay = struct {
     pub const Result = struct {
         rect: Rect,
         output_name: [64:0]u8,
-        origin_x: i32,
-        origin_y: i32,
         width: i32 = 0,
         height: i32 = 0,
-        fn globalRect(self: Result) ?Rect {
-            var rect = self.rect;
-            rect.x = std.math.add(i32, rect.x, self.origin_x) catch return null;
-            rect.y = std.math.add(i32, rect.y, self.origin_y) catch return null;
-            return rect;
-        }
     };
     const Layer = struct {
         owner: *SelectionOverlay,
@@ -403,8 +384,6 @@ pub const SelectionOverlay = struct {
                 if (rect.w > min_size and rect.h > min_size) owner.selected = .{
                     .rect = rect,
                     .output_name = self.surface.output.label,
-                    .origin_x = self.surface.output.x,
-                    .origin_y = self.surface.output.y,
                     .width = @intCast(self.surface.width),
                     .height = @intCast(self.surface.height),
                 };
@@ -651,18 +630,6 @@ pub fn runArgs(init: std.process.Init, environ: *Environment, loop: *mainloop.Ma
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
 
-    if (opt.slurp_mode) {
-        if (SelectionOverlay.runForOutput(init.gpa, init.io, environ, loop, resources, opt.output_name)) |selection| {
-            const rect = selection.globalRect() orelse return 1;
-            var buf: [64]u8 = undefined;
-            const text = std.fmt.bufPrint(&buf, "{d},{d} {d}x{d}\n", .{ rect.x, rect.y, rect.w, rect.h }) catch return 1;
-            std.Io.File.stdout().writeStreamingAll(init.io, text) catch {};
-            return 0;
-        } else {
-            return 1;
-        }
-    }
-
     if (opt.interactive) {
         const selection = SelectionOverlay.runForOutput(init.gpa, init.io, environ, loop, resources, opt.output_name) orelse return 0; // Cancelled.
         opt.geometry = selection.rect;
@@ -684,12 +651,6 @@ test "selection rectangles normalize reverse drags and clamp to one output" {
     selection.current_x = 2000;
     selection.current_y = 1000;
     try std.testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 1280, .h = 720 }, selection.rectangle(1280, 720));
-}
-
-test "slurp returns global coordinates while screenshot regions remain output-local" {
-    const selection: SelectionOverlay.Result = .{ .rect = .{ .x = 100, .y = 90, .w = 300, .h = 180 }, .output_name = @splat(0), .origin_x = -1280, .origin_y = 200 };
-    try std.testing.expectEqual(Rect{ .x = -1180, .y = 290, .w = 300, .h = 180 }, selection.globalRect().?);
-    try std.testing.expectEqual(@as(i32, 100), selection.rect.x);
 }
 
 test "Escape during a drag ignores queued pointer events" {

@@ -53,17 +53,12 @@ fn testOptionsParsing() !void {
     try std.testing.expect(region.save_default);
     try std.testing.expect(!region.interactive);
 
-    const args3 = [_][]const u8{ "slurp", "-f", "%o", "-or" };
-    const opt3 = screenshot.Options.parse(&args3);
-    try std.testing.expect(opt3.slurp_mode);
-    try std.testing.expect(!opt3.save_default);
-
-    const args4 = [_][]const u8{ "grim", "-s", "1", "-g", "0,0 1920x1080", "-t", "ppm", "--", "shot.png" };
+    const args4 = [_][]const u8{ "screenshot", "-s", "1", "-g", "0,0 1920x1080", "-t", "ppm", "--", "shot.png" };
     const opt4 = screenshot.Options.parse(&args4);
     try std.testing.expectEqualStrings("shot.png", opt4.file_path.?);
     try std.testing.expect(!opt4.save_default);
     try std.testing.expectEqual(@as(i32, 1920), opt4.geometry.?.w);
-    const stdout = screenshot.Options.parse(&.{ "grim", "-" });
+    const stdout = screenshot.Options.parse(&.{ "screenshot", "-" });
     try std.testing.expectEqualStrings("-", stdout.file_path.?);
     try std.testing.expect(!stdout.interactive);
     try std.testing.expect(!stdout.save_default);

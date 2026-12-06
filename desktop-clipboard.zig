@@ -236,7 +236,7 @@ const Environment = @import("desktop-env").Environment;
 const native = @import("desktop-surface.zig");
 const process = @import("desktop-process.zig");
 
-/// Hands `data` to a background `desktop-zig wl-copy` process that owns the
+/// Hands `data` to a background `wl-copy` process that owns the
 /// selection until another client replaces it. Returns once the selection is set.
 pub fn copyBytes(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, data: []const u8, mime: ?[]const u8, primary: bool, paste_once: bool) !void {
     const created = linux.memfd_create("desktop-clipboard", linux.MFD.CLOEXEC);
@@ -247,8 +247,6 @@ pub fn copyBytes(allocator: std.mem.Allocator, io: std.Io, environ: *Environment
     if (linux.errno(linux.lseek(mem.handle, 0, linux.SEEK.SET)) != .SUCCESS) return error.ClipboardFailed;
     var argv_buf: [10][]const u8 = undefined;
     var n: usize = 0;
-    argv_buf[n] = "desktop-zig";
-    n += 1;
     argv_buf[n] = "wl-copy";
     n += 1;
     argv_buf[n] = "--foreground";

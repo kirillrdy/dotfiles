@@ -15,10 +15,6 @@ const Settings = @import("desktop-portal-settings.zig").Service;
 const Capture = @import("desktop-portal-capture.zig");
 const Video = @import("desktop-portal-screencast.zig");
 const idle = @import("desktop-idle.zig");
-/// The shell's idle service; a portal inhibitor is one more ScreenSaver client.
-fn screensaver(member: []const u8) dbus.Connection.Call {
-    return .{ .destination = "org.freedesktop.ScreenSaver", .path = "/org/freedesktop/ScreenSaver", .interface = "org.freedesktop.ScreenSaver", .member = member };
-}
 const bus = "org.freedesktop.DBus";
 const bus_path = "/org/freedesktop/DBus";
 const portal_options = @import("desktop-portal-options.zig");
@@ -81,13 +77,10 @@ const Server = struct {
     requests: std.ArrayList(*Request) = .empty,
     sessions: std.ArrayList(*Session) = .empty,
     settings: ?*Settings = null,
-    /// In-process idle service when hosted by the shell; avoids D-Bus ScreenSaver self-calls.
+    /// The shell's idle service; the portal fixture runs without one.
     inactivity: ?*idle.Service = null,
     /// Whether a request or a started screencast should keep the session awake.
     idle_inhibited: bool = false,
-    /// The session's ScreenSaver cookie held for `idle_inhibited`, and the Inhibit call awaiting one.
-    screensaver_cookie: u32 = 0,
-    screensaver_call: u32 = 0,
     serial: u64 = 0,
     quitting: bool = false,
 
@@ -110,8 +103,6 @@ const Server = struct {
         while (self.requests.items.len > 0) _ = self.loop.iteration(true);
         while (self.sessions.items.len > 0) self.closeSession(self.sessions.items[0]);
         if (self.inactivity) |inactivity| inactivity.setPortalInhibited(false);
-        if (self.screensaver_call != 0) self.connection.cancel(self.screensaver_call);
-        if (self.screensaver_cookie != 0) self.connection.send(screensaver("UnInhibit"), .{self.screensaver_cookie}) catch {};
         for (self.registrations.items) |id| self.connection.unregister(id);
         for (self.clients.items) |client| client.destroy();
         self.registrations.deinit(self.allocator);
@@ -190,28 +181,8 @@ const Server = struct {
         const next = self.hasIdleInhibitor();
         if (next == self.idle_inhibited) return;
         self.idle_inhibited = next;
-        self.syncScreenSaver();
-    }
-    /// Holds one ScreenSaver inhibitor in the shell while `idle_inhibited`. When
-    /// hosted inside the shell, updates `idle.Service` directly without D-Bus.
-    fn syncScreenSaver(self: *Server) void {
-        if (self.inactivity) |inactivity| return inactivity.setPortalInhibited(self.idle_inhibited);
-        if (self.screensaver_call != 0) return;
-        if (self.idle_inhibited and self.screensaver_cookie == 0) {
-            self.screensaver_call = self.connection.call(screensaver("Inhibit"), .{ "xdg-desktop-portal", "Application requested inhibition" }, 5000, &screensaverInhibited, self) catch 0;
-        } else if (!self.idle_inhibited and self.screensaver_cookie != 0) {
-            self.connection.send(screensaver("UnInhibit"), .{self.screensaver_cookie}) catch {};
-            self.screensaver_cookie = 0;
-        }
-    }
-    fn screensaverInhibited(data: ?*anyopaque, reply: dbus.Reply) void {
-        const self: *Server = @ptrCast(@alignCast(data));
-        self.screensaver_call = 0;
-        switch (reply) {
-            .ok => |message| self.screensaver_cookie = (message.read(struct { u32 }) catch return)[0],
-            .failed => |failure| return std.log.warn("portal: ScreenSaver.Inhibit: {s}", .{failure.text}),
-        }
-        self.syncScreenSaver();
+        std.log.info("portal: idle {s}", .{if (next) "inhibited" else "released"});
+        if (self.inactivity) |inactivity| inactivity.setPortalInhibited(next);
     }
     fn createSession(self: *Server, client_info: *Client, options: Dict) !*Session {
         if (self.sessions.items.len >= 64) return error.TooManySessions;
