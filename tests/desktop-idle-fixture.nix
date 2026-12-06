@@ -137,11 +137,12 @@ import ./fixture.nix { inherit pkgs; } {
 
 
       def unlock(log, count):
+          wait_until(lambda: ".enter(" in text(log).rsplit("lock: locked", 1)[-1], "Lock keyboard focus")
           sp.run([args.wtype, "-k", "Shift_L"], env=env, check=True, capture_output=True, timeout=10)
-          wait_until(lambda: ".modifiers(" in text(log).rsplit(".locked()", 1)[-1], "Lock keyboard focus")
+          wait_until(lambda: ".modifiers(" in text(log).rsplit("lock: locked", 1)[-1], "Lock keyboard focus")
           sp.run([args.wtype, "-s", "200", "-d", "10", "fixture-password", "-k", "Return"], env=env,
                  check=True, capture_output=True, timeout=10)
-          wait_until(lambda: text(log).count("unlock_and_destroy()") >= count, "Lock authentication")
+          wait_until(lambda: text(log).count("lock: unlocked") >= count, "Lock authentication")
           time.sleep(0.1)
 
 
@@ -154,7 +155,7 @@ import ./fixture.nix { inherit pkgs; } {
 
       def attempt_count():
           # The lock screen runs in the session; each request is logged.
-          return sum(log.read_text(errors="replace").count("lock: requested") for log in root.glob("*.log"))
+          return sum(log.read_text(errors="replace").count("lock: locked") for log in root.glob("*.log"))
 
 
       try:
@@ -173,7 +174,7 @@ import ./fixture.nix { inherit pkgs; } {
           use_display("idle.log")
           wait_until(lambda: len(mock.inhibitors) == 1, "Initial inhibitor")
           initial = mock.inhibitors[0]
-          wait_until(lambda: ".locked()" in text("idle.log"), "Idle locking")
+          wait_until(lambda: "lock: locked" in text("idle.log"), "Idle locking")
           assert not stopped(initial), "Idle locking released the suspend inhibitor"
           unlock("idle.log", 1)
           idle.terminate()
@@ -193,7 +194,7 @@ import ./fixture.nix { inherit pkgs; } {
 
           mock.prepare(True)
           wait_until(lambda: attempt_count() > before, "Before-sleep lock launch")
-          wait_until(lambda: ".locked()" in text("sleep.log"), "Before-sleep lock confirmation")
+          wait_until(lambda: "lock: locked" in text("sleep.log"), "Before-sleep lock confirmation")
           wait_until(lambda: stopped(current), "Lock confirmation did not release inhibitor")
           mock.prepare(False)
           wait_until(lambda: len(mock.inhibitors) == 3, "Resume did not reacquire inhibitor")
@@ -203,7 +204,7 @@ import ./fixture.nix { inherit pkgs; } {
           wait_until(lambda: stopped(current), "Confirmed lock did not release inhibitor")
           assert attempt_count() == before, "Duplicate lock on repeated sleep"
           unlock("sleep.log", 1)
-          wait_until(lambda: text("sleep.log").count(".locked()") >= 2, "Unlock during pending suspend did not relock")
+          wait_until(lambda: text("sleep.log").count("lock: locked") >= 2, "Unlock during pending suspend did not relock")
           assert attempt_count() == before + 1, "Unexpected lock count while preparing for sleep"
           mock.prepare(False)
           wait_until(lambda: len(mock.inhibitors) == 4, "Second resume inhibitor")
@@ -219,7 +220,7 @@ import ./fixture.nix { inherit pkgs; } {
           assert not stopped(mock2.inhibitors[0])
           mock2.delay = 450
           mock2.prepare(True)
-          wait_until(lambda: text("sleep.log").count(".locked()") >= 3, "Recovered logind did not lock")
+          wait_until(lambda: text("sleep.log").count("lock: locked") >= 3, "Recovered logind did not lock")
           wait_until(lambda: stopped(mock2.inhibitors[0]), "Recovered lock did not release inhibitor")
           mock2.prepare(False)
           wait_until(lambda: len(mock2.inhibitors) == 2, "Delayed inhibitor request")
@@ -243,17 +244,17 @@ import ./fixture.nix { inherit pkgs; } {
           mock4 = Logind(address, preparing=True)
           mocks.append(mock4)
           wait_until(lambda: len(mock4.inhibitors) == 1, "System-bus restart did not reacquire inhibitor")
-          wait_until(lambda: text("sleep.log").count(".locked()") >= 4, "Pending-sleep property did not lock after bus restart")
+          wait_until(lambda: text("sleep.log").count("lock: locked") >= 4, "Pending-sleep property did not lock after bus restart")
           wait_until(lambda: stopped(mock4.inhibitors[0]), "Restarted bus did not release inhibitor after readiness")
           mock4.prepare(False)
           wait_until(lambda: len(mock4.inhibitors) == 2, "Restarted bus resume inhibitor")
           unlock("sleep.log", 4)
 
-          before = text("sleep.log").count(".locked()")
+          before = text("sleep.log").count("lock: locked")
           attempts_before = attempt_count()
           mock4.prepare(True)
           wait_until(lambda: attempt_count() > attempts_before, "Final lock launch")
-          wait_until(lambda: text("sleep.log").count(".locked()") > before, "Final before-sleep lock")
+          wait_until(lambda: text("sleep.log").count("lock: locked") > before, "Final before-sleep lock")
           # The lock screen goes with the session's compositor.
           service.terminate()
           assert service.wait(timeout=5) == 0, text("sleep.log")
@@ -302,7 +303,7 @@ import ./fixture.nix { inherit pkgs; } {
           set_portal_inhibited(False)
           time.sleep(1.05)
           assert attempt_count() == before_session_attempts, f"ScreenSaver.Inhibit failed to prevent idle lock attempt ({before_session_attempts} -> {attempt_count()})"
-          assert ".locked()" not in text("session-inhibit.log"), "ScreenSaver.Inhibit failed to prevent idle lock"
+          assert "lock: locked" not in text("session-inhibit.log"), "ScreenSaver.Inhibit failed to prevent idle lock"
           session_client.call_sync(
               "org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver",
               "SimulateUserActivity", None, None, 0, 3000, None
@@ -318,12 +319,12 @@ import ./fixture.nix { inherit pkgs; } {
                   assert expected_err in str(err), err
           time.sleep(0.15)
           assert attempt_count() == before_session_attempts
-          assert ".locked()" not in text("session-inhibit.log")
+          assert "lock: locked" not in text("session-inhibit.log")
           session_client.call_sync(
               "org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver",
               "UnInhibit", GLib.Variant("(u)", (cookie1,)), None, 0, 3000, None
           )
-          wait_until(lambda: ".locked()" in text("session-inhibit.log"), "ScreenSaver.UnInhibit did not resume idle locking")
+          wait_until(lambda: "lock: locked" in text("session-inhibit.log"), "ScreenSaver.UnInhibit did not resume idle locking")
 
           transient = connection(session_address)
           transient.call_sync(
@@ -332,33 +333,33 @@ import ./fixture.nix { inherit pkgs; } {
           )
           unlock("session-inhibit.log", 1)
           time.sleep(1.05)
-          assert text("session-inhibit.log").count(".locked()") == 1, "/ScreenSaver inhibitor failed to prevent idle lock"
+          assert text("session-inhibit.log").count("lock: locked") == 1, "/ScreenSaver inhibitor failed to prevent idle lock"
           transient.close_sync(None)
-          wait_until(lambda: text("session-inhibit.log").count(".locked()") >= 2, "Sender disconnect did not release ScreenSaver inhibitor")
+          wait_until(lambda: text("session-inhibit.log").count("lock: locked") >= 2, "Sender disconnect did not release ScreenSaver inhibitor")
 
           set_portal_inhibited(True)
           time.sleep(0.05)
           unlock("session-inhibit.log", 2)
           time.sleep(1.05)
-          assert text("session-inhibit.log").count(".locked()") == 2, "Portal idle inhibition failed to prevent idle lock"
+          assert text("session-inhibit.log").count("lock: locked") == 2, "Portal idle inhibition failed to prevent idle lock"
           mock4.prepare(True)
-          wait_until(lambda: text("session-inhibit.log").count(".locked()") >= 3, "Suspend failed to lock while idle-inhibited")
+          wait_until(lambda: text("session-inhibit.log").count("lock: locked") >= 3, "Suspend failed to lock while idle-inhibited")
           wait_until(lambda: stopped(mock4.inhibitors[-1]), "Suspend inhibitor not released while idle-inhibited")
           mock4.prepare(False)
           wait_until(lambda: len(mock4.inhibitors) == 4, "Resume after idle-inhibited sleep")
           unlock("session-inhibit.log", 3)
           time.sleep(1.05)
-          assert text("session-inhibit.log").count(".locked()") == 3, "Portal idle inhibition lost across suspend"
+          assert text("session-inhibit.log").count("lock: locked") == 3, "Portal idle inhibition lost across suspend"
           set_portal_inhibited(False)
-          wait_until(lambda: text("session-inhibit.log").count(".locked()") >= 4, "Portal uninhibition did not resume idle locking")
+          wait_until(lambda: text("session-inhibit.log").count("lock: locked") >= 4, "Portal uninhibition did not resume idle locking")
 
           session_idle.send_signal(signal.SIGUSR1)
           time.sleep(0.05)
           unlock("session-inhibit.log", 4)
           time.sleep(1.05)
-          assert text("session-inhibit.log").count(".locked()") == 4, "Audio recording inhibition failed to prevent idle lock"
+          assert text("session-inhibit.log").count("lock: locked") == 4, "Audio recording inhibition failed to prevent idle lock"
           session_idle.send_signal(signal.SIGUSR1)
-          wait_until(lambda: text("session-inhibit.log").count(".locked()") >= 5, "Audio recording uninhibition did not resume idle locking")
+          wait_until(lambda: text("session-inhibit.log").count("lock: locked") >= 5, "Audio recording uninhibition did not resume idle locking")
           unlock("session-inhibit.log", 5)
 
           session_idle.terminate()
