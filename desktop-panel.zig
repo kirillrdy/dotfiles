@@ -413,12 +413,6 @@ const App = struct {
         }
     }
 
-    fn onOutputChanged(data: ?*anyopaque, output: *wire.Output) void {
-        const self: *App = @ptrCast(@alignCast(data));
-        for (self.panels.items) |panel| {
-            if (panel.output == output) panel.surface.redraw();
-        }
-    }
 };
 
 /// Owns native Wayland panel surfaces; the session owns the MainLoop.
@@ -439,7 +433,7 @@ pub const Service = struct {
         self.app.client = client;
         try self.app.connectOverview();
         errdefer self.app.deinitOverview();
-        self.app.listener = .{ .callbacks = .{ .added = &App.onOutputAdded, .removed = &App.onOutputRemoved, .changed = &App.onOutputChanged }, .data = &self.app };
+        self.app.listener = .{ .callbacks = .{ .added = &App.onOutputAdded, .removed = &App.onOutputRemoved }, .data = &self.app };
         try client.subscribe(&self.app.listener);
         return self;
     }

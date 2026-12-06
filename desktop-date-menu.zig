@@ -42,7 +42,6 @@ pub const Controls = struct {
             .partial = true, // Draws only through blit.
             .paint = &draw,
             .input = .{ .motion = &motion, .button = &button, .leave = &leave, .symbol = &key, .scroll = &scroll },
-            .resized = &resized,
             .dismiss = &dismiss,
         };
         return self;
@@ -70,11 +69,6 @@ pub const Controls = struct {
     }
     fn dismiss(ptr: ?*anyopaque) void {
         @as(*Controls, @ptrCast(@alignCast(ptr))).hide();
-    }
-    fn resized(ptr: ?*anyopaque) void {
-        const self: *Controls = @ptrCast(@alignCast(ptr));
-        self.popup.place(self.view.width, self.view.height);
-        self.redraw();
     }
     pub fn reset(self: *Controls) void {
         self.view.navigate(0);

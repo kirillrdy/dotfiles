@@ -299,7 +299,6 @@ pub const Controls = struct {
             .namespace = "desktop-quick-settings",
             .paint = &draw,
             .input = .{ .motion = &motion, .button = &button, .leave = &leave, .symbol = &key, .scroll = &scroll },
-            .resized = &resized,
             .dismiss = &dismiss,
         };
         self.syncPreferences();
@@ -419,11 +418,6 @@ pub const Controls = struct {
     }
     fn dismiss(ptr: ?*anyopaque) void {
         @as(*Controls, @ptrCast(@alignCast(ptr))).hide();
-    }
-    fn resized(ptr: ?*anyopaque) void {
-        const self: *Controls = @ptrCast(@alignCast(ptr));
-        self.popup.place(self.view.width, self.view.height);
-        self.redraw();
     }
     fn refreshTimer(self: *Controls) bool {
         if (!self.dead) self.expireDnd();

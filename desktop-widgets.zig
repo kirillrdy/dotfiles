@@ -66,7 +66,6 @@ pub const UsagePopup = struct {
             .partial = true, // Draws only through blit.
             .paint = &draw,
             .input = .{ .button = &button, .motion = &motion, .leave = &leave, .symbol = &key },
-            .resized = &resized,
             .dismiss = &dismiss,
         };
         return self;
@@ -95,9 +94,6 @@ pub const UsagePopup = struct {
     }
     fn dismiss(ptr: ?*anyopaque) void {
         @as(*UsagePopup, @ptrCast(@alignCast(ptr))).hide();
-    }
-    fn resized(ptr: ?*anyopaque) void {
-        @as(*UsagePopup, @ptrCast(@alignCast(ptr))).redraw();
     }
     fn draw(ptr: ?*anyopaque, target: wire.Pixels) void {
         const self: *UsagePopup = @ptrCast(@alignCast(ptr));
