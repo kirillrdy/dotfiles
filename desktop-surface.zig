@@ -78,6 +78,8 @@ pub const Client = struct {
     source: u32 = 0,
     running: bool = false,
     failed: bool = false,
+    /// Set while a batch of events is dispatched; surfaces render once after it.
+    dispatching: bool = false,
 
     pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque) !*Client {
         return createWithInput(a, io, environ, loop, callbacks, data, false);
@@ -209,11 +211,18 @@ pub const Client = struct {
             self.fail();
             return false;
         }
-        self.connection.readAndDispatch() catch {
+        // Render after the whole batch, so an output change and the configure
+        // that follows it reach the compositor as one frame.
+        self.dispatching = true;
+        const ok = if (self.connection.readAndDispatch()) true else |_| false;
+        self.dispatching = false;
+        if (!ok) {
             self.source = 0;
             self.fail();
             return false;
-        };
+        }
+        var index: usize = 0;
+        while (index < self.surfaces.items.len) : (index += 1) self.surfaces.items[index].render() catch |err| std.log.err("native surface render: {s}", .{@errorName(err)});
         return true;
     }
     fn registryEvent(self: *Client, registry: wl.wl_registry, event: wl.wl_registry.Event) void {
@@ -669,6 +678,7 @@ pub const Surface = struct {
     pub fn redraw(self: *Surface) void {
         if (self.role == null) return;
         self.pending = true;
+        if (self.client.dispatching) return;
         self.render() catch |err| std.log.err("native surface render: {s}", .{@errorName(err)});
     }
     fn render(self: *Surface) !void {
