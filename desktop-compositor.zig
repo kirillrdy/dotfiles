@@ -6700,8 +6700,7 @@ fn launch(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainlo
     @import("desktop-command.zig").commandLine(a, io, environ, loop, command, "/proc/self/exe " ++ command);
 }
 
-/// A shell action: handed to the shell on the UI thread when this process runs one.
-/// A bare compositor's shell is another process, reached by a forwarding child.
+/// A shell action, handed to the shell in this process on its UI thread.
 fn shellCommand(self: *Compositor, action: @import("desktop-command.zig").Action) void {
     @import("desktop-command.zig").run(self.a, self.io, self.environ, self.loop, action);
 }

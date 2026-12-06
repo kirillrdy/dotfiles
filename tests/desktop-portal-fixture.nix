@@ -268,7 +268,7 @@ import ./fixture.nix { inherit pkgs; } {
       env.pop("DISPLAY", None)
       env.pop("WAYLAND_DISPLAY", None)
       output = (root / "broker.log").open("w")
-      process = subprocess.Popen([args.binary, "portal"], env=env, stdout=output, stderr=output)
+      process = subprocess.Popen([args.binary], env=env, stdout=output, stderr=output)
 
 
       def request(interface, method, signature, values, conn=client, expect_response=True, fds=None):
@@ -470,7 +470,7 @@ import ./fixture.nix { inherit pkgs; } {
       responses = {}
       client.signal_subscribe(PUB + "Desktop", PUB + "Request", "Response", None, None, 0, lambda conn, sender, path, interface, signal, params: responses.__setitem__(path, params.unpack()))
       output = (root / "broker.log").open("w")
-      process = sp.Popen([args.binary, "portal"], env=env, stdout=output, stderr=output)
+      process = sp.Popen([args.binary], env=env, stdout=output, stderr=output)
 
 
       def name_owned(name):

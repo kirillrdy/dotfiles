@@ -630,13 +630,8 @@ fn closeSessionCall(data: ?*anyopaque, message: *const dbus.Message) void {
     server.closeSession(session_info);
     server.connection.reply(message, .{}) catch {};
 }
-fn quit(self: *Server) bool {
-    self.quitting = true;
-    return true;
-}
-
 /// The portal on a shared session connection: the shell hosts one while it
-/// serves, and `desktop-zig portal` runs one on its own for tests.
+/// serves, and the portal fixture runs one on its own.
 pub const Service = struct {
     server: Server,
 
@@ -658,17 +653,3 @@ pub const Service = struct {
         allocator.destroy(self);
     }
 };
-
-pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources) !void {
-    const source = dbus_loop.acquire(allocator, io, environ, loop, .session) catch return error.SessionBusUnavailable;
-    defer dbus_loop.release(source);
-    const service = try Service.create(allocator, io, environ, loop, resources, source.connection, null);
-    defer service.destroy();
-    const term = loop.signal(mainloop.SIGTERM, &service.server, quit);
-    const interrupt = loop.signal(mainloop.SIGINT, &service.server, quit);
-    defer {
-        _ = loop.remove(term);
-        _ = loop.remove(interrupt);
-    }
-    while (!service.server.quitting and !source.connection.closed) _ = loop.iteration(true);
-}

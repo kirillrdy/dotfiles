@@ -58,23 +58,6 @@ pub const Action = union(enum) {
         if (@import("desktop-osd.zig").parseCommand(args)) |work| return .{ .media = work };
         return null;
     }
-
-    /// The command-line words that `parse` reads back as this action.
-    pub fn words(self: Action) []const [:0]const u8 {
-        return switch (self) {
-            .overview => &.{"overview"},
-            .overview_corner => &.{"overview-corner"},
-            .lock => &.{"lock"},
-            .settings => |page| switch (page) {
-                inline else => |p| &.{ "settings", @tagName(p) },
-            },
-            .media => |work| switch (work.kind) {
-                .volume => if (work.delta > 0) &.{ "volume", "up" } else if (work.delta < 0) &.{ "volume", "down" } else &.{ "volume", "mute" },
-                .microphone => &.{ "microphone", "mute" },
-                .brightness => if (work.delta > 0) &.{ "brightness", "up" } else &.{ "brightness", "down" },
-            },
-        };
-    }
 };
 
 /// The running shell's action handler. The shell registers it on its main loop
@@ -86,8 +69,7 @@ pub const Shell = struct {
 };
 
 /// Runs `action` on `loop`'s thread after the current event; callable from any thread.
-/// Without a shell on the loop, as in a bare compositor, it starts
-/// `desktop-zig VERB…`, which forwards the action to the session's shell.
+/// A bare compositor has no shell, so there the action only reports the failure.
 pub fn run(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, action: Action) void {
     const Posted = struct {
         allocator: std.mem.Allocator,
@@ -99,11 +81,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainl
             defer self.allocator.destroy(self);
             const name = @tagName(self.action);
             const handler = self.loop.getShared(Shell, Shell.key) orelse {
-                const verb = self.action.words();
-                var argv: [3][:0]const u8 = undefined;
-                argv[0] = "/proc/self/exe";
-                @memcpy(argv[1..][0..verb.len], verb);
-                launch(self.allocator, self.io, self.environ, self.loop, name, argv[0 .. verb.len + 1]);
+                report(self.allocator, self.io, self.environ, self.loop, name, "SessionNotRunning");
                 return false;
             };
             handler.run(handler.context, self.action) catch |err| report(self.allocator, self.io, self.environ, self.loop, name, @errorName(err));
@@ -115,15 +93,13 @@ pub fn run(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainl
     _ = loop.idle(posted, Posted.run);
 }
 
-test "actions read back from their command-line words" {
-    const actions = [_]Action{ .overview, .overview_corner, .lock, .{ .settings = .network }, .{ .settings = .sound }, .{ .settings = .power }, .{ .media = .{ .kind = .volume, .delta = 5 } }, .{ .media = .{ .kind = .volume, .delta = -5 } }, .{ .media = .{ .kind = .volume } }, .{ .media = .{ .kind = .microphone } }, .{ .media = .{ .kind = .brightness, .delta = 5 } }, .{ .media = .{ .kind = .brightness, .delta = -5 } } };
-    for (actions) |action| {
-        const verb = action.words();
-        var args: [2][]const u8 = undefined;
-        for (args[0..verb.len], verb) |*arg, word| arg.* = word;
-        try std.testing.expectEqualDeep(action, Action.parse(args[0..verb.len]).?);
-    }
+test "actions parse from their command-line words" {
+    try std.testing.expectEqual(Action.overview, Action.parse(&.{"overview"}).?);
+    try std.testing.expectEqual(Action.overview_corner, Action.parse(&.{"overview-corner"}).?);
+    try std.testing.expectEqual(Action.lock, Action.parse(&.{"lock"}).?);
     try std.testing.expectEqual(Action{ .settings = .network }, Action.parse(&.{"settings"}).?);
+    try std.testing.expectEqual(Action{ .settings = .power }, Action.parse(&.{ "settings", "power" }).?);
+    try std.testing.expectEqualDeep(Action{ .media = .{ .kind = .volume, .delta = -5 } }, Action.parse(&.{ "volume", "down" }).?);
     try std.testing.expect(Action.parse(&.{ "settings", "bogus" }) == null);
     try std.testing.expect(Action.parse(&.{ "lock", "now" }) == null);
 }

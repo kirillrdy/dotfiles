@@ -52,5 +52,18 @@ pub fn main(init: std.process.Init) !void {
         if (registration != 0) source.connection.unregister(registration);
     }
     defer if (background) |client| client.destroy();
-    try desktop.portal.run(allocator.allocator(), init.io, environ, loop, &resources);
+    const service = try desktop.portal.Service.create(allocator.allocator(), init.io, environ, loop, &resources, source.connection, null);
+    defer service.destroy();
+    var running = true;
+    const term = loop.signal(mainloop.SIGTERM, &running, stop);
+    const interrupt = loop.signal(mainloop.SIGINT, &running, stop);
+    defer {
+        _ = loop.remove(term);
+        _ = loop.remove(interrupt);
+    }
+    while (running and !source.connection.closed) _ = loop.iteration(true);
+}
+fn stop(running: *bool) bool {
+    running.* = false;
+    return true;
 }

@@ -216,7 +216,7 @@ pub fn main(init: std.process.Init) !void {
         return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, environ, loop, &resources, forwarded));
     }
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help")) {
-        std.debug.print("Usage: desktop-zig compositor|session WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig overview | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | refresh codex|claude|antigravity|status | ping\n       desktop-zig lock\n       desktop-zig secrets | secrets-login\n       desktop-zig portal | askpass|power|screenshot [ARGS...]\n", .{});
+        std.debug.print("Usage: desktop-zig compositor|session WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig overview | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | refresh codex|claude|antigravity|status | ping\n       desktop-zig lock\n       desktop-zig secrets | secrets-login\n       desktop-zig askpass|power|screenshot [ARGS...]\n", .{});
         if (args.len < 2) return error.ExpectedCommand;
         return;
     }
@@ -250,7 +250,6 @@ pub fn main(init: std.process.Init) !void {
         if (length == 0 or length > 4096) return error.InvalidPassword;
         return @import("desktop-secrets.zig").loginUnlock(a, io, environ, password[0..length]);
     }
-    if (std.mem.eql(u8, args[1], "portal")) return @import("desktop-portal.zig").run(a, io, environ, loop, &resources);
     if (std.mem.eql(u8, args[1], "audio-session")) {
         if (args.len != 2) return error.InvalidAudioSessionArguments;
         return @import("desktop-audio-session.zig").run(a, io, environ);
