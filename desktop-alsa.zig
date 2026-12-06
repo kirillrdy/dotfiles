@@ -91,8 +91,6 @@ pub const abi = struct {
         reserved: [64]u8 = @splat(0),
     };
 
-    pub const ALSA_ELEM_VALUE_SIZE = @sizeOf(ElemValue);
-
     pub const snd_ctl_tlv = extern struct {
         numid: u32 = 0,
         length: u32 = 0,

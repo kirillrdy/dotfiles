@@ -86,7 +86,6 @@ pkgs.stdenv.mkDerivation {
     pkgs.libgbm
   ];
   # Compile the former launcher's environment setup into the Zig executable.
-  DESKTOP_RUNTIME_EXECUTABLE = "${placeholder "out"}/bin/desktop-zig";
   DESKTOP_RUNTIME_SOUND_FILE = "${feedbackSound}";
   DESKTOP_RUNTIME_CODEX_ICON = "${codexIcon}";
   DESKTOP_RUNTIME_XLOCALE_DIR = "${textLibraries.composeData}/share/X11/locale";

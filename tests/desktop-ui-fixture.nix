@@ -415,13 +415,13 @@ import ./fixture.nix { inherit pkgs; } {
               time.sleep(0.01)
           stdout, stderr = process.communicate(timeout=1)
           assert process.returncode == 0, stderr
-          assert len(messages) == 4, (messages, stderr)
-          for label in ("Nonzero command", "Signaled command", "Missing command", "Invalid command"):
+          assert len(messages) == 3, (messages, stderr)
+          for label in ("Nonzero command", "Signaled command", "Missing command"):
               assert sum(message.startswith(label + ":") for message in messages) == 1, messages
               assert label in stderr, stderr
           assert any("7" in message and message.startswith("Nonzero command:") for message in messages), messages
           assert "Successful command" not in stderr, stderr
-          print("PASS: nonzero exits, signals, spawn/parse errors notify and log; success is quiet")
+          print("PASS: nonzero exits, signals and spawn errors notify and log; success is quiet")
       finally:
           if process.poll() is None:
               process.kill()

@@ -104,7 +104,7 @@ pub fn build(b: *std.Build) void {
     const options = b.addOptions();
     options.addOption(bool, "integration_tests", integration_tests);
     options.addOption([]const u8, "SOUND_FILE", b.graph.environ_map.get("DESKTOP_RUNTIME_SOUND_FILE") orelse "");
-    for ([_][]const u8{ "EXECUTABLE", "CODEX_ICON", "DATA_DIRS", "XLOCALE_DIR" }) |name| {
+    for ([_][]const u8{ "CODEX_ICON", "DATA_DIRS", "XLOCALE_DIR" }) |name| {
         options.addOption(?[]const u8, name, b.graph.environ_map.get(b.fmt("DESKTOP_RUNTIME_{s}", .{name})));
     }
     desktop.addOptions("options", options);

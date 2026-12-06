@@ -1153,10 +1153,6 @@ pub const Connection = struct {
         defer invocation.release(self.allocator);
         return self.reply(&invocation.message(), args);
     }
-    pub fn answerError(self: *Connection, invocation: *Invocation, name: []const u8, text: []const u8) Error!void {
-        defer invocation.release(self.allocator);
-        return self.replyError(&invocation.message(), name, text);
-    }
 
     /// Requests a well-known name and waits for the bus; returns RequestName's reply code (1 = primary owner).
     pub fn requestName(self: *Connection, name: []const u8, flags: u32) (Error || error{CallFailed})!u32 {
@@ -1164,15 +1160,6 @@ pub const Connection = struct {
         defer result.deinit();
         const code = result.message().read(struct { u32 }) catch return error.InvalidMessage;
         return code[0];
-    }
-
-    /// Emits PropertiesChanged with the current value of every readable property of an export.
-    pub fn emitPropertiesChanged(self: *Connection, path: []const u8, interface: []const u8) Error!void {
-        const item = self.findExport(path, interface) orelse return;
-        var arena: std.heap.ArenaAllocator = .init(self.allocator);
-        defer arena.deinit();
-        const values = try self.collectProperties(item, arena.allocator());
-        try self.emit(path, "org.freedesktop.DBus.Properties", "PropertiesChanged", .{ interface, values, @as([]const []const u8, &.{}) });
     }
     fn findExport(self: *Connection, path: []const u8, interface: []const u8) ?*const Export {
         for (self.exports.items) |*item| {

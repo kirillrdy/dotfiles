@@ -110,14 +110,6 @@ pub const Window = struct {
     pub fn redraw(self: *Window) void {
         if (!self.closing) if (self.surface) |surface| surface.redraw();
     }
-    pub fn setTitle(self: *Window, title: [:0]const u8) void {
-        const surface = self.surface orelse return;
-        surface.options.title = title;
-        if (surface.toplevel) |toplevel| {
-            toplevel.set_title(title);
-            surface.client.flush();
-        }
-    }
     pub fn setSize(self: *Window, width: u32, height: u32) void {
         if (self.surface) |surface| {
             surface.options.width = width;

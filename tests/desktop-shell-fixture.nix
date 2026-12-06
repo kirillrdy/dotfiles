@@ -180,9 +180,6 @@ import ./fixture.nix { inherit pkgs; } {
           assert owner_pid("org.freedesktop.Notifications") == shell.pid
           assert run(command, ok=False).returncode != 0, "a second session must not start another shell"
           assert run([binary, "invalid-command"], ok=False).returncode != 0
-          run([binary, "refresh", "codex"])
-          run([binary, "refresh", "claude"])
-          run([binary, "refresh", "status"])
           def media_ready():
               run([binary, "volume", "up"])
               return '"desktop-osd"' in shell_log()

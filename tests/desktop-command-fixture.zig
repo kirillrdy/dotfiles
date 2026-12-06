@@ -10,8 +10,7 @@ fn work(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *
     commands.launch(allocator, io, environ, loop, "Successful command", &.{ binary, "success" });
     commands.launch(allocator, io, environ, loop, "Nonzero command", &.{ binary, "failure" });
     commands.launch(allocator, io, environ, loop, "Signaled command", &.{ binary, "signal" });
-    commands.commandLine(allocator, io, environ, loop, "Missing command", "/nonexistent/desktop-command-fixture");
-    commands.commandLine(allocator, io, environ, loop, "Invalid command", "'");
+    commands.launch(allocator, io, environ, loop, "Missing command", &.{"/nonexistent/desktop-command-fixture"});
 }
 
 fn stop(done: *bool) bool {

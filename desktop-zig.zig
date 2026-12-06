@@ -156,12 +156,8 @@ fn dispatch(self: *Session, args: []const []const u8) !void {
     if (args.len == 0) return error.ExpectedCommand;
     const verb = args[0];
     if (!self.serving) return error.SessionNotRunning;
-    if (std.mem.eql(u8, verb, "refresh") and args.len == 2) {
-        if (!panel_data.isUsage(args[1]) and !std.mem.eql(u8, args[1], "status")) return error.InvalidSource;
-        self.data.refresh(args[1]);
-    } else if (std.mem.eql(u8, verb, "ping") and args.len == 1) {
-        return;
-    } else return perform(self, commands.Action.parse(args) orelse return error.InvalidCommand);
+    if (std.mem.eql(u8, verb, "ping") and args.len == 1) return;
+    return perform(self, commands.Action.parse(args) orelse return error.InvalidCommand);
 }
 fn perform(self: *Session, action: commands.Action) !void {
     switch (action) {
@@ -210,7 +206,7 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, name, "wl-copy")) return helperStatus(try @import("desktop-clipboard.zig").runCopy(a, io, environ, loop, args[1..]));
     if (std.mem.eql(u8, name, "wl-paste")) return helperStatus(try @import("desktop-clipboard.zig").runPaste(a, io, environ, loop, args[1..]));
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help")) {
-        std.debug.print("Usage: desktop-zig compositor WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig overview | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | refresh codex|claude|antigravity|status | ping\n       desktop-zig lock\n       desktop-zig secrets | secrets-login\n       desktop-zig power|screenshot [ARGS...]\n", .{});
+        std.debug.print("Usage: desktop-zig compositor WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig overview | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | ping\n       desktop-zig lock\n       desktop-zig secrets | secrets-login\n       desktop-zig power|screenshot [ARGS...]\n", .{});
         if (args.len < 2) return error.ExpectedCommand;
         return;
     }

@@ -4,16 +4,6 @@ const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const process = @import("desktop-process.zig");
 
-pub fn commandLine(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, name: [:0]const u8, command: [:0]const u8) void {
-    var arena = std.heap.ArenaAllocator.init(a);
-    defer arena.deinit();
-    const argv = process.shellParse(arena.allocator(), command) catch |err| return report(a, io, environ, loop, name, switch (err) {
-        error.EmptyCommand => "Text was empty (or contained only whitespace)",
-        else => "Text ended before matching quote was found",
-    });
-    launch(a, io, environ, loop, name, argv);
-}
-
 pub fn launch(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, name: [:0]const u8, argv: []const [:0]const u8) void {
     const pending = a.create(Pending) catch @panic("command allocation");
     pending.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .name = a.dupeSentinel(u8, name, 0) catch @panic("command allocation") };

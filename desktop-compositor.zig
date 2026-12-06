@@ -4125,7 +4125,7 @@ const Compositor = struct {
         }
         if (mods.logo) {
             switch (sym) {
-                keysyms.Return => launchTerminal(self.a, self.io, self.environ, self.loop),
+                keysyms.Return => launch(self, "Terminal", &.{"ghostty"}),
                 keysyms.d, keysyms.a => shellCommand(self, .overview),
                 keysyms.l => shellCommand(self, .lock),
                 keysyms.e, keysyms.E => {
@@ -4149,7 +4149,7 @@ const Compositor = struct {
             keysyms.XF86AudioMicMute => shellCommand(self, .microphone_mute),
             keysyms.XF86MonBrightnessUp => shellCommand(self, .brightness_up),
             keysyms.XF86MonBrightnessDown => shellCommand(self, .brightness_down),
-            keysyms.Print => launch(self.a, self.io, self.environ, self.loop, "screenshot"),
+            keysyms.Print => launch(self, "screenshot", &.{ "/proc/self/exe", "screenshot" }),
             else => return false,
         }
         return true;
@@ -6696,17 +6696,13 @@ fn sameApp(a: *const Toplevel, b: *const Toplevel) bool {
     return a == b or (a.app_id.len > 0 and std.mem.eql(u8, a.app_id, b.app_id));
 }
 
-fn launch(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, comptime command: [:0]const u8) void {
-    @import("desktop-command.zig").commandLine(a, io, environ, loop, command, "/proc/self/exe " ++ command);
-}
-
 /// A shell action, handed to the shell in this process on its UI thread.
 fn shellCommand(self: *Compositor, action: @import("desktop-command.zig").Action) void {
     @import("desktop-command.zig").run(self.a, self.io, self.environ, self.loop, action);
 }
 
-fn launchTerminal(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop) void {
-    @import("desktop-command.zig").commandLine(a, io, environ, loop, "Terminal", "ghostty");
+fn launch(self: *Compositor, name: [:0]const u8, argv: []const [:0]const u8) void {
+    @import("desktop-command.zig").launch(self.a, self.io, self.environ, self.loop, name, argv);
 }
 
 /// Keysyms the compositor binds, from xkbcommon-keysyms.h.

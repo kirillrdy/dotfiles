@@ -10,8 +10,6 @@ pub const sound_file: []const u8 = options.SOUND_FILE;
 pub const codex_icon: ?[]const u8 = options.CODEX_ICON;
 /// The X11 locale directory holding Compose files.
 pub const xlocale_dir: ?[]const u8 = options.XLOCALE_DIR;
-/// This executable, for starting its other commands.
-pub const executable: []const u8 = options.EXECUTABLE orelse "desktop-zig";
 
 /// Prepends package data directories to XDG_DATA_DIRS, which launched
 /// applications also read.

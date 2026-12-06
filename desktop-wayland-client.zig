@@ -48,10 +48,6 @@ pub const FrameBuffer = struct {
         self.shm.unmap();
         self.allocator.destroy(self);
     }
-
-    pub fn destroyAll(head: *?*FrameBuffer) void {
-        while (head.*) |buf| buf.destroy();
-    }
 };
 
 /// A memfd-backed buffer of `width` x `height` 32-bit pixels in `format`.
