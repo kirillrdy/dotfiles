@@ -14,7 +14,6 @@
     let
       inherit (nixpkgs) lib;
       pkgs = nixpkgs.legacyPackages.x86_64-linux;
-      desktopTests = import ./tests { inherit pkgs; };
       systems = [
         "x86_64-linux"
         "aarch64-linux"
@@ -94,8 +93,32 @@
         ];
       };
 
-      nixosTests.x86_64-linux = desktopTests;
-      checks.x86_64-linux = desktopTests;
+      devShells.x86_64-linux.default =
+        let
+          desktop = import ./desktop-zig.nix { inherit pkgs; };
+        in
+        pkgs.mkShell {
+          inputsFrom = [ desktop ];
+          inherit (desktop)
+            WAYLAND_PROTOCOLS_DIR
+            WLR_PROTOCOLS_DIR
+            WAYLAND_XML
+            UNICODE_DATA_DIR
+            XKB_KEYSYMS_HEADER
+            DESKTOP_RUNTIME_SOUND_FILE
+            DESKTOP_RUNTIME_CODEX_ICON
+            DESKTOP_RUNTIME_XLOCALE_DIR
+            ;
+          # Development builds install into the checkout's zig-out.
+          shellHook = ''
+            export DESKTOP_RUNTIME_DATA_DIRS="${
+              builtins.replaceStrings [ (builtins.placeholder "out") ] [ "$PWD/zig-out" ]
+                desktop.DESKTOP_RUNTIME_DATA_DIRS
+            }"
+          '';
+        };
+
+      checks.x86_64-linux = import ./tests { inherit pkgs; };
 
       nixosConfigurations = builtins.mapAttrs mkSystem {
         # Lenovo X1 gen13, lunarlake

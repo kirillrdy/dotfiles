@@ -288,28 +288,9 @@ pub const Session = struct {
         const base = stateDirectory(self.environ, self.allocator) catch return;
         defer self.allocator.free(base);
         self.state_path = std.fmt.allocPrint(self.allocator, "{s}/desktop-audio/state", .{base}) catch return;
-        if (paths.readFile(self.allocator, self.io, self.state_path.?, 1 << 20)) |text| {
-            defer self.allocator.free(text);
-            self.state.parse(text) catch {};
-            return;
-        } else |_| {}
-        const wireplumber = std.fmt.allocPrint(self.allocator, "{s}/wireplumber", .{base}) catch return;
-        defer self.allocator.free(wireplumber);
-        const read = struct {
-            fn file(a: std.mem.Allocator, io: std.Io, directory: []const u8, name: []const u8) []u8 {
-                var buffer: [4096]u8 = undefined;
-                const path = std.fmt.bufPrint(&buffer, "{s}/{s}", .{ directory, name }) catch return &.{};
-                return paths.readFile(a, io, path, 1 << 20) catch &.{};
-            }
-        }.file;
-        const nodes = read(self.allocator, self.io, wireplumber, "default-nodes");
-        defer self.allocator.free(nodes);
-        const routes = read(self.allocator, self.io, wireplumber, "default-routes");
-        defer self.allocator.free(routes);
-        if (nodes.len == 0 and routes.len == 0) return;
-        self.state.importWirePlumber(nodes, routes) catch {};
-        std.log.info("imported WirePlumber's saved defaults and routes", .{});
-        self.saveState();
+        const text = paths.readFile(self.allocator, self.io, self.state_path.?, 1 << 20) catch return;
+        defer self.allocator.free(text);
+        self.state.parse(text) catch {};
     }
     pub fn saveState(self: *Session) void {
         const path = self.state_path orelse return;

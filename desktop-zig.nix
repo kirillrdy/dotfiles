@@ -1,6 +1,19 @@
 { pkgs }:
 let
-  textLibraries = import ./desktop-text-libs.nix { inherit pkgs; };
+  # Compose tables are text data, independent of the X11 client libraries.
+  composeData =
+    pkgs.runCommand "desktop-compose-data"
+      {
+        disallowedReferences = [ pkgs.libx11 ];
+      }
+      ''
+        mkdir -p $out/share/X11
+        cp -rL ${pkgs.libx11}/share/X11/locale $out/share/X11/locale
+        chmod -R u+w $out/share/X11/locale
+        # Several locale tables include the common UTF-8 table by absolute path.
+        find $out/share/X11/locale -type f -exec sed -i \
+          "s@${pkgs.libx11}/share/X11/locale@$out/share/X11/locale@g" {} +
+      '';
   codexIcon = pkgs.fetchurl {
     url = "https://raw.githubusercontent.com/kevinpita/codex-usage-extension/b88a5d0b02b37e9a06b8266bd5f29fa6a5f16213/codex-icon-22.png";
     hash = "sha256-kI1mut3KtZNahi8btZNSdogSrF+Z44yXqaZ4Jxf5L+E=";
@@ -60,7 +73,7 @@ pkgs.stdenv.mkDerivation {
     "tests"
   ];
   meta.mainProgram = "desktop-zig";
-  src = if builtins.pathExists ./.git then builtins.fetchGit ./. else ./.;
+  src = ./.;
   nativeBuildInputs = [
     pkgs.zig_0_17
     pkgs.pkg-config
@@ -69,7 +82,7 @@ pkgs.stdenv.mkDerivation {
     pkgs.removeReferencesTo
   ];
   passthru = {
-    inherit pkgs zigGlobalCache;
+    inherit zigGlobalCache;
   };
   dontStrip = true;
   WAYLAND_PROTOCOLS_DIR = "${pkgs.wayland-protocols}/share/wayland-protocols";
@@ -88,7 +101,7 @@ pkgs.stdenv.mkDerivation {
   # Compile the former launcher's environment setup into the Zig executable.
   DESKTOP_RUNTIME_SOUND_FILE = "${feedbackSound}";
   DESKTOP_RUNTIME_CODEX_ICON = "${codexIcon}";
-  DESKTOP_RUNTIME_XLOCALE_DIR = "${textLibraries.composeData}/share/X11/locale";
+  DESKTOP_RUNTIME_XLOCALE_DIR = "${composeData}/share/X11/locale";
   DESKTOP_RUNTIME_DATA_DIRS = "${placeholder "out"}/share:${pkgs.adwaita-icon-theme}/share";
   buildPhase = ''
     cp -r ${zigGlobalCache} "$TMPDIR/zig-cache"
