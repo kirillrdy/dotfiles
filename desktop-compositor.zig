@@ -4155,13 +4155,16 @@ const Compositor = struct {
         return true;
     }
 
-    /// The first window of `toplevel`'s application in most-recently-used order.
+    /// The first window of `toplevel`'s application in most-recently-used
+    /// order, on any workspace.
     fn representative(self: *Compositor, toplevel: *Toplevel) *Toplevel {
-        for (self.recent.items) |candidate| if (candidate.mapped and candidate.workspace == self.workspace and sameApp(toplevel, candidate)) return candidate;
+        for (self.recent.items) |candidate| if (candidate.mapped and sameApp(toplevel, candidate)) return candidate;
         return toplevel;
     }
 
-    /// Alt-Tab: moves the selection by application, or by window within one.
+    /// Alt-Tab: moves the selection by application, or by window within one,
+    /// across all workspaces like GNOME; confirming a window on another
+    /// workspace switches to it.
     fn cycle(self: *Compositor, reverse: bool, same_app: bool) void {
         if (!self.cycling) {
             self.cycle_origin = self.focused;
@@ -4172,7 +4175,9 @@ const Compositor = struct {
         const windows = self.recent.items;
         const selected = self.cycle_selected;
         const start_window = if (!same_app and selected != null) self.representative(selected.?) else selected;
-        var start: usize = 0;
+        // With nothing focused, as on an empty workspace, Tab starts at the
+        // most recent window rather than skipping past it.
+        var start: usize = if (selected == null and !reverse and windows.len > 0) windows.len - 1 else 0;
         for (windows, 0..) |candidate, index| if (candidate == start_window) {
             start = index;
             break;
@@ -4180,7 +4185,7 @@ const Compositor = struct {
         for (1..windows.len + 1) |offset| {
             const index = if (reverse) (start + windows.len - offset % windows.len) % windows.len else (start + offset) % windows.len;
             const candidate = windows[index];
-            if (!candidate.mapped or candidate.workspace != self.workspace) continue;
+            if (!candidate.mapped) continue;
             if (!same_app and self.representative(candidate) != candidate) continue;
             if (same_app) if (selected) |origin| if (!sameApp(origin, candidate)) continue;
             self.cycle_selected = candidate;
@@ -4201,7 +4206,7 @@ const Compositor = struct {
             snapshot.output_y = b.y + @divTrunc(b.height, 2);
         }
         for (self.recent.items) |toplevel| {
-            if (!toplevel.mapped or toplevel.workspace != self.workspace or snapshot.len == snapshot.items.len) continue;
+            if (!toplevel.mapped or snapshot.len == snapshot.items.len) continue;
             var item = &snapshot.items[snapshot.len];
             const label = if (toplevel.title.len > 0) toplevel.title else toplevel.app_id;
             const id = toplevel.identifier();
