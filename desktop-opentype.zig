@@ -4,6 +4,7 @@
 //! discovery skips them. Outlines come out in font units with y pointing up.
 const std = @import("std");
 const linux = std.os.linux;
+const darwin = @import("builtin").os.tag.isDarwin();
 const path = @import("desktop-path.zig");
 
 pub const Error = error{ InvalidFont, Unsupported, OutOfMemory };
@@ -19,6 +20,7 @@ pub const Mapped = struct {
         if (length < 12 or length > 1 << 30) return null;
         const end: usize = @intCast(length);
         // The mapping outlives the descriptor, which std.Io.File.MemoryMap does not allow.
+        if (darwin) return .{ .bytes = @import("desktop-darwin.zig").mapReadOnly(opened.handle, end) orelse return null };
         const memory_rc = linux.mmap(null, end, .{ .READ = true }, .{ .TYPE = .SHARED }, opened.handle, 0);
         if (linux.errno(memory_rc) != .SUCCESS) return null;
         const start: [*]const u8 = @ptrFromInt(memory_rc);
@@ -26,6 +28,7 @@ pub const Mapped = struct {
     }
 
     pub fn close(self: Mapped) void {
+        if (darwin) return @import("desktop-darwin.zig").unmap(self.bytes);
         _ = linux.munmap(self.bytes.ptr, self.bytes.len);
     }
 

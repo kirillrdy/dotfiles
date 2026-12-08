@@ -93,30 +93,46 @@
         ];
       };
 
-      devShells.x86_64-linux.default =
+      devShells = lib.genAttrs [ "x86_64-linux" "aarch64-darwin" ] (
+        system:
         let
+          pkgs = nixpkgs.legacyPackages.${system};
           desktop = import ./desktop-zig.nix { inherit pkgs; };
         in
-        pkgs.mkShell {
-          inputsFrom = [ desktop ];
-          inherit (desktop)
-            WAYLAND_PROTOCOLS_DIR
-            WLR_PROTOCOLS_DIR
-            WAYLAND_XML
-            UNICODE_DATA_DIR
-            XKB_KEYSYMS_HEADER
-            DESKTOP_RUNTIME_SOUND_FILE
-            DESKTOP_RUNTIME_CODEX_ICON
-            DESKTOP_RUNTIME_XLOCALE_DIR
-            ;
-          # Development builds install into the checkout's zig-out.
-          shellHook = ''
-            export DESKTOP_RUNTIME_DATA_DIRS="${
-              builtins.replaceStrings [ (builtins.placeholder "out") ] [ "$PWD/zig-out" ]
-                desktop.DESKTOP_RUNTIME_DATA_DIRS
-            }"
-          '';
-        };
+        {
+          default = pkgs.mkShell (
+            {
+              inputsFrom = [ desktop ];
+              inherit (desktop)
+                WAYLAND_PROTOCOLS_DIR
+                WLR_PROTOCOLS_DIR
+                WAYLAND_XML
+                UNICODE_DATA_DIR
+                XKB_KEYSYMS_HEADER
+                DESKTOP_RUNTIME_SOUND_FILE
+                DESKTOP_RUNTIME_CODEX_ICON
+                DESKTOP_RUNTIME_XLOCALE_DIR
+                ;
+              # Development builds install into the checkout's zig-out.
+              shellHook = ''
+                export DESKTOP_RUNTIME_DATA_DIRS="${
+                  builtins.replaceStrings [ (builtins.placeholder "out") ] [ "$PWD/zig-out" ]
+                    desktop.DESKTOP_RUNTIME_DATA_DIRS
+                }"
+              '';
+            }
+            // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+              # The fonts the Nix check renders with; macOS has no fonts.conf.
+              FONTCONFIG_FILE = pkgs.makeFontsConf {
+                fontDirectories = [
+                  pkgs.adwaita-fonts
+                  pkgs.dejavu_fonts
+                ];
+              };
+            }
+          );
+        }
+      );
 
       checks.x86_64-linux = import ./tests { inherit pkgs; };
 

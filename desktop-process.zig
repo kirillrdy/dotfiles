@@ -556,6 +556,7 @@ test "command lines split and quote like GLib" {
 }
 
 test "detached programs report exec failures" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
     defer test_environment.deinit();
     const environ = &test_environment;
@@ -567,6 +568,7 @@ test "detached programs report exec failures" {
 }
 
 test "watched processes report status, standard error, descriptors and cancellation" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
     defer test_environment.deinit();
     const environ = &test_environment;

@@ -6,6 +6,7 @@ const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
 const env = @import("desktop-env");
 const linux = std.os.linux;
+const darwin = @import("builtin").os.tag.isDarwin();
 
 /// The xdg-user-dirs directories, in GLib's GUserDirectory order.
 pub const Special = enum { desktop, documents, download, music, pictures, public_share, templates, videos };
@@ -33,7 +34,7 @@ pub const Dirs = struct {
     pub fn load(allocator: std.mem.Allocator, io: std.Io, environ: *Environment) Dirs {
         var arena: std.heap.ArenaAllocator = .init(allocator);
         const a = arena.allocator();
-        const user = @import("desktop-users.zig").byId(io, linux.getuid());
+        const user = @import("desktop-users.zig").byId(io, if (darwin) @import("desktop-darwin.zig").getuid() else linux.getuid());
         const home_dir = nonEmpty(environ, "HOME") orelse if (user) |*pw| (if (pw.home().len > 0) a.dupeSentinel(u8, pw.home(), 0) catch "/" else "/") else "/";
         const name = if (user) |*pw| a.dupeSentinel(u8, pw.name(), 0) catch "" else "";
         const full_name = if (user) |*pw| pw.fullName() else "";
@@ -130,6 +131,7 @@ pub fn kind(io: std.Io, path: []const u8) Kind {
 pub fn identity(path: []const u8) ?u128 {
     var name: [std.fs.max_path_bytes:0]u8 = undefined;
     const z = terminate(path, &name) orelse return null;
+    if (darwin) return @import("desktop-darwin.zig").identity(z);
     var info: linux.Statx = undefined;
     if (linux.errno(linux.statx(linux.AT.FDCWD, z, 0, .{ .INO = true }, &info)) != .SUCCESS or !info.mask.INO) return null;
     const device = (@as(u64, info.dev_major) << 32) | info.dev_minor;
@@ -207,7 +209,7 @@ pub fn findProgram(a: std.mem.Allocator, io: std.Io, environ: *Environment, prog
 /// Creates `path` and any missing parents; succeeds if it is already a directory.
 pub fn makeDirectories(io: std.Io, path: []const u8, mode: u32) !void {
     if (path.len == 0) return error.InvalidPath;
-    _ = std.Io.Dir.cwd().createDirPathStatus(io, path, .fromMode(mode)) catch return error.CreateDirectoryFailed;
+    _ = std.Io.Dir.cwd().createDirPathStatus(io, path, .fromMode(@intCast(mode))) catch return error.CreateDirectoryFailed;
     if (!isDirectory(io, path)) return error.CreateDirectoryFailed;
 }
 
@@ -414,6 +416,7 @@ test "user directories parse like xdg-user-dirs" {
 }
 
 test "files, links, directories and temporary files" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
     defer test_environment.deinit();
     const environ = &test_environment;

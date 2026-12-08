@@ -458,6 +458,7 @@ fn podBytes(bytes: []const u8) Error![]const u8 {
 }
 
 test "messages round-trip through the native framing and POD encoding" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const a = std.testing.allocator;
     var fds: [2]c_int = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));
@@ -519,6 +520,7 @@ test "readers reject truncated and mistyped PODs" {
 }
 
 test "freed ids are reused last-in first-out after the server releases them" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const a = std.testing.allocator;
     const connection = try Connection.fromFd(a, -1);
     defer {
@@ -555,6 +557,7 @@ fn sendWithFds(fd: c_int, id: u32, opcode: u8, body: []const u8, passed: []const
 }
 
 test "descriptors belong to the message that carries them and are closed unless taken" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const a = std.testing.allocator;
     var fds: [2]c_int = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));
@@ -604,6 +607,7 @@ test "descriptors belong to the message that carries them and are closed unless 
 }
 
 test "messages sent just before the server closes are still delivered" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const a = std.testing.allocator;
     var fds: [2]c_int = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));

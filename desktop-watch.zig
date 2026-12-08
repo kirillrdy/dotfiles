@@ -131,6 +131,7 @@ pub const Watcher = struct {
 };
 
 test "directory changes, deletion and late creation are reported" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
     defer test_environment.deinit();
     const environ = &test_environment;

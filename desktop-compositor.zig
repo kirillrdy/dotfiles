@@ -6635,6 +6635,7 @@ const TestWindow = struct {
 };
 
 test "native compositor maps an xdg toplevel from shared memory and composites it" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const wl = @import("wayland-client");
     const a = std.testing.allocator;
     var env: TestEnv = .{};
@@ -6800,6 +6801,7 @@ test "viewport crops and buffer transforms map to texture coordinates" {
 }
 
 test "native compositor carries a drag from press to drop with negotiated actions" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const wl = @import("wayland-client");
     const a = std.testing.allocator;
     var env: TestEnv = .{};
@@ -6946,6 +6948,7 @@ test "outputs redraw the damage of the frames a reused buffer missed" {
 }
 
 test "keyboards switch layouts on the keymap's group keys" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const keymap = keymapFile(std.testing.allocator, std.testing.io, @import("xkb-reference").us_ru) orelse return error.Keymap;
     defer keymap.deinit();
     const map = keymap.map orelse return error.Keymap;
@@ -6995,6 +6998,7 @@ test "wallpaper cover UV crops wide and tall images around the center" {
 }
 
 test "native compositor moves a window dragged by its title bar" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const wl = @import("wayland-client");
     const a = std.testing.allocator;
     var env: TestEnv = .{};
@@ -7046,6 +7050,7 @@ test "native compositor moves a window dragged by its title bar" {
 }
 
 test "native compositor hides the panel over a fullscreen window" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const wl = @import("wayland-client");
     const a = std.testing.allocator;
     var env: TestEnv = .{};
@@ -7097,6 +7102,7 @@ test "native compositor hides the panel over a fullscreen window" {
 }
 
 test "native compositor passes scroll sources, stops and wheel steps to clients" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const wl = @import("wayland-client");
     const a = std.testing.allocator;
     var env: TestEnv = .{};
@@ -7163,6 +7169,7 @@ test "native compositor passes scroll sources, stops and wheel steps to clients"
 }
 
 test "native compositor shuts down cleanly with connected clients" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const a = std.testing.allocator;
     var env: TestEnv = .{};
     try env.start(a, "teardown");
@@ -7182,6 +7189,7 @@ test "native compositor shuts down cleanly with connected clients" {
 }
 
 test "native compositor keeps physical wl_output mode size when rotated" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const wl = @import("wayland-client");
     const a = std.testing.allocator;
     var env: TestEnv = .{};
@@ -7242,6 +7250,7 @@ test "native compositor keeps physical wl_output mode size when rotated" {
 }
 
 test "native compositor handles out-of-order surface destruction" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const a = std.testing.allocator;
     var env: TestEnv = .{};
     try env.start(a, "lifetime");
@@ -7262,6 +7271,7 @@ test "native compositor handles out-of-order surface destruction" {
 }
 
 test "the desk places windows, switches workspaces and draws previews under the shell's surfaces" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const wl = @import("wayland-client");
     const a = std.testing.allocator;
     var env: TestEnv = .{};

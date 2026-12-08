@@ -77,6 +77,7 @@ fn runHelper(helper: [*:0]const u8, user: [*:0]const u8, mode: [*:0]const u8, in
 }
 
 test "unix_chkpwd authentication checks password on stdin and account expiry" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

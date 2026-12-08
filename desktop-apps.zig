@@ -742,6 +742,7 @@ test "in-place layout painting preserves the backdrop and adjacent rows" {
 }
 
 test "launcher owners can defer hiding until an exit animation completes" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
     defer test_environment.deinit();
     const environ = &test_environment;
@@ -776,6 +777,7 @@ test "launcher owners can defer hiding until an exit animation completes" {
 }
 
 test "overview search navigates results from the end of the query" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
     defer test_environment.deinit();
     const environ = &test_environment;

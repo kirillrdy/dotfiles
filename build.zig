@@ -111,7 +111,7 @@ pub fn build(b: *std.Build) void {
     desktop.addOptions("options", options);
     // Input uses Linux evdev and netlink uevents directly; nothing links libinput or libudev.
     // GPU compositing: GLES through EGL on GBM scanout buffers.
-    for ([_][]const u8{ "egl", "glesv2", "gbm" }) |name| desktop.linkSystemLibrary(name, .{});
+    if (target.result.os.tag == .linux) for ([_][]const u8{ "egl", "glesv2", "gbm" }) |name| desktop.linkSystemLibrary(name, .{});
     const session = b.addExecutable(.{ .name = "desktop-zig", .root_module = desktop });
     b.installArtifact(session);
     b.installDirectory(.{ .source_dir = b.path("desktop-icons"), .install_dir = .prefix, .install_subdir = "share/icons/hicolor/scalable/status" });
@@ -123,17 +123,22 @@ pub fn build(b: *std.Build) void {
     for (desktop.import_table.keys(), desktop.import_table.values()) |name, dependency| test_module.addImport(name, dependency);
     test_module.link_objects.appendSlice(b.graph.arena, desktop.link_objects.items) catch @panic("OOM");
     const tests = b.addTest(.{ .name = "desktop-tests", .root_module = test_module, .filters = if (integration_tests) &.{"integration:"} else &.{} });
+    // Elsewhere the GPU compositor's EGL, GLES and GBM symbols stay unresolved; unit tests never reach them.
+    if (target.result.os.tag != .linux) tests.linker_allow_shlib_undefined = true;
     b.step("test-binary", "Build tests for execution in a NixOS VM").dependOn(&b.addInstallArtifact(tests, fixture_install).step);
     const test_step = b.step("test", "Run unit and protocol checks");
     const unit_run = b.addRunArtifact(tests);
     test_step.dependOn(&unit_run.step);
     // The wire runtime is its own module, so its tests need their own root.
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-wire-tests", .root_module = wire })).step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-wire-server-tests", .root_module = wire_server })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-dbus-tests", .root_module = dbus })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-env-tests", .root_module = env })).step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-fd-tests", .root_module = fd })).step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-loop-tests", .root_module = loop })).step);
+    // Descriptor passing, epoll and Wayland sockets are Linux kernel interfaces.
+    if (target.result.os.tag == .linux) {
+        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-wire-tests", .root_module = wire })).step);
+        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-wire-server-tests", .root_module = wire_server })).step);
+        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-fd-tests", .root_module = fd })).step);
+        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-loop-tests", .root_module = loop })).step);
+    }
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "wayland-zig-tests", .root_module = wayland_generator.root_module })).step);
     // A complete keymap as compositors send it, compiled by xkbcommon as the reference.
     const keymap = b.addSystemCommand(&.{ "xkbcli", "compile-keymap", "--layout", "us", "--variant", "intl" });

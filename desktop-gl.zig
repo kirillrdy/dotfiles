@@ -329,10 +329,10 @@ pub const Renderer = struct {
             self.name_len = @min(text.len, self.name_buffer.len);
             @memcpy(self.name_buffer[0..self.name_len], text[0..self.name_len]);
         }
-        if (eglGetProcAddress("glEGLImageTargetTexture2DOES")) |address| self.image_target = @ptrCast(address);
+        if (eglGetProcAddress("glEGLImageTargetTexture2DOES")) |address| self.image_target = @ptrCast(@alignCast(address));
         self.buffer_age = self.hasExtension("EGL_EXT_buffer_age");
         if (self.hasExtension("EGL_ANDROID_native_fence_sync")) if (eglGetProcAddress("eglDupNativeFenceFDANDROID")) |address| {
-            self.dup_fence = @ptrCast(address);
+            self.dup_fence = @ptrCast(@alignCast(address));
         };
         self.scratch = createTexture();
         return self;
@@ -541,8 +541,8 @@ pub const Renderer = struct {
         var list: std.ArrayList(FormatModifier) = .empty;
         errdefer list.deinit(allocator);
         if (!self.hasExtension("EGL_EXT_image_dma_buf_import")) return list.toOwnedSlice(allocator);
-        const query_formats: ?QueryFormats = if (eglGetProcAddress("eglQueryDmaBufFormatsEXT")) |p| @ptrCast(p) else null;
-        const query_modifiers: ?QueryModifiers = if (eglGetProcAddress("eglQueryDmaBufModifiersEXT")) |p| @ptrCast(p) else null;
+        const query_formats: ?QueryFormats = if (eglGetProcAddress("eglQueryDmaBufFormatsEXT")) |p| @ptrCast(@alignCast(p)) else null;
+        const query_modifiers: ?QueryModifiers = if (eglGetProcAddress("eglQueryDmaBufModifiersEXT")) |p| @ptrCast(@alignCast(p)) else null;
         if (query_formats == null or query_modifiers == null or !self.hasExtension("EGL_EXT_image_dma_buf_import_modifiers")) {
             // Without modifiers, the common formats in their implicit layout.
             for ([_]u32{ 0x34325241, 0x34325258, 0x34324241, 0x34324258 }) |format| try list.append(allocator, .{ .format = format, .modifier = modifier_invalid });

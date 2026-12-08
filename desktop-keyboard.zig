@@ -117,6 +117,7 @@ pub const Keyboard = struct {
 };
 
 test "native XKB input follows modifiers, composes accents and suppresses control text" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
     defer test_environment.deinit();
     const environ = &test_environment;

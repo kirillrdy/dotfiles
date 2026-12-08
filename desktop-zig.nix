@@ -86,15 +86,18 @@ pkgs.stdenv.mkDerivation {
   };
   dontStrip = true;
   WAYLAND_PROTOCOLS_DIR = "${pkgs.wayland-protocols}/share/wayland-protocols";
-  WLR_PROTOCOLS_DIR = "${pkgs.wlr-protocols}/share/wlr-protocols";
+  # Only protocol XML; nixpkgs lists it for Linux alone.
+  WLR_PROTOCOLS_DIR = "${
+    pkgs.wlr-protocols.overrideAttrs { meta.platforms = pkgs.lib.platforms.all; }
+  }/share/wlr-protocols";
   WAYLAND_XML = "${pkgs.wayland-scanner}/share/wayland/wayland.xml";
   # Case folding and normalization tables are generated from the UCD at build time.
   UNICODE_DATA_DIR = "${pkgs.unicode-character-database}/share/unicode";
   # Keysym names and characters are generated from xkbcommon's keysym header.
   XKB_KEYSYMS_HEADER = "${pkgs.libxkbcommon.dev}/include/xkbcommon/xkbcommon-keysyms.h";
   # The only C libraries linked; text, Wayland, D-Bus, PipeWire and input are native.
-  buildInputs = [
-    # The native compositor composites with GLES through EGL on GBM buffers.
+  # The native compositor composites with GLES through EGL on GBM buffers.
+  buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
     pkgs.libglvnd
     pkgs.libgbm
   ];
