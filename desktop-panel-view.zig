@@ -230,6 +230,8 @@ pub const View = struct {
     workspace_active: u8 = 0,
     /// Width of each monitor graph; one point per sample, so 100 shows the whole history.
     graph_width: f64 = 100,
+    /// Tight padding and unlabeled graphs, for a crowded macOS menu bar.
+    compact: bool = false,
     /// Text, icon and chart chrome color; the panel is dark, macOS menu bars may be light.
     foreground: raster.Color = white,
     scale: u32 = 1,
@@ -242,16 +244,16 @@ pub const View = struct {
     }
     pub fn prepare(self: *View, a: std.mem.Allocator, scale: u32, height: f64) !void {
         self.scale = scale;
-        const padding: f64 = if (self.disk) 0 else if (self.usage) 8 else 18;
+        const padding = self.sidePadding();
         var x = padding;
         if (self.activities) {
             const count: usize = @max(1, self.workspace_count);
             x += 26 + @as(f64, @floatFromInt(count - 1)) * 13;
         } else if (self.monitors) {
-            for (&self.graphs, [_][:0]const u8{ "cpu", "mem", "net" }) |*graph, name| {
+            if (!self.compact) for (&self.graphs, [_][:0]const u8{ "cpu", "mem", "net" }) |*graph, name| {
                 graph.name.set(a, name);
                 try graph.name.prepare(a, &self.renderer, scale, 9.166, true, null, false);
-            }
+            };
             x += 3 * self.graphSlot();
         } else if (self.clock.value.len != 0) {
             try self.clock.prepare(a, &self.renderer, scale, 14.666, true, null, false);
@@ -272,7 +274,14 @@ pub const View = struct {
     }
     /// A monitor's rotated name, its graph and the gap before the next one.
     fn graphSlot(self: *const View) f64 {
-        return 14 + self.graph_width + 4;
+        return self.graphLabel() + self.graph_width + 4;
+    }
+    /// The rotated monitor name before each graph, which compact views leave out.
+    fn graphLabel(self: *const View) f64 {
+        return if (self.compact) 0 else 14;
+    }
+    fn sidePadding(self: *const View) f64 {
+        return if (self.disk) 0 else if (self.compact) 4 else if (self.usage) 8 else 18;
     }
     /// Changes the foreground; icons are tinted again on the next prepare.
     pub fn setForeground(self: *View, color: raster.Color) void {
@@ -301,7 +310,7 @@ pub const View = struct {
         else
             null;
         if (pill_color) |color| canvas.draw(&.{.{ .rounded = .{ .x = 3, .y = 3, .width = @max(0, width - 6), .height = @max(0, height - 6) } }}, color);
-        const padding: f64 = if (self.disk) 0 else if (self.usage) 8 else 18;
+        const padding = self.sidePadding();
         if (self.activities) {
             const count: usize = @max(1, self.workspace_count);
             const active = @min(self.workspace_active, count - 1);
@@ -329,7 +338,7 @@ pub const View = struct {
                         raster.mask(buffer, .{ .x = px, .y = py, .width = 1, .height = 1 }, &.{alpha}, withAlpha(fg, 0.75));
                     };
                 }
-                graph.paint(canvas, x + 14, self.graph_width, height, fg);
+                graph.paint(canvas, x + self.graphLabel(), self.graph_width, height, fg);
             }
         } else if (self.clock.value.len != 0) self.clock.paint(buffer, padding, (height - self.clock.height()) / 2, fg) else {
             const has_bars = self.hasBars();

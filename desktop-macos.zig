@@ -333,8 +333,9 @@ pub fn main(init: std.process.Init) !void {
                 .resources = &resources,
                 .renderer = .{ .resources = &resources },
                 .monitors = kind == .monitors,
-                // The menu bar is shared with other items, so show the latest 40 samples.
-                .graph_width = 40,
+                .compact = true,
+                // The menu bar is shared with other items: unlabeled graphs of the latest 30 samples.
+                .graph_width = 30,
                 .usage = data.isUsage(@tagName(kind)),
                 .disk = kind == .disk,
             },
