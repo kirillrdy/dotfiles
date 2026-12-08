@@ -3,8 +3,6 @@
   imports = [ ./common.nix ];
 
   environment.systemPackages = with pkgs; [
-    stats
-    codexbar
     btop
   ];
 
