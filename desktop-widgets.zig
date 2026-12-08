@@ -293,20 +293,24 @@ pub fn setWindows(view: *native.View, windows: []const panel_data.Window) void {
 }
 pub fn update_usage(m: *Module, content: panel_data.Update) void {
     setWindows(&m.view, content.windows);
+    setUsage(m.allocator, &m.usage, content);
+    if (m.usage_menu) |menu| menu.redraw();
+}
+/// Fills the usage popup from a reading and enables its refresh button.
+pub fn setUsage(a: std.mem.Allocator, usage: *native.Usage, content: panel_data.Update) void {
     for (0..2) |i| {
         const window: panel_data.Window = if (i < content.windows.len) content.windows[i] else .{};
         const percent = windowPercent(window);
         var buffer: [64]u8 = undefined;
         const label = if (percent) |value| std.fmt.bufPrint(&buffer, "{d:.1}% remaining", .{value}) catch "—" else "—";
-        m.usage.percent[i].set(m.allocator, label);
-        m.usage.values[i] = percent orelse 0;
-        m.usage.pace[i] = m.view.window_pace[i];
-        m.usage.reset[i].set(m.allocator, window.reset);
+        usage.percent[i].set(a, label);
+        usage.values[i] = percent orelse 0;
+        usage.pace[i] = if (percent != null) window.pace else null;
+        usage.reset[i].set(a, window.reset);
     }
-    m.usage.checked.set(m.allocator, if (content.checked.len != 0) content.checked else "Checked: —");
-    m.usage.error_label.set(m.allocator, content.@"error");
-    m.usage.enabled = true;
-    if (m.usage_menu) |menu| menu.redraw();
+    usage.checked.set(a, if (content.checked.len != 0) content.checked else "Checked: —");
+    usage.error_label.set(a, content.@"error");
+    usage.enabled = true;
 }
 fn update_items(m: *Module, items: []const panel_data.Item) void {
     setItems(m.allocator, &m.view, items);
