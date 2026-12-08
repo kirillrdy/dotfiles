@@ -83,7 +83,7 @@ pub fn main(init: std.process.Init) !void {
 fn idle(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLoop) !void {
     const Probe = struct {
         paints: usize = 0,
-            fn paint(ptr: ?*anyopaque, pixels: wire.Pixels) void {
+        fn paint(ptr: ?*anyopaque, pixels: wire.Pixels) void {
             if (ptr) |value| @as(*@This(), @ptrCast(@alignCast(value))).paints += 1;
             @memset(pixels.pixels, 0xff245b98);
         }
@@ -127,7 +127,7 @@ fn frames(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLoo
         frames: u32 = 0,
         first: u32 = 0,
         last: u32 = 0,
-            fn paint(_: ?*anyopaque, pixels: wire.Pixels) void {
+        fn paint(_: ?*anyopaque, pixels: wire.Pixels) void {
             @memset(pixels.pixels, 0xff245b98);
         }
         fn next(ptr: ?*anyopaque, _: *wire.Surface, time: u32) bool {

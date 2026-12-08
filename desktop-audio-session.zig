@@ -961,4 +961,3 @@ test "channel names map to SPA positions and ports score like WirePlumber" {
     try std.testing.expectEqual(@as(u32, 0), score("MONO", "FL", true));
     try std.testing.expectEqual(@as(u32, 0), score("FL", "FR", false));
 }
-

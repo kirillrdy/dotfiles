@@ -343,4 +343,3 @@ test "integration: GNOME header keeps the age beside the source and reserves but
         try std.testing.expect(age_end <= card.closeRect().x - 9);
     }
 }
-

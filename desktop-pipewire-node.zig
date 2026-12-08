@@ -260,7 +260,7 @@ pub const Node = struct {
         var io: [64]u8 align(8) = undefined;
         const io_param = paramIO(&io);
         var message = self.connection.begin();
-        message.uint(@intFromEnum(port.spec.direction));
+        message.uint(@backingInt(port.spec.direction));
         message.uint(self.portIndex(port));
         message.int(spa.PW_CLIENT_NODE_PORT_UPDATE_PARAMS | spa.PW_CLIENT_NODE_PORT_UPDATE_INFO);
         const count: i32 = 2 + @as(i32, @intFromBool(port.format != null)) + @as(i32, @intFromBool(port.buffers_param != null));
@@ -513,7 +513,7 @@ pub const Node = struct {
 
     fn findPort(self: *Node, direction: u32, index: u32) !*Port {
         var remaining = index;
-        for (self.ports) |*port| if (@intFromEnum(port.spec.direction) == direction) {
+        for (self.ports) |*port| if (@backingInt(port.spec.direction) == direction) {
             if (remaining == 0) return port;
             remaining -= 1;
         };

@@ -281,4 +281,3 @@ test "app-grid modes keep 24 slots and hit tests respect tile gaps" {
         }
     }
 }
-

@@ -289,7 +289,6 @@ test "Claude maps five-hour and weekly utilization onto the shared windows" {
     }
 }
 
-
 test "Antigravity reports the Gemini allowance, not the Claude/GPT one" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

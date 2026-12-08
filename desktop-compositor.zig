@@ -3406,7 +3406,7 @@ pub const Desk = struct {
     pub fn setPreviews(self: *Desk, target: Target, previews: []const Preview) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        const slot = &self.slots[@intFromEnum(target)];
+        const slot = &self.slots[@backingInt(target)];
         slot.previews.clearRetainingCapacity();
         slot.previews.appendSlice(self.allocator, previews[0..@min(previews.len, 512)]) catch {};
         slot.serial +%= 1;
@@ -3458,7 +3458,7 @@ pub const Desk = struct {
     fn latch(self: *Desk, a: std.mem.Allocator, target: Target, into: *std.ArrayList(Preview), serial: *u64) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        const slot = &self.slots[@intFromEnum(target)];
+        const slot = &self.slots[@backingInt(target)];
         if (slot.serial == serial.*) return;
         serial.* = slot.serial;
         into.clearRetainingCapacity();

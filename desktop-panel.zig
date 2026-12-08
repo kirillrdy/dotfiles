@@ -412,7 +412,6 @@ const App = struct {
             }
         }
     }
-
 };
 
 /// Owns native Wayland panel surfaces; the session owns the MainLoop.
