@@ -2,6 +2,8 @@
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
+const darwin = @import("builtin").os.tag.isDarwin();
+const macos = @import("desktop-darwin.zig");
 const network = @import("desktop-network.zig");
 const audio = @import("desktop-audio.zig");
 const battery = @import("desktop-battery.zig");
@@ -77,9 +79,36 @@ pub fn memoryUsage(contents: []const u8) Memory {
     const cache = (integerField(contents, "Cached") + integerField(contents, "SReclaimable")) -| integerField(contents, "Shmem");
     const buffers = integerField(contents, "Buffers");
     const used = total -| (integerField(contents, "MemFree") + buffers + cache);
+    return memoryShares(total, .{ used, buffers, cache }, 1024 * 1024);
+}
+/// Shares of `total` used by programs, buffers and cache; `per_gib` units make a GiB.
+fn memoryShares(total: u64, parts: [3]u64, per_gib: f64) Memory {
+    const whole: f64 = @floatFromInt(@max(1, total));
     var values: [3]f64 = undefined;
-    for ([_]u64{ used, buffers, cache }, &values) |value, *out| out.* = @as(f64, @floatFromInt(value)) * 100 / @as(f64, @floatFromInt(total));
-    return .{ .values = values, .used = @as(f64, @floatFromInt(used)) / 1048576, .total = @as(f64, @floatFromInt(total)) / 1048576 };
+    for (parts, &values) |value, *out| out.* = @as(f64, @floatFromInt(value)) * 100 / whole;
+    return .{ .values = values, .used = @as(f64, @floatFromInt(parts[0])) / per_gib, .total = whole / per_gib };
+}
+test "macOS memory counts cache apart from programs" {
+    const gib = 1024 * 1024 * 1024;
+    const result = memoryShares(16 * gib, .{ 4 * gib, 0, 8 * gib }, gib);
+    try std.testing.expectEqual([3]f64{ 25, 0, 50 }, result.values);
+    try std.testing.expectEqual(@as(f64, 4), result.used);
+    try std.testing.expectEqual(@as(f64, 16), result.total);
+}
+fn readCpu(a: std.mem.Allocator, io: std.Io) ![8]u64 {
+    if (darwin) {
+        const ticks = macos.cpuTicks() orelse return error.CpuUnavailable;
+        // /proc/stat order: user, nice, system, idle, then states macOS does not report.
+        return .{ ticks.user, ticks.nice, ticks.system, ticks.idle, 0, 0, 0, 0 };
+    }
+    return cpuCounters(try read(a, io, "/proc/stat"));
+}
+fn readMemory(a: std.mem.Allocator, io: std.Io) !Memory {
+    if (darwin) {
+        const bytes = macos.memory() orelse return error.MemoryUnavailable;
+        return memoryShares(bytes.total, .{ bytes.used, 0, bytes.cache }, 1024 * 1024 * 1024);
+    }
+    return memoryUsage(try read(a, io, "/proc/meminfo"));
 }
 pub fn read(a: std.mem.Allocator, io: std.Io, path: []const u8) ![]const u8 {
     const file = try std.Io.Dir.cwd().openFile(io, path, .{});
@@ -92,6 +121,7 @@ pub fn read(a: std.mem.Allocator, io: std.Io, path: []const u8) ![]const u8 {
     };
 }
 fn networkCounters(a: std.mem.Allocator, io: std.Io) ![2]u64 {
+    if (darwin) return macos.networkBytes(a) orelse error.NetworkUnavailable;
     var result = @as([2]u64, @splat(0));
     var lines = std.mem.splitScalar(u8, try read(a, io, "/proc/net/dev"), '\n');
     while (lines.next()) |line| {
@@ -146,20 +176,20 @@ pub const Monitor = struct {
     tick: f64 = 0,
 
     pub fn init(a: std.mem.Allocator, io: std.Io) !Monitor {
-        return .{ .previous_cpu = cpuCounters(try read(a, io, "/proc/stat")), .previous_net = try networkCounters(a, io), .started = std.Io.Clock.awake.now(io) };
+        return .{ .previous_cpu = try readCpu(a, io), .previous_net = try networkCounters(a, io), .started = std.Io.Clock.awake.now(io) };
     }
 
     pub fn sample(self: *Monitor, a: std.mem.Allocator, io: std.Io, demo: bool) !Update {
         const now = @as(f64, @floatFromInt(self.started.untilNow(io, .awake).toNanoseconds())) / std.time.ns_per_s;
         if (demo or now - self.last[0] >= 1.5) {
-            const current = cpuCounters(try read(a, io, "/proc/stat"));
+            const current = try readCpu(a, io);
             self.cpu = if (demo) .{ 12 + 8 * @sin(self.tick / 9), 5, 0, 1, 0 } else cpuUsage(self.previous_cpu, current);
             self.previous_cpu = current;
             self.last[0] = now;
             self.sequences[0] += 1;
         }
         if (demo or now - self.last[1] >= 5) {
-            self.memory = if (demo) .{ .values = .{ 24 + 2 * @sin(self.tick / 18), 1, 32 }, .used = 7.65, .total = 31 } else memoryUsage(try read(a, io, "/proc/meminfo"));
+            self.memory = if (demo) .{ .values = .{ 24 + 2 * @sin(self.tick / 18), 1, 32 }, .used = 7.65, .total = 31 } else try readMemory(a, io);
             self.last[1] = now;
             self.sequences[1] += 1;
         }
@@ -271,8 +301,12 @@ pub fn sample(a: std.mem.Allocator, io: std.Io, environ: *Environment, zone: *co
     if (std.mem.eql(u8, kind, "disk")) {
         const items = try a.alloc(Item, 1);
         var stats: Statfs = undefined;
-        const queried = linux.errno(linux.syscall2(.statfs, @intFromPtr("/"), @intFromPtr(&stats))) == .SUCCESS;
-        items[0] = .{ .text = if (queried) try diskUsageText(a, stats) else "—/—", .tooltip = "Root filesystem usage" };
+        const queried = if (darwin) blk: {
+            const volume = macos.disk("/System/Volumes/Data") orelse macos.disk("/") orelse break :blk false;
+            stats = .{ .f_blocks = volume.blocks, .f_bfree = volume.free, .f_frsize = @intCast(volume.block_size) };
+            break :blk true;
+        } else linux.errno(linux.syscall2(.statfs, @intFromPtr("/"), @intFromPtr(&stats))) == .SUCCESS;
+        items[0] = .{ .text = if (queried) try diskUsageText(a, stats) else "—/—", .tooltip = if (darwin) "Data volume usage" else "Root filesystem usage" };
         return .{ .items = items };
     }
     const now = std.Io.Clock.real.now(io).toSeconds();

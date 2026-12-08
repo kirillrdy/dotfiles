@@ -278,19 +278,30 @@ pub fn usage_refresh(m: *Module) void {
 pub fn make_usage_menu(m: *Module) callconv(.c) void {
     m.usage_menu = UsagePopup.create(m) catch @panic("cannot create usage popup");
 }
+/// The remaining percent of a usage window, if it is a number.
+pub fn windowPercent(window: panel_data.Window) ?f64 {
+    const percent = window.percent orelse return null;
+    return if (std.math.isFinite(percent)) std.math.clamp(percent, 0, 100) else null;
+}
+/// Shows the 5-hour and weekly windows as the view's pace bars.
+pub fn setWindows(view: *native.View, windows: []const panel_data.Window) void {
+    for (0..2) |i| {
+        const window: panel_data.Window = if (i < windows.len) windows[i] else .{};
+        view.window_percent[i] = windowPercent(window);
+        view.window_pace[i] = if (view.window_percent[i] != null) window.pace else null;
+    }
+}
 pub fn update_usage(m: *Module, content: panel_data.Update) void {
+    setWindows(&m.view, content.windows);
     for (0..2) |i| {
         const window: panel_data.Window = if (i < content.windows.len) content.windows[i] else .{};
-        const valid = if (window.percent) |p| std.math.isFinite(p) else false;
-        const value = if (valid) std.math.clamp(window.percent.?, 0, 100) else 0;
+        const percent = windowPercent(window);
         var buffer: [64]u8 = undefined;
-        const label = if (valid) std.fmt.bufPrint(&buffer, "{d:.1}% remaining", .{value}) catch "—" else "—";
+        const label = if (percent) |value| std.fmt.bufPrint(&buffer, "{d:.1}% remaining", .{value}) catch "—" else "—";
         m.usage.percent[i].set(m.allocator, label);
-        m.usage.values[i] = value;
-        m.usage.pace[i] = if (valid) window.pace else null;
+        m.usage.values[i] = percent orelse 0;
+        m.usage.pace[i] = m.view.window_pace[i];
         m.usage.reset[i].set(m.allocator, window.reset);
-        m.view.window_percent[i] = if (valid) value else null;
-        m.view.window_pace[i] = if (valid) window.pace else null;
     }
     m.usage.checked.set(m.allocator, if (content.checked.len != 0) content.checked else "Checked: —");
     m.usage.error_label.set(m.allocator, content.@"error");
@@ -298,18 +309,22 @@ pub fn update_usage(m: *Module, content: panel_data.Update) void {
     if (m.usage_menu) |menu| menu.redraw();
 }
 fn update_items(m: *Module, items: []const panel_data.Item) void {
-    for (&m.view.items, 0..) |*item, i| {
+    setItems(m.allocator, &m.view, items);
+}
+pub fn setItems(a: std.mem.Allocator, view: *native.View, items: []const panel_data.Item) void {
+    for (&view.items, 0..) |*item, i| {
         item.visible = i < items.len;
         if (!item.visible) continue;
         const value = items[i];
-        item.setIcon(m.allocator, value.icon);
-        item.label.set(m.allocator, value.text);
-        item.tooltip.set(m.allocator, value.tooltip);
+        item.setIcon(a, value.icon);
+        item.label.set(a, value.text);
+        item.tooltip.set(a, value.tooltip);
         item.action = value.action;
     }
 }
 
-fn update_graph(a: std.mem.Allocator, g: *native.Graph, graph: panel_data.Graph) bool {
+/// Appends a monitor sample to a graph's history; false if it was already shown.
+pub fn update_graph(a: std.mem.Allocator, g: *native.Graph, graph: panel_data.Graph) bool {
     g.tooltip.set(a, graph.tooltip);
     if (graph.sequence == g.sequence) return false;
     g.sequence = graph.sequence;

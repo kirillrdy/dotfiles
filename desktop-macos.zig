@@ -1,0 +1,364 @@
+//! The panel's indicators as macOS menu bar items. Each widget keeps the
+//! Linux panel's view and data; the panel view paints it into a bitmap that
+//! becomes the status item's image, and a click opens the tooltip text as a menu.
+//! AppKit is reached through the Objective-C runtime, so this is a binding module.
+const std = @import("std");
+const Environment = @import("desktop-env").Environment;
+const Resources = @import("desktop-resources.zig").Resources;
+const Zone = @import("desktop-datetime.zig").Zone;
+const data = @import("desktop-panel-data.zig");
+const native = @import("desktop-panel-view.zig");
+const widgets = @import("desktop-widgets.zig");
+const raster = @import("desktop-raster.zig");
+
+// Objective-C runtime.
+const Id = ?*anyopaque;
+const Sel = ?*anyopaque;
+extern "c" fn objc_getClass(name: [*:0]const u8) Id;
+extern "c" fn sel_registerName(name: [*:0]const u8) Sel;
+extern "c" fn objc_msgSend() void;
+extern "c" fn objc_allocateClassPair(superclass: Id, name: [*:0]const u8, extra: usize) Id;
+extern "c" fn objc_registerClassPair(class: Id) void;
+extern "c" fn class_addMethod(class: Id, name: Sel, imp: *const anyopaque, types: [*:0]const u8) bool;
+
+/// Sends `selector` with up to four arguments; arm64 needs the exact signature, not varargs.
+fn send(comptime R: type, target: Id, selector: [*:0]const u8, args: anytype) R {
+    const s = sel_registerName(selector);
+    const T = @TypeOf(args);
+    const fields = @typeInfo(T).@"struct".field_types;
+    return switch (fields.len) {
+        0 => @as(*const fn (Id, Sel) callconv(.c) R, @ptrCast(&objc_msgSend))(target, s),
+        1 => @as(*const fn (Id, Sel, fields[0]) callconv(.c) R, @ptrCast(&objc_msgSend))(target, s, args[0]),
+        2 => @as(*const fn (Id, Sel, fields[0], fields[1]) callconv(.c) R, @ptrCast(&objc_msgSend))(target, s, args[0], args[1]),
+        3 => @as(*const fn (Id, Sel, fields[0], fields[1], fields[2]) callconv(.c) R, @ptrCast(&objc_msgSend))(target, s, args[0], args[1], args[2]),
+        4 => @as(*const fn (Id, Sel, fields[0], fields[1], fields[2], fields[3]) callconv(.c) R, @ptrCast(&objc_msgSend))(target, s, args[0], args[1], args[2], args[3]),
+        5 => @as(*const fn (Id, Sel, fields[0], fields[1], fields[2], fields[3], fields[4]) callconv(.c) R, @ptrCast(&objc_msgSend))(target, s, args[0], args[1], args[2], args[3], args[4]),
+        else => @compileError("too many arguments"),
+    };
+}
+fn class(name: [*:0]const u8) Id {
+    return objc_getClass(name);
+}
+fn string(value: [*:0]const u8) Id {
+    return send(Id, class("NSString"), "stringWithUTF8String:", .{value});
+}
+fn stringOf(a: std.mem.Allocator, value: []const u8) Id {
+    const z = a.dupeSentinel(u8, value, 0) catch return string("");
+    defer a.free(z);
+    return string(z);
+}
+
+// Core Graphics and Core Foundation.
+const NSSize = extern struct { width: f64, height: f64 };
+extern "c" fn CGColorSpaceCreateDeviceRGB() ?*anyopaque;
+extern "c" fn CGColorSpaceRelease(space: ?*anyopaque) void;
+extern "c" fn CFDataCreate(allocator: ?*anyopaque, bytes: [*]const u8, length: isize) ?*anyopaque;
+extern "c" fn CFRelease(value: ?*anyopaque) void;
+extern "c" fn CGDataProviderCreateWithCFData(value: ?*anyopaque) ?*anyopaque;
+extern "c" fn CGDataProviderRelease(provider: ?*anyopaque) void;
+extern "c" fn CGImageCreate(width: usize, height: usize, bits_per_component: usize, bits_per_pixel: usize, bytes_per_row: usize, space: ?*anyopaque, info: u32, provider: ?*anyopaque, decode: ?[*]const f64, interpolate: bool, intent: i32) ?*anyopaque;
+extern "c" fn CGImageRelease(image: ?*anyopaque) void;
+
+/// An NSImage of premultiplied native-endian ARGB pixels, `scale` pixels per point.
+fn image(pixels: raster.Buffer, scale: u32) Id {
+    const bytes = std.mem.sliceAsBytes(pixels.pixels);
+    const copy = CFDataCreate(null, bytes.ptr, @intCast(bytes.len)) orelse return null;
+    defer CFRelease(copy);
+    const provider = CGDataProviderCreateWithCFData(copy) orelse return null;
+    defer CGDataProviderRelease(provider);
+    const space = CGColorSpaceCreateDeviceRGB();
+    defer CGColorSpaceRelease(space);
+    // kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little.
+    const cg = CGImageCreate(pixels.width, pixels.height, 8, 32, pixels.width * 4, space, 2 | (2 << 12), provider, null, false, 0) orelse return null;
+    defer CGImageRelease(cg);
+    const points: f64 = @floatFromInt(scale);
+    const size: NSSize = .{ .width = @as(f64, @floatFromInt(pixels.width)) / points, .height = @as(f64, @floatFromInt(pixels.height)) / points };
+    const result = send(Id, send(Id, class("NSImage"), "alloc", .{}), "initWithCGImage:size:", .{ cg, size });
+    return send(Id, result, "autorelease", .{});
+}
+
+const Kind = enum { codex, claude, monitors, disk };
+
+const Widget = struct {
+    kind: Kind,
+    view: native.View,
+    item: Id = null,
+    menu: Id = null,
+    /// Menu lines: the tooltip, then usage details.
+    lines: std.ArrayList([]u8) = .empty,
+    dirty: bool = true,
+
+    fn source(self: *const Widget) []const u8 {
+        return @tagName(self.kind);
+    }
+
+    fn apply(self: *Widget, a: std.mem.Allocator, update: data.Update) void {
+        if (update.monitors) |graphs| {
+            for (graphs[0..@min(3, graphs.len)], &self.view.graphs) |graph, *shown| _ = widgets.update_graph(a, shown, graph);
+        } else if (update.items) |items| widgets.setItems(a, &self.view, items);
+        if (self.view.usage) widgets.setWindows(&self.view, update.windows);
+        self.clearLines(a);
+        if (update.monitors) |graphs| {
+            for (graphs) |graph| self.addLines(a, graph.tooltip);
+        } else if (update.tooltip.len != 0) self.addLines(a, update.tooltip) else if (update.items) |items| {
+            for (items) |entry| self.addLines(a, entry.tooltip);
+        }
+        if (self.view.usage) {
+            const names = [_][]const u8{ "5 hours", "7 days" };
+            const count = @min(names.len, update.windows.len);
+            for (update.windows[0..count], names[0..count]) |window, name| {
+                if (window.percent != null) self.addLine(a, std.fmt.allocPrint(a, "{s}: {s}", .{ name, window.reset }) catch continue);
+            }
+            if (update.checked.len != 0) self.addLines(a, update.checked);
+        }
+        self.dirty = true;
+    }
+    fn clearLines(self: *Widget, a: std.mem.Allocator) void {
+        for (self.lines.items) |line| a.free(line);
+        self.lines.clearRetainingCapacity();
+    }
+    fn addLines(self: *Widget, a: std.mem.Allocator, value: []const u8) void {
+        var parts = std.mem.splitScalar(u8, value, '\n');
+        while (parts.next()) |part| self.addLine(a, a.dupe(u8, part) catch return);
+    }
+    fn addLine(self: *Widget, a: std.mem.Allocator, line: []u8) void {
+        self.lines.append(a, line) catch a.free(line);
+    }
+
+    fn deinit(self: *Widget, a: std.mem.Allocator) void {
+        self.clearLines(a);
+        self.lines.deinit(a);
+        self.view.deinit(a);
+    }
+};
+
+/// Usage replies, handed from the fetching thread to the main thread.
+const Mailbox = struct {
+    mutex: std.Io.Mutex = .init,
+    replies: [2]?Reply = .{ null, null },
+    refresh: std.atomic.Value(bool) = .init(false),
+
+    const Reply = struct { arena: std.heap.ArenaAllocator, update: data.Update };
+};
+
+const App = struct {
+    a: std.mem.Allocator,
+    io: std.Io,
+    environ: *Environment,
+    resources: *Resources,
+    zone: Zone,
+    widgets: [4]Widget,
+    monitor: data.Monitor,
+    mailbox: Mailbox = .{},
+    disk_ticks: u32 = 0,
+    dark: ?bool = null,
+    height: f64 = 24,
+    scale: u32 = 2,
+
+    fn widget(self: *App, kind: Kind) *Widget {
+        return &self.widgets[@backingInt(kind)];
+    }
+
+    fn tick(self: *App) void {
+        self.followAppearance();
+        var arena: std.heap.ArenaAllocator = .init(self.a);
+        defer arena.deinit();
+        if (self.monitor.sample(arena.allocator(), self.io, false)) |update| {
+            self.widget(.monitors).apply(self.a, update);
+        } else |err| std.log.warn("monitors: {s}", .{@errorName(err)});
+        if (self.disk_ticks == 0) {
+            if (data.sample(arena.allocator(), self.io, self.environ, &self.zone, "disk", false)) |update| {
+                self.widget(.disk).apply(self.a, update);
+            } else |_| {}
+        }
+        self.disk_ticks = (self.disk_ticks + 1) % 30;
+        self.mailbox.mutex.lockUncancelable(self.io);
+        var replies = self.mailbox.replies;
+        self.mailbox.replies = .{ null, null };
+        self.mailbox.mutex.unlock(self.io);
+        for (&replies, [_]Kind{ .codex, .claude }) |*reply, kind| if (reply.*) |*value| {
+            self.widget(kind).apply(self.a, value.update);
+            value.arena.deinit();
+        };
+        for (&self.widgets) |*w| if (w.dirty) self.render(w);
+    }
+
+    /// Menu bar text is dark on a light bar and light on a dark one.
+    fn followAppearance(self: *App) void {
+        const button = send(Id, self.widgets[0].item, "button", .{});
+        const appearance = send(Id, button, "effectiveAppearance", .{});
+        const name = send(?[*:0]const u8, send(Id, appearance, "name", .{}), "UTF8String", .{}) orelse return;
+        const dark = std.mem.indexOf(u8, std.mem.span(name), "Dark") != null;
+        if (self.dark == dark) return;
+        self.dark = dark;
+        const color: raster.Color = if (dark) .{ .red = 1, .green = 1, .blue = 1 } else .{ .red = 0, .green = 0, .blue = 0, .alpha = 0.85 };
+        for (&self.widgets) |*w| {
+            w.view.setForeground(color);
+            w.dirty = true;
+        }
+    }
+
+    fn render(self: *App, w: *Widget) void {
+        w.dirty = false;
+        w.view.prepare(self.a, self.scale, self.height) catch |err| {
+            std.log.warn("{s} layout: {s}", .{ w.source(), @errorName(err) });
+            return;
+        };
+        const width = w.view.width * self.scale;
+        const height: u32 = @intFromFloat(self.height * @as(f64, @floatFromInt(self.scale)));
+        const pixels = self.a.alloc(u32, @as(usize, width) * height) catch return;
+        defer self.a.free(pixels);
+        const buffer: raster.Buffer = .{ .pixels = pixels, .width = width, .height = height };
+        w.view.paint(buffer);
+        if (self.environ.get("DESKTOP_MACOS_DUMP")) |dir| self.dump(dir, w, buffer);
+        const button = send(Id, w.item, "button", .{});
+        send(void, button, "setImage:", .{image(buffer, self.scale)});
+        self.fillMenu(w);
+    }
+
+    /// Writes the widget's latest image to `dir`/<source>.png, for checking rendering.
+    fn dump(self: *App, dir: []const u8, w: *const Widget, buffer: raster.Buffer) void {
+        const encoded = @import("desktop-png.zig").encode(self.a, .{
+            .pixels = std.mem.sliceAsBytes(buffer.pixels),
+            .width = buffer.width,
+            .height = buffer.height,
+            .stride = @as(usize, buffer.width) * 4,
+            .alpha = true,
+        }) catch return;
+        defer self.a.free(encoded);
+        const path = std.fmt.allocPrint(self.a, "{s}/{s}.png", .{ dir, w.source() }) catch return;
+        defer self.a.free(path);
+        std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = path, .data = encoded }) catch |err| std.log.warn("dump {s}: {s}", .{ path, @errorName(err) });
+        const lines = std.mem.join(self.a, "\n", w.lines.items) catch return;
+        defer self.a.free(lines);
+        const text_path = std.fmt.allocPrint(self.a, "{s}/{s}.txt", .{ dir, w.source() }) catch return;
+        defer self.a.free(text_path);
+        std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = text_path, .data = lines }) catch {};
+    }
+
+    fn fillMenu(self: *App, w: *Widget) void {
+        send(void, w.menu, "removeAllItems", .{});
+        for (w.lines.items) |line| {
+            if (line.len == 0) continue;
+            const entry = send(Id, send(Id, class("NSMenuItem"), "alloc", .{}), "initWithTitle:action:keyEquivalent:", .{ stringOf(self.a, std.mem.trim(u8, line, " ")), @as(Sel, null), string("") });
+            send(void, w.menu, "addItem:", .{entry});
+            send(void, entry, "release", .{});
+        }
+        send(void, w.menu, "addItem:", .{send(Id, class("NSMenuItem"), "separatorItem", .{})});
+        if (w.view.usage) self.addAction(w.menu, "Refresh Usage", "refresh:", "r", receiver);
+        self.addAction(w.menu, "Quit", "terminate:", "q", null);
+    }
+
+    fn addAction(_: *App, menu: Id, title: [*:0]const u8, action: [*:0]const u8, key: [*:0]const u8, handler: Id) void {
+        const entry = send(Id, send(Id, class("NSMenuItem"), "alloc", .{}), "initWithTitle:action:keyEquivalent:", .{ string(title), sel_registerName(action), string(key) });
+        send(void, entry, "setTarget:", .{handler});
+        send(void, menu, "addItem:", .{entry});
+        send(void, entry, "release", .{});
+    }
+
+    /// Fetches Codex and Claude usage every two minutes, or sooner when asked.
+    fn fetchUsage(self: *App) void {
+        while (true) {
+            for ([_][]const u8{ "codex", "claude" }, 0..) |kind, i| {
+                var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
+                const update = data.sample(arena.allocator(), self.io, self.environ, &self.zone, kind, false) catch |err| {
+                    std.log.warn("{s} usage: {s}", .{ kind, @errorName(err) });
+                    arena.deinit();
+                    continue;
+                };
+                self.mailbox.mutex.lockUncancelable(self.io);
+                if (self.mailbox.replies[i]) |*old| old.arena.deinit();
+                self.mailbox.replies[i] = .{ .arena = arena, .update = update };
+                self.mailbox.mutex.unlock(self.io);
+            }
+            var waited: u32 = 0;
+            while (waited < 120 and !self.mailbox.refresh.swap(false, .acq_rel)) : (waited += 1) {
+                self.io.sleep(.fromSeconds(1), .awake) catch return;
+            }
+        }
+    }
+};
+
+var app: *App = undefined;
+var receiver: Id = null;
+
+fn onTick(_: Id, _: Sel, _: Id) callconv(.c) void {
+    app.tick();
+}
+fn onRefresh(_: Id, _: Sel, _: Id) callconv(.c) void {
+    for ([_]Kind{ .codex, .claude }) |kind| {
+        const w = app.widget(kind);
+        w.clearLines(app.a);
+        w.addLines(app.a, "Refreshing…");
+        app.fillMenu(w);
+    }
+    app.mailbox.refresh.store(true, .release);
+}
+
+pub fn main(init: std.process.Init) !void {
+    const a = init.gpa;
+    const io = init.io;
+    var process_environment: Environment = .init(a, init.minimal.environ);
+    defer process_environment.deinit();
+    const environ = &process_environment;
+    try @import("desktop-runtime.zig").setup(environ, a);
+    var resources: Resources = .init(a, std.heap.page_allocator, io, environ);
+    defer resources.deinit();
+
+    const ns_app = send(Id, class("NSApplication"), "sharedApplication", .{});
+    // NSApplicationActivationPolicyAccessory: no Dock icon or menu.
+    _ = send(bool, ns_app, "setActivationPolicy:", .{@as(isize, 1)});
+
+    const Target = objc_allocateClassPair(class("NSObject"), "DesktopZigTarget", 0);
+    _ = class_addMethod(Target, sel_registerName("tick:"), @ptrCast(&onTick), "v@:@");
+    _ = class_addMethod(Target, sel_registerName("refresh:"), @ptrCast(&onRefresh), "v@:@");
+    objc_registerClassPair(Target);
+    receiver = send(Id, Target, "new", .{});
+
+    var state: App = .{
+        .a = a,
+        .io = io,
+        .environ = environ,
+        .resources = &resources,
+        .zone = Zone.load(a, io, environ),
+        .monitor = try data.Monitor.init(a, io),
+        .widgets = undefined,
+    };
+    defer state.zone.deinit();
+    for (&state.widgets, 0..) |*w, i| {
+        const kind: Kind = @fromBackingInt(@intCast(i));
+        w.* = .{ .kind = kind, .view = .{
+            .resources = &resources,
+            .renderer = .{ .resources = &resources },
+            .monitors = kind == .monitors,
+            .usage = data.isUsage(@tagName(kind)),
+            .disk = kind == .disk,
+        } };
+    }
+    defer for (&state.widgets) |*w| w.deinit(a);
+    app = &state;
+
+    const bar = send(Id, class("NSStatusBar"), "systemStatusBar", .{});
+    state.height = @min(send(f64, bar, "thickness", .{}), 24);
+    const screen = send(Id, class("NSScreen"), "mainScreen", .{});
+    state.scale = @intFromFloat(@max(1, @round(send(f64, screen, "backingScaleFactor", .{}))));
+    // Status items fill in from the right, so add the rightmost first.
+    var order = std.mem.reverseIterator(&state.widgets);
+    while (order.nextPtr()) |w| {
+        // NSVariableStatusItemLength.
+        w.item = send(Id, send(Id, bar, "statusItemWithLength:", .{@as(f64, -1)}), "retain", .{});
+        w.menu = send(Id, send(Id, class("NSMenu"), "alloc", .{}), "init", .{});
+        send(void, w.item, "setMenu:", .{w.menu});
+    }
+    for ([_]Kind{ .codex, .claude }) |kind| {
+        const icon = data.usageIcon(@tagName(kind));
+        widgets.setItems(a, &state.widget(kind).view, &.{.{ .icon = icon, .text = if (icon.len == 0) "Codex…" else "…" }});
+        state.widget(kind).addLines(a, "Loading…");
+    }
+
+    var fetcher = try io.concurrent(App.fetchUsage, .{&state});
+    defer fetcher.cancel(io);
+    state.tick();
+    _ = send(Id, class("NSTimer"), "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:", .{ @as(f64, 1), receiver, sel_registerName("tick:"), @as(Id, null), true });
+    send(void, ns_app, "run", .{});
+}

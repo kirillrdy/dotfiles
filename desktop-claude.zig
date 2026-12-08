@@ -32,7 +32,8 @@ fn fetch(a: std.mem.Allocator, io: std.Io, environ: *Environment) !usage.Report 
     const now = std.Io.Clock.real.now(io).toSeconds();
     const dir = environ.get("CLAUDE_CONFIG_DIR") orelse try std.fmt.allocPrint(a, "{s}/.claude", .{environ.get("HOME") orelse return error.NoHome});
     const path = try std.fmt.allocPrint(a, "{s}/.credentials.json", .{dir});
-    const raw = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(4 * 1024 * 1024)) catch return unavailable("Sign in with claude to see account usage");
+    const raw = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(4 * 1024 * 1024)) catch
+        (if (@import("builtin").os.tag.isDarwin()) keychain(a, io) else null) orelse return unavailable("Sign in with claude to see account usage");
     const oauth = usage.jsonGet(try usage.parseJson(a, raw), "claudeAiOauth");
     const token = usage.jsonString(usage.jsonGet(oauth, "accessToken"));
     if (token.len == 0) return unavailable("Sign in with claude to see account usage");
@@ -53,4 +54,19 @@ fn fetch(a: std.mem.Allocator, io: std.Io, environ: *Environment) !usage.Report 
     if (status == 401 or status == 403) return unavailable("Claude login needs refreshing; run claude");
     if (status != 200) return unavailable(try std.fmt.allocPrint(a, "Claude usage service returned HTTP {d}", .{status}));
     return .{ .name = "Claude", .windows = parseUsage(try usage.parseJson(a, response.body)) };
+}
+
+/// On macOS Claude Code keeps the same JSON in the login keychain instead of a file.
+fn keychain(a: std.mem.Allocator, io: std.Io) ?[]const u8 {
+    const result = std.process.run(a, io, .{
+        .argv = &.{ "/usr/bin/security", "find-generic-password", "-s", "Claude Code-credentials", "-w" },
+        .stdout_limit = .limited(4 * 1024 * 1024),
+        .stderr_limit = .limited(64 * 1024),
+    }) catch return null;
+    a.free(result.stderr);
+    if (!result.term.success()) {
+        a.free(result.stdout);
+        return null;
+    }
+    return result.stdout;
 }

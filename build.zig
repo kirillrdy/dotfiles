@@ -117,6 +117,26 @@ pub fn build(b: *std.Build) void {
     b.installDirectory(.{ .source_dir = b.path("desktop-icons"), .install_dir = .prefix, .install_subdir = "share/icons/hicolor/scalable/status" });
     b.step("shell", "Build the desktop shell").dependOn(&b.addInstallArtifact(session, .{}).step);
 
+    // The panel's indicators as macOS menu bar items, painted by the same views.
+    if (target.result.os.tag.isDarwin()) {
+        const macos = b.createModule(.{ .root_source_file = b.path("desktop-macos.zig"), .target = target, .optimize = optimize, .link_libc = true });
+        for (desktop.import_table.keys(), desktop.import_table.values()) |name, dependency| macos.addImport(name, dependency);
+        // Nix provides the SDK through SDKROOT; elsewhere Zig finds the system SDK itself.
+        if (b.graph.environ_map.get("SDKROOT")) |sdk| {
+            macos.addSystemFrameworkPath(.{ .cwd_relative = b.fmt("{s}/System/Library/Frameworks", .{sdk}) });
+            macos.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/usr/lib", .{sdk}) });
+        }
+        macos.linkSystemLibrary("objc", .{});
+        for ([_][]const u8{ "AppKit", "CoreGraphics", "CoreFoundation" }) |name| macos.linkFramework(name, .{});
+        const menu_bar = b.addExecutable(.{ .name = "desktop-macos", .root_module = macos });
+        const step = b.step("macos", "Build the macOS menu bar indicators");
+        step.dependOn(&b.addInstallArtifact(menu_bar, .{}).step);
+        step.dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("desktop-icons"), .install_dir = .prefix, .install_subdir = "share/icons/hicolor/scalable/status" }).step);
+        const run = b.addRunArtifact(menu_bar);
+        run.step.dependOn(step);
+        b.step("run-macos", "Run the macOS menu bar indicators").dependOn(&run.step);
+    }
+
     // Zig collects tests from files in the root module, not imported modules.
     // Compile the same production files with the same dependencies in one test root.
     const test_module = b.createModule(.{ .root_source_file = b.path("desktop-tests.zig"), .target = target, .optimize = optimize, .link_libc = true });

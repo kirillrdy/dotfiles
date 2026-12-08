@@ -117,13 +117,13 @@ pub const Item = struct {
         self.image = null;
         self.icon_scale = 0;
     }
-    fn prepare(self: *Item, resources: *Resources, a: std.mem.Allocator, renderer: *text.Renderer, scale: u32, small: bool) !void {
+    fn prepare(self: *Item, resources: *Resources, a: std.mem.Allocator, renderer: *text.Renderer, scale: u32, small: bool, tint: raster.Color) !void {
         try self.label.prepare(a, renderer, scale, if (small) 12 else 14.666, true, null, false);
         if (self.icon_scale == scale) return;
         if (self.image) |image| decode.free(a, image);
         self.image = null;
         if (self.icon.value.len != 0) {
-            self.image = @import("desktop-icons.zig").load(resources, a, self.icon.value, 16, scale, @import("desktop-icons.zig").white);
+            self.image = @import("desktop-icons.zig").load(resources, a, self.icon.value, 16, scale, tint);
         }
         self.icon_scale = scale;
     }
@@ -155,10 +155,10 @@ pub const Graph = struct {
         self.tooltip.deinit(a);
         self.name.deinit(a);
     }
-    pub fn paint(self: *const Graph, canvas: raster.Canvas, x: f64, width: f64, height: f64) void {
+    pub fn paint(self: *const Graph, canvas: raster.Canvas, x: f64, width: f64, height: f64, foreground: raster.Color) void {
         if (width <= 0 or height <= 0) return;
         // Match system-monitor-next's #ffffff16 chart background and stepped area polygon.
-        canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = x, .y = 0, .width = width, .height = height }, .radius = 0 } }}, .{ .red = 1, .green = 1, .blue = 1, .alpha = @as(f64, 0x16) / 255.0 });
+        canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = x, .y = 0, .width = width, .height = height }, .radius = 0 } }}, withAlpha(foreground, @as(f64, 0x16) / 255.0));
         if (self.series == 0 or self.count < 2) return;
         var maximum = self.maximum;
         if (self.autoscale != 0) {
@@ -228,6 +228,8 @@ pub const View = struct {
     overview: bool = false,
     workspace_count: u8 = 2,
     workspace_active: u8 = 0,
+    /// Text, icon and chart chrome color; the panel is dark, macOS menu bars may be light.
+    foreground: raster.Color = white,
     scale: u32 = 1,
     width: u32 = 1,
     pub fn deinit(self: *View, a: std.mem.Allocator) void {
@@ -254,7 +256,7 @@ pub const View = struct {
             x += self.clock.width();
         } else for (&self.items) |*item| {
             if (!item.visible) continue;
-            try item.prepare(self.resources, a, &self.renderer, scale, self.usage);
+            try item.prepare(self.resources, a, &self.renderer, scale, self.usage, self.foreground);
             const gap: f64 = if (self.status) 8 else 0;
             x += gap / 2;
             const width = if (self.hasBars())
@@ -265,6 +267,12 @@ pub const View = struct {
             x += width + gap / 2;
         }
         self.width = @intFromFloat(@ceil(@max(1, x + padding)));
+    }
+    /// Changes the foreground; icons are tinted again on the next prepare.
+    pub fn setForeground(self: *View, color: raster.Color) void {
+        if (std.meta.eql(self.foreground, color)) return;
+        self.foreground = color;
+        for (&self.items) |*item| item.icon_scale = 0;
     }
     fn hasBars(self: *const View) bool {
         return self.usage and (self.window_percent[0] != null or self.window_percent[1] != null);
@@ -279,7 +287,7 @@ pub const View = struct {
         const width = @as(f64, @floatFromInt(buffer.width)) / scale;
         const height = @as(f64, @floatFromInt(buffer.height)) / scale;
         const canvas: raster.Canvas = .{ .target = buffer, .scale = scale };
-        const fg = if (self.overview) overview_foreground else white;
+        const fg = if (self.overview) overview_foreground else self.foreground;
         const pill_color: ?raster.Color = if (self.activities and self.overview)
             .{ .red = fg.red, .green = fg.green, .blue = fg.blue, .alpha = if (self.hovered or self.focus) 0.32 else 0.28 }
         else if ((self.hovered or self.focus) and !self.disk)
@@ -312,10 +320,10 @@ pub const View = struct {
                         const alpha = m.pixels[y * m.width + column];
                         const px: i32 = @intFromFloat(x * scale + @as(f64, @floatFromInt(y)));
                         const py: i32 = @intFromFloat((height * scale + @as(f64, @floatFromInt(m.width))) / 2 - @as(f64, @floatFromInt(column)));
-                        raster.mask(buffer, .{ .x = px, .y = py, .width = 1, .height = 1 }, &.{alpha}, .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.75 });
+                        raster.mask(buffer, .{ .x = px, .y = py, .width = 1, .height = 1 }, &.{alpha}, withAlpha(fg, 0.75));
                     };
                 }
-                graph.paint(canvas, x + 14, 100, height);
+                graph.paint(canvas, x + 14, 100, height, fg);
             }
         } else if (self.clock.value.len != 0) self.clock.paint(buffer, padding, (height - self.clock.height()) / 2, fg) else {
             const has_bars = self.hasBars();
@@ -328,7 +336,7 @@ pub const View = struct {
                 const top = (height - 2 * usage_bar_height - usage_bar_gap) / 2;
                 for (self.window_percent, self.window_pace, 0..) |percent, pace, i| {
                     const y = top + @as(f64, @floatFromInt(i)) * (usage_bar_height + usage_bar_gap);
-                    if (percent) |value| paintUsageBar(canvas, .{ .x = bar_x, .y = y, .width = usage_bar_width, .height = usage_bar_height }, value, pace);
+                    if (percent) |value| paintUsageBar(canvas, .{ .x = bar_x, .y = y, .width = usage_bar_width, .height = usage_bar_height }, value, pace, fg);
                 }
                 break;
             }
@@ -341,10 +349,14 @@ const usage_bar_gap: f64 = 3;
 const usage_bar_width: f64 = 44;
 const usage_bar_spacing: f64 = 8;
 
-fn paintUsageBar(canvas: raster.Canvas, bar: raster.Rect, percent: f64, pace: ?f64) void {
+fn withAlpha(color: raster.Color, alpha: f64) raster.Color {
+    return .{ .red = color.red, .green = color.green, .blue = color.blue, .alpha = alpha };
+}
+
+fn paintUsageBar(canvas: raster.Canvas, bar: raster.Rect, percent: f64, pace: ?f64, track: raster.Color) void {
     if (bar.width <= 0 or bar.height <= 0) return;
     const value = std.math.clamp(percent, 0, 100);
-    canvas.draw(&.{.{ .rounded = bar }}, .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.16 });
+    canvas.draw(&.{.{ .rounded = bar }}, withAlpha(track, 0.16));
     if (pace) |raw_pace| {
         const expected = std.math.clamp(raw_pace, 0, 100);
         const neutral = raster.hex(0x9ca3af);
