@@ -119,20 +119,25 @@ pkgs.stdenv.mkDerivation {
     done
   '';
   doCheck = true;
-  checkPhase = ''
-    export FONTCONFIG_FILE=${
-      pkgs.makeFontsConf {
-        fontDirectories = [
-          pkgs.adwaita-fonts
-          pkgs.dejavu_fonts
-        ];
+  checkPhase =
+    # Headless compositors draw with GLES offscreen: Mesa's llvmpipe needs no GPU.
+    pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+      export __EGL_VENDOR_LIBRARY_FILENAMES=${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json
+    ''
+    + ''
+      export FONTCONFIG_FILE=${
+        pkgs.makeFontsConf {
+          fontDirectories = [
+            pkgs.adwaita-fonts
+            pkgs.dejavu_fonts
+          ];
+        }
       }
-    }
-    export XDG_CACHE_HOME="$TMPDIR/cache"
-    mkdir -p "$XDG_CACHE_HOME"
-    # Unit and ABI checks run without a display or a D-Bus session.
-    NIX_LDFLAGS= zig build test --release=safe --summary all
-  '';
+      export XDG_CACHE_HOME="$TMPDIR/cache"
+      mkdir -p "$XDG_CACHE_HOME"
+      # Unit and ABI checks run without a display or a D-Bus session.
+      NIX_LDFLAGS= zig build test --release=safe --summary all
+    '';
   # Keep debug information without retaining the compiler through source paths.
   postFixup = ''
     find "$out" ''${tests:+"$tests"} -type f -exec remove-references-to -t ${pkgs.zig_0_17} {} +

@@ -45,6 +45,7 @@ pub const EGLImage = ?*anyopaque;
 
 pub const egl = struct {
     pub const platform_gbm: u32 = 0x31D7;
+    pub const platform_surfaceless: u32 = 0x31DD;
     pub const opengl_es_api: u32 = 0x30A0;
     pub const none: i32 = 0x3038;
     pub const surface_type: i32 = 0x3033;
@@ -258,7 +259,8 @@ pub const UvMap = struct {
 
 pub const Renderer = struct {
     allocator: std.mem.Allocator,
-    gbm: *GbmDevice,
+    /// The card's GBM device; null when drawing offscreen without a display.
+    gbm: ?*GbmDevice,
     display: EGLDisplay,
     config: EGLConfig,
     context: EGLContext,
@@ -282,6 +284,8 @@ pub const Renderer = struct {
     frame_clip: ?Clip = null,
     blending: bool = false,
     buffer_age: bool = false,
+    /// The framebuffer object being drawn: 0 for a window surface.
+    framebuffer: u32 = 0,
     /// Fences shared with the kernel (EGL_ANDROID_native_fence_sync), and the
     /// fence of the last frame: released buffers signal when it does.
     dup_fence: ?DupNativeFence = null,
@@ -290,15 +294,18 @@ pub const Renderer = struct {
     name_len: usize = 0,
 
     /// Opens EGL on the card's GBM device; fails where no GPU driver loads.
-    pub fn init(allocator: std.mem.Allocator, card_fd: i32) Error!*Renderer {
-        const device = gbm_create_device(card_fd) orelse return error.NoGbm;
-        errdefer gbm_device_destroy(device);
-        const display = eglGetPlatformDisplay(egl.platform_gbm, device, null);
+    /// Without a card, EGL is surfaceless and draws only into offscreen
+    /// targets: headless outputs, on whatever driver loads (llvmpipe in tests).
+    pub fn init(allocator: std.mem.Allocator, card_fd: ?i32) Error!*Renderer {
+        const device: ?*GbmDevice = if (card_fd) |fd| gbm_create_device(fd) orelse return error.NoGbm else null;
+        errdefer if (device) |gbm| gbm_device_destroy(gbm);
+        const display = if (device) |gbm| eglGetPlatformDisplay(egl.platform_gbm, gbm, null) else eglGetPlatformDisplay(egl.platform_surfaceless, null, null);
         if (display == null) return error.NoEgl;
         if (eglInitialize(display, null, null) == 0) return error.NoEgl;
         errdefer _ = eglTerminate(display);
         if (eglBindAPI(egl.opengl_es_api) == 0) return error.NoEgl;
-        const config = chooseConfig(display) orelse return error.NoEgl;
+        // Offscreen targets are framebuffer objects: the context needs no config (EGL_KHR_no_config_context).
+        const config: EGLConfig = if (device != null) chooseConfig(display) orelse return error.NoEgl else null;
         const context_attributes = [_]i32{ egl.context_client_version, 2, egl.none };
         const context = eglCreateContext(display, config, null, &context_attributes);
         if (context == null) return error.NoContext;
@@ -345,7 +352,7 @@ pub const Renderer = struct {
         _ = eglMakeCurrent(self.display, null, null, null);
         _ = eglDestroyContext(self.display, self.context);
         _ = eglTerminate(self.display);
-        gbm_device_destroy(self.gbm);
+        if (self.gbm) |gbm| gbm_device_destroy(gbm);
         self.allocator.destroy(self);
     }
 
@@ -423,6 +430,8 @@ pub const Renderer = struct {
 
     /// How many frames old the next buffer's content is: 0 when unknown.
     pub fn bufferAge(self: *Renderer, target: *Target) u32 {
+        // An offscreen target is one buffer that keeps the last frame.
+        if (target.surface == null) return 1;
         if (!self.buffer_age) return 0;
         if (eglMakeCurrent(self.display, target.surface, target.surface, self.context) == 0) return 0;
         var age: i32 = 0;
@@ -437,6 +446,8 @@ pub const Renderer = struct {
     /// transform) into the buffer; quarter turns swap the scene's sides.
     pub fn begin(self: *Renderer, target: *Target, background: u32, damage: ?Clip, transform: u32) bool {
         if (eglMakeCurrent(self.display, target.surface, target.surface, self.context) == 0) return false;
+        self.framebuffer = target.framebuffer;
+        glBindFramebuffer(gl.framebuffer, target.framebuffer);
         self.target_size = .{ @floatFromInt(target.width), @floatFromInt(target.height) };
         self.viewport = if (transform & 1 != 0) .{ self.target_size[1], self.target_size[0] } else self.target_size;
         const m = transformMatrix(transform);
@@ -627,9 +638,9 @@ pub const Renderer = struct {
         glGenFramebuffers(1, @ptrCast(&framebuffer));
         defer glDeleteFramebuffers(1, @ptrCast(&framebuffer));
         glBindFramebuffer(gl.framebuffer, framebuffer);
-        // Drawing continues into the window surface afterwards.
+        // Drawing continues into the target afterwards.
         defer {
-            glBindFramebuffer(gl.framebuffer, 0);
+            glBindFramebuffer(gl.framebuffer, self.framebuffer);
             glViewport(0, 0, @intFromFloat(self.target_size[0]), @intFromFloat(self.target_size[1]));
         }
         glFramebufferTexture2D(gl.framebuffer, gl.color_attachment0, gl.texture_2d, texture, 0);
@@ -708,18 +719,20 @@ pub const Renderer = struct {
             if (self.last_fence >= 0) _ = linux.close(self.last_fence);
             self.last_fence = fence;
         }
+        const gbm_surface = target.gbm_surface orelse return null;
         if (eglSwapBuffers(self.display, target.surface) == 0) return null;
-        return gbm_surface_lock_front_buffer(target.gbm_surface);
+        return gbm_surface_lock_front_buffer(gbm_surface);
     }
 
     /// A scanout target in one of `modifiers`, the layouts the display takes;
     /// with none (or when the driver can't), the implicit layout, which some
     /// drivers (xe) can only make linear: costly to scan out and to flip.
     pub fn createTarget(self: *Renderer, width: u32, height: u32, modifiers: []const u64) Error!*Target {
+        const gbm = self.gbm orelse return error.NoSurface;
         const flags = gbm_bo_use_scanout | gbm_bo_use_rendering;
-        const tiled: ?*GbmSurface = if (modifiers.len > 0) gbm_surface_create_with_modifiers2(self.gbm, width, height, gbm_format_xrgb8888, modifiers.ptr, @intCast(modifiers.len), flags) else null;
+        const tiled: ?*GbmSurface = if (modifiers.len > 0) gbm_surface_create_with_modifiers2(gbm, width, height, gbm_format_xrgb8888, modifiers.ptr, @intCast(modifiers.len), flags) else null;
         const explicit = tiled != null;
-        const surface = tiled orelse gbm_surface_create(self.gbm, width, height, gbm_format_xrgb8888, flags) orelse return error.NoSurface;
+        const surface = tiled orelse gbm_surface_create(gbm, width, height, gbm_format_xrgb8888, flags) orelse return error.NoSurface;
         errdefer gbm_surface_destroy(surface);
         const egl_surface = eglCreatePlatformWindowSurface(self.display, self.config, surface, null);
         if (egl_surface == null) return error.NoSurface;
@@ -728,13 +741,36 @@ pub const Renderer = struct {
         target.* = .{ .renderer = self, .gbm_surface = surface, .surface = egl_surface, .width = width, .height = height, .explicit = explicit };
         return target;
     }
+
+    /// An offscreen target: a texture behind a framebuffer object, for
+    /// headless outputs and captures. Frames stay in it to be read back.
+    pub fn createOffscreen(self: *Renderer, width: u32, height: u32) Error!*Target {
+        if (eglMakeCurrent(self.display, null, null, self.context) == 0) return error.NoContext;
+        const texture = createTexture();
+        errdefer glDeleteTextures(1, @ptrCast(&texture));
+        glTexImage2D(gl.texture_2d, 0, @intCast(gl.rgba), @intCast(width), @intCast(height), 0, gl.rgba, gl.unsigned_byte, null);
+        var framebuffer: u32 = 0;
+        glGenFramebuffers(1, @ptrCast(&framebuffer));
+        errdefer glDeleteFramebuffers(1, @ptrCast(&framebuffer));
+        glBindFramebuffer(gl.framebuffer, framebuffer);
+        defer glBindFramebuffer(gl.framebuffer, self.framebuffer);
+        glFramebufferTexture2D(gl.framebuffer, gl.color_attachment0, gl.texture_2d, texture, 0);
+        if (glCheckFramebufferStatus(gl.framebuffer) != gl.framebuffer_complete) return error.NoSurface;
+        const target = try self.allocator.create(Target);
+        target.* = .{ .renderer = self, .framebuffer = framebuffer, .texture = texture, .width = width, .height = height };
+        return target;
+    }
 };
 
-/// A scanout target: a GBM surface rendered through an EGL window surface.
+/// Where frames are drawn: a GBM surface scanned out through an EGL window
+/// surface, or an offscreen framebuffer object.
 pub const Target = struct {
     renderer: *Renderer,
-    gbm_surface: *GbmSurface,
-    surface: EGLSurface,
+    gbm_surface: ?*GbmSurface = null,
+    surface: EGLSurface = null,
+    /// The offscreen framebuffer object and its texture; 0 for a window surface.
+    framebuffer: u32 = 0,
+    texture: u32 = 0,
     width: u32,
     height: u32,
     /// The buffer on screen, and the one waiting for its flip.
@@ -748,26 +784,58 @@ pub const Target = struct {
     /// The pending buffer reached the screen; the old front can be drawn again.
     pub fn flipped(self: *Target) void {
         if (self.pending != null) self.shown = true;
-        if (self.front) |bo| gbm_surface_release_buffer(self.gbm_surface, bo);
+        if (self.front) |bo| self.discard(bo);
         self.front = self.pending;
         self.pending = null;
     }
 
     /// A buffer that could not be shown goes back to the surface.
     pub fn discard(self: *Target, bo: *GbmBo) void {
-        gbm_surface_release_buffer(self.gbm_surface, bo);
+        if (self.gbm_surface) |surface| gbm_surface_release_buffer(surface, bo);
     }
 
     pub fn destroy(self: *Target) void {
         const renderer = self.renderer;
         _ = eglMakeCurrent(renderer.display, null, null, renderer.context);
-        if (self.pending) |bo| gbm_surface_release_buffer(self.gbm_surface, bo);
-        if (self.front) |bo| gbm_surface_release_buffer(self.gbm_surface, bo);
-        _ = eglDestroySurface(renderer.display, self.surface);
-        gbm_surface_destroy(self.gbm_surface);
+        if (self.pending) |bo| self.discard(bo);
+        if (self.front) |bo| self.discard(bo);
+        if (self.gbm_surface) |surface| {
+            _ = eglDestroySurface(renderer.display, self.surface);
+            gbm_surface_destroy(surface);
+        } else {
+            if (renderer.framebuffer == self.framebuffer) renderer.framebuffer = 0;
+            glDeleteFramebuffers(1, @ptrCast(&self.framebuffer));
+            glDeleteTextures(1, @ptrCast(&self.texture));
+        }
         renderer.allocator.destroy(self);
     }
 };
+
+test "offscreen targets draw and read back without a GPU" {
+    // EGL and GLES are linked on Linux only.
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const renderer = try Renderer.init(a, null);
+    defer renderer.deinit();
+    const target = try renderer.createOffscreen(64, 32);
+    defer target.destroy();
+    try std.testing.expect(renderer.begin(target, 0xff336699, null, 0));
+    const red: [4]u32 = @splat(0xffff0000);
+    renderer.drawPixels(&red, 2, 2, .{ .x = 0, .y = 0, .width = 16, .height = 8 }, null, 1);
+    var pixels: [64 * 32]u32 = undefined;
+    try std.testing.expect(renderer.readFrame(64, 32, &pixels));
+    // Rows come back top first: the red square is at the top-left.
+    try std.testing.expectEqual(@as(u32, 0xffff0000), pixels[0]);
+    try std.testing.expectEqual(@as(u32, 0xffff0000), pixels[7 * 64 + 15]);
+    try std.testing.expectEqual(@as(u32, 0xff336699), pixels[8 * 64 + 15]);
+    try std.testing.expectEqual(@as(u32, 0xff336699), pixels[31 * 64 + 63]);
+    // Damage-limited frames keep the rest of the last frame.
+    try std.testing.expectEqual(@as(u32, 1), renderer.bufferAge(target));
+    try std.testing.expect(renderer.begin(target, 0xff000000, .{ .x = 32, .y = 0, .width = 32, .height = 32 }, 0));
+    try std.testing.expect(renderer.readFrame(64, 32, &pixels));
+    try std.testing.expectEqual(@as(u32, 0xffff0000), pixels[0]);
+    try std.testing.expectEqual(@as(u32, 0xff000000), pixels[40]);
+}
 
 test "integration: GLES draws into scanout buffers on every GPU" {
     if (!@import("options").integration_tests) return error.SkipZigTest;

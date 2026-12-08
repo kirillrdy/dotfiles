@@ -62,7 +62,7 @@ import ./fixture.nix { inherit pkgs; } {
               WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="1",
               XDG_CACHE_HOME=str(directory.parent / "cache"), DESKTOP_SECRETS_FIXTURE_PROMPTS="accept")
           compositor = subprocess.Popen([args.compositor, "compositor-only"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-          for _ in range(150):
+          for _ in range(500):
               if (runtime / "wayland-0").exists():
                   break
               time.sleep(.02)

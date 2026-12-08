@@ -666,7 +666,7 @@ let
     ${desktop}/bin/desktop-zig compositor-only > "$TMPDIR/compositor.log" 2>&1 &
     fixture_compositor_pid=$!
     trap 'kill "$fixture_compositor_pid" 2>/dev/null || true' EXIT
-    for attempt in $(seq 1 100); do
+    for attempt in $(seq 1 200); do
       test -S "$WAYLAND_DISPLAY" && break
       if ! kill -0 "$fixture_compositor_pid" 2>/dev/null; then
         cat "$TMPDIR/compositor.log" >&2
@@ -752,6 +752,8 @@ pkgs.testers.runNixOSTest {
     virtualisation.memorySize = 2048;
     virtualisation.cores = 2;
     users.users.tester.isNormalUser = true;
+    # Headless compositors draw with GLES offscreen, on Mesa's llvmpipe.
+    hardware.graphics.enable = true;
     # These contract tests manage private compositors and mock services.
     # Production service wiring is covered separately by desktop-vm.nix.
     environment.systemPackages = [ runner ];
