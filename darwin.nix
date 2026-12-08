@@ -45,6 +45,8 @@
   system.activationScripts.postActivation.text = ''
     /usr/bin/pmset -c sleep 0
     /usr/bin/dscl . -create /Users/kirillvr UserShell /run/current-system/sw/bin/bash
+    # Leave menu bar room for the desktop-macos indicators.
+    sudo -u kirillvr /usr/bin/defaults -currentHost write com.apple.Spotlight MenuItemHidden -int 1
     install -d -o kirillvr -g staff "/Users/kirillvr/Library/Application Support/com.mitchellh.ghostty"
     install -m 644 -o kirillvr -g staff ${pkgs.writeText "config.ghostty" ''
       font-size = 16

@@ -77,7 +77,10 @@ fn image(pixels: raster.Buffer, scale: u32) Id {
     return send(Id, result, "autorelease", .{});
 }
 
-const Kind = enum { codex, claude, monitors, disk };
+/// Left to right; macOS hides the leftmost items first when the menu bar is full.
+const Kind = enum { claude, monitors, disk };
+/// Widgets whose readings come from the network, fetched off the main thread.
+const usage_kinds = [_]Kind{.claude};
 
 const Widget = struct {
     kind: Kind,
@@ -135,7 +138,7 @@ const Widget = struct {
 /// Usage replies, handed from the fetching thread to the main thread.
 const Mailbox = struct {
     mutex: std.Io.Mutex = .init,
-    replies: [2]?Reply = .{ null, null },
+    replies: [usage_kinds.len]?Reply = @splat(null),
     refresh: std.atomic.Value(bool) = .init(false),
 
     const Reply = struct { arena: std.heap.ArenaAllocator, update: data.Update };
@@ -147,7 +150,7 @@ const App = struct {
     environ: *Environment,
     resources: *Resources,
     zone: Zone,
-    widgets: [4]Widget,
+    widgets: [@typeInfo(Kind).@"enum".field_names.len]Widget,
     monitor: data.Monitor,
     mailbox: Mailbox = .{},
     disk_ticks: u32 = 0,
@@ -174,9 +177,9 @@ const App = struct {
         self.disk_ticks = (self.disk_ticks + 1) % 30;
         self.mailbox.mutex.lockUncancelable(self.io);
         var replies = self.mailbox.replies;
-        self.mailbox.replies = .{ null, null };
+        self.mailbox.replies = @splat(null);
         self.mailbox.mutex.unlock(self.io);
-        for (&replies, [_]Kind{ .codex, .claude }) |*reply, kind| if (reply.*) |*value| {
+        for (&replies, usage_kinds) |*reply, kind| if (reply.*) |*value| {
             self.widget(kind).apply(self.a, value.update);
             value.arena.deinit();
         };
@@ -256,13 +259,13 @@ const App = struct {
         send(void, entry, "release", .{});
     }
 
-    /// Fetches Codex and Claude usage every two minutes, or sooner when asked.
+    /// Fetches usage every two minutes, or sooner when asked.
     fn fetchUsage(self: *App) void {
         while (true) {
-            for ([_][]const u8{ "codex", "claude" }, 0..) |kind, i| {
+            for (usage_kinds, 0..) |kind, i| {
                 var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
-                const update = data.sample(arena.allocator(), self.io, self.environ, &self.zone, kind, false) catch |err| {
-                    std.log.warn("{s} usage: {s}", .{ kind, @errorName(err) });
+                const update = data.sample(arena.allocator(), self.io, self.environ, &self.zone, @tagName(kind), false) catch |err| {
+                    std.log.warn("{t} usage: {s}", .{ kind, @errorName(err) });
                     arena.deinit();
                     continue;
                 };
@@ -286,7 +289,7 @@ fn onTick(_: Id, _: Sel, _: Id) callconv(.c) void {
     app.tick();
 }
 fn onRefresh(_: Id, _: Sel, _: Id) callconv(.c) void {
-    for ([_]Kind{ .codex, .claude }) |kind| {
+    for (usage_kinds) |kind| {
         const w = app.widget(kind);
         w.clearLines(app.a);
         w.addLines(app.a, "Refreshing…");
@@ -356,9 +359,9 @@ pub fn main(init: std.process.Init) !void {
         w.menu = send(Id, send(Id, class("NSMenu"), "alloc", .{}), "init", .{});
         send(void, w.item, "setMenu:", .{w.menu});
     }
-    for ([_]Kind{ .codex, .claude }) |kind| {
+    for (usage_kinds) |kind| {
         const icon = data.usageIcon(@tagName(kind));
-        widgets.setItems(a, &state.widget(kind).view, &.{.{ .icon = icon, .text = if (icon.len == 0) "Codex…" else "…" }});
+        widgets.setItems(a, &state.widget(kind).view, &.{.{ .icon = icon, .text = "…" }});
         state.widget(kind).addLines(a, "Loading…");
     }
 
