@@ -241,17 +241,17 @@ pub fn main(process_init: std.process.Init) !void {
     assert(monitors.view.graphs[0].count == 100);
     assert(monitors.view.graphs[0].history[0][0] == 30 and monitors.view.graphs[0].history[0][99] == 129);
     var pixels: [100 * 32]u32 = @splat(0);
-    monitors.view.graphs[0].paint(.{ .target = .{ .pixels = &pixels, .width = 100, .height = 32 }, .scale = 1 }, 0, 100, 32);
+    monitors.view.graphs[0].paint(.{ .target = .{ .pixels = &pixels, .width = 100, .height = 32 }, .scale = 1 }, 0, 100, 32, monitors.view.foreground);
     assert(pixels[pixels.len - 1] != 0);
     // Verify #ffffff16 background and clipped polygon bounds on a step graph.
     const empty_graph = p.init(process_init.gpa, process_init.io, environ, loop, &resources, .{ .kind = "monitors" }, null, null, null);
     var step_pixels: [110 * 32]u32 = @splat(0);
-    empty_graph.view.graphs[0].paint(.{ .target = .{ .pixels = &step_pixels, .width = 110, .height = 32 }, .scale = 1 }, 5, 100, 32);
+    empty_graph.view.graphs[0].paint(.{ .target = .{ .pixels = &step_pixels, .width = 110, .height = 32 }, .scale = 1 }, 5, 100, 32, empty_graph.view.foreground);
     assert(step_pixels[4] == 0 and step_pixels[5] == 0x16161616 and step_pixels[104] == 0x16161616 and step_pixels[105] == 0);
     p.update(empty_graph, .{ .monitors = &.{.{ .sequence = 1, .values = &.{50}, .colors = &.{0x0072b3}, .maximum = 100 }} });
     p.update(empty_graph, .{ .monitors = &.{.{ .sequence = 2, .values = &.{50}, .colors = &.{0x0072b3}, .maximum = 100 }} });
     @memset(&step_pixels, 0);
-    empty_graph.view.graphs[0].paint(.{ .target = .{ .pixels = &step_pixels, .width = 110, .height = 32 }, .scale = 1 }, 5, 100, 32);
+    empty_graph.view.graphs[0].paint(.{ .target = .{ .pixels = &step_pixels, .width = 110, .height = 32 }, .scale = 1 }, 5, 100, 32, empty_graph.view.foreground);
     assert(step_pixels[104] == 0x16161616);
     assert(step_pixels[31 * 110 + 104] != 0x16161616);
     assert(step_pixels[31 * 110 + 103] == 0xff0072b3);
