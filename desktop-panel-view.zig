@@ -228,6 +228,8 @@ pub const View = struct {
     overview: bool = false,
     workspace_count: u8 = 2,
     workspace_active: u8 = 0,
+    /// Width of each monitor graph; one point per sample, so 100 shows the whole history.
+    graph_width: f64 = 100,
     /// Text, icon and chart chrome color; the panel is dark, macOS menu bars may be light.
     foreground: raster.Color = white,
     scale: u32 = 1,
@@ -250,7 +252,7 @@ pub const View = struct {
                 graph.name.set(a, name);
                 try graph.name.prepare(a, &self.renderer, scale, 9.166, true, null, false);
             }
-            x += 354;
+            x += 3 * self.graphSlot();
         } else if (self.clock.value.len != 0) {
             try self.clock.prepare(a, &self.renderer, scale, 14.666, true, null, false);
             x += self.clock.width();
@@ -267,6 +269,10 @@ pub const View = struct {
             x += width + gap / 2;
         }
         self.width = @intFromFloat(@ceil(@max(1, x + padding)));
+    }
+    /// A monitor's rotated name, its graph and the gap before the next one.
+    fn graphSlot(self: *const View) f64 {
+        return 14 + self.graph_width + 4;
     }
     /// Changes the foreground; icons are tinted again on the next prepare.
     pub fn setForeground(self: *View, color: raster.Color) void {
@@ -313,7 +319,7 @@ pub const View = struct {
             }
         } else if (self.monitors) {
             for (self.graphs, 0..) |graph, i| {
-                const x = padding + @as(f64, @floatFromInt(i)) * 118;
+                const x = padding + @as(f64, @floatFromInt(i)) * self.graphSlot();
                 // Rotate the cached name mask counterclockwise without Cairo.
                 if (graph.name.mask) |m| {
                     for (0..m.height) |y| for (0..m.width) |column| {
@@ -323,7 +329,7 @@ pub const View = struct {
                         raster.mask(buffer, .{ .x = px, .y = py, .width = 1, .height = 1 }, &.{alpha}, withAlpha(fg, 0.75));
                     };
                 }
-                graph.paint(canvas, x + 14, 100, height, fg);
+                graph.paint(canvas, x + 14, self.graph_width, height, fg);
             }
         } else if (self.clock.value.len != 0) self.clock.paint(buffer, padding, (height - self.clock.height()) / 2, fg) else {
             const has_bars = self.hasBars();

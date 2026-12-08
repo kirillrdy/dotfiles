@@ -327,13 +327,18 @@ pub fn main(init: std.process.Init) !void {
     defer state.zone.deinit();
     for (&state.widgets, 0..) |*w, i| {
         const kind: Kind = @fromBackingInt(@intCast(i));
-        w.* = .{ .kind = kind, .view = .{
-            .resources = &resources,
-            .renderer = .{ .resources = &resources },
-            .monitors = kind == .monitors,
-            .usage = data.isUsage(@tagName(kind)),
-            .disk = kind == .disk,
-        } };
+        w.* = .{
+            .kind = kind,
+            .view = .{
+                .resources = &resources,
+                .renderer = .{ .resources = &resources },
+                .monitors = kind == .monitors,
+                // The menu bar is shared with other items, so show the latest 40 samples.
+                .graph_width = 40,
+                .usage = data.isUsage(@tagName(kind)),
+                .disk = kind == .disk,
+            },
+        };
     }
     defer for (&state.widgets) |*w| w.deinit(a);
     app = &state;
