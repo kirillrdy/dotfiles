@@ -852,8 +852,8 @@ import ./fixture.nix { inherit pkgs; } {
 
 
       def codex_x():
-          # Codex is the first usage widget after Activities, so its pace bars
-          # are the leftmost in the panel.
+          # Codex is the first widget on the right, so its pace bars are the
+          # leftmost in the panel.
           width, _, rows = capture()
           return next((x + 2 for x in range(width) if any(row[x * 3:x * 3 + 3] == BAR for row in rows[:32])), None)
 

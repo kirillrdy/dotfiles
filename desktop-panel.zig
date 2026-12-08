@@ -11,9 +11,10 @@ const Desk = @import("desktop-compositor.zig").Desk;
 
 /// The panel's height and widgets, left to right within each group.
 const panel_height: u16 = 32;
-const left_widgets = [_]widgets.Options{ .{ .kind = "activities" }, .{ .source = "codex" }, .{ .source = "claude" }, .{ .source = "antigravity" } };
+const left_widgets = [_]widgets.Options{.{ .kind = "activities" }};
 const center_widgets = [_]widgets.Options{.{ .kind = "clock" }};
-const right_widgets = [_]widgets.Options{ .{ .kind = "monitors", .source = "monitors" }, .{ .source = "disk" }, .{ .source = "status" } };
+/// Usage, monitors and status together, in the macOS menu bar's order.
+const right_widgets = [_]widgets.Options{ .{ .source = "codex" }, .{ .source = "claude" }, .{ .source = "antigravity" }, .{ .kind = "monitors", .source = "monitors" }, .{ .source = "disk" }, .{ .source = "status" } };
 
 const Slot = struct {
     module: *widgets.Module,
