@@ -138,7 +138,6 @@ pub fn main(init: std.process.Init) !void {
     try check(init, environ, loop, root, .confirm, true, "yes\n", 0, .allow_key);
     if (args.len > 1) {
         var env = try init.minimal.environ.createMap(arena.allocator());
-        try env.put("GDK_BACKEND", "wayland");
         try env.put("DISPLAY", "");
         try env.put("WAYLAND_DISPLAY", "");
         const failed = try std.process.run(arena.allocator(), init.io, .{ .argv = &.{ args[1], "A prompt that must not reach stdout" }, .environ_map = &env });

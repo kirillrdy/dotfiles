@@ -2,10 +2,8 @@
 import ./fixture.nix { inherit pkgs; } {
   name = "desktop-network-check";
   pygobject = true;
-  gtkEnv = true;
+  iconTheme = true;
   fonts = true;
-  noAtBridge = true;
-  memorySettings = true;
   headless = true;
   nativeBuildInputs = [ pkgs.dbus ];
   script =

@@ -3,8 +3,7 @@ import ./fixture.nix { inherit pkgs; } {
   name = "desktop-backlight-check";
   pygobject = true;
   withDesktop = true;
-  gtkEnv = true;
-  memorySettings = true;
+  iconTheme = true;
   nativeBuildInputs = [
     pkgs.dbus
     pkgs.glib
@@ -42,13 +41,7 @@ import ./fixture.nix { inherit pkgs; } {
       print(f"Artifacts: {root}", flush=True)
       mock = BacklightMock(root, args.dbus_config)
       env = dict(os.environ, DESKTOP_BACKLIGHT_FIXTURE_ROOT=str(mock.sysfs),
-                 DBUS_SYSTEM_BUS_ADDRESS=mock.address, G_DEBUG="fatal-criticals", GSETTINGS_BACKEND="memory")
-      (root / "tools").mkdir()
-      for tool in ("nmcli", "upower", "wpctl"):
-          file = root / "tools" / tool
-          file.write_text(f"#!{shutil.which('sh')}\nexit 0\n")
-          file.chmod(0o755)
-      env["PATH"] = str(root / "tools") + os.pathsep + env["PATH"]
+                 DBUS_SYSTEM_BUS_ADDRESS=mock.address, G_DEBUG="fatal-criticals")
 
 
       def run(*command, success=True):
@@ -151,9 +144,6 @@ import ./fixture.nix { inherit pkgs; } {
           XDG_CACHE_HOME=str(root / "cache"),
           WLR_BACKENDS="headless",
           WLR_HEADLESS_OUTPUTS="2",
-          NO_AT_BRIDGE="1",
-          GIO_USE_VFS="local",
-          GTK_USE_PORTAL="0",
       )
       processes = []
       audio = AudioServer(root, env)

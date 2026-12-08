@@ -3,14 +3,12 @@ import ./fixture.nix { inherit pkgs; } {
   name = "desktop-portal-capture-check";
   pygobject = true;
   withDesktop = true;
-  gtkEnv = true;
   iconTheme = false;
   fonts = true;
   nativeBuildInputs = [
     pkgs.dbus
     pkgs.wtype
     pkgs.pipewire
-    pkgs.wireplumber
     pkgs.wlr-randr
   ];
   env.GI_TYPELIB_PATH = "${pkgs.gdk-pixbuf}/lib/girepository-1.0";
@@ -54,8 +52,7 @@ import ./fixture.nix { inherit pkgs; } {
       env = dict(os.environ, HOME=str(root / "home"), XDG_RUNTIME_DIR=str(root / "runtime"),
                  XDG_CONFIG_HOME=str(root / "config"), XDG_CACHE_HOME=str(root / "cache"), XDG_DATA_HOME=str(root / "data"),
                  XDG_STATE_HOME=str(root / "state"), WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="1",
-                 NO_AT_BRIDGE="1", GTK_USE_PORTAL="0", GIO_USE_VFS="local",
-                 GSETTINGS_BACKEND="memory", G_DEBUG="fatal-criticals", GDK_BACKEND="wayland", DESKTOP_PORTAL_FIXTURE_CAPTURE="1",
+                 G_DEBUG="fatal-criticals", DESKTOP_PORTAL_FIXTURE_CAPTURE="1",
                  PIPEWIRE_REMOTE="pipewire-0")
       for key in ("DISPLAY", "WAYLAND_DISPLAY", "PIPEWIRE_RUNTIME_DIR", "PIPEWIRE_CONFIG_DIR", "WIREPLUMBER_CONFIG_DIR", "WIREPLUMBER_DATA_DIR"):
           env.pop(key, None)

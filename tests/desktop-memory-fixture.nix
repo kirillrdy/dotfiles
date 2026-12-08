@@ -8,7 +8,7 @@ import ./fixture.nix { inherit pkgs; } {
     cpu = "baseline";
   };
   pygobject = true;
-  gtkEnv = true;
+  iconTheme = true;
   fonts = true;
   cacheDir = true;
   headless = true;
@@ -46,8 +46,7 @@ import ./fixture.nix { inherit pkgs; } {
       (root / "runtime").mkdir(mode=0o700)
       env = dict(os.environ, XDG_RUNTIME_DIR=str(root / "runtime"),
                  XDG_CONFIG_HOME=str(root / "config"), XDG_CACHE_HOME=str(root / "cache"),
-                 XDG_STATE_HOME=str(root / "state"), GSETTINGS_BACKEND="memory",
-                 NO_AT_BRIDGE="1", GDK_BACKEND="wayland", G_DEBUG="gc-friendly,fatal-criticals",
+                 XDG_STATE_HOME=str(root / "state"), G_DEBUG="gc-friendly,fatal-criticals",
                  DESKTOP_MEMORY_TEST_RUN="1", DBUS_SYSTEM_BUS_ADDRESS=os.environ["DBUS_SESSION_BUS_ADDRESS"])
       env.pop("DESKTOP_MEMORY_LEAK_PROBE", None)
       heap_binary = root / "desktop-memory-tests-valgrind"

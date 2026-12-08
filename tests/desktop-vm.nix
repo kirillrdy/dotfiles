@@ -79,7 +79,7 @@ pkgs.testers.runNixOSTest {
         return "su - alice -c " + shlex.quote(
             "env XDG_RUNTIME_DIR=/run/user/1000 "
             "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "
-            "WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=wayland " + command
+            "WAYLAND_DISPLAY=wayland-0 " + command
         )
 
     def settings(state):

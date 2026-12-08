@@ -1,7 +1,7 @@
 {
   lib,
   pkgs,
-  config ? null,
+  config,
   ...
 }:
 let
@@ -223,16 +223,7 @@ in
     # compiled here so the compositor needs no XKB compiler at runtime.
     "xdg/desktop-keymap.xkb".source =
       let
-        xkb =
-          if config != null then
-            config.services.xserver.xkb
-          else
-            {
-              layout = "us";
-              variant = "";
-              options = "";
-              model = "";
-            };
+        xkb = config.services.xserver.xkb;
         flag = name: value: lib.optionalString (value != "") "--${name} ${lib.escapeShellArg value}";
       in
       pkgs.runCommand "desktop-keymap.xkb" { nativeBuildInputs = [ pkgs.libxkbcommon ]; } ''

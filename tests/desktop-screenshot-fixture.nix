@@ -41,10 +41,6 @@ import ./fixture.nix { inherit pkgs; } {
           XDG_CACHE_HOME=str(root / "cache"),
           WLR_BACKENDS="headless",
           WLR_HEADLESS_OUTPUTS="2",
-          NO_AT_BRIDGE="1",
-          GTK_USE_PORTAL="0",
-          GIO_USE_VFS="local",
-          GDK_BACKEND="invalid-native-test",
       )
       processes = []
 

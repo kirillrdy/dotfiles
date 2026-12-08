@@ -8,7 +8,7 @@ import ./fixture.nix { inherit pkgs; } {
     pkgs.wlr-randr
     pkgs.wtype
   ];
-  gtkEnv = true;
+  iconTheme = true;
   headless = true;
   script =
     {
@@ -47,7 +47,7 @@ import ./fixture.nix { inherit pkgs; } {
       AudioServer.configure(root, root / "config")
       env = dict(os.environ, XDG_RUNTIME_DIR=str(root / "runtime"), XDG_CONFIG_HOME=str(root / "config"),
                  XDG_STATE_HOME=str(root / "state"), PIPEWIRE_REMOTE="pipewire-0", PIPEWIRE_DEBUG="1",
-                 G_DEBUG="fatal-criticals", GSETTINGS_BACKEND="memory",
+                 G_DEBUG="fatal-criticals",
                  PULSE_SERVER="unix:" + str(root / "runtime/pulse/native"), PULSE_RUNTIME_PATH=str(root / "runtime/pulse"))
       if "DBUS_SESSION_BUS_ADDRESS" in env:
           env["DBUS_SYSTEM_BUS_ADDRESS"] = env["DBUS_SESSION_BUS_ADDRESS"]

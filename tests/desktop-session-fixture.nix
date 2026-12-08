@@ -7,10 +7,8 @@ import ./fixture.nix { inherit pkgs; } {
     debug = true;
   };
   pygobject = true;
-  gtkEnv = true;
+  iconTheme = true;
   fonts = true;
-  noAtBridge = true;
-  memorySettings = true;
   headless = true;
   nativeBuildInputs = [ pkgs.dbus ];
   script =

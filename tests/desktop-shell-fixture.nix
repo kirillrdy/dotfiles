@@ -20,7 +20,6 @@ import ./fixture.nix { inherit pkgs; } {
       from pathlib import Path
       import re
       import signal
-      import shutil
       import subprocess as sp
       import tempfile
       import time
@@ -43,19 +42,11 @@ import ./fixture.nix { inherit pkgs; } {
           XDG_RUNTIME_DIR=str(root / "runtime"),
           XDG_CONFIG_HOME=str(root / "config-home"),
           XDG_CACHE_HOME=str(root / "cache"),
-          GSETTINGS_BACKEND="memory", GDK_BACKEND="wayland",
           WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="2",
-          NO_AT_BRIDGE="1", GTK_USE_PORTAL="0",
-          GIO_USE_VFS="local", WB_PANEL_DEMO="1", G_DEBUG="fatal-criticals",
+          WB_PANEL_DEMO="1", G_DEBUG="fatal-criticals",
           WAYLAND_DEBUG="client",
           DBUS_SYSTEM_BUS_ADDRESS="unix:path=" + str(root / "no-system-bus"),
       )
-      (root / "tools").mkdir()
-      for name, body in {"nmcli": "exit 0"}.items():
-          tool = root / "tools" / name
-          tool.write_text(f"#!{shutil.which('sh')}\n" + body + "\n")
-          tool.chmod(0o755)
-      env["PATH"] = str(root / "tools") + os.pathsep + env["PATH"]
       processes = Processes(root, env)
       start = processes.start
       audio = AudioServer(root, env)

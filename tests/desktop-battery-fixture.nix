@@ -3,7 +3,7 @@ import ./fixture.nix { inherit pkgs; } {
   name = "desktop-battery-check";
   pygobject = true;
   withDesktop = true;
-  gtkEnv = true;
+  iconTheme = true;
   fonts = true;
   nativeBuildInputs = [ pkgs.dbus ];
   script =
@@ -38,8 +38,7 @@ import ./fixture.nix { inherit pkgs; } {
       env = dict(os.environ, XDG_RUNTIME_DIR=str(root / "runtime"), XDG_CONFIG_HOME=str(root / "config"),
                  XDG_CACHE_HOME=str(root / "cache"), XDG_DATA_HOME=str(root / "data"), HOME=str(root / "home"),
                  DBUS_SYSTEM_BUS_ADDRESS=os.environ["DBUS_SESSION_BUS_ADDRESS"], G_DEBUG="fatal-criticals",
-                 GSETTINGS_BACKEND="memory", GDK_BACKEND="wayland", NO_AT_BRIDGE="1", GTK_USE_PORTAL="0",
-                 GIO_USE_VFS="local", WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="1")
+                 WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="1")
       for key in ("DISPLAY", "WAYLAND_DISPLAY"):
           env.pop(key, None)
       context = GLib.MainContext.default()

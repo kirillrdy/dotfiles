@@ -3,7 +3,7 @@ import ./fixture.nix { inherit pkgs; } {
   name = "desktop-portal-check";
   pygobject = true;
   withDesktop = true;
-  gtkEnv = true;
+  iconTheme = true;
   fonts = true;
   cacheDir = true;
   nativeBuildInputs = [
@@ -249,7 +249,7 @@ import ./fixture.nix { inherit pkgs; } {
       client.signal_subscribe(PUB + "Desktop", PUB + "Session", "Closed", None, None, 0, lambda conn, sender, path, *event: closed_sessions.append(path))
       for directory in ("home", "config", "data/fonts", "cache"):
           (root / directory).mkdir(parents=True)
-      env = dict(os.environ, XDG_RUNTIME_DIR=str(root), HOME=str(root / "home"), XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"), XDG_CACHE_HOME=str(root / "cache"), GSETTINGS_BACKEND="keyfile", DBUS_SYSTEM_BUS_ADDRESS=os.environ["DBUS_SESSION_BUS_ADDRESS"], G_DEBUG="fatal-criticals")
+      env = dict(os.environ, XDG_RUNTIME_DIR=str(root), HOME=str(root / "home"), XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"), XDG_CACHE_HOME=str(root / "cache"), DBUS_SYSTEM_BUS_ADDRESS=os.environ["DBUS_SESSION_BUS_ADDRESS"], G_DEBUG="fatal-criticals")
       env.pop("DISPLAY", None)
       env.pop("WAYLAND_DISPLAY", None)
       output = (root / "broker.log").open("w")
@@ -365,16 +365,13 @@ import ./fixture.nix { inherit pkgs; } {
       PY
 
       ${headlessScript}
-      export NO_AT_BRIDGE=1
-      export GTK_USE_PORTAL=0
-      export GIO_USE_VFS=local
       export G_DEBUG=fatal-criticals
       chooser_files="$TMPDIR/chooser-files"
       mkdir -p "$chooser_files"
       for name in one.txt 日本語.txt report.txt; do
         printf 'fixture\n' > "$chooser_files/$name"
       done
-      GSETTINGS_BACKEND=memory ${dbusRun} ${desktop.tests}/bin/desktop-portal-chooser-fixture "$chooser_files"
+      ${dbusRun} ${desktop.tests}/bin/desktop-portal-chooser-fixture "$chooser_files"
       ${dbusRun} python3 - --binary ${desktop.tests}/bin/desktop-portal-fixture <<'PY'
       import argparse
       import os
@@ -399,7 +396,7 @@ import ./fixture.nix { inherit pkgs; } {
       selected = root / "selected file.txt"
       selected.write_text("native chooser fixture\n")
       (root / "home" / ".face").write_text("account picture fixture\n")
-      env = dict(os.environ, HOME=str(root / "home"), XDG_CONFIG_HOME=str(root / "config"), XDG_CACHE_HOME=str(root / "cache"), XDG_DATA_HOME=str(root / "data"), GTK_USE_PORTAL="0", GIO_USE_VFS="local", NO_AT_BRIDGE="1", GSETTINGS_BACKEND="memory", G_DEBUG="fatal-criticals")
+      env = dict(os.environ, HOME=str(root / "home"), XDG_CONFIG_HOME=str(root / "config"), XDG_CACHE_HOME=str(root / "cache"), XDG_DATA_HOME=str(root / "data"), G_DEBUG="fatal-criticals")
       PUB = "org.freedesktop.portal."
       P = "/org/freedesktop/portal/desktop"
       context = GLib.MainContext.default()

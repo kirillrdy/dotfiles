@@ -6,8 +6,7 @@ import ./fixture.nix { inherit pkgs; } {
     steps = "test-binary -Dintegration-tests=true";
   };
   pygobject = true;
-  gtkEnv = true;
-  memorySettings = true;
+  iconTheme = true;
   cacheDir = true;
   headless = true;
   fontDirs = [
@@ -152,10 +151,6 @@ import ./fixture.nix { inherit pkgs; } {
           WLR_BACKENDS="headless",
           WLR_HEADLESS_OUTPUTS="2",
           WAYLAND_DISPLAY="wayland-0",
-          GDK_BACKEND="wayland",
-          GSETTINGS_BACKEND="memory",
-          NO_AT_BRIDGE="1",
-          GTK_USE_PORTAL="0",
       )
       (root / "runtime").mkdir(mode=0o700)
       (root / "cache").mkdir()
@@ -315,8 +310,7 @@ import ./fixture.nix { inherit pkgs; } {
       env = dict(os.environ, XDG_RUNTIME_DIR=str(root / "runtime"),
                  XDG_CONFIG_HOME=str(root / "config"), XDG_CACHE_HOME=str(root / "cache"),
                  DBUS_SYSTEM_BUS_ADDRESS="unix:path=" + str(root / "no-system-bus"),
-                 WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="1",
-                 GDK_BACKEND="wayland", GSETTINGS_BACKEND="memory")
+                 WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="1")
       for name in ("DISPLAY", "WAYLAND_DISPLAY"):
           env.pop(name, None)
 
@@ -668,8 +662,7 @@ import ./fixture.nix { inherit pkgs; } {
 
       write_wallpaper(root / "wallpaper.png")
       env = dict(os.environ, G_DEBUG="fatal-criticals", WB_PANEL_DEMO="1",
-                 GSETTINGS_BACKEND="memory", XDG_CONFIG_HOME=str(root / "config"),
-                 XDG_CACHE_HOME=str(root / "cache"), XDG_STATE_HOME=str(root / "state"),
+                 XDG_CONFIG_HOME=str(root / "config"), XDG_CACHE_HOME=str(root / "cache"), XDG_STATE_HOME=str(root / "state"),
                  DBUS_SYSTEM_BUS_ADDRESS="unix:path=" + str(root / "no-system-bus"))
       log = root / "service.log"
       # The session: its own compositor with the shell in one process. Helpers
@@ -803,7 +796,7 @@ import ./fixture.nix { inherit pkgs; } {
       (root / "bin").mkdir()
       (root / "bin" / "codex").write_text("#!/bin/sh\nexit 0\n")
       (root / "bin" / "codex").chmod(0o755)
-      env = dict(os.environ, PATH=str(root / "bin") + ":" + os.environ.get("PATH", ""), WB_PANEL_DEMO="1", GSETTINGS_BACKEND="memory",
+      env = dict(os.environ, PATH=str(root / "bin") + ":" + os.environ.get("PATH", ""), WB_PANEL_DEMO="1",
                  XDG_CACHE_HOME=str(root / "cache"), XDG_CONFIG_HOME=str(root / "config"),
                  XDG_STATE_HOME=str(root / "state"), G_DEBUG="fatal-criticals",
                  DBUS_SYSTEM_BUS_ADDRESS="unix:path=" + str(root / "no-system-bus"))
