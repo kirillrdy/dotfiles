@@ -22,8 +22,14 @@ in
   # The shell owns org.freedesktop.portal.Desktop while it runs, so no portal
   # broker, backend or activation file is installed.
   xdg.portal.enable = lib.mkForce false;
-  services.graphical-desktop.enable = true;
-  services.xserver.desktopManager.runXdgAutostartIfNone = lib.mkDefault true;
+  # What NixOS' graphical-desktop module would enable, without its xdg-utils,
+  # speech-dispatcher and GNOME defaults.
+  services.pipewire = {
+    enable = true;
+    pulse.enable = true;
+    alsa.enable = true;
+  };
+  fonts.enableDefaultPackages = true;
   systemd.defaultUnit = "graphical.target";
   users.users.greeter = {
     isSystemUser = true;

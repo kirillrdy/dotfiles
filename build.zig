@@ -22,8 +22,9 @@ pub fn build(b: *std.Build) void {
     const loop = b.createModule(.{ .root_source_file = b.path("desktop-loop.zig"), .target = target, .optimize = optimize });
     loop.addImport("desktop-fd", fd);
     desktop.addImport("desktop-loop", loop);
-    const protocol_dir = b.graph.environ_map.get("WAYLAND_PROTOCOLS_DIR") orelse "/usr/share/wayland-protocols";
-    const wlr_protocols = b.graph.environ_map.get("WLR_PROTOCOLS_DIR") orelse "/usr/share/wlr-protocols";
+    const protocol_dir = requiredPath(b, "WAYLAND_PROTOCOLS_DIR");
+    const wlr_protocols = requiredPath(b, "WLR_PROTOCOLS_DIR");
+    const wayland_xml = requiredPath(b, "WAYLAND_XML");
     const protocol_files = [_]std.Build.LazyPath{
         .{ .cwd_relative = b.fmt("{s}/unstable/xdg-output/xdg-output-unstable-v1.xml", .{protocol_dir}) },
         .{ .cwd_relative = b.fmt("{s}/stable/xdg-shell/xdg-shell.xml", .{protocol_dir}) },
@@ -59,7 +60,7 @@ pub fn build(b: *std.Build) void {
     const wayland_generator = b.addExecutable(.{ .name = "wayland-zig", .root_module = b.createModule(.{ .root_source_file = b.path("tools/wayland-zig.zig"), .target = b.graph.host, .optimize = optimize }) });
     const client_command = b.addRunArtifact(wayland_generator);
     const client_source = client_command.addOutputFileArg("wayland-client.zig");
-    client_command.addFileArg(.{ .cwd_relative = b.graph.environ_map.get("WAYLAND_XML") orelse "/usr/share/wayland/wayland.xml" });
+    client_command.addFileArg(.{ .cwd_relative = wayland_xml });
     for (protocol_files) |xml| client_command.addFileArg(xml);
     const wayland_client = b.createModule(.{ .root_source_file = client_source, .target = target, .optimize = optimize });
     wayland_client.addImport("wayland-wire", wire);
@@ -69,7 +70,7 @@ pub fn build(b: *std.Build) void {
     const server_bindings_command = b.addRunArtifact(wayland_generator);
     server_bindings_command.addArg("--server");
     const server_bindings_source = server_bindings_command.addOutputFileArg("wayland-server.zig");
-    server_bindings_command.addFileArg(.{ .cwd_relative = b.graph.environ_map.get("WAYLAND_XML") orelse "/usr/share/wayland/wayland.xml" });
+    server_bindings_command.addFileArg(.{ .cwd_relative = wayland_xml });
     for (protocol_files) |xml| server_bindings_command.addFileArg(xml);
     const wayland_server = b.createModule(.{ .root_source_file = server_bindings_source, .target = target, .optimize = optimize });
     wayland_server.addImport("wayland-server-wire", wire_server);
@@ -82,14 +83,14 @@ pub fn build(b: *std.Build) void {
     _ = default_keymap_files.addCopyFile(default_keymap.captureStdOut(.{}), "us.xkb");
     desktop.addImport("default-keymap", b.createModule(.{ .root_source_file = default_keymap_files.add("default-keymap.zig", "pub const text = @embedFile(\"us.xkb\");\n") }));
     // Unicode case folding and normalization tables, generated from the UCD.
-    const ucd = b.graph.environ_map.get("UNICODE_DATA_DIR") orelse "/usr/share/unicode";
+    const ucd = requiredPath(b, "UNICODE_DATA_DIR");
     const unicode_generator = b.addExecutable(.{ .name = "unicode-tables", .root_module = b.createModule(.{ .root_source_file = b.path("tools/unicode-tables.zig"), .target = b.graph.host, .optimize = optimize }) });
     const unicode_command = b.addRunArtifact(unicode_generator);
     for ([_][]const u8{ "UnicodeData.txt", "CaseFolding.txt", "DerivedNormalizationProps.txt", "Scripts.txt", "PropertyValueAliases.txt", "DerivedCoreProperties.txt", "BidiMirroring.txt" }) |name| unicode_command.addFileArg(.{ .cwd_relative = b.fmt("{s}/{s}", .{ ucd, name }) });
     const unicode_tables = b.createModule(.{ .root_source_file = unicode_command.addOutputFileArg("unicode-tables.zig"), .target = target, .optimize = optimize });
     desktop.addImport("unicode-tables", unicode_tables);
     // Keysym names and characters, generated from xkbcommon's keysym header.
-    const keysym_header = b.graph.environ_map.get("XKB_KEYSYMS_HEADER") orelse "/usr/include/xkbcommon/xkbcommon-keysyms.h";
+    const keysym_header = requiredPath(b, "XKB_KEYSYMS_HEADER");
     const keysym_generator = b.addExecutable(.{ .name = "keysym-tables", .root_module = b.createModule(.{ .root_source_file = b.path("tools/keysym-tables.zig"), .target = b.graph.host, .optimize = optimize }) });
     const keysym_command = b.addRunArtifact(keysym_generator);
     const keysym_tables = b.createModule(.{ .root_source_file = keysym_command.addOutputFileArg("keysym-tables.zig"), .target = target, .optimize = optimize });
@@ -160,4 +161,9 @@ pub fn build(b: *std.Build) void {
         const step = if (b.top_level_steps.get(target_spec.step)) |existing| &existing.step else b.step(target_spec.step, "Build isolated test client");
         step.dependOn(&install.step);
     }
+}
+
+/// Paths to build inputs, which the Nix package and `nix develop` provide.
+fn requiredPath(b: *std.Build, name: []const u8) []const u8 {
+    return b.graph.environ_map.get(name) orelse std.debug.panic("{s} is not set; build inside `nix develop`", .{name});
 }

@@ -69,8 +69,6 @@
     enable = true;
     settings.Resolve.MulticastDNS = "yes";
   };
-  services.orca.enable = false;
-  services.speechd.enable = false;
   services.openssh.enable = true;
   services.tailscale.enable = true;
   services.xserver.videoDrivers = lib.optional enableNvidia "nvidia";
