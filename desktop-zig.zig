@@ -261,7 +261,7 @@ pub fn main(init: std.process.Init) !void {
     // The compositor thread in this process hands its key bindings straight to the shell.
     var shell_commands: commands.Shell = .{ .context = &session, .run = &runCommand };
     try loop.setShared(commands.Shell.key, &shell_commands);
-    defer loop.setShared(commands.Shell.key, null) catch unreachable;
+    defer loop.removeShared(commands.Shell.key);
     var running = true;
     const term = loop.signal(mainloop.SIGTERM, &running, quit);
     const interrupt = loop.signal(mainloop.SIGINT, &running, quit);

@@ -166,7 +166,7 @@ fn consent(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLo
     defer if (allocator.deinit() == .leak) @panic("native consent allocation leak");
     var resources: desktop.Resources = .init(allocator.allocator(), std.heap.page_allocator, init.io, environ);
     defer resources.deinit();
-    const dialog = try desktop.auth_dialog.Dialog.createWithOptions(allocator.allocator(), init.io, environ, loop, &resources, .confirm, "An application requests your account information.\nName: 日本語", .{ .title = "Native consent fixture", .role = "desktop-consent", .accept = "Share", .cancel = "Cancel", .response_context = &done, .responded = &Done.completed });
+    const dialog = try desktop.auth_dialog.Dialog.create(allocator.allocator(), init.io, environ, loop, &resources, .confirm, "An application requests your account information.\nName: 日本語", .{ .title = "Native consent fixture", .role = "desktop-consent", .accept = "Share", .cancel = "Cancel", .response_context = &done, .responded = &Done.completed });
     defer dialog.destroy();
     const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 8_000_000;
     while (done.accepted == null and std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) {
@@ -222,7 +222,7 @@ fn forms(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLoop
         init.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expectEqualStrings("Text from another client", form.get(field).value());
-    const dialog = try desktop.auth_dialog.Dialog.create(allocator, init.io, environ, loop, &resources, .password, "Native authentication fixture");
+    const dialog = try desktop.auth_dialog.Dialog.create(allocator, init.io, environ, loop, &resources, .password, "Native authentication fixture", .{});
     defer dialog.destroy();
     try dialog.entry.?.insert("synthetic-password");
     try std.testing.expect(dialog.handleKey(0xff1b, 0));

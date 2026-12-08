@@ -61,7 +61,7 @@ pub fn publish(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *m
 /// Frees the switcher that `loop` keeps, if the compositor ever published one.
 pub fn deinit(loop: *mainloop.MainLoop) void {
     const self = loop.getShared(Switcher, Switcher.key) orelse return;
-    loop.setShared(Switcher.key, null) catch unreachable;
+    loop.removeShared(Switcher.key);
     release(self);
     self.allocator.destroy(self);
 }

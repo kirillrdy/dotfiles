@@ -6362,7 +6362,7 @@ pub const Handle = struct {
 
     pub fn wait(self: *Handle) void {
         self.task.await(self.io);
-        self.loop.setShared(Desk.key, null) catch unreachable;
+        self.loop.removeShared(Desk.key);
         self.desk.destroy();
         _ = linux.close(self.stop_fd);
         self.allocator.free(self.snapshot);

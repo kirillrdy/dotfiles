@@ -35,7 +35,7 @@ fn runMonitor(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, l
             @as(*critical.Guard, @ptrCast(@alignCast(ptr))).update(state);
         }
     };
-    const service = try battery.Service.createWithOptions(allocator, io, loop, options, &Feed.changed, guard);
+    const service = try battery.Service.create(allocator, io, loop, options, &Feed.changed, guard);
     defer {
         service.stop();
         while (service.pending) _ = loop.iteration(true);
@@ -110,7 +110,7 @@ pub fn main(init: std.process.Init) !void {
     defer resources.deinit();
     controls = quick.Controls.create(init.gpa, init.io, environ, loop, &resources);
     controls.?.monitorBattery(options);
-    const service = try battery.Service.createWithOptions(allocator, init.io, loop, options, &changed, &alert_context);
+    const service = try battery.Service.create(allocator, init.io, loop, options, &changed, &alert_context);
     if (std.mem.eql(u8, args[1], "--dispose")) {
         controls.?.deinit();
         service.destroy();

@@ -130,7 +130,8 @@ pub const Launcher = struct {
         errdefer self.allocator.destroy(item);
         const folded = try fold(self.allocator, info.display_name);
         errdefer self.allocator.free(folded);
-        const collation = try unicode.collateKey(self.allocator, info.display_name);
+        // As g_utf8_collate_key in the C locale: NFKC bytes order as their code points.
+        const collation = try unicode.normalize(self.allocator, info.display_name);
         errdefer self.allocator.free(collation);
         item.* = .{ .info = info.ref(), .name = info.display_name.ptr, .folded = folded, .collation = collation };
         errdefer item.info.unref();

@@ -164,9 +164,14 @@ pub const MainLoop = struct {
         return @ptrCast(@alignCast(value));
     }
 
-    /// Stores `value` under `key`, or removes the entry when it is null.
-    pub fn setShared(self: *MainLoop, comptime key: []const u8, value: ?*anyopaque) error{OutOfMemory}!void {
-        if (value) |object| try self.shared.put(self.allocator, key, object) else _ = self.shared.remove(key);
+    /// Stores `value` under `key`.
+    pub fn setShared(self: *MainLoop, comptime key: []const u8, value: *anyopaque) error{OutOfMemory}!void {
+        try self.shared.put(self.allocator, key, value);
+    }
+
+    /// Removes the entry under `key`, if any.
+    pub fn removeShared(self: *MainLoop, comptime key: []const u8) void {
+        _ = self.shared.remove(key);
     }
 
     /// Removes every source still registered, then frees the loop's lists.

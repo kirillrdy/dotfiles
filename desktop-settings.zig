@@ -435,7 +435,7 @@ pub const Settings = struct {
     fn forget(self: *Settings, key: [:0]const u8) void {
         const owned_key = z(self.allocator, key);
         defer self.allocator.free(owned_key);
-        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.environ, self.loop, self.window.resources, .confirm, "Forget the selected connection and its saved credentials?", .{ .title = "Forget Connection", .role = "desktop-network-forget", .accept = "Forget", .cancel = "Cancel" }) catch return;
+        const dialog = auth.Dialog.create(self.allocator, self.io, self.environ, self.loop, self.window.resources, .confirm, "Forget the selected connection and its saved credentials?", .{ .title = "Forget Connection", .role = "desktop-network-forget", .accept = "Forget", .cancel = "Cancel" }) catch return;
         defer dialog.destroy();
         dialog.window.parent = self.window;
         // Hold the controller across the nested dialog loop, even if its parent closes.
@@ -510,7 +510,7 @@ pub const Settings = struct {
         }
         const owned_path = z(self.allocator, path);
         defer self.allocator.free(owned_path);
-        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.environ, self.loop, self.window.resources, .password, ap.title, .{ .title = "Authentication Required", .role = "desktop-network-auth", .accept = "Connect", .cancel = "Cancel" }) catch return;
+        const dialog = auth.Dialog.create(self.allocator, self.io, self.environ, self.loop, self.window.resources, .password, ap.title, .{ .title = "Authentication Required", .role = "desktop-network-auth", .accept = "Connect", .cancel = "Cancel" }) catch return;
         defer dialog.destroy();
         dialog.window.parent = self.window;
         self.network_operations += 1;

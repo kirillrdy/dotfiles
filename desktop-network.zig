@@ -282,7 +282,7 @@ pub const Service = struct {
 
     fn release(self: *Service) void {
         if (self.clients.items.len == 0 and self.operations == 0) {
-            self.loop.setShared(shared_key, null) catch {};
+            self.loop.removeShared(shared_key);
             self.destroy();
         }
     }

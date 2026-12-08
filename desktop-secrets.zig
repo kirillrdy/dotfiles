@@ -368,7 +368,7 @@ const Server = struct {
         o.started = true;
         // The service can start before Wayland; only prompts open a connection.
         const creating = self.vault.saved == null;
-        const dialog = try Dialog.createWithOptions(self.allocator, self.io, self.environ, self.loop, self.resources, .password, if (creating) "Choose a password for your new password vault." else "Enter your password to unlock saved passwords.", .{
+        const dialog = try Dialog.create(self.allocator, self.io, self.environ, self.loop, self.resources, .password, if (creating) "Choose a password for your new password vault." else "Enter your password to unlock saved passwords.", .{
             .title = if (creating) "Create Password Vault" else "Unlock Passwords",
             .role = "desktop-secrets",
             .accept = if (creating) "Create" else "Unlock",
@@ -731,12 +731,9 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop
     @import("desktop-paths.zig").makeDirectories(io, base, 0o700) catch return error.CreateDirectory;
     const directory = try std.fmt.allocPrint(allocator, "{s}/desktop-secrets", .{base});
     defer allocator.free(directory);
-    return runAt(allocator, io, environ, loop, resources, directory);
+    return runAt(allocator, io, environ, loop, resources, directory, .{});
 }
-pub fn runAt(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, directory: []const u8) !void {
-    return runAtWithOptions(allocator, io, environ, loop, resources, directory, .{});
-}
-pub fn runAtWithOptions(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, directory: []const u8, options: Options) !void {
+pub fn runAt(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, directory: []const u8, options: Options) !void {
     if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
     const source = dbus_loop.acquire(allocator, io, environ, loop, .session) catch return error.NoSessionBus;
     defer dbus_loop.release(source);

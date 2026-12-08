@@ -123,7 +123,7 @@ pub const Client = struct {
         std.debug.assert(self.refs > 0);
         self.refs -= 1;
         if (self.refs > 0) return;
-        if (self.loop.getShared(Client, shared_key) == self) self.loop.setShared(shared_key, null) catch unreachable;
+        if (self.loop.getShared(Client, shared_key) == self) self.loop.removeShared(shared_key);
         std.debug.assert(self.listeners.items.len == 0);
         self.destroy();
     }

@@ -340,10 +340,7 @@ pub const Service = struct {
     pending: bool = true,
     stopped: bool = false,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, callback: *const fn (?*anyopaque, State) void, data: ?*anyopaque) !*Service {
-        return createWithOptions(a, io, loop, .{}, callback, data);
-    }
-    pub fn createWithOptions(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, options: Options, callback: *const fn (?*anyopaque, State) void, data: ?*anyopaque) !*Service {
+    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, options: Options, callback: *const fn (?*anyopaque, State) void, data: ?*anyopaque) !*Service {
         if (options.poll_ms == 0) return error.InvalidPollInterval;
         const self = try a.create(Service);
         errdefer a.destroy(self);
@@ -581,7 +578,7 @@ test "destroying a service with reads in flight reports nothing afterwards" {
     var delivered = false;
     // Repeated, so stopping lands in the middle of a read some of the time.
     for (0..50) |_| {
-        const service = try Service.createWithOptions(std.testing.allocator, std.testing.io, loop, .{ .backend = .{ .root = "/nonexistent/desktop-battery-test" }, .events = false }, &Callback.changed, &delivered);
+        const service = try Service.create(std.testing.allocator, std.testing.io, loop, .{ .backend = .{ .root = "/nonexistent/desktop-battery-test" }, .events = false }, &Callback.changed, &delivered);
         service.refresh();
         service.refresh();
         // Stopping waits for the reads, and drops a delivery they queued.
@@ -606,7 +603,7 @@ test "a service reports its first reading, then only changes" {
         }
     };
     var count: Count = .{};
-    const service = try Service.createWithOptions(std.testing.allocator, std.testing.io, loop, .{ .backend = .{ .root = "/nonexistent/desktop-battery-test" }, .events = false, .poll_ms = 10 }, &Count.changed, &count);
+    const service = try Service.create(std.testing.allocator, std.testing.io, loop, .{ .backend = .{ .root = "/nonexistent/desktop-battery-test" }, .events = false, .poll_ms = 10 }, &Count.changed, &count);
     defer service.destroy();
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 200000;
     while (std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {

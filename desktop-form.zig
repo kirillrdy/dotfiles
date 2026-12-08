@@ -484,7 +484,7 @@ pub const Form = struct {
         }
         if (field.entry) |entry| {
             if (entry.key(symbol, modifiers)) return true;
-            const codepoint = @import("desktop-keyboard.zig").unicode(symbol);
+            const codepoint = @import("desktop-xkb.zig").toUnicode(symbol);
             if (modifiers & (keyboard.control | keyboard.alt) != 0 or codepoint < 32 or codepoint == 127) return false;
             var bytes: [4]u8 = @splat(0);
             defer std.crypto.secureZero(u8, &bytes);

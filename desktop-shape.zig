@@ -12,7 +12,7 @@ const unicode = @import("desktop-unicode.zig");
 
 const Bytes = opentype.Bytes;
 const Error = opentype.Error;
-const tag = opentype.tagOf;
+const tag = opentype.tag;
 
 pub const Direction = enum { ltr, rtl };
 
@@ -918,7 +918,7 @@ const Shaper = struct {
                     part.lig_id = 0;
                     part.lig_comp = @intCast(@min(k, 255));
                 }
-                self.buffer.replaceRange(self.a, i, 1, parts) catch return error.OutOfMemory;
+                try self.buffer.replaceRange(self.a, i, 1, parts);
                 return i + count;
             },
             3 => {

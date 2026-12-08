@@ -351,7 +351,7 @@ pub const Controls = struct {
         }
         self.syncPowerDialog();
         self.hide();
-        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.environ, self.loop, self.view.resources, .information, "Choose a power mode.", .{
+        const dialog = auth.Dialog.create(self.allocator, self.io, self.environ, self.loop, self.view.resources, .information, "Choose a power mode.", .{
             .title = "Power Mode",
             .role = "desktop-power-settings",
             .choices = &self.power_choices,
@@ -583,7 +583,7 @@ pub const Controls = struct {
     }
     pub fn monitorBattery(self: *Controls, options: battery_backend.Options) void {
         if (self.battery_service) |service| service.destroy();
-        self.battery_service = battery_backend.Service.createWithOptions(self.allocator, self.io, self.loop, options, &batteryChanged, self) catch null;
+        self.battery_service = battery_backend.Service.create(self.allocator, self.io, self.loop, options, &batteryChanged, self) catch null;
     }
     fn batteryChanged(ptr: ?*anyopaque, state: battery_backend.State) void {
         const self: *Controls = @ptrCast(@alignCast(ptr));
@@ -609,7 +609,7 @@ pub const Controls = struct {
             return;
         }
         self.hide();
-        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.environ, self.loop, self.view.resources, .password, ap.title, .{
+        const dialog = auth.Dialog.create(self.allocator, self.io, self.environ, self.loop, self.view.resources, .password, ap.title, .{
             .title = "Authentication Required",
             .role = "desktop-network-auth",
             .accept = "Connect",
@@ -673,7 +673,7 @@ pub const Controls = struct {
         self.hide();
         var buffer: [96]u8 = undefined;
         const title = endSessionTitle(action);
-        const dialog = auth.Dialog.createWithOptions(self.allocator, self.io, self.environ, self.loop, self.view.resources, .confirm, endSessionDescription(&buffer, action, end_session_timeout), .{
+        const dialog = auth.Dialog.create(self.allocator, self.io, self.environ, self.loop, self.view.resources, .confirm, endSessionDescription(&buffer, action, end_session_timeout), .{
             .title = title,
             .role = "desktop-session-confirm",
             .accept = title,

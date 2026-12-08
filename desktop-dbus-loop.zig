@@ -144,7 +144,7 @@ pub fn release(source: *Source) void {
     if (source.refs > 0) return;
     inline for (comptime std.enums.values(dbus.Bus)) |bus| {
         const key = comptime sharedKey(bus);
-        if (source.loop.getShared(Source, key) == source) source.loop.setShared(key, null) catch unreachable;
+        if (source.loop.getShared(Source, key) == source) source.loop.removeShared(key);
     }
     source.destroy();
 }

@@ -1067,7 +1067,7 @@ pub const Connection = struct {
         errdefer self.allocator.destroy(watch);
         const owned = try self.allocator.dupe(u8, name);
         errdefer self.allocator.free(owned);
-        const rule = std.fmt.allocPrint(self.allocator, "type='signal',sender='" ++ bus_name ++ "',interface='" ++ bus_name ++ "',member='NameOwnerChanged',path='" ++ bus_path ++ "',arg0='{s}'", .{name}) catch return error.OutOfMemory;
+        const rule = try std.fmt.allocPrint(self.allocator, "type='signal',sender='" ++ bus_name ++ "',interface='" ++ bus_name ++ "',member='NameOwnerChanged',path='" ++ bus_path ++ "',arg0='{s}'", .{name});
         errdefer self.allocator.free(rule);
         watch.* = .{ .connection = self, .name = owned, .rule = rule };
         try self.names.append(self.allocator, watch);

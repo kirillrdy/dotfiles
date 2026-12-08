@@ -41,11 +41,7 @@ pub const Mapped = struct {
 /// only at their default coordinates.
 pub const max_axes = 64;
 
-pub fn tagOf(text: *const [4]u8) u32 {
-    return tag(text);
-}
-
-fn tag(text: *const [4]u8) u32 {
+pub fn tag(text: *const [4]u8) u32 {
     return std.mem.readInt(u32, text, .big);
 }
 
@@ -147,7 +143,7 @@ pub const Font = struct {
         return self;
     }
 
-    /// The contents of table `table_tag` (see `tagOf`), if the face has it.
+    /// The contents of table `table_tag` (see `tag`), if the face has it.
     pub fn findTable(self: *const Font, table_tag: u32) ?Bytes {
         const count = self.data.u16At(self.directory + 4) catch return null;
         for (0..count) |i| {

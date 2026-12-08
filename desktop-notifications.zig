@@ -541,7 +541,7 @@ pub const Service = struct {
     }
 
     pub fn destroy(self: *Service) void {
-        if (self.server.loop.getShared(Service, shared_key) == self) self.server.loop.setShared(shared_key, null) catch unreachable;
+        if (self.server.loop.getShared(Service, shared_key) == self) self.server.loop.removeShared(shared_key);
         if (self.source) |source| {
             const connection = source.connection;
             if (self.lost_subscription != 0) connection.unsubscribe(self.lost_subscription);

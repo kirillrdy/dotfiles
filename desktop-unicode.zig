@@ -241,11 +241,6 @@ pub fn collate(a: std.mem.Allocator, left: []const u8, right: []const u8) !std.m
     return std.mem.order(u21, x, y);
 }
 
-/// g_utf8_collate_key in the C locale: the NFKC form, whose bytes order as its code points.
-pub fn collateKey(a: std.mem.Allocator, text: []const u8) ![:0]u8 {
-    return normalize(a, text);
-}
-
 /// g_utf8_collate_key_for_filename: dots sort first and digit runs sort by
 /// value, so "file10" follows "file9"; leading zeros break ties at the end.
 pub fn collateKeyForFilename(a: std.mem.Allocator, text: []const u8) ![:0]u8 {
@@ -311,7 +306,7 @@ pub fn collateKeyForFilename(a: std.mem.Allocator, text: []const u8) ![:0]u8 {
 }
 
 fn appendKey(a: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
-    const key = try collateKey(a, text);
+    const key = try normalize(a, text);
     defer a.free(key);
     try out.appendSlice(a, key);
 }

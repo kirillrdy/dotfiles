@@ -18,7 +18,7 @@ pub fn runArgs(init: std.process.Init, environ: *Environment, loop: *mainloop.Ma
     const text = try allocator.dupeSentinel(u8, if (args.len > 1) args[1] else "Enter your SSH passphrase:", 0);
     defer allocator.free(text);
     const hint = environ.get("SSH_ASKPASS_PROMPT");
-    const dialog = Dialog.create(allocator, init.io, environ, loop, resources, Mode.fromHint(hint), text) catch return 1;
+    const dialog = Dialog.create(allocator, init.io, environ, loop, resources, Mode.fromHint(hint), text, .{}) catch return 1;
     defer dialog.destroy();
     dialog.run();
     return dialog.writeAnswer(init.io, std.Io.File.stdout());

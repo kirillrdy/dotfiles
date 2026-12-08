@@ -31,9 +31,6 @@ pub const Dialog = struct {
     choice_context: ?*anyopaque = null,
     choice_selected: ?*const fn (?*anyopaque, usize) void = null,
 
-    pub fn create(alloc: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, prompt_text: [:0]const u8) !*Dialog {
-        return createWithOptions(alloc, io, environ, loop, resources, mode, prompt_text, .{});
-    }
     pub const Options = struct {
         title: [:0]const u8 = "SSH Authentication",
         role: [:0]const u8 = "desktop-askpass",
@@ -46,7 +43,7 @@ pub const Dialog = struct {
         response_context: ?*anyopaque = null,
         responded: ?*const fn (?*anyopaque, bool) void = null,
     };
-    pub fn createWithOptions(alloc: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, prompt_text: [:0]const u8, options: Options) !*Dialog {
+    pub fn create(alloc: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, prompt_text: [:0]const u8, options: Options) !*Dialog {
         if (options.choices.len > 3 or (options.choices.len != 0 and mode != .information)) return error.InvalidChoices;
         if (options.confirmation and mode != .password) return error.InvalidConfirmationMode;
         const self = try alloc.create(Dialog);
@@ -312,7 +309,7 @@ pub const Dialog = struct {
                 if (self.focusedEntry()) |entry| {
                     if (!self.enabled) return true;
                     if (!entry.key(symbol, modifiers)) {
-                        const codepoint = @import("desktop-keyboard.zig").unicode(symbol);
+                        const codepoint = @import("desktop-xkb.zig").toUnicode(symbol);
                         if (modifiers & (keyboard.control | keyboard.alt) != 0 or codepoint < 32 or codepoint == 127) return false;
                         var bytes: [4]u8 = @splat(0);
                         defer std.crypto.secureZero(u8, &bytes);

@@ -116,10 +116,6 @@ pub const Keyboard = struct {
     }
 };
 
-pub fn unicode(symbol: u32) u32 {
-    return xkb.toUnicode(symbol);
-}
-
 test "native XKB input follows modifiers, composes accents and suppresses control text" {
     var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
     defer test_environment.deinit();

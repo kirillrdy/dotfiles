@@ -31,7 +31,7 @@ const Display = struct {
     }
 
     fn destroy(self: *Display) void {
-        self.loop.setShared(key, null) catch unreachable;
+        self.loop.removeShared(key);
         self.windows.deinit(self.allocator);
         self.client.unsubscribe(&self.listener);
         self.client.release();

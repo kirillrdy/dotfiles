@@ -22,7 +22,7 @@ pub const Service = struct {
         const self = try a.create(Service);
         self.* = .{ .allocator = a };
         self.audio_service = audio.Service.create(a, io, environ, loop, &audioChanged, self) catch null;
-        self.battery_service = battery.Service.create(a, io, loop, &batteryChanged, self) catch null;
+        self.battery_service = battery.Service.create(a, io, loop, .{}, &batteryChanged, self) catch null;
         self.network_client = network.Client.create(a, io, environ, loop, &networkChanged, self) catch null;
         return self;
     }

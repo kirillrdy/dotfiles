@@ -69,8 +69,8 @@ const Face = struct {
         if (count > 0) {
             for (self.font.axes[0..count], self.design[0..count]) |axis, *value| {
                 value.* = axis.default;
-                if (axis.tag == opentype.tagOf("opsz")) value.* = @floatCast(points);
-                if (axis.tag == opentype.tagOf("wght")) value.* = @floatCast(weight);
+                if (axis.tag == opentype.tag("opsz")) value.* = @floatCast(points);
+                if (axis.tag == opentype.tag("wght")) value.* = @floatCast(weight);
             }
             self.font.normalize(self.design[0..count], &self.coords);
         }

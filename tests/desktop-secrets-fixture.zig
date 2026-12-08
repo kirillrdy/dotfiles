@@ -31,7 +31,7 @@ fn checkPrompt(dialog: *secrets.Dialog) !void {
 fn checkDialogs(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLoop) !void {
     var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
     defer resources.deinit();
-    const dialog = try secrets.Dialog.createWithOptions(init.gpa, init.io, environ, loop, &resources, .password, "Choose a password for the new keyring.", .{
+    const dialog = try secrets.Dialog.create(init.gpa, init.io, environ, loop, &resources, .password, "Choose a password for the new keyring.", .{
         .title = "Create Keyring",
         .role = "desktop-secrets-create",
         .accept = "Continue",
@@ -87,7 +87,7 @@ pub fn main(init: std.process.Init) !void {
     const mode = environ.get("DESKTOP_SECRETS_FIXTURE_PROMPTS");
     var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
     defer resources.deinit();
-    try secrets.runAtWithOptions(init.gpa, init.io, environ, loop, &resources, args[1], .{
+    try secrets.runAt(init.gpa, init.io, environ, loop, &resources, args[1], .{
         .prompt_ready = if (mode != null and std.mem.eql(u8, mode.?, "accept")) &ready else null,
     });
 }
