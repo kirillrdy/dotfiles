@@ -86,6 +86,7 @@ pub extern fn eglDestroyContext(EGLDisplay, EGLContext) u32;
 pub extern fn eglCreatePlatformWindowSurface(EGLDisplay, EGLConfig, native: ?*anyopaque, attributes: ?[*]const isize) EGLSurface;
 pub extern fn eglDestroySurface(EGLDisplay, EGLSurface) u32;
 pub extern fn eglMakeCurrent(EGLDisplay, draw: EGLSurface, read: EGLSurface, EGLContext) u32;
+pub extern fn eglGetCurrentContext() EGLContext;
 pub extern fn eglSwapBuffers(EGLDisplay, EGLSurface) u32;
 pub extern fn eglQueryString(EGLDisplay, name: i32) ?[*:0]const u8;
 pub extern fn eglGetProcAddress(name: [*:0]const u8) ?*const anyopaque;
@@ -445,7 +446,9 @@ pub const Renderer = struct {
     /// The scene is drawn upright and turned by `transform` (a wl_output
     /// transform) into the buffer; quarter turns swap the scene's sides.
     pub fn begin(self: *Renderer, target: *Target, background: u32, damage: ?Clip, transform: u32) bool {
-        if (eglMakeCurrent(self.display, target.surface, target.surface, self.context) == 0) return false;
+        if (target.surface == null) {
+            if (!self.makeCurrentOffscreen()) return false;
+        } else if (eglMakeCurrent(self.display, target.surface, target.surface, self.context) == 0) return false;
         self.framebuffer = target.framebuffer;
         glBindFramebuffer(gl.framebuffer, target.framebuffer);
         self.target_size = .{ @floatFromInt(target.width), @floatFromInt(target.height) };
@@ -742,10 +745,18 @@ pub const Renderer = struct {
         return target;
     }
 
+    /// Makes the context current for drawing into framebuffer objects. When it
+    /// already is, its window surface stays bound: NVIDIA's GBM window surfaces
+    /// stop presenting once the context goes surfaceless and comes back.
+    fn makeCurrentOffscreen(self: *Renderer) bool {
+        if (eglGetCurrentContext() == self.context) return true;
+        return eglMakeCurrent(self.display, null, null, self.context) != 0;
+    }
+
     /// An offscreen target: a texture behind a framebuffer object, for
     /// headless outputs and captures. Frames stay in it to be read back.
     pub fn createOffscreen(self: *Renderer, width: u32, height: u32) Error!*Target {
-        if (eglMakeCurrent(self.display, null, null, self.context) == 0) return error.NoContext;
+        if (!self.makeCurrentOffscreen()) return error.NoContext;
         const texture = createTexture();
         errdefer glDeleteTextures(1, @ptrCast(&texture));
         glTexImage2D(gl.texture_2d, 0, @intCast(gl.rgba), @intCast(width), @intCast(height), 0, gl.rgba, gl.unsigned_byte, null);
@@ -796,7 +807,8 @@ pub const Target = struct {
 
     pub fn destroy(self: *Target) void {
         const renderer = self.renderer;
-        _ = eglMakeCurrent(renderer.display, null, null, renderer.context);
+        // Only a window surface has to be unbound before it goes.
+        if (self.surface != null) _ = eglMakeCurrent(renderer.display, null, null, renderer.context) else _ = renderer.makeCurrentOffscreen();
         if (self.pending) |bo| self.discard(bo);
         if (self.front) |bo| self.discard(bo);
         if (self.gbm_surface) |surface| {
