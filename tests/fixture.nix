@@ -727,7 +727,7 @@ pkgs.testers.runNixOSTest {
     virtualisation.memorySize = 2048;
     virtualisation.cores = 2;
     users.users.tester.isNormalUser = true;
-    # Headless compositors draw with GLES offscreen, on Mesa's llvmpipe.
+    # Headless compositors draw with Vulkan offscreen, on Mesa's lavapipe.
     hardware.graphics.enable = true;
     # These contract tests manage private compositors and mock services.
     # Production service wiring is covered separately by desktop-vm.nix.

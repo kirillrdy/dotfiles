@@ -87,6 +87,8 @@ pkgs.stdenv.mkDerivation {
     # xkbcli compiles the reference keymap for the native XKB tests.
     pkgs.libxkbcommon
     pkgs.removeReferencesTo
+    # glslangValidator compiles the compositor's shaders to SPIR-V.
+    pkgs.glslang
   ];
   passthru = {
     inherit zigGlobalCache fontsConf;
@@ -103,11 +105,12 @@ pkgs.stdenv.mkDerivation {
   # Keysym names and characters are generated from xkbcommon's keysym header.
   XKB_KEYSYMS_HEADER = "${pkgs.libxkbcommon.dev}/include/xkbcommon/xkbcommon-keysyms.h";
   # The only C libraries linked; text, Wayland, D-Bus, PipeWire and input are native.
-  # The native compositor composites with GLES through EGL on GBM buffers.
+  # The native compositor composites with Vulkan.
   buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-    pkgs.libglvnd
-    pkgs.libgbm
+    pkgs.vulkan-loader
   ];
+  # The Vulkan API, translated from its C header on every platform.
+  VULKAN_INCLUDE_DIR = "${pkgs.vulkan-headers}/include";
   # Compile the former launcher's environment setup into the Zig executable.
   DESKTOP_RUNTIME_SOUND_FILE = "${feedbackSound}";
   DESKTOP_RUNTIME_CODEX_ICON = "${codexIcon}";
@@ -127,9 +130,9 @@ pkgs.stdenv.mkDerivation {
   '';
   doCheck = true;
   checkPhase =
-    # Headless compositors draw with GLES offscreen: Mesa's llvmpipe needs no GPU.
+    # Headless compositors draw with Vulkan offscreen: Mesa's lavapipe needs no GPU.
     pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-      export __EGL_VENDOR_LIBRARY_FILENAMES=${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json
+      export VK_DRIVER_FILES=${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json
     ''
     + ''
       export FONTCONFIG_FILE=${fontsConf}

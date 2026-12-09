@@ -1,5 +1,5 @@
 //! The desktop compositor: Wayland server state on desktop-wire-server.zig,
-//! composition with GLES through desktop-gl.zig, and displays and input
+//! composition with Vulkan through desktop-vulkan.zig, and displays and input
 //! through DRM, evdev and logind.
 //! Outputs are headless or real displays.
 //!
@@ -15,7 +15,7 @@ const ws = @import("wayland-server");
 const decode = @import("desktop-decode.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const Xcursor = @import("desktop-xcursor.zig");
-const Gl = @import("desktop-gl.zig");
+const Gpu = @import("desktop-vulkan.zig");
 const keymap_text = @import("default-keymap").text;
 const xkb = @import("desktop-xkb.zig");
 
@@ -84,7 +84,7 @@ const Buffer = struct {
     pool: ?*Pool,
     solid: u32 = 0,
     /// A client's GPU buffer, imported for sampling; such buffers have no pool.
-    image: Gl.EGLImage = null,
+    image: ?*Gpu.Texture = null,
     offset: usize,
     width: u32,
     height: u32,
@@ -97,7 +97,7 @@ const Buffer = struct {
     fn unref(self: *Buffer) void {
         self.refs -= 1;
         if (self.refs != 0) return;
-        if (self.image != null) if (self.comp.renderer) |renderer| renderer.destroyImage(self.image);
+        if (self.image) |image| if (self.comp.renderer) |renderer| renderer.release(image);
         if (self.pool) |pool| pool.unref();
         self.comp.a.destroy(self);
     }
@@ -196,8 +196,8 @@ const Surface = struct {
     width: u32 = 0,
     height: u32 = 0,
     opaque_format: bool = false,
-    /// The GPU copy of `pixels`, uploaded when the content changed.
-    texture: u32 = 0,
+    /// What is drawn: the held GPU buffer, or `pixels` uploaded when the content changed.
+    texture: ?*Gpu.Texture = null,
     texture_stale: bool = true,
     /// The client's GPU buffer being shown, released when replaced. `pixels`
     /// then holds a CPU copy only once something needs one.
@@ -343,8 +343,7 @@ const Surface = struct {
     }
 
     /// Makes `texture` show the current content: the GPU buffer, or uploaded pixels.
-    fn syncTexture(self: *Surface, renderer: *Gl.Renderer) void {
-        if (self.texture == 0) self.texture = Gl.Renderer.createTexture();
+    fn syncTexture(self: *Surface, renderer: *Gpu.Renderer) void {
         if (!self.texture_stale) return;
         self.texture_stale = false;
         // The client's rendering must finish before the buffer is sampled.
@@ -352,7 +351,20 @@ const Surface = struct {
             _ = renderer.waitFence(self.acquire_fence);
             self.acquire_fence = -1;
         }
-        if (self.held) |buffer| renderer.bindImage(self.texture, buffer.image) else renderer.upload(self.texture, self.pixels, self.width, self.height);
+        if (self.held) |buffer| {
+            // The client's buffer is drawn as it is, without a copy.
+            const image = buffer.image orelse return;
+            if (self.texture) |texture| renderer.release(texture);
+            self.texture = renderer.retain(image);
+            return;
+        }
+        // Shared memory goes into a texture of the surface's own.
+        if (self.texture) |texture| if (texture.foreign) {
+            renderer.release(texture);
+            self.texture = null;
+        };
+        if (self.texture == null) self.texture = renderer.createTexture();
+        if (self.texture) |texture| renderer.upload(texture, self.pixels, self.width, self.height);
     }
 
     fn ensurePixels(self: *Surface, count: usize) bool {
@@ -371,7 +383,7 @@ const Surface = struct {
             const renderer = self.comp.renderer orelse return false;
             if (!self.ensurePixels(@as(usize, self.width) * self.height)) return false;
             self.syncTexture(renderer);
-            if (!renderer.readTexture(self.texture, self.width, self.height, self.pixels)) return false;
+            if (!renderer.readTexture(self.texture orelse return false, self.width, self.height, self.pixels)) return false;
             if (self.opaque_format) for (self.pixels) |*pixel| {
                 pixel.* |= 0xff000000;
             };
@@ -400,7 +412,7 @@ const Surface = struct {
     /// How the surface's texture is sampled: the source crop, then the
     /// inverse of the buffer transform (the buffer holds content already
     /// turned by it, counter-clockwise, flipping first).
-    fn uvMap(self: *const Surface) Gl.UvMap {
+    fn uvMap(self: *const Surface) Gpu.UvMap {
         const shown = self.transformedSize();
         var crop = [4]f64{ 0, 0, 1, 1 };
         if (self.source) |source| if (shown[0] > 0 and shown[1] > 0) {
@@ -409,7 +421,7 @@ const Surface = struct {
             const h: f64 = @floatFromInt(shown[1]);
             crop = .{ source[0] * scale / w, source[1] * scale / h, source[2] * scale / w, source[3] * scale / h };
         };
-        const m = Gl.transformMatrix(self.transform);
+        const m = Gpu.transformMatrix(self.transform);
         const origin = [2]f64{ m[0] * crop[0] + m[1] * crop[1] + m[2], m[3] * crop[0] + m[4] * crop[1] + m[5] };
         return .{
             .origin = .{ @floatCast(origin[0]), @floatCast(origin[1]) },
@@ -625,7 +637,7 @@ const Surface = struct {
         self.held_releases = .empty;
         self.frames.deinit(comp.a);
         self.pending_frames.deinit(comp.a);
-        if (self.texture != 0) if (comp.renderer) |renderer| renderer.deleteTexture(self.texture);
+        if (self.texture) |texture| if (comp.renderer) |renderer| renderer.release(texture);
         if (self.pending_buffer) |buffer| buffer.unref();
         self.clearCached();
         self.releaseHeld();
@@ -659,22 +671,22 @@ const Surface = struct {
 
     /// Draws the surface tree with surface-local coordinates scaled by
     /// (fx, fy) from (x, y) in output pixels, clipped and faded.
-    fn drawScaled(self: *Surface, renderer: *Gl.Renderer, x: f64, y: f64, fx: f64, fy: f64, clip: Gl.Clip, opacity: f32) void {
+    fn drawScaled(self: *Surface, renderer: *Gpu.Renderer, x: f64, y: f64, fx: f64, fy: f64, clip: Gpu.Clip, opacity: f32) void {
         if (self.mapped()) {
             self.syncTexture(renderer);
-            renderer.drawMapped(self.texture, .{ .x = x, .y = y, .width = @as(f64, @floatFromInt(self.logicalWidth())) * fx, .height = @as(f64, @floatFromInt(self.logicalHeight())) * fy }, self.uvMap(), clip, opacity, self.opaque_format);
+            if (self.texture) |texture| renderer.drawMapped(texture, .{ .x = x, .y = y, .width = @as(f64, @floatFromInt(self.logicalWidth())) * fx, .height = @as(f64, @floatFromInt(self.logicalHeight())) * fy }, self.uvMap(), clip, opacity, self.opaque_format);
         }
         for (self.children.items) |child| if (child.surface) |surface| surface.drawScaled(renderer, x + @as(f64, @floatFromInt(child.x)) * fx, y + @as(f64, @floatFromInt(child.y)) * fy, fx, fy, clip, opacity);
     }
 
     /// Draws this surface and its subsurfaces with its origin at (x, y).
     /// Coordinates are logical; `scale` converts them to output pixels.
-    fn draw(self: *Surface, renderer: *Gl.Renderer, x: i32, y: i32, scale: f64) void {
+    fn draw(self: *Surface, renderer: *Gpu.Renderer, x: i32, y: i32, scale: f64) void {
         if (self.mapped()) {
             const fx: f64 = @floatFromInt(x);
             const fy: f64 = @floatFromInt(y);
             self.syncTexture(renderer);
-            renderer.drawMapped(self.texture, .{ .x = @round(fx * scale), .y = @round(fy * scale), .width = @round(@as(f64, @floatFromInt(self.logicalWidth())) * scale), .height = @round(@as(f64, @floatFromInt(self.logicalHeight())) * scale) }, self.uvMap(), null, 1, self.opaque_format);
+            if (self.texture) |texture| renderer.drawMapped(texture, .{ .x = @round(fx * scale), .y = @round(fy * scale), .width = @round(@as(f64, @floatFromInt(self.logicalWidth())) * scale), .height = @round(@as(f64, @floatFromInt(self.logicalHeight())) * scale) }, self.uvMap(), null, 1, self.opaque_format);
         }
         for (self.children.items) |child| if (child.surface) |surface| surface.draw(renderer, x + child.x, y + child.y, scale);
     }
@@ -1455,7 +1467,7 @@ const Layer = struct {
     }
 
     /// Draws each previewed window scaled into its rectangle, clipped and faded.
-    fn drawPreviews(self: *Layer, renderer: *Gl.Renderer, scale: f64) void {
+    fn drawPreviews(self: *Layer, renderer: *Gpu.Renderer, scale: f64) void {
         const comp = self.comp;
         const s = scale;
         const ox: f64 = @floatFromInt(self.rect.x - self.output.x);
@@ -1467,7 +1479,7 @@ const Layer = struct {
             const dest_y = (oy + v[1]) * s;
             const dest_w = v[2] * s;
             const dest_h = v[3] * s;
-            const clip: Gl.Clip = .{
+            const clip: Gpu.Clip = .{
                 .x = @intFromFloat(@floor((ox + v[4]) * s)),
                 .y = @intFromFloat(@floor((oy + v[5]) * s)),
                 .width = @intFromFloat(@ceil(v[6] * s)),
@@ -1555,9 +1567,9 @@ const Output = struct {
     frame_only: bool = false,
     /// What changed since the last frame (output pixels), whether everything
     /// did, and the damage of recent frames for buffers that are reused.
-    damage: ?Gl.Clip = null,
+    damage: ?Gpu.Clip = null,
     damage_full: bool = true,
-    damage_history: [4]?Gl.Clip = @splat(null),
+    damage_history: [4]?Gpu.Clip = @splat(null),
     history_len: u32 = 0,
     /// How the display is turned (a wl_output transform); `width` and
     /// `height` are the upright scene's, swapped from the mode's by quarter turns.
@@ -1566,11 +1578,11 @@ const Output = struct {
     pressure: @import("desktop-hot-corner.zig").Pressure = .{},
     /// Where frames are drawn: the display's scanout target, or an offscreen
     /// one for a headless output.
-    target: ?*Gl.Target = null,
+    target: ?*Gpu.Target = null,
     /// An offscreen target for captures of a display, drawn upright on demand.
-    capture_target: ?*Gl.Target = null,
+    capture_target: ?*Gpu.Target = null,
     /// The display rejected buffers with explicit layout modifiers; targets
-    /// use the driver's implicit layout from then on.
+    /// use linear buffers from then on.
     implicit_scanout: bool = false,
     /// Whether `pixels` holds the latest frame; headless frames are always
     /// read back, and a display's are drawn again offscreen when a capture needs them.
@@ -1607,7 +1619,7 @@ const Output = struct {
         a.destroy(self);
     }
 
-    /// Frees the GL targets, while the renderer is still live.
+    /// Frees the GPU targets, while the renderer is still live.
     fn releaseTargets(self: *Output) void {
         if (self.capture_target) |target| target.destroy();
         self.capture_target = null;
@@ -1619,7 +1631,7 @@ const Output = struct {
     }
 
     /// An offscreen target of the output's upright size, made again when it changes.
-    fn offscreen(self: *Output, slot: *?*Gl.Target) ?*Gl.Target {
+    fn offscreen(self: *Output, slot: *?*Gpu.Target) ?*Gpu.Target {
         if (slot.*) |target| {
             if (target.width == self.width and target.height == self.height) return target;
             target.destroy();
@@ -1786,21 +1798,21 @@ const Output = struct {
     }
 
     /// Redraws `box` (output pixels) at the next frame.
-    fn addDamage(self: *Output, area: Gl.Clip) void {
+    fn addDamage(self: *Output, area: Gpu.Clip) void {
         const left = @max(0, area.x);
         const top = @max(0, area.y);
         const right = @min(@as(i32, @intCast(self.width)), area.x + area.width);
         const bottom = @min(@as(i32, @intCast(self.height)), area.y + area.height);
         if (right <= left or bottom <= top) return;
-        const clipped: Gl.Clip = .{ .x = left, .y = top, .width = right - left, .height = bottom - top };
+        const clipped: Gpu.Clip = .{ .x = left, .y = top, .width = right - left, .height = bottom - top };
         self.damage = if (self.damage) |current| unionClip(current, clipped) else clipped;
         self.armRepaint();
     }
 
     /// The region to redraw into a buffer `age` frames old, consuming this frame's damage.
-    fn takeDamage(self: *Output, age: u32) ?Gl.Clip {
+    fn takeDamage(self: *Output, age: u32) ?Gpu.Clip {
         const full = self.damage_full or self.damage == null;
-        const frame: ?Gl.Clip = if (full) null else self.damage;
+        const frame: ?Gpu.Clip = if (full) null else self.damage;
         self.damage = null;
         self.damage_full = false;
         defer {
@@ -1928,8 +1940,8 @@ const Output = struct {
         return if (self.comp.locked) 0xff000000 else self.comp.background;
     }
 
-    fn coverUv(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) Gl.UvMap {
-        if (src_w == 0 or src_h == 0 or dst_w == 0 or dst_h == 0) return Gl.UvMap.identity;
+    fn coverUv(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) Gpu.UvMap {
+        if (src_w == 0 or src_h == 0 or dst_w == 0 or dst_h == 0) return Gpu.UvMap.identity;
         const sw: f64 = @floatFromInt(src_w);
         const sh: f64 = @floatFromInt(src_h);
         const dw: f64 = @floatFromInt(dst_w);
@@ -1942,20 +1954,20 @@ const Output = struct {
         return .{ .origin = .{ 0, (1.0 - dv) * 0.5 }, .x = .{ 1, 0 }, .y = .{ 0, dv } };
     }
 
-    fn drawWallpaper(self: *Output, renderer: *Gl.Renderer) void {
+    fn drawWallpaper(self: *Output, renderer: *Gpu.Renderer) void {
         if (self.comp.locked) return;
         const image = self.comp.wallpaper orelse return;
-        if (self.comp.wallpaper_texture == 0) {
-            const texture = Gl.Renderer.createTexture();
-            if (texture == 0) return;
+        const texture = self.comp.wallpaper_texture orelse texture: {
+            const texture = renderer.createTexture() orelse return;
             renderer.upload(texture, std.mem.bytesAsSlice(u32, image.pixels), image.width, image.height);
             self.comp.wallpaper_texture = texture;
-        }
-        const rect: Gl.Rect = .{ .x = 0, .y = 0, .width = @floatFromInt(self.width), .height = @floatFromInt(self.height) };
-        renderer.drawMapped(self.comp.wallpaper_texture, rect, coverUv(image.width, image.height, self.width, self.height), null, 1, true);
+            break :texture texture;
+        };
+        const rect: Gpu.Rect = .{ .x = 0, .y = 0, .width = @floatFromInt(self.width), .height = @floatFromInt(self.height) };
+        renderer.drawMapped(texture, rect, coverUv(image.width, image.height, self.width, self.height), null, 1, true);
     }
 
-    fn drawScene(self: *Output, renderer: *Gl.Renderer) void {
+    fn drawScene(self: *Output, renderer: *Gpu.Renderer) void {
         self.drawWallpaper(renderer);
         var roots: [256]Root = undefined;
         for (self.comp.stack(&roots)) |root| {
@@ -1971,8 +1983,8 @@ const Output = struct {
     }
 
     /// Reads the upright frame just drawn into `target` back into `pixels`.
-    fn readFrame(self: *Output, renderer: *Gl.Renderer, target: *Gl.Target) bool {
-        const upright = target.surface == null or self.transform == 0;
+    fn readFrame(self: *Output, renderer: *Gpu.Renderer, target: *Gpu.Target) bool {
+        const upright = target.offscreen() or self.transform == 0;
         return upright and target.width == self.width and target.height == self.height and
             self.pixels.len == @as(usize, self.width) * self.height and renderer.readFrame(self.width, self.height, self.pixels);
     }
@@ -2194,7 +2206,7 @@ fn shmPixel(format: u32, bytes: []const u8) u32 {
     }
 }
 
-fn unionClip(a: Gl.Clip, b: Gl.Clip) Gl.Clip {
+fn unionClip(a: Gpu.Clip, b: Gpu.Clip) Gpu.Clip {
     const left = @min(a.x, b.x);
     const top = @min(a.y, b.y);
     return .{ .x = left, .y = top, .width = @max(a.x + a.width, b.x + b.width) - left, .height = @max(a.y + a.height, b.y + b.height) - top };
@@ -3736,11 +3748,11 @@ const Compositor = struct {
     greeter: bool = false,
     outputs: std.ArrayList(*Output) = .empty,
     drm: ?*Drm = null,
-    /// GLES, which draws every output: on the display's card, or offscreen
+    /// Vulkan, which draws every output: on the display's card, or offscreen
     /// for headless outputs. Set once the backend starts.
-    renderer: ?*Gl.Renderer = null,
+    renderer: ?*Gpu.Renderer = null,
     /// linux-dmabuf: the formats GPU buffers may use, shared as a sealed table.
-    dmabuf_formats: []Gl.FormatModifier = &.{},
+    dmabuf_formats: []Gpu.FormatModifier = &.{},
     dmabuf_table: i32 = -1,
     /// The card's dev_t, as feedback main_device sends it.
     dmabuf_device: [8]u8 = @splat(0),
@@ -3800,7 +3812,7 @@ const Compositor = struct {
     output_serial: u32 = 1,
     background: u32 = 0xff303030,
     wallpaper: ?decode.Image = null,
-    wallpaper_texture: u32 = 0,
+    wallpaper_texture: ?*Gpu.Texture = null,
 
     /// Creates `count` outputs side by side, as wlroots lays them out, shown by `backend`.
     fn init(self: *Compositor, backend: Backend, width: u32, height: u32, count: usize) !void {
@@ -3808,11 +3820,11 @@ const Compositor = struct {
         switch (backend) {
             .drm => self.drm = try Drm.create(self.environ, self),
             .headless => {
-                self.renderer = Gl.Renderer.init(self.a, null) catch |err| {
-                    std.log.err("compositor: no offscreen GLES renderer ({s})", .{@errorName(err)});
+                self.renderer = Gpu.Renderer.init(self.a, null) catch |err| {
+                    std.log.err("compositor: no offscreen Vulkan renderer ({s})", .{@errorName(err)});
                     return err;
                 };
-                std.log.info("compositor: rendering headless with GLES on {s}", .{self.renderer.?.name()});
+                std.log.info("compositor: rendering headless with Vulkan on {s}", .{self.renderer.?.name()});
             },
         }
         for (0..if (backend == .drm) 0 else count) |index| {
@@ -3867,8 +3879,8 @@ const Compositor = struct {
         // Disconnect clients while compositor lists and the GPU renderer are still live.
         self.server.disconnectAll();
         if (self.renderer) |renderer| {
-            renderer.deleteTexture(self.wallpaper_texture);
-            self.wallpaper_texture = 0;
+            if (self.wallpaper_texture) |texture| renderer.release(texture);
+            self.wallpaper_texture = null;
             for (self.outputs.items) |output| output.releaseTargets();
         }
         // The display backend frees the renderer with its card; headless frees it here.
@@ -4752,8 +4764,8 @@ const Compositor = struct {
         const image = decode.file(self.a, self.io, path, null) orelse return false;
         if (self.wallpaper) |old| decode.free(self.a, old);
         self.wallpaper = image;
-        if (self.renderer) |renderer| renderer.deleteTexture(self.wallpaper_texture);
-        self.wallpaper_texture = 0;
+        if (self.renderer) |renderer| if (self.wallpaper_texture) |texture| renderer.release(texture);
+        self.wallpaper_texture = null;
         self.scheduleRepaint();
         return true;
     }
@@ -5047,10 +5059,10 @@ const Compositor = struct {
     }
 
     /// Offers linux-drm-syncobj on NVIDIA, whose clients synchronise explicitly.
-    fn enableExplicitSync(self: *Compositor, renderer: *Gl.Renderer, card_fd: i32) void {
+    fn enableExplicitSync(self: *Compositor, renderer: *Gpu.Renderer, card_fd: i32) void {
         if (std.mem.indexOf(u8, renderer.name(), "NVIDIA") == null) return;
-        if (renderer.dup_fence == null or !Syncobj.supported(card_fd)) {
-            std.log.warn("compositor: explicit sync needs native fences and timeline syncobjs", .{});
+        if (!renderer.sync_files or !Syncobj.supported(card_fd)) {
+            std.log.warn("compositor: explicit sync needs sync_file fences and timeline syncobjs", .{});
             return;
         }
         self.sync_device = card_fd;
@@ -5079,7 +5091,7 @@ const Compositor = struct {
     }
 
     /// Offers linux-dmabuf, so GL and Vulkan clients share GPU buffers.
-    fn enableDmabuf(self: *Compositor, renderer: *Gl.Renderer, major: u32, minor: u32) !void {
+    fn enableDmabuf(self: *Compositor, renderer: *Gpu.Renderer, major: u32, minor: u32) !void {
         const formats = try renderer.dmabufFormats(self.a);
         errdefer self.a.free(formats);
         if (formats.len == 0 or formats.len > std.math.maxInt(u16)) return error.NoDmabufFormats;
@@ -5107,7 +5119,7 @@ const Compositor = struct {
         dmabuf.setHandler(Compositor, self, dmabufRequest, null);
         // Before feedback (version 4), formats are announced on bind.
         if (dmabuf.version() < 4) for (self.dmabuf_formats) |entry| {
-            if (dmabuf.version() >= 3) dmabuf.sendModifier(entry.format, @truncate(entry.modifier >> 32), @truncate(entry.modifier)) else if (entry.modifier == Gl.modifier_invalid) dmabuf.sendFormat(entry.format);
+            if (dmabuf.version() >= 3) dmabuf.sendModifier(entry.format, @truncate(entry.modifier >> 32), @truncate(entry.modifier)) else if (entry.modifier == Gpu.modifier_invalid) dmabuf.sendFormat(entry.format);
         };
     }
 
@@ -5126,7 +5138,7 @@ const Compositor = struct {
     /// One tranche: every format, rendered by the card that scans out.
     fn sendFeedback(self: *Compositor, feedback: ws.zwp_linux_dmabuf_feedback_v1) void {
         feedback.setHandler(Compositor, self, null, null);
-        feedback.sendFormatTable(self.dmabuf_table, @intCast(self.dmabuf_formats.len * @sizeOf(Gl.FormatModifier)));
+        feedback.sendFormatTable(self.dmabuf_table, @intCast(self.dmabuf_formats.len * @sizeOf(Gpu.FormatModifier)));
         feedback.sendMainDevice(&self.dmabuf_device);
         feedback.sendTrancheTargetDevice(&self.dmabuf_device);
         const indices = self.a.alloc(u16, self.dmabuf_formats.len) catch return;
@@ -5513,7 +5525,7 @@ const SyncSurface = struct {
 const DmabufParams = struct {
     comp: *Compositor,
     resource: ws.zwp_linux_buffer_params_v1,
-    planes: [4]?Gl.Plane = .{ null, null, null, null },
+    planes: [4]?Gpu.Plane = .{ null, null, null, null },
     used: bool = false,
 
     const Error = ws.zwp_linux_buffer_params_v1.Error;
@@ -5540,7 +5552,7 @@ const DmabufParams = struct {
                 const image = self.import(resource, args.width, args.height, args.format) orelse return resource.sendFailed();
                 const buffer_resource = resource.sendCreated();
                 if (!buffer_resource.alive()) {
-                    if (self.comp.renderer) |renderer| renderer.destroyImage(image);
+                    if (self.comp.renderer) |renderer| renderer.release(image);
                     return;
                 }
                 self.wrap(buffer_resource, image, args.width, args.height, args.format);
@@ -5554,7 +5566,7 @@ const DmabufParams = struct {
     }
 
     /// Imports the planes; the descriptors are closed either way.
-    fn import(self: *DmabufParams, resource: ws.zwp_linux_buffer_params_v1, width: i32, height: i32, format: u32) Gl.EGLImage {
+    fn import(self: *DmabufParams, resource: ws.zwp_linux_buffer_params_v1, width: i32, height: i32, format: u32) ?*Gpu.Texture {
         defer self.closePlanes();
         if (self.used) {
             resource.postError(Error.already_used, "params already used", .{});
@@ -5576,17 +5588,17 @@ const DmabufParams = struct {
             return null;
         }
         const renderer = self.comp.renderer orelse return null;
-        var planes: [4]Gl.Plane = undefined;
+        var planes: [4]Gpu.Plane = undefined;
         for (0..count) |index| planes[index] = self.planes[index].?;
         const image = renderer.importDmabuf(@intCast(width), @intCast(height), format, planes[0..count]);
         if (image == null) std.log.warn("compositor: could not import a {d}x{d} GPU buffer of format {x}", .{ width, height, format });
         return image;
     }
 
-    fn wrap(self: *DmabufParams, resource: ws.wl_buffer, image: Gl.EGLImage, width: i32, height: i32, format: u32) void {
+    fn wrap(self: *DmabufParams, resource: ws.wl_buffer, image: *Gpu.Texture, width: i32, height: i32, format: u32) void {
         const comp = self.comp;
         const buffer = create(Buffer, comp, .{ .comp = comp, .resource = resource, .pool = null, .image = image, .offset = 0, .width = @intCast(width), .height = @intCast(height), .stride = 0, .format = format }) orelse {
-            if (comp.renderer) |renderer| renderer.destroyImage(image);
+            if (comp.renderer) |renderer| renderer.release(image);
             return;
         };
         resource.setHandler(Buffer, buffer, Compositor.bufferRequest, Compositor.bufferGone);
@@ -5608,7 +5620,7 @@ const DmabufParams = struct {
 // ------------------------------------------------------------------ DRM backend
 
 /// Runs on the displays, using DRM, native evdev input and a logind session:
-/// frames are composited by the GPU and scanned out from GBM buffers.
+/// frames are composited by the GPU into buffers it shares with the display.
 const Drm = struct {
     const kms = @import("desktop-drm.zig");
     const logind = @import("desktop-logind.zig");
@@ -5659,7 +5671,7 @@ const Drm = struct {
             self.card.cursor_hardware = false;
         };
         // Displays are drawn by the GPU only: NVIDIA, or Intel and others through Mesa.
-        const renderer = Gl.Renderer.init(comp.a, self.card.fd) catch |err| {
+        const renderer = Gpu.Renderer.init(comp.a, self.card.fd) catch |err| {
             std.log.err("compositor: no GPU renderer on the display's card ({s})", .{@errorName(err)});
             return err;
         };
@@ -5669,7 +5681,7 @@ const Drm = struct {
             renderer.deinit();
             comp.renderer = null;
         }
-        std.log.info("compositor: rendering with GLES on {s}{s}", .{ renderer.name(), if (renderer.buffer_age) ", redrawing only damage" else "" });
+        std.log.info("compositor: rendering with Vulkan on {s}", .{renderer.name()});
         for (comp.outputs.items) |output| if (!self.attachTarget(output)) return error.NoGpuTarget;
         comp.enableDmabuf(renderer, self.card_device.major, self.card_device.minor) catch |err| {
             std.log.warn("compositor: GPU buffers are not shared ({s}); GL clients copy through memory", .{@errorName(err)});
@@ -5819,14 +5831,14 @@ const Drm = struct {
         return true;
     }
 
-    /// GPU frames go to a GBM surface the size of the display.
+    /// GPU frames go to scanout buffers the size of the display.
     /// Returns false when the GPU cannot draw for the display; it then shows nothing.
     fn attachTarget(self: *Drm, output: *Output) bool {
         const renderer = self.comp.renderer orelse return false;
         const display = output.display orelse return false;
         if (output.target != null) return true;
         var buffer: [64]u64 = undefined;
-        const modifiers = if (output.implicit_scanout) buffer[0..0] else self.card.scanoutModifiers(display, Gl.gbm_format_xrgb8888, &buffer);
+        const modifiers = if (output.implicit_scanout) buffer[0..0] else self.card.scanoutModifiers(display, Gpu.format_xrgb8888, &buffer);
         output.target = renderer.createTarget(display.width(), display.height(), modifiers) catch |err| {
             std.log.err("compositor: {s}: the GPU cannot draw for this display ({s})", .{ display.name(), @errorName(err) });
             return false;
@@ -5841,26 +5853,27 @@ const Drm = struct {
     }
 
     /// Scans out the frame just drawn into `target`.
-    fn showGpu(self: *Drm, output: *Output, target: *Gl.Target) void {
+    fn showGpu(self: *Drm, output: *Output, target: *Gpu.Target) void {
         const renderer = self.comp.renderer orelse return;
         const display = output.display orelse return;
-        const bo = renderer.finish(target) orelse return;
-        const fb = self.framebuffer(bo) orelse {
-            target.discard(bo);
+        const scanout = renderer.finish(target) orelse return;
+        const fb = self.framebuffer(scanout) orelse {
+            target.discard(scanout);
             _ = self.fallBackToImplicit(output, target);
             return;
         };
-        switch (display.show(fb)) {
+        // The display waits for the GPU to finish drawing the frame.
+        switch (display.show(fb, renderer.last_fence)) {
             .shown => {
                 // A mode set shows the frame at once, without a flip event.
-                target.pending = bo;
+                target.pending = scanout;
                 target.flipped();
             },
             .flipping => {
-                target.pending = bo;
+                target.pending = scanout;
             },
             .failed => {
-                target.discard(bo);
+                target.discard(scanout);
                 if (self.card.active and self.fallBackToImplicit(output, target)) return;
                 output.unpresented = true;
                 if (self.card.active) output.scheduleRepaint();
@@ -5869,10 +5882,10 @@ const Drm = struct {
     }
 
     /// Replaces a target in explicit layouts that never reached the screen
-    /// with one in the driver's implicit layout, which displays always take.
-    fn fallBackToImplicit(self: *Drm, output: *Output, target: *Gl.Target) bool {
+    /// with one in linear buffers, which displays always take.
+    fn fallBackToImplicit(self: *Drm, output: *Output, target: *Gpu.Target) bool {
         if (!target.explicit or target.shown or output.implicit_scanout) return false;
-        std.log.warn("compositor: {s} rejected tiled buffers; drawing in the implicit layout", .{output.name()});
+        std.log.warn("compositor: {s} rejected tiled buffers; drawing into linear buffers", .{output.name()});
         output.implicit_scanout = true;
         self.detachTarget(output);
         if (!self.attachTarget(output)) return false;
@@ -5881,37 +5894,23 @@ const Drm = struct {
         return true;
     }
 
-    const Framebuffer = struct { allocator: std.mem.Allocator, card: *kms.Card, id: u32 };
-
-    /// The framebuffer of a GBM buffer, registered on first use and removed with it.
-    fn framebuffer(self: *Drm, bo: *Gl.GbmBo) ?u32 {
-        if (Gl.gbm_bo_get_user_data(bo)) |data| return @as(*Framebuffer, @ptrCast(@alignCast(data))).id;
-        var planes: [4]kms.Card.FramePlane = undefined;
-        const count: usize = @intCast(std.math.clamp(Gl.gbm_bo_get_plane_count(bo), 1, 4));
-        for (planes[0..count], 0..) |*plane, index| {
-            const number: c_int = @intCast(index);
-            plane.* = .{ .handle = @truncate(Gl.gbm_bo_get_handle_for_plane(bo, number)), .stride = Gl.gbm_bo_get_stride_for_plane(bo, number), .offset = Gl.gbm_bo_get_offset(bo, number) };
-        }
-        const id = self.card.addFramebuffer(Gl.gbm_bo_get_width(bo), Gl.gbm_bo_get_height(bo), Gl.gbm_bo_get_format(bo), planes[0..count], Gl.gbm_bo_get_modifier(bo)) orelse {
+    /// The framebuffer of a scanout buffer, registered on first use and removed with it.
+    fn framebuffer(self: *Drm, scanout: *Gpu.Scanout) ?u32 {
+        if (scanout.framebuffer != 0) return scanout.framebuffer;
+        scanout.framebuffer = self.card.addFramebuffer(scanout.shared()) orelse {
             if (self.fb_warned) return null;
             self.fb_warned = true;
-            std.log.warn("compositor: the display rejected a {d}x{d} buffer with layout {x}", .{ Gl.gbm_bo_get_width(bo), Gl.gbm_bo_get_height(bo), Gl.gbm_bo_get_modifier(bo) });
+            std.log.warn("compositor: the display rejected a {d}x{d} buffer with layout {x}", .{ scanout.width, scanout.height, scanout.modifier });
             return null;
         };
-        const entry = self.comp.a.create(Framebuffer) catch {
-            self.card.removeFramebuffer(id);
-            return null;
-        };
-        entry.* = .{ .allocator = self.comp.a, .card = self.card, .id = id };
-        Gl.gbm_bo_set_user_data(bo, entry, releaseFramebuffer);
-        return id;
+        scanout.release = releaseFramebuffer;
+        scanout.context = self.card;
+        return scanout.framebuffer;
     }
 
-    fn releaseFramebuffer(_: *Gl.GbmBo, data: ?*anyopaque) callconv(.c) void {
-        const entry: *Framebuffer = @ptrCast(@alignCast(data orelse return));
-        const allocator = entry.allocator;
-        entry.card.removeFramebuffer(entry.id);
-        allocator.destroy(entry);
+    fn releaseFramebuffer(context: ?*anyopaque, framebuffer_id: u32) void {
+        const card: *kms.Card = @ptrCast(@alignCast(context orelse return));
+        card.removeFramebuffer(framebuffer_id);
     }
 
     // ---------------------------------------------------------- Cursor
@@ -5978,7 +5977,7 @@ const Drm = struct {
     }
 
     /// Draws the cursor into a frame where the display has no cursor plane.
-    fn drawSoftwareCursor(self: *Drm, output: *Output, renderer: *Gl.Renderer) void {
+    fn drawSoftwareCursor(self: *Drm, output: *Output, renderer: *Gpu.Renderer) void {
         if (self.card.cursor_hardware) return;
         if (self.software_cursor.len == 0) self.keepSoftwareCursor();
         if (self.software_cursor.len == 0) return;
@@ -6194,7 +6193,7 @@ const Drm = struct {
             self.detachTarget(output);
             output.display = null;
         }
-        // GBM lives on the card: the renderer goes before it.
+        // Scanout buffers live on the card: the renderer goes before it.
         if (self.comp.renderer) |renderer| renderer.deinit();
         self.comp.renderer = null;
         a.free(self.software_cursor);
@@ -6904,19 +6903,19 @@ test "outputs redraw the damage of the frames a reused buffer missed" {
     var output: Output = .{ .comp = undefined, .width = 1000, .height = 800, .pixels = &.{} };
     output.scheduled = true; // keep the repaint timer out of it
     // The first frame, and frames after a full repaint, draw everything.
-    try std.testing.expectEqual(@as(?Gl.Clip, null), output.takeDamage(1));
+    try std.testing.expectEqual(@as(?Gpu.Clip, null), output.takeDamage(1));
     output.addDamage(.{ .x = 10, .y = 10, .width = 20, .height = 20 });
-    try std.testing.expectEqual(@as(?Gl.Clip, .{ .x = 10, .y = 10, .width = 20, .height = 20 }), output.takeDamage(1));
+    try std.testing.expectEqual(@as(?Gpu.Clip, .{ .x = 10, .y = 10, .width = 20, .height = 20 }), output.takeDamage(1));
     output.addDamage(.{ .x = 500, .y = 500, .width = 10, .height = 10 });
     // A buffer two frames old also lacks the previous frame's change.
-    try std.testing.expectEqual(@as(?Gl.Clip, .{ .x = 10, .y = 10, .width = 500, .height = 500 }), output.takeDamage(2));
+    try std.testing.expectEqual(@as(?Gpu.Clip, .{ .x = 10, .y = 10, .width = 500, .height = 500 }), output.takeDamage(2));
     // Damage is clipped to the output, and unknown buffer ages redraw everything.
     output.addDamage(.{ .x = 990, .y = -5, .width = 50, .height = 10 });
-    try std.testing.expectEqual(@as(?Gl.Clip, null), output.takeDamage(0));
+    try std.testing.expectEqual(@as(?Gpu.Clip, null), output.takeDamage(0));
     output.addDamage(.{ .x = 990, .y = -5, .width = 50, .height = 10 });
-    try std.testing.expectEqual(@as(?Gl.Clip, .{ .x = 990, .y = 0, .width = 10, .height = 5 }), output.takeDamage(1));
+    try std.testing.expectEqual(@as(?Gpu.Clip, .{ .x = 990, .y = 0, .width = 10, .height = 5 }), output.takeDamage(1));
     output.scheduleRepaint();
-    try std.testing.expectEqual(@as(?Gl.Clip, null), output.takeDamage(1));
+    try std.testing.expectEqual(@as(?Gpu.Clip, null), output.takeDamage(1));
 }
 
 test "keyboards switch layouts on the keymap's group keys" {

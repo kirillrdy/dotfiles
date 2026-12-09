@@ -149,7 +149,7 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds(settings("closed"))
 
     with subtest("the compositor composites on the GPU"):
-        machine.succeed("journalctl -b | grep -F 'compositor: rendering with GLES'")
+        machine.succeed("journalctl -b | grep -F 'compositor: rendering with Vulkan'")
         machine.fail("journalctl -b | grep -F 'compositor: no cursor'")
     with subtest("GL clients get the linux-dmabuf format table"):
         print(machine.succeed(user("wayland-info -i zwp_linux_dmabuf_v1 | head -40")))

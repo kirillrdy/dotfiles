@@ -64,7 +64,7 @@ in
       TTYVTDisallocate = true;
     };
   };
-  # Mesa's EGL and GBM drivers, for the native compositor and GL clients.
+  # Mesa's Vulkan, GBM and EGL drivers, for the native compositor and clients.
   hardware.graphics.enable = true;
   # A switch re-activates getty.target; a getty on tty1 would conflict with and
   # stop the display manager. NixOS' display-manager module disables it the same way.

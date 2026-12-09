@@ -110,8 +110,19 @@ pub fn build(b: *std.Build) void {
     }
     desktop.addOptions("options", options);
     // Input uses Linux evdev and netlink uevents directly; nothing links libinput or libudev.
-    // GPU compositing: GLES through EGL on GBM scanout buffers.
-    if (target.result.os.tag == .linux) for ([_][]const u8{ "egl", "glesv2", "gbm" }) |name| desktop.linkSystemLibrary(name, .{});
+    // GPU compositing: Vulkan into buffers shared with the display. The API comes from
+    // its C header, and the shaders are compiled to SPIR-V and embedded.
+    const vulkan_header = b.addWriteFiles().add("vulkan.h", "#include <vulkan/vulkan_core.h>\n");
+    const vulkan = b.addTranslateC(.{ .root_source_file = vulkan_header, .target = target, .optimize = optimize });
+    vulkan.addIncludePath(.{ .cwd_relative = requiredPath(b, "VULKAN_INCLUDE_DIR") });
+    desktop.addImport("vulkan", vulkan.createModule());
+    for ([_][]const u8{ "vert", "frag" }) |stage| {
+        const compile = b.addSystemCommand(&.{ "glslangValidator", "--quiet", "-V", "--target-env", "vulkan1.3", "-o" });
+        const spirv = compile.addOutputFileArg(b.fmt("desktop-vulkan.{s}.spv", .{stage}));
+        compile.addFileArg(b.path(b.fmt("desktop-vulkan.{s}", .{stage})));
+        desktop.addAnonymousImport(b.fmt("desktop-vulkan.{s}.spv", .{stage}), .{ .root_source_file = spirv });
+    }
+    if (target.result.os.tag == .linux) desktop.linkSystemLibrary("vulkan", .{});
     const session = b.addExecutable(.{ .name = "desktop-zig", .root_module = desktop });
     b.installArtifact(session);
     const icons = b.addInstallDirectory(.{ .source_dir = b.path("desktop-icons"), .install_dir = .prefix, .install_subdir = "share/icons/hicolor/scalable/status" });
@@ -144,7 +155,7 @@ pub fn build(b: *std.Build) void {
     for (desktop.import_table.keys(), desktop.import_table.values()) |name, dependency| test_module.addImport(name, dependency);
     test_module.link_objects.appendSlice(b.graph.arena, desktop.link_objects.items) catch @panic("OOM");
     const tests = b.addTest(.{ .name = "desktop-tests", .root_module = test_module, .filters = if (integration_tests) &.{"integration:"} else &.{} });
-    // Elsewhere the GPU compositor's EGL, GLES and GBM symbols stay unresolved; unit tests never reach them.
+    // Elsewhere the GPU compositor's Vulkan symbols stay unresolved; unit tests never reach them.
     if (target.result.os.tag != .linux) tests.linker_allow_shlib_undefined = true;
     b.step("test-binary", "Build tests for execution in a NixOS VM").dependOn(&b.addInstallArtifact(tests, fixture_install).step);
     const test_step = b.step("test", "Run unit and protocol checks");

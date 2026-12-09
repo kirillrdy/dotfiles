@@ -109,6 +109,7 @@
                 WAYLAND_XML
                 UNICODE_DATA_DIR
                 XKB_KEYSYMS_HEADER
+                VULKAN_INCLUDE_DIR
                 DESKTOP_RUNTIME_SOUND_FILE
                 DESKTOP_RUNTIME_CODEX_ICON
                 DESKTOP_RUNTIME_XLOCALE_DIR

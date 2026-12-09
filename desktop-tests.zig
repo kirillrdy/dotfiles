@@ -127,10 +127,10 @@ test "disk usage uses fragment sizes and excludes free reserved blocks" {
 }
 
 test "only the C library bindings call into libc" {
-    // The C libraries still linked (EGL and GBM) bring libc with them;
-    // their binding modules may use it, and everything else goes through Zig
+    // The C library still linked (the Vulkan loader) brings libc with it;
+    // the binding modules may use it, and everything else goes through Zig
     // and the kernel. On macOS libSystem is the kernel interface.
-    const bindings = [_][]const u8{ "desktop-gl.zig", "desktop-darwin.zig", "desktop-macos.zig", "desktop-tests.zig" };
+    const bindings = [_][]const u8{ "desktop-vulkan.zig", "desktop-darwin.zig", "desktop-macos.zig", "desktop-tests.zig" };
     const forbidden = [_][]const u8{ "std.c.", "extern \"c\"", "extern fn", "c_allocator", "std.DynLib" };
     const io = std.testing.io;
     var dir = std.Io.Dir.cwd().openDir(io, ".", .{ .iterate = true }) catch return error.SkipZigTest;
@@ -181,7 +181,7 @@ test {
     _ = @import("desktop-drm.zig");
     _ = @import("desktop-logind.zig");
     _ = @import("desktop-evdev.zig");
-    _ = @import("desktop-gl.zig");
+    _ = @import("desktop-vulkan.zig");
     _ = @import("desktop-syncobj.zig");
     _ = @import("desktop-xcursor.zig");
     _ = @import("desktop-switcher.zig");

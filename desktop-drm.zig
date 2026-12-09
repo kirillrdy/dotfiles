@@ -1,6 +1,6 @@
 //! Kernel mode setting without libdrm: connector discovery, modes, the
 //! cursor plane and page flips through the DRM ioctls. Frames are drawn by
-//! the GPU (desktop-gl.zig) into GBM buffers registered as framebuffers;
+//! the GPU (desktop-vulkan.zig) into dmabufs registered as framebuffers;
 //! dumb buffers only hold the cursor.
 const std = @import("std");
 const linux = std.os.linux;
@@ -127,6 +127,62 @@ pub const MapDumb = extern struct {
 
 pub const DestroyDumb = extern struct { handle: u32 = 0 };
 
+/// struct drm_prime_handle and struct drm_gem_close.
+const PrimeHandle = extern struct { handle: u32 = 0, flags: u32 = 0, fd: i32 = -1 };
+const GemClose = extern struct { handle: u32, pad: u32 = 0 };
+/// DRM_CLOEXEC | DRM_RDWR: the descriptor PRIME hands out.
+const prime_flags: u32 = 0o2000000 | 0o2;
+
+/// Where one plane lies in a shared buffer.
+pub const PlaneLayout = struct { offset: u32, stride: u32 };
+
+/// A GPU buffer shared as a dmabuf: one buffer holding up to four planes.
+pub const SharedBuffer = struct {
+    fd: i32,
+    width: u32,
+    height: u32,
+    format: u32,
+    modifier: u64,
+    planes: []const PlaneLayout,
+};
+
+/// Registers a dmabuf as a framebuffer on the card open as `fd`. Tiled
+/// layouts (NVIDIA's always are) need their modifier, where the driver
+/// takes modifiers (`modifiers`); DRM_FORMAT_MOD_INVALID keeps the implicit layout.
+pub fn dmabufFramebuffer(fd: i32, modifiers: bool, buffer: SharedBuffer) ?u32 {
+    var prime: PrimeHandle = .{ .fd = buffer.fd };
+    if (!call(fd, ioctl.prime_fd_to_handle, &prime)) return null;
+    // The framebuffer keeps the buffer; the handle is only needed to name it.
+    defer closeHandle(fd, prime.handle);
+    const explicit = buffer.modifier != modifier_invalid and modifiers;
+    var command: FbCommand2 = .{ .width = buffer.width, .height = buffer.height, .pixel_format = buffer.format, .flags = if (explicit) fb_modifiers else 0 };
+    for (buffer.planes[0..@min(buffer.planes.len, 4)], 0..) |plane, index| {
+        command.handles[index] = prime.handle;
+        command.pitches[index] = plane.stride;
+        command.offsets[index] = plane.offset;
+        if (explicit) command.modifier[index] = buffer.modifier;
+    }
+    if (!call(fd, ioctl.add_fb2, &command)) return null;
+    return command.fb_id;
+}
+
+/// A linear 32-bit buffer on the card open as `fd`, shared as a dmabuf: what
+/// a GPU of its own draws into for a card without one (a virtual display).
+pub fn sharedDumbBuffer(fd: i32, width: u32, height: u32) ?struct { fd: i32, stride: u32 } {
+    var request: CreateDumb = .{ .width = width, .height = height, .bpp = 32 };
+    if (!call(fd, ioctl.create_dumb, &request)) return null;
+    // The dmabuf keeps the buffer.
+    defer closeHandle(fd, request.handle);
+    var prime: PrimeHandle = .{ .handle = request.handle, .flags = prime_flags };
+    if (!call(fd, ioctl.prime_handle_to_fd, &prime)) return null;
+    return .{ .fd = prime.fd, .stride = request.pitch };
+}
+
+fn closeHandle(fd: i32, handle: u32) void {
+    var request: GemClose = .{ .handle = handle };
+    _ = call(fd, ioctl.gem_close, &request);
+}
+
 pub const GetCap = extern struct { capability: u64 = 0, value: u64 = 0 };
 pub const SetClientCap = extern struct { capability: u64 = 0, value: u64 = 0 };
 
@@ -246,7 +302,10 @@ pub const VblankEvent = extern struct {
 };
 
 pub const ioctl = struct {
+    pub const gem_close = ioctlNumber(write_only, 0x09, GemClose);
     pub const get_cap = ioctlNumber(read_write, 0x0c, GetCap);
+    pub const prime_handle_to_fd = ioctlNumber(read_write, 0x2d, PrimeHandle);
+    pub const prime_fd_to_handle = ioctlNumber(read_write, 0x2e, PrimeHandle);
     pub const set_client_cap = ioctlNumber(write_only, 0x0d, SetClientCap);
     pub const get_resources = ioctlNumber(read_write, 0xa0, CardResources);
     pub const set_crtc = ioctlNumber(read_write, 0xa2, Crtc);
@@ -343,6 +402,8 @@ const PrimaryPlane = struct {
     fb_id: u32 = 0,
     /// The IN_FORMATS blob: the formats and layout modifiers the plane scans out.
     in_formats: u32 = 0,
+    /// IN_FENCE_FD: a fence the flip waits for before scanning out; 0 without it.
+    in_fence_fd: u32 = 0,
 };
 
 const CursorPlane = struct {
@@ -434,9 +495,16 @@ pub const Display = struct {
 
     /// Scans out framebuffer `fb`: the first frame sets the mode and shows at
     /// once; later ones flip atomically at the next vblank (folding in any
-    /// pending cursor update) and report it through on_flip.
-    pub fn show(self: *Display, fb: u32) Shown {
+    /// pending cursor update) and report it through on_flip. The flip waits
+    /// for `fence` (a sync_file, or -1): the GPU finishing the frame.
+    pub fn show(self: *Display, fb: u32, fence: i32) Shown {
         if (self.flipping or !self.card.active) return .failed;
+        // Without IN_FENCE_FD (and for mode sets) the frame is waited for here.
+        const fenced = fence >= 0 and self.modeset and self.primary_plane.in_fence_fd != 0;
+        if (fence >= 0 and !fenced) {
+            var poll = [_]linux.pollfd{.{ .fd = fence, .events = linux.POLL.IN, .revents = 0 }};
+            _ = linux.poll(&poll, 1, 1000);
+        }
         if (!self.modeset) {
             var connectors = [_]u32{self.connector};
             var request: Crtc = .{ .set_connectors_ptr = @intFromPtr(&connectors), .count_connectors = 1, .crtc_id = self.crtc, .fb_id = fb, .mode_valid = 1, .mode = self.mode };
@@ -453,13 +521,18 @@ pub const Display = struct {
         const want_visible = if (with_cursor) self.cursorVisible() else false;
         const want_fb: u32 = if (want_visible) self.card.cursors[self.card.cursor_front].fb else 0;
         var objs = [_]u32{ self.primary_plane.id, self.cursor_plane.id };
-        var counts = [_]u32{ 1, 10 };
-        var props: [11]u32 = undefined;
+        const primary_count: u32 = if (fenced) 2 else 1;
+        var counts = [_]u32{ primary_count, 10 };
+        var props: [12]u32 = undefined;
+        var values: [12]u64 = undefined;
         props[0] = self.primary_plane.fb_id;
-        @memcpy(props[1..11], &self.cursor_plane.props);
-        var values: [11]u64 = undefined;
         values[0] = fb;
-        if (with_cursor) @memcpy(values[1..11], &self.cursorPropValues(want_visible, want_fb));
+        if (fenced) {
+            props[1] = self.primary_plane.in_fence_fd;
+            values[1] = @intCast(fence);
+        }
+        @memcpy(props[primary_count..][0..10], &self.cursor_plane.props);
+        if (with_cursor) @memcpy(values[primary_count..][0..10], &self.cursorPropValues(want_visible, want_fb));
         var request: Atomic = .{
             .flags = atomic_nonblock | page_flip_event,
             .count_objs = if (with_cursor) 2 else 1,
@@ -774,7 +847,8 @@ pub const Card = struct {
                 } else false;
                 if (!used) if (self.findProperty(plane_id, object_plane, "FB_ID")) |fb_prop| {
                     const in_formats: u32 = if (self.findProperty(plane_id, object_plane, "IN_FORMATS")) |prop| @truncate(prop.value) else 0;
-                    result.primary = .{ .id = plane_id, .fb_id = fb_prop.id, .in_formats = in_formats };
+                    const in_fence_fd: u32 = if (self.findProperty(plane_id, object_plane, "IN_FENCE_FD")) |prop| prop.id else 0;
+                    result.primary = .{ .id = plane_id, .fb_id = fb_prop.id, .in_formats = in_formats, .in_fence_fd = in_fence_fd };
                 };
             } else if (kind == plane_type_cursor and result.cursor.id == 0) {
                 const used = for (self.displays.items) |display| {
@@ -824,22 +898,9 @@ pub const Card = struct {
         return null;
     }
 
-    pub const FramePlane = struct { handle: u32, stride: u32, offset: u32 };
-
-    /// Registers a GPU buffer as a framebuffer, for `Display.show`. Tiled
-    /// layouts (NVIDIA's always are) need their modifier, where the driver
-    /// takes modifiers; DRM_FORMAT_MOD_INVALID keeps the implicit layout.
-    pub fn addFramebuffer(self: *Card, width: u32, height: u32, format: u32, planes: []const FramePlane, modifier: u64) ?u32 {
-        var command: FbCommand2 = .{ .width = width, .height = height, .pixel_format = format };
-        for (planes[0..@min(planes.len, 4)], 0..) |plane, index| {
-            command.handles[index] = plane.handle;
-            command.pitches[index] = plane.stride;
-            command.offsets[index] = plane.offset;
-            if (modifier != modifier_invalid and self.modifiers) command.modifier[index] = modifier;
-        }
-        if (modifier != modifier_invalid and self.modifiers) command.flags = fb_modifiers;
-        if (!call(self.fd, ioctl.add_fb2, &command)) return null;
-        return command.fb_id;
+    /// Registers a GPU buffer shared as a dmabuf as a framebuffer, for `Display.show`.
+    pub fn addFramebuffer(self: *Card, buffer: SharedBuffer) ?u32 {
+        return dmabufFramebuffer(self.fd, self.modifiers, buffer);
     }
 
     /// The layout modifiers `display`'s primary plane scans out `format` in,
