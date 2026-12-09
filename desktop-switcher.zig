@@ -255,8 +255,7 @@ fn highlight(canvas: raster.Canvas, x: f64, width: f64, height: f64, active: boo
     canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = x, .y = 13, .width = width, .height = height }, .radius = 16 } }}, color);
 }
 fn paintLabel(canvas: raster.Canvas, value: ?fonts.Mask, x: f64, y: f64) void {
-    const mask = value orelse return;
-    raster.mask(canvas.target, .{ .x = @as(i32, @intFromFloat(x * canvas.scale)) + mask.left, .y = @as(i32, @intFromFloat(y * canvas.scale)) + mask.top, .width = mask.width, .height = mask.height }, mask.pixels, .{ .red = 1, .green = 1, .blue = 1 });
+    fonts.paintMask(canvas, value, x, y, .{ .red = 1, .green = 1, .blue = 1 });
 }
 fn arrow(canvas: raster.Canvas, x: f64, y: f64, item: Item, window_selection: bool) void {
     if (item.count < 2 and !(item.selected and window_selection)) return;

@@ -4,7 +4,6 @@
 const std = @import("std");
 const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
-const env = @import("desktop-env");
 const linux = std.os.linux;
 const darwin = @import("builtin").os.tag.isDarwin();
 
@@ -242,8 +241,6 @@ pub fn readLink(a: std.mem.Allocator, io: std.Io, path: []const u8) ![:0]u8 {
     return a.dupeSentinel(u8, target[0..got], 0);
 }
 
-/// Creates a new file named `prefix` plus six random characters, readable and
-/// writable only by the user, like mkstemp. The caller closes the descriptor.
 fn fillRandomSuffix(io: std.Io, tail: []u8) void {
     const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     var random: [6]u8 = undefined;
@@ -251,6 +248,8 @@ fn fillRandomSuffix(io: std.Io, tail: []u8) void {
     for (random, tail) |byte, *slot| slot.* = alphabet[byte % alphabet.len];
 }
 
+/// Creates a new file named `prefix` plus six random characters, readable and
+/// writable only by the user, like mkstemp. The caller closes the descriptor.
 pub fn createTemporary(a: std.mem.Allocator, io: std.Io, prefix: []const u8) !struct { fd: std.Io.File.Handle, path: [:0]u8 } {
     const path = try std.fmt.allocPrintSentinel(a, "{s}XXXXXX", .{prefix}, 0);
     errdefer a.free(path);

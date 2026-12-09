@@ -392,9 +392,7 @@ pub const MainLoop = struct {
     /// Removes a source; returns whether it existed. Safe from inside its own callback.
     pub fn remove(self: *MainLoop, id: u32) bool {
         self.mutex.lockUncancelable(self.io);
-        const source = for (self.sources.items) |source| {
-            if (source.id == id and !source.removed) break source;
-        } else {
+        const source = self.findLocked(id) orelse {
             self.mutex.unlock(self.io);
             return false;
         };

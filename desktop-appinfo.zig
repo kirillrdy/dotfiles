@@ -9,7 +9,6 @@
 //! an application directory changes.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const env = @import("desktop-env");
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
 const paths = @import("desktop-paths.zig");

@@ -25,8 +25,11 @@ pub const Service = struct {
     devices: *devices.Service,
     subscription: devices.Subscriber = undefined,
     battery_alerts: battery.Alerts = .{},
+    /// WB_PANEL_DEMO=1 shows fixed values for screenshots instead of live data.
+    demo: bool = false,
 
     pub fn start(self: *Service) void {
+        self.demo = std.mem.eql(u8, self.environ.get("WB_PANEL_DEMO") orelse "", "1");
         for (&self.sources, 0..) |*source, i| source.* = .{ .owner = self, .index = i };
         self.subscription = .{ .context = self, .changed = &deviceChanged };
         self.devices.subscribe(&self.subscription);
@@ -89,7 +92,7 @@ const Source = struct {
         var arena = std.heap.ArenaAllocator.init(self.owner.allocator);
         defer arena.deinit();
         const alloc = arena.allocator();
-        if (self.index == 1 and !std.mem.eql(u8, self.owner.environ.get("WB_PANEL_DEMO") orelse "", "1")) {
+        if (self.index == 1 and !self.owner.demo) {
             if (self.owner.devices.network_client) |client| data.addNetwork(alloc, &update, client.state()) catch return;
             data.addAudio(alloc, &update, if (self.owner.devices.audio_service) |service| service.state(.output) else null, if (self.owner.devices.audio_service) |service| service.state(.input) else null) catch return;
             data.addBattery(alloc, &update, self.owner.devices.battery_state) catch return;
@@ -106,13 +109,12 @@ const Source = struct {
         const output = self.owner.allocator.create(Output) catch return null;
         output.* = .{ .allocator = self.owner.allocator, .arena = std.heap.ArenaAllocator.init(self.owner.allocator), .value = undefined };
         const alloc = output.arena.allocator();
-        const demo = std.mem.eql(u8, self.owner.environ.get("WB_PANEL_DEMO") orelse "", "1");
         const result = blk: {
             if (self.index == 0) {
                 if (self.monitor == null) self.monitor = data.Monitor.init(alloc, self.owner.io) catch break :blk null;
-                break :blk self.monitor.?.sample(alloc, self.owner.io, demo) catch null;
+                break :blk self.monitor.?.sample(alloc, self.owner.io, self.owner.demo) catch null;
             }
-            break :blk data.sample(alloc, self.owner.io, self.owner.environ, self.owner.resources.localZone(), kinds[self.index], demo) catch null;
+            break :blk data.sample(alloc, self.owner.io, self.owner.environ, self.owner.resources.localZone(), kinds[self.index], self.owner.demo) catch null;
         };
         // Transfer the arena and its typed update to the main thread.
         if (result) |value| {

@@ -3,7 +3,6 @@
 //! nominal size is closest to the one asked for.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const env = @import("desktop-env");
 const paths = @import("desktop-paths.zig");
 
 pub const Image = struct {

@@ -6,7 +6,6 @@
 //! the wall-clock time; only conversion from an instant consults the zone.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const env = @import("desktop-env");
 
 const seconds_per_day = std.time.s_per_day;
 

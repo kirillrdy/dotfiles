@@ -1,6 +1,5 @@
 //! Opt-in Wayland input for native surfaces. Passive clients never bind seats.
 const std = @import("std");
-const mainloop = @import("desktop-loop");
 const wl = @import("wayland-client");
 const native = @import("desktop-surface.zig");
 const keyboard = @import("desktop-keyboard.zig");

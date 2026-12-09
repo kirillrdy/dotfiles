@@ -1,7 +1,6 @@
 //! Icon theme lookup in Zig. Images decode through desktop-decode.zig.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const env = @import("desktop-env");
 const decode = @import("desktop-decode.zig");
 const files = @import("desktop-paths.zig");
 const Resources = @import("desktop-resources.zig").Resources;

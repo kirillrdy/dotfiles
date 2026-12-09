@@ -77,37 +77,17 @@ fn roundedMaskOptions(canvas: Canvas, rect: Rect, radius: f64, shadow: bool, opa
     const rect_shape = rect.shape(0);
     const round_shape = rect.shape(rad);
 
-    // Precompute the 8 shadow steps if needed.
-    const ShadowStep = struct { shape: raster.Shape, alpha: f64, solid: u32 };
-    var shadow_steps: [8]ShadowStep = undefined;
+    // Precompute the shadow steps if needed.
+    const ShadowShape = struct { shape: raster.Shape, alpha: f64, solid: u32 };
+    var shadow_steps: [shadow_step_count]ShadowShape = undefined;
     var shadow_count: usize = 0;
     if (shadow) {
-        const steps: usize = 8;
-        const offset_y: f64 = 4;
-        const spread: f64 = 4;
-        const blur: f64 = 16;
-        const alpha: f64 = 0.2;
-        const outer = spread + blur;
-        const inner = spread - blur * 0.4;
-        var cum: f64 = 0;
-        for (0..steps) |step| {
-            const t = @as(f64, @floatFromInt(step + 1)) / @as(f64, @floatFromInt(steps));
-            const expand = outer + (inner - outer) * t;
-            const target = alpha * (t * t * (3 - 2 * t));
-            if (target <= cum or cum >= 0.999) continue;
-            const step_alpha = std.math.clamp((target - cum) / (1 - cum), 0, 1);
-            cum = target;
-            const sr: Rect = .{
-                .x = rect.x - expand,
-                .y = rect.y + offset_y - expand,
-                .width = rect.width + 2 * expand,
-                .height = rect.height + 2 * expand,
-            };
-            if (sr.width <= 0 or sr.height <= 0) continue;
+        const steps = shadowSteps(rect, rad, 4, 4, 16, 0.2);
+        for (steps.items[0..steps.len]) |step| {
             shadow_steps[shadow_count] = .{
-                .shape = sr.shape(@max(0, rad + expand)),
-                .alpha = step_alpha,
-                .solid = raster.colorPixel(.{ .red = 0, .green = 0, .blue = 0, .alpha = step_alpha }, 1),
+                .shape = step.rect.shape(step.radius),
+                .alpha = step.alpha,
+                .solid = raster.colorPixel(.{ .red = 0, .green = 0, .blue = 0, .alpha = step.alpha }, 1),
             };
             shadow_count += 1;
         }
@@ -156,14 +136,18 @@ fn roundedMaskOptions(canvas: Canvas, rect: Rect, radius: f64, shadow: bool, opa
     };
 }
 
-fn drawShadowRect(canvas: Canvas, r: Rect, corner_radius: f64, offset_y: f64, spread: f64, blur: f64, alpha: f64, occlude_inner: bool) void {
-    if (alpha <= 0 or r.width <= 0 or r.height <= 0) return;
-    const steps: usize = 8;
+const shadow_step_count = 8;
+const ShadowStep = struct { rect: Rect, radius: f64, alpha: f64 };
+
+/// Stacked rounded rectangles approximating a CSS box shadow.
+fn shadowSteps(r: Rect, corner_radius: f64, offset_y: f64, spread: f64, blur: f64, alpha: f64) struct { items: [shadow_step_count]ShadowStep, len: usize } {
+    var result: [shadow_step_count]ShadowStep = undefined;
+    var len: usize = 0;
     const outer = spread + blur;
     const inner = spread - blur * 0.4;
     var cum: f64 = 0;
-    for (0..steps) |step| {
-        const t = @as(f64, @floatFromInt(step + 1)) / @as(f64, @floatFromInt(steps));
+    for (0..shadow_step_count) |step| {
+        const t = @as(f64, @floatFromInt(step + 1)) / @as(f64, @floatFromInt(shadow_step_count));
         const expand = outer + (inner - outer) * t;
         // Smoothstep cumulative profile matching CSS spread + blur decay.
         const target = alpha * (t * t * (3 - 2 * t));
@@ -177,11 +161,21 @@ fn drawShadowRect(canvas: Canvas, r: Rect, corner_radius: f64, offset_y: f64, sp
             .height = r.height + 2 * expand,
         };
         if (sr.width <= 0 or sr.height <= 0) continue;
-        const shadow_color: raster.Color = .{ .red = 0, .green = 0, .blue = 0, .alpha = step_alpha };
+        result[len] = .{ .rect = sr, .radius = @max(0, corner_radius + expand), .alpha = step_alpha };
+        len += 1;
+    }
+    return .{ .items = result, .len = len };
+}
+
+fn drawShadowRect(canvas: Canvas, r: Rect, corner_radius: f64, offset_y: f64, spread: f64, blur: f64, alpha: f64, occlude_inner: bool) void {
+    if (alpha <= 0 or r.width <= 0 or r.height <= 0) return;
+    const steps = shadowSteps(r, corner_radius, offset_y, spread, blur, alpha);
+    for (steps.items[0..steps.len]) |step| {
+        const shadow_color: raster.Color = .{ .red = 0, .green = 0, .blue = 0, .alpha = step.alpha };
         if (occlude_inner) {
-            canvas.drawRoundedExcluded(sr, @max(0, corner_radius + expand), shadow_color, .{ .rect = r, .radius = corner_radius });
+            canvas.drawRoundedExcluded(step.rect, step.radius, shadow_color, .{ .rect = r, .radius = corner_radius });
         } else {
-            canvas.draw(&.{sr.shape(@max(0, corner_radius + expand))}, shadow_color);
+            canvas.draw(&.{step.rect.shape(step.radius)}, shadow_color);
         }
     }
 }

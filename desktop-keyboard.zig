@@ -3,7 +3,6 @@
 const std = @import("std");
 const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
-const env = @import("desktop-env");
 const linux = std.os.linux;
 const xkb = @import("desktop-xkb.zig");
 const runtime = @import("desktop-runtime.zig");

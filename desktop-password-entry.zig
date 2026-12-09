@@ -320,14 +320,14 @@ pub const Entry = struct {
                 glyph = try self.renderer.renderLayout(self.allocator, bytes[0..len :0], .{ .font = "monospace", .size = 14.666 * canvas.scale, .dpi = 96 * canvas.scale, .width = @intFromFloat(self.advance * canvas.scale), .lines = 1, .origin = .top });
             }
             const mask = glyph orelse self.bullet.?;
-            raster.mask(target, .{ .x = @as(i32, @intFromFloat(x * canvas.scale)) + mask.left, .y = @as(i32, @intFromFloat((rect.y + (rect.height - @as(f64, @floatFromInt(mask.logical_height)) / canvas.scale) / 2) * canvas.scale)) + mask.top, .width = mask.width, .height = mask.height }, mask.pixels, color(0xffffff));
+            mask.paint(canvas, x, rect.y + (rect.height - @as(f64, @floatFromInt(mask.logical_height)) / canvas.scale) / 2, color(0xffffff));
         }
         const caret_x = rect.x + 12 + @as(f64, @floatFromInt(cursor - self.first)) * self.advance;
         if (self.focused and self.caret) canvas.draw(&.{.{ .line = .{ .start = .{ .x = caret_x, .y = rect.y + 11 }, .end = .{ .x = caret_x, .y = rect.y + rect.height - 11 }, .radius = 0.65 } }}, color(0xffffff));
     }
     fn paintFrame(self: *const Entry, canvas: raster.Canvas) void {
         const rect = self.rect;
-        canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = rect.x, .y = rect.y, .width = rect.width, .height = rect.height }, .radius = 9 } }}, color(0x242427));
+        canvas.draw(&.{rect.shape(9)}, color(0x242427));
         canvas.draw(&.{.{ .rounded_stroke = .{ .rect = .{ .x = rect.x + 1, .y = rect.y + 1, .width = rect.width - 2, .height = rect.height - 2 }, .radius = 8, .width = if (self.focused) 2 else 1 } }}, color(if (self.focused) 0x78aeed else 0x606066));
     }
     fn publicAdvance(self: *Entry, offset: usize, scale: u32) !f64 {
@@ -343,7 +343,7 @@ pub const Entry = struct {
         self.text_scale = scale;
         const rect = self.rect;
         const cursor = try self.publicAdvance(self.buffer.cursor, scale);
-        const anchor = try self.publicAdvance(self.buffer.anchor, scale);
+        const anchor = if (self.buffer.anchor == self.buffer.cursor) cursor else try self.publicAdvance(self.buffer.anchor, scale);
         const available = @max(1, rect.width - 24);
         if (cursor - self.text_offset > available - 1) self.text_offset = @max(0, cursor - available + 1);
         if (cursor < self.text_offset) self.text_offset = cursor;

@@ -1,8 +1,6 @@
 //! Portal settings: fixed GNOME appearance values matching desktop.nix, and a
 //! fontconfig serial that changes when font directories do.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
-const env = @import("desktop-env");
 const mainloop = @import("desktop-loop");
 const dbus = @import("dbus");
 const appearance = "org.freedesktop.appearance";
@@ -39,7 +37,7 @@ pub const Service = struct {
     serial: i32 = 0,
     timer: u32 = 0,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, dirs: *const @import("desktop-paths.zig").Dirs, connection: *dbus.Connection) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, dirs: *const @import("desktop-paths.zig").Dirs, connection: *dbus.Connection) !*Service {
         const self = try allocator.create(Service);
         self.* = .{ .allocator = allocator, .io = io, .loop = loop, .connection = connection };
         errdefer self.destroy();
@@ -47,14 +45,11 @@ pub const Service = struct {
         if (@import("desktop-watch.zig").Watcher.create(allocator, io, loop, &fontsChanged, self)) |watcher| {
             self.fonts = watcher;
             try watcher.watch("/etc/fonts");
-            if (environ.get("HOME")) |home| {
-                const directory = try std.fmt.allocPrint(allocator, "{s}/.fonts", .{home});
+            for ([_][]const u8{ dirs.home, dirs.data }, [_][]const u8{ ".fonts", "fonts" }) |base, child| {
+                const directory = try std.fs.path.join(allocator, &.{ base, child });
                 defer allocator.free(directory);
                 try watcher.watch(directory);
             }
-            const fonts = try std.fmt.allocPrint(allocator, "{s}/fonts", .{dirs.data});
-            defer allocator.free(fonts);
-            try watcher.watch(fonts);
         } else |_| {}
         return self;
     }

@@ -751,7 +751,7 @@ pub const Form = struct {
                         box.y += 26;
                         box.height -= 26;
                     }
-                    canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height }, .radius = 9 } }}, color(if (field.kind == .toggle and field.checked) @as(u32, 0x245b98) else if (self.hover == field.id) @as(u32, 0x505055) else 0x36363c));
+                    canvas.draw(&.{box.shape(9)}, color(if (field.kind == .toggle and field.checked) @as(u32, 0x245b98) else if (self.hover == field.id) @as(u32, 0x505055) else 0x36363c));
                     if (field.kind == .choice) {
                         const label = if (field.selected) |index| field.options.items[index].label else "Select…";
                         if (field.choice_mask == null) field.choice_mask = try self.makeMask(label, width - 100, false);

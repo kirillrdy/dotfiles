@@ -62,7 +62,7 @@ pub const Item = struct {
         if (self.pixels) |image| decode.free(a, image);
         self.pixels = null;
         if (self.show_apps) {
-            self.pixels = icons.load(resources, a, "view-app-grid-symbolic", size, scale, @import("desktop-icons.zig").foreground);
+            self.pixels = icons.load(resources, a, "view-app-grid-symbolic", size, scale, icons.foreground);
         } else {
             self.pixels = icons.loadApp(resources, a, self.icon, size * scale, self.fallback, "application-x-executable");
         }
@@ -103,7 +103,7 @@ pub const View = struct {
         const id = if (window_id) |value| try self.allocator.dupeSentinel(u8, std.mem.span(value), 0) else null;
         errdefer if (id) |value| self.allocator.free(value);
         try self.items.ensureUnusedCapacity(self.allocator, 1);
-        self.items.appendAssumeCapacity(.{ .title = owned, .window_id = id, .app = if (app) |info| info.ref() else null, .fallback = if (fallback) |image| @import("desktop-decode.zig").clone(self.allocator, image) else null, .icon = if (app) |info| info.icon else null });
+        self.items.appendAssumeCapacity(.{ .title = owned, .window_id = id, .app = if (app) |info| info.ref() else null, .fallback = if (fallback) |image| decode.clone(self.allocator, image) else null, .icon = if (app) |info| info.icon else null });
     }
     pub fn relayout(self: *View, width: u32, height: u32) void {
         self.layout = Layout.init(width, height, self.items.items.len);

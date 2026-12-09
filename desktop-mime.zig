@@ -4,7 +4,6 @@
 //! aliases and the subclass hierarchy.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const env = @import("desktop-env");
 const paths = @import("desktop-paths.zig");
 
 pub const unknown = "application/octet-stream";

@@ -38,7 +38,7 @@ pub fn place(ui: *form.Form, id: usize, rect: Rect) void {
     if (item.entry) |entry| entry.rect = .{ .x = rect.x + 12, .y = rect.y + 24, .width = rect.width - 24, .height = @max(30, rect.height - 28) };
 }
 pub fn fill(canvas: Canvas, rect: Rect, rgb: u32, radius: f64) void {
-    canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = rect.x, .y = rect.y, .width = rect.width, .height = rect.height }, .radius = radius } }}, raster.Color.rgb(rgb, 1));
+    raster.rounded(canvas, rect, radius, rgb);
 }
 pub fn line(canvas: Canvas, x: f64, y: f64, width: f64) void {
     fill(canvas, .{ .x = x, .y = y, .width = width, .height = 1 }, background, 0);
@@ -144,7 +144,7 @@ pub const Icons = struct {
         if (image == null) {
             const asset: ?[]const u8 = if (std.mem.eql(u8, name, "file-chooser-options-symbolic")) @embedFile("desktop-icons/file-chooser-options-symbolic.svg") else if (std.mem.eql(u8, name, "file-chooser-folder-search-symbolic")) @embedFile("desktop-icons/file-chooser-folder-search-symbolic.svg") else null;
             if (asset) |svg| {
-                image = @import("desktop-decode.zig").bytes(a, svg, physical);
+                image = decode.bytes(a, svg, physical);
             } else {
                 const symbolic = std.mem.endsWith(u8, name, "-symbolic");
                 image = @import("desktop-icons.zig").load(resources, a, name, physical, 1, if (symbolic) @import("desktop-icons.zig").white else null);

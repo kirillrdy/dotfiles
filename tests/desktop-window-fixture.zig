@@ -3,6 +3,7 @@ const std = @import("std");
 const Environment = @import("desktop").env.Environment;
 const desktop = @import("desktop");
 const mainloop = desktop.mainloop;
+const pumpFor = @import("fixture-util.zig").pumpFor;
 const wire = desktop.window.wire;
 const State = struct {
     painted: bool = false,
@@ -87,13 +88,6 @@ fn idle(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLoop)
             if (ptr) |value| @as(*@This(), @ptrCast(@alignCast(value))).paints += 1;
             @memset(pixels.pixels, 0xff245b98);
         }
-        fn pump(io: std.Io, event_loop: *mainloop.MainLoop, milliseconds: i64) !void {
-            const until = std.Io.Clock.awake.now(io).toMicroseconds() + milliseconds * 1000;
-            while (std.Io.Clock.awake.now(io).toMicroseconds() < until) {
-                while (event_loop.iteration(false)) {}
-                try io.sleep(.fromMilliseconds(1), .awake);
-            }
-        }
     };
     var probe: Probe = .{};
     const client = try wire.Client.create(init.gpa, init.io, environ, loop, .{}, null);
@@ -104,20 +98,20 @@ fn idle(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLoop)
     try window.show();
     const panel = try wire.Surface.createPixels(output, .{ .namespace = "idle-panel", .layer = 2, .anchors = wire.top | wire.left | wire.right, .height = 32, .exclusive_zone = 32 }, &Probe.paint, null);
     try panel.show();
-    try Probe.pump(init.io, loop, 500);
+    pumpFor(init.io, loop, 500_000);
     try std.testing.expect(probe.paints > 0);
     try std.testing.expectEqual(@as(u32, @intCast(output.height() - 32)), window.height);
     const paints = probe.paints;
     for (0..5) |_| {
         panel.redraw();
-        try Probe.pump(init.io, loop, 80);
+        pumpFor(init.io, loop, 80_000);
     }
     try std.testing.expectEqual(paints, probe.paints);
     panel.hide();
-    try Probe.pump(init.io, loop, 200);
+    pumpFor(init.io, loop, 200_000);
     try std.testing.expectEqual(@as(u32, @intCast(output.height())), window.height);
     try panel.show();
-    try Probe.pump(init.io, loop, 200);
+    pumpFor(init.io, loop, 200_000);
     try std.testing.expectEqual(@as(u32, @intCast(output.height() - 32)), window.height);
     std.debug.print("PASS idle window: panel repaints preserve sleep; panel map/unmap updates exclusive space\n", .{});
 }

@@ -4,7 +4,6 @@
 //! metadata is read with desktop-opentype.zig when an owner loads a Catalog.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const env = @import("desktop-env");
 const opentype = @import("desktop-opentype.zig");
 const paths = @import("desktop-paths.zig");
 

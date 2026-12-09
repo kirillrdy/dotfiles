@@ -50,9 +50,7 @@ fn fetch(a: std.mem.Allocator, io: std.Io, environ: *Environment) !usage.Report 
         .user_agent = "claude-code",
     });
     defer a.free(response.body);
-    const status = @backingInt(response.status);
-    if (status == 401 or status == 403) return unavailable("Claude login needs refreshing; run claude");
-    if (status != 200) return unavailable(try std.fmt.allocPrint(a, "Claude usage service returned HTTP {d}", .{status}));
+    if (try usage.statusError(a, "Claude", response.status, "Claude login needs refreshing; run claude")) |report| return report;
     return .{ .name = "Claude", .windows = parseUsage(try usage.parseJson(a, response.body)) };
 }
 

@@ -613,10 +613,7 @@ const Layout = struct {
     /// around ideographs.
     fn breakAllowed(self: *const Layout, offset: usize) bool {
         if (offset == 0 or offset >= self.text.len) return false;
-        const prev_start = previousStart(self.text, offset);
-        const prev = std.unicode.utf8Decode(self.text[prev_start..offset]) catch return false;
-        const len = std.unicode.utf8ByteSequenceLength(self.text[offset]) catch return false;
-        const next = std.unicode.utf8Decode(self.text[offset..][0..@min(len, self.text.len - offset)]) catch return false;
+        const prev, const next = self.around(offset) orelse return false;
         if (next == ' ' or next == '\t') return false;
         if (prev == ' ' or prev == '\t' or prev == '-' or prev == 0x2010 or prev == 0x2013 or prev == 0x2014 or prev == '/') return true;
         if (isWide(prev) or isWide(next)) return !(classify(next) == .neutral and !isWide(next)) or isWide(next);
@@ -708,14 +705,19 @@ const Layout = struct {
         return i;
     }
 
+    /// The codepoints just before and at a byte offset, or null on invalid UTF-8.
+    fn around(self: *const Layout, offset: usize) ?struct { u21, u21 } {
+        const prev = std.unicode.utf8Decode(self.text[previousStart(self.text, offset)..offset]) catch return null;
+        const len = std.unicode.utf8ByteSequenceLength(self.text[offset]) catch return null;
+        const next = std.unicode.utf8Decode(self.text[offset..][0..@min(len, self.text.len - offset)]) catch return null;
+        return .{ prev, next };
+    }
+
     const Run = struct { item: Item, start: usize, end: usize };
 
     /// Letters on both sides: Pango shows a hyphen when breaking there.
     fn intraWord(self: *const Layout, offset: usize) bool {
-        const prev_start = previousStart(self.text, offset);
-        const prev = std.unicode.utf8Decode(self.text[prev_start..offset]) catch return false;
-        const len = std.unicode.utf8ByteSequenceLength(self.text[offset]) catch return false;
-        const next = std.unicode.utf8Decode(self.text[offset..][0..@min(len, self.text.len - offset)]) catch return false;
+        const prev, const next = self.around(offset) orelse return false;
         const letter = struct {
             fn f(c: u21) bool {
                 return if (c < 0x80) std.ascii.isAlphabetic(@intCast(c)) else (classify(c) == .l or classify(c) == .r) and !isWide(c);

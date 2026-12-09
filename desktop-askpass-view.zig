@@ -206,7 +206,7 @@ pub const View = struct {
             paintMask(canvas, self.masks[5].?, margin, self.confirmationRect().y - 24);
         }
         if (self.masks[3]) |mask| {
-            raster.mask(target, .{ .x = @as(i32, @intFromFloat(margin * canvas.scale)) + mask.left, .y = @as(i32, @intFromFloat((self.lastEntryRect().y + 54) * canvas.scale)) + mask.top, .width = mask.width, .height = mask.height }, mask.pixels, color(if (self.status_error) 0xff7b83 else 0xffffff));
+            mask.paint(canvas, margin, self.lastEntryRect().y + 54, color(if (self.status_error) 0xff7b83 else 0xffffff));
         }
         for (self.choices, 0..) |choice, i| {
             const rect = self.choiceRect(i);

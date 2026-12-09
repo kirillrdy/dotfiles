@@ -15,7 +15,6 @@ const iwd_device_iface = "net.connman.iwd.Device";
 const iwd_station_iface = "net.connman.iwd.Station";
 const iwd_network_iface = "net.connman.iwd.Network";
 const iwd_known_iface = "net.connman.iwd.KnownNetwork";
-const iwd_agent_iface = "net.connman.iwd.Agent";
 const iwd_agent_path = "/org/dotfiles/iwd/Agent";
 
 const networkd_name = "org.freedesktop.network1";

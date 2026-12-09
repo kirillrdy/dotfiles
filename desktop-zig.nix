@@ -26,6 +26,13 @@ let
       ''
         sox ${pkgs.sound-theme-freedesktop}/share/sounds/freedesktop/stereo/audio-volume-change.oga -t wav -e signed-integer -b 16 "$out"
       '';
+  # The fonts the checks render with.
+  fontsConf = pkgs.makeFontsConf {
+    fontDirectories = [
+      pkgs.adwaita-fonts
+      pkgs.dejavu_fonts
+    ];
+  };
   # Pre-build Zig's compiler_rt, build_runner and maker once per toolchain.
   zigGlobalCache =
     pkgs.runCommand "zig-0.17-global-cache"
@@ -82,7 +89,7 @@ pkgs.stdenv.mkDerivation {
     pkgs.removeReferencesTo
   ];
   passthru = {
-    inherit zigGlobalCache;
+    inherit zigGlobalCache fontsConf;
   };
   dontStrip = true;
   WAYLAND_PROTOCOLS_DIR = "${pkgs.wayland-protocols}/share/wayland-protocols";
@@ -125,14 +132,7 @@ pkgs.stdenv.mkDerivation {
       export __EGL_VENDOR_LIBRARY_FILENAMES=${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json
     ''
     + ''
-      export FONTCONFIG_FILE=${
-        pkgs.makeFontsConf {
-          fontDirectories = [
-            pkgs.adwaita-fonts
-            pkgs.dejavu_fonts
-          ];
-        }
-      }
+      export FONTCONFIG_FILE=${fontsConf}
       export XDG_CACHE_HOME="$TMPDIR/cache"
       mkdir -p "$XDG_CACHE_HOME"
       # Unit and ABI checks run without a display or a D-Bus session.

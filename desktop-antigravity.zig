@@ -204,9 +204,7 @@ fn fetch(a: std.mem.Allocator, io: std.Io, environ: *Environment) !usage.Report 
         .user_agent = "antigravity/hub/3.0.0 linux/amd64",
     });
     defer a.free(response.body);
-    const status = @backingInt(response.status);
-    if (status == 401 or status == 403) return unavailable("Antigravity login needs refreshing; run agy");
-    if (status != 200) return unavailable(try std.fmt.allocPrint(a, "Antigravity usage service returned HTTP {d}", .{status}));
+    if (try usage.statusError(a, name, response.status, "Antigravity login needs refreshing; run agy")) |report| return report;
     const windows = parseUsage(try usage.parseJson(a, response.body));
     if (windows[0] == null and windows[1] == null) return unavailable("Antigravity did not report a Gemini quota");
     return .{ .name = name, .windows = windows };

@@ -40,8 +40,6 @@ fn fetch(a: std.mem.Allocator, io: std.Io, environ: *Environment) !usage.Report 
         .headers = headers[0..if (account.len > 0) 2 else 1],
     });
     defer a.free(response.body);
-    const status = @backingInt(response.status);
-    if (status == 401 or status == 403) return unavailable("Codex login needs refreshing; run codex login");
-    if (status != 200) return unavailable(try std.fmt.allocPrint(a, "Codex usage service returned HTTP {d}", .{status}));
+    if (try usage.statusError(a, "Codex", response.status, "Codex login needs refreshing; run codex login")) |report| return report;
     return .{ .name = "Codex", .windows = parseUsage(try usage.parseJson(a, response.body)) };
 }

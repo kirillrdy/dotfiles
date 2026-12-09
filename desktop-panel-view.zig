@@ -490,8 +490,8 @@ pub const Usage = struct {
             canvas.draw(&.{.{ .line = .{ .start = .{ .x = 20, .y = y + 82 }, .end = .{ .x = 320, .y = y + 82 }, .radius = 0.5 } }}, .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.1 });
         }
         const button = self.refreshRect();
-        canvas.draw(&.{.{ .rounded = .{ .x = button.x, .y = button.y, .width = button.width, .height = button.height } }}, .{ .red = 1, .green = 1, .blue = 1, .alpha = if (self.pressed) 0.18 else if (self.hovered) 0.12 else 0.06 });
-        if (self.keyboard_focus and self.enabled) canvas.draw(&.{.{ .rounded_stroke = .{ .rect = .{ .x = button.x, .y = button.y, .width = button.width, .height = button.height }, .radius = 16 } }}, .{ .red = 0.47, .green = 0.68, .blue = 0.93 });
+        canvas.draw(&.{.{ .rounded = button }}, .{ .red = 1, .green = 1, .blue = 1, .alpha = if (self.pressed) 0.18 else if (self.hovered) 0.12 else 0.06 });
+        if (self.keyboard_focus and self.enabled) canvas.draw(&.{button.stroke(16, 1)}, .{ .red = 0.47, .green = 0.68, .blue = 0.93 });
         const foreground: raster.Color = .{ .red = 1, .green = 1, .blue = 1, .alpha = if (self.enabled) 1 else 0.5 };
         const content_x = button.x + (button.width - 14 - 6 - self.refresh.width()) / 2;
         if (self.refresh_icon) |mask| raster.mask(buffer, .{ .x = @intFromFloat(@round(content_x * canvas.scale)), .y = @intFromFloat(@round((button.y + (button.height - 14) / 2) * canvas.scale)), .width = mask.width, .height = mask.height }, mask.pixels, foreground);

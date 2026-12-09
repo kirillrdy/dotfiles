@@ -2,7 +2,6 @@
 //! performed before starting the UI or helpers.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const env = @import("desktop-env");
 const options = @import("options");
 
 /// Values of DESKTOP_RUNTIME_* when the package was built.

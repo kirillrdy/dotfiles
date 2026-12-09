@@ -3,7 +3,6 @@
 const std = @import("std");
 const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
-const env = @import("desktop-env");
 const user_db = @import("desktop-users.zig");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
@@ -11,7 +10,6 @@ const view = @import("desktop-greeter-view.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const login = @import("desktop-login-ui.zig");
 const native = @import("desktop-surface.zig");
-const raster = @import("desktop-raster.zig");
 
 const SecretBuffer = login.SecretBuffer;
 

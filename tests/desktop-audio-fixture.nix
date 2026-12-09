@@ -33,7 +33,7 @@ import ./fixture.nix { inherit pkgs; } {
       import wave
       from audio_server import AudioServer
       from session_fixture import wait_until
-      from session_fixture import VirtualPointer, read_png
+      from session_fixture import VirtualPointer, read_png, terminate_processes
       from wayland_ui import WaylandUI
 
       parser = argparse.ArgumentParser()
@@ -245,14 +245,7 @@ import ./fixture.nix { inherit pkgs; } {
           assert watcher.wait(timeout=5) == 0, (root / "watcher.log").read_text()
           print("PASS native hotplug, server restart, reconnection and shutdown", flush=True)
       finally:
-          for process in reversed(processes):
-              if process.poll() is None:
-                  process.terminate()
-                  try:
-                      process.wait(timeout=5)
-                  except sp.TimeoutExpired:
-                      process.kill()
-                      process.wait()
+          terminate_processes(processes)
       PY
     '';
 }

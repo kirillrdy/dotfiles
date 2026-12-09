@@ -8,7 +8,6 @@
 //! keep theirs; descriptors received in requests belong to the handler.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const env = @import("desktop-env");
 const fdio = @import("desktop-fd");
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
@@ -109,20 +108,6 @@ pub const Request = struct {
     fds: []const Fd,
     taken: usize = 0,
 
-    fn word(self: *Request, at: *usize) Error!u32 {
-        if (at.* + 4 > self.body.len) return error.Protocol;
-        defer at.* += 4;
-        return std.mem.readInt(u32, self.body[at.*..][0..4], .little);
-    }
-
-    fn bytes(self: *Request, at: *usize) Error![]const u8 {
-        const len = try self.word(at);
-        const padded = std.mem.alignForward(usize, len, 4);
-        if (at.* + padded > self.body.len) return error.Protocol;
-        defer at.* += padded;
-        return self.body[at.*..][0..len];
-    }
-
     fn resource(self: *Request, comptime T: type, id: u32) Error!T {
         if (T == Resource) return .{ .client = self.client, .id = id };
         switch (@typeInfo(T)) {
@@ -149,19 +134,19 @@ pub const Request = struct {
             const name = info.field_names[field];
             const T = info.field_types[field];
             switch (code) {
-                'i' => @field(result, name) = @bitCast(try self.word(&at)),
-                'u' => @field(result, name) = try self.word(&at),
-                'f' => @field(result, name) = @as(f64, @floatFromInt(@as(i32, @bitCast(try self.word(&at))))) / 256,
+                'i' => @field(result, name) = @bitCast(try wire.readWord(self.body, &at)),
+                'u' => @field(result, name) = try wire.readWord(self.body, &at),
+                'f' => @field(result, name) = @as(f64, @floatFromInt(@as(i32, @bitCast(try wire.readWord(self.body, &at))))) / 256,
                 's' => {
-                    const value = try self.bytes(&at);
+                    const value = try wire.readBytes(self.body, &at);
                     if (value.len == 0) {
                         @field(result, name) = if (@typeInfo(T) == .optional) null else "";
                     } else {
                         @field(result, name) = value[0 .. value.len - 1 :0];
                     }
                 },
-                'a' => @field(result, name) = try self.bytes(&at),
-                'o', 'n' => @field(result, name) = try self.resource(T, try self.word(&at)),
+                'a' => @field(result, name) = try wire.readBytes(self.body, &at),
+                'o', 'n' => @field(result, name) = try self.resource(T, try wire.readWord(self.body, &at)),
                 'h' => {
                     if (self.taken >= self.fds.len) return error.Protocol;
                     @field(result, name) = self.fds[self.taken];

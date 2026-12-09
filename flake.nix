@@ -123,12 +123,7 @@
             }
             // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
               # The fonts the Nix check renders with; macOS has no fonts.conf.
-              FONTCONFIG_FILE = pkgs.makeFontsConf {
-                fontDirectories = [
-                  pkgs.adwaita-fonts
-                  pkgs.dejavu_fonts
-                ];
-              };
+              FONTCONFIG_FILE = desktop.fontsConf;
             }
           );
         }

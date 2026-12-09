@@ -82,7 +82,7 @@ pub const View = struct {
         const item = ui.get(id);
         item.visible = true;
         item.bounds = rect;
-        if (item.entry) |entry| entry.rect = .{ .x = rect.x, .y = rect.y, .width = rect.width, .height = rect.height };
+        if (item.entry) |entry| entry.rect = rect;
     }
     pub fn layout(self: *View, ui: *form.Form) void {
         self.width = @floatFromInt(ui.width);
@@ -91,7 +91,7 @@ pub const View = struct {
         self.columns = if (self.grid) @max(1, @as(usize, @intFromFloat(@floor((self.width - self.sidebar - 32) / cell_width)))) else 1;
         self.offset = std.math.clamp(self.offset, 0, self.maxOffset());
         ui.height = @intFromFloat(self.height);
-        @import("desktop-preferences-view.zig").reset(ui);
+        prefs.reset(ui);
         place(ui, self.search, .{ .x = 6, .y = 6, .width = 34, .height = 34 });
         place(ui, self.back, .{ .x = self.sidebar + 6, .y = 6, .width = 34, .height = 34 });
         place(ui, self.forward, .{ .x = self.sidebar + 46, .y = 6, .width = 34, .height = 34 });
@@ -139,7 +139,7 @@ pub const View = struct {
         const x = item.bounds.x + (item.bounds.width - 16) / 2;
         const y = item.bounds.y + (item.bounds.height - 16) / 2;
         try self.icon(ui, canvas, name, x, y, 16);
-        if (!item.enabled) canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = item.bounds.x, .y = item.bounds.y, .width = item.bounds.width, .height = item.bounds.height }, .radius = 6 } }}, raster.Color.rgb(0x1d1d20, 0.7));
+        if (!item.enabled) canvas.draw(&.{item.bounds.shape(6)}, raster.Color.rgb(0x1d1d20, 0.7));
     }
     fn dropdown(self: *View, ui: *form.Form, canvas: raster.Canvas, id: usize) !void {
         const field = ui.get(id);

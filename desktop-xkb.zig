@@ -7,7 +7,6 @@
 //! state comes from the compositor, so key actions are not interpreted.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const env = @import("desktop-env");
 const tables = @import("keysym-tables");
 const unicode = @import("desktop-unicode.zig");
 

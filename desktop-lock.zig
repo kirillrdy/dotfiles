@@ -13,7 +13,6 @@ const auth = @import("desktop-lock-auth.zig");
 const view = @import("desktop-lock-view.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const login = @import("desktop-login-ui.zig");
-const raster = @import("desktop-raster.zig");
 
 pub const Authenticator = *const fn ([*:0]const u8, [*:0]const u8) bool;
 

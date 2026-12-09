@@ -3,7 +3,6 @@ import ./fixture.nix { inherit pkgs; } {
   name = "desktop-portal-capture-check";
   pygobject = true;
   withDesktop = true;
-  iconTheme = false;
   fonts = true;
   nativeBuildInputs = [
     pkgs.dbus
@@ -37,6 +36,7 @@ import ./fixture.nix { inherit pkgs; } {
       gi.require_version("GdkPixbuf", "2.0")
       from gi.repository import Gio, GLib, GdkPixbuf
       from audio_server import PW_CONFIG
+      from session_fixture import terminate_processes
       from wayland_ui import WaylandUI
 
       parser = argparse.ArgumentParser()
@@ -326,14 +326,7 @@ import ./fixture.nix { inherit pkgs; } {
           assert not foreign, "responses leaked to foreign clients"
           print("PASS disconnect cleanup and clean shutdown with a pending capture request", flush=True)
       finally:
-          for process in reversed(processes):
-              if process.poll() is None:
-                  process.terminate()
-                  try:
-                      process.wait(timeout=5)
-                  except sp.TimeoutExpired:
-                      process.kill()
-                      process.wait()
+          terminate_processes(processes)
           client.close_sync(None)
           other.close_sync(None)
       PY

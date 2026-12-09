@@ -180,10 +180,6 @@ pub const Service = struct {
         self.last_inhibited = active;
         if (active) self.unwatchIdle() else self.watchIdle();
     }
-    fn resetIdleTimer(self: *Service) void {
-        if (self.stopped or self.idleInhibited()) return;
-        self.watchIdle();
-    }
     fn allIdle(self: *Service) bool {
         return !self.idleInhibited() and self.watching and self.idle;
     }
@@ -446,7 +442,7 @@ pub const Service = struct {
             };
             connection.reply(message, .{}) catch {};
         } else if (std.mem.eql(u8, method, "SimulateUserActivity")) {
-            self.resetIdleTimer();
+            self.watchIdle();
             connection.reply(message, .{}) catch {};
         } else {
             connection.replyError(message, "org.freedesktop.DBus.Error.UnknownMethod", "Unknown method") catch {};

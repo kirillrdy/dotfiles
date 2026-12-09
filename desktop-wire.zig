@@ -7,7 +7,6 @@
 //! to the handler.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const env = @import("desktop-env");
 const fdio = @import("desktop-fd");
 const linux = std.os.linux;
 
@@ -90,20 +89,6 @@ pub const Incoming = struct {
     fds: []const Fd,
     taken: usize = 0,
 
-    fn word(self: *Incoming, at: *usize) Error!u32 {
-        if (at.* + 4 > self.body.len) return error.Protocol;
-        defer at.* += 4;
-        return std.mem.readInt(u32, self.body[at.*..][0..4], .little);
-    }
-
-    fn bytes(self: *Incoming, at: *usize) Error![]const u8 {
-        const len = try self.word(at);
-        const padded = std.mem.alignForward(usize, len, 4);
-        if (at.* + padded > self.body.len) return error.Protocol;
-        defer at.* += padded;
-        return self.body[at.*..][0..len];
-    }
-
     fn object(self: *Incoming, comptime T: type, id: u32) T {
         if (T == Proxy) return .{ .connection = self.connection, .id = id };
         switch (@typeInfo(T)) {
@@ -127,11 +112,11 @@ pub const Incoming = struct {
             const name = info.field_names[field];
             const T = info.field_types[field];
             switch (code) {
-                'i' => @field(result, name) = @bitCast(try self.word(&at)),
-                'u' => @field(result, name) = try self.word(&at),
-                'f' => @field(result, name) = @as(f64, @floatFromInt(@as(i32, @bitCast(try self.word(&at))))) / 256,
+                'i' => @field(result, name) = @bitCast(try readWord(self.body, &at)),
+                'u' => @field(result, name) = try readWord(self.body, &at),
+                'f' => @field(result, name) = @as(f64, @floatFromInt(@as(i32, @bitCast(try readWord(self.body, &at))))) / 256,
                 's' => {
-                    const value = try self.bytes(&at);
+                    const value = try readBytes(self.body, &at);
                     if (value.len == 0) {
                         if (!nullable) return error.Protocol;
                         @field(result, name) = if (@typeInfo(T) == .optional) null else "";
@@ -140,9 +125,9 @@ pub const Incoming = struct {
                         @field(result, name) = value[0 .. value.len - 1 :0];
                     }
                 },
-                'a' => @field(result, name) = try self.bytes(&at),
+                'a' => @field(result, name) = try readBytes(self.body, &at),
                 'o', 'n' => {
-                    const id = try self.word(&at);
+                    const id = try readWord(self.body, &at);
                     if (id == 0 and !nullable) return error.Protocol;
                     @field(result, name) = self.object(T, id);
                 },
@@ -587,6 +572,22 @@ fn objectId(value: anytype) u32 {
         .optional => if (value) |inner| objectId(inner) else 0,
         else => value.proxy.id,
     };
+}
+
+/// Reads the word of a message body at `at`, moving past it.
+pub fn readWord(body: []const u8, at: *usize) Error!u32 {
+    if (at.* + 4 > body.len) return error.Protocol;
+    defer at.* += 4;
+    return std.mem.readInt(u32, body[at.*..][0..4], .little);
+}
+
+/// Reads the string or array of a message body at `at`, moving past its padding.
+pub fn readBytes(body: []const u8, at: *usize) Error![]const u8 {
+    const len = try readWord(body, at);
+    const padded = std.mem.alignForward(usize, len, 4);
+    if (at.* + padded > body.len) return error.Protocol;
+    defer at.* += padded;
+    return body[at.*..][0..len];
 }
 
 pub fn put(buffer: *[max_message]u8, len: *usize, value: u32) Error!void {

@@ -9,7 +9,6 @@ const std = @import("std");
 const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
-const process_env = @import("desktop-env");
 const linux = std.os.linux;
 const wire = @import("wayland-server-wire");
 const ws = @import("wayland-server");
@@ -2205,6 +2204,13 @@ fn clampInt(value: f64) i32 {
     return @intFromFloat(std.math.clamp(value, -1e9, 1e9));
 }
 
+/// XKB state under wl_keyboard.modifiers values: depressed, latched, locked and group.
+fn keyState(map: *const xkb.Keymap, values: [4]u32) xkb.State {
+    var state: xkb.State = .{ .keymap = map };
+    state.update(values[0], values[1], values[2], values[3]);
+    return state;
+}
+
 /// A keymap file served to clients, with its parsed form for compositor shortcuts.
 const Keymap = struct {
     fd: wire.Fd = -1,
@@ -2397,8 +2403,7 @@ const Seat = struct {
         const pressed = state == ws.wl_keyboard.KeyState.pressed;
         var handled = false;
         if (keymap.map) |map| {
-            var xkb_state: xkb.State = .{ .keymap = map };
-            xkb_state.update(self.modifiers[0], self.modifiers[1], self.modifiers[2], self.modifiers[3]);
+            const xkb_state = keyState(map, self.modifiers);
             handled = self.comp.shortcut(xkb_state.keysym(code + 8), .{
                 .shift = xkb_state.active("Shift"),
                 .alt = xkb_state.active("Mod1"),
@@ -2422,8 +2427,7 @@ const Seat = struct {
     fn trackModifiers(self: *Seat, keymap: Keymap, map: *const xkb.Keymap, code: u32, pressed: bool) void {
         // Layout switching (grp:* options) locks another group, as LockGroup does.
         if (pressed) {
-            var state: xkb.State = .{ .keymap = map };
-            state.update(self.modifiers[0], self.modifiers[1], self.modifiers[2], self.modifiers[3]);
+            const state = keyState(map, self.modifiers);
             const count = map.groupCount();
             const group = self.modifiers[3] % count;
             const next: ?u32 = switch (state.keysym(code + 8)) {
@@ -2444,9 +2448,7 @@ const Seat = struct {
         var values = self.modifiers;
         if (pressed) {
             self.held[code] = mask;
-            var xkb_state: xkb.State = .{ .keymap = map };
-            xkb_state.update(values[0], values[1], values[2], values[3]);
-            const sym = xkb_state.keysym(code + 8);
+            const sym = keyState(map, values).keysym(code + 8);
             if (sym == keysyms.Caps_Lock or sym == keysyms.Num_Lock) values[2] ^= mask;
         } else self.held[code] = 0;
         var depressed: u32 = 0;
@@ -2462,8 +2464,7 @@ const Seat = struct {
         if (self.comp.drm) |backend| if (keymap.map) |map| backend.updateLeds(map, values[2]);
         // Releasing Alt or Super confirms the switcher selection.
         if (self.comp.cycling) if (keymap.map) |map| {
-            var xkb_state: xkb.State = .{ .keymap = map };
-            xkb_state.update(values[0], values[1], values[2], values[3]);
+            const xkb_state = keyState(map, values);
             if (!xkb_state.active("Mod1") and !xkb_state.active("Mod4")) self.comp.finishCycle(false);
         };
         const surface = self.keyboard_focus orelse return;
@@ -6093,11 +6094,7 @@ const Drm = struct {
     fn openRestricted(path: [*:0]const u8, user_data: ?*anyopaque) ?linux.fd_t {
         const self: *Drm = @ptrCast(@alignCast(user_data));
         const device = self.session.takeDevice(path) catch return null;
-        const current = linux.fcntl(device.fd, linux.F.GETFL, 0);
-        if (linux.errno(current) == .SUCCESS) {
-            const nonblock: u32 = @bitCast(linux.O{ .NONBLOCK = true });
-            _ = linux.fcntl(device.fd, linux.F.SETFL, current | nonblock);
-        }
+        fdio.setNonblocking(device.fd, true) catch {};
         self.devices.append(self.comp.a, device) catch {};
         return device.fd;
     }
@@ -6165,8 +6162,7 @@ const Drm = struct {
 
     /// Lights Caps Lock and Num Lock as the locked modifiers say, as wlroots did.
     fn updateLeds(self: *Drm, map: *const xkb.Keymap, locked: u32) void {
-        var state: xkb.State = .{ .keymap = map };
-        state.update(0, 0, locked, 0);
+        const state = keyState(map, .{ 0, 0, locked, 0 });
         var leds: u32 = 0;
         if (state.active("Lock")) leds |= evdev.led_caps_lock;
         if (state.active("Mod2")) leds |= evdev.led_num_lock;
@@ -6179,9 +6175,7 @@ const Drm = struct {
     fn switchVt(self: *Drm, code: u32) bool {
         const seat = &self.comp.seat;
         const map = seat.default_keymap.map orelse return false;
-        var state: xkb.State = .{ .keymap = map };
-        state.update(seat.modifiers[0], seat.modifiers[1], seat.modifiers[2], seat.modifiers[3]);
-        const sym = state.keysym(code + 8);
+        const sym = keyState(map, seat.modifiers).keysym(code + 8);
         if (sym < keysyms.XF86Switch_VT_1 or sym > keysyms.XF86Switch_VT_12) return false;
         if (code < seat.consumed.len) seat.consumed[code] = true;
         self.session.switchTo(sym - keysyms.XF86Switch_VT_1 + 1);

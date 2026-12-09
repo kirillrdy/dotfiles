@@ -7,7 +7,6 @@
 //! event loop through `getFd`, `readAndDispatch` and `expire`.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const env = @import("desktop-env");
 const fdio = @import("desktop-fd");
 const linux = std.os.linux;
 

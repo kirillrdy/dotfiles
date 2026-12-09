@@ -42,10 +42,6 @@ pkgs.testers.runNixOSTest {
       boot.kernelModules = [ "snd-dummy" ];
       # Screenshots leave out the cursor plane; draw the cursor into frames.
       environment.sessionVariables.DESKTOP_CURSOR = "software";
-      services.pipewire = {
-        enable = true;
-        pulse.enable = true;
-      };
 
       # Mount controlled readings at the real kernel path inside the VM.
       # The production reader and its systemd sandbox remain unchanged.

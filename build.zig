@@ -114,7 +114,8 @@ pub fn build(b: *std.Build) void {
     if (target.result.os.tag == .linux) for ([_][]const u8{ "egl", "glesv2", "gbm" }) |name| desktop.linkSystemLibrary(name, .{});
     const session = b.addExecutable(.{ .name = "desktop-zig", .root_module = desktop });
     b.installArtifact(session);
-    b.installDirectory(.{ .source_dir = b.path("desktop-icons"), .install_dir = .prefix, .install_subdir = "share/icons/hicolor/scalable/status" });
+    const icons = b.addInstallDirectory(.{ .source_dir = b.path("desktop-icons"), .install_dir = .prefix, .install_subdir = "share/icons/hicolor/scalable/status" });
+    b.getInstallStep().dependOn(&icons.step);
     b.step("shell", "Build the desktop shell").dependOn(&b.addInstallArtifact(session, .{}).step);
 
     // The panel's indicators as macOS menu bar items, painted by the same views.
@@ -131,7 +132,7 @@ pub fn build(b: *std.Build) void {
         const menu_bar = b.addExecutable(.{ .name = "desktop-macos", .root_module = macos });
         const step = b.step("macos", "Build the macOS menu bar indicators");
         step.dependOn(&b.addInstallArtifact(menu_bar, .{}).step);
-        step.dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("desktop-icons"), .install_dir = .prefix, .install_subdir = "share/icons/hicolor/scalable/status" }).step);
+        step.dependOn(&icons.step);
         const run = b.addRunArtifact(menu_bar);
         run.step.dependOn(step);
         b.step("run-macos", "Run the macOS menu bar indicators").dependOn(&run.step);
@@ -175,16 +176,14 @@ pub fn build(b: *std.Build) void {
     const install_fixture = b.addInstallArtifact(desktop_fixture, fixture_install);
     b.getInstallStep().dependOn(&install_fixture.step);
     b.step("fixtures", "Build multi-call test fixture binary").dependOn(&install_fixture.step);
-    for ([_]struct { name: []const u8, source: []const u8, step: []const u8 }{
-        .{ .name = "desktop-session-fixture", .source = "tests/desktop-session-fixture.zig", .step = "session-fixture" },
-        .{ .name = "desktop-memory-tests", .source = "tests/desktop-memory-tests.zig", .step = "memory-tests" },
+    for ([_]struct { name: []const u8, source: []const u8, step: []const u8, filters: []const []const u8 }{
+        .{ .name = "desktop-session-fixture", .source = "tests/desktop-session-fixture.zig", .step = "session-fixture", .filters = &.{"session:"} },
+        .{ .name = "desktop-memory-tests", .source = "tests/desktop-memory-tests.zig", .step = "memory-tests", .filters = &.{"memory:"} },
     }) |target_spec| {
         const module = b.createModule(.{ .root_source_file = b.path(target_spec.source), .target = target, .optimize = optimize });
         module.addImport("desktop", desktop);
-        const artifact = b.addTest(.{ .name = target_spec.name, .root_module = module, .filters = if (std.mem.eql(u8, target_spec.step, "memory-tests")) &.{"memory:"} else &.{"session:"} });
-        const install = b.addInstallArtifact(artifact, fixture_install);
-        const step = if (b.top_level_steps.get(target_spec.step)) |existing| &existing.step else b.step(target_spec.step, "Build isolated test client");
-        step.dependOn(&install.step);
+        const artifact = b.addTest(.{ .name = target_spec.name, .root_module = module, .filters = target_spec.filters });
+        b.step(target_spec.step, "Build isolated test client").dependOn(&b.addInstallArtifact(artifact, fixture_install).step);
     }
 }
 

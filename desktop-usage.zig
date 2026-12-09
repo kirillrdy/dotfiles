@@ -63,6 +63,15 @@ pub fn unavailable(name: []const u8, message: []const u8) Report {
     return .{ .name = name, .@"error" = message };
 }
 
+/// The report for a usage response other than HTTP 200, or null for 200.
+/// A rejected login (401 or 403) shows `relogin`.
+pub fn statusError(a: std.mem.Allocator, name: []const u8, status: std.http.Status, relogin: []const u8) !?Report {
+    const code = @backingInt(status);
+    if (code == 200) return null;
+    if (code == 401 or code == 403) return unavailable(name, relogin);
+    return unavailable(name, try std.fmt.allocPrint(a, "{s} usage service returned HTTP {d}", .{ name, code }));
+}
+
 /// Validates a bearer token against header injection and formats an Authorization header.
 pub fn bearerHeader(a: std.mem.Allocator, token: []const u8) !std.http.Header {
     if (std.mem.indexOfAny(u8, token, "\r\n") != null) return error.InvalidToken;

@@ -152,14 +152,8 @@ pub const Dialog = struct {
             const height = @min(self.view.height, @as(u32, @intCast(@max(120, surface.output.height() - 60))));
             if (surface.options.height != height) self.window.setSize(self.view.width, height);
         }
-        if (self.entry) |entry| {
-            const rect = self.view.entryRect();
-            entry.rect = .{ .x = rect.x, .y = rect.y, .width = rect.width, .height = rect.height };
-        }
-        if (self.confirmation) |entry| {
-            const rect = self.view.confirmationRect();
-            entry.rect = .{ .x = rect.x, .y = rect.y, .width = rect.width, .height = rect.height };
-        }
+        if (self.entry) |entry| entry.rect = self.view.entryRect();
+        if (self.confirmation) |entry| entry.rect = self.view.confirmationRect();
     }
     fn changed(ptr: ?*anyopaque) void {
         const self: *Dialog = @ptrCast(@alignCast(ptr));

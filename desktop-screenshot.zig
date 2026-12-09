@@ -5,7 +5,6 @@ const fdio = @import("desktop-fd");
 const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 pub const wl = @import("wayland-client");
-const wire = @import("wayland-wire");
 const helpers = @import("desktop-wayland-client.zig");
 const clipboard = @import("desktop-clipboard.zig");
 const mainloop = @import("desktop-loop");

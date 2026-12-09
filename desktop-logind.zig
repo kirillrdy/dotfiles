@@ -3,7 +3,6 @@
 //! answering PauseDevice and ResumeDevice on VT switches, and switching VTs.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const env = @import("desktop-env");
 const linux = std.os.linux;
 const dbus = @import("dbus");
 

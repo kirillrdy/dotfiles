@@ -46,7 +46,7 @@ fn call(fd: i32, request: u32, argument: anytype) bool {
 pub fn supported(fd: i32) bool {
     const GetCap = extern struct { capability: u64, value: u64 };
     var cap: GetCap = .{ .capability = cap_syncobj_timeline, .value = 0 };
-    return call(fd, 3 << 30 | @as(u32, @sizeOf(GetCap)) << 16 | @as(u32, 'd') << 8 | 0x0c, &cap) and cap.value != 0;
+    return call(fd, ioctlNumber(0x0c, GetCap), &cap) and cap.value != 0;
 }
 
 /// A syncobj handle on a DRM device.

@@ -383,14 +383,7 @@ let
                 ))
 
         def stop(self, timeout=3):
-            for process in reversed(self.children):
-                if process.poll() is None:
-                    process.terminate()
-                    try:
-                        process.wait(timeout=timeout)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait()
+            terminate_processes(self.children, timeout)
             self.children.clear()
 
     def write_wallpaper(path, rgb=(20, 40, 80), size=2):
@@ -400,16 +393,6 @@ let
         header = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
         Path(path).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
         return Path(path)
-
-    def wait_ready(binary, env, process):
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            assert process.poll() is None, "Desktop session exited before it was ready"
-            result = subprocess.run([str(binary), "ping"], env=env, capture_output=True, timeout=5)
-            if result.returncode == 0:
-                return
-            time.sleep(0.05)
-        raise AssertionError("Desktop session did not become ready")
 
     def wait_until(predicate, message, timeout=10, interval=0.03, step=None, on_error=None):
         deadline = time.monotonic() + timeout
@@ -423,12 +406,6 @@ let
                 on_error()
             assert time.monotonic() < deadline, message() if callable(message) else message
             time.sleep(interval)
-
-    def glib_pump():
-        from gi.repository import GLib
-        ctx = GLib.MainContext.default()
-        while ctx.pending():
-            ctx.iteration(False)
 
     def wait_wayland(runtime_dir, compositor, log_path=None, timeout=10):
         runtime_dir = Path(runtime_dir)
@@ -533,12 +510,10 @@ let
         def move(self, x, y):
             self.command(f"move {int(x)} {int(y)}")
 
-        def click(self, x, y, post_delay=0.0):
+        def click(self, x, y):
             self.move(x, y)
             self.command("button 1")
             self.command("button 0")
-            if post_delay:
-                time.sleep(post_delay)
 
         def close(self):
             if self.process.stdin and not self.process.stdin.closed:

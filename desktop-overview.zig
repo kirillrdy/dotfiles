@@ -957,6 +957,22 @@ const Overview = struct {
         const preview = @import("desktop-compositor.zig").Preview.init(window.id, values) orelse return;
         self.previews.append(self.allocator, preview) catch {};
     }
+    /// Emit the windows of one workspace scaled into `card`, in stacking order.
+    fn emitWorkspacePreviews(self: *Overview, windows: []const *Window, workspace: usize, card: Rect, origin_x: f64, origin_y: f64) void {
+        self.window_paints.clearRetainingCapacity();
+        for (windows) |window| {
+            if (window.workspace != workspace) continue;
+            self.window_paints.append(self.allocator, .{ .window = window, .rect = .{}, .hovered = false }) catch @panic("out of memory");
+        }
+        std.mem.sort(WindowPaint, self.window_paints.items, {}, WindowPaint.below);
+        const sx = card.w / @as(f64, @floatFromInt(self.monitor.width));
+        const sy = card.h / @as(f64, @floatFromInt(@max(1, self.monitor.height - 32)));
+        for (self.window_paints.items) |item| {
+            const g = item.window.geometry;
+            const r = Rect{ .x = card.x + (g.x - @as(f64, @floatFromInt(self.monitor.x))) * sx, .y = card.y + (g.y - @as(f64, @floatFromInt(self.monitor.y + 32))) * sy, .w = g.w * sx, .h = g.h * sy };
+            self.emitPreview(item.window, r, card, origin_x, origin_y, animation.controlsOpacity(self.progress));
+        }
+    }
     fn paintPart(context: struct { *Overview, Part }, target: raster.Buffer, scale: u32) void {
         const self = context[0];
         const canvas: raster.Canvas = .{ .target = target, .scale = @floatFromInt(scale) };
@@ -971,8 +987,6 @@ const Overview = struct {
     fn paintStrip(self: *Overview, canvas: raster.Canvas, width: f64) void {
         const client = self.client orelse return;
         const geom = self.stripGeometry(width, client.count);
-        const work_w: f64 = @floatFromInt(self.monitor.width);
-        const work_h: f64 = @floatFromInt(@max(1, self.monitor.height - 32));
         for (0..client.count) |i| {
             const x = geom.left + @as(f64, @floatFromInt(i)) * geom.step;
             const rect = Rect{ .x = x, .y = 6, .w = geom.thumb_w, .h = geom.thumb_h };
@@ -980,20 +994,7 @@ const Overview = struct {
                 canvas.draw(&.{pixelRect(rect).shape(4)}, raster.Color.rgb(0x46464e, 1));
                 continue;
             }
-            self.window_paints.clearRetainingCapacity();
-            for (client.windows.items) |window| {
-                if (window.workspace != i) continue;
-                self.window_paints.append(self.allocator, .{ .window = window, .rect = .{}, .hovered = false }) catch @panic("out of memory");
-            }
-            std.mem.sort(WindowPaint, self.window_paints.items, {}, WindowPaint.below);
-            for (self.window_paints.items) |item| {
-                const window = item.window;
-                const g = window.geometry;
-                const sx = geom.thumb_w / work_w;
-                const sy = geom.thumb_h / work_h;
-                const r = Rect{ .x = x + (g.x - @as(f64, @floatFromInt(self.monitor.x))) * sx, .y = 6 + (g.y - @as(f64, @floatFromInt(self.monitor.y + 32))) * sy, .w = g.w * sx, .h = g.h * sy };
-                self.emitPreview(window, r, rect, self.strip.x, self.strip.y, animation.controlsOpacity(self.progress));
-            }
+            self.emitWorkspacePreviews(client.windows.items, i, rect, self.strip.x, self.strip.y);
             view.roundedMask(canvas, pixelRect(rect), 4, animation.controlsOpacity(self.progress));
         }
         if (client.count > 0 and !self.painting_background) {
@@ -1059,20 +1060,7 @@ const Overview = struct {
                 const radius = @max(10.0, 30.0 * (bg.h / @max(1.0, work_h * 0.74)));
                 if (self.painting_background) view.workspaceCard(canvas, pixelRect(bg), if (self.wallpaper) |image| image.view() else null, radius, true, animated);
                 if (self.painting_background) continue;
-                self.window_paints.clearRetainingCapacity();
-                for (client.windows.items) |window| {
-                    if (window.workspace != i) continue;
-                    self.window_paints.append(self.allocator, .{ .window = window, .rect = .{}, .hovered = false }) catch @panic("out of memory");
-                }
-                std.mem.sort(WindowPaint, self.window_paints.items, {}, WindowPaint.below);
-                const sx = bg.w / work_w;
-                const sy = bg.h / work_h;
-                for (self.window_paints.items) |item| {
-                    const window = item.window;
-                    const g = window.geometry;
-                    const r = Rect{ .x = bg.x + (g.x - @as(f64, @floatFromInt(self.monitor.x))) * sx, .y = bg.y + (g.y - @as(f64, @floatFromInt(self.monitor.y + 32))) * sy, .w = g.w * sx, .h = g.h * sy };
-                    self.emitPreview(window, r, bg, 0, self.stage.y, animation.controlsOpacity(self.progress));
-                }
+                self.emitWorkspacePreviews(client.windows.items, i, bg, 0, self.stage.y);
                 view.roundedMaskShadow(canvas, pixelRect(bg), radius);
             }
             return;

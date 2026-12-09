@@ -19,7 +19,7 @@ import ./fixture.nix { inherit pkgs; } {
       import subprocess as sp
       import tempfile
       import time
-      from session_fixture import wait_until, wait_wayland
+      from session_fixture import terminate_processes, wait_until, wait_wayland
 
       parser = argparse.ArgumentParser()
       parser.add_argument("--fixture", required=True)
@@ -87,14 +87,7 @@ import ./fixture.nix { inherit pkgs; } {
           assert locker.wait(timeout=10) == 0, text("lock.log")
           print("PASS: multiple outputs, output disable/enable, shortcut isolation, wrong password, retry delay, duplicate rejection and unlock")
       finally:
-          for process in reversed(processes):
-              if process.poll() is None:
-                  process.terminate()
-                  try:
-                      process.wait(timeout=5)
-                  except sp.TimeoutExpired:
-                      process.kill()
-                      process.wait()
+          terminate_processes(processes)
       PY
     '';
 }

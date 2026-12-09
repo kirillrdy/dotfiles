@@ -52,25 +52,16 @@ pub const Source = struct {
 
     fn readable(self: *Source, _: c_int, condition: u32) bool {
         self.busy += 1;
-        var keep = true;
-        if (condition & (mainloop.ERR | mainloop.HUP) != 0) {
-            // Drain anything still buffered, then fail what can no longer be answered.
-            self.connection.readAndDispatch() catch {};
-            keep = false;
-        } else self.connection.readAndDispatch() catch {
+        // After a hangup, drain anything still buffered, then fail what can no longer be answered.
+        var keep = condition & (mainloop.ERR | mainloop.HUP) == 0;
+        self.connection.readAndDispatch() catch {
             keep = false;
         };
         if (!keep) {
             self.watch = 0;
             self.connection.disconnect();
         }
-        self.busy -= 1;
-        if (self.dying) {
-            self.finalize();
-            return false;
-        }
-        self.arm();
-        return keep;
+        return self.leave() and keep;
     }
 
     fn backlogged(data: ?*anyopaque) void {
@@ -81,17 +72,23 @@ pub const Source = struct {
         self.backlog = 0;
         self.busy += 1;
         self.connection.dispatchPending() catch self.connection.disconnect();
+        _ = self.leave();
+        return false;
+    }
+    fn scheduled(data: ?*anyopaque) void {
+        const self: *Source = @ptrCast(@alignCast(data));
+        if (!self.dying) self.arm();
+    }
+    /// Ends a dispatch: finalizes a source destroyed during it, else re-arms
+    /// the timer. Returns whether the source is still alive.
+    fn leave(self: *Source) bool {
         self.busy -= 1;
         if (self.dying) {
             self.finalize();
             return false;
         }
         self.arm();
-        return false;
-    }
-    fn scheduled(data: ?*anyopaque) void {
-        const self: *Source = @ptrCast(@alignCast(data));
-        if (!self.dying) self.arm();
+        return true;
     }
     /// Re-arms the timer for the earliest call deadline.
     fn arm(self: *Source) void {
@@ -104,12 +101,7 @@ pub const Source = struct {
         self.timer = 0;
         self.busy += 1;
         _ = self.connection.expire();
-        self.busy -= 1;
-        if (self.dying) {
-            self.finalize();
-            return false;
-        }
-        self.arm();
+        _ = self.leave();
         return false;
     }
 };
@@ -157,7 +149,7 @@ pub fn request(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, 
         // Without memory there is no way to defer; failing synchronously is the only option.
         return handler(context, .{ .failed = .{ .name = "org.freedesktop.DBus.Error.NoMemory", .text = "Out of memory" } });
     };
-    self.* = .{ .allocator = allocator, .io = io, .loop = loop, .handler = handler, .context = context, .cancel = cancel };
+    self.* = .{ .allocator = allocator, .loop = loop, .handler = handler, .context = context, .cancel = cancel };
     if (cancel) |value| {
         _ = value.ref();
         if (value.isCancelled()) return self.later(.cancelled);
@@ -170,7 +162,6 @@ pub fn request(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, 
 
 const Request = struct {
     allocator: std.mem.Allocator,
-    io: std.Io,
     loop: *mainloop.MainLoop,
     handler: dbus.ReplyHandler,
     context: ?*anyopaque,

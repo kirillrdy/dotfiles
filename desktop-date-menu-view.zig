@@ -457,7 +457,7 @@ pub const View = struct {
         }
         if (self.history_height > area.height) {
             const thumb = self.scrollbarRect();
-            canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = thumb.x, .y = thumb.y, .width = thumb.width, .height = thumb.height }, .radius = 2 } }}, color(if (self.hover == .scrollbar or self.focus == .scrollbar) 0xb2b2b4 else 0x858589));
+            canvas.draw(&.{thumb.shape(2)}, color(if (self.hover == .scrollbar or self.focus == .scrollbar) 0xb2b2b4 else 0x858589));
         }
         if (self.keyboard_focus and self.focus == .notice) {
             var r = self.rect(self.focus);
@@ -470,7 +470,7 @@ pub const View = struct {
         const r = self.rect(target);
         const enabled = target != .clear or self.count() != 0;
         const fill: u32 = if (enabled and std.meta.eql(self.pressed, target) and std.meta.eql(self.hover, target)) 0x606064 else if (enabled and std.meta.eql(self.hover, target)) 0x505054 else base;
-        canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = r.x, .y = r.y, .width = r.width, .height = r.height }, .radius = radius } }}, color(fill));
+        canvas.draw(&.{r.shape(radius)}, color(fill));
         if (self.keyboard_focus and std.meta.eql(self.focus, target)) focusRing(canvas, r, radius);
     }
     fn center(self: *const View, canvas: raster.Canvas, index: usize, r: Rect, tint: u32) void {

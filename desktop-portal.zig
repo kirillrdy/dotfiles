@@ -1,7 +1,6 @@
 //! Native portal broker, dialogs and capture for host desktop applications.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const env = @import("desktop-env");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
 const appinfo = @import("desktop-appinfo.zig");
@@ -93,7 +92,7 @@ const Server = struct {
             try self.registrations.append(self.allocator, try self.connection.exportObject(path, item, &methodCall, &getProperty, self));
         }
         try self.subscriptions.append(self.allocator, try self.connection.subscribe(bus, bus, "NameOwnerChanged", bus_path, &ownerChanged, self));
-        self.settings = try Settings.create(self.allocator, self.io, self.environ, self.loop, self.resources.dirs(), self.connection);
+        self.settings = try Settings.create(self.allocator, self.io, self.loop, self.resources.dirs(), self.connection);
     }
     fn deinit(self: *Server) void {
         self.quitting = true;

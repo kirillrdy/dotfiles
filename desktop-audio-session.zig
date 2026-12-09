@@ -10,7 +10,6 @@
 //! pipewire.service; it exits when the daemon goes away.
 const std = @import("std");
 const Environment = @import("desktop-env").Environment;
-const env = @import("desktop-env");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
 const spa = @import("desktop-spa.zig");

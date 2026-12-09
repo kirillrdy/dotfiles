@@ -26,6 +26,7 @@ import ./fixture.nix { inherit pkgs; } {
 
       gi.require_version("Gio", "2.0")
       from gi.repository import Gio, GLib
+      from session_fixture import terminate_processes
 
       parser = argparse.ArgumentParser()
       parser.add_argument("--fixture", required=True)
@@ -318,14 +319,7 @@ import ./fixture.nix { inherit pkgs; } {
           assert monitor.wait(timeout=5) == 0, logs()
           print("PASS clean system-monitor shutdown with a pending logind call and checked allocation ownership", flush=True)
       finally:
-          for process in reversed(processes):
-              if process.poll() is None:
-                  process.terminate()
-                  try:
-                      process.wait(timeout=5)
-                  except sp.TimeoutExpired:
-                      process.kill()
-                      process.wait()
+          terminate_processes(processes)
           for identifier in registrations:
               connection.unregister_object(identifier)
       PY
