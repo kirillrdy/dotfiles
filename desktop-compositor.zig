@@ -555,6 +555,8 @@ const Surface = struct {
                 }
             } else {
                 self.releaseHeld();
+                if (self.texture) |texture| if (self.comp.renderer) |renderer| renderer.release(texture);
+                self.texture = null;
                 self.comp.a.free(self.pixels);
                 self.pixels = &.{};
                 self.width = 0;

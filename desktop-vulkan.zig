@@ -97,6 +97,17 @@ fn importReadFence(fd: i32, fence: i32) void {
     _ = linux.ioctl(fd, dma_buf_import_sync_file, @intFromPtr(&request));
 }
 
+/// struct sync_merge_data and SYNC_IOC_MERGE.
+const SyncMergeData = extern struct { name: [32]u8 = @splat(0), fd2: i32, fence: i32 = -1, flags: u32 = 0, pad: u32 = 0 };
+const sync_ioc_merge = linux.IOCTL.IOWR('>', 3, SyncMergeData);
+
+/// Merges two sync_files into a new one; returns -1 on failure.
+fn mergeFences(a: i32, b: i32) i32 {
+    var request: SyncMergeData = .{ .fd2 = b };
+    if (linux.errno(linux.ioctl(a, sync_ioc_merge, @intFromPtr(&request))) != .SUCCESS) return -1;
+    return request.fence;
+}
+
 /// Waits up to `timeout_ms` for a sync_file to signal.
 fn pollFence(fd: i32, timeout_ms: i32) void {
     var poll = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
@@ -190,9 +201,9 @@ pub const Texture = struct {
     refs: u32 = 1,
     image: ?*Image = null,
     /// A client's dmabuf, owned by the client's queue between frames; its
-    /// planes' descriptors carry implicit fences.
+    /// descriptor carries implicit fences.
     foreign: bool = false,
-    fds: [4]i32 = @splat(-1),
+    fd: i32 = -1,
     /// The serial of the frame that took it over from the client's queue.
     acquired: u64 = 0,
 };
@@ -213,14 +224,15 @@ const Frame = struct {
     fence: vk.VkFence = null,
     /// Signalled by the submission, for its sync_file.
     done: vk.VkSemaphore = null,
+    /// Waited on by the submission when `wait_fd` carries merged client fences.
+    wait: vk.VkSemaphore = null,
+    wait_fd: i32 = -1,
     serial: u64 = 0,
     submitted: bool = false,
     prepared: bool = false,
     /// Staging memory for this frame's uploads; the last is the largest.
     staging: std.ArrayList(Buffer) = .empty,
     staging_used: usize = 0,
-    /// Semaphores holding client fences the submission waits for.
-    waits: std.ArrayList(vk.VkSemaphore) = .empty,
     /// Client buffers taken over for this submission, referenced until it is done.
     foreign: std.ArrayList(*Texture) = .empty,
 };
@@ -344,10 +356,10 @@ pub const Renderer = struct {
             self.recycle(frame);
             for (frame.staging.items) |*buffer| self.destroyBuffer(buffer);
             frame.staging.deinit(self.allocator);
-            frame.waits.deinit(self.allocator);
             frame.foreign.deinit(self.allocator);
             if (frame.fence != null) vk.vkDestroyFence(device, frame.fence, null);
             if (frame.done != null) vk.vkDestroySemaphore(device, frame.done, null);
+            if (frame.wait != null) vk.vkDestroySemaphore(device, frame.wait, null);
         }
         self.collect();
         self.garbage.deinit(self.allocator);
@@ -630,8 +642,10 @@ pub const Renderer = struct {
             if (vk.vkCreateFence(self.device, &fence_info, null, &frame.fence) != vk.VK_SUCCESS) return error.NoDevice;
             if (self.sync_files) {
                 const export_info: vk.VkExportSemaphoreCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO, .handleTypes = vk.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT };
-                const semaphore_info: vk.VkSemaphoreCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &export_info };
-                if (vk.vkCreateSemaphore(self.device, &semaphore_info, null, &frame.done) != vk.VK_SUCCESS) return error.NoDevice;
+                const done_info: vk.VkSemaphoreCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &export_info };
+                if (vk.vkCreateSemaphore(self.device, &done_info, null, &frame.done) != vk.VK_SUCCESS) return error.NoDevice;
+                const wait_info: vk.VkSemaphoreCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+                if (vk.vkCreateSemaphore(self.device, &wait_info, null, &frame.wait) != vk.VK_SUCCESS) return error.NoDevice;
             }
         }
     }
@@ -702,23 +716,28 @@ pub const Renderer = struct {
         return true;
     }
 
-    /// An image in device memory, sampled and read back (or drawn into).
-    fn createImage(self: *Renderer, width: u32, height: u32, usage: vk.VkImageUsageFlags) ?*Image {
-        const image = self.allocator.create(Image) catch return null;
-        image.* = .{ .width = width, .height = height };
-        const info: vk.VkImageCreateInfo = .{
+    fn imageCreateInfo(width: u32, height: u32, format: vk.VkFormat, tiling: vk.VkImageTiling, usage: vk.VkImageUsageFlags, layout: vk.VkImageLayout, next: ?*const anyopaque) vk.VkImageCreateInfo {
+        return .{
             .sType = vk.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+            .pNext = next,
             .imageType = vk.VK_IMAGE_TYPE_2D,
-            .format = target_format,
+            .format = format,
             .extent = .{ .width = width, .height = height, .depth = 1 },
             .mipLevels = 1,
             .arrayLayers = 1,
             .samples = vk.VK_SAMPLE_COUNT_1_BIT,
-            .tiling = vk.VK_IMAGE_TILING_OPTIMAL,
+            .tiling = tiling,
             .usage = usage,
             .sharingMode = vk.VK_SHARING_MODE_EXCLUSIVE,
-            .initialLayout = vk.VK_IMAGE_LAYOUT_UNDEFINED,
+            .initialLayout = layout,
         };
+    }
+
+    /// An image in device memory, sampled and read back (or drawn into).
+    fn createImage(self: *Renderer, width: u32, height: u32, usage: vk.VkImageUsageFlags) ?*Image {
+        const image = self.allocator.create(Image) catch return null;
+        image.* = .{ .width = width, .height = height };
+        const info = imageCreateInfo(width, height, target_format, vk.VK_IMAGE_TILING_OPTIMAL, usage, vk.VK_IMAGE_LAYOUT_UNDEFINED, null);
         if (vk.vkCreateImage(self.device, &info, null, &image.image) != vk.VK_SUCCESS) return self.failImage(image);
         var requirements: vk.VkMemoryRequirements = undefined;
         vk.vkGetImageMemoryRequirements(self.device, image.image, &requirements);
@@ -799,8 +818,10 @@ pub const Renderer = struct {
             var smaller = frame.staging.orderedRemove(0);
             self.destroyBuffer(&smaller);
         }
-        for (frame.waits.items) |semaphore| vk.vkDestroySemaphore(self.device, semaphore, null);
-        frame.waits.clearRetainingCapacity();
+        if (frame.wait_fd >= 0) {
+            _ = linux.close(frame.wait_fd);
+            frame.wait_fd = -1;
+        }
         for (frame.foreign.items) |texture| self.release(texture);
         frame.foreign.clearRetainingCapacity();
     }
@@ -820,20 +841,33 @@ pub const Renderer = struct {
             image.layout = vk.VK_IMAGE_LAYOUT_GENERAL;
         }
         const ok = vk.vkEndCommandBuffer(frame.prepare) == vk.VK_SUCCESS and vk.vkEndCommandBuffer(frame.draw) == vk.VK_SUCCESS;
+        var has_wait = false;
+        if (ok and frame.wait_fd >= 0 and frame.wait != null) {
+            const import: vk.VkImportSemaphoreFdInfoKHR = .{
+                .sType = vk.VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR,
+                .semaphore = frame.wait,
+                .flags = vk.VK_SEMAPHORE_IMPORT_TEMPORARY_BIT,
+                .handleType = vk.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+                .fd = frame.wait_fd,
+            };
+            if (self.functions.import_semaphore_fd.?(self.device, &import) == vk.VK_SUCCESS) {
+                has_wait = true;
+            } else {
+                pollFence(frame.wait_fd, 50);
+                _ = linux.close(frame.wait_fd);
+            }
+            frame.wait_fd = -1;
+        }
         var commands: [2]vk.VkCommandBufferSubmitInfo = .{
             .{ .sType = vk.VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = frame.prepare },
             .{ .sType = vk.VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = frame.draw },
         };
-        var waits: [16]vk.VkSemaphoreSubmitInfo = undefined;
-        const wait_count = @min(frame.waits.items.len, waits.len);
-        for (waits[0..wait_count], frame.waits.items[0..wait_count]) |*info, semaphore| {
-            info.* = .{ .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = semaphore, .stageMask = vk.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT };
-        }
+        const wait_info: vk.VkSemaphoreSubmitInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = frame.wait, .stageMask = vk.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT };
         const signal: vk.VkSemaphoreSubmitInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = frame.done, .stageMask = vk.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT };
         const info: vk.VkSubmitInfo2 = .{
             .sType = vk.VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
-            .waitSemaphoreInfoCount = @intCast(wait_count),
-            .pWaitSemaphoreInfos = &waits,
+            .waitSemaphoreInfoCount = if (has_wait) 1 else 0,
+            .pWaitSemaphoreInfos = &wait_info,
             .commandBufferInfoCount = if (frame.prepared) 2 else 1,
             .pCommandBufferInfos = if (frame.prepared) &commands else commands[1..].ptr,
             .signalSemaphoreInfoCount = if (frame.done != null) 1 else 0,
@@ -842,24 +876,44 @@ pub const Renderer = struct {
         if (!ok or vk.vkQueueSubmit2(self.queue, 1, &info, frame.fence) != vk.VK_SUCCESS) {
             // Nothing was submitted: finish the frame's bookkeeping now.
             _ = vk.vkDeviceWaitIdle(self.device);
+            if (has_wait) {
+                // The temporary wait payload was never consumed; recreate the semaphore.
+                vk.vkDestroySemaphore(self.device, frame.wait, null);
+                frame.wait = null;
+                const semaphore_info: vk.VkSemaphoreCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+                _ = vk.vkCreateSemaphore(self.device, &semaphore_info, null, &frame.wait);
+            }
             self.completed = @max(self.completed, frame.serial);
             self.recycle(frame);
             return false;
         }
         frame.submitted = true;
+        var exported = false;
         if (frame.done != null) {
             const get: vk.VkSemaphoreGetFdInfoKHR = .{ .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR, .semaphore = frame.done, .handleType = vk.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT };
             var fence: c_int = -1;
             if (self.functions.semaphore_fd.?(self.device, &get, &fence) == vk.VK_SUCCESS and fence >= 0) {
                 if (self.last_fence >= 0) _ = linux.close(self.last_fence);
                 self.last_fence = fence;
+                exported = true;
                 // Clients' next writes into the buffers sampled wait for this frame.
-                for (frame.foreign.items) |texture| for (texture.fds) |fd| if (fd >= 0) importReadFence(fd, fence);
+                for (frame.foreign.items) |texture| if (texture.fd >= 0) importReadFence(texture.fd, fence);
+            } else {
+                // Export failed: don't hand out a stale fence or reuse a signalled semaphore.
+                if (self.last_fence >= 0) _ = linux.close(self.last_fence);
+                self.last_fence = -1;
             }
         }
-        if (wait or frame.done == null) {
+        if (wait or !exported) {
             _ = vk.vkWaitForFences(self.device, 1, &frame.fence, vk.VK_TRUE, std.math.maxInt(u64));
             self.completed = @max(self.completed, frame.serial);
+            if (frame.done != null and !exported) {
+                vk.vkDestroySemaphore(self.device, frame.done, null);
+                frame.done = null;
+                const export_info: vk.VkExportSemaphoreCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO, .handleTypes = vk.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT };
+                const done_info: vk.VkSemaphoreCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &export_info };
+                _ = vk.vkCreateSemaphore(self.device, &done_info, null, &frame.done);
+            }
         }
         return true;
     }
@@ -900,10 +954,10 @@ pub const Renderer = struct {
         frame.foreign.append(self.allocator, self.retain(texture)) catch return null;
         texture.acquired = frame.serial;
         // Implicit sync: wait for the client's pending writes.
-        for (texture.fds) |fd| if (fd >= 0) {
-            const fence = exportReadFence(fd);
+        if (texture.fd >= 0) {
+            const fence = exportReadFence(texture.fd);
             if (fence >= 0) _ = self.waitFence(fence);
-        };
+        }
         const old = if (image.layout == vk.VK_IMAGE_LAYOUT_PREINITIALIZED) image.layout else vk.VK_IMAGE_LAYOUT_GENERAL;
         self.barrier(frame.prepare, image, old, vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, .{
             .dst_stage = vk.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | vk.VK_PIPELINE_STAGE_2_TRANSFER_BIT,
@@ -935,9 +989,7 @@ pub const Renderer = struct {
         texture.refs -= 1;
         if (texture.refs != 0) return;
         if (texture.image) |image| self.retire(image);
-        for (texture.fds) |fd| if (fd >= 0) {
-            _ = linux.close(fd);
-        };
+        if (texture.fd >= 0) _ = linux.close(texture.fd);
         self.allocator.destroy(texture);
     }
 
@@ -1006,6 +1058,8 @@ pub const Renderer = struct {
         self.draw(texture, rect, clip, opacity, false);
     }
 
+    const ModifierInfo = struct { modifier: u64, planes: u32 };
+
     /// The formats and modifiers clients' GPU buffers may use: those Vulkan
     /// can import from a dmabuf and sample.
     pub fn dmabufFormats(self: *Renderer, allocator: std.mem.Allocator) ![]FormatModifier {
@@ -1015,15 +1069,15 @@ pub const Renderer = struct {
         for (client_formats) |entry| {
             const modifiers = try self.formatModifiers(allocator, entry.format, vk.VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT | vk.VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_BIT, vk.VK_IMAGE_USAGE_SAMPLED_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT, vk.VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT);
             defer allocator.free(modifiers);
-            for (modifiers) |modifier| try list.append(allocator, .{ .format = entry.fourcc, .modifier = modifier });
+            for (modifiers) |entry_mod| try list.append(allocator, .{ .format = entry.fourcc, .modifier = entry_mod.modifier });
         }
         return list.toOwnedSlice(allocator);
     }
 
     /// The layout modifiers of `format` with `features` in which a dmabuf
     /// can be shared (`sharing`: imported or exported) for `usage`.
-    fn formatModifiers(self: *Renderer, allocator: std.mem.Allocator, format: vk.VkFormat, features: vk.VkFormatFeatureFlags2, usage: vk.VkImageUsageFlags, sharing: vk.VkExternalMemoryFeatureFlags) ![]u64 {
-        var result: std.ArrayList(u64) = .empty;
+    fn formatModifiers(self: *Renderer, allocator: std.mem.Allocator, format: vk.VkFormat, features: vk.VkFormatFeatureFlags2, usage: vk.VkImageUsageFlags, sharing: vk.VkExternalMemoryFeatureFlags) ![]ModifierInfo {
+        var result: std.ArrayList(ModifierInfo) = .empty;
         errdefer result.deinit(allocator);
         var modifier_list: vk.VkDrmFormatModifierPropertiesList2EXT = .{ .sType = vk.VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT };
         var properties: vk.VkFormatProperties2 = .{ .sType = vk.VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, .pNext = &modifier_list };
@@ -1057,7 +1111,7 @@ pub const Renderer = struct {
             var image_properties: vk.VkImageFormatProperties2 = .{ .sType = vk.VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2, .pNext = &external };
             if (vk.vkGetPhysicalDeviceImageFormatProperties2(self.physical, &info, &image_properties) != vk.VK_SUCCESS) continue;
             if (external.externalMemoryProperties.externalMemoryFeatures & sharing != sharing) continue;
-            try result.append(allocator, entry.drmFormatModifier);
+            try result.append(allocator, .{ .modifier = entry.drmFormatModifier, .planes = @min(entry.drmFormatModifierPlaneCount, 4) });
         }
         return result.toOwnedSlice(allocator);
     }
@@ -1072,11 +1126,8 @@ pub const Renderer = struct {
             self.destroyImage(image);
             return null;
         };
-        texture.* = .{ .image = image, .foreign = true };
-        for (planes, 0..) |plane, index| {
-            const duplicate = linux.fcntl(plane.fd, linux.F.DUPFD_CLOEXEC, 0);
-            if (linux.errno(duplicate) == .SUCCESS) texture.fds[index] = @intCast(duplicate);
-        }
+        const duplicate = linux.fcntl(planes[0].fd, linux.F.DUPFD_CLOEXEC, 0);
+        texture.* = .{ .image = image, .foreign = true, .fd = if (linux.errno(duplicate) == .SUCCESS) @intCast(duplicate) else -1 };
         return texture;
     }
 
@@ -1102,20 +1153,8 @@ pub const Renderer = struct {
             .pNext = &explicit,
             .handleTypes = vk.VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
         };
-        const info: vk.VkImageCreateInfo = .{
-            .sType = vk.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-            .pNext = &external,
-            .imageType = vk.VK_IMAGE_TYPE_2D,
-            .format = format,
-            .extent = .{ .width = width, .height = height, .depth = 1 },
-            .mipLevels = 1,
-            .arrayLayers = 1,
-            .samples = vk.VK_SAMPLE_COUNT_1_BIT,
-            .tiling = vk.VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
-            .usage = usage,
-            .sharingMode = vk.VK_SHARING_MODE_EXCLUSIVE,
-            .initialLayout = if (usage & vk.VK_IMAGE_USAGE_SAMPLED_BIT != 0) vk.VK_IMAGE_LAYOUT_PREINITIALIZED else vk.VK_IMAGE_LAYOUT_UNDEFINED,
-        };
+        const initial: vk.VkImageLayout = if (usage & vk.VK_IMAGE_USAGE_SAMPLED_BIT != 0) vk.VK_IMAGE_LAYOUT_PREINITIALIZED else vk.VK_IMAGE_LAYOUT_UNDEFINED;
+        const info = imageCreateInfo(width, height, format, vk.VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, usage, initial, &external);
         if (vk.vkCreateImage(self.device, &info, null, &image.image) != vk.VK_SUCCESS) return self.failImage(image);
         // Vulkan takes over the descriptor it imports: give it a copy.
         const rc = linux.fcntl(planes[0].fd, linux.F.DUPFD_CLOEXEC, 0);
@@ -1222,44 +1261,26 @@ pub const Renderer = struct {
             _ = linux.close(fd);
             return false;
         };
-        if (!self.sync_files) {
+        if (!self.sync_files or frame.wait == null) {
             // Without sync_file semaphores, the CPU waits, briefly.
             pollFence(fd, 50);
             _ = linux.close(fd);
             return true;
         }
-        var semaphore: vk.VkSemaphore = null;
-        const info: vk.VkSemaphoreCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
-        if (vk.vkCreateSemaphore(self.device, &info, null, &semaphore) != vk.VK_SUCCESS) {
-            _ = linux.close(fd);
-            return false;
+        if (frame.wait_fd < 0) {
+            frame.wait_fd = fd;
+            return true;
         }
-        const import: vk.VkImportSemaphoreFdInfoKHR = .{
-            .sType = vk.VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR,
-            .semaphore = semaphore,
-            .flags = vk.VK_SEMAPHORE_IMPORT_TEMPORARY_BIT,
-            .handleType = vk.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
-            .fd = fd,
-        };
-        if (self.functions.import_semaphore_fd.?(self.device, &import) != vk.VK_SUCCESS) {
+        const merged = mergeFences(frame.wait_fd, fd);
+        if (merged >= 0) {
+            _ = linux.close(frame.wait_fd);
             _ = linux.close(fd);
-            vk.vkDestroySemaphore(self.device, semaphore, null);
-            return false;
+            frame.wait_fd = merged;
+            return true;
         }
-        frame.waits.append(self.allocator, semaphore) catch {
-            vk.vkDestroySemaphore(self.device, semaphore, null);
-            return false;
-        };
+        pollFence(fd, 50);
+        _ = linux.close(fd);
         return true;
-    }
-
-    /// A sync_file that signals when the GPU finished the commands so far, or -1.
-    pub fn frameFence(self: *Renderer) i32 {
-        if (!self.sync_files) return -1;
-        if (self.current != null and !self.submit(false)) return -1;
-        if (self.last_fence < 0) return -1;
-        const duplicate = linux.fcntl(self.last_fence, linux.F.DUPFD_CLOEXEC, 0);
-        return if (linux.errno(duplicate) == .SUCCESS) @intCast(duplicate) else -1;
     }
 
     // -------------------------------------------------------------- targets
@@ -1287,10 +1308,9 @@ pub const Renderer = struct {
         const frame = self.open() orelse return false;
         const image = slot.image;
         image.last_use = frame.serial;
-        if (!target.offscreen()) {
+        if (!target.offscreen() and image.layout != vk.VK_IMAGE_LAYOUT_UNDEFINED) {
             // Scanout buffers come back from the display's queue.
-            const old = if (image.layout == vk.VK_IMAGE_LAYOUT_UNDEFINED) image.layout else vk.VK_IMAGE_LAYOUT_GENERAL;
-            self.barrier(frame.draw, image, old, vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, .{
+            self.barrier(frame.draw, image, vk.VK_IMAGE_LAYOUT_GENERAL, vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, .{
                 .dst_stage = vk.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                 .dst_access = vk.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | vk.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                 .src_family = self.foreign_family,
@@ -1492,29 +1512,46 @@ pub const Renderer = struct {
     pub fn createTarget(self: *Renderer, width: u32, height: u32, modifiers: []const u64) Error!*Target {
         const card = self.card orelse return error.NoSurface;
         if (!self.dmabufs) return error.NoSurface;
-        // The card's own GPU shares its buffers out; lavapipe takes the card's in.
-        const sharing: vk.VkExternalMemoryFeatureFlags = if (self.card_device) vk.VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT else vk.VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
-        const drawable = self.formatModifiers(self.allocator, target_format, vk.VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT, vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT, sharing) catch return error.OutOfMemory;
+        if (!self.card_device) {
+            const target = try self.allocator.create(Target);
+            errdefer self.allocator.destroy(target);
+            target.* = .{ .renderer = self, .width = width, .height = height };
+            errdefer target.destroySlots();
+            for (&target.slots) |*slot| {
+                try self.cardScanout(card, width, height, slot);
+                target.count += 1;
+            }
+            return target;
+        }
+        const drawable = self.formatModifiers(self.allocator, target_format, vk.VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT, vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT, vk.VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) catch return error.OutOfMemory;
         defer self.allocator.free(drawable);
         var wanted: [64]u64 = undefined;
         var count: usize = 0;
-        if (self.card_device) for (modifiers) |modifier| if (count < wanted.len and std.mem.indexOfScalar(u64, drawable, modifier) != null) {
+        for (modifiers) |modifier| if (count < wanted.len) for (drawable) |entry| if (entry.modifier == modifier) {
             wanted[count] = modifier;
             count += 1;
+            break;
         };
         const explicit = count > 0;
         if (!explicit) {
             // Linear where the device draws it; else whatever layout it picks.
-            const linear = std.mem.indexOfScalar(u64, drawable, modifier_linear) != null;
-            count = if (linear) 1 else @min(drawable.len, wanted.len);
-            if (linear) wanted[0] = modifier_linear else @memcpy(wanted[0..count], drawable[0..count]);
+            const linear = for (drawable) |entry| {
+                if (entry.modifier == modifier_linear) break true;
+            } else false;
+            if (linear) {
+                wanted[0] = modifier_linear;
+                count = 1;
+            } else {
+                count = @min(drawable.len, wanted.len);
+                for (wanted[0..count], drawable[0..count]) |*out, entry| out.* = entry.modifier;
+            }
         }
         const target = try self.allocator.create(Target);
         errdefer self.allocator.destroy(target);
         target.* = .{ .renderer = self, .width = width, .height = height, .explicit = explicit };
         errdefer target.destroySlots();
         for (&target.slots) |*slot| {
-            if (self.card_device) try self.allocateScanout(width, height, wanted[0..count], slot) else try self.cardScanout(card, width, height, slot);
+            try self.allocateScanout(width, height, wanted[0..count], drawable, slot);
             target.count += 1;
         }
         return target;
@@ -1522,7 +1559,7 @@ pub const Renderer = struct {
 
     /// A buffer the device allocates in one of `modifiers` and shares as a
     /// dmabuf for the display, drawn through its image.
-    fn allocateScanout(self: *Renderer, width: u32, height: u32, modifiers: []const u64, slot: *Slot) Error!void {
+    fn allocateScanout(self: *Renderer, width: u32, height: u32, modifiers: []const u64, drawable: []const ModifierInfo, slot: *Slot) Error!void {
         if (modifiers.len == 0) return error.NoSurface;
         const image = try self.allocator.create(Image);
         image.* = .{ .width = width, .height = height };
@@ -1537,20 +1574,7 @@ pub const Renderer = struct {
             .pNext = &list,
             .handleTypes = vk.VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
         };
-        const info: vk.VkImageCreateInfo = .{
-            .sType = vk.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-            .pNext = &external,
-            .imageType = vk.VK_IMAGE_TYPE_2D,
-            .format = target_format,
-            .extent = .{ .width = width, .height = height, .depth = 1 },
-            .mipLevels = 1,
-            .arrayLayers = 1,
-            .samples = vk.VK_SAMPLE_COUNT_1_BIT,
-            .tiling = vk.VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
-            .usage = vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-            .sharingMode = vk.VK_SHARING_MODE_EXCLUSIVE,
-            .initialLayout = vk.VK_IMAGE_LAYOUT_UNDEFINED,
-        };
+        const info = imageCreateInfo(width, height, target_format, vk.VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT, vk.VK_IMAGE_LAYOUT_UNDEFINED, &external);
         if (vk.vkCreateImage(self.device, &info, null, &image.image) != vk.VK_SUCCESS) return error.NoSurface;
         var requirements: vk.VkMemoryRequirements = undefined;
         vk.vkGetImageMemoryRequirements(self.device, image.image, &requirements);
@@ -1568,7 +1592,10 @@ pub const Renderer = struct {
         // The layout the driver picked, and where its planes lie.
         var chosen: vk.VkImageDrmFormatModifierPropertiesEXT = .{ .sType = vk.VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT };
         if (self.functions.modifier_properties.?(self.device, image.image, &chosen) != vk.VK_SUCCESS) return error.NoSurface;
-        const plane_count = self.planeCount(chosen.drmFormatModifier) orelse return error.NoSurface;
+        const plane_count: usize = for (drawable) |entry| {
+            if (entry.modifier == chosen.drmFormatModifier) break entry.planes;
+        } else return error.NoSurface;
+        if (plane_count == 0) return error.NoSurface;
         var scanout: Scanout = .{ .width = width, .height = height, .modifier = chosen.drmFormatModifier, .plane_count = plane_count };
         const aspects = [_]vk.VkImageAspectFlags{ vk.VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT, vk.VK_IMAGE_ASPECT_MEMORY_PLANE_1_BIT_EXT, vk.VK_IMAGE_ASPECT_MEMORY_PLANE_2_BIT_EXT, vk.VK_IMAGE_ASPECT_MEMORY_PLANE_3_BIT_EXT };
         for (scanout.planes[0..plane_count], aspects[0..plane_count]) |*plane, aspect| {
@@ -1581,16 +1608,6 @@ pub const Renderer = struct {
         if (self.functions.memory_fd.?(self.device, &get, &scanout.fd) != vk.VK_SUCCESS) return error.NoSurface;
         slot.image = image;
         slot.scanout = scanout;
-    }
-
-    /// How many memory planes the target format has in layout `modifier`.
-    fn planeCount(self: *Renderer, modifier: u64) ?usize {
-        var entries: [64]vk.VkDrmFormatModifierProperties2EXT = undefined;
-        var list: vk.VkDrmFormatModifierPropertiesList2EXT = .{ .sType = vk.VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT, .drmFormatModifierCount = entries.len, .pDrmFormatModifierProperties = &entries };
-        var properties: vk.VkFormatProperties2 = .{ .sType = vk.VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, .pNext = &list };
-        vk.vkGetPhysicalDeviceFormatProperties2(self.physical, target_format, &properties);
-        for (entries[0..@min(list.drmFormatModifierCount, entries.len)]) |entry| if (entry.drmFormatModifier == modifier) return @min(entry.drmFormatModifierPlaneCount, 4);
-        return null;
     }
 
     /// A linear buffer of the card's own, which lavapipe draws into for a
@@ -1766,13 +1783,15 @@ test "integration: Vulkan draws into scanout buffers on every GPU" {
         try std.testing.expectEqual(@as(u32, 0xffff0000), frame[20 * 256 + 20]);
         const scanout = renderer.finish(target) orelse return error.NoBuffer;
         defer target.discard(scanout);
-        // Explicit sync: a frame fence, and the GPU waiting on one.
+        // Explicit sync: a frame fence, and the GPU waiting on merged fences.
         std.debug.print("{s}: sync files {}, frame fence {d}\n", .{ path, renderer.sync_files, renderer.last_fence });
         if (renderer.sync_files) {
             try std.testing.expect(renderer.last_fence >= 0);
-            const fence = renderer.frameFence();
-            try std.testing.expect(fence >= 0);
-            try std.testing.expect(renderer.waitFence(fence));
+            for (0..2) |_| {
+                const duplicate = linux.fcntl(renderer.last_fence, linux.F.DUPFD_CLOEXEC, 0);
+                try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(duplicate));
+                try std.testing.expect(renderer.waitFence(@intCast(duplicate)));
+            }
         }
         try std.testing.expectEqual(@as(u32, 256), scanout.width);
         try std.testing.expect(scanout.fd >= 0 and scanout.plane_count > 0);
