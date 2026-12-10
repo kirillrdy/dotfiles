@@ -3,9 +3,10 @@
 //! drawn as textured quads with premultiplied alpha, as wlroots draws them.
 //!
 //! Scanout buffers are allocated by Vulkan in layouts the display takes and
-//! shared with it as dmabufs. A card without a Vulkan driver of its own (a
-//! virtual display) gets linear buffers of its own instead, which Mesa's
-//! lavapipe draws into.
+//! shared with it as dmabufs. xe scans out only buffers it allocates for the
+//! display, so on xe cards those are imported into Vulkan instead. A card
+//! without a Vulkan driver of its own (a virtual display) gets linear buffers
+//! of its own, which Mesa's lavapipe draws into.
 //!
 //! Frames are recorded into two command buffers submitted together: the first
 //! uploads pixels and takes client buffers over from their queue, the second
@@ -25,6 +26,18 @@ pub const FormatModifier = extern struct { format: u32, pad: u32 = 0, modifier: 
 /// DRM_FORMAT_MOD_INVALID: the driver's implicit layout, which Vulkan cannot import.
 pub const modifier_invalid: u64 = 0x00ffffffffffffff;
 const modifier_linear: u64 = 0;
+
+/// Intel layouts xe allocates scanout buffers in, best first: the alignment
+/// of their rows in bytes and of their height in rows. Tile 4 rows are padded
+/// to four tiles, which compressed buffers need on Battlemage.
+const IntelLayout = struct { modifier: u64, stride: u32, rows: u32 };
+const intel_layouts = [_]IntelLayout{
+    .{ .modifier = 0x0100000000000010, .stride = 512, .rows = 32 }, // I915_FORMAT_MOD_4_TILED_LNL_CCS
+    .{ .modifier = 0x0100000000000011, .stride = 512, .rows = 32 }, // I915_FORMAT_MOD_4_TILED_BMG_CCS
+    .{ .modifier = 0x0100000000000009, .stride = 512, .rows = 32 }, // I915_FORMAT_MOD_4_TILED
+    .{ .modifier = 0x0100000000000001, .stride = 512, .rows = 8 }, // I915_FORMAT_MOD_X_TILED
+    .{ .modifier = modifier_linear, .stride = 256, .rows = 1 },
+};
 
 /// One plane of a dmabuf, as zwp_linux_buffer_params_v1.add describes it.
 pub const Plane = struct { fd: i32, offset: u32, stride: u32, modifier: u64 };
@@ -253,6 +266,9 @@ pub const Renderer = struct {
     /// Whether the device is the card's own GPU, allocating its scanout
     /// buffers; otherwise (lavapipe) it draws into the card's.
     card_device: bool,
+    /// Whether the card is driven by xe, which scans out only buffers it
+    /// allocates for the display itself.
+    xe: bool = false,
     instance: vk.VkInstance,
     physical: vk.VkPhysicalDevice,
     device: vk.VkDevice,
@@ -328,6 +344,7 @@ pub const Renderer = struct {
             .dmabufs = chosen.extensions.dmabuf,
             .sync_files = false,
         };
+        if (card_fd) |fd| self.xe = chosen.card_device and kms.driverIs(fd, "xe");
         vk.vkGetPhysicalDeviceMemoryProperties(self.physical, &self.memory);
         var properties: vk.VkPhysicalDeviceProperties = undefined;
         vk.vkGetPhysicalDeviceProperties(self.physical, &properties);
@@ -1548,6 +1565,7 @@ pub const Renderer = struct {
                 for (wanted[0..count], drawable[0..count]) |*out, entry| out.* = entry.modifier;
             }
         }
+        if (self.xe) if (self.xeTarget(card, width, height, wanted[0..count], drawable, explicit)) |target| return target;
         const target = try self.allocator.create(Target);
         errdefer self.allocator.destroy(target);
         target.* = .{ .renderer = self, .width = width, .height = height, .explicit = explicit };
@@ -1616,9 +1634,47 @@ pub const Renderer = struct {
     /// card without a Vulkan driver.
     fn cardScanout(self: *Renderer, card: i32, width: u32, height: u32, slot: *Slot) Error!void {
         const buffer = kms.sharedDumbBuffer(card, width, height) orelse return error.NoSurface;
-        var scanout: Scanout = .{ .fd = buffer.fd, .width = width, .height = height, .modifier = modifier_linear, .plane_count = 1 };
-        scanout.planes[0] = .{ .offset = 0, .stride = buffer.stride };
-        const planes = [_]Plane{.{ .fd = buffer.fd, .offset = 0, .stride = buffer.stride, .modifier = modifier_linear }};
+        try self.adoptScanout(buffer.fd, width, height, buffer.stride, modifier_linear, slot);
+    }
+
+    /// Scanout buffers xe allocates for the display, in the best of
+    /// `modifiers` whose layout is known; null where it allocates none.
+    fn xeTarget(self: *Renderer, card: i32, width: u32, height: u32, modifiers: []const u64, drawable: []const ModifierInfo, explicit: bool) ?*Target {
+        layouts: for (intel_layouts) |layout| {
+            if (std.mem.indexOfScalar(u64, modifiers, layout.modifier) == null) continue;
+            // Each layout here is one plane: Xe2 keeps compression out of the buffer.
+            for (drawable) |entry| {
+                if (entry.modifier == layout.modifier) {
+                    if (entry.planes != 1) continue :layouts;
+                    break;
+                }
+            } else continue;
+            const target = self.allocator.create(Target) catch return null;
+            target.* = .{ .renderer = self, .width = width, .height = height, .explicit = explicit };
+            for (&target.slots) |*slot| {
+                self.xeScanout(card, width, height, layout, slot) catch break;
+                target.count += 1;
+            }
+            if (target.count == target.slots.len) return target;
+            target.destroySlots();
+            self.allocator.destroy(target);
+        }
+        return null;
+    }
+
+    fn xeScanout(self: *Renderer, card: i32, width: u32, height: u32, layout: IntelLayout, slot: *Slot) Error!void {
+        const stride = std.mem.alignForward(u32, width * 4, layout.stride);
+        const rows = std.mem.alignForward(u32, height, layout.rows);
+        const fd = kms.xeScanoutBuffer(card, @as(u64, stride) * rows) orelse return error.NoSurface;
+        try self.adoptScanout(fd, width, height, stride, layout.modifier, slot);
+    }
+
+    /// Makes `fd`, a one-plane buffer of the card's, the scanout buffer of
+    /// `slot`, imported to draw into; on failure `fd` is closed.
+    fn adoptScanout(self: *Renderer, fd: i32, width: u32, height: u32, stride: u32, modifier: u64, slot: *Slot) Error!void {
+        var scanout: Scanout = .{ .fd = fd, .width = width, .height = height, .modifier = modifier, .plane_count = 1 };
+        scanout.planes[0] = .{ .offset = 0, .stride = stride };
+        const planes = [_]Plane{.{ .fd = fd, .offset = 0, .stride = stride, .modifier = modifier }};
         slot.image = self.importImage(width, height, target_format, &planes, vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT) orelse {
             scanout.deinit();
             return error.NoSurface;
@@ -1823,18 +1879,24 @@ test "integration: displays take the scanout buffers Vulkan allocates" {
             continue;
         };
         defer renderer.deinit();
-        const target = try renderer.createTarget(256, 128, &.{}, false);
-        defer target.destroy();
-        try std.testing.expect(renderer.begin(target, 0xff336699, null, 0));
-        const scanout = renderer.finish(target) orelse return error.NoBuffer;
-        defer target.discard(scanout);
-        // Registering it is what the display checks layouts and sizes at.
-        var framebuffer = kms.dmabufFramebuffer(fd, true, scanout.shared()) orelse {
-            std.debug.print("{s}: {s}: the display rejected layout {x}\n", .{ path, renderer.name(), scanout.modifier });
-            return error.Rejected;
-        };
-        _ = linux.ioctl(fd, kms.ioctl.remove_fb, @intFromPtr(&framebuffer));
-        std.debug.print("{s}: {s} buffers in layout {x} become framebuffers\n", .{ path, renderer.name(), scanout.modifier });
+        // Linear buffers, then each Intel layout where the GPU draws it.
+        const layouts = [_]?u64{ null, 0x0100000000000010, 0x0100000000000011, 0x0100000000000009, 0x0100000000000001 };
+        for (layouts) |layout| {
+            const modifiers: []const u64 = if (layout) |*modifier| modifier[0..1] else &.{};
+            const target = try renderer.createTarget(256, 128, modifiers, false);
+            defer target.destroy();
+            try std.testing.expect(renderer.begin(target, 0xff336699, null, 0));
+            const scanout = renderer.finish(target) orelse return error.NoBuffer;
+            defer target.discard(scanout);
+            if (layout != null and !target.explicit) continue;
+            // Registering it is what the display checks layouts and sizes at.
+            var framebuffer = kms.dmabufFramebuffer(fd, true, scanout.shared()) orelse {
+                std.debug.print("{s}: {s}: the display rejected layout {x}\n", .{ path, renderer.name(), scanout.modifier });
+                return error.Rejected;
+            };
+            _ = linux.ioctl(fd, kms.ioctl.remove_fb, @intFromPtr(&framebuffer));
+            std.debug.print("{s}: {s} buffers in layout {x} become framebuffers\n", .{ path, renderer.name(), scanout.modifier });
+        }
         tested += 1;
     }
     if (tested == 0) return error.SkipZigTest;

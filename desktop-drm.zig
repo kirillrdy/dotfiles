@@ -178,6 +178,114 @@ pub fn sharedDumbBuffer(fd: i32, width: u32, height: u32) ?struct { fd: i32, str
     return .{ .fd = prime.fd, .stride = request.pitch };
 }
 
+/// Whether the card open as `fd` is driven by the kernel driver `name`.
+pub fn driverIs(fd: i32, name: []const u8) bool {
+    var buffer: [16]u8 = undefined;
+    var version: Version = .{ .name_len = buffer.len, .name = @intFromPtr(&buffer) };
+    if (!call(fd, ioctl.version, &version)) return false;
+    return std.mem.eql(u8, buffer[0..@min(version.name_len, buffer.len)], name);
+}
+
+/// A buffer of `size` bytes on an xe card open as `fd`, made for the display
+/// and shared as a dmabuf. xe registers framebuffers only from buffers made
+/// for it or not yet mapped by any GPU, so never from ones Vulkan exports.
+pub fn xeScanoutBuffer(fd: i32, size: u64) ?i32 {
+    var request: XeGemCreate = .{
+        // Video memory pages may be 64 KiB.
+        .size = std.mem.alignForward(u64, size, 64 * 1024),
+        .placement = xePlacement(fd) orelse return null,
+        .flags = xe_create_scanout,
+        // The display reads past the CPU's caches.
+        .cpu_caching = xe_caching_write_combined,
+    };
+    if (!call(fd, ioctl.xe_gem_create, &request)) return null;
+    // The dmabuf keeps the buffer.
+    defer closeHandle(fd, request.handle);
+    var prime: PrimeHandle = .{ .handle = request.handle, .flags = prime_flags };
+    if (!call(fd, ioctl.prime_handle_to_fd, &prime)) return null;
+    return prime.fd;
+}
+
+/// Where xe places scanout buffers: in video memory where the card has
+/// some, as its dumb buffers are, else in system memory.
+fn xePlacement(fd: i32) ?u32 {
+    var query: XeDeviceQuery = .{ .query = xe_query_mem_regions };
+    if (!call(fd, ioctl.xe_device_query, &query)) return null;
+    var buffer: [4096]u8 align(8) = undefined;
+    if (query.size < @sizeOf(XeMemRegions) or query.size > buffer.len) return null;
+    query.data = @intFromPtr(&buffer);
+    if (!call(fd, ioctl.xe_device_query, &query)) return null;
+    const header: *const XeMemRegions = @ptrCast(&buffer);
+    const available = (query.size - @sizeOf(XeMemRegions)) / @sizeOf(XeMemRegion);
+    const regions: [*]const XeMemRegion = @ptrCast(@alignCast(buffer[@sizeOf(XeMemRegions)..].ptr));
+    var system: ?u32 = null;
+    for (regions[0..@min(header.count, available)]) |region| {
+        if (region.instance >= 32) continue;
+        const bit = @as(u32, 1) << @intCast(region.instance);
+        if (region.class == xe_class_vram) return bit;
+        if (region.class == xe_class_system and system == null) system = bit;
+    }
+    return system;
+}
+
+/// struct drm_version, for the driver's name.
+const Version = extern struct {
+    major: c_int = 0,
+    minor: c_int = 0,
+    patch: c_int = 0,
+    name_len: usize = 0,
+    name: u64 = 0,
+    date_len: usize = 0,
+    date: u64 = 0,
+    desc_len: usize = 0,
+    desc: u64 = 0,
+};
+
+/// struct drm_xe_gem_create.
+const XeGemCreate = extern struct {
+    extensions: u64 = 0,
+    size: u64,
+    placement: u32,
+    flags: u32,
+    vm_id: u32 = 0,
+    handle: u32 = 0,
+    cpu_caching: u16,
+    pad: [3]u16 = @splat(0),
+    reserved: [2]u64 = @splat(0),
+};
+const xe_create_scanout: u32 = 1 << 1;
+const xe_caching_write_combined: u16 = 2;
+
+/// struct drm_xe_device_query, and the memory regions it lists.
+const XeDeviceQuery = extern struct {
+    extensions: u64 = 0,
+    query: u32,
+    size: u32 = 0,
+    data: u64 = 0,
+    reserved: [2]u64 = @splat(0),
+};
+const xe_query_mem_regions: u32 = 1;
+const XeMemRegions = extern struct { count: u32, pad: u32 };
+const XeMemRegion = extern struct {
+    class: u16,
+    instance: u16,
+    min_page_size: u32,
+    total_size: u64,
+    used: u64,
+    cpu_visible_size: u64,
+    cpu_visible_used: u64,
+    reserved: [6]u64,
+};
+const xe_class_system: u16 = 0;
+const xe_class_vram: u16 = 1;
+
+comptime {
+    std.debug.assert(@sizeOf(Version) == 64);
+    std.debug.assert(@sizeOf(XeGemCreate) == 56);
+    std.debug.assert(@sizeOf(XeDeviceQuery) == 40);
+    std.debug.assert(@sizeOf(XeMemRegion) == 88);
+}
+
 fn closeHandle(fd: i32, handle: u32) void {
     var request: GemClose = .{ .handle = handle };
     _ = call(fd, ioctl.gem_close, &request);
@@ -302,6 +410,9 @@ pub const VblankEvent = extern struct {
 };
 
 pub const ioctl = struct {
+    pub const version = ioctlNumber(read_write, 0x00, Version);
+    pub const xe_device_query = ioctlNumber(read_write, 0x40, XeDeviceQuery);
+    pub const xe_gem_create = ioctlNumber(read_write, 0x41, XeGemCreate);
     pub const gem_close = ioctlNumber(write_only, 0x09, GemClose);
     pub const get_cap = ioctlNumber(read_write, 0x0c, GetCap);
     pub const prime_handle_to_fd = ioctlNumber(read_write, 0x2d, PrimeHandle);
