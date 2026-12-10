@@ -1508,11 +1508,13 @@ pub const Renderer = struct {
 
     /// A scanout target in one of `modifiers`, the layouts the display takes
     /// that Vulkan can draw into; with none, linear buffers, which displays
-    /// always take but are costly to scan out and to flip.
-    pub fn createTarget(self: *Renderer, width: u32, height: u32, modifiers: []const u64) Error!*Target {
+    /// always take but are costly to scan out and to flip. `card_buffers`
+    /// takes linear buffers the card allocates itself: some drivers (Intel's
+    /// xe) only scan out buffers made for it, never ones Vulkan exports.
+    pub fn createTarget(self: *Renderer, width: u32, height: u32, modifiers: []const u64, card_buffers: bool) Error!*Target {
         const card = self.card orelse return error.NoSurface;
         if (!self.dmabufs) return error.NoSurface;
-        if (!self.card_device) {
+        if (!self.card_device or card_buffers) {
             const target = try self.allocator.create(Target);
             errdefer self.allocator.destroy(target);
             target.* = .{ .renderer = self, .width = width, .height = height };
@@ -1771,7 +1773,7 @@ test "integration: Vulkan draws into scanout buffers on every GPU" {
             continue;
         };
         defer renderer.deinit();
-        const target = try renderer.createTarget(256, 128, &.{});
+        const target = try renderer.createTarget(256, 128, &.{}, false);
         defer target.destroy();
         try std.testing.expectEqual(@as(u32, 0), renderer.bufferAge(target));
         try std.testing.expect(renderer.begin(target, 0xff336699, null, 0));
@@ -1821,7 +1823,7 @@ test "integration: displays take the scanout buffers Vulkan allocates" {
             continue;
         };
         defer renderer.deinit();
-        const target = try renderer.createTarget(256, 128, &.{});
+        const target = try renderer.createTarget(256, 128, &.{}, false);
         defer target.destroy();
         try std.testing.expect(renderer.begin(target, 0xff336699, null, 0));
         const scanout = renderer.finish(target) orelse return error.NoBuffer;

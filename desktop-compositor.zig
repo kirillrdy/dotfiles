@@ -1583,9 +1583,10 @@ const Output = struct {
     target: ?*Gpu.Target = null,
     /// An offscreen target for captures of a display, drawn upright on demand.
     capture_target: ?*Gpu.Target = null,
-    /// The display rejected buffers with explicit layout modifiers; targets
-    /// use linear buffers from then on.
-    implicit_scanout: bool = false,
+    /// The buffers the display takes: those in explicit layout modifiers
+    /// until it rejects them, then linear ones from the GPU, then linear
+    /// ones the card allocates itself (xe takes no buffer Vulkan exports).
+    scanout_buffers: enum { explicit, linear, card } = .explicit,
     /// Whether `pixels` holds the latest frame; headless frames are always
     /// read back, and a display's are drawn again offscreen when a capture needs them.
     pixels_valid: bool = false,
@@ -5645,7 +5646,7 @@ const Drm = struct {
     cursor_scale: f64 = 1,
     cursor_force_software: bool = false,
     software_cursor: []u32 = &.{},
-    /// A display rejecting GPU buffers is reported once.
+    /// A display rejecting GPU buffers is reported once for each kind of buffers.
     fb_warned: bool = false,
 
     const interface: evdev.Interface = .{ .open_restricted = openRestricted, .close_restricted = closeRestricted, .event = handleInput, .frame = inputFrame };
@@ -5840,8 +5841,8 @@ const Drm = struct {
         const display = output.display orelse return false;
         if (output.target != null) return true;
         var buffer: [64]u64 = undefined;
-        const modifiers = if (output.implicit_scanout) buffer[0..0] else self.card.scanoutModifiers(display, Gpu.format_xrgb8888, &buffer);
-        output.target = renderer.createTarget(display.width(), display.height(), modifiers) catch |err| {
+        const modifiers = if (output.scanout_buffers != .explicit) buffer[0..0] else self.card.scanoutModifiers(display, Gpu.format_xrgb8888, &buffer);
+        output.target = renderer.createTarget(display.width(), display.height(), modifiers, output.scanout_buffers == .card) catch |err| {
             std.log.err("compositor: {s}: the GPU cannot draw for this display ({s})", .{ display.name(), @errorName(err) });
             return false;
         };
@@ -5883,12 +5884,27 @@ const Drm = struct {
         }
     }
 
-    /// Replaces a target in explicit layouts that never reached the screen
-    /// with one in linear buffers, which displays always take.
+    /// Replaces a target that never reached the screen with the next kind of
+    /// buffers: from explicit layouts to linear GPU buffers, then to the
+    /// card's own linear buffers, which displays always take.
     fn fallBackToImplicit(self: *Drm, output: *Output, target: *Gpu.Target) bool {
-        if (!target.explicit or target.shown or output.implicit_scanout) return false;
-        std.log.warn("compositor: {s} rejected tiled buffers; drawing into linear buffers", .{output.name()});
-        output.implicit_scanout = true;
+        if (target.shown) return false;
+        switch (output.scanout_buffers) {
+            .explicit => if (target.explicit) {
+                std.log.warn("compositor: {s} rejected tiled buffers; drawing into linear buffers", .{output.name()});
+                output.scanout_buffers = .linear;
+            } else {
+                std.log.warn("compositor: {s} rejected the GPU's buffers; drawing into the card's own", .{output.name()});
+                output.scanout_buffers = .card;
+            },
+            .linear => {
+                std.log.warn("compositor: {s} rejected the GPU's buffers; drawing into the card's own", .{output.name()});
+                output.scanout_buffers = .card;
+            },
+            .card => return false,
+        }
+        // The next kind's rejection is reported too.
+        self.fb_warned = false;
         self.detachTarget(output);
         if (!self.attachTarget(output)) return false;
         output.damage_full = true;
