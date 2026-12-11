@@ -4,14 +4,12 @@
 const std = @import("std");
 const dbus = @import("dbus");
 
-pub const Event = union(enum) {
+pub const Event = enum {
     /// The service gained or lost its owner; all objects were dropped.
     owner,
     /// Objects or interfaces were added or removed.
     objects,
     properties,
-    /// A signal from an interface passed to `forward`.
-    signal: struct { path: []const u8, interface: []const u8, member: []const u8 },
 };
 pub const Handler = *const fn (context: ?*anyopaque, event: Event) void;
 
@@ -78,11 +76,6 @@ pub const Manager = struct {
         self.allocator.free(self.root);
         self.allocator.free(self.name);
         self.allocator.destroy(self);
-    }
-    /// Reports signals of `interface` from the service's objects as `Event.signal`.
-    pub fn forward(self: *Manager, name: []const u8) !void {
-        try self.subscriptions.ensureUnusedCapacity(self.allocator, 1);
-        self.subscriptions.appendAssumeCapacity(try self.connection.subscribe(self.name, name, null, null, &signalled, self));
     }
     pub fn object(self: *Manager, path: []const u8) ?*Object {
         for (self.objects.items) |item| if (std.mem.eql(u8, item.path, path)) return item;
@@ -231,9 +224,5 @@ pub const Manager = struct {
         entry.arena = fresh.arena;
         entry.properties = fresh.properties;
         self.handler(self.context, .properties);
-    }
-    fn signalled(context: ?*anyopaque, message: *const dbus.Message) void {
-        const self: *Manager = @ptrCast(@alignCast(context));
-        self.handler(self.context, .{ .signal = .{ .path = message.path orelse "", .interface = message.interface orelse "", .member = message.member orelse "" } });
     }
 };

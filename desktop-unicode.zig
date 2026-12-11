@@ -1,7 +1,7 @@
 //! Unicode text operations in Zig with GLib's semantics: case folding
 //! (g_utf8_casefold), NFKC normalization (g_utf8_normalize with
 //! G_NORMALIZE_ALL_COMPOSE), and collation as GLib performs it in the C locale
-//! the desktop runs in (g_utf8_collate, g_utf8_collate_key_for_filename).
+//! the desktop runs in (g_utf8_collate_key_for_filename).
 //! Tables come from the Unicode Character Database at build time.
 const std = @import("std");
 const tables = @import("unicode-tables");
@@ -232,15 +232,6 @@ pub fn containsCaseless(a: std.mem.Allocator, haystack: []const u8, needle: []co
     return std.mem.indexOf(u8, folded_haystack, folded_needle) != null;
 }
 
-/// g_utf8_collate in the C locale: NFKC forms compared by code point.
-pub fn collate(a: std.mem.Allocator, left: []const u8, right: []const u8) !std.math.Order {
-    var arena = std.heap.ArenaAllocator.init(a);
-    defer arena.deinit();
-    const x = try nfkc(arena.allocator(), try decode(arena.allocator(), left));
-    const y = try nfkc(arena.allocator(), try decode(arena.allocator(), right));
-    return std.mem.order(u21, x, y);
-}
-
 /// g_utf8_collate_key_for_filename: dots sort first and digit runs sort by
 /// value, so "file10" follows "file9"; leading zeros break ties at the end.
 pub fn collateKeyForFilename(a: std.mem.Allocator, text: []const u8) ![:0]u8 {
@@ -327,5 +318,4 @@ test "case folding, NFKC normalization, and natural filename collation" {
     const key10 = try collateKeyForFilename(a, "file10.txt");
     defer a.free(key10);
     try std.testing.expect(std.mem.order(u8, key9, key10) == .lt);
-    try std.testing.expectEqual(std.math.Order.eq, try collate(a, "Café", "Cafe\u{301}"));
 }

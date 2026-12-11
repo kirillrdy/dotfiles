@@ -752,21 +752,6 @@ pub const MessageHandler = *const fn (context: ?*anyopaque, message: *const Mess
 
 const Pending = struct { serial: u32, deadline: i64, handler: ReplyHandler, context: ?*anyopaque };
 const Subscription = struct { id: u32, handler: MessageHandler, context: ?*anyopaque, sender: ?[]u8, interface: ?[]u8, member: ?[]u8, path: ?[]u8, arg0: ?[]u8 = null, rule: []u8 };
-/// A method call held for a later answer (see `Connection.hold`).
-pub const Invocation = struct {
-    serial: u32,
-    flags: u8,
-    sender: ?[]u8,
-
-    fn message(self: *const Invocation) Message {
-        return .{ .kind = .method_call, .serial = self.serial, .flags = self.flags, .sender = self.sender, .arena = undefined };
-    }
-    /// Frees the invocation without answering, e.g. when the connection is closing.
-    pub fn release(self: *Invocation, allocator: std.mem.Allocator) void {
-        if (self.sender) |sender| allocator.free(sender);
-        self.sender = null;
-    }
-};
 
 /// Reads a property for `Properties.Get`/`GetAll`; values may use `arena`. Null means unavailable.
 pub const PropertyGetter = *const fn (context: ?*anyopaque, path: []const u8, interface: []const u8, property: []const u8, arena: std.mem.Allocator) ?Value;
@@ -1142,16 +1127,6 @@ pub const Connection = struct {
         return id;
     }
     fn ignoreCall(_: ?*anyopaque, _: *const Message) void {}
-
-    /// Keeps what is needed to answer `message` after its handler returns.
-    pub fn hold(self: *Connection, message: *const Message) Error!Invocation {
-        return .{ .serial = message.serial, .flags = message.flags, .sender = if (message.sender) |sender| try self.allocator.dupe(u8, sender) else null };
-    }
-    /// Answers a held call and releases it.
-    pub fn answer(self: *Connection, invocation: *Invocation, args: anytype) Error!void {
-        defer invocation.release(self.allocator);
-        return self.reply(&invocation.message(), args);
-    }
 
     /// Requests a well-known name and waits for the bus; returns RequestName's reply code (1 = primary owner).
     pub fn requestName(self: *Connection, name: []const u8, flags: u32) (Error || error{CallFailed})!u32 {

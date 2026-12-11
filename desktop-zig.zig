@@ -3,7 +3,6 @@ const std = @import("std");
 const linux = std.os.linux;
 pub const env = @import("desktop-env");
 const Environment = env.Environment;
-pub const users = @import("desktop-users.zig");
 const panel = @import("desktop-panel.zig");
 pub const notifications = @import("desktop-notifications.zig");
 pub const osd = @import("desktop-osd.zig");
@@ -346,7 +345,6 @@ fn helperStatus(status: u8) void {
 // Shared production namespace for isolated protocol and lifecycle clients.
 pub const mainloop = @import("desktop-loop");
 pub const keyboard = @import("desktop-keyboard.zig");
-pub const imaging = @import("desktop-image.zig");
 pub const paths = @import("desktop-paths.zig");
 pub const appinfo = @import("desktop-appinfo.zig");
 pub const decode = @import("desktop-decode.zig");
@@ -368,11 +366,9 @@ pub const panel_data = @import("desktop-panel-data.zig");
 pub const askpass = @import("desktop-askpass.zig");
 pub const screenshot = @import("desktop-screenshot.zig");
 pub const lock = @import("desktop-lock.zig");
-pub const auth = @import("desktop-lock-auth.zig");
 pub const apps = @import("desktop-apps.zig");
 pub const dash_view = @import("desktop-dash-view.zig");
 pub const chooser = @import("desktop-portal-file-chooser.zig");
-pub const runtime = @import("desktop-runtime.zig");
 pub const icons = @import("desktop-icons.zig");
 pub const Resources = @import("desktop-resources.zig").Resources;
 pub const form = @import("desktop-form.zig");
