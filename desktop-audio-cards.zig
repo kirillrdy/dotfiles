@@ -2,7 +2,7 @@
 //! through its /dev/snd/controlC* device (desktop-alsa.zig). The card is
 //! exported to the PipeWire daemon as a native client-device, so clients see
 //! its profiles and routes and set volumes and mutes, and this module creates
-//! a named adapter node in the daemon for each PCM in the active profile.
+//! a named adapter node in the daemon for each of its PCMs while it is on.
 //! Names, descriptions and priorities follow WirePlumber's ALSA monitor, so
 //! saved defaults and routes carry over.
 const std = @import("std");
@@ -179,11 +179,7 @@ pub fn nodeProperties(props: *Props, device: *const Props, factory: []const u8, 
     var priority: i32 = if (dev_number == 0) 1000 else 744;
     if (capture) priority += 1000;
     priority -= dev_number * 16;
-    if (std.mem.startsWith(u8, profile, "analog-")) {
-        priority += 9;
-    } else if (std.mem.startsWith(u8, profile, "iec958-")) {
-        priority += 8;
-    }
+    if (std.mem.startsWith(u8, profile, "analog-")) priority += 9;
     if (std.mem.eql(u8, device.get("device.bus") orelse "", "usb")) priority += 100;
     try props.print("priority.driver", "{d}", .{priority});
     try props.print("priority.session", "{d}", .{priority});
@@ -241,6 +237,9 @@ pub const CardNode = struct {
     name: []u8,
 };
 
+/// A card is either off, or on with a node for each of its devices.
+const profiles = [_][2][]const u8{ .{ "off", "Off" }, .{ "on", "On" } };
+
 pub const Card = struct {
     session: *Session,
     number: u32,
@@ -250,6 +249,7 @@ pub const Card = struct {
     /// The exported device's proxy, and its global once the daemon binds it.
     proxy: u32,
     global: ?u32 = null,
+    /// An index into `profiles`.
     active_profile: i32 = 0,
     nodes: std.ArrayList(CardNode) = .empty,
     /// Reads the control's events; null once the card stops answering.
@@ -280,14 +280,9 @@ pub const Card = struct {
             if (value.len > 0) try props.set(field[0], value);
         }
 
-        const pcms = try control.enumPcms(a);
-        defer a.free(pcms);
-        const elements = try control.enumElements(a);
-        defer a.free(elements);
-        var topo = try alsa.buildTopology(a, pcms, elements);
-        errdefer topo.deinit(a);
-        alsa.refreshHardwareState(&control, &topo);
-        control.subscribeEvents(true) catch {};
+        var topo = try alsa.Topology.read(a, &control);
+        errdefer topo.deinit();
+        control.subscribeEvents() catch {};
 
         const self = try a.create(Card);
         errdefer a.destroy(self);
@@ -298,9 +293,8 @@ pub const Card = struct {
             .control = control,
             .topo = topo,
             .proxy = 0,
-            .active_profile = topo.bestProfile(),
+            .active_profile = 1,
         };
-        for (self.topo.devices.items) |*dev| dev.active_route = self.topo.bestRouteForDevice(dev.id);
         // Export the client-device to PipeWire and announce its info + params.
         // The session maps the proxy to this card once create returns.
         self.proxy = try session.createObject("client-device", "Spa:Pointer:Interface:Device", spa.SPA_VERSION_DEVICE, &self.props);
@@ -316,9 +310,14 @@ pub const Card = struct {
         self.nodes.deinit(session.allocator);
         session.destroyProxy(self.proxy);
         self.control.close();
-        self.topo.deinit(session.allocator);
+        self.topo.deinit();
         self.props.deinit();
         session.allocator.destroy(self);
+    }
+
+    /// The devices of the active profile: every device when on, none when off.
+    fn activeDevices(self: *const Card) []alsa.DeviceSpec {
+        return if (self.active_profile == 0) &.{} else self.topo.devices;
     }
 
     pub fn name(self: *const Card) []const u8 {
@@ -327,7 +326,7 @@ pub const Card = struct {
 
     /// The key a route's levels are saved under.
     fn routeKey(self: *const Card, buffer: []u8, route: *const alsa.RouteSpec) ?[]const u8 {
-        return std.fmt.bufPrint(buffer, "{s}:{s}:{s}", .{ self.name(), if (self.topo.isPlayback(route)) "output" else "input", route.name.slice() }) catch null;
+        return std.fmt.bufPrint(buffer, "{s}:{s}:{s}", .{ self.name(), if (self.topo.isPlayback(route)) "output" else "input", route.name }) catch null;
     }
 
     /// Whether the node on logical device index `device` has something plugged
@@ -387,22 +386,16 @@ pub const Card = struct {
         const read: []align(8) const u8 = @alignCast(bytes);
         var changed = false;
         for (std.mem.bytesAsSlice(Event, read[0 .. read.len - read.len % @sizeOf(Event)])) |event| {
-            changed = changed or alsa.eventAffectsState(&self.topo, event);
+            changed = changed or self.topo.changedBy(event);
         }
         if (!changed) return true;
-        alsa.refreshHardwareState(&self.control, &self.topo);
+        self.topo.refresh(&self.control);
         // Auto-switch route on jack plug/unplug for each active device.
         var route_switched = false;
-        if (alsa.at(self.topo.profiles.items, self.active_profile)) |profile| {
-            for (profile.deviceIds()) |dev_id| {
-                const dev = alsa.at(self.topo.devices.items, dev_id) orelse continue;
-                if (self.topo.bestRouteForDevice(dev_id)) |best| {
-                    if (dev.active_route != best) {
-                        dev.active_route = best;
-                        route_switched = true;
-                    }
-                }
-            }
+        for (self.activeDevices()) |*dev| {
+            const best = self.topo.bestRoute(dev.id);
+            route_switched = route_switched or dev.active_route != best;
+            dev.active_route = best;
         }
         if (route_switched) self.restoreActiveRoutes();
         self.emitInfo(spa.SPA_DEVICE_CHANGE_MASK_PARAMS);
@@ -421,9 +414,7 @@ pub const Card = struct {
     fn rebuildNodes(self: *Card) void {
         self.clearNodes();
         const global = self.global orelse return;
-        const profile = alsa.at(self.topo.profiles.items, self.active_profile) orelse return;
-        for (profile.deviceIds()) |dev_id| {
-            const dev = alsa.at(self.topo.devices.items, dev_id) orelse continue;
+        for (self.activeDevices()) |*dev| {
             self.createDeviceNode(dev, global) catch |err| {
                 std.log.warn("{s}: cannot create node: {s}", .{ self.name(), @errorName(err) });
             };
@@ -439,15 +430,15 @@ pub const Card = struct {
         try props.print("api.alsa.pcm.device", "{d}", .{pcm.device});
         try props.print("alsa.device", "{d}", .{pcm.device});
         try props.set("alsa.subdevice", "0");
-        if (pcm.id.len > 0) try props.set("api.alsa.pcm.id", pcm.id.slice());
+        if (pcm.id.len > 0) try props.set("api.alsa.pcm.id", pcm.id);
         if (pcm.name.len > 0) {
-            try props.set("api.alsa.pcm.name", pcm.name.slice());
-            try props.set("alsa.name", pcm.name.slice());
+            try props.set("api.alsa.pcm.name", pcm.name);
+            try props.set("alsa.name", pcm.name);
         }
-        try props.set("device.profile.name", dev.profile_name.slice());
-        try props.set("device.profile.description", dev.profile_desc.slice());
+        try props.set("device.profile.name", dev.profile_name);
+        try props.set("device.profile.description", dev.profile_desc);
         try props.print("card.profile.device", "{d}", .{dev.id});
-        if (dev.hdmi_product.len > 0) try props.set("hdmi.product.name", dev.hdmi_product.slice());
+        if (dev.hdmi_product.len > 0) try props.set("hdmi.product.name", dev.hdmi_product);
         try props.set("audio.channels", "2");
         try props.set("audio.position", "[ FL, FR ]");
 
@@ -463,11 +454,9 @@ pub const Card = struct {
     }
 
     fn restoreActiveRoutes(self: *Card) void {
-        const profile = alsa.at(self.topo.profiles.items, self.active_profile) orelse return;
         var state_changed = false;
-        for (profile.deviceIds()) |dev_id| {
-            const dev = alsa.at(self.topo.devices.items, dev_id) orelse continue;
-            const route = alsa.at(self.topo.routes.items, dev.active_route orelse continue) orelse continue;
+        for (self.activeDevices()) |dev| {
+            const route = alsa.at(self.topo.routes, dev.active_route orelse continue) orelse continue;
             var key_buf: [512]u8 = undefined;
             const key = self.routeKey(&key_buf, route) orelse continue;
             const saved = savedRouteState(self.session, key, self.topo.isPlayback(route));
@@ -483,8 +472,8 @@ pub const Card = struct {
         route.volumes = alsa.stereo(volumes, 1.0);
         route.mute = mute;
         route.save = save;
-        const soft = alsa.applyMixer(&self.control, route, &route.volumes, mute);
-        self.syncNodeProps(route.device_id, &soft, mute);
+        alsa.applyMixer(&self.control, route, mute);
+        self.syncNodeProps(route.device_id, &route.volumes, mute);
     }
 
     fn syncNodeProps(self: *Card, device_id: i32, volumes: []const f32, mute: bool) void {
@@ -503,7 +492,7 @@ pub const Card = struct {
         if (id == spa.SPA_PARAM_Profile) {
             const obj = view.object(spa.SPA_TYPE_OBJECT_ParamProfile) catch return;
             const index = (obj.property(spa.SPA_PARAM_PROFILE_index) orelse return).integer() catch return;
-            if (alsa.at(self.topo.profiles.items, index) == null or index == self.active_profile) return;
+            if (alsa.at(&profiles, index) == null or index == self.active_profile) return;
             self.active_profile = index;
             self.rebuildNodes();
             self.restoreActiveRoutes();
@@ -513,9 +502,9 @@ pub const Card = struct {
             const obj = view.object(spa.SPA_TYPE_OBJECT_ParamRoute) catch return;
             const index = (obj.property(spa.SPA_PARAM_ROUTE_index) orelse return).integer() catch return;
             const device_id = (obj.property(spa.SPA_PARAM_ROUTE_device) orelse return).integer() catch return;
-            const route = alsa.at(self.topo.routes.items, index) orelse return;
+            const route = alsa.at(self.topo.routes, index) orelse return;
             if (route.device_id != device_id) return;
-            const dev = alsa.at(self.topo.devices.items, device_id) orelse return;
+            const dev = alsa.at(self.topo.devices, device_id) orelse return;
             const switched = dev.active_route != index;
             dev.active_route = index;
             var key_buf: [512]u8 = undefined;
@@ -552,23 +541,20 @@ pub const Card = struct {
     }
 
     fn enumParams(self: *Card, seq: i32, id: u32, start_index: u32, max: u32) void {
-        const profiles = self.topo.profiles.items;
-        const routes = self.topo.routes.items;
-        const active = alsa.at(profiles, self.active_profile);
+        const routes = self.topo.routes;
+        const devices = self.activeDevices();
         var emitted: u32 = 0;
         var idx = start_index;
         while (emitted < max) : (idx += 1) {
             var buf: [768]u8 align(8) = undefined;
             const pod = switch (id) {
-                spa.SPA_PARAM_EnumProfile => if (idx < profiles.len) self.buildProfilePod(&buf, &profiles[idx], id) else break,
-                spa.SPA_PARAM_Profile => if (idx == 0 and active != null) self.buildProfilePod(&buf, active.?, id) else break,
+                spa.SPA_PARAM_EnumProfile => if (idx < profiles.len) buildProfilePod(&buf, @intCast(idx), id) else break,
+                spa.SPA_PARAM_Profile => if (idx == 0) buildProfilePod(&buf, self.active_profile, id) else break,
                 spa.SPA_PARAM_EnumRoute => if (idx < routes.len) self.buildRoutePod(&buf, &routes[idx], id) else break,
-                spa.SPA_PARAM_Route => route: {
-                    const profile = active orelse break;
-                    if (idx >= profile.n_devices) break;
-                    const dev = alsa.at(self.topo.devices.items, profile.devices[idx]) orelse continue;
-                    break :route self.buildRoutePod(&buf, alsa.at(routes, dev.active_route orelse continue) orelse continue, id);
-                },
+                spa.SPA_PARAM_Route => if (idx < devices.len)
+                    self.buildRoutePod(&buf, alsa.at(routes, devices[idx].active_route orelse continue) orelse continue, id)
+                else
+                    break,
                 else => break,
             } orelse continue;
             self.emitResult(seq, 0, spa.SPA_RESULT_TYPE_DEVICE_PARAMS, .{ .id = id, .index = idx, .next = idx + 1, .bytes = pod.bytes });
@@ -576,13 +562,14 @@ pub const Card = struct {
         }
     }
 
-    fn buildProfilePod(self: *const Card, buf: []align(8) u8, profile: *const alsa.ProfileSpec, param_id: u32) ?Pod.View {
+    fn buildProfilePod(buf: []align(8) u8, index: i32, param_id: u32) ?Pod.View {
+        const profile = profiles[@intCast(index)];
         var b = Pod.Builder.init(buf, spa.SPA_TYPE_OBJECT_ParamProfile, param_id) catch return null;
-        b.integer(spa.SPA_PARAM_PROFILE_index, profile.index) catch return null;
-        b.string(spa.SPA_PARAM_PROFILE_name, profile.name.slice()) catch return null;
-        b.string(spa.SPA_PARAM_PROFILE_description, profile.desc.slice()) catch return null;
-        b.integer(spa.SPA_PARAM_PROFILE_priority, profile.priority) catch return null;
-        b.identifier(spa.SPA_PARAM_PROFILE_available, @backingInt(self.topo.profileAvailability(profile))) catch return null;
+        b.integer(spa.SPA_PARAM_PROFILE_index, index) catch return null;
+        b.string(spa.SPA_PARAM_PROFILE_name, profile[0]) catch return null;
+        b.string(spa.SPA_PARAM_PROFILE_description, profile[1]) catch return null;
+        b.integer(spa.SPA_PARAM_PROFILE_priority, index) catch return null;
+        b.identifier(spa.SPA_PARAM_PROFILE_available, spa.SPA_PARAM_AVAILABILITY_yes) catch return null;
         return b.view();
     }
 
@@ -591,8 +578,8 @@ pub const Card = struct {
         b.integer(spa.SPA_PARAM_ROUTE_index, route.index) catch return null;
         b.identifier(spa.SPA_PARAM_ROUTE_direction, if (self.topo.isPlayback(route)) spa.SPA_DIRECTION_OUTPUT else spa.SPA_DIRECTION_INPUT) catch return null;
         b.integer(spa.SPA_PARAM_ROUTE_device, route.device_id) catch return null;
-        b.string(spa.SPA_PARAM_ROUTE_name, route.name.slice()) catch return null;
-        b.string(spa.SPA_PARAM_ROUTE_description, route.desc.slice()) catch return null;
+        b.string(spa.SPA_PARAM_ROUTE_name, route.name) catch return null;
+        b.string(spa.SPA_PARAM_ROUTE_description, route.desc) catch return null;
         b.integer(spa.SPA_PARAM_ROUTE_priority, route.priority) catch return null;
         b.identifier(spa.SPA_PARAM_ROUTE_available, @backingInt(route.available)) catch return null;
         var props_buf: [256]u8 align(8) = undefined;

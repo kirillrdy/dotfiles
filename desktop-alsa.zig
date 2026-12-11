@@ -29,7 +29,6 @@ pub const abi = struct {
     pub const SNDRV_CTL_TLVT_DB_MINMAX_MUTE: u32 = 5;
     pub const SNDRV_CTL_TLVD_DB_SCALE_MASK: u32 = 0xffff;
     pub const SNDRV_CTL_TLVD_DB_SCALE_MUTE: u32 = 0x10000;
-    pub const SNDRV_CTL_TLVD_DB_GAIN_MUTE: i32 = -9999999;
 
     pub const snd_pcm_info = extern struct {
         device: u32 = 0,
@@ -91,6 +90,18 @@ pub const abi = struct {
         reserved: [64]u8 = @splat(0),
     };
 
+    pub const snd_ctl_elem_value = extern struct {
+        id: snd_ctl_elem_id = .{},
+        indirect: u32 = 0,
+        value: extern union {
+            integer: [128]c_long,
+            integer64: [64]i64,
+            enumerated: [128]u32,
+            bytes: [512]u8,
+        } = .{ .integer = @splat(0) },
+        reserved: [128]u8 = @splat(0),
+    };
+
     pub const snd_ctl_tlv = extern struct {
         numid: u32 = 0,
         length: u32 = 0,
@@ -112,134 +123,66 @@ pub const abi = struct {
     pub const SNDRV_CTL_IOCTL_CARD_INFO = linux.IOCTL.IOR('U', 0x01, snd_ctl_card_info);
     pub const SNDRV_CTL_IOCTL_ELEM_LIST = linux.IOCTL.IOWR('U', 0x10, snd_ctl_elem_list);
     pub const SNDRV_CTL_IOCTL_ELEM_INFO = linux.IOCTL.IOWR('U', 0x11, snd_ctl_elem_info);
+    pub const SNDRV_CTL_IOCTL_ELEM_READ = linux.IOCTL.IOWR('U', 0x12, snd_ctl_elem_value);
+    pub const SNDRV_CTL_IOCTL_ELEM_WRITE = linux.IOCTL.IOWR('U', 0x13, snd_ctl_elem_value);
     pub const SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS = linux.IOCTL.IOWR('U', 0x16, c_int);
     pub const SNDRV_CTL_IOCTL_TLV_READ = linux.IOCTL.IOWR('U', 0x1a, snd_ctl_tlv);
     pub const SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE = linux.IOCTL.IOR('U', 0x30, c_int);
     pub const SNDRV_CTL_IOCTL_PCM_INFO = linux.IOCTL.IOWR('U', 0x31, snd_pcm_info);
 };
 
-const ElemValue = extern struct {
-    id: abi.snd_ctl_elem_id = .{},
-    indirect: u32 = 0,
-    value: extern union {
-        integer: [128]c_long,
-        integer64: [64]i64,
-        enumerated: [128]u32,
-        bytes: [512]u8,
-    } = .{ .integer = @splat(0) },
-    reserved: [128]u8 = @splat(0),
-};
-const ioctl_elem_read = linux.IOCTL.IOWR('U', 0x12, ElemValue);
-const ioctl_elem_write = linux.IOCTL.IOWR('U', 0x13, ElemValue);
+// ------------------------------------------------------------------ 0 dB step from TLV
 
-// ------------------------------------------------------------------ TLV & dB conversion
-
-/// Hardware volume range in centibels (0.01 dB units), parsed from ALSA TLV.
-pub const DbRange = struct {
-    min_cb: i32,
-    max_cb: i32,
-    mute_at_min: bool = false,
-};
-
-/// Parses an ALSA TLV word buffer into a dB range if one is present.
-pub fn parseTlvDb(words: []const u32, raw_min: i64, raw_max: i64) ?DbRange {
-    if (words.len < 2) return null;
-    const kind = words[0];
-    const byte_len = words[1];
-    const word_len = byte_len / 4;
-    if (2 + word_len > words.len) return null;
-    const body = words[2 .. 2 + word_len];
-    switch (kind) {
+/// The raw step of an integer control nearest 0 dB, from its ALSA TLV dB
+/// description, or null when that has none. When the whole range is above or
+/// below 0 dB, the nearest end.
+pub fn unityStep(tlv: []const u32, raw_min: i64, raw_max: i64) ?i64 {
+    if (tlv.len < 2 or 2 + tlv[1] / 4 > tlv.len) return null;
+    const body = tlv[2 .. 2 + tlv[1] / 4];
+    switch (tlv[0]) {
         abi.SNDRV_CTL_TLVT_DB_SCALE => {
             if (body.len < 2) return null;
-            const min_cb: i32 = @bitCast(body[0]);
-            const step_word = body[1];
-            const step_cb: i64 = @intCast(step_word & abi.SNDRV_CTL_TLVD_DB_SCALE_MASK);
-            const mute = (step_word & abi.SNDRV_CTL_TLVD_DB_SCALE_MUTE) != 0;
-            const span = @max(raw_max -| raw_min, 0);
-            const max_cb_wide = @as(i64, min_cb) +| (span *| step_cb);
-            const max_cb: i32 = @intCast(std.math.clamp(max_cb_wide, std.math.minInt(i32), std.math.maxInt(i32)));
-            return .{ .min_cb = min_cb, .max_cb = max_cb, .mute_at_min = mute };
+            const min_cb: i64 = @as(i32, @bitCast(body[0]));
+            const step_cb: i64 = body[1] & abi.SNDRV_CTL_TLVD_DB_SCALE_MASK;
+            if (step_cb == 0) return raw_max;
+            return std.math.clamp(raw_min + @divFloor(@divFloor(step_cb, 2) - min_cb, step_cb), raw_min, raw_max);
         },
         abi.SNDRV_CTL_TLVT_DB_MINMAX, abi.SNDRV_CTL_TLVT_DB_MINMAX_MUTE, abi.SNDRV_CTL_TLVT_DB_LINEAR => {
             if (body.len < 2) return null;
-            return .{
-                .min_cb = @bitCast(body[0]),
-                .max_cb = @bitCast(body[1]),
-                .mute_at_min = kind == abi.SNDRV_CTL_TLVT_DB_MINMAX_MUTE,
-            };
+            const min_cb: f64 = @floatFromInt(@as(i32, @bitCast(body[0])));
+            const max_cb: f64 = @floatFromInt(@as(i32, @bitCast(body[1])));
+            if (max_cb <= min_cb) return raw_max;
+            const frac = std.math.clamp(-min_cb / (max_cb - min_cb), 0, 1);
+            return raw_min + @as(i64, @intFromFloat(@round(frac * @as(f64, @floatFromInt(raw_max - raw_min)))));
         },
         abi.SNDRV_CTL_TLVT_CONTAINER => {
-            var offset: usize = 0;
-            while (offset + 2 <= body.len) {
-                const sub_words: usize = (@as(usize, body[offset + 1]) + 3) / 4;
-                if (offset + 2 + sub_words > body.len) break;
-                if (parseTlvDb(body[offset .. offset + 2 + sub_words], raw_min, raw_max)) |range| return range;
-                offset += 2 + sub_words;
+            var rest = body;
+            while (rest.len >= 2) {
+                const item_len = 2 + (rest[1] + 3) / 4;
+                if (item_len > rest.len) break;
+                if (unityStep(rest[0..item_len], raw_min, raw_max)) |step| return step;
+                rest = rest[item_len..];
             }
             return null;
         },
         abi.SNDRV_CTL_TLVT_DB_RANGE => {
-            var best_min: ?i32 = null;
-            var best_max: ?i32 = null;
-            var mute = false;
-            var offset: usize = 0;
-            while (offset + 4 <= body.len) {
-                const sub_min: i64 = @intCast(@as(i32, @bitCast(body[offset])));
-                const sub_max: i64 = @intCast(@as(i32, @bitCast(body[offset + 1])));
-                const sub_words: usize = (@as(usize, body[offset + 3]) + 3) / 4;
-                if (offset + 4 + sub_words > body.len) break;
-                if (parseTlvDb(body[offset + 2 .. offset + 4 + sub_words], sub_min, sub_max)) |range| {
-                    if (range.min_cb <= abi.SNDRV_CTL_TLVD_DB_GAIN_MUTE) {
-                        // A sub-range at SNDRV_CTL_TLVD_DB_GAIN_MUTE only marks its raw
-                        // values as mute; folding -99999.99 dB into the minimum would
-                        // push every audible level to the top of the raw range.
-                        mute = true;
-                    } else {
-                        if (best_min == null or range.min_cb < best_min.?) {
-                            best_min = range.min_cb;
-                            mute = mute or range.mute_at_min;
-                        }
-                        if (best_max == null or range.max_cb > best_max.?) best_max = range.max_cb;
-                    }
-                }
-                offset += 4 + sub_words;
+            // Sub-ranges rise in dB: 0 dB is in the first one whose step
+            // falls short of its top, else at the top of the last.
+            var last: ?i64 = null;
+            var rest = body;
+            while (rest.len >= 4) {
+                const item_len = 4 + (rest[3] + 3) / 4;
+                if (item_len > rest.len) break;
+                defer rest = rest[item_len..];
+                const sub_max: i64 = @as(i32, @bitCast(rest[1]));
+                const step = unityStep(rest[2..item_len], @as(i32, @bitCast(rest[0])), sub_max) orelse continue;
+                if (step < sub_max) return step;
+                last = step;
             }
-            if (best_min != null and best_max != null) {
-                return .{ .min_cb = best_min.?, .max_cb = best_max.?, .mute_at_min = mute };
-            }
-            return null;
+            return last;
         },
         else => return null,
     }
-}
-
-/// Converts a PipeWire linear amplitude gain (0..1+) into an ALSA integer
-/// control value and a software residual multiplier (around 1.0 when hardware
-/// covers the requested level).
-pub fn linearToRaw(linear: f32, raw_min: i64, raw_max: i64, db: ?DbRange) struct { raw: i64, soft: f32 } {
-    if (linear <= 0.00001) return .{ .raw = raw_min, .soft = 0.0 };
-    if (raw_max <= raw_min) return .{ .raw = raw_min, .soft = linear };
-    if (db) |range| {
-        if (range.max_cb > range.min_cb) {
-            const target_db: f64 = 20.0 * std.math.log10(@as(f64, linear));
-            const target_cb: f64 = target_db * 100.0;
-            const clamped_cb = std.math.clamp(target_cb, @as(f64, @floatFromInt(range.min_cb)), @as(f64, @floatFromInt(range.max_cb)));
-            const frac = (clamped_cb - @as(f64, @floatFromInt(range.min_cb))) / @as(f64, @floatFromInt(range.max_cb - range.min_cb));
-            const span: f64 = @floatFromInt(raw_max - raw_min);
-            const raw: i64 = raw_min + @as(i64, @intFromFloat(@round(frac * span)));
-            const actual_frac: f64 = @as(f64, @floatFromInt(raw - raw_min)) / span;
-            const actual_db: f64 = (@as(f64, @floatFromInt(range.min_cb)) + actual_frac * @as(f64, @floatFromInt(range.max_cb - range.min_cb))) / 100.0;
-            const hw_gain: f64 = std.math.pow(f64, 10.0, actual_db / 20.0);
-            const soft: f32 = if (hw_gain > 1e-6) @floatCast(@min(@as(f64, linear) / hw_gain, 1.0)) else linear;
-            return .{ .raw = std.math.clamp(raw, raw_min, raw_max), .soft = if (@abs(soft - 1.0) < 0.005) 1.0 else soft };
-        }
-    }
-    // No dB metadata: map cubic UI scale linearly across the hardware range.
-    const ui = std.math.clamp(std.math.cbrt(@as(f64, linear)), 0.0, 1.0);
-    const span: f64 = @floatFromInt(raw_max - raw_min);
-    const raw: i64 = raw_min + @as(i64, @intFromFloat(@round(ui * span)));
-    return .{ .raw = std.math.clamp(raw, raw_min, raw_max), .soft = 1.0 };
 }
 
 /// Extracts the monitor product name from a raw HDMI/DP ELD byte block.
@@ -253,44 +196,22 @@ pub fn parseEldMonitorName(eld: []const u8) ?[]const u8 {
 
 // ------------------------------------------------------------------ Control device handle
 
-/// Text kept in a fixed buffer; longer text is truncated.
-pub fn Text(comptime capacity: usize) type {
-    return struct {
-        buf: [capacity]u8 = @splat(0),
-        len: usize = 0,
-
-        pub fn init(text: []const u8) @This() {
-            var self: @This() = .{};
-            self.set(text);
-            return self;
-        }
-        pub fn set(self: *@This(), text: []const u8) void {
-            self.len = @min(capacity, text.len);
-            @memcpy(self.buf[0..self.len], text[0..self.len]);
-        }
-        pub fn slice(self: *const @This()) []const u8 {
-            return self.buf[0..self.len];
-        }
-    };
-}
-
 pub const PcmInfo = struct {
     device: u32,
     playback: bool,
-    id: Text(64) = .{},
-    name: Text(80) = .{},
+    id: []const u8 = "",
+    name: []const u8 = "",
 };
 
 pub const Element = struct {
     numid: u32,
     iface: c_int,
-    device: u32,
+    device: u32 = 0,
     kind: c_int,
     count: u32,
-    min: i64 = 0,
-    max: i64 = 0,
-    db: ?DbRange = null,
-    name: Text(44) = .{},
+    /// For an integer control, its raw step at 0 dB, else its top step.
+    unity: i64 = 0,
+    name: []const u8,
 };
 
 pub const Control = struct {
@@ -311,151 +232,127 @@ pub const Control = struct {
         }
     }
 
-    fn ioctl(self: *const Control, req: u32, arg: usize) !void {
-        const rc = linux.ioctl(self.fd, req, arg);
+    fn ioctl(self: *const Control, req: u32, arg: anytype) !void {
+        const rc = linux.ioctl(self.fd, req, @intFromPtr(arg));
         if (linux.errno(rc) != .SUCCESS) return error.IoctlFailed;
     }
 
     pub fn cardInfo(self: *const Control) !abi.snd_ctl_card_info {
         var info: abi.snd_ctl_card_info = .{};
-        try self.ioctl(abi.SNDRV_CTL_IOCTL_CARD_INFO, @intFromPtr(&info));
+        try self.ioctl(abi.SNDRV_CTL_IOCTL_CARD_INFO, &info);
         return info;
     }
 
-    pub fn subscribeEvents(self: *const Control, enable: bool) !void {
-        var value: c_int = if (enable) 1 else 0;
-        try self.ioctl(abi.SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS, @intFromPtr(&value));
+    pub fn subscribeEvents(self: *const Control) !void {
+        var enable: c_int = 1;
+        try self.ioctl(abi.SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS, &enable);
     }
 
+    /// The card's PCM streams, with their names allocated in `a`.
     pub fn enumPcms(self: *const Control, a: std.mem.Allocator) ![]PcmInfo {
         var list: std.ArrayList(PcmInfo) = .empty;
-        errdefer list.deinit(a);
         var dev: c_int = -1;
         while (true) {
-            self.ioctl(abi.SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE, @intFromPtr(&dev)) catch break;
+            self.ioctl(abi.SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE, &dev) catch break;
             if (dev < 0) break;
             for ([_]c_int{ abi.SNDRV_PCM_STREAM_PLAYBACK, abi.SNDRV_PCM_STREAM_CAPTURE }) |stream| {
-                var info: abi.snd_pcm_info = .{ .device = @intCast(dev), .subdevice = 0, .stream = stream };
-                self.ioctl(abi.SNDRV_CTL_IOCTL_PCM_INFO, @intFromPtr(&info)) catch continue;
+                var info: abi.snd_pcm_info = .{ .device = @intCast(dev), .stream = stream };
+                self.ioctl(abi.SNDRV_CTL_IOCTL_PCM_INFO, &info) catch continue;
                 try list.append(a, .{
-                    .device = @intCast(dev),
+                    .device = info.device,
                     .playback = stream == abi.SNDRV_PCM_STREAM_PLAYBACK,
-                    .id = .init(std.mem.sliceTo(&info.id, 0)),
-                    .name = .init(std.mem.sliceTo(&info.name, 0)),
+                    .id = try a.dupe(u8, std.mem.sliceTo(&info.id, 0)),
+                    .name = try a.dupe(u8, std.mem.sliceTo(&info.name, 0)),
                 });
             }
         }
-        return list.toOwnedSlice(a);
+        return list.items;
     }
 
+    /// The card's control elements, with their names allocated in `a`.
     pub fn enumElements(self: *const Control, a: std.mem.Allocator) ![]Element {
         var list_req: abi.snd_ctl_elem_list = .{};
-        try self.ioctl(abi.SNDRV_CTL_IOCTL_ELEM_LIST, @intFromPtr(&list_req));
-        if (list_req.count == 0) return &.{};
+        try self.ioctl(abi.SNDRV_CTL_IOCTL_ELEM_LIST, &list_req);
         const ids = try a.alloc(abi.snd_ctl_elem_id, list_req.count);
-        defer a.free(ids);
-        @memset(std.mem.sliceAsBytes(ids), 0);
-        list_req.offset = 0;
+        @memset(ids, .{});
         list_req.space = list_req.count;
         list_req.pids = ids.ptr;
-        try self.ioctl(abi.SNDRV_CTL_IOCTL_ELEM_LIST, @intFromPtr(&list_req));
+        try self.ioctl(abi.SNDRV_CTL_IOCTL_ELEM_LIST, &list_req);
         var elements: std.ArrayList(Element) = .empty;
-        errdefer elements.deinit(a);
         for (ids[0..list_req.used]) |id| {
             var info: abi.snd_ctl_elem_info = .{ .id = id };
-            self.ioctl(abi.SNDRV_CTL_IOCTL_ELEM_INFO, @intFromPtr(&info)) catch continue;
+            self.ioctl(abi.SNDRV_CTL_IOCTL_ELEM_INFO, &info) catch continue;
             var elem: Element = .{
                 .numid = info.id.numid,
                 .iface = info.id.iface,
                 .device = info.id.device,
                 .kind = info.type,
                 .count = info.count,
-                .name = .init(std.mem.sliceTo(&info.id.name, 0)),
+                .name = try a.dupe(u8, std.mem.sliceTo(&info.id.name, 0)),
             };
-            if (info.type == abi.SNDRV_CTL_ELEM_TYPE_INTEGER) {
-                elem.min = info.value.integer.min;
-                elem.max = info.value.integer.max;
-            } else if (info.type == abi.SNDRV_CTL_ELEM_TYPE_INTEGER64) {
-                elem.min = info.value.integer64.min;
-                elem.max = info.value.integer64.max;
-            }
-            if (info.access & abi.SNDRV_CTL_ELEM_ACCESS_TLV_READ != 0 and
-                (info.type == abi.SNDRV_CTL_ELEM_TYPE_INTEGER or info.type == abi.SNDRV_CTL_ELEM_TYPE_INTEGER64))
-            {
-                var tlv_buf: [64]u32 = @splat(0);
-                tlv_buf[0] = info.id.numid;
-                tlv_buf[1] = (tlv_buf.len - 2) * @sizeOf(u32);
-                if (self.ioctl(abi.SNDRV_CTL_IOCTL_TLV_READ, @intFromPtr(&tlv_buf))) |_| {
-                    const words: usize = @min(@as(usize, tlv_buf[1] / 4), tlv_buf.len - 2);
-                    elem.db = parseTlvDb(tlv_buf[2 .. 2 + words], elem.min, elem.max);
+            const min: i64, const max: i64 = switch (info.type) {
+                abi.SNDRV_CTL_ELEM_TYPE_INTEGER => .{ info.value.integer.min, info.value.integer.max },
+                abi.SNDRV_CTL_ELEM_TYPE_INTEGER64 => .{ info.value.integer64.min, info.value.integer64.max },
+                else => .{ 0, 0 },
+            };
+            elem.unity = max;
+            // An integer volume may carry its dB scale.
+            if (max > min and info.access & abi.SNDRV_CTL_ELEM_ACCESS_TLV_READ != 0) {
+                var tlv: [64]u32 = @splat(0);
+                tlv[0] = info.id.numid;
+                tlv[1] = (tlv.len - 2) * @sizeOf(u32);
+                if (self.ioctl(abi.SNDRV_CTL_IOCTL_TLV_READ, &tlv)) |_| {
+                    elem.unity = unityStep(tlv[2..], min, max) orelse max;
                 } else |_| {}
             }
             try elements.append(a, elem);
         }
-        return elements.toOwnedSlice(a);
+        return elements.items;
     }
 
-    fn readValue(self: *const Control, numid: u32) !ElemValue {
-        var val: ElemValue = .{ .id = .{ .numid = numid } };
-        try self.ioctl(ioctl_elem_read, @intFromPtr(&val));
-        return val;
+    fn read(self: *const Control, numid: u32) !abi.snd_ctl_elem_value {
+        var value: abi.snd_ctl_elem_value = .{ .id = .{ .numid = numid } };
+        try self.ioctl(abi.SNDRV_CTL_IOCTL_ELEM_READ, &value);
+        return value;
     }
 
     pub fn readBool(self: *const Control, numid: u32) !bool {
-        return (try self.readValue(numid)).value.integer[0] != 0;
+        return (try self.read(numid)).value.integer[0] != 0;
     }
 
-    pub fn writeBool(self: *const Control, numid: u32, count: u32, on: bool) !void {
-        try self.writeInt(numid, count, &.{@intFromBool(on)});
+    pub fn readBytes(self: *const Control, numid: u32, out: []u8) ![]u8 {
+        const value = try self.read(numid);
+        const n = @min(out.len, value.value.bytes.len);
+        @memcpy(out[0..n], value.value.bytes[0..n]);
+        return out[0..n];
     }
 
-    pub fn writeInt(self: *const Control, numid: u32, count: u32, values: []const i64) !void {
-        if (values.len == 0) return;
-        var val: ElemValue = .{ .id = .{ .numid = numid } };
-        const n = std.math.clamp(count, 1, 128);
-        for (0..n) |i| {
-            const v = if (i < values.len) values[i] else values[0];
-            val.value.integer[i] = @intCast(v);
+    /// Writes `values` to the element's channels; channels past the last value
+    /// repeat the first.
+    pub fn write(self: *const Control, elem: Element, values: []const i64) !void {
+        var value: abi.snd_ctl_elem_value = .{ .id = .{ .numid = elem.numid } };
+        for (value.value.integer[0..std.math.clamp(elem.count, 1, 128)], 0..) |*slot, i| {
+            slot.* = @intCast(if (i < values.len) values[i] else values[0]);
         }
-        try self.ioctl(ioctl_elem_write, @intFromPtr(&val));
-    }
-
-    pub fn readBytes(self: *const Control, numid: u32, out: []u8) !usize {
-        const val = try self.readValue(numid);
-        const n = @min(out.len, val.value.bytes.len);
-        @memcpy(out[0..n], val.value.bytes[0..n]);
-        return n;
+        try self.ioctl(abi.SNDRV_CTL_IOCTL_ELEM_WRITE, &value);
     }
 };
 
-// ------------------------------------------------------------------ Card profile & route discovery
-
-pub const PcmKind = enum { analog, hdmi, iec958, ignore };
-
-pub fn classifyPcm(id: []const u8, name: []const u8) PcmKind {
-    const kinds = [_]struct { PcmKind, []const []const u8 }{
-        .{ .ignore, &.{ "deepbuffer", "deep buffer" } },
-        .{ .hdmi, &.{ "hdmi", "displayport" } },
-        .{ .iec958, &.{ "digital", "iec958", "spdif" } },
-    };
-    for (kinds) |entry| for (entry[1]) |word| {
-        if (std.ascii.findIgnoreCase(id, word) != null or std.ascii.findIgnoreCase(name, word) != null) return entry[0];
-    };
-    return .analog;
-}
-
-fn pcmMatches(pcm: PcmInfo, words: []const []const u8) bool {
-    for (words) |word| {
-        if (std.ascii.findIgnoreCase(pcm.id.slice(), word) != null or std.ascii.findIgnoreCase(pcm.name.slice(), word) != null) return true;
-    }
-    return false;
-}
+// ------------------------------------------------------------------ Card devices and routes
 
 /// A port's availability, valued as PipeWire's SPA_PARAM_AVAILABILITY_*.
 pub const Availability = enum(u32) {
     unknown = spa.SPA_PARAM_AVAILABILITY_unknown,
     no = spa.SPA_PARAM_AVAILABILITY_no,
     yes = spa.SPA_PARAM_AVAILABILITY_yes,
+
+    fn rank(self: Availability) u2 {
+        return switch (self) {
+            .no => 0,
+            .unknown => 1,
+            .yes => 2,
+        };
+    }
 };
 
 pub const MixerControls = struct {
@@ -467,30 +364,29 @@ pub const MixerControls = struct {
     sw: ?Element = null,
     /// Secondary amp mute switch (e.g. SoundWire `rt1318-1 DAC Switch`).
     extra_sw: ?Element = null,
-    /// Other output switches to mute when this route is active (e.g. mute Speaker when Headphones active).
-    mute_others: [4]?Element = @splat(null),
+    /// The other output's switches, muted while this route is active.
+    mute_others: [2]?Element = @splat(null),
 };
 
 pub const DeviceSpec = struct {
-    /// Assigned by buildTopology: the position in its list.
-    id: i32,
+    /// Its position in the topology's devices.
+    id: i32 = 0,
     pcm: PcmInfo,
-    profile_name: Text(64) = .{},
-    profile_desc: Text(96) = .{},
-    hdmi_product: Text(32) = .{},
+    /// Names the node, as WirePlumber's profile for this PCM would.
+    profile_name: []const u8,
+    profile_desc: []const u8,
+    hdmi_product: []const u8 = "",
     eld_numid: ?u32 = null,
-    jack_numid: ?u32 = null,
     /// The index of the route in use, set by the card.
     active_route: ?i32 = null,
 };
 
 pub const RouteSpec = struct {
-    /// Assigned by buildTopology: the position in its list, and the device
-    /// whose PCM carries the route.
+    /// Its position in the topology's routes, and the device whose PCM carries it.
     index: i32 = 0,
     device_id: i32 = 0,
-    name: Text(64) = .{},
-    desc: Text(96) = .{},
+    name: []const u8,
+    desc: []const u8,
     priority: i32,
     jack_numid: ?u32 = null,
     available: Availability = .unknown,
@@ -500,20 +396,6 @@ pub const RouteSpec = struct {
     save: bool = false,
 };
 
-pub const ProfileSpec = struct {
-    index: i32,
-    name: Text(96) = .{},
-    desc: Text(128) = .{},
-    priority: i32,
-    /// Logical device ids active under this profile.
-    devices: [8]i32 = @splat(-1),
-    n_devices: usize = 0,
-
-    pub fn deviceIds(self: *const ProfileSpec) []const i32 {
-        return self.devices[0..self.n_devices];
-    }
-};
-
 /// The item at `index` of a topology list, whose ids and indexes are list
 /// positions, or null when out of range.
 pub fn at(items: anytype, index: i32) ?@TypeOf(&items[0]) {
@@ -521,466 +403,303 @@ pub fn at(items: anytype, index: i32) ?@TypeOf(&items[0]) {
     return if (position < items.len) &items[position] else null;
 }
 
+/// A card's logical devices and their routes, all held in one arena.
 pub const Topology = struct {
-    devices: std.ArrayList(DeviceSpec) = .empty,
-    routes: std.ArrayList(RouteSpec) = .empty,
-    profiles: std.ArrayList(ProfileSpec) = .empty,
+    arena: std.heap.ArenaAllocator,
+    devices: []DeviceSpec = &.{},
+    routes: []RouteSpec = &.{},
 
-    pub fn deinit(self: *Topology, a: std.mem.Allocator) void {
-        self.devices.deinit(a);
-        self.routes.deinit(a);
-        self.profiles.deinit(a);
+    /// Reads the card's PCMs and controls, builds its topology, and picks the
+    /// route each device starts on from the current jack state.
+    pub fn read(gpa: std.mem.Allocator, control: *const Control) !Topology {
+        var self: Topology = .{ .arena = .init(gpa) };
+        errdefer self.deinit();
+        const a = self.arena.allocator();
+        try self.fill(try control.enumPcms(a), try control.enumElements(a));
+        self.refresh(control);
+        for (self.devices) |*dev| dev.active_route = self.bestRoute(dev.id);
+        return self;
+    }
+
+    /// Builds a topology from PCMs and elements that outlive it, so tests can
+    /// run without sound hardware.
+    pub fn build(gpa: std.mem.Allocator, pcms: []const PcmInfo, elements: []const Element) !Topology {
+        var self: Topology = .{ .arena = .init(gpa) };
+        errdefer self.deinit();
+        try self.fill(pcms, elements);
+        return self;
+    }
+
+    pub fn deinit(self: *Topology) void {
+        self.arena.deinit();
     }
 
     /// Whether `route` is an output: the direction of its device's PCM.
     pub fn isPlayback(self: *const Topology, route: *const RouteSpec) bool {
-        return self.devices.items[@intCast(route.device_id)].pcm.playback;
+        return self.devices[@intCast(route.device_id)].pcm.playback;
     }
-    pub fn profileAvailability(self: *const Topology, profile: *const ProfileSpec) Availability {
-        if (profile.n_devices == 0) return .yes;
-        var any_yes = false;
-        var any_unknown = false;
-        for (profile.deviceIds()) |dev_id| {
-            const avail = self.deviceAvailability(dev_id);
-            if (avail == .yes) any_yes = true else if (avail == .unknown) any_unknown = true;
-        }
-        if (any_yes) return .yes;
-        if (any_unknown) return .unknown;
-        return .no;
-    }
+
+    /// Yes when any of the device's routes is plugged, else unknown when any
+    /// may be or it has none, else no.
     pub fn deviceAvailability(self: *const Topology, dev_id: i32) Availability {
-        var saw_route = false;
-        var any_unknown = false;
-        for (self.routes.items) |*route| {
-            if (route.device_id != dev_id) continue;
-            saw_route = true;
-            if (route.available == .yes) return .yes;
-            if (route.available == .unknown) any_unknown = true;
-        }
-        if (!saw_route or any_unknown) return .unknown;
-        return .no;
+        const route = at(self.routes, self.bestRoute(dev_id) orelse return .unknown).?;
+        return route.available;
     }
-    pub fn bestProfile(self: *const Topology) i32 {
-        var best: i32 = 0;
-        var best_prio: i32 = -1;
-        var fallback: i32 = 0;
-        var fallback_prio: i32 = -1;
-        for (self.profiles.items) |*profile| {
-            if (profile.index == 0) continue;
-            const avail = self.profileAvailability(profile);
-            if (avail != .no and profile.priority > best_prio) {
-                best = profile.index;
-                best_prio = profile.priority;
-            }
-            if (profile.priority > fallback_prio) {
-                fallback = profile.index;
-                fallback_prio = profile.priority;
-            }
-        }
-        return if (best != 0) best else fallback;
-    }
-    pub fn bestRouteForDevice(self: *const Topology, dev_id: i32) ?i32 {
+
+    /// The device's highest-priority plugged route, else one that may be,
+    /// else its highest-priority one.
+    pub fn bestRoute(self: *const Topology, dev_id: i32) ?i32 {
         var best: ?i32 = null;
-        var best_prio: i32 = std.math.minInt(i32);
-        var fallback: ?i32 = null;
-        var fallback_prio: i32 = std.math.minInt(i32);
-        for (self.routes.items) |*route| {
-            if (route.device_id != dev_id) continue;
-            if (route.available == .yes and route.priority > best_prio) {
+        var best_score: i64 = std.math.minInt(i64);
+        for (self.routes) |route| if (route.device_id == dev_id) {
+            const score = @as(i64, route.available.rank()) * (1 << 32) + route.priority;
+            if (score > best_score) {
                 best = route.index;
-                best_prio = route.priority;
+                best_score = score;
             }
-            if (route.available != .no and route.priority > fallback_prio) {
-                fallback = route.index;
-                fallback_prio = route.priority;
+        };
+        return best;
+    }
+
+    /// Refreshes jack availability and HDMI ELD monitor names from the kernel.
+    pub fn refresh(self: *Topology, control: *const Control) void {
+        for (self.devices) |*dev| if (dev.eld_numid) |id| {
+            var buf: [128]u8 = undefined;
+            const product = parseEldMonitorName(control.readBytes(id, &buf) catch continue) orelse "";
+            if (!std.mem.eql(u8, product, dev.hdmi_product)) {
+                dev.hdmi_product = self.arena.allocator().dupe(u8, product) catch continue;
+            }
+        };
+        for (self.routes) |*route| if (route.jack_numid) |id| {
+            route.available = if (control.readBool(id) catch continue) .yes else .no;
+        };
+    }
+
+    /// Whether `event` can change what `refresh` reads: a value change on a
+    /// tracked jack or ELD element, or any change to an element's info or TLV,
+    /// or to the element set. Volume and switch value changes (ours or
+    /// alsamixer's) change nothing this module reports.
+    pub fn changedBy(self: *const Topology, event: abi.snd_ctl_event) bool {
+        if (event.type != abi.SNDRV_CTL_EVENT_ELEM) return true;
+        if (event.data.elem.mask & ~abi.SNDRV_CTL_EVENT_MASK_VALUE != 0) return true;
+        const id = event.data.elem.id.numid;
+        for (self.devices) |dev| if (dev.eld_numid == id) return true;
+        for (self.routes) |route| if (route.jack_numid == id) return true;
+        return false;
+    }
+
+    fn fill(self: *Topology, pcms: []const PcmInfo, elements: []const Element) !void {
+        var b: Builder = .{ .a = self.arena.allocator(), .elements = elements };
+        const mixer = abi.SNDRV_CTL_ELEM_IFACE_MIXER;
+        const card = abi.SNDRV_CTL_ELEM_IFACE_CARD;
+        const boolean = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN;
+
+        // SOF / SoundWire cards expose speakers and headphones (and internal DMIC
+        // and headset mic) as separate PCMs rather than routes on one HDA PCM.
+        var first_out: ?PcmInfo = null;
+        var speaker_pcm: ?PcmInfo = null;
+        var jack_out_pcm: ?PcmInfo = null;
+        var first_in: ?PcmInfo = null;
+        var dmic_pcm: ?PcmInfo = null;
+        var jack_in_pcm: ?PcmInfo = null;
+        for (pcms) |pcm| {
+            if (classify(pcm) != .analog) continue;
+            if (pcm.playback) {
+                if (first_out == null) first_out = pcm;
+                if (speaker_pcm == null and matches(pcm, &.{"speaker"})) speaker_pcm = pcm;
+                if (jack_out_pcm == null and matches(pcm, &.{ "jack", "headphone", "headset" })) jack_out_pcm = pcm;
+            } else {
+                if (first_in == null) first_in = pcm;
+                if (dmic_pcm == null and matches(pcm, &.{ "dmic", "internal" })) dmic_pcm = pcm;
+                if (jack_in_pcm == null and matches(pcm, &.{ "jack", "headset" })) jack_in_pcm = pcm;
             }
         }
-        if (best) |id| return id;
-        if (fallback) |id| return id;
-        for (self.routes.items) |*route| if (route.device_id == dev_id) return route.index;
-        return null;
+
+        const master_vol = b.find(mixer, &.{"Master Playback Volume"});
+        const master_sw = b.find(mixer, &.{"Master Playback Switch"});
+        const speaker_vol = b.find(mixer, &.{ "Speaker Playback Volume", "Pre Mixer Speaker Playback Volume", "Post Mixer Speaker Playback Volume", "PCM Playback Volume" });
+        // Only a speaker-specific switch may be muted for the headphones: the PCM
+        // fallback feeds every output, so it serves as the speaker route's own switch.
+        const speaker_only_sw = b.find(mixer, &.{ "Speaker Playback Switch", "Speaker Switch" });
+        const speaker_sw = speaker_only_sw orelse b.find(mixer, &.{"PCM Playback Switch"});
+        const dac_sw = b.findSuffix(mixer, boolean, " DAC Switch", &.{});
+        const hp_vol = b.find(mixer, &.{ "Headphone Playback Volume", "Headset Playback Volume", "Pre Mixer Jack Out Playback Volume", "Post Mixer Jack Out Playback Volume" });
+        const hp_sw = b.find(mixer, &.{ "Headphone Playback Switch", "Headset Playback Switch", "Headphone Switch" });
+        const hp_jack = b.find(card, &.{ "Headphone Jack", "Front Headphone Jack", "Headphone Mic Jack" });
+
+        var speaker: RouteSpec = .{
+            .name = "analog-output-speaker",
+            .desc = "Speakers",
+            .priority = 100,
+            .mixer = .{ .master_vol = master_vol, .master_sw = master_sw, .vol = speaker_vol, .sw = speaker_sw, .extra_sw = dac_sw },
+        };
+        var headphones: RouteSpec = .{
+            .name = "analog-output-headphones",
+            .desc = "Headphones",
+            .priority = 99,
+            .jack_numid = elemId(hp_jack),
+            .mixer = .{ .master_vol = master_vol, .master_sw = master_sw, .vol = hp_vol, .sw = hp_sw },
+        };
+        if (distinct(speaker_pcm, jack_out_pcm)) {
+            // Each on its own PCM, and so its own node: they do not mute each other.
+            try b.device(.{ .pcm = speaker_pcm.?, .profile_name = "analog-speaker", .profile_desc = "Speaker" }, &.{speaker});
+            try b.device(.{ .pcm = jack_out_pcm.?, .profile_name = "analog-headphones", .profile_desc = "Headphones" }, &.{headphones});
+        } else if (first_out) |pcm| {
+            const analog: DeviceSpec = .{ .pcm = pcm, .profile_name = "analog-stereo", .profile_desc = "Analog Stereo" };
+            if (hp_jack != null) {
+                // Routes on one PCM: each mutes the other's switches.
+                speaker.mixer.mute_others = .{ hp_sw, null };
+                headphones.mixer.mute_others = .{ speaker_only_sw, dac_sw };
+                try b.device(analog, &.{ speaker, headphones });
+            } else {
+                speaker.name = "analog-output";
+                speaker.desc = "Analog Output";
+                speaker.mixer.vol = speaker_vol orelse hp_vol;
+                speaker.mixer.sw = speaker_sw orelse hp_sw;
+                try b.device(analog, &.{speaker});
+            }
+        }
+
+        if (distinct(dmic_pcm, jack_in_pcm)) {
+            const dmic_vol = b.find(mixer, &.{ "Dmic0 Capture Volume", "Internal Mic Capture Volume", "Digital Capture Volume", "Capture Volume", "Mic Capture Volume" });
+            const dmic_sw = b.find(mixer, &.{ "Dmic0 Capture Switch", "Internal Mic Capture Switch", "Capture Switch", "Mic Capture Switch" });
+            try b.device(.{ .pcm = dmic_pcm.?, .profile_name = "analog-mic", .profile_desc = "Microphone" }, &.{.{
+                .name = "analog-input-mic",
+                .desc = "Microphone",
+                .priority = 87,
+                .mixer = .{ .vol = dmic_vol, .sw = dmic_sw },
+            }});
+            const hs_sw = b.find(mixer, &.{ "Headset Mic Capture Switch", "Headset Mic Switch", "Mic Capture Switch", "Capture Switch" });
+            try b.device(.{ .pcm = jack_in_pcm.?, .profile_name = "analog-headset-mic", .profile_desc = "Headset Microphone" }, &.{.{
+                .name = "analog-input-headset-mic",
+                .desc = "Headset Microphone",
+                .priority = 88,
+                .jack_numid = elemId(b.find(card, &.{ "Headset Mic Jack", "Mic Jack", "Front Mic Jack", "Rear Mic Jack" })),
+                .mixer = .{
+                    .vol = b.find(mixer, &.{ "Headset Mic Capture Volume", "Mic Capture Volume", "Capture Volume" }) orelse
+                        b.findSuffix(mixer, abi.SNDRV_CTL_ELEM_TYPE_INTEGER, " Capture Volume", &.{dmic_vol}),
+                    .sw = hs_sw,
+                    .extra_sw = b.findSuffix(mixer, boolean, " Capture Switch", &.{ dmic_sw, hs_sw }),
+                },
+            }});
+        } else if (first_in) |pcm| {
+            // The one capture route covers a built-in mic too, so a mic jack only
+            // gates it on cards without one: a headset jack, or any jack beside an
+            // "Internal Mic" control, would mark the built-in mic unplugged.
+            const has_internal_mic = for (elements) |e| {
+                if (std.mem.startsWith(u8, e.name, "Internal Mic")) break true;
+            } else false;
+            try b.device(.{ .pcm = pcm, .profile_name = "analog-stereo", .profile_desc = "Analog Stereo" }, &.{.{
+                .name = "analog-input-mic",
+                .desc = "Microphone",
+                .priority = 87,
+                .jack_numid = if (has_internal_mic) null else elemId(b.find(card, &.{ "Mic Jack", "Front Mic Jack", "Rear Mic Jack" })),
+                .mixer = .{
+                    .vol = b.find(mixer, &.{ "Capture Volume", "Mic Capture Volume", "Digital Capture Volume" }),
+                    .sw = b.find(mixer, &.{ "Capture Switch", "Mic Capture Switch" }),
+                },
+            }});
+        }
+
+        var hdmi: usize = 0;
+        for (pcms) |pcm| if (pcm.playback and classify(pcm) == .hdmi) {
+            defer hdmi += 1;
+            const a = b.a;
+            try b.device(.{
+                .pcm = pcm,
+                .profile_name = if (hdmi == 0) "hdmi-stereo" else try std.fmt.allocPrint(a, "hdmi-stereo-extra{d}", .{hdmi}),
+                .profile_desc = if (hdmi == 0) "Digital Stereo (HDMI)" else try std.fmt.allocPrint(a, "Digital Stereo (HDMI {d})", .{hdmi + 1}),
+                .eld_numid = b.findNumid(abi.SNDRV_CTL_ELEM_TYPE_BYTES, "ELD", pcm.device),
+            }, &.{.{
+                .name = try std.fmt.allocPrint(a, "hdmi-output-{d}", .{hdmi}),
+                .desc = "HDMI / DisplayPort",
+                .priority = 59 - @as(i32, @intCast(hdmi)),
+                .jack_numid = b.findNumid(boolean, try std.fmt.allocPrint(a, "HDMI/DP,pcm={d} Jack", .{pcm.device}), null),
+            }});
+        };
+
+        self.devices = b.devices.items;
+        self.routes = b.routes.items;
     }
 };
 
-/// The first of `names`, in order, that the card has on `iface`.
-fn findFirst(elements: []const Element, iface: c_int, names: []const []const u8) ?Element {
-    for (names) |name| for (elements) |e| {
-        if (e.iface == iface and std.mem.eql(u8, e.name.slice(), name)) return e;
-    };
-    return null;
+fn classify(pcm: PcmInfo) enum { analog, hdmi, ignore } {
+    if (matches(pcm, &.{ "deepbuffer", "deep buffer" })) return .ignore;
+    if (matches(pcm, &.{ "hdmi", "displayport" })) return .hdmi;
+    if (matches(pcm, &.{ "digital", "iec958", "spdif" })) return .ignore;
+    return .analog;
 }
 
-fn findElemSuffix(elements: []const Element, iface: c_int, kind: c_int, suffix: []const u8) ?Element {
-    for (elements) |e| {
-        if (e.iface == iface and e.kind == kind and std.mem.endsWith(u8, e.name.slice(), suffix)) return e;
+fn matches(pcm: PcmInfo, words: []const []const u8) bool {
+    for (words) |word| {
+        if (std.ascii.findIgnoreCase(pcm.id, word) != null or std.ascii.findIgnoreCase(pcm.name, word) != null) return true;
     }
-    return null;
-}
-
-/// The numid of the element of `kind` named `name`, on PCM device `pcm_device`
-/// when one is given.
-fn findNumid(elements: []const Element, kind: c_int, name: []const u8, pcm_device: ?u32) ?u32 {
-    for (elements) |e| {
-        if (e.kind != kind or !std.mem.eql(u8, e.name.slice(), name)) continue;
-        if (pcm_device) |device| if (e.iface != abi.SNDRV_CTL_ELEM_IFACE_PCM or e.device != device) continue;
-        return e.numid;
-    }
-    return null;
-}
-
-/// Appends a logical device for `pcm`; its id is its position in the list.
-fn addDevice(topo: *Topology, a: std.mem.Allocator, pcm: PcmInfo, profile_name: []const u8, profile_desc: []const u8) !*DeviceSpec {
-    try topo.devices.append(a, .{
-        .id = @intCast(topo.devices.items.len),
-        .pcm = pcm,
-        .profile_name = .init(profile_name),
-        .profile_desc = .init(profile_desc),
-    });
-    return &topo.devices.items[topo.devices.items.len - 1];
-}
-
-/// Appends a route on `device_id`; its index is its position in the list.
-fn addRoute(topo: *Topology, a: std.mem.Allocator, device_id: i32, route: RouteSpec) !void {
-    var r = route;
-    r.index = @intCast(topo.routes.items.len);
-    r.device_id = device_id;
-    try topo.routes.append(a, r);
-}
-
-/// Appends a profile over `devices`; its index is its position in the list.
-fn addProfile(topo: *Topology, a: std.mem.Allocator, name: []const u8, desc: []const u8, priority: i32, devices: []const i32) !void {
-    var p: ProfileSpec = .{ .index = @intCast(topo.profiles.items.len), .name = .init(name), .desc = .init(desc), .priority = priority, .n_devices = devices.len };
-    @memcpy(p.devices[0..devices.len], devices);
-    try topo.profiles.append(a, p);
-}
-
-/// Builds the card's logical devices, routes and profiles from its ALSA PCMs
-/// and control elements. Pure function so unit tests can exercise it without
-/// real sound hardware.
-pub fn buildTopology(a: std.mem.Allocator, pcms: []const PcmInfo, elements: []const Element) !Topology {
-    var topo: Topology = .{};
-    errdefer topo.deinit(a);
-
-    // Profile 0 is always "off".
-    try addProfile(&topo, a, "off", "Off", 0, &.{});
-
-    var analog_outs: [2]i32 = undefined;
-    var analog_out_count: usize = 0;
-    var analog_ins: [2]i32 = undefined;
-    var analog_in_count: usize = 0;
-    var primary_iec958_out: ?i32 = null;
-    var hdmi_outs: [8]i32 = undefined;
-    var hdmi_count: usize = 0;
-
-    const mixer = abi.SNDRV_CTL_ELEM_IFACE_MIXER;
-    const card = abi.SNDRV_CTL_ELEM_IFACE_CARD;
-    const master_vol = findFirst(elements, mixer, &.{"Master Playback Volume"});
-    const master_sw = findFirst(elements, mixer, &.{"Master Playback Switch"});
-    const speaker_vol = findFirst(elements, mixer, &.{ "Speaker Playback Volume", "Pre Mixer Speaker Playback Volume", "Post Mixer Speaker Playback Volume", "PCM Playback Volume" });
-    // Only a speaker-specific switch may be muted for another route: the PCM
-    // fallback feeds every output, so it serves as the speaker route's own switch.
-    const speaker_only_sw = findFirst(elements, mixer, &.{ "Speaker Playback Switch", "Speaker Switch" });
-    const speaker_sw = speaker_only_sw orelse findFirst(elements, mixer, &.{"PCM Playback Switch"});
-    const dac_sw = findElemSuffix(elements, mixer, abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN, " DAC Switch");
-    const hp_vol = findFirst(elements, mixer, &.{ "Headphone Playback Volume", "Headset Playback Volume", "Pre Mixer Jack Out Playback Volume", "Post Mixer Jack Out Playback Volume" });
-    const hp_sw = findFirst(elements, mixer, &.{ "Headphone Playback Switch", "Headset Playback Switch", "Headphone Switch" });
-    const line_vol = findFirst(elements, mixer, &.{ "Line Out Playback Volume", "Front Playback Volume" });
-    const line_sw = findFirst(elements, mixer, &.{ "Line Out Playback Switch", "Front Playback Switch" });
-    const cap_vol = findFirst(elements, mixer, &.{ "Capture Volume", "Mic Capture Volume", "Digital Capture Volume" });
-    const cap_sw = findFirst(elements, mixer, &.{ "Capture Switch", "Mic Capture Switch" });
-
-    const hp_jack = findFirst(elements, card, &.{ "Headphone Jack", "Front Headphone Jack", "Headphone Mic Jack" });
-    const line_jack = findFirst(elements, card, &.{ "Line Out Jack", "Line Out Front Jack", "Rear Line Out Jack" });
-    const headset_mic_jack = findFirst(elements, card, &.{ "Headset Mic Jack", "Mic Jack", "Front Mic Jack", "Rear Mic Jack" });
-    // The single capture route covers a built-in mic too, so an external mic jack
-    // only decides its availability on cards without one: a headset jack, or any
-    // jack beside an "Internal Mic" control, would mark the built-in mic unplugged.
-    const has_internal_mic = for (elements) |e| {
-        if (std.mem.startsWith(u8, e.name.slice(), "Internal Mic")) break true;
-    } else false;
-    const mic_jack = if (has_internal_mic) null else findFirst(elements, card, &.{ "Mic Jack", "Front Mic Jack", "Rear Mic Jack" });
-
-    // SOF / SoundWire cards expose speakers and headphones (and internal DMIC
-    // and headset mic) as separate PCMs rather than routes on one HDA PCM.
-    var first_analog_out: ?PcmInfo = null;
-    var speaker_pcm: ?PcmInfo = null;
-    var jack_out_pcm: ?PcmInfo = null;
-    var first_analog_in: ?PcmInfo = null;
-    var dmic_pcm: ?PcmInfo = null;
-    var jack_in_pcm: ?PcmInfo = null;
-
-    for (pcms) |pcm| {
-        if (classifyPcm(pcm.id.slice(), pcm.name.slice()) != .analog) continue;
-        if (pcm.playback) {
-            if (first_analog_out == null) first_analog_out = pcm;
-            if (speaker_pcm == null and pcmMatches(pcm, &.{"speaker"})) speaker_pcm = pcm;
-            if (jack_out_pcm == null and pcmMatches(pcm, &.{ "jack", "headphone", "headset" })) jack_out_pcm = pcm;
-        } else {
-            if (first_analog_in == null) first_analog_in = pcm;
-            if (dmic_pcm == null and pcmMatches(pcm, &.{ "dmic", "internal" })) dmic_pcm = pcm;
-            if (jack_in_pcm == null and pcmMatches(pcm, &.{ "jack", "headset" })) jack_in_pcm = pcm;
-        }
-    }
-
-    if (speaker_pcm != null and jack_out_pcm != null and speaker_pcm.?.device != jack_out_pcm.?.device) {
-        // Dedicated PCMs for speakers and headphones: each becomes its own node
-        // in the active profile so they do not mute each other.
-        const spk_id = (try addDevice(&topo, a, speaker_pcm.?, "analog-speaker", "Speaker")).id;
-        analog_outs[analog_out_count] = spk_id;
-        analog_out_count += 1;
-        try addRoute(&topo, a, spk_id, .{
-            .name = .init("analog-output-speaker"),
-            .desc = .init("Speakers"),
-            .priority = 100,
-            .mixer = .{
-                .master_vol = master_vol,
-                .master_sw = master_sw,
-                .vol = speaker_vol,
-                .sw = speaker_sw,
-                .extra_sw = dac_sw,
-            },
-        });
-
-        const hp_id = (try addDevice(&topo, a, jack_out_pcm.?, "analog-headphones", "Headphones")).id;
-        analog_outs[analog_out_count] = hp_id;
-        analog_out_count += 1;
-        try addRoute(&topo, a, hp_id, .{
-            .name = .init("analog-output-headphones"),
-            .desc = .init("Headphones"),
-            .priority = 99,
-            .jack_numid = if (hp_jack) |j| j.numid else null,
-            .available = if (hp_jack != null) .no else .unknown,
-            .mixer = .{
-                .master_vol = master_vol,
-                .master_sw = master_sw,
-                .vol = hp_vol,
-                .sw = hp_sw,
-            },
-        });
-    } else if (first_analog_out) |pcm| {
-        const dev_id = (try addDevice(&topo, a, pcm, "analog-stereo", "Analog Stereo")).id;
-        analog_outs[analog_out_count] = dev_id;
-        analog_out_count += 1;
-
-        // Output routes: Speaker / Line Out / Headphones.
-        if (hp_jack != null or line_jack != null) {
-            // Built-in / HDA style multi-route analog output.
-            if (speaker_sw != null or speaker_vol != null or dac_sw != null or line_jack == null) {
-                try addRoute(&topo, a, dev_id, .{
-                    .name = .init("analog-output-speaker"),
-                    .desc = .init("Speakers"),
-                    .priority = 100,
-                    .mixer = .{
-                        .master_vol = master_vol,
-                        .master_sw = master_sw,
-                        .vol = speaker_vol,
-                        .sw = speaker_sw,
-                        .extra_sw = dac_sw,
-                        .mute_others = .{ hp_sw, null, null, null },
-                    },
-                });
-            }
-            if (line_jack) |jack| {
-                try addRoute(&topo, a, dev_id, .{
-                    .name = .init("analog-output-lineout"),
-                    .desc = .init("Line Out"),
-                    .priority = 90,
-                    .jack_numid = jack.numid,
-                    .available = .no,
-                    .mixer = .{
-                        .master_vol = master_vol,
-                        .master_sw = master_sw,
-                        .vol = line_vol,
-                        .sw = line_sw,
-                        .mute_others = .{ hp_sw, null, null, null },
-                    },
-                });
-            }
-            if (hp_jack) |jack| {
-                try addRoute(&topo, a, dev_id, .{
-                    .name = .init("analog-output-headphones"),
-                    .desc = .init("Headphones"),
-                    .priority = 99,
-                    .jack_numid = jack.numid,
-                    .available = .no,
-                    .mixer = .{
-                        .master_vol = master_vol,
-                        .master_sw = master_sw,
-                        .vol = hp_vol,
-                        .sw = hp_sw,
-                        .mute_others = .{ speaker_only_sw, dac_sw, line_sw, null },
-                    },
-                });
-            }
-        } else {
-            try addRoute(&topo, a, dev_id, .{
-                .name = .init("analog-output"),
-                .desc = .init("Analog Output"),
-                .priority = 100,
-                .mixer = .{
-                    .master_vol = master_vol,
-                    .master_sw = master_sw,
-                    .vol = speaker_vol orelse hp_vol,
-                    .sw = speaker_sw orelse hp_sw,
-                    .extra_sw = dac_sw,
-                },
-            });
-        }
-    }
-
-    if (dmic_pcm != null and jack_in_pcm != null and dmic_pcm.?.device != jack_in_pcm.?.device) {
-        const dmic_vol = findFirst(elements, mixer, &.{ "Dmic0 Capture Volume", "Internal Mic Capture Volume", "Digital Capture Volume", "Capture Volume", "Mic Capture Volume" });
-        const dmic_sw = findFirst(elements, mixer, &.{ "Dmic0 Capture Switch", "Internal Mic Capture Switch", "Capture Switch", "Mic Capture Switch" });
-        const mic_id = (try addDevice(&topo, a, dmic_pcm.?, "analog-mic", "Microphone")).id;
-        analog_ins[analog_in_count] = mic_id;
-        analog_in_count += 1;
-        try addRoute(&topo, a, mic_id, .{
-            .name = .init("analog-input-mic"),
-            .desc = .init("Microphone"),
-            .priority = 87,
-            .mixer = .{ .vol = dmic_vol, .sw = dmic_sw },
-        });
-
-        const hs_sw = findFirst(elements, mixer, &.{ "Headset Mic Capture Switch", "Headset Mic Switch", "Mic Capture Switch", "Capture Switch" });
-        const hs_extra_sw = for (elements) |e| {
-            if (e.iface == mixer and e.kind == abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN and std.mem.endsWith(u8, e.name.slice(), " Capture Switch")) {
-                if ((dmic_sw == null or e.numid != dmic_sw.?.numid) and (hs_sw == null or e.numid != hs_sw.?.numid)) break e;
-            }
-        } else null;
-        const hs_vol = findFirst(elements, mixer, &.{ "Headset Mic Capture Volume", "Mic Capture Volume", "Capture Volume" }) orelse for (elements) |e| {
-            if (e.iface == mixer and e.kind == abi.SNDRV_CTL_ELEM_TYPE_INTEGER and std.mem.endsWith(u8, e.name.slice(), " Capture Volume")) {
-                if (dmic_vol == null or e.numid != dmic_vol.?.numid) break e;
-            }
-        } else null;
-        const hs_id = (try addDevice(&topo, a, jack_in_pcm.?, "analog-headset-mic", "Headset Microphone")).id;
-        analog_ins[analog_in_count] = hs_id;
-        analog_in_count += 1;
-        try addRoute(&topo, a, hs_id, .{
-            .name = .init("analog-input-headset-mic"),
-            .desc = .init("Headset Microphone"),
-            .priority = 88,
-            .jack_numid = if (headset_mic_jack) |j| j.numid else null,
-            .available = if (headset_mic_jack != null) .no else .unknown,
-            .mixer = .{ .vol = hs_vol, .sw = hs_sw, .extra_sw = hs_extra_sw },
-        });
-    } else if (first_analog_in) |pcm| {
-        const dev_id = (try addDevice(&topo, a, pcm, "analog-stereo", "Analog Stereo")).id;
-        analog_ins[analog_in_count] = dev_id;
-        analog_in_count += 1;
-        try addRoute(&topo, a, dev_id, .{
-            .name = .init("analog-input-mic"),
-            .desc = .init("Microphone"),
-            .priority = 87,
-            .jack_numid = if (mic_jack) |j| j.numid else null,
-            .mixer = .{ .vol = cap_vol, .sw = cap_sw },
-        });
-    }
-
-    for (pcms) |pcm| {
-        switch (classifyPcm(pcm.id.slice(), pcm.name.slice())) {
-            .hdmi => {
-                if (!pcm.playback or hdmi_count >= hdmi_outs.len) continue;
-                const idx = hdmi_count;
-                var name_buf: [64]u8 = undefined;
-                const pname = if (idx == 0) "hdmi-stereo" else (std.fmt.bufPrint(&name_buf, "hdmi-stereo-extra{d}", .{idx}) catch "hdmi-stereo");
-                var desc_buf: [96]u8 = undefined;
-                const pdesc = if (idx == 0) "Digital Stereo (HDMI)" else (std.fmt.bufPrint(&desc_buf, "Digital Stereo (HDMI {d})", .{idx + 1}) catch "Digital Stereo (HDMI)");
-                const dev = try addDevice(&topo, a, pcm, pname, pdesc);
-                dev.eld_numid = findNumid(elements, abi.SNDRV_CTL_ELEM_TYPE_BYTES, "ELD", pcm.device);
-                var jack_buf: [48]u8 = undefined;
-                const jack_name = std.fmt.bufPrint(&jack_buf, "HDMI/DP,pcm={d} Jack", .{pcm.device}) catch unreachable;
-                dev.jack_numid = findNumid(elements, abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN, jack_name, null);
-                hdmi_outs[hdmi_count] = dev.id;
-                hdmi_count += 1;
-
-                var rname_buf: [64]u8 = undefined;
-                try addRoute(&topo, a, dev.id, .{
-                    .name = .init(std.fmt.bufPrint(&rname_buf, "hdmi-output-{d}", .{idx}) catch "hdmi-output-0"),
-                    .desc = .init("HDMI / DisplayPort"),
-                    .priority = 59 - @as(i32, @intCast(idx)),
-                    .jack_numid = dev.jack_numid,
-                    .available = if (dev.jack_numid != null) .no else .unknown,
-                });
-            },
-            .iec958 => {
-                if (!pcm.playback or primary_iec958_out != null) continue;
-                const dev_id = (try addDevice(&topo, a, pcm, "iec958-stereo", "Digital Stereo (IEC958)")).id;
-                primary_iec958_out = dev_id;
-                try addRoute(&topo, a, dev_id, .{
-                    .name = .init("iec958-stereo-output"),
-                    .desc = .init("Digital Output (S/PDIF)"),
-                    .priority = 55,
-                });
-            },
-            .analog, .ignore => {},
-        }
-    }
-
-    const outs = analog_outs[0..analog_out_count];
-    const ins = analog_ins[0..analog_in_count];
-    if (outs.len > 0) {
-        if (ins.len > 0) {
-            var duplex: [4]i32 = undefined;
-            @memcpy(duplex[0..outs.len], outs);
-            @memcpy(duplex[outs.len..][0..ins.len], ins);
-            try addProfile(&topo, a, "output:analog-stereo+input:analog-stereo", "Analog Stereo Duplex", 6565, duplex[0 .. outs.len + ins.len]);
-        }
-        try addProfile(&topo, a, "output:analog-stereo", "Analog Stereo Output", 6500, outs);
-    }
-    for (hdmi_outs[0..hdmi_count], 0..) |out_id, idx| {
-        const dev = &topo.devices.items[@intCast(out_id)];
-        const base_prio: i32 = 5900 - @as(i32, @intCast(idx)) * 100;
-        var nbuf: [96]u8 = undefined;
-        var dbuf: [128]u8 = undefined;
-        if (ins.len > 0) {
-            var combo: [3]i32 = undefined;
-            combo[0] = out_id;
-            @memcpy(combo[1..][0..ins.len], ins);
-            const name = std.fmt.bufPrint(&nbuf, "output:{s}+input:analog-stereo", .{dev.profile_name.slice()}) catch "output:hdmi-stereo+input:analog-stereo";
-            const desc = std.fmt.bufPrint(&dbuf, "{s} Output + Analog Stereo Input", .{dev.profile_desc.slice()}) catch "Digital Stereo (HDMI) Output + Analog Stereo Input";
-            try addProfile(&topo, a, name, desc, base_prio + 65, combo[0 .. 1 + ins.len]);
-        }
-        const name = std.fmt.bufPrint(&nbuf, "output:{s}", .{dev.profile_name.slice()}) catch "output:hdmi-stereo";
-        const desc = std.fmt.bufPrint(&dbuf, "{s} Output", .{dev.profile_desc.slice()}) catch "Digital Stereo (HDMI) Output";
-        try addProfile(&topo, a, name, desc, base_prio, &.{out_id});
-    }
-    if (primary_iec958_out) |out_id| try addProfile(&topo, a, "output:iec958-stereo", "Digital Stereo (IEC958) Output", 5500, &.{out_id});
-    if (ins.len > 0) try addProfile(&topo, a, "input:analog-stereo", "Analog Stereo Input", 65, ins);
-
-    return topo;
-}
-
-/// Refreshes jack availability and HDMI ELD monitor names from the kernel.
-pub fn refreshHardwareState(control: *const Control, topo: *Topology) void {
-    for (topo.devices.items) |*dev| {
-        if (dev.eld_numid) |numid| {
-            var buf: [128]u8 = undefined;
-            if (control.readBytes(numid, &buf)) |n| {
-                dev.hdmi_product.set(parseEldMonitorName(buf[0..n]) orelse "");
-            } else |_| {}
-        }
-    }
-    for (topo.routes.items) |*route| {
-        if (route.jack_numid) |numid| {
-            if (control.readBool(numid)) |plugged| {
-                route.available = if (plugged) .yes else .no;
-            } else |_| {}
-        }
-    }
-}
-
-/// Whether `event` can change what `refreshHardwareState` reads: a value change
-/// on a tracked jack or ELD element, or any change to an element's info or TLV,
-/// or to the element set. Volume and switch value changes (ours or alsamixer's)
-/// change nothing this module reports.
-pub fn eventAffectsState(topo: *const Topology, event: abi.snd_ctl_event) bool {
-    if (event.type != abi.SNDRV_CTL_EVENT_ELEM) return true;
-    if (event.data.elem.mask & ~abi.SNDRV_CTL_EVENT_MASK_VALUE != 0) return true;
-    const numid = event.data.elem.id.numid;
-    for (topo.devices.items) |dev| if (dev.eld_numid) |eld| if (eld == numid) return true;
-    for (topo.routes.items) |route| if (route.jack_numid) |jack| if (jack == numid) return true;
     return false;
 }
+
+/// Whether both PCMs exist and are different devices.
+fn distinct(first: ?PcmInfo, second: ?PcmInfo) bool {
+    return first != null and second != null and first.?.device != second.?.device;
+}
+
+fn elemId(elem: ?Element) ?u32 {
+    return if (elem) |e| e.numid else null;
+}
+
+/// Appends a topology's lists; ids and indexes are list positions.
+const Builder = struct {
+    a: std.mem.Allocator,
+    elements: []const Element,
+    devices: std.ArrayList(DeviceSpec) = .empty,
+    routes: std.ArrayList(RouteSpec) = .empty,
+
+    /// The first of `names`, in order, that the card has on `iface`.
+    fn find(self: *const Builder, iface: c_int, names: []const []const u8) ?Element {
+        for (names) |name| for (self.elements) |e| {
+            if (e.iface == iface and std.mem.eql(u8, e.name, name)) return e;
+        };
+        return null;
+    }
+
+    /// The first element of `kind` on `iface` whose name ends in `suffix`,
+    /// other than those in `skip`.
+    fn findSuffix(self: *const Builder, iface: c_int, kind: c_int, suffix: []const u8, skip: []const ?Element) ?Element {
+        next: for (self.elements) |e| {
+            if (e.iface != iface or e.kind != kind or !std.mem.endsWith(u8, e.name, suffix)) continue;
+            for (skip) |other| if (elemId(other) == e.numid) continue :next;
+            return e;
+        }
+        return null;
+    }
+
+    /// The numid of the element of `kind` named `name`, on PCM device
+    /// `pcm_device` when one is given.
+    fn findNumid(self: *const Builder, kind: c_int, name: []const u8, pcm_device: ?u32) ?u32 {
+        for (self.elements) |e| {
+            if (e.kind != kind or !std.mem.eql(u8, e.name, name)) continue;
+            if (pcm_device) |wanted| if (e.iface != abi.SNDRV_CTL_ELEM_IFACE_PCM or e.device != wanted) continue;
+            return e.numid;
+        }
+        return null;
+    }
+
+    /// Appends a device and its routes. A route with a jack starts unplugged
+    /// until the jack is read.
+    fn device(self: *Builder, spec: DeviceSpec, routes: []const RouteSpec) !void {
+        var dev = spec;
+        dev.id = @intCast(self.devices.items.len);
+        try self.devices.append(self.a, dev);
+        for (routes) |spec_route| {
+            var route = spec_route;
+            route.index = @intCast(self.routes.items.len);
+            route.device_id = dev.id;
+            if (route.jack_numid != null) route.available = .no;
+            try self.routes.append(self.a, route);
+        }
+    }
+};
+
+// ------------------------------------------------------------------ Hardware mixer
 
 /// Two channel levels from `values`: a single value covers both channels, and
 /// none gives `fallback`.
@@ -992,270 +711,165 @@ pub fn stereo(values: []align(1) const f32, fallback: f32) [2]f32 {
     };
 }
 
-/// Applies `volumes` and `mute` to the route's hardware mixer controls (if any)
-/// and returns the software residual volumes to send to the PipeWire adapter
-/// node. The node gets `mute` as well, so even hardware without a mute switch
-/// (like HDMI or snd-dummy) is silent.
-pub fn applyMixer(control: *const Control, route: *const RouteSpec, volumes: []const f32, mute: bool) [2]f32 {
-    var soft = stereo(volumes, 1.0);
-    // Mute competing output switches (e.g. mute Speakers when Headphones are active).
-    for (route.mixer.mute_others) |other| if (other) |sw| {
-        control.writeBool(sw.numid, sw.count, false) catch {};
+/// Sets the route's hardware switches, on unless muted and the other
+/// output's off, and its volumes to 0 dB: the PipeWire node carries the
+/// volume, and the mute too, for hardware without a switch (like HDMI).
+pub fn applyMixer(control: *const Control, route: *const RouteSpec, mute: bool) void {
+    const m = route.mixer;
+    for (m.mute_others) |other| if (other) |sw| control.write(sw, &.{0}) catch {};
+    for ([_]?Element{ m.master_sw, m.sw, m.extra_sw }) |elem| if (elem) |sw| {
+        control.write(sw, &.{@intFromBool(!mute)}) catch {};
     };
-    // Toggle mute switches (master + route-specific + SoundWire DAC switch).
-    for ([_]?Element{ route.mixer.master_sw, route.mixer.sw, route.mixer.extra_sw }) |switch_elem| if (switch_elem) |sw| {
-        control.writeBool(sw.numid, sw.count, !mute) catch {};
-    };
-    // Apply hardware volume on the primary volume control (prefer route-specific, else master).
-    // When using route-specific volume, set master to 0 dB (max) so it doesn't attenuate twice.
-    const primary_vol = route.mixer.vol orelse route.mixer.master_vol;
-    if (route.mixer.vol != null) {
-        if (route.mixer.master_vol) |mvol| {
-            const full = linearToRaw(1.0, mvol.min, mvol.max, mvol.db).raw;
-            control.writeInt(mvol.numid, mvol.count, &.{ full, full }) catch {};
-        }
-    }
-    if (primary_vol) |vol| {
-        var raws: [2]i64 = undefined;
-        if (vol.count == 1) {
-            // A mono control carries the louder channel; each channel's residual
-            // is relative to that one hardware gain, which keeps the balance.
-            const loud = @max(soft[0], soft[1]);
-            const res = linearToRaw(loud, vol.min, vol.max, vol.db);
-            raws = .{ res.raw, res.raw };
-            for (&soft) |*s| s.* = if (loud > 0) s.* / loud * res.soft else 0;
-        } else for (0..2) |ch| {
-            const res = linearToRaw(soft[ch], vol.min, vol.max, vol.db);
-            raws[ch] = res.raw;
-            soft[ch] = res.soft;
-        }
-        if (control.writeInt(vol.numid, vol.count, &raws)) |_| {} else |_| {
-            // Hardware write failed; fall back to full software volume.
-            soft = stereo(volumes, 1.0);
-        }
-    }
-    return soft;
+    for ([_]?Element{ m.master_vol, m.vol }) |elem| if (elem) |vol| control.write(vol, &.{vol.unity}) catch {};
 }
 
 // ------------------------------------------------------------------ Tests
 
-test "TLV dB scale and linear-to-raw conversion match ALSA dB math" {
-    const scale = [_]u32{ abi.SNDRV_CTL_TLVT_DB_SCALE, 8, @bitCast(@as(i32, -6400)), 100 | abi.SNDRV_CTL_TLVD_DB_SCALE_MUTE };
-    const range = parseTlvDb(&scale, 0, 64).?;
-    try std.testing.expectEqual(@as(i32, -6400), range.min_cb);
-    try std.testing.expectEqual(@as(i32, 0), range.max_cb);
-    try std.testing.expect(range.mute_at_min);
+const testing = std.testing;
+const mixer_iface = abi.SNDRV_CTL_ELEM_IFACE_MIXER;
+const card_iface = abi.SNDRV_CTL_ELEM_IFACE_CARD;
+const switch_kind = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN;
+const volume_kind = abi.SNDRV_CTL_ELEM_TYPE_INTEGER;
 
-    const full = linearToRaw(1.0, 0, 64, range);
-    try std.testing.expectEqual(@as(i64, 64), full.raw);
-    try std.testing.expectApproxEqAbs(@as(f32, 1.0), full.soft, 0.01);
-
-    // 0.064 linear ~= -23.87 dB -> raw step 40 (-24.00 dB) with tiny software residual.
-    const forty_pct = linearToRaw(0.064, 0, 64, range);
-    try std.testing.expectEqual(@as(i64, 40), forty_pct.raw);
-    try std.testing.expect(forty_pct.soft > 0.95 and forty_pct.soft <= 1.0);
-
-    const zero = linearToRaw(0.0, 0, 64, range);
-    try std.testing.expectEqual(@as(i64, 0), zero.raw);
-    try std.testing.expectEqual(@as(f32, 0.0), zero.soft);
+fn el(id: u32, iface: c_int, kind: c_int, name: []const u8) Element {
+    return .{ .numid = id, .iface = iface, .kind = kind, .count = 2, .unity = 64, .name = name };
 }
 
-test "HDMI ELD parser extracts monitor product names" {
-    var eld: [32]u8 = @splat(0);
-    eld[4] = 9; // mnl = 9
-    @memcpy(eld[20..29], "PHL 273V7");
-    try std.testing.expectEqualStrings("PHL 273V7", parseEldMonitorName(&eld).?);
-    try std.testing.expect(parseEldMonitorName(eld[0..19]) == null);
-    eld[4] = 0;
-    try std.testing.expect(parseEldMonitorName(&eld) == null);
+fn db(cb: i32) u32 {
+    return @bitCast(cb);
 }
 
-fn testElement(numid: u32, iface: c_int, kind: c_int, count: u32, name: []const u8) Element {
-    return .{ .numid = numid, .iface = iface, .device = 0, .kind = kind, .count = count, .max = 64, .name = .init(name) };
-}
-
-test "topology discovers HDA analog duplex, headphones/speaker routes, HDMI and SoundWire DAC switch" {
-    const a = std.testing.allocator;
-    const pcms = [_]PcmInfo{
-        .{ .device = 0, .playback = true, .name = .init("ALC897 Analog") },
-        .{ .device = 0, .playback = false, .name = .init("ALC897 Analog") },
-        .{ .device = 3, .playback = true, .name = .init("HDMI 0") },
-    };
-    const mixer = abi.SNDRV_CTL_ELEM_IFACE_MIXER;
-    const card = abi.SNDRV_CTL_ELEM_IFACE_CARD;
-    const boolean = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN;
-    const elems = [_]Element{
-        testElement(1, mixer, abi.SNDRV_CTL_ELEM_TYPE_INTEGER, 2, "Master Playback Volume"),
-        testElement(2, mixer, boolean, 2, "Master Playback Switch"),
-        testElement(3, mixer, boolean, 1, "rt1318-1 DAC Switch"),
-        testElement(4, card, boolean, 1, "Headphone Jack"),
-        testElement(5, card, boolean, 1, "HDMI/DP,pcm=3 Jack"),
-    };
-
-    var topo = try buildTopology(a, &pcms, &elems);
-    defer topo.deinit(a);
-
-    try std.testing.expectEqual(@as(usize, 3), topo.devices.items.len);
-    // Profile 1 should be Analog Stereo Duplex and chosen as best.
-    try std.testing.expectEqual(@as(i32, 1), topo.bestProfile());
-    try std.testing.expectEqualStrings("output:analog-stereo+input:analog-stereo", topo.profiles.items[1].name.slice());
-    // Speaker route should capture the SoundWire DAC switch.
-    try std.testing.expectEqualStrings("analog-output-speaker", topo.routes.items[0].name.slice());
-    try std.testing.expectEqual(@as(u32, 3), topo.routes.items[0].mixer.extra_sw.?.numid);
-    // Headphone jack route should be present and inactive until plugged.
-    try std.testing.expectEqualStrings("analog-output-headphones", topo.routes.items[1].name.slice());
-    try std.testing.expectEqual(@as(i32, 0), topo.bestRouteForDevice(0).?);
-    topo.routes.items[1].available = .yes;
-    try std.testing.expectEqual(@as(i32, 1), topo.bestRouteForDevice(0).?);
-}
-
-test "TLV dB range keeps a mute sub-range out of the audible minimum" {
-    const gain_mute: u32 = @bitCast(abi.SNDRV_CTL_TLVD_DB_GAIN_MUTE);
-    const tlv = [_]u32{
+test "the 0 dB step of TLV dB scales, and ELD monitor names" {
+    const scale = abi.SNDRV_CTL_TLVT_DB_SCALE;
+    // -64..0 dB: the top step. -17.25..+30 dB, as Realtek capture volumes: step 23.
+    try testing.expectEqual(@as(?i64, 64), unityStep(&.{ scale, 8, db(-6400), 100 | abi.SNDRV_CTL_TLVD_DB_SCALE_MUTE }, 0, 64));
+    try testing.expectEqual(@as(?i64, 23), unityStep(&.{ scale, 8, db(-1725), 75 }, 0, 63));
+    try testing.expectEqual(@as(?i64, 32), unityStep(&.{ abi.SNDRV_CTL_TLVT_DB_MINMAX, 8, db(-1200), db(1200) }, 0, 64));
+    try testing.expectEqual(@as(?i64, null), unityStep(&.{ scale, 8 }, 0, 64));
+    // The kernel's TLV fills only the front of the read buffer, as on SOF cards.
+    var buffer: [62]u32 = @splat(0);
+    buffer[0..4].* = .{ scale, 8, db(-9000), 200 | abi.SNDRV_CTL_TLVD_DB_SCALE_MUTE };
+    try testing.expectEqual(@as(?i64, 45), unityStep(&buffer, 0, 45));
+    // A range: a mute step, then -63..0 dB.
+    try testing.expectEqual(@as(?i64, 64), unityStep(&.{
         abi.SNDRV_CTL_TLVT_DB_RANGE, 48,
         0,                           0,
-        abi.SNDRV_CTL_TLVT_DB_SCALE, 8,
-        gain_mute,                   abi.SNDRV_CTL_TLVD_DB_SCALE_MUTE,
+        scale,                       8,
+        db(-9999999),                abi.SNDRV_CTL_TLVD_DB_SCALE_MUTE,
         1,                           64,
-        abi.SNDRV_CTL_TLVT_DB_SCALE, 8,
-        @bitCast(@as(i32, -6300)),   100,
-    };
-    const range = parseTlvDb(&tlv, 0, 64).?;
-    try std.testing.expectEqual(@as(i32, -6300), range.min_cb);
-    try std.testing.expectEqual(@as(i32, 0), range.max_cb);
-    try std.testing.expect(range.mute_at_min);
-    // -20 dB lands in the middle of the raw range, not at the top.
-    const level = linearToRaw(0.1, 0, 64, range);
-    try std.testing.expect(level.raw > 40 and level.raw < 50);
+        scale,                       8,
+        db(-6300),                   100,
+    }, 0, 64));
+    // A range with 0 dB in its first part, -30..+10 dB, then up to +20 dB.
+    try testing.expectEqual(@as(?i64, 30), unityStep(&.{
+        abi.SNDRV_CTL_TLVT_DB_RANGE, 48,
+        0,                           40,
+        scale,                       8,
+        db(-3000),                   100,
+        41,                          50,
+        scale,                       8,
+        db(1100),                    100,
+    }, 0, 50));
+
+    var eld: [32]u8 = @splat(0);
+    eld[4] = 9;
+    @memcpy(eld[20..29], "PHL 273V7");
+    try testing.expectEqualStrings("PHL 273V7", parseEldMonitorName(&eld).?);
+    try testing.expect(parseEldMonitorName(eld[0..19]) == null);
 }
 
-test "headphones never mute the shared PCM switch, and a headset jack leaves the built-in mic available" {
-    const a = std.testing.allocator;
+test "an HDA card gets speaker and headphone routes on one PCM, its mic and HDMI" {
     const pcms = [_]PcmInfo{
-        .{ .device = 0, .playback = true, .name = .init("ALC256 Analog") },
-        .{ .device = 0, .playback = false, .name = .init("ALC256 Analog") },
+        .{ .device = 0, .playback = true, .name = "ALC256 Analog" },
+        .{ .device = 0, .playback = false, .name = "ALC256 Analog" },
+        .{ .device = 1, .playback = true, .name = "ALC256 Digital" },
+        .{ .device = 3, .playback = true, .name = "HDMI 0" },
     };
-    const mixer = abi.SNDRV_CTL_ELEM_IFACE_MIXER;
-    const card = abi.SNDRV_CTL_ELEM_IFACE_CARD;
-    const boolean = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN;
     const elems = [_]Element{
-        testElement(1, mixer, boolean, 2, "PCM Playback Switch"),
-        testElement(2, mixer, boolean, 2, "Headphone Playback Switch"),
-        testElement(3, card, boolean, 1, "Headphone Jack"),
-        testElement(4, card, boolean, 1, "Headset Mic Jack"),
+        el(1, mixer_iface, switch_kind, "PCM Playback Switch"),
+        el(2, mixer_iface, switch_kind, "Headphone Playback Switch"),
+        el(3, mixer_iface, switch_kind, "rt1318-1 DAC Switch"),
+        el(4, card_iface, switch_kind, "Headphone Jack"),
+        el(5, card_iface, switch_kind, "Mic Jack"),
+        el(6, card_iface, switch_kind, "Internal Mic Phantom Jack"),
+        el(7, card_iface, switch_kind, "HDMI/DP,pcm=3 Jack"),
     };
-    var topo = try buildTopology(a, &pcms, &elems);
-    defer topo.deinit(a);
+    var topo = try Topology.build(testing.allocator, &pcms, &elems);
+    defer topo.deinit();
 
-    try std.testing.expectEqualStrings("analog-output-speaker", topo.routes.items[0].name.slice());
-    try std.testing.expectEqual(@as(u32, 1), topo.routes.items[0].mixer.sw.?.numid);
-    try std.testing.expectEqualStrings("analog-output-headphones", topo.routes.items[1].name.slice());
-    for (topo.routes.items[1].mixer.mute_others) |other| if (other) |sw| try std.testing.expect(sw.numid != 1);
+    // Analog out, analog in and HDMI; the S/PDIF PCM is skipped.
+    try testing.expectEqual(@as(usize, 3), topo.devices.len);
+    const speaker, const headphones, const mic, const hdmi = topo.routes[0..4].*;
+    try testing.expectEqualStrings("analog-output-speaker", speaker.name);
+    try testing.expectEqual(@as(u32, 1), speaker.mixer.sw.?.numid);
+    try testing.expectEqual(@as(u32, 3), speaker.mixer.extra_sw.?.numid);
+    // The headphones mute the amp, but never the PCM switch that feeds them too.
+    try testing.expectEqual(@as(?u32, 4), headphones.jack_numid);
+    try testing.expectEqual([2]?Element{ null, elems[2] }, headphones.mixer.mute_others);
+    try testing.expectEqual(@as(?i32, 0), topo.bestRoute(0));
+    topo.routes[1].available = .yes;
+    try testing.expectEqual(@as(?i32, 1), topo.bestRoute(0));
+    // Beside an internal mic, the mic jack does not gate the mic.
+    try testing.expect(mic.jack_numid == null);
+    try testing.expectEqual(Availability.unknown, topo.deviceAvailability(mic.device_id));
+    try testing.expectEqualStrings("hdmi-stereo", topo.devices[2].profile_name);
+    try testing.expectEqual(@as(?u32, 7), hdmi.jack_numid);
+    try testing.expectEqual(Availability.no, topo.deviceAvailability(2));
 
-    const mic = topo.routes.items[2];
-    try std.testing.expectEqualStrings("analog-input-mic", mic.name.slice());
-    try std.testing.expect(mic.jack_numid == null);
-    try std.testing.expect(topo.deviceAvailability(mic.device_id) != .no);
+    // Only the value of a jack, or an element's info or the element set, needs a refresh.
+    var event: abi.snd_ctl_event = .{ .data = .{ .elem = .{ .mask = abi.SNDRV_CTL_EVENT_MASK_VALUE, .id = .{ .numid = 4 } } } };
+    try testing.expect(topo.changedBy(event));
+    event.data.elem.id.numid = 1;
+    try testing.expect(!topo.changedBy(event));
+    event.data.elem.mask = ~@as(u32, 0);
+    try testing.expect(topo.changedBy(event));
 }
 
-test "a plain mic jack decides availability only on cards without an internal mic" {
-    const a = std.testing.allocator;
-    const pcms = [_]PcmInfo{.{ .device = 0, .playback = false, .name = .init("USB Audio") }};
-    const card = abi.SNDRV_CTL_ELEM_IFACE_CARD;
-    const boolean = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN;
-
-    const external = [_]Element{testElement(1, card, boolean, 1, "Mic Jack")};
-    var desktop = try buildTopology(a, &pcms, &external);
-    defer desktop.deinit(a);
-    try std.testing.expectEqual(@as(?u32, 1), desktop.routes.items[0].jack_numid);
-
-    // Only the jack's value changes, or info and element-set changes, need a refresh.
-    var event: abi.snd_ctl_event = .{ .data = .{ .elem = .{ .mask = abi.SNDRV_CTL_EVENT_MASK_VALUE, .id = .{ .numid = 1 } } } };
-    try std.testing.expect(eventAffectsState(&desktop, event));
-    event.data.elem.id.numid = 7;
-    try std.testing.expect(!eventAffectsState(&desktop, event));
-    event.data.elem.mask = ~@as(u32, 0); // SNDRV_CTL_EVENT_MASK_REMOVE
-    try std.testing.expect(eventAffectsState(&desktop, event));
-
-    const laptop = [_]Element{
-        testElement(1, card, boolean, 1, "Mic Jack"),
-        testElement(2, card, boolean, 1, "Internal Mic Phantom Jack"),
-    };
-    var built_in = try buildTopology(a, &pcms, &laptop);
-    defer built_in.deinit(a);
-    try std.testing.expect(built_in.routes.items[0].jack_numid == null);
+test "a mic jack gates the mic of a card without an internal one" {
+    const pcms = [_]PcmInfo{.{ .device = 0, .playback = false, .name = "USB Audio" }};
+    const elems = [_]Element{el(1, card_iface, switch_kind, "Mic Jack")};
+    var topo = try Topology.build(testing.allocator, &pcms, &elems);
+    defer topo.deinit();
+    try testing.expectEqual(@as(?u32, 1), topo.routes[0].jack_numid);
+    try testing.expectEqual(Availability.no, topo.deviceAvailability(0));
 }
 
 test "split SOF SoundWire PCMs become separate speaker, headphone and mic devices" {
-    const a = std.testing.allocator;
     const pcms = [_]PcmInfo{
-        .{ .device = 0, .playback = true, .id = .init("Jack Out (*)") },
-        .{ .device = 1, .playback = false, .id = .init("Jack In (*)") },
-        .{ .device = 2, .playback = true, .id = .init("Speaker (*)") },
-        .{ .device = 5, .playback = true, .id = .init("HDMI1 (*)") },
-        .{ .device = 10, .playback = false, .id = .init("DMIC Raw (*)") },
-        .{ .device = 31, .playback = true, .id = .init("Deepbuffer Jack Out (*)") },
+        .{ .device = 0, .playback = true, .id = "Jack Out (*)" },
+        .{ .device = 1, .playback = false, .id = "Jack In (*)" },
+        .{ .device = 2, .playback = true, .id = "Speaker (*)" },
+        .{ .device = 10, .playback = false, .id = "DMIC Raw (*)" },
+        .{ .device = 31, .playback = true, .id = "Deepbuffer Jack Out (*)" },
     };
-    const mixer = abi.SNDRV_CTL_ELEM_IFACE_MIXER;
-    const card = abi.SNDRV_CTL_ELEM_IFACE_CARD;
-    const boolean = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN;
-    const integer = abi.SNDRV_CTL_ELEM_TYPE_INTEGER;
     const elems = [_]Element{
-        testElement(2, mixer, boolean, 2, "rt713 FU0F Capture Switch"),
-        testElement(3, mixer, integer, 2, "rt713 FU0F Capture Volume"),
-        testElement(7, mixer, boolean, 1, "Headphone Switch"),
-        testElement(8, mixer, boolean, 1, "Headset Mic Switch"),
-        testElement(9, card, boolean, 1, "Headphone Jack"),
-        testElement(10, card, boolean, 1, "Headset Mic Jack"),
-        testElement(11, mixer, boolean, 1, "Speaker Switch"),
-        testElement(12, card, boolean, 1, "HDMI/DP,pcm=5 Jack"),
-        testElement(34, mixer, integer, 2, "Pre Mixer Jack Out Playback Volume"),
-        testElement(38, mixer, integer, 2, "Pre Mixer Speaker Playback Volume"),
-        testElement(50, mixer, integer, 2, "Dmic0 Capture Volume"),
-        testElement(51, mixer, boolean, 4, "Dmic0 Capture Switch"),
-        testElement(52, mixer, boolean, 2, "rt1318-1 DAC Switch"),
+        el(2, mixer_iface, switch_kind, "rt713 FU0F Capture Switch"),
+        el(3, mixer_iface, volume_kind, "rt713 FU0F Capture Volume"),
+        el(7, mixer_iface, switch_kind, "Headphone Switch"),
+        el(8, mixer_iface, switch_kind, "Headset Mic Switch"),
+        el(9, card_iface, switch_kind, "Headphone Jack"),
+        el(10, card_iface, switch_kind, "Headset Mic Jack"),
+        el(11, mixer_iface, switch_kind, "Speaker Switch"),
+        el(34, mixer_iface, volume_kind, "Pre Mixer Jack Out Playback Volume"),
+        el(38, mixer_iface, volume_kind, "Pre Mixer Speaker Playback Volume"),
+        el(50, mixer_iface, volume_kind, "Dmic0 Capture Volume"),
+        el(51, mixer_iface, switch_kind, "Dmic0 Capture Switch"),
+        el(52, mixer_iface, switch_kind, "rt1318-1 DAC Switch"),
     };
+    var topo = try Topology.build(testing.allocator, &pcms, &elems);
+    defer topo.deinit();
 
-    var topo = try buildTopology(a, &pcms, &elems);
-    defer topo.deinit(a);
-
-    // Duplex profile is best and activates speaker, headphones, DMIC and headset mic.
-    const best = topo.profiles.items[@intCast(topo.bestProfile())];
-    try std.testing.expectEqualStrings("output:analog-stereo+input:analog-stereo", best.name.slice());
-    try std.testing.expectEqual(@as(usize, 4), best.deviceIds().len);
-
-    // Speaker is on PCM 2 with its own switch, amp DAC switch and mixer volume, and no competing mute_others.
-    const spk_dev = topo.devices.items[@intCast(best.deviceIds()[0])];
-    try std.testing.expectEqual(@as(u32, 2), spk_dev.pcm.device);
-    const spk_route = topo.routes.items[@intCast(topo.bestRouteForDevice(spk_dev.id).?)];
-    try std.testing.expectEqual(@as(u32, 11), spk_route.mixer.sw.?.numid);
-    try std.testing.expectEqual(@as(u32, 52), spk_route.mixer.extra_sw.?.numid);
-    try std.testing.expectEqual(@as(u32, 38), spk_route.mixer.vol.?.numid);
-    try std.testing.expect(topo.deviceAvailability(spk_dev.id) != .no);
-
-    // Headphones is on PCM 0, starts unavailable until Headphone Jack is plugged.
-    const hp_dev = topo.devices.items[@intCast(best.deviceIds()[1])];
-    try std.testing.expectEqual(@as(u32, 0), hp_dev.pcm.device);
-    const hp_route = topo.routes.items[@intCast(topo.bestRouteForDevice(hp_dev.id).?)];
-    try std.testing.expectEqual(@as(?u32, 9), hp_route.jack_numid);
-    try std.testing.expectEqual(@as(u32, 7), hp_route.mixer.sw.?.numid);
-    try std.testing.expectEqual(@as(u32, 34), hp_route.mixer.vol.?.numid);
-    try std.testing.expectEqual(Availability.no, topo.deviceAvailability(hp_dev.id));
-
-    // Built-in DMIC is on PCM 10 and available; headset mic is on PCM 1 and gated by its jack.
-    const mic_dev = topo.devices.items[@intCast(best.deviceIds()[2])];
-    try std.testing.expectEqual(@as(u32, 10), mic_dev.pcm.device);
-    const mic_route = topo.routes.items[@intCast(topo.bestRouteForDevice(mic_dev.id).?)];
-    try std.testing.expectEqual(@as(u32, 50), mic_route.mixer.vol.?.numid);
-    try std.testing.expectEqual(@as(u32, 51), mic_route.mixer.sw.?.numid);
-    try std.testing.expect(topo.deviceAvailability(mic_dev.id) != .no);
-
-    const hs_dev = topo.devices.items[@intCast(best.deviceIds()[3])];
-    try std.testing.expectEqual(@as(u32, 1), hs_dev.pcm.device);
-    const hs_route = topo.routes.items[@intCast(topo.bestRouteForDevice(hs_dev.id).?)];
-    try std.testing.expectEqual(@as(?u32, 10), hs_route.jack_numid);
-    try std.testing.expectEqual(@as(u32, 8), hs_route.mixer.sw.?.numid);
-    try std.testing.expectEqual(@as(u32, 2), hs_route.mixer.extra_sw.?.numid);
-    try std.testing.expectEqual(@as(u32, 3), hs_route.mixer.vol.?.numid);
-    try std.testing.expectEqual(Availability.no, topo.deviceAvailability(hs_dev.id));
+    // One device per PCM, deep-buffer skipped: speaker, headphones, DMIC, headset mic.
+    try testing.expectEqual(@as(usize, 4), topo.devices.len);
+    for (topo.devices, [_]u32{ 2, 0, 10, 1 }) |dev, pcm| try testing.expectEqual(pcm, dev.pcm.device);
+    const speaker, const headphones, const dmic, const headset = topo.routes[0..4].*;
+    // Neither output mutes the other.
+    try testing.expectEqual([3]?u32{ 38, 11, 52 }, [3]?u32{ elemId(speaker.mixer.vol), elemId(speaker.mixer.sw), elemId(speaker.mixer.extra_sw) });
+    try testing.expectEqual([2]?Element{ null, null }, speaker.mixer.mute_others);
+    try testing.expectEqual([3]?u32{ 34, 7, 9 }, [3]?u32{ elemId(headphones.mixer.vol), elemId(headphones.mixer.sw), headphones.jack_numid });
+    try testing.expectEqual([2]?u32{ 50, 51 }, [2]?u32{ elemId(dmic.mixer.vol), elemId(dmic.mixer.sw) });
+    try testing.expectEqual([4]?u32{ 3, 8, 2, 10 }, [4]?u32{ elemId(headset.mixer.vol), elemId(headset.mixer.sw), elemId(headset.mixer.extra_sw), headset.jack_numid });
+    try testing.expectEqual(Availability.unknown, topo.deviceAvailability(0));
+    try testing.expectEqual(Availability.no, topo.deviceAvailability(1));
+    try testing.expectEqual(Availability.no, topo.deviceAvailability(3));
 }
