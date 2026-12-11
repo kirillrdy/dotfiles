@@ -10,13 +10,13 @@ const Resources = @import("desktop-resources.zig").Resources;
 const wire = host.wire;
 pub const Rect = raster.Rect;
 pub const Kind = enum { heading, label, entry, toggle, button, choice };
-pub const Option = struct { id: [:0]const u8, label: [:0]const u8 };
+pub const Option = struct { id: []const u8, label: []const u8 };
 pub const Item = struct {
     owner: *Form,
     id: usize,
     kind: Kind,
-    title: [:0]u8,
-    hint: [:0]u8,
+    title: []u8,
+    hint: []u8,
     entry: ?*input.Entry = null,
     checked: bool = false,
     entry_hash: u64 = std.hash.Wyhash.hash(0, ""),
@@ -49,10 +49,10 @@ pub const Item = struct {
         }
         self.options.clearRetainingCapacity();
     }
-    pub fn value(self: *const Item) [:0]const u8 {
-        return if (self.entry) |entry| entry.buffer.valueZ() else "";
+    pub fn value(self: *const Item) []const u8 {
+        return if (self.entry) |entry| entry.buffer.value() else "";
     }
-    pub fn selectedId(self: *const Item) ?[:0]const u8 {
+    pub fn selectedId(self: *const Item) ?[]const u8 {
         return if (self.selected) |index| self.options.items[index].id else null;
     }
 };
@@ -76,7 +76,7 @@ pub const Form = struct {
     last_x: f64 = 0,
     last_y: f64 = 0,
     keyboard_focused: bool = true,
-    title: [:0]u8,
+    title: []u8,
     items: std.ArrayList(*Item) = .empty,
     context: ?*anyopaque,
     action: *const fn (?*anyopaque, usize) void,
@@ -104,10 +104,10 @@ pub const Form = struct {
     closed: bool = false,
     renderer: text.Renderer,
     title_mask: ?text.Mask = null,
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, title: [:0]const u8, context: ?*anyopaque, action: *const fn (?*anyopaque, usize) void, changed: *const fn (?*anyopaque, usize) void) !*Form {
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, title: []const u8, context: ?*anyopaque, action: *const fn (?*anyopaque, usize) void, changed: *const fn (?*anyopaque, usize) void) !*Form {
         const self = try a.create(Form);
         errdefer a.destroy(self);
-        const owned_title = try a.dupeSentinel(u8, title, 0);
+        const owned_title = try a.dupe(u8, title);
         errdefer a.free(owned_title);
         const window = try host.Window.create(a, io, environ, loop, resources, owned_title, "desktop-form", 620, 700, &draw, self);
         self.* = .{ .allocator = a, .window = window, .renderer = .{ .resources = resources }, .title = owned_title, .context = context, .action = action, .changed = changed };
@@ -143,13 +143,13 @@ pub const Form = struct {
         self.allocator.free(self.title);
         self.allocator.destroy(self);
     }
-    pub fn add(self: *Form, kind: Kind, title: [:0]const u8, hint: [:0]const u8, secret: bool) !usize {
+    pub fn add(self: *Form, kind: Kind, title: []const u8, hint: []const u8, secret: bool) !usize {
         try self.items.ensureUnusedCapacity(self.allocator, 1);
         const item = try self.allocator.create(Item);
         errdefer self.allocator.destroy(item);
-        const owned_title = try self.allocator.dupeSentinel(u8, title, 0);
+        const owned_title = try self.allocator.dupe(u8, title);
         errdefer self.allocator.free(owned_title);
-        const owned_hint = try self.allocator.dupeSentinel(u8, hint, 0);
+        const owned_hint = try self.allocator.dupe(u8, hint);
         errdefer self.allocator.free(owned_hint);
         item.* = .{ .owner = self, .id = self.items.items.len, .kind = kind, .title = owned_title, .hint = owned_hint };
         if (kind == .entry) {
@@ -161,7 +161,7 @@ pub const Form = struct {
         self.relayout();
         return item.id;
     }
-    pub fn addPinned(self: *Form, kind: Kind, title: [:0]const u8) !usize {
+    pub fn addPinned(self: *Form, kind: Kind, title: []const u8) !usize {
         std.debug.assert(kind == .button or kind == .label);
         const id = try self.add(kind, title, "", false);
         self.get(id).pinned = true;
@@ -192,7 +192,7 @@ pub const Form = struct {
         self.items.shrinkRetainingCapacity(count);
         self.relayout();
     }
-    pub fn setText(self: *Form, id: usize, value: [:0]const u8) !void {
+    pub fn setText(self: *Form, id: usize, value: []const u8) !void {
         const field = self.get(id);
         if (field.entry) |entry| {
             if (std.mem.eql(u8, entry.buffer.value(), value)) return;
@@ -203,7 +203,7 @@ pub const Form = struct {
             entry.clear();
             try entry.insert(value);
         } else {
-            const copy = try self.allocator.dupeSentinel(u8, value, 0);
+            const copy = try self.allocator.dupe(u8, value);
             self.allocator.free(field.title);
             field.title = copy;
             field.invalidate();
@@ -234,9 +234,9 @@ pub const Form = struct {
         var selected: ?usize = null;
         const previous = field.selectedId();
         for (options, 0..) |option, index| {
-            const key_copy = try self.allocator.dupeSentinel(u8, option.id, 0);
+            const key_copy = try self.allocator.dupe(u8, option.id);
             errdefer self.allocator.free(key_copy);
-            const label_copy = try self.allocator.dupeSentinel(u8, option.label, 0);
+            const label_copy = try self.allocator.dupe(u8, option.label);
             next.appendAssumeCapacity(.{ .id = key_copy, .label = label_copy });
             if (previous) |key_value| if (std.mem.eql(u8, key_value, option.id)) {
                 selected = index;
@@ -689,7 +689,7 @@ pub const Form = struct {
             @memcpy(target.pixels[@as(usize, body) * target.width ..], footer.pixels[0 .. @as(usize, target.height - body) * target.width]);
         }
     }
-    fn makeMask(self: *Form, value: [:0]const u8, width: u32, bold: bool) !text.Mask {
+    fn makeMask(self: *Form, value: []const u8, width: u32, bold: bool) !text.Mask {
         const scale: f64 = @floatFromInt(self.scale);
         return self.renderer.renderLayout(self.allocator, value, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = (if (bold) @as(f64, 15) else 14) * scale, .dpi = 96 * scale, .width = width * self.scale, .lines = 2, .ellipsize = true, .origin = .top });
     }

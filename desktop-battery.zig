@@ -31,14 +31,14 @@ pub const State = struct {
     pub fn visible(self: State) bool {
         return self.present and std.math.isFinite(self.percent) and self.percent >= 0 and self.percent <= 100;
     }
-    pub fn icon(self: State, buffer: []u8) ![:0]u8 {
-        if (!self.visible()) return std.fmt.bufPrintSentinel(buffer, "battery-missing-symbolic", .{}, 0);
+    pub fn icon(self: State, buffer: []u8) ![]u8 {
+        if (!self.visible()) return std.fmt.bufPrint(buffer, "battery-missing-symbolic", .{});
         // Full batteries can report slightly less than 100%; Adwaita only
         // provides the charged icon at level 100.
-        if (self.state == 4 or (self.state == 1 and self.percent >= 100)) return std.fmt.bufPrintSentinel(buffer, "battery-level-100-charged-symbolic", .{}, 0);
+        if (self.state == 4 or (self.state == 1 and self.percent >= 100)) return std.fmt.bufPrint(buffer, "battery-level-100-charged-symbolic", .{});
         const level: u32 = @as(u32, @intFromFloat(self.percent)) / 10 * 10;
         const suffix: []const u8 = if (self.state == 1) "-charging" else if (self.state == 5 and self.charge_threshold) "-plugged-in" else "";
-        return std.fmt.bufPrintSentinel(buffer, "battery-level-{d}{s}-symbolic", .{ level, suffix }, 0);
+        return std.fmt.bufPrint(buffer, "battery-level-{d}{s}-symbolic", .{ level, suffix });
     }
     pub fn duration(self: State, buffer: []u8) ![]const u8 {
         const seconds = if (self.state == 1 or self.state == 5) self.time_to_full else if (self.state == 2 or self.state == 6) self.time_to_empty else 0;
@@ -110,7 +110,7 @@ fn estimateSeconds(amount: f64, rate: f64) i64 {
 }
 
 pub const Backend = struct {
-    root: [:0]const u8 = "/sys/class/power_supply",
+    root: []const u8 = "/sys/class/power_supply",
 
     fn attribute(self: Backend, io: std.Io, name: []const u8, key: []const u8, buffer: []u8) ?[]const u8 {
         if (!validName(name)) return null;
@@ -320,7 +320,7 @@ pub const Service = struct {
     callback: *const fn (?*anyopaque, State) void,
     data: ?*anyopaque,
     backend: Backend,
-    root: [:0]u8,
+    root: []u8,
     poll_ms: u32,
     events: bool,
     watcher: ?std.Io.Future(void) = null,
@@ -343,7 +343,7 @@ pub const Service = struct {
         if (options.poll_ms == 0) return error.InvalidPollInterval;
         const self = try a.create(Service);
         errdefer a.destroy(self);
-        const root = try a.dupeSentinel(u8, options.backend.root, 0);
+        const root = try a.dupe(u8, options.backend.root);
         errdefer a.free(root);
         self.* = .{ .allocator = a, .io = io, .loop = loop, .callback = callback, .data = data, .backend = .{ .root = root }, .root = root, .poll_ms = options.poll_ms, .events = options.events };
         self.watcher = try io.concurrent(watch, .{self});

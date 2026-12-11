@@ -18,24 +18,24 @@ pub const App = struct {
     refs: u32 = 1,
     arena: std.heap.ArenaAllocator,
     /// The desktop file ID, such as "org.gnome.Nautilus.desktop"; empty for commands.
-    id: [:0]const u8 = "",
-    filename: ?[:0]const u8 = null,
-    name: [:0]const u8 = "Unnamed",
+    id: []const u8 = "",
+    filename: ?[]const u8 = null,
+    name: []const u8 = "Unnamed",
     /// X-GNOME-FullName when present, otherwise the name.
-    display_name: [:0]const u8 = "Unnamed",
+    display_name: []const u8 = "Unnamed",
     /// The raw Icon value.
-    icon_value: ?[:0]const u8 = null,
+    icon_value: ?[]const u8 = null,
     /// The icon to load: an absolute path, or a theme name without an image suffix.
-    icon: ?[:0]const u8 = null,
-    exec: ?[:0]const u8 = null,
-    path: ?[:0]const u8 = null,
+    icon: ?[]const u8 = null,
+    exec: ?[]const u8 = null,
+    path: ?[]const u8 = null,
     terminal: bool = false,
     no_display: bool = false,
     hidden: bool = false,
     dbus_activatable: bool = false,
     only_show_in: ?[]const []const u8 = null,
     not_show_in: ?[]const []const u8 = null,
-    startup_wm_class: ?[:0]const u8 = null,
+    startup_wm_class: ?[]const u8 = null,
     /// The MimeType list, as written.
     mime_types: []const []const u8 = &.{},
 
@@ -82,8 +82,8 @@ pub const App = struct {
         const languages = languageNames(environ, a) catch &.{};
         const self = try a.create(App);
         self.* = .{ .arena = undefined };
-        self.id = try a.dupeSentinel(u8, id, 0);
-        self.filename = if (filename) |value| try a.dupeSentinel(u8, value, 0) else null;
+        self.id = try a.dupe(u8, id);
+        self.filename = if (filename) |value| try a.dupe(u8, value) else null;
         if (file.localeString(group, "Name", languages)) |value| self.name = value;
         self.display_name = file.localeString(group, "X-GNOME-FullName", languages) orelse self.name;
         self.icon_value = file.string(group, "Icon");
@@ -107,7 +107,7 @@ pub const App = struct {
         errdefer arena.deinit();
         const a = arena.allocator();
         const self = try a.create(App);
-        self.* = .{ .arena = undefined, .exec = try a.dupeSentinel(u8, command, 0), .name = try a.dupeSentinel(u8, name, 0) };
+        self.* = .{ .arena = undefined, .exec = try a.dupe(u8, command), .name = try a.dupe(u8, name) };
         self.display_name = self.name;
         self.arena = arena;
         return self;
@@ -338,13 +338,10 @@ fn activate(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Envi
 }
 
 /// GThemedIcon names drop image suffixes; absolute paths are files.
-fn iconName(value: [:0]const u8) [:0]const u8 {
+fn iconName(value: []const u8) []const u8 {
     if (std.fs.path.isAbsolute(value)) return value;
     for ([_][]const u8{ ".png", ".xpm", ".svg", ".svgz" }) |suffix| if (std.mem.endsWith(u8, value, suffix)) {
-        // The arena owns the value, so it can be shortened in place.
-        const shortened: [*:0]u8 = @constCast(value.ptr);
-        shortened[value.len - suffix.len] = 0;
-        return shortened[0 .. value.len - suffix.len :0];
+        return value[0 .. value.len - suffix.len];
     };
     return value;
 }
@@ -354,7 +351,7 @@ fn iconName(value: [:0]const u8) [:0]const u8 {
 /// from most to least specific, then "C".
 pub fn languageNames(environ: *const std.process.Environ.Map, a: std.mem.Allocator) ![]const []const u8 {
     var value: []const u8 = "C";
-    for ([_][:0]const u8{ "LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG" }) |name| if (environ.get(name)) |found| if (found.len > 0) {
+    for ([_][]const u8{ "LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG" }) |name| if (environ.get(name)) |found| if (found.len > 0) {
         value = found;
         break;
     };
@@ -436,12 +433,12 @@ pub const KeyFile = struct {
         return null;
     }
 
-    pub fn string(self: *const KeyFile, group: []const u8, key: []const u8) ?[:0]const u8 {
+    pub fn string(self: *const KeyFile, group: []const u8, key: []const u8) ?[]const u8 {
         return self.unescape(self.raw(group, key) orelse return null) catch null;
     }
 
     /// The value for the first matching language, as g_key_file_get_locale_string.
-    pub fn localeString(self: *const KeyFile, group: []const u8, key: []const u8, languages: []const []const u8) ?[:0]const u8 {
+    pub fn localeString(self: *const KeyFile, group: []const u8, key: []const u8, languages: []const []const u8) ?[]const u8 {
         var name: [256]u8 = undefined;
         for (languages) |language| {
             const localized = std.fmt.bufPrint(&name, "{s}[{s}]", .{ key, language }) catch continue;
@@ -475,8 +472,8 @@ pub const KeyFile = struct {
     }
 
     /// GKeyFile escapes: \s \n \t \r \\ and, inside lists, \;.
-    fn unescape(self: *const KeyFile, value: []const u8) ![:0]const u8 {
-        var out = try self.allocator.allocSentinel(u8, value.len, 0);
+    fn unescape(self: *const KeyFile, value: []const u8) ![]const u8 {
+        var out = try self.allocator.alloc(u8, value.len);
         var len: usize = 0;
         var i: usize = 0;
         while (i < value.len) : (i += 1) {
@@ -496,8 +493,7 @@ pub const KeyFile = struct {
             out[len] = byte;
             len += 1;
         }
-        out[len] = 0;
-        return out[0..len :0];
+        return out[0..len];
     }
 };
 

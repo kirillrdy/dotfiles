@@ -101,12 +101,12 @@ pub fn image(allocator: std.mem.Allocator, frame: *const sc.FrameCapture) !Image
     });
 }
 
-pub const Picked = struct { name: [:0]const u8, width: i32, height: i32 };
+pub const Picked = struct { name: []const u8, width: i32, height: i32 };
 /// Consent and output selection are shared by screenshots and screencasts.
 pub const Picker = struct {
     allocator: std.mem.Allocator,
     ui: *form.Form,
-    parent: [:0]u8,
+    parent: []u8,
     output: usize,
     area: ?usize = null,
     cancel: usize,
@@ -115,10 +115,10 @@ pub const Picker = struct {
     callback: *const fn (?*anyopaque, ?Picked, bool) void,
     data: ?*anyopaque,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, app: [:0]const u8, parent: [:0]const u8, title: [:0]const u8, interactive: bool, callback: *const fn (?*anyopaque, ?Picked, bool) void, data: ?*anyopaque) !*Picker {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, app: []const u8, parent: []const u8, title: []const u8, interactive: bool, callback: *const fn (?*anyopaque, ?Picked, bool) void, data: ?*anyopaque) !*Picker {
         const self = try allocator.create(Picker);
         errdefer allocator.destroy(self);
-        const owned_parent = try allocator.dupeSentinel(u8, parent, 0);
+        const owned_parent = try allocator.dupe(u8, parent);
         errdefer allocator.free(owned_parent);
         const ui = try form.Form.create(allocator, io, environ, loop, resources, title, self, &action, &changed);
         errdefer ui.deinit();
@@ -204,7 +204,7 @@ pub const Operation = struct {
     capture: ?*Capture = null,
     selection: ?*sc.SelectionOverlay = null,
     timer: u32 = 0,
-    name: ?[:0]u8 = null,
+    name: ?[]u8 = null,
     point: bool,
     region: ?sc.Rect = null,
     width: i32 = 0,
@@ -212,7 +212,7 @@ pub const Operation = struct {
     callback: Completion,
     data: ?*anyopaque,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, app: [:0]const u8, parent: [:0]const u8, method: []const u8, options: portal_options.Dict, callback: Completion, data: ?*anyopaque) !*Operation {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, app: []const u8, parent: []const u8, method: []const u8, options: portal_options.Dict, callback: Completion, data: ?*anyopaque) !*Operation {
         const interactive = try Options.boolean(options, "interactive", false);
         _ = try Options.boolean(options, "modal", true);
         const self = try allocator.create(Operation);
@@ -232,7 +232,7 @@ pub const Operation = struct {
     fn picked(data: ?*anyopaque, output: ?Picked, area: bool) void {
         const self: *Operation = @ptrCast(@alignCast(data));
         const chosen = output orelse return self.finish(1, null);
-        self.name = self.allocator.dupeSentinel(u8, chosen.name, 0) catch return self.finish(2, null);
+        self.name = self.allocator.dupe(u8, chosen.name) catch return self.finish(2, null);
         self.width = chosen.width;
         self.height = chosen.height;
         if (area or self.point) {

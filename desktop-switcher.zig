@@ -37,7 +37,7 @@ const Switcher = struct {
     icon_size: i32 = 96,
     asset_scale: u32 = 0,
     icons: [64]?decode.Image = @splat(null),
-    labels: [64]?[:0]u8 = @splat(null),
+    labels: [64]?[]u8 = @splat(null),
     label_masks: [64]?fonts.Mask = @splat(null),
     preview_masks: [64]?fonts.Mask = @splat(null),
     preview_mask_items: Snapshot = .{},
@@ -195,12 +195,12 @@ fn present(self: *Switcher, snapshot: *const Snapshot) !void {
 fn loadAssets(self: *Switcher, a: std.mem.Allocator, snapshot: *const Snapshot, scale: u32) void {
     clearAssets(self, a);
     for (snapshot.items[0..snapshot.len], 0..) |*item, i| {
-        const id = std.fmt.allocPrintSentinel(a, "{s}.desktop", .{std.mem.sliceTo(&item.app_id, 0)}, 0) catch @panic("switcher desktop id");
+        const id = std.fmt.allocPrint(a, "{s}.desktop", .{std.mem.sliceTo(&item.app_id, 0)}) catch @panic("switcher desktop id");
         defer a.free(id);
         const info = @import("desktop-appinfo.zig").lookup(self.environ, a, self.resources, id);
         defer if (info) |value| value.unref();
-        const name: [*:0]const u8 = if (info) |value| value.display_name.ptr else &item.title;
-        self.labels[i] = a.dupeSentinel(u8, std.mem.span(name), 0) catch @panic("switcher label");
+        const name: []const u8 = if (info) |value| value.display_name else std.mem.sliceTo(&item.title, 0);
+        self.labels[i] = a.dupe(u8, name) catch @panic("switcher label");
         self.label_masks[i] = makeLabel(self, a, self.labels[i].?, self.icon_size + 19, scale) catch null;
         const icon = if (info) |value| value.icon else null;
         const size = @as(u32, @intCast(self.icon_size)) * scale;
@@ -208,7 +208,7 @@ fn loadAssets(self: *Switcher, a: std.mem.Allocator, snapshot: *const Snapshot, 
     }
     self.asset_scale = scale;
 }
-fn makeLabel(self: *Switcher, a: std.mem.Allocator, value: [:0]const u8, width: i32, scale: u32) !fonts.Mask {
+fn makeLabel(self: *Switcher, a: std.mem.Allocator, value: []const u8, width: i32, scale: u32) !fonts.Mask {
     return self.renderer.?.renderLayout(a, value, .{
         .size = 11.0 * 96.0 / 72.0 * @as(f64, @floatFromInt(scale)),
         .width = @as(u32, @intCast(@max(1, width))) * scale,

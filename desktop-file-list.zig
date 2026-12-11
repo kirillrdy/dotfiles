@@ -8,9 +8,9 @@ const mime = @import("desktop-mime.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 
 pub const Entry = struct {
-    name: [:0]const u8,
-    label: [:0]const u8,
-    content_type: ?[:0]const u8,
+    name: []const u8,
+    label: []const u8,
+    content_type: ?[]const u8,
     directory: bool,
     hidden: bool,
     selected: bool = false,
@@ -18,7 +18,7 @@ pub const Entry = struct {
     modified: u64 = 0,
     sort_key: []const u8 = "",
 };
-pub const Rule = struct { mime: bool, pattern: [:0]const u8 };
+pub const Rule = struct { mime: bool, pattern: []const u8 };
 /// `database` decides MIME rules; without one only name patterns match.
 pub fn matches(entry: Entry, rules: []const Rule, database: ?*const mime.Database) bool {
     if (entry.directory or rules.len == 0) return true;
@@ -83,18 +83,18 @@ pub const Scan = struct {
     resources: *Resources,
     arena: std.heap.ArenaAllocator,
     entries: std.ArrayList(Entry) = .empty,
-    path: [:0]const u8,
+    path: []const u8,
     cancelled: std.atomic.Value(bool) = .init(false),
     failure: ?anyerror = null,
     context: ?*anyopaque,
     completed: *const fn (?*anyopaque, *Scan, ?anyerror) void,
 
-    pub fn start(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, path: [:0]const u8, context: ?*anyopaque, completed: *const fn (?*anyopaque, *Scan, ?anyerror) void) !*Scan {
+    pub fn start(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, path: []const u8, context: ?*anyopaque, completed: *const fn (?*anyopaque, *Scan, ?anyerror) void) !*Scan {
         const self = try allocator.create(Scan);
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .io = io, .resources = resources, .arena = .init(allocator), .path = undefined, .context = context, .completed = completed };
         errdefer self.arena.deinit();
-        self.path = try self.arena.allocator().dupeSentinel(u8, path, 0);
+        self.path = try self.arena.allocator().dupe(u8, path);
         loop.background(self, work, deliver);
         return self;
     }
@@ -128,7 +128,7 @@ pub const Scan = struct {
             if (self.cancelled.load(.acquire)) return error.Cancelled;
             // A bounded model avoids unbounded allocations from huge directories.
             if (self.entries.items.len >= 65536) return error.DirectoryTooLarge;
-            const full = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ std.mem.trimEnd(u8, self.path, "/"), item.name }, 0);
+            const full = try std.fmt.allocPrint(a, "{s}/{s}", .{ std.mem.trimEnd(u8, self.path, "/"), item.name });
             const stat = std.Io.Dir.cwd().statFile(self.io, full, .{}) catch
                 // A dangling link is listed as the link itself.
                 (std.Io.Dir.cwd().statFile(self.io, full, .{ .follow_symlinks = false }) catch continue);
@@ -136,7 +136,7 @@ pub const Scan = struct {
             try self.entries.append(a, .{
                 .name = item.name,
                 .label = label,
-                .content_type = if (db) |database| try a.dupeSentinel(u8, database.forFile(self.io, full), 0) else null,
+                .content_type = if (db) |database| try a.dupe(u8, database.forFile(self.io, full)) else null,
                 .directory = stat.kind == .directory,
                 .hidden = item.name[0] == '.' or listed(hidden_list, item.name),
                 .size = stat.size,
@@ -160,8 +160,8 @@ fn listed(list: []const u8, name: []const u8) bool {
 }
 
 /// The file name as g_filename_display_name shows it: invalid UTF-8 becomes U+FFFD.
-fn displayName(a: std.mem.Allocator, name: []const u8) ![:0]const u8 {
-    if (std.unicode.utf8ValidateSlice(name)) return a.dupeSentinel(u8, name, 0);
+fn displayName(a: std.mem.Allocator, name: []const u8) ![]const u8 {
+    if (std.unicode.utf8ValidateSlice(name)) return a.dupe(u8, name);
     var out: std.ArrayList(u8) = .empty;
     var i: usize = 0;
     while (i < name.len) {
@@ -174,7 +174,7 @@ fn displayName(a: std.mem.Allocator, name: []const u8) ![:0]const u8 {
             i += 1;
         }
     }
-    return out.toOwnedSliceSentinel(a, 0);
+    return out.toOwnedSlice(a);
 }
 
 test "file filters preserve directories and combine glob and MIME rules" {

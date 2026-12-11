@@ -406,7 +406,7 @@ pub const Settings = struct {
         }
         if (self.view.page == .wifi or self.view.page == .saved) std.mem.sort(network_view.Row, self.rows.items, self, lessRow);
     }
-    fn matches(a: std.mem.Allocator, title: [:0]const u8, query: [:0]const u8) bool {
+    fn matches(a: std.mem.Allocator, title: []const u8, query: []const u8) bool {
         return @import("desktop-unicode.zig").containsCaseless(a, title, query);
     }
     fn lessRow(self: *Settings, left: network_view.Row, right: network_view.Row) bool {

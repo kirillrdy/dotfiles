@@ -5,8 +5,8 @@ const prefs = @import("desktop-preferences-view.zig");
 const raster = @import("desktop-raster.zig");
 const DateTime = @import("desktop-datetime.zig").DateTime;
 pub const Rect = form.Rect;
-pub const Row = struct { item: usize, entry: usize, ordinal: usize, icon: [:0]const u8, size: u64, modified: u64, directory: bool };
-pub const Place = struct { item: usize, path: [:0]const u8, icon: [:0]const u8 };
+pub const Row = struct { item: usize, entry: usize, ordinal: usize, icon: []const u8, size: u64, modified: u64, directory: bool };
+pub const Place = struct { item: usize, path: []const u8, icon: []const u8 };
 const fill = prefs.fill;
 
 pub const View = struct {
@@ -30,11 +30,11 @@ pub const View = struct {
     extras: []const usize = &.{},
     rows: []const Row = &.{},
     places: []const Place = &.{},
-    folder: [:0]const u8 = "",
+    folder: []const u8 = "",
     count: usize = 0,
     selected_count: usize = 0,
     selected_size: u64 = 0,
-    selected_name: [:0]const u8 = "",
+    selected_name: []const u8 = "",
     selected_directory: bool = false,
     loading: bool = true,
     grid: bool = true,
@@ -126,13 +126,13 @@ pub const View = struct {
         }
     }
 
-    fn label(ui: *form.Form, canvas: raster.Canvas, value: [:0]const u8, rect: Rect, bold: bool, centered: bool, tint: u32) !void {
+    fn label(ui: *form.Form, canvas: raster.Canvas, value: []const u8, rect: Rect, bold: bool, centered: bool, tint: u32) !void {
         try prefs.text(ui, canvas, value, rect, 14.666, bold, centered, tint);
     }
-    fn icon(self: *View, ui: *form.Form, canvas: raster.Canvas, name: [:0]const u8, x: f64, y: f64, size: u32) !void {
+    fn icon(self: *View, ui: *form.Form, canvas: raster.Canvas, name: []const u8, x: f64, y: f64, size: u32) !void {
         try self.icons.paint(ui.window.resources, ui.allocator, canvas, name, x, y, size);
     }
-    fn button(self: *View, ui: *form.Form, canvas: raster.Canvas, id: usize, name: [:0]const u8) !void {
+    fn button(self: *View, ui: *form.Form, canvas: raster.Canvas, id: usize, name: []const u8) !void {
         const item = ui.get(id);
         if (!item.visible) return;
         if (ui.hover == id or ui.pressed == id) fill(canvas, item.bounds, if (ui.pressed == id) 0x47474b else 0x333336, 6);
@@ -171,7 +171,7 @@ pub const View = struct {
             mask.paint(canvas, text_rect.x, text_rect.y + (text_rect.height - @as(f64, @floatFromInt(mask.logical_height)) / canvas.scale) / 2, raster.Color.rgb(0xffffff, 1));
             if (!self.grid) {
                 var size_buffer: [48]u8 = undefined;
-                const size = if (row.directory) @as([:0]const u8, "—") else if (row.size < 1000) try std.fmt.bufPrintSentinel(&size_buffer, "{d} bytes", .{row.size}, 0) else if (row.size < 1000000) try std.fmt.bufPrintSentinel(&size_buffer, "{d:.1} kB", .{@as(f64, @floatFromInt(row.size)) / 1000}, 0) else try std.fmt.bufPrintSentinel(&size_buffer, "{d:.1} MB", .{@as(f64, @floatFromInt(row.size)) / 1000000}, 0);
+                const size = if (row.directory) @as([]const u8, "—") else if (row.size < 1000) try std.fmt.bufPrint(&size_buffer, "{d} bytes", .{row.size}) else if (row.size < 1000000) try std.fmt.bufPrint(&size_buffer, "{d:.1} kB", .{@as(f64, @floatFromInt(row.size)) / 1000}) else try std.fmt.bufPrint(&size_buffer, "{d:.1} MB", .{@as(f64, @floatFromInt(row.size)) / 1000000});
                 try label(ui, canvas, size, .{ .x = self.width - 198, .y = r.y, .width = 70, .height = r.height }, false, false, 0x9a9a9e);
                 if (row.modified > 0 and row.modified <= std.math.maxInt(i64)) {
                     const zone = ui.window.resources.localZone();
@@ -222,7 +222,7 @@ pub const View = struct {
             const home = ui.window.resources.dirs().home;
             var path = std.mem.tokenizeScalar(u8, self.folder, '/');
             var x = r.x + 34;
-            const root_label: [:0]const u8 = if (std.mem.startsWith(u8, self.folder, home)) "Home" else "NixOS";
+            const root_label: []const u8 = if (std.mem.startsWith(u8, self.folder, home)) "Home" else "NixOS";
             try label(ui, canvas, root_label, .{ .x = x, .y = r.y, .width = 54, .height = r.height }, true, false, 0xb4b4b7);
             x += 54;
             while (path.next()) |part| {
@@ -230,7 +230,7 @@ pub const View = struct {
                 if (x + 50 > r.x + r.width - 24) break;
                 try label(ui, canvas, "/", .{ .x = x, .y = r.y, .width = 16, .height = r.height }, false, false, 0x9a9a9e);
                 x += 20;
-                const segment = try ui.allocator.dupeSentinel(u8, part, 0);
+                const segment = try ui.allocator.dupe(u8, part);
                 defer ui.allocator.free(segment);
                 const mask = try ui.renderer.renderLayout(ui.allocator, segment, .{ .font = "Adwaita Sans Bold", .size = 14.666 * canvas.scale, .dpi = 96 * canvas.scale, .width = @intFromFloat(@max(1, r.x + r.width - 24 - x) * canvas.scale), .ellipsize = true, .origin = .top });
                 defer mask.deinit(ui.allocator);
@@ -246,7 +246,7 @@ pub const View = struct {
         if (self.filter) |id| try self.dropdown(ui, canvas, id);
         if (self.name) |id| try ui.get(id).entry.?.paint(target, scale);
         if (self.loading or self.count == 0) {
-            const value: [:0]const u8 = if (self.loading) "Loading…" else "Folder is Empty";
+            const value: []const u8 = if (self.loading) "Loading…" else "Folder is Empty";
             try self.icon(ui, canvas, "folder-symbolic", self.sidebar + (self.width - self.sidebar) / 2 - 32, self.height / 2 - 72, 64);
             try label(ui, canvas, value, .{ .x = self.sidebar + 24, .y = self.height / 2 + 8, .width = self.width - self.sidebar - 48, .height = 30 }, true, true, 0x9a9a9e);
         }
@@ -257,9 +257,9 @@ pub const View = struct {
         }
         if (self.selected_count > 0) {
             const value = if (self.selected_count == 1)
-                if (self.selected_directory) try std.fmt.allocPrintSentinel(ui.allocator, "“{s}” selected", .{self.selected_name}, 0) else try std.fmt.allocPrintSentinel(ui.allocator, "“{s}” selected ({d} bytes)", .{ self.selected_name, self.selected_size }, 0)
+                if (self.selected_directory) try std.fmt.allocPrint(ui.allocator, "“{s}” selected", .{self.selected_name}) else try std.fmt.allocPrint(ui.allocator, "“{s}” selected ({d} bytes)", .{ self.selected_name, self.selected_size })
             else
-                try std.fmt.allocPrintSentinel(ui.allocator, "{d} items selected ({d} bytes)", .{ self.selected_count, self.selected_size }, 0);
+                try std.fmt.allocPrint(ui.allocator, "{d} items selected ({d} bytes)", .{ self.selected_count, self.selected_size });
             defer ui.allocator.free(value);
             const mask = try ui.renderer.renderLayout(ui.allocator, value, .{ .font = "Adwaita Sans", .size = 14.666 * canvas.scale, .dpi = 96 * canvas.scale, .width = @intFromFloat(@max(1, self.width - self.sidebar - 48) * canvas.scale), .ellipsize = true, .lines = 1, .origin = .top });
             defer mask.deinit(ui.allocator);

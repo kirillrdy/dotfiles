@@ -25,11 +25,11 @@ pub const Options = struct {
     authenticator: screen_lock.Authenticator = @import("desktop-lock-auth.zig").authenticate,
     session_inhibit: bool = false,
     /// Shown blurred behind the lock screen, as GNOME does.
-    wallpaper: ?[:0]const u8 = null,
+    wallpaper: ?[]const u8 = null,
 };
 const ScreenSaverInhibitor = struct {
     cookie: u32,
-    sender: [:0]u8,
+    sender: []u8,
 };
 
 // An epoch prevents replies from a previous logind owner from changing current state.
@@ -61,7 +61,7 @@ pub const Service = struct {
     timeout_ms: u32,
     resources: *Resources,
     authenticator: screen_lock.Authenticator,
-    wallpaper: ?[:0]u8 = null,
+    wallpaper: ?[]u8 = null,
     session_inhibit: bool = false,
     refs: usize = 1,
     stopped: bool = false,
@@ -75,7 +75,7 @@ pub const Service = struct {
     bus: ?*dbus_loop.Source = null,
     login_watch: ?*dbus.NameWatcher = null,
     sleep_signal: u32 = 0,
-    owner: ?[:0]u8 = null,
+    owner: ?[]u8 = null,
     epoch: u64 = 0,
     sleep_serial: u64 = 0,
     sleeping: bool = false,
@@ -102,7 +102,7 @@ pub const Service = struct {
 
     pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, options: Options) !*Service {
         const desk = loop.getShared(Desk, Desk.key) orelse return error.NoCompositorInProcess;
-        const wallpaper = if (options.wallpaper) |value| try a.dupeSentinel(u8, value, 0) else null;
+        const wallpaper = if (options.wallpaper) |value| try a.dupe(u8, value) else null;
         errdefer if (wallpaper) |value| a.free(value);
         const self = try a.create(Service);
         self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .timeout_ms = options.timeout_ms, .resources = resources, .authenticator = options.authenticator, .wallpaper = wallpaper, .session_inhibit = options.session_inhibit, .cancel = mainloop.Cancellable.create(loop) };
@@ -271,7 +271,7 @@ pub const Service = struct {
     fn appeared(data: ?*anyopaque, owner: []const u8) void {
         const self: *Service = @ptrCast(@alignCast(data));
         self.resetOwner();
-        self.owner = self.allocator.dupeSentinel(u8, owner, 0) catch @panic("out of memory");
+        self.owner = self.allocator.dupe(u8, owner) catch @panic("out of memory");
         const connection = self.bus.?.connection;
         self.sleep_signal = connection.subscribe(self.owner.?, login_interface, "PrepareForSleep", login_path, &prepare, self) catch 0;
         self.acquire();
@@ -392,7 +392,7 @@ pub const Service = struct {
             if (self.screensaver_serial == 0) self.screensaver_serial = 1;
             cookie = self.screensaver_serial;
         }
-        const owned_sender = try self.allocator.dupeSentinel(u8, sender, 0);
+        const owned_sender = try self.allocator.dupe(u8, sender);
         errdefer self.allocator.free(owned_sender);
         try self.screensaver_inhibitors.append(self.allocator, .{ .cookie = cookie, .sender = owned_sender });
         self.syncInhibition();

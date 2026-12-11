@@ -13,8 +13,8 @@ const browser = @import("desktop-file-chooser-view.zig");
 const disk = @import("desktop-paths.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 pub const Completion = portal_options.Completion;
-pub const Choice = struct { id: [:0]const u8, item: usize, boolean: bool };
-pub const Filter = struct { value: dbus.Value, id: [:0]const u8, name: [:0]const u8, rules: []const files.Rule };
+pub const Choice = struct { id: []const u8, item: usize, boolean: bool };
+pub const Filter = struct { value: dbus.Value, id: []const u8, name: []const u8, rules: []const files.Rule };
 const Row = browser.Row;
 pub const Dialog = struct {
     allocator: std.mem.Allocator,
@@ -29,11 +29,11 @@ pub const Dialog = struct {
     data: ?*anyopaque,
     filters: std.ArrayList(Filter) = .empty,
     choices: std.ArrayList(Choice) = .empty,
-    names: std.ArrayList([:0]const u8) = .empty,
+    names: std.ArrayList([]const u8) = .empty,
     rows: std.ArrayList(Row) = .empty,
     visible_entries: std.ArrayList(usize) = .empty,
     places: std.ArrayList(browser.Place) = .empty,
-    history: std.ArrayList([:0]const u8) = .empty,
+    history: std.ArrayList([]const u8) = .empty,
     history_index: usize = 0,
     history_navigation: bool = false,
     selection_anchor: ?usize = null,
@@ -49,13 +49,13 @@ pub const Dialog = struct {
     cancel_item: usize = 0,
     accept_item: usize = 0,
     dynamic_start: usize = 0,
-    folder: [:0]const u8 = "",
+    folder: []const u8 = "",
     listing: ?*files.Scan = null,
     pending: ?*files.Scan = null,
     pending_count: usize = 0,
-    initial_file: ?[:0]const u8 = null,
+    initial_file: ?[]const u8 = null,
     accept_after_scan: bool = false,
-    overwrite: ?[:0]const u8 = null,
+    overwrite: ?[]const u8 = null,
     finished: bool = false,
     finish_idle: u32 = 0,
     finish_code: u32 = 1,
@@ -64,7 +64,7 @@ pub const Dialog = struct {
     // Only visible rows and a small look-ahead window own form controls.
     const window_items = 512;
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, method: []const u8, parent: [:0]const u8, title: [:0]const u8, options: portal_options.Dict, callback: Completion, data: ?*anyopaque) !*Dialog {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, method: []const u8, parent: []const u8, title: []const u8, options: portal_options.Dict, callback: Completion, data: ?*anyopaque) !*Dialog {
         const kind: @FieldType(Dialog, "method") = if (std.mem.eql(u8, method, "OpenFile")) .open else if (std.mem.eql(u8, method, "SaveFile")) .save else if (std.mem.eql(u8, method, "SaveFiles")) .save_files else return error.InvalidFileChooserMethod;
         const self = try allocator.create(Dialog);
         errdefer allocator.destroy(self);
@@ -79,20 +79,20 @@ pub const Dialog = struct {
         self.directory = kind == .save_files or (kind == .open and try boolean(options, "directory", false));
         self.multiple = kind == .open and try boolean(options, "multiple", false);
         _ = try boolean(options, "modal", true);
-        ui.window.surface.?.options.parent = try self.arena.allocator().dupeSentinel(u8, parent, 0);
+        ui.window.surface.?.options.parent = try self.arena.allocator().dupe(u8, parent);
         self.path_item = try ui.add(.entry, "Location", "", false);
         self.up_item = try ui.add(.button, "Parent folder", "", false);
         self.go_item = try ui.add(.button, "Go", "", false);
         self.hidden_item = try ui.add(.toggle, "Show hidden files", "", false);
         if (kind == .save) {
             self.name_item = try ui.add(.entry, "File name", "", false);
-            if (try Options.string(options, "current_name")) |name| try ui.setText(self.name_item.?, try self.arena.allocator().dupeSentinel(u8, name, 0));
+            if (try Options.string(options, "current_name")) |name| try ui.setText(self.name_item.?, try self.arena.allocator().dupe(u8, name));
         }
         try self.configureFilters();
         try self.configureChoices(kind == .open and !self.directory);
         self.message_item = try ui.addPinned(.label, "Loading folder…");
         self.cancel_item = try ui.addPinned(.button, "Cancel");
-        const accept_label = if (try Options.string(options, "accept_label")) |label| try self.arena.allocator().dupeSentinel(u8, label, 0) else null;
+        const accept_label = if (try Options.string(options, "accept_label")) |label| try self.arena.allocator().dupe(u8, label) else null;
         self.accept_item = try ui.addPinned(.button, if (accept_label) |label| label else if (kind == .open) "Open" else "Save");
         self.view = .{
             .path = self.path_item,
@@ -119,8 +119,8 @@ pub const Dialog = struct {
         self.view.extras = extras.items;
         const dirs = resources.dirs();
         try self.addPlace("Home", dirs.home, "user-home-symbolic");
-        const labels = [_][:0]const u8{ "Desktop", "Documents", "Downloads", "Music", "Pictures", "Public", "Templates", "Videos" };
-        const icons = [_][:0]const u8{ "user-desktop-symbolic", "folder-documents-symbolic", "folder-download-symbolic", "folder-music-symbolic", "folder-pictures-symbolic", "folder-publicshare-symbolic", "folder-templates-symbolic", "folder-videos-symbolic" };
+        const labels = [_][]const u8{ "Desktop", "Documents", "Downloads", "Music", "Pictures", "Public", "Templates", "Videos" };
+        const icons = [_][]const u8{ "user-desktop-symbolic", "folder-documents-symbolic", "folder-download-symbolic", "folder-music-symbolic", "folder-pictures-symbolic", "folder-publicshare-symbolic", "folder-templates-symbolic", "folder-videos-symbolic" };
         for (labels, icons, 0..) |label, icon, i| {
             if (i == 0 or i == 5 or i == 6) continue;
             const path = dirs.special(@fromBackingInt(@intCast(i))) orelse continue;
@@ -138,13 +138,13 @@ pub const Dialog = struct {
         ui.scrolled = &scrolled;
         ui.double_clicked = &activated;
         const folder = try option(options, "current_folder", "ay");
-        var initial: [:0]const u8 = if (folder) |value| std.mem.span(try self.bytes(value, false)) else dirs.home;
+        var initial: []const u8 = if (folder) |value| try self.bytes(value, false) else dirs.home;
         if (kind == .save) {
             const file = try option(options, "current_file", "ay");
             if (file) |value| {
-                const path = std.mem.span(try self.bytes(value, false));
-                initial = try self.arena.allocator().dupeSentinel(u8, std.fs.path.dirname(path) orelse "/", 0);
-                try ui.setText(self.name_item.?, try self.arena.allocator().dupeSentinel(u8, std.fs.path.basename(path), 0));
+                const path = try self.bytes(value, false);
+                initial = try self.arena.allocator().dupe(u8, std.fs.path.dirname(path) orelse "/");
+                try ui.setText(self.name_item.?, try self.arena.allocator().dupe(u8, std.fs.path.basename(path)));
             }
         }
         if (kind == .save_files) {
@@ -152,7 +152,7 @@ pub const Dialog = struct {
             if (names) |list| {
                 if (list.array.items.len > 256) return error.TooManyFiles;
                 for (list.array.items) |name| {
-                    try self.names.append(self.arena.allocator(), std.mem.span(try self.bytes(name, true)));
+                    try self.names.append(self.arena.allocator(), try self.bytes(name, true));
                 }
             }
         }
@@ -170,9 +170,9 @@ pub const Dialog = struct {
         if (self.listing) |listing| listing.destroy();
         self.arena.deinit();
     }
-    fn addPlace(self: *Dialog, label: [:0]const u8, path: [:0]const u8, icon: [:0]const u8) !void {
+    fn addPlace(self: *Dialog, label: []const u8, path: []const u8, icon: []const u8) !void {
         for (self.places.items) |place| if (std.mem.eql(u8, place.path, path)) return;
-        try self.places.append(self.arena.allocator(), .{ .item = try self.ui.add(.button, label, "", false), .path = try self.arena.allocator().dupeSentinel(u8, path, 0), .icon = icon });
+        try self.places.append(self.arena.allocator(), .{ .item = try self.ui.add(.button, label, "", false), .path = try self.arena.allocator().dupe(u8, path), .icon = icon });
     }
     fn addBookmarks(self: *Dialog) !void {
         const a = self.arena.allocator();
@@ -187,7 +187,7 @@ pub const Dialog = struct {
             if (!disk.isDirectory(self.window.io, path)) continue;
             const label = if (split < trimmed.len) trimmed[split + 1 ..] else std.fs.path.basename(path);
             if (!std.unicode.utf8ValidateSlice(label)) continue;
-            try self.addPlace(try a.dupeSentinel(u8, label, 0), path, "folder-symbolic");
+            try self.addPlace(try a.dupe(u8, label), path, "folder-symbolic");
         }
     }
     fn layout(ui: *form.Form) void {
@@ -217,7 +217,7 @@ pub const Dialog = struct {
             self.accept();
             return;
         }
-        const path = std.fmt.allocPrintSentinel(self.allocator, "{s}/{s}", .{ self.folder, entry.name }, 0) catch return;
+        const path = std.fmt.allocPrint(self.allocator, "{s}/{s}", .{ self.folder, entry.name }) catch return;
         defer self.allocator.free(path);
         self.navigate(path) catch self.message("Unable to open folder.");
     }
@@ -233,7 +233,7 @@ pub const Dialog = struct {
         self.freeResources();
         self.allocator.destroy(self);
     }
-    fn bytes(self: *Dialog, value: dbus.Value, basename: bool) ![*:0]const u8 {
+    fn bytes(self: *Dialog, value: dbus.Value, basename: bool) ![]const u8 {
         const ptr = value.bytes;
         const count = ptr.len;
         if (count == 0 or count > 4096 or ptr[count - 1] != 0 or std.mem.indexOfScalar(u8, ptr[0 .. count - 1], 0) != null) return error.InvalidFileName;
@@ -242,7 +242,7 @@ pub const Dialog = struct {
         if (basename) {
             if (std.mem.eql(u8, path, ".") or std.mem.eql(u8, path, "..") or std.mem.indexOfScalar(u8, path, '/') != null) return error.InvalidFileName;
         } else if (!std.fs.path.isAbsolute(path)) return error.InvalidFileName;
-        return (try self.arena.allocator().dupeSentinel(u8, path, 0)).ptr;
+        return try self.arena.allocator().dupe(u8, path);
     }
     /// A filter is `(sa(us))`: a name and rules of kind (0 glob, 1 MIME type) and pattern.
     fn validateFilter(value: dbus.Value) !void {
@@ -259,9 +259,9 @@ pub const Dialog = struct {
         const a = self.arena.allocator();
         var parsed: std.ArrayList(files.Rule) = .empty;
         for (value.structure[1].array.items) |rule| {
-            try parsed.append(a, .{ .mime = rule.structure[0].uint32 == 1, .pattern = try a.dupeSentinel(u8, rule.structure[1].string, 0) });
+            try parsed.append(a, .{ .mime = rule.structure[0].uint32 == 1, .pattern = try a.dupe(u8, rule.structure[1].string) });
         }
-        const filter: Filter = .{ .value = value, .id = try std.fmt.allocPrintSentinel(a, "{d}", .{self.filters.items.len}, 0), .name = try a.dupeSentinel(u8, value.structure[0].string, 0), .rules = parsed.items };
+        const filter: Filter = .{ .value = value, .id = try std.fmt.allocPrint(a, "{d}", .{self.filters.items.len}), .name = try a.dupe(u8, value.structure[0].string), .rules = parsed.items };
         try self.filters.append(a, filter);
     }
     fn configureFilters(self: *Dialog) !void {
@@ -307,7 +307,7 @@ pub const Dialog = struct {
                 if (id.len == 0 or id.len > 128 or label.len > 4096 or items.len > 64) return error.InvalidFileChoice;
                 for (self.choices.items) |choice| if (std.mem.eql(u8, choice.id, id)) return error.InvalidFileChoice;
                 const is_boolean = items.len == 0;
-                const item = try self.ui.add(if (is_boolean) .toggle else .choice, try self.arena.allocator().dupeSentinel(u8, label, 0), "", false);
+                const item = try self.ui.add(if (is_boolean) .toggle else .choice, try self.arena.allocator().dupe(u8, label), "", false);
                 if (is_boolean) {
                     if (selected.len != 0 and !std.mem.eql(u8, selected, "true") and !std.mem.eql(u8, selected, "false")) return error.InvalidFileChoice;
                     self.ui.setChecked(item, std.mem.eql(u8, selected, "true"));
@@ -317,24 +317,24 @@ pub const Dialog = struct {
                         const option_id = entry.structure[0].string;
                         const option_label = entry.structure[1].string;
                         if (option_id.len == 0 or option_id.len > 128 or option_label.len > 4096) return error.InvalidFileChoice;
-                        const owned_id = try self.arena.allocator().dupeSentinel(u8, option_id, 0);
+                        const owned_id = try self.arena.allocator().dupe(u8, option_id);
                         for (options.items) |previous| if (std.mem.eql(u8, previous.id, owned_id)) return error.InvalidFileChoice;
-                        try options.append(self.arena.allocator(), .{ .id = owned_id, .label = try self.arena.allocator().dupeSentinel(u8, option_label, 0) });
+                        try options.append(self.arena.allocator(), .{ .id = owned_id, .label = try self.arena.allocator().dupe(u8, option_label) });
                     }
                     try self.ui.setOptions(item, options.items, true);
                     if (selected.len != 0 and !self.ui.select(item, selected)) return error.InvalidFileChoice;
                 }
-                try self.choices.append(self.arena.allocator(), .{ .id = try self.arena.allocator().dupeSentinel(u8, id, 0), .item = item, .boolean = is_boolean });
+                try self.choices.append(self.arena.allocator(), .{ .id = try self.arena.allocator().dupe(u8, id), .item = item, .boolean = is_boolean });
             }
         }
         if (readonly) self.read_only = try self.ui.add(.toggle, "Open files read-only", "", false);
     }
-    fn message(self: *Dialog, value: [:0]const u8) void {
+    fn message(self: *Dialog, value: []const u8) void {
         self.ui.setText(self.message_item, value) catch {};
     }
-    pub fn navigate(self: *Dialog, path: [:0]const u8) !void {
+    pub fn navigate(self: *Dialog, path: []const u8) !void {
         if (!std.fs.path.isAbsolute(path) or std.mem.indexOfScalar(u8, path, 0) != null) return error.InvalidFileName;
-        const copy = try self.arena.allocator().dupeSentinel(u8, path, 0);
+        const copy = try self.arena.allocator().dupe(u8, path);
         try self.ui.setText(self.path_item, if (std.unicode.utf8ValidateSlice(copy)) copy else "");
         try self.ui.setText(self.view.query, "");
         if (!self.history_navigation) try self.history.ensureUnusedCapacity(self.arena.allocator(), 1);
@@ -421,7 +421,7 @@ pub const Dialog = struct {
         self.view.count = self.visible_entries.items.len;
         try self.renderRows();
     }
-    pub fn fileIcon(entry: files.Entry) [:0]const u8 {
+    pub fn fileIcon(entry: files.Entry) []const u8 {
         if (entry.directory) return "folder";
         const extension = std.fs.path.extension(entry.name);
         if (std.ascii.eqlIgnoreCase(extension, ".pdf") or std.ascii.eqlIgnoreCase(extension, ".md")) return "x-office-document";
@@ -485,7 +485,7 @@ pub const Dialog = struct {
             self.ui.get(self.path_item).entry.?.buffer.selectAll();
         } else if (id == self.up_item) {
             const path = std.fs.path.dirname(self.folder) orelse "/";
-            const owned = self.allocator.dupeSentinel(u8, path, 0) catch return;
+            const owned = self.allocator.dupe(u8, path) catch return;
             defer self.allocator.free(owned);
             self.navigate(owned) catch {
                 self.message("Enter an absolute folder path.");
@@ -561,7 +561,7 @@ pub const Dialog = struct {
         };
         self.syncAccept();
     }
-    pub fn selectPath(self: *Dialog, path: [:0]const u8) !void {
+    pub fn selectPath(self: *Dialog, path: []const u8) !void {
         if (self.pending != null) return error.DirectoryLoading;
         const listing = self.listing orelse return error.DirectoryUnavailable;
         if (!std.mem.eql(u8, std.fs.path.dirname(path) orelse "/", self.folder)) return error.InvalidFileName;
@@ -581,8 +581,8 @@ pub const Dialog = struct {
         };
         return error.NoSelection;
     }
-    fn selectedPaths(self: *Dialog) !std.ArrayList([:0]const u8) {
-        var selected: std.ArrayList([:0]const u8) = .empty;
+    fn selectedPaths(self: *Dialog) !std.ArrayList([]const u8) {
+        var selected: std.ArrayList([]const u8) = .empty;
         errdefer {
             for (selected.items) |path| self.allocator.free(path);
             selected.deinit(self.allocator);
@@ -591,16 +591,16 @@ pub const Dialog = struct {
             const name = self.ui.get(id).value();
             if (name.len == 0 or std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..") or std.mem.indexOfScalar(u8, name, '/') != null) return error.InvalidFileName;
             try selected.ensureUnusedCapacity(self.allocator, 1);
-            selected.appendAssumeCapacity(try std.fmt.allocPrintSentinel(self.allocator, "{s}{s}{s}", .{ self.folder, if (std.mem.endsWith(u8, self.folder, "/")) "" else "/", name }, 0));
+            selected.appendAssumeCapacity(try std.fmt.allocPrint(self.allocator, "{s}{s}{s}", .{ self.folder, if (std.mem.endsWith(u8, self.folder, "/")) "" else "/", name }));
         } else if (self.listing) |listing| {
             for (listing.entries.items) |entry| if (entry.selected and self.visible(entry) and (self.directory or !entry.directory)) {
-                const path = try std.fmt.allocPrintSentinel(self.allocator, "{s}{s}{s}", .{ self.folder, if (std.mem.endsWith(u8, self.folder, "/")) "" else "/", entry.name }, 0);
+                const path = try std.fmt.allocPrint(self.allocator, "{s}{s}{s}", .{ self.folder, if (std.mem.endsWith(u8, self.folder, "/")) "" else "/", entry.name });
                 errdefer self.allocator.free(path);
                 try selected.append(self.allocator, path);
             };
         }
         if (self.directory and selected.items.len == 0) {
-            const path = try self.allocator.dupeSentinel(u8, self.folder, 0);
+            const path = try self.allocator.dupe(u8, self.folder);
             errdefer self.allocator.free(path);
             try selected.append(self.allocator, path);
         }
@@ -638,7 +638,7 @@ pub const Dialog = struct {
                 return;
             }
             if (found != .missing and (self.overwrite == null or !std.mem.eql(u8, self.overwrite.?, path))) {
-                self.overwrite = self.arena.allocator().dupeSentinel(u8, path, 0) catch return;
+                self.overwrite = self.arena.allocator().dupe(u8, path) catch return;
                 self.message("This file exists. Select Save again to replace it, or edit the name.");
                 return;
             }
@@ -760,8 +760,8 @@ pub const Dialog = struct {
         if (disk.isDirectory(self.window.io, path)) {
             self.navigate(path) catch {};
         } else if (!self.directory) {
-            const name = self.arena.allocator().dupeSentinel(u8, std.fs.path.basename(path), 0) catch return true;
-            const folder = self.arena.allocator().dupeSentinel(u8, std.fs.path.dirname(path) orelse "/", 0) catch return true;
+            const name = self.arena.allocator().dupe(u8, std.fs.path.basename(path)) catch return true;
+            const folder = self.arena.allocator().dupe(u8, std.fs.path.dirname(path) orelse "/") catch return true;
             if (self.name_item) |id| self.ui.setText(id, name) catch {};
             self.navigate(folder) catch {
                 return true;
@@ -803,7 +803,7 @@ pub const Dialog = struct {
         if (selected.items.len == 0) return error.NoSelection;
         if (self.method == .save_files) {
             const directory = selected.items[0];
-            var generated: std.ArrayList([:0]const u8) = .empty;
+            var generated: std.ArrayList([]const u8) = .empty;
             for (self.names.items) |name| {
                 var candidate = name;
                 var suffix: usize = 0;
@@ -825,7 +825,7 @@ pub const Dialog = struct {
                     if (suffix > 10000) return error.TooManyExistingFiles;
                     const dot = std.mem.lastIndexOfScalar(u8, name, '.') orelse name.len;
                     const split = if (dot == 0) name.len else dot;
-                    candidate = try std.fmt.allocPrintSentinel(self.arena.allocator(), "{s}({d}){s}", .{ name[0..split], suffix, name[split..] }, 0);
+                    candidate = try std.fmt.allocPrint(self.arena.allocator(), "{s}({d}){s}", .{ name[0..split], suffix, name[split..] });
                 }
             }
         } else {

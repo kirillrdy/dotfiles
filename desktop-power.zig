@@ -14,11 +14,11 @@ pub const State = struct {
     available: [3]bool = @splat(false),
     active: ?Profile = null,
 };
-const Path = [1024:0]u8;
-fn path(buffer: *Path, comptime format: []const u8, args: anytype) ![:0]const u8 {
-    return std.fmt.bufPrintSentinel(buffer, format, args, 0);
+const Path = [1024]u8;
+fn path(buffer: *Path, comptime format: []const u8, args: anytype) ![]const u8 {
+    return std.fmt.bufPrint(buffer, format, args);
 }
-fn read(io: std.Io, file_path: [:0]const u8, buffer: []u8) ![]const u8 {
+fn read(io: std.Io, file_path: []const u8, buffer: []u8) ![]const u8 {
     var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .follow_symlinks = false }) catch |err| switch (err) {
         error.FileNotFound => return error.FileNotFound,
         else => return error.ReadFailed,
@@ -32,7 +32,7 @@ fn read(io: std.Io, file_path: [:0]const u8, buffer: []u8) ![]const u8 {
     if (n == buffer.len) return error.ValueTooLong;
     return std.mem.trim(u8, buffer[0..n], " \t\r\n");
 }
-fn write(io: std.Io, file_path: [:0]const u8, value: []const u8) !void {
+fn write(io: std.Io, file_path: []const u8, value: []const u8) !void {
     var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .mode = .write_only, .follow_symlinks = false }) catch return error.WriteFailed;
     defer file.close(io);
     // Truncate regular files (test fixtures) while ignoring errors on sysfs attributes.
@@ -50,7 +50,7 @@ fn choose(choices: []const u8, candidates: []const []const u8) ![]const u8 {
     return error.UnsupportedProfile;
 }
 const Change = struct {
-    file: [:0]const u8,
+    file: []const u8,
     previous: []const u8,
     value: []const u8,
 };
@@ -64,11 +64,11 @@ const Plan = struct {
         }
         self.changes.deinit(self.allocator);
     }
-    fn add(self: *Plan, io: std.Io, file: [:0]const u8, value: []const u8) !void {
+    fn add(self: *Plan, io: std.Io, file: []const u8, value: []const u8) !void {
         var buffer: [256]u8 = undefined;
         const old = try self.allocator.dupe(u8, try read(io, file, &buffer));
         errdefer self.allocator.free(old);
-        const name = try self.allocator.dupeSentinel(u8, file, 0);
+        const name = try self.allocator.dupe(u8, file);
         errdefer self.allocator.free(name);
         try self.changes.append(self.allocator, .{ .file = name, .previous = old, .value = value });
     }

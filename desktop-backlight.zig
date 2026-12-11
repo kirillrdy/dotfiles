@@ -18,7 +18,7 @@ pub const Device = struct {
 
 pub const Backend = struct {
     // Tests supply an isolated sysfs tree; the desktop uses /sys/class/backlight.
-    root: [:0]const u8 = "/sys/class/backlight",
+    root: []const u8 = "/sys/class/backlight",
 
     fn attribute(self: Backend, io: std.Io, name: []const u8, field: []const u8, buffer: []u8) ![]const u8 {
         var path: [4096]u8 = undefined;

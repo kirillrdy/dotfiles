@@ -46,10 +46,10 @@ pub fn line(canvas: Canvas, x: f64, y: f64, width: f64) void {
 pub fn focus(canvas: Canvas, rect: Rect) void {
     canvas.draw(&.{.{ .rounded_stroke = .{ .rect = .{ .x = rect.x + 1, .y = rect.y + 1, .width = rect.width - 2, .height = rect.height - 2 }, .radius = 7, .width = 2 } }}, raster.Color.rgb(0x868688, 1));
 }
-pub fn text(ui: *form.Form, canvas: Canvas, value: [:0]const u8, rect: Rect, size: f64, bold: bool, centered: bool, tint: u32) !void {
+pub fn text(ui: *form.Form, canvas: Canvas, value: []const u8, rect: Rect, size: f64, bold: bool, centered: bool, tint: u32) !void {
     try textAligned(ui, canvas, value, rect, size, bold, if (centered) .center else .left, tint);
 }
-pub fn textAligned(ui: *form.Form, canvas: Canvas, value: [:0]const u8, rect: Rect, size: f64, bold: bool, alignment: enum { left, center, right }, tint: u32) !void {
+pub fn textAligned(ui: *form.Form, canvas: Canvas, value: []const u8, rect: Rect, size: f64, bold: bool, alignment: enum { left, center, right }, tint: u32) !void {
     if (value.len == 0) return;
     const mask = try ui.renderer.renderLayout(ui.allocator, value, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = size * canvas.scale, .dpi = 96 * canvas.scale, .width = @intFromFloat(@max(1, rect.width) * canvas.scale), .ellipsize = true, .lines = 1, .alignment = switch (alignment) {
         .left => .left,
@@ -124,7 +124,7 @@ pub fn toast(ui: *form.Form, canvas: Canvas, id: usize, frame: Frame) !void {
 }
 
 pub const Icons = struct {
-    const Icon = struct { name: [:0]const u8, size: u32, image: decode.Image };
+    const Icon = struct { name: []const u8, size: u32, image: decode.Image };
     entries: std.ArrayList(Icon) = .empty,
     pub fn deinit(self: *Icons, a: std.mem.Allocator) void {
         self.clear(a);
@@ -134,7 +134,7 @@ pub const Icons = struct {
         for (self.entries.items) |entry| decode.free(a, entry.image);
         self.entries.clearRetainingCapacity();
     }
-    pub fn paint(self: *Icons, resources: *Resources, a: std.mem.Allocator, canvas: Canvas, name: [:0]const u8, x: f64, y: f64, size: u32) !void {
+    pub fn paint(self: *Icons, resources: *Resources, a: std.mem.Allocator, canvas: Canvas, name: []const u8, x: f64, y: f64, size: u32) !void {
         const physical: u32 = @intFromFloat(@as(f64, @floatFromInt(size)) * canvas.scale);
         var image: ?decode.Image = null;
         for (self.entries.items) |entry| if (entry.size == physical and std.mem.eql(u8, name, entry.name)) {
@@ -156,12 +156,12 @@ pub const Icons = struct {
         }
         if (image) |decoded| imaging.blit(canvas, decoded, .{ .x = x, .y = y, .width = @floatFromInt(size), .height = @floatFromInt(size) });
     }
-    pub fn paintCentered(self: *Icons, resources: *Resources, a: std.mem.Allocator, canvas: Canvas, name: [:0]const u8, bounds: Rect, size: u32) void {
+    pub fn paintCentered(self: *Icons, resources: *Resources, a: std.mem.Allocator, canvas: Canvas, name: []const u8, bounds: Rect, size: u32) void {
         const s: f64 = @floatFromInt(size);
         self.paint(resources, a, canvas, name, bounds.x + (bounds.width - s) / 2, bounds.y + (bounds.height - s) / 2, size) catch {};
     }
 };
-pub fn iconButton(icons: *Icons, ui: *form.Form, canvas: Canvas, id: usize, icon: [:0]const u8) !void {
+pub fn iconButton(icons: *Icons, ui: *form.Form, canvas: Canvas, id: usize, icon: []const u8) !void {
     const item = ui.get(id);
     if (!item.visible) return;
     if (ui.hover == id) fill(canvas, item.bounds, 0x414145, 6);

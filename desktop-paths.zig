@@ -14,36 +14,36 @@ pub const Special = enum { desktop, documents, download, music, pictures, public
 pub const Dirs = struct {
     arena: std.heap.ArenaAllocator,
     /// $HOME, else the password database, else "/".
-    home: [:0]const u8,
+    home: []const u8,
     /// The login name from the password database.
-    user_name: [:0]const u8,
+    user_name: []const u8,
     /// The full name from the password database's GECOS field, or "".
-    real_name: [:0]const u8,
+    real_name: []const u8,
     /// $XDG_DATA_HOME or ~/.local/share.
-    data: [:0]const u8,
+    data: []const u8,
     /// $XDG_CONFIG_HOME or ~/.config.
-    config: [:0]const u8,
+    config: []const u8,
     /// $XDG_CACHE_HOME or ~/.cache.
-    cache: [:0]const u8,
+    cache: []const u8,
     /// $XDG_RUNTIME_DIR, else the cache directory.
-    runtime: [:0]const u8,
-    specials: [@typeInfo(Special).@"enum".field_names.len]?[:0]const u8,
+    runtime: []const u8,
+    specials: [@typeInfo(Special).@"enum".field_names.len]?[]const u8,
 
     pub fn load(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Dirs {
         var arena: std.heap.ArenaAllocator = .init(allocator);
         const a = arena.allocator();
         const user = @import("desktop-users.zig").byId(io, if (darwin) @import("desktop-darwin.zig").getuid() else linux.getuid());
-        const home_dir = nonEmpty(a, environ, "HOME") orelse if (user) |*pw| (if (pw.home().len > 0) a.dupeSentinel(u8, pw.home(), 0) catch "/" else "/") else "/";
-        const name = if (user) |*pw| a.dupeSentinel(u8, pw.name(), 0) catch "" else "";
+        const home_dir = nonEmpty(a, environ, "HOME") orelse if (user) |*pw| (if (pw.home().len > 0) a.dupe(u8, pw.home()) catch "/" else "/") else "/";
+        const name = if (user) |*pw| a.dupe(u8, pw.name()) catch "" else "";
         const full_name = if (user) |*pw| pw.fullName() else "";
         const cache = nonEmpty(a, environ, "XDG_CACHE_HOME") orelse join(a, home_dir, ".cache");
         const config = nonEmpty(a, environ, "XDG_CONFIG_HOME") orelse join(a, home_dir, ".config");
-        var specials: [@typeInfo(Special).@"enum".field_names.len]?[:0]const u8 = @splat(null);
+        var specials: [@typeInfo(Special).@"enum".field_names.len]?[]const u8 = @splat(null);
         if (readFile(a, io, join(a, config, "user-dirs.dirs"), 64 * 1024)) |contents| {
             parseUserDirs(a, home_dir, contents, &specials);
         } else |_| {}
         if (specials[@backingInt(Special.desktop)] == null) specials[@backingInt(Special.desktop)] = join(a, home_dir, "Desktop");
-        const real_name = a.dupeSentinel(u8, full_name, 0) catch "";
+        const real_name = a.dupe(u8, full_name) catch "";
         const data = nonEmpty(a, environ, "XDG_DATA_HOME") orelse join(a, home_dir, ".local/share");
         return .{
             .arena = arena,
@@ -64,23 +64,23 @@ pub const Dirs = struct {
     }
 
     /// A directory from user-dirs.dirs. Only the desktop has a default (~/Desktop).
-    pub fn special(self: *const Dirs, directory: Special) ?[:0]const u8 {
+    pub fn special(self: *const Dirs, directory: Special) ?[]const u8 {
         return self.specials[@backingInt(directory)];
     }
 };
 
-fn nonEmpty(a: std.mem.Allocator, environ: *const std.process.Environ.Map, name: []const u8) ?[:0]const u8 {
+fn nonEmpty(a: std.mem.Allocator, environ: *const std.process.Environ.Map, name: []const u8) ?[]const u8 {
     const value = environ.get(name) orelse return null;
     if (value.len == 0) return null;
-    return a.dupeSentinel(u8, value, 0) catch null;
+    return a.dupe(u8, value) catch null;
 }
 
-fn join(a: std.mem.Allocator, base: []const u8, child: []const u8) [:0]const u8 {
-    return std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ std.mem.trimEnd(u8, base, "/"), child }, 0) catch "/";
+fn join(a: std.mem.Allocator, base: []const u8, child: []const u8) []const u8 {
+    return std.fmt.allocPrint(a, "{s}/{s}", .{ std.mem.trimEnd(u8, base, "/"), child }) catch "/";
 }
 
 /// Reads lines such as XDG_PICTURES_DIR="$HOME/Pictures", as GLib does.
-fn parseUserDirs(a: std.mem.Allocator, home_dir: []const u8, contents: []const u8, out: *[8]?[:0]const u8) void {
+fn parseUserDirs(a: std.mem.Allocator, home_dir: []const u8, contents: []const u8, out: *[8]?[]const u8) void {
     const keys = [_][]const u8{ "DESKTOP", "DOCUMENTS", "DOWNLOAD", "MUSIC", "PICTURES", "PUBLICSHARE", "TEMPLATES", "VIDEOS" };
     var lines = std.mem.splitScalar(u8, contents, '\n');
     while (lines.next()) |raw| {
@@ -106,9 +106,9 @@ fn parseUserDirs(a: std.mem.Allocator, home_dir: []const u8, contents: []const u
         // Trailing slashes are dropped, but "/" stays "/".
         const trimmed = std.mem.trimEnd(u8, line, "/");
         const path = if (relative)
-            std.fmt.allocPrintSentinel(a, "{s}{s}", .{ std.mem.trimEnd(u8, home_dir, "/"), trimmed }, 0) catch continue
+            std.fmt.allocPrint(a, "{s}{s}", .{ std.mem.trimEnd(u8, home_dir, "/"), trimmed }) catch continue
         else
-            a.dupeSentinel(u8, if (trimmed.len == 0) "/" else trimmed, 0) catch continue;
+            a.dupe(u8, if (trimmed.len == 0) "/" else trimmed) catch continue;
         out[index] = if (path.len == 0) "/" else path;
     }
 }
@@ -169,7 +169,7 @@ pub fn list(a: std.mem.Allocator, io: std.Io, path: []const u8) ![]Listed {
             .unknown, .sym_link => .missing,
             else => .other,
         };
-        const owned = try a.dupeSentinel(u8, entry.name, 0);
+        const owned = try a.dupe(u8, entry.name);
         errdefer a.free(owned);
         try entries.append(a, .{ .name = owned, .kind = kind_value, .resolved = kind_value != .missing });
     }
@@ -178,7 +178,7 @@ pub fn list(a: std.mem.Allocator, io: std.Io, path: []const u8) ![]Listed {
 
 /// A directory entry. When `resolved` is false (symbolic links and file systems
 /// without types), `kind` is unknown and the caller asks `kind()` for the target.
-pub const Listed = struct { name: [:0]const u8, kind: Kind, resolved: bool };
+pub const Listed = struct { name: []const u8, kind: Kind, resolved: bool };
 
 /// Whether `path` is an executable regular file, following symbolic links.
 pub fn isExecutable(io: std.Io, path: []const u8) bool {
@@ -189,16 +189,16 @@ pub fn isExecutable(io: std.Io, path: []const u8) bool {
 
 /// Finds a program as g_find_program_for_path does: a path containing a slash
 /// is used as given, otherwise each $PATH directory is searched.
-pub fn findProgram(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, program: []const u8) ?[:0]u8 {
+pub fn findProgram(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, program: []const u8) ?[]u8 {
     if (program.len == 0) return null;
     if (std.mem.indexOfScalar(u8, program, '/') != null) {
         if (!isExecutable(io, program)) return null;
-        return a.dupeSentinel(u8, program, 0) catch null;
+        return a.dupe(u8, program) catch null;
     }
     const search = environ.get("PATH") orelse "/bin:/usr/bin:.";
     var directories = std.mem.splitScalar(u8, search, ':');
     while (directories.next()) |directory| {
-        const candidate = std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ if (directory.len == 0) "." else directory, program }, 0) catch return null;
+        const candidate = std.fmt.allocPrint(a, "{s}/{s}", .{ if (directory.len == 0) "." else directory, program }) catch return null;
         if (isExecutable(io, candidate)) return candidate;
         a.free(candidate);
     }
@@ -234,11 +234,11 @@ pub fn readFile(a: std.mem.Allocator, io: std.Io, path: []const u8, limit: usize
 }
 
 /// The target of a symbolic link, such as /proc/self/exe.
-pub fn readLink(a: std.mem.Allocator, io: std.Io, path: []const u8) ![:0]u8 {
+pub fn readLink(a: std.mem.Allocator, io: std.Io, path: []const u8) ![]u8 {
     var target: [std.fs.max_path_bytes]u8 = undefined;
     const got = std.Io.Dir.cwd().readLink(io, path, &target) catch return error.ReadLinkFailed;
     if (got >= target.len) return error.ReadLinkFailed;
-    return a.dupeSentinel(u8, target[0..got], 0);
+    return a.dupe(u8, target[0..got]);
 }
 
 fn fillRandomSuffix(io: std.Io, tail: []u8) void {
@@ -250,8 +250,8 @@ fn fillRandomSuffix(io: std.Io, tail: []u8) void {
 
 /// Creates a new file named `prefix` plus six random characters, readable and
 /// writable only by the user, like mkstemp. The caller closes the descriptor.
-pub fn createTemporary(a: std.mem.Allocator, io: std.Io, prefix: []const u8) !struct { fd: std.Io.File.Handle, path: [:0]u8 } {
-    const path = try std.fmt.allocPrintSentinel(a, "{s}XXXXXX", .{prefix}, 0);
+pub fn createTemporary(a: std.mem.Allocator, io: std.Io, prefix: []const u8) !struct { fd: std.Io.File.Handle, path: []u8 } {
+    const path = try std.fmt.allocPrint(a, "{s}XXXXXX", .{prefix});
     errdefer a.free(path);
     for (0..100) |_| {
         fillRandomSuffix(io, path[prefix.len..]);
@@ -270,9 +270,9 @@ pub fn createTemporary(a: std.mem.Allocator, io: std.Io, prefix: []const u8) !st
 
 /// Creates a new private directory named `prefix` plus six random characters
 /// in $TMPDIR or /tmp, like g_dir_make_tmp.
-pub fn createTemporaryDirectory(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, prefix: []const u8) ![:0]u8 {
+pub fn createTemporaryDirectory(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, prefix: []const u8) ![]u8 {
     const base = environ.get("TMPDIR") orelse "/tmp";
-    const path = try std.fmt.allocPrintSentinel(a, "{s}/{s}XXXXXX", .{ std.mem.trimEnd(u8, if (base.len > 0) base else "/tmp", "/"), prefix }, 0);
+    const path = try std.fmt.allocPrint(a, "{s}/{s}XXXXXX", .{ std.mem.trimEnd(u8, if (base.len > 0) base else "/tmp", "/"), prefix });
     errdefer a.free(path);
     for (0..100) |_| {
         fillRandomSuffix(io, path[path.len - 6 ..]);
@@ -288,7 +288,7 @@ pub fn createTemporaryDirectory(a: std.mem.Allocator, io: std.Io, environ: *cons
 /// Resolves "." and ".." and repeated or trailing slashes without touching the
 /// file system, as GLib does for file paths. Exactly two leading slashes stay,
 /// as POSIX allows them a distinct meaning.
-pub fn canonicalize(a: std.mem.Allocator, path: []const u8) ![:0]u8 {
+pub fn canonicalize(a: std.mem.Allocator, path: []const u8) ![]u8 {
     if (path.len == 0 or path[0] != '/') return error.RelativePath;
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(a);
@@ -308,12 +308,12 @@ pub fn canonicalize(a: std.mem.Allocator, path: []const u8) ![:0]u8 {
         if (out.items.len > root) try out.append(a, '/');
         try out.appendSlice(a, part);
     }
-    return out.toOwnedSliceSentinel(a, 0);
+    return out.toOwnedSlice(a);
 }
 
 /// A file:// URI for an absolute path, canonicalized and percent-encoded like
 /// g_file_get_uri.
-pub fn fileUri(a: std.mem.Allocator, path: []const u8) ![:0]u8 {
+pub fn fileUri(a: std.mem.Allocator, path: []const u8) ![]u8 {
     const canonical = try canonicalize(a, path);
     defer a.free(canonical);
     var out: std.ArrayList(u8) = .empty;
@@ -324,17 +324,17 @@ pub fn fileUri(a: std.mem.Allocator, path: []const u8) ![:0]u8 {
             try out.append(a, byte);
         } else try out.print(a, "%{X:0>2}", .{byte});
     }
-    return out.toOwnedSliceSentinel(a, 0);
+    return out.toOwnedSlice(a);
 }
 
 /// The local path of a file: URI, like g_filename_from_uri: any host is
 /// accepted, a query or fragment is dropped, and escaped slashes or NULs and
 /// relative paths are rejected.
-pub fn pathFromUri(a: std.mem.Allocator, uri: []const u8) ?[:0]u8 {
+pub fn pathFromUri(a: std.mem.Allocator, uri: []const u8) ?[]u8 {
     return decodeFileUri(a, uri) catch null;
 }
 
-fn decodeFileUri(a: std.mem.Allocator, uri: []const u8) ![:0]u8 {
+fn decodeFileUri(a: std.mem.Allocator, uri: []const u8) ![]u8 {
     if (uri.len < 6 or !std.ascii.eqlIgnoreCase(uri[0..5], "file:") or uri[5] != '/') return error.InvalidUri;
     var rest = uri[5..];
     if (std.mem.startsWith(u8, rest, "//")) {
@@ -358,7 +358,7 @@ fn decodeFileUri(a: std.mem.Allocator, uri: []const u8) ![:0]u8 {
         try out.append(a, byte);
     }
     if (out.items.len == 0 or out.items[0] != '/') return error.InvalidUri;
-    return out.toOwnedSliceSentinel(a, 0);
+    return out.toOwnedSlice(a);
 }
 
 test "file URIs and canonical paths roundtrip" {
@@ -394,7 +394,7 @@ test "file URIs and canonical paths roundtrip" {
 test "user directories parse like xdg-user-dirs" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    var out: [8]?[:0]const u8 = @splat(null);
+    var out: [8]?[]const u8 = @splat(null);
     parseUserDirs(arena.allocator(), "/home/u",
         \\# comment
         \\XDG_DESKTOP_DIR="$HOME/Desktop"
@@ -423,9 +423,9 @@ test "files, links, directories and temporary files" {
     const io = std.testing.io;
     var dirs: Dirs = .load(a, io, environ);
     defer dirs.deinit();
-    const base = try std.fmt.allocPrintSentinel(a, "{s}/desktop-paths-test-{d}", .{ dirs.runtime, linux.getpid() }, 0);
+    const base = try std.fmt.allocPrint(a, "{s}/desktop-paths-test-{d}", .{ dirs.runtime, linux.getpid() });
     defer a.free(base);
-    const nested = try std.fmt.allocPrintSentinel(a, "{s}/a/b//c/", .{base}, 0);
+    const nested = try std.fmt.allocPrint(a, "{s}/a/b//c/", .{base});
     defer a.free(nested);
     try makeDirectories(io, nested, 0o700);
     try makeDirectories(io, nested, 0o700);
@@ -453,7 +453,7 @@ test "files, links, directories and temporary files" {
     try std.testing.expectEqual(Kind.missing, kind(io, "/nonexistent/desktop-paths"));
     std.Io.Dir.cwd().deleteFile(io, temporary.path) catch {};
     for ([_][]const u8{ "/a/b/c", "/a/b", "/a" }) |suffix| {
-        const dir = try std.fmt.allocPrintSentinel(a, "{s}{s}", .{ base, suffix }, 0);
+        const dir = try std.fmt.allocPrint(a, "{s}{s}", .{ base, suffix });
         defer a.free(dir);
         std.Io.Dir.cwd().deleteDir(io, dir) catch {};
     }

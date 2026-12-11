@@ -123,7 +123,7 @@ pub const Tile = struct {
         if (self.image) |image| decode.free(a, image);
         self.* = .{};
     }
-    pub fn paint(self: *Tile, resources: *Resources, a: std.mem.Allocator, canvas: raster.Canvas, scale: u32, renderer: *text.Renderer, name: [*c]const u8, icon: ?[:0]const u8, rect: Rect, size: u32, hover: bool, focused: bool, selected: bool, pressed: bool) !void {
+    pub fn paint(self: *Tile, resources: *Resources, a: std.mem.Allocator, canvas: raster.Canvas, scale: u32, renderer: *text.Renderer, name: [*c]const u8, icon: ?[]const u8, rect: Rect, size: u32, hover: bool, focused: bool, selected: bool, pressed: bool) !void {
         if (self.scale != scale or self.size != size) {
             self.deinit(a);
             self.mask = try renderer.renderLayout(a, std.mem.span(name), .{ .size = 14.6666666667 * canvas.scale, .dpi = 96 * canvas.scale, .width = @intFromFloat((rect.width - 24) * canvas.scale), .alignment = .center, .ellipsize = true, .origin = .top });
@@ -163,7 +163,7 @@ pub const Search = struct {
         self.clear = symbol(resources, a, "edit-clear-symbolic", scale);
         self.scale = scale;
     }
-    fn symbol(resources: *Resources, a: std.mem.Allocator, name: [:0]const u8, scale: u32) ?decode.Image {
+    fn symbol(resources: *Resources, a: std.mem.Allocator, name: []const u8, scale: u32) ?decode.Image {
         const tint: raster.Color = .{ .red = 0.98, .green = 0.98, .blue = 0.984, .alpha = 0.7 };
         return icons_theme.load(resources, a, name, 16, scale, tint);
     }
@@ -207,23 +207,21 @@ pub fn paintPages(canvas: raster.Canvas, grid: Grid, page: usize, count: usize, 
     }
 }
 pub fn measure(a: std.mem.Allocator, renderer: *text.Renderer, value: []const u8, scale: u32) !f64 {
-    const z = try a.dupeSentinel(u8, value, 0);
-    defer a.free(z);
     const factor: f64 = @floatFromInt(scale);
-    const mask = try renderer.renderLayout(a, z, .{ .size = 14.6666666667 * factor, .dpi = 96 * factor });
+    const mask = try renderer.renderLayout(a, value, .{ .size = 14.6666666667 * factor, .dpi = 96 * factor });
     defer mask.deinit(a);
     return @as(f64, @floatFromInt(mask.logical_width)) / factor;
 }
-fn drawCenteredText(a: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, value: [:0]const u8, font: [:0]const u8, size: f64, tint: raster.Color, offset_y: f64) !void {
+fn drawCenteredText(a: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, value: []const u8, font: []const u8, size: f64, tint: raster.Color, offset_y: f64) !void {
     const factor: f64 = @floatFromInt(scale);
     const mask = try renderer.renderLayout(a, value, .{ .font = font, .size = size * factor, .dpi = 96 * factor, .width = @max(1, target.width - @min(target.width - 1, 48 * scale)), .alignment = .center, .lines = 2, .ellipsize = true, .origin = .top });
     defer mask.deinit(a);
     drawMaskColor(.{ .target = target, .scale = factor }, mask, 24, (@as(f64, @floatFromInt(target.height)) - @as(f64, @floatFromInt(mask.logical_height))) / (2 * factor) + offset_y, tint);
 }
-pub fn centerText(a: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, value: [:0]const u8, rgb: u32) !void {
+pub fn centerText(a: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, value: []const u8, rgb: u32) !void {
     try drawCenteredText(a, target, scale, renderer, value, "Adwaita Sans", 14.6666666667, color(rgb), 0);
 }
-pub fn statusText(a: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, value: [:0]const u8) !void {
+pub fn statusText(a: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, value: []const u8) !void {
     // GNOME centers a 64px spinner, 24px spacing and label as one box.
     // The stopped spinner keeps its allocation, placing the label 44px below center.
     try drawCenteredText(a, target, scale, renderer, value, "Adwaita Sans Extra-Bold", 26.6666666667, raster.Color.rgb(0xfafafb, 0.8), 44);
