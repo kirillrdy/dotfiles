@@ -100,7 +100,7 @@ fn eventType(a: std.mem.Allocator, arg: Arg, known: *const std.StringHashMapUnma
     if (std.mem.eql(u8, arg.kind, "int")) return "i32";
     if (std.mem.eql(u8, arg.kind, "uint")) return "u32";
     if (std.mem.eql(u8, arg.kind, "fixed")) return "f64";
-    if (std.mem.eql(u8, arg.kind, "string")) return if (arg.allow_null) "?[:0]const u8" else "[:0]const u8";
+    if (std.mem.eql(u8, arg.kind, "string")) return if (arg.allow_null) "?[]const u8" else "[]const u8";
     if (std.mem.eql(u8, arg.kind, "array")) return "[]const u8";
     if (std.mem.eql(u8, arg.kind, "fd")) return "wire.Fd";
     if (std.mem.eql(u8, arg.kind, "object") or std.mem.eql(u8, arg.kind, "new_id")) {
@@ -111,7 +111,7 @@ fn eventType(a: std.mem.Allocator, arg: Arg, known: *const std.StringHashMapUnma
 }
 
 fn requestType(a: std.mem.Allocator, arg: Arg, known: *const std.StringHashMapUnmanaged(void)) ![]const u8 {
-    if (std.mem.eql(u8, arg.kind, "string")) return if (arg.allow_null) "?[:0]const u8" else "[:0]const u8";
+    if (std.mem.eql(u8, arg.kind, "string")) return if (arg.allow_null) "?[]const u8" else "[]const u8";
     if (std.mem.eql(u8, arg.kind, "array")) return "[]const u8";
     if (std.mem.eql(u8, arg.kind, "fd")) return "i32";
     return eventType(a, arg, known);
@@ -253,7 +253,7 @@ fn serverArgType(a: std.mem.Allocator, arg: Arg, known: *const std.StringHashMap
     if (std.mem.eql(u8, arg.kind, "fixed")) return "f64";
     if (std.mem.eql(u8, arg.kind, "string")) {
         if (sending) return if (arg.allow_null) "?[]const u8" else "[]const u8";
-        return if (arg.allow_null) "?[:0]const u8" else "[:0]const u8";
+        return if (arg.allow_null) "?[]const u8" else "[]const u8";
     }
     if (std.mem.eql(u8, arg.kind, "array")) return "[]const u8";
     if (std.mem.eql(u8, arg.kind, "fd")) return "wire.Fd";
@@ -299,7 +299,7 @@ fn emitServer(a: std.mem.Allocator, interfaces: []const Interface) ![]const u8 {
             for (req.args) |arg| {
                 if (std.mem.eql(u8, arg.kind, "new_id") and arg.interface == null) {
                     // Untyped new ids carry their interface name and version on the wire.
-                    try out.print(a, "{s}{s}_interface: [:0]const u8, {s}_version: u32, {s}: wire.Resource", .{ if (first) "" else ", ", arg.name, arg.name, try ident(a, arg.name) });
+                    try out.print(a, "{s}{s}_interface: []const u8, {s}_version: u32, {s}: wire.Resource", .{ if (first) "" else ", ", arg.name, arg.name, try ident(a, arg.name) });
                     first = false;
                     continue;
                 }

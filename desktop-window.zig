@@ -69,7 +69,7 @@ pub const Window = struct {
     closing: bool = false,
     idle: u32 = 0,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, title: [:0]const u8, namespace: [:0]const u8, width: u32, height: u32, paint: wire.PixelPaint, context: ?*anyopaque) !*Window {
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, title: []const u8, namespace: []const u8, width: u32, height: u32, paint: wire.PixelPaint, context: ?*anyopaque) !*Window {
         const self = try a.create(Window);
         errdefer a.destroy(self);
         const existing = loop.getShared(Display, Display.key);

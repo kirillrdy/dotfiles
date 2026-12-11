@@ -12,9 +12,9 @@ const linux = std.os.linux;
 pub const Fd = i32;
 
 pub const Message = struct {
-    name: [:0]const u8,
+    name: []const u8,
     /// libwayland's argument codes without the version prefix: i u f s o n a h, `?` marks nullable.
-    signature: [:0]const u8,
+    signature: []const u8,
     since: u32 = 1,
     destructor: bool = false,
     /// The interface of a typed new_id argument, resolved lazily to allow cycles.
@@ -22,7 +22,7 @@ pub const Message = struct {
 };
 
 pub const Interface = struct {
-    name: [:0]const u8,
+    name: []const u8,
     version: u32,
     requests: []const Message,
     events: []const Message,
@@ -440,7 +440,7 @@ pub const Connection = struct {
         const self: *Connection = @ptrCast(@alignCast(data));
         switch (incoming.opcode) {
             0 => {
-                const payload = incoming.decode(struct { object: Proxy, code: u32, message: [:0]const u8 }, "ous") catch return self.fail(error.Protocol);
+                const payload = incoming.decode(struct { object: Proxy, code: u32, message: []const u8 }, "ous") catch return self.fail(error.Protocol);
                 const name = if (self.object(payload.object.id)) |value| value.interface.name else "unknown";
                 std.log.warn("wayland: {s}@{d}: error {d}: {s}", .{ name, payload.object.id, payload.code, payload.message });
                 self.fail(error.Protocol);
@@ -589,7 +589,7 @@ pub fn decodePayload(comptime S: type, comptime signature: []const u8, body: []c
                     @field(result, name) = if (@typeInfo(T) == .optional) null else "";
                 } else {
                     if (value[value.len - 1] != 0) return error.Protocol;
-                    @field(result, name) = value[0 .. value.len - 1 :0];
+                    @field(result, name) = value[0 .. value.len - 1];
                 }
             },
             'a' => @field(result, name) = try readBytes(body, &at),
@@ -665,7 +665,7 @@ const Registry = struct {
     proxy: Proxy,
     pub const interface = test_registry;
     pub const Event = union(enum) {
-        global: struct { name: u32, interface: [:0]const u8, version: u32 },
+        global: struct { name: u32, interface: []const u8, version: u32 },
         global_remove: struct { name: u32 },
     };
 };
@@ -673,7 +673,7 @@ const Thing = struct {
     proxy: Proxy,
     pub const interface = test_thing;
     pub const Event = union(enum) {
-        info: struct { number: i32, scale: f64, label: ?[:0]const u8, blob: []const u8, fd: Fd },
+        info: struct { number: i32, scale: f64, label: ?[]const u8, blob: []const u8, fd: Fd },
         child: struct { id: Thing },
     };
 };

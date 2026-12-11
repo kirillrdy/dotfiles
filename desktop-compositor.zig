@@ -3242,7 +3242,7 @@ pub const Desk = struct {
         clear: Target,
         idle_timeout: ?u32,
         set_locked: bool,
-        set_wallpaper: [:0]const u8,
+        set_wallpaper: []const u8,
     };
     const Call = struct {
         desk: *Desk,
@@ -3374,7 +3374,7 @@ pub const Desk = struct {
     }
 
     /// Loads `path` as the desktop background image drawn behind every output.
-    pub fn setWallpaper(self: *Desk, path: [:0]const u8) bool {
+    pub fn setWallpaper(self: *Desk, path: []const u8) bool {
         return self.call(.{ .set_wallpaper = path });
     }
 
@@ -4734,7 +4734,7 @@ const Compositor = struct {
         return true;
     }
 
-    fn setWallpaper(self: *Compositor, path: [:0]const u8) bool {
+    fn setWallpaper(self: *Compositor, path: []const u8) bool {
         const image = decode.file(self.a, self.io, path, null) orelse return false;
         if (self.wallpaper) |old| decode.free(self.a, old);
         self.wallpaper = image;
@@ -6542,7 +6542,7 @@ const TestWindow = struct {
     size: [2]i32 = .{ 0, 0 },
 
     /// Creates the window and waits for its first configure.
-    fn open(self: *TestWindow, client: *TestClient, options: struct { title: ?[:0]const u8 = null, fullscreen: bool = false }) !void {
+    fn open(self: *TestWindow, client: *TestClient, options: struct { title: ?[]const u8 = null, fullscreen: bool = false }) !void {
         self.* = .{};
         self.surface = client.compositor.?.create_surface();
         self.xdg = client.wm_base.?.get_xdg_surface(self.surface);
@@ -6659,7 +6659,7 @@ fn shellCommand(self: *Compositor, action: @import("desktop-command.zig").Action
     @import("desktop-command.zig").run(self.a, self.io, self.environ, self.loop, action);
 }
 
-fn launch(self: *Compositor, name: [:0]const u8, argv: []const [:0]const u8) void {
+fn launch(self: *Compositor, name: []const u8, argv: []const [:0]const u8) void {
     @import("desktop-command.zig").launch(self.a, self.io, self.environ, self.loop, name, argv);
 }
 

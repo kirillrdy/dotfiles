@@ -67,7 +67,7 @@ const Overview = struct {
     previews: std.ArrayList(@import("desktop-compositor.zig").Preview) = .empty,
     picker_layout: picker.Layout = .{},
     caption_mask: ?text.Mask = null,
-    caption_title: ?[:0]u8 = null,
+    caption_title: ?[]u8 = null,
     caption_width: u32 = 0,
     caption_scale: u32 = 0,
     hover: ?usize = null,
@@ -87,11 +87,11 @@ const Overview = struct {
     workspace_rect: Rect = .{},
     monitor: raster.IntRect = .{ .x = 0, .y = 0, .width = 1728, .height = 1080 },
 
-    fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, path: [*:0]const u8) *Overview {
+    fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, path: []const u8) *Overview {
         const self = a.create(Overview) catch @panic("out of memory");
         const native = wire.Client.acquire(a, io, environ, loop) catch @panic("native overview connection");
         if (native.outputs.items.len == 0) @panic("overview needs an output");
-        const wallpaper = decode.file(a, io, std.mem.span(path), null);
+        const wallpaper = decode.file(a, io, path, null);
         self.* = .{ .allocator = a, .resources = resources, .dash_view = .{ .allocator = a, .resources = resources, .renderer = .{ .resources = resources } }, .launcher = apps.Launcher.init(a, io, environ, loop, resources), .native = native, .surface = null, .wallpaper = wallpaper, .desk = loop.getShared(Desk, Desk.key).? };
         self.surface = self.createSurface(native.outputs.items[0]) catch @panic("native overview surface");
         self.background = self.createBackground(native.outputs.items[0]) catch @panic("overview background");
@@ -145,7 +145,7 @@ const Overview = struct {
             return .{ .mask = self.caption_mask.?, .scale = scale };
         }
         self.clearCaption();
-        const copy = self.allocator.dupeSentinel(u8, value, 0) catch return null;
+        const copy = self.allocator.dupe(u8, value) catch return null;
         const factor: f64 = @floatFromInt(@max(1, scale));
         var mask = self.launcher.renderer.renderLayout(self.allocator, copy, .{
             .font = "Adwaita Sans Bold",
@@ -246,8 +246,8 @@ const Overview = struct {
             app = candidate.info;
             break;
         };
-        const title: [:0]const u8 = if (app) |application| application.display_name else window.title;
-        self.dash_view.add(title, app, window.id.ptr, window.icon) catch @panic("out of memory");
+        const title: []const u8 = if (app) |application| application.display_name else window.title;
+        self.dash_view.add(title, app, window.id, window.icon) catch @panic("out of memory");
     }
     fn hideTooltip(self: *Overview) void {
         if (self.tooltip_timer != 0) _ = self.native.loop.remove(self.tooltip_timer);
@@ -1157,7 +1157,7 @@ fn pixelRect(rect: Rect) raster.Rect {
     return .{ .x = rect.x, .y = rect.y, .width = rect.w, .height = rect.h };
 }
 
-pub const State = struct { overview: ?*Overview = null, wallpaper: [*:0]const u8 };
+pub const State = struct { overview: ?*Overview = null, wallpaper: []const u8 };
 pub fn activate(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, state: *State) void {
     if (state.overview == null) state.overview = Overview.create(a, io, environ, loop, resources, state.wallpaper);
     const self = state.overview.?;
@@ -1186,9 +1186,9 @@ pub fn activateCorner(a: std.mem.Allocator, io: std.Io, environ: *const std.proc
 /// which also draws live window previews itself.
 const Window = struct {
     windows: *Windows,
-    id: [:0]const u8 = "",
-    title: [:0]const u8 = "",
-    app_id: [:0]const u8 = "",
+    id: []const u8 = "",
+    title: []const u8 = "",
+    app_id: []const u8 = "",
     workspace: u32 = 0,
     stacking: usize = 0,
     geometry: Rect = .{},
@@ -1198,7 +1198,7 @@ const Window = struct {
     fn destroy(self: *Window) void {
         const a = self.windows.allocator;
         if (self.icon) |icon| decode.free(a, icon);
-        for ([_][:0]const u8{ self.id, self.title, self.app_id }) |value| freeString(a, value);
+        for ([_][]const u8{ self.id, self.title, self.app_id }) |value| freeString(a, value);
         a.destroy(self);
     }
 };
@@ -1319,7 +1319,7 @@ const Windows = struct {
         if (window.icon) |icon| decode.free(self.allocator, icon);
         window.icon = null;
         var filename: [1024]u8 = undefined;
-        const info = if (std.fmt.bufPrintSentinel(&filename, "{s}.desktop", .{window.app_id}, 0)) |path|
+        const info = if (std.fmt.bufPrint(&filename, "{s}.desktop", .{window.app_id})) |path|
             appinfo.lookup(self.environ, self.allocator, self.resources, path) orelse appinfo.lookup(self.environ, self.allocator, self.resources, window.app_id)
         else |_|
             null;
@@ -1329,14 +1329,14 @@ const Windows = struct {
 };
 
 /// Window strings are owned by the client's allocator, except the shared empty string.
-fn dupeString(a: std.mem.Allocator, value: []const u8) ![:0]const u8 {
-    return if (value.len == 0) "" else try a.dupeSentinel(u8, value, 0);
+fn dupeString(a: std.mem.Allocator, value: []const u8) ![]const u8 {
+    return if (value.len == 0) "" else try a.dupe(u8, value);
 }
-fn setString(a: std.mem.Allocator, slot: *[:0]const u8, value: []const u8) void {
+fn setString(a: std.mem.Allocator, slot: *[]const u8, value: []const u8) void {
     freeString(a, slot.*);
     slot.* = dupeString(a, value) catch "";
 }
-fn freeString(a: std.mem.Allocator, value: [:0]const u8) void {
+fn freeString(a: std.mem.Allocator, value: []const u8) void {
     if (value.len > 0) a.free(value);
 }
 

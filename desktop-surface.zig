@@ -432,12 +432,12 @@ pub fn bufferSize(width: u32, height: u32) !usize {
 }
 
 pub const Options = struct {
-    namespace: [:0]const u8,
+    namespace: []const u8,
     layer: u32 = 2,
     anchors: u32 = 0,
     role: enum { layer, toplevel } = .layer,
-    title: [:0]const u8 = "Desktop",
-    parent: [:0]const u8 = "",
+    title: []const u8 = "Desktop",
+    parent: []const u8 = "",
     width: u32 = 0,
     height: u32 = 0,
     bottom_margin: i32 = 0,

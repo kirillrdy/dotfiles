@@ -6,7 +6,7 @@ const mainloop = @import("desktop-loop");
 const wl = @import("wayland-client");
 const input = @import("desktop-input.zig");
 const capacity = 4096;
-const utf8: [:0]const u8 = "text/plain;charset=utf-8";
+const utf8: []const u8 = "text/plain;charset=utf-8";
 pub const Callback = *const fn (?*anyopaque, ?[]const u8) void;
 pub const Device = struct {
     seat: *input.Seat,
@@ -133,7 +133,7 @@ pub const Device = struct {
 const Offer = struct {
     allocator: std.mem.Allocator,
     proxy: wl.zwlr_data_control_offer_v1,
-    mime: ?[:0]const u8 = null,
+    mime: ?[]const u8 = null,
     fn offerEvent(self: *Offer, _: wl.zwlr_data_control_offer_v1, event: wl.zwlr_data_control_offer_v1.Event) void {
         const value = event.offer.mime_type;
         if (std.mem.eql(u8, value, utf8)) self.mime = utf8 else if (self.mime == null and (std.mem.eql(u8, value, "text/plain") or std.mem.eql(u8, value, "UTF8_STRING"))) self.mime = if (std.mem.eql(u8, value, "UTF8_STRING")) "UTF8_STRING" else "text/plain";
@@ -296,7 +296,7 @@ pub fn runCopy(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pro
     var clear = false;
     var trim_newline = false;
     var paste_once = false;
-    var mime: ?[:0]const u8 = null;
+    var mime: ?[]const u8 = null;
     var ready_fd: ?c_int = null;
     var text_args: std.ArrayList([]const u8) = .empty;
     defer text_args.deinit(allocator);
@@ -304,7 +304,7 @@ pub fn runCopy(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pro
     var i: usize = 0;
     var literal = false;
     while (i < args.len) : (i += 1) {
-        const arg: [:0]const u8 = args[i];
+        const arg: []const u8 = args[i];
         if (!literal and std.mem.eql(u8, arg, "--")) {
             literal = true;
         } else if (!literal and (std.mem.eql(u8, arg, "-f") or std.mem.eql(u8, arg, "--foreground"))) {
@@ -404,10 +404,10 @@ pub fn runCopy(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pro
 const PasteOffer = struct {
     allocator: std.mem.Allocator,
     proxy: wl.zwlr_data_control_offer_v1,
-    mimes: std.ArrayList([:0]u8) = .empty,
+    mimes: std.ArrayList([]u8) = .empty,
 
     fn offerEvent(self: *PasteOffer, _: wl.zwlr_data_control_offer_v1, event: wl.zwlr_data_control_offer_v1.Event) void {
-        const dup = self.allocator.dupeSentinel(u8, event.offer.mime_type, 0) catch return;
+        const dup = self.allocator.dupe(u8, event.offer.mime_type) catch return;
         self.mimes.append(self.allocator, dup) catch self.allocator.free(dup);
     }
 
@@ -471,11 +471,11 @@ pub fn runPaste(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pr
     var primary = false;
     var no_newline = false;
     var list_types = false;
-    var requested: ?[:0]const u8 = null;
+    var requested: ?[]const u8 = null;
 
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
-        const arg: [:0]const u8 = args[i];
+        const arg: []const u8 = args[i];
         if (std.mem.eql(u8, arg, "-p") or std.mem.eql(u8, arg, "--primary")) {
             primary = true;
         } else if (std.mem.eql(u8, arg, "-n") or std.mem.eql(u8, arg, "--no-newline")) {
@@ -510,7 +510,7 @@ pub fn runPaste(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pr
         return 0;
     }
 
-    const chosen: [:0]const u8 = blk: {
+    const chosen: []const u8 = blk: {
         if (requested) |req| {
             for (offer.mimes.items) |m| if (std.mem.eql(u8, m, req)) break :blk m;
             return 1;

@@ -845,7 +845,7 @@ pub const Server = struct {
 
     fn registryRequest(data: ?*anyopaque, request: *Request) void {
         const client: *Client = @ptrCast(@alignCast(data));
-        const payload = request.decode(struct { name: u32, interface: [:0]const u8, version: u32, id: u32 }, "usuu") catch
+        const payload = request.decode(struct { name: u32, interface: []const u8, version: u32, id: u32 }, "usuu") catch
             return client.postError(request.id, DisplayError.invalid_method, "invalid bind");
         const global = for (client.server.globals.items) |candidate| {
             if (candidate.name == payload.name and candidate.visibleTo(client)) break candidate;
@@ -878,7 +878,7 @@ const Thing = struct {
     resource: Resource,
     pub const interface = test_thing;
     pub const Request = union(enum) {
-        poke: struct { value: u32, label: ?[:0]const u8 },
+        poke: struct { value: u32, label: ?[]const u8 },
         make: struct { id: Thing },
         destroy: struct {},
     };

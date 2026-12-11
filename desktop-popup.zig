@@ -11,7 +11,7 @@ pub const Host = struct {
     environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     context: ?*anyopaque,
-    namespace: [:0]const u8,
+    namespace: []const u8,
     paint: wire.PixelPaint,
     input: input.Events,
     dismiss: *const fn (?*anyopaque) void,

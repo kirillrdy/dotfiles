@@ -40,11 +40,11 @@ pub const Layout = struct {
 };
 
 pub const Item = struct {
-    title: [:0]u8,
+    title: []u8,
     app: ?*App = null,
-    window_id: ?[:0]u8 = null,
+    window_id: ?[]u8 = null,
     /// The application's icon; the item's reference keeps it alive.
-    icon: ?[:0]const u8 = null,
+    icon: ?[]const u8 = null,
     fallback: ?decode.Image = null,
     pixels: ?decode.Image = null,
     scale: u32 = 0,
@@ -97,10 +97,10 @@ pub const View = struct {
         self.pressed = null;
         self.invalidateTooltip();
     }
-    pub fn add(self: *View, title: [:0]const u8, app: ?*App, window_id: ?[*:0]const u8, fallback: ?decode.Image) !void {
-        const owned = try self.allocator.dupeSentinel(u8, title, 0);
+    pub fn add(self: *View, title: []const u8, app: ?*App, window_id: ?[]const u8, fallback: ?decode.Image) !void {
+        const owned = try self.allocator.dupe(u8, title);
         errdefer self.allocator.free(owned);
-        const id = if (window_id) |value| try self.allocator.dupeSentinel(u8, std.mem.span(value), 0) else null;
+        const id = if (window_id) |value| try self.allocator.dupe(u8, value) else null;
         errdefer if (id) |value| self.allocator.free(value);
         try self.items.ensureUnusedCapacity(self.allocator, 1);
         self.items.appendAssumeCapacity(.{ .title = owned, .window_id = id, .app = if (app) |info| info.ref() else null, .fallback = if (fallback) |image| decode.clone(self.allocator, image) else null, .icon = if (app) |info| info.icon else null });
