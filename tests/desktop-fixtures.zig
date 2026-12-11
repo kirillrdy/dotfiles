@@ -22,8 +22,13 @@ const entries = [_]Entry{
     .{ .name = "desktop-network-fixture", .run = @import("desktop-network-fixture.zig").main },
     .{ .name = "desktop-idle-fixture", .run = @import("desktop-idle-fixture.zig").main },
     .{ .name = "desktop-lock-fixture", .run = @import("desktop-lock-fixture.zig").main },
+    .{ .name = "desktop-apps-fixture", .run = @import("desktop-apps-fixture.zig").main },
+    .{ .name = "desktop-dash-fixture", .run = @import("desktop-dash-fixture.zig").main },
+    .{ .name = "desktop-widgets-fixture", .run = @import("desktop-widgets-fixture.zig").main },
     .{ .name = "desktop-switcher-fixture", .run = @import("desktop-switcher-fixture.zig").main },
+    .{ .name = "desktop-settings-fixture", .run = @import("desktop-settings-fixture.zig").main },
     .{ .name = "desktop-askpass-fixture", .run = @import("desktop-askpass-fixture.zig").main },
+    .{ .name = "desktop-screenshot-fixture", .run = @import("desktop-screenshot-fixture.zig").main },
     .{ .name = "desktop-command-fixture", .run = @import("desktop-command-fixture.zig").main },
     .{ .name = "desktop-notifications-fixture", .run = @import("desktop-notifications-fixture.zig").main },
 };
