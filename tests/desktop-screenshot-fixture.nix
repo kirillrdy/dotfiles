@@ -19,7 +19,7 @@ import ./fixture.nix { inherit pkgs; } {
       import subprocess as sp
       import tempfile
       import time
-      from session_fixture import VirtualPointer, png_size as dimensions, terminate_processes, wait_until, wait_wayland
+      from session_fixture import VirtualPointer, png_size as dimensions, terminate_processes, wait_wayland
 
       parser = argparse.ArgumentParser()
       parser.add_argument("--bin-dir", required=True, type=Path)

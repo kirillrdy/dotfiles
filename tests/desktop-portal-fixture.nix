@@ -27,13 +27,9 @@ import ./fixture.nix { inherit pkgs; } {
       from pathlib import Path
       import select
       import signal
-      import socket
       import subprocess
       import sys
-      import struct
-      import zlib
       import tempfile
-      import threading
       import time
       import gi
 

@@ -18,8 +18,8 @@ import ./fixture.nix { inherit pkgs; } {
       import select
       import threading
       import time
-      from gi.repository import Gio, GLib
-      from network_server import Server, IWD, NETWORKD, ADAPTER, DEVICE, NETWORK, KNOWN, LINK_ETH, V
+      from gi.repository import GLib
+      from network_server import Server, IWD, NETWORKD, NETWORK, KNOWN, V
 
 
       def main():

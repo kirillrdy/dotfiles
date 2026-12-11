@@ -133,7 +133,6 @@ import ./fixture.nix { inherit pkgs; } {
       import argparse
       import os
       import pathlib
-      import select
       import subprocess
       import tempfile
       import time

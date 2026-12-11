@@ -17,7 +17,6 @@ import ./fixture.nix { inherit pkgs; } {
       from pathlib import Path
       import queue
       import shutil
-      import signal
       import subprocess as sp
       import tempfile
       import threading

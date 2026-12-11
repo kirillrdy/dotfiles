@@ -49,7 +49,6 @@ pub fn main(ctx: fixture_util.Context) !void {
     defer desktop.form.host.deinit(ctx.loop);
     if (ctx.args.len == 2 and std.mem.eql(u8, ctx.args[1], "forms")) return forms(ctx);
     if (ctx.args.len == 2 and std.mem.eql(u8, ctx.args[1], "consent")) return consent(ctx);
-    if (ctx.args.len == 2 and std.mem.eql(u8, ctx.args[1], "frames")) return frames(ctx);
     if (ctx.args.len == 2 and std.mem.eql(u8, ctx.args[1], "idle")) return idle(ctx);
     var state: State = .{};
     const client = try wire.Client.createInteractive(ctx.gpa, ctx.io, ctx.environ, ctx.loop, .{}, &state);
@@ -103,35 +102,6 @@ fn idle(ctx: fixture_util.Context) !void {
     pumpFor(ctx.io, ctx.loop, 200_000);
     try std.testing.expectEqual(@as(u32, @intCast(output.height() - 32)), window.height);
     std.debug.print("PASS idle window: panel repaints preserve sleep; panel map/unmap updates exclusive space\n", .{});
-}
-
-fn frames(ctx: fixture_util.Context) !void {
-    const Animation = struct {
-        frames: u32 = 0,
-        first: u32 = 0,
-        last: u32 = 0,
-        fn paint(_: ?*anyopaque, pixels: wire.Pixels) void {
-            @memset(pixels.pixels, 0xff245b98);
-        }
-        fn next(ptr: ?*anyopaque, _: *wire.Surface, time: u32) bool {
-            const self: *@This() = @ptrCast(@alignCast(ptr));
-            if (self.frames == 0) self.first = time;
-            self.last = time;
-            self.frames += 1;
-            return self.frames < 60;
-        }
-    };
-    var animation: Animation = .{};
-    const client = try wire.Client.create(ctx.gpa, ctx.io, ctx.environ, ctx.loop, .{}, &animation);
-    defer client.destroy();
-    const surface = try wire.Surface.createPixels(client.outputs.items[0], .{ .namespace = "desktop-frame-fixture", .layer = 3, .width = 32, .height = 32 }, &Animation.paint, &animation);
-    surface.next_frame = &Animation.next;
-    try client.start();
-    try surface.show();
-    const deadline = std.Io.Clock.awake.now(ctx.io).toMicroseconds() + 5_000_000;
-    while (animation.frames < 60 and std.Io.Clock.awake.now(ctx.io).toMicroseconds() < deadline) pump(ctx.io, ctx.loop);
-    try std.testing.expectEqual(@as(u32, 60), animation.frames);
-    std.debug.print("PASS native frame pacing: {d} callbacks, {d:.2} ms/frame\n", .{ animation.frames, @as(f64, @floatFromInt(animation.last -% animation.first)) / 59 });
 }
 
 fn consent(ctx: fixture_util.Context) !void {

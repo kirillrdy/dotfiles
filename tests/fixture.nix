@@ -22,7 +22,6 @@ let
   pythonHelpers = pkgs.runCommand "test-python-helpers" { } ''
     mkdir -p "$out"
     cat > "$out/audio_server.py" <<'PY'
-    import os
     from pathlib import Path
     import signal
     import subprocess as sp
@@ -136,7 +135,6 @@ let
             self.session = self.pipewire = None
     PY
     cat > "$out/backlight_mock.py" <<'PY'
-    import os
     from pathlib import Path
     import subprocess as sp
     import threading

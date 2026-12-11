@@ -18,7 +18,6 @@ import ./fixture.nix { inherit pkgs; } {
       import select
       import signal
       import subprocess as sp
-      import sys
       import tempfile
       import threading
       import time
