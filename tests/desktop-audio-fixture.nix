@@ -31,8 +31,8 @@ import ./fixture.nix { inherit pkgs; } {
       import time
       import wave
       from audio_server import AudioServer
-      from session_fixture import wait_until
-      from session_fixture import VirtualPointer, read_png, terminate_processes
+      from functools import partial
+      from session_fixture import VirtualPointer, read_png, terminate_processes, wait_until
       from wayland_ui import WaylandUI
 
       parser = argparse.ArgumentParser()
@@ -54,6 +54,7 @@ import ./fixture.nix { inherit pkgs; } {
           env.pop(key, None)
       processes = []
       updates = queue.Queue()
+      wait = partial(wait_until, timeout=12)
 
 
       def start(command, log, stdout=None):
@@ -69,10 +70,6 @@ import ./fixture.nix { inherit pkgs; } {
 
       def native(*command, check=True):
           return run([args.fixture, *command], check)
-
-
-      def wait(check, description, timeout=12):
-          wait_until(check, description, timeout=timeout)
 
 
       def watch_updates(process):

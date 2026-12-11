@@ -24,8 +24,7 @@ fn dump(service: *audio.Service) !void {
     const nodes = try arena.allocator().alloc(View, service.nodes.items.len);
     for (service.nodes.items, nodes) |*entry, *view| view.* = .{ .id = entry.id, .class = entry.class, .name = std.mem.sliceTo(&entry.name, 0), .state = entry.state, .is_default = entry.is_default };
     const json = try std.json.Stringify.valueAlloc(arena.allocator(), .{ .ready = service.ready, .nodes = nodes }, .{});
-    const text = try arena.allocator().dupeSentinel(u8, json, 0);
-    fixture_util.printOut(service.io, "{s}\n", .{text});
+    fixture_util.printOut(service.io, "{s}\n", .{json});
 }
 const Completion = struct {
     result: ?audio.Result = null,
@@ -239,6 +238,5 @@ pub fn main(ctx: fixture_util.Context) !void {
     if (args.len < 4) return error.ExpectedTargetAndChange;
     const target = try audio.target(args[2]);
     const change: audio.Change = if (std.mem.eql(u8, args[3], "volume") and args.len == 5) .{ .volume = try std.fmt.parseFloat(f64, args[4]) } else if (std.mem.eql(u8, args[3], "step") and args.len == 5) .{ .step = try std.fmt.parseInt(i16, args[4], 10) } else if (std.mem.eql(u8, args[3], "mute") and args.len == 5) .{ .mute = std.mem.eql(u8, args[4], "1") } else if (std.mem.eql(u8, args[3], "toggle")) .toggle else if (std.mem.eql(u8, args[3], "default")) .default else return error.InvalidChange;
-    const result = try apply(ctx.io, loop, service, target, change);
-    fixture_util.printOut(ctx.io, "{d:.3} {d}\n", .{ result.percent, @intFromBool(result.muted) });
+    _ = try apply(ctx.io, loop, service, target, change);
 }
