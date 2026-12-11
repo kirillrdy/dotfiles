@@ -93,7 +93,6 @@ pkgs.stdenv.mkDerivation {
   passthru = {
     inherit zigGlobalCache fontsConf;
   };
-  dontStrip = true;
   WAYLAND_PROTOCOLS_DIR = "${pkgs.wayland-protocols}/share/wayland-protocols";
   # Only protocol XML; nixpkgs lists it for Linux alone.
   WLR_PROTOCOLS_DIR = "${

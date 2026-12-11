@@ -43,6 +43,7 @@
           neovim = import ./neovim.nix nixpkgs.legacyPackages.${system};
         }
         // lib.optionalAttrs (system == "x86_64-linux") {
+          default = import ./desktop-zig.nix { inherit pkgs; };
           update = pkgs.writeShellApplication {
             name = "update";
             runtimeInputs = [
