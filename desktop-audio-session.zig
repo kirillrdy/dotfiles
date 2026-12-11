@@ -277,7 +277,7 @@ pub const Session = struct {
     // State.
 
     fn stateDirectory(environ: *const std.process.Environ.Map, a: std.mem.Allocator) ![]u8 {
-        if (environ.get("XDG_STATE_HOME")) |value| if (value[0] == '/') return a.dupe(u8, value);
+        if (environ.get("XDG_STATE_HOME")) |value| if (value.len > 0 and value[0] == '/') return a.dupe(u8, value);
         const home = environ.get("HOME") orelse return error.NoHome;
         return std.fmt.allocPrint(a, "{s}/.local/state", .{home});
     }

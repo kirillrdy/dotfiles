@@ -764,7 +764,7 @@ pub const ComposeTable = struct {
         var candidates: [3]?[]const u8 = .{ null, null, null };
         if (environ.get("XCOMPOSEFILE")) |path| candidates[0] = path;
         if (environ.get("XDG_CONFIG_HOME")) |config| {
-            if (config[0] == '/') candidates[1] = std.fmt.allocPrint(a, "{s}/XCompose", .{config}) catch null;
+            if (config.len > 0 and config[0] == '/') candidates[1] = std.fmt.allocPrint(a, "{s}/XCompose", .{config}) catch null;
         } else if (home) |h| candidates[1] = std.fmt.allocPrint(a, "{s}/.config/XCompose", .{h}) catch null;
         if (home) |h| candidates[2] = std.fmt.allocPrint(a, "{s}/.XCompose", .{h}) catch null;
         const context: Context = .{ .io = io, .environ = environ, .locale_dir = locale_dir, .locale = locale };

@@ -17,7 +17,7 @@ pub fn perform(environ: *const std.process.Environ.Map, a: std.mem.Allocator, ac
     job.* = .{ .allocator = a, .environ = environ, .action = action, .cancel = cancel, .callback = callback, .data = data };
     if (action == .logout) {
         if (environ.get("XDG_SESSION_ID")) |id| {
-            if (id[0] != 0) job.session_id = a.dupeSentinel(u8, id, 0) catch {
+            if (id.len != 0) job.session_id = a.dupeSentinel(u8, id, 0) catch {
                 a.destroy(job);
                 return callback(data, .{ .failure = "Could not allocate session ID" });
             };
