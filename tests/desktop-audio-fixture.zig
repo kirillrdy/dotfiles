@@ -56,6 +56,11 @@ fn click(sound: *settings.Sound, row: usize, control: @import("desktop").setting
     sound.pointerButton(true, rect.x + rect.width / 2, rect.y + rect.height / 2);
     sound.pointerButton(false, rect.x + rect.width / 2, rect.y + rect.height / 2);
 }
+fn settleVolume(io: std.Io, loop: *mainloop.MainLoop, service: *audio.Service, sound: *settings.Sound, target: audio.Target, percent: f64) !void {
+    const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 5_000_000;
+    while ((sound.timer != 0 or sound.operations != 0 or @abs((service.state(target) orelse return error.MissingNode).percent - percent) > 0.01) and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) pump(loop);
+    assert(@abs(service.state(target).?.percent - percent) < 0.01);
+}
 fn ui(service: *audio.Service, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources) !void {
     const controls = quick.Controls.create(service.allocator, io, environ, loop, resources);
     var dialogs: settings.Service = .{ .allocator = service.allocator, .io = io, .environ = environ, .loop = loop, .resources = resources };
@@ -86,10 +91,8 @@ fn ui(service: *audio.Service, io: std.Io, environ: *Environment, loop: *mainloo
     // Rows survive volume-only changes, so dragging cannot target a freed row.
     const row = sound.view.rows.items.ptr;
     sound.setVolume(0, 47);
-    deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 5_000_000;
-    while ((sound.timer != 0 or sound.operations != 0 or @abs(service.state(.output).?.percent - 47) > 0.01) and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) pump(loop);
+    try settleVolume(io, loop, service, sound, .output, 47);
     assert(sound.view.rows.items.ptr == row);
-    assert(@abs(service.state(.output).?.percent - 47) < 0.01);
     assert(@abs(controls.view.model.volume.? - 47) < 0.01);
     click(sound, 1, .mute);
     deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 5_000_000;
@@ -114,9 +117,7 @@ fn ui(service: *audio.Service, io: std.Io, environ: *Environment, loop: *mainloo
     deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 5_000_000;
     while ((service.node(.output).?.id != selected.? or sound.operations != 0) and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) pump(loop);
     assert(service.node(.output).?.id == selected.?);
-    deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 5_000_000;
-    while ((sound.timer != 0 or sound.operations != 0 or @abs(service.state(.{ .id = previous }).?.percent - 52) > 0.01) and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) pump(loop);
-    assert(@abs(service.state(.{ .id = previous }).?.percent - 52) < 0.01);
+    try settleVolume(io, loop, service, sound, .{ .id = previous }, 52);
     assert(sound.view.expanded == null);
     // The device selector also opens, navigates and dismisses through the keyboard.
     sound.view.focus = .{ .control = .device };
@@ -135,9 +136,7 @@ fn ui(service: *audio.Service, io: std.Io, environ: *Environment, loop: *mainloo
         application_classes |= if (candidate.class == .playback) @as(u8, 1) else 2;
         const id = candidate.target.id;
         click(sound, index, .volume);
-        deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 5_000_000;
-        while ((sound.operations != 0 or @abs((service.state(.{ .id = id }) orelse return error.MissingStream).percent - 50) > 0.01) and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) pump(loop);
-        assert(@abs(service.state(.{ .id = id }).?.percent - 50) < 0.01);
+        try settleVolume(io, loop, service, sound, .{ .id = id }, 50);
         const muted = service.state(.{ .id = id }).?.muted;
         click(sound, index, .mute);
         deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 5_000_000;
@@ -153,14 +152,10 @@ fn ui(service: *audio.Service, io: std.Io, environ: *Environment, loop: *mainloo
     assert(sound.view.focus.?.row == 0 and sound.view.focus.?.control == .volume);
     assert(sound.handleKey(0xff50, 0)); // Home clamps to zero.
     assert(sound.handleKey(0xff53, 0)); // Right increases by five.
-    deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 5_000_000;
-    while ((sound.timer != 0 or sound.operations != 0 or @abs(service.state(.output).?.percent - 5) > 0.01) and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) pump(loop);
-    assert(@abs(service.state(.output).?.percent - 5) < 0.01);
+    try settleVolume(io, loop, service, sound, .output, 5);
     // A pointer press/release on the track sets volume through native hit testing.
     click(sound, 0, .volume);
-    deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 5_000_000;
-    while ((sound.operations != 0 or @abs(service.state(.output).?.percent - 50) > 0.01) and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) pump(loop);
-    assert(@abs(service.state(.output).?.percent - 50) < 0.01);
+    try settleVolume(io, loop, service, sound, .output, 50);
     click(sound, 0, .test_sound);
     assert(sound.feedback.playing());
     // Closing with a debounced write must remove its timeout and drain callbacks.

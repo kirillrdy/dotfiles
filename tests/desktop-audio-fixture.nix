@@ -101,6 +101,15 @@ import ./fixture.nix { inherit pkgs; } {
           return bytes(value).split(b"\0")[0].decode() if isinstance(value, list) else value.split("\0")[0]
 
 
+      def write_silence(path, frames):
+          with wave.open(str(path), "wb") as wav:
+              wav.setnchannels(1)
+              wav.setsampwidth(2)
+              wav.setframerate(48000)
+              wav.writeframes(b"\0\0" * frames)
+          return path
+
+
       try:
           native("dispose")
           watcher = start([args.fixture, "watch"], "watcher.log", stdout=sp.PIPE)
@@ -159,20 +168,9 @@ import ./fixture.nix { inherit pkgs; } {
           assert "0.40" in run(["wpctl", "get-volume", speakers]).stdout
           native("cancel")
           print("PASS native volume, mute, defaults, limits, errors, external changes, and cancellation", flush=True)
-          sound = root / "feedback.wav"
-          with wave.open(str(sound), "wb") as wav:
-              wav.setnchannels(1)
-              wav.setsampwidth(2)
-              wav.setframerate(48000)
-              wav.writeframes(b"\0\0" * 96000)
-          native("feedback", str(sound))
+          native("feedback", str(write_silence(root / "feedback.wav", 48000 * 2)))
           print("PASS native feedback playback without overlap", flush=True)
-          stream_sound = root / "stream.wav"
-          with wave.open(str(stream_sound), "wb") as wav:
-              wav.setnchannels(1)
-              wav.setsampwidth(2)
-              wav.setframerate(48000)
-              wav.writeframes(b"\0\0" * 48000 * 60)
+          stream_sound = write_silence(root / "stream.wav", 48000 * 60)
           playback = start(["pw-play", "--properties={ application.name = \"Fixture Player\" }", str(stream_sound)], "playback.log")
           recording = start(["pw-record", "--target=fixture-microphone", "--properties={ application.name = \"Fixture Recorder\" }", str(root / "recording.wav")], "recording.log")
           expect(lambda s: any(n["class"] == "playback" for n in s["nodes"]) and any(n["class"] == "recording" for n in s["nodes"]), "application streams appear")
