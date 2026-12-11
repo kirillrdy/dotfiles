@@ -29,12 +29,12 @@ const agent_xml =
     \\</interface></node>
 ;
 
-fn z(a: std.mem.Allocator, value: []const u8) [:0]u8 {
-    return a.dupeSentinel(u8, value, 0) catch @panic("out of memory");
+fn z(a: std.mem.Allocator, value: []const u8) []u8 {
+    return a.dupe(u8, value) catch @panic("out of memory");
 }
 
 const Proxy = objects.Interface;
-fn text(a: std.mem.Allocator, proxy: *const Proxy, key: []const u8) [:0]u8 {
+fn text(a: std.mem.Allocator, proxy: *const Proxy, key: []const u8) []u8 {
     return z(a, switch (proxy.property(key) orelse return z(a, "")) {
         .string, .object_path => |value| value,
         else => "",
@@ -58,7 +58,7 @@ pub fn rssiToStrength(rssi_dbm100: i16) u8 {
     return @intCast(@divTrunc(clamped + 9000, 60));
 }
 
-pub fn wifiIcon(strength: u8) [:0]const u8 {
+pub fn wifiIcon(strength: u8) []const u8 {
     return if (strength >= 80) "network-wireless-signal-excellent-symbolic" else if (strength >= 55) "network-wireless-signal-good-symbolic" else if (strength >= 30) "network-wireless-signal-ok-symbolic" else "network-wireless-signal-weak-symbolic";
 }
 
@@ -75,13 +75,13 @@ pub const Security = enum {
 };
 
 pub const AccessPoint = struct {
-    path: [:0]u8,
+    path: []u8,
     ssid: []u8,
-    title: [:0]u8,
+    title: []u8,
     strength: u8,
     security: Security,
     connected: bool,
-    known: ?[:0]u8 = null,
+    known: ?[]u8 = null,
 
     pub fn passwordRequired(self: AccessPoint) bool {
         return self.security != .open and self.known == null;
@@ -89,22 +89,22 @@ pub const AccessPoint = struct {
 };
 
 pub const Device = struct {
-    path: [:0]u8,
-    interface: [:0]u8,
+    path: []u8,
+    interface: []u8,
     is_wifi: bool,
-    operational_state: [:0]u8,
+    operational_state: []u8,
     connected: bool,
 };
 
 pub const Profile = struct {
-    path: [:0]u8,
-    title: [:0]u8,
-    kind: [:0]u8,
+    path: []u8,
+    title: []u8,
+    kind: []u8,
     active: bool,
 };
 
 pub const Indicator = struct {
-    icon: [:0]const u8,
+    icon: []const u8,
     title: []const u8,
     strength: ?u8 = null,
 };
@@ -193,23 +193,23 @@ pub const Action = union(enum) {
 
 pub const Result = union(enum) {
     success,
-    failure: [:0]const u8,
+    failure: []const u8,
 };
 
 pub const Changed = *const fn (?*anyopaque, *Client) void;
 pub const Done = *const fn (?*anyopaque, Result) void;
 
-const OrderedEntry = struct { path: [:0]u8, strength: u8 };
+const OrderedEntry = struct { path: []u8, strength: u8 };
 const LinkInfo = struct {
-    path: [:0]u8,
-    interface: [:0]u8,
-    operational_state: [:0]u8,
+    path: []u8,
+    interface: []u8,
+    operational_state: []u8,
     connected: bool,
 };
 const LinkFetch = struct {
     service: *Service,
-    path: [:0]u8,
-    interface: [:0]u8,
+    path: []u8,
+    interface: []u8,
     epoch: u64,
     serial: u32 = 0,
 };
@@ -612,8 +612,8 @@ const Operation = struct {
     agent_registered: bool = false,
     passphrase: ?[]u8 = null,
     passphrase_sent: bool = false,
-    target_path: ?[:0]u8 = null,
-    hidden_ssid: ?[:0]u8 = null,
+    target_path: ?[]u8 = null,
+    hidden_ssid: ?[]u8 = null,
     serial: u32 = 0,
     cancel: ?*mainloop.Cancellable = null,
     cancel_id: u64 = 0,
@@ -738,7 +738,7 @@ const Operation = struct {
 
     fn fail(self: *Operation, text_msg: []const u8) void {
         const a = self.allocator;
-        const copy = a.dupeSentinel(u8, text_msg, 0) catch {
+        const copy = a.dupe(u8, text_msg) catch {
             self.finish(.{ .failure = "Operation failed" });
             return;
         };

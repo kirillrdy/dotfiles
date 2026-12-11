@@ -8,10 +8,10 @@ pub const Page = enum { wifi, network, saved, hidden, power };
 pub const Row = struct {
     item: usize,
     remove: ?usize = null,
-    key: [:0]const u8,
+    key: []const u8,
     kind: enum { access_point, device, profile },
-    icon: [:0]const u8,
-    subtitle: [:0]const u8 = "",
+    icon: []const u8,
+    subtitle: []const u8 = "",
     connected: bool = false,
     secure: bool = false,
     strength: u8 = 0,
@@ -19,11 +19,11 @@ pub const Row = struct {
 /// Label and value pairs for the Power page, formatted from one battery reading.
 pub const PowerRows = struct {
     const capacity = 8;
-    labels: [capacity][:0]const u8 = undefined,
-    values: [capacity][:0]const u8 = undefined,
+    labels: [capacity][]const u8 = undefined,
+    values: [capacity][]const u8 = undefined,
     buffers: [capacity][48]u8 = undefined,
     len: usize = 0,
-    fn add(self: *PowerRows, label: [:0]const u8, comptime format: []const u8, args: anytype) void {
+    fn add(self: *PowerRows, label: []const u8, comptime format: []const u8, args: anytype) void {
         self.labels[self.len] = label;
         self.values[self.len] = std.fmt.bufPrintSentinel(&self.buffers[self.len], format, args, 0) catch "…";
         self.len += 1;
@@ -132,7 +132,7 @@ pub const View = struct {
             item.clip = clip;
         };
     }
-    fn iconButton(self: *View, ui: *form.Form, canvas: p.Canvas, id: usize, icon: [:0]const u8) !void {
+    fn iconButton(self: *View, ui: *form.Form, canvas: p.Canvas, id: usize, icon: []const u8) !void {
         try p.iconButton(&self.icons, ui, canvas, id, icon);
     }
     fn paintPower(self: *View, ui: *form.Form, canvas: p.Canvas, y: f64) !void {
@@ -203,7 +203,7 @@ pub const View = struct {
             const unavailable = !self.available;
             const disabled = self.page == .wifi and (!self.radio or !self.hardware);
             const missing = self.page == .wifi and !self.has_wifi;
-            const status: [:0]const u8 = if (unavailable) "Network Unavailable" else if (missing) "No Wi-Fi Adapter Found" else if (disabled) (if (!self.hardware) "Wi-Fi Unavailable" else "Wi-Fi Off") else if (self.page == .saved) "No Saved Networks" else if (self.page == .network) "No Network Connections" else "No Networks Found";
+            const status: []const u8 = if (unavailable) "Network Unavailable" else if (missing) "No Wi-Fi Adapter Found" else if (disabled) (if (!self.hardware) "Wi-Fi Unavailable" else "Wi-Fi Off") else if (self.page == .saved) "No Saved Networks" else if (self.page == .network) "No Network Connections" else "No Networks Found";
             const top: f64 = if (self.page == .wifi) @max(y + 340, f.height / 2) else f.height / 2 - 80;
             try self.icons.paint(ui.window.resources, ui.allocator, canvas, if (disabled) "network-wireless-disabled-symbolic" else "network-wireless-no-route-symbolic", f.sidebar + (f.width - f.sidebar) / 2 - 32, top, 64);
             try p.text(ui, canvas, status, .{ .x = f.x, .y = top + 80, .width = f.content_width, .height = 36 }, 22, true, true, 0xffffff);
@@ -214,7 +214,7 @@ pub const View = struct {
         try p.text(ui, canvas, "Settings", .{ .x = 40, .y = 6, .width = f.sidebar - 80, .height = 34 }, 14.666, true, true, 0xffffff);
         try self.iconButton(ui, canvas, self.search, "edit-find-symbolic");
         try self.iconButton(ui, canvas, self.refresh, "view-refresh-symbolic");
-        for ([_]usize{ self.wifi_nav, self.network_nav, self.sound_nav, self.power_nav }, [_][:0]const u8{ "network-wireless-symbolic", "network-workgroup-symbolic", "audio-volume-high-symbolic", "battery-symbolic" }, 0..) |id, icon, i| {
+        for ([_]usize{ self.wifi_nav, self.network_nav, self.sound_nav, self.power_nav }, [_][]const u8{ "network-wireless-symbolic", "network-workgroup-symbolic", "audio-volume-high-symbolic", "battery-symbolic" }, 0..) |id, icon, i| {
             const r = ui.get(id).bounds;
             const selected = i == @as(usize, switch (self.page) {
                 .network => 1,
@@ -226,7 +226,7 @@ pub const View = struct {
             try p.title(ui, canvas, id, .{ .x = r.x + 42, .y = r.y, .width = r.width - 56, .height = r.height }, false, 0xffffff);
         }
         if (self.searching) try ui.get(self.query).entry.?.paint(target, scale) else {
-            const heading: [:0]const u8 = switch (self.page) {
+            const heading: []const u8 = switch (self.page) {
                 .wifi => "Wi-Fi",
                 .network => "Network",
                 .saved => "Saved Wi-Fi Networks",

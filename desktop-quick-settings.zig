@@ -35,7 +35,7 @@ pub const Controls = struct {
     popup: popup.Host = undefined,
     tooltip: Tooltip = .{},
     view: native.View,
-    network_paths: [8]?[:0]u8 = @splat(null),
+    network_paths: [8]?[]u8 = @splat(null),
     profile_context: ?*anyopaque = null,
     profile_selected: ?*const fn (?*anyopaque, usize) void = null,
     battery_service: ?*battery_backend.Service = null,
@@ -54,7 +54,7 @@ pub const Controls = struct {
     cancel: *mainloop.Cancellable,
     dialog: ?*auth.Dialog = null,
     dialog_power: bool = false,
-    dialog_value: ?[:0]u8 = null,
+    dialog_value: ?[]u8 = null,
     end_session: ?session.Action = null,
     end_session_seconds: u32 = 0,
     end_session_timer: u32 = 0,
@@ -214,7 +214,7 @@ pub const Controls = struct {
             self.view.hover = .none;
             self.redraw();
         }
-        const tooltip: ?[:0]const u8 = switch (self.view.hover) {
+        const tooltip: ?[]const u8 = switch (self.view.hover) {
             .battery, .profiles, .profile_toggle => "Power Mode",
             .screenshot => "Take Screenshot",
             .settings => "Settings",
@@ -506,7 +506,7 @@ pub const Controls = struct {
     }
     pub fn renderNetwork(self: *Controls, state: *const network_backend.State) void {
         const focused_path = if (@backingInt(self.view.focus) >= @backingInt(Target.network0) and @backingInt(self.view.focus) <= @backingInt(Target.network7)) self.network_paths[@backingInt(self.view.focus) - @backingInt(Target.network0)] else null;
-        const restore_focus = if (focused_path) |path| self.allocator.dupeSentinel(u8, path, 0) catch @panic("out of memory") else null;
+        const restore_focus = if (focused_path) |path| self.allocator.dupe(u8, path) catch @panic("out of memory") else null;
         defer if (restore_focus) |path| self.allocator.free(path);
         if (restore_focus != null) self.view.focus = .none;
         const model = &self.view.model;
@@ -525,7 +525,7 @@ pub const Controls = struct {
             };
             if (duplicate) continue;
             const i = model.network_count;
-            self.network_paths[i] = self.allocator.dupeSentinel(u8, ap.path, 0) catch @panic("out of memory");
+            self.network_paths[i] = self.allocator.dupe(u8, ap.path) catch @panic("out of memory");
             if (restore_focus) |path| if (std.mem.eql(u8, path, ap.path)) {
                 self.view.focus = @fromBackingInt(@intCast(@backingInt(Target.network0) + i));
             };
@@ -582,9 +582,8 @@ pub const Controls = struct {
     }
     fn connectNetwork(self: *Controls, index: usize) void {
         const path = self.network_paths[index] orelse return;
-        const ssid = path.ptr;
         const client = self.devices.network_client orelse return;
-        const ap = client.state().ap(std.mem.span(ssid)) orelse return;
+        const ap = client.state().ap(path) orelse return;
         if (!ap.passwordRequired()) {
             self.networkAction(.{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid } });
             return;
@@ -603,7 +602,7 @@ pub const Controls = struct {
             return;
         };
         self.dialog = dialog;
-        self.dialog_value = self.allocator.dupeSentinel(u8, std.mem.span(ssid), 0) catch @panic("out of memory");
+        self.dialog_value = self.allocator.dupe(u8, path) catch @panic("out of memory");
         self.refs += 1;
         dialog.responded = &networkConfirmed;
         dialog.response_context = self;
@@ -632,7 +631,7 @@ pub const Controls = struct {
     /// Mirrors GNOME Shell's end-session dialog: the action runs on its own
     /// when the countdown expires unless it is cancelled.
     const end_session_timeout = 60;
-    fn endSessionTitle(action: session.Action) [:0]const u8 {
+    fn endSessionTitle(action: session.Action) []const u8 {
         return switch (action) {
             .reboot => "Restart",
             .poweroff => "Power Off",
@@ -640,13 +639,13 @@ pub const Controls = struct {
             .@"suspend" => "Suspend",
         };
     }
-    fn endSessionDescription(buffer: []u8, action: session.Action, seconds: u32) [:0]const u8 {
+    fn endSessionDescription(buffer: []u8, action: session.Action, seconds: u32) []const u8 {
         const unit = if (seconds == 1) "second" else "seconds";
         return (switch (action) {
-            .reboot => std.fmt.bufPrintSentinel(buffer, "The system will restart automatically in {d} {s}.", .{ seconds, unit }, 0),
-            .poweroff => std.fmt.bufPrintSentinel(buffer, "The system will power off automatically in {d} {s}.", .{ seconds, unit }, 0),
-            .logout => std.fmt.bufPrintSentinel(buffer, "You will be logged out automatically in {d} {s}.", .{ seconds, unit }, 0),
-            .@"suspend" => std.fmt.bufPrintSentinel(buffer, "The system will suspend automatically in {d} {s}.", .{ seconds, unit }, 0),
+            .reboot => std.fmt.bufPrint(buffer, "The system will restart automatically in {d} {s}.", .{ seconds, unit }),
+            .poweroff => std.fmt.bufPrint(buffer, "The system will power off automatically in {d} {s}.", .{ seconds, unit }),
+            .logout => std.fmt.bufPrint(buffer, "You will be logged out automatically in {d} {s}.", .{ seconds, unit }),
+            .@"suspend" => std.fmt.bufPrint(buffer, "The system will suspend automatically in {d} {s}.", .{ seconds, unit }),
         }) catch unreachable;
     }
     fn confirmAction(self: *Controls, action: session.Action) void {

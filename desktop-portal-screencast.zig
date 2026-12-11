@@ -13,7 +13,7 @@ pub const Stream = struct {
     io: std.Io,
     environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
-    name: [:0]u8,
+    name: []u8,
     cursor: bool,
     capture: ?*Capture = null,
     node: ?*pipewire.Node = null,
@@ -34,7 +34,7 @@ pub const Stream = struct {
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, name: []const u8, cursor: bool, callback: *const fn (?*anyopaque, ?u32) void, data: ?*anyopaque) !*Stream {
         const self = try allocator.create(Stream);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .name = try allocator.dupeSentinel(u8, name, 0), .cursor = cursor, .callback = callback, .data = data };
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .name = try allocator.dupe(u8, name), .cursor = cursor, .callback = callback, .data = data };
         self.timer = loop.timeout(10, self, tick);
         return self;
     }

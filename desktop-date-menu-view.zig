@@ -9,7 +9,7 @@ const data = banner;
 pub const Rect = raster.Rect;
 pub const NoticeTarget = struct { id: u32, part: banner.Target };
 pub const Target = union(enum) { none, today, previous, month, next, day: usize, clear, scrollbar, notice: NoticeTarget };
-pub const Effect = union(enum) { none, clear, dismiss: u32, activate: struct { id: u32, key: [:0]const u8 } };
+pub const Effect = union(enum) { none, clear, dismiss: u32, activate: struct { id: u32, key: []const u8 } };
 const Card = struct {
     view: banner.View,
     y: f64 = 0,
@@ -168,14 +168,14 @@ pub const View = struct {
             i -= 1;
             const notice = notices[i];
             const actions = try a.alloc(data.Action, notice.actions.len);
-            for (actions, notice.actions) |*copy, action| copy.* = .{ .key = try a.dupeSentinel(u8, action.key, 0), .label = try a.dupeSentinel(u8, action.label, 0) };
+            for (actions, notice.actions) |*copy, action| copy.* = .{ .key = try a.dupe(u8, action.key), .label = try a.dupe(u8, action.label) };
             var view = banner.View.init(self.allocator, self.io, self.resources, .{
                 .id = notice.id,
                 .created = notice.created,
-                .app = try a.dupeSentinel(u8, notice.app, 0),
-                .title = try a.dupeSentinel(u8, notice.title, 0),
-                .body = try a.dupeSentinel(u8, notice.body, 0),
-                .icon = try a.dupeSentinel(u8, notice.icon, 0),
+                .app = try a.dupe(u8, notice.app),
+                .title = try a.dupe(u8, notice.title),
+                .body = try a.dupe(u8, notice.body),
+                .icon = try a.dupe(u8, notice.icon),
                 .actions = actions,
             }, .{}, 424);
             errdefer view.deinit();
@@ -228,12 +228,12 @@ pub const View = struct {
         for (self.snapshot.cards.items) |*card| try card.view.prepare(scale);
         try self.layout();
     }
-    fn dateLabel(self: *View, index: usize, day: DateTime, format: [:0]const u8, size: f64, bold: bool, width: u32, scale: u32) !void {
+    fn dateLabel(self: *View, index: usize, day: DateTime, format: []const u8, size: f64, bold: bool, width: u32, scale: u32) !void {
         var buffer: [128]u8 = undefined;
         const value = day.format(&buffer, format) catch return error.DateUnavailable;
         try self.label(index, value, size, bold, width, scale);
     }
-    fn label(self: *View, index: usize, value: [:0]const u8, size: f64, bold: bool, width: u32, scale: u32) !void {
+    fn label(self: *View, index: usize, value: []const u8, size: f64, bold: bool, width: u32, scale: u32) !void {
         self.masks[index] = try self.renderer.renderLayout(self.allocator, value, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = size * @as(f64, @floatFromInt(scale)), .dpi = 96 * @as(f64, @floatFromInt(scale)), .width = width * scale, .ellipsize = true, .origin = .top });
     }
     fn layout(self: *View) !void {

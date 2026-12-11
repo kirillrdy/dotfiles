@@ -17,18 +17,18 @@ pub const Mode = enum {
 };
 pub const Target = enum { none, entry, confirmation, cancel, accept, choice0, choice1, choice2 };
 pub const Rect = raster.Rect;
-pub const Choice = struct { label: [:0]const u8, enabled: bool = true, selected: bool = false };
+pub const Choice = struct { label: []const u8, enabled: bool = true, selected: bool = false };
 pub const choice_targets = [_]Target{ .choice0, .choice1, .choice2 };
 const Part = struct { mask: text.Mask, y: u32 };
 pub const View = struct {
     mode: Mode,
-    title: [:0]const u8 = "SSH Authentication",
-    accept_label: ?[:0]const u8 = null,
+    title: []const u8 = "SSH Authentication",
+    accept_label: ?[]const u8 = null,
     enabled: bool = true,
     confirmation: bool = false,
-    cancel_label: ?[:0]const u8 = null,
+    cancel_label: ?[]const u8 = null,
     choices: []const Choice = &.{},
-    status: ?[:0]const u8 = null,
+    status: ?[]const u8 = null,
     status_error: bool = false,
     status_height: u32 = 0,
     width: u32 = 460,
@@ -67,13 +67,13 @@ pub const View = struct {
         self.parts.deinit(allocator);
         self.renderer.deinit();
     }
-    pub fn prepare(self: *View, allocator: std.mem.Allocator, prompt: [:0]const u8, scale: u32) !void {
+    pub fn prepare(self: *View, allocator: std.mem.Allocator, prompt: []const u8, scale: u32) !void {
         if (self.choices.len > 3 or (self.choices.len != 0 and self.mode != .information)) return error.InvalidChoices;
         if (self.scale == scale) return;
         if (!std.unicode.utf8ValidateSlice(prompt)) return error.InvalidText;
         self.invalidate(allocator);
         errdefer self.invalidate(allocator);
-        for ([_][:0]const u8{ self.title, self.cancel_label orelse (if (self.mode == .confirm) "Deny" else "Cancel"), self.accept_label orelse switch (self.mode) {
+        for ([_][]const u8{ self.title, self.cancel_label orelse (if (self.mode == .confirm) "Deny" else "Cancel"), self.accept_label orelse switch (self.mode) {
             .password => "Unlock",
             .confirm => "Allow",
             .information => "Close",
@@ -93,7 +93,7 @@ pub const View = struct {
             while (true) {
                 var size = @min(remaining.len, 512);
                 while (size < remaining.len and remaining[size] & 0xc0 == 0x80) size -= 1;
-                const value = try allocator.dupeSentinel(u8, remaining[0..size], 0);
+                const value = try allocator.dupe(u8, remaining[0..size]);
                 defer allocator.free(value);
                 const mask = try self.renderer.renderLayout(allocator, value, .{ .size = 14.666 * @as(f64, @floatFromInt(scale)), .dpi = 96 * @as(f64, @floatFromInt(scale)), .width = (self.width - 2 * margin) * scale, .line_height = 20 * scale, .lines = 64, .alignment = .center, .origin = .top });
                 self.parts.append(allocator, .{ .mask = mask, .y = self.prompt_height }) catch |err| {
@@ -107,7 +107,7 @@ pub const View = struct {
             }
         }
         if (self.confirmation) {
-            for ([_][:0]const u8{ "Password", "Confirm password" }, 4..) |value, i| {
+            for ([_][]const u8{ "Password", "Confirm password" }, 4..) |value, i| {
                 self.masks[i] = try self.renderer.renderLayout(allocator, value, .{ .size = 14.666 * @as(f64, @floatFromInt(scale)), .dpi = 96 * @as(f64, @floatFromInt(scale)), .origin = .top });
             }
         }

@@ -277,9 +277,9 @@ pub const FrameCapture = struct {
 pub const SelectionOverlay = struct {
     pub const Config = struct {
         requested: ?[]const u8 = null,
-        namespace: [:0]const u8 = "desktop-selection",
+        namespace: []const u8 = "desktop-selection",
         point: bool = false,
-        hint: ?[:0]const u8 = null,
+        hint: ?[]const u8 = null,
         min_size: i32 = 4,
         cancel_on_other_button: bool = false,
     };
@@ -334,8 +334,8 @@ pub const SelectionOverlay = struct {
             const scale = self.surface.output.scale;
             const size: [2]i32 = .{ rect.w, rect.h };
             if (std.mem.eql(i32, &self.label_size, &size) and self.label_scale == scale) return;
-            var buffer: [64:0]u8 = undefined;
-            const value = std.fmt.bufPrintSentinel(&buffer, "{d} × {d}", .{ rect.w, rect.h }, 0) catch return;
+            var buffer: [64]u8 = undefined;
+            const value = std.fmt.bufPrint(&buffer, "{d} × {d}", .{ rect.w, rect.h }) catch return;
             const next = self.renderer.render(self.owner.allocator, "Adwaita Sans Bold", 11 * scale, value) catch |err| {
                 std.log.warn("selection label: {s}", .{@errorName(err)});
                 return;
@@ -604,15 +604,15 @@ pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.I
         const files = @import("desktop-paths.zig");
         const dirs = resources.dirs();
         const directory = if (dirs.special(.pictures)) |pictures|
-            try std.fmt.allocPrintSentinel(allocator, "{s}/Screenshots", .{pictures}, 0)
+            try std.fmt.allocPrint(allocator, "{s}/Screenshots", .{pictures})
         else
-            try std.fmt.allocPrintSentinel(allocator, "{s}/Pictures/Screenshots", .{dirs.home}, 0);
+            try std.fmt.allocPrint(allocator, "{s}/Pictures/Screenshots", .{dirs.home});
         defer allocator.free(directory);
         try files.makeDirectories(io, directory, 0o755);
         const now = try @import("desktop-datetime.zig").DateTime.now(io, resources.localZone());
         var stamp: [64]u8 = undefined;
         const timestamp = try now.format(&stamp, "%Y-%m-%d_%H-%M-%S_%f");
-        const path = try std.fmt.allocPrintSentinel(allocator, "{s}/Screenshot_{s}.png", .{ directory, timestamp }, 0);
+        const path = try std.fmt.allocPrint(allocator, "{s}/Screenshot_{s}.png", .{ directory, timestamp });
         defer allocator.free(path);
         try writeFile(io, path, encoded);
         std.debug.print("Screenshot saved to {s}\n", .{path});

@@ -50,9 +50,9 @@ pub const Target = enum {
 pub const Submenu = enum { none, network, profiles, power, dnd };
 /// Do Not Disturb durations offered by the tile's menu, in seconds.
 pub const dnd_durations = [_]i64{ 30 * 60, 60 * 60, 4 * 60 * 60, 8 * 60 * 60 };
-pub const dnd_duration_names = [_][:0]const u8{ "For 30 Minutes", "For 1 Hour", "For 4 Hours", "For 8 Hours" };
+pub const dnd_duration_names = [_][]const u8{ "For 30 Minutes", "For 1 Hour", "For 4 Hours", "For 8 Hours" };
 pub const Text = struct {
-    bytes: [256:0]u8 = @splat(0),
+    bytes: [256]u8 = @splat(0),
     len: usize = 0,
     pub fn set(self: *Text, value: []const u8) void {
         self.len = @min(value.len, 256);
@@ -60,11 +60,11 @@ pub const Text = struct {
         @memcpy(self.bytes[0..self.len], value[0..self.len]);
         self.bytes[self.len] = 0;
     }
-    pub fn slice(self: *const Text) [:0]const u8 {
-        return self.bytes[0..self.len :0];
+    pub fn slice(self: *const Text) []const u8 {
+        return self.bytes[0..self.len];
     }
 };
-pub const Network = struct { title: Text = .{}, connected: bool = false, secure: bool = false, icon: [:0]const u8 = "network-wireless-symbolic" };
+pub const Network = struct { title: Text = .{}, connected: bool = false, secure: bool = false, icon: []const u8 = "network-wireless-symbolic" };
 pub const Model = struct {
     volume: ?f64 = null,
     muted: bool = false,
@@ -87,9 +87,9 @@ pub const Rect = raster.Rect;
 const Item = struct {
     target: Target,
     rect: Rect,
-    title: [:0]const u8 = "",
-    subtitle: [:0]const u8 = "",
-    icon: [:0]const u8 = "",
+    title: []const u8 = "",
+    subtitle: []const u8 = "",
+    icon: []const u8 = "",
     enabled: bool = true,
     active: bool = false,
     row: bool = false,
@@ -98,7 +98,7 @@ const Item = struct {
 };
 const count = @typeInfo(Target).@"enum".field_names.len;
 const Cached = struct {
-    value: ?[:0]u8 = null,
+    value: ?[]u8 = null,
     mask: ?text.Mask = null,
     width: u32 = 0,
     scale: u32 = 0,
@@ -109,11 +109,11 @@ const Cached = struct {
         if (self.mask) |mask| mask.deinit(allocator);
         self.* = .{};
     }
-    fn get(self: *Cached, allocator: std.mem.Allocator, renderer: *text.Renderer, value: [:0]const u8, width: u32, scale: u32, size: f64, bold: bool) !text.Mask {
+    fn get(self: *Cached, allocator: std.mem.Allocator, renderer: *text.Renderer, value: []const u8, width: u32, scale: u32, size: f64, bold: bool) !text.Mask {
         if (self.value == null or !std.mem.eql(u8, self.value.?, value) or self.width != width or self.scale != scale or self.size != size or self.bold != bold) {
             self.clear(allocator);
             errdefer self.clear(allocator);
-            self.value = try allocator.dupeSentinel(u8, value, 0);
+            self.value = try allocator.dupe(u8, value);
             self.mask = try renderer.renderLayout(allocator, value, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = size * @as(f64, @floatFromInt(scale)), .dpi = 96 * @as(f64, @floatFromInt(scale)), .width = width * scale, .ellipsize = true, .origin = .top });
             self.width = width;
             self.scale = scale;
@@ -124,7 +124,7 @@ const Cached = struct {
     }
 };
 const Icon = struct {
-    name: ?[:0]u8 = null,
+    name: ?[]u8 = null,
     pixels: ?[]u8 = null,
     scale: u32 = 0,
     width: u32 = 0,
@@ -134,11 +134,11 @@ const Icon = struct {
         if (self.pixels) |pixels| allocator.free(pixels);
         self.* = .{};
     }
-    fn prepare(self: *Icon, resources: *Resources, allocator: std.mem.Allocator, name: [:0]const u8, scale: u32) !void {
+    fn prepare(self: *Icon, resources: *Resources, allocator: std.mem.Allocator, name: []const u8, scale: u32) !void {
         if (self.name != null and std.mem.eql(u8, self.name.?, name) and self.scale == scale) return;
         self.clear(allocator);
         errdefer self.clear(allocator);
-        self.name = try allocator.dupeSentinel(u8, name, 0);
+        self.name = try allocator.dupe(u8, name);
         self.scale = scale;
         if (name.len == 0) return;
         const image = @import("desktop-icons.zig").load(resources, allocator, name, 16, scale, @import("desktop-icons.zig").white) orelse return;
@@ -219,7 +219,7 @@ pub const View = struct {
         const right = @as(f64, @floatFromInt(self.width)) - 25;
         const content = right - 25;
         if (m.battery.len > 0) self.add(.{ .target = .battery, .rect = .{ .x = 25, .y = 25, .width = 110, .height = 38 }, .title = m.battery.slice(), .icon = m.battery_icon.slice() });
-        for ([_]Target{ .screenshot, .settings, .lock, .power }, [_][:0]const u8{ "screenshooter-symbolic", "emblem-system-symbolic", "system-lock-screen-symbolic", "system-shutdown-symbolic" }, 0..) |target, icon, i| self.add(.{ .target = target, .rect = .{ .x = right - 188 + @as(f64, @floatFromInt(i)) * 50, .y = 25, .width = 38, .height = 38 }, .icon = icon, .active = target == .power and self.submenu == .power });
+        for ([_]Target{ .screenshot, .settings, .lock, .power }, [_][]const u8{ "screenshooter-symbolic", "emblem-system-symbolic", "system-lock-screen-symbolic", "system-shutdown-symbolic" }, 0..) |target, icon, i| self.add(.{ .target = target, .rect = .{ .x = right - 188 + @as(f64, @floatFromInt(i)) * 50, .y = 25, .width = 38, .height = 38 }, .icon = icon, .active = target == .power and self.submenu == .power });
         var y: f64 = 75;
         if (self.submenu == .power) y = self.menu(y, content);
         if (m.volume != null) {
@@ -233,8 +233,8 @@ pub const View = struct {
             y += 40;
         }
         const tile_width = (content - 12) / 2;
-        const titles = [_][:0]const u8{ "Wi-Fi", "Power Mode" };
-        const subtitles = [_][:0]const u8{ m.network_title.slice(), if (m.power_state.active) |profile| profile_names[@backingInt(profile)] else if (m.power_state.available[1]) "Custom" else "Unavailable" };
+        const titles = [_][]const u8{ "Wi-Fi", "Power Mode" };
+        const subtitles = [_][]const u8{ m.network_title.slice(), if (m.power_state.active) |profile| profile_names[@backingInt(profile)] else if (m.power_state.available[1]) "Custom" else "Unavailable" };
         for (0..2) |i| {
             const x = 25 + @as(f64, @floatFromInt(i)) * (tile_width + 12);
             const active = if (i == 0) m.wifi_enabled else m.power_state.active != null and m.power_state.active.? != .balanced;
@@ -274,7 +274,7 @@ pub const View = struct {
                 row_y += 36;
             },
             .power => {
-                for ([_]Target{ .suspend_action, .reboot, .poweroff, .logout }, [_][:0]const u8{ "Suspend", "Restart…", "Power Off…", "Log Out…" }) |target, title| {
+                for ([_]Target{ .suspend_action, .reboot, .poweroff, .logout }, [_][]const u8{ "Suspend", "Restart…", "Power Off…", "Log Out…" }) |target, title| {
                     self.add(.{ .target = target, .rect = .{ .x = 37, .y = row_y, .width = width - 24, .height = 36 }, .title = title, .row = true, .enabled = !self.model.session_busy });
                     row_y += 36;
                 }
@@ -308,7 +308,7 @@ pub const View = struct {
         canvas.draw(&.{inner.shape(35)}, rgb(if (self.submenu == .none) 0x36363a else 0x202023, 1));
         if (self.menu_rect) |rect| {
             canvas.draw(&.{rect.shape(24)}, rgb(0x48484b, 1));
-            const title: [:0]const u8 = switch (self.submenu) {
+            const title: []const u8 = switch (self.submenu) {
                 .network => "Wi-Fi",
                 .profiles => "Power Mode",
                 .power => "Power Off",
@@ -404,8 +404,8 @@ fn paintButton(canvas: raster.Canvas, rect: Rect, radius: f64, cap: Cap, color: 
     }
     canvas.draw(&.{.{ .polygon = &points }}, color);
 }
-pub const profile_names = [_][:0]const u8{ "Performance", "Balanced", "Power Saver" };
-pub const profile_icons = [_][:0]const u8{ "power-profile-performance-symbolic", "power-profile-balanced-symbolic", "power-profile-power-saver-symbolic" };
+pub const profile_names = [_][]const u8{ "Performance", "Balanced", "Power Saver" };
+pub const profile_icons = [_][]const u8{ "power-profile-performance-symbolic", "power-profile-balanced-symbolic", "power-profile-power-saver-symbolic" };
 const rgb = raster.Color.rgb;
 const paintMask = text.paintMask;
 

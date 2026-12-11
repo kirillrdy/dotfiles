@@ -6,13 +6,13 @@ const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 
-pub const Action = struct { key: [:0]const u8, label: [:0]const u8 };
+pub const Action = struct { key: []const u8, label: []const u8 };
 pub const Data = struct {
     id: u32,
-    app: [:0]const u8,
-    title: [:0]const u8,
-    body: [:0]const u8,
-    icon: [:0]const u8 = "application-x-executable-symbolic",
+    app: []const u8,
+    title: []const u8,
+    body: []const u8,
+    icon: []const u8 = "application-x-executable-symbolic",
     image: ?decode.Image = null,
     actions: []const Action = &.{},
     created: i64,
@@ -49,8 +49,8 @@ pub const View = struct {
     masks: [7]?text.Mask = @splat(null), // app, title, body, three actions, age
     shadow: ?[]u8 = null,
     icon: ?decode.Image = null,
-    action_keys: [3]?[:0]const u8 = @splat(null),
-    action_labels: [3]?[:0]const u8 = @splat(null),
+    action_keys: [3]?[]const u8 = @splat(null),
+    action_labels: [3]?[]const u8 = @splat(null),
     action_count: usize = 0,
     action_widths: [3]f64 = @splat(0),
     body_height: u32 = 19,
@@ -137,7 +137,7 @@ pub const View = struct {
         self.expanded = !self.expanded;
         self.clear();
     }
-    fn label(self: *View, value: [:0]const u8, width: u32, bold: bool, body: bool, scale: u32) !text.Mask {
+    fn label(self: *View, value: []const u8, width: u32, bold: bool, body: bool, scale: u32) !text.Mask {
         return self.renderer.renderLayout(self.allocator, value, .{
             .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans",
             .size = 14.666 * @as(f64, @floatFromInt(scale)),
@@ -159,7 +159,7 @@ pub const View = struct {
         self.masks[2] = try self.label(self.notice.body, content_width, false, true, scale);
         const age = @max(0, @divTrunc(std.Io.Clock.real.now(self.io).toMicroseconds(), 1000000) - self.notice.created);
         var buffer: [64]u8 = undefined;
-        const age_text: [:0]const u8 = if (age < 60) "Just now" else if (age < 3600) std.fmt.bufPrintSentinel(&buffer, "{d}m ago", .{@divTrunc(age, 60)}, 0) catch unreachable else std.fmt.bufPrintSentinel(&buffer, "{d}h ago", .{@divTrunc(age, 3600)}, 0) catch unreachable;
+        const age_text: []const u8 = if (age < 60) "Just now" else if (age < 3600) std.fmt.bufPrint(&buffer, "{d}m ago", .{@divTrunc(age, 60)}) catch unreachable else std.fmt.bufPrint(&buffer, "{d}h ago", .{@divTrunc(age, 3600)}) catch unreachable;
         self.masks[6] = try self.renderer.renderLayout(self.allocator, age_text, .{ .size = 12 * @as(f64, @floatFromInt(scale)), .dpi = 96 * @as(f64, @floatFromInt(scale)), .width = 65 * scale, .ellipsize = true, .origin = .top });
         self.expandable = self.expanded or self.masks[2].?.ellipsized or self.action_count > 0;
         const age_width = std.math.divCeil(u32, self.masks[6].?.logical_width, scale) catch unreachable;

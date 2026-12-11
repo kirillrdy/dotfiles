@@ -18,7 +18,7 @@ pub const Props = struct {
     arena: std.heap.ArenaAllocator,
     items: std.ArrayList(Pair) = .empty,
 
-    pub const Pair = struct { key: [:0]const u8, value: [:0]const u8 };
+    pub const Pair = struct { key: []const u8, value: []const u8 };
 
     pub fn init(a: std.mem.Allocator) Props {
         return .{ .arena = .init(a) };
@@ -30,7 +30,7 @@ pub const Props = struct {
         _ = self.arena.reset(.retain_capacity);
         self.items = .empty;
     }
-    pub fn get(self: *const Props, key: []const u8) ?[:0]const u8 {
+    pub fn get(self: *const Props, key: []const u8) ?[]const u8 {
         for (self.items.items) |item| if (std.mem.eql(u8, item.key, key)) return item.value;
         return null;
     }
@@ -40,12 +40,12 @@ pub const Props = struct {
     }
     pub fn set(self: *Props, key: []const u8, value: []const u8) !void {
         const a = self.arena.allocator();
-        const owned = try a.dupeSentinel(u8, value, 0);
+        const owned = try a.dupe(u8, value);
         for (self.items.items) |*item| if (std.mem.eql(u8, item.key, key)) {
             item.value = owned;
             return;
         };
-        try self.items.append(a, .{ .key = try a.dupeSentinel(u8, key, 0), .value = owned });
+        try self.items.append(a, .{ .key = try a.dupe(u8, key), .value = owned });
     }
     pub fn print(self: *Props, key: []const u8, comptime format: []const u8, arguments: anytype) !void {
         var buffer: [512]u8 = undefined;

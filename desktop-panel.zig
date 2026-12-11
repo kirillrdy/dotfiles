@@ -32,7 +32,7 @@ const Panel = struct {
     hovered_index: ?usize = null,
     tooltip_surface: ?*wire.Surface = null,
     tooltip_timer: u32 = 0,
-    tooltip_text: [:0]const u8 = "",
+    tooltip_text: []const u8 = "",
     tooltip_owned: bool = false,
     tooltip_label: widgets.native.Label = .{},
     tooltip_x: i32 = 0,
@@ -162,7 +162,7 @@ const Panel = struct {
         self.clearTooltipText();
     }
 
-    fn tooltipFor(self: *const Panel, index: usize, x: f64, y: f64) [:0]const u8 {
+    fn tooltipFor(self: *const Panel, index: usize, x: f64, y: f64) []const u8 {
         if (self.usageVisible()) return "";
         const slot = self.slots.items[index];
         const m = slot.module;
@@ -241,7 +241,7 @@ const Panel = struct {
                 self.hideTooltip();
             } else if (!std.mem.eql(u8, self.tooltip_text, text)) {
                 self.hideTooltip();
-                self.tooltip_text = self.app.allocator.dupeSentinel(u8, text, 0) catch return;
+                self.tooltip_text = self.app.allocator.dupe(u8, text) catch return;
                 self.tooltip_owned = true;
                 self.tooltip_x = @intFromFloat(@round(x));
                 self.tooltip_timer = self.app.loop.timeout(500, self, onTooltipTimer);
@@ -443,7 +443,7 @@ pub const Service = struct {
 
     pub fn update(self: *Service, source: []const u8, value: @import("desktop-panel-data.zig").Update) void {
         for (self.app.panels.items) |panel| for (panel.slots.items) |slot| {
-            if (std.mem.eql(u8, std.mem.span(slot.module.source), source)) widgets.update(slot.module, value);
+            if (std.mem.eql(u8, slot.module.source, source)) widgets.update(slot.module, value);
         };
     }
 

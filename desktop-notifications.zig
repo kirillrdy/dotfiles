@@ -24,11 +24,11 @@ const Notice = struct {
     allocator: std.mem.Allocator,
     arena: std.heap.ArenaAllocator,
     id: u32,
-    app: [:0]const u8,
-    title: [:0]const u8,
-    body: [:0]const u8,
-    icon: [:0]const u8,
-    sender: [:0]const u8,
+    app: []const u8,
+    title: []const u8,
+    body: []const u8,
+    icon: []const u8,
+    sender: []const u8,
     actions: []view.Action,
     created: i64,
     image: ?decode.Image = null,
@@ -240,7 +240,7 @@ const Server = struct {
             return;
         };
     }
-    fn activate(data: ?*anyopaque, id: u32, key: [:0]const u8) void {
+    fn activate(data: ?*anyopaque, id: u32, key: []const u8) void {
         const self: *Server = @ptrCast(@alignCast(data));
         const notice = self.find(id) orelse return;
         var exists = false;
@@ -303,18 +303,18 @@ const Server = struct {
         if (notice.icon.len == 0) notice.icon = "application-x-executable-symbolic";
         notice.title = try clip(a, args[3], 150);
         notice.body = try clip(a, args[4], 850);
-        notice.sender = try a.dupeSentinel(u8, sender, 0);
+        notice.sender = try a.dupe(u8, sender);
         const old_id = args[1];
         const hints = args[6];
         notice.critical = hintByte(hints, "urgency") == 2;
         notice.transient = hintBool(hints, "transient");
         notice.resident = hintBool(hints, "resident");
         if (hintString(hints, "desktop-entry")) |entry| {
-            const id = try std.fmt.allocPrintSentinel(a, "{s}.desktop", .{entry}, 0);
+            const id = try std.fmt.allocPrint(a, "{s}.desktop", .{entry});
             if (@import("desktop-appinfo.zig").lookup(self.environ, self.allocator, self.resources, id)) |info| {
                 defer info.unref();
-                notice.app = try a.dupeSentinel(u8, info.display_name, 0);
-                if (info.icon_value) |icon| notice.icon = try a.dupeSentinel(u8, icon, 0);
+                notice.app = try a.dupe(u8, info.display_name);
+                if (info.icon_value) |icon| notice.icon = try a.dupe(u8, icon);
             }
         }
         notice.image = imageHint(self.allocator, self.io, hints);
@@ -351,7 +351,7 @@ const Hints = dbus.Dict([]const u8, dbus.Value);
 /// Notify's arguments: app, replaces, icon, summary, body, actions, hints, timeout.
 const NotifyArgs = struct { []const u8, u32, []const u8, []const u8, []const u8, []const []const u8, Hints, i32 };
 /// Copies at most `limit` characters, with line breaks flattened to spaces.
-fn clip(a: std.mem.Allocator, text: []const u8, limit: usize) ![:0]const u8 {
+fn clip(a: std.mem.Allocator, text: []const u8, limit: usize) ![]const u8 {
     var end: usize = 0;
     var count: usize = 0;
     while (end < text.len and count < limit) : (count += 1) end += std.unicode.utf8ByteSequenceLength(text[end]) catch 1;
@@ -426,7 +426,7 @@ fn imageHint(a: std.mem.Allocator, io: std.Io, hints: Hints) ?decode.Image {
     }
     const value = hintString(hints, "image-path") orelse return null;
     const files = @import("desktop-paths.zig");
-    const file = (if (std.mem.startsWith(u8, value, "file://")) files.pathFromUri(a, value) else a.dupeSentinel(u8, value, 0) catch null) orelse return null;
+    const file = (if (std.mem.startsWith(u8, value, "file://")) files.pathFromUri(a, value) else a.dupe(u8, value) catch null) orelse return null;
     defer a.free(file);
     if (std.fs.path.isAbsolute(file)) return @import("desktop-decode.zig").file(a, io, file, 48);
     return null;
@@ -520,7 +520,7 @@ pub const Service = struct {
     pub fn dismiss(self: *Service, id: u32) void {
         self.server.close(id, 2);
     }
-    pub fn activate(self: *Service, id: u32, key: [:0]const u8) void {
+    pub fn activate(self: *Service, id: u32, key: []const u8) void {
         Server.activate(&self.server, id, key);
     }
     pub fn setCalendarOpen(self: *Service, open: bool) void {

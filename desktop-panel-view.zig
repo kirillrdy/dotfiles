@@ -12,7 +12,7 @@ const overview_foreground: raster.Color = .{ .red = 250.0 / 255.0, .green = 250.
 const secondary: raster.Color = .{ .red = 0.63, .green = 0.63, .blue = 0.63 };
 
 pub const Label = struct {
-    value: [:0]const u8 = "",
+    value: []const u8 = "",
     owned: bool = false,
     mask: ?text.Mask = null,
     scale: u32 = 0,
@@ -22,7 +22,7 @@ pub const Label = struct {
     markup: bool = false,
     pub fn set(self: *Label, a: std.mem.Allocator, value: []const u8) void {
         if (std.mem.eql(u8, self.value, value)) return;
-        const copy = a.dupeSentinel(u8, value, 0) catch @panic("out of memory");
+        const copy = a.dupe(u8, value) catch @panic("out of memory");
         self.deinit(a);
         self.* = .{ .value = copy, .owned = true };
     }
@@ -69,7 +69,7 @@ pub const Tooltip = struct {
         self.timer = 0;
         self.visible = false;
     }
-    pub fn update(self: *Tooltip, a: std.mem.Allocator, loop: *mainloop.MainLoop, x: f64, y: f64, value: ?[:0]const u8, active: bool, context: anytype, comptime callback: anytype) void {
+    pub fn update(self: *Tooltip, a: std.mem.Allocator, loop: *mainloop.MainLoop, x: f64, y: f64, value: ?[]const u8, active: bool, context: anytype, comptime callback: anytype) void {
         self.x = x;
         self.y = y;
         self.hide(loop);
@@ -249,7 +249,7 @@ pub const View = struct {
             const count: usize = @max(1, self.workspace_count);
             x += 26 + @as(f64, @floatFromInt(count - 1)) * 13;
         } else if (self.monitors) {
-            if (!self.compact) for (&self.graphs, [_][:0]const u8{ "cpu", "mem", "net" }) |*graph, name| {
+            if (!self.compact) for (&self.graphs, [_][]const u8{ "cpu", "mem", "net" }) |*graph, name| {
                 graph.name.set(a, name);
                 try graph.name.prepare(a, &self.renderer, scale, 9.166, true, null, false);
             };

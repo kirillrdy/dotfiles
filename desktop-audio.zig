@@ -8,8 +8,8 @@ pub const State = struct { percent: f64, muted: bool = false };
 pub const Node = struct {
     id: u32,
     class: Class,
-    title: [256:0]u8 = @splat(0),
-    name: [256:0]u8 = @splat(0),
+    title: [256]u8 = @splat(0),
+    name: [256]u8 = @splat(0),
     state: ?State = null,
     is_default: bool = false,
     running: bool = false,

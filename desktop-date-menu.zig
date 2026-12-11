@@ -10,7 +10,7 @@ pub const Callbacks = struct {
     context: ?*anyopaque,
     clear: *const fn (?*anyopaque) void,
     dismiss: *const fn (?*anyopaque, u32) void,
-    activate: *const fn (?*anyopaque, u32, [:0]const u8) void,
+    activate: *const fn (?*anyopaque, u32, []const u8) void,
     closed: ?*const fn (?*anyopaque) void = null,
 };
 

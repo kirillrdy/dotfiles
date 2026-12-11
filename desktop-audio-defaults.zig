@@ -7,10 +7,10 @@ fn decode(a: std.mem.Allocator, bytes: []const u8) !std.json.Parsed(Device) {
     if (bytes.len > 64 * 1024) return error.InvalidDefaultDevice;
     return std.json.parseFromSlice(Device, a, bytes, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
 }
-pub fn encode(a: std.mem.Allocator, name: []const u8) ![:0]u8 {
+pub fn encode(a: std.mem.Allocator, name: []const u8) ![]u8 {
     const json = try std.json.Stringify.valueAlloc(a, Device{ .name = name }, .{});
     defer a.free(json);
-    return a.dupeSentinel(u8, json, 0);
+    return a.dupe(u8, json);
 }
 
 pub const Defaults = struct {

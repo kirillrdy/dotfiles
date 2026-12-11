@@ -32,9 +32,9 @@ fn validToken(value: []const u8) bool {
 const Client = struct {
     allocator: std.mem.Allocator,
     arena: std.heap.ArenaAllocator,
-    sender: [:0]const u8,
-    component: [:0]const u8,
-    app: [:0]const u8,
+    sender: []const u8,
+    component: []const u8,
+    app: []const u8,
     registered: bool = false,
     fn destroy(self: *Client) void {
         self.arena.deinit();
@@ -45,8 +45,8 @@ const State = enum { creating, created, selecting, selected, starting, started }
 const Session = struct {
     server: *Server,
     arena: std.heap.ArenaAllocator,
-    owner: [:0]const u8,
-    handle: [:0]const u8,
+    owner: []const u8,
+    handle: []const u8,
     registration: u32 = 0,
     state: State = .creating,
     cursor: bool = false,
@@ -124,13 +124,13 @@ const Server = struct {
         defer reply.deinit();
         const pid = (reply.message().read(struct { u32 }) catch return error.UnknownClient)[0];
         var buffer: [128]u8 = undefined;
-        const flatpak = try std.fmt.bufPrintSentinel(&buffer, "/proc/{d}/root/.flatpak-info", .{pid}, 0);
+        const flatpak = try std.fmt.bufPrint(&buffer, "/proc/{d}/root/.flatpak-info", .{pid});
         const io = self.io;
         if (std.Io.Dir.cwd().openFile(io, flatpak, .{})) |file| {
             file.close(io);
             return error.SandboxedClientUnsupported;
         } else |err| if (err != error.FileNotFound) return error.CannotIdentifyClient;
-        const environ = try std.fmt.bufPrintSentinel(&buffer, "/proc/{d}/environ", .{pid}, 0);
+        const environ = try std.fmt.bufPrint(&buffer, "/proc/{d}/environ", .{pid});
         const contents = @import("desktop-paths.zig").readFile(self.allocator, io, environ, 1 << 20) catch return error.CannotIdentifyClient;
         defer self.allocator.free(contents);
         var entries = std.mem.splitScalar(u8, contents, 0);
@@ -142,12 +142,12 @@ const Server = struct {
         item.arena = std.heap.ArenaAllocator.init(self.allocator);
         errdefer item.arena.deinit();
         const alloc = item.arena.allocator();
-        item.sender = try alloc.dupeSentinel(u8, sender, 0);
+        item.sender = try alloc.dupe(u8, sender);
         item.component = try alloc.dupeSentinel(u8, std.mem.trimStart(u8, item.sender, ":"), 0);
         for (@constCast(item.component)) |*ch| if (ch.* == '.') {
             ch.* = '_';
         };
-        item.app = try std.fmt.allocPrintSentinel(alloc, "org.dotfiles.portal.client{s}", .{item.component}, 0);
+        item.app = try std.fmt.allocPrint(alloc, "org.dotfiles.portal.client{s}", .{item.component});
         try self.clients.append(self.allocator, item);
         return item;
     }
@@ -196,8 +196,8 @@ const Server = struct {
         item.* = .{ .server = self, .arena = std.heap.ArenaAllocator.init(self.allocator), .owner = undefined, .handle = undefined };
         errdefer item.arena.deinit();
         const alloc = item.arena.allocator();
-        item.owner = try alloc.dupeSentinel(u8, client_info.sender, 0);
-        item.handle = try std.fmt.allocPrintSentinel(alloc, "/org/freedesktop/portal/desktop/session/{s}/{s}", .{ client_info.component, suffix }, 0);
+        item.owner = try alloc.dupe(u8, client_info.sender);
+        item.handle = try std.fmt.allocPrint(alloc, "/org/freedesktop/portal/desktop/session/{s}/{s}", .{ client_info.component, suffix });
         if (self.session(item.handle, item.owner) != null) return error.DuplicateSession;
         item.registration = self.connection.exportObject(item.handle, self.info(public ++ "Session"), &closeSessionCall, null, item) catch 0;
         if (item.registration == 0) return error.SessionRegistrationFailed;
@@ -228,12 +228,12 @@ const Kind = enum { uri, inhibit, dialog };
 const Request = struct {
     server: *Server,
     arena: std.heap.ArenaAllocator,
-    owner: [:0]const u8,
-    app: [:0]const u8,
-    handle: [:0]const u8,
-    interface: [:0]const u8,
-    method: [:0]const u8,
-    session_handle: ?[:0]const u8 = null,
+    owner: []const u8,
+    app: []const u8,
+    handle: []const u8,
+    interface: []const u8,
+    method: []const u8,
+    session_handle: ?[]const u8 = null,
     cancel: *mainloop.Cancellable,
     registration: u32 = 0,
     kind: Kind,
@@ -260,16 +260,16 @@ const Request = struct {
             item.cancel.unref();
         }
         const alloc = item.arena.allocator();
-        item.owner = try alloc.dupeSentinel(u8, client_info.sender, 0);
-        item.app = try alloc.dupeSentinel(u8, client_info.app, 0);
-        item.interface = try alloc.dupeSentinel(u8, interface, 0);
-        item.method = try alloc.dupeSentinel(u8, method, 0);
+        item.owner = try alloc.dupe(u8, client_info.sender);
+        item.app = try alloc.dupe(u8, client_info.app);
+        item.interface = try alloc.dupe(u8, interface);
+        item.method = try alloc.dupe(u8, method);
         const token = option(options, "handle_token");
         if (token) |value| if (value != .string) return error.InvalidHandleToken;
         server.serial +%= 1;
         const suffix = if (token) |value| value.string else try std.fmt.allocPrint(alloc, "request{d}", .{server.serial});
         if (!validToken(suffix)) return error.InvalidHandleToken;
-        item.handle = try std.fmt.allocPrintSentinel(alloc, "/org/freedesktop/portal/desktop/request/{s}/{s}", .{ client_info.component, suffix }, 0);
+        item.handle = try std.fmt.allocPrint(alloc, "/org/freedesktop/portal/desktop/request/{s}/{s}", .{ client_info.component, suffix });
         for (server.requests.items) |existing| if (std.mem.eql(u8, existing.handle, item.handle)) return error.DuplicateHandle;
         item.registration = server.connection.exportObject(item.handle, server.info(public ++ "Request"), &closeRequest, null, item) catch 0;
         if (item.registration == 0) return error.RequestRegistrationFailed;
@@ -421,8 +421,8 @@ const Request = struct {
 };
 
 /// A string argument as a C string, allocated from the message's arena.
-fn cstring(message: *const dbus.Message, value: dbus.Value) ![:0]const u8 {
-    return message.arena.dupeSentinel(u8, value.string, 0);
+fn cstring(message: *const dbus.Message, value: dbus.Value) ![]const u8 {
+    return message.arena.dupe(u8, value.string);
 }
 fn screencast(server: *Server, client_info: *Client, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
     const options = try dictionary(message.arena, args[args.len - 1]);
@@ -443,7 +443,7 @@ fn screencast(server: *Server, client_info: *Client, method: []const u8, args: [
     }
     const request = try Request.create(server, client_info, "ScreenCast", method, options, .dialog);
     errdefer request.destroy();
-    request.session_handle = try request.arena.allocator().dupeSentinel(u8, session_info.handle, 0);
+    request.session_handle = try request.arena.allocator().dupe(u8, session_info.handle);
     session_info.pending = request;
     if (std.mem.eql(u8, method, "Start")) {
         request.picker = try Capture.Picker.create(server.allocator, server.io, server.environ, server.loop, server.resources, client_info.app, try cstring(message, args[1]), "Share your screen", false, &Request.picked, request);
@@ -497,7 +497,7 @@ fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []co
     errdefer request.destroy();
     var uri: []const u8 = undefined;
     if (std.mem.eql(u8, method, "OpenURI")) {
-        uri = try request.arena.allocator().dupeSentinel(u8, args[1].string, 0);
+        uri = try request.arena.allocator().dupe(u8, args[1].string);
         if (std.mem.indexOfScalar(u8, uri, ':') == null) return error.InvalidUri;
     } else {
         // The handle carries the descriptor number; the message owns it, so work on a duplicate.
@@ -507,7 +507,7 @@ fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []co
         if (linux.errno(fd_rc) != .SUCCESS) return error.InvalidFileDescriptor;
         const fd: linux.fd_t = @intCast(fd_rc);
         defer _ = linux.close(fd);
-        const proc_path = try std.fmt.allocPrintSentinel(request.arena.allocator(), "/proc/self/fd/{d}", .{fd}, 0);
+        const proc_path = try std.fmt.allocPrint(request.arena.allocator(), "/proc/self/fd/{d}", .{fd});
         const files = @import("desktop-paths.zig");
         const arena = request.arena.allocator();
         const target = files.readLink(arena, server.io, proc_path) catch return error.InvalidFileDescriptor;
@@ -560,7 +560,7 @@ fn dispatch(environ: *const std.process.Environ.Map, server: *Server, sender: []
         const id = args[0].string;
         if (id.len == 0 or id.len > 255 or std.mem.indexOfScalar(u8, id, '.') == null) return error.InvalidAppId;
         for (id) |ch| if (!std.ascii.isAlphanumeric(ch) and ch != '.' and ch != '_' and ch != '-') return error.InvalidAppId;
-        client_info.app = try client_info.arena.allocator().dupeSentinel(u8, id, 0);
+        client_info.app = try client_info.arena.allocator().dupe(u8, id);
         client_info.registered = true;
         return server.connection.reply(message, .{});
     }

@@ -17,7 +17,7 @@ pub const Target = struct {
 };
 pub const Row = struct {
     target: audio.Target,
-    title: [:0]const u8,
+    title: []const u8,
     class: ?audio.Class = null,
     device: bool = false,
     state: ?audio.State = null,
@@ -33,7 +33,7 @@ pub const Row = struct {
     }
 };
 const Label = enum { settings, sound, output, input, output_device, input_device, output_volume, input_volume, sounds, levels, outputs, inputs, no_streams, no_output, no_input, test_sound, sound_nav, levels_title, wifi_nav, network_nav, power_nav };
-const captions = [_][:0]const u8{ "Settings", "Sound", "Output", "Input", "Output Device", "Input Device", "Output Volume", "Input Volume", "Sounds", "Volume Levels", "Outputs", "Inputs", "No Sound Playing", "No Output Devices", "No Input Devices", "Test", "Sound", "Volume Levels", "Wi-Fi", "Network", "Power" };
+const captions = [_][]const u8{ "Settings", "Sound", "Output", "Input", "Output Device", "Input Device", "Output Volume", "Input Volume", "Sounds", "Volume Levels", "Outputs", "Inputs", "No Sound Playing", "No Output Devices", "No Input Devices", "Test", "Sound", "Volume Levels", "Wi-Fi", "Network", "Power" };
 pub const View = struct {
     resources: *Resources,
     rows: std.ArrayList(Row) = .empty,
@@ -53,7 +53,7 @@ pub const View = struct {
     renderer: text.Renderer,
     labels: [captions.len]?text.Mask = @splat(null),
     icons: p.Icons = .{},
-    message: [:0]const u8 = "",
+    message: []const u8 = "",
     message_mask: ?text.Mask = null,
     pub fn invalidate(self: *View, allocator: std.mem.Allocator) void {
         for (self.rows.items) |*row| row.invalidate(allocator);
@@ -277,7 +277,7 @@ pub const View = struct {
     fn drawMask(_: *const View, canvas: raster.Canvas, mask: text.Mask, bounds: Rect, centered: bool, tint: u32) void {
         mask.paintCentered(canvas, bounds, centered, color(tint));
     }
-    fn icon(self: *View, allocator: std.mem.Allocator, canvas: raster.Canvas, name: [:0]const u8, bounds: Rect, size: u32) void {
+    fn icon(self: *View, allocator: std.mem.Allocator, canvas: raster.Canvas, name: []const u8, bounds: Rect, size: u32) void {
         self.icons.paintCentered(self.resources, allocator, canvas, name, bounds, size);
     }
     fn controlFocus(self: *const View, canvas: raster.Canvas, t: Target) void {
@@ -381,7 +381,7 @@ pub const View = struct {
         p.fill(canvas, .{ .x = self.sidebar(), .y = 0, .width = @as(f64, @floatFromInt(self.width)) - self.sidebar(), .height = 46 }, p.background, 0);
         self.caption(canvas, .settings, .{ .x = 0, .y = 0, .width = self.sidebar(), .height = 46 }, true, 0xffffff);
         self.caption(canvas, if (self.page == .sound) .sound else .levels_title, .{ .x = self.sidebar(), .y = 0, .width = @as(f64, @floatFromInt(self.width)) - self.sidebar(), .height = 46 }, true, 0xffffff);
-        for ([_]Control{ .wifi_nav, .network_nav, .sound_nav, .power_nav }, [_]Label{ .wifi_nav, .network_nav, .sound_nav, .power_nav }, [_][:0]const u8{ "network-wireless-symbolic", "network-workgroup-symbolic", "audio-volume-high-symbolic", "battery-symbolic" }) |control, label, icon_name| {
+        for ([_]Control{ .wifi_nav, .network_nav, .sound_nav, .power_nav }, [_]Label{ .wifi_nav, .network_nav, .sound_nav, .power_nav }, [_][]const u8{ "network-wireless-symbolic", "network-workgroup-symbolic", "audio-volume-high-symbolic", "battery-symbolic" }) |control, label, icon_name| {
             const t: Target = .{ .control = control };
             const r = self.rect(t);
             const selected = control == .sound_nav;
@@ -431,9 +431,9 @@ test "sound cards clamp sliders and device menu hit testing blocks controls behi
     defer resources.deinit();
     var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit(allocator);
-    try view.rows.append(allocator, .{ .target = .output, .title = try allocator.dupeSentinel(u8, "Output Volume", 0), .state = .{ .percent = 50 } });
-    try view.rows.append(allocator, .{ .target = .input, .title = try allocator.dupeSentinel(u8, "Input Volume", 0) });
-    for ([_]bool{ true, false }) |selected| try view.rows.append(allocator, .{ .target = .{ .id = if (selected) 10 else 11 }, .title = try allocator.dupeSentinel(u8, "Speakers", 0), .class = .output, .device = true, .state = .{ .percent = 50 }, .is_default = selected });
+    try view.rows.append(allocator, .{ .target = .output, .title = try allocator.dupe(u8, "Output Volume"), .state = .{ .percent = 50 } });
+    try view.rows.append(allocator, .{ .target = .input, .title = try allocator.dupe(u8, "Input Volume") });
+    for ([_]bool{ true, false }) |selected| try view.rows.append(allocator, .{ .target = .{ .id = if (selected) 10 else 11 }, .title = try allocator.dupe(u8, "Speakers"), .class = .output, .device = true, .state = .{ .percent = 50 }, .is_default = selected });
     try std.testing.expectEqual(@as(f64, 0), view.percent(.{}, -100));
     try std.testing.expectEqual(@as(f64, 100), view.percent(.{}, 10000));
     view.moveFocus(false);
@@ -475,8 +475,8 @@ test "integration: sound view renders long labels and empty stream page at both 
     var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit(allocator);
     view.message = "Audio service unavailable";
-    try view.rows.append(allocator, .{ .target = .output, .title = try allocator.dupeSentinel(u8, "A long device title that should not cover adjacent controls", 0), .state = .{ .percent = 135, .muted = true } });
-    try view.rows.append(allocator, .{ .target = .input, .title = try allocator.dupeSentinel(u8, "None available", 0) });
+    try view.rows.append(allocator, .{ .target = .output, .title = try allocator.dupe(u8, "A long device title that should not cover adjacent controls"), .state = .{ .percent = 135, .muted = true } });
+    try view.rows.append(allocator, .{ .target = .input, .title = try allocator.dupe(u8, "None available") });
     for ([_]u32{ 1, 2 }) |scale| {
         try view.prepare(allocator, scale);
         const pixels = try allocator.alloc(u32, view.width * view.viewport_height * scale * scale);

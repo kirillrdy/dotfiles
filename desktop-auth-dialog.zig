@@ -17,11 +17,11 @@ pub const Dialog = struct {
     response_idle: u32 = 0,
     response_context: ?*anyopaque = null,
     responded: ?*const fn (?*anyopaque, bool) void = null,
-    prompt: [:0]u8,
-    parent: ?[:0]u8 = null,
+    prompt: []u8,
+    parent: ?[]u8 = null,
     entry: ?*password.Entry = null,
     confirmation: ?*password.Entry = null,
-    status: ?[:0]u8 = null,
+    status: ?[]u8 = null,
     mode: Mode,
     view: native.View,
     accepted: bool = false,
@@ -31,25 +31,25 @@ pub const Dialog = struct {
     choice_selected: ?*const fn (?*anyopaque, usize) void = null,
 
     pub const Options = struct {
-        title: [:0]const u8 = "SSH Authentication",
-        role: [:0]const u8 = "desktop-askpass",
-        parent: [:0]const u8 = "",
-        accept: ?[:0]const u8 = null,
+        title: []const u8 = "SSH Authentication",
+        role: []const u8 = "desktop-askpass",
+        parent: []const u8 = "",
+        accept: ?[]const u8 = null,
         confirmation: bool = false,
-        cancel: ?[:0]const u8 = null,
+        cancel: ?[]const u8 = null,
         // Choices and their labels must outlive the dialog; flags may update in place.
         choices: []const native.Choice = &.{},
         response_context: ?*anyopaque = null,
         responded: ?*const fn (?*anyopaque, bool) void = null,
     };
-    pub fn create(alloc: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, prompt_text: [:0]const u8, options: Options) !*Dialog {
+    pub fn create(alloc: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, prompt_text: []const u8, options: Options) !*Dialog {
         if (options.choices.len > 3 or (options.choices.len != 0 and mode != .information)) return error.InvalidChoices;
         if (options.confirmation and mode != .password) return error.InvalidConfirmationMode;
         const self = try alloc.create(Dialog);
         errdefer alloc.destroy(self);
-        const prompt = try alloc.dupeSentinel(u8, prompt_text, 0);
+        const prompt = try alloc.dupe(u8, prompt_text);
         errdefer alloc.free(prompt);
-        const parent = if (options.parent.len > 0) try alloc.dupeSentinel(u8, options.parent, 0) else null;
+        const parent = if (options.parent.len > 0) try alloc.dupe(u8, options.parent) else null;
         errdefer if (parent) |value| alloc.free(value);
         var view = native.View.init(mode, resources);
         errdefer view.deinit(alloc);
@@ -79,8 +79,8 @@ pub const Dialog = struct {
         self.focus(self.view.focus);
         return self;
     }
-    pub fn setPrompt(self: *Dialog, value: [:0]const u8) !void {
-        const prompt = try self.allocator.dupeSentinel(u8, value, 0);
+    pub fn setPrompt(self: *Dialog, value: []const u8) !void {
+        const prompt = try self.allocator.dupe(u8, value);
         errdefer self.allocator.free(prompt);
         const scale = @max(1, self.view.scale);
         self.view.invalidate(self.allocator);
@@ -91,7 +91,7 @@ pub const Dialog = struct {
         changed(self);
     }
     pub fn setStatus(self: *Dialog, value: []const u8, is_error: bool) !void {
-        const status = try self.allocator.dupeSentinel(u8, value, 0);
+        const status = try self.allocator.dupe(u8, value);
         if (self.status) |old| self.allocator.free(old);
         self.status = status;
         self.view.status = status;
@@ -104,7 +104,7 @@ pub const Dialog = struct {
     }
     pub fn validatePassword(self: *Dialog) !bool {
         const value = self.entry.?.buffer.value();
-        const problem: ?[:0]const u8 = if (value.len == 0) "Enter a password." else if (self.confirmation != null and !std.mem.eql(u8, value, self.confirmation.?.buffer.value())) "Passwords do not match. Please try again." else null;
+        const problem: ?[]const u8 = if (value.len == 0) "Enter a password." else if (self.confirmation != null and !std.mem.eql(u8, value, self.confirmation.?.buffer.value())) "Passwords do not match. Please try again." else null;
         if (problem) |message| {
             self.clear();
             try self.setStatus(message, true);

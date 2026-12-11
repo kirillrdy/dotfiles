@@ -13,8 +13,8 @@ pub const native = @import("desktop-panel-view.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const notifications = @import("desktop-notifications.zig");
 pub const Options = struct {
-    kind: [:0]const u8 = "indicator",
-    source: [:0]const u8 = "",
+    kind: []const u8 = "indicator",
+    source: []const u8 = "",
     /// The sysfs and state trees power profiles change; fixtures substitute their own.
     power: power_backend.Backend = .{},
 };
@@ -34,7 +34,7 @@ pub const Module = struct {
     notices: ?*notifications.Service = null,
     history_listener: notifications.Listener = undefined,
     history_idle: u32 = 0,
-    source: [*:0]const u8 = "",
+    source: []const u8 = "",
     clock_timer: u32 = 0,
     power_timer: u32 = 0,
     quick: ?*quick.Controls = null,
@@ -42,7 +42,7 @@ pub const Module = struct {
     usage_menu: ?*UsagePopup = null,
     view: native.View,
     usage: native.Usage,
-    tooltip: ?[:0]u8 = null,
+    tooltip: ?[]u8 = null,
     on_redraw: ?*const fn (?*anyopaque) void = null,
     redraw_context: ?*anyopaque = null,
 };
@@ -235,7 +235,7 @@ fn history_dismiss(data: ?*anyopaque, id: u32) void {
     const m: *Module = @ptrCast(@alignCast(data));
     if (m.notices) |notices| notices.dismiss(id);
 }
-fn history_activate(data: ?*anyopaque, id: u32, key: [:0]const u8) void {
+fn history_activate(data: ?*anyopaque, id: u32, key: []const u8) void {
     const m: *Module = @ptrCast(@alignCast(data));
     if (m.notices) |notices| notices.activate(id, key);
 }
@@ -265,7 +265,7 @@ pub fn attachNotifications(m: *Module, notices: *notifications.Service) void {
     notices.subscribe(&m.history_listener);
 }
 pub fn usage_refresh(m: *Module) void {
-    const source = std.mem.span(m.source);
+    const source = m.source;
     if (m.dead != 0 or !m.usage.enabled or !panel_data.isUsage(source)) return;
     const refresh = m.refresh orelse return;
     m.usage.enabled = false;
@@ -360,7 +360,7 @@ pub fn update(m: *Module, value: panel_data.Update) void {
         };
     } else if (value.items) |items| update_items(m, items);
     if (m.tooltip) |text| m.allocator.free(text);
-    m.tooltip = m.allocator.dupeSentinel(u8, value.tooltip, 0) catch null;
+    m.tooltip = m.allocator.dupe(u8, value.tooltip) catch null;
     if (m.view.usage) update_usage(m, value);
     if (changed) resize(m);
 }
@@ -402,7 +402,7 @@ fn initCommon(m: *Module, options: Options, devices: ?*@import("desktop-devices.
     } else if (m.view.usage) {
         const icon = panel_data.usageIcon(options.source);
         update_items(m, &.{.{ .icon = icon, .text = if (icon.len == 0) "Codex…" else "…" }});
-        m.tooltip = std.fmt.allocPrintSentinel(m.allocator, "Loading {s} usage…", .{panel_data.usageName(options.source)}, 0) catch null;
+        m.tooltip = std.fmt.allocPrint(m.allocator, "Loading {s} usage…", .{panel_data.usageName(options.source)}) catch null;
         m.usage.checked.set(m.allocator, "Loading…");
         make_usage_menu(m);
     } else if (m.status != 0) {
@@ -418,7 +418,7 @@ fn initCommon(m: *Module, options: Options, devices: ?*@import("desktop-devices.
         m.clock_timer = m.loop.timeoutSeconds(1, m, update_clock);
     }
     resize(m);
-    m.source = options.source.ptr;
+    m.source = options.source;
 }
 pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, options: Options, devices: ?*@import("desktop-devices.zig").Service, on_redraw: ?*const fn (?*anyopaque) void, redraw_context: ?*anyopaque) *Module {
     const m = allocator.create(Module) catch @panic("out of memory");

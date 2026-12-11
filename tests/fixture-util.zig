@@ -35,8 +35,10 @@ pub fn runUntilTerm(loop: *mainloop.MainLoop) void {
     while (!done) _ = loop.iteration(true);
 }
 
-pub fn assertEq(actual: [*c]const u8, expected: []const u8) void {
-    std.debug.assert(std.mem.eql(u8, std.mem.span(actual), expected));
+pub fn assertEq(actual: anytype, expected: []const u8) void {
+    const info = @typeInfo(@TypeOf(actual));
+    const slice: []const u8 = if (info == .pointer and info.pointer.size == .slice) actual else std.mem.span(actual);
+    std.debug.assert(std.mem.eql(u8, slice, expected));
 }
 
 pub fn printOut(io: std.Io, comptime format: []const u8, args: anytype) void {

@@ -21,7 +21,7 @@ pub const Sound = struct {
     operations: usize = 0,
     timer: u32 = 0,
     layout: ?u64 = null,
-    message: ?[:0]u8 = null,
+    message: ?[]u8 = null,
     failed: bool = false,
     refreshing: bool = false,
     flushing: bool = false,
@@ -66,9 +66,9 @@ pub const Sound = struct {
         if (self.owns_service) if (self.service) |service| service.destroy();
         self.service = null;
     }
-    fn setMessage(self: *Sound, message: [:0]const u8) !void {
+    fn setMessage(self: *Sound, message: []const u8) !void {
         if (std.mem.eql(u8, self.view.message, message)) return;
-        const copy = try self.allocator.dupeSentinel(u8, message, 0);
+        const copy = try self.allocator.dupe(u8, message);
         if (self.message) |old| self.allocator.free(old);
         self.message = copy;
         self.view.message = copy;
@@ -86,8 +86,8 @@ pub const Sound = struct {
         self.setMessage("Unable to render sound settings") catch {};
         self.window.redraw();
     }
-    fn append(self: *Sound, target: audio.Target, title: [:0]const u8, class: ?audio.Class, device: bool) !void {
-        const copy = try self.allocator.dupeSentinel(u8, if (std.unicode.utf8ValidateSlice(title)) title else "Unnamed audio device", 0);
+    fn append(self: *Sound, target: audio.Target, title: []const u8, class: ?audio.Class, device: bool) !void {
+        const copy = try self.allocator.dupe(u8, if (std.unicode.utf8ValidateSlice(title)) title else "Unnamed audio device");
         errdefer self.allocator.free(copy);
         try self.view.rows.append(self.allocator, .{ .target = target, .title = copy, .class = class, .device = device });
     }
@@ -311,8 +311,8 @@ pub const Sound = struct {
         if (self.closed or self.window.closing) return;
         self.view.hover = self.view.hit(x, y);
         var value_buffer: [32]u8 = undefined;
-        const tooltip: ?[:0]const u8 = if (self.view.hover) |t| switch (t.control) {
-            .volume => std.fmt.bufPrintSentinel(&value_buffer, "{d:.0}%", .{self.view.rows.items[t.row].pending orelse self.view.rows.items[t.row].state.?.percent}, 0) catch null,
+        const tooltip: ?[]const u8 = if (self.view.hover) |t| switch (t.control) {
+            .volume => std.fmt.bufPrint(&value_buffer, "{d:.0}%", .{self.view.rows.items[t.row].pending orelse self.view.rows.items[t.row].state.?.percent}) catch null,
             .mute => if (self.view.rows.items[t.row].state.?.muted) "Unmute" else "Mute",
             .test_sound => "Play a sound through the selected output device",
             .device => "Select a device",

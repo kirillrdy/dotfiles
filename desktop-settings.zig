@@ -14,8 +14,8 @@ const wire = native.host.wire;
 const input = @import("desktop-input.zig");
 const raster = @import("desktop-raster.zig");
 const Resources = @import("desktop-resources.zig").Resources;
-fn z(a: std.mem.Allocator, value: []const u8) [:0]u8 {
-    return a.dupeSentinel(u8, value, 0) catch @panic("out of memory");
+fn z(a: std.mem.Allocator, value: []const u8) []u8 {
+    return a.dupe(u8, value) catch @panic("out of memory");
 }
 pub const Mode = enum { sound, network, power };
 const Page = struct {
@@ -115,10 +115,10 @@ pub const Settings = struct {
             .battery => if (self.mode == .network and self.view.page == .power) self.updateBattery(),
         }
     }
-    fn add(self: *Settings, kind: native.Kind, title: [:0]const u8, hint: [:0]const u8, secret: bool) *native.Item {
+    fn add(self: *Settings, kind: native.Kind, title: []const u8, hint: []const u8, secret: bool) *native.Item {
         return self.ui.get(self.ui.add(kind, title, hint, secret) catch @panic("out of memory"));
     }
-    pub fn setMessage(self: *Settings, message: [:0]const u8) void {
+    pub fn setMessage(self: *Settings, message: []const u8) void {
         self.ui.setText(self.message.id, message) catch {};
     }
     fn networkPage(self: *Settings) Page {
@@ -335,7 +335,7 @@ pub const Settings = struct {
         self.sensitivity();
     }
     pub fn renderNetwork(self: *Settings, state: *const network.State) void {
-        var focused_path: ?[:0]u8 = null;
+        var focused_path: ?[]u8 = null;
         var focused_part: enum { row, remove } = .row;
         if (self.ui.focus) |id| for (self.rows.items) |row| {
             if (id != row.item and row.remove != id) continue;
@@ -374,11 +374,11 @@ pub const Settings = struct {
         self.rebuildRows(state);
         self.sensitivity();
     }
-    fn addNetworkRow(self: *Settings, title: [:0]const u8, row: network_view.Row) void {
+    fn addNetworkRow(self: *Settings, title: []const u8, row: network_view.Row) void {
         var next = row;
         // Rows outlive the backend snapshot, including while a dialog runs.
         const allocator = self.row_arena.allocator();
-        next.key = allocator.dupeSentinel(u8, row.key, 0) catch @panic("out of memory");
+        next.key = allocator.dupe(u8, row.key) catch @panic("out of memory");
         next.item = self.ui.add(.button, title, "", false) catch @panic("out of memory");
         if (self.view.page == .saved) next.remove = self.ui.add(.button, "Forget", "", false) catch @panic("out of memory");
         self.rows.append(self.allocator, next) catch @panic("out of memory");
@@ -431,7 +431,7 @@ pub const Settings = struct {
         self.networkAction(.{ .connect = .{ .ssid = self.manual.value(), .password = self.password.value(), .hidden = true } });
         self.password.entry.?.clear();
     }
-    fn forget(self: *Settings, key: [:0]const u8) void {
+    fn forget(self: *Settings, key: []const u8) void {
         const owned_key = z(self.allocator, key);
         defer self.allocator.free(owned_key);
         const dialog = auth.Dialog.create(self.allocator, self.io, self.environ, self.loop, self.window.resources, .confirm, "Forget the selected connection and its saved credentials?", .{ .title = "Forget Connection", .role = "desktop-network-forget", .accept = "Forget", .cancel = "Cancel" }) catch return;
@@ -500,7 +500,7 @@ pub const Settings = struct {
         }
         if (id == self.view.refresh) self.refresh();
     }
-    fn connectAccessPoint(self: *Settings, path: [:0]const u8) void {
+    fn connectAccessPoint(self: *Settings, path: []const u8) void {
         const client = self.network_client orelse return;
         const ap = client.state().ap(path) orelse return;
         if (!ap.passwordRequired()) {
