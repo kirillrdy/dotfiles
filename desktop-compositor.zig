@@ -4909,12 +4909,13 @@ const Compositor = struct {
         if (drag.source == null) if (target) |surface| if (surface.resource.client() != drag.origin.resource.client()) {
             target = null;
         };
+        // The hit is the pointer's whole pixel in the surface; add back the fraction.
+        const x = if (hit) |value| @as(f64, @floatFromInt(value.x)) + seat.pointer_x - @floor(seat.pointer_x) else 0;
+        const y = if (hit) |value| @as(f64, @floatFromInt(value.y)) + seat.pointer_y - @floor(seat.pointer_y) else 0;
         if (target != drag.focus) {
             self.dragLeave();
-            if (target) |surface| self.dragEnter(surface, seat.pointer_x - @as(f64, @floatFromInt(hit.?.x)), seat.pointer_y - @as(f64, @floatFromInt(hit.?.y)));
+            if (target) |surface| self.dragEnter(surface, x, y);
         } else if (drag.focus) |surface| {
-            const x = seat.pointer_x - @as(f64, @floatFromInt(hit.?.x));
-            const y = seat.pointer_y - @as(f64, @floatFromInt(hit.?.y));
             for (self.data_devices.items) |device| if (device.kind == .core and device.resource.client == surface.resource.client()) {
                 (ws.wl_data_device{ .resource = device.resource }).sendMotion(time, x, y);
             };
@@ -6766,6 +6767,8 @@ test "native compositor carries a drag from press to drop with negotiated action
     const Dnd = struct {
         press_serial: u32 = 0,
         pointer_entered: bool = false,
+        pointer_at: [2]f64 = .{ 0, 0 },
+        drag_at: [2]f64 = .{ 0, 0 },
         offer: ?wl.wl_data_offer = null,
         offered_text: bool = false,
         source_actions: u32 = 0,
@@ -6780,7 +6783,10 @@ test "native compositor carries a drag from press to drop with negotiated action
         cancelled: bool = false,
         fn pointer(self: *@This(), _: wl.wl_pointer, event: wl.wl_pointer.Event) void {
             switch (event) {
-                .enter => self.pointer_entered = true,
+                .enter => |args| {
+                    self.pointer_entered = true;
+                    self.pointer_at = .{ args.surface_x, args.surface_y };
+                },
                 .button => |args| if (args.state == 1) {
                     self.press_serial = args.serial;
                 },
@@ -6796,7 +6802,9 @@ test "native compositor carries a drag from press to drop with negotiated action
                 .enter => |args| {
                     self.enters += 1;
                     self.enter_serial = args.serial;
+                    self.drag_at = .{ args.x, args.y };
                 },
+                .motion => |args| self.drag_at = .{ args.x, args.y },
                 .drop => self.dropped = true,
                 else => {},
             }
@@ -6852,6 +6860,8 @@ test "native compositor carries a drag from press to drop with negotiated action
     try client.conn.roundtrip();
     try client.conn.roundtrip();
     try std.testing.expectEqual(@as(u32, 1), dnd.enters);
+    // Drag positions are surface-local, like the pointer's.
+    try std.testing.expectEqual(dnd.pointer_at, dnd.drag_at);
     try std.testing.expect(dnd.offered_text);
     try std.testing.expectEqual(@as(u32, 3), dnd.source_actions);
 
@@ -6865,6 +6875,10 @@ test "native compositor carries a drag from press to drop with negotiated action
     try std.testing.expectEqual(@as(u32, 2), dnd.source_action);
 
     virtual.motion_absolute(0, 150, 120, 1280, 720);
+    virtual.frame();
+    try client.conn.roundtrip();
+    try client.conn.roundtrip();
+    try std.testing.expectEqual([2]f64{ dnd.pointer_at[0] + 50, dnd.pointer_at[1] + 20 }, dnd.drag_at);
     virtual.button(0, 0x110, 0);
     virtual.frame();
     try client.waitFor(&dnd.dropped);
