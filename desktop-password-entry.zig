@@ -312,11 +312,7 @@ pub const Entry = struct {
             if (self.echo) {
                 const start = self.buffer.byteOffset(index);
                 const end = self.buffer.byteOffset(index + 1);
-                var bytes: [4:0]u8 = @splat(0);
-                defer std.crypto.secureZero(u8, &bytes);
-                const len = end - start;
-                @memcpy(bytes[0..len], self.buffer.bytes[start..end]);
-                glyph = try self.renderer.renderLayout(self.allocator, bytes[0..len :0], .{ .font = "monospace", .size = 14.666 * canvas.scale, .dpi = 96 * canvas.scale, .width = @intFromFloat(self.advance * canvas.scale), .lines = 1, .origin = .top });
+                glyph = try self.renderer.renderLayout(self.allocator, self.buffer.bytes[start..end], .{ .font = "monospace", .size = 14.666 * canvas.scale, .dpi = 96 * canvas.scale, .width = @intFromFloat(self.advance * canvas.scale), .lines = 1, .origin = .top });
             }
             const mask = glyph orelse self.bullet.?;
             mask.paint(canvas, x, rect.y + (rect.height - @as(f64, @floatFromInt(mask.logical_height)) / canvas.scale) / 2, color(0xffffff));
@@ -331,9 +327,7 @@ pub const Entry = struct {
     }
     fn publicAdvance(self: *Entry, offset: usize, scale: u32) !f64 {
         const factor: f64 = @floatFromInt(scale);
-        var prefix: [Buffer.capacity:0]u8 = @splat(0);
-        @memcpy(prefix[0..offset], self.buffer.bytes[0..offset]);
-        const mask = try self.renderer.renderLayout(self.allocator, prefix[0..offset :0], .{ .font = "Adwaita Sans", .size = 14.6666666667 * factor, .dpi = 96 * factor, .origin = .top });
+        const mask = try self.renderer.renderLayout(self.allocator, self.buffer.bytes[0..offset], .{ .font = "Adwaita Sans", .size = 14.6666666667 * factor, .dpi = 96 * factor, .origin = .top });
         defer mask.deinit(self.allocator);
         return @as(f64, @floatFromInt(mask.logical_width)) / factor;
     }
@@ -501,9 +495,7 @@ test "public entries shape Adwaita text and place the caret using proportional a
         }
         for ([_]usize{ 1, 7, 11, 15 }) |character| {
             const offset = entry.buffer.byteOffset(character);
-            const prefix = try allocator.dupeSentinel(u8, entry.buffer.value()[0..offset], 0);
-            defer allocator.free(prefix);
-            const mask = try renderer.renderLayout(allocator, prefix, .{ .font = "Adwaita Sans", .size = 14.6666666667 * factor, .dpi = 96 * factor, .origin = .top });
+            const mask = try renderer.renderLayout(allocator, entry.buffer.value()[0..offset], .{ .font = "Adwaita Sans", .size = 14.6666666667 * factor, .dpi = 96 * factor, .origin = .top });
             defer mask.deinit(allocator);
             entry.point(32 + @as(f64, @floatFromInt(mask.logical_width)) / factor + 0.1, false);
             try std.testing.expectEqual(offset, entry.buffer.cursor);

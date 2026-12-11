@@ -23,7 +23,7 @@ pub fn rank(n: []const u8, q: []const u8) u8 {
 }
 pub const Entry = struct {
     info: *App,
-    name: [*c]const u8,
+    name: []const u8,
     folded: []u8,
     /// Orders names as GLib's collation does in the C locale.
     collation: []u8,
@@ -61,7 +61,7 @@ pub const Launcher = struct {
     overview_search: bool = false,
     arrow_hover: ?view.PageArrow = null,
     arrow_pressed: ?view.PageArrow = null,
-    status: [:0]u8,
+    status: []u8,
     on_search: ?*const fn (?*anyopaque) void = null,
     /// Focus an already running window of the app instead of starting another
     /// instance, as GNOME Shell's app grid does; true when one was activated.
@@ -71,7 +71,7 @@ pub const Launcher = struct {
     wheel_time: u32 = 0,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources) Launcher {
-        return .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .renderer = .{ .resources = resources }, .entries = .init(allocator), .visible = .init(allocator), .query = allocator.dupe(u8, "") catch @panic("out of memory"), .status = allocator.dupeSentinel(u8, "", 0) catch @panic("out of memory") };
+        return .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .renderer = .{ .resources = resources }, .entries = .init(allocator), .visible = .init(allocator), .query = allocator.dupe(u8, "") catch @panic("out of memory"), .status = allocator.dupe(u8, "") catch @panic("out of memory") };
     }
     pub fn bind(self: *Launcher) void {
         if (self.search_input == null) {
@@ -132,7 +132,7 @@ pub const Launcher = struct {
         // As g_utf8_collate_key in the C locale: NFKC bytes order as their code points.
         const collation = try unicode.normalize(self.allocator, info.display_name);
         errdefer self.allocator.free(collation);
-        item.* = .{ .info = info.ref(), .name = info.display_name.ptr, .folded = folded, .collation = collation };
+        item.* = .{ .info = info.ref(), .name = info.display_name, .folded = folded, .collation = collation };
         errdefer item.info.unref();
         try self.entries.append(item);
     }
@@ -148,7 +148,7 @@ pub const Launcher = struct {
     pub fn first(self: *Launcher) ?*Entry {
         return if (self.visible.items.len > 0) self.visible.items[0] else null;
     }
-    pub fn searchText(self: *const Launcher) [:0]const u8 {
+    pub fn searchText(self: *const Launcher) []const u8 {
         return if (self.search_input) |entry_input| entry_input.buffer.valueZ() else "";
     }
     pub fn setSearch(self: *Launcher, value: []const u8) !void {
@@ -160,7 +160,7 @@ pub const Launcher = struct {
         try entry_input.insert(value);
     }
     pub fn setMessage(self: *Launcher, value: []const u8) void {
-        const owned = self.allocator.dupeSentinel(u8, value, 0) catch return;
+        const owned = self.allocator.dupe(u8, value) catch return;
         self.allocator.free(self.status);
         self.status = owned;
         self.redraw();

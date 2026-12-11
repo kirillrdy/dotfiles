@@ -23,8 +23,8 @@ pub const Frame = struct {
 };
 
 pub const Options = struct {
-    wallpaper: ?[*:0]const u8 = null,
-    avatar: ?[*:0]const u8 = null,
+    wallpaper: ?[]const u8 = null,
+    avatar: ?[]const u8 = null,
     name: []const u8,
 };
 
@@ -65,22 +65,22 @@ pub const View = struct {
     renderer: text.Renderer,
     backdrop: ?decode.Image = null,
     avatar: ?decode.Image = null,
-    name: [:0]u8,
+    name: []u8,
     time: [32:0]u8 = @splat(0),
     date: [96:0]u8 = @splat(0),
     masks: [label_count]?text.Mask = @splat(null),
     scale: u32 = 0,
 
     pub fn init(allocator: std.mem.Allocator, resources: *Resources, options: Options) !View {
-        var self: View = .{ .allocator = allocator, .resources = resources, .renderer = .{ .resources = resources }, .name = try allocator.dupeSentinel(u8, options.name, 0) };
+        var self: View = .{ .allocator = allocator, .resources = resources, .renderer = .{ .resources = resources }, .name = try allocator.dupe(u8, options.name) };
         if (options.wallpaper) |path| {
             // A small decode is enough: the blur removes all detail anyway.
-            if (decode.file(allocator, resources.io, std.mem.span(path), 256)) |image| {
+            if (decode.file(allocator, resources.io, path, 256)) |image| {
                 blur(image);
                 self.backdrop = image;
             } else std.log.warn("lock: could not load wallpaper", .{});
         }
-        if (options.avatar) |path| self.avatar = decode.file(allocator, resources.io, std.mem.span(path), avatar_size * 4);
+        if (options.avatar) |path| self.avatar = decode.file(allocator, resources.io, path, avatar_size * 4);
         _ = self.tick();
         try self.prepare(1);
         return self;
@@ -108,7 +108,7 @@ pub const View = struct {
         var changed = false;
         var scratch: [64]u8 = undefined;
         // GNOME's unlock dialog formats: 24-hour time and "%A %B %-d".
-        for ([_]struct { buffer: []u8, format: [:0]const u8 }{ .{ .buffer = &self.time, .format = "%H:%M" }, .{ .buffer = &self.date, .format = "%A %B %-d" } }) |entry| {
+        for ([_]struct { buffer: []u8, format: []const u8 }{ .{ .buffer = &self.time, .format = "%H:%M" }, .{ .buffer = &self.date, .format = "%A %B %-d" } }) |entry| {
             const formatted = now.format(&scratch, entry.format) catch continue;
             if (formatted.len >= entry.buffer.len) continue;
             if (std.mem.eql(u8, std.mem.sliceTo(entry.buffer, 0), formatted)) continue;
@@ -138,7 +138,7 @@ pub const View = struct {
         for (&self.masks, 0..) |*slot, i| {
             if (slot.* != null) continue;
             const label: Label = @fromBackingInt(@intCast(i));
-            const value: [:0]const u8 = switch (label) {
+            const value: []const u8 = switch (label) {
                 .time => std.mem.sliceTo(&self.time, 0),
                 .date => std.mem.sliceTo(&self.date, 0),
                 .hint => "Click or press a key to unlock",
@@ -149,7 +149,7 @@ pub const View = struct {
             };
             if (value.len == 0) continue;
             // Sizes follow gnome-shell's stylesheet: 64pt clock, 16pt date, 15pt title.
-            const font: [:0]const u8, const size: f64 = switch (label) {
+            const font: []const u8, const size: f64 = switch (label) {
                 .time => .{ "Adwaita Sans Light", 85.333 },
                 .date => .{ "Adwaita Sans", 21.333 },
                 .name => .{ "Adwaita Sans Extra-Bold", 20 },

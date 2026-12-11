@@ -31,9 +31,10 @@ fn single(data_allocator: std.mem.Allocator, key: []const u8, value: dbus.Value)
 const Builder = struct {
     allocator: std.mem.Allocator,
     entries: std.ArrayList(Dict.Entry) = .empty,
-    fn init(data_allocator: std.mem.Allocator, root: [:0]const u8) Builder {
+    fn init(data_allocator: std.mem.Allocator, root: []const u8) Builder {
         var self: Builder = .{ .allocator = data_allocator };
-        self.put("current_folder", .{ .bytes = root[0 .. root.len + 1] });
+        const nul = std.fmt.allocPrint(data_allocator, "{s}\x00", .{root}) catch @panic("out of memory");
+        self.put("current_folder", .{ .bytes = nul });
         return self;
     }
     fn put(self: *Builder, key: []const u8, value: dbus.Value) void {
@@ -76,14 +77,14 @@ fn loaded(dialog: *Dialog) !void {
     while (dialog.pending != null and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) pump(io, dialog.window.loop);
     try expect(dialog.pending == null and dialog.listing != null);
 }
-fn select(dialog: *Dialog, paths: []const [:0]const u8) !void {
+fn select(dialog: *Dialog, paths: []const []const u8) !void {
     try loaded(dialog);
     for (paths) |path| try dialog.selectPath(path);
 }
 fn uris(result: Dict) []const dbus.Value {
     return lookup(result, "uris").?.array.items;
 }
-fn checkUri(data_allocator: std.mem.Allocator, result: Dict, expected: [:0]const u8) !void {
+fn checkUri(data_allocator: std.mem.Allocator, result: Dict, expected: []const u8) !void {
     const uri = try @import("desktop").paths.fileUri(data_allocator, expected);
     defer data_allocator.free(uri);
     var found = false;
@@ -108,11 +109,11 @@ pub fn main(ctx: fixture_util.Context) !void {
     defer resources.deinit();
     if (ctx.args.len != 2) return error.ExpectedFixtureDirectory;
     const root = ctx.args[1];
-    const first = try std.fmt.allocPrintSentinel(a, "{s}/one.txt", .{root}, 0);
+    const first = try std.fmt.allocPrint(a, "{s}/one.txt", .{root});
     defer a.free(first);
-    const report = try std.fmt.allocPrintSentinel(a, "{s}/report.txt", .{root}, 0);
+    const report = try std.fmt.allocPrint(a, "{s}/report.txt", .{root});
     defer a.free(report);
-    const unicode = try std.fmt.allocPrintSentinel(a, "{s}/日本語.txt", .{root}, 0);
+    const unicode = try std.fmt.allocPrint(a, "{s}/日本語.txt", .{root});
     defer a.free(unicode);
     {
         var b = Builder.init(data_allocator, root);
@@ -149,7 +150,7 @@ pub fn main(ctx: fixture_util.Context) !void {
         defer dialog.destroy();
         try expect(dialog.method == .save);
         try done.accept(dialog);
-        const target = try std.fmt.allocPrintSentinel(a, "{s}/native-save.txt", .{root}, 0);
+        const target = try std.fmt.allocPrint(a, "{s}/native-save.txt", .{root});
         defer a.free(target);
         try checkUri(data_allocator, done.result, target);
     }
@@ -162,9 +163,9 @@ pub fn main(ctx: fixture_util.Context) !void {
         try expect(dialog.directory);
         try loaded(dialog);
         try done.accept(dialog);
-        const one = try std.fmt.allocPrintSentinel(a, "{s}/report(1).txt", .{root}, 0);
+        const one = try std.fmt.allocPrint(a, "{s}/report(1).txt", .{root});
         defer a.free(one);
-        const two = try std.fmt.allocPrintSentinel(a, "{s}/report(2).txt", .{root}, 0);
+        const two = try std.fmt.allocPrint(a, "{s}/report(2).txt", .{root});
         defer a.free(two);
         try checkUri(data_allocator, done.result, one);
         try checkUri(data_allocator, done.result, two);
@@ -200,9 +201,9 @@ pub fn main(ctx: fixture_util.Context) !void {
         try checkUri(data_allocator, done.result, report);
     }
     {
-        const left = try std.fmt.allocPrintSentinel(a, "{s}/folder-a", .{root}, 0);
+        const left = try std.fmt.allocPrint(a, "{s}/folder-a", .{root});
         defer a.free(left);
-        const right = try std.fmt.allocPrintSentinel(a, "{s}/folder-b", .{root}, 0);
+        const right = try std.fmt.allocPrint(a, "{s}/folder-b", .{root});
         defer a.free(right);
         try std.Io.Dir.cwd().createDirPath(io, left);
         try std.Io.Dir.cwd().createDirPath(io, right);
@@ -221,7 +222,7 @@ pub fn main(ctx: fixture_util.Context) !void {
         try checkUri(data_allocator, done.result, right);
     }
     {
-        const hidden = try std.fmt.allocPrintSentinel(a, "{s}/.hidden.txt", .{root}, 0);
+        const hidden = try std.fmt.allocPrint(a, "{s}/.hidden.txt", .{root});
         defer a.free(hidden);
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = hidden, .data = "hidden" });
         for (0..600) |index| {

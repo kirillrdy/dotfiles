@@ -16,9 +16,9 @@ pub const Op = enum(u8) { auth = 1, power = 2 };
 pub const Reply = enum(u8) { ok = 0, failed = 1 };
 
 const DiscoveredUser = struct {
-    username: [:0]u8,
-    display_name: [:0]u8,
-    avatar_path: ?[:0]u8 = null,
+    username: []u8,
+    display_name: []u8,
+    avatar_path: ?[]u8 = null,
 };
 
 fn isLoginShell(shell: []const u8) bool {
@@ -47,21 +47,21 @@ fn discoverUsers(a: std.mem.Allocator, io: std.Io) ![]DiscoveredUser {
         if (!isLoginShell(shell)) continue;
         const gecos = pw.fullName();
         const display = if (gecos.len > 0 and std.unicode.utf8ValidateSlice(gecos)) gecos else name;
-        const accounts_icon = try std.fmt.allocPrintSentinel(a, "/var/lib/AccountsService/icons/{s}", .{name}, 0);
+        const accounts_icon = try std.fmt.allocPrint(a, "/var/lib/AccountsService/icons/{s}", .{name});
         const home = pw.home();
-        var avatar: ?[:0]u8 = null;
+        var avatar: ?[]u8 = null;
         if (readable(io, accounts_icon)) {
             avatar = accounts_icon;
         } else {
             a.free(accounts_icon);
             if (home.len > 0) {
-                const face = try std.fmt.allocPrintSentinel(a, "{s}/.face", .{home}, 0);
+                const face = try std.fmt.allocPrint(a, "{s}/.face", .{home});
                 if (readable(io, face)) avatar = face else a.free(face);
             }
         }
         try list.append(a, .{
-            .username = try a.dupeSentinel(u8, name, 0),
-            .display_name = try a.dupeSentinel(u8, display, 0),
+            .username = try a.dupe(u8, name),
+            .display_name = try a.dupe(u8, display),
             .avatar_path = avatar,
         });
     }
@@ -467,7 +467,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.Map, 
         out.* = .{
             .username = u_entry.username,
             .display_name = u_entry.display_name,
-            .avatar_path = if (u_entry.avatar_path) |p| p.ptr else null,
+            .avatar_path = u_entry.avatar_path,
         };
     }
 

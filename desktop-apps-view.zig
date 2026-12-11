@@ -123,10 +123,10 @@ pub const Tile = struct {
         if (self.image) |image| decode.free(a, image);
         self.* = .{};
     }
-    pub fn paint(self: *Tile, resources: *Resources, a: std.mem.Allocator, canvas: raster.Canvas, scale: u32, renderer: *text.Renderer, name: [*c]const u8, icon: ?[]const u8, rect: Rect, size: u32, hover: bool, focused: bool, selected: bool, pressed: bool) !void {
+    pub fn paint(self: *Tile, resources: *Resources, a: std.mem.Allocator, canvas: raster.Canvas, scale: u32, renderer: *text.Renderer, name: []const u8, icon: ?[]const u8, rect: Rect, size: u32, hover: bool, focused: bool, selected: bool, pressed: bool) !void {
         if (self.scale != scale or self.size != size) {
             self.deinit(a);
-            self.mask = try renderer.renderLayout(a, std.mem.span(name), .{ .size = 14.6666666667 * canvas.scale, .dpi = 96 * canvas.scale, .width = @intFromFloat((rect.width - 24) * canvas.scale), .alignment = .center, .ellipsize = true, .origin = .top });
+            self.mask = try renderer.renderLayout(a, name, .{ .size = 14.6666666667 * canvas.scale, .dpi = 96 * canvas.scale, .width = @intFromFloat((rect.width - 24) * canvas.scale), .alignment = .center, .ellipsize = true, .origin = .top });
             self.image = icons_theme.loadApp(resources, a, icon, size * scale, null, "application-x-executable");
             self.scale = scale;
             self.size = size;

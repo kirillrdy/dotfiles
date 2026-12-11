@@ -40,7 +40,7 @@ const Session = struct {
     dialogs: settings.Service,
     data: collectors.Service = undefined,
     data_started: bool = false,
-    image: ?[:0]u8 = null,
+    image: ?[]u8 = null,
     timer: u32 = 0,
     serving: bool = false,
     stopping: bool = false,
@@ -50,7 +50,7 @@ const Session = struct {
         if (self.serving) return error.AlreadyRunning;
         if (args.len != 1) return error.InvalidSessionArguments;
         if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
-        self.image = try self.allocator.dupeSentinel(u8, args[0], 0);
+        self.image = try self.allocator.dupe(u8, args[0]);
         self.activities.wallpaper = self.image.?;
         const desk = self.loop.getShared(compositor.Desk, compositor.Desk.key) orelse return error.NoCompositorInProcess;
         if (!desk.setWallpaper(self.image.?)) return error.InvalidImage;

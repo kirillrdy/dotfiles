@@ -16,7 +16,7 @@ pub const PowerAction = enum { @"suspend", reboot, poweroff };
 pub const UserEntry = struct {
     username: []const u8,
     display_name: []const u8,
-    avatar_path: ?[*:0]const u8 = null,
+    avatar_path: ?[]const u8 = null,
 };
 
 pub const Target = union(enum) {
@@ -197,7 +197,7 @@ pub const Layout = struct {
 };
 
 const CachedUser = struct {
-    display_name: ?[:0]u8 = null,
+    display_name: ?[]u8 = null,
     avatar: ?decode.Image = null,
     list_mask: ?text.Mask = null,
     prompt_mask: ?text.Mask = null,
@@ -224,8 +224,8 @@ pub const View = struct {
         for (cached) |*slot| slot.* = .{};
         self.users = cached;
         for (entries, cached) |entry, *slot| {
-            slot.display_name = try allocator.dupeSentinel(u8, entry.display_name, 0);
-            if (entry.avatar_path) |path| slot.avatar = decode.file(allocator, resources.io, std.mem.span(path), @intFromFloat(prompt_avatar_size * 4));
+            slot.display_name = try allocator.dupe(u8, entry.display_name);
+            if (entry.avatar_path) |path| slot.avatar = decode.file(allocator, resources.io, path, @intFromFloat(prompt_avatar_size * 4));
         }
         _ = self.tick();
         try self.prepare(1);
@@ -309,7 +309,7 @@ pub const View = struct {
         for (&self.masks, 0..) |*slot, i| {
             if (slot.* != null) continue;
             const label: StaticLabel = @fromBackingInt(@intCast(i));
-            const value: [:0]const u8 = switch (label) {
+            const value: []const u8 = switch (label) {
                 .clock => std.mem.sliceTo(&self.clock_text, 0),
                 .not_listed => "Not listed?",
                 .username_title => "Username",
@@ -322,7 +322,7 @@ pub const View = struct {
                 .power_off => "Power Off…",
             };
             if (value.len == 0) continue;
-            const font: [:0]const u8, const size: f64 = switch (label) {
+            const font: []const u8, const size: f64 = switch (label) {
                 .clock => .{ "Adwaita Sans Bold", 14.667 },
                 .username_title => .{ "Adwaita Sans Extra-Bold", 20 },
                 .not_listed => .{ "Adwaita Sans", 13.333 },
@@ -350,7 +350,7 @@ pub const View = struct {
         self.custom_text_len = clamped.len;
         if (clamped.len == 0 or self.scale == 0) return;
         const factor: f64 = @floatFromInt(self.scale);
-        const slice: [:0]const u8 = self.custom_text_buf[0..clamped.len :0];
+        const slice: []const u8 = self.custom_text_buf[0..clamped.len];
         self.custom_entry_mask = self.renderer.renderLayout(self.allocator, slice, .{
             .font = "Adwaita Sans",
             .size = 14.667 * factor,

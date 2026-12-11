@@ -141,15 +141,13 @@ pub const Locker = struct {
         errdefer a.free(username);
         const password = try login.SecretBuffer.create(resources.secret_pages);
         errdefer password.destroy();
-        const wallpaper = if (options.wallpaper) |path| try a.dupeSentinel(u8, path, 0) else null;
-        defer if (wallpaper) |path| a.free(path);
-        const avatar = try std.fmt.allocPrintSentinel(a, "/var/lib/AccountsService/icons/{s}", .{username}, 0);
+        const avatar = try std.fmt.allocPrint(a, "/var/lib/AccountsService/icons/{s}", .{username});
         defer a.free(avatar);
         // GECOS starts with the full name, as GNOME's user widget shows it.
         const gecos = account.fullName();
         var lock_view = try view.View.init(a, resources, .{
-            .wallpaper = if (wallpaper) |path| path.ptr else null,
-            .avatar = avatar.ptr,
+            .wallpaper = options.wallpaper,
+            .avatar = avatar,
             .name = if (gecos.len > 0 and std.unicode.utf8ValidateSlice(gecos)) gecos else username,
         });
         errdefer lock_view.deinit();

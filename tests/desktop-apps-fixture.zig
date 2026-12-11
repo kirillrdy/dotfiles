@@ -13,7 +13,7 @@ const eq = fixture_util.assertEq;
 fn pump(io: std.Io, loop: *mainloop.MainLoop) void {
     fixture_util.pumpFor(io, loop, 100_000);
 }
-fn firstName(launcher: *apps.Launcher) [*c]const u8 {
+fn firstName(launcher: *apps.Launcher) []const u8 {
     return launcher.first().?.name;
 }
 pub fn main(ctx: fixture_util.Context) !void {
@@ -197,7 +197,7 @@ pub fn main(ctx: fixture_util.Context) !void {
         pump(ctx.io, loop);
     }
     const recorded = try std.Io.Dir.cwd().readFileAlloc(ctx.io, marker, a, .limited(1024));
-    eq((try a.dupeSentinel(u8, recorded, 0)).ptr, "launched");
+    eq(recorded, "launched");
 
     // Render a screenshot when explicitly requested for visual inspection.
     if (environ.get("DESKTOP_APPS_SCREENSHOT")) |path| {

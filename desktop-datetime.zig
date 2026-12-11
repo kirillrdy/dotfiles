@@ -122,13 +122,13 @@ pub const DateTime = struct {
     /// strftime-style formatting into `buffer`, NUL-terminated.
     /// Supports %a %A %b %B %d %e %f %H %I %j %m %M %p %S %y %Y %%, and a `-`
     /// flag that drops padding. Fails when the result does not fit.
-    pub fn format(self: DateTime, buffer: []u8, pattern: []const u8) ![:0]u8 {
+    pub fn format(self: DateTime, buffer: []u8, pattern: []const u8) ![]u8 {
         if (buffer.len == 0) return error.DateFormatFailed;
         var writer: std.Io.Writer = .fixed(buffer[0 .. buffer.len - 1]);
         self.write(&writer, pattern) catch return error.DateFormatFailed;
         const len = writer.end;
         buffer[len] = 0;
-        return buffer[0..len :0];
+        return buffer[0..len];
     }
 
     fn write(self: DateTime, writer: *std.Io.Writer, pattern: []const u8) !void {

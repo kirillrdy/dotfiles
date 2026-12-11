@@ -8,7 +8,7 @@ const path = "/org/freedesktop/login1";
 const manager = name ++ ".Manager";
 
 pub const Action = enum { @"suspend", reboot, poweroff, logout };
-pub const Result = union(enum) { success, cancelled, failure: [:0]const u8 };
+pub const Result = union(enum) { success, cancelled, failure: []const u8 };
 pub const Callback = *const fn (?*anyopaque, Result) void;
 
 pub fn perform(environ: *const std.process.Environ.Map, a: std.mem.Allocator, action: Action, cancel: *mainloop.Cancellable, callback: Callback, data: ?*anyopaque) void {
@@ -17,7 +17,7 @@ pub fn perform(environ: *const std.process.Environ.Map, a: std.mem.Allocator, ac
     job.* = .{ .allocator = a, .environ = environ, .action = action, .cancel = cancel, .callback = callback, .data = data };
     if (action == .logout) {
         if (environ.get("XDG_SESSION_ID")) |id| {
-            if (id.len != 0) job.session_id = a.dupeSentinel(u8, id, 0) catch {
+            if (id.len != 0) job.session_id = a.dupe(u8, id) catch {
                 a.destroy(job);
                 return callback(data, .{ .failure = "Could not allocate session ID" });
             };
@@ -40,9 +40,9 @@ const Job = struct {
     data: ?*anyopaque,
     source: ?*dbus_loop.Source = null,
     serial: u32 = 0,
-    session_id: ?[:0]u8 = null,
+    session_id: ?[]u8 = null,
     stage: enum { capability, session, action } = .capability,
-    message: [512:0]u8 = @splat(0),
+    message: [512]u8 = @splat(0),
 
     fn finish(self: *Job, result: Result) void {
         if (self.idle != 0) _ = self.cancel.loop.remove(self.idle);
