@@ -2,7 +2,6 @@
 //! The shell's modules share one connection per MainLoop through `Client.acquire`;
 //! helpers and tests may open private ones. Both use the Zig wire runtime.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const client_helpers = @import("desktop-wayland-client.zig");
 const wl = @import("wayland-client");
@@ -48,7 +47,7 @@ const shared_key = "desktop-surface.client";
 pub const Client = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     connection: *wire.Connection,
     registry: wl.wl_registry,
@@ -81,13 +80,13 @@ pub const Client = struct {
     /// Set while a batch of events is dispatched; surfaces render once after it.
     dispatching: bool = false,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque) !*Client {
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque) !*Client {
         return createWithInput(a, io, environ, loop, callbacks, data, false);
     }
-    pub fn createInteractive(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque) !*Client {
+    pub fn createInteractive(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque) !*Client {
         return createWithInput(a, io, environ, loop, callbacks, data, true);
     }
-    fn createWithInput(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque, enabled: bool) !*Client {
+    fn createWithInput(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque, enabled: bool) !*Client {
         const self = try a.create(Client);
         errdefer a.destroy(self);
         const connection = wire.Connection.connect(a, io, environ) catch return error.WaylandConnection;
@@ -106,7 +105,7 @@ pub const Client = struct {
     /// The interactive connection shared by everything on `loop`, connecting
     /// and starting it on first use, like `dbus_loop.acquire`. Pair with `release`.
     /// Holders destroy their own surfaces before releasing.
-    pub fn acquire(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop) !*Client {
+    pub fn acquire(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !*Client {
         if (loop.getShared(Client, shared_key)) |client| if (!client.failed) {
             client.refs += 1;
             return client;
@@ -811,7 +810,7 @@ test "native buffer bounds reject empty images and oversized allocations" {
 }
 
 test "integration: passive clients do not bind input seats or accept interactive surfaces" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
@@ -832,7 +831,7 @@ test "integration: passive clients do not bind input seats or accept interactive
 }
 
 test "integration: frame callbacks coalesce redraws, finish animation and cancel on hide" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);

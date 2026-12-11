@@ -1,7 +1,6 @@
 //! Native panel modules and popup checks on a private Wayland display.
 const std = @import("std");
 const desktop = @import("desktop");
-const Environment = desktop.env.Environment;
 const p = desktop.widgets;
 const decode = desktop.decode;
 const icons = desktop.icons;
@@ -19,7 +18,7 @@ fn clickControl(controls: *@import("desktop").quick.Controls, target: @import("d
     controls.pointerButton(false, rect.x + rect.width / 2, rect.y + rect.height / 2);
 }
 /// A private sysfs and state tree, so profile changes run the real backend without touching /sys.
-fn powerTree(a: std.mem.Allocator, io: std.Io, environ: *Environment) !@import("desktop").power.Backend {
+fn powerTree(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !@import("desktop").power.Backend {
     const root = try @import("desktop").paths.createTemporaryDirectory(a, io, environ, "desktop-widgets-power-");
     const files = [_][2][]const u8{
         .{ "firmware/acpi/platform_profile_choices", "low-power balanced performance\n" },

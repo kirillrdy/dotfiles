@@ -12,9 +12,6 @@ pub fn build(b: *std.Build) void {
     });
     // Wayland clients and the compositor use the native wire runtime; nothing links libwayland.
     // PipeWire is spoken natively too, and text is shaped, read and rasterized in Zig.
-    // The process environment as Zig code sees it; nothing reads or writes libc's environ.
-    const env = b.createModule(.{ .root_source_file = b.path("desktop-env.zig"), .target = target, .optimize = optimize });
-    desktop.addImport("desktop-env", env);
     // Descriptor and socket helpers shared by the loops, Wayland and D-Bus.
     const fd = b.createModule(.{ .root_source_file = b.path("desktop-fd.zig"), .target = target, .optimize = optimize });
     desktop.addImport("desktop-fd", fd);
@@ -49,11 +46,9 @@ pub fn build(b: *std.Build) void {
     };
     // Native Wayland client: the wire runtime plus typed bindings for every protocol used.
     const wire = b.createModule(.{ .root_source_file = b.path("desktop-wire.zig"), .target = target, .optimize = optimize });
-    wire.addImport("desktop-env", env);
     wire.addImport("desktop-fd", fd);
     // Native Wayland server runtime, sharing the wire encoding with the client.
     const wire_server = b.createModule(.{ .root_source_file = b.path("desktop-wire-server.zig"), .target = target, .optimize = optimize });
-    wire_server.addImport("desktop-env", env);
     wire_server.addImport("desktop-fd", fd);
     wire_server.addImport("desktop-loop", loop);
     wire_server.addImport("wayland-wire", wire);
@@ -98,7 +93,6 @@ pub fn build(b: *std.Build) void {
     desktop.addImport("keysym-tables", keysym_tables);
     // Native D-Bus client runtime, independent of GLib.
     const dbus = b.createModule(.{ .root_source_file = b.path("desktop-dbus.zig"), .target = target, .optimize = optimize });
-    dbus.addImport("desktop-env", env);
     dbus.addImport("desktop-fd", fd);
     desktop.addImport("dbus", dbus);
     const integration_tests = b.option(bool, "integration-tests", "Include system and Wayland integration tests") orelse false;
@@ -163,7 +157,6 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&unit_run.step);
     // The wire runtime is its own module, so its tests need their own root.
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-dbus-tests", .root_module = dbus })).step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-env-tests", .root_module = env })).step);
     // Descriptor passing, epoll and Wayland sockets are Linux kernel interfaces.
     if (target.result.os.tag == .linux) {
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-wire-tests", .root_module = wire })).step);

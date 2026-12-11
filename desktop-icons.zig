@@ -1,6 +1,5 @@
 //! Icon theme lookup in Zig. Images decode through desktop-decode.zig.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const decode = @import("desktop-decode.zig");
 const files = @import("desktop-paths.zig");
 const Resources = @import("desktop-resources.zig").Resources;
@@ -238,7 +237,7 @@ fn read(a: std.mem.Allocator, io: std.Io, path: []const u8) ?[]u8 {
 }
 
 /// The Adwaita theme in the user's and the system's icon directories.
-pub fn userTheme(a: std.mem.Allocator, io: std.Io, environ: *Environment, dirs: *const files.Dirs) !Resolver {
+pub fn userTheme(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, dirs: *const files.Dirs) !Resolver {
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -455,7 +454,7 @@ test "symbolic SVG icons use the GTK palette, opacity and scale" {
 }
 
 test "symbolic PNG palettes and icon files decode to premultiplied images" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var fixture = try Fixture.init();
@@ -478,7 +477,7 @@ test "symbolic PNG palettes and icon files decode to premultiplied images" {
 }
 
 test "native icon lookup renders installed Adwaita symbols at both output scales" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     try @import("desktop-runtime.zig").setup(environ, std.testing.allocator);

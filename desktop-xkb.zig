@@ -6,7 +6,6 @@
 //! modifier mapping through interpret statements, and key repeat. Modifier
 //! state comes from the compositor, so key actions are not interpreted.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const tables = @import("keysym-tables");
 const unicode = @import("desktop-unicode.zig");
 
@@ -758,7 +757,7 @@ pub const ComposeTable = struct {
 
     /// Loads the file chosen as xkbcommon does: $XCOMPOSEFILE, the XDG and
     /// home XCompose files, then the locale's file under `locale_dir`.
-    pub fn load(gpa: std.mem.Allocator, io: std.Io, environ: *Environment, locale_dir: []const u8, locale: []const u8) ?*ComposeTable {
+    pub fn load(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, locale_dir: []const u8, locale: []const u8) ?*ComposeTable {
         const self = init(gpa) catch return null;
         const a = self.arena.allocator();
         const home = environ.get("HOME");
@@ -779,7 +778,7 @@ pub const ComposeTable = struct {
 
     const Context = struct {
         io: std.Io,
-        environ: *Environment,
+        environ: *const std.process.Environ.Map,
         locale_dir: []const u8,
         locale: []const u8,
 
@@ -920,7 +919,7 @@ pub const ComposeTable = struct {
     }
 
     /// %% → %, %H → $HOME, %L → the locale's Compose file, %S → the system directory.
-    fn expand(environ: *Environment, a: std.mem.Allocator, path: []const u8, context: Context) ?[]const u8 {
+    fn expand(environ: *const std.process.Environ.Map, a: std.mem.Allocator, path: []const u8, context: Context) ?[]const u8 {
         var out: std.ArrayList(u8) = .empty;
         var i: usize = 0;
         while (i < path.len) : (i += 1) {
@@ -1071,7 +1070,7 @@ test "keysym names and characters follow the X11 keysym headers" {
 }
 
 test "compose sequences complete, cancel, ignore modifiers and override prefixes" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     const table = try ComposeTable.init(std.testing.allocator);
@@ -1137,7 +1136,7 @@ test "malformed keymaps fail instead of panicking" {
 }
 
 test "locale aliases allow spaces around the colon" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var tmp = std.testing.tmpDir(.{});

@@ -1,7 +1,6 @@
 //! Native audio commands and raster control integration against an isolated PipeWire server.
 const std = @import("std");
 const desktop = @import("desktop");
-const Environment = desktop.env.Environment;
 const mainloop = desktop.mainloop;
 const audio = desktop.audio;
 const quick = desktop.quick;
@@ -60,7 +59,7 @@ fn settleVolume(io: std.Io, loop: *mainloop.MainLoop, service: *audio.Service, s
     while ((sound.timer != 0 or sound.operations != 0 or @abs((service.state(target) orelse return error.MissingNode).percent - percent) > 0.01) and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) pump(loop);
     assert(@abs(service.state(target).?.percent - percent) < 0.01);
 }
-fn ui(service: *audio.Service, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources) !void {
+fn ui(service: *audio.Service, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources) !void {
     const controls = quick.Controls.create(service.allocator, io, environ, loop, resources);
     var dialogs: settings.Service = .{ .allocator = service.allocator, .io = io, .environ = environ, .loop = loop, .resources = resources };
     defer {

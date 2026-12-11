@@ -2,7 +2,6 @@
 //! Runs unprivileged inside an embedded compositor; sends auth/power requests to desktop-dm.
 const std = @import("std");
 const fdio = @import("desktop-fd");
-const Environment = @import("desktop-env").Environment;
 const user_db = @import("desktop-users.zig");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
@@ -441,7 +440,7 @@ fn onSignal(self: *State) bool {
 }
 
 /// `dm_fd` is the display manager control socket, or -1 when run standalone.
-pub fn run(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, dm_fd: c_int) !void {
+pub fn run(a: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, dm_fd: c_int) !void {
     if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
     const own_compositor = environ.get("WAYLAND_DISPLAY") == null;
     var compositor: ?*@import("desktop-compositor.zig").Handle = null;

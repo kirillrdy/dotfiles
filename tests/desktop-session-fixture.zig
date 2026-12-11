@@ -1,12 +1,11 @@
 //! Run only through desktop-session-fixture.nix and its private system bus.
 const std = @import("std");
-const Environment = @import("desktop").env.Environment;
 const mainloop = @import("desktop").mainloop;
 const session = @import("desktop").session_actions;
 const quick = @import("desktop").quick;
 
 const pump = @import("fixture-util.zig").pump;
-fn env(environ: *Environment, key: []const u8) []const u8 {
+fn env(environ: *const std.process.Environ.Map, key: []const u8) []const u8 {
     return environ.get(key) orelse "";
 }
 const Completion = struct {
@@ -81,7 +80,7 @@ fn checkPowerDialog(controls: *quick.Controls) !void {
 }
 
 test "session: private logind actions and quick-settings lifecycle" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);

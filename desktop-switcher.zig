@@ -1,6 +1,5 @@
 //! Native, input-transparent Wayland presentation for the application switcher.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const decode = @import("desktop-decode.zig");
 const mainloop = @import("desktop-loop");
 const native = @import("desktop-surface.zig");
@@ -23,7 +22,7 @@ pub const Snapshot = struct { items: [64]Item = @splat(.{}), len: usize = 0, vis
 const Switcher = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     resources: *Resources,
     connection: ?*native.Client = null,
@@ -53,7 +52,7 @@ const Switcher = struct {
 };
 
 // The loop's idle queue is thread safe; presentation stays on the main thread.
-pub fn publish(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, snapshot: Snapshot) void {
+pub fn publish(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, snapshot: Snapshot) void {
     const pending = a.create(Update) catch return;
     pending.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .resources = resources, .snapshot = snapshot };
     _ = loop.idle(pending, update);
@@ -111,7 +110,7 @@ fn outputChanged(context: ?*anyopaque, output: *native.Output) void {
     const self: *Switcher = @ptrCast(@alignCast(context));
     if (self.monitor == output and self.latest.visible) present(self, &self.latest) catch |err| std.log.warn("switcher layout: {s}", .{@errorName(err)});
 }
-const Update = struct { allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, snapshot: Snapshot };
+const Update = struct { allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, snapshot: Snapshot };
 fn update(pending: *Update) bool {
     defer pending.allocator.destroy(pending);
     const self = pending.loop.getShared(Switcher, Switcher.key) orelse created: {
@@ -407,7 +406,7 @@ test "application grouping counts windows without merging missing app IDs" {
 }
 
 test "integration: native switcher preserves its role and icons across selection changes" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);

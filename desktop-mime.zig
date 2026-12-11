@@ -3,7 +3,6 @@
 //! g_content_type_from_mime_type: weighted file name globs, magic sniffing,
 //! aliases and the subclass hierarchy.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const paths = @import("desktop-paths.zig");
 
 pub const unknown = "application/octet-stream";
@@ -28,7 +27,7 @@ pub const Database = struct {
     const Rule = struct { indent: u32, start: usize, range: usize, value: []const u8, mask: ?[]const u8 };
 
     /// Reads mime/ under $XDG_DATA_HOME and each of $XDG_DATA_DIRS, highest priority first.
-    pub fn load(gpa: std.mem.Allocator, io: std.Io, environ: *Environment, dirs: *const paths.Dirs) !*Database {
+    pub fn load(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, dirs: *const paths.Dirs) !*Database {
         const self = try gpa.create(Database);
         self.* = .{ .arena = .init(gpa) };
         errdefer self.deinit();

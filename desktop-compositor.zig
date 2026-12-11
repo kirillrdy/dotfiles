@@ -7,7 +7,6 @@
 //! may reuse them immediately.
 const std = @import("std");
 const fdio = @import("desktop-fd");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
 const wire = @import("wayland-server-wire");
@@ -3712,7 +3711,7 @@ const DataDevice = struct {
 const Compositor = struct {
     a: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     /// Applications, icons and fonts for the switcher.
     resources: *Resources,
@@ -5614,7 +5613,7 @@ const Drm = struct {
 
     const interface: evdev.Interface = .{ .open_restricted = openRestricted, .close_restricted = closeRestricted, .event = handleInput, .frame = inputFrame };
 
-    fn create(environ: *Environment, comp: *Compositor) !*Drm {
+    fn create(environ: *const std.process.Environ.Map, comp: *Compositor) !*Drm {
         const a = comp.a;
         const self = try a.create(Drm);
         errdefer a.destroy(self);
@@ -5677,10 +5676,10 @@ const Drm = struct {
     /// Takes the first card with a connected display, or DESKTOP_DRM_DEVICE
     /// (such as /dev/dri/card1) on machines with several GPUs.
     fn openCard(self: *Drm) !void {
-        var path_buffer: [32]u8 = undefined;
+        var path_buffer: [256]u8 = undefined;
         const chosen = self.comp.environ.get("DESKTOP_DRM_DEVICE");
         for (0..16) |index| {
-            const path: [*:0]const u8 = if (chosen) |value| value else std.fmt.bufPrintSentinel(&path_buffer, "/dev/dri/card{d}", .{index}, 0) catch unreachable;
+            const path: [*:0]const u8 = if (chosen) |value| (std.fmt.bufPrintSentinel(&path_buffer, "{s}", .{value}, 0) catch break) else std.fmt.bufPrintSentinel(&path_buffer, "/dev/dri/card{d}", .{index}, 0) catch unreachable;
             if (chosen != null and index > 0) break;
             std.Io.Dir.cwd().access(self.comp.io, std.mem.span(path), .{}) catch continue;
             const device = self.session.takeDevice(path) catch continue;
@@ -6236,7 +6235,7 @@ pub const Mode = enum { session, headless, greeter };
 pub const Backend = enum { headless, drm };
 
 /// Chooses the backend: WLR_BACKENDS=headless for headless, else DRM displays.
-fn selectBackend(environ: *Environment) Backend {
+fn selectBackend(environ: *const std.process.Environ.Map) Backend {
     if (environ.get("WLR_BACKENDS")) |text| {
         if (std.mem.indexOf(u8, text, "headless") != null) return .headless;
     }
@@ -6246,7 +6245,7 @@ fn selectBackend(environ: *Environment) Backend {
 pub const Handle = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     resources: *Resources,
     mode: Mode = .headless,
@@ -6257,6 +6256,8 @@ pub const Handle = struct {
     stop_fd: wire.Fd = -1,
     /// Set once the worker has started or failed.
     ready: std.Io.Event = .unset,
+    /// Set once the caller has finished updating `environ` with `WAYLAND_DISPLAY`.
+    env_ready: std.Io.Event = .unset,
     failed: bool = false,
     socket: [32:0]u8 = @splat(0),
     width: u32 = 1280,
@@ -6269,12 +6270,12 @@ pub const Handle = struct {
     desk: *Desk = undefined,
 
     /// Starts the compositor thread and sets WAYLAND_DISPLAY for clients.
-    pub fn start(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode) !*Handle {
+    pub fn start(allocator: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode) !*Handle {
         return startWith(allocator, io, environ, loop, resources, mode, null);
     }
 
     /// Starts with a fixed backend instead of the environment's choice.
-    pub fn startWith(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, backend: ?Backend) !*Handle {
+    pub fn startWith(allocator: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, backend: ?Backend) !*Handle {
         const self = try allocator.create(Handle);
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .mode = mode, .backend = backend };
@@ -6292,11 +6293,13 @@ pub const Handle = struct {
             return error.CompositorStartup;
         }
         errdefer {
+            self.env_ready.set(io);
             self.requestStop();
             self.task.await(io);
             allocator.free(self.snapshot);
         }
-        environ.set("WAYLAND_DISPLAY", std.mem.sliceTo(&self.socket, 0)) catch return error.CompositorEnvironment;
+        environ.put("WAYLAND_DISPLAY", std.mem.sliceTo(&self.socket, 0)) catch return error.CompositorEnvironment;
+        self.env_ready.set(io);
         try loop.setShared(Desk.key, self.desk);
         return self;
     }
@@ -6363,6 +6366,7 @@ pub const Handle = struct {
         var running = true;
         _ = server.loop.read(self.stop_fd, 8, &running, stopReady);
         self.signal();
+        self.env_ready.waitUncancelable(self.io);
         while (running and !server.quit) {
             const output = comp.outputs.items[0];
             const before = output.frames;
@@ -6376,7 +6380,7 @@ pub const Handle = struct {
     }
 
     /// How many headless outputs to create; WLR_HEADLESS_OUTPUTS is honoured as with wlroots.
-    fn headlessOutputs(environ: *Environment) usize {
+    fn headlessOutputs(environ: *const std.process.Environ.Map) usize {
         const value = environ.get("WLR_HEADLESS_OUTPUTS") orelse return 1;
         return std.math.clamp(std.fmt.parseInt(usize, value, 10) catch 1, 1, 8);
     }
@@ -6405,20 +6409,19 @@ pub const Handle = struct {
 
 const TestEnv = struct {
     handle: *Handle = undefined,
-    environment: Environment = undefined,
+    environment: std.process.Environ.Map = undefined,
     resources: Resources = undefined,
     loop: mainloop.MainLoop = undefined,
     runtime_buf: [64]u8 = undefined,
     runtime_len: usize = 0,
-    previous_runtime: ?[:0]const u8 = null,
 
     fn start(self: *TestEnv, a: std.mem.Allocator, tag: []const u8) !void {
         const dir = try std.fmt.bufPrintSentinel(&self.runtime_buf, "/tmp/desktop-native-{s}-{d}", .{ tag, linux.getpid() }, 0);
         self.runtime_len = dir.len;
-        self.environment = .init(a, std.testing.environ);
+        self.environment = try std.testing.environ.createMap(a);
+        errdefer self.environment.deinit();
         std.Io.Dir.cwd().createDir(std.testing.io, dir, .fromMode(0o700)) catch {};
-        self.previous_runtime = self.environment.get("XDG_RUNTIME_DIR");
-        try self.environment.set("XDG_RUNTIME_DIR", dir);
+        try self.environment.put("XDG_RUNTIME_DIR", dir);
         self.resources = .init(a, std.heap.page_allocator, std.testing.io, &self.environment);
         self.loop = .init(a, std.testing.io);
         self.handle = try Handle.startWith(a, std.testing.io, &self.environment, &self.loop, &self.resources, .headless, .headless);
@@ -6428,7 +6431,6 @@ const TestEnv = struct {
         self.handle.stop();
         self.loop.deinit();
         self.resources.deinit();
-        if (self.previous_runtime) |value| self.environment.set("XDG_RUNTIME_DIR", value) catch {} else self.environment.unset("XDG_RUNTIME_DIR") catch {};
         self.environment.deinit();
         std.Io.Dir.cwd().deleteDir(std.testing.io, self.runtime_buf[0..self.runtime_len]) catch {};
     }
@@ -6452,7 +6454,7 @@ const TestClient = struct {
     viewporter: ?wl.wp_viewporter = null,
     fractional: ?wl.wp_fractional_scale_manager_v1 = null,
 
-    fn connect(self: *TestClient, a: std.mem.Allocator, environ: *Environment) !void {
+    fn connect(self: *TestClient, a: std.mem.Allocator, environ: *const std.process.Environ.Map) !void {
         self.* = .{ .conn = try client_wire.Connection.connect(a, std.testing.io, environ) };
         errdefer self.conn.deinit();
         const registry = (wl.wl_display{ .proxy = self.conn.display() }).get_registry();

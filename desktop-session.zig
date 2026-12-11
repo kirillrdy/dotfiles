@@ -1,6 +1,5 @@
 //! Asynchronous logind actions. Result messages are valid for the callback only.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const dbus = @import("dbus");
 const dbus_loop = @import("desktop-dbus-loop.zig");
@@ -12,7 +11,7 @@ pub const Action = enum { @"suspend", reboot, poweroff, logout };
 pub const Result = union(enum) { success, cancelled, failure: [:0]const u8 };
 pub const Callback = *const fn (?*anyopaque, Result) void;
 
-pub fn perform(environ: *Environment, a: std.mem.Allocator, action: Action, cancel: *mainloop.Cancellable, callback: Callback, data: ?*anyopaque) void {
+pub fn perform(environ: *const std.process.Environ.Map, a: std.mem.Allocator, action: Action, cancel: *mainloop.Cancellable, callback: Callback, data: ?*anyopaque) void {
     if (cancel.isCancelled()) return callback(data, .cancelled);
     const job = a.create(Job) catch return callback(data, .{ .failure = "Could not allocate session action" });
     job.* = .{ .allocator = a, .environ = environ, .action = action, .cancel = cancel, .callback = callback, .data = data };
@@ -32,7 +31,7 @@ pub fn perform(environ: *Environment, a: std.mem.Allocator, action: Action, canc
 
 const Job = struct {
     allocator: std.mem.Allocator,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     action: Action,
     cancel: *mainloop.Cancellable,
     cancel_handler: u64 = 0,

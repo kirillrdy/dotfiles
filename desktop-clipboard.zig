@@ -232,13 +232,12 @@ const Request = struct {
     }
 };
 
-const Environment = @import("desktop-env").Environment;
 const native = @import("desktop-surface.zig");
 const process = @import("desktop-process.zig");
 
 /// Hands `data` to a background `wl-copy` process that owns the
 /// selection until another client replaces it. Returns once the selection is set.
-pub fn copyBytes(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, data: []const u8, mime: ?[]const u8, primary: bool, paste_once: bool) !void {
+pub fn copyBytes(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, data: []const u8, mime: ?[]const u8, primary: bool, paste_once: bool) !void {
     const created = linux.memfd_create("desktop-clipboard", linux.MFD.CLOEXEC);
     if (linux.errno(created) != .SUCCESS) return error.ClipboardFailed;
     const mem = fdio.blockingFile(@intCast(created));
@@ -291,7 +290,7 @@ const CliSource = struct {
     }
 };
 
-pub fn runCopy(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, args: []const [:0]const u8) !u8 {
+pub fn runCopy(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, args: []const [:0]const u8) !u8 {
     var foreground = false;
     var primary = false;
     var clear = false;
@@ -468,7 +467,7 @@ fn isTextMime(mime: []const u8) bool {
         std.mem.eql(u8, mime, "TEXT");
 }
 
-pub fn runPaste(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, args: []const [:0]const u8) !u8 {
+pub fn runPaste(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, args: []const [:0]const u8) !u8 {
     var primary = false;
     var no_newline = false;
     var list_types = false;

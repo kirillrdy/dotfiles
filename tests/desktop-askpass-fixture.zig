@@ -127,7 +127,7 @@ pub fn main(ctx: fixture_util.Context) !void {
     try check(ctx, root, .confirm, false, "", 1, .enter);
     try check(ctx, root, .confirm, true, "yes\n", 0, .allow_key);
     if (ctx.args.len > 1) {
-        var env = try ctx.environ.createMap(ctx.arena);
+        var env = try ctx.environ.clone(ctx.arena);
         try env.put("DISPLAY", "");
         try env.put("WAYLAND_DISPLAY", "");
         const failed = try std.process.run(ctx.arena, ctx.io, .{ .argv = &.{ ctx.args[1], "A prompt that must not reach stdout" }, .environ_map = &env });

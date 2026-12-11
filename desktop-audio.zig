@@ -1,6 +1,5 @@
 //! Direct PipeWire audio control and event-driven discovery on the main context.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const Registry = @import("desktop-audio-registry.zig").Registry;
 // Test builds account for service state and asynchronous callback allocations.
@@ -48,7 +47,7 @@ const Mixer = @import("desktop-audio-mixer.zig");
 pub const Service = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     callback: *const fn (?*anyopaque, *Service) void,
     data: ?*anyopaque,
@@ -62,7 +61,7 @@ pub const Service = struct {
     ready: bool = false,
     stopped: bool = false,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, callback: *const fn (?*anyopaque, *Service) void, data: ?*anyopaque) !*Service {
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callback: *const fn (?*anyopaque, *Service) void, data: ?*anyopaque) !*Service {
         const self = try a.create(Service);
         self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .callback = callback, .data = data };
         self.connect();

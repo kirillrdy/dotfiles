@@ -1,6 +1,5 @@
 //! Typed panel updates. Each worker result owns a bounded arena.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const darwin = @import("builtin").os.tag.isDarwin();
 const macos = @import("desktop-darwin.zig");
@@ -292,7 +291,7 @@ pub fn usageIcon(kind: []const u8) []const u8 {
 
 /// One bounded update, suitable for a shared session worker.
 /// Usage times are shown in `zone`.
-pub fn sample(a: std.mem.Allocator, io: std.Io, environ: *Environment, zone: *const @import("desktop-datetime.zig").Zone, kind: []const u8, demo: bool) !Update {
+pub fn sample(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, zone: *const @import("desktop-datetime.zig").Zone, kind: []const u8, demo: bool) !Update {
     if (std.mem.eql(u8, kind, "status")) return .{ .items = if (demo) &.{
         .{ .icon = "network-wireless-signal-excellent-symbolic", .tooltip = "Wi-Fi" },
         .{ .icon = "audio-volume-high-symbolic", .tooltip = "Volume" },

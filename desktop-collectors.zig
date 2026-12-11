@@ -1,6 +1,5 @@
 //! Shared collectors: blocking device and API queries run on background threads.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const data = @import("desktop-panel-data.zig");
 const devices = @import("desktop-devices.zig");
@@ -13,7 +12,7 @@ const intervals = [_]u32{ 1, 10, 10, 240, 240, 240 }; // Half-second ticks.
 pub const Service = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     /// The local time zone for usage times.
     resources: *Resources,

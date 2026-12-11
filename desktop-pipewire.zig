@@ -4,7 +4,6 @@
 //! message arrive as ancillary data and are referenced by index from its body.
 const std = @import("std");
 const fdio = @import("desktop-fd");
-const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const spa = @import("desktop-spa.zig");
 const Pod = @import("desktop-audio-pod.zig");
@@ -40,7 +39,7 @@ pub const Connection = struct {
 
     /// Connects like libpipewire: $PIPEWIRE_REMOTE (default pipewire-0) in
     /// $PIPEWIRE_RUNTIME_DIR or $XDG_RUNTIME_DIR, then says hello as a client.
-    pub fn connect(a: std.mem.Allocator, io: std.Io, environ: *Environment, properties: []const [2][]const u8) Error!*Connection {
+    pub fn connect(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, properties: []const [2][]const u8) Error!*Connection {
         const name: []const u8 = environ.get("PIPEWIRE_REMOTE") orelse "pipewire-0";
         var path_buf: [std.Io.net.UnixAddress.max_len]u8 = undefined;
         const socket_path = if (name.len > 0 and name[0] == '/')

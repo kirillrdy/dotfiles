@@ -1,6 +1,5 @@
 //! Panel data and actions, with shared native popup controllers.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const panel_data = @import("desktop-panel-data.zig");
 const power_backend = @import("desktop-power.zig");
 const raster = @import("desktop-raster.zig");
@@ -22,7 +21,7 @@ pub const Options = struct {
 pub const Module = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     /// Set by the panel when the session can refresh usage readings.
     refresh: ?Refresh = null,
@@ -367,7 +366,7 @@ pub fn update(m: *Module, value: panel_data.Update) void {
 }
 
 test "monitor polling updates tooltips without repainting unchanged graph samples" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
@@ -421,7 +420,7 @@ fn initCommon(m: *Module, options: Options, devices: ?*@import("desktop-devices.
     resize(m);
     m.source = options.source.ptr;
 }
-pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, options: Options, devices: ?*@import("desktop-devices.zig").Service, on_redraw: ?*const fn (?*anyopaque) void, redraw_context: ?*anyopaque) *Module {
+pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, options: Options, devices: ?*@import("desktop-devices.zig").Service, on_redraw: ?*const fn (?*anyopaque) void, redraw_context: ?*anyopaque) *Module {
     const m = allocator.create(Module) catch @panic("out of memory");
     m.* = .{
         .allocator = allocator,
@@ -442,7 +441,7 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loo
 }
 
 test "usage indicators are visible before either collector returns" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);

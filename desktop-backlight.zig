@@ -1,6 +1,5 @@
 //! Shared backlight discovery and asynchronous, session-authorized brightness changes.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const dbus = @import("dbus");
 // Test builds account for service state and asynchronous callback allocations.
@@ -63,7 +62,7 @@ pub const Backend = struct {
         }
         return selected orelse error.NoBacklight;
     }
-    pub fn start(self: Backend, environ: *Environment, a: std.mem.Allocator, action: Action, cancel: *mainloop.Cancellable, callback: Callback, context: ?*anyopaque) void {
+    pub fn start(self: Backend, environ: *const std.process.Environ.Map, a: std.mem.Allocator, action: Action, cancel: *mainloop.Cancellable, callback: Callback, context: ?*anyopaque) void {
         const job = a.create(Job) catch @panic("out of memory");
         job.* = .{ .allocator = a, .environ = environ, .backend = self, .action = action, .cancel = cancel, .callback = callback, .context = context };
         _ = cancel.ref();
@@ -75,7 +74,7 @@ fn validName(name: []const u8) bool {
 }
 const Job = struct {
     allocator: std.mem.Allocator,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     backend: Backend,
     action: Action,
     cancel: *mainloop.Cancellable,

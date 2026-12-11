@@ -30,7 +30,7 @@ pub fn main(ctx: fixture_util.Context) !void {
     if (environ.get("DESKTOP_APPS_FIXTURE_ROOT") == null) {
         const root = try desktop.paths.createTemporaryDirectory(a, ctx.io, environ, "desktop-apps-");
         defer std.Io.Dir.cwd().deleteTree(ctx.io, root) catch {};
-        var env = try environ.createMap(a);
+        var env = try environ.clone(a);
         for ([_][]const u8{ "DESKTOP_APPS_FIXTURE_ROOT", "XDG_DATA_HOME", "XDG_DATA_DIRS", "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_CACHE_HOME" }) |key| try env.put(key, root);
         try env.put("XDG_CURRENT_DESKTOP", "wlroots");
         try env.put("LANGUAGE", "C");

@@ -2,7 +2,6 @@
 //! on the Zig XKB implementation in desktop-xkb.zig.
 const std = @import("std");
 const fdio = @import("desktop-fd");
-const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const xkb = @import("desktop-xkb.zig");
 const runtime = @import("desktop-runtime.zig");
@@ -38,7 +37,7 @@ pub const Keyboard = struct {
         if (self.map) |map| map.deinit();
         self.* = .{};
     }
-    pub fn load(self: *Keyboard, allocator: std.mem.Allocator, io: std.Io, environ: *Environment, fd: c_int, format: u32, size: u32) void {
+    pub fn load(self: *Keyboard, allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, fd: c_int, format: u32, size: u32) void {
         defer _ = linux.close(fd);
         self.deinit();
         if (format != 1 or size == 0 or size > 16 * 1024 * 1024) return;
@@ -117,7 +116,7 @@ pub const Keyboard = struct {
 
 test "native XKB input follows modifiers, composes accents and suppresses control text" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     // Compiled by xkbcommon at build time (xkbcli compile-keymap --layout us --variant intl).

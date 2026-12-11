@@ -1,6 +1,5 @@
 //! Native Secret Service. Bus sessions and prompts belong to their unique caller.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
 const dbus = @import("dbus");
@@ -107,7 +106,7 @@ const Server = struct {
     allocator: std.mem.Allocator,
     options: Options = .{},
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     resources: *Resources,
     vault: Vault,
@@ -726,14 +725,14 @@ fn quit(self: *Server) bool {
     self.stopping = true;
     return true;
 }
-pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources) !void {
+pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources) !void {
     const base = resources.dirs().data;
     @import("desktop-paths.zig").makeDirectories(io, base, 0o700) catch return error.CreateDirectory;
     const directory = try std.fmt.allocPrint(allocator, "{s}/desktop-secrets", .{base});
     defer allocator.free(directory);
     return runAt(allocator, io, environ, loop, resources, directory, .{});
 }
-pub fn runAt(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, directory: []const u8, options: Options) !void {
+pub fn runAt(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, directory: []const u8, options: Options) !void {
     if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
     const source = dbus_loop.acquire(allocator, io, environ, loop, .session) catch return error.NoSessionBus;
     defer dbus_loop.release(source);
@@ -770,7 +769,7 @@ pub fn runAt(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, lo
     while (!server.stopping and !bus.closed) _ = loop.iteration(true);
 }
 /// Called by the display manager's dropped-privilege helper. Passwords travel through stdin, never argv or environment.
-pub fn loginUnlock(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, password: []const u8) !void {
+pub fn loginUnlock(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, password: []const u8) !void {
     const bus = dbus.Connection.open(allocator, io, environ, .session) catch return error.NoSessionBus;
     defer bus.close();
     const reply = bus.callBlocking(.{ .destination = name, .path = root, .interface = "org.dotfiles.Desktop.Secrets", .member = "LoginUnlock" }, .{dbus.Bytes{ .value = password }}, 30000) catch return error.UnlockFailed;

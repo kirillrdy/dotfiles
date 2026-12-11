@@ -1,6 +1,5 @@
 //! Locked native entry. Masked responses never enter text layouts; PAM can opt into echo.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop");
@@ -411,7 +410,7 @@ test "password buffer edits Unicode selections, rejects invalid input atomically
 
 test "native password pixels depend on character count rather than plaintext" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
@@ -463,7 +462,7 @@ test "native password pixels depend on character count rather than plaintext" {
 
 test "public entries shape Adwaita text and place the caret using proportional advances" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);

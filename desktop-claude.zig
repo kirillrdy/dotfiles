@@ -1,7 +1,6 @@
 //! Claude allowance data using Claude Code's existing OAuth login. The token is
 //! only read; Claude Code itself owns refreshing and rotating it.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const datetime = @import("desktop-datetime.zig");
 const usage = @import("desktop-usage.zig");
 
@@ -25,10 +24,10 @@ fn unavailable(message: []const u8) usage.Report {
     return usage.unavailable("Claude", message);
 }
 
-pub fn read(a: std.mem.Allocator, io: std.Io, environ: *Environment) usage.Report {
+pub fn read(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) usage.Report {
     return fetch(a, io, environ) catch unavailable("Claude usage is unavailable; check login and network");
 }
-fn fetch(a: std.mem.Allocator, io: std.Io, environ: *Environment) !usage.Report {
+fn fetch(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !usage.Report {
     const now = std.Io.Clock.real.now(io).toSeconds();
     const dir = environ.get("CLAUDE_CONFIG_DIR") orelse try std.fmt.allocPrint(a, "{s}/.claude", .{environ.get("HOME") orelse return error.NoHome});
     const path = try std.fmt.allocPrint(a, "{s}/.credentials.json", .{dir});

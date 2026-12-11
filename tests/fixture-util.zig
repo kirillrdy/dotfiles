@@ -1,14 +1,13 @@
 //! Shared helpers for isolated Zig test fixtures.
 const std = @import("std");
 const desktop = @import("desktop");
-const Environment = desktop.env.Environment;
 const mainloop = desktop.mainloop;
 
 pub const Context = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     arena: std.mem.Allocator,
-    environ: *Environment,
+    environ: *std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     args: []const [:0]const u8,
 };

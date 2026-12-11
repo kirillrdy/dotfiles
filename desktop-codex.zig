@@ -1,6 +1,5 @@
 //! Codex allowance data using the existing login. Credentials stay in memory.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const usage = @import("desktop-usage.zig");
 
 fn unavailable(message: []const u8) usage.Report {
@@ -19,10 +18,10 @@ pub fn parseUsage(data: std.json.Value) [2]?usage.Window {
     return windows;
 }
 
-pub fn read(a: std.mem.Allocator, io: std.Io, environ: *Environment) usage.Report {
+pub fn read(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) usage.Report {
     return fetch(a, io, environ) catch unavailable("Codex usage is unavailable; check login and network");
 }
-fn fetch(a: std.mem.Allocator, io: std.Io, environ: *Environment) !usage.Report {
+fn fetch(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !usage.Report {
     const dir = environ.get("CODEX_HOME") orelse try std.fmt.allocPrint(a, "{s}/.codex", .{environ.get("HOME") orelse return error.NoHome});
     const auth = try usage.parseJson(a, try std.Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(a, "{s}/auth.json", .{dir}), a, .limited(4 * 1024 * 1024)));
     const nested = usage.jsonGet(auth, "tokens");

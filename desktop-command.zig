@@ -1,10 +1,9 @@
 //! Observe desktop commands without blocking the compositor or UI thread.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const process = @import("desktop-process.zig");
 
-pub fn launch(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, name: [:0]const u8, argv: []const [:0]const u8) void {
+pub fn launch(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, name: [:0]const u8, argv: []const [:0]const u8) void {
     const pending = a.create(Pending) catch @panic("command allocation");
     pending.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .name = a.dupeSentinel(u8, name, 0) catch @panic("command allocation") };
     _ = process.Process.spawn(a, io, environ, loop, argv, .{}, &exited, pending) catch |err| {
@@ -60,11 +59,11 @@ pub const Shell = struct {
 
 /// Runs `action` on `loop`'s thread after the current event; callable from any thread.
 /// A bare compositor has no shell, so there the action only reports the failure.
-pub fn run(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, action: Action) void {
+pub fn run(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, action: Action) void {
     const Posted = struct {
         allocator: std.mem.Allocator,
         io: std.Io,
-        environ: *Environment,
+        environ: *const std.process.Environ.Map,
         loop: *mainloop.MainLoop,
         action: Action,
         fn run(self: *@This()) bool {
@@ -97,7 +96,7 @@ test "actions parse from their command-line words" {
 const Pending = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     name: [:0]u8,
 
@@ -115,7 +114,7 @@ fn exited(data: ?*anyopaque, result: *const process.Result) void {
     report(pending.allocator, pending.io, pending.environ, pending.loop, pending.name, result.describe(&buffer));
 }
 
-fn report(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, name: []const u8, reason: []const u8) void {
+fn report(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, name: []const u8, reason: []const u8) void {
     std.log.err("{s}: {s}", .{ name, reason });
     var message: std.ArrayList(u8) = .empty;
     defer message.deinit(a);

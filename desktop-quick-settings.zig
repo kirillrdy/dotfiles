@@ -1,6 +1,5 @@
 //! Native Wayland quick-settings popup with asynchronous desktop service controls.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop");
 const wire = @import("desktop-surface.zig");
@@ -31,7 +30,7 @@ fn unixNow(io: std.Io) i64 {
 pub const Controls = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     popup: popup.Host = undefined,
     tooltip: Tooltip = .{},
@@ -284,10 +283,10 @@ pub const Controls = struct {
         self.setSlider(target, value - (amount / 12) * 5);
     }
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources) *Controls {
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources) *Controls {
         return createWithDevices(a, io, environ, loop, resources, null);
     }
-    pub fn createWithDevices(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, shared: ?*devices.Service) *Controls {
+    pub fn createWithDevices(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, shared: ?*devices.Service) *Controls {
         const self = a.create(Controls) catch @panic("out of memory");
         self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .view = .{ .resources = resources, .renderer = .{ .resources = resources } }, .devices = shared orelse (devices.Service.create(a, io, environ, loop) catch @panic("out of memory")), .owns_devices = shared == null, .cancel = mainloop.Cancellable.create(loop) };
         self.popup = .{
@@ -739,7 +738,7 @@ pub const Controls = struct {
 };
 
 test "timed Do Not Disturb subtitles name the weekday only past today" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     const DateTime = @import("desktop-datetime.zig").DateTime;

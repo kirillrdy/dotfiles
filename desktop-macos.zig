@@ -4,7 +4,6 @@
 //! in a borderless panel; the others open their tooltip text as a menu.
 //! AppKit is reached through the Objective-C runtime, so this is a binding module.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const Resources = @import("desktop-resources.zig").Resources;
 const Zone = @import("desktop-datetime.zig").Zone;
 const data = @import("desktop-panel-data.zig");
@@ -170,7 +169,7 @@ const Mailbox = struct {
 const App = struct {
     a: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     resources: *Resources,
     zone: Zone,
     widgets: [@typeInfo(Kind).@"enum".field_names.len]Widget,
@@ -476,9 +475,7 @@ fn keyDown(_: Id, _: Sel, event: Id) callconv(.c) void {
 pub fn main(init: std.process.Init) !void {
     const a = init.gpa;
     const io = init.io;
-    var process_environment: Environment = .init(a, init.minimal.environ);
-    defer process_environment.deinit();
-    const environ = &process_environment;
+    const environ = init.environ_map;
     try @import("desktop-runtime.zig").setup(environ, a);
     var resources: Resources = .init(a, std.heap.page_allocator, io, environ);
     defer resources.deinit();

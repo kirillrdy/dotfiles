@@ -3,7 +3,6 @@
 //! ($FONTCONFIG_FILE, else /etc/fonts/fonts.conf) and its includes; face
 //! metadata is read with desktop-opentype.zig when an owner loads a Catalog.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const opentype = @import("desktop-opentype.zig");
 const paths = @import("desktop-paths.zig");
 
@@ -39,7 +38,7 @@ pub const Catalog = struct {
 
     /// Reads fonts.conf ($FONTCONFIG_FILE, else /etc/fonts/fonts.conf) and the
     /// faces in its directories; `dirs` resolves "xdg" prefixes and "~/".
-    pub fn load(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, dirs: *const paths.Dirs) Catalog {
+    pub fn load(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, dirs: *const paths.Dirs) Catalog {
         var retained: std.heap.ArenaAllocator = .init(allocator);
         const a = retained.allocator();
         // Scanning scratch is freed after loading.
@@ -378,7 +377,7 @@ fn best(a: std.mem.Allocator, from: *const Catalog, family: []const u8, weight: 
 }
 
 test "fonts.conf directories, includes and aliases" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
@@ -435,7 +434,7 @@ test "fallback order follows the request, aliases, then everything else" {
 }
 
 test "an alias applies to every family it lists, as in 45-latin.conf" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);

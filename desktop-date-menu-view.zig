@@ -1,6 +1,5 @@
 //! Calendar geometry and native notification history, sharing banner rendering.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const DateTime = @import("desktop-datetime.zig").DateTime;
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
@@ -494,7 +493,7 @@ fn sameDate(first: ?DateTime, second: ?DateTime) bool {
 const color = raster.hex;
 
 test "native calendar navigates leap days and years with keyboard focus at both scales" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
@@ -539,7 +538,7 @@ test "native calendar navigates leap days and years with keyboard focus at both 
     }
 }
 test "integration: native history preserves expansion and focus across snapshots and clips scrolling" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     if (!@import("options").integration_tests) return error.SkipZigTest;
@@ -599,7 +598,7 @@ test "integration: native history preserves expansion and focus across snapshots
     try std.testing.expect(view.focus == .month);
 }
 test "cached calendar chrome and cards paint the same pixels as a full repaint while scrolling, hovering and expanding" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);

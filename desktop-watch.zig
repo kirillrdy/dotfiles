@@ -4,7 +4,6 @@
 //! appears.
 const std = @import("std");
 const fdio = @import("desktop-fd");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
 
@@ -132,7 +131,7 @@ pub const Watcher = struct {
 
 test "directory changes, deletion and late creation are reported" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);

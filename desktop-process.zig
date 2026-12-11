@@ -3,7 +3,6 @@
 //! watching children on the main loop through a pidfd, as GSubprocess did.
 const std = @import("std");
 const fdio = @import("desktop-fd");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
 
@@ -105,7 +104,7 @@ const Exec = struct {
     /// "NAME=" followed by room for the program's process ID, filled in by the child.
     pid_entry: ?[]u8 = null,
 
-    fn prepare(environ: *Environment, a: std.mem.Allocator, args: []const [:0]const u8, options: Options) !Exec {
+    fn prepare(environ: *const std.process.Environ.Map, a: std.mem.Allocator, args: []const [:0]const u8, options: Options) !Exec {
         if (args.len == 0) return error.EmptyCommand;
         const argv = try a.allocSentinel(?[*:0]const u8, args.len, null);
         for (args, argv) |arg, *slot| slot.* = arg.ptr;
@@ -116,7 +115,7 @@ const Exec = struct {
             var search = std.mem.splitScalar(u8, environ.get("PATH") orelse "/bin:/usr/bin", ':');
             while (search.next()) |dir| try candidates.append(a, try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ if (dir.len == 0) "." else dir, args[0] }, 0));
         }
-        var environment = try environ.createMap(a);
+        var environment = try environ.clone(a);
         for (options.environment) |extra| {
             const eq = std.mem.indexOfScalar(u8, extra, '=') orelse return error.SpawnFailed;
             try environment.put(extra[0..eq], extra[eq + 1 ..]);
@@ -245,7 +244,7 @@ fn forkExec(exec: *const Exec, stderr_fd: linux.fd_t, detached: bool) SpawnError
 /// exits, so the program is reparented and needs no reaping. Fails when the
 /// program cannot be executed. Descriptors other than the standard streams
 /// and `options.fds` are not inherited.
-pub fn spawnDetached(environ: *Environment, gpa: std.mem.Allocator, args: []const [:0]const u8, options: Options) SpawnError!void {
+pub fn spawnDetached(environ: *const std.process.Environ.Map, gpa: std.mem.Allocator, args: []const [:0]const u8, options: Options) SpawnError!void {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const exec = try Exec.prepare(environ, arena.allocator(), args, options);
@@ -264,11 +263,9 @@ pub const SelfReadyError = error{ PipeFailed, SpawnFailed, NotReady, OutOfMemory
 /// it writes "1" to a pipe whose descriptor number follows `args`. Fails with
 /// error.NotReady, once the child is reaped, if it writes anything else or
 /// closes the pipe first.
-pub fn spawnSelfReady(a: std.mem.Allocator, io: std.Io, environ: *Environment, args: []const []const u8, options: SelfReadyOptions) SelfReadyError!void {
+pub fn spawnSelfReady(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, args: []const []const u8, options: SelfReadyOptions) SelfReadyError!void {
     const argv = try a.alloc([]const u8, args.len + 1);
     defer a.free(argv);
-    var environment = try environ.createMap(a);
-    defer environment.deinit();
     var fds: [2]linux.fd_t = undefined;
     if (linux.errno(linux.pipe2(&fds, .{ .CLOEXEC = true })) != .SUCCESS) return error.PipeFailed;
     defer _ = linux.close(fds[0]);
@@ -279,7 +276,7 @@ pub fn spawnSelfReady(a: std.mem.Allocator, io: std.Io, environ: *Environment, a
     var child = std.process.spawn(io, .{
         .exe = .{ .explicit = .{ .dir = .cwd(), .path = "/proc/self/exe" } },
         .argv = argv,
-        .environ_map = &environment,
+        .environ_map = environ,
         .stdin = options.stdin,
         .stdout = options.stdout,
         .inherit_files = &.{report},
@@ -347,17 +344,15 @@ pub const Process = struct {
     done: Done,
     context: ?*anyopaque,
 
-    pub fn spawn(gpa: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, args: []const [:0]const u8, options: Options, done: Done, context: ?*anyopaque) SpawnError!*Process {
+    pub fn spawn(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, args: []const [:0]const u8, options: Options, done: Done, context: ?*anyopaque) SpawnError!*Process {
         if (args.len == 0) return error.EmptyCommand;
         var child = if (options.fds.len == 0 and options.pid_variable == null and options.environment.len == 0) blk: {
             const argv = try gpa.alloc([]const u8, args.len);
             defer gpa.free(argv);
             for (args, argv) |arg, *slot| slot.* = arg;
-            var environment = try environ.createMap(gpa);
-            defer environment.deinit();
             break :blk std.process.spawn(io, .{
                 .argv = argv,
-                .environ_map = &environment,
+                .environ_map = environ,
                 .cwd = if (options.directory) |dir| .{ .path = dir } else .inherit,
                 .stdout = if (options.silence_stdout) .ignore else .inherit,
                 .stderr = if (options.capture_stderr) .pipe else .inherit,
@@ -393,7 +388,7 @@ pub const Process = struct {
         return self;
     }
 
-    fn spawnWithLinuxOptions(gpa: std.mem.Allocator, environ: *Environment, args: []const [:0]const u8, options: Options) SpawnError!std.process.Child {
+    fn spawnWithLinuxOptions(gpa: std.mem.Allocator, environ: *const std.process.Environ.Map, args: []const [:0]const u8, options: Options) SpawnError!std.process.Child {
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
         const exec = try Exec.prepare(environ, arena.allocator(), args, options);
@@ -549,7 +544,7 @@ test "command lines split and quote like GLib" {
 
 test "detached programs report exec failures" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     const a = std.testing.allocator;
@@ -561,7 +556,7 @@ test "detached programs report exec failures" {
 
 test "watched processes report status, standard error, descriptors and cancellation" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
@@ -630,7 +625,7 @@ test "watched processes report status, standard error, descriptors and cancellat
     const WorkerSpawn = struct {
         gpa: std.mem.Allocator,
         io: std.Io,
-        environ: *Environment,
+        environ: *const std.process.Environ.Map,
         loop: *mainloop.MainLoop,
         count: std.atomic.Value(u32) = .init(0),
         fn done(data: ?*anyopaque, _: *const Result) void {

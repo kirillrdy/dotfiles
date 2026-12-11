@@ -11,7 +11,6 @@
 //! All protocol and processing work runs on one thread per node; other
 //! threads only read its published state and ask it to start a cycle.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const fdio = @import("desktop-fd");
 const spa = @import("desktop-spa.zig");
@@ -148,7 +147,7 @@ pub const Node = struct {
     };
 
     /// Creates the node in the server and starts its task.
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, options: Options, handler: Handler) !*Node {
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, options: Options, handler: Handler) !*Node {
         const properties = options.properties;
         const self = try a.create(Node);
         errdefer a.destroy(self);

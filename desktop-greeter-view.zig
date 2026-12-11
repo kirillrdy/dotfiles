@@ -1,7 +1,6 @@
 //! Pixel-perfect GDM login screen renderer, layout, and hit testing.
 //! No password bytes enter this view; it only receives a character count.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
 const decode = @import("desktop-decode.zig");
@@ -549,7 +548,7 @@ pub const View = struct {
 };
 
 test "greeter view renders every stage, status, scale, and power menu safely" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     const allocator = std.testing.allocator;

@@ -1,6 +1,5 @@
 //! Raster form controls hosted directly in native Wayland windows.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop");
 const raster = @import("desktop-raster.zig");
@@ -105,7 +104,7 @@ pub const Form = struct {
     closed: bool = false,
     renderer: text.Renderer,
     title_mask: ?text.Mask = null,
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, title: [:0]const u8, context: ?*anyopaque, action: *const fn (?*anyopaque, usize) void, changed: *const fn (?*anyopaque, usize) void) !*Form {
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, title: [:0]const u8, context: ?*anyopaque, action: *const fn (?*anyopaque, usize) void, changed: *const fn (?*anyopaque, usize) void) !*Form {
         const self = try a.create(Form);
         errdefer a.destroy(self);
         const owned_title = try a.dupeSentinel(u8, title, 0);
@@ -812,7 +811,7 @@ fn drawText(canvas: raster.Canvas, mask_value: text.Mask, x: f64, y: f64, tint: 
 }
 
 test "integration: native forms preserve selections, isolate passwords and navigate controls" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
@@ -918,7 +917,7 @@ test "integration: native forms preserve selections, isolate passwords and navig
 }
 
 test "integration: native form children share their parent connection and close before parent teardown" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);

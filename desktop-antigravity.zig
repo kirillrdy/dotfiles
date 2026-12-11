@@ -1,7 +1,6 @@
 //! Antigravity allowance data using agy's Google login from Secret Service.
 //! agy owns refreshing the token. Credentials stay in a scratch arena for each report.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const dbus = @import("dbus");
 const datetime = @import("desktop-datetime.zig");
 const usage = @import("desktop-usage.zig");
@@ -141,7 +140,7 @@ fn call(bus: *dbus.Connection, path: []const u8, interface: []const u8, member: 
 }
 
 /// The raw keyring value for service=gemini, username=antigravity.
-fn secret(a: std.mem.Allocator, io: std.Io, environ: *Environment) ![]const u8 {
+fn secret(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) ![]const u8 {
     const bus = dbus.Connection.open(a, io, environ, .session) catch return error.NoSessionBus;
     defer bus.close();
     const item = blk: {
@@ -166,7 +165,7 @@ fn secret(a: std.mem.Allocator, io: std.Io, environ: *Environment) ![]const u8 {
     return a.dupe(u8, value[2].value);
 }
 
-pub fn read(a: std.mem.Allocator, io: std.Io, environ: *Environment) usage.Report {
+pub fn read(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) usage.Report {
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const report = fetch(arena.allocator(), io, environ) catch |err| switch (err) {
@@ -178,7 +177,7 @@ pub fn read(a: std.mem.Allocator, io: std.Io, environ: *Environment) usage.Repor
     copy.@"error" = a.dupe(u8, report.@"error") catch "Antigravity usage is unavailable";
     return copy;
 }
-fn fetch(a: std.mem.Allocator, io: std.Io, environ: *Environment) !usage.Report {
+fn fetch(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !usage.Report {
     const now = std.Io.Clock.real.now(io).toSeconds();
     const home_path = environ.get("HOME") orelse return error.NoHome;
     const home = try std.Io.Dir.cwd().openDir(io, home_path, .{});

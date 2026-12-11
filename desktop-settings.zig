@@ -1,6 +1,5 @@
 //! One settings window with Wi-Fi, Network, Sound, and Power pages.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop");
 pub const SoundControl = @import("desktop-sound-view.zig").Control;
@@ -29,7 +28,7 @@ const Page = struct {
 pub const Settings = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     mode: Mode = .network,
     sound: ?*Sound = null,
@@ -52,7 +51,7 @@ pub const Settings = struct {
     row_arena: std.heap.ArenaAllocator,
     dynamic_start: usize = 0,
     initial_page: bool = true,
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, shared: ?*devices.Service) *Settings {
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, shared: ?*devices.Service) *Settings {
         const self = a.create(Settings) catch @panic("out of memory");
         const ui = native.Form.create(a, io, environ, loop, resources, "Settings", self, &action, &fieldChanged) catch @panic("out of memory");
         self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .row_arena = .init(a), .window = ui.window, .ui = ui, .devices = shared, .audio_cancel = mainloop.Cancellable.create(loop), .message = undefined, .manual = undefined, .password = undefined };
@@ -531,7 +530,7 @@ pub const Settings = struct {
 pub const Service = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     resources: *Resources,
     windows: std.ArrayList(*Settings) = .empty,

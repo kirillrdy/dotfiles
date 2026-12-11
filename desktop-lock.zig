@@ -2,7 +2,6 @@
 //! compositor's in-process desk lock state. Only successful authentication
 //! unlocks; destroying a locker without unlocking leaves the session locked.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
 const dbus = @import("dbus");
@@ -41,7 +40,7 @@ const prompt_timeout_us = 120 * std.time.us_per_s;
 /// private connection rather than the loop's. The service refuses LoginUnlock
 /// while it believes the screen is locked, so clear that first on the same
 /// connection to keep the two calls ordered.
-fn unlockSecrets(a: std.mem.Allocator, io: std.Io, environ: *Environment, password: []const u8) void {
+fn unlockSecrets(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, password: []const u8) void {
     const connection = dbus.Connection.open(a, io, environ, .session) catch return;
     defer connection.close();
     const cleared = connection.callBlocking(.{ .destination = "org.freedesktop.secrets", .path = "/org/freedesktop/secrets", .interface = "org.dotfiles.Desktop.Secrets", .member = "SetScreenLocked", .no_auto_start = true }, .{false}, 3000) catch return;
@@ -112,7 +111,7 @@ const Screen = struct {
 pub const Locker = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     client: *native.Client,
     desk: *Desk,
@@ -136,7 +135,7 @@ pub const Locker = struct {
     pub const retry_ms = 1500;
 
     /// Asks the compositor to lock the session, covering every output.
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, options: Options, callbacks: Callbacks) !*Locker {
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, options: Options, callbacks: Callbacks) !*Locker {
         const account = @import("desktop-users.zig").byId(io, linux.getuid()) orelse return error.UnknownUser;
         const username = try a.dupeSentinel(u8, account.name(), 0);
         errdefer a.free(username);

@@ -3,7 +3,6 @@
 //! SIGUSR1, verifies duplicate locks are refused, and stays running until SIGTERM.
 const std = @import("std");
 const desktop = @import("desktop");
-const Environment = desktop.env.Environment;
 const mainloop = desktop.mainloop;
 const lock = desktop.lock;
 const fixture_util = @import("fixture-util.zig");
@@ -17,7 +16,7 @@ fn authenticate(_: [*:0]const u8, password: [*:0]const u8) bool {
 const State = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     resources: *desktop.Resources,
     locker: ?*lock.Locker = null,

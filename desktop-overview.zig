@@ -1,7 +1,6 @@
 //! Activities: live window previews, workspace navigation, search and app grid.
 const wire = @import("desktop-surface.zig");
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const decode = @import("desktop-decode.zig");
 const Image = decode.Image;
 const apps = @import("desktop-apps.zig");
@@ -88,7 +87,7 @@ const Overview = struct {
     workspace_rect: Rect = .{},
     monitor: raster.IntRect = .{ .x = 0, .y = 0, .width = 1728, .height = 1080 },
 
-    fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, path: [*:0]const u8) *Overview {
+    fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, path: [*:0]const u8) *Overview {
         const self = a.create(Overview) catch @panic("out of memory");
         const native = wire.Client.acquire(a, io, environ, loop) catch @panic("native overview connection");
         if (native.outputs.items.len == 0) @panic("overview needs an output");
@@ -1159,7 +1158,7 @@ fn pixelRect(rect: Rect) raster.Rect {
 }
 
 pub const State = struct { overview: ?*Overview = null, wallpaper: [*:0]const u8 };
-pub fn activate(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, state: *State) void {
+pub fn activate(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, state: *State) void {
     if (state.overview == null) state.overview = Overview.create(a, io, environ, loop, resources, state.wallpaper);
     const self = state.overview.?;
     if (self.launcher.visible_window and self.transition.shown) self.launcher.hide() else self.present();
@@ -1169,7 +1168,7 @@ pub fn deinit(state: *State) void {
     state.overview = null;
 }
 
-pub fn activateCorner(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, state: *State) void {
+pub fn activateCorner(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, state: *State) void {
     if (state.overview) |self| {
         const now = std.Io.Clock.awake.now(self.native.io).toMicroseconds();
         // overview.js shouldToggleByCornerOrButton(): don't interrupt an
@@ -1206,7 +1205,7 @@ const Window = struct {
 
 const Windows = struct {
     allocator: std.mem.Allocator,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     /// Application entries and icons for window icons.
     resources: *Resources,
     desk: *Desk,
@@ -1219,7 +1218,7 @@ const Windows = struct {
     context: ?*anyopaque,
     changed: *const fn (?*anyopaque) void,
 
-    pub fn create(allocator: std.mem.Allocator, environ: *Environment, desk: *Desk, resources: *Resources, context: ?*anyopaque, changed: *const fn (?*anyopaque) void) !*Windows {
+    pub fn create(allocator: std.mem.Allocator, environ: *const std.process.Environ.Map, desk: *Desk, resources: *Resources, context: ?*anyopaque, changed: *const fn (?*anyopaque) void) !*Windows {
         const self = try allocator.create(Windows);
         self.* = .{ .allocator = allocator, .environ = environ, .resources = resources, .desk = desk, .context = context, .changed = changed };
         self.refresh();
@@ -1342,7 +1341,7 @@ fn freeString(a: std.mem.Allocator, value: [:0]const u8) void {
 }
 
 test "overview snapshots add, rename and remove windows and track stacking without changing picker order" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     const Changes = struct {

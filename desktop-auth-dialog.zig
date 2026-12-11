@@ -1,6 +1,5 @@
 //! Native Wayland authentication dialogs with locked password buffers.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop");
 pub const native = @import("desktop-askpass-view.zig");
@@ -43,7 +42,7 @@ pub const Dialog = struct {
         response_context: ?*anyopaque = null,
         responded: ?*const fn (?*anyopaque, bool) void = null,
     };
-    pub fn create(alloc: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, prompt_text: [:0]const u8, options: Options) !*Dialog {
+    pub fn create(alloc: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, prompt_text: [:0]const u8, options: Options) !*Dialog {
         if (options.choices.len > 3 or (options.choices.len != 0 and mode != .information)) return error.InvalidChoices;
         if (options.confirmation and mode != .password) return error.InvalidConfirmationMode;
         const self = try alloc.create(Dialog);

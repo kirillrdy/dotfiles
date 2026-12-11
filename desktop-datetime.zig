@@ -5,7 +5,6 @@
 //! A DateTime is a plain local calendar value. Day and month arithmetic keeps
 //! the wall-clock time; only conversion from an instant consults the zone.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 
 const seconds_per_day = std.time.s_per_day;
 
@@ -416,7 +415,7 @@ pub const Zone = struct {
 
     /// The zone libc would use: $TZ as a file path, a zoneinfo name or a POSIX
     /// rule, otherwise /etc/localtime, otherwise UTC.
-    pub fn load(allocator: std.mem.Allocator, io: std.Io, environ: *Environment) Zone {
+    pub fn load(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Zone {
         var value = environ.get("TZ") orelse return loadFile(allocator, io, "/etc/localtime") orelse utc;
         if (value.len > 0 and value[0] == ':') value = value[1..];
         if (value.len == 0) return utc;

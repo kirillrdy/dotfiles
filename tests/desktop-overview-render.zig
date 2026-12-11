@@ -1,6 +1,5 @@
 //! Offscreen pixel checks for the Activities renderer.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const raster = @import("../desktop-raster.zig");
 const text = @import("../desktop-text.zig");
 const view = @import("../desktop-overview-view.zig");
@@ -85,7 +84,7 @@ test "workspace corners grow with overview progress from an unrounded desktop" {
 }
 
 test "hovered window expands without white border and paints close states, caption pill, icon shadow and indicator" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     const a = std.testing.allocator;

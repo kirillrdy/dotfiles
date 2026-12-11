@@ -1,5 +1,4 @@
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const panel = @import("desktop-panel-data.zig");
 const codex = @import("desktop-codex.zig");
 const claude = @import("desktop-claude.zig");
@@ -155,7 +154,7 @@ test "only the C library bindings call into libc" {
 }
 
 test "integration: disk panel queries the root filesystem without commands" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     if (!@import("options").integration_tests) return error.SkipZigTest;

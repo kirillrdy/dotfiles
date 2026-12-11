@@ -9,7 +9,6 @@
 //! Run as `desktop-zig audio-session`, a systemd user service bound to
 //! pipewire.service; it exits when the daemon goes away.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
 const spa = @import("desktop-spa.zig");
@@ -135,7 +134,7 @@ const Proxy = union(enum) { card: *Card, node: u32, client: u32, metadata, link,
 pub const Session = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     connection: *wire.Connection,
     state: State,
@@ -277,7 +276,7 @@ pub const Session = struct {
 
     // State.
 
-    fn stateDirectory(environ: *Environment, a: std.mem.Allocator) ![]u8 {
+    fn stateDirectory(environ: *const std.process.Environ.Map, a: std.mem.Allocator) ![]u8 {
         if (environ.get("XDG_STATE_HOME")) |value| if (value[0] == '/') return a.dupe(u8, value);
         const home = environ.get("HOME") orelse return error.NoHome;
         return std.fmt.allocPrint(a, "{s}/.local/state", .{home});
@@ -893,7 +892,7 @@ pub const Session = struct {
     }
 };
 
-pub fn run(a: std.mem.Allocator, io: std.Io, environ: *Environment) !void {
+pub fn run(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !void {
     var loop: mainloop.MainLoop = .init(a, io);
     const connection = wire.Connection.connect(a, io, environ, &.{
         .{ "application.name", "Desktop audio session" },

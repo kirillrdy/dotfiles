@@ -4,7 +4,6 @@
 //! directly over D-Bus, unlocks desktop-secrets, and runs `desktop-zig.service`
 //! under `systemd --user`.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const users = @import("desktop-users.zig");
 const dbus = @import("dbus");
@@ -106,7 +105,7 @@ const LogindSession = struct {
     runtime_len: usize = 0,
     fifo_fd: linux.fd_t = -1,
 
-    fn open(a: std.mem.Allocator, io: std.Io, environ: *Environment, uid: u32, service: []const u8, class: []const u8, vtnr: u32, tty: []const u8) ?LogindSession {
+    fn open(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, uid: u32, service: []const u8, class: []const u8, vtnr: u32, tty: []const u8) ?LogindSession {
         const conn = dbus.Connection.open(a, io, environ, .system) catch return null;
         errdefer conn.close();
         const Prop = struct { []const u8, dbus.Value };
@@ -176,7 +175,7 @@ const LogindSession = struct {
     }
 };
 
-fn performPower(a: std.mem.Allocator, io: std.Io, environ: *Environment, action_byte: u8) bool {
+fn performPower(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, action_byte: u8) bool {
     const member: []const u8 = switch (action_byte) {
         0 => "Suspend",
         1 => "Reboot",
@@ -275,7 +274,7 @@ fn unlockSecrets(io: std.Io, username: []const u8, uid: u32, gid: u32, home: []c
     waitPid(child);
 }
 
-fn runGreeterRound(a: std.mem.Allocator, io: std.Io, environ: *Environment, tty_path: [*:0]const u8, vt_num: u32, vt_str: []const u8) ?AuthResult {
+fn runGreeterRound(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, tty_path: [*:0]const u8, vt_num: u32, vt_str: []const u8) ?AuthResult {
     const greeter_pw = users.byName(io, "greeter") orelse {
         std.log.err("dm: user 'greeter' does not exist", .{});
         return null;
@@ -399,7 +398,7 @@ fn runGreeterRound(a: std.mem.Allocator, io: std.Io, environ: *Environment, tty_
     return auth_result;
 }
 
-fn runUserSession(a: std.mem.Allocator, io: std.Io, environ: *Environment, auth: *AuthResult, tty_path: [*:0]const u8, vt_num: u32, vt_str: []const u8) void {
+fn runUserSession(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, auth: *AuthResult, tty_path: [*:0]const u8, vt_num: u32, vt_str: []const u8) void {
     defer auth.clearPassword();
     const username: [*:0]const u8 = &auth.username;
     const pw = users.byName(io, std.mem.span(username)) orelse return;
@@ -481,7 +480,7 @@ fn runUserSession(a: std.mem.Allocator, io: std.Io, environ: *Environment, auth:
     waitChild(session_pid);
 }
 
-pub fn run(a: std.mem.Allocator, io: std.Io, environ: *Environment) !void {
+pub fn run(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !void {
     _ = linux.sigaction(.PIPE, &.{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 }, null);
     const action: linux.Sigaction = .{ .handler = .{ .handler = &handleSignal }, .mask = linux.sigemptyset(), .flags = linux.SA.RESTART };
     for ([_]linux.SIG{ .TERM, .INT, .HUP }) |sig| _ = linux.sigaction(sig, &action, null);

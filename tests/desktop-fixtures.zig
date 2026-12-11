@@ -41,11 +41,9 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     const prog = if (args.len > 0) std.fs.path.basename(args[0]) else "";
-    var environment: desktop.env.Environment = .init(init.gpa, init.minimal.environ);
-    defer environment.deinit();
     var loop: desktop.mainloop.MainLoop = .init(init.gpa, init.io);
     defer loop.deinit();
-    const ctx: fixture_util.Context = .{ .gpa = init.gpa, .io = init.io, .arena = arena, .environ = &environment, .loop = &loop, .args = args };
+    const ctx: fixture_util.Context = .{ .gpa = init.gpa, .io = init.io, .arena = arena, .environ = init.environ_map, .loop = &loop, .args = args };
     inline for (entries) |entry| {
         if (std.mem.eql(u8, prog, entry.name)) return entry.run(ctx);
     }

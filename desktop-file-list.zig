@@ -2,7 +2,6 @@
 //! Directories are read in a std.Io task with the file information GIO's
 //! local file enumerator reported, and results are delivered on the main loop.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const paths = @import("desktop-paths.zig");
 const mime = @import("desktop-mime.zig");
@@ -179,7 +178,7 @@ fn displayName(a: std.mem.Allocator, name: []const u8) ![:0]const u8 {
 }
 
 test "file filters preserve directories and combine glob and MIME rules" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     const expect = std.testing.expect;

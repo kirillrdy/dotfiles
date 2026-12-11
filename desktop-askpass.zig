@@ -1,6 +1,5 @@
 //! OpenSSH askpass protocol with native pixels and a locked, masked text entry.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
 pub const native = @import("desktop-askpass-view.zig");
@@ -9,7 +8,7 @@ pub const Mode = native.Mode;
 pub const Dialog = @import("desktop-auth-dialog.zig").Dialog;
 const Resources = @import("desktop-resources.zig").Resources;
 
-pub fn runArgs(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, args: []const []const u8) !u8 {
+pub fn runArgs(init: std.process.Init, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, args: []const []const u8) !u8 {
     // Passwords should not appear in a core dump or another process's ptrace
     // view. No password is copied into argv, an environment variable or a file.
     if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return 1;

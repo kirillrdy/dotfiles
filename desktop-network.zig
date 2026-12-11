@@ -1,6 +1,5 @@
 //! Shared, event-driven network state via systemd-networkd and iwd on the system bus.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const dbus = @import("dbus");
 const dbus_loop = @import("desktop-dbus-loop.zig");
@@ -223,7 +222,7 @@ pub var live_services: usize = 0;
 pub const Service = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     bus: ?*dbus_loop.Source = null,
     iwd: ?*objects.Manager = null,
@@ -242,7 +241,7 @@ pub const Service = struct {
     operations: usize = 0,
     closing: bool = false,
 
-    fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop) !*Service {
+    fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !*Service {
         const self = try a.create(Service);
         self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop };
         live_services += 1;
@@ -787,7 +786,7 @@ pub const Client = struct {
     changed: ?Changed,
     data: ?*anyopaque,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, changed: ?Changed, data: ?*anyopaque) !*Client {
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, changed: ?Changed, data: ?*anyopaque) !*Client {
         const service: *Service = loop.getShared(Service, shared_key) orelse blk: {
             const created = try Service.create(a, io, environ, loop);
             errdefer created.destroy();

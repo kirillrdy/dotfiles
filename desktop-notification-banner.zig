@@ -1,6 +1,5 @@
 //! Native notification cards shared by Wayland banners and date-menu history.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const decode = @import("desktop-decode.zig");
 const imaging = @import("desktop-image.zig");
 const raster = @import("desktop-raster.zig");
@@ -277,7 +276,7 @@ fn shadowMask(a: std.mem.Allocator, width: u32, height: u32, scale: u32) ![]u8 {
     return result;
 }
 test "integration: native notification expansion wraps markup and keeps action hit regions inside the card at both scales" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     if (!@import("options").integration_tests) return error.SkipZigTest;
@@ -321,7 +320,7 @@ test "integration: native notification expansion wraps markup and keeps action h
 }
 
 test "integration: GNOME header keeps the age beside the source and reserves button space" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     if (!@import("options").integration_tests) return error.SkipZigTest;

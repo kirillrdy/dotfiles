@@ -3,7 +3,6 @@
 //! client, so the sink links it without a converter in this process; the
 //! sound is resampled to the graph rate as it plays.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const spa = @import("desktop-spa.zig");
 const Pod = @import("desktop-audio-pod.zig");
@@ -48,7 +47,7 @@ const quantum_limit = 8192;
 pub const Feedback = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     node: ?*pipewire.Node = null,
     bytes: ?[]u8 = null,
@@ -188,7 +187,7 @@ test "PCM WAV validates chunks, format, and complete frames" {
 }
 
 test "feedback resamples to the graph rate and finishes after a silent quantum" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);

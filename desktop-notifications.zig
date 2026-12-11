@@ -3,7 +3,6 @@ const native = @import("desktop-surface.zig");
 const banner = @import("desktop-notification-banner.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const view = banner;
 const decode = @import("desktop-decode.zig");
 const mainloop = @import("desktop-loop");
@@ -50,7 +49,7 @@ const Notice = struct {
 const Server = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     resources: *Resources,
     /// The shared session connection, once the service has registered its objects.
@@ -467,7 +466,7 @@ pub const Service = struct {
     /// Set when another process takes the notification name; the shell then quits.
     name_lost: bool = false,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources) !*Service {
         const self = try allocator.create(Service);
         errdefer allocator.destroy(self);
         var introspection = try dbus.Introspection.parse(allocator, xml);
@@ -572,11 +571,11 @@ pub const Note = struct {
 /// Shows `note` from any thread: on `loop`'s thread, through the shell's own
 /// server when it runs on that loop, and otherwise through the session's
 /// notification daemon, as from a bare compositor.
-pub fn send(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, note: Note) void {
+pub fn send(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, note: Note) void {
     const Posted = struct {
         allocator: std.mem.Allocator,
         io: std.Io,
-        environ: *Environment,
+        environ: *const std.process.Environ.Map,
         loop: *mainloop.MainLoop,
         arena: std.heap.ArenaAllocator,
         note: Note,

@@ -2,7 +2,6 @@
 //! Providers parse their service's response into a `Report`;
 //! `update` renders it as remaining budget for the panel and popup.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const panel = @import("desktop-panel-data.zig");
 const Zone = @import("desktop-datetime.zig").Zone;
 
@@ -15,16 +14,12 @@ const FetchOptions = struct {
     body: ?[]const u8 = null,
 };
 
-pub fn fetch(a: std.mem.Allocator, io: std.Io, environ: *Environment, options: FetchOptions) !FetchResponse {
+pub fn fetch(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, options: FetchOptions) !FetchResponse {
     var proxy_arena = std.heap.ArenaAllocator.init(a);
     defer proxy_arena.deinit();
     var client = std.http.Client{ .allocator = a, .io = io };
     defer client.deinit();
-    {
-        var environment = try environ.createMap(a);
-        defer environment.deinit();
-        try client.initDefaultProxies(proxy_arena.allocator(), &environment);
-    }
+    try client.initDefaultProxies(proxy_arena.allocator(), environ);
     const uri = try std.Uri.parse(options.url);
     var req = try client.request(if (options.body == null) .GET else .POST, uri, .{
         .redirect_behavior = .unhandled,

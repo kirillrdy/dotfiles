@@ -1,6 +1,5 @@
 //! Session-owned device connections shared by panel indicators and controls.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const audio = @import("desktop-audio.zig");
 const battery = @import("desktop-battery.zig");
@@ -18,7 +17,7 @@ pub const Service = struct {
     battery_state: battery.State = .{},
     subscribers: std.ArrayList(*Subscriber) = .empty,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop) !*Service {
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !*Service {
         const self = try a.create(Service);
         self.* = .{ .allocator = a };
         self.audio_service = audio.Service.create(a, io, environ, loop, &audioChanged, self) catch null;

@@ -2,7 +2,6 @@
 //! starting a cycle for each captured frame. Capture and lifecycle run on the
 //! broker's main loop; frames are copied into PipeWire buffers on the node thread.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const spa = @import("desktop-spa.zig");
 const Pod = @import("desktop-audio-pod.zig");
@@ -12,7 +11,7 @@ const Image = @import("desktop-image.zig").Image;
 pub const Stream = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     name: [:0]u8,
     cursor: bool,
@@ -32,7 +31,7 @@ pub const Stream = struct {
     /// Set on the node thread when a frame does not fit its buffer.
     broken: std.atomic.Value(bool) = .init(false),
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, name: []const u8, cursor: bool, callback: *const fn (?*anyopaque, ?u32) void, data: ?*anyopaque) !*Stream {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, name: []const u8, cursor: bool, callback: *const fn (?*anyopaque, ?u32) void, data: ?*anyopaque) !*Stream {
         const self = try allocator.create(Stream);
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .name = try allocator.dupeSentinel(u8, name, 0), .cursor = cursor, .callback = callback, .data = data };

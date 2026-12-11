@@ -1,6 +1,5 @@
 //! Leak assertions only. Requires the private desktop-memory-fixture.nix runtime.
 const std = @import("std");
-const Environment = @import("desktop").env.Environment;
 const mainloop = @import("desktop").mainloop;
 const audio = @import("desktop").audio;
 const network = @import("desktop").network;
@@ -12,10 +11,10 @@ const fixture_util = @import("fixture-util.zig");
 fn pump(loop: *mainloop.MainLoop) void {
     fixture_util.pump(std.testing.io, loop);
 }
-fn env(environ: *Environment, name: []const u8) ?[:0]const u8 {
+fn env(environ: *const std.process.Environ.Map, name: []const u8) ?[]const u8 {
     return environ.get(name);
 }
-fn fixture(environ: *Environment) !void {
+fn fixture(environ: *const std.process.Environ.Map) !void {
     if (!std.mem.eql(u8, env(environ, "DESKTOP_MEMORY_TEST_RUN") orelse "", "1")) return error.PrivateMemoryFixtureRequired;
 }
 const Objects = struct {
@@ -50,7 +49,7 @@ const Completion = struct {
         self.finished = true;
     }
 };
-fn audioLifetime(environ: *Environment, loop: *mainloop.MainLoop, settle: bool) !void {
+fn audioLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, settle: bool) !void {
     var objects = Objects{};
     const service = try audio.Service.create(std.testing.allocator, std.testing.io, environ, loop, &audioChanged, null);
     if (settle) try ready(loop, service);
@@ -90,7 +89,7 @@ const NetworkCompletion = struct {
         self.succeeded = result == .success;
     }
 };
-fn networkLifetime(environ: *Environment, loop: *mainloop.MainLoop, settle: bool) !void {
+fn networkLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, settle: bool) !void {
     var objects = Objects{};
     const client = try network.Client.create(std.testing.allocator, std.testing.io, environ, loop, &networkChanged, null);
     const second = try network.Client.create(std.testing.allocator, std.testing.io, environ, loop, &networkChanged, null);
@@ -128,7 +127,7 @@ fn networkLifetime(environ: *Environment, loop: *mainloop.MainLoop, settle: bool
     try objects.wait(loop, 15_000_000);
     if (settle) try std.testing.expect(scan_done.finished);
 }
-fn soundLifetime(environ: *Environment, loop: *mainloop.MainLoop, settle: bool) !void {
+fn soundLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, settle: bool) !void {
     var objects = Objects{};
     var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
@@ -153,7 +152,7 @@ fn soundLifetime(environ: *Environment, loop: *mainloop.MainLoop, settle: bool) 
     shell.destroy();
     try objects.wait(loop, 15_000_000);
 }
-fn widgetLifetime(environ: *Environment, loop: *mainloop.MainLoop, kind: [:0]const u8, source: [:0]const u8) !void {
+fn widgetLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, kind: [:0]const u8, source: [:0]const u8) !void {
     var objects = Objects{};
     var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
@@ -196,7 +195,7 @@ fn widgetLifetime(environ: *Environment, loop: *mainloop.MainLoop, kind: [:0]con
 }
 
 test "memory: detector controls" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
@@ -218,7 +217,7 @@ test "memory: detector controls" {
 }
 
 test "memory: repeated asynchronous service and widget teardown releases ownership" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);

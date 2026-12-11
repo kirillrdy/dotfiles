@@ -1,7 +1,6 @@
 //! Package paths compiled in at build time, and the environment setup
 //! performed before starting the UI or helpers.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const options = @import("options");
 
 /// Values of DESKTOP_RUNTIME_* when the package was built.
@@ -12,12 +11,12 @@ pub const xlocale_dir: ?[]const u8 = options.XLOCALE_DIR;
 
 /// Prepends package data directories to XDG_DATA_DIRS, which launched
 /// applications also read.
-pub fn setup(environ: *Environment, a: std.mem.Allocator) !void {
+pub fn setup(environ: *std.process.Environ.Map, a: std.mem.Allocator) !void {
     if (options.DATA_DIRS) |prefix| {
         const inherited = environ.get("XDG_DATA_DIRS");
         const dirs = try dataDirs(a, prefix, inherited orelse "");
         defer a.free(dirs);
-        environ.set("XDG_DATA_DIRS", dirs) catch return error.EnvironmentSetupFailed;
+        environ.put("XDG_DATA_DIRS", dirs) catch return error.EnvironmentSetupFailed;
     }
 }
 
@@ -53,7 +52,7 @@ test "empty inherited directories do not add the current working directory" {
 }
 
 test "configured startup prepends data directories idempotently" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     const a = std.testing.allocator;

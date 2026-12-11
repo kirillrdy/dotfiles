@@ -2,7 +2,6 @@
 //! control of the session, opening DRM and input devices through TakeDevice,
 //! answering PauseDevice and ResumeDevice on VT switches, and switching VTs.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const dbus = @import("dbus");
 
@@ -23,7 +22,7 @@ pub const Device = struct { fd: i32, major: u32, minor: u32 };
 
 pub const Session = struct {
     allocator: std.mem.Allocator,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     connection: *dbus.Connection,
     listener: Listener,
     path_buffer: [256]u8 = undefined,
@@ -35,7 +34,7 @@ pub const Session = struct {
     backlog: bool = false,
 
     /// Finds this user's graphical session and takes control of it.
-    pub fn open(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, listener: Listener) !*Session {
+    pub fn open(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, listener: Listener) !*Session {
         const connection = try dbus.Connection.open(allocator, io, environ, .system);
         errdefer connection.close();
         const self = try allocator.create(Session);

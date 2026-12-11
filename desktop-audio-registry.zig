@@ -1,7 +1,6 @@
 //! PipeWire registry, parameter cache and round trips on the main thread,
 //! over the native protocol client in desktop-pipewire.zig.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const spa = @import("desktop-spa.zig");
 const wire = @import("desktop-pipewire.zig");
@@ -209,7 +208,7 @@ pub const Registry = struct {
     ready: bool = false,
     failed: bool = false,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, callback: *const fn (?*anyopaque) void, data: ?*anyopaque) !*Registry {
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callback: *const fn (?*anyopaque) void, data: ?*anyopaque) !*Registry {
         const self = try a.create(Registry);
         self.* = .{ .allocator = a, .io = io, .loop = loop, .callback = callback, .data = data };
         errdefer self.destroy();

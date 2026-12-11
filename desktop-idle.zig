@@ -1,6 +1,5 @@
 //! Native idle locking and logind suspend coordination. All callbacks run on the MainLoop.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const Desk = @import("desktop-compositor.zig").Desk;
 const mainloop = @import("desktop-loop");
@@ -95,13 +94,13 @@ pub const Service = struct {
     last_inhibited: bool = false,
     cancel: *mainloop.Cancellable,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     /// The lock screen while it is up, and whether the compositor has confirmed it.
     locker: ?*screen_lock.Locker = null,
     lock_ready: bool = false,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, options: Options) !*Service {
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, options: Options) !*Service {
         const desk = loop.getShared(Desk, Desk.key) orelse return error.NoCompositorInProcess;
         const wallpaper = if (options.wallpaper) |value| try a.dupeSentinel(u8, value, 0) else null;
         errdefer if (wallpaper) |value| a.free(value);
@@ -487,7 +486,7 @@ pub const Service = struct {
 };
 
 test "ScreenSaver inhibitors track senders and enforce ownership" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);

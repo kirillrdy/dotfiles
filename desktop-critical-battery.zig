@@ -1,7 +1,6 @@
 //! Critical-battery protection for the session: after a grace period on battery
 //! at the action level, ask logind for hybrid sleep, hibernation or power-off.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const dbus = @import("dbus");
 const dbus_loop = @import("desktop-dbus-loop.zig");
@@ -45,7 +44,7 @@ pub const Guard = struct {
     timer: u32 = 0,
     stopping: bool = false,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, options: Options) !*Guard {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, options: Options) !*Guard {
         const bus = try dbus_loop.acquire(allocator, io, environ, loop, .system);
         errdefer dbus_loop.release(bus);
         const self = try allocator.create(Guard);

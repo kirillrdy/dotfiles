@@ -52,7 +52,7 @@ const Completion = struct {
 };
 pub fn main(ctx: fixture_util.Context) !void {
     const args = ctx.args;
-    const root = ctx.environ.get("DESKTOP_BACKLIGHT_FIXTURE_ROOT") orelse return error.ExpectedFixtureRoot;
+    const root = try ctx.arena.dupeSentinel(u8, ctx.environ.get("DESKTOP_BACKLIGHT_FIXTURE_ROOT") orelse return error.ExpectedFixtureRoot, 0);
     const backend = backlight.Backend{ .root = root };
     if (args.len < 2) return error.ExpectedMode;
     if (std.mem.eql(u8, args[1], "serve") or osd.parseCommand(args[1..]) != null) return runOsd(ctx, backend);

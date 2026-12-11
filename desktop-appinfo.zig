@@ -8,7 +8,6 @@
 //! of installed applications is cached for the main thread and rescanned when
 //! an application directory changes.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
 const paths = @import("desktop-paths.zig");
@@ -55,7 +54,7 @@ pub const App = struct {
 
     /// Parses a desktop entry; null when GIO would not consider it an application.
     /// Parses a desktop entry; `io` checks that its programs exist.
-    pub fn parse(gpa: std.mem.Allocator, io: std.Io, environ: *Environment, data: []const u8, id: []const u8, filename: ?[]const u8) !?*App {
+    pub fn parse(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, data: []const u8, id: []const u8, filename: ?[]const u8) !?*App {
         var arena = std.heap.ArenaAllocator.init(gpa);
         const self = build(&arena, io, environ, data, id, filename) catch |err| {
             arena.deinit();
@@ -65,7 +64,7 @@ pub const App = struct {
         return self;
     }
 
-    fn build(arena: *std.heap.ArenaAllocator, io: std.Io, environ: *Environment, data: []const u8, id: []const u8, filename: ?[]const u8) !*App {
+    fn build(arena: *std.heap.ArenaAllocator, io: std.Io, environ: *const std.process.Environ.Map, data: []const u8, id: []const u8, filename: ?[]const u8) !*App {
         const a = arena.allocator();
         const file = KeyFile.parse(a, data) catch return error.NotApplication;
         if (file.first_group == null or !std.mem.eql(u8, file.first_group.?, "Desktop Entry")) return error.NotApplication;
@@ -115,7 +114,7 @@ pub const App = struct {
     }
 
     /// Whether menus list the application, honouring XDG_CURRENT_DESKTOP.
-    pub fn shouldShow(self: *const App, environ: *Environment) bool {
+    pub fn shouldShow(self: *const App, environ: *const std.process.Environ.Map) bool {
         if (self.no_display) return false;
         var desktops = std.mem.splitScalar(u8, environ.get("XDG_CURRENT_DESKTOP") orelse "", ':');
         while (desktops.next()) |desktop| {
@@ -202,7 +201,7 @@ pub const App = struct {
     /// terminal when Terminal is set. Errors that are known at once are
     /// returned; otherwise `done`, when given, later receives the outcome on
     /// the main loop.
-    pub fn launch(self: *const App, gpa: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, options: LaunchOptions, done: ?Done, context: ?*anyopaque) !void {
+    pub fn launch(self: *const App, gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, options: LaunchOptions, done: ?Done, context: ?*anyopaque) !void {
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -304,7 +303,7 @@ fn busName(id: []const u8) ?[]const u8 {
 
 /// org.freedesktop.Application Activate, or Open with URIs, on the
 /// application's well-known name, without waiting for the reply.
-fn activate(gpa: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, name: []const u8, options: LaunchOptions, done: ?Done, context: ?*anyopaque) !void {
+fn activate(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, name: []const u8, options: LaunchOptions, done: ?Done, context: ?*anyopaque) !void {
     const dbus = @import("dbus");
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -353,7 +352,7 @@ fn iconName(value: [:0]const u8) [:0]const u8 {
 /// The languages to try for localized keys, as g_get_language_names: each
 /// locale from $LANGUAGE, $LC_ALL, $LC_MESSAGES or $LANG with its variants
 /// from most to least specific, then "C".
-pub fn languageNames(environ: *Environment, a: std.mem.Allocator) ![]const []const u8 {
+pub fn languageNames(environ: *const std.process.Environ.Map, a: std.mem.Allocator) ![]const []const u8 {
     var value: []const u8 = "C";
     for ([_][:0]const u8{ "LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG" }) |name| if (environ.get(name)) |found| if (found.len > 0) {
         value = found;
@@ -506,7 +505,7 @@ pub const shellParse = process.shellParse;
 pub const shellQuote = process.shellQuote;
 
 /// The directories searched for desktop files, highest priority first.
-fn applicationDirectories(environ: *Environment, a: std.mem.Allocator, dirs: *const paths.Dirs) ![]const []const u8 {
+fn applicationDirectories(environ: *const std.process.Environ.Map, a: std.mem.Allocator, dirs: *const paths.Dirs) ![]const []const u8 {
     var directories: std.ArrayList([]const u8) = .empty;
     try directories.append(a, try std.fmt.allocPrint(a, "{s}/applications", .{dirs.data}));
     const system = environ.get("XDG_DATA_DIRS") orelse "";
@@ -542,7 +541,7 @@ pub fn all(gpa: std.mem.Allocator, resources: *Resources) ![]*App {
     return apps.toOwnedSlice(gpa);
 }
 
-fn collect(gpa: std.mem.Allocator, a: std.mem.Allocator, io: std.Io, environ: *Environment, directory: []const u8, prefix: []const u8, seen: *std.StringHashMapUnmanaged(void), apps: *std.ArrayList(*App)) !void {
+fn collect(gpa: std.mem.Allocator, a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, directory: []const u8, prefix: []const u8, seen: *std.StringHashMapUnmanaged(void), apps: *std.ArrayList(*App)) !void {
     const entries = paths.list(a, io, directory) catch return;
     for (entries) |entry| {
         const full = try std.fmt.allocPrint(a, "{s}/{s}", .{ directory, entry.name });
@@ -569,7 +568,7 @@ fn collect(gpa: std.mem.Allocator, a: std.mem.Allocator, io: std.Io, environ: *E
 }
 
 /// The application with a desktop file ID such as "org.gnome.Nautilus.desktop".
-pub fn lookup(environ: *Environment, gpa: std.mem.Allocator, resources: *Resources, id: []const u8) ?*App {
+pub fn lookup(environ: *const std.process.Environ.Map, gpa: std.mem.Allocator, resources: *Resources, id: []const u8) ?*App {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -613,7 +612,7 @@ const AssociationDir = struct {
 
 /// Configuration directories, then application directories, highest priority
 /// first; each reads the lists for the current desktops, then mimeapps.list.
-fn associationDirs(a: std.mem.Allocator, io: std.Io, environ: *Environment, dirs: *const paths.Dirs) ![]const AssociationDir {
+fn associationDirs(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, dirs: *const paths.Dirs) ![]const AssociationDir {
     var desktops: std.ArrayList([]const u8) = .empty;
     var current = std.mem.splitScalar(u8, environ.get("XDG_CURRENT_DESKTOP") orelse "", ':');
     while (current.next()) |desktop| if (desktop.len > 0) try desktops.append(a, try std.ascii.allocLowerString(a, desktop));
@@ -775,7 +774,7 @@ pub fn uriScheme(uri: []const u8) ?[]const u8 {
 
 /// Opens a URI with its default handler, as g_app_info_launch_default_for_uri:
 /// the scheme's handler, or for a local file the handler of its content type.
-pub fn launchDefaultForUri(environ: *Environment, gpa: std.mem.Allocator, resources: *Resources, loop: *mainloop.MainLoop, uri: []const u8, options: LaunchOptions, done: ?Done, context: ?*anyopaque) !void {
+pub fn launchDefaultForUri(environ: *const std.process.Environ.Map, gpa: std.mem.Allocator, resources: *Resources, loop: *mainloop.MainLoop, uri: []const u8, options: LaunchOptions, done: ?Done, context: ?*anyopaque) !void {
     const io = resources.io;
     const scheme = uriScheme(uri) orelse return error.InvalidUri;
     const app = defaultForScheme(gpa, resources, scheme) orelse blk: {
@@ -825,7 +824,7 @@ test "key files and locales" {
 }
 
 test "Exec field codes expand like GIO" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     const app = (try App.parse(std.testing.allocator, std.testing.io, environ,

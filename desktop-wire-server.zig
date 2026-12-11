@@ -7,7 +7,6 @@
 //! As with libwayland, descriptors passed in events are duplicated, so callers
 //! keep theirs; descriptors received in requests belong to the handler.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const fdio = @import("desktop-fd");
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
@@ -632,7 +631,7 @@ fn trace(io: std.Io, prefix: []const u8, interface: []const u8, id: u32, message
 
 pub const Server = struct {
     allocator: std.mem.Allocator,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: mainloop.MainLoop,
     globals: std.ArrayList(*Global) = .empty,
     clients: std.ArrayList(*Client) = .empty,
@@ -653,7 +652,7 @@ pub const Server = struct {
     on_client: ?*const fn (data: ?*anyopaque, client: *Client) void = null,
     on_client_data: ?*anyopaque = null,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment) Error!*Server {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Error!*Server {
         const self = try allocator.create(Server);
         errdefer allocator.destroy(self);
         const debug = if (environ.get("WAYLAND_DEBUG")) |text| blk: {
@@ -886,7 +885,7 @@ const Thing = struct {
 };
 
 test "server runtime binds globals, dispatches typed requests and recycles destroyed ids" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     const a = std.testing.allocator;
@@ -1007,7 +1006,7 @@ test "server runtime binds globals, dispatches typed requests and recycles destr
 }
 
 test "a blocked client is written by the loop until it drains" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     const a = std.testing.allocator;

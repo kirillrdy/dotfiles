@@ -3,7 +3,6 @@
 //! the local time zone and the icon theme. `main` creates one
 //! with its allocator and `std.Io` and passes it to the components that need it.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const paths = @import("desktop-paths.zig");
 const icons = @import("desktop-icons.zig");
 const fonts = @import("desktop-fonts.zig");
@@ -16,7 +15,7 @@ pub const Resources = struct {
     /// passes std.heap.page_allocator.
     secret_pages: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loaded_dirs: Once(paths.Dirs) = .{},
     loaded_fonts: Once(fonts.Catalog) = .{},
     /// Null when the database could not be read.
@@ -26,7 +25,7 @@ pub const Resources = struct {
     /// guarded for concurrent use.
     icon_theme: ?icons.Resolver = null,
 
-    pub fn init(allocator: std.mem.Allocator, secret_pages: std.mem.Allocator, io: std.Io, environ: *Environment) Resources {
+    pub fn init(allocator: std.mem.Allocator, secret_pages: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Resources {
         return .{ .allocator = allocator, .secret_pages = secret_pages, .io = io, .environ = environ };
     }
 
@@ -106,7 +105,7 @@ fn Once(comptime T: type) type {
 }
 
 test "directories load once and are freed with the resources" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);

@@ -2,12 +2,11 @@
 const std = @import("std");
 const linux = std.os.linux;
 const desktop = @import("desktop");
-const Environment = desktop.env.Environment;
 const commands = desktop.commands;
 const mainloop = desktop.mainloop;
 const fixture_util = @import("fixture-util.zig");
 
-fn work(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, binary: [:0]const u8) void {
+fn work(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, binary: [:0]const u8) void {
     commands.launch(allocator, io, environ, loop, "Successful command", &.{ binary, "success" });
     commands.launch(allocator, io, environ, loop, "Nonzero command", &.{ binary, "failure" });
     commands.launch(allocator, io, environ, loop, "Signaled command", &.{ binary, "signal" });

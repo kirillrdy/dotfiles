@@ -1,6 +1,5 @@
 //! GNOME Sound cards, device selectors and application volume controls.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
 const audio = @import("desktop-audio.zig");
@@ -424,7 +423,7 @@ pub const View = struct {
 const color = raster.hex;
 
 test "sound cards clamp sliders and device menu hit testing blocks controls behind it" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     const allocator = std.testing.allocator;
@@ -466,7 +465,7 @@ test "sound cards clamp sliders and device menu hit testing blocks controls behi
 }
 
 test "integration: sound view renders long labels and empty stream page at both scales" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     if (!@import("options").integration_tests) return error.SkipZigTest;

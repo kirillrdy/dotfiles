@@ -1,6 +1,5 @@
 //! Native Wayland layer-shell panel hosting native pixel views.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const raster = @import("desktop-raster.zig");
 const wire = @import("desktop-surface.zig");
@@ -342,7 +341,7 @@ const Panel = struct {
 const App = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     /// Passed to every usage widget so it can ask for a fresh reading.
     refresh: ?widgets.Refresh,
@@ -419,7 +418,7 @@ const App = struct {
 pub const Service = struct {
     app: App,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, devices: *@import("desktop-devices.zig").Service, notices: ?*@import("desktop-notifications.zig").Service, refresh: ?widgets.Refresh) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, devices: *@import("desktop-devices.zig").Service, notices: ?*@import("desktop-notifications.zig").Service, refresh: ?widgets.Refresh) !*Service {
         const self = try allocator.create(Service);
         errdefer allocator.destroy(self);
         const codex = if (@import("desktop-paths.zig").findProgram(allocator, io, environ, "codex")) |found| blk: {

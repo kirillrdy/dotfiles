@@ -1,6 +1,5 @@
 //! Native Linux power-supply monitoring, shared by the panel and system power policy.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
 const fdio = @import("desktop-fd");
@@ -556,7 +555,7 @@ test "only complete kernel power-supply events trigger a scan" {
 }
 
 /// Session-only warnings, shown by the shell; the system monitor never raises them.
-pub fn notifyWarning(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, level: Warning) void {
+pub fn notifyWarning(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, level: Warning) void {
     const title: []const u8 = switch (level) {
         .low => "Battery Low",
         .critical => "Battery Critically Low",

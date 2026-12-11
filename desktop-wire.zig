@@ -6,7 +6,6 @@
 //! callers keep ownership of theirs; descriptors received in events belong
 //! to the handler.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const fdio = @import("desktop-fd");
 const linux = std.os.linux;
 
@@ -163,10 +162,9 @@ pub const Connection = struct {
     debug: bool = false,
 
     /// Connects like libwayland: WAYLAND_SOCKET, then WAYLAND_DISPLAY in XDG_RUNTIME_DIR.
-    pub fn connect(allocator: std.mem.Allocator, io: std.Io, environ: *Environment) Error!*Connection {
+    pub fn connect(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Error!*Connection {
         if (environ.get("WAYLAND_SOCKET")) |value| {
             const fd = std.fmt.parseInt(Fd, value, 10) catch return error.ConnectionFailed;
-            environ.unset("WAYLAND_SOCKET") catch return error.ConnectionFailed;
             if (linux.errno(linux.fcntl(fd, linux.F.SETFD, linux.FD_CLOEXEC)) != .SUCCESS) return error.ConnectionFailed;
             return fromFd(allocator, io, environ, fd);
         }
@@ -186,7 +184,7 @@ pub const Connection = struct {
     }
 
     /// Takes ownership of a connected socket.
-    pub fn fromFd(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, fd: Fd) Error!*Connection {
+    pub fn fromFd(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, fd: Fd) Error!*Connection {
         // Reads block in std.Io; a launcher may have made the socket nonblocking.
         fdio.setNonblocking(fd, false) catch return error.ConnectionFailed;
         const self = try allocator.create(Connection);
@@ -693,7 +691,7 @@ fn readAll(fd: Fd, buffer: []u8) !usize {
 }
 
 test "requests encode ids, strings, arrays, fixed values and descriptors" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     const fds = try pair();
@@ -725,7 +723,7 @@ test "requests encode ids, strings, arrays, fixed values and descriptors" {
 }
 
 test "events decode into typed payloads with descriptors and server objects" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     const fds = try pair();
@@ -807,7 +805,7 @@ test "events decode into typed payloads with descriptors and server objects" {
 }
 
 test "protocol errors from the server stop the connection" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     const fds = try pair();
@@ -824,7 +822,7 @@ test "protocol errors from the server stop the connection" {
 }
 
 test "a closed socket is reported" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     const fds = try pair();

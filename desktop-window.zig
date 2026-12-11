@@ -1,7 +1,6 @@
 //! Toplevel windows on the loop's shared Wayland connection, with explicit lifetimes.
 //! Owner callbacks run outside Wayland dispatch so they may destroy windows.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 pub const wire = @import("desktop-surface.zig");
 const Resources = @import("desktop-resources.zig").Resources;
@@ -17,7 +16,7 @@ const Display = struct {
 
     const key = "desktop-window.display";
 
-    fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop) !*Display {
+    fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !*Display {
         const self = try a.create(Display);
         errdefer a.destroy(self);
         const client = try wire.Client.acquire(a, io, environ, loop);
@@ -58,7 +57,7 @@ pub fn deinit(loop: *mainloop.MainLoop) void {
 pub const Window = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     /// Fonts, icons and directories for what the window shows.
     resources: *Resources,
@@ -70,7 +69,7 @@ pub const Window = struct {
     closing: bool = false,
     idle: u32 = 0,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, title: [:0]const u8, namespace: [:0]const u8, width: u32, height: u32, paint: wire.PixelPaint, context: ?*anyopaque) !*Window {
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, title: [:0]const u8, namespace: [:0]const u8, width: u32, height: u32, paint: wire.PixelPaint, context: ?*anyopaque) !*Window {
         const self = try a.create(Window);
         errdefer a.destroy(self);
         const existing = loop.getShared(Display, Display.key);

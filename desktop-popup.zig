@@ -1,6 +1,5 @@
 //! Shared native popup surface, output selection, and deferred dismissal.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const wire = @import("desktop-surface.zig");
 const raster = @import("desktop-raster.zig");
@@ -9,7 +8,7 @@ const input = @import("desktop-input.zig");
 pub const Host = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     context: ?*anyopaque,
     namespace: [:0]const u8,
@@ -230,7 +229,7 @@ pub fn placement(output_width: i32, output_height: i32, x: i32, y: i32, view_wid
 }
 
 test "popup dismissal coalesces and hide or destruction cancels queued callbacks" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
@@ -269,7 +268,7 @@ test "popup dismissal coalesces and hide or destruction cancels queued callbacks
 }
 
 test "popup dismissal callback can destroy its owner" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);

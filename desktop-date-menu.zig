@@ -1,6 +1,5 @@
 //! Native Wayland calendar and notification-history popup.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const keyboard = @import("desktop-keyboard.zig");
 const wire = @import("desktop-surface.zig");
@@ -25,7 +24,7 @@ pub const Controls = struct {
     pointer_y: f64 = 0,
     scroll_grab: ?f64 = null,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, callbacks: Callbacks) !*Controls {
+    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, callbacks: Callbacks) !*Controls {
         const self = try a.create(Controls);
         errdefer a.destroy(self);
         var view = try native.View.init(a, io, resources);

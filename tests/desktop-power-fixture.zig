@@ -1,6 +1,5 @@
 //! Exercise real file operations against private sysfs/state trees, never /sys.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const power = @import("../desktop-power.zig");
 const assert = std.debug.assert;
 const Fixture = struct {
@@ -24,7 +23,7 @@ const Fixture = struct {
     }
 };
 test "integration: power profiles apply, persist, restore and roll back in private sysfs trees" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     if (!@import("options").integration_tests) return error.SkipZigTest;

@@ -2,7 +2,6 @@
 const native = @import("desktop-surface.zig");
 const std = @import("std");
 const fdio = @import("desktop-fd");
-const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 pub const wl = @import("wayland-client");
 const helpers = @import("desktop-wayland-client.zig");
@@ -410,7 +409,7 @@ pub const SelectionOverlay = struct {
     selected: ?Result = null,
     done: bool = false,
 
-    pub fn start(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, options: Config) !*SelectionOverlay {
+    pub fn start(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, options: Config) !*SelectionOverlay {
         const self = try allocator.create(SelectionOverlay);
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .resources = resources, .options = options };
@@ -445,7 +444,7 @@ pub const SelectionOverlay = struct {
         }
         return !self.done;
     }
-    pub fn runForOutput(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, requested: ?[]const u8) ?Result {
+    pub fn runForOutput(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, requested: ?[]const u8) ?Result {
         const self = start(allocator, io, environ, loop, resources, .{ .requested = requested }) catch |err| {
             std.log.err("screenshot selection: {s}", .{@errorName(err)});
             return null;
@@ -541,7 +540,7 @@ fn paintSelection(buffer: raster.Buffer, scale: u32, selected: ?Rect, label: ?fo
     if (label) |value| raster.mask(buffer, .{ .x = label_x + 8 * factor + value.left, .y = label_y + 15 * factor + value.top, .width = value.width, .height = value.height }, value.pixels, .{ .red = 1, .green = 1, .blue = 1 });
 }
 
-pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources) !void {
+pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources) !void {
     const client = try native.Client.create(allocator, io, environ, loop, .{}, null);
     defer client.destroy();
 
@@ -624,7 +623,7 @@ pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.I
     }
 }
 
-pub fn runArgs(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, args: []const []const u8) !u8 {
+pub fn runArgs(init: std.process.Init, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, args: []const []const u8) !u8 {
     var opt = Options.parse(args);
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
@@ -653,7 +652,7 @@ test "selection rectangles normalize reverse drags and clamp to one output" {
 }
 
 test "Escape during a drag ignores queued pointer events" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var selection: SelectionOverlay = .{ .dragging = true };
@@ -671,7 +670,7 @@ test "Escape during a drag ignores queued pointer events" {
 }
 
 test "native selection composites a cached text mask at the requested baseline" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     const a = std.testing.allocator;

@@ -3,7 +3,6 @@
 const native = @import("desktop-surface.zig");
 const view = @import("desktop-osd-view.zig");
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const mainloop = @import("desktop-loop");
 const audio = @import("desktop-audio.zig");
 const backlight = @import("desktop-backlight.zig");
@@ -72,7 +71,7 @@ const Overlay = struct {
 
 pub const Server = struct {
     allocator: std.mem.Allocator,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     backlight_backend: backlight.Backend = .{},
     brightness_busy: bool = false,
     ready: bool = false,
@@ -94,7 +93,7 @@ pub const Server = struct {
     hide_timer: u32 = 0,
     feedback_player: audio.Feedback,
 
-    pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop) Server {
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) Server {
         return .{ .allocator = allocator, .environ = environ, .feedback_player = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop } };
     }
 
@@ -252,7 +251,7 @@ test "media key limits preserve zero volume and the five percent brightness floo
 }
 
 test "integration: native OSD paints on the output, coalesces buffers, and restores the desktop when hidden" {
-    var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);

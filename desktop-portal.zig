@@ -1,6 +1,5 @@
 //! Native portal broker, dialogs and capture for host desktop applications.
 const std = @import("std");
-const Environment = @import("desktop-env").Environment;
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
 const appinfo = @import("desktop-appinfo.zig");
@@ -65,7 +64,7 @@ const Session = struct {
 const Server = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     resources: *Resources,
     connection: *dbus.Connection,
@@ -469,7 +468,7 @@ fn chooseFile(server: *Server, client_info: *Client, method: []const u8, args: [
     request.dialog = try FileChooser.create(server.allocator, server.io, server.environ, server.loop, server.resources, method, try cstring(message, args[0]), try cstring(message, args[1]), options, &Request.dialogFinished, request);
     replyHandle(server, message, request.handle);
 }
-fn openRemote(environ: *Environment, server: *Server, client_info: *Client, args: []const dbus.Value, message: *const dbus.Message) !void {
+fn openRemote(environ: *const std.process.Environ.Map, server: *Server, client_info: *Client, args: []const dbus.Value, message: *const dbus.Message) !void {
     const session_info = server.session(args[0].object_path, client_info.sender) orelse return error.InvalidSession;
     if (session_info.state != .started) return error.InvalidSessionState;
     // Host clients already have access to this socket. Sandboxed callers are
@@ -553,7 +552,7 @@ fn methodCall(data: ?*anyopaque, message: *const dbus.Message) void {
         server.connection.replyError(message, if (err == error.SandboxedClientUnsupported) "org.freedesktop.portal.Error.NotAllowed" else if (err == error.NotSupported) "org.freedesktop.portal.Error.NotSupported" else "org.freedesktop.portal.Error.InvalidArgument", @errorName(err)) catch {};
     };
 }
-fn dispatch(environ: *Environment, server: *Server, sender: []const u8, interface: []const u8, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
+fn dispatch(environ: *const std.process.Environ.Map, server: *Server, sender: []const u8, interface: []const u8, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
     if (server.quitting) return error.PortalStopping;
     const client_info = try server.getClient(sender);
     if (std.mem.eql(u8, interface, "org.freedesktop.host.portal.Registry")) {
@@ -605,7 +604,7 @@ fn closeSessionCall(data: ?*anyopaque, message: *const dbus.Message) void {
 pub const Service = struct {
     server: Server,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, connection: *dbus.Connection, inactivity: ?*idle.Service) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, connection: *dbus.Connection, inactivity: ?*idle.Service) !*Service {
         const self = try allocator.create(Service);
         errdefer allocator.destroy(self);
         self.* = .{ .server = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .connection = connection, .inactivity = inactivity, .introspection = try dbus.Introspection.parse(allocator, @embedFile("desktop-portal.xml")) } };

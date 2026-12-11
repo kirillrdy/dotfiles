@@ -1,8 +1,6 @@
 //! The desktop-zig executable: the compositor and the shell on it run in one process; other verbs are helpers or forward to that shell.
 const std = @import("std");
 const linux = std.os.linux;
-pub const env = @import("desktop-env");
-const Environment = env.Environment;
 const panel = @import("desktop-panel.zig");
 pub const notifications = @import("desktop-notifications.zig");
 pub const osd = @import("desktop-osd.zig");
@@ -22,7 +20,7 @@ const shell_xml = dbus_loop.commandXml(shell_name);
 const Session = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     resources: *Resources,
     /// The shared session connection that owns org.dotfiles.Desktop.
@@ -146,7 +144,7 @@ fn runCommand(context: *anyopaque, action: commands.Action) anyerror!void {
     if (!self.serving) return error.SessionNotRunning;
     return perform(self, action);
 }
-fn forward(a: std.mem.Allocator, io: std.Io, environ: *Environment, args: []const []const u8) !void {
+fn forward(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, args: []const []const u8) !void {
     return dbus_loop.forwardCommand(a, io, environ, "desktop-zig", shell_name, shell_path, args);
 }
 /// Runs a command line forwarded by another `desktop-zig` invocation.
@@ -171,9 +169,7 @@ fn perform(self: *Session, action: commands.Action) !void {
 pub fn main(init: std.process.Init) !void {
     const a = init.gpa;
     const io = init.io;
-    var process_environment: Environment = .init(a, init.minimal.environ);
-    defer process_environment.deinit();
-    const environ = &process_environment;
+    const environ = init.environ_map;
     var resources: Resources = .init(a, std.heap.page_allocator, io, environ);
     defer resources.deinit();
     var main_loop: mainloop.MainLoop = .init(a, io);
@@ -190,6 +186,13 @@ pub fn main(init: std.process.Init) !void {
         window.deinit(loop);
     }
     const verb: []const u8 = if (args.len >= 2) args[1] else "";
+    // Consume NOTIFY_SOCKET before starting threads so children never inherit it.
+    const notify_socket: ?[]const u8 = if (std.mem.eql(u8, verb, "compositor")) blk: {
+        const value = environ.get("NOTIFY_SOCKET") orelse break :blk null;
+        const copy = try arguments.dupe(u8, value);
+        _ = environ.swapRemove("NOTIFY_SOCKET");
+        break :blk copy;
+    } else null;
     if (std.mem.eql(u8, verb, "compositor") or std.mem.eql(u8, verb, "compositor-only")) {
         handle = try compositor.Handle.start(a, io, environ, loop, &resources, if (std.mem.eql(u8, verb, "compositor-only")) .headless else .session);
         if (std.mem.eql(u8, verb, "compositor-only")) {
@@ -270,7 +273,7 @@ pub fn main(init: std.process.Init) !void {
     // Under the systemd user unit, graphical session units start once the shell
     // owns its bus names, so autostarted applications find the portal and the
     // notification server.
-    if (environ.get("NOTIFY_SOCKET")) |socket_path| try announceSession(a, environ, bus.connection, socket_path);
+    if (notify_socket) |socket_path| try announceSession(a, environ, bus.connection, socket_path);
     // The shell quits when another process takes the notification name.
     const notices = session.notices.?;
     while (running and !bus.connection.closed and !notices.name_lost) _ = loop.iteration(true);
@@ -283,7 +286,7 @@ const session_variables = [_][]const u8{ "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP
 /// Gives the user manager this session's variables, unsetting those this
 /// session lacks so a previous session's do not linger, then tells systemd
 /// the unit is ready, which starts graphical-session.target.
-fn announceSession(a: std.mem.Allocator, environ: *Environment, connection: *dbus.Connection, socket_path: []const u8) !void {
+fn announceSession(a: std.mem.Allocator, environ: *const std.process.Environ.Map, connection: *dbus.Connection, socket_path: []const u8) !void {
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     var unset: std.ArrayList([]const u8) = .empty;
@@ -293,11 +296,11 @@ fn announceSession(a: std.mem.Allocator, environ: *Environment, connection: *dbu
     } else try unset.append(arena.allocator(), name);
     const reply = connection.callBlocking(.{ .destination = "org.freedesktop.systemd1", .path = "/org/freedesktop/systemd1", .interface = "org.freedesktop.systemd1.Manager", .member = "UnsetAndSetEnvironment" }, .{ @as([]const []const u8, unset.items), @as([]const []const u8, assignments.items) }, 10000) catch return error.SessionEnvironmentFailed;
     reply.deinit();
-    try notifyReady(environ, socket_path);
+    try notifyReady(socket_path);
 }
 
 /// Sends READY=1 to systemd's notification socket, as sd_notify does.
-fn notifyReady(environ: *Environment, socket_path: []const u8) !void {
+fn notifyReady(socket_path: []const u8) !void {
     var address: linux.sockaddr.un = .{ .path = @splat(0) };
     if (socket_path.len == 0 or socket_path.len >= address.path.len) return error.InvalidNotifySocket;
     @memcpy(address.path[0..socket_path.len], socket_path);
@@ -310,10 +313,8 @@ fn notifyReady(environ: *Environment, socket_path: []const u8) !void {
     const message = "READY=1";
     const length: linux.socklen_t = @intCast(@offsetOf(linux.sockaddr.un, "path") + socket_path.len);
     if (linux.errno(linux.sendto(fd, message, message.len, 0, @ptrCast(&address), length)) != .SUCCESS) return error.NotifyFailed;
-    // Applications this session starts must not report to the unit's socket.
-    try environ.unset("NOTIFY_SOCKET");
 }
-fn runOpen(a: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, resources: *Resources, args: []const [:0]const u8) !u8 {
+fn runOpen(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, args: []const [:0]const u8) !u8 {
     if (args.len != 1 or args[0].len == 0) return 1;
     var arena_state = std.heap.ArenaAllocator.init(a);
     defer arena_state.deinit();

@@ -1,7 +1,6 @@
 //! Test-only sysfs injection. Production always reads the fixed kernel paths.
 const std = @import("std");
 const desktop = @import("desktop");
-const Environment = desktop.env.Environment;
 const mainloop = desktop.mainloop;
 const battery = desktop.battery;
 const quick = desktop.quick;
@@ -14,7 +13,7 @@ var alerts = battery.Alerts{};
 const AlertContext = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    environ: *Environment,
+    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
 };
 fn changed(data_ptr: ?*anyopaque, state: battery.State) void {
@@ -23,7 +22,7 @@ fn changed(data_ptr: ?*anyopaque, state: battery.State) void {
     if (alerts.update(state)) |level| battery.notifyWarning(context.allocator, context.io, context.environ, context.loop, level);
 }
 /// The session's critical-battery guard, fed by its own reader until SIGTERM.
-fn runMonitor(allocator: std.mem.Allocator, io: std.Io, environ: *Environment, loop: *mainloop.MainLoop, options: battery.Options) !void {
+fn runMonitor(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, options: battery.Options) !void {
     const critical = @import("desktop").critical_battery;
     const guard = try critical.Guard.create(allocator, io, environ, loop, .{ .backend = options.backend, .action_delay_us = 750000 });
     defer guard.destroy();
