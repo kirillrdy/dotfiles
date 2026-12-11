@@ -25,7 +25,7 @@ fn dump(service: *audio.Service) !void {
     for (service.nodes.items, nodes) |*entry, *view| view.* = .{ .id = entry.id, .class = entry.class, .name = std.mem.sliceTo(&entry.name, 0), .state = entry.state, .is_default = entry.is_default };
     const json = try std.json.Stringify.valueAlloc(arena.allocator(), .{ .ready = service.ready, .nodes = nodes }, .{});
     const text = try arena.allocator().dupeSentinel(u8, json, 0);
-    @import("fixture-util.zig").printOut(service.io, "{s}\n", .{text});
+    fixture_util.printOut(service.io, "{s}\n", .{text});
 }
 const Completion = struct {
     result: ?audio.Result = null,
@@ -51,7 +51,7 @@ fn ready(io: std.Io, loop: *mainloop.MainLoop, service: *audio.Service) !void {
     while ((!service.ready or service.nodes.items.len < 3 or service.state(.output) == null or service.state(.input) == null) and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) pump(loop);
     if (!service.ready or service.state(.output) == null or service.state(.input) == null) return error.AudioNeverReady;
 }
-fn click(sound: *settings.Sound, row: usize, control: @import("desktop").settings.SoundControl) void {
+fn click(sound: *settings.Sound, row: usize, control: settings.SoundControl) void {
     const rect = sound.view.rect(.{ .row = row, .control = control });
     sound.pointerButton(true, rect.x + rect.width / 2, rect.y + rect.height / 2);
     sound.pointerButton(false, rect.x + rect.width / 2, rect.y + rect.height / 2);
@@ -166,7 +166,7 @@ fn ui(service: *audio.Service, io: std.Io, environ: *Environment, loop: *mainloo
     sound.close();
     while (!sound.closed) pump(loop);
     assert(sound.closed and sound.timer == 0);
-    @import("fixture-util.zig").printOut(io, "PASS native sound pointer, keyboard, volume, mute, defaults and pending-close controls\n", .{});
+    fixture_util.printOut(io, "PASS native sound pointer, keyboard, volume, mute, defaults and pending-close controls\n", .{});
 }
 pub fn main(ctx: fixture_util.Context) !void {
     const environ = ctx.environ;
@@ -188,7 +188,7 @@ pub fn main(ctx: fixture_util.Context) !void {
     }
     if (std.mem.eql(u8, args[1], "dispose")) return;
     try ready(ctx.io, loop, service);
-    if (std.mem.startsWith(u8, args[1], "preview")) {
+    if (std.mem.eql(u8, args[1], "preview")) {
         const shell = settings.Settings.create(ctx.gpa, ctx.io, environ, loop, &resources, .sound, null);
         const sound = shell.sound.?;
         defer {
@@ -199,8 +199,6 @@ pub fn main(ctx: fixture_util.Context) !void {
         }
         const deadline = std.Io.Clock.awake.now(ctx.io).toMicroseconds() + 5_000_000;
         while ((sound.service == null or sound.service.?.state(.output) == null) and std.Io.Clock.awake.now(ctx.io).toMicroseconds() < deadline) pump(loop);
-        if (std.mem.eql(u8, args[1], "preview-levels")) sound.showPage(.levels);
-        if (std.mem.eql(u8, args[1], "preview-devices")) sound.activate(.{ .control = .device });
         while (!sound.closed) _ = loop.iteration(true);
         return;
     }
@@ -218,7 +216,6 @@ pub fn main(ctx: fixture_util.Context) !void {
         fixture_util.printOut(ctx.io, "PASS native event-sound playback without overlap\n", .{});
         return;
     }
-    if (std.mem.eql(u8, args[1], "list")) return dump(service);
     if (std.mem.eql(u8, args[1], "ui")) return ui(service, ctx.io, environ, loop, &resources);
     if (std.mem.eql(u8, args[1], "burst")) {
         _ = try apply(ctx.io, loop, service, .output, .{ .volume = 100 });

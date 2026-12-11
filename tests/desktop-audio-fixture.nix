@@ -25,7 +25,6 @@ import ./fixture.nix { inherit pkgs; } {
       from pathlib import Path
       import queue
       import signal
-      import sys
       import subprocess as sp
       import tempfile
       import threading
@@ -96,11 +95,6 @@ import ./fixture.nix { inherit pkgs; } {
           raise AssertionError(description)
 
 
-      def node_name(node):
-          value = node["name"]
-          return bytes(value).split(b"\0")[0].decode() if isinstance(value, list) else value.split("\0")[0]
-
-
       def write_silence(path, frames):
           with wave.open(str(path), "wb") as wav:
               wav.setnchannels(1)
@@ -119,7 +113,7 @@ import ./fixture.nix { inherit pkgs; } {
           wait(lambda: (root / "runtime/pipewire-0").exists(), "private PipeWire socket")
           session = start([args.desktop, "audio-session"], "session.log")
           first = expect(lambda s: len(s["nodes"]) == 3 and any(n["is_default"] and n["class"] == "output" for n in s["nodes"]), "initial native nodes")
-          nodes = {node_name(node): node["id"] for node in first["nodes"]}
+          nodes = {node["name"]: node["id"] for node in first["nodes"]}
           speakers = str(nodes["fixture-speakers"])
           headphones = str(nodes["fixture-headphones"])
           microphone = str(nodes["fixture-microphone"])
