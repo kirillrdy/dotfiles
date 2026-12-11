@@ -120,12 +120,12 @@ pub const Renderer = struct {
         self.* = .{ .resources = self.resources };
     }
 
-    pub fn render(self: *Renderer, allocator: std.mem.Allocator, font: [:0]const u8, size: u32, value: [:0]const u8) !Mask {
+    pub fn render(self: *Renderer, allocator: std.mem.Allocator, font: []const u8, size: u32, value: []const u8) !Mask {
         return self.renderLayout(allocator, value, .{ .font = font, .size = @floatFromInt(size) });
     }
 
     pub const Options = struct {
-        font: [:0]const u8 = "Adwaita Sans",
+        font: []const u8 = "Adwaita Sans",
         size: f64,
         dpi: f64 = 96,
         line_height: ?u32 = null,
@@ -203,7 +203,7 @@ pub const Renderer = struct {
 
     /// The first allocator must outlive the renderer's font cache.
     /// Each returned mask belongs to the allocator passed to its call.
-    pub fn renderLayout(self: *Renderer, allocator: std.mem.Allocator, value: [:0]const u8, options: Options) !Mask {
+    pub fn renderLayout(self: *Renderer, allocator: std.mem.Allocator, value: []const u8, options: Options) !Mask {
         if (!std.math.isFinite(options.size) or options.size <= 0 or options.size > 1024 or !std.math.isFinite(options.dpi) or options.dpi <= 0 or options.dpi > 1536 or value.len > 4096 or !std.unicode.utf8ValidateSlice(value)) return error.InvalidText;
         if (options.width) |limit| if (limit == 0 or limit > 32768) return error.InvalidText;
         if (options.lines) |lines| if (lines == 0 or lines > 64) return error.InvalidText;

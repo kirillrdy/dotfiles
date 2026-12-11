@@ -96,7 +96,7 @@ fn decode(a: std.mem.Allocator, text: []const u8) ![]u21 {
     return out.toOwnedSlice(a);
 }
 
-fn encode(a: std.mem.Allocator, chars: []const u21) ![:0]u8 {
+fn encode(a: std.mem.Allocator, chars: []const u21) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     for (chars) |cp| {
         var buffer: [4]u8 = undefined;
@@ -106,11 +106,11 @@ fn encode(a: std.mem.Allocator, chars: []const u21) ![:0]u8 {
         };
         try out.appendSlice(a, buffer[0..length]);
     }
-    return out.toOwnedSliceSentinel(a, 0);
+    return out.toOwnedSlice(a);
 }
 
 /// Full case folding for caseless matching, as g_utf8_casefold.
-pub fn casefold(a: std.mem.Allocator, text: []const u8) ![:0]u8 {
+pub fn casefold(a: std.mem.Allocator, text: []const u8) ![]u8 {
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const chars = try decode(arena.allocator(), text);
@@ -188,7 +188,7 @@ fn compose(first: u21, second: u21) ?u21 {
 }
 
 /// NFKC, as g_utf8_normalize with G_NORMALIZE_ALL_COMPOSE.
-pub fn normalize(a: std.mem.Allocator, text: []const u8) ![:0]u8 {
+pub fn normalize(a: std.mem.Allocator, text: []const u8) ![]u8 {
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     return encode(a, try nfkc(arena.allocator(), try decode(arena.allocator(), text)));
@@ -234,7 +234,7 @@ pub fn containsCaseless(a: std.mem.Allocator, haystack: []const u8, needle: []co
 
 /// g_utf8_collate_key_for_filename: dots sort first and digit runs sort by
 /// value, so "file10" follows "file9"; leading zeros break ties at the end.
-pub fn collateKeyForFilename(a: std.mem.Allocator, text: []const u8) ![:0]u8 {
+pub fn collateKeyForFilename(a: std.mem.Allocator, text: []const u8) ![]u8 {
     const sentinel = "\x01\x01\x01";
     var result: std.ArrayList(u8) = .empty;
     defer result.deinit(a);
@@ -293,7 +293,7 @@ pub fn collateKeyForFilename(a: std.mem.Allocator, text: []const u8) ![:0]u8 {
     }
     if (prev != p) try appendKey(a, &result, text[prev..p]);
     try result.appendSlice(a, append.items);
-    return result.toOwnedSliceSentinel(a, 0);
+    return result.toOwnedSlice(a);
 }
 
 fn appendKey(a: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8) !void {

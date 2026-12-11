@@ -7,7 +7,7 @@ const opentype = @import("desktop-opentype.zig");
 const paths = @import("desktop-paths.zig");
 
 pub const Font = struct {
-    path: [:0]const u8,
+    path: []const u8,
     index: c_long,
     /// The typographic family (name ID 16) and the legacy family (name ID 1).
     families: [2][]const u8,
@@ -239,7 +239,7 @@ fn scanDirectory(io: std.Io, a: std.mem.Allocator, scratch: std.mem.Allocator, d
     }.less);
     for (entries) |entry| {
         if (entry.name[0] == '.') continue;
-        const path = std.fmt.allocPrintSentinel(scratch, "{s}/{s}", .{ dir, entry.name }, 0) catch continue;
+        const path = std.fmt.allocPrint(scratch, "{s}/{s}", .{ dir, entry.name }) catch continue;
         const kind = if (entry.resolved) entry.kind else paths.kind(io, path);
         if (kind == .directory) {
             scanDirectory(io, a, scratch, path, seen, fonts, depth + 1);
@@ -260,23 +260,23 @@ fn scanDirectory(io: std.Io, a: std.mem.Allocator, scratch: std.mem.Allocator, d
     }
 }
 
-fn scanFile(io: std.Io, a: std.mem.Allocator, path: [:0]const u8, fonts: *std.ArrayList(Font)) void {
+fn scanFile(io: std.Io, a: std.mem.Allocator, path: []const u8, fonts: *std.ArrayList(Font)) void {
     const file = opentype.Mapped.open(io, path) orelse return;
     defer file.close();
     // The path is copied into the catalog once a face from the file is kept.
-    var kept: ?[:0]const u8 = null;
+    var kept: ?[]const u8 = null;
     for (0..file.faces()) |index| {
         const face = opentype.Font.init(file.bytes, @intCast(index)) catch continue;
         // Faces without outlines are skipped, except color emoji, as in fontconfig.
         if (!face.scalable() and !face.color) continue;
-        const owned = kept orelse (a.dupeSentinel(u8, path, 0) catch return);
+        const owned = kept orelse (a.dupe(u8, path) catch return);
         kept = owned;
         const font = describe(a, &face, owned, @intCast(index)) catch continue;
         fonts.append(a, font) catch return;
     }
 }
 
-fn describe(a: std.mem.Allocator, face: *const opentype.Font, path: [:0]const u8, index: c_long) !Font {
+fn describe(a: std.mem.Allocator, face: *const opentype.Font, path: []const u8, index: c_long) !Font {
     const names = try face.familyNames(a);
     const legacy = names.legacy;
     const first = names.typographic orelse legacy orelse return error.Unnamed;

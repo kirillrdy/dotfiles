@@ -88,8 +88,8 @@ pub fn read(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ?[]const
 }
 
 /// Decodes a PNG or SVG file at its natural size, or scaled to fit a `size` square.
-pub fn file(allocator: std.mem.Allocator, io: std.Io, path: [*:0]const u8, size: ?u32) ?Image {
-    const data = read(allocator, io, std.mem.span(path)) orelse return null;
+pub fn file(allocator: std.mem.Allocator, io: std.Io, path: []const u8, size: ?u32) ?Image {
+    const data = read(allocator, io, path) orelse return null;
     defer allocator.free(data);
     return bytes(allocator, data, size);
 }

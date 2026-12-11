@@ -13,7 +13,7 @@ pub const App = appinfo.App;
 const unicode = @import("desktop-unicode.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 // Normalize before matching so composed/decomposed names and Unicode casing agree.
-pub fn fold(a: std.mem.Allocator, text: []const u8) ![:0]u8 {
+pub fn fold(a: std.mem.Allocator, text: []const u8) ![]u8 {
     const lower = try unicode.casefold(a, text);
     defer a.free(lower);
     return unicode.normalize(a, lower);
@@ -24,9 +24,9 @@ pub fn rank(n: []const u8, q: []const u8) u8 {
 pub const Entry = struct {
     info: *App,
     name: [*c]const u8,
-    folded: [:0]u8,
+    folded: []u8,
     /// Orders names as GLib's collation does in the C locale.
-    collation: [:0]u8,
+    collation: []u8,
     tile: view.Tile = .{},
 };
 
@@ -46,7 +46,7 @@ pub const Launcher = struct {
     search_input: ?*input.Entry = null,
     entries: std.array_list.Managed(*Entry),
     visible: std.array_list.Managed(*Entry),
-    query: [:0]u8,
+    query: []u8,
     renderer: shaping.Renderer,
     search_view: view.Search = .{},
     geometry: view.Grid = view.Grid.init(1040, 600),
@@ -71,7 +71,7 @@ pub const Launcher = struct {
     wheel_time: u32 = 0,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources) Launcher {
-        return .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .renderer = .{ .resources = resources }, .entries = .init(allocator), .visible = .init(allocator), .query = allocator.dupeSentinel(u8, "", 0) catch @panic("out of memory"), .status = allocator.dupeSentinel(u8, "", 0) catch @panic("out of memory") };
+        return .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .renderer = .{ .resources = resources }, .entries = .init(allocator), .visible = .init(allocator), .query = allocator.dupe(u8, "") catch @panic("out of memory"), .status = allocator.dupeSentinel(u8, "", 0) catch @panic("out of memory") };
     }
     pub fn bind(self: *Launcher) void {
         if (self.search_input == null) {
@@ -174,7 +174,7 @@ pub const Launcher = struct {
             self.visible.append(item) catch @panic("out of memory");
         };
         std.mem.sort(*Entry, self.visible.items, self.query, struct {
-            fn less(query: [:0]u8, left: *Entry, right: *Entry) bool {
+            fn less(query: []u8, left: *Entry, right: *Entry) bool {
                 const l = rank(left.folded, query);
                 const r = rank(right.folded, query);
                 return if (l != r) l < r else std.mem.order(u8, left.collation, right.collation) == .lt;

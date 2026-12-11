@@ -16,7 +16,7 @@ pub const Entry = struct {
     selected: bool = false,
     size: u64 = 0,
     modified: u64 = 0,
-    sort_key: [:0]const u8 = "",
+    sort_key: []const u8 = "",
 };
 pub const Rule = struct { mime: bool, pattern: [:0]const u8 };
 /// `database` decides MIME rules; without one only name patterns match.

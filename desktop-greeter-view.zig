@@ -225,7 +225,7 @@ pub const View = struct {
         self.users = cached;
         for (entries, cached) |entry, *slot| {
             slot.display_name = try allocator.dupeSentinel(u8, entry.display_name, 0);
-            if (entry.avatar_path) |path| slot.avatar = decode.file(allocator, resources.io, path, @intFromFloat(prompt_avatar_size * 4));
+            if (entry.avatar_path) |path| slot.avatar = decode.file(allocator, resources.io, std.mem.span(path), @intFromFloat(prompt_avatar_size * 4));
         }
         _ = self.tick();
         try self.prepare(1);

@@ -75,12 +75,12 @@ pub const View = struct {
         var self: View = .{ .allocator = allocator, .resources = resources, .renderer = .{ .resources = resources }, .name = try allocator.dupeSentinel(u8, options.name, 0) };
         if (options.wallpaper) |path| {
             // A small decode is enough: the blur removes all detail anyway.
-            if (decode.file(allocator, resources.io, path, 256)) |image| {
+            if (decode.file(allocator, resources.io, std.mem.span(path), 256)) |image| {
                 blur(image);
                 self.backdrop = image;
             } else std.log.warn("lock: could not load wallpaper", .{});
         }
-        if (options.avatar) |path| self.avatar = decode.file(allocator, resources.io, path, avatar_size * 4);
+        if (options.avatar) |path| self.avatar = decode.file(allocator, resources.io, std.mem.span(path), avatar_size * 4);
         _ = self.tick();
         try self.prepare(1);
         return self;

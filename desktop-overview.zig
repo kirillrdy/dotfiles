@@ -91,7 +91,7 @@ const Overview = struct {
         const self = a.create(Overview) catch @panic("out of memory");
         const native = wire.Client.acquire(a, io, environ, loop) catch @panic("native overview connection");
         if (native.outputs.items.len == 0) @panic("overview needs an output");
-        const wallpaper = decode.file(a, io, path, null);
+        const wallpaper = decode.file(a, io, std.mem.span(path), null);
         self.* = .{ .allocator = a, .resources = resources, .dash_view = .{ .allocator = a, .resources = resources, .renderer = .{ .resources = resources } }, .launcher = apps.Launcher.init(a, io, environ, loop, resources), .native = native, .surface = null, .wallpaper = wallpaper, .desk = loop.getShared(Desk, Desk.key).? };
         self.surface = self.createSurface(native.outputs.items[0]) catch @panic("native overview surface");
         self.background = self.createBackground(native.outputs.items[0]) catch @panic("overview background");
