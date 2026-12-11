@@ -48,9 +48,6 @@ pub const Controls = struct {
     volume_timer: u32 = 0,
     brightness_timer: u32 = 0,
     backlight_backend: backlight.Backend = .{},
-    brightness_busy: bool = false,
-    brightness_writing: bool = false,
-    brightness_wanted: ?f64 = null,
     dead: bool = false,
     refs: usize = 1,
     session_busy: bool = false,
@@ -437,41 +434,30 @@ pub const Controls = struct {
     }
     fn writeBrightness(self: *Controls) bool {
         self.brightness_timer = 0;
-        self.brightness_wanted = @max(1, self.view.model.brightness orelse return false);
-        self.refreshBrightness();
+        const wanted = @max(1, self.view.model.brightness orelse return false);
+        if (self.backlight_backend.set(self.io, wanted)) |device| {
+            self.setMessage("");
+            if (self.view.pressed != .brightness) self.view.model.brightness = device.percent();
+        } else |err| {
+            if (err == error.NoBacklight or err == error.BacklightUnavailable) {
+                self.view.model.brightness = null;
+            } else {
+                self.setMessage("Brightness change failed");
+                if (self.backlight_backend.read(self.io)) |device| self.view.model.brightness = device.percent() else |_| {}
+            }
+        }
+        self.redraw();
         return false;
     }
     fn refreshBrightness(self: *Controls) void {
-        if (self.dead or self.brightness_busy) return;
-        const wanted = self.brightness_wanted;
-        self.brightness_wanted = null;
-        self.brightness_busy = true;
-        self.brightness_writing = wanted != null;
-        self.refs += 1;
-        self.backlight_backend.start(self.environ, self.allocator, if (wanted) |value| .{ .set = value } else .read, self.cancel, &brightnessDone, self);
-    }
-    fn brightnessDone(ptr: ?*anyopaque, result: backlight.Result) void {
-        const self: *Controls = @ptrCast(@alignCast(ptr));
-        self.brightness_busy = false;
-        if (!self.dead) {
-            var reread = false;
-            switch (result) {
-                .value => |device| {
-                    if (self.brightness_writing) self.setMessage("");
-                    if (self.brightness_wanted == null and self.brightness_timer == 0) {
-                        if (self.view.pressed != .brightness) self.view.model.brightness = device.percent();
-                    }
-                    if (self.view.model.brightness == null) self.view.model.brightness = device.percent();
-                },
-                .failure => |err| {
-                    if (err == error.NoBacklight or err == error.BacklightUnavailable) self.view.model.brightness = null else if (err != error.Cancelled) self.setMessage(if (self.brightness_writing) "Brightness change failed" else "Brightness unavailable");
-                    reread = self.brightness_writing and err != error.Cancelled and err != error.NoBacklight and err != error.BacklightUnavailable;
-                },
-            }
-            self.redraw();
-            if (self.brightness_wanted != null or reread) self.refreshBrightness();
+        if (self.dead) return;
+        if (self.backlight_backend.read(self.io)) |device| {
+            if (self.brightness_timer == 0 and self.view.pressed != .brightness) self.view.model.brightness = device.percent();
+            if (self.view.model.brightness == null) self.view.model.brightness = device.percent();
+        } else |err| {
+            if (err == error.NoBacklight or err == error.BacklightUnavailable) self.view.model.brightness = null else self.setMessage("Brightness unavailable");
         }
-        self.release();
+        self.redraw();
     }
     pub fn sessionAction(self: *Controls, action: session.Action) void {
         if (self.dead or self.session_busy) return;

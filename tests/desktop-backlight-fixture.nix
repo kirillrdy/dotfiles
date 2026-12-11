@@ -1,12 +1,10 @@
 { pkgs }:
 import ./fixture.nix { inherit pkgs; } {
   name = "desktop-backlight-check";
-  pygobject = true;
   withDesktop = true;
   iconTheme = true;
   nativeBuildInputs = [
     pkgs.dbus
-    pkgs.glib
     pkgs.grim
     pkgs.wlr-randr
     pkgs.wtype
@@ -16,14 +14,12 @@ import ./fixture.nix { inherit pkgs; } {
   script =
     {
       desktop,
-      dbusConfig,
       dbusRun,
       ...
     }:
     ''
       python3 - \
-        --fixture ${desktop.tests}/bin/desktop-backlight-fixture \
-        --dbus-config ${dbusConfig} <<'PY'
+        --fixture ${desktop.tests}/bin/desktop-backlight-fixture <<'PY'
       import argparse
       import json
       import os
@@ -31,17 +27,28 @@ import ./fixture.nix { inherit pkgs; } {
       import shutil
       import subprocess as sp
       import tempfile
-      from backlight_mock import BacklightMock
 
       parser = argparse.ArgumentParser()
       parser.add_argument("--fixture", required=True)
-      parser.add_argument("--dbus-config")
       args = parser.parse_args()
       root = Path(tempfile.mkdtemp(prefix="desktop-backlight-check-", dir="/tmp"))
       print(f"Artifacts: {root}", flush=True)
-      mock = BacklightMock(root, args.dbus_config)
-      env = dict(os.environ, DESKTOP_BACKLIGHT_FIXTURE_ROOT=str(mock.sysfs),
-                 DBUS_SYSTEM_BUS_ADDRESS=mock.address, G_DEBUG="fatal-criticals")
+      sysfs = root / "backlight"
+      sysfs.mkdir()
+
+
+      def device(name, current, maximum, kind):
+          directory = sysfs / name
+          directory.mkdir(exist_ok=True)
+          for attribute, value in (("brightness", current), ("max_brightness", maximum), ("type", kind)):
+              path = directory / attribute
+              if path.exists():
+                  path.chmod(0o644)
+              path.write_text(str(value) + "\n")
+
+
+      device("intel", 80, 400, "raw")
+      env = dict(os.environ, DESKTOP_BACKLIGHT_FIXTURE_ROOT=str(sysfs))
 
 
       def run(*command, success=True):
@@ -50,69 +57,58 @@ import ./fixture.nix { inherit pkgs; } {
           return json.loads(result.stdout) if success and result.stdout else None
 
 
-      try:
-          assert run("read")["percent"] == 20
-          assert run("step", "-100")["current"] == 20
-          assert run("step", "100")["current"] == 400
-          assert run("set", "0")["current"] == 4
-          assert run("set", "33.5")["current"] == 134
-          before = len(mock.calls)
-          run("set", "nan", success=False)
-          assert len(mock.calls) == before
-          mock.deny = True
-          run("set", "70", success=False)
-          assert run("read")["current"] == 134, "Permission denial changed sysfs"
-          mock.deny = False
-          mock.device("z-platform", 20, 100, "platform")
-          mock.device("firmware", 10, 100, "firmware")
-          mock.device("a-firmware", 30, 200, "firmware")
-          assert run("read")["device"] == "a-firmware", "Device selection is not deterministic"
-          (mock.sysfs / "a-firmware/max_brightness").write_text("0\n")
-          assert run("read")["device"] == "firmware"
-          for name in ("firmware", "a-firmware", "z-platform"):
-              shutil.rmtree(mock.sysfs / name)
-          (mock.sysfs / "intel/max_brightness").write_text("invalid\n")
-          run("read", success=False)
-          mock.device("intel", 500, 400, "raw")
-          run("read", success=False)
-          mock.device("intel", 80, 400, "raw")
-          mock.delay = 250
-          run("controls")
-          assert mock.calls[-3:] == [("backlight", "intel", 300), ("backlight", "intel", 152), ("backlight", "intel", 4)], mock.calls
-          mock.device("intel", 80, 400, "raw")
-          mock.deny = True
-          run("controls-denied")
-          assert int((mock.sysfs / "intel/brightness").read_text()) == 80
-          mock.deny = False
-          shutil.rmtree(mock.sysfs / "intel")
-          before = len(mock.calls)
-          run("read", success=False)
-          run("set", "50", success=False)
-          run("controls-empty")
-          assert len(mock.calls) == before, "Missing device caused a write"
-          print("PASS: device discovery, ordering, malformed/absent devices, rounding, key/slider floors, logind denial, queued slider writes and cancellation")
-      finally:
-          mock.stop()
+      assert run("read")["percent"] == 20
+      assert run("step", "-100")["current"] == 20
+      assert run("step", "100")["current"] == 400
+      assert run("set", "0")["current"] == 4
+      assert run("set", "33.5")["current"] == 134
+      run("set", "nan", success=False)
+      assert int((sysfs / "intel/brightness").read_text()) == 134
+      (sysfs / "intel/brightness").chmod(0o444)
+      run("set", "70", success=False)
+      assert run("read")["current"] == 134, "Permission denial changed sysfs"
+      (sysfs / "intel/brightness").chmod(0o644)
+      device("z-platform", 20, 100, "platform")
+      device("firmware", 10, 100, "firmware")
+      device("a-firmware", 30, 200, "firmware")
+      assert run("read")["device"] == "a-firmware", "Device selection is not deterministic"
+      (sysfs / "a-firmware/max_brightness").write_text("0\n")
+      assert run("read")["device"] == "firmware"
+      for name in ("firmware", "a-firmware", "z-platform"):
+          shutil.rmtree(sysfs / name)
+      (sysfs / "intel/max_brightness").write_text("invalid\n")
+      run("read", success=False)
+      device("intel", 500, 400, "raw")
+      run("read", success=False)
+      device("intel", 80, 400, "raw")
+      run("controls")
+      assert int((sysfs / "intel/brightness").read_text()) == 4
+      device("intel", 80, 400, "raw")
+      (sysfs / "intel/brightness").chmod(0o444)
+      run("controls-denied")
+      assert int((sysfs / "intel/brightness").read_text()) == 80
+      (sysfs / "intel/brightness").chmod(0o644)
+      shutil.rmtree(sysfs / "intel")
+      run("read", success=False)
+      run("set", "50", success=False)
+      run("controls-empty")
+      print("PASS: device discovery, ordering, malformed/absent devices, rounding, key/slider floors, permission denial and debounced slider writes")
       PY
       ${dbusRun} python3 - \
-        --binary ${desktop.tests}/bin/desktop-backlight-fixture \
-        --dbus-config ${dbusConfig} <<'PY'
+        --binary ${desktop.tests}/bin/desktop-backlight-fixture <<'PY'
       import argparse
-      import json
       import os
       import re
       import shutil
       import subprocess as sp
       import tempfile
       import time
-      from backlight_mock import BacklightMock
       from audio_server import AudioServer
       from pathlib import Path
       from session_fixture import terminate_processes, wait_until, wait_wayland
 
       parser = argparse.ArgumentParser()
       parser.add_argument("--binary", required=True, type=Path)
-      parser.add_argument("--dbus-config", type=Path)
       args = parser.parse_args()
       for tool in ("desktop-zig", "grim", "wlr-randr", "wtype", "dbus-send"):
           if shutil.which(tool) is None:
@@ -121,23 +117,17 @@ import ./fixture.nix { inherit pkgs; } {
       print(f"Artifacts: {root}", flush=True)
       (root / "runtime").mkdir(mode=0o700)
       (root / "config").mkdir(parents=True)
-      state_file = root / "state.json"
-      state_file.write_text(json.dumps({"brightness": 20}))
-      def set_brightness(percent):
-          state = json.loads(state_file.read_text())
-          state["brightness"] = percent
-          updated = state_file.with_suffix(".tmp")
-          updated.write_text(json.dumps(state))
-          updated.replace(state_file)
+      sysfs = root / "backlight"
+      (sysfs / "intel").mkdir(parents=True)
+      for attribute, value in (("brightness", 80), ("max_brightness", 400), ("type", "raw")):
+          (sysfs / "intel" / attribute).write_text(str(value) + "\n")
 
-      backlight = BacklightMock(root, args.dbus_config, on_set=set_brightness)
       env = dict(os.environ)
       for name in ("DISPLAY", "WAYLAND_DISPLAY"):
           env.pop(name, None)
       env.update(
           OSD_TEST_ROOT=str(root),
-          DESKTOP_BACKLIGHT_FIXTURE_ROOT=str(backlight.sysfs),
-          DBUS_SYSTEM_BUS_ADDRESS=backlight.address,
+          DESKTOP_BACKLIGHT_FIXTURE_ROOT=str(sysfs),
           XDG_RUNTIME_DIR=str(root / "runtime"),
           XDG_CONFIG_HOME=str(root / "config"),
           XDG_DATA_DIRS=env.get("XDG_DATA_DIRS", "/run/current-system/sw/share"),
@@ -173,7 +163,8 @@ import ./fixture.nix { inherit pkgs; } {
 
 
       def state():
-          return json.loads(state_file.read_text()) | audio.state()
+          brightness = int((sysfs / "intel/brightness").read_text().strip()) / 400 * 100
+          return {"brightness": brightness} | audio.state()
 
 
       def pixels(name, output="HEADLESS-1"):
@@ -286,7 +277,6 @@ import ./fixture.nix { inherit pkgs; } {
           print("PASS clean shutdown", flush=True)
       finally:
           audio.stop()
-          backlight.stop()
           terminate_processes(processes, timeout=3)
       PY
     '';

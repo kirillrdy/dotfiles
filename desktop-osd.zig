@@ -71,9 +71,7 @@ const Overlay = struct {
 
 pub const Server = struct {
     allocator: std.mem.Allocator,
-    environ: *const std.process.Environ.Map,
     backlight_backend: backlight.Backend = .{},
-    brightness_busy: bool = false,
     ready: bool = false,
     dead: bool = false,
     overlays: std.ArrayList(*Overlay) = .empty,
@@ -94,7 +92,7 @@ pub const Server = struct {
     feedback_player: audio.Feedback,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) Server {
-        return .{ .allocator = allocator, .environ = environ, .feedback_player = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop } };
+        return .{ .allocator = allocator, .feedback_player = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop } };
     }
 
     /// Uses `shared` for volume keys when the session has one; otherwise opens its own.
@@ -159,9 +157,12 @@ pub const Server = struct {
         if (self.dead or self.active != null or self.queue.items.len == 0) return;
         self.active = self.queue.orderedRemove(0);
         if (self.active.?.kind == .brightness) {
-            self.brightness_busy = true;
-            self.cancel = mainloop.Cancellable.create(self.feedback_player.loop);
-            self.backlight_backend.start(self.environ, self.allocator, .{ .step = self.active.?.delta }, self.cancel.?, &brightnessDone, self);
+            if (self.backlight_backend.step(self.feedback_player.io, self.active.?.delta)) |device| {
+                self.present(.brightness, .{ .percent = device.percent() });
+            } else |err| {
+                std.log.warn("desktop-osd: brightness: {s}", .{@errorName(err)});
+            }
+            self.finish();
             return;
         }
         const service = self.audio_service orelse {
@@ -187,18 +188,6 @@ pub const Server = struct {
         self.finish();
     }
 
-    fn brightnessDone(data: ?*anyopaque, result: backlight.Result) void {
-        const self: *Server = @ptrCast(@alignCast(data));
-        self.brightness_busy = false;
-        self.cancel.?.unref();
-        self.cancel = null;
-        if (self.dead) return;
-        switch (result) {
-            .value => |device| self.present(.brightness, .{ .percent = device.percent() }),
-            .failure => |err| std.log.warn("desktop-osd: brightness: {s}", .{@errorName(err)}),
-        }
-        self.finish();
-    }
     fn present(self: *Server, kind: Kind, state: State) void {
         self.last_kind = kind;
         self.last_state = state;
@@ -229,7 +218,7 @@ pub const Server = struct {
         if (self.cancel) |cancel| cancel.cancel();
         if (self.owns_audio) if (self.audio_service) |service| service.destroy();
         self.feedback_player.deinit();
-        while (self.audio_busy or self.brightness_busy) _ = self.feedback_player.loop.iteration(true);
+        while (self.audio_busy) _ = self.feedback_player.loop.iteration(true);
         self.audio_service = null;
         if (self.client) |client| client.unsubscribe(&self.listener);
         for (self.overlays.items) |overlay| overlay.destroy();

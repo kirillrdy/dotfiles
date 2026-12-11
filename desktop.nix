@@ -99,6 +99,9 @@ in
     enable = true;
     settings.General.EnableNetworkConfiguration = false;
   };
+  services.udev.extraRules = ''
+    ACTION=="add", SUBSYSTEM=="backlight", RUN+="${pkgs.coreutils}/bin/chgrp wheel /sys/class/backlight/%k/brightness", RUN+="${pkgs.coreutils}/bin/chmod g+w /sys/class/backlight/%k/brightness"
+  '';
   services.power-profiles-daemon.enable = false;
   systemd.tmpfiles.rules = [
     "d /var/lib/desktop-power 0775 root wheel -"

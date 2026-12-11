@@ -1,8 +1,5 @@
-//! Shared backlight discovery and asynchronous, session-authorized brightness changes.
+//! Direct sysfs backlight discovery, reading, and brightness changes.
 const std = @import("std");
-const mainloop = @import("desktop-loop");
-const dbus = @import("dbus");
-// Test builds account for service state and asynchronous callback allocations.
 
 pub const Device = struct {
     name: [256:0]u8 = @splat(0),
@@ -18,13 +15,11 @@ pub const Device = struct {
         return @max(1, @as(u32, @intFromFloat(@round(percent_clamped * @as(f64, @floatFromInt(self.maximum)) / 100))));
     }
 };
-pub const Action = union(enum) { read, set: f64, step: i16 };
-pub const Result = union(enum) { value: Device, failure: anyerror };
-pub const Callback = *const fn (?*anyopaque, Result) void;
 
 pub const Backend = struct {
-    // Tests supply an isolated sysfs tree. Writes always go through logind, never this path.
+    // Tests supply an isolated sysfs tree; the desktop uses /sys/class/backlight.
     root: [:0]const u8 = "/sys/class/backlight",
+
     fn attribute(self: Backend, io: std.Io, name: []const u8, field: []const u8, buffer: []u8) ![]const u8 {
         var path: [4096]u8 = undefined;
         const file_path = try std.fmt.bufPrint(&path, "{s}/{s}/{s}", .{ self.root, name, field });
@@ -38,7 +33,8 @@ pub const Backend = struct {
         if (size == buffer.len) return error.InvalidBacklight;
         return std.mem.trim(u8, buffer[0..size], " \t\r\n");
     }
-    pub fn readDevice(self: Backend, io: std.Io, name: []const u8) !Device {
+
+    fn readDevice(self: Backend, io: std.Io, name: []const u8) !Device {
         if (!validName(name)) return error.InvalidDeviceName;
         var buffer: [64]u8 = undefined;
         const maximum = std.fmt.parseInt(u32, try self.attribute(io, name, "max_brightness", &buffer), 10) catch return error.InvalidBacklight;
@@ -49,7 +45,8 @@ pub const Backend = struct {
         @memcpy(device.name[0..name.len], name);
         return device;
     }
-    pub fn discover(self: Backend, io: std.Io) !Device {
+
+    pub fn read(self: Backend, io: std.Io) !Device {
         var dir = std.Io.Dir.cwd().openDir(io, self.root, .{ .iterate = true }) catch return error.NoBacklight;
         defer dir.close(io);
         var iterator = dir.iterate();
@@ -62,68 +59,36 @@ pub const Backend = struct {
         }
         return selected orelse error.NoBacklight;
     }
-    pub fn start(self: Backend, environ: *const std.process.Environ.Map, a: std.mem.Allocator, action: Action, cancel: *mainloop.Cancellable, callback: Callback, context: ?*anyopaque) void {
-        const job = a.create(Job) catch @panic("out of memory");
-        job.* = .{ .allocator = a, .environ = environ, .backend = self, .action = action, .cancel = cancel, .callback = callback, .context = context };
-        _ = cancel.ref();
-        job.read();
+
+    fn writeLevel(self: Backend, io: std.Io, device: Device, level: u32) !Device {
+        const name = std.mem.sliceTo(&device.name, 0);
+        var path: [4096]u8 = undefined;
+        const file_path = try std.fmt.bufPrint(&path, "{s}/{s}/brightness", .{ self.root, name });
+        var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .mode = .write_only, .follow_symlinks = false }) catch return error.SetBrightnessFailed;
+        defer file.close(io);
+        // Truncate regular files (test fixtures) while ignoring errors on sysfs attributes.
+        file.setLength(io, 0) catch {};
+        var text: [32]u8 = undefined;
+        const value = try std.fmt.bufPrint(&text, "{d}\n", .{level});
+        file.writeStreamingAll(io, value) catch return error.SetBrightnessFailed;
+        return self.readDevice(io, name);
+    }
+
+    pub fn set(self: Backend, io: std.Io, percent: f64) !Device {
+        const device = try self.read(io);
+        return self.writeLevel(io, device, try device.level(percent));
+    }
+
+    pub fn step(self: Backend, io: std.Io, delta: i16) !Device {
+        const device = try self.read(io);
+        const target = std.math.clamp(device.percent() + @as(f64, @floatFromInt(delta)), 5, 100);
+        return self.writeLevel(io, device, try device.level(target));
     }
 };
+
 fn validName(name: []const u8) bool {
     return name.len > 0 and name.len < 256 and name[0] != '.' and std.mem.indexOfScalar(u8, name, '/') == null and std.mem.indexOfScalar(u8, name, 0) == null and std.unicode.utf8ValidateSlice(name);
 }
-const Job = struct {
-    allocator: std.mem.Allocator,
-    environ: *const std.process.Environ.Map,
-    backend: Backend,
-    action: Action,
-    cancel: *mainloop.Cancellable,
-    callback: Callback,
-    context: ?*anyopaque,
-    device: Device = undefined,
-    failure: ?anyerror = null,
-    written: bool = false,
-    fn read(self: *Job) void {
-        self.cancel.loop.background(self, readWork, readDone);
-    }
-    fn readWork(self: *Job) void {
-        self.device = (if (self.written) self.backend.readDevice(self.cancel.loop.io, std.mem.sliceTo(&self.device.name, 0)) else self.backend.discover(self.cancel.loop.io)) catch |err| {
-            self.failure = err;
-            return;
-        };
-    }
-    fn readDone(self: *Job) void {
-        if (self.failure) |err| return self.finish(.{ .failure = err });
-        if (self.written or self.action == .read) return self.finish(.{ .value = self.device });
-        const percent = switch (self.action) {
-            .read => unreachable,
-            .set => |value| value,
-            .step => |delta| std.math.clamp(self.device.percent() + @as(f64, @floatFromInt(delta)), 5, 100),
-        };
-        const level = self.device.level(percent) catch |err| return self.finish(.{ .failure = err });
-        const name: []const u8 = std.mem.sliceTo(&self.device.name, 0);
-        @import("desktop-dbus-loop.zig").request(self.allocator, self.cancel.loop.io, self.environ, self.cancel.loop, .system, .{ .destination = "org.freedesktop.login1", .path = "/org/freedesktop/login1/session/auto", .interface = "org.freedesktop.login1.Session", .member = "SetBrightness" }, .{ "backlight", name, level }, 2000, self.cancel, &writeDone, self);
-    }
-    fn writeDone(data: ?*anyopaque, reply: dbus.Reply) void {
-        const self: *Job = @ptrCast(@alignCast(data));
-        switch (reply) {
-            .ok => {
-                self.written = true;
-                self.read();
-            },
-            .failed => |failure| {
-                const cancelled = self.cancel.isCancelled();
-                if (!cancelled) std.log.warn("backlight: {s}: {s}", .{ failure.name, failure.text });
-                self.finish(.{ .failure = if (cancelled) error.Cancelled else error.SetBrightnessFailed });
-            },
-        }
-    }
-    fn finish(self: *Job, result: Result) void {
-        self.callback(self.context, result);
-        self.cancel.unref();
-        self.allocator.destroy(self);
-    }
-};
 
 test "brightness rounding, limits and invalid numbers" {
     const device = Device{ .current = 80, .maximum = 400 };

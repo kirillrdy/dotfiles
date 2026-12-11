@@ -10,8 +10,8 @@ const fixture_util = @import("fixture-util.zig");
 const pump = fixture_util.pump;
 fn waitControls(io: std.Io, loop: *mainloop.MainLoop, controls: *quick.Controls) void {
     const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 8_000_000;
-    while ((controls.brightness_busy or controls.brightness_timer != 0) and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) pump(io, loop);
-    assert(!controls.brightness_busy and controls.brightness_timer == 0);
+    while (controls.brightness_timer != 0 and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) pump(io, loop);
+    assert(controls.brightness_timer == 0);
 }
 fn controlsTest(ctx: fixture_util.Context, backend: backlight.Backend, empty: bool, denied: bool) !void {
     var resources: desktop.Resources = .init(ctx.gpa, std.heap.page_allocator, ctx.io, ctx.environ);
@@ -30,26 +30,16 @@ fn controlsTest(ctx: fixture_util.Context, backend: backlight.Backend, empty: bo
         assert(controls.view.model.brightness != null);
         assert(@abs(controls.view.model.brightness.? - 20) < 0.01);
         controls.setSlider(.brightness, 75);
-        const deadline = std.Io.Clock.awake.now(ctx.io).toMicroseconds() + 3_000_000;
-        while (!controls.brightness_busy and std.Io.Clock.awake.now(ctx.io).toMicroseconds() < deadline) pump(ctx.io, ctx.loop);
-        assert(controls.brightness_busy);
         controls.setSlider(.brightness, 38);
         waitControls(ctx.io, ctx.loop, controls);
         assert(@abs(controls.view.model.brightness.? - 38) < 0.01);
         controls.setSlider(.brightness, 0);
         waitControls(ctx.io, ctx.loop, controls);
         assert(@abs(controls.view.model.brightness.? - 1) < 0.01);
-        controls.refresh(); // Exercise disposal while a native read is in flight.
     }
     controls.deinit();
     fixture_util.pumpFor(ctx.io, ctx.loop, 250_000);
 }
-const Completion = struct {
-    result: ?backlight.Result = null,
-    fn done(data: ?*anyopaque, result: backlight.Result) void {
-        @as(*Completion, @ptrCast(@alignCast(data))).result = result;
-    }
-};
 pub fn main(ctx: fixture_util.Context) !void {
     const args = ctx.args;
     const root = try ctx.arena.dupeSentinel(u8, ctx.environ.get("DESKTOP_BACKLIGHT_FIXTURE_ROOT") orelse return error.ExpectedFixtureRoot, 0);
@@ -57,19 +47,16 @@ pub fn main(ctx: fixture_util.Context) !void {
     if (args.len < 2) return error.ExpectedMode;
     if (std.mem.eql(u8, args[1], "serve") or osd.parseCommand(args[1..]) != null) return runOsd(ctx, backend);
     if (std.mem.startsWith(u8, args[1], "controls")) return controlsTest(ctx, backend, std.mem.eql(u8, args[1], "controls-empty"), std.mem.eql(u8, args[1], "controls-denied"));
-    const action: backlight.Action = if (std.mem.eql(u8, args[1], "read")) .read else if (std.mem.eql(u8, args[1], "set") and args.len == 3) .{ .set = try std.fmt.parseFloat(f64, args[2]) } else if (std.mem.eql(u8, args[1], "step") and args.len == 3) .{ .step = try std.fmt.parseInt(i16, args[2], 10) } else return error.InvalidMode;
-    const cancel = mainloop.Cancellable.create(ctx.loop);
-    defer cancel.unref();
-    var completion = Completion{};
-    backend.start(ctx.environ, ctx.gpa, action, cancel, &Completion.done, &completion);
-    while (completion.result == null) _ = ctx.loop.iteration(true);
-    switch (completion.result.?) {
-        .failure => |err| return err,
-        .value => |device| {
-            const json = try std.json.Stringify.valueAlloc(ctx.arena, .{ .device = std.mem.sliceTo(&device.name, 0), .current = device.current, .maximum = device.maximum, .percent = device.percent() }, .{});
-            try std.Io.File.stdout().writeStreamingAll(ctx.io, json);
-        },
-    }
+    const device = if (std.mem.eql(u8, args[1], "read"))
+        try backend.read(ctx.io)
+    else if (std.mem.eql(u8, args[1], "set") and args.len == 3)
+        try backend.set(ctx.io, try std.fmt.parseFloat(f64, args[2]))
+    else if (std.mem.eql(u8, args[1], "step") and args.len == 3)
+        try backend.step(ctx.io, try std.fmt.parseInt(i16, args[2], 10))
+    else
+        return error.InvalidMode;
+    const json = try std.json.Stringify.valueAlloc(ctx.arena, .{ .device = std.mem.sliceTo(&device.name, 0), .current = device.current, .maximum = device.maximum, .percent = device.percent() }, .{});
+    try std.Io.File.stdout().writeStreamingAll(ctx.io, json);
 }
 
 const dbus = @import("desktop").dbus;
