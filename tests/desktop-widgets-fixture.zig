@@ -1,16 +1,13 @@
 //! Native panel modules and popup checks on a private Wayland display.
 const std = @import("std");
-const Environment = @import("desktop").env.Environment;
-const p = @import("desktop").widgets;
-const decode = @import("desktop").decode;
-const icons = @import("desktop").icons;
-const mainloop = @import("desktop").mainloop;
+const desktop = @import("desktop");
+const Environment = desktop.env.Environment;
+const p = desktop.widgets;
+const decode = desktop.decode;
+const icons = desktop.icons;
 const assert = std.debug.assert;
 const fixture_util = @import("fixture-util.zig");
 const eq = fixture_util.assertEq;
-fn pumpEvents(io: std.Io, loop: *mainloop.MainLoop, milliseconds: i64) void {
-    fixture_util.pumpFor(io, loop, milliseconds * 1000);
-}
 fn refresh(context: *anyopaque, kind: []const u8) void {
     assert(std.mem.eql(u8, kind, "codex"));
     const count: *usize = @ptrCast(@alignCast(context));
@@ -45,14 +42,10 @@ fn savedProfile(a: std.mem.Allocator, io: std.Io, backend: @import("desktop").po
     const name = try std.fs.path.join(a, &.{ backend.state, "profile" });
     return std.Io.Dir.cwd().readFileAlloc(io, name, a, .limited(64));
 }
-pub fn main(process_init: std.process.Init) !void {
-    var process_environment: Environment = .init(process_init.gpa, process_init.minimal.environ);
-    defer process_environment.deinit();
-    const environ = &process_environment;
-    var fixture_loop: mainloop.MainLoop = .init(process_init.gpa, process_init.io);
-    defer fixture_loop.deinit();
-    const loop = &fixture_loop;
-    var resources: @import("desktop").Resources = .init(process_init.gpa, std.heap.page_allocator, process_init.io, environ);
+pub fn main(ctx: fixture_util.Context) !void {
+    const environ = ctx.environ;
+    const loop = ctx.loop;
+    var resources: desktop.Resources = .init(ctx.gpa, std.heap.page_allocator, ctx.io, environ);
     defer resources.deinit();
     // Resolve and decode the SVGs through the native icon loader.
     if (environ.get("DESKTOP_PANEL_ICON_PATH") != null) {
@@ -66,15 +59,15 @@ pub fn main(process_init: std.process.Init) !void {
             "display-brightness-symbolic",
         }) |name| {
             for ([_]u32{ 1, 2 }) |scale| {
-                const image = icons.load(&resources, process_init.gpa, name, 16, scale, null).?;
+                const image = icons.load(&resources, ctx.gpa, name, 16, scale, null).?;
                 assert(image.width > 0 and image.height > 0);
-                decode.free(process_init.gpa, image);
+                decode.free(ctx.gpa, image);
             }
         }
     }
-    const power_tree = try powerTree(process_init.arena.allocator(), process_init.io, environ);
-    defer std.Io.Dir.cwd().deleteTree(process_init.io, power_tree.root) catch {};
-    const status = p.init(process_init.gpa, process_init.io, environ, loop, &resources, .{ .source = "status", .power = power_tree }, null, null, null);
+    const power_tree = try powerTree(ctx.arena, ctx.io, environ);
+    defer std.Io.Dir.cwd().deleteTree(ctx.io, power_tree.root) catch {};
+    const status = p.init(ctx.gpa, ctx.io, environ, loop, &resources, .{ .source = "status", .power = power_tree }, null, null, null);
     assert(status.quick != null);
     const initial_network_title = status.quick.?.view.model.network_title;
     p.update(status, .{ .items = &.{ .{ .icon = "audio-volume-high-symbolic" }, .{ .icon = "battery-level-80-symbolic" } } });
@@ -86,7 +79,7 @@ pub fn main(process_init: std.process.Init) !void {
     const controls = status.quick.?;
     assert(controls.view.model.power_state.active == .balanced);
     // A second panel borrows the same services and detaches independently.
-    const peer = p.init(process_init.gpa, process_init.io, environ, loop, &resources, .{ .source = "status", .power = power_tree }, controls.devices, null, null);
+    const peer = p.init(ctx.gpa, ctx.io, environ, loop, &resources, .{ .source = "status", .power = power_tree }, controls.devices, null, null);
     assert(peer.quick.?.devices == controls.devices);
     assert(controls.devices.subscribers.items.len == 2);
     p.deinit(peer);
@@ -103,10 +96,10 @@ pub fn main(process_init: std.process.Init) !void {
     clickControl(controls, .profile0);
     assert(controls.view.model.power_state.active == .performance);
     assert(controls.view.model.message.len == 0);
-    assert(std.mem.eql(u8, try savedProfile(process_init.arena.allocator(), process_init.io, power_tree), "performance"));
+    assert(std.mem.eql(u8, try savedProfile(ctx.arena, ctx.io, power_tree), "performance"));
     // A failed change reports why and leaves the previous profile in place.
     const state = status.power.state;
-    status.power.state = try std.fs.path.join(process_init.arena.allocator(), &.{ power_tree.root, "missing" });
+    status.power.state = try std.fs.path.join(ctx.arena, &.{ power_tree.root, "missing" });
     clickControl(controls, .profile2);
     status.power.state = state;
     assert(std.mem.startsWith(u8, controls.view.model.message.slice(), "Could not change the power profile"));
@@ -115,15 +108,15 @@ pub fn main(process_init: std.process.Init) !void {
 
     // Refreshing the tile must never launch another profile change, including
     // transitions between balanced (inactive) and either active toggle state.
-    for ([_]?@import("desktop").power.Profile{ .performance, .balanced, .@"power-saver", .balanced, null }) |profile| {
+    for ([_]?desktop.power.Profile{ .performance, .balanced, .@"power-saver", .balanced, null }) |profile| {
         p.apply_power_state(status, .{ .available = .{ true, true, true }, .active = profile });
         assert(controls.view.item(.profile_toggle).?.active == (profile != null and profile.? != .balanced));
     }
-    assert(std.mem.eql(u8, try savedProfile(process_init.arena.allocator(), process_init.io, power_tree), "performance"));
+    assert(std.mem.eql(u8, try savedProfile(ctx.arena, ctx.io, power_tree), "performance"));
     // A toggle click changes the profile once.
     p.update_power(status);
     clickControl(controls, .profile_toggle);
-    assert(!std.mem.eql(u8, try savedProfile(process_init.arena.allocator(), process_init.io, power_tree), "performance"));
+    assert(!std.mem.eql(u8, try savedProfile(ctx.arena, ctx.io, power_tree), "performance"));
     assert(controls.view.model.power_state.active != .performance);
     clickControl(controls, .dnd);
     assert(controls.view.model.dnd);
@@ -169,16 +162,16 @@ pub fn main(process_init: std.process.Init) !void {
     clickControl(controls, .profiles);
     clickControl(controls, .profile0);
     p.deinit(status);
-    pumpEvents(process_init.io, loop, 500);
+    fixture_util.pumpFor(ctx.io, loop, 500_000);
 
-    const usage = p.init(process_init.gpa, process_init.io, environ, loop, &resources, .{ .source = "codex" }, null, null, null);
+    const usage = p.init(ctx.gpa, ctx.io, environ, loop, &resources, .{ .source = "codex" }, null, null, null);
     var refresh_count: usize = 0;
     usage.refresh = .{ .context = &refresh_count, .call = &refresh };
     const usage_menu = usage.usage_menu.?;
     assert(usage_menu.module == usage);
     p.update(usage, .{});
     try usage_menu.show(320, 32);
-    pumpEvents(process_init.io, loop, 50);
+    fixture_util.pumpFor(ctx.io, loop, 50_000);
     const refresh_rect = usage.usage.refreshRect();
     const codex_surface = usage_menu.popup.surface.?;
     const zoom = usage_menu.popup.rect.width / @as(f64, @floatFromInt(usage.usage.width));
@@ -218,9 +211,9 @@ pub fn main(process_init: std.process.Init) !void {
     assert(usage_menu.handleKey(0xff1b));
     assert(usage_menu.popup.close_idle != 0);
     p.deinit(usage);
-    pumpEvents(process_init.io, loop, 50);
+    fixture_util.pumpFor(ctx.io, loop, 50_000);
 
-    const clock = p.init(process_init.gpa, process_init.io, environ, loop, &resources, .{ .kind = "clock" }, null, null, null);
+    const clock = p.init(ctx.gpa, ctx.io, environ, loop, &resources, .{ .kind = "clock" }, null, null, null);
     const date = &clock.date_controls.?.view;
     const DateTime = @TypeOf(date.selected);
     date.setDate(try DateTime.local(2024, 2, 29, 12, 0, 0));
@@ -231,10 +224,10 @@ pub fn main(process_init: std.process.Init) !void {
     for (0..3) |_| date.navigate(-1);
     assert(date.selected.year() == 2023 and date.selected.month() == 12);
     clock.date_controls.?.reset();
-    assert(date.selected.sameDay(try DateTime.now(process_init.io, resources.localZone())));
+    assert(date.selected.sameDay(try DateTime.now(ctx.io, resources.localZone())));
     p.deinit(clock);
     // Exercise graph history rollover and the native draw callback after migration.
-    const monitors = p.init(process_init.gpa, process_init.io, environ, loop, &resources, .{ .kind = "monitors" }, null, null, null);
+    const monitors = p.init(ctx.gpa, ctx.io, environ, loop, &resources, .{ .kind = "monitors" }, null, null, null);
     for (0..130) |i| {
         p.update(monitors, .{ .monitors = &.{.{ .sequence = @intCast(i), .values = &.{@floatFromInt(i)}, .colors = &.{0x0072b3}, .maximum = 100 }} });
     }
@@ -244,7 +237,7 @@ pub fn main(process_init: std.process.Init) !void {
     monitors.view.graphs[0].paint(.{ .target = .{ .pixels = &pixels, .width = 100, .height = 32 }, .scale = 1 }, 0, 100, 32, monitors.view.foreground);
     assert(pixels[pixels.len - 1] != 0);
     // Verify #ffffff16 background and clipped polygon bounds on a step graph.
-    const empty_graph = p.init(process_init.gpa, process_init.io, environ, loop, &resources, .{ .kind = "monitors" }, null, null, null);
+    const empty_graph = p.init(ctx.gpa, ctx.io, environ, loop, &resources, .{ .kind = "monitors" }, null, null, null);
     var step_pixels: [110 * 32]u32 = @splat(0);
     empty_graph.view.graphs[0].paint(.{ .target = .{ .pixels = &step_pixels, .width = 110, .height = 32 }, .scale = 1 }, 5, 100, 32, empty_graph.view.foreground);
     assert(step_pixels[4] == 0 and step_pixels[5] == 0x16161616 and step_pixels[104] == 0x16161616 and step_pixels[105] == 0);

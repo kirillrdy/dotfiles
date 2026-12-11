@@ -1,9 +1,11 @@
 //! Multi-call dispatcher for isolated desktop test fixtures.
 const std = @import("std");
+const desktop = @import("desktop");
+const fixture_util = @import("fixture-util.zig");
 
 const Entry = struct {
     name: []const u8,
-    run: *const fn (std.process.Init) anyerror!void,
+    run: *const fn (fixture_util.Context) anyerror!void,
 };
 
 const entries = [_]Entry{
@@ -32,14 +34,20 @@ const entries = [_]Entry{
 };
 
 pub fn main(init: std.process.Init) !void {
-    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    const arena = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(arena);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--list")) {
-        for (entries) |entry| @import("fixture-util.zig").printOut(init.io, "{s}\n", .{entry.name});
+        for (entries) |entry| fixture_util.printOut(init.io, "{s}\n", .{entry.name});
         return;
     }
     const prog = if (args.len > 0) std.fs.path.basename(args[0]) else "";
+    var environment: desktop.env.Environment = .init(init.gpa, init.minimal.environ);
+    defer environment.deinit();
+    var loop: desktop.mainloop.MainLoop = .init(init.gpa, init.io);
+    defer loop.deinit();
+    const ctx: fixture_util.Context = .{ .gpa = init.gpa, .io = init.io, .arena = arena, .environ = &environment, .loop = &loop, .args = args };
     inline for (entries) |entry| {
-        if (std.mem.eql(u8, prog, entry.name)) return entry.run(init);
+        if (std.mem.eql(u8, prog, entry.name)) return entry.run(ctx);
     }
     return error.UnknownFixture;
 }

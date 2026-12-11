@@ -452,7 +452,7 @@ const plane_type_cursor: u64 = 2;
 const format_argb8888: u32 = 0x34325241; // 'AR24'
 const connected: u32 = 1;
 
-fn call(fd: i32, request: u32, argument: anytype) bool {
+pub fn call(fd: i32, request: u32, argument: anytype) bool {
     while (true) {
         const result = linux.ioctl(fd, request, @intFromPtr(argument));
         switch (linux.errno(result)) {

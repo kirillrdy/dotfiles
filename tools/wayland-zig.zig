@@ -264,6 +264,24 @@ fn serverArgType(a: std.mem.Allocator, arg: Arg, known: *const std.StringHashMap
     return error.UnknownArgType;
 }
 
+fn emitHeader(a: std.mem.Allocator, out: *std.ArrayList(u8), iface: Interface, known: *const std.StringHashMapUnmanaged(void), field: []const u8) !void {
+    try out.print(a, "pub const {s} = struct {{\n    {s},\n    const Self = @This();\n", .{ iface.name, field });
+    try out.print(a, "    pub const interface: wire.Interface = .{{ .name = \"{s}\", .version = {s}, .requests = &.{{ {s} }}, .events = &.{{ {s} }} }};\n", .{
+        iface.name,
+        iface.version,
+        try formatMessages(a, iface.requests, known),
+        try formatMessages(a, iface.events, known),
+    });
+}
+
+fn emitEnums(a: std.mem.Allocator, out: *std.ArrayList(u8), iface: Interface) !void {
+    for (iface.enums) |e| {
+        try out.print(a, "    pub const {s} = struct {{\n", .{try camel(a, e.name)});
+        for (e.entries) |entry| try out.print(a, "        pub const {s}: u32 = {s};\n", .{ try ident(a, entry.name), entry.value });
+        try out.appendSlice(a, "    };\n");
+    }
+}
+
 /// Emit typed server bindings for desktop-wire-server.zig: a `Request` union
 /// per interface, `setHandler`, and one `send` method per event.
 fn emitServer(a: std.mem.Allocator, interfaces: []const Interface) ![]const u8 {
@@ -273,15 +291,7 @@ fn emitServer(a: std.mem.Allocator, interfaces: []const Interface) ![]const u8 {
     try out.appendSlice(a, "// Generated from protocol XML by tools/wayland-zig.zig --server. Do not edit.\n");
     try out.appendSlice(a, "const wire = @import(\"wayland-server-wire\");\n");
     for (interfaces) |iface| {
-        try out.print(a, "pub const {s} = struct {{\n", .{iface.name});
-        try out.appendSlice(a, "    resource: wire.Resource,\n");
-        try out.appendSlice(a, "    const Self = @This();\n");
-        try out.print(a, "    pub const interface: wire.Interface = .{{ .name = \"{s}\", .version = {s}, .requests = &.{{ {s} }}, .events = &.{{ {s} }} }};\n", .{
-            iface.name,
-            iface.version,
-            try formatMessages(a, iface.requests, &known),
-            try formatMessages(a, iface.events, &known),
-        });
+        try emitHeader(a, &out, iface, &known, "resource: wire.Resource");
         try out.appendSlice(a, "    pub const Request = union(enum) {\n");
         for (iface.requests) |req| {
             try out.print(a, "        {s}: struct {{ ", .{try ident(a, req.name)});
@@ -299,11 +309,7 @@ fn emitServer(a: std.mem.Allocator, interfaces: []const Interface) ![]const u8 {
             try out.appendSlice(a, " },\n");
         }
         try out.appendSlice(a, "    };\n");
-        for (iface.enums) |e| {
-            try out.print(a, "    pub const {s} = struct {{\n", .{try camel(a, e.name)});
-            for (e.entries) |entry| try out.print(a, "        pub const {s}: u32 = {s};\n", .{ try ident(a, entry.name), entry.value });
-            try out.appendSlice(a, "    };\n");
-        }
+        try emitEnums(a, &out, iface);
         try out.appendSlice(a,
             \\    /// Routes requests to `handler` and destruction (by request, server or disconnect) to `destructor`.
             \\    pub fn setHandler(self: Self, comptime Data: type, context: *Data, comptime handler: ?fn (*Data, Self, Request) void, comptime destructor: ?fn (*Data, Self) void) void {
@@ -389,15 +395,7 @@ pub fn main(init: std.process.Init) !void {
     try out.appendSlice(a, "// Generated from protocol XML by tools/wayland-zig.zig. Do not edit.\n");
     try out.appendSlice(a, "const wire = @import(\"wayland-wire\");\n");
     for (interfaces.items) |iface| {
-        try out.print(a, "pub const {s} = struct {{\n", .{iface.name});
-        try out.appendSlice(a, "    proxy: wire.Proxy,\n");
-        try out.appendSlice(a, "    const Self = @This();\n");
-        try out.print(a, "    pub const interface: wire.Interface = .{{ .name = \"{s}\", .version = {s}, .requests = &.{{ {s} }}, .events = &.{{ {s} }} }};\n", .{
-            iface.name,
-            iface.version,
-            try formatMessages(a, iface.requests, &known),
-            try formatMessages(a, iface.events, &known),
-        });
+        try emitHeader(a, &out, iface, &known, "proxy: wire.Proxy");
         try out.appendSlice(a, "    pub const Event = union(enum) {\n");
         for (iface.events) |event| {
             try out.print(a, "        {s}: struct {{ ", .{try ident(a, event.name)});
@@ -416,13 +414,7 @@ pub fn main(init: std.process.Init) !void {
         for (iface.requests) |req| try taken.put(a, req.name, {});
         for (iface.enums) |e| try taken.put(a, try camel(a, e.name), {});
 
-        for (iface.enums) |e| {
-            try out.print(a, "    pub const {s} = struct {{\n", .{try camel(a, e.name)});
-            for (e.entries) |entry| {
-                try out.print(a, "        pub const {s}: u32 = {s};\n", .{ try ident(a, entry.name), entry.value });
-            }
-            try out.appendSlice(a, "    };\n");
-        }
+        try emitEnums(a, &out, iface);
         try out.appendSlice(a, "    pub fn listen(self: Self, comptime Data: type, data: *Data, comptime handler: fn (*Data, Self, Event) void) void {\n");
         try out.appendSlice(a, "        self.proxy.listen(Self, Data, data, handler);\n");
         try out.appendSlice(a, "    }\n");

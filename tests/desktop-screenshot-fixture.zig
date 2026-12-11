@@ -4,6 +4,7 @@ const linux = std.os.linux;
 const screenshot = @import("desktop").screenshot;
 const wl_formats = screenshot.wl.wl_shm.Format;
 const assert = std.debug.assert;
+const fixture_util = @import("fixture-util.zig");
 
 fn testGeometryParsing() !void {
     const r1 = screenshot.Rect.parse("350,280 1028x720").?;
@@ -171,14 +172,11 @@ fn testCaptureFormats(allocator: std.mem.Allocator, io: std.Io) !void {
     }
 }
 
-pub fn main(init: std.process.Init) !void {
-    var arena = std.heap.ArenaAllocator.init(init.gpa);
-    defer arena.deinit();
-
+pub fn main(ctx: fixture_util.Context) !void {
     try testGeometryParsing();
     try testOptionsParsing();
-    try testPngEncoding(arena.allocator(), init.io);
-    try testCaptureFormats(arena.allocator(), init.io);
+    try testPngEncoding(ctx.arena, ctx.io);
+    try testCaptureFormats(ctx.arena, ctx.io);
 
     std.debug.print("desktop-screenshot: geometry parsing, CLI options, Zig PNG encoding, independent RGB decoding, inverted rows, padding and crops passed\n", .{});
 }

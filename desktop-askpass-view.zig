@@ -250,6 +250,16 @@ fn paintMaskTint(canvas: raster.Canvas, mask: text.Mask, x: f64, y: f64, tint: u
     mask.paint(canvas, x, y, color(tint));
 }
 
+fn expectPaintInBounds(allocator: std.mem.Allocator, view: *const View, scale: u32) !void {
+    const count = view.width * view.height * scale * scale;
+    const pixels = try allocator.alloc(u32, count + 2);
+    defer allocator.free(pixels);
+    @memset(pixels, 0x12345678);
+    view.paint(.{ .pixels = pixels[1 .. count + 1], .width = view.width * scale, .height = view.height * scale });
+    try std.testing.expectEqual(@as(u32, 0x12345678), pixels[0]);
+    try std.testing.expectEqual(@as(u32, 0x12345678), pixels[count + 1]);
+}
+
 test "askpass geometry scales, wraps public text and defaults confirmation to denial" {
     var test_environment: Environment = .init(std.testing.allocator, std.testing.environ);
     defer test_environment.deinit();
@@ -266,13 +276,7 @@ test "askpass geometry scales, wraps public text and defaults confirmation to de
             const rect = view.buttonRect(.accept);
             try std.testing.expectEqual(Target.accept, view.hit(rect.x + 10, rect.y + 10));
             if (mode == .confirm) try std.testing.expectEqual(Target.cancel, view.focus);
-            const count = view.width * view.height * scale * scale;
-            const pixels = try allocator.alloc(u32, count + 2);
-            defer allocator.free(pixels);
-            @memset(pixels, 0x12345678);
-            view.paint(.{ .pixels = pixels[1 .. count + 1], .width = view.width * scale, .height = view.height * scale });
-            try std.testing.expectEqual(@as(u32, 0x12345678), pixels[0]);
-            try std.testing.expectEqual(@as(u32, 0x12345678), pixels[count + 1]);
+            try expectPaintInBounds(allocator, &view, scale);
         }
     }
     var long_view = View.init(.confirm, &resources);
@@ -314,13 +318,7 @@ test "password confirmation fields, status and actions stay distinct at both sca
         try std.testing.expectEqual(Target.confirmation, view.focus);
         view.stepFocus(true);
         try std.testing.expectEqual(Target.entry, view.focus);
-        const count = view.width * view.height * scale * scale;
-        const pixels = try allocator.alloc(u32, count + 2);
-        defer allocator.free(pixels);
-        @memset(pixels, 0x12345678);
-        view.paint(.{ .pixels = pixels[1 .. count + 1], .width = view.width * scale, .height = view.height * scale });
-        try std.testing.expectEqual(@as(u32, 0x12345678), pixels[0]);
-        try std.testing.expectEqual(@as(u32, 0x12345678), pixels[count + 1]);
+        try expectPaintInBounds(allocator, &view, scale);
     }
 }
 
@@ -353,12 +351,6 @@ test "native dialog choices skip unavailable modes and keep actions below rows" 
         try std.testing.expectEqual(Target.accept, view.focus);
         view.stepFocus(true);
         try std.testing.expectEqual(Target.choice2, view.focus);
-        const count = view.width * view.height * scale * scale;
-        const pixels = try allocator.alloc(u32, count + 2);
-        defer allocator.free(pixels);
-        @memset(pixels, 0x12345678);
-        view.paint(.{ .pixels = pixels[1 .. count + 1], .width = view.width * scale, .height = view.height * scale });
-        try std.testing.expectEqual(@as(u32, 0x12345678), pixels[0]);
-        try std.testing.expectEqual(@as(u32, 0x12345678), pixels[count + 1]);
+        try expectPaintInBounds(allocator, &view, scale);
     }
 }

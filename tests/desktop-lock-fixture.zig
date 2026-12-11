@@ -6,6 +6,7 @@ const desktop = @import("desktop");
 const Environment = desktop.env.Environment;
 const mainloop = desktop.mainloop;
 const lock = desktop.lock;
+const fixture_util = @import("fixture-util.zig");
 
 fn authenticate(_: [*:0]const u8, password: [*:0]const u8) bool {
     const success = std.mem.eql(u8, std.mem.span(password), "fixture-password");
@@ -20,12 +21,6 @@ const State = struct {
     loop: *mainloop.MainLoop,
     resources: *desktop.Resources,
     locker: ?*lock.Locker = null,
-    stopping: bool = false,
-
-    fn stop(self: *State) bool {
-        self.stopping = true;
-        return true;
-    }
 
     fn lockNow(self: *State) bool {
         if (self.locker != null) return true;
@@ -54,27 +49,19 @@ const State = struct {
     }
 };
 
-pub fn main(init: std.process.Init) !void {
-    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
-    defer process_environment.deinit();
-    const environ = &process_environment;
-    var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
-    defer fixture_loop.deinit();
-    const loop = &fixture_loop;
-    var resources: desktop.Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
+pub fn main(ctx: fixture_util.Context) !void {
+    var resources: desktop.Resources = .init(ctx.gpa, std.heap.page_allocator, ctx.io, ctx.environ);
     defer resources.deinit();
-    const compositor = try desktop.compositor.Handle.start(init.gpa, init.io, environ, loop, &resources, .headless);
+    const compositor = try desktop.compositor.Handle.start(ctx.gpa, ctx.io, ctx.environ, ctx.loop, &resources, .headless);
     defer {
         compositor.stop();
-        while (loop.iteration(false)) {}
+        while (ctx.loop.iteration(false)) {}
     }
-    std.debug.print("display: {s}\n", .{environ.get("WAYLAND_DISPLAY").?});
-    var state: State = .{ .allocator = init.gpa, .io = init.io, .environ = environ, .loop = loop, .resources = &resources };
-    const term = loop.signal(mainloop.SIGTERM, &state, State.stop);
-    defer _ = loop.remove(term);
-    const usr1 = loop.signal(@as(c_int, @intCast(@backingInt(std.posix.SIG.USR1))), &state, State.lockNow);
-    defer _ = loop.remove(usr1);
-    while (!state.stopping) _ = loop.iteration(true);
+    std.debug.print("display: {s}\n", .{ctx.environ.get("WAYLAND_DISPLAY").?});
+    var state: State = .{ .allocator = ctx.gpa, .io = ctx.io, .environ = ctx.environ, .loop = ctx.loop, .resources = &resources };
+    const usr1 = ctx.loop.signal(@as(c_int, @intCast(@backingInt(std.posix.SIG.USR1))), &state, State.lockNow);
+    defer _ = ctx.loop.remove(usr1);
+    fixture_util.runUntilTerm(ctx.loop);
     if (state.locker) |locker| locker.destroy();
-    while (loop.iteration(false)) {}
+    while (ctx.loop.iteration(false)) {}
 }

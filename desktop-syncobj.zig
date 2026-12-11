@@ -3,6 +3,7 @@
 //! acquire points, and signalling release points from GPU fences.
 const std = @import("std");
 const linux = std.os.linux;
+const call = @import("desktop-drm.zig").call;
 
 fn ioctlNumber(comptime nr: u8, comptime T: type) u32 {
     return 3 << 30 | @as(u32, @sizeOf(T)) << 16 | @as(u32, 'd') << 8 | nr;
@@ -30,17 +31,6 @@ const import_sync_file: u32 = 1 << 0;
 const wait_for_submit: u32 = 1 << 1;
 const wait_available: u32 = 1 << 2;
 pub const cap_syncobj_timeline: u64 = 0x14;
-
-fn call(fd: i32, request: u32, argument: anytype) bool {
-    while (true) {
-        const result = linux.ioctl(fd, request, @intFromPtr(argument));
-        switch (linux.errno(result)) {
-            .SUCCESS => return true,
-            .INTR, .AGAIN => continue,
-            else => return false,
-        }
-    }
-}
 
 /// Whether the device supports timeline syncobjs.
 pub fn supported(fd: i32) bool {

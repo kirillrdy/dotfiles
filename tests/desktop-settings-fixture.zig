@@ -1,8 +1,8 @@
 //! Settings page input routing and teardown while native backends connect.
 const std = @import("std");
-const Environment = @import("desktop").env.Environment;
-const settings = @import("desktop").settings;
-const mainloop = @import("desktop").mainloop;
+const desktop = @import("desktop");
+const settings = desktop.settings;
+const fixture_util = @import("fixture-util.zig");
 fn pageInput(ui: *settings.Settings) !void {
     const surface = ui.window.surface.?;
     const events = surface.input;
@@ -62,17 +62,11 @@ fn pageInput(ui: *settings.Settings) !void {
         try std.testing.expect(ui.mode == .network and ui.view.page == .power);
     }
 }
-pub fn main(init: std.process.Init) !void {
-    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
-    defer process_environment.deinit();
-    const environ = &process_environment;
-    var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
-    defer fixture_loop.deinit();
-    const loop = &fixture_loop;
-    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
+pub fn main(ctx: fixture_util.Context) !void {
+    var resources: desktop.Resources = .init(ctx.gpa, std.heap.page_allocator, ctx.io, ctx.environ);
     defer resources.deinit();
     for (0..8) |cycle| {
-        const ui = settings.Settings.create(init.gpa, init.io, environ, loop, &resources, if (cycle % 2 == 0) .network else .sound, null);
+        const ui = settings.Settings.create(ctx.gpa, ctx.io, ctx.environ, ctx.loop, &resources, if (cycle % 2 == 0) .network else .sound, null);
         try ui.ui.setText(ui.manual.id, "Cafe: Tokyo\\5G");
         const state = ui.network_client.?.state();
         ui.renderNetwork(state);
@@ -81,14 +75,10 @@ pub fn main(init: std.process.Init) !void {
         try pageInput(ui);
         try std.testing.expectEqualStrings("Cafe: Tokyo\\5G", ui.manual.value());
         ui.ui.close();
-        while (!ui.closed) _ = loop.iteration(true);
-        while (ui.network_operations != 0 or ui.sound.?.operations != 0) _ = loop.iteration(true);
+        while (!ui.closed) _ = ctx.loop.iteration(true);
+        while (ui.network_operations != 0 or ui.sound.?.operations != 0) _ = ctx.loop.iteration(true);
         ui.destroy();
-        const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 100000;
-        while (std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) {
-            while (loop.iteration(false)) {}
-            init.io.sleep(.fromMilliseconds(1), .awake) catch {};
-        }
+        fixture_util.pumpFor(ctx.io, ctx.loop, 100_000);
     }
-    @import("fixture-util.zig").printOut(init.io, "desktop-settings: page switching, pointer and keyboard routing, focus, preserved fields and pending-close teardown passed\n", .{});
+    fixture_util.printOut(ctx.io, "desktop-settings: page switching, pointer and keyboard routing, focus, preserved fields and pending-close teardown passed\n", .{});
 }

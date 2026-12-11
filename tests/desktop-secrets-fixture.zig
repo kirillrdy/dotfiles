@@ -1,9 +1,8 @@
 const std = @import("std");
-const Environment = @import("desktop").env.Environment;
 const desktop = @import("desktop");
 const secrets = desktop.secrets;
-const keyboard = @import("desktop").keyboard;
-const mainloop = @import("desktop").mainloop;
+const keyboard = desktop.keyboard;
+const fixture_util = @import("fixture-util.zig");
 fn cleared(dialog: *secrets.Dialog) !void {
     for ([_]?*@import("desktop").askpass.password.Entry{ dialog.entry, dialog.confirmation }) |slot| {
         if (slot) |entry| {
@@ -28,10 +27,10 @@ fn checkPrompt(dialog: *secrets.Dialog) !void {
     // The successful response is delivered after this callback returns.
     _ = dialog.handleKey(0xff0d, 0);
 }
-fn checkDialogs(init: std.process.Init, environ: *Environment, loop: *mainloop.MainLoop) !void {
-    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
+fn checkDialogs(ctx: fixture_util.Context) !void {
+    var resources: desktop.Resources = .init(ctx.gpa, std.heap.page_allocator, ctx.io, ctx.environ);
     defer resources.deinit();
-    const dialog = try secrets.Dialog.create(init.gpa, init.io, environ, loop, &resources, .password, "Choose a password for the new keyring.", .{
+    const dialog = try secrets.Dialog.create(ctx.gpa, ctx.io, ctx.environ, ctx.loop, &resources, .password, "Choose a password for the new keyring.", .{
         .title = "Create Keyring",
         .role = "desktop-secrets-create",
         .accept = "Continue",
@@ -41,10 +40,7 @@ fn checkDialogs(init: std.process.Init, environ: *Environment, loop: *mainloop.M
     dialog.focus(.entry);
     dialog.clear();
     dialog.window.setSize(560, dialog.view.height);
-    for (0..100) |_| {
-        while (loop.iteration(false)) {}
-        init.io.sleep(.fromMilliseconds(1), .awake) catch {};
-    }
+    for (0..100) |_| fixture_util.pump(ctx.io, ctx.loop);
     try std.testing.expectEqual(dialog.window.surface.?.width, dialog.view.width);
     try std.testing.expect(dialog.view.entryRect().width >= 512);
     try std.testing.expectEqualStrings("Create Keyring", dialog.view.title);
@@ -72,22 +68,13 @@ fn checkDialogs(init: std.process.Init, environ: *Environment, loop: *mainloop.M
     try cleared(dialog);
     std.debug.print("Secret Service dialogs: creation/import confirmation, focus, Unicode edits, mismatch and cancellation clearing passed\n", .{});
 }
-pub fn main(init: std.process.Init) !void {
-    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
-    defer process_environment.deinit();
-    const environ = &process_environment;
-    var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
-    defer fixture_loop.deinit();
-    const loop = &fixture_loop;
-    var arena = std.heap.ArenaAllocator.init(init.gpa);
-    defer arena.deinit();
-    const args = try init.minimal.args.toSlice(arena.allocator());
-    if (args.len == 2 and std.mem.eql(u8, args[1], "dialogs")) return checkDialogs(init, environ, loop);
-    if (args.len != 2) return error.ExpectedDirectory;
-    const mode = environ.get("DESKTOP_SECRETS_FIXTURE_PROMPTS");
-    var resources: @import("desktop").Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
+pub fn main(ctx: fixture_util.Context) !void {
+    if (ctx.args.len == 2 and std.mem.eql(u8, ctx.args[1], "dialogs")) return checkDialogs(ctx);
+    if (ctx.args.len != 2) return error.ExpectedDirectory;
+    const mode = ctx.environ.get("DESKTOP_SECRETS_FIXTURE_PROMPTS");
+    var resources: desktop.Resources = .init(ctx.gpa, std.heap.page_allocator, ctx.io, ctx.environ);
     defer resources.deinit();
-    try secrets.runAt(init.gpa, init.io, environ, loop, &resources, args[1], .{
+    try secrets.runAt(ctx.gpa, ctx.io, ctx.environ, ctx.loop, &resources, ctx.args[1], .{
         .prompt_ready = if (mode != null and std.mem.eql(u8, mode.?, "accept")) &ready else null,
     });
 }

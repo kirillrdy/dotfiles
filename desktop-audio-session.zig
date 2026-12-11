@@ -653,6 +653,12 @@ pub const Session = struct {
         }
         return best;
     }
+    fn setNamedMetadata(self: *Session, key: []const u8, name: ?[]const u8) void {
+        const value = name orelse return self.setMetadata(key, null);
+        var buffer: [512]u8 = undefined;
+        const json = std.fmt.bufPrint(&buffer, "{{ \"name\": \"{s}\" }}", .{value}) catch return;
+        self.setMetadata(key, json);
+    }
     fn publishDefaults(self: *Session) void {
         inline for (.{ Kind.sink, Kind.source }, .{ "default.audio.sink", "default.audio.source" }) |kind, key| {
             const chosen = self.chooseDefault(kind);
@@ -662,22 +668,14 @@ pub const Session = struct {
             if (!same) {
                 if (slot.*) |old| self.allocator.free(old);
                 slot.* = if (name) |value| self.allocator.dupe(u8, value) catch null else null;
-                if (name) |value| {
-                    var buffer: [512]u8 = undefined;
-                    const json = std.fmt.bufPrint(&buffer, "{{ \"name\": \"{s}\" }}", .{value}) catch return;
-                    self.setMetadata(key, json);
-                } else self.setMetadata(key, null);
+                self.setNamedMetadata(key, name);
             }
         }
     }
     fn publishConfigured(self: *Session) void {
         inline for (.{ Kind.sink, Kind.source }) |kind| {
             const chosen = self.state.chosen(kind);
-            if (chosen.len > 0) {
-                var buffer: [512]u8 = undefined;
-                const json = std.fmt.bufPrint(&buffer, "{{ \"name\": \"{s}\" }}", .{chosen[0]}) catch return;
-                self.setMetadata(kind.key(), json);
-            }
+            if (chosen.len > 0) self.setNamedMetadata(kind.key(), chosen[0]);
         }
     }
 

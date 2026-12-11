@@ -1,12 +1,12 @@
 //! Isolated desktop-entry, native-control and launch integration checks.
 const std = @import("std");
-const Environment = @import("desktop").env.Environment;
-const apps = @import("desktop").apps;
-const decode = @import("desktop").decode;
-const icons = @import("desktop").icons;
-const keyboard = @import("desktop").keyboard;
-const mainloop = @import("desktop").mainloop;
-const Resources = @import("desktop").Resources;
+const desktop = @import("desktop");
+const apps = desktop.apps;
+const decode = desktop.decode;
+const icons = desktop.icons;
+const keyboard = desktop.keyboard;
+const mainloop = desktop.mainloop;
+const Resources = desktop.Resources;
 const assert = std.debug.assert;
 const fixture_util = @import("fixture-util.zig");
 const eq = fixture_util.assertEq;
@@ -16,46 +16,40 @@ fn pump(io: std.Io, loop: *mainloop.MainLoop) void {
 fn firstName(launcher: *apps.Launcher) [*c]const u8 {
     return launcher.first().?.name;
 }
-pub fn main(init: std.process.Init) !void {
-    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
-    defer process_environment.deinit();
-    const environ = &process_environment;
-    var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
-    defer fixture_loop.deinit();
-    const loop = &fixture_loop;
-    var arena = std.heap.ArenaAllocator.init(init.gpa);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const args = try init.minimal.args.toSlice(a);
+pub fn main(ctx: fixture_util.Context) !void {
+    const environ = ctx.environ;
+    const loop = ctx.loop;
+    const a = ctx.arena;
+    const args = ctx.args;
     if (args.len == 3 and std.mem.eql(u8, args[1], "--record")) {
-        try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[2], .data = "launched" });
+        try std.Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = args[2], .data = "launched" });
         return;
     }
     // GLib can cache XDG paths in library constructors, before main. Re-exec
     // with the isolated paths already in the environment.
-    if (init.minimal.environ.getPosix("DESKTOP_APPS_FIXTURE_ROOT") == null) {
-        const root = try @import("desktop").paths.createTemporaryDirectory(a, init.io, environ, "desktop-apps-");
-        defer std.Io.Dir.cwd().deleteTree(init.io, root) catch {};
-        var env = try init.minimal.environ.createMap(a);
+    if (environ.get("DESKTOP_APPS_FIXTURE_ROOT") == null) {
+        const root = try desktop.paths.createTemporaryDirectory(a, ctx.io, environ, "desktop-apps-");
+        defer std.Io.Dir.cwd().deleteTree(ctx.io, root) catch {};
+        var env = try environ.createMap(a);
         for ([_][]const u8{ "DESKTOP_APPS_FIXTURE_ROOT", "XDG_DATA_HOME", "XDG_DATA_DIRS", "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_CACHE_HOME" }) |key| try env.put(key, root);
         try env.put("XDG_CURRENT_DESKTOP", "wlroots");
         try env.put("LANGUAGE", "C");
-        var child = try std.process.spawn(init.io, .{ .argv = &.{args[0]}, .environ_map = &env });
-        const term = try child.wait(init.io);
+        var child = try std.process.spawn(ctx.io, .{ .argv = &.{args[0]}, .environ_map = &env });
+        const term = try child.wait(ctx.io);
         if (term != .exited or term.exited != 0) return error.FixtureFailed;
         return;
     }
-    const base = init.minimal.environ.getPosix("DESKTOP_APPS_FIXTURE_ROOT").?;
+    const base = environ.get("DESKTOP_APPS_FIXTURE_ROOT").?;
     const applications = try std.fmt.allocPrint(a, "{s}/applications", .{base});
-    try std.Io.Dir.createDirAbsolute(init.io, applications, .default_dir);
+    try std.Io.Dir.createDirAbsolute(ctx.io, applications, .default_dir);
     const theme = try std.fmt.allocPrint(a, "{s}/icons/hicolor", .{base});
     const icon_directory = try std.fmt.allocPrint(a, "{s}/scalable/apps", .{theme});
-    try std.Io.Dir.cwd().createDirPath(init.io, icon_directory);
-    try std.Io.Dir.cwd().writeFile(init.io, .{
+    try std.Io.Dir.cwd().createDirPath(ctx.io, icon_directory);
+    try std.Io.Dir.cwd().writeFile(ctx.io, .{
         .sub_path = try std.fmt.allocPrint(a, "{s}/index.theme", .{theme}),
         .data = "[Icon Theme]\nName=Fixture\nDirectories=scalable/apps\n[scalable/apps]\nSize=96\nMinSize=1\nMaxSize=512\nType=Scalable\nContext=Applications\n",
     });
-    try std.Io.Dir.cwd().writeFile(init.io, .{
+    try std.Io.Dir.cwd().writeFile(ctx.io, .{
         .sub_path = try std.fmt.allocPrint(a, "{s}/desktop-apps-fixture-icon.svg", .{icon_directory}),
         .data = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"96\" height=\"96\"><rect width=\"96\" height=\"96\" fill=\"red\"/></svg>",
     });
@@ -71,17 +65,17 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "try", .text = "Name=Missing executable\nTryExec=/nonexistent-desktop-apps-fixture\n" },
     };
     for (fixtures) |fixture| {
-        try std.Io.Dir.cwd().writeFile(init.io, .{
+        try std.Io.Dir.cwd().writeFile(ctx.io, .{
             .sub_path = try std.fmt.allocPrint(a, "{s}/{s}.desktop", .{ applications, fixture.name }),
             .data = try std.fmt.allocPrint(a, "[Desktop Entry]\nType=Application\nExec=/proc/self/exe\nComment=unrelated description\n{s}", .{fixture.text}),
         });
     }
-    var resources: Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
+    var resources: Resources = .init(ctx.gpa, std.heap.page_allocator, ctx.io, environ);
     defer resources.deinit();
-    const svg = icons.load(&resources, init.gpa, "desktop-apps-fixture-icon", 96, 1, null).?;
-    defer decode.free(init.gpa, svg);
+    const svg = icons.load(&resources, ctx.gpa, "desktop-apps-fixture-icon", 96, 1, null).?;
+    defer decode.free(ctx.gpa, svg);
     assert(svg.width == 96 and svg.height == 96);
-    var launcher = apps.Launcher.init(init.gpa, init.io, environ, loop, &resources);
+    var launcher = apps.Launcher.init(ctx.gpa, ctx.io, environ, loop, &resources);
     defer launcher.deinit();
     launcher.bind();
     try launcher.load();
@@ -93,7 +87,7 @@ pub fn main(init: std.process.Init) !void {
     }
     assert(fixture_count == 4);
     launcher.present();
-    pump(init.io, loop);
+    pump(ctx.io, loop);
     try launcher.setSearch("EDITOR");
     eq(firstName(&launcher), "A Text Editor");
     try launcher.setSearch("text");
@@ -108,7 +102,7 @@ pub fn main(init: std.process.Init) !void {
         assert(launcher.visible.items.len == 0);
     }
     launcher.present();
-    pump(init.io, loop);
+    pump(ctx.io, loop);
     assert(launcher.visible.items.len > 0);
     eq(launcher.searchText(), "");
 
@@ -116,15 +110,15 @@ pub fn main(init: std.process.Init) !void {
     // last partial page. Exercise actual native input-method commits as well.
     for (0..30) |index| {
         const source = try std.fmt.allocPrint(a, "[Desktop Entry]\nType=Application\nName=Paged fixture {d:0>2}\nExec=true\n", .{index});
-        const info = (try apps.App.parse(init.gpa, init.io, environ, source, "", null)).?;
+        const info = (try apps.App.parse(ctx.gpa, ctx.io, environ, source, "", null)).?;
         try launcher.add(info);
         info.unref();
     }
     try launcher.setSearch("Paged fixture");
-    pump(init.io, loop);
+    pump(ctx.io, loop);
     try std.testing.expectEqual(@as(usize, 30), launcher.visible.items.len);
     launcher.focusGrid();
-    pump(init.io, loop);
+    pump(ctx.io, loop);
     var navigation = apps.KeyEvent{ .state = 0, .keyval = 0xff56 };
     assert(apps.keyPress(&launcher, &navigation));
     try std.testing.expectEqual(@as(usize, 1), launcher.page);
@@ -141,7 +135,7 @@ pub fn main(init: std.process.Init) !void {
     try launcher.setSearch("Paged fixture 29");
     assert(launcher.page == 0 and launcher.visible.items.len == 1);
     launcher.present();
-    pump(init.io, loop);
+    pump(ctx.io, loop);
     // A headless compositor may have no keyboard device/focus yet.
     launcher.search_input.?.focus(true);
     try launcher.search_input.?.insert("東京");
@@ -149,11 +143,11 @@ pub fn main(init: std.process.Init) !void {
     assert(launcher.visible.items.len == 0);
     try launcher.reload();
     launcher.present();
-    pump(init.io, loop);
+    pump(ctx.io, loop);
 
     // Verify desktop Exec quoting/field expansion for terminal applications.
     const data = "[Desktop Entry]\nType=Application\nName=Terminal Fixture\nIcon=utilities-terminal\nTerminal=true\nExec=/proc/self/exe \"two words\" %c %i %% %F %u\n";
-    const terminal = (try apps.App.parse(init.gpa, init.io, environ, data, "terminal-fixture.desktop", null)).?;
+    const terminal = (try apps.App.parse(ctx.gpa, ctx.io, environ, data, "terminal-fixture.desktop", null)).?;
     defer terminal.unref();
     const argv = try terminal.launchArgs(a);
     const expected = [_][]const u8{ "ghostty", "-e", "/proc/self/exe", "two words", "Terminal Fixture", "--icon", "utilities-terminal", "%" };
@@ -161,7 +155,7 @@ pub fn main(init: std.process.Init) !void {
     for (argv, expected) |actual, want| eq(actual, want);
 
     // A failed launch must leave the grid visible and show an actionable error.
-    const failing = try apps.App.fromCommandLine(init.gpa, "/nonexistent-desktop-apps-fixture", "Broken");
+    const failing = try apps.App.fromCommandLine(ctx.gpa, "/nonexistent-desktop-apps-fixture", "Broken");
     defer failing.unref();
     assert(!launcher.launch(failing));
     assert(launcher.visible_window);
@@ -173,13 +167,13 @@ pub fn main(init: std.process.Init) !void {
     assert(!launcher.visible_window);
     var state: ?apps.Launcher = null;
     defer if (state) |*instance| instance.deinit();
-    apps.activate(init.gpa, init.io, environ, loop, &resources, &state);
+    apps.activate(ctx.gpa, ctx.io, environ, loop, &resources, &state);
     const window = state.?.host.?.surface.?;
     assert(state.?.visible_window);
     try state.?.setSearch("stale");
-    apps.activate(init.gpa, init.io, environ, loop, &resources, &state);
+    apps.activate(ctx.gpa, ctx.io, environ, loop, &resources, &state);
     assert(!state.?.visible_window);
-    apps.activate(init.gpa, init.io, environ, loop, &resources, &state);
+    apps.activate(ctx.gpa, ctx.io, environ, loop, &resources, &state);
     assert(state.?.host.?.surface.? == window and state.?.visible_window);
     eq(state.?.searchText(), "");
     state.?.hide();
@@ -190,36 +184,36 @@ pub fn main(init: std.process.Init) !void {
     try apps.appinfo.shellQuote(a, &command, args[0]);
     try command.appendSlice(a, " --record ");
     try apps.appinfo.shellQuote(a, &command, marker);
-    const success = try apps.App.fromCommandLine(init.gpa, command.items, "Launch fixture");
+    const success = try apps.App.fromCommandLine(ctx.gpa, command.items, "Launch fixture");
     defer success.unref();
     assert(launcher.launch(success));
     assert(!launcher.visible_window);
-    const deadline = @divTrunc(std.Io.Clock.awake.now(init.io).toMicroseconds(), 1000) + 5000;
-    while (@divTrunc(std.Io.Clock.awake.now(init.io).toMicroseconds(), 1000) < deadline) {
-        if (std.Io.Dir.openFileAbsolute(init.io, marker, .{})) |file| {
-            file.close(init.io);
+    const deadline = @divTrunc(std.Io.Clock.awake.now(ctx.io).toMicroseconds(), 1000) + 5000;
+    while (@divTrunc(std.Io.Clock.awake.now(ctx.io).toMicroseconds(), 1000) < deadline) {
+        if (std.Io.Dir.openFileAbsolute(ctx.io, marker, .{})) |file| {
+            file.close(ctx.io);
             break;
         } else |_| {}
-        pump(init.io, loop);
+        pump(ctx.io, loop);
     }
-    const recorded = try std.Io.Dir.cwd().readFileAlloc(init.io, marker, a, .limited(1024));
+    const recorded = try std.Io.Dir.cwd().readFileAlloc(ctx.io, marker, a, .limited(1024));
     eq((try a.dupeSentinel(u8, recorded, 0)).ptr, "launched");
 
     // Render a screenshot when explicitly requested for visual inspection.
-    if (init.minimal.environ.getPosix("DESKTOP_APPS_SCREENSHOT")) |path| {
+    if (environ.get("DESKTOP_APPS_SCREENSHOT")) |path| {
         launcher.present();
-        pump(init.io, loop);
+        pump(ctx.io, loop);
         const host = launcher.host.?;
         const scale = host.surface.?.output.scale;
         const width = host.surface.?.width * scale;
         const height = host.surface.?.height * scale;
-        const pixels = init.gpa.alloc(u32, width * height) catch @panic("out of memory");
-        defer init.gpa.free(pixels);
+        const pixels = ctx.gpa.alloc(u32, width * height) catch @panic("out of memory");
+        defer ctx.gpa.free(pixels);
         @memset(pixels, 0);
         apps.Host.draw(host, .{ .pixels = pixels, .width = width, .height = height });
-        const encoded = @import("desktop").png.encode(init.gpa, .{ .pixels = std.mem.sliceAsBytes(pixels), .width = width, .height = height, .stride = width * 4, .alpha = true }) catch @panic("PNG encoding failed");
-        defer init.gpa.free(encoded);
-        try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = path, .data = encoded });
+        const encoded = desktop.png.encode(ctx.gpa, .{ .pixels = std.mem.sliceAsBytes(pixels), .width = width, .height = height, .stride = width * 4, .alpha = true }) catch @panic("PNG encoding failed");
+        defer ctx.gpa.free(encoded);
+        try std.Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = path, .data = encoded });
     }
     std.debug.print("desktop-apps: discovery, Unicode search, IME, paging, keyboard selection, terminal argv and launch lifecycle passed\n", .{});
 }

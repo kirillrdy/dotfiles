@@ -3460,6 +3460,14 @@ const IdleInhibitor = struct {
 // ------------------------------------------------------------------ Clipboard
 
 /// Which protocol a clipboard object belongs to.
+fn goneAs(comptime Self: type, comptime T: type) fn (*Self, T) void {
+    return struct {
+        fn call(self: *Self, _: T) void {
+            self.gone();
+        }
+    }.call;
+}
+
 const Clip = enum { core, control, primary };
 
 /// A selection source. Core and data-control sources may become the selection;
@@ -3491,18 +3499,15 @@ const DataSource = struct {
         }
     }
 
-    fn controlRequest(self: *DataSource, _: ws.zwlr_data_control_source_v1, request: ws.zwlr_data_control_source_v1.Request) void {
-        switch (request) {
-            .offer => |args| self.addMime(args.mime_type),
-            .destroy => {},
-        }
-    }
-
-    fn primaryRequest(self: *DataSource, _: ws.zwp_primary_selection_source_v1, request: ws.zwp_primary_selection_source_v1.Request) void {
-        switch (request) {
-            .offer => |args| self.addMime(args.mime_type),
-            .destroy => {},
-        }
+    fn simpleRequest(comptime T: type) fn (*DataSource, T, T.Request) void {
+        return struct {
+            fn call(self: *DataSource, _: T, request: T.Request) void {
+                switch (request) {
+                    .offer => |args| self.addMime(args.mime_type),
+                    .destroy => {},
+                }
+            }
+        }.call;
     }
 
     fn send(self: *DataSource, mime_type: []const u8, fd: wire.Fd) void {
@@ -3534,16 +3539,6 @@ const DataSource = struct {
         if (comp.selection == self) comp.setSelection(null, false);
         if (comp.primary_selection == self) comp.setSelection(null, true);
         comp.a.destroy(self);
-    }
-
-    fn coreGone(self: *DataSource, _: ws.wl_data_source) void {
-        self.gone();
-    }
-    fn controlGone(self: *DataSource, _: ws.zwlr_data_control_source_v1) void {
-        self.gone();
-    }
-    fn primaryGone(self: *DataSource, _: ws.zwp_primary_selection_source_v1) void {
-        self.gone();
     }
 };
 
@@ -3585,18 +3580,15 @@ const Offer = struct {
         }
     }
 
-    fn controlRequest(self: *Offer, _: ws.zwlr_data_control_offer_v1, request: ws.zwlr_data_control_offer_v1.Request) void {
-        switch (request) {
-            .receive => |args| self.receive(args.mime_type, args.fd),
-            .destroy => {},
-        }
-    }
-
-    fn primaryRequest(self: *Offer, _: ws.zwp_primary_selection_offer_v1, request: ws.zwp_primary_selection_offer_v1.Request) void {
-        switch (request) {
-            .receive => |args| self.receive(args.mime_type, args.fd),
-            .destroy => {},
-        }
+    fn simpleRequest(comptime T: type) fn (*Offer, T, T.Request) void {
+        return struct {
+            fn call(self: *Offer, _: T, request: T.Request) void {
+                switch (request) {
+                    .receive => |args| self.receive(args.mime_type, args.fd),
+                    .destroy => {},
+                }
+            }
+        }.call;
     }
 
     fn gone(self: *Offer) void {
@@ -3605,16 +3597,6 @@ const Offer = struct {
         };
         if (self.source) |source| removeItem(*Offer, &source.offers, self);
         self.comp.a.destroy(self);
-    }
-
-    fn coreGone(self: *Offer, _: ws.wl_data_offer) void {
-        self.gone();
-    }
-    fn controlGone(self: *Offer, _: ws.zwlr_data_control_offer_v1) void {
-        self.gone();
-    }
-    fn primaryGone(self: *Offer, _: ws.zwp_primary_selection_offer_v1) void {
-        self.gone();
     }
 
     /// Records an offer of `source`, or returns null if it cannot be tracked.
@@ -3687,16 +3669,6 @@ const DataDevice = struct {
         self.comp.a.destroy(self);
     }
 
-    fn coreGone(self: *DataDevice, _: ws.wl_data_device) void {
-        self.gone();
-    }
-    fn controlGone(self: *DataDevice, _: ws.zwlr_data_control_device_v1) void {
-        self.gone();
-    }
-    fn primaryGone(self: *DataDevice, _: ws.zwp_primary_selection_device_v1) void {
-        self.gone();
-    }
-
     /// Whether this device reports the selection, or the primary selection.
     fn carries(self: *const DataDevice, primary: bool) bool {
         return switch (self.kind) {
@@ -3709,13 +3681,13 @@ const DataDevice = struct {
     /// Sends a selection to this device's client.
     fn offer(self: *DataDevice, source: ?*DataSource, primary: bool) void {
         switch (self.kind) {
-            .control => self.offerTyped(ws.zwlr_data_control_device_v1, Offer.controlRequest, Offer.controlGone, source, primary),
-            .core => self.offerTyped(ws.wl_data_device, Offer.coreRequest, Offer.coreGone, source, false),
-            .primary => self.offerTyped(ws.zwp_primary_selection_device_v1, Offer.primaryRequest, Offer.primaryGone, source, false),
+            .control => self.offerTyped(ws.zwlr_data_control_device_v1, Offer.simpleRequest(ws.zwlr_data_control_offer_v1), source, primary),
+            .core => self.offerTyped(ws.wl_data_device, Offer.coreRequest, source, false),
+            .primary => self.offerTyped(ws.zwp_primary_selection_device_v1, Offer.simpleRequest(ws.zwp_primary_selection_offer_v1), source, false),
         }
     }
 
-    fn offerTyped(self: *DataDevice, comptime Device: type, comptime request: anytype, comptime gone_fn: anytype, source: ?*DataSource, primary: bool) void {
+    fn offerTyped(self: *DataDevice, comptime Device: type, comptime request: anytype, source: ?*DataSource, primary: bool) void {
         const device: Device = .{ .resource = self.resource };
         const current = source orelse {
             if (comptime @hasDecl(Device, "sendPrimarySelection")) {
@@ -3726,7 +3698,7 @@ const DataDevice = struct {
         const record = Offer.make(self.comp, current) orelse return;
         const resource = device.sendDataOffer();
         if (!resource.alive()) return record.gone();
-        resource.setHandler(Offer, record, request, gone_fn);
+        resource.setHandler(Offer, record, request, goneAs(Offer, @TypeOf(resource)));
         for (current.mimes.items) |mime| resource.sendOffer(mime);
         if (comptime @hasDecl(Device, "sendPrimarySelection")) {
             if (primary) return device.sendPrimarySelection(resource);
@@ -4968,7 +4940,7 @@ const Compositor = struct {
                 }
                 record.drag = true;
                 record.resource = resource;
-                resource.setHandler(Offer, record, Offer.coreRequest, Offer.coreGone);
+                resource.setHandler(Offer, record, Offer.coreRequest, goneAs(Offer, ws.wl_data_offer));
                 for (source.mimes.items) |mime| resource.sendOffer(mime);
                 if (resource.version() >= 3) resource.sendSourceActions(source.actions);
                 drag.offer = record;
@@ -5386,47 +5358,37 @@ const Compositor = struct {
         for (self.head_managers.items) |manager| manager.describe();
     }
 
+    fn bindDataSource(self: *Compositor, resource: anytype, kind: Clip, comptime handler: anytype) void {
+        const source = create(DataSource, self, .{ .comp = self, .resource = resource.resource, .kind = kind }) orelse return;
+        resource.setHandler(DataSource, source, handler, goneAs(DataSource, @TypeOf(resource)));
+    }
+
+    fn bindDataDevice(self: *Compositor, resource: anytype, kind: Clip, comptime handler: anytype) void {
+        const device = self.dataDevice(resource.resource, kind) orelse return;
+        resource.setHandler(DataDevice, device, handler, goneAs(DataDevice, @TypeOf(resource)));
+        self.offerToNewDevice(device);
+    }
+
     fn dataDeviceManagerRequest(self: *Compositor, _: ws.wl_data_device_manager, request: ws.wl_data_device_manager.Request) void {
         switch (request) {
-            .create_data_source => |args| {
-                const source = create(DataSource, self, .{ .comp = self, .resource = args.id.resource, .kind = .core }) orelse return;
-                args.id.setHandler(DataSource, source, DataSource.coreRequest, DataSource.coreGone);
-            },
-            .get_data_device => |args| {
-                const device = self.dataDevice(args.id.resource, .core) orelse return;
-                args.id.setHandler(DataDevice, device, DataDevice.coreRequest, DataDevice.coreGone);
-                self.offerToNewDevice(device);
-            },
+            .create_data_source => |args| self.bindDataSource(args.id, .core, DataSource.coreRequest),
+            .get_data_device => |args| self.bindDataDevice(args.id, .core, DataDevice.coreRequest),
             .release => {},
         }
     }
 
     fn primarySelectionRequest(self: *Compositor, _: ws.zwp_primary_selection_device_manager_v1, request: ws.zwp_primary_selection_device_manager_v1.Request) void {
         switch (request) {
-            .create_source => |args| {
-                const source = create(DataSource, self, .{ .comp = self, .resource = args.id.resource, .kind = .primary }) orelse return;
-                args.id.setHandler(DataSource, source, DataSource.primaryRequest, DataSource.primaryGone);
-            },
-            .get_device => |args| {
-                const device = self.dataDevice(args.id.resource, .primary) orelse return;
-                args.id.setHandler(DataDevice, device, DataDevice.primaryRequest, DataDevice.primaryGone);
-                self.offerToNewDevice(device);
-            },
+            .create_source => |args| self.bindDataSource(args.id, .primary, DataSource.simpleRequest(ws.zwp_primary_selection_source_v1)),
+            .get_device => |args| self.bindDataDevice(args.id, .primary, DataDevice.primaryRequest),
             .destroy => {},
         }
     }
 
     fn dataControlManagerRequest(self: *Compositor, _: ws.zwlr_data_control_manager_v1, request: ws.zwlr_data_control_manager_v1.Request) void {
         switch (request) {
-            .create_data_source => |args| {
-                const source = create(DataSource, self, .{ .comp = self, .resource = args.id.resource, .kind = .control }) orelse return;
-                args.id.setHandler(DataSource, source, DataSource.controlRequest, DataSource.controlGone);
-            },
-            .get_data_device => |args| {
-                const device = self.dataDevice(args.id.resource, .control) orelse return;
-                args.id.setHandler(DataDevice, device, DataDevice.controlRequest, DataDevice.controlGone);
-                self.offerToNewDevice(device);
-            },
+            .create_data_source => |args| self.bindDataSource(args.id, .control, DataSource.simpleRequest(ws.zwlr_data_control_source_v1)),
+            .get_data_device => |args| self.bindDataDevice(args.id, .control, DataDevice.controlRequest),
             .destroy => {},
         }
     }

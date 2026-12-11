@@ -120,19 +120,20 @@ pub const Form = struct {
         window.surface.?.input = .{ .button = &button, .motion = &motion, .leave = &leave, .scroll = &scrollEvent, .symbol = &key, .text = &commit, .focus = &focusChanged };
         return self;
     }
+    fn destroyItem(self: *Form, item: *Item) void {
+        if (item.entry) |entry| entry.destroy();
+        item.clearOptions();
+        item.options.deinit(self.allocator);
+        item.option_masks.deinit(self.allocator);
+        self.allocator.free(item.title);
+        self.allocator.free(item.hint);
+        self.allocator.destroy(item);
+    }
     pub fn deinit(self: *Form) void {
         self.closed = true;
         if (self.action_idle != 0) _ = self.window.loop.remove(self.action_idle);
         self.actions.deinit(self.allocator);
-        for (self.items.items) |item| {
-            if (item.entry) |entry| entry.destroy();
-            item.clearOptions();
-            item.options.deinit(self.allocator);
-            item.option_masks.deinit(self.allocator);
-            self.allocator.free(item.title);
-            self.allocator.free(item.hint);
-            self.allocator.destroy(item);
-        }
+        for (self.items.items) |item| self.destroyItem(item);
         self.items.deinit(self.allocator);
         if (self.title_mask) |mask| mask.deinit(self.allocator);
         self.renderer.deinit();
@@ -183,27 +184,12 @@ pub const Form = struct {
         self.actions.clearRetainingCapacity();
         if (self.action_idle != 0) _ = self.window.loop.remove(self.action_idle);
         self.action_idle = 0;
-        if (self.focus) |id| if (id >= count) {
-            self.focus = null;
-        };
-        if (self.hover) |id| if (id >= count) {
-            self.hover = null;
-        };
-        if (self.pressed) |id| if (id >= count) {
-            self.pressed = null;
-        };
-        if (self.expanded) |id| if (id >= count) {
-            self.expanded = null;
-        };
-        for (self.items.items[count..]) |item| {
-            if (item.entry) |entry| entry.destroy();
-            item.clearOptions();
-            item.options.deinit(self.allocator);
-            item.option_masks.deinit(self.allocator);
-            self.allocator.free(item.title);
-            self.allocator.free(item.hint);
-            self.allocator.destroy(item);
+        for ([_]*?usize{ &self.focus, &self.hover, &self.pressed, &self.expanded }) |slot| {
+            if (slot.*) |id| if (id >= count) {
+                slot.* = null;
+            };
         }
+        for (self.items.items[count..]) |item| self.destroyItem(item);
         self.items.shrinkRetainingCapacity(count);
         self.relayout();
     }

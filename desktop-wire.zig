@@ -97,52 +97,14 @@ pub const Incoming = struct {
         }
     }
 
+    fn resolve(self: *Incoming, comptime T: type, id: u32, comptime nullable: bool) Error!T {
+        if (id == 0 and !nullable) return error.Protocol;
+        return self.object(T, id);
+    }
+
     /// Decodes an event payload struct according to the event's signature.
     fn decode(self: *Incoming, comptime S: type, comptime signature: []const u8) Error!S {
-        var result: S = undefined;
-        const info = @typeInfo(S).@"struct";
-        var at: usize = 0;
-        comptime var field = 0;
-        comptime var nullable = false;
-        inline for (signature) |code| {
-            if (code == '?') {
-                nullable = true;
-                continue;
-            }
-            const name = info.field_names[field];
-            const T = info.field_types[field];
-            switch (code) {
-                'i' => @field(result, name) = @bitCast(try readWord(self.body, &at)),
-                'u' => @field(result, name) = try readWord(self.body, &at),
-                'f' => @field(result, name) = @as(f64, @floatFromInt(@as(i32, @bitCast(try readWord(self.body, &at))))) / 256,
-                's' => {
-                    const value = try readBytes(self.body, &at);
-                    if (value.len == 0) {
-                        if (!nullable) return error.Protocol;
-                        @field(result, name) = if (@typeInfo(T) == .optional) null else "";
-                    } else {
-                        if (value[value.len - 1] != 0) return error.Protocol;
-                        @field(result, name) = value[0 .. value.len - 1 :0];
-                    }
-                },
-                'a' => @field(result, name) = try readBytes(self.body, &at),
-                'o', 'n' => {
-                    const id = try readWord(self.body, &at);
-                    if (id == 0 and !nullable) return error.Protocol;
-                    @field(result, name) = self.object(T, id);
-                },
-                'h' => {
-                    if (self.taken >= self.fds.len) return error.Protocol;
-                    @field(result, name) = self.fds[self.taken];
-                    self.taken += 1;
-                },
-                else => @compileError("unknown signature code"),
-            }
-            field += 1;
-            nullable = false;
-        }
-        comptime std.debug.assert(field == info.field_names.len);
-        return result;
+        return decodePayload(S, signature, self.body, self.fds, &self.taken, self);
     }
 };
 
@@ -178,7 +140,7 @@ const display_interface: Interface = .{ .name = "wl_display", .version = 1, .req
     .{ .name = "error", .signature = "ous" },
     .{ .name = "delete_id", .signature = "u" },
 } };
-const callback_interface: Interface = .{ .name = "wl_callback", .version = 1, .requests = &.{}, .events = &.{
+pub const callback_interface: Interface = .{ .name = "wl_callback", .version = 1, .requests = &.{}, .events = &.{
     .{ .name = "done", .signature = "u", .destructor = true },
 } };
 
@@ -296,44 +258,27 @@ pub const Connection = struct {
         const target_interface = target.interface;
         const target_version = target.version;
         var buffer: [max_message]u8 = undefined;
-        var len: usize = 8;
         var fds: [max_fds]Fd = undefined;
         var fd_count: usize = 0;
         errdefer for (fds[0..fd_count]) |fd| {
             _ = linux.close(fd);
         };
-        var created: u32 = 0;
-        const fields = @typeInfo(@TypeOf(args)).@"struct".field_names;
-        comptime var field = 0;
-        inline for (message.signature) |code| {
-            if (code == '?') continue;
-            const value = @field(args, fields[field]);
-            field += 1;
-            switch (code) {
-                'i' => try put(&buffer, &len, @bitCast(@as(i32, value))),
-                'u' => try put(&buffer, &len, @as(u32, value)),
-                'f' => try put(&buffer, &len, @bitCast(@as(i32, @intFromFloat(@round(@as(f64, value) * 256))))),
-                's' => try putString(&buffer, &len, value),
-                'a' => try putArray(&buffer, &len, value),
-                'o' => try put(&buffer, &len, objectId(value)),
-                'n' => {
-                    if (@TypeOf(value) != NewId) @compileError("new_id arguments take wire.new_id");
-                    const interface = new_interface orelse (message.new_id orelse return error.Protocol)();
-                    created = try self.allocate(.{ .interface = interface, .version = bind_version orelse target_version });
-                    try put(&buffer, &len, created);
-                },
-                'h' => {
-                    if (fd_count == max_fds) return error.Protocol;
-                    const copy_rc = linux.fcntl(value, linux.F.DUPFD_CLOEXEC, 0);
-                    if (linux.errno(copy_rc) != .SUCCESS) return error.IoFailed;
-                    const copy: linux.fd_t = @intCast(copy_rc);
-                    fds[fd_count] = copy;
-                    fd_count += 1;
-                },
-                else => @compileError("unknown signature code"),
+        const Encode = struct {
+            conn: *Connection,
+            new_interface: ?*const Interface,
+            version: u32,
+            created: u32 = 0,
+            pub fn id(_: *@This(), value: anytype) u32 {
+                return objectId(value);
             }
-        }
-        comptime std.debug.assert(field == fields.len);
+            pub fn newId(ctx: *@This(), comptime msg: Message) Error!u32 {
+                const interface = ctx.new_interface orelse (msg.new_id orelse return error.Protocol)();
+                ctx.created = try ctx.conn.allocate(.{ .interface = interface, .version = ctx.version });
+                return ctx.created;
+            }
+        };
+        var encode: Encode = .{ .conn = self, .new_interface = new_interface, .version = bind_version orelse target_version };
+        const len = try encodeBody(message, &buffer, &fds, &fd_count, args, &encode);
         std.mem.writeInt(u32, buffer[0..4], proxy.id, .little);
         std.mem.writeInt(u32, buffer[4..8], @as(u32, @intCast(len)) << 16 | opcode, .little);
         if (self.debug) self.trace(" -> ", target_interface.name, proxy.id, message, buffer[8..len]);
@@ -343,7 +288,7 @@ pub const Connection = struct {
         @memcpy(self.out_fds[self.out_fd_count..][0..fd_count], fds[0..fd_count]);
         self.out_fd_count += fd_count;
         if (message.destructor) self.retire(proxy.id);
-        return .{ .connection = self, .id = created };
+        return .{ .connection = self, .id = encode.created };
     }
 
     /// Sends buffered requests, blocking until the socket accepts them.
@@ -619,6 +564,84 @@ pub fn putString(buffer: *[max_message]u8, len: *usize, value: anytype) Error!vo
     @memset(buffer[len.*..][0..padded], 0);
     @memcpy(buffer[len.*..][0..bytes.len], bytes);
     len.* += padded;
+}
+
+/// Decodes a Wayland message payload struct according to `signature`.
+pub fn decodePayload(comptime S: type, comptime signature: []const u8, body: []const u8, fds: []const Fd, taken: *usize, context: anytype) Error!S {
+    var result: S = undefined;
+    const info = @typeInfo(S).@"struct";
+    var at: usize = 0;
+    comptime var field = 0;
+    comptime var nullable = false;
+    inline for (signature) |code| {
+        if (code == '?') {
+            nullable = true;
+            continue;
+        }
+        const name = info.field_names[field];
+        const T = info.field_types[field];
+        switch (code) {
+            'i' => @field(result, name) = @bitCast(try readWord(body, &at)),
+            'u' => @field(result, name) = try readWord(body, &at),
+            'f' => @field(result, name) = @as(f64, @floatFromInt(@as(i32, @bitCast(try readWord(body, &at))))) / 256,
+            's' => {
+                const value = try readBytes(body, &at);
+                if (value.len == 0) {
+                    if (!nullable) return error.Protocol;
+                    @field(result, name) = if (@typeInfo(T) == .optional) null else "";
+                } else {
+                    if (value[value.len - 1] != 0) return error.Protocol;
+                    @field(result, name) = value[0 .. value.len - 1 :0];
+                }
+            },
+            'a' => @field(result, name) = try readBytes(body, &at),
+            'o', 'n' => @field(result, name) = try context.resolve(T, try readWord(body, &at), nullable),
+            'h' => {
+                if (taken.* >= fds.len) return error.Protocol;
+                @field(result, name) = fds[taken.*];
+                taken.* += 1;
+            },
+            else => @compileError("unknown signature code"),
+        }
+        field += 1;
+        nullable = false;
+    }
+    comptime std.debug.assert(field == info.field_names.len);
+    return result;
+}
+
+/// Encodes `args` into `buffer[8..]` and `fds`, returning the total message length.
+pub fn encodeBody(comptime message: Message, buffer: *[max_message]u8, fds: *[max_fds]Fd, fd_count: *usize, args: anytype, context: anytype) Error!usize {
+    var len: usize = 8;
+    const fields = @typeInfo(@TypeOf(args)).@"struct".field_names;
+    comptime var field = 0;
+    inline for (message.signature) |code| {
+        if (code == '?') continue;
+        const value = @field(args, fields[field]);
+        field += 1;
+        switch (code) {
+            'i' => try put(buffer, &len, @bitCast(@as(i32, value))),
+            'u' => try put(buffer, &len, @as(u32, value)),
+            'f' => try put(buffer, &len, @bitCast(@as(i32, @intFromFloat(@round(std.math.clamp(@as(f64, value), -8388608, 8388607) * 256))))),
+            's' => try putString(buffer, &len, value),
+            'a' => try putArray(buffer, &len, value),
+            'o' => try put(buffer, &len, context.id(value)),
+            'n' => {
+                if (@TypeOf(value) != NewId) @compileError("new_id arguments take wire.new_id");
+                try put(buffer, &len, try context.newId(message));
+            },
+            'h' => {
+                if (fd_count.* == max_fds) return error.Protocol;
+                const copy_rc = linux.fcntl(value, linux.F.DUPFD_CLOEXEC, 0);
+                if (linux.errno(copy_rc) != .SUCCESS) return error.IoFailed;
+                fds[fd_count.*] = @intCast(copy_rc);
+                fd_count.* += 1;
+            },
+            else => @compileError("unknown signature code"),
+        }
+    }
+    comptime std.debug.assert(field == fields.len);
+    return len;
 }
 
 // ---------------------------------------------------------------- Tests

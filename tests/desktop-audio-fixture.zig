@@ -1,21 +1,18 @@
 //! Native audio commands and raster control integration against an isolated PipeWire server.
 const std = @import("std");
-const Environment = @import("desktop").env.Environment;
-const mainloop = @import("desktop").mainloop;
-const audio = @import("desktop").audio;
-const quick = @import("desktop").quick;
-const settings = @import("desktop").settings;
-const Resources = @import("desktop").Resources;
+const desktop = @import("desktop");
+const Environment = desktop.env.Environment;
+const mainloop = desktop.mainloop;
+const audio = desktop.audio;
+const quick = desktop.quick;
+const settings = desktop.settings;
+const Resources = desktop.Resources;
+const fixture_util = @import("fixture-util.zig");
 const assert = std.debug.assert;
-var stopping = false;
 var watch = false;
 fn pump(loop: *mainloop.MainLoop) void {
     audio.dispatch(loop);
     loop.io.sleep(.fromMilliseconds(1), .awake) catch {};
-}
-fn stop(_: void) bool {
-    stopping = true;
-    return true;
 }
 fn changed(_: ?*anyopaque, service: *audio.Service) void {
     if (watch) dump(service) catch @panic("dump failed");
@@ -176,36 +173,28 @@ fn ui(service: *audio.Service, io: std.Io, environ: *Environment, loop: *mainloo
     assert(sound.closed and sound.timer == 0);
     @import("fixture-util.zig").printOut(io, "PASS native sound pointer, keyboard, volume, mute, defaults and pending-close controls\n", .{});
 }
-pub fn main(init: std.process.Init) !void {
-    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
-    defer process_environment.deinit();
-    const environ = &process_environment;
-    var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
-    defer fixture_loop.deinit();
-    const loop = &fixture_loop;
-    var arena = std.heap.ArenaAllocator.init(init.gpa);
-    defer arena.deinit();
-    const args = try init.minimal.args.toSlice(arena.allocator());
+pub fn main(ctx: fixture_util.Context) !void {
+    const environ = ctx.environ;
+    const loop = ctx.loop;
+    const args = ctx.args;
     if (args.len < 2) return error.ExpectedCommand;
     watch = std.mem.eql(u8, args[1], "watch");
-    var resources: Resources = .init(init.gpa, std.heap.page_allocator, init.io, environ);
+    var resources: Resources = .init(ctx.gpa, std.heap.page_allocator, ctx.io, environ);
     defer resources.deinit();
-    const service = try audio.Service.create(init.gpa, init.io, environ, loop, &changed, null);
+    const service = try audio.Service.create(ctx.gpa, ctx.io, environ, loop, &changed, null);
     defer {
         service.destroy();
         audio.dispatch(loop);
     }
     if (watch) {
         try dump(service);
-        const term = loop.signal(mainloop.SIGTERM, {}, stop);
-        defer _ = loop.remove(term);
-        while (!stopping) _ = loop.iteration(true);
+        fixture_util.runUntilTerm(loop);
         return;
     }
     if (std.mem.eql(u8, args[1], "dispose")) return;
-    try ready(init.io, loop, service);
+    try ready(ctx.io, loop, service);
     if (std.mem.startsWith(u8, args[1], "preview")) {
-        const shell = settings.Settings.create(init.gpa, init.io, environ, loop, &resources, .sound, null);
+        const shell = settings.Settings.create(ctx.gpa, ctx.io, environ, loop, &resources, .sound, null);
         const sound = shell.sound.?;
         defer {
             shell.ui.close();
@@ -213,34 +202,34 @@ pub fn main(init: std.process.Init) !void {
             while (sound.operations != 0 or shell.network_operations != 0) pump(loop);
             shell.destroy();
         }
-        const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 5_000_000;
-        while ((sound.service == null or sound.service.?.state(.output) == null) and std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) pump(loop);
+        const deadline = std.Io.Clock.awake.now(ctx.io).toMicroseconds() + 5_000_000;
+        while ((sound.service == null or sound.service.?.state(.output) == null) and std.Io.Clock.awake.now(ctx.io).toMicroseconds() < deadline) pump(loop);
         if (std.mem.eql(u8, args[1], "preview-levels")) sound.showPage(.levels);
         if (std.mem.eql(u8, args[1], "preview-devices")) sound.activate(.{ .control = .device });
         while (!sound.closed) _ = loop.iteration(true);
         return;
     }
     if (std.mem.eql(u8, args[1], "feedback") and args.len == 3) {
-        var player = audio.Feedback{ .allocator = init.gpa, .io = init.io, .environ = environ, .loop = loop };
+        var player = audio.Feedback{ .allocator = ctx.gpa, .io = ctx.io, .environ = environ, .loop = loop };
         defer player.deinit();
         player.play(args[2]);
         assert(player.playing());
-        const start_time = std.Io.Clock.awake.now(init.io).toMicroseconds();
-        while (std.Io.Clock.awake.now(init.io).toMicroseconds() < start_time + 600_000) pump(loop);
+        const start_time = std.Io.Clock.awake.now(ctx.io).toMicroseconds();
+        while (std.Io.Clock.awake.now(ctx.io).toMicroseconds() < start_time + 600_000) pump(loop);
         assert(player.playing()); // The two-second stream is still delivering audio.
         player.play(args[2]); // Repeated volume keys keep the existing sound.
-        while (std.Io.Clock.awake.now(init.io).toMicroseconds() < start_time + 2_300_000) pump(loop);
+        while (std.Io.Clock.awake.now(ctx.io).toMicroseconds() < start_time + 2_300_000) pump(loop);
         assert(!player.playing());
-        @import("fixture-util.zig").printOut(init.io, "PASS native event-sound playback without overlap\n", .{});
+        fixture_util.printOut(ctx.io, "PASS native event-sound playback without overlap\n", .{});
         return;
     }
     if (std.mem.eql(u8, args[1], "list")) return dump(service);
-    if (std.mem.eql(u8, args[1], "ui")) return ui(service, init.io, environ, loop, &resources);
+    if (std.mem.eql(u8, args[1], "ui")) return ui(service, ctx.io, environ, loop, &resources);
     if (std.mem.eql(u8, args[1], "burst")) {
-        _ = try apply(init.io, loop, service, .output, .{ .volume = 100 });
-        for (0..12) |_| _ = try apply(init.io, loop, service, .output, .{ .step = -5 });
+        _ = try apply(ctx.io, loop, service, .output, .{ .volume = 100 });
+        for (0..12) |_| _ = try apply(ctx.io, loop, service, .output, .{ .step = -5 });
         assert(@abs(service.state(.output).?.percent - 40) < 0.01);
-        @import("fixture-util.zig").printOut(init.io, "PASS serialized native volume steps preserve every key press\n", .{});
+        fixture_util.printOut(ctx.io, "PASS serialized native volume steps preserve every key press\n", .{});
         return;
     }
     if (std.mem.eql(u8, args[1], "cancel")) {
@@ -249,15 +238,15 @@ pub fn main(init: std.process.Init) !void {
         var completion = Completion{};
         service.apply(.output, .{ .volume = 25 }, cancel, &Completion.done, &completion);
         cancel.cancel();
-        const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 6_000_000;
-        while (completion.result == null and std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) pump(loop);
+        const deadline = std.Io.Clock.awake.now(ctx.io).toMicroseconds() + 6_000_000;
+        while (completion.result == null and std.Io.Clock.awake.now(ctx.io).toMicroseconds() < deadline) pump(loop);
         assert(completion.result != null and completion.result.? == .failure);
-        @import("fixture-util.zig").printOut(init.io, "PASS pending native audio cancellation\n", .{});
+        fixture_util.printOut(ctx.io, "PASS pending native audio cancellation\n", .{});
         return;
     }
     if (args.len < 4) return error.ExpectedTargetAndChange;
     const target = try audio.target(args[2]);
     const change: audio.Change = if (std.mem.eql(u8, args[3], "volume") and args.len == 5) .{ .volume = try std.fmt.parseFloat(f64, args[4]) } else if (std.mem.eql(u8, args[3], "step") and args.len == 5) .{ .step = try std.fmt.parseInt(i16, args[4], 10) } else if (std.mem.eql(u8, args[3], "mute") and args.len == 5) .{ .mute = std.mem.eql(u8, args[4], "1") } else if (std.mem.eql(u8, args[3], "toggle")) .toggle else if (std.mem.eql(u8, args[3], "default")) .default else return error.InvalidChange;
-    const result = try apply(init.io, loop, service, target, change);
-    @import("fixture-util.zig").printOut(init.io, "{d:.3} {d}\n", .{ result.percent, @intFromBool(result.muted) });
+    const result = try apply(ctx.io, loop, service, target, change);
+    fixture_util.printOut(ctx.io, "{d:.3} {d}\n", .{ result.percent, @intFromBool(result.muted) });
 }

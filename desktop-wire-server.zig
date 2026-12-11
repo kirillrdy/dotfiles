@@ -108,7 +108,7 @@ pub const Request = struct {
     fds: []const Fd,
     taken: usize = 0,
 
-    fn resource(self: *Request, comptime T: type, id: u32) Error!T {
+    fn resource(self: *Request, comptime T: type, id: u32) wire.Error!T {
         if (T == Resource) return .{ .client = self.client, .id = id };
         switch (@typeInfo(T)) {
             .optional => |o| return if (id == 0) null else try self.resource(o.child, id),
@@ -121,43 +121,15 @@ pub const Request = struct {
         }
     }
 
+    pub fn resolve(self: *Request, comptime T: type, id: u32, comptime _: bool) wire.Error!T {
+        return self.resource(T, id);
+    }
+
     /// Decodes a request payload struct according to the request's signature.
     pub fn decode(self: *Request, comptime S: type, comptime signature: []const u8) Error!S {
         const start_taken = self.taken;
         errdefer self.taken = start_taken;
-        var result: S = undefined;
-        const info = @typeInfo(S).@"struct";
-        var at: usize = 0;
-        comptime var field = 0;
-        inline for (signature) |code| {
-            if (code == '?') continue;
-            const name = info.field_names[field];
-            const T = info.field_types[field];
-            switch (code) {
-                'i' => @field(result, name) = @bitCast(try wire.readWord(self.body, &at)),
-                'u' => @field(result, name) = try wire.readWord(self.body, &at),
-                'f' => @field(result, name) = @as(f64, @floatFromInt(@as(i32, @bitCast(try wire.readWord(self.body, &at))))) / 256,
-                's' => {
-                    const value = try wire.readBytes(self.body, &at);
-                    if (value.len == 0) {
-                        @field(result, name) = if (@typeInfo(T) == .optional) null else "";
-                    } else {
-                        @field(result, name) = value[0 .. value.len - 1 :0];
-                    }
-                },
-                'a' => @field(result, name) = try wire.readBytes(self.body, &at),
-                'o', 'n' => @field(result, name) = try self.resource(T, try wire.readWord(self.body, &at)),
-                'h' => {
-                    if (self.taken >= self.fds.len) return error.Protocol;
-                    @field(result, name) = self.fds[self.taken];
-                    self.taken += 1;
-                },
-                else => @compileError("unknown signature code"),
-            }
-            field += 1;
-        }
-        comptime std.debug.assert(field == info.field_names.len);
-        return result;
+        return wire.decodePayload(S, signature, self.body, self.fds, &self.taken, self);
     }
 };
 
@@ -211,9 +183,7 @@ const registry_interface: Interface = .{ .name = "wl_registry", .version = 1, .r
     .{ .name = "global", .signature = "usu" },
     .{ .name = "global_remove", .signature = "u" },
 } };
-pub const callback_interface: Interface = .{ .name = "wl_callback", .version = 1, .requests = &.{}, .events = &.{
-    .{ .name = "done", .signature = "u", .destructor = true },
-} };
+pub const callback_interface = wire.callback_interface;
 
 pub const Global = struct {
     server: *Server,
@@ -317,7 +287,7 @@ pub const Client = struct {
         }
     }
 
-    fn insertServer(self: *Client, value: Object) Error!u32 {
+    fn insertServer(self: *Client, value: Object) wire.Error!u32 {
         self.generation +%= 1;
         var stored = value;
         stored.generation = self.generation;
@@ -391,49 +361,32 @@ pub const Client = struct {
         if (message.since > target.version) return error.Protocol;
         const target_version = target.version;
         var buffer: [max_message]u8 = undefined;
-        var len: usize = 8;
         var fds: [max_fds]Fd = undefined;
         var fd_count: usize = 0;
         errdefer for (fds[0..fd_count]) |fd| {
             _ = linux.close(fd);
         };
-        var created: u32 = 0;
-        const fields = @typeInfo(@TypeOf(args)).@"struct".field_names;
-        comptime var field = 0;
-        inline for (message.signature) |code| {
-            if (code == '?') continue;
-            const value = @field(args, fields[field]);
-            field += 1;
-            switch (code) {
-                'i' => try wire.put(&buffer, &len, @bitCast(@as(i32, value))),
-                'u' => try wire.put(&buffer, &len, @as(u32, value)),
-                'f' => try wire.put(&buffer, &len, @bitCast(@as(i32, @intFromFloat(@round(std.math.clamp(@as(f64, value), -8388608, 8388607) * 256))))),
-                's' => try wire.putString(&buffer, &len, value),
-                'a' => try wire.putArray(&buffer, &len, value),
-                'o' => try wire.put(&buffer, &len, resourceId(value)),
-                'n' => {
-                    if (@TypeOf(value) != wire.NewId) @compileError("new_id arguments take wire.new_id");
-                    const interface = new_interface orelse (message.new_id orelse return error.Protocol)();
-                    created = try self.insertServer(.{ .interface = interface, .version = target_version });
-                    try wire.put(&buffer, &len, created);
-                },
-                'h' => {
-                    if (fd_count == max_fds) return error.Protocol;
-                    const copy_rc = linux.fcntl(value, linux.F.DUPFD_CLOEXEC, 0);
-                    if (linux.errno(copy_rc) != .SUCCESS) return error.IoFailed;
-                    const copy: linux.fd_t = @intCast(copy_rc);
-                    fds[fd_count] = copy;
-                    fd_count += 1;
-                },
-                else => @compileError("unknown signature code"),
+        const Encode = struct {
+            client: *Client,
+            new_interface: ?*const Interface,
+            version: u32,
+            created: u32 = 0,
+            pub fn id(_: *@This(), value: anytype) u32 {
+                return resourceId(value);
             }
-        }
-        comptime std.debug.assert(field == fields.len);
+            pub fn newId(ctx: *@This(), comptime msg: Message) wire.Error!u32 {
+                const interface = ctx.new_interface orelse (msg.new_id orelse return error.Protocol)();
+                ctx.created = try ctx.client.insertServer(.{ .interface = interface, .version = ctx.version });
+                return ctx.created;
+            }
+        };
+        var encode: Encode = .{ .client = self, .new_interface = new_interface, .version = target_version };
+        const len = try wire.encodeBody(message, &buffer, &fds, &fd_count, args, &encode);
         if (self.debug) trace(self.server.loop.io, "server -> ", target.interface.name, resource.id, message, buffer[8..len]);
         try self.queue(resource.id, opcode, buffer[0..len], fds[0..fd_count]);
         fd_count = 0;
         if (message.destructor) self.destroyObject(resource.id, true);
-        return .{ .client = self, .id = created };
+        return .{ .client = self, .id = encode.created };
     }
 
     /// Sends queued events without waiting; returns false when the socket is

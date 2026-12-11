@@ -208,15 +208,7 @@ fn awaitExec(report: linux.fd_t) SpawnError!void {
     }
 }
 
-/// Runs `args` detached from this process, as g_spawn_async does without
-/// G_SPAWN_DO_NOT_REAP_CHILD: an intermediate child forks the program and
-/// exits, so the program is reparented and needs no reaping. Fails when the
-/// program cannot be executed. Descriptors other than the standard streams
-/// and `options.fds` are not inherited.
-pub fn spawnDetached(environ: *Environment, gpa: std.mem.Allocator, args: []const [:0]const u8, options: Options) SpawnError!void {
-    var arena = std.heap.ArenaAllocator.init(gpa);
-    defer arena.deinit();
-    const exec = try Exec.prepare(environ, arena.allocator(), args, options);
+fn forkExec(exec: *const Exec, stderr_fd: linux.fd_t, detached: bool) SpawnError!linux.pid_t {
     var report: [2]linux.fd_t = undefined;
     if (linux.errno(linux.pipe2(&report, .{ .CLOEXEC = true })) != .SUCCESS) return error.SpawnFailed;
     const forked = linux.fork();
@@ -227,16 +219,37 @@ pub fn spawnDetached(environ: *Environment, gpa: std.mem.Allocator, args: []cons
     }
     if (forked == 0) {
         _ = linux.close(report[0]);
-        const program = linux.fork();
-        if (program != 0) linux.exit_group(if (linux.errno(program) == .SUCCESS) 0 else 1);
-        exec.run(report[1], -1);
+        if (detached) {
+            const program = linux.fork();
+            if (program != 0) linux.exit_group(if (linux.errno(program) == .SUCCESS) 0 else 1);
+        }
+        exec.run(report[1], stderr_fd);
     }
+    const pid: linux.pid_t = @intCast(forked);
     _ = linux.close(report[1]);
     defer _ = linux.close(report[0]);
     var status: i32 = 0;
-    while (linux.errno(linux.wait4(@intCast(forked), &status, 0, null)) == .INTR) {}
-    if (status != 0) return error.SpawnFailed;
-    try awaitExec(report[0]);
+    if (detached) {
+        while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {}
+        if (status != 0) return error.SpawnFailed;
+    }
+    awaitExec(report[0]) catch |err| {
+        if (!detached) while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {};
+        return err;
+    };
+    return pid;
+}
+
+/// Runs `args` detached from this process, as g_spawn_async does without
+/// G_SPAWN_DO_NOT_REAP_CHILD: an intermediate child forks the program and
+/// exits, so the program is reparented and needs no reaping. Fails when the
+/// program cannot be executed. Descriptors other than the standard streams
+/// and `options.fds` are not inherited.
+pub fn spawnDetached(environ: *Environment, gpa: std.mem.Allocator, args: []const [:0]const u8, options: Options) SpawnError!void {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const exec = try Exec.prepare(environ, arena.allocator(), args, options);
+    _ = try forkExec(&exec, -1, true);
 }
 
 pub const SelfReadyOptions = struct {
@@ -354,7 +367,7 @@ pub const Process = struct {
                 error.OutOfMemory => error.OutOfMemory,
                 else => error.SpawnFailed,
             };
-        } else try spawnWithLinuxOptions(gpa, io, environ, args, options);
+        } else try spawnWithLinuxOptions(gpa, environ, args, options);
 
         // Detach stderr from `child` so `child.wait` does not close it while `readStderr` drains it.
         const stderr_file = child.stderr;
@@ -380,7 +393,7 @@ pub const Process = struct {
         return self;
     }
 
-    fn spawnWithLinuxOptions(gpa: std.mem.Allocator, io: std.Io, environ: *Environment, args: []const [:0]const u8, options: Options) SpawnError!std.process.Child {
+    fn spawnWithLinuxOptions(gpa: std.mem.Allocator, environ: *Environment, args: []const [:0]const u8, options: Options) SpawnError!std.process.Child {
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
         const exec = try Exec.prepare(environ, arena.allocator(), args, options);
@@ -389,29 +402,9 @@ pub const Process = struct {
         errdefer for (stderr_pipe) |fd| if (fd >= 0) {
             _ = linux.close(fd);
         };
-        var report: [2]linux.fd_t = undefined;
-        if (linux.errno(linux.pipe2(&report, .{ .CLOEXEC = true })) != .SUCCESS) return error.SpawnFailed;
-        const forked = linux.fork();
-        if (linux.errno(forked) != .SUCCESS) {
-            _ = linux.close(report[0]);
-            _ = linux.close(report[1]);
-            return error.SpawnFailed;
-        }
-        if (forked == 0) {
-            _ = linux.close(report[0]);
-            exec.run(report[1], stderr_pipe[1]);
-        }
-        const pid: linux.pid_t = @intCast(forked);
-        _ = linux.close(report[1]);
+        const pid = try forkExec(&exec, stderr_pipe[1], false);
         if (stderr_pipe[1] >= 0) _ = linux.close(stderr_pipe[1]);
         stderr_pipe[1] = -1;
-        const started = awaitExec(report[0]);
-        _ = linux.close(report[0]);
-        started catch |err| {
-            var failed_child: std.process.Child = .{ .id = pid, .thread_handle = {}, .stdin = null, .stdout = null, .stderr = null, .request_resource_usage_statistics = false };
-            _ = failed_child.wait(io) catch {};
-            return err;
-        };
         const stderr_file: ?std.Io.File = if (stderr_pipe[0] >= 0) fdio.blockingFile(stderr_pipe[0]) else null;
         stderr_pipe[0] = -1;
         return .{

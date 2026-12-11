@@ -2,10 +2,10 @@
 //! A native client-node with one input port, linked by the session manager.
 const std = @import("std");
 const desktop = @import("desktop");
-const Environment = desktop.env.Environment;
 const spa = desktop.spa;
 const Pod = desktop.audio_pod;
 const pipewire = desktop.pipewire_node;
+const fixture_util = @import("fixture-util.zig");
 const Consumer = struct {
     io: std.Io,
     width: u32,
@@ -50,15 +50,10 @@ const Consumer = struct {
         if (self.red >= 2 and self.blue >= 2) cycle.finished = true;
     }
 };
-pub fn main(init: std.process.Init) !void {
-    var arena = std.heap.ArenaAllocator.init(init.gpa);
-    defer arena.deinit();
-    const args = try init.minimal.args.toSlice(arena.allocator());
-    if (args.len != 4) return error.ExpectedNodeAndDimensions;
-    _ = try std.fmt.parseInt(u32, args[1], 10);
-    var consumer = Consumer{ .io = init.io, .width = try std.fmt.parseInt(u32, args[2], 10), .height = try std.fmt.parseInt(u32, args[3], 10) };
-    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
-    defer process_environment.deinit();
+pub fn main(ctx: fixture_util.Context) !void {
+    if (ctx.args.len != 4) return error.ExpectedNodeAndDimensions;
+    _ = try std.fmt.parseInt(u32, ctx.args[1], 10);
+    var consumer = Consumer{ .io = ctx.io, .width = try std.fmt.parseInt(u32, ctx.args[2], 10), .height = try std.fmt.parseInt(u32, ctx.args[3], 10) };
     var bytes: [512]u8 align(8) = undefined;
     var format = try Pod.Builder.init(&bytes, spa.SPA_TYPE_OBJECT_Format, spa.SPA_PARAM_EnumFormat);
     try format.identifier(spa.SPA_FORMAT_mediaType, spa.SPA_MEDIA_TYPE_video);
@@ -67,20 +62,20 @@ pub fn main(init: std.process.Init) !void {
     try format.pair(spa.SPA_FORMAT_VIDEO_size, spa.SPA_TYPE_Rectangle, consumer.width, consumer.height);
     try format.pair(spa.SPA_FORMAT_VIDEO_framerate, spa.SPA_TYPE_Fraction, 30, 1);
     const ports = [_]pipewire.PortSpec{.{ .direction = .input, .enum_format = format.view().bytes, .properties = &.{.{ "port.name", "input" }} }};
-    const node = try pipewire.Node.create(init.gpa, init.io, &process_environment, .{ .properties = &.{
+    const node = try pipewire.Node.create(ctx.gpa, ctx.io, ctx.environ, .{ .properties = &.{
         .{ "media.type", "Video" },
         .{ "media.category", "Capture" },
         .{ "media.class", "Stream/Input/Video" },
         .{ "node.name", "desktop-portal-video-fixture" },
         .{ "node.autoconnect", "true" },
-        .{ "target.object", args[1] },
+        .{ "target.object", ctx.args[1] },
     }, .ports = &ports }, .{ .context = &consumer, .format = &Consumer.buffers, .process = &Consumer.process });
     defer node.destroy();
-    const deadline = std.Io.Clock.awake.now(init.io).toMicroseconds() + 15 * std.time.us_per_s;
-    while (std.Io.Clock.awake.now(init.io).toMicroseconds() < deadline) {
+    const deadline = std.Io.Clock.awake.now(ctx.io).toMicroseconds() + 15 * std.time.us_per_s;
+    while (std.Io.Clock.awake.now(ctx.io).toMicroseconds() < deadline) {
         switch (node.state.load(.acquire)) {
             .finished, .failed => break,
-            else => try init.io.sleep(.fromMilliseconds(50), .awake),
+            else => try ctx.io.sleep(.fromMilliseconds(50), .awake),
         }
     }
     // The node stops itself on finishing or failing; until then its thread owns the counts.

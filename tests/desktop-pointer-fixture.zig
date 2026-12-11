@@ -1,9 +1,9 @@
 //! Persistent virtual pointer for isolated headless tests. Commands on stdin.
 const std = @import("std");
-const Environment = @import("desktop").env.Environment;
 const desktop = @import("desktop");
 const wl = desktop.wayland.protocol;
 const wire = desktop.wayland.wire;
+const fixture_util = @import("fixture-util.zig");
 var manager: ?wl.zwlr_virtual_pointer_manager_v1 = null;
 fn registryEvent(_: *u8, registry: wl.wl_registry, event: wl.wl_registry.Event) void {
     switch (event) {
@@ -16,11 +16,8 @@ fn registryEvent(_: *u8, registry: wl.wl_registry, event: wl.wl_registry.Event) 
 fn milliseconds(io: std.Io) u32 {
     return @truncate(@as(u64, @intCast(@divTrunc(std.Io.Clock.awake.now(io).toMicroseconds(), 1000))));
 }
-pub fn main(init: std.process.Init) !void {
-    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
-    defer process_environment.deinit();
-    const environ = &process_environment;
-    const connection = wire.Connection.connect(init.gpa, init.io, environ) catch return error.NoWaylandDisplay;
+pub fn main(ctx: fixture_util.Context) !void {
+    const connection = wire.Connection.connect(ctx.gpa, ctx.io, ctx.environ) catch return error.NoWaylandDisplay;
     defer connection.deinit();
     const display: wl.wl_display = .{ .proxy = connection.display() };
     const registry = display.get_registry();
@@ -35,8 +32,8 @@ pub fn main(init: std.process.Init) !void {
     connection.roundtrip() catch return error.Disconnected;
     var input_buffer: [256]u8 = undefined;
     var output_buffer: [256]u8 = undefined;
-    var reader = std.Io.File.stdin().reader(init.io, &input_buffer);
-    var writer = std.Io.File.stdout().writer(init.io, &output_buffer);
+    var reader = std.Io.File.stdin().reader(ctx.io, &input_buffer);
+    var writer = std.Io.File.stdout().writer(ctx.io, &output_buffer);
     var extent_width: u32 = 1728;
     var extent_height: u32 = 1080;
     try writer.interface.writeAll("ready\n");
@@ -47,7 +44,7 @@ pub fn main(init: std.process.Init) !void {
         if (std.mem.eql(u8, command, "relative")) {
             const dx = try std.fmt.parseInt(i32, tokens.next() orelse return error.MissingValue, 10);
             const dy = try std.fmt.parseInt(i32, tokens.next() orelse return error.MissingValue, 10);
-            pointer.motion(milliseconds(init.io), @floatFromInt(dx), @floatFromInt(dy));
+            pointer.motion(milliseconds(ctx.io), @floatFromInt(dx), @floatFromInt(dy));
         } else {
             const x = try std.fmt.parseInt(u32, tokens.next() orelse return error.MissingValue, 10);
             if (std.mem.eql(u8, command, "move")) {

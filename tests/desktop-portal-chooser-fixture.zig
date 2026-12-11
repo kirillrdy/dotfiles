@@ -1,18 +1,14 @@
 //! Native file controls under the headless compositor; portal result contracts.
 const std = @import("std");
-const Environment = @import("desktop").env.Environment;
 const keyboard = @import("desktop").keyboard;
-const mainloop = @import("desktop").mainloop;
 const dbus = @import("desktop").dbus;
 const Dialog = @import("desktop").chooser.Dialog;
+const fixture_util = @import("fixture-util.zig");
+const pump = fixture_util.pump;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectStrings = std.testing.expectEqualStrings;
 const Dict = dbus.Dict([]const u8, dbus.Value);
-fn pump(io: std.Io, loop: *mainloop.MainLoop) void {
-    while (loop.iteration(false)) {}
-    io.sleep(.fromMilliseconds(5), .awake) catch {};
-}
 const text_filter: dbus.Value = .{ .structure = &.{ .{ .string = "Text" }, .{ .array = .{ .element = "(us)", .items = &.{.{ .structure = &.{ .{ .uint32 = 0 }, .{ .string = "*.txt" } } }} } } } };
 const image_filter: dbus.Value = .{ .structure = &.{ .{ .string = "Images" }, .{ .array = .{ .element = "(us)", .items = &.{.{ .structure = &.{ .{ .uint32 = 1 }, .{ .string = "image/png" } } }} } } } };
 const choices: dbus.Value = .{ .array = .{ .element = "(ssa(ss)s)", .items = &.{
@@ -97,14 +93,10 @@ fn checkUri(data_allocator: std.mem.Allocator, result: Dict, expected: [:0]const
     if (!found) std.debug.print("expected URI {s}, got {any}\n", .{ uri, lookup(result, "uris").? });
     try expect(found);
 }
-pub fn main(init: std.process.Init) !void {
-    var process_environment: Environment = .init(init.gpa, init.minimal.environ);
-    defer process_environment.deinit();
-    const environ = &process_environment;
-    var fixture_loop: mainloop.MainLoop = .init(init.gpa, init.io);
-    defer fixture_loop.deinit();
-    const loop = &fixture_loop;
-    const io = init.io;
+pub fn main(ctx: fixture_util.Context) !void {
+    const environ = ctx.environ;
+    const loop = ctx.loop;
+    const io = ctx.io;
     var allocator: std.heap.DebugAllocator(.{}) = .init;
     defer if (allocator.deinit() == .leak) @panic("file chooser allocation leak");
     const a = allocator.allocator();
@@ -114,11 +106,8 @@ pub fn main(init: std.process.Init) !void {
     defer @import("desktop").window.deinit(loop);
     var resources: @import("desktop").Resources = .init(a, std.heap.page_allocator, io, environ);
     defer resources.deinit();
-    const args = try init.minimal.args.toSlice(a);
-    defer a.free(args);
-    if (args.len != 2) return error.ExpectedFixtureDirectory;
-    const root = try a.dupeSentinel(u8, args[1], 0);
-    defer a.free(root);
+    if (ctx.args.len != 2) return error.ExpectedFixtureDirectory;
+    const root = ctx.args[1];
     const first = try std.fmt.allocPrintSentinel(a, "{s}/one.txt", .{root}, 0);
     defer a.free(first);
     const report = try std.fmt.allocPrintSentinel(a, "{s}/report.txt", .{root}, 0);

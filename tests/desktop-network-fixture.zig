@@ -1,11 +1,12 @@
 //! Private system-bus test harness for the networkd + iwd backend and UI.
 const std = @import("std");
-const Environment = @import("desktop").env.Environment;
-const mainloop = @import("desktop").mainloop;
-const network = @import("desktop").network;
-const quick = @import("desktop").quick;
-const settings = @import("desktop").settings;
-const Resources = @import("desktop").Resources;
+const desktop = @import("desktop");
+const mainloop = desktop.mainloop;
+const network = desktop.network;
+const quick = desktop.quick;
+const settings = desktop.settings;
+const Resources = desktop.Resources;
+const fixture_util = @import("fixture-util.zig");
 
 const Wait = struct {
     done: bool = false,
@@ -94,16 +95,12 @@ fn runAction(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, client:
     }
 }
 
-pub fn main(init: std.process.Init) !void {
-    const a = init.gpa;
-    const io = init.io;
-    var process_env: Environment = .init(a, init.minimal.environ);
-    defer process_env.deinit();
-    const environ = &process_env;
-    var loop_state: mainloop.MainLoop = .init(a, io);
-    defer loop_state.deinit();
-    const loop = &loop_state;
-    const args = try init.minimal.args.toSlice(init.arena.allocator());
+pub fn main(ctx: fixture_util.Context) !void {
+    const a = ctx.gpa;
+    const io = ctx.io;
+    const environ = ctx.environ;
+    const loop = ctx.loop;
+    const args = ctx.args;
     if (args.len < 2) return error.ExpectedCommand;
     const cmd = args[1];
 
