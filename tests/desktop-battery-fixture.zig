@@ -23,7 +23,7 @@ fn changed(data_ptr: ?*anyopaque, state: battery.State) void {
 }
 /// The session's critical-battery guard, fed by its own reader until SIGTERM.
 fn runMonitor(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, options: battery.Options) !void {
-    const critical = @import("desktop").critical_battery;
+    const critical = @import("desktop").battery.critical;
     const guard = try critical.Guard.create(allocator, io, environ, loop, .{ .backend = options.backend, .action_delay_us = 750000 });
     defer guard.destroy();
     const Feed = struct {

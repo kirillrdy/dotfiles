@@ -5423,7 +5423,7 @@ const Compositor = struct {
 
 // ------------------------------------------------------------------ Explicit sync
 
-const Syncobj = @import("desktop-syncobj.zig");
+const Syncobj = @import("desktop-drm.zig").syncobj;
 
 /// A client's DRM timeline (wp_linux_drm_syncobj_timeline_v1), kept while
 /// points on it are pending even if the client destroys the object.

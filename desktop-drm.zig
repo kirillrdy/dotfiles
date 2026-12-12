@@ -434,6 +434,13 @@ pub const ioctl = struct {
     pub const map_dumb = ioctlNumber(read_write, 0xb3, MapDumb);
     pub const destroy_dumb = ioctlNumber(read_write, 0xb4, DestroyDumb);
     pub const atomic = ioctlNumber(read_write, 0xbc, Atomic);
+    pub const syncobj_create = ioctlNumber(read_write, 0xbf, syncobj.Create);
+    pub const syncobj_destroy = ioctlNumber(read_write, 0xc0, syncobj.Destroy);
+    pub const syncobj_handle_to_fd = ioctlNumber(read_write, 0xc1, syncobj.Handle);
+    pub const syncobj_fd_to_handle = ioctlNumber(read_write, 0xc2, syncobj.Handle);
+    pub const syncobj_timeline_wait = ioctlNumber(read_write, 0xca, syncobj.TimelineWait);
+    pub const syncobj_transfer = ioctlNumber(read_write, 0xcc, syncobj.Transfer);
+    pub const syncobj_timeline_signal = ioctlNumber(read_write, 0xcd, syncobj.TimelineArray);
 };
 
 const page_flip_event: u32 = 0x01;
@@ -1158,3 +1165,136 @@ test "atomic cursor properties encode signed coordinates and 16.16 source sizes"
     display.cursor_x = 2880;
     try std.testing.expect(!display.cursorVisible());
 }
+
+// DRM timeline synchronization objects without libdrm, for explicit sync
+// (linux-drm-syncobj-v1): importing clients' timelines, waiting for their
+// acquire points, and signalling release points from GPU fences.
+pub const syncobj = struct {
+    pub const Create = extern struct { handle: u32 = 0, flags: u32 = 0 };
+    pub const Destroy = extern struct { handle: u32 = 0, pad: u32 = 0 };
+    pub const Handle = extern struct { handle: u32 = 0, flags: u32 = 0, fd: i32 = -1, pad: u32 = 0, point: u64 = 0 };
+    pub const Transfer = extern struct { src_handle: u32 = 0, dst_handle: u32 = 0, src_point: u64 = 0, dst_point: u64 = 0, flags: u32 = 0, pad: u32 = 0 };
+    pub const TimelineArray = extern struct { handles: u64 = 0, points: u64 = 0, count_handles: u32 = 0, flags: u32 = 0 };
+    pub const TimelineWait = extern struct { handles: u64 = 0, points: u64 = 0, timeout_nsec: i64 = 0, count_handles: u32 = 0, flags: u32 = 0, first_signaled: u32 = 0, pad: u32 = 0, deadline_nsec: u64 = 0 };
+
+    const export_sync_file: u32 = 1 << 0;
+    const import_sync_file: u32 = 1 << 0;
+    const wait_for_submit: u32 = 1 << 1;
+    const wait_available: u32 = 1 << 2;
+    pub const cap_syncobj_timeline: u64 = 0x14;
+
+    /// Whether the device supports timeline syncobjs.
+    pub fn supported(fd: i32) bool {
+        var cap: GetCap = .{ .capability = cap_syncobj_timeline };
+        return call(fd, ioctl.get_cap, &cap) and cap.value != 0;
+    }
+
+    /// A syncobj handle on a DRM device.
+    pub const Timeline = struct {
+        device: i32,
+        handle: u32,
+
+        /// Takes a client's timeline descriptor.
+        pub fn import(device: i32, fd: i32) ?Timeline {
+            var request: Handle = .{ .fd = fd };
+            if (!call(device, ioctl.syncobj_fd_to_handle, &request)) return null;
+            return .{ .device = device, .handle = request.handle };
+        }
+
+        pub fn create(device: i32) ?Timeline {
+            var request: Create = .{};
+            if (!call(device, ioctl.syncobj_create, &request)) return null;
+            return .{ .device = device, .handle = request.handle };
+        }
+
+        pub fn destroy(self: Timeline) void {
+            var request: Destroy = .{ .handle = self.handle };
+            _ = call(self.device, ioctl.syncobj_destroy, &request);
+        }
+
+        /// Waits until `point` has a fence (submitted), up to `timeout_ns`, without
+        /// waiting for the GPU work itself.
+        pub fn waitSubmitted(self: Timeline, io: std.Io, point: u64, timeout_ns: i64) bool {
+            return self.wait(io, point, timeout_ns, wait_for_submit | wait_available);
+        }
+
+        /// Whether `point` has signalled, waiting up to `timeout_ns`.
+        pub fn waitSignalled(self: Timeline, io: std.Io, point: u64, timeout_ns: i64) bool {
+            return self.wait(io, point, timeout_ns, wait_for_submit);
+        }
+
+        fn wait(self: Timeline, io: std.Io, point: u64, timeout_ns: i64, flags: u32) bool {
+            var handle = self.handle;
+            var value = point;
+            const now: i64 = @intCast(std.Io.Clock.awake.now(io).nanoseconds);
+            const deadline = now + timeout_ns;
+            var request: TimelineWait = .{ .handles = @intFromPtr(&handle), .points = @intFromPtr(&value), .timeout_nsec = deadline, .count_handles = 1, .flags = flags };
+            return call(self.device, ioctl.syncobj_timeline_wait, &request);
+        }
+
+        /// A sync_file of the fence at `point`, for the GPU to wait on.
+        pub fn exportPoint(self: Timeline, point: u64) ?i32 {
+            const binary = create(self.device) orelse return null;
+            defer binary.destroy();
+            var move: Transfer = .{ .src_handle = self.handle, .src_point = point, .dst_handle = binary.handle };
+            if (!call(self.device, ioctl.syncobj_transfer, &move)) return null;
+            var request: Handle = .{ .handle = binary.handle, .flags = export_sync_file };
+            if (!call(self.device, ioctl.syncobj_handle_to_fd, &request)) return null;
+            return request.fd;
+        }
+
+        /// Makes `point` signal when the GPU fence in `sync_file` does.
+        pub fn importPoint(self: Timeline, point: u64, sync_file: i32) bool {
+            const binary = create(self.device) orelse return false;
+            defer binary.destroy();
+            var request: Handle = .{ .handle = binary.handle, .flags = import_sync_file, .fd = sync_file };
+            if (!call(self.device, ioctl.syncobj_fd_to_handle, &request)) return false;
+            var move: Transfer = .{ .src_handle = binary.handle, .dst_handle = self.handle, .dst_point = point };
+            return call(self.device, ioctl.syncobj_transfer, &move);
+        }
+
+        /// Signals `point` now, from the CPU.
+        pub fn signal(self: Timeline, point: u64) bool {
+            var handle = self.handle;
+            var value = point;
+            var request: TimelineArray = .{ .handles = @intFromPtr(&handle), .points = @intFromPtr(&value), .count_handles = 1 };
+            return call(self.device, ioctl.syncobj_timeline_signal, &request);
+        }
+    };
+
+    test "integration: timeline points signal, export and import on every GPU" {
+        if (!@import("options").integration_tests) return error.SkipZigTest;
+        var tested: usize = 0;
+        var name_buffer: [32]u8 = undefined;
+        for (128..136) |minor| {
+            const path = std.fmt.bufPrintSentinel(&name_buffer, "/dev/dri/renderD{d}", .{minor}, 0) catch unreachable;
+            const device_file = std.Io.Dir.cwd().openFile(std.testing.io, path, .{ .mode = .read_write }) catch continue;
+            defer device_file.close(std.testing.io);
+            const device = device_file.handle;
+            if (!supported(device)) {
+                std.debug.print("{s}: no timeline syncobjs\n", .{path});
+                continue;
+            }
+            // A client's timeline, shared as a descriptor.
+            const client = Timeline.create(device) orelse return error.Create;
+            defer client.destroy();
+            var shared: Handle = .{ .handle = client.handle };
+            try std.testing.expect(call(device, ioctl.syncobj_handle_to_fd, &shared));
+            const imported = Timeline.import(device, shared.fd) orelse return error.Import;
+            _ = linux.close(shared.fd);
+            defer imported.destroy();
+            // An unsubmitted acquire point is not waited on forever.
+            try std.testing.expect(!imported.waitSubmitted(std.testing.io, 1, 10 * std.time.ns_per_ms));
+            try std.testing.expect(client.signal(1));
+            try std.testing.expect(imported.waitSubmitted(std.testing.io, 1, std.time.ns_per_s));
+            // Its fence, as the renderer waits on it, signals a release point.
+            const fence = imported.exportPoint(1) orelse return error.Export;
+            defer _ = linux.close(fence);
+            try std.testing.expect(imported.importPoint(2, fence));
+            try std.testing.expect(client.waitSignalled(std.testing.io, 2, std.time.ns_per_s));
+            std.debug.print("{s}: timeline points work\n", .{path});
+            tested += 1;
+        }
+        if (tested == 0) return error.SkipZigTest;
+    }
+};

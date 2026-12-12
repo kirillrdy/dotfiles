@@ -165,7 +165,6 @@ test {
     _ = @import("desktop-logind.zig");
     _ = @import("desktop-evdev.zig");
     _ = @import("desktop-vulkan.zig");
-    _ = @import("desktop-syncobj.zig");
     _ = @import("desktop-xcursor.zig");
     _ = @import("desktop-switcher.zig");
     _ = @import("desktop-overview.zig");
@@ -181,7 +180,6 @@ test {
     _ = @import("desktop-quick-settings-view.zig");
     _ = @import("desktop-quick-settings.zig");
     _ = @import("desktop-date-menu-view.zig");
-    _ = @import("desktop-date-menu.zig");
     _ = @import("desktop-popup.zig");
     _ = @import("desktop-askpass-view.zig");
     _ = @import("desktop-sound-view.zig");
@@ -203,12 +201,10 @@ test {
     _ = @import("desktop-portal-options.zig");
     _ = @import("desktop-audio.zig");
     _ = @import("desktop-audio-pod.zig");
-    _ = @import("desktop-audio-state.zig");
     _ = @import("desktop-audio-cards.zig");
     _ = @import("desktop-audio-session.zig");
     _ = @import("desktop-alsa.zig");
-    _ = @import("desktop-battery.zig");
-    _ = @import("desktop-critical-battery.zig");
+    _ = @import("desktop-battery.zig").critical;
     _ = @import("desktop-backlight.zig");
     _ = @import("desktop-network.zig");
     _ = @import("desktop-portal-capture.zig");
@@ -221,7 +217,6 @@ test {
     _ = @import("desktop-appinfo.zig");
     _ = @import("desktop-mime.zig");
     _ = @import("desktop-unicode.zig");
-    _ = @import("desktop-collectors.zig");
     _ = @import("desktop-greeter-view.zig");
     _ = @import("desktop-greeter.zig");
     _ = @import("desktop-dm.zig");
