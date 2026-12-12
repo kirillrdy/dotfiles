@@ -44,7 +44,7 @@ fn savedProfile(allocator: std.mem.Allocator, io: std.Io, backend: @import("desk
 pub fn main(ctx: fixture_util.Context) !void {
     const environ = ctx.environ;
     const loop = ctx.loop;
-    var resources: desktop.Resources = .init(ctx.gpa, std.heap.page_allocator, ctx.io, environ);
+    var resources: desktop.Resources = .init(ctx.gpa, ctx.io, environ);
     defer resources.deinit();
     // Resolve and decode the SVGs through the native icon loader.
     if (environ.get("DESKTOP_PANEL_ICON_PATH") != null) {

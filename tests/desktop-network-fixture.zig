@@ -149,7 +149,7 @@ pub fn main(ctx: fixture_util.Context) !void {
         if (!wait.done or wait.ok) return error.CancelFailed;
     } else if (std.mem.eql(u8, cmd, "ui")) {
         defer @import("desktop").window.deinit(loop);
-        var resources: Resources = .init(allocator, std.heap.page_allocator, io, environ);
+        var resources: Resources = .init(allocator, io, environ);
         defer resources.deinit();
         const controls = quick.Controls.create(allocator, io, environ, loop, &resources);
         const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 5_000_000;

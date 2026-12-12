@@ -81,7 +81,7 @@ fn networkLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.Main
         client.perform(.{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid, .password = "memory-secret" } }, &NetworkCompletion.done, &connected);
         while (!connected.finished and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
         try std.testing.expect(connected.finished and connected.succeeded);
-        var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+        var resources: @import("desktop").Resources = .init(std.testing.allocator, std.testing.io, environ);
         defer resources.deinit();
         const ui = settings.Settings.create(std.testing.allocator, std.testing.io, environ, loop, &resources, .network, null);
         // Start a real asynchronous action, then cancel it during window teardown.
@@ -101,7 +101,7 @@ fn networkLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.Main
     if (settle) try std.testing.expect(scan_done.finished);
 }
 fn soundLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, settle: bool) !void {
-    var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: @import("desktop").Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     const shell = settings.Settings.create(std.testing.allocator, std.testing.io, environ, loop, &resources, .sound, null);
     const sound = shell.sound.?;
@@ -123,7 +123,7 @@ fn soundLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.MainLo
     while (loop.iteration(false)) {}
 }
 fn widgetLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, kind: [:0]const u8, source: [:0]const u8) !void {
-    var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: @import("desktop").Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     const module = widgets.init(std.testing.allocator, std.testing.io, environ, loop, &resources, .{ .kind = kind, .source = source }, null, null, null);
     if (module.quick) |controls| {

@@ -413,7 +413,7 @@ test "quick-settings layout keeps hit regions separate and omits unavailable dev
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit(std.testing.allocator);
@@ -461,7 +461,7 @@ test "integration: quick-settings pixels support Unicode, menu states, scaling a
     const environ = &test_environment;
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit(allocator);

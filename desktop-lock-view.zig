@@ -305,7 +305,7 @@ test "lock rendering is opaque in every stage and clips on small outputs" {
     defer test_environment.deinit();
     const environ = &test_environment;
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(allocator, std.testing.io, environ);
     defer resources.deinit();
     var view = try View.init(allocator, &resources, .{ .name = "Test User" });
     defer view.deinit();

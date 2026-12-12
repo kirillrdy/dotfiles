@@ -114,7 +114,7 @@ fn consent(ctx: fixture_util.Context) !void {
     var done: Done = .{};
     var allocator: std.heap.DebugAllocator(.{}) = .init;
     defer if (allocator.deinit() == .leak) @panic("native consent allocation leak");
-    var resources: desktop.Resources = .init(allocator.allocator(), std.heap.page_allocator, ctx.io, ctx.environ);
+    var resources: desktop.Resources = .init(allocator.allocator(), ctx.io, ctx.environ);
     defer resources.deinit();
     const dialog = try desktop.auth_dialog.Dialog.create(allocator.allocator(), ctx.io, ctx.environ, ctx.loop, &resources, .confirm, "An application requests your account information.\nName: 日本語", .{ .title = "Native consent fixture", .role = "desktop-consent", .accept = "Share", .cancel = "Cancel", .response_context = &done, .responded = &Done.completed });
     defer dialog.destroy();
@@ -130,7 +130,7 @@ fn forms(ctx: fixture_util.Context) !void {
         fn action(_: ?*anyopaque, _: usize) void {}
         fn changed(_: ?*anyopaque, _: usize) void {}
     };
-    var resources: desktop.Resources = .init(allocator, std.heap.page_allocator, ctx.io, ctx.environ);
+    var resources: desktop.Resources = .init(allocator, ctx.io, ctx.environ);
     defer resources.deinit();
     const previous = try desktop.form.Form.create(allocator, ctx.io, ctx.environ, ctx.loop, &resources, "Clipboard owner", null, &Owner.action, &Owner.changed);
     const previous_field = try previous.add(.entry, "Name", "", false);

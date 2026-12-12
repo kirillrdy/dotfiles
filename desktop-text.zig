@@ -1072,7 +1072,7 @@ test "variable font weight changes native glyph coverage" {
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     var renderer: Renderer = .{ .resources = &resources };
     defer renderer.deinit();
@@ -1091,7 +1091,7 @@ test "text masks preserve Unicode, physical scale, baseline and empty strings" {
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     var renderer: Renderer = .{ .resources = &resources };
     defer renderer.deinit();
@@ -1114,7 +1114,7 @@ test "bounded text masks center short labels and ellipsize Unicode at both scale
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     var renderer: Renderer = .{ .resources = &resources };
     defer renderer.deinit();
@@ -1137,7 +1137,7 @@ test "wrapped text masks preserve markup and fall back to literal invalid markup
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     var renderer: Renderer = .{ .resources = &resources };
     defer renderer.deinit();
@@ -1189,7 +1189,7 @@ test "markup weights outside the CSS range fall back to normal" {
 test "renderLayout frees everything when an allocation fails" {
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, &test_environment);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, &test_environment);
     defer resources.deinit();
     var renderer: Renderer = .{ .resources = &resources };
     defer renderer.deinit();
@@ -1210,7 +1210,7 @@ test "renderLayout frees everything when an allocation fails" {
 test "the renderer caches free everything whichever allocation fails" {
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, &test_environment);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, &test_environment);
     defer resources.deinit();
     // The catalog is loaded once per process; only the renderer's own caches
     // are filled through the failing allocator below.

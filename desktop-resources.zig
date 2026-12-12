@@ -11,9 +11,6 @@ const datetime = @import("desktop-datetime.zig");
 
 pub const Resources = struct {
     allocator: std.mem.Allocator,
-    /// Page-granular memory for secrets that are locked with mlock; main
-    /// passes std.heap.page_allocator.
-    secret_pages: std.mem.Allocator,
     io: std.Io,
     environ: *const std.process.Environ.Map,
     loaded_dirs: Once(paths.Dirs) = .{},
@@ -25,8 +22,8 @@ pub const Resources = struct {
     /// guarded for concurrent use.
     icon_theme: ?icons.Resolver = null,
 
-    pub fn init(allocator: std.mem.Allocator, secret_pages: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Resources {
-        return .{ .allocator = allocator, .secret_pages = secret_pages, .io = io, .environ = environ };
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Resources {
+        return .{ .allocator = allocator, .io = io, .environ = environ };
     }
 
     pub fn deinit(self: *Resources) void {
@@ -108,7 +105,7 @@ test "directories load once and are freed with the resources" {
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     const first = resources.dirs();
     try std.testing.expect(first.home.len > 0);

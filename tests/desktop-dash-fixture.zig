@@ -6,7 +6,7 @@ const fixture_util = @import("fixture-util.zig");
 
 pub fn main(ctx: fixture_util.Context) !void {
     const screenshots = ctx.environ.get("DESKTOP_DASH_SCREENSHOTS");
-    var resources: desktop.Resources = .init(ctx.gpa, std.heap.page_allocator, ctx.io, ctx.environ);
+    var resources: desktop.Resources = .init(ctx.gpa, ctx.io, ctx.environ);
     defer resources.deinit();
     var view: native.View = .{ .allocator = ctx.gpa, .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit();

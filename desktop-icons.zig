@@ -465,7 +465,7 @@ test "symbolic PNG palettes and icon files decode to premultiplied images" {
     try fixture.put("palette-symbolic.symbolic.png", data);
     const path = try std.fmt.allocPrint(std.testing.allocator, "{s}/palette-symbolic.symbolic.png", .{fixture.root});
     defer std.testing.allocator.free(path);
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     const tinted = load(&resources, std.testing.allocator, path, 4, 1, .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.5 }) orelse return error.IconDecode;
     defer decode.free(std.testing.allocator, tinted);
@@ -481,7 +481,7 @@ test "native icon lookup renders installed Adwaita symbols at both output scales
     defer test_environment.deinit();
     const environ = &test_environment;
     try @import("desktop-paths.zig").setupDataDirs(environ, std.testing.allocator);
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     for ([_][]const u8{ "view-app-grid-symbolic", "view-refresh-symbolic", "audio-volume-high-symbolic", "battery-level-50-symbolic" }) |name| {
         for ([_]u32{ 1, 2 }) |scale| {

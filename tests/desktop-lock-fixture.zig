@@ -49,7 +49,7 @@ const State = struct {
 };
 
 pub fn main(ctx: fixture_util.Context) !void {
-    var resources: desktop.Resources = .init(ctx.gpa, std.heap.page_allocator, ctx.io, ctx.environ);
+    var resources: desktop.Resources = .init(ctx.gpa, ctx.io, ctx.environ);
     defer resources.deinit();
     const compositor = try desktop.compositor.Handle.start(ctx.gpa, ctx.io, ctx.environ, ctx.loop, &resources, .headless);
     defer {

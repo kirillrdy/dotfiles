@@ -139,7 +139,7 @@ pub const Locker = struct {
         const account = @import("desktop-users.zig").byId(io, linux.getuid()) orelse return error.UnknownUser;
         const username = try allocator.dupeSentinel(u8, account.name(), 0);
         errdefer allocator.free(username);
-        const password = try login.SecretBuffer.create(resources.secret_pages);
+        const password = try login.SecretBuffer.create();
         errdefer password.destroy();
         const avatar = try std.fmt.allocPrint(allocator, "/var/lib/AccountsService/icons/{s}", .{username});
         defer allocator.free(avatar);

@@ -30,7 +30,6 @@ import ./fixture.nix { inherit pkgs; } {
       print(f"Artifacts: {root}", flush=True)
       (root / "runtime").mkdir(mode=0o700)
       (root / "config").mkdir(parents=True)
-      (root / "config/user-dirs.dirs").write_text(f'XDG_PICTURES_DIR="{root}/photos"\n')
       env = dict(os.environ)
       for key in ("DISPLAY", "WAYLAND_DISPLAY"):
           env.pop(key, None)
@@ -57,7 +56,7 @@ import ./fixture.nix { inherit pkgs; } {
 
 
       def saved():
-          return list((root / "photos/Screenshots").glob("*.png"))
+          return list((root / "Pictures/Screenshots").glob("*.png"))
 
 
       try:

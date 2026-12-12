@@ -9,7 +9,7 @@ const assert = std.debug.assert;
 const fixture_util = @import("fixture-util.zig");
 const pump = fixture_util.pump;
 fn checkEditing(ctx: fixture_util.Context) !void {
-    var resources: desktop.Resources = .init(ctx.gpa, std.heap.page_allocator, ctx.io, ctx.environ);
+    var resources: desktop.Resources = .init(ctx.gpa, ctx.io, ctx.environ);
     defer resources.deinit();
     const dialog = try Dialog.create(ctx.gpa, ctx.io, ctx.environ, ctx.loop, &resources, .password, "Synthetic clipboard and editing checks", .{});
     const entry = dialog.entry.?;
@@ -78,7 +78,7 @@ const Response = struct {
 };
 fn check(ctx: fixture_util.Context, root: []const u8, mode: Mode, accepted: bool, expected: []const u8, status: u8, trigger: Trigger) !void {
     const prompt = "Enter passphrase for <test-key> at 100%: 東京";
-    var resources: desktop.Resources = .init(ctx.gpa, std.heap.page_allocator, ctx.io, ctx.environ);
+    var resources: desktop.Resources = .init(ctx.gpa, ctx.io, ctx.environ);
     defer resources.deinit();
     const dialog = try Dialog.create(ctx.gpa, ctx.io, ctx.environ, ctx.loop, &resources, mode, prompt, .{});
     defer dialog.destroy();

@@ -379,7 +379,7 @@ test "monitor polling updates tooltips without repainting unchanged graph sample
         }
     };
     var redraws: usize = 0;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     var module: Module = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .resources = &resources, .monitors = 1, .usage = .{ .resources = &resources, .renderer = .{ .resources = &resources } }, .view = .{ .resources = &resources, .renderer = .{ .resources = &resources }, .monitors = true }, .on_redraw = &Counter.redraw, .redraw_context = &redraws };
     defer module.view.deinit(std.testing.allocator);
@@ -447,7 +447,7 @@ test "usage indicators are visible before either collector returns" {
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     const codex = init(std.testing.allocator, std.testing.io, environ, loop, &resources, .{ .source = "codex" }, null, null, null);
     defer deinit(codex);

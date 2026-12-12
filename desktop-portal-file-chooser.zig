@@ -119,12 +119,15 @@ pub const Dialog = struct {
         self.view.extras = extras.items;
         const dirs = resources.dirs();
         try self.addPlace("Home", dirs.home, "user-home-symbolic");
-        const labels = [_][]const u8{ "Desktop", "Documents", "Downloads", "Music", "Pictures", "Public", "Templates", "Videos" };
-        const icons = [_][]const u8{ "user-desktop-symbolic", "folder-documents-symbolic", "folder-download-symbolic", "folder-music-symbolic", "folder-pictures-symbolic", "folder-publicshare-symbolic", "folder-templates-symbolic", "folder-videos-symbolic" };
-        for (labels, icons, 0..) |label, icon, i| {
-            if (i == 0 or i == 5 or i == 6) continue;
-            const path = dirs.special(@fromBackingInt(@intCast(i))) orelse continue;
-            if (disk.isDirectory(io, path)) try self.addPlace(label, path, icon);
+        for ([_][2][]const u8{
+            .{ "Documents", "folder-documents-symbolic" },
+            .{ "Downloads", "folder-download-symbolic" },
+            .{ "Music", "folder-music-symbolic" },
+            .{ "Pictures", "folder-pictures-symbolic" },
+            .{ "Videos", "folder-videos-symbolic" },
+        }) |entry| {
+            const path = try std.fmt.allocPrint(self.arena.allocator(), "{s}/{s}", .{ std.mem.trimEnd(u8, dirs.home, "/"), entry[0] });
+            if (disk.isDirectory(io, path)) try self.addPlace(entry[0], path, entry[1]);
         }
         try self.addBookmarks();
         try self.addPlace("File System", "/", "drive-harddisk-symbolic");

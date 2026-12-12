@@ -19,7 +19,7 @@ fn toggleAudio(_: void) bool {
 pub fn main(ctx: fixture_util.Context) !void {
     const session = ctx.args.len == 3 and std.mem.eql(u8, ctx.args[2], "--session");
     if (ctx.args.len != 2 and !session) return error.ExpectedTimeout;
-    var resources: desktop.Resources = .init(ctx.gpa, std.heap.page_allocator, ctx.io, ctx.environ);
+    var resources: desktop.Resources = .init(ctx.gpa, ctx.io, ctx.environ);
     defer resources.deinit();
     const compositor = try desktop.compositor.Handle.start(ctx.gpa, ctx.io, ctx.environ, ctx.loop, &resources, .headless);
     defer {

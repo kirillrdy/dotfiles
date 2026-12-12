@@ -435,7 +435,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *std.process.Envir
     }
     defer if (compositor) |handle| handle.stop();
 
-    const password = try SecretBuffer.create(resources.secret_pages);
+    const password = try SecretBuffer.create();
     defer password.destroy();
 
     const users = try discoverUsers(allocator, io);

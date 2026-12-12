@@ -264,7 +264,7 @@ test "askpass geometry scales, wraps public text and defaults confirmation to de
     defer test_environment.deinit();
     const environ = &test_environment;
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     for ([_]Mode{ .password, .confirm, .information }) |mode| {
         var view = View.init(mode, &resources);
@@ -295,7 +295,7 @@ test "password confirmation fields, status and actions stay distinct at both sca
     defer test_environment.deinit();
     const environ = &test_environment;
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     var view = View.init(.password, &resources);
     defer view.deinit(allocator);
@@ -326,7 +326,7 @@ test "native dialog choices skip unavailable modes and keep actions below rows" 
     defer test_environment.deinit();
     const environ = &test_environment;
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     var view = View.init(.information, &resources);
     defer view.deinit(allocator);

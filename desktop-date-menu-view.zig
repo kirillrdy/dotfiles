@@ -496,7 +496,7 @@ test "native calendar navigates leap days and years with keyboard focus at both 
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     var view = try View.init(std.testing.allocator, std.testing.io, &resources);
     defer view.deinit();
@@ -547,7 +547,7 @@ test "integration: native history preserves expansion and focus across snapshots
         .{ .id = 2, .created = 2, .app = "Second", .title = "Middle", .body = "Two", .icon = "" },
         .{ .id = 3, .created = 3, .app = "Messages 東京", .title = "مرحبا <&>", .body = "<b>Long body</b> &amp; 東京 long long long long long long long long long long long long long long long long long long long long long long long long long long", .icon = "", .actions = &.{ .{ .key = "default", .label = "Open" }, .{ .key = "reply", .label = "Reply" }, .{ .key = "archive", .label = "Archive" } } },
     };
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     var view = try View.init(std.testing.allocator, std.testing.io, &resources);
     defer view.deinit();
@@ -601,7 +601,7 @@ test "cached calendar chrome and cards paint the same pixels as a full repaint w
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     var view = try View.init(std.testing.allocator, std.testing.io, &resources);
     defer view.deinit();

@@ -107,7 +107,7 @@ pub fn main(ctx: fixture_util.Context) !void {
     defer if (debug_allocator.deinit() == .leak) @panic("file chooser allocation leak");
     const allocator = debug_allocator.allocator();
     defer @import("desktop").window.deinit(loop);
-    var resources: @import("desktop").Resources = .init(allocator, std.heap.page_allocator, io, environ);
+    var resources: @import("desktop").Resources = .init(allocator, io, environ);
     defer resources.deinit();
     if (ctx.args.len != 2) return error.ExpectedFixtureDirectory;
     const root = ctx.args[1];

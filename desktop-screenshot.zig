@@ -599,10 +599,7 @@ pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.I
     } else if (options.save_default) {
         const files = @import("desktop-paths.zig");
         const dirs = resources.dirs();
-        const directory = if (dirs.special(.pictures)) |pictures|
-            try std.fmt.allocPrint(allocator, "{s}/Screenshots", .{pictures})
-        else
-            try std.fmt.allocPrint(allocator, "{s}/Pictures/Screenshots", .{dirs.home});
+        const directory = try std.fmt.allocPrint(allocator, "{s}/Pictures/Screenshots", .{std.mem.trimEnd(u8, dirs.home, "/")});
         defer allocator.free(directory);
         try files.makeDirectories(io, directory, 0o755);
         const now = try @import("desktop-datetime.zig").DateTime.now(io, resources.localZone());
@@ -653,7 +650,7 @@ test "Escape during a drag ignores queued pointer events" {
     const environ = &test_environment;
     var selection: SelectionOverlay = .{ .dragging = true };
     var surface: native.Surface = undefined;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     var layer: SelectionOverlay.Layer = .{ .owner = &selection, .renderer = .{ .resources = &resources }, .surface = &surface };
     selection.active = &layer;
@@ -670,7 +667,7 @@ test "native selection composites a cached text mask at the requested baseline" 
     defer test_environment.deinit();
     const environ = &test_environment;
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     var renderer: fonts.Renderer = .{ .resources = &resources };
     defer renderer.deinit();

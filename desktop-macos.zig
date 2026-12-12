@@ -477,7 +477,7 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const environ = init.environ_map;
     try @import("desktop-paths.zig").setupDataDirs(environ, allocator);
-    var resources: Resources = .init(allocator, std.heap.page_allocator, io, environ);
+    var resources: Resources = .init(allocator, io, environ);
     defer resources.deinit();
 
     const ns_app = send(Id, class("NSApplication"), "sharedApplication", .{});

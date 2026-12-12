@@ -170,7 +170,7 @@ pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
     const io = init.io;
     const environ = init.environ_map;
-    var resources: Resources = .init(allocator, std.heap.page_allocator, io, environ);
+    var resources: Resources = .init(allocator, io, environ);
     defer resources.deinit();
     var main_loop: mainloop.MainLoop = .init(allocator, io);
     defer main_loop.deinit();

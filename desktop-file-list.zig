@@ -182,7 +182,7 @@ test "file filters preserve directories and combine glob and MIME rules" {
     defer test_environment.deinit();
     const environ = &test_environment;
     const expect = std.testing.expect;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     const db = resources.mimeDatabase();
     const entry: Entry = .{ .name = "日本語.txt", .label = "日本語.txt", .content_type = "text/plain", .directory = false, .hidden = false };

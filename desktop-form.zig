@@ -830,7 +830,7 @@ test "integration: native forms preserve selections, isolate passwords and navig
         }
     };
     var callbacks: Callbacks = .{};
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     const form = try Form.create(std.testing.allocator, std.testing.io, environ, loop, &resources, "Native form", &callbacks, &Callbacks.action, &Callbacks.changed);
     defer form.deinit();
@@ -934,7 +934,7 @@ test "integration: native form children share their parent connection and close 
         }
     };
     var owner: Owner = .{};
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     const parent = try Form.create(std.testing.allocator, std.testing.io, environ, loop, &resources, "Parent form", &owner, &Owner.action, &Owner.changed);
     defer parent.deinit();

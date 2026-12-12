@@ -70,7 +70,7 @@ pub fn main(ctx: fixture_util.Context) !void {
             .data = try std.fmt.allocPrint(allocator, "[Desktop Entry]\nType=Application\nExec=/proc/self/exe\nComment=unrelated description\n{s}", .{fixture.text}),
         });
     }
-    var resources: Resources = .init(ctx.gpa, std.heap.page_allocator, ctx.io, environ);
+    var resources: Resources = .init(ctx.gpa, ctx.io, environ);
     defer resources.deinit();
     const svg = icons.load(&resources, ctx.gpa, "desktop-apps-fixture-icon", 96, 1, null).?;
     defer decode.free(ctx.gpa, svg);

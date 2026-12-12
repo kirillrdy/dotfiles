@@ -12,23 +12,24 @@ pub const Buffer = struct {
     len: usize = 0,
     cursor: usize = 0,
     anchor: usize = 0,
-    pages: std.mem.Allocator = undefined,
 
-    /// `pages` must hand out whole pages, such as std.heap.page_allocator:
-    /// separate pages avoid unlocking another allocation on teardown.
-    pub fn create(pages: std.mem.Allocator) !*Buffer {
-        const self = try pages.create(Buffer);
-        errdefer pages.destroy(self);
-        std.debug.assert(std.mem.isAligned(@intFromPtr(self), std.heap.pageSize()));
-        if (linux.mlock(@ptrCast(self), @sizeOf(Buffer)) != 0) return error.SecretMemoryLockFailed;
-        self.* = .{ .pages = pages };
+    /// Allocates whole private pages via mmap so `mlock`/`munlock` never
+    /// share a page with another allocation.
+    pub fn create() !*Buffer {
+        const size = std.mem.alignForward(usize, @sizeOf(Buffer), std.heap.pageSize());
+        const addr = linux.mmap(null, size, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+        if (linux.errno(addr) != .SUCCESS) return error.OutOfMemory;
+        const self: *Buffer = @ptrFromInt(addr);
+        errdefer _ = linux.munmap(@ptrCast(self), size);
+        if (linux.mlock(@ptrCast(self), size) != 0) return error.SecretMemoryLockFailed;
+        self.* = .{};
         return self;
     }
     pub fn destroy(self: *Buffer) void {
-        const pages = self.pages;
+        const size = std.mem.alignForward(usize, @sizeOf(Buffer), std.heap.pageSize());
         std.crypto.secureZero(u8, std.mem.asBytes(self));
-        _ = linux.munlock(@ptrCast(self), @sizeOf(Buffer));
-        pages.destroy(self);
+        _ = linux.munlock(@ptrCast(self), size);
+        _ = linux.munmap(@ptrCast(self), size);
     }
     pub fn clear(self: *Buffer) void {
         std.crypto.secureZero(u8, &self.bytes);
@@ -152,7 +153,7 @@ pub const Entry = struct {
     pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, changed: *const fn (?*anyopaque) void, data: ?*anyopaque) !*Entry {
         const self = try allocator.create(Entry);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .io = io, .loop = loop, .renderer = .{ .resources = resources }, .buffer = try Buffer.create(resources.secret_pages), .changed = changed, .data = data };
+        self.* = .{ .allocator = allocator, .io = io, .loop = loop, .renderer = .{ .resources = resources }, .buffer = try Buffer.create(), .changed = changed, .data = data };
         return self;
     }
     pub fn makePublic(self: *Entry) void {
@@ -413,7 +414,7 @@ test "native password pixels depend on character count rather than plaintext" {
     const Callback = struct {
         fn changed(_: ?*anyopaque) void {}
     };
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     const entry = try Entry.create(std.testing.allocator, std.testing.io, loop, &resources, &Callback.changed, null);
     defer entry.destroy();
@@ -466,7 +467,7 @@ test "public entries shape Adwaita text and place the caret using proportional a
     const Callback = struct {
         fn changed(_: ?*anyopaque) void {}
     };
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     const entry = try Entry.create(std.testing.allocator, std.testing.io, loop, &resources, &Callback.changed, null);
     defer entry.destroy();

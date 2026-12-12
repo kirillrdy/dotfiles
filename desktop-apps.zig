@@ -759,7 +759,7 @@ test "launcher owners can defer hiding until an exit animation completes" {
         }
     };
     var state: State = .{};
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     var launcher = Launcher.init(std.testing.allocator, std.testing.io, environ, loop, &resources);
     defer launcher.deinit();
@@ -783,7 +783,7 @@ test "overview search navigates results from the end of the query" {
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     var launcher = Launcher.init(std.testing.allocator, std.testing.io, environ, loop, &resources);
     defer launcher.deinit();

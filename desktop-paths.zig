@@ -1,16 +1,12 @@
-//! User directories, file queries and file URIs in Zig, with the semantics the
-//! desktop previously took from GLib: XDG base directories, xdg-user-dirs,
+//! User directories, file queries and file URIs in Zig: XDG base directories,
 //! lexical path canonicalization and RFC 8089 file URIs.
 const std = @import("std");
 const fdio = @import("desktop-fd");
 const linux = std.os.linux;
 const darwin = @import("builtin").os.tag.isDarwin();
 
-/// The xdg-user-dirs directories, in GLib's GUserDirectory order.
-pub const Special = enum { desktop, documents, download, music, pictures, public_share, templates, videos };
-
-/// The user's directories, read from the environment, the password database
-/// and user-dirs.dirs. Owners load them once and pass them down.
+/// The user's directories, read from the environment and the password database.
+/// Owners load them once and pass them down.
 pub const Dirs = struct {
     /// Owns every string below.
     allocator: std.mem.Allocator,
@@ -28,9 +24,6 @@ pub const Dirs = struct {
     cache: []const u8,
     /// $XDG_RUNTIME_DIR, else the cache directory.
     runtime: []const u8,
-    specials: [special_count]?[]const u8,
-
-    const special_count = @typeInfo(Special).@"enum".field_names.len;
 
     pub fn load(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) error{OutOfMemory}!Dirs {
         const user = @import("desktop-users.zig").byId(io, if (darwin) @import("desktop-darwin.zig").getuid() else linux.getuid());
@@ -50,11 +43,6 @@ pub const Dirs = struct {
         errdefer allocator.free(cache);
         const runtime = try allocator.dupe(u8, nonEmpty(environ, "XDG_RUNTIME_DIR") orelse cache);
         errdefer allocator.free(runtime);
-        var specials: [special_count]?[]const u8 = @splat(null);
-        errdefer freeSpecials(allocator, &specials);
-        try readUserDirs(allocator, io, home_dir, config, &specials);
-        const desktop = &specials[@backingInt(Special.desktop)];
-        if (desktop.* == null) desktop.* = try join(allocator, home_dir, "Desktop");
         return .{
             .allocator = allocator,
             .home = home_dir,
@@ -64,25 +52,14 @@ pub const Dirs = struct {
             .config = config,
             .cache = cache,
             .runtime = runtime,
-            .specials = specials,
         };
     }
 
     pub fn deinit(self: *Dirs) void {
         for ([_][]const u8{ self.home, self.user_name, self.real_name, self.data, self.config, self.cache, self.runtime }) |value| self.allocator.free(value);
-        freeSpecials(self.allocator, &self.specials);
         self.* = undefined;
     }
-
-    /// A directory from user-dirs.dirs. Only the desktop has a default (~/Desktop).
-    pub fn special(self: *const Dirs, directory: Special) ?[]const u8 {
-        return self.specials[@backingInt(directory)];
-    }
 };
-
-fn freeSpecials(allocator: std.mem.Allocator, specials: []const ?[]const u8) void {
-    for (specials) |value| if (value) |path| allocator.free(path);
-}
 
 /// The environment variable `name`, borrowed, unless unset or empty.
 fn nonEmpty(environ: *const std.process.Environ.Map, name: []const u8) ?[]const u8 {
@@ -98,53 +75,6 @@ fn envOrJoin(allocator: std.mem.Allocator, environ: *const std.process.Environ.M
 
 fn join(allocator: std.mem.Allocator, base: []const u8, child: []const u8) ![]const u8 {
     return std.fmt.allocPrint(allocator, "{s}/{s}", .{ std.mem.trimEnd(u8, base, "/"), child });
-}
-
-/// Fills `out` from $XDG_CONFIG_HOME/user-dirs.dirs; a missing or unreadable
-/// file leaves it unchanged.
-fn readUserDirs(allocator: std.mem.Allocator, io: std.Io, home_dir: []const u8, config: []const u8, out: *[8]?[]const u8) !void {
-    const path = try join(allocator, config, "user-dirs.dirs");
-    defer allocator.free(path);
-    const contents = readFile(allocator, io, path, 64 * 1024) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return,
-    };
-    defer allocator.free(contents);
-    try parseUserDirs(allocator, home_dir, contents, out);
-}
-
-/// Reads lines such as XDG_PICTURES_DIR="$HOME/Pictures", as GLib does. Each
-/// path in `out` is owned; a later line for the same directory replaces it.
-fn parseUserDirs(allocator: std.mem.Allocator, home_dir: []const u8, contents: []const u8, out: *[8]?[]const u8) !void {
-    const keys = [_][]const u8{ "DESKTOP", "DOCUMENTS", "DOWNLOAD", "MUSIC", "PICTURES", "PUBLICSHARE", "TEMPLATES", "VIDEOS" };
-    var lines = std.mem.splitScalar(u8, contents, '\n');
-    while (lines.next()) |raw| {
-        var line = std.mem.trimStart(u8, raw, " \t");
-        if (!std.mem.startsWith(u8, line, "XDG_")) continue;
-        line = line[4..];
-        const index = for (keys, 0..) |key, i| {
-            if (std.mem.startsWith(u8, line, key) and std.mem.startsWith(u8, line[key.len..], "_DIR")) break i;
-        } else continue;
-        line = std.mem.trimStart(u8, line[keys[index].len + 4 ..], " \t");
-        if (line.len == 0 or line[0] != '=') continue;
-        line = std.mem.trimStart(u8, line[1..], " \t");
-        if (line.len > 0 and line[0] == '"') {
-            line = line[1..];
-            line = line[0 .. std.mem.indexOfScalar(u8, line, '"') orelse continue];
-        } else line = std.mem.trimEnd(u8, line, " \t\r");
-        var relative = false;
-        if (std.mem.startsWith(u8, line, "$HOME")) {
-            line = line[5..];
-            relative = true;
-        } else if (line.len == 0 or line[0] != '/') continue;
-        if (relative and line.len > 0 and line[0] != '/') continue;
-        // Trailing slashes are dropped, but "/" stays "/".
-        const prefix = if (relative) std.mem.trimEnd(u8, home_dir, "/") else "";
-        const trimmed = std.mem.trimEnd(u8, line, "/");
-        const path = if (prefix.len + trimmed.len == 0) try allocator.dupe(u8, "/") else try std.mem.concat(allocator, u8, &.{ prefix, trimmed });
-        if (out[index]) |old| allocator.free(old);
-        out[index] = path;
-    }
 }
 
 pub const Kind = enum { missing, file, directory, other };
@@ -221,7 +151,7 @@ pub fn freeList(allocator: std.mem.Allocator, entries: []const Listed) void {
 pub const Listed = struct { name: []const u8, kind: Kind, resolved: bool };
 
 /// Whether `path` is an executable regular file, following symbolic links.
-pub fn isExecutable(io: std.Io, path: []const u8) bool {
+fn isExecutable(io: std.Io, path: []const u8) bool {
     if (kind(io, path) != .file) return false;
     std.Io.Dir.cwd().access(io, path, .{ .execute = true }) catch return false;
     return true;
@@ -320,7 +250,7 @@ pub fn createTemporaryDirectory(allocator: std.mem.Allocator, io: std.Io, enviro
 /// Resolves "." and ".." and repeated or trailing slashes without touching the
 /// file system, as GLib does for file paths. Exactly two leading slashes stay,
 /// as POSIX allows them a distinct meaning.
-pub fn canonicalize(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
+fn canonicalize(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
     if (path.len == 0 or path[0] != '/') return error.RelativePath;
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
@@ -423,39 +353,11 @@ test "file URIs and canonical paths roundtrip" {
     }
 }
 
-test "user directories parse like xdg-user-dirs" {
-    var out: [8]?[]const u8 = @splat(null);
-    defer freeSpecials(std.testing.allocator, &out);
-    try parseUserDirs(std.testing.allocator, "/home/u",
-        \\# comment
-        \\XDG_DESKTOP_DIR="$HOME/Old"
-        \\XDG_DESKTOP_DIR="$HOME/Desktop"
-        \\  XDG_PICTURES_DIR = "$HOME/Media/Pictures/"
-        \\XDG_MUSIC_DIR="/srv/music"
-        \\XDG_VIDEOS_DIR="$HOME"
-        \\XDG_DOCUMENTS_DIR="relative"
-        \\XDG_DOWNLOAD_DIR="$HOMEbad"
-        \\XDG_PUBLICSHARE_DIR="/"
-    , &out);
-    try std.testing.expectEqualStrings("/home/u/Desktop", out[0].?);
-    try std.testing.expect(out[1] == null);
-    try std.testing.expect(out[2] == null);
-    try std.testing.expectEqualStrings("/srv/music", out[3].?);
-    try std.testing.expectEqualStrings("/home/u/Media/Pictures", out[4].?);
-    try std.testing.expectEqualStrings("/", out[5].?);
-    try std.testing.expectEqualStrings("/home/u", out[7].?);
-}
-
 test "user directories load from the environment and free everything when an allocation fails" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "user-dirs.dirs", .data = "XDG_MUSIC_DIR=\"$HOME/A\"\nXDG_MUSIC_DIR=\"$HOME/Music\"\nXDG_DESKTOP_DIR=\"/desk\"\n" });
-    const config = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
-    defer std.testing.allocator.free(config);
     var test_environment: std.process.Environ.Map = .init(std.testing.allocator);
     defer test_environment.deinit();
     try test_environment.put("HOME", "/home/u/");
-    try test_environment.put("XDG_CONFIG_HOME", config);
+    try test_environment.put("XDG_CONFIG_HOME", "/etc/xdg-test");
     try test_environment.put("XDG_RUNTIME_DIR", "");
 
     var dirs: Dirs = try .load(std.testing.allocator, std.testing.io, &test_environment);
@@ -463,12 +365,10 @@ test "user directories load from the environment and free everything when an all
     try std.testing.expectEqualStrings("/home/u/", dirs.home);
     try std.testing.expectEqualStrings("/home/u/.cache", dirs.cache);
     try std.testing.expectEqualStrings("/home/u/.local/share", dirs.data);
-    try std.testing.expectEqualStrings(config, dirs.config);
+    try std.testing.expectEqualStrings("/etc/xdg-test", dirs.config);
     // An empty XDG_RUNTIME_DIR falls back to its own copy of the cache directory.
     try std.testing.expectEqualStrings(dirs.cache, dirs.runtime);
     try std.testing.expect(dirs.runtime.ptr != dirs.cache.ptr);
-    try std.testing.expectEqualStrings("/home/u/Music", dirs.special(.music).?);
-    try std.testing.expectEqualStrings("/desk", dirs.special(.desktop).?);
 
     try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
         fn load(allocator: std.mem.Allocator, environ: *const std.process.Environ.Map) !void {

@@ -509,7 +509,7 @@ test "panel labels retain masks across hover, refresh at output scale, and drop 
     defer test_environment.deinit();
     const environ = &test_environment;
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit(allocator);
@@ -544,7 +544,7 @@ test "integration: Usage wraps errors, scales pixels, and retains remaining-budg
     const environ = &test_environment;
     const allocator = std.testing.allocator;
     if (!@import("options").integration_tests) return error.SkipZigTest;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     var view: Usage = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
     defer view.deinit(allocator);
@@ -568,7 +568,7 @@ test "native tooltips preserve explicit line breaks without forcing a fixed widt
     defer test_environment.deinit();
     const environ = &test_environment;
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     var renderer: text.Renderer = .{ .resources = &resources };
     defer renderer.deinit();
@@ -588,7 +588,7 @@ test "usage panel view paints icon then 5-hour and weekly pace bars instead of t
     defer test_environment.deinit();
     const environ = &test_environment;
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
+    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources }, .usage = true };
     defer view.deinit(allocator);

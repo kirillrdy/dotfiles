@@ -1576,7 +1576,7 @@ const Output = struct {
     /// `height` are the upright scene's, swapped from the mode's by quarter turns.
     transform: u32 = 0,
     /// The hot corner's barriers at this output's top-left corner.
-    pressure: @import("desktop-hot-corner.zig").Pressure = .{},
+    pressure: HotCornerPressure = .{},
     /// Where frames are drawn: the display's scanout target, or an offscreen
     /// one for a headless output.
     target: ?*Gpu.Target = null,
@@ -6422,7 +6422,7 @@ const TestEnv = struct {
         errdefer self.environment.deinit();
         std.Io.Dir.cwd().createDir(std.testing.io, dir, .fromMode(0o700)) catch {};
         try self.environment.put("XDG_RUNTIME_DIR", dir);
-        self.resources = .init(allocator, std.heap.page_allocator, std.testing.io, &self.environment);
+        self.resources = .init(allocator, std.testing.io, &self.environment);
         self.loop = .init(allocator, std.testing.io);
         self.handle = try Handle.startWith(allocator, std.testing.io, &self.environment, &self.loop, &self.resources, .headless, .headless);
     }
@@ -7339,4 +7339,85 @@ test "the desk places windows, switches workspaces and draws previews under the 
     first.close();
     second.close();
     try client.conn.roundtrip();
+}
+
+/// GNOME Shell 50.4 layout.js PressureBarrier, using compositor pointer motion.
+const HotCornerPressure = struct {
+    const Event = struct { time: u32, distance: f64 };
+    events: std.ArrayList(Event) = .empty,
+    total: f64 = 0,
+    triggered: bool = false,
+    vertical: bool = false,
+    horizontal: bool = false,
+
+    fn deinit(self: *HotCornerPressure, allocator: std.mem.Allocator) void {
+        self.events.deinit(allocator);
+    }
+    fn reset(self: *HotCornerPressure) void {
+        self.events.clearRetainingCapacity();
+        self.total = 0;
+        self.triggered = false;
+        self.vertical = false;
+        self.horizontal = false;
+    }
+    fn leave(self: *HotCornerPressure, vertical: bool, horizontal: bool) void {
+        self.vertical = self.vertical and vertical;
+        self.horizontal = self.horizontal and horizontal;
+        if (!self.vertical and !self.horizontal) self.reset();
+    }
+    fn hit(self: *HotCornerPressure, allocator: std.mem.Allocator, vertical: bool, dx: f64, dy: f64, time: u32) bool {
+        if (vertical) self.vertical = true else self.horizontal = true;
+        if (self.triggered) return false;
+        const distance = @abs(if (vertical) dx else dy);
+        const slide = @abs(if (vertical) dy else dx);
+        if (distance >= 100) return self.trigger();
+        if (slide > distance) return false;
+        var expired: usize = 0;
+        for (self.events.items) |event| {
+            if (time -% event.time <= 1000) break;
+            self.total -= event.distance;
+            expired += 1;
+        }
+        const remaining = self.events.items.len - expired;
+        std.mem.copyForwards(Event, self.events.items[0..remaining], self.events.items[expired..]);
+        self.events.shrinkRetainingCapacity(remaining);
+        const contribution = @min(15, distance);
+        self.events.append(allocator, .{ .time = time, .distance = contribution }) catch @panic("hot corner pressure");
+        self.total += contribution;
+        return if (self.total >= 100) self.trigger() else false;
+    }
+    fn trigger(self: *HotCornerPressure) bool {
+        self.triggered = true;
+        self.events.clearRetainingCapacity();
+        self.total = 0;
+        return true;
+    }
+};
+
+test "GNOME pressure caps samples, ignores sliding, expires history and rearms after both barriers leave" {
+    var pressure: HotCornerPressure = .{};
+    defer pressure.deinit(std.testing.allocator);
+    try std.testing.expect(!pressure.hit(std.testing.allocator, true, -40, 41, 0));
+    try std.testing.expectEqual(@as(f64, 0), pressure.total);
+    for (0..6) |i| try std.testing.expect(!pressure.hit(std.testing.allocator, true, -40, 0, @intCast(i * 10)));
+    try std.testing.expectEqual(@as(f64, 90), pressure.total);
+    try std.testing.expect(!pressure.hit(std.testing.allocator, false, 0, -9, 60));
+    try std.testing.expect(pressure.hit(std.testing.allocator, false, 0, -1, 61));
+    pressure.leave(false, true);
+    try std.testing.expect(!pressure.hit(std.testing.allocator, false, 0, -200, 62));
+    pressure.leave(false, false);
+    try std.testing.expect(!pressure.hit(std.testing.allocator, true, -15, 0, 100));
+    try std.testing.expect(!pressure.hit(std.testing.allocator, true, -15, 0, 1101));
+    try std.testing.expectEqual(@as(f64, 15), pressure.total);
+    try std.testing.expect(pressure.hit(std.testing.allocator, true, -100, 200, 1102));
+}
+
+test "GNOME pressure timeout includes its boundary and handles input timestamp rollover" {
+    var pressure: HotCornerPressure = .{};
+    defer pressure.deinit(std.testing.allocator);
+    try std.testing.expect(!pressure.hit(std.testing.allocator, true, -10, 0, std.math.maxInt(u32) - 499));
+    try std.testing.expect(!pressure.hit(std.testing.allocator, true, -10, 0, 500));
+    try std.testing.expectEqual(@as(f64, 20), pressure.total);
+    try std.testing.expect(!pressure.hit(std.testing.allocator, true, -10, 0, 501));
+    try std.testing.expectEqual(@as(f64, 20), pressure.total);
 }
