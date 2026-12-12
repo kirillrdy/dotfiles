@@ -414,6 +414,7 @@ pub fn sort(allocator: std.mem.Allocator, from: *const Catalog, families: []cons
     var families_taken: std.StringHashMapUnmanaged(void) = .empty;
     defer families_taken.deinit(allocator);
     var result: std.ArrayList(Match) = .empty;
+    errdefer result.deinit(allocator);
     for (order.items) |family| {
         if (try best(allocator, from, family, weight, italic, used, &families_taken)) |match| try result.append(allocator, match);
     }

@@ -99,24 +99,40 @@ const Family = struct {
     /// Faces that failed to load are not retried.
     failed: []bool,
     weight: f64,
+
+    fn destroy(self: *Family, allocator: std.mem.Allocator) void {
+        for (self.faces) |entry| if (entry) |loaded| {
+            loaded.destroy();
+            allocator.destroy(loaded);
+        };
+        allocator.free(self.faces);
+        allocator.free(self.failed);
+        allocator.free(self.matches);
+        allocator.destroy(self);
+    }
 };
 
 const Bitmap = opentype.Bitmap;
 const GlyphKey = struct { face: *Face, glyph: u32, size: u32, points: u32, weight: u32 };
 
 pub const Renderer = struct {
-    /// The font catalog to match families against.
+    /// The font catalog to match families against. Its allocator owns the
+    /// caches below, which outlive the layouts that fill them.
     resources: *Resources,
     families: std.StringHashMapUnmanaged(*Family) = .empty,
     glyphs: std.AutoHashMapUnmanaged(GlyphKey, Bitmap) = .empty,
-    arena: ?std.heap.ArenaAllocator = null,
 
     pub fn deinit(self: *Renderer) void {
-        var families = self.families.valueIterator();
-        while (families.next()) |owner| {
-            for (owner.*.faces) |entry| if (entry) |loaded| loaded.destroy();
+        const allocator = self.resources.allocator;
+        var families = self.families.iterator();
+        while (families.next()) |entry| {
+            entry.value_ptr.*.destroy(allocator);
+            allocator.free(entry.key_ptr.*);
         }
-        if (self.arena) |*arena| arena.deinit();
+        self.families.deinit(allocator);
+        var glyphs = self.glyphs.valueIterator();
+        while (glyphs.next()) |bitmap| allocator.free(bitmap.pixels);
+        self.glyphs.deinit(allocator);
         self.* = .{ .resources = self.resources };
     }
 
@@ -138,19 +154,26 @@ pub const Renderer = struct {
     };
 
     fn family(self: *Renderer, description: Description) !*Family {
-        const allocator = self.arena.?.allocator();
+        const allocator = self.resources.allocator;
         // Looked up for every rendered character: only a new family keeps its key.
         var buffer: [512]u8 = undefined;
         const lookup = std.fmt.bufPrint(&buffer, "{s}|{d}|{}", .{ description.family, description.weight, description.italic }) catch return error.FontMap;
         if (self.families.get(lookup)) |existing| return existing;
+        try self.families.ensureUnusedCapacity(allocator, 1);
         const key = try allocator.dupe(u8, lookup);
+        errdefer allocator.free(key);
         const matches = try fonts.sort(allocator, self.resources.fontCatalog(), description.family, description.weight, description.italic);
+        errdefer allocator.free(matches);
         if (matches.len == 0) return error.FontMap;
+        const faces = try allocator.alloc(?*Face, matches.len);
+        errdefer allocator.free(faces);
+        const failed = try allocator.alloc(bool, matches.len);
+        errdefer allocator.free(failed);
         const value = try allocator.create(Family);
-        value.* = .{ .matches = matches, .faces = try allocator.alloc(?*Face, matches.len), .failed = try allocator.alloc(bool, matches.len), .weight = description.weight };
-        @memset(value.faces, null);
-        @memset(value.failed, false);
-        try self.families.put(allocator, key, value);
+        @memset(faces, null);
+        @memset(failed, false);
+        value.* = .{ .matches = matches, .faces = faces, .failed = failed, .weight = description.weight };
+        self.families.putAssumeCapacity(key, value);
         return value;
     }
 
@@ -164,14 +187,14 @@ pub const Renderer = struct {
             file.close();
             return null;
         };
-        const value = self.arena.?.allocator().create(Face) catch {
+        const value = self.resources.allocator.create(Face) catch {
             file.close();
             return null;
         };
         value.* = .{ .file = file, .font = font, .shaping = undefined, .embolden = match.embolden };
         // Shaping reads tables through the face's own Font, at its final address. Its
         // cached plans outlive layouts and are freed when the renderer destroys the face.
-        value.shaping = shaper.Face.init(self.arena.?.child_allocator, &value.font);
+        value.shaping = shaper.Face.init(self.resources.allocator, &value.font);
         owner.faces[index] = value;
         return value;
     }
@@ -191,24 +214,23 @@ pub const Renderer = struct {
         const key: GlyphKey = .{ .face = owner, .glyph = id, .size = @intFromFloat(owner.size * 64), .points = @intFromFloat(owner.points * 64), .weight = @intFromFloat(owner.weight) };
         if (self.glyphs.get(key)) |cached| return cached;
         // Outlines are rendered unhinted; faces without outlines (bitmap emoji) draw nothing.
-        const scratch = self.arena.?.child_allocator;
-        const rendered = opentype.render(scratch, &owner.font, id, owner.coords[0..owner.font.axis_count], owner.size, owner.embolden) catch return null;
-        defer scratch.free(rendered.pixels);
-        const allocator = self.arena.?.allocator();
-        var value = rendered;
-        value.pixels = allocator.dupe(u8, rendered.pixels) catch return null;
-        self.glyphs.put(allocator, key, value) catch {};
-        return value;
+        const allocator = self.resources.allocator;
+        const rendered = opentype.render(allocator, &owner.font, id, owner.coords[0..owner.font.axis_count], owner.size, owner.embolden) catch return null;
+        // The cache owns the pixels: a glyph that cannot be cached is not drawn.
+        self.glyphs.put(allocator, key, rendered) catch {
+            allocator.free(rendered.pixels);
+            return null;
+        };
+        return rendered;
     }
 
-    /// The first allocator must outlive the renderer's font cache.
-    /// Each returned mask belongs to the allocator passed to its call.
+    /// The returned mask belongs to `allocator`; scratch for the layout comes
+    /// from it too.
     pub fn renderLayout(self: *Renderer, allocator: std.mem.Allocator, value: []const u8, options: Options) !Mask {
         if (!std.math.isFinite(options.size) or options.size <= 0 or options.size > 1024 or !std.math.isFinite(options.dpi) or options.dpi <= 0 or options.dpi > 1536 or value.len > 4096 or !std.unicode.utf8ValidateSlice(value)) return error.InvalidText;
         if (options.width) |limit| if (limit == 0 or limit > 32768) return error.InvalidText;
         if (options.lines) |lines| if (lines == 0 or lines > 64) return error.InvalidText;
         if (options.line_height) |height| if (height == 0 or height > 4096) return error.InvalidText;
-        if (self.arena == null) self.arena = .init(allocator);
         // Match GTK labels: malformed markup is displayed literally.
         const parsed: ?Markup = if (options.markup) parseMarkup(allocator, value) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -1183,4 +1205,29 @@ test "renderLayout frees everything when an allocation fails" {
             result.deinit(allocator);
         }
     }.render, .{ &renderer, text, options });
+}
+
+test "the renderer caches free everything whichever allocation fails" {
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
+    defer test_environment.deinit();
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, &test_environment);
+    defer resources.deinit();
+    // The catalog is loaded once per process; only the renderer's own caches
+    // are filled through the failing allocator below.
+    _ = resources.fontCatalog();
+    const text = "<b>Bold</b> \u{645}\u{631}\u{62D}\u{628}\u{627} text";
+    const options: Renderer.Options = .{ .size = 14, .markup = true };
+    var index: usize = 0;
+    while (true) : (index += 1) {
+        var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .fail_index = index });
+        resources.allocator = failing.allocator();
+        defer resources.allocator = std.testing.allocator;
+        var renderer: Renderer = .{ .resources = &resources };
+        defer renderer.deinit();
+        // A face or glyph that cannot be cached is skipped, so the call may
+        // succeed or fail; either way nothing may leak.
+        if (renderer.renderLayout(failing.allocator(), text, options)) |result| result.deinit(failing.allocator()) else |_| {}
+        if (!failing.has_induced_failure) break;
+    }
+    try std.testing.expect(index > 10);
 }

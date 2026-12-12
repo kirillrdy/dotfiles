@@ -722,12 +722,14 @@ pub const Builder = struct {
             self.deinit();
             return .{};
         }
+        const rows = try self.rows.toOwnedSlice(self.allocator);
+        errdefer self.allocator.free(rows);
         return .{
             .y = self.y,
             .height = self.height,
             .x0 = self.x0,
             .x1 = self.x1,
-            .rows = try self.rows.toOwnedSlice(self.allocator),
+            .rows = rows,
             .runs = try self.runs.toOwnedSlice(self.allocator),
         };
     }
@@ -746,7 +748,11 @@ const Accumulator = struct {
 
     fn init(allocator: std.mem.Allocator, width: u32, left: u32, right: u32) !Accumulator {
         const n = @as(usize, right - left) + 2;
-        const self: Accumulator = .{ .cover = try allocator.alloc(f32, n), .delta = try allocator.alloc(f32, n), .marked = try allocator.alloc(bool, n), .width = width, .left = left };
+        const cover = try allocator.alloc(f32, n);
+        errdefer allocator.free(cover);
+        const delta = try allocator.alloc(f32, n);
+        errdefer allocator.free(delta);
+        const self: Accumulator = .{ .cover = cover, .delta = delta, .marked = try allocator.alloc(bool, n), .width = width, .left = left };
         @memset(self.cover, 0);
         @memset(self.delta, 0);
         @memset(self.marked, false);
