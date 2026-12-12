@@ -77,12 +77,12 @@ pub const Image = struct {
 };
 
 test "owned captures normalize padding, inversion and alpha independently of source lifetime" {
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var source = [_]u32{ 0x00ff0000, 0x8000ff00, 0xdeadbeef, 0x000000ff, 0x12ffffff, 0xdeadbeef };
-    const image = try Image.copy(a, .{ .pixels = std.mem.sliceAsBytes(&source), .width = 2, .height = 2, .stride = 12, .y_invert = true });
-    defer image.deinit(a);
-    const top_down = try Image.copy(a, .{ .pixels = std.mem.sliceAsBytes(&source), .width = 2, .height = 2, .stride = 12 });
-    defer top_down.deinit(a);
+    const image = try Image.copy(allocator, .{ .pixels = std.mem.sliceAsBytes(&source), .width = 2, .height = 2, .stride = 12, .y_invert = true });
+    defer image.deinit(allocator);
+    const top_down = try Image.copy(allocator, .{ .pixels = std.mem.sliceAsBytes(&source), .width = 2, .height = 2, .stride = 12 });
+    defer top_down.deinit(allocator);
     @memset(&source, 0);
     try std.testing.expectEqual(@as(usize, 8), image.stride);
     const expected = [_]u32{ 0xff0000ff, 0xffffffff, 0xffff0000, 0xff00ff00 };
@@ -92,14 +92,14 @@ test "owned captures normalize padding, inversion and alpha independently of sou
 }
 
 test "owned captures reject invalid dimensions, stride, truncated storage and overflow" {
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     for ([_]png.Image{
         .{ .pixels = &.{}, .width = 0, .height = 1, .stride = 0 },
         .{ .pixels = &.{}, .width = 16385, .height = 1, .stride = 65540 },
         .{ .pixels = &.{ 0, 0, 0, 0 }, .width = 2, .height = 1, .stride = 4 },
         .{ .pixels = &.{ 0, 0, 0 }, .width = 1, .height = 1, .stride = 4 },
         .{ .pixels = &.{}, .width = 1, .height = 2, .stride = std.math.maxInt(usize) },
-    }) |source| try std.testing.expectError(error.InvalidFrame, Image.copy(a, source));
+    }) |source| try std.testing.expectError(error.InvalidFrame, Image.copy(allocator, source));
 }
 
 test "capture normalization handles padded byte formats and rejects incomplete rows" {
@@ -133,24 +133,36 @@ test "capture normalization handles padded byte formats and rejects incomplete r
 /// Per-axis filter taps: box averaging when shrinking, bilinear when growing,
 /// with edges padded from the nearest source pixel.
 const Taps = struct {
+    /// Per target pixel: the first source pixel and how many it reads.
     first: []u32,
-    weights: [][]f32,
+    count: []u32,
+    /// `stride` slots per target pixel, of which the first `count` are used.
+    weights: []f32,
+    stride: usize,
 
-    fn init(a: std.mem.Allocator, source: u32, target: u32) !Taps {
-        const first = try a.alloc(u32, target);
-        const weights = try a.alloc([]f32, target);
+    fn init(allocator: std.mem.Allocator, source: u32, target: u32) !Taps {
         const scale = @as(f64, @floatFromInt(source)) / @as(f64, @floatFromInt(target));
+        // A box of width `scale` touches at most ceil(scale) + 1 source
+        // pixels; bilinear reads at most two.
+        const stride: usize = if (scale > 1) @as(usize, @intFromFloat(@ceil(scale))) + 1 else 2;
+        const first = try allocator.alloc(u32, target);
+        errdefer allocator.free(first);
+        const count = try allocator.alloc(u32, target);
+        errdefer allocator.free(count);
+        const weights = try allocator.alloc(f32, @as(usize, target) * stride);
         const last: f64 = @floatFromInt(source - 1);
         for (0..target) |i| {
             const fi: f64 = @floatFromInt(i);
+            const slots = weights[i * stride ..][0..stride];
             if (scale > 1) {
                 const lo = fi * scale;
                 const hi = @min((fi + 1) * scale, @as(f64, @floatFromInt(source)));
                 const start: u32 = @intFromFloat(@floor(lo));
                 const end: u32 = @intFromFloat(@min(@ceil(hi), @as(f64, @floatFromInt(source))));
+                std.debug.assert(end - start <= stride);
                 first[i] = start;
-                weights[i] = try a.alloc(f32, end - start);
-                for (weights[i], start..) |*w, k| {
+                count[i] = end - start;
+                for (slots[0..count[i]], start..) |*w, k| {
                     const fk: f64 = @floatFromInt(k);
                     w.* = @floatCast((@min(fk + 1, hi) - @max(fk, lo)) / scale);
                 }
@@ -160,13 +172,26 @@ const Taps = struct {
                 const t: f32 = @floatCast(center - @floor(center));
                 first[i] = start;
                 if (start + 1 < source and t > 0) {
-                    weights[i] = try a.dupe(f32, &.{ 1 - t, t });
+                    slots[0..2].* = .{ 1 - t, t };
+                    count[i] = 2;
                 } else {
-                    weights[i] = try a.dupe(f32, &.{1});
+                    slots[0] = 1;
+                    count[i] = 1;
                 }
             }
         }
-        return .{ .first = first, .weights = weights };
+        return .{ .first = first, .count = count, .weights = weights, .stride = stride };
+    }
+
+    fn deinit(self: Taps, allocator: std.mem.Allocator) void {
+        allocator.free(self.first);
+        allocator.free(self.count);
+        allocator.free(self.weights);
+    }
+
+    /// The weights for target pixel `i`, starting at source pixel first[i].
+    fn row(self: Taps, i: usize) []const f32 {
+        return self.weights[i * self.stride ..][0..self.count[i]];
     }
 };
 
@@ -184,16 +209,16 @@ pub fn resample(allocator: std.mem.Allocator, source: Image, width: u32, height:
         for (0..height) |y| @memcpy(output[y * width ..][0..width], input[y * in_stride ..][0..width]);
         return image;
     }
-    var arena: std.heap.ArenaAllocator = .init(allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const horizontal = try Taps.init(a, source.width, width);
-    const vertical = try Taps.init(a, source.height, height);
+    const horizontal = try Taps.init(allocator, source.width, width);
+    defer horizontal.deinit(allocator);
+    const vertical = try Taps.init(allocator, source.height, height);
+    defer vertical.deinit(allocator);
     // Horizontal pass into premultiplied float channels.
-    const rows = try a.alloc([4]f32, @as(usize, width) * source.height);
+    const rows = try allocator.alloc([4]f32, @as(usize, width) * source.height);
+    defer allocator.free(rows);
     for (0..source.height) |y| for (0..width) |x| {
         var sum: [4]f32 = @splat(0);
-        for (horizontal.weights[x], horizontal.first[x]..) |w, k| {
+        for (horizontal.row(x), horizontal.first[x]..) |w, k| {
             const pixel = input[y * in_stride + k];
             inline for (0..4) |channel| sum[channel] += w * @as(f32, @floatFromInt((pixel >> (24 - 8 * channel)) & 255));
         }
@@ -201,7 +226,7 @@ pub fn resample(allocator: std.mem.Allocator, source: Image, width: u32, height:
     };
     for (0..height) |y| for (0..width) |x| {
         var sum: [4]f32 = @splat(0);
-        for (vertical.weights[y], vertical.first[y]..) |w, k| {
+        for (vertical.row(y), vertical.first[y]..) |w, k| {
             const value = rows[k * width + x];
             inline for (0..4) |channel| sum[channel] += w * value[channel];
         }
@@ -213,17 +238,40 @@ pub fn resample(allocator: std.mem.Allocator, source: Image, width: u32, height:
 }
 
 test "resample averages wide downscales without truncation and propagates OOM" {
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var words: [128]u32 = undefined;
     @memset(words[0..64], 0xff000000);
     @memset(words[64..128], 0xffffffff);
     const source: Image = .{ .pixels = std.mem.sliceAsBytes(&words), .width = 128, .height = 1, .stride = 128 * 4 };
-    const shrunk = try resample(a, source, 1, 1);
-    defer shrunk.deinit(a);
+    const shrunk = try resample(allocator, source, 1, 1);
+    defer shrunk.deinit(allocator);
     try std.testing.expectEqual(@as(u32, 0xff808080), std.mem.bytesAsSlice(u32, shrunk.pixels)[0]);
 
-    var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = 1 });
-    try std.testing.expectError(error.OutOfMemory, resample(failing.allocator(), source, 1, 1));
+    // Shrinking (box taps) and growing (bilinear taps) free everything when
+    // any allocation fails.
+    for ([_][2]u32{ .{ 1, 1 }, .{ 7, 1 }, .{ 300, 3 } }) |size| {
+        try std.testing.checkAllAllocationFailures(allocator, struct {
+            fn run(failing_allocator: std.mem.Allocator, image: Image, width: u32, height: u32) !void {
+                const result = try resample(failing_allocator, image, width, height);
+                result.deinit(failing_allocator);
+            }
+        }.run, .{ source, size[0], size[1] });
+    }
+}
+
+test "resample taps stay inside the source and each sum to one" {
+    const allocator = std.testing.allocator;
+    for ([_][2]u32{ .{ 3, 2 }, .{ 7, 3 }, .{ 10, 3 }, .{ 100, 7 }, .{ 2, 5 }, .{ 1, 4 } }) |sizes| {
+        const taps = try Taps.init(allocator, sizes[0], sizes[1]);
+        defer taps.deinit(allocator);
+        var total: f32 = 0;
+        for (0..sizes[1]) |i| {
+            try std.testing.expect(taps.first[i] + taps.count[i] <= sizes[0]);
+            for (taps.row(i)) |w| total += w;
+        }
+        // Box and bilinear weights each sum to one per target pixel.
+        try std.testing.expectApproxEqAbs(@as(f32, @floatFromInt(sizes[1])), total, 1e-3);
+    }
 }
 
 /// Draws `image` scaled into `rect` of a logical-pixel canvas.

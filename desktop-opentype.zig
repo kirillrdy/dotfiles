@@ -288,15 +288,15 @@ pub const Font = struct {
     }
 
     /// Appends a glyph outline in font units at normalized coordinates `coords`.
-    pub fn outline(self: *const Font, a: std.mem.Allocator, glyph: u32, coords: []const f32, out: *path.Path) Error!void {
+    pub fn outline(self: *const Font, allocator: std.mem.Allocator, glyph: u32, coords: []const f32, out: *path.Path) Error!void {
         if (glyph >= self.num_glyphs) return error.InvalidFont;
         if (self.glyf == null or self.loca == null) return error.Unsupported;
         var points: std.ArrayList(Point) = .empty;
-        defer points.deinit(a);
+        defer points.deinit(allocator);
         var ends: std.ArrayList(u16) = .empty;
-        defer ends.deinit(a);
-        try self.glyphPoints(a, glyph, coords, &points, &ends, 0);
-        try emitQuadratic(a, points.items, ends.items, out);
+        defer ends.deinit(allocator);
+        try self.glyphPoints(allocator, glyph, coords, &points, &ends, 0);
+        try emitQuadratic(allocator, points.items, ends.items, out);
     }
 
     // ------------------------------------------------------------ TrueType
@@ -312,7 +312,7 @@ pub const Font = struct {
     }
 
     /// Appends a glyph's points (variations applied, composites resolved).
-    fn glyphPoints(self: *const Font, a: std.mem.Allocator, glyph: u32, coords: []const f32, points: *std.ArrayList(Point), ends: *std.ArrayList(u16), depth: u32) Error!void {
+    fn glyphPoints(self: *const Font, allocator: std.mem.Allocator, glyph: u32, coords: []const f32, points: *std.ArrayList(Point), ends: *std.ArrayList(u16), depth: u32) Error!void {
         if (depth > 8 or glyph >= self.num_glyphs) return error.InvalidFont;
         const data: Bytes = .{ .data = try self.glyphData(glyph) };
         if (data.data.len == 0) return;
@@ -320,18 +320,18 @@ pub const Font = struct {
         if (contours >= 0) {
             const base = points.items.len;
             var simple: std.ArrayList(Point) = .empty;
-            defer simple.deinit(a);
+            defer simple.deinit(allocator);
             var simple_ends: std.ArrayList(u16) = .empty;
-            defer simple_ends.deinit(a);
-            try parseSimple(a, data, @intCast(contours), &simple, &simple_ends);
-            try self.vary(a, glyph, coords, simple.items, simple_ends.items, null);
-            try points.appendSlice(a, simple.items);
-            for (simple_ends.items) |end| try ends.append(a, std.math.cast(u16, base + end) orelse return error.InvalidFont);
+            defer simple_ends.deinit(allocator);
+            try parseSimple(allocator, data, @intCast(contours), &simple, &simple_ends);
+            try self.vary(allocator, glyph, coords, simple.items, simple_ends.items, null);
+            try points.appendSlice(allocator, simple.items);
+            for (simple_ends.items) |end| try ends.append(allocator, std.math.cast(u16, base + end) orelse return error.InvalidFont);
             return;
         }
         // Composite: each component's offset is one varied "point".
         var components: std.ArrayList(Component) = .empty;
-        defer components.deinit(a);
+        defer components.deinit(allocator);
         var offset: usize = 10;
         while (true) {
             const flags = try data.u16At(offset);
@@ -368,18 +368,18 @@ pub const Font = struct {
                 offset += 8;
             }
             component.scaled_offset = flags & 0x0800 != 0 and flags & 0x1000 == 0;
-            try components.append(a, component);
+            try components.append(allocator, component);
             if (flags & 0x0020 == 0) break;
         }
         // Component offsets vary like points, followed by the phantom points.
-        const offsets = try a.alloc(Point, components.items.len);
-        defer a.free(offsets);
+        const offsets = try allocator.alloc(Point, components.items.len);
+        defer allocator.free(offsets);
         for (components.items, offsets) |component, *point| point.* = .{ .x = @floatFromInt(component.arg1), .y = @floatFromInt(component.arg2), .on = true };
         // Component offsets have no contours, so omitted ones are not interpolated.
-        try self.vary(a, glyph, coords, offsets, &.{}, components.items);
+        try self.vary(allocator, glyph, coords, offsets, &.{}, components.items);
         for (components.items, offsets) |component, point| {
             const start = points.items.len;
-            try self.glyphPoints(a, component.glyph, coords, points, ends, depth + 1);
+            try self.glyphPoints(allocator, component.glyph, coords, points, ends, depth + 1);
             const m = component.matrix;
             for (points.items[start..]) |*p| {
                 const x = p.x;
@@ -420,20 +420,20 @@ pub const Font = struct {
         matrix: [4]f32 = .{ 1, 0, 0, 1 },
     };
 
-    fn parseSimple(a: std.mem.Allocator, data: Bytes, contours: usize, points: *std.ArrayList(Point), ends: *std.ArrayList(u16)) Error!void {
+    fn parseSimple(allocator: std.mem.Allocator, data: Bytes, contours: usize, points: *std.ArrayList(Point), ends: *std.ArrayList(u16)) Error!void {
         var count: usize = 0;
         for (0..contours) |i| {
             const end = try data.u16At(10 + 2 * i);
             // Contour ends strictly increase, as FreeType requires.
             if (i > 0 and end <= ends.items[i - 1]) return error.InvalidFont;
-            try ends.append(a, end);
+            try ends.append(allocator, end);
             count = @as(usize, end) + 1;
         }
         if (count > 65535) return error.InvalidFont;
         var offset = 10 + 2 * contours;
         offset += 2 + @as(usize, try data.u16At(offset));
-        const flags = try a.alloc(u8, count);
-        defer a.free(flags);
+        const flags = try allocator.alloc(u8, count);
+        defer allocator.free(flags);
         var i: usize = 0;
         while (i < count) {
             const flag = try data.u8At(offset);
@@ -450,7 +450,7 @@ pub const Font = struct {
                 }
             }
         }
-        try points.ensureUnusedCapacity(a, count);
+        try points.ensureUnusedCapacity(allocator, count);
         var x: i32 = 0;
         for (flags) |flag| {
             if (flag & 0x02 != 0) {
@@ -478,7 +478,7 @@ pub const Font = struct {
     }
 
     /// Applies gvar deltas to a glyph's points (or component offsets).
-    fn vary(self: *const Font, a: std.mem.Allocator, glyph: u32, coords: []const f32, points: []Point, ends: []const u16, components: ?[]const Component) Error!void {
+    fn vary(self: *const Font, allocator: std.mem.Allocator, glyph: u32, coords: []const f32, points: []Point, ends: []const u16, components: ?[]const Component) Error!void {
         _ = components;
         const gvar = self.gvar orelse return;
         if (coords.len == 0) return;
@@ -499,17 +499,17 @@ pub const Font = struct {
         const data: Bytes = .{ .data = try gvar.slice(array + start, end - start) };
         // The variation data covers the points plus four phantom points.
         const total = points.len + 4;
-        const deltas = try a.alloc([2]f32, total);
-        defer a.free(deltas);
+        const deltas = try allocator.alloc([2]f32, total);
+        defer allocator.free(deltas);
         @memset(deltas, .{ 0, 0 });
-        const touched = try a.alloc(bool, total);
-        defer a.free(touched);
+        const touched = try allocator.alloc(bool, total);
+        defer allocator.free(touched);
         const tuple_word = try data.u16At(0);
         const tuple_count = tuple_word & 0x0fff;
         var serialized: usize = try data.u16At(2);
         var shared_points: ?[]u16 = null;
-        defer if (shared_points) |list| a.free(list);
-        if (tuple_word & 0x8000 != 0) shared_points = try readPoints(a, data, &serialized, total);
+        defer if (shared_points) |list| allocator.free(list);
+        if (tuple_word & 0x8000 != 0) shared_points = try readPoints(allocator, data, &serialized, total);
         var header: usize = 4;
         for (0..tuple_count) |_| {
             const size = try data.u16At(header);
@@ -538,15 +538,15 @@ pub const Font = struct {
             if (scalar == 0) continue;
             var cursor = body_start;
             var private: ?[]u16 = null;
-            defer if (private) |list| a.free(list);
+            defer if (private) |list| allocator.free(list);
             // Private numbers replace shared ones; an empty private list means every point.
             const has_private = index & 0x2000 != 0;
-            if (has_private) private = try readPoints(a, data, &cursor, total);
+            if (has_private) private = try readPoints(allocator, data, &cursor, total);
             const numbers = if (has_private) private else shared_points;
             const count = if (numbers) |list| list.len else total;
             // X then Y deltas form one packed stream; runs may cross between them.
-            const packed_deltas = try a.alloc(f32, 2 * count);
-            defer a.free(packed_deltas);
+            const packed_deltas = try allocator.alloc(f32, 2 * count);
+            defer allocator.free(packed_deltas);
             try readDeltas(data, &cursor, packed_deltas);
             const xs = packed_deltas[0..count];
             const ys = packed_deltas[count..];
@@ -555,8 +555,8 @@ pub const Font = struct {
                 @memset(touched, false);
                 for (list) |n| touched[n] = true;
                 // Interpolate untouched points (IUP) within each contour.
-                var tuple_deltas = try a.alloc([2]f32, total);
-                defer a.free(tuple_deltas);
+                var tuple_deltas = try allocator.alloc([2]f32, total);
+                defer allocator.free(tuple_deltas);
                 @memset(tuple_deltas, .{ 0, 0 });
                 for (list, xs, ys) |n, dx, dy| tuple_deltas[n] = .{ dx, dy };
                 interpolate(points, ends, touched, tuple_deltas);
@@ -598,7 +598,7 @@ pub const Font = struct {
     }
 
     /// Packed point numbers; null means every point.
-    fn readPoints(a: std.mem.Allocator, data: Bytes, cursor: *usize, total: usize) Error!?[]u16 {
+    fn readPoints(allocator: std.mem.Allocator, data: Bytes, cursor: *usize, total: usize) Error!?[]u16 {
         var count: usize = try data.u8At(cursor.*);
         cursor.* += 1;
         if (count == 0) return null;
@@ -606,8 +606,8 @@ pub const Font = struct {
             count = ((count & 0x7f) << 8) | try data.u8At(cursor.*);
             cursor.* += 1;
         }
-        const list = try a.alloc(u16, count);
-        errdefer a.free(list);
+        const list = try allocator.alloc(u16, count);
+        errdefer allocator.free(list);
         var filled: usize = 0;
         var value: u32 = 0;
         while (filled < count) {
@@ -706,15 +706,26 @@ pub const Font = struct {
 
     // ------------------------------------------------------------ Metadata
 
-    pub const Names = struct { typographic: ?[]const u8 = null, legacy: ?[]const u8 = null };
+    pub const Names = struct {
+        typographic: ?[]const u8 = null,
+        legacy: ?[]const u8 = null,
 
-    /// English family names, lowercased, from name IDs 16 and 1.
-    pub fn familyNames(self: *const Font, a: std.mem.Allocator) Error!Names {
+        pub fn deinit(self: Names, allocator: std.mem.Allocator) void {
+            if (self.typographic) |name| allocator.free(name);
+            if (self.legacy) |name| allocator.free(name);
+        }
+    };
+
+    /// English family names, lowercased, from name IDs 16 and 1. The caller
+    /// owns both and frees them with Names.deinit.
+    pub fn familyNames(self: *const Font, allocator: std.mem.Allocator) Error!Names {
         const table = self.name orelse return .{};
         var names: Names = .{};
+        errdefer names.deinit(allocator);
         // English names win; otherwise the first in any language with a
         // Unicode encoding (Windows or Unicode platform), as FreeType falls back.
         var other: Names = .{};
+        defer other.deinit(allocator);
         const count = try table.u16At(2);
         const strings = try table.u16At(4);
         for (0..count) |i| {
@@ -735,20 +746,25 @@ pub const Font = struct {
                 const fallback = if (id == 16) &other.typographic else &other.legacy;
                 if ((platform == 0 or platform == 3) and fallback.* == null) {
                     const raw = table.slice(at, length) catch continue;
-                    fallback.* = try utf16be(a, raw);
+                    fallback.* = try utf16be(allocator, raw);
                 }
                 continue;
             }
             const raw = try table.slice(at, length);
-            slot.* = if (windows) try utf16be(a, raw) else try std.ascii.allocLowerString(a, raw);
+            const value = if (windows) try utf16be(allocator, raw) else try std.ascii.allocLowerString(allocator, raw);
+            // A later English record replaces an earlier one.
+            if (slot.*) |old| allocator.free(old);
+            slot.* = value;
         }
-        if (names.typographic == null) names.typographic = other.typographic;
-        if (names.legacy == null) names.legacy = other.legacy;
+        // Fallbacks move into empty slots; the rest are freed with `other`.
+        if (names.typographic == null) std.mem.swap(?[]const u8, &names.typographic, &other.typographic);
+        if (names.legacy == null) std.mem.swap(?[]const u8, &names.legacy, &other.legacy);
         return names;
     }
 
-    fn utf16be(a: std.mem.Allocator, raw: []const u8) Error![]const u8 {
+    fn utf16be(allocator: std.mem.Allocator, raw: []const u8) Error![]const u8 {
         var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(allocator);
         var i: usize = 0;
         while (i + 1 < raw.len) : (i += 2) {
             var cp: u21 = std.mem.readInt(u16, raw[i..][0..2], .big);
@@ -761,9 +777,9 @@ pub const Font = struct {
             }
             var buffer: [4]u8 = undefined;
             const length = std.unicode.utf8Encode(cp, &buffer) catch continue;
-            for (buffer[0..length]) |byte| try out.append(a, std.ascii.toLower(byte));
+            for (buffer[0..length]) |byte| try out.append(allocator, std.ascii.toLower(byte));
         }
-        return out.toOwnedSlice(a);
+        return out.toOwnedSlice(allocator);
     }
 
     pub const Style = struct { weight: f32, width: u16, italic: bool, bold: bool };
@@ -795,10 +811,10 @@ pub const Bitmap = struct { left: i32, top: i32, width: u32, height: u32, pixels
 
 /// Renders a glyph at `size` pixels per em. Emboldening widens strokes by
 /// size/24 pixels, as FreeType's FT_GlyphSlot_Embolden does.
-pub fn render(a: std.mem.Allocator, font: *const Font, glyph: u32, coords: []const f32, size: f64, embolden: bool) Error!Bitmap {
+pub fn render(allocator: std.mem.Allocator, font: *const Font, glyph: u32, coords: []const f32, size: f64, embolden: bool) Error!Bitmap {
     var outline: path.Path = .{};
-    defer outline.deinit(a);
-    try font.outline(a, glyph, coords, &outline);
+    defer outline.deinit(allocator);
+    try font.outline(allocator, glyph, coords, &outline);
     const bounds = outline.bounds() orelse return .{ .left = 0, .top = 0, .width = 0, .height = 0, .pixels = &.{} };
     const scale = size / @as(f64, @floatFromInt(font.units_per_em));
     const grow: f64 = if (embolden) size / 24 / 2 else 0;
@@ -814,12 +830,12 @@ pub fn render(a: std.mem.Allocator, font: *const Font, glyph: u32, coords: []con
     if (width == 0 or height == 0 or width > 4096 or height > 4096) return .{ .left = left, .top = top, .width = 0, .height = 0, .pixels = &.{} };
     // Font units (y up) to bitmap pixels (y down).
     const transform: path.Transform = .{ .a = scale, .b = 0, .c = 0, .d = -scale, .e = -@as(f64, @floatFromInt(left)), .f = @floatFromInt(top) };
-    const mask = path.fillMask(a, outline, transform, .nonzero, width, height) catch return error.OutOfMemory;
-    defer mask.deinit(a);
+    const mask = path.fillMask(allocator, outline, transform, .nonzero, width, height) catch return error.OutOfMemory;
+    defer mask.deinit(allocator);
     var stroke_mask: ?path.Mask = null;
-    defer if (stroke_mask) |m| m.deinit(a);
-    if (embolden) stroke_mask = path.strokeMask(a, outline, transform, .{ .width = 2 * grow, .join = .round }, width, height) catch return error.OutOfMemory;
-    const pixels = try a.alloc(u8, @as(usize, width) * height);
+    defer if (stroke_mask) |m| m.deinit(allocator);
+    if (embolden) stroke_mask = path.strokeMask(allocator, outline, transform, .{ .width = 2 * grow, .join = .round }, width, height) catch return error.OutOfMemory;
+    const pixels = try allocator.alloc(u8, @as(usize, width) * height);
     for (0..height) |y| for (0..width) |x| {
         var coverage = mask.at(@intCast(x), @intCast(y));
         if (stroke_mask) |m| coverage = @max(coverage, m.at(@intCast(x), @intCast(y)));
@@ -829,7 +845,7 @@ pub fn render(a: std.mem.Allocator, font: *const Font, glyph: u32, coords: []con
 }
 
 /// TrueType contours (quadratic, with implied on-curve midpoints) to a path.
-fn emitQuadratic(a: std.mem.Allocator, points: []const Font.Point, ends: []const u16, out: *path.Path) Error!void {
+fn emitQuadratic(allocator: std.mem.Allocator, points: []const Font.Point, ends: []const u16, out: *path.Path) Error!void {
     var start: usize = 0;
     for (ends) |end_u16| {
         const end: usize = end_u16;
@@ -843,7 +859,7 @@ fn emitQuadratic(a: std.mem.Allocator, points: []const Font.Point, ends: []const
         } else null;
         const origin: path.Point = if (first_on) |i| .{ .x = contour[i].x, .y = contour[i].y } else .{ .x = (contour[0].x + contour[contour.len - 1].x) / 2, .y = (contour[0].y + contour[contour.len - 1].y) / 2 };
         const offset = first_on orelse 0;
-        try out.moveTo(a, origin);
+        try out.moveTo(allocator, origin);
         // Without an on-curve point, the first control precedes the start midpoint.
         var control: ?path.Point = if (first_on == null) .{ .x = contour[0].x, .y = contour[0].y } else null;
         const steps = if (first_on == null) contour.len else contour.len + 1;
@@ -851,31 +867,31 @@ fn emitQuadratic(a: std.mem.Allocator, points: []const Font.Point, ends: []const
             const p = contour[(offset + step) % contour.len];
             const point: path.Point = .{ .x = p.x, .y = p.y };
             if (p.on) {
-                if (control) |c| try out.quadTo(a, c, point) else try out.lineTo(a, point);
+                if (control) |c| try out.quadTo(allocator, c, point) else try out.lineTo(allocator, point);
                 control = null;
             } else {
-                if (control) |c| try out.quadTo(a, c, .{ .x = (c.x + point.x) / 2, .y = (c.y + point.y) / 2 });
+                if (control) |c| try out.quadTo(allocator, c, .{ .x = (c.x + point.x) / 2, .y = (c.y + point.y) / 2 });
                 control = point;
             }
         }
         if (first_on == null) {
-            if (control) |c| try out.quadTo(a, c, origin);
+            if (control) |c| try out.quadTo(allocator, c, origin);
         }
-        try out.close(a);
+        try out.close(allocator);
     }
 }
 
 test "TrueType quadratic contours imply on-curve midpoints and close" {
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var out: path.Path = .{};
-    defer out.deinit(a);
+    defer out.deinit(allocator);
     const points = [_]Font.Point{
         .{ .x = 0, .y = 0, .on = false },
         .{ .x = 100, .y = 0, .on = false },
         .{ .x = 100, .y = 100, .on = true },
         .{ .x = 0, .y = 100, .on = true },
     };
-    try emitQuadratic(a, &points, &.{3}, &out);
+    try emitQuadratic(allocator, &points, &.{3}, &out);
     const bounds = out.bounds().?;
     try std.testing.expectEqual(@as(f64, 0), bounds[0]);
     try std.testing.expectEqual(@as(f64, 100), bounds[2]);

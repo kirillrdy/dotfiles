@@ -124,52 +124,48 @@ fn loadDepth(allocator: std.mem.Allocator, io: std.Io, path: []const u8, theme: 
     return null;
 }
 
+/// An Xcursor file with one square image per size, each filled with its size.
 fn testFile(allocator: std.mem.Allocator, sizes: []const u32) ![]u8 {
-    var bytes: std.ArrayList(u8) = .empty;
-    errdefer bytes.deinit(allocator);
-    const put = struct {
-        fn word(list: *std.ArrayList(u8), a: std.mem.Allocator, value: u32) !void {
-            var buffer: [4]u8 = undefined;
-            std.mem.writeInt(u32, &buffer, value, .little);
-            try list.appendSlice(a, &buffer);
-        }
-    };
-    try bytes.appendSlice(allocator, magic);
-    try put.word(&bytes, allocator, 16);
-    try put.word(&bytes, allocator, 0x10000);
-    try put.word(&bytes, allocator, @intCast(sizes.len));
+    // A 16-byte header, a 12-byte table entry per image, then each image's
+    // 36-byte header and pixels.
+    var length: usize = 16 + sizes.len * 12;
+    for (sizes) |size| length += 36 + @as(usize, size) * size * 4;
+    const bytes = try allocator.alloc(u8, length);
+    errdefer allocator.free(bytes);
+    var out: std.Io.Writer = .fixed(bytes);
+    try out.writeAll(magic);
+    for ([_]u32{ 16, 0x10000, @intCast(sizes.len) }) |value| try out.writeInt(u32, value, .little);
     var position: u32 = @intCast(16 + sizes.len * 12);
     for (sizes) |size| {
-        try put.word(&bytes, allocator, image_type);
-        try put.word(&bytes, allocator, size);
-        try put.word(&bytes, allocator, position);
+        for ([_]u32{ image_type, size, position }) |value| try out.writeInt(u32, value, .little);
         position += 36 + size * size * 4;
     }
     for (sizes) |size| {
-        for ([_]u32{ 36, image_type, size, 1, size, size, size / 4, size / 2, 0 }) |value| try put.word(&bytes, allocator, value);
-        for (0..size * size) |_| try put.word(&bytes, allocator, 0xff000000 | size);
+        for ([_]u32{ 36, image_type, size, 1, size, size, size / 4, size / 2, 0 }) |value| try out.writeInt(u32, value, .little);
+        for (0..size * size) |_| try out.writeInt(u32, 0xff000000 | size, .little);
     }
-    return bytes.toOwnedSlice(allocator);
+    std.debug.assert(out.end == bytes.len);
+    return bytes;
 }
 
 test "the image nearest the asked size is decoded with its hotspot" {
-    const a = std.testing.allocator;
-    const bytes = try testFile(a, &.{ 24, 32, 48 });
-    defer a.free(bytes);
-    const image = try decode(a, bytes, 39);
-    defer image.deinit(a);
+    const allocator = std.testing.allocator;
+    const bytes = try testFile(allocator, &.{ 24, 32, 48 });
+    defer allocator.free(bytes);
+    const image = try decode(allocator, bytes, 39);
+    defer image.deinit(allocator);
     try std.testing.expectEqual(@as(u32, 32), image.width);
     try std.testing.expectEqual([2]i32{ 8, 16 }, image.hotspot);
     try std.testing.expectEqual(@as(u32, 0xff000000 | 32), image.pixels[0]);
-    const large = try decode(a, bytes, 60);
-    defer large.deinit(a);
+    const large = try decode(allocator, bytes, 60);
+    defer large.deinit(allocator);
     try std.testing.expectEqual(@as(u32, 48), large.width);
 }
 
 test "truncated and foreign files are rejected" {
-    const a = std.testing.allocator;
-    const bytes = try testFile(a, &.{24});
-    defer a.free(bytes);
-    try std.testing.expectError(error.InvalidCursor, decode(a, bytes[0 .. bytes.len - 4], 24));
-    try std.testing.expectError(error.InvalidCursor, decode(a, "PNG\x00 not a cursor", 24));
+    const allocator = std.testing.allocator;
+    const bytes = try testFile(allocator, &.{24});
+    defer allocator.free(bytes);
+    try std.testing.expectError(error.InvalidCursor, decode(allocator, bytes[0 .. bytes.len - 4], 24));
+    try std.testing.expectError(error.InvalidCursor, decode(allocator, "PNG\x00 not a cursor", 24));
 }

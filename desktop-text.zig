@@ -82,8 +82,8 @@ const Face = struct {
     }
 
     /// Shapes `text[start..end]` at the configured size and variation.
-    fn shape(self: *Face, a: std.mem.Allocator, text: []const u8, start: usize, end: usize, rtl: bool) ![]shaper.Glyph {
-        return shaper.shape(a, &self.shaping, self.coords[0..self.font.axis_count], self.size, text, start, end, if (rtl) .rtl else .ltr);
+    fn shape(self: *Face, allocator: std.mem.Allocator, text: []const u8, start: usize, end: usize, rtl: bool) ![]shaper.Glyph {
+        return shaper.shape(allocator, &self.shaping, self.coords[0..self.font.axis_count], self.size, text, start, end, if (rtl) .rtl else .ltr);
     }
 
     fn destroy(self: *Face) void {
@@ -138,19 +138,19 @@ pub const Renderer = struct {
     };
 
     fn family(self: *Renderer, description: Description) !*Family {
-        const a = self.arena.?.allocator();
+        const allocator = self.arena.?.allocator();
         // Looked up for every rendered character: only a new family keeps its key.
         var buffer: [512]u8 = undefined;
         const lookup = std.fmt.bufPrint(&buffer, "{s}|{d}|{}", .{ description.family, description.weight, description.italic }) catch return error.FontMap;
         if (self.families.get(lookup)) |existing| return existing;
-        const key = try a.dupe(u8, lookup);
-        const matches = try fonts.sort(a, self.resources.fontCatalog(), description.family, description.weight, description.italic);
+        const key = try allocator.dupe(u8, lookup);
+        const matches = try fonts.sort(allocator, self.resources.fontCatalog(), description.family, description.weight, description.italic);
         if (matches.len == 0) return error.FontMap;
-        const value = try a.create(Family);
-        value.* = .{ .matches = matches, .faces = try a.alloc(?*Face, matches.len), .failed = try a.alloc(bool, matches.len), .weight = description.weight };
+        const value = try allocator.create(Family);
+        value.* = .{ .matches = matches, .faces = try allocator.alloc(?*Face, matches.len), .failed = try allocator.alloc(bool, matches.len), .weight = description.weight };
         @memset(value.faces, null);
         @memset(value.failed, false);
-        try self.families.put(a, key, value);
+        try self.families.put(allocator, key, value);
         return value;
     }
 
@@ -194,10 +194,10 @@ pub const Renderer = struct {
         const scratch = self.arena.?.child_allocator;
         const rendered = opentype.render(scratch, &owner.font, id, owner.coords[0..owner.font.axis_count], owner.size, owner.embolden) catch return null;
         defer scratch.free(rendered.pixels);
-        const a = self.arena.?.allocator();
+        const allocator = self.arena.?.allocator();
         var value = rendered;
-        value.pixels = a.dupe(u8, rendered.pixels) catch return null;
-        self.glyphs.put(a, key, value) catch {};
+        value.pixels = allocator.dupe(u8, rendered.pixels) catch return null;
+        self.glyphs.put(allocator, key, value) catch {};
         return value;
     }
 
@@ -209,14 +209,23 @@ pub const Renderer = struct {
         if (options.lines) |lines| if (lines == 0 or lines > 64) return error.InvalidText;
         if (options.line_height) |height| if (height == 0 or height > 4096) return error.InvalidText;
         if (self.arena == null) self.arena = .init(allocator);
-        var arena: std.heap.ArenaAllocator = .init(allocator);
-        defer arena.deinit();
-        const a = arena.allocator();
         // Match GTK labels: malformed markup is displayed literally.
-        const parsed: Markup = if (options.markup) (parseMarkup(a, value) catch try plain(a, value)) else try plain(a, value);
-        var layout: Layout = .{ .renderer = self, .a = a, .text = parsed.text, .spans = parsed.spans, .options = options, .base = parseDescription(options.font) };
+        const parsed: ?Markup = if (options.markup) parseMarkup(allocator, value) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => null,
+        } else null;
+        defer if (parsed) |markup| markup.deinit(allocator);
+        var layout: Layout = .{
+            .renderer = self,
+            .allocator = allocator,
+            .text = if (parsed) |markup| markup.text else value,
+            .spans = if (parsed) |markup| markup.spans else &.{},
+            .options = options,
+            .base = parseDescription(options.font),
+        };
+        defer layout.deinit();
         try layout.run();
-        return layout.mask(allocator);
+        return layout.mask();
     }
 };
 
@@ -266,36 +275,43 @@ const Style = struct {
     family: ?[]const u8 = null,
 };
 const Span = struct { start: usize, end: usize, style: Style };
-const Markup = struct { text: []const u8, spans: []const Span };
+/// Text with its markup removed and the styled spans; both owned.
+const Markup = struct {
+    text: []const u8,
+    spans: []const Span,
 
-fn plain(a: std.mem.Allocator, value: []const u8) !Markup {
-    _ = a;
-    return .{ .text = value, .spans = &.{} };
-}
+    fn deinit(self: Markup, allocator: std.mem.Allocator) void {
+        allocator.free(self.text);
+        allocator.free(self.spans);
+    }
+};
 
 /// Pango markup: b, i, u, s, tt, big, small, sub, sup and span attributes.
-fn parseMarkup(a: std.mem.Allocator, value: []const u8) !Markup {
+fn parseMarkup(allocator: std.mem.Allocator, value: []const u8) !Markup {
     var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(allocator);
     var spans: std.ArrayList(Span) = .empty;
+    defer spans.deinit(allocator);
     const Open = struct { name: []const u8, style: Style, start: usize };
     var stack: std.ArrayList(Open) = .empty;
+    defer stack.deinit(allocator);
     var i: usize = 0;
     while (i < value.len) {
         const c = value[i];
         if (c == '&') {
             const end = std.mem.indexOfScalarPos(u8, value, i, ';') orelse return error.InvalidMarkup;
             const name = value[i + 1 .. end];
-            if (std.mem.eql(u8, name, "amp")) try text.append(a, '&') else if (std.mem.eql(u8, name, "lt")) try text.append(a, '<') else if (std.mem.eql(u8, name, "gt")) try text.append(a, '>') else if (std.mem.eql(u8, name, "quot")) try text.append(a, '"') else if (std.mem.eql(u8, name, "apos")) try text.append(a, '\'') else if (name.len > 1 and name[0] == '#') {
+            if (std.mem.eql(u8, name, "amp")) try text.append(allocator, '&') else if (std.mem.eql(u8, name, "lt")) try text.append(allocator, '<') else if (std.mem.eql(u8, name, "gt")) try text.append(allocator, '>') else if (std.mem.eql(u8, name, "quot")) try text.append(allocator, '"') else if (std.mem.eql(u8, name, "apos")) try text.append(allocator, '\'') else if (name.len > 1 and name[0] == '#') {
                 const code = (if (name[1] == 'x') std.fmt.parseInt(u21, name[2..], 16) else std.fmt.parseInt(u21, name[1..], 10)) catch return error.InvalidMarkup;
                 var buffer: [4]u8 = undefined;
                 const n = std.unicode.utf8Encode(code, &buffer) catch return error.InvalidMarkup;
-                try text.appendSlice(a, buffer[0..n]);
+                try text.appendSlice(allocator, buffer[0..n]);
             } else return error.InvalidMarkup;
             i = end + 1;
             continue;
         }
         if (c != '<') {
-            try text.append(a, c);
+            try text.append(allocator, c);
             i += 1;
             continue;
         }
@@ -306,7 +322,7 @@ fn parseMarkup(a: std.mem.Allocator, value: []const u8) !Markup {
         if (inner[0] == '/') {
             const open = stack.pop() orelse return error.InvalidMarkup;
             if (!std.mem.eql(u8, std.mem.trim(u8, inner[1..], " "), open.name)) return error.InvalidMarkup;
-            if (text.items.len > open.start) try spans.append(a, .{ .start = open.start, .end = text.items.len, .style = open.style });
+            if (text.items.len > open.start) try spans.append(allocator, .{ .start = open.start, .end = text.items.len, .style = open.style });
             continue;
         }
         const self_closing = inner[inner.len - 1] == '/';
@@ -332,10 +348,12 @@ fn parseMarkup(a: std.mem.Allocator, value: []const u8) !Markup {
         } else if (eql(u8, name, "span")) {
             try spanAttributes(body[name_end..], &style);
         } else return error.InvalidMarkup;
-        if (!self_closing) try stack.append(a, .{ .name = name, .style = style, .start = text.items.len });
+        if (!self_closing) try stack.append(allocator, .{ .name = name, .style = style, .start = text.items.len });
     }
     if (stack.items.len != 0) return error.InvalidMarkup;
-    return .{ .text = text.items, .spans = spans.items };
+    const owned_spans = try spans.toOwnedSlice(allocator);
+    errdefer allocator.free(owned_spans);
+    return .{ .text = try text.toOwnedSlice(allocator), .spans = owned_spans };
 }
 
 fn spanAttributes(text: []const u8, style: *Style) !void {
@@ -455,9 +473,11 @@ const Line = struct {
     hyphen: bool = false,
 };
 
+/// One renderLayout call. Text and spans are borrowed; the rest is owned and
+/// freed by deinit.
 const Layout = struct {
     renderer: *Renderer,
-    a: std.mem.Allocator,
+    allocator: std.mem.Allocator,
     text: []const u8,
     spans: []const Span,
     options: Renderer.Options,
@@ -474,6 +494,15 @@ const Layout = struct {
     logical_height: f64 = 0,
     baseline: f64 = 0,
     ellipsized: bool = false,
+
+    fn deinit(self: *Layout) void {
+        self.items.deinit(self.allocator);
+        self.allocator.free(self.advances);
+        self.allocator.free(self.levels);
+        self.allocator.free(self.paragraph_rtl);
+        self.glyphs.deinit(self.allocator);
+        self.decorations.deinit(self.allocator);
+    }
 
     fn styleAt(self: *const Layout, offset: usize) Style {
         var style: Style = .{};
@@ -507,20 +536,22 @@ const Layout = struct {
     fn itemize(self: *Layout) !void {
         const text = self.text;
         var codepoints: std.ArrayList(struct { offset: usize, value: u21 }) = .empty;
+        defer codepoints.deinit(self.allocator);
         var view = std.unicode.Utf8View.initUnchecked(text).iterator();
         var offset: usize = 0;
         while (view.nextCodepointSlice()) |slice| {
-            try codepoints.append(self.a, .{ .offset = offset, .value = std.unicode.utf8Decode(slice) catch 0xFFFD });
+            try codepoints.append(self.allocator, .{ .offset = offset, .value = std.unicode.utf8Decode(slice) catch 0xFFFD });
             offset += slice.len;
         }
-        self.levels = try self.a.alloc(u8, text.len);
-        self.paragraph_rtl = try self.a.alloc(bool, text.len);
+        self.levels = try self.allocator.alloc(u8, text.len);
+        self.paragraph_rtl = try self.allocator.alloc(bool, text.len);
         // Resolve bidi levels paragraph by paragraph.
         var start: usize = 0;
         while (start < codepoints.items.len) {
             var stop = start;
             while (stop < codepoints.items.len and codepoints.items[stop].value != '\n') stop += 1;
-            const classes = try self.a.alloc(Class, stop - start);
+            const classes = try self.allocator.alloc(Class, stop - start);
+            defer self.allocator.free(classes);
             var base: u8 = 0;
             var found = false;
             for (codepoints.items[start..stop], classes) |cp, *class| {
@@ -530,7 +561,8 @@ const Layout = struct {
                     found = true;
                 }
             }
-            const levels = try self.a.alloc(u8, stop - start);
+            const levels = try self.allocator.alloc(u8, stop - start);
+            defer self.allocator.free(levels);
             resolveLevels(classes, levels, base);
             for (codepoints.items[start..stop], levels) |cp, level| {
                 const next = if (cp.offset < text.len) std.unicode.utf8ByteSequenceLength(text[cp.offset]) catch 1 else 1;
@@ -563,29 +595,29 @@ const Layout = struct {
                     item.end = end;
                     continue;
                 }
-                try self.items.append(self.a, item.*);
+                try self.items.append(self.allocator, item.*);
             }
             current = .{ .start = cp.offset, .end = end, .face = face, .size = size, .weight = self.descriptionFor(style).weight, .level = level, .style = style };
             if (cp.value == '\n') {
-                try self.items.append(self.a, current.?);
+                try self.items.append(self.allocator, current.?);
                 current = null;
             }
         }
-        if (current) |item| try self.items.append(self.a, item);
+        if (current) |item| try self.items.append(self.allocator, item);
     }
 
     fn shape(self: *Layout, item: Item, start: usize, end: usize) ![]shaper.Glyph {
         item.face.configure(item.size, self.points(item.size), item.weight);
-        return item.face.shape(self.a, self.text, start, end, item.level % 2 == 1);
+        return item.face.shape(self.allocator, self.text, start, end, item.level % 2 == 1);
     }
 
     fn measure(self: *Layout) !void {
-        self.advances = try self.a.alloc(f64, self.text.len + 1);
+        self.advances = try self.allocator.alloc(f64, self.text.len + 1);
         @memset(self.advances, 0);
         for (self.items.items) |item| {
             if (self.text[item.start] == '\n') continue;
             const shaped = try self.shape(item, item.start, item.end);
-            defer self.a.free(shaped);
+            defer self.allocator.free(shaped);
             for (shaped) |glyph| self.advances[glyph.cluster] += snap(glyph.x_advance);
         }
     }
@@ -619,8 +651,10 @@ const Layout = struct {
         return false;
     }
 
+    /// The lines to place, owned by the caller.
     fn breakLines(self: *Layout) ![]Line {
         var lines: std.ArrayList(Line) = .empty;
+        errdefer lines.deinit(self.allocator);
         const limit: ?f64 = if (self.options.width) |w| @floatFromInt(w) else null;
         const multiline = self.options.lines != null;
         const max_lines: ?usize = if (self.options.ellipsize) (self.options.lines orelse 1) else null;
@@ -664,14 +698,14 @@ const Layout = struct {
                     if (best) |b| {
                         end = b;
                         if (hyphen) {
-                            try lines.append(self.a, .{ .start = start, .end = end, .hyphen = true });
+                            try lines.append(self.allocator, .{ .start = start, .end = end, .hyphen = true });
                             start = end;
                             continue;
                         }
                     }
                 }
             }
-            try lines.append(self.a, .{ .start = start, .end = end });
+            try lines.append(self.allocator, .{ .start = start, .end = end });
             if (end == stop) {
                 if (stop >= text.len) break;
                 start = stop + 1;
@@ -695,7 +729,7 @@ const Layout = struct {
                 self.ellipsized = true;
             }
         }
-        return lines.items;
+        return lines.toOwnedSlice(self.allocator);
     }
 
     fn previousStart(text: []const u8, offset: usize) usize {
@@ -728,7 +762,7 @@ const Layout = struct {
     fn symbolWidth(self: *Layout, offset: usize, symbol: []const u8) !f64 {
         const near = self.itemAt(offset) orelse (if (self.items.items.len > 0) self.items.items[0] else return 0);
         const info = try self.symbolItem(near, symbol);
-        self.a.free(info.glyphs);
+        self.allocator.free(info.glyphs);
         return info.width;
     }
 
@@ -747,7 +781,7 @@ const Layout = struct {
             item.face = self.renderer.pick(owner, codepoint) orelse item.face;
         }
         item.face.configure(item.size, self.points(item.size), item.weight);
-        const glyphs = try item.face.shape(self.a, symbol, 0, symbol.len, item.level % 2 == 1);
+        const glyphs = try item.face.shape(self.allocator, symbol, 0, symbol.len, item.level % 2 == 1);
         var total: f64 = 0;
         for (glyphs) |p| total += snap(p.x_advance);
         return .{ .glyphs = glyphs, .item = item, .width = total };
@@ -768,11 +802,16 @@ const Layout = struct {
         if (self.items.items.len == 0) return error.FontMap;
         try self.measure();
         const lines = try self.breakLines();
+        defer self.allocator.free(lines);
         const limit: ?f64 = if (self.options.width) |w| @floatFromInt(w) else null;
         var y: f64 = 0;
         // Lay out lines first so alignment can use the widest line.
         const Placed = struct { runs: []Run, width: f64, ascent: f64, descent: f64, ellipsis: ?Item, ellipsis_width: f64, rtl: bool, hyphen: ?Item };
         var placed: std.ArrayList(Placed) = .empty;
+        defer {
+            for (placed.items) |line| self.allocator.free(line.runs);
+            placed.deinit(self.allocator);
+        }
         var widest: f64 = 0;
         for (lines) |line| {
             var end = line.end;
@@ -783,7 +822,7 @@ const Layout = struct {
             if (line.ellipsis) {
                 const near = self.itemAt(if (end > line.start) previousStart(self.text, end) else line.start) orelse self.items.items[0];
                 const info = try self.ellipsisItem(near);
-                self.a.free(info.glyphs);
+                self.allocator.free(info.glyphs);
                 ellipsis_item = info.item;
                 ellipsis_width = info.width;
                 if (limit) |w| {
@@ -792,6 +831,7 @@ const Layout = struct {
                 }
             }
             var runs: std.ArrayList(Run) = .empty;
+            errdefer runs.deinit(self.allocator);
             var ascent: f64 = 0;
             var descent: f64 = 0;
             for (self.items.items) |item| {
@@ -799,7 +839,7 @@ const Layout = struct {
                 const e = @min(item.end, end);
                 if (s >= e) continue;
                 if (self.text[s] == '\n') continue;
-                try runs.append(self.a, .{ .item = item, .start = s, .end = e });
+                try runs.append(self.allocator, .{ .item = item, .start = s, .end = e });
             }
             for (runs.items) |r| {
                 r.item.face.configure(r.item.size, self.points(r.item.size), r.item.weight);
@@ -845,14 +885,15 @@ const Layout = struct {
             if (line.hyphen and end > line.start) {
                 const near = self.itemAt(previousStart(self.text, end)) orelse self.items.items[0];
                 const info = try self.symbolItem(near, hyphen_symbol);
-                self.a.free(info.glyphs);
+                self.allocator.free(info.glyphs);
                 hyphen_item = info.item;
                 hyphen_width = info.width;
             }
             // Pango gives an ellipsized line the full layout width.
             const line_width = if (ellipsis_item != null and limit != null) limit.? else self.width(line.start, end) + ellipsis_width + hyphen_width;
             widest = @max(widest, line_width);
-            try placed.append(self.a, .{ .runs = runs.items, .width = line_width, .ascent = ascent, .descent = descent, .ellipsis = ellipsis_item, .ellipsis_width = ellipsis_width, .rtl = rtl, .hyphen = hyphen_item });
+            try placed.ensureUnusedCapacity(self.allocator, 1);
+            placed.appendAssumeCapacity(.{ .runs = try runs.toOwnedSlice(self.allocator), .width = line_width, .ascent = ascent, .descent = descent, .ellipsis = ellipsis_item, .ellipsis_width = ellipsis_width, .rtl = rtl, .hyphen = hyphen_item });
         }
         const box = limit orelse widest;
         for (placed.items, 0..) |line, index| {
@@ -880,10 +921,10 @@ const Layout = struct {
             if (ellipsis_first) x = try self.placeEllipsis(line.ellipsis.?, x, baseline);
             for (line.runs) |r| {
                 const shaped = try self.shape(r.item, r.start, r.end);
-                defer self.a.free(shaped);
+                defer self.allocator.free(shaped);
                 const start_x = x;
                 for (shaped) |position| {
-                    try self.glyphs.append(self.a, .{
+                    try self.glyphs.append(self.allocator, .{
                         .face = r.item.face,
                         .id = position.id,
                         .x = x + snap(position.x_offset),
@@ -896,8 +937,8 @@ const Layout = struct {
                 }
                 if (r.item.style.underline or r.item.style.strike) {
                     const thickness = @max(1, @round(r.item.size / 14));
-                    if (r.item.style.underline) try self.decorations.append(self.a, .{ .x = start_x, .width = x - start_x, .y = baseline + @max(1, @round(r.item.size / 10)), .thickness = thickness });
-                    if (r.item.style.strike) try self.decorations.append(self.a, .{ .x = start_x, .width = x - start_x, .y = baseline - @round(r.item.size * 0.3), .thickness = thickness });
+                    if (r.item.style.underline) try self.decorations.append(self.allocator, .{ .x = start_x, .width = x - start_x, .y = baseline + @max(1, @round(r.item.size / 10)), .thickness = thickness });
+                    if (r.item.style.strike) try self.decorations.append(self.allocator, .{ .x = start_x, .width = x - start_x, .y = baseline - @round(r.item.size * 0.3), .thickness = thickness });
                 }
             }
             if (line.ellipsis != null and !ellipsis_first) x = try self.placeEllipsis(line.ellipsis.?, x, baseline);
@@ -914,10 +955,10 @@ const Layout = struct {
 
     fn placeSymbol(self: *Layout, near: Item, symbol: []const u8, start: f64, baseline: f64) !f64 {
         const info = try self.symbolItem(near, symbol);
-        defer self.a.free(info.glyphs);
+        defer self.allocator.free(info.glyphs);
         var x = start;
         for (info.glyphs) |p| {
-            try self.glyphs.append(self.a, .{ .face = info.item.face, .id = p.id, .x = x + snap(p.x_offset), .y = baseline - snap(p.y_offset), .size = info.item.size, .weight = info.item.weight, .points = self.points(info.item.size) });
+            try self.glyphs.append(self.allocator, .{ .face = info.item.face, .id = p.id, .x = x + snap(p.x_offset), .y = baseline - snap(p.y_offset), .size = info.item.size, .weight = info.item.weight, .points = self.points(info.item.size) });
             x += snap(p.x_advance);
         }
         return x;
@@ -928,10 +969,12 @@ const Layout = struct {
         return null;
     }
 
-    fn mask(self: *Layout, allocator: std.mem.Allocator) !Mask {
+    fn mask(self: *Layout) !Mask {
+        const allocator = self.allocator;
         // Glyphs are drawn at whole-pixel pen positions, as FreeType renders them.
         const Placed = struct { bitmap: Bitmap, x: i32, y: i32 };
         var placed: std.ArrayList(Placed) = .empty;
+        defer placed.deinit(allocator);
         var left: i32 = std.math.maxInt(i32);
         var top: i32 = std.math.maxInt(i32);
         var right: i32 = std.math.minInt(i32);
@@ -942,7 +985,7 @@ const Layout = struct {
             if (bitmap.width == 0 or bitmap.height == 0) continue;
             const x: i32 = @as(i32, @intFromFloat(@round(g.x))) + bitmap.left;
             const y: i32 = @as(i32, @intFromFloat(@round(g.y))) - bitmap.top;
-            try placed.append(self.a, .{ .bitmap = bitmap, .x = x, .y = y });
+            try placed.append(allocator, .{ .bitmap = bitmap, .x = x, .y = y });
             left = @min(left, x);
             top = @min(top, y);
             right = @max(right, x + @as(i32, @intCast(bitmap.width)));
@@ -1030,19 +1073,19 @@ test "text masks preserve Unicode, physical scale, baseline and empty strings" {
     defer resources.deinit();
     var renderer: Renderer = .{ .resources = &resources };
     defer renderer.deinit();
-    const a = std.testing.allocator;
-    const small = try renderer.render(a, "Adwaita Sans Bold", 11, "300 × 180 東京");
-    defer small.deinit(a);
-    const large = try renderer.render(a, "Adwaita Sans Bold", 22, "300 × 180 東京");
-    defer large.deinit(a);
+    const allocator = std.testing.allocator;
+    const small = try renderer.render(allocator, "Adwaita Sans Bold", 11, "300 × 180 東京");
+    defer small.deinit(allocator);
+    const large = try renderer.render(allocator, "Adwaita Sans Bold", 22, "300 × 180 東京");
+    defer large.deinit(allocator);
     try std.testing.expect(small.width > 0 and small.height > 0 and small.top < 0);
     try std.testing.expect(std.mem.indexOfNone(u8, small.pixels, &.{0}) != null);
     try std.testing.expect(large.width > small.width and large.height > small.height);
-    const empty = try renderer.render(a, "Adwaita Sans Bold", 11, "");
-    defer empty.deinit(a);
+    const empty = try renderer.render(allocator, "Adwaita Sans Bold", 11, "");
+    defer empty.deinit(allocator);
     try std.testing.expectEqual(@as(usize, 0), empty.pixels.len);
-    try std.testing.expectError(error.InvalidText, renderer.render(a, "Adwaita Sans", 0, "text"));
-    try std.testing.expectError(error.InvalidText, renderer.render(a, "Adwaita Sans", 11, "\xff"));
+    try std.testing.expectError(error.InvalidText, renderer.render(allocator, "Adwaita Sans", 0, "text"));
+    try std.testing.expectError(error.InvalidText, renderer.render(allocator, "Adwaita Sans", 11, "\xff"));
 }
 
 test "bounded text masks center short labels and ellipsize Unicode at both scales" {
@@ -1053,15 +1096,15 @@ test "bounded text masks center short labels and ellipsize Unicode at both scale
     defer resources.deinit();
     var renderer: Renderer = .{ .resources = &resources };
     defer renderer.deinit();
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     for ([_]u32{ 1, 2 }) |scale| {
-        const short = try renderer.renderLayout(a, "X", .{ .size = 14.6666666667 * @as(f64, @floatFromInt(scale)), .width = 200 * scale, .alignment = .center, .ellipsize = true, .origin = .top });
-        defer short.deinit(a);
+        const short = try renderer.renderLayout(allocator, "X", .{ .size = 14.6666666667 * @as(f64, @floatFromInt(scale)), .width = 200 * scale, .alignment = .center, .ellipsize = true, .origin = .top });
+        defer short.deinit(allocator);
         try std.testing.expect(short.left > @as(i32, @intCast(80 * scale)));
         try std.testing.expect(short.width < 40 * scale);
         try std.testing.expect(short.top >= 0);
-        const long = try renderer.renderLayout(a, "A long window title — 東京 نافذة 🌍", .{ .size = 14.6666666667 * @as(f64, @floatFromInt(scale)), .width = 80 * scale, .alignment = .center, .ellipsize = true, .origin = .top });
-        defer long.deinit(a);
+        const long = try renderer.renderLayout(allocator, "A long window title — 東京 نافذة 🌍", .{ .size = 14.6666666667 * @as(f64, @floatFromInt(scale)), .width = 80 * scale, .alignment = .center, .ellipsize = true, .origin = .top });
+        defer long.deinit(allocator);
         try std.testing.expect(long.width > 0 and long.width <= 82 * scale);
         try std.testing.expect(long.height > 0);
         try std.testing.expect(long.ellipsized);
@@ -1119,4 +1162,25 @@ test "markup weights outside the CSS range fall back to normal" {
         const parsed = try parseMarkup(arena.allocator(), markup);
         try std.testing.expectEqual(@as(?f64, 400), parsed.spans[0].style.weight);
     }
+}
+
+test "renderLayout frees everything when an allocation fails" {
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
+    defer test_environment.deinit();
+    var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, &test_environment);
+    defer resources.deinit();
+    var renderer: Renderer = .{ .resources = &resources };
+    defer renderer.deinit();
+    // Markup, mixed directions, wrapping with hyphens, decorations and an ellipsis.
+    const text = "<b>Bold</b> <u>underlined</u> <s>struck</s> \u{645}\u{631}\u{62D}\u{628}\u{627} unbreakablewordthatmustsplit\nsecond line\nthird";
+    const options: Renderer.Options = .{ .size = 14, .markup = true, .width = 90, .lines = 3, .ellipsize = true };
+    // The renderer's font and glyph caches outlive layouts; fill them first.
+    const warm = try renderer.renderLayout(std.testing.allocator, text, options);
+    warm.deinit(std.testing.allocator);
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
+        fn render(allocator: std.mem.Allocator, owner: *Renderer, value: []const u8, layout_options: Renderer.Options) !void {
+            const result = try owner.renderLayout(allocator, value, layout_options);
+            result.deinit(allocator);
+        }
+    }.render, .{ &renderer, text, options });
 }

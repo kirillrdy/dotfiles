@@ -44,7 +44,7 @@ pub const Resources = struct {
     }
 
     fn loadDirs(self: *Resources) paths.Dirs {
-        return .load(self.allocator, self.io, self.environ);
+        return paths.Dirs.load(self.allocator, self.io, self.environ) catch @panic("out of memory");
     }
 
     /// The installed fonts, scanned on first use.

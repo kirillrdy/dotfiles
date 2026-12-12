@@ -31,17 +31,17 @@ pub const Watcher = struct {
     const Directory = struct { path: [:0]u8, wd: ?i32 = null };
 
     /// `changed` runs on the main loop after directory contents change.
-    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, changed: *const fn (?*anyopaque) void, context: ?*anyopaque) !*Watcher {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, changed: *const fn (?*anyopaque) void, context: ?*anyopaque) !*Watcher {
         const opened = linux.inotify_init1(linux.IN.CLOEXEC);
         if (linux.errno(opened) != .SUCCESS) return error.WatchUnavailable;
-        const self = a.create(Watcher) catch |err| {
+        const self = allocator.create(Watcher) catch |err| {
             _ = linux.close(@intCast(opened));
             return err;
         };
-        self.* = .{ .allocator = a, .io = io, .loop = loop, .fd = @intCast(opened), .changed = changed, .context = context };
+        self.* = .{ .allocator = allocator, .io = io, .loop = loop, .fd = @intCast(opened), .changed = changed, .context = context };
         self.reader = io.concurrent(readLoop, .{self}) catch |err| {
             _ = linux.close(self.fd);
-            a.destroy(self);
+            allocator.destroy(self);
             return err;
         };
         return self;
@@ -137,7 +137,7 @@ test "directory changes, deletion and late creation are reported" {
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     const paths = @import("desktop-paths.zig");
     const Count = struct {
         value: usize = 0,
@@ -155,19 +155,19 @@ test "directory changes, deletion and late creation are reported" {
         }
     };
     var count: Count = .{};
-    const watcher = try Watcher.create(a, std.testing.io, loop, &Count.changed, &count);
+    const watcher = try Watcher.create(allocator, std.testing.io, loop, &Count.changed, &count);
     defer watcher.destroy();
-    var dirs: paths.Dirs = .load(a, std.testing.io, environ);
+    var dirs: paths.Dirs = try .load(allocator, std.testing.io, environ);
     defer dirs.deinit();
-    const base = try std.fmt.allocPrintSentinel(a, "{s}/desktop-watch-test-{d}", .{ dirs.runtime, linux.getpid() }, 0);
-    defer a.free(base);
-    const missing = try std.fmt.allocPrintSentinel(a, "{s}/later", .{base}, 0);
-    defer a.free(missing);
+    const base = try std.fmt.allocPrintSentinel(allocator, "{s}/desktop-watch-test-{d}", .{ dirs.runtime, linux.getpid() }, 0);
+    defer allocator.free(base);
+    const missing = try std.fmt.allocPrintSentinel(allocator, "{s}/later", .{base}, 0);
+    defer allocator.free(missing);
     try paths.makeDirectories(std.testing.io, base, 0o700);
     try watcher.watch(base);
     try watcher.watch(missing);
-    const file = try std.fmt.allocPrintSentinel(a, "{s}/file", .{base}, 0);
-    defer a.free(file);
+    const file = try std.fmt.allocPrintSentinel(allocator, "{s}/file", .{base}, 0);
+    defer allocator.free(file);
     const created = try std.Io.Dir.cwd().createFile(std.testing.io, file, .{ .permissions = .fromMode(0o600) });
     created.close(std.testing.io);
     try count.wait(std.testing.io, loop, 0, 2);

@@ -1674,20 +1674,28 @@ pub const InterfaceInfo = struct {
 
 /// Interfaces parsed from introspection XML. Names point into the XML, which must outlive this.
 pub const Introspection = struct {
-    arena: std.heap.ArenaAllocator,
+    allocator: std.mem.Allocator,
     interfaces: []const InterfaceInfo,
 
     /// Parses the subset of introspection XML used by interface definitions:
     /// node, interface, method, signal, property, arg and annotation elements.
     pub fn parse(allocator: std.mem.Allocator, xml: []const u8) !Introspection {
-        var arena: std.heap.ArenaAllocator = .init(allocator);
-        errdefer arena.deinit();
-        const a = arena.allocator();
         var interfaces: std.ArrayList(InterfaceInfo) = .empty;
+        errdefer {
+            for (interfaces.items) |item| freeInterface(allocator, item);
+            interfaces.deinit(allocator);
+        }
         var methods: std.ArrayList(MethodInfo) = .empty;
+        errdefer {
+            for (methods.items) |item| freeMethod(allocator, item);
+            methods.deinit(allocator);
+        }
         var properties: std.ArrayList(PropertyInfo) = .empty;
+        errdefer properties.deinit(allocator);
         var in: std.ArrayList(u8) = .empty;
+        defer in.deinit(allocator);
         var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(allocator);
         var interface_name: ?[]const u8 = null;
         var interface_start: usize = 0;
         var method_name: ?[]const u8 = null;
@@ -1709,13 +1717,19 @@ pub const Introspection = struct {
             const attributes = tag[name_end..];
             if (std.mem.eql(u8, element, "interface")) {
                 if (closing) {
-                    try interfaces.append(a, .{ .name = interface_name orelse return error.InvalidXml, .xml = xml[interface_start..position], .methods = try methods.toOwnedSlice(a), .properties = try properties.toOwnedSlice(a) });
+                    const name = interface_name orelse return error.InvalidXml;
+                    try interfaces.ensureUnusedCapacity(allocator, 1);
+                    const owned_properties = try properties.toOwnedSlice(allocator);
+                    errdefer allocator.free(owned_properties);
+                    // Taken last: nothing can fail after the methods leave their list.
+                    const owned_methods = try methods.toOwnedSlice(allocator);
+                    interfaces.appendAssumeCapacity(.{ .name = name, .xml = xml[interface_start..position], .methods = owned_methods, .properties = owned_properties });
                     interface_name = null;
                 } else {
                     interface_name = attribute(attributes, "name") orelse return error.InvalidXml;
                     interface_start = start;
                     if (self_closing) {
-                        try interfaces.append(a, .{ .name = interface_name.?, .xml = xml[start..position], .methods = &.{}, .properties = &.{} });
+                        try interfaces.append(allocator, .{ .name = interface_name.?, .xml = xml[start..position], .methods = &.{}, .properties = &.{} });
                         interface_name = null;
                     }
                 }
@@ -1727,16 +1741,21 @@ pub const Introspection = struct {
                     out.clearRetainingCapacity();
                 }
                 if (closing or self_closing) {
-                    try methods.append(a, .{ .name = method_name orelse return error.InvalidXml, .in = try a.dupe(u8, in.items), .out = try a.dupe(u8, out.items) });
+                    const name = method_name orelse return error.InvalidXml;
+                    const in_signature = try allocator.dupe(u8, in.items);
+                    errdefer allocator.free(in_signature);
+                    const out_signature = try allocator.dupe(u8, out.items);
+                    errdefer allocator.free(out_signature);
+                    try methods.append(allocator, .{ .name = name, .in = in_signature, .out = out_signature });
                     method_name = null;
                 }
             } else if (std.mem.eql(u8, element, "arg") and method_name != null and !closing) {
                 const signature = attribute(attributes, "type") orelse return error.InvalidXml;
                 const direction = attribute(attributes, "direction") orelse "in";
-                try (if (std.mem.eql(u8, direction, "out")) &out else &in).appendSlice(a, signature);
+                try (if (std.mem.eql(u8, direction, "out")) &out else &in).appendSlice(allocator, signature);
             } else if (std.mem.eql(u8, element, "property") and interface_name != null and !closing) {
                 const access = attribute(attributes, "access") orelse "read";
-                try properties.append(a, .{
+                try properties.append(allocator, .{
                     .name = attribute(attributes, "name") orelse return error.InvalidXml,
                     .signature = attribute(attributes, "type") orelse return error.InvalidXml,
                     .readable = std.mem.indexOf(u8, access, "read") != null,
@@ -1745,10 +1764,20 @@ pub const Introspection = struct {
             }
         }
         if (interface_name != null or method_name != null) return error.InvalidXml;
-        return .{ .arena = arena, .interfaces = interfaces.items };
+        return .{ .allocator = allocator, .interfaces = try interfaces.toOwnedSlice(allocator) };
     }
     pub fn deinit(self: *Introspection) void {
-        self.arena.deinit();
+        for (self.interfaces) |item| freeInterface(self.allocator, item);
+        self.allocator.free(self.interfaces);
+    }
+    fn freeInterface(allocator: std.mem.Allocator, item: InterfaceInfo) void {
+        for (item.methods) |method| freeMethod(allocator, method);
+        allocator.free(item.methods);
+        allocator.free(item.properties);
+    }
+    fn freeMethod(allocator: std.mem.Allocator, item: MethodInfo) void {
+        allocator.free(item.in);
+        allocator.free(item.out);
     }
     pub fn find(self: *const Introspection, name: []const u8) ?*const InterfaceInfo {
         for (self.interfaces) |*item| if (std.mem.eql(u8, item.name, name)) return item;
@@ -1886,4 +1915,21 @@ test "introspection XML yields methods, signatures and property access" {
     try std.testing.expect(std.mem.endsWith(u8, info.xml, "</interface>"));
     try std.testing.expectEqual(@as(usize, 0), parsed.find("org.example.Empty").?.methods.len);
     try std.testing.expectError(error.InvalidXml, Introspection.parse(std.testing.allocator, "<node><interface name=\"x\"><method name=\"m\"></interface></node>"));
+    try std.testing.expectError(error.InvalidXml, Introspection.parse(std.testing.allocator, "<node><interface name=\"x\"><method name=\"m\"><arg type=\"s\"/></method><property name=\"p\" type=\"s\"/>"));
+}
+
+test "introspection parse frees everything when an allocation fails" {
+    const xml =
+        \\<node>
+        \\  <interface name="a"><method name="M"><arg type="s"/><arg type="u" direction="out"/></method><property name="P" type="s"/></interface>
+        \\  <interface name="b"><method name="N"/></interface>
+        \\  <interface name="c"/>
+        \\</node>
+    ;
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
+        fn parse(allocator: std.mem.Allocator, input: []const u8) !void {
+            var parsed = try Introspection.parse(allocator, input);
+            parsed.deinit();
+        }
+    }.parse, .{xml});
 }

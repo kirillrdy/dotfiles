@@ -480,57 +480,44 @@ const Plan = struct {
     const Spec = struct { tag: u32, mask: u32 = global_mask, stage: u8 };
 
     fn create(face: *Face, script: u32, direction: Direction, coords: []const f32) !*Plan {
-        const a = face.allocator;
-        const self = try a.create(Plan);
-        errdefer a.destroy(self);
+        const allocator = face.allocator;
+        const self = try allocator.create(Plan);
+        errdefer allocator.destroy(self);
         self.* = .{ .script = script, .direction = direction, .coord_count = @min(coords.len, opentype.max_axes) };
         @memcpy(self.coords[0..self.coord_count], coords[0..self.coord_count]);
         const tags = scriptTags(script);
 
-        var specs: std.ArrayList(Spec) = .empty;
-        defer specs.deinit(a);
-        const add = struct {
-            fn f(list: *std.ArrayList(Spec), allocator: std.mem.Allocator, spec: Spec) !void {
-                // A feature requested again keeps its earliest stage, as hb_ot_map does.
-                for (list.items) |existing| if (existing.tag == spec.tag) return;
-                try list.append(allocator, spec);
-            }
-        }.f;
-        var stage: u8 = 0;
-        try add(&specs, a, .{ .tag = tag("rvrn"), .stage = stage });
-        stage += 1;
-        if (direction == .ltr) {
-            try add(&specs, a, .{ .tag = tag("ltra"), .stage = stage });
-            try add(&specs, a, .{ .tag = tag("ltrm"), .stage = stage });
-        } else {
-            try add(&specs, a, .{ .tag = tag("rtla"), .stage = stage });
-            try add(&specs, a, .{ .tag = tag("rtlm"), .mask = rtlm_mask, .stage = stage });
-        }
-        for ([_]*const [4]u8{ "abvm", "blwm", "ccmp", "locl", "mark", "mkmk", "rlig", "calt", "clig", "curs", "dist", "kern", "liga", "rclt" }) |name| {
-            try add(&specs, a, .{ .tag = tag(name), .stage = stage });
-        }
+        // Variation substitutions run alone in stage 0; the rest share stage 1.
+        const common = [_]*const [4]u8{ "abvm", "blwm", "ccmp", "locl", "mark", "mkmk", "rlig", "calt", "clig", "curs", "dist", "kern", "liga", "rclt" };
+        var specs: [3 + common.len]Spec = undefined;
+        specs[0] = .{ .tag = tag("rvrn"), .stage = 0 };
+        specs[1..3].* = if (direction == .ltr)
+            .{ .{ .tag = tag("ltra"), .stage = 1 }, .{ .tag = tag("ltrm"), .stage = 1 } }
+        else
+            .{ .{ .tag = tag("rtla"), .stage = 1 }, .{ .tag = tag("rtlm"), .mask = rtlm_mask, .stage = 1 } };
+        for (common, specs[3..]) |name, *spec| spec.* = .{ .tag = tag(name), .stage = 1 };
 
-        if (face.gsub) |layout| self.gsub = try collect(a, layout, &tags, specs.items, coords, false);
-        errdefer a.free(self.gsub);
-        if (face.gpos) |layout| self.gpos = try collect(a, layout, &tags, specs.items, coords, true);
+        if (face.gsub) |layout| self.gsub = try collect(allocator, layout, &tags, &specs, coords, false);
+        errdefer allocator.free(self.gsub);
+        if (face.gpos) |layout| self.gpos = try collect(allocator, layout, &tags, &specs, coords, true);
         return self;
     }
 
-    fn destroy(self: *Plan, a: std.mem.Allocator) void {
-        a.free(self.gsub);
-        a.free(self.gpos);
-        a.destroy(self);
+    fn destroy(self: *Plan, allocator: std.mem.Allocator) void {
+        allocator.free(self.gsub);
+        allocator.free(self.gpos);
+        allocator.destroy(self);
     }
 
     /// Lookups of the requested features in stage order, then lookup order,
     /// with duplicates within a stage merged.
-    fn collect(a: std.mem.Allocator, layout: Layout, tags: []const u32, specs: []const Spec, coords: []const f32, single_stage: bool) ![]LookupRef {
+    fn collect(allocator: std.mem.Allocator, layout: Layout, tags: []const u32, specs: []const Spec, coords: []const f32, single_stage: bool) ![]LookupRef {
         var refs: std.ArrayList(LookupRef) = .empty;
-        defer refs.deinit(a);
-        const lang = layout.langSys(tags) orelse return a.alloc(LookupRef, 0);
+        defer refs.deinit(allocator);
+        const lang = layout.langSys(tags) orelse return allocator.alloc(LookupRef, 0);
         const record = layout.variationRecord(coords);
         const required = lang.u16At(2) catch 0xffff;
-        if (required != 0xffff) try appendFeature(a, &refs, layout, required, record, .{ .tag = 0, .stage = 0 });
+        if (required != 0xffff) try appendFeature(allocator, &refs, layout, required, record, .{ .tag = 0, .stage = 0 });
         const count = lang.u16At(4) catch 0;
         for (specs) |spec| {
             for (0..count) |i| {
@@ -538,7 +525,7 @@ const Plan = struct {
                 if (layout.featureTag(index) != spec.tag) continue;
                 var resolved = spec;
                 if (single_stage) resolved.stage = 0;
-                try appendFeature(a, &refs, layout, index, record, resolved);
+                try appendFeature(allocator, &refs, layout, index, record, resolved);
                 break;
             }
         }
@@ -548,7 +535,7 @@ const Plan = struct {
             }
         }.less);
         var merged: std.ArrayList(LookupRef) = .empty;
-        errdefer merged.deinit(a);
+        errdefer merged.deinit(allocator);
         for (refs.items) |item| {
             if (merged.items.len > 0) {
                 const last = &merged.items[merged.items.len - 1];
@@ -557,17 +544,17 @@ const Plan = struct {
                     continue;
                 }
             }
-            try merged.append(a, item);
+            try merged.append(allocator, item);
         }
-        return merged.toOwnedSlice(a);
+        return merged.toOwnedSlice(allocator);
     }
 
-    fn appendFeature(a: std.mem.Allocator, refs: *std.ArrayList(LookupRef), layout: Layout, index: u16, record: ?u32, spec: Spec) !void {
+    fn appendFeature(allocator: std.mem.Allocator, refs: *std.ArrayList(LookupRef), layout: Layout, index: u16, record: ?u32, spec: Spec) !void {
         const table = layout.feature(index, record) orelse return;
         const count = table.u16At(2) catch return;
         for (0..count) |k| {
             const lookup = table.u16At(4 + 2 * k) catch return;
-            try refs.append(a, .{ .index = lookup, .mask = spec.mask, .stage = spec.stage });
+            try refs.append(allocator, .{ .index = lookup, .mask = spec.mask, .stage = spec.stage });
         }
     }
 };
@@ -660,7 +647,7 @@ const max_nesting = 6;
 const max_plans = 16;
 
 const Shaper = struct {
-    a: std.mem.Allocator,
+    allocator: std.mem.Allocator,
     face: *const Face,
     coords: []const f32,
     scale: i32,
@@ -909,8 +896,8 @@ const Shaper = struct {
                 if (self.buffer.items.len + count > self.max_len) return null;
                 const original = self.buffer.items[i];
                 const guess: u32 = if (original.props & ligature_glyph != 0) base_glyph else 0;
-                const parts = try self.a.alloc(Info, count);
-                defer self.a.free(parts);
+                const parts = try self.allocator.alloc(Info, count);
+                defer self.allocator.free(parts);
                 for (parts, 0..) |*part, k| {
                     part.* = original;
                     self.setGlyph(part, try sequence.u16At(2 + 2 * k), guess);
@@ -918,7 +905,7 @@ const Shaper = struct {
                     part.lig_id = 0;
                     part.lig_comp = @intCast(@min(k, 255));
                 }
-                try self.buffer.replaceRange(self.a, i, 1, parts);
+                try self.buffer.replaceRange(self.allocator, i, 1, parts);
                 return i + count;
             },
             3 => {
@@ -1467,7 +1454,7 @@ const Shaper = struct {
             piece.cp = part;
             if (k > 0) piece.continuation = true;
             if (self.hasGlyph(part)) {
-                try out.append(self.a, piece);
+                try out.append(self.allocator, piece);
             } else if (!try self.decompose(out, piece, depth + 1)) return false;
         }
         return true;
@@ -1478,8 +1465,8 @@ const Shaper = struct {
     /// pairs the font has a precomposed glyph for.
     fn normalize(self: *Shaper) !void {
         var out: std.ArrayList(Info) = .empty;
-        defer out.deinit(self.a);
-        try out.ensureTotalCapacity(self.a, self.buffer.items.len);
+        defer out.deinit(self.allocator);
+        try out.ensureTotalCapacity(self.allocator, self.buffer.items.len);
         for (self.buffer.items) |item| {
             // A variation sequence the font maps becomes one glyph; otherwise the
             // selector stays for GSUB and is hidden after it.
@@ -1491,11 +1478,11 @@ const Shaper = struct {
                         continue;
                     };
                 }
-                try out.append(self.a, item);
+                try out.append(self.allocator, item);
                 continue;
             }
             if (self.hasGlyph(item.cp)) {
-                try out.append(self.a, item);
+                try out.append(self.allocator, item);
                 continue;
             }
             const mark = out.items.len;
@@ -1508,7 +1495,7 @@ const Shaper = struct {
             } else if (item.cp == 0x2011 and self.hasGlyph(0x2010)) {
                 fallback.cp = 0x2010;
             }
-            try out.append(self.a, fallback);
+            try out.append(self.allocator, fallback);
         }
         // Canonical ordering of mark sequences.
         const items = out.items;
@@ -1540,7 +1527,7 @@ const Shaper = struct {
                     continue;
                 };
             };
-            try self.buffer.append(self.a, item);
+            try self.buffer.append(self.allocator, item);
             if (class == 0) starter = self.buffer.items.len - 1;
         }
     }
@@ -1571,13 +1558,13 @@ fn isExtendedPictographic(cp: u21) bool {
 /// Shapes `text[start..end]` in `direction` at `size` pixels per em with the
 /// normalized variation coordinates `coords`. Glyphs come back in visual
 /// order.
-pub fn shape(a: std.mem.Allocator, face: *Face, coords: []const f32, size: f64, text: []const u8, start: usize, end: usize, direction: Direction) ![]Glyph {
+pub fn shape(allocator: std.mem.Allocator, face: *Face, coords: []const f32, size: f64, text: []const u8, start: usize, end: usize, direction: Direction) ![]Glyph {
     if (!std.math.isFinite(size) or size <= 0 or size > 16384 or end > text.len) return error.InvalidText;
-    if (start >= end) return a.alloc(Glyph, 0);
+    if (start >= end) return allocator.alloc(Glyph, 0);
     const scale: i32 = @intFromFloat(@round(size * 64));
     const upem = face.font.units_per_em;
     var s: Shaper = .{
-        .a = a,
+        .allocator = allocator,
         .face = face,
         .coords = coords,
         .scale = scale,
@@ -1586,7 +1573,7 @@ pub fn shape(a: std.mem.Allocator, face: *Face, coords: []const f32, size: f64, 
         .multf = @as(f32, @floatFromInt(scale)) / @as(f32, @floatFromInt(upem)),
         .direction = direction,
     };
-    defer s.buffer.deinit(a);
+    defer s.buffer.deinit(allocator);
 
     // Characters with Unicode properties and grapheme clusters.
     var script: ?u32 = null;
@@ -1607,7 +1594,7 @@ pub fn shape(a: std.mem.Allocator, face: *Face, coords: []const f32, size: f64, 
             const value = unicode.script(cp);
             if (value != iso("Zyyy") and value != iso("Zinh") and value != iso("Zzzz")) script = value;
         }
-        try s.buffer.append(a, item);
+        try s.buffer.append(allocator, item);
     }
     // As HarfBuzz, substitutions may multiply the text 64 times, or to 16384 glyphs.
     s.max_len = @min(@max(64 * s.buffer.items.len, 16384), 1 << 20);
@@ -1697,7 +1684,7 @@ pub fn shape(a: std.mem.Allocator, face: *Face, coords: []const f32, size: f64, 
     for (0..s.buffer.items.len) |k| s.propagate(k, 0);
     if (s.direction == .rtl) std.mem.reverse(Info, s.buffer.items);
 
-    const glyphs = try a.alloc(Glyph, s.buffer.items.len);
+    const glyphs = try allocator.alloc(Glyph, s.buffer.items.len);
     for (s.buffer.items, glyphs) |item, *glyph| glyph.* = .{
         .id = item.glyph,
         .cluster = item.cluster,
