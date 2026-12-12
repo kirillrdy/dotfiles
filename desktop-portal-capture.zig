@@ -84,13 +84,21 @@ pub const Capture = struct {
 pub fn image(allocator: std.mem.Allocator, frame: *const sc.FrameCapture) !Image {
     if (frame.memory == null) return error.InvalidFrame;
     if (frame.format != sc.wl.wl_shm.Format.xrgb8888 and frame.format != sc.wl.wl_shm.Format.argb8888) return error.UnsupportedFormat;
-    return @import("desktop-image.zig").copy(allocator, .{
-        .pixels = @alignCast(frame.memory.?[0..frame.length]),
-        .width = frame.width,
-        .height = frame.height,
-        .stride = frame.stride,
-        .y_invert = frame.y_invert,
-    });
+    if (frame.width == 0 or frame.height == 0 or frame.width > 16384 or frame.height > 16384) return error.InvalidFrame;
+    const stride = @as(usize, frame.width) * 4;
+    if (frame.stride < stride or frame.length < @as(usize, frame.stride) * frame.height) return error.InvalidFrame;
+    const pixels = try allocator.alignedAlloc(u8, .of(u32), stride * frame.height);
+    const endian = @import("builtin").cpu.arch.endian();
+    for (0..frame.height) |y| {
+        const source_y = if (frame.y_invert) frame.height - 1 - y else y;
+        const row = pixels[y * stride ..][0..stride];
+        @memcpy(row, frame.memory.?[source_y * frame.stride ..][0..stride]);
+        for (0..frame.width) |x| {
+            const pixel = row[x * 4 ..][0..4];
+            std.mem.writeInt(u32, pixel, std.mem.readInt(u32, pixel, endian) | 0xff000000, endian);
+        }
+    }
+    return .{ .pixels = pixels, .width = frame.width, .height = frame.height, .stride = stride };
 }
 
 pub const Picked = struct { name: []const u8, width: i32, height: i32 };
@@ -346,17 +354,19 @@ test "capture images normalize inverted rows and preserve padding and RGB channe
     };
     const surface = try image(std.testing.allocator, &frame);
     defer std.testing.allocator.free(surface.pixels);
-    const bytes = surface.pixels;
-    const stride = surface.stride;
-    const endian = @import("builtin").cpu.arch.endian();
-    try std.testing.expectEqual(@as(u32, 0xff), std.mem.readInt(u32, bytes[0..4], endian) & 0xffffff);
-    try std.testing.expectEqual(@as(u32, 0xffffff), std.mem.readInt(u32, bytes[4..8], endian) & 0xffffff);
-    try std.testing.expectEqual(@as(u32, 0xff0000), std.mem.readInt(u32, bytes[stride..][0..4], endian) & 0xffffff);
+    @memset(&pixels, 0);
+    try std.testing.expectEqualSlices(u32, &.{ 0xff0000ff, 0xffffffff, 0xffff0000, 0xff00ff00 }, std.mem.bytesAsSlice(u32, surface.pixels));
     var invalid = frame;
     invalid.length -= 1;
     try std.testing.expectError(error.InvalidFrame, image(std.testing.allocator, &invalid));
     invalid = frame;
     invalid.stride = 4;
+    try std.testing.expectError(error.InvalidFrame, image(std.testing.allocator, &invalid));
+    invalid = frame;
+    invalid.width = 0;
+    try std.testing.expectError(error.InvalidFrame, image(std.testing.allocator, &invalid));
+    invalid = frame;
+    invalid.width = 16385;
     try std.testing.expectError(error.InvalidFrame, image(std.testing.allocator, &invalid));
     invalid = frame;
     invalid.format = 0xdeadbeef;
