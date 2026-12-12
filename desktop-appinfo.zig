@@ -247,8 +247,8 @@ pub const LaunchOptions = struct {
     uris: []const []const u8 = &.{},
     /// An xdg-activation token for the started application.
     activation_token: ?[]const u8 = null,
-    /// Cancels a pending D-Bus activation, which then completes with failure.
-    cancellable: ?*mainloop.Cancellable = null,
+    /// Optional slot filled with the pending D-Bus activation request, if any.
+    request: ?*?*@import("desktop-dbus-loop.zig").Request = null,
 };
 
 pub const Done = *const fn (?*anyopaque, bool) void;
@@ -331,10 +331,11 @@ fn activate(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Envi
         state = completion;
     }
     const dbus_loop = @import("desktop-dbus-loop.zig");
-    if (options.uris.len > 0)
-        dbus_loop.request(gpa, io, environ, loop, .session, target, .{ options.uris, platform_data }, 25000, options.cancellable, handler, state)
+    const req = if (options.uris.len > 0)
+        dbus_loop.request(gpa, io, environ, loop, .session, target, .{ options.uris, platform_data }, 25000, handler, state)
     else
-        dbus_loop.request(gpa, io, environ, loop, .session, target, .{platform_data}, 25000, options.cancellable, handler, state);
+        dbus_loop.request(gpa, io, environ, loop, .session, target, .{platform_data}, 25000, handler, state);
+    if (options.request) |slot| slot.* = req;
 }
 
 /// GThemedIcon names drop image suffixes; absolute paths are files.

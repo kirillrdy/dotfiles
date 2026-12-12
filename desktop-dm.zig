@@ -10,55 +10,6 @@ const dbus = @import("dbus");
 const greeter = @import("desktop-greeter.zig");
 const auth_check = @import("desktop-lock-auth.zig");
 
-/// An environment for execve built without allocating, so a forked child
-/// can assemble one before it execs. Entries that do not fit are dropped.
-const ChildEnv = struct {
-    storage: [16384]u8 = undefined,
-    used: usize = 0,
-    entries: [128:null]?[*:0]const u8 = @splat(null),
-    count: usize = 0,
-
-    /// Sets `name` to `value`, keeping an existing entry when `replace` is false.
-    fn set(self: *ChildEnv, name: []const u8, value: []const u8, replace: bool) void {
-        const slot = for (self.entries[0..self.count], 0..) |entry, i| {
-            const text = std.mem.span(entry.?);
-            if (text.len > name.len and text[name.len] == '=' and std.mem.eql(u8, text[0..name.len], name)) break i;
-        } else self.count;
-        if (slot < self.count and !replace) return;
-        if (slot == self.entries.len or self.storage.len - self.used < name.len + value.len + 2) return;
-        const bytes = self.storage[self.used..][0 .. name.len + value.len + 2];
-        @memcpy(bytes[0..name.len], name);
-        bytes[name.len] = '=';
-        @memcpy(bytes[name.len + 1 ..][0..value.len], value);
-        bytes[bytes.len - 1] = 0;
-        const text = bytes[0 .. bytes.len - 1 :0];
-        self.used += bytes.len;
-        self.entries[slot] = text.ptr;
-        if (slot == self.count) self.count += 1;
-    }
-
-    /// Adds a `NAME=value` entry, ignoring text without a name.
-    fn put(self: *ChildEnv, entry: []const u8, replace: bool) void {
-        const eq = std.mem.indexOfScalar(u8, entry, '=') orelse return;
-        if (eq > 0) self.set(entry[0..eq], entry[eq + 1 ..], replace);
-    }
-};
-
-test "child environments replace, keep and terminate entries" {
-    var env: ChildEnv = .{};
-    env.put("PATH=/usr/bin", true);
-    env.set("HOME", "/home/user", true);
-    env.set("HOME", "/root", true);
-    env.set("PATH", "/default/bin", false);
-    env.set("PATHS", "x", false);
-    env.put("=ignored", true);
-    try std.testing.expectEqual(@as(usize, 3), env.count);
-    try std.testing.expectEqualStrings("PATH=/usr/bin", std.mem.span(env.entries[0].?));
-    try std.testing.expectEqualStrings("HOME=/root", std.mem.span(env.entries[1].?));
-    try std.testing.expectEqualStrings("PATHS=x", std.mem.span(env.entries[2].?));
-    try std.testing.expectEqual(@as(?[*:0]const u8, null), env.entries[3]);
-}
-
 const TIOCSCTTY: u32 = 0x540e;
 const VT_ACTIVATE: u32 = 0x5606;
 const VT_WAITACTIVE: u32 = 0x5607;
@@ -229,8 +180,18 @@ fn copyZ(comptime N: usize, value: ?[*:0]const u8) [N:0]u8 {
 
 /// Unlocks desktop-secrets for `username` by feeding `password` over a private
 /// socketpair to `/proc/self/exe secrets-login` running as the user's UID/GID.
-fn unlockSecrets(io: std.Io, username: []const u8, uid: u32, gid: u32, home: []const u8, runtime_dir: []const u8, session_id: []const u8, password: []const u8) void {
+fn unlockSecrets(a: std.mem.Allocator, io: std.Io, username: []const u8, uid: u32, gid: u32, home: []const u8, runtime_dir: []const u8, session_id: []const u8, password: []const u8) void {
     if (uid == 0 or password.len == 0) return;
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    env.put("HOME", home) catch return;
+    env.put("XDG_RUNTIME_DIR", runtime_dir) catch return;
+    var bus_buf: [96]u8 = undefined;
+    if (std.fmt.bufPrint(&bus_buf, "unix:path=/run/user/{d}/bus", .{uid})) |bus_addr| env.put("DBUS_SESSION_BUS_ADDRESS", bus_addr) catch return else |_| {}
+    env.put("XDG_SESSION_ID", session_id) catch return;
+    const envp = env.createPosixBlock(a, .{}) catch return;
+    defer envp.deinit(a);
+
     var fds: [2]c_int = undefined;
     if (linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds) != 0) return;
     const child = forkProcess() orelse {
@@ -249,16 +210,9 @@ fn unlockSecrets(io: std.Io, username: []const u8, uid: u32, gid: u32, home: []c
         if (nullfd > 2) _ = linux.close(nullfd);
         _ = linux.close_range(3, -1, .{ .UNSHARE = false, .CLOEXEC = false });
 
-        var env: ChildEnv = .{};
-        env.set("HOME", home, true);
-        env.set("XDG_RUNTIME_DIR", runtime_dir, true);
-        var bus_buf: [96]u8 = undefined;
-        if (std.fmt.bufPrint(&bus_buf, "unix:path=/run/user/{d}/bus", .{uid})) |bus_addr| env.set("DBUS_SESSION_BUS_ADDRESS", bus_addr, true) else |_| {}
-        env.set("XDG_SESSION_ID", session_id, true);
-
         users.setIdentity(io, username, uid, gid) catch linux.exit_group(1);
         const argv = [_:null]?[*:0]const u8{ "/proc/self/exe", "secrets-login" };
-        _ = linux.execve("/proc/self/exe", &argv, &env.entries);
+        _ = linux.execve("/proc/self/exe", &argv, envp.slice.ptr);
         linux.exit_group(1);
     }
     _ = linux.close(fds[0]);
@@ -302,6 +256,24 @@ fn runGreeterRound(a: std.mem.Allocator, io: std.Io, environ: *const std.process
             linux.exit_group(1);
         };
 
+        var runtime_buf: [64]u8 = undefined;
+        const runtime_fallback = std.fmt.bufPrint(&runtime_buf, "/run/user/{d}", .{greeter_uid}) catch "/tmp";
+        const runtime_dir = if (session.runtime_len > 0) session.runtime_dir[0..session.runtime_len] else runtime_fallback;
+        var env = std.process.Environ.Map.init(a);
+        defer env.deinit();
+        env.put("HOME", std.mem.span(greeter_home)) catch linux.exit_group(1);
+        env.put("USER", "greeter") catch linux.exit_group(1);
+        env.put("LOGNAME", "greeter") catch linux.exit_group(1);
+        env.put("XDG_RUNTIME_DIR", runtime_dir) catch linux.exit_group(1);
+        if (session.id_len > 0) env.put("XDG_SESSION_ID", session.id[0..session.id_len]) catch linux.exit_group(1);
+        env.put("XDG_SEAT", "seat0") catch linux.exit_group(1);
+        env.put("XDG_VTNR", vt_str) catch linux.exit_group(1);
+        env.put("XDG_SESSION_TYPE", "wayland") catch linux.exit_group(1);
+        env.put("XCURSOR_THEME", "Adwaita") catch linux.exit_group(1);
+        env.put("XCURSOR_SIZE", "24") catch linux.exit_group(1);
+        const envp = env.createPosixBlock(a, .{}) catch linux.exit_group(1);
+        defer envp.deinit(a);
+
         const child_pid = forkProcess() orelse {
             session.close();
             linux.exit_group(1);
@@ -315,28 +287,12 @@ fn runGreeterRound(a: std.mem.Allocator, io: std.Io, environ: *const std.process
             _ = linux.fcntl(target_fd, linux.F.SETFD, 0);
             _ = linux.close_range(4, -1, .{ .UNSHARE = false, .CLOEXEC = false });
 
-            var runtime_buf: [64]u8 = undefined;
-            const runtime_fallback = std.fmt.bufPrint(&runtime_buf, "/run/user/{d}", .{greeter_uid}) catch "/tmp";
-            const runtime_dir = if (session.runtime_len > 0) session.runtime_dir[0..session.runtime_len] else runtime_fallback;
             const saved_home = copyZ(256, greeter_home);
-
-            var env: ChildEnv = .{};
-            env.set("HOME", std.mem.span(greeter_home), true);
-            env.set("USER", "greeter", true);
-            env.set("LOGNAME", "greeter", true);
-            env.set("XDG_RUNTIME_DIR", runtime_dir, true);
-            if (session.id_len > 0) env.set("XDG_SESSION_ID", session.id[0..session.id_len], true);
-            env.set("XDG_SEAT", "seat0", true);
-            env.set("XDG_VTNR", vt_str, true);
-            env.set("XDG_SESSION_TYPE", "wayland", true);
-            env.set("XCURSOR_THEME", "Adwaita", true);
-            env.set("XCURSOR_SIZE", "24", true);
-
             users.setIdentity(io, "greeter", greeter_uid, greeter_gid) catch linux.exit_group(1);
             _ = linux.chdir(&saved_home);
 
             const argv = [_:null]?[*:0]const u8{ "/proc/self/exe", "greeter", "3" };
-            _ = linux.execve("/proc/self/exe", &argv, &env.entries);
+            _ = linux.execve("/proc/self/exe", &argv, envp.slice.ptr);
             linux.exit_group(127);
         }
 
@@ -421,8 +377,28 @@ fn runUserSession(a: std.mem.Allocator, io: std.Io, environ: *const std.process.
         var runtime_buf: [64]u8 = undefined;
         const runtime_fallback = std.fmt.bufPrint(&runtime_buf, "/run/user/{d}", .{uid}) catch "/tmp";
         const runtime_dir = if (session.runtime_len > 0) session.runtime_dir[0..session.runtime_len] else runtime_fallback;
-        unlockSecrets(io, auth.username[0..auth.username_len], uid, gid, std.mem.span(home), runtime_dir, session.id[0..session.id_len], auth.password[0..auth.password_len]);
+        unlockSecrets(a, io, auth.username[0..auth.username_len], uid, gid, std.mem.span(home), runtime_dir, session.id[0..session.id_len], auth.password[0..auth.password_len]);
         auth.clearPassword();
+
+        var env = std.process.Environ.Map.init(a);
+        defer env.deinit();
+        env.put("HOME", std.mem.span(home)) catch linux.exit_group(1);
+        env.put("USER", std.mem.span(username)) catch linux.exit_group(1);
+        env.put("LOGNAME", std.mem.span(username)) catch linux.exit_group(1);
+        env.put("SHELL", std.mem.span(shell)) catch linux.exit_group(1);
+        env.put("XDG_RUNTIME_DIR", runtime_dir) catch linux.exit_group(1);
+        if (session.id_len > 0) env.put("XDG_SESSION_ID", session.id[0..session.id_len]) catch linux.exit_group(1);
+        env.put("XDG_SEAT", "seat0") catch linux.exit_group(1);
+        env.put("XDG_VTNR", vt_str) catch linux.exit_group(1);
+        env.put("XDG_SESSION_TYPE", "wayland") catch linux.exit_group(1);
+        env.put("XDG_SESSION_CLASS", "user") catch linux.exit_group(1);
+        env.put("XDG_SESSION_DESKTOP", "desktop") catch linux.exit_group(1);
+        env.put("XDG_CURRENT_DESKTOP", "desktop:wlroots") catch linux.exit_group(1);
+        var bus_buf: [96]u8 = undefined;
+        if (std.fmt.bufPrint(&bus_buf, "unix:path=/run/user/{d}/bus", .{uid})) |bus_addr| env.put("DBUS_SESSION_BUS_ADDRESS", bus_addr) catch linux.exit_group(1) else |_| {}
+        env.put("PATH", "/run/wrappers/bin:/run/current-system/sw/bin") catch linux.exit_group(1);
+        const envp = env.createPosixBlock(a, .{}) catch linux.exit_group(1);
+        defer envp.deinit(a);
 
         const child_pid = forkProcess() orelse {
             session.close();
@@ -432,24 +408,6 @@ fn runUserSession(a: std.mem.Allocator, io: std.Io, environ: *const std.process.
             _ = linux.close_range(3, -1, .{ .UNSHARE = false, .CLOEXEC = false });
 
             const saved_home = copyZ(256, home);
-
-            var env: ChildEnv = .{};
-            env.set("HOME", std.mem.span(home), true);
-            env.set("USER", std.mem.span(username), true);
-            env.set("LOGNAME", std.mem.span(username), true);
-            env.set("SHELL", std.mem.span(shell), true);
-            env.set("XDG_RUNTIME_DIR", runtime_dir, true);
-            if (session.id_len > 0) env.set("XDG_SESSION_ID", session.id[0..session.id_len], true);
-            env.set("XDG_SEAT", "seat0", true);
-            env.set("XDG_VTNR", vt_str, true);
-            env.set("XDG_SESSION_TYPE", "wayland", true);
-            env.set("XDG_SESSION_CLASS", "user", true);
-            env.set("XDG_SESSION_DESKTOP", "desktop", true);
-            env.set("XDG_CURRENT_DESKTOP", "desktop:wlroots", true);
-            var bus_buf: [96]u8 = undefined;
-            if (std.fmt.bufPrint(&bus_buf, "unix:path=/run/user/{d}/bus", .{uid})) |bus_addr| env.set("DBUS_SESSION_BUS_ADDRESS", bus_addr, true) else |_| {}
-            env.set("PATH", "/run/wrappers/bin:/run/current-system/sw/bin", true);
-
             users.setIdentity(io, std.mem.span(username), uid, gid) catch linux.exit_group(1);
             _ = linux.chdir(&saved_home);
 
@@ -466,7 +424,7 @@ fn runUserSession(a: std.mem.Allocator, io: std.Io, environ: *const std.process.
                 \\while kill -0 "$starter" 2>/dev/null; do wait "$starter" || true; done
             ;
             const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", script };
-            _ = linux.execve("/bin/sh", &argv, &env.entries);
+            _ = linux.execve("/bin/sh", &argv, envp.slice.ptr);
             linux.exit_group(127);
         }
 

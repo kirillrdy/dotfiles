@@ -6,7 +6,7 @@ const process = @import("desktop-process.zig");
 pub fn launch(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, name: []const u8, argv: []const [:0]const u8) void {
     const pending = a.create(Pending) catch @panic("command allocation");
     pending.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .name = a.dupe(u8, name) catch @panic("command allocation") };
-    _ = process.Process.spawn(a, io, environ, loop, argv, .{}, &exited, pending) catch |err| {
+    process.Process.spawn(a, io, environ, loop, argv, &exited, pending) catch |err| {
         pending.destroy();
         var buffer: [512]u8 = undefined;
         return report(a, io, environ, loop, name, std.fmt.bufPrint(&buffer, "Failed to execute child process “{s}” ({s})", .{ argv[0], switch (err) {

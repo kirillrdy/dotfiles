@@ -51,7 +51,7 @@ pub const Controls = struct {
     dead: bool = false,
     refs: usize = 1,
     session_busy: bool = false,
-    cancel: *mainloop.Cancellable,
+    session_job: ?*session.Job = null,
     dialog: ?*auth.Dialog = null,
     dialog_power: bool = false,
     dialog_value: ?[]u8 = null,
@@ -285,7 +285,7 @@ pub const Controls = struct {
     }
     pub fn createWithDevices(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, shared: ?*devices.Service) *Controls {
         const self = a.create(Controls) catch @panic("out of memory");
-        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .view = .{ .resources = resources, .renderer = .{ .resources = resources } }, .devices = shared orelse (devices.Service.create(a, io, environ, loop) catch @panic("out of memory")), .owns_devices = shared == null, .cancel = mainloop.Cancellable.create(loop) };
+        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .view = .{ .resources = resources, .renderer = .{ .resources = resources } }, .devices = shared orelse (devices.Service.create(a, io, environ, loop) catch @panic("out of memory")), .owns_devices = shared == null };
         self.popup = .{
             .allocator = a,
             .io = io,
@@ -465,11 +465,12 @@ pub const Controls = struct {
         self.view.model.session_busy = true;
         self.redraw();
         self.refs += 1;
-        session.perform(self.environ, self.allocator, action, self.cancel, &sessionDone, self);
+        self.session_job = session.perform(self.environ, self.allocator, self.loop, action, &sessionDone, self);
     }
     fn sessionDone(ptr: ?*anyopaque, result: session.Result) void {
         const self: *Controls = @ptrCast(@alignCast(ptr));
         defer self.release();
+        self.session_job = null;
         self.session_busy = false;
         if (self.dead) return;
         self.view.model.session_busy = false;
@@ -493,7 +494,7 @@ pub const Controls = struct {
         if (self.dead) return;
         const client = self.devices.network_client orelse return;
         self.refs += 1;
-        client.perform(action, self.cancel, &networkDone, self);
+        client.perform(action, &networkDone, self);
     }
     fn networkDone(ptr: ?*anyopaque, result: network_backend.Result) void {
         const self: *Controls = @ptrCast(@alignCast(ptr));
@@ -555,7 +556,7 @@ pub const Controls = struct {
         if (self.dead) return;
         const service = self.devices.audio_service orelse return;
         self.refs += 1;
-        service.apply(.output, change, self.cancel, &audioDone, self);
+        service.apply(.output, change, &audioDone, self);
     }
     fn audioDone(ptr: ?*anyopaque, result: audio.Result) void {
         const self: *Controls = @ptrCast(@alignCast(ptr));
@@ -701,13 +702,18 @@ pub const Controls = struct {
         self.popup.deinit();
         self.tooltip.hide(self.loop);
         if (self.battery_service) |service| service.destroy();
+        if (self.devices.network_client) |client| client.cancel(self);
+        if (self.devices.audio_service) |service| service.cancel(self);
+        if (self.session_job) |job| {
+            self.session_job = null;
+            job.cancel();
+        }
         self.devices.unsubscribe(&self.subscription);
         if (self.owns_devices) self.devices.destroy();
         if (self.dialog) |dialog| dialog.respond(false);
         _ = self.loop.remove(self.timer);
         if (self.volume_timer != 0) _ = self.loop.remove(self.volume_timer);
         if (self.brightness_timer != 0) _ = self.loop.remove(self.brightness_timer);
-        self.cancel.cancel();
         self.release();
     }
     fn release(self: *Controls) void {
@@ -716,7 +722,6 @@ pub const Controls = struct {
             self.clearNetworks();
             self.tooltip.deinit(self.allocator, self.loop);
             self.view.deinit(self.allocator);
-            self.cancel.unref();
             self.allocator.destroy(self);
         }
     }

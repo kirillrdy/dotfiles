@@ -219,7 +219,6 @@ test {
     _ = @import("desktop-apps.zig");
     _ = @import("desktop-dash-view.zig");
     _ = @import("desktop-password-entry.zig");
-    _ = @import("desktop-runtime.zig");
     _ = @import("desktop-secrets.zig");
     _ = @import("desktop-portal-options.zig");
     _ = @import("desktop-audio.zig");

@@ -180,15 +180,17 @@ pub const Service = struct {
         const item = self.node(wanted) orelse return null;
         return self.volume(item.id);
     }
-    pub fn apply(self: *Service, wanted: Target, change: Change, cancel: *mainloop.Cancellable, callback: Completion, data: ?*anyopaque) void {
+    pub fn cancel(self: *Service, data: ?*anyopaque) void {
+        for (self.calls.items) |call| if (call.data == data) {
+            call.cancelled = true;
+            call.wake();
+        };
+    }
+    pub fn apply(self: *Service, wanted: Target, change: Change, callback: Completion, data: ?*anyopaque) void {
         const item = self.node(wanted) orelse {
             callback(data, .{ .failure = error.AudioUnavailable });
             return;
         };
-        if (cancel.isCancelled()) {
-            callback(data, .{ .failure = error.Cancelled });
-            return;
-        }
         var ok: c_int = 0;
         var expected: ?State = null;
         if (change == .default) {
@@ -235,7 +237,7 @@ pub const Service = struct {
             return;
         };
         const call = self.allocator.create(Call) catch @panic("out of memory");
-        call.* = .{ .service = self, .epoch = self.epoch, .target = .{ .id = item.id }, .ticket = ticket, .expected = expected, .default_class = if (change == .default) item.class else null, .callback = callback, .data = data, .parent = cancel.ref(), .deadline = std.Io.Clock.awake.now(self.io).toMicroseconds() + 4_000_000 };
+        call.* = .{ .service = self, .epoch = self.epoch, .target = .{ .id = item.id }, .ticket = ticket, .expected = expected, .default_class = if (change == .default) item.class else null, .callback = callback, .data = data, .deadline = std.Io.Clock.awake.now(self.io).toMicroseconds() + 4_000_000 };
         self.refs += 1;
         self.calls.append(self.allocator, call) catch @panic("out of memory");
         call.wake();
@@ -250,7 +252,7 @@ const Call = struct {
     default_class: ?Class,
     callback: Completion,
     data: ?*anyopaque,
-    parent: *mainloop.Cancellable,
+    cancelled: bool = false,
     source: u32 = 0,
     deadline: i64,
     fn wake(self: *Call) void {
@@ -262,7 +264,7 @@ const Call = struct {
     }
     fn poll(self: *Call) bool {
         self.source = 0;
-        if (self.parent.isCancelled()) {
+        if (self.cancelled) {
             self.finish(.{ .failure = error.Cancelled });
             return false;
         }
@@ -301,7 +303,6 @@ const Call = struct {
             break;
         };
         self.callback(self.data, answer);
-        self.parent.unref();
         service.allocator.destroy(self);
         service.unref();
     }

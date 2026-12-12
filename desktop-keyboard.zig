@@ -4,7 +4,6 @@ const std = @import("std");
 const fdio = @import("desktop-fd");
 const linux = std.os.linux;
 const xkb = @import("desktop-xkb.zig");
-const runtime = @import("desktop-runtime.zig");
 
 /// X keysyms used by the native key handlers.
 pub const keys = struct {
@@ -59,7 +58,7 @@ pub const Keyboard = struct {
                 break;
             }
         }
-        const directory: []const u8 = environ.get("XLOCALEDIR") orelse runtime.xlocale_dir orelse "/usr/share/X11/locale";
+        const directory: []const u8 = environ.get("XLOCALEDIR") orelse @import("options").XLOCALE_DIR orelse "/usr/share/X11/locale";
         const table = xkb.ComposeTable.load(allocator, io, environ, directory, locale) orelse return;
         self.table = table;
         self.compose = .{ .table = table };

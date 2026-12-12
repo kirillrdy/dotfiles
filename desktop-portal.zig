@@ -234,7 +234,7 @@ const Request = struct {
     interface: []const u8,
     method: []const u8,
     session_handle: ?[]const u8 = null,
-    cancel: *mainloop.Cancellable,
+    dbus_request: ?*dbus_loop.Request = null,
     registration: u32 = 0,
     kind: Kind,
     closed: bool = false,
@@ -254,11 +254,8 @@ const Request = struct {
         if (count >= 32) return error.TooManyClientRequests;
         const item = try server.allocator.create(Request);
         errdefer server.allocator.destroy(item);
-        item.* = .{ .server = server, .arena = std.heap.ArenaAllocator.init(server.allocator), .owner = undefined, .app = undefined, .handle = undefined, .interface = undefined, .method = undefined, .cancel = mainloop.Cancellable.create(server.loop), .kind = kind };
-        errdefer {
-            item.arena.deinit();
-            item.cancel.unref();
-        }
+        item.* = .{ .server = server, .arena = std.heap.ArenaAllocator.init(server.allocator), .owner = undefined, .app = undefined, .handle = undefined, .interface = undefined, .method = undefined, .kind = kind };
+        errdefer item.arena.deinit();
         const alloc = item.arena.allocator();
         item.owner = try alloc.dupe(u8, client_info.sender);
         item.app = try alloc.dupe(u8, client_info.app);
@@ -284,7 +281,10 @@ const Request = struct {
             self.server.connection.unregister(self.registration);
             self.registration = 0;
         }
-        self.cancel.cancel();
+        if (self.dbus_request) |pending| {
+            self.dbus_request = null;
+            pending.cancel();
+        }
         if (self.session_handle) |handle| if (self.server.session(handle, self.owner)) |session_info| {
             session_info.pending = null;
             self.server.closeSession(session_info);
@@ -315,7 +315,6 @@ const Request = struct {
         if (self.dialog) |dialog| dialog.destroy();
         if (self.screenshot) |operation| operation.destroy();
         if (self.registration != 0) self.server.connection.unregister(self.registration);
-        self.cancel.unref();
         for (self.server.requests.items, 0..) |item, index| if (item == self) {
             _ = self.server.requests.swapRemove(index);
             break;
@@ -395,6 +394,7 @@ const Request = struct {
     }
     fn inhibitorFinished(data: ?*anyopaque, reply: dbus.Reply) void {
         const self: *Request = @ptrCast(@alignCast(data));
+        self.dbus_request = null;
         if (!self.closed and !self.server.quitting) switch (reply) {
             .ok => |message| if (message.read(struct { dbus.Fd })) |args| {
                 // The reply owns its descriptor; keep a duplicate for the lifetime of the inhibition.
@@ -411,12 +411,13 @@ const Request = struct {
     }
     fn uriFinished(data: ?*anyopaque, ok: bool) void {
         const self: *Request = @ptrCast(@alignCast(data));
+        self.dbus_request = null;
         defer self.destroy();
         self.respond(if (ok) 0 else 2, portal_options.empty);
     }
     /// Opens `uri` with its default handler and answers the request when it has started.
     fn launchUri(self: *Request, uri: []const u8, activation_token: ?[]const u8) void {
-        appinfo.launchDefaultForUri(self.server.environ, self.server.allocator, self.server.resources, self.server.loop, uri, .{ .activation_token = activation_token, .cancellable = self.cancel }, &uriFinished, self) catch uriFinished(self, false);
+        appinfo.launchDefaultForUri(self.server.environ, self.server.allocator, self.server.resources, self.server.loop, uri, .{ .activation_token = activation_token, .request = &self.dbus_request }, &uriFinished, self) catch uriFinished(self, false);
     }
 };
 
@@ -539,7 +540,7 @@ fn inhibit(server: *Server, client_info: *Client, args: []const dbus.Value, mess
     request.inhibit_idle = flags & 8 != 0;
     replyHandle(server, message, request.handle);
     server.updateIdleInhibition();
-    dbus_loop.request(server.allocator, server.io, server.environ, server.loop, .system, .{ .destination = "org.freedesktop.login1", .path = "/org/freedesktop/login1", .interface = "org.freedesktop.login1.Manager", .member = "Inhibit" }, .{ buffer[0..used], @as([]const u8, request.app), why, "block" }, 10000, request.cancel, &Request.inhibitorFinished, request);
+    request.dbus_request = dbus_loop.request(server.allocator, server.io, server.environ, server.loop, .system, .{ .destination = "org.freedesktop.login1", .path = "/org/freedesktop/login1", .interface = "org.freedesktop.login1.Manager", .member = "Inhibit" }, .{ buffer[0..used], @as([]const u8, request.app), why, "block" }, 10000, &Request.inhibitorFinished, request);
 }
 fn replyHandle(server: *Server, message: *const dbus.Message, handle: []const u8) void {
     server.connection.reply(message, .{dbus.ObjectPath{ .value = handle }}) catch {};

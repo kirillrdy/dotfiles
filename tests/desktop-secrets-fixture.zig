@@ -4,7 +4,7 @@ const secrets = desktop.secrets;
 const keyboard = desktop.keyboard;
 const fixture_util = @import("fixture-util.zig");
 fn cleared(dialog: *secrets.Dialog) !void {
-    for ([_]?*@import("desktop").askpass.password.Entry{ dialog.entry, dialog.confirmation }) |slot| {
+    for ([_]?*@import("desktop").password_entry.Entry{ dialog.entry, dialog.confirmation }) |slot| {
         if (slot) |entry| {
             try std.testing.expectEqualStrings("", entry.buffer.value());
             for (entry.buffer.bytes) |byte| try std.testing.expectEqual(@as(u8, 0), byte);
@@ -21,7 +21,7 @@ fn checkPrompt(dialog: *secrets.Dialog) !void {
     while (dialog.response_idle != 0) _ = dialog.window.loop.iteration(true);
     try cleared(dialog);
     try std.testing.expect(dialog.view.status_error);
-    try std.testing.expectEqual(@import("desktop").askpass.native.Target.entry, dialog.view.focus);
+    try std.testing.expectEqual(@import("desktop").askpass_view.Target.entry, dialog.view.focus);
     try dialog.entry.?.insert("integration-vault-password");
     if (dialog.confirmation) |entry| try entry.insert("integration-vault-password");
     // The successful response is delivered after this callback returns.

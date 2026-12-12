@@ -43,7 +43,6 @@ pub const Settings = struct {
     subscription: devices.Subscriber = undefined,
     network_operations: usize = 0,
     closed: bool = false,
-    audio_cancel: *mainloop.Cancellable,
     manual: *native.Item,
     password: *native.Item,
     view: network_view.View = .{},
@@ -54,7 +53,7 @@ pub const Settings = struct {
     pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, shared: ?*devices.Service) *Settings {
         const self = a.create(Settings) catch @panic("out of memory");
         const ui = native.Form.create(a, io, environ, loop, resources, "Settings", self, &action, &fieldChanged) catch @panic("out of memory");
-        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .row_arena = .init(a), .window = ui.window, .ui = ui, .devices = shared, .audio_cancel = mainloop.Cancellable.create(loop), .message = undefined, .manual = undefined, .password = undefined };
+        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .row_arena = .init(a), .window = ui.window, .ui = ui, .devices = shared, .message = undefined, .manual = undefined, .password = undefined };
         self.manual = self.add(.entry, "Wi-Fi network name", "Enter the hidden network’s name", false);
         self.password = self.add(.entry, "Password", "Leave empty for a saved or open network", true);
         self.message = ui.get(ui.addPinned(.label, "") catch @panic("out of memory"));
@@ -284,7 +283,6 @@ pub const Settings = struct {
     }
     pub fn destroy(self: *Settings) void {
         std.debug.assert(self.closed and self.network_operations == 0 and (self.sound == null or self.sound.?.operations == 0));
-        self.audio_cancel.unref();
         if (self.sound) |sound| sound.destroy();
         self.ui.deinit();
         self.view.deinit(self.allocator);
@@ -296,7 +294,7 @@ pub const Settings = struct {
         const self: *Settings = @ptrCast(@alignCast(ptr));
         self.closed = true;
         if (self.sound) |sound| sound.shutdown();
-        self.audio_cancel.cancel();
+        if (self.network_client) |client| client.cancel(self);
         if (self.devices) |service| service.unsubscribe(&self.subscription) else if (self.network_client) |client| client.destroy();
         self.network_client = null;
     }
@@ -324,7 +322,7 @@ pub const Settings = struct {
         self.network_operations += 1;
         self.setMessage("Working…");
         self.sensitivity();
-        client.perform(command, self.audio_cancel, &networkDone, self);
+        client.perform(command, &networkDone, self);
     }
     fn networkDone(ptr: ?*anyopaque, result: network.Result) void {
         const self: *Settings = @ptrCast(@alignCast(ptr));

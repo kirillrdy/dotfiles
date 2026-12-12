@@ -480,7 +480,7 @@ test "native icon lookup renders installed Adwaita symbols at both output scales
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
-    try @import("desktop-runtime.zig").setup(environ, std.testing.allocator);
+    try @import("desktop-paths.zig").setupDataDirs(environ, std.testing.allocator);
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     for ([_][]const u8{ "view-app-grid-symbolic", "view-refresh-symbolic", "audio-volume-high-symbolic", "battery-level-50-symbolic" }) |name| {

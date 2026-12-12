@@ -103,11 +103,9 @@ import ./fixture.nix { inherit pkgs; } {
           print("PASS native heap leak check for repeated service, settings and widget teardown", flush=True)
           status, output, _ = run("zig-leak-control", probe="zig")
           assert status != 0 and "leak" in output.lower(), output
-          status, output, _ = run("object-leak-control", probe="object")
-          assert status != 0 and "RetainedObjects" in output, output
           status, output, heap = run("c-leak-control", probe="c", checked_heap=True)
           assert status == 97 and re.search(r"37 bytes in 1 blocks? are definitely lost", heap), output[-4000:] + heap[-14000:]
-          print("PASS negative controls: deliberate Zig, GObject-reference and C-heap leaks fail", flush=True)
+          print("PASS negative controls: deliberate Zig and C-heap leaks fail", flush=True)
       finally:
           audio.stop()
           network_loop.quit()

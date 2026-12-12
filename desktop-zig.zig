@@ -175,7 +175,7 @@ pub fn main(init: std.process.Init) !void {
     var main_loop: mainloop.MainLoop = .init(a, io);
     defer main_loop.deinit();
     const loop = &main_loop;
-    try @import("desktop-runtime.zig").setup(environ, a);
+    try paths.setupDataDirs(environ, a);
     const arguments = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arguments);
     var handle: ?*compositor.Handle = null;
@@ -203,7 +203,7 @@ pub fn main(init: std.process.Init) !void {
     }
     const name = std.fs.path.basename(args[0]);
     // Executable aliases implement the SSH askpass, xdg-open and clipboard tool interfaces.
-    if (std.mem.eql(u8, name, "desktop-askpass")) return helperStatus(try @import("desktop-askpass.zig").runArgs(init, environ, loop, &resources, args));
+    if (std.mem.eql(u8, name, "desktop-askpass")) return helperStatus(try runAskpass(init, environ, loop, &resources, args));
     if (std.mem.eql(u8, name, "xdg-open")) return helperStatus(try runOpen(a, io, environ, loop, &resources, args[1..]));
     if (std.mem.eql(u8, name, "wl-copy")) return helperStatus(try @import("desktop-clipboard.zig").runCopy(a, io, environ, loop, args[1..]));
     if (std.mem.eql(u8, name, "wl-paste")) return helperStatus(try @import("desktop-clipboard.zig").runPaste(a, io, environ, loop, args[1..]));
@@ -339,6 +339,17 @@ fn runOpen(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ
     while (!state.done) _ = loop.iteration(true);
     return if (state.ok) 0 else 1;
 }
+fn runAskpass(init: std.process.Init, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, args: []const []const u8) !u8 {
+    // Passwords should not appear in a core dump or another process's ptrace
+    // view. No password is copied into argv, an environment variable or a file.
+    if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return 1;
+    const text = if (args.len > 1) args[1] else "Enter your SSH passphrase:";
+    const hint = environ.get("SSH_ASKPASS_PROMPT");
+    const dialog = auth_dialog.Dialog.create(init.gpa, init.io, environ, loop, resources, askpass_view.Mode.fromHint(hint), text, .{}) catch return 1;
+    defer dialog.destroy();
+    dialog.run();
+    return dialog.writeAnswer(init.io, std.Io.File.stdout());
+}
 fn helperStatus(status: u8) void {
     if (status != 0) std.process.exit(status);
 }
@@ -364,7 +375,8 @@ pub const backlight = @import("desktop-backlight.zig");
 pub const wayland = @import("desktop-wayland-client.zig");
 pub const quick = @import("desktop-quick-settings.zig");
 pub const panel_data = @import("desktop-panel-data.zig");
-pub const askpass = @import("desktop-askpass.zig");
+pub const askpass_view = @import("desktop-askpass-view.zig");
+pub const password_entry = @import("desktop-password-entry.zig");
 pub const screenshot = @import("desktop-screenshot.zig");
 pub const lock = @import("desktop-lock.zig");
 pub const apps = @import("desktop-apps.zig");

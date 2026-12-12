@@ -17,24 +17,6 @@ fn env(environ: *const std.process.Environ.Map, name: []const u8) ?[]const u8 {
 fn fixture(environ: *const std.process.Environ.Map) !void {
     if (!std.mem.eql(u8, env(environ, "DESKTOP_MEMORY_TEST_RUN") orelse "", "1")) return error.PrivateMemoryFixtureRequired;
 }
-const Objects = struct {
-    live: usize = 0,
-    fn watch(self: *Objects, cancellable: *mainloop.Cancellable) void {
-        self.live += 1;
-        cancellable.onFinalize(self, finalized);
-    }
-    fn finalized(self: *Objects) void {
-        self.live -= 1;
-    }
-    fn wait(self: *Objects, loop: *mainloop.MainLoop, timeout_us: i64) !void {
-        const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + timeout_us;
-        while (self.live != 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
-        if (self.live != 0) {
-            std.debug.print("memory: {d} cancellables were not finalized\n", .{self.live});
-            return error.RetainedObjects;
-        }
-    }
-};
 fn audioChanged(_: ?*anyopaque, _: *audio.Service) void {}
 fn batteryChanged(_: ?*anyopaque, _: battery.State) void {}
 fn ready(loop: *mainloop.MainLoop, service: *audio.Service) !void {
@@ -50,23 +32,19 @@ const Completion = struct {
     }
 };
 fn audioLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, settle: bool) !void {
-    var objects = Objects{};
     const service = try audio.Service.create(std.testing.allocator, std.testing.io, environ, loop, &audioChanged, null);
     if (settle) try ready(loop, service);
     if (settle) {
-        const cancel = mainloop.Cancellable.create(loop);
-        objects.watch(cancel);
         var completion = Completion{};
-        service.apply(.output, .{ .volume = 43 }, cancel, &Completion.done, &completion);
-        cancel.cancel();
+        service.apply(.output, .{ .volume = 43 }, &Completion.done, &completion);
+        service.cancel(&completion);
         service.destroy();
-        cancel.unref();
-        try objects.wait(loop, 15_000_000);
+        while (loop.iteration(false)) {}
         try std.testing.expect(completion.finished);
     } else {
         // Native registry ownership is checked by the Zig allocator and Valgrind.
         service.destroy();
-        try objects.wait(loop, 15_000_000);
+        while (loop.iteration(false)) {}
     }
 }
 fn batteryLifetime(loop: *mainloop.MainLoop, settle: bool) !void {
@@ -90,7 +68,6 @@ const NetworkCompletion = struct {
     }
 };
 fn networkLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, settle: bool) !void {
-    var objects = Objects{};
     const client = try network.Client.create(std.testing.allocator, std.testing.io, environ, loop, &networkChanged, null);
     const second = try network.Client.create(std.testing.allocator, std.testing.io, environ, loop, &networkChanged, null);
     try std.testing.expect(client.service == second.service);
@@ -99,42 +76,35 @@ fn networkLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.Main
         const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 15_000_000;
         while ((!client.state().available or client.state().access_points.items.len == 0) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
         try std.testing.expect(client.state().available and client.state().access_points.items.len != 0);
-        const cancel = mainloop.Cancellable.create(loop);
-        defer cancel.unref();
-        objects.watch(cancel);
         var connected = NetworkCompletion{};
         const ap = client.state().access_points.items[0];
-        client.perform(.{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid, .password = "memory-secret" } }, cancel, &NetworkCompletion.done, &connected);
+        client.perform(.{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid, .password = "memory-secret" } }, &NetworkCompletion.done, &connected);
         while (!connected.finished and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
         try std.testing.expect(connected.finished and connected.succeeded);
         var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
         defer resources.deinit();
         const ui = settings.Settings.create(std.testing.allocator, std.testing.io, environ, loop, &resources, .network, null);
-        objects.watch(ui.audio_cancel);
         // Start a real asynchronous action, then cancel it during window teardown.
         ui.refresh();
         ui.ui.close();
         while (!ui.closed) _ = loop.iteration(true);
         while (ui.network_operations != 0) pump(loop);
         ui.destroy();
-        client.perform(.scan, cancel, &NetworkCompletion.done, &scan_done);
-        cancel.cancel();
+        client.perform(.scan, &NetworkCompletion.done, &scan_done);
+        client.cancel(&scan_done);
         while (!scan_done.finished and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
         try std.testing.expect(scan_done.finished);
     }
     second.destroy();
     client.destroy();
-    try objects.wait(loop, 15_000_000);
+    while (loop.iteration(false)) {}
     if (settle) try std.testing.expect(scan_done.finished);
 }
 fn soundLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, settle: bool) !void {
-    var objects = Objects{};
     var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     const shell = settings.Settings.create(std.testing.allocator, std.testing.io, environ, loop, &resources, .sound, null);
     const sound = shell.sound.?;
-    objects.watch(shell.audio_cancel);
-    objects.watch(sound.cancel);
     if (sound.service) |service| {
         if (settle) {
             try ready(loop, service);
@@ -150,15 +120,13 @@ fn soundLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.MainLo
     try std.testing.expect(sound.operations == 0 and shell.network_operations == 0);
     try std.testing.expect(shell.closed);
     shell.destroy();
-    try objects.wait(loop, 15_000_000);
+    while (loop.iteration(false)) {}
 }
 fn widgetLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, kind: [:0]const u8, source: [:0]const u8) !void {
-    var objects = Objects{};
     var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     const module = widgets.init(std.testing.allocator, std.testing.io, environ, loop, &resources, .{ .kind = kind, .source = source }, null, null, null);
     if (module.quick) |controls| {
-        objects.watch(controls.cancel);
         for (0..2) |cycle| {
             try controls.show(320, 32);
             const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 5_000_000;
@@ -191,28 +159,19 @@ fn widgetLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.MainL
     widgets.update(module, .{ .items = &.{.{ .icon = "audio-volume-high-symbolic", .text = "old" }}, .tooltip = "old" });
     widgets.update(module, .{ .items = &.{.{ .text = "new" }}, .tooltip = "new", .windows = &.{} });
     widgets.deinit(module);
-    try objects.wait(loop, 15_000_000);
+    while (loop.iteration(false)) {}
 }
 
 test "memory: detector controls" {
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
     try fixture(environ);
     const probe = env(environ, "DESKTOP_MEMORY_LEAK_PROBE") orelse return;
     if (std.mem.eql(u8, probe, "zig")) {
         _ = try std.testing.allocator.alloc(u8, 37);
     } else if (std.mem.eql(u8, probe, "c")) {
         std.mem.doNotOptimizeAway(std.c.malloc(37));
-    } else if (std.mem.eql(u8, probe, "object")) {
-        var objects = Objects{};
-        const retained = mainloop.Cancellable.create(loop);
-        defer retained.unref();
-        objects.watch(retained);
-        try objects.wait(loop, 50_000);
     } else return error.UnknownLeakProbe;
 }
 

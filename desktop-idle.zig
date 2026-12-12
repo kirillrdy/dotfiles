@@ -92,7 +92,6 @@ pub const Service = struct {
     audio_inhibited: bool = false,
     portal_inhibited: bool = false,
     last_inhibited: bool = false,
-    cancel: *mainloop.Cancellable,
     io: std.Io,
     environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
@@ -105,7 +104,7 @@ pub const Service = struct {
         const wallpaper = if (options.wallpaper) |value| try a.dupe(u8, value) else null;
         errdefer if (wallpaper) |value| a.free(value);
         const self = try a.create(Service);
-        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .timeout_ms = options.timeout_ms, .resources = resources, .authenticator = options.authenticator, .wallpaper = wallpaper, .session_inhibit = options.session_inhibit, .cancel = mainloop.Cancellable.create(loop) };
+        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .timeout_ms = options.timeout_ms, .resources = resources, .authenticator = options.authenticator, .wallpaper = wallpaper, .session_inhibit = options.session_inhibit };
         self.connectDesk(desk);
         self.connectBus();
         self.connectSessionBus();
@@ -121,13 +120,11 @@ pub const Service = struct {
         // The lock screen goes with the session's compositor.
         if (self.locker) |locker| locker.destroy();
         self.locker = null;
-        self.cancel.cancel();
         self.unref();
     }
     fn unref(self: *Service) void {
         self.refs -= 1;
         if (self.refs == 0) {
-            self.cancel.unref();
             self.screensaver_inhibitors.deinit(self.allocator);
             self.calls.deinit(self.allocator);
             if (self.wallpaper) |value| self.allocator.free(value);
@@ -493,12 +490,11 @@ test "ScreenSaver inhibitors track senders and enforce ownership" {
     defer test_loop.deinit();
     const loop = &test_loop;
     const a = std.testing.allocator;
-    var service = Service{ .allocator = a, .io = std.testing.io, .environ = environ, .loop = loop, .timeout_ms = 600_000, .resources = undefined, .authenticator = undefined, .session_inhibit = true, .cancel = mainloop.Cancellable.create(loop) };
+    var service = Service{ .allocator = a, .io = std.testing.io, .environ = environ, .loop = loop, .timeout_ms = 600_000, .resources = undefined, .authenticator = undefined, .session_inhibit = true };
     defer {
         service.stopped = true;
         service.clearScreenSaverInhibitors();
         service.screensaver_inhibitors.deinit(a);
-        service.cancel.unref();
     }
     try std.testing.expect(!service.idleInhibited());
     const first = try service.addScreenSaverInhibitor(":1.10");

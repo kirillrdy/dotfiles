@@ -622,105 +622,6 @@ const Detached = struct {
 
 /// A reference-counted cancellation flag with callbacks: callbacks run on the
 /// cancelling thread, and connecting to a cancelled one runs the callback at once.
-pub const Cancellable = struct {
-    loop: *MainLoop,
-    refs: std.atomic.Value(u32) = .init(1),
-    cancelled: std.atomic.Value(bool) = .init(false),
-    handler_mutex: std.Io.Mutex = .init,
-    /// Guarded by `handler_mutex`.
-    next_handler: u64 = 1,
-    /// Guarded by `handler_mutex`.
-    handlers: std.ArrayList(Entry) = .empty,
-    /// Run once the last reference goes away; guarded by `handler_mutex`.
-    finalizers: std.ArrayList(Entry) = .empty,
-
-    const Entry = struct { id: u64, call: *const fn (?*anyopaque) void, data: ?*anyopaque };
-
-    pub fn create(loop: *MainLoop) *Cancellable {
-        const self = loop.allocator.create(Cancellable) catch @panic("out of memory");
-        self.* = .{ .loop = loop };
-        return self;
-    }
-
-    pub fn ref(self: *Cancellable) *Cancellable {
-        _ = self.refs.fetchAdd(1, .acq_rel);
-        return self;
-    }
-
-    pub fn unref(self: *Cancellable) void {
-        if (self.refs.fetchSub(1, .acq_rel) != 1) return;
-        const allocator = self.loop.allocator;
-        for (self.finalizers.items) |entry| entry.call(entry.data);
-        self.finalizers.deinit(allocator);
-        self.handlers.deinit(allocator);
-        allocator.destroy(self);
-    }
-
-    pub fn isCancelled(self: *const Cancellable) bool {
-        return self.cancelled.load(.acquire);
-    }
-
-    pub fn cancel(self: *Cancellable) void {
-        if (self.cancelled.swap(true, .acq_rel)) return;
-        _ = self.ref();
-        defer self.unref();
-        const io = self.loop.io;
-        const allocator = self.loop.allocator;
-        self.handler_mutex.lockUncancelable(io);
-        const copy = allocator.dupe(Entry, self.handlers.items) catch &.{};
-        self.handler_mutex.unlock(io);
-        defer allocator.free(copy);
-        for (copy) |entry| entry.call(entry.data);
-    }
-
-    /// Calls `handler(context)` on cancellation, or now when already
-    /// cancelled, in which case 0 is returned.
-    pub fn connect(self: *Cancellable, context: anytype, comptime handler: anytype) u64 {
-        if (self.isCancelled()) {
-            handler(context);
-            return 0;
-        }
-        return self.listen(context, handler);
-    }
-
-    /// Calls `handler(context)` on a later cancellation only.
-    pub fn listen(self: *Cancellable, context: anytype, comptime handler: anytype) u64 {
-        self.handler_mutex.lockUncancelable(self.loop.io);
-        defer self.handler_mutex.unlock(self.loop.io);
-        const id = self.next_handler;
-        self.next_handler += 1;
-        self.handlers.append(self.loop.allocator, makeEntry(id, context, handler)) catch @panic("out of memory");
-        return id;
-    }
-
-    pub fn disconnect(self: *Cancellable, id: u64) void {
-        if (id == 0) return;
-        self.handler_mutex.lockUncancelable(self.loop.io);
-        defer self.handler_mutex.unlock(self.loop.io);
-        for (self.handlers.items, 0..) |item, i| if (item.id == id) {
-            _ = self.handlers.orderedRemove(i);
-            return;
-        };
-    }
-
-    /// Calls `callback(context)` when the last reference is released; used by
-    /// lifecycle tests to observe that a cancellable is freed.
-    pub fn onFinalize(self: *Cancellable, context: anytype, comptime callback: anytype) void {
-        self.handler_mutex.lockUncancelable(self.loop.io);
-        defer self.handler_mutex.unlock(self.loop.io);
-        self.finalizers.append(self.loop.allocator, makeEntry(0, context, callback)) catch @panic("out of memory");
-    }
-
-    fn makeEntry(id: u64, context: anytype, comptime callback: anytype) Entry {
-        const Context = @TypeOf(context);
-        return .{ .id = id, .data = toData(context), .call = &struct {
-            fn call(data: ?*anyopaque) void {
-                callback(fromData(Context, data));
-            }
-        }.call };
-    }
-};
-
 fn exerciseLoop(loop: *MainLoop) !void {
     const io = loop.io;
     const State = struct {
@@ -786,20 +687,12 @@ fn exerciseLoop(loop: *MainLoop) !void {
 
     const Flags = struct {
         signalled: bool = false,
-        cancelled: u32 = 0,
-        finalized: bool = false,
         finished: bool = false,
         result: bool = false,
         input: u32 = 42,
         fn onSignal(self: *@This()) bool {
             self.signalled = true;
             return true;
-        }
-        fn onCancel(self: *@This()) void {
-            self.cancelled += 1;
-        }
-        fn onFinalize(self: *@This()) void {
-            self.finalized = true;
         }
         fn work(self: *@This()) bool {
             return self.input == 42;
@@ -814,19 +707,6 @@ fn exerciseLoop(loop: *MainLoop) !void {
     _ = linux.kill(linux.getpid(), .USR1);
     while (!flags.signalled) _ = loop.iteration(true);
     try std.testing.expect(loop.remove(id));
-
-    const cancellable = Cancellable.create(loop);
-    cancellable.onFinalize(&flags, Flags.onFinalize);
-    _ = cancellable.connect(&flags, Flags.onCancel);
-    const gone = cancellable.connect(&flags, Flags.onCancel);
-    cancellable.disconnect(gone);
-    cancellable.cancel();
-    cancellable.cancel();
-    try std.testing.expectEqual(@as(u32, 1), flags.cancelled);
-    try std.testing.expectEqual(@as(u64, 0), cancellable.connect(&flags, Flags.onCancel));
-    try std.testing.expectEqual(@as(u32, 2), flags.cancelled);
-    cancellable.unref();
-    try std.testing.expect(flags.finalized);
 
     loop.background(&flags, Flags.work, Flags.done);
     while (!flags.finished) _ = loop.iteration(true);

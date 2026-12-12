@@ -87,7 +87,6 @@ pub const Server = struct {
     /// False when the session lends its device service's connection.
     owns_audio: bool = false,
     audio_busy: bool = false,
-    cancel: ?*mainloop.Cancellable = null,
     hide_timer: u32 = 0,
     feedback_player: audio.Feedback,
 
@@ -169,17 +168,14 @@ pub const Server = struct {
             self.finish();
             return;
         };
-        self.cancel = mainloop.Cancellable.create(self.feedback_player.loop);
         self.audio_busy = true;
         const work = self.active.?;
-        service.apply(if (work.kind == .microphone) .input else .output, if (work.delta == 0) .toggle else .{ .step = work.delta }, self.cancel.?, &audioDone, self);
+        service.apply(if (work.kind == .microphone) .input else .output, if (work.delta == 0) .toggle else .{ .step = work.delta }, &audioDone, self);
     }
     fn audioChanged(_: ?*anyopaque, _: *audio.Service) void {}
     fn audioDone(ptr: ?*anyopaque, result: audio.Result) void {
         const self: *Server = @ptrCast(@alignCast(ptr));
         self.audio_busy = false;
-        self.cancel.?.unref();
-        self.cancel = null;
         if (self.dead) return;
         switch (result) {
             .value => |value| self.present(self.active.?.kind, value),
@@ -209,13 +205,13 @@ pub const Server = struct {
     }
 
     fn feedback(self: *Server) void {
-        self.feedback_player.play(@import("desktop-runtime.zig").sound_file);
+        self.feedback_player.play(@import("options").SOUND_FILE);
     }
 
     pub fn deinit(self: *Server) void {
         self.dead = true;
         if (self.hide_timer != 0) _ = self.feedback_player.loop.remove(self.hide_timer);
-        if (self.cancel) |cancel| cancel.cancel();
+        if (self.audio_service) |service| service.cancel(self);
         if (self.owns_audio) if (self.audio_service) |service| service.destroy();
         self.feedback_player.deinit();
         while (self.audio_busy) _ = self.feedback_player.loop.iteration(true);

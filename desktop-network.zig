@@ -238,7 +238,7 @@ pub const Service = struct {
     state: State = .{},
     clients: std.ArrayList(*Client) = .empty,
     rebuild_idle: u32 = 0,
-    operations: usize = 0,
+    operations: std.ArrayList(*Operation) = .empty,
     closing: bool = false,
 
     fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !*Service {
@@ -273,13 +273,14 @@ pub const Service = struct {
         self.links.deinit(self.allocator);
         self.link_fetches.deinit(self.allocator);
         self.state.deinit(self.allocator);
+        self.operations.deinit(self.allocator);
         self.clients.deinit(self.allocator);
         live_services -= 1;
         self.allocator.destroy(self);
     }
 
     fn release(self: *Service) void {
-        if (self.clients.items.len == 0 and self.operations == 0) {
+        if (self.clients.items.len == 0 and self.operations.items.len == 0) {
             self.loop.removeShared(shared_key);
             self.destroy();
         }
@@ -615,13 +616,11 @@ const Operation = struct {
     target_path: ?[]u8 = null,
     hidden_ssid: ?[]u8 = null,
     serial: u32 = 0,
-    cancel: ?*mainloop.Cancellable = null,
-    cancel_id: u64 = 0,
     callback: ?Done = null,
     data: ?*anyopaque = null,
     done: bool = false,
 
-    fn start(service: *Service, action: Action, cancel: ?*mainloop.Cancellable, callback: ?Done, data: ?*anyopaque) void {
+    fn start(service: *Service, action: Action, callback: ?Done, data: ?*anyopaque) void {
         const a = service.allocator;
         if (!service.state.iwd_available) {
             if (callback) |cb| cb(data, .{ .failure = "iwd unavailable" });
@@ -631,15 +630,12 @@ const Operation = struct {
             if (callback) |cb| cb(data, .{ .failure = "Out of memory" });
             return;
         };
-        op.* = .{ .service = service, .allocator = a, .cancel = cancel, .callback = callback, .data = data };
-        service.operations += 1;
-        if (cancel) |c| {
-            if (c.isCancelled()) {
-                op.finish(.{ .failure = "Cancelled" });
-                return;
-            }
-            op.cancel_id = c.connect(op, cancelled);
-        }
+        op.* = .{ .service = service, .allocator = a, .callback = callback, .data = data };
+        service.operations.append(a, op) catch {
+            a.destroy(op);
+            if (callback) |cb| cb(data, .{ .failure = "Out of memory" });
+            return;
+        };
         op.connection = dbus_loop.acquire(a, service.io, service.environ, service.loop, .system) catch {
             op.finish(.{ .failure = "System bus unavailable" });
             return;
@@ -746,15 +742,9 @@ const Operation = struct {
         self.finish(.{ .failure = copy });
     }
 
-    fn cancelled(ptr: ?*anyopaque) void {
-        const self: *Operation = @ptrCast(@alignCast(ptr));
-        self.finish(.{ .failure = "Cancelled" });
-    }
-
     fn finish(self: *Operation, result: Result) void {
         if (self.done) return;
         self.done = true;
-        if (self.cancel) |c| if (self.cancel_id != 0) c.disconnect(self.cancel_id);
         if (self.connection) |bus| {
             if (self.serial != 0) bus.connection.cancel(self.serial);
             if (self.agent_registered) {
@@ -773,8 +763,11 @@ const Operation = struct {
         const cb = self.callback;
         const data = self.data;
         const service = self.service;
+        for (service.operations.items, 0..) |op, i| if (op == self) {
+            _ = service.operations.swapRemove(i);
+            break;
+        };
         self.allocator.destroy(self);
-        service.operations -= 1;
         if (cb) |f| f(data, result);
         service.release();
     }
@@ -817,8 +810,17 @@ pub const Client = struct {
         self.service.refresh();
     }
 
-    pub fn perform(self: *Client, action: Action, cancel: ?*mainloop.Cancellable, callback: ?Done, data: ?*anyopaque) void {
-        Operation.start(self.service, action, cancel, callback, data);
+    pub fn perform(self: *Client, action: Action, callback: ?Done, data: ?*anyopaque) void {
+        Operation.start(self.service, action, callback, data);
+    }
+
+    pub fn cancel(self: *Client, data: ?*anyopaque) void {
+        var i = self.service.operations.items.len;
+        while (i > 0) {
+            i -= 1;
+            const op = self.service.operations.items[i];
+            if (op.data == data) op.finish(.{ .failure = "Cancelled" });
+        }
     }
 };
 

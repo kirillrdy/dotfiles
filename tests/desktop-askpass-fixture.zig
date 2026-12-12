@@ -2,7 +2,8 @@
 const std = @import("std");
 const linux = std.os.linux;
 const desktop = @import("desktop");
-const askpass = desktop.askpass;
+const Dialog = desktop.auth_dialog.Dialog;
+const Mode = desktop.askpass_view.Mode;
 const keyboard = desktop.keyboard;
 const assert = std.debug.assert;
 const fixture_util = @import("fixture-util.zig");
@@ -10,7 +11,7 @@ const pump = fixture_util.pump;
 fn checkEditing(ctx: fixture_util.Context) !void {
     var resources: desktop.Resources = .init(ctx.gpa, std.heap.page_allocator, ctx.io, ctx.environ);
     defer resources.deinit();
-    const dialog = try askpass.Dialog.create(ctx.gpa, ctx.io, ctx.environ, ctx.loop, &resources, .password, "Synthetic clipboard and editing checks", .{});
+    const dialog = try Dialog.create(ctx.gpa, ctx.io, ctx.environ, ctx.loop, &resources, .password, "Synthetic clipboard and editing checks", .{});
     const entry = dialog.entry.?;
     entry.focus(true);
     const clipboard = entry.clipboard().?;
@@ -52,7 +53,7 @@ fn checkEditing(ctx: fixture_util.Context) !void {
 }
 const Trigger = enum { response, enter, escape, allow_key, accept_click, cancel_click, term, interrupt };
 const Response = struct {
-    dialog: *askpass.Dialog,
+    dialog: *Dialog,
     accepted: bool,
     trigger: Trigger = .response,
     fn send(self: *Response) bool {
@@ -75,11 +76,11 @@ const Response = struct {
         return false;
     }
 };
-fn check(ctx: fixture_util.Context, root: []const u8, mode: askpass.Mode, accepted: bool, expected: []const u8, status: u8, trigger: Trigger) !void {
+fn check(ctx: fixture_util.Context, root: []const u8, mode: Mode, accepted: bool, expected: []const u8, status: u8, trigger: Trigger) !void {
     const prompt = "Enter passphrase for <test-key> at 100%: 東京";
     var resources: desktop.Resources = .init(ctx.gpa, std.heap.page_allocator, ctx.io, ctx.environ);
     defer resources.deinit();
-    const dialog = try askpass.Dialog.create(ctx.gpa, ctx.io, ctx.environ, ctx.loop, &resources, mode, prompt, .{});
+    const dialog = try Dialog.create(ctx.gpa, ctx.io, ctx.environ, ctx.loop, &resources, mode, prompt, .{});
     defer dialog.destroy();
     try std.testing.expectEqualStrings(prompt, dialog.prompt);
     if (dialog.entry) |entry| {
@@ -109,10 +110,10 @@ pub fn main(ctx: fixture_util.Context) !void {
     try checkEditing(ctx);
     const root = try desktop.paths.createTemporaryDirectory(ctx.arena, ctx.io, ctx.environ, "desktop-askpass-");
     defer std.Io.Dir.cwd().deleteTree(ctx.io, root) catch {};
-    try std.testing.expectEqual(askpass.Mode.confirm, askpass.Mode.fromHint("confirm"));
-    try std.testing.expectEqual(askpass.Mode.information, askpass.Mode.fromHint("none"));
-    try std.testing.expectEqual(askpass.Mode.password, askpass.Mode.fromHint(null));
-    try std.testing.expectEqual(askpass.Mode.password, askpass.Mode.fromHint("unknown"));
+    try std.testing.expectEqual(Mode.confirm, Mode.fromHint("confirm"));
+    try std.testing.expectEqual(Mode.information, Mode.fromHint("none"));
+    try std.testing.expectEqual(Mode.password, Mode.fromHint(null));
+    try std.testing.expectEqual(Mode.password, Mode.fromHint("unknown"));
     try check(ctx, root, .password, true, "test-secret:$()\\ 東京\n", 0, .response);
     try check(ctx, root, .password, false, "", 1, .response);
     try check(ctx, root, .confirm, true, "yes\n", 0, .response);

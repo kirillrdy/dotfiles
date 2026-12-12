@@ -24,12 +24,9 @@ const Completion = struct {
         }
     }
 };
-fn cancelLater(cancel: *mainloop.Cancellable) bool {
-    cancel.cancel();
+fn cancelLater(job: *session.Job) bool {
+    job.cancel();
     return false;
-}
-fn finalized(live: *bool) void {
-    live.* = false;
 }
 
 const Profiles = struct {
@@ -41,7 +38,7 @@ const Profiles = struct {
         self.index = index;
     }
 };
-fn click(dialog: anytype, target: @import("desktop").askpass.native.Target) void {
+fn click(dialog: anytype, target: @import("desktop").askpass_view.Target) void {
     const rect = dialog.view.targetRect(target);
     dialog.pointerButton(true, rect.x + rect.width / 2, rect.y + rect.height / 2 - dialog.offset);
     dialog.pointerButton(false, rect.x + rect.width / 2, rect.y + rect.height / 2 - dialog.offset);
@@ -64,7 +61,7 @@ fn checkPowerDialog(controls: *quick.Controls) !void {
     try std.testing.expectEqual(@as(usize, 0), profiles.calls);
     dialog.focus(.accept);
     try std.testing.expect(dialog.handleKey(0xff09, 0));
-    try std.testing.expectEqual(@import("desktop").askpass.native.Target.choice1, dialog.view.focus);
+    try std.testing.expectEqual(@import("desktop").askpass_view.Target.choice1, dialog.view.focus);
     try std.testing.expect(dialog.handleKey(0xff54, 0));
     try std.testing.expect(dialog.handleKey(0xff0d, 0));
     try std.testing.expectEqual(@as(usize, 1), profiles.calls);
@@ -95,8 +92,6 @@ test "session: private logind actions and quick-settings lifecycle" {
         var resources: @import("desktop").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
         defer resources.deinit();
         const controls = quick.Controls.create(std.testing.allocator, std.testing.io, environ, loop, &resources);
-        var live = true;
-        controls.cancel.onFinalize(&live, finalized);
         const network = @import("desktop").network;
         try checkPowerDialog(controls);
         // Power Off asks first, as GNOME does, with the action focused and a countdown.
@@ -106,7 +101,7 @@ test "session: private logind actions and quick-settings lifecycle" {
         try std.testing.expect(controls.dialog != null);
         try std.testing.expectEqualStrings("Cancel", controls.dialog.?.view.cancel_label.?);
         try std.testing.expectEqualStrings("Power Off", controls.dialog.?.view.accept_label.?);
-        try std.testing.expectEqual(@import("desktop").askpass.native.Target.accept, controls.dialog.?.view.focus);
+        try std.testing.expectEqual(@import("desktop").askpass_view.Target.accept, controls.dialog.?.view.focus);
         try std.testing.expect(std.mem.indexOf(u8, controls.dialog.?.prompt, "60 seconds") != null);
         try std.testing.expect(controls.dialog.?.handleKey(0xff1b, 0));
         pump(std.testing.io, loop);
@@ -133,19 +128,18 @@ test "session: private logind actions and quick-settings lifecycle" {
         controls.activate(.power_settings);
         try std.testing.expect(controls.dialog != null);
         controls.deinit();
-        // Device workers retain their own cancellation objects after Controls
-        // is freed. Drain their completion callbacks before the allocator audit.
-        while ((live or network.live_services != 0) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(std.testing.io, loop);
-        try std.testing.expect(!live and network.live_services == 0);
+        while (network.live_services != 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(std.testing.io, loop);
+        while (loop.iteration(false)) {}
+        try std.testing.expectEqual(@as(usize, 0), network.live_services);
         return;
     }
     const action = std.meta.stringToEnum(session.Action, env(environ, "SESSION_ACTION")) orelse return error.UnknownAction;
-    const cancel = mainloop.Cancellable.create(loop);
-    defer cancel.unref();
     var completion: Completion = .{};
-    session.perform(environ, std.testing.allocator, action, cancel, &Completion.done, &completion);
-    if (std.mem.eql(u8, scenario, "cancel-immediate")) cancel.cancel();
-    if (std.mem.startsWith(u8, scenario, "cancel-delayed")) _ = loop.timeout(100, cancel, cancelLater);
+    const job = session.perform(environ, std.testing.allocator, loop, action, &Completion.done, &completion);
+    if (job) |pending| {
+        if (std.mem.eql(u8, scenario, "cancel-immediate")) pending.cancel();
+        if (std.mem.startsWith(u8, scenario, "cancel-delayed")) _ = loop.timeout(100, pending, cancelLater);
+    }
     while (completion.count == 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(std.testing.io, loop);
     try std.testing.expectEqual(@as(usize, 1), completion.count);
     const expected = env(environ, "SESSION_EXPECT");

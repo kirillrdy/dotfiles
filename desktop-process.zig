@@ -78,17 +78,9 @@ pub const Options = struct {
     directory: ?[]const u8 = null,
     /// Entries added to the environment, replacing inherited ones of the same name.
     environment: []const [:0]const u8 = &.{},
-    /// Discard standard output.
-    silence_stdout: bool = false,
-    /// Collect standard error for the result.
-    capture_stderr: bool = false,
-    /// Descriptors handed to the child at the given numbers, which must be 3 or more.
-    fds: []const Mapping = &.{},
     /// An environment variable set to the program's own process ID, as GIO
     /// sets GIO_LAUNCHED_DESKTOP_FILE_PID.
     pid_variable: ?[]const u8 = null,
-
-    pub const Mapping = struct { source: linux.fd_t, target: linux.fd_t };
 };
 
 pub const SpawnError = error{ FileNotFound, AccessDenied, SpawnFailed, EmptyCommand, OutOfMemory };
@@ -139,15 +131,10 @@ const Exec = struct {
     }
 
     /// Runs in the child: set up descriptors and exec, or report errno and exit.
-    fn run(self: *const Exec, report: linux.fd_t, stderr_pipe: linux.fd_t) noreturn {
+    fn run(self: *const Exec, report: linux.fd_t) noreturn {
         var empty: linux.sigset_t = linux.sigemptyset();
         _ = linux.sigprocmask(linux.SIG.SETMASK, &empty, null);
         var failure: linux.E = .NOENT;
-        if (self.options.silence_stdout) {
-            const opened = linux.openat(linux.AT.FDCWD, "/dev/null", .{ .ACCMODE = .WRONLY }, 0);
-            if (linux.errno(opened) == .SUCCESS) _ = linux.dup2(@intCast(opened), 1);
-        }
-        if (stderr_pipe >= 0) _ = linux.dup2(stderr_pipe, 2);
         if (self.pid_entry) |entry| {
             // Formatted without allocating: the child may only make system calls.
             var digits: [20]u8 = undefined;
@@ -163,13 +150,8 @@ const Exec = struct {
             @memcpy(entry[offset..][0 .. digits.len - start], digits[start..]);
             entry[offset + digits.len - start] = 0;
         }
-        // Only the requested descriptors survive exec, plus the report pipe until it succeeds.
+        // Only the standard streams survive exec, plus the report pipe until it succeeds.
         _ = linux.close_range(3, std.math.maxInt(linux.fd_t), .{ .CLOEXEC = true, .UNSHARE = false });
-        for (self.options.fds) |mapping| {
-            if (mapping.source == mapping.target) {
-                _ = linux.fcntl(mapping.target, linux.F.SETFD, 0);
-            } else _ = linux.dup2(mapping.source, mapping.target);
-        }
         if (self.cwd) |path| {
             const changed = linux.errno(linux.chdir(path));
             if (changed != .SUCCESS) fail(report, changed);
@@ -207,7 +189,15 @@ fn awaitExec(report: linux.fd_t) SpawnError!void {
     }
 }
 
-fn forkExec(exec: *const Exec, stderr_fd: linux.fd_t, detached: bool) SpawnError!linux.pid_t {
+/// Runs `args` detached from this process, as g_spawn_async does without
+/// G_SPAWN_DO_NOT_REAP_CHILD: an intermediate child forks the program and
+/// exits, so the program is reparented and needs no reaping. Fails when the
+/// program cannot be executed. Descriptors other than the standard streams
+/// are not inherited.
+pub fn spawnDetached(environ: *const std.process.Environ.Map, gpa: std.mem.Allocator, args: []const [:0]const u8, options: Options) SpawnError!void {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const exec = try Exec.prepare(environ, arena.allocator(), args, options);
     var report: [2]linux.fd_t = undefined;
     if (linux.errno(linux.pipe2(&report, .{ .CLOEXEC = true })) != .SUCCESS) return error.SpawnFailed;
     const forked = linux.fork();
@@ -218,37 +208,17 @@ fn forkExec(exec: *const Exec, stderr_fd: linux.fd_t, detached: bool) SpawnError
     }
     if (forked == 0) {
         _ = linux.close(report[0]);
-        if (detached) {
-            const program = linux.fork();
-            if (program != 0) linux.exit_group(if (linux.errno(program) == .SUCCESS) 0 else 1);
-        }
-        exec.run(report[1], stderr_fd);
+        const program = linux.fork();
+        if (program != 0) linux.exit_group(if (linux.errno(program) == .SUCCESS) 0 else 1);
+        exec.run(report[1]);
     }
     const pid: linux.pid_t = @intCast(forked);
     _ = linux.close(report[1]);
     defer _ = linux.close(report[0]);
     var status: i32 = 0;
-    if (detached) {
-        while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {}
-        if (status != 0) return error.SpawnFailed;
-    }
-    awaitExec(report[0]) catch |err| {
-        if (!detached) while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {};
-        return err;
-    };
-    return pid;
-}
-
-/// Runs `args` detached from this process, as g_spawn_async does without
-/// G_SPAWN_DO_NOT_REAP_CHILD: an intermediate child forks the program and
-/// exits, so the program is reparented and needs no reaping. Fails when the
-/// program cannot be executed. Descriptors other than the standard streams
-/// and `options.fds` are not inherited.
-pub fn spawnDetached(environ: *const std.process.Environ.Map, gpa: std.mem.Allocator, args: []const [:0]const u8, options: Options) SpawnError!void {
-    var arena = std.heap.ArenaAllocator.init(gpa);
-    defer arena.deinit();
-    const exec = try Exec.prepare(environ, arena.allocator(), args, options);
-    _ = try forkExec(&exec, -1, true);
+    while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {}
+    if (status != 0) return error.SpawnFailed;
+    try awaitExec(report[0]);
 }
 
 pub const SelfReadyOptions = struct {
@@ -301,18 +271,13 @@ pub const Result = struct {
     /// The exit code, or null when a signal ended the process.
     code: ?u8,
     signal: ?u32 = null,
-    /// Standard error, when captured; at most 64 KiB.
-    stderr: []const u8 = "",
-    /// The caller stopped watching before the process finished.
-    cancelled: bool = false,
 
     pub fn successful(self: Result) bool {
-        return !self.cancelled and self.code == 0;
+        return self.code == 0;
     }
 
     /// A description of a failure, as g_subprocess_wait_check reports it.
     pub fn describe(self: Result, buffer: []u8) []const u8 {
-        if (self.cancelled) return "Operation was cancelled";
         if (self.code) |code| return std.fmt.bufPrint(buffer, "Child process exited with code {d}", .{code}) catch "Child process failed";
         return std.fmt.bufPrint(buffer, "Child process killed by signal {d}", .{self.signal orelse 0}) catch "Child process failed";
     }
@@ -320,63 +285,39 @@ pub const Result = struct {
 
 pub const Done = *const fn (?*anyopaque, *const Result) void;
 
-/// A child watched on the event loop via `std.Io`. `done` runs exactly once,
-/// after the process exits and its captured output closes, or soon after
-/// `cancel`. Processes may be started from any thread, but the returned pointer
-/// may only be used on the main loop's thread, and only until `done` runs.
+/// A child watched on the event loop via `std.Io`. `done` runs once on the
+/// main loop's thread after the process exits; may be started from any thread.
 pub const Process = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     loop: *mainloop.MainLoop,
     child: std.process.Child,
-    stderr_file: ?std.Io.File = null,
-    output: std.ArrayList(u8) = .empty,
     term: ?std.process.Child.Term = null,
-    delivered: bool = false,
-    cancelled_flag: std.atomic.Value(bool) = .init(false),
     started: std.Io.Event = .unset,
     wait_future: ?std.Io.Future(void) = null,
-    deliver_source: std.atomic.Value(u32) = .init(0),
-    cancel_idle: c_uint = 0,
-    reap_timer: u32 = 0,
-    /// Kept apart from `child`, whose id a cancelled wait clears.
-    pid: linux.pid_t = 0,
     done: Done,
     context: ?*anyopaque,
 
-    pub fn spawn(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, args: []const [:0]const u8, options: Options, done: Done, context: ?*anyopaque) SpawnError!*Process {
+    pub fn spawn(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, args: []const [:0]const u8, done: Done, context: ?*anyopaque) SpawnError!void {
         if (args.len == 0) return error.EmptyCommand;
-        var child = if (options.fds.len == 0 and options.pid_variable == null and options.environment.len == 0) blk: {
-            const argv = try gpa.alloc([]const u8, args.len);
-            defer gpa.free(argv);
-            for (args, argv) |arg, *slot| slot.* = arg;
-            break :blk std.process.spawn(io, .{
-                .argv = argv,
-                .environ_map = environ,
-                .cwd = if (options.directory) |dir| .{ .path = dir } else .inherit,
-                .stdout = if (options.silence_stdout) .ignore else .inherit,
-                .stderr = if (options.capture_stderr) .pipe else .inherit,
-            }) catch |err| return switch (err) {
-                error.FileNotFound, error.NotDir => error.FileNotFound,
-                error.AccessDenied, error.PermissionDenied => error.AccessDenied,
-                error.OutOfMemory => error.OutOfMemory,
-                else => error.SpawnFailed,
-            };
-        } else try spawnWithLinuxOptions(gpa, environ, args, options);
-
-        // Detach stderr from `child` so `child.wait` does not close it while `readStderr` drains it.
-        const stderr_file = child.stderr;
-        child.stderr = null;
-
+        const argv = try gpa.alloc([]const u8, args.len);
+        defer gpa.free(argv);
+        for (args, argv) |arg, *slot| slot.* = arg;
+        var child = std.process.spawn(io, .{
+            .argv = argv,
+            .environ_map = environ,
+        }) catch |err| return switch (err) {
+            error.FileNotFound, error.NotDir => error.FileNotFound,
+            error.AccessDenied, error.PermissionDenied => error.AccessDenied,
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.SpawnFailed,
+        };
         const self = gpa.create(Process) catch |err| {
-            if (stderr_file) |f| f.close(io);
             _ = child.wait(io) catch {};
             return err;
         };
-        self.* = .{ .allocator = gpa, .io = io, .loop = loop, .child = child, .stderr_file = stderr_file, .done = done, .context = context, .pid = child.id.? };
+        self.* = .{ .allocator = gpa, .io = io, .loop = loop, .child = child, .done = done, .context = context };
         self.wait_future = io.concurrent(waitWork, .{self}) catch |err| {
-            if (self.stderr_file) |f| f.close(io);
-            self.stderr_file = null;
             _ = self.child.wait(io) catch {};
             gpa.destroy(self);
             return switch (err) {
@@ -385,145 +326,26 @@ pub const Process = struct {
         };
         // Publish `wait_future` before `waitWork` can schedule `waitDone` and free `self`.
         self.started.set(io);
-        return self;
-    }
-
-    fn spawnWithLinuxOptions(gpa: std.mem.Allocator, environ: *const std.process.Environ.Map, args: []const [:0]const u8, options: Options) SpawnError!std.process.Child {
-        var arena = std.heap.ArenaAllocator.init(gpa);
-        defer arena.deinit();
-        const exec = try Exec.prepare(environ, arena.allocator(), args, options);
-        var stderr_pipe: [2]linux.fd_t = .{ -1, -1 };
-        if (options.capture_stderr and linux.errno(linux.pipe2(&stderr_pipe, .{ .CLOEXEC = true })) != .SUCCESS) return error.SpawnFailed;
-        errdefer for (stderr_pipe) |fd| if (fd >= 0) {
-            _ = linux.close(fd);
-        };
-        const pid = try forkExec(&exec, stderr_pipe[1], false);
-        if (stderr_pipe[1] >= 0) _ = linux.close(stderr_pipe[1]);
-        stderr_pipe[1] = -1;
-        const stderr_file: ?std.Io.File = if (stderr_pipe[0] >= 0) fdio.blockingFile(stderr_pipe[0]) else null;
-        stderr_pipe[0] = -1;
-        return .{
-            .id = pid,
-            .thread_handle = {},
-            .stdin = null,
-            .stdout = null,
-            .stderr = stderr_file,
-            .request_resource_usage_statistics = false,
-        };
-    }
-
-    fn readStderr(self: *Process) void {
-        const file = self.stderr_file orelse return;
-        var buffer: [4096]u8 = undefined;
-        while (true) {
-            var bufs = [_][]u8{&buffer};
-            const got = file.readStreaming(self.io, &bufs) catch break;
-            if (got == 0) break;
-            if (self.cancelled_flag.load(.acquire)) continue;
-            const room = (64 << 10) -| self.output.items.len;
-            self.output.appendSlice(self.allocator, buffer[0..@min(got, room)]) catch {};
-        }
     }
 
     fn waitWork(self: *Process) void {
         self.started.waitUncancelable(self.io);
-        var stderr_future = if (self.stderr_file != null)
-            self.io.concurrent(readStderr, .{self}) catch null
-        else
-            null;
-        if (self.stderr_file != null and stderr_future == null) self.readStderr();
-        const term = self.child.wait(self.io) catch |err| switch (err) {
-            error.Canceled => {
-                if (stderr_future) |*f| f.cancel(self.io);
-                return;
-            },
-            else => std.process.Child.Term{ .unknown = 0 },
-        };
-        if (stderr_future) |*f| f.await(self.io);
-        self.term = term;
-        self.deliver_source.store(self.loop.timeout(0, self, waitDone), .release);
+        self.term = self.child.wait(self.io) catch std.process.Child.Term{ .unknown = 0 };
+        _ = self.loop.timeout(0, self, waitDone);
     }
 
     fn waitDone(self: *Process) bool {
-        self.deliver_source.store(0, .release);
         if (self.wait_future) |*f| f.await(self.io);
-        self.wait_future = null;
-        if (self.stderr_file) |f| {
-            f.close(self.io);
-            self.stderr_file = null;
-        }
-        if (!self.delivered) {
-            const term = self.term orelse std.process.Child.Term{ .unknown = 0 };
-            const result: Result = switch (term) {
-                .exited => |code| .{ .code = code, .stderr = self.output.items },
-                .signal => |sig| .{ .code = null, .signal = @intCast(@backingInt(sig)), .stderr = self.output.items },
-                .stopped => |sig| .{ .code = null, .signal = @intCast(@backingInt(sig)), .stderr = self.output.items },
-                .unknown => |val| .{ .code = null, .signal = val, .stderr = self.output.items },
-            };
-            self.deliver(result);
-        }
-        self.destroy();
-        return false;
-    }
-
-    /// Stops watching: `done` soon receives a cancelled result. The child
-    /// keeps running independently and is still reaped once it exits.
-    pub fn cancel(self: *Process) void {
-        if (self.delivered or self.cancel_idle != 0) return;
-        self.cancel_idle = self.loop.idle(self, cancelled);
-    }
-
-    fn cancelled(self: *Process) bool {
-        self.cancel_idle = 0;
-        self.cancelled_flag.store(true, .release);
-        if (!self.delivered) self.deliver(.{ .code = null, .cancelled = true });
-        // Stop the waiting thread: std.Io joins its threads at exit, and a
-        // cancelled child, such as a locker, may outlive this process. A loop
-        // timer reaps the child instead, so it does not stay a zombie meanwhile.
-        if (self.wait_future) |*future| future.cancel(self.io);
-        self.wait_future = null;
-        // The child may have exited first, leaving `waitDone` scheduled.
-        const pending = self.deliver_source.swap(0, .acq_rel);
-        if (pending != 0) _ = self.loop.remove(pending);
-        if (self.stderr_file) |file| {
-            file.close(self.io);
-            self.stderr_file = null;
-        }
-        if (self.term != null) {
-            self.destroy();
-            return false;
-        }
-        self.reap_timer = self.loop.timeout(reap_interval_ms, self, reap);
-        return false;
-    }
-
-    const reap_interval_ms = 100;
-
-    fn reap(self: *Process) bool {
-        var status: i32 = 0;
-        const reaped = linux.wait4(self.pid, &status, linux.W.NOHANG, null);
-        switch (linux.errno(reaped)) {
-            .SUCCESS => if (reaped == 0) return true,
-            .INTR => return true,
-            else => {},
-        }
-        self.reap_timer = 0;
-        self.destroy();
-        return false;
-    }
-
-    fn deliver(self: *Process, result: Result) void {
-        self.delivered = true;
+        const term = self.term orelse std.process.Child.Term{ .unknown = 0 };
+        const result: Result = switch (term) {
+            .exited => |code| .{ .code = code },
+            .signal => |sig| .{ .code = null, .signal = @intCast(@backingInt(sig)) },
+            .stopped => |sig| .{ .code = null, .signal = @intCast(@backingInt(sig)) },
+            .unknown => |val| .{ .code = null, .signal = val },
+        };
         self.done(self.context, &result);
-    }
-
-    fn destroy(self: *Process) void {
-        if (self.cancel_idle != 0) _ = self.loop.remove(self.cancel_idle);
-        self.cancel_idle = 0;
-        if (self.reap_timer != 0) _ = self.loop.remove(self.reap_timer);
-        self.reap_timer = 0;
-        self.output.deinit(self.allocator);
         self.allocator.destroy(self);
+        return false;
     }
 };
 
@@ -554,7 +376,7 @@ test "detached programs report exec failures" {
     try std.testing.expectError(error.FileNotFound, spawnDetached(environ, a, &.{"true"}, .{ .directory = "/nonexistent/directory" }));
 }
 
-test "watched processes report status, standard error, descriptors and cancellation" {
+test "watched processes report status and work across threads" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
@@ -565,14 +387,9 @@ test "watched processes report status, standard error, descriptors and cancellat
     const a = std.testing.allocator;
     const Outcome = struct {
         result: ?Result = null,
-        stderr: [256]u8 = undefined,
         fn done(data: ?*anyopaque, result: *const Result) void {
             const self: *@This() = @ptrCast(@alignCast(data));
-            var copy = result.*;
-            const len = @min(result.stderr.len, self.stderr.len);
-            @memcpy(self.stderr[0..len], result.stderr[0..len]);
-            copy.stderr = self.stderr[0..len];
-            self.result = copy;
+            self.result = result.*;
         }
         fn wait(self: *@This(), event_loop: *mainloop.MainLoop) Result {
             while (self.result == null) _ = event_loop.iteration(true);
@@ -580,46 +397,10 @@ test "watched processes report status, standard error, descriptors and cancellat
         }
     };
     var failing: Outcome = .{};
-    _ = try Process.spawn(a, std.testing.io, environ, loop, &.{ "sh", "-c", "echo broken >&2; exit 3" }, .{ .capture_stderr = true, .silence_stdout = true }, &Outcome.done, &failing);
+    try Process.spawn(a, std.testing.io, environ, loop, &.{ "sh", "-c", "exit 3" }, &Outcome.done, &failing);
     const failed = failing.wait(loop);
     try std.testing.expectEqual(@as(?u8, 3), failed.code);
-    try std.testing.expectEqualStrings("broken\n", failed.stderr);
     try std.testing.expect(!failed.successful());
-
-    var report: [2]linux.fd_t = undefined;
-    try std.testing.expect(linux.errno(linux.pipe2(&report, .{ .CLOEXEC = true })) == .SUCCESS);
-    var passing: Outcome = .{};
-    _ = try Process.spawn(a, std.testing.io, environ, loop, &.{ "sh", "-c", "printf ready >&3" }, .{ .fds = &.{.{ .source = report[1], .target = 3 }} }, &Outcome.done, &passing);
-    _ = linux.close(report[1]);
-    try std.testing.expect(passing.wait(loop).successful());
-    var buffer: [16]u8 = undefined;
-    const got = linux.read(report[0], &buffer, buffer.len);
-    _ = linux.close(report[0]);
-    try std.testing.expectEqualStrings("ready", buffer[0..got]);
-
-    var stopped: Outcome = .{};
-    const sleeper = try Process.spawn(a, std.testing.io, environ, loop, &.{ "sleep", "0.2" }, .{}, &Outcome.done, &stopped);
-    const sleeper_pid = sleeper.child.id.?;
-    sleeper.cancel();
-    try std.testing.expect(stopped.wait(loop).cancelled);
-    // The cancelled child is still reaped once it exits (must not remain a zombie).
-    // kill(pid, 0) returns ESRCH only after `waitWork` reaps the child, without reaping it here.
-    const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 2 * std.time.us_per_s;
-    var reaped = false;
-    while (std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
-        _ = loop.iteration(false);
-        if (linux.errno(linux.kill(sleeper_pid, @fromBackingInt(@intCast(0)))) == .SRCH) {
-            reaped = true;
-            break;
-        }
-        std.testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
-    }
-    try std.testing.expect(reaped);
-    // Drain the pending `waitDone` cleanup callback so `std.testing.allocator` sees no leak.
-    for (0..5) |_| {
-        _ = loop.iteration(false);
-        std.testing.io.sleep(.fromMilliseconds(5), .awake) catch {};
-    }
 
     // Spawning fast children from a worker thread while the main loop pumps must not race on wait_future.
     const WorkerSpawn = struct {
@@ -634,7 +415,7 @@ test "watched processes report status, standard error, descriptors and cancellat
         }
         fn run(self: *@This()) void {
             for (0..8) |_| {
-                _ = Process.spawn(self.gpa, self.io, self.environ, self.loop, &.{"true"}, .{}, &done, self) catch unreachable;
+                Process.spawn(self.gpa, self.io, self.environ, self.loop, &.{"true"}, &done, self) catch unreachable;
             }
         }
     };
@@ -643,5 +424,5 @@ test "watched processes report status, standard error, descriptors and cancellat
     while (worker_spawn.count.load(.acquire) < 8) _ = loop.iteration(true);
     spawner.await(std.testing.io);
 
-    try std.testing.expectError(error.FileNotFound, Process.spawn(a, std.testing.io, environ, loop, &.{"desktop-process-test-missing-program"}, .{}, &Outcome.done, &stopped));
+    try std.testing.expectError(error.FileNotFound, Process.spawn(a, std.testing.io, environ, loop, &.{"desktop-process-test-missing-program"}, &Outcome.done, &failing));
 }

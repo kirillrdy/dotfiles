@@ -141,35 +141,42 @@ pub fn release(source: *Source) void {
 }
 
 /// A single method call on a private connection that closes once the reply arrives.
-/// The handler always runs later from the main loop, exactly once, unless the
-/// request was cancelled, in which case it receives a failure named `Cancelled`.
-pub fn request(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, bus: dbus.Bus, target: dbus.Connection.Call, args: anytype, timeout_ms: u32, cancel: ?*mainloop.Cancellable, handler: dbus.ReplyHandler, context: ?*anyopaque) void {
+/// The handler always runs later from the main loop, exactly once; calling `cancel`
+/// on the returned handle delivers a failure named `Cancelled`.
+pub fn request(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, bus: dbus.Bus, target: dbus.Connection.Call, args: anytype, timeout_ms: u32, handler: dbus.ReplyHandler, context: ?*anyopaque) ?*Request {
     const self = allocator.create(Request) catch {
         // Without memory there is no way to defer; failing synchronously is the only option.
-        return handler(context, .{ .failed = .{ .name = "org.freedesktop.DBus.Error.NoMemory", .text = "Out of memory" } });
+        handler(context, .{ .failed = .{ .name = "org.freedesktop.DBus.Error.NoMemory", .text = "Out of memory" } });
+        return null;
     };
-    self.* = .{ .allocator = allocator, .loop = loop, .handler = handler, .context = context, .cancel = cancel };
-    if (cancel) |value| {
-        _ = value.ref();
-        if (value.isCancelled()) return self.later(.cancelled);
-        self.cancel_handler = value.connect(self, Request.cancelled);
-    }
-    const source = Source.open(allocator, io, environ, loop, bus) catch return self.later(.unreachable_bus);
+    self.* = .{ .allocator = allocator, .loop = loop, .handler = handler, .context = context };
+    const source = Source.open(allocator, io, environ, loop, bus) catch {
+        self.later(.unreachable_bus);
+        return self;
+    };
     self.source = source;
-    self.serial = source.connection.call(target, args, timeout_ms, &Request.replied, self) catch return self.later(.send_failed);
+    self.serial = source.connection.call(target, args, timeout_ms, &Request.replied, self) catch {
+        self.later(.send_failed);
+        return self;
+    };
+    return self;
 }
 
-const Request = struct {
+pub const Request = struct {
     allocator: std.mem.Allocator,
     loop: *mainloop.MainLoop,
     handler: dbus.ReplyHandler,
     context: ?*anyopaque,
-    cancel: ?*mainloop.Cancellable,
-    cancel_handler: u64 = 0,
     source: ?*Source = null,
     serial: u32 = 0,
     idle: u32 = 0,
     outcome: enum { cancelled, unreachable_bus, send_failed } = .cancelled,
+
+    pub fn cancel(self: *Request) void {
+        if (self.idle != 0) _ = self.loop.remove(self.idle);
+        self.idle = 0;
+        self.later(.cancelled);
+    }
 
     fn later(self: *Request, outcome: @TypeOf(self.outcome)) void {
         self.outcome = outcome;
@@ -184,12 +191,6 @@ const Request = struct {
         } });
         return false;
     }
-    /// Runs in the cancelling thread; disconnecting there could deadlock, so finish from the loop.
-    fn cancelled(self: *Request) void {
-        if (self.idle != 0) _ = self.loop.remove(self.idle);
-        self.idle = 0;
-        self.later(.cancelled);
-    }
     fn replied(data: ?*anyopaque, reply: dbus.Reply) void {
         const self: *Request = @ptrCast(@alignCast(data));
         self.serial = 0;
@@ -198,15 +199,11 @@ const Request = struct {
     }
     fn finish(self: *Request, reply: dbus.Reply) void {
         if (self.idle != 0) _ = self.loop.remove(self.idle);
-        if (self.cancel) |value| {
-            value.disconnect(self.cancel_handler);
-        }
         if (self.source) |source| {
             if (self.serial != 0) source.connection.cancel(self.serial);
             source.destroy();
         }
         self.handler(self.context, reply);
-        if (self.cancel) |value| value.unref();
         self.allocator.destroy(self);
     }
 };
@@ -220,7 +217,7 @@ pub fn notify(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proc
     const Hints = dbus.Dict([]const u8, dbus.Value);
     const entries = [_]Hints.Entry{.{ .key = "urgency", .value = .{ .byte = urgency orelse 1 } }};
     const hints: Hints = .{ .entries = if (urgency != null) &entries else &.{} };
-    request(allocator, io, environ, loop, .session, .{ .destination = "org.freedesktop.Notifications", .path = "/org/freedesktop/Notifications", .interface = "org.freedesktop.Notifications", .member = "Notify" }, .{ app_name, @as(u32, 0), icon, summary, body, @as([]const []const u8, &.{}), hints, @as(i32, -1) }, 3000, null, &ignore, null);
+    _ = request(allocator, io, environ, loop, .session, .{ .destination = "org.freedesktop.Notifications", .path = "/org/freedesktop/Notifications", .interface = "org.freedesktop.Notifications", .member = "Notify" }, .{ app_name, @as(u32, 0), icon, summary, body, @as([]const []const u8, &.{}), hints, @as(i32, -1) }, 3000, &ignore, null);
 }
 
 /// Introspection XML for a single-instance service's `Command(as)` method.

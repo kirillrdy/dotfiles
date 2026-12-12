@@ -32,10 +32,8 @@ const Completion = struct {
     }
 };
 fn apply(io: std.Io, loop: *mainloop.MainLoop, service: *audio.Service, target: audio.Target, change: audio.Change) !audio.State {
-    const cancel = mainloop.Cancellable.create(loop);
-    defer cancel.unref();
     var completion = Completion{};
-    service.apply(target, change, cancel, &Completion.done, &completion);
+    service.apply(target, change, &Completion.done, &completion);
     const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 6_000_000;
     while (completion.result == null and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) pump(loop);
     const result = completion.result orelse return error.AudioOperationHung;
@@ -223,11 +221,9 @@ pub fn main(ctx: fixture_util.Context) !void {
         return;
     }
     if (std.mem.eql(u8, args[1], "cancel")) {
-        const cancel = mainloop.Cancellable.create(loop);
-        defer cancel.unref();
         var completion = Completion{};
-        service.apply(.output, .{ .volume = 25 }, cancel, &Completion.done, &completion);
-        cancel.cancel();
+        service.apply(.output, .{ .volume = 25 }, &Completion.done, &completion);
+        service.cancel(&completion);
         const deadline = std.Io.Clock.awake.now(ctx.io).toMicroseconds() + 6_000_000;
         while (completion.result == null and std.Io.Clock.awake.now(ctx.io).toMicroseconds() < deadline) pump(loop);
         assert(completion.result != null and completion.result.? == .failure);

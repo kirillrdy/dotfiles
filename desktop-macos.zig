@@ -476,7 +476,7 @@ pub fn main(init: std.process.Init) !void {
     const a = init.gpa;
     const io = init.io;
     const environ = init.environ_map;
-    try @import("desktop-runtime.zig").setup(environ, a);
+    try @import("desktop-paths.zig").setupDataDirs(environ, a);
     var resources: Resources = .init(a, std.heap.page_allocator, io, environ);
     defer resources.deinit();
 

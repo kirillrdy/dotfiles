@@ -16,7 +16,6 @@ pub const Sound = struct {
     view: native.View,
     service: ?*audio.Service = null,
     owns_service: bool = true,
-    cancel: *mainloop.Cancellable,
     closed: bool = false,
     operations: usize = 0,
     timer: u32 = 0,
@@ -30,8 +29,8 @@ pub const Sound = struct {
     /// Uses `shared` when the session lends its audio connection; the owner then reports changes through `audioChanged`.
     pub fn create(a: std.mem.Allocator, window: *host.Window, context: ?*anyopaque, navigate: *const fn (?*anyopaque, native.Control) void, shared: ?*audio.Service) !*Sound {
         const self = try a.create(Sound);
-        self.* = .{ .allocator = a, .feedback = .{ .allocator = a, .io = window.io, .environ = window.environ, .loop = window.loop }, .view = .{ .resources = window.resources, .renderer = .{ .resources = window.resources } }, .window = window, .navigation_context = context, .navigate = navigate, .cancel = mainloop.Cancellable.create(window.loop), .owns_service = shared == null };
-        self.view.test_enabled = @import("desktop-runtime.zig").sound_file.len > 0;
+        self.* = .{ .allocator = a, .feedback = .{ .allocator = a, .io = window.io, .environ = window.environ, .loop = window.loop }, .view = .{ .resources = window.resources, .renderer = .{ .resources = window.resources } }, .window = window, .navigation_context = context, .navigate = navigate, .owns_service = shared == null };
+        self.view.test_enabled = @import("options").SOUND_FILE.len > 0;
         self.service = shared orelse audio.Service.create(a, window.io, window.environ, window.loop, &changed, self) catch null;
         self.refresh() catch self.renderFailure();
         return self;
@@ -47,7 +46,6 @@ pub const Sound = struct {
     pub fn destroy(self: *Sound) void {
         std.debug.assert(self.closed and self.operations == 0);
         self.tooltip.deinit(self.allocator, self.window.loop);
-        self.cancel.unref();
         self.view.deinit(self.allocator);
         if (self.message) |message| self.allocator.free(message);
         self.allocator.destroy(self);
@@ -59,7 +57,7 @@ pub const Sound = struct {
         if (self.closed) return;
         self.closed = true;
         self.tooltip.hide(self.window.loop);
-        self.cancel.cancel();
+        if (self.service) |service| service.cancel(self);
         if (self.timer != 0) _ = self.window.loop.remove(self.timer);
         self.timer = 0;
         self.feedback.deinit();
@@ -196,7 +194,7 @@ pub const Sound = struct {
                 return;
             },
             .test_sound => {
-                self.feedback.play(@import("desktop-runtime.zig").sound_file);
+                self.feedback.play(@import("options").SOUND_FILE);
                 return;
             },
             else => {},
@@ -227,7 +225,7 @@ pub const Sound = struct {
         const service = self.service orelse return;
         self.failed = false;
         self.operations += 1;
-        service.apply(target, change, self.cancel, &done, self);
+        service.apply(target, change, &done, self);
     }
     fn done(ptr: ?*anyopaque, result: audio.Result) void {
         const self: *Sound = @ptrCast(@alignCast(ptr));

@@ -79,10 +79,10 @@ const EventPrinter = struct {
     }
 };
 
-fn runAction(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, client: *network.Client, action: network.Action, cancel: ?*mainloop.Cancellable) !void {
+fn runAction(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, client: *network.Client, action: network.Action) !void {
     var wait = Wait{ .allocator = a };
     defer if (wait.message.len > 0) a.free(wait.message);
-    client.perform(action, cancel, &Wait.finished, &wait);
+    client.perform(action, &Wait.finished, &wait);
     const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 8_000_000;
     while (!wait.done and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) {
         _ = loop.iteration(false);
@@ -124,25 +124,23 @@ pub fn main(ctx: fixture_util.Context) !void {
     if (std.mem.eql(u8, cmd, "state")) {
         try writeJsonState(a, io, client.state());
     } else if (std.mem.eql(u8, cmd, "wifi") and args.len == 3) {
-        try runAction(a, io, loop, client, .{ .wifi = std.mem.eql(u8, args[2], "on") }, null);
+        try runAction(a, io, loop, client, .{ .wifi = std.mem.eql(u8, args[2], "on") });
     } else if (std.mem.eql(u8, cmd, "scan")) {
-        try runAction(a, io, loop, client, .scan, null);
+        try runAction(a, io, loop, client, .scan);
     } else if (std.mem.eql(u8, cmd, "connect-ap") and args.len >= 4) {
         const ap = client.state().ap(args[2]) orelse return error.ApNotFound;
-        try runAction(a, io, loop, client, .{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid, .password = args[3] } }, null);
+        try runAction(a, io, loop, client, .{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid, .password = args[3] } });
     } else if (std.mem.eql(u8, cmd, "connect-hidden") and args.len >= 4) {
-        try runAction(a, io, loop, client, .{ .connect = .{ .ssid = args[2], .password = args[3], .hidden = true } }, null);
+        try runAction(a, io, loop, client, .{ .connect = .{ .ssid = args[2], .password = args[3], .hidden = true } });
     } else if (std.mem.eql(u8, cmd, "disconnect")) {
-        try runAction(a, io, loop, client, .disconnect, null);
+        try runAction(a, io, loop, client, .disconnect);
     } else if (std.mem.eql(u8, cmd, "forget") and args.len >= 3) {
-        try runAction(a, io, loop, client, .{ .forget = args[2] }, null);
+        try runAction(a, io, loop, client, .{ .forget = args[2] });
     } else if (std.mem.eql(u8, cmd, "cancel")) {
-        const cancel = mainloop.Cancellable.create(loop);
-        defer cancel.unref();
         var wait = Wait{ .allocator = a };
         defer if (wait.message.len > 0) a.free(wait.message);
-        client.perform(.scan, cancel, &Wait.finished, &wait);
-        cancel.cancel();
+        client.perform(.scan, &Wait.finished, &wait);
+        client.cancel(&wait);
         const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 2_000_000;
         while (!wait.done and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) {
             _ = loop.iteration(false);

@@ -286,7 +286,7 @@ pub fn usageName(kind: []const u8) []const u8 {
 pub fn usageIcon(kind: []const u8) []const u8 {
     if (std.mem.eql(u8, kind, "claude")) return "claude-usage-symbolic";
     if (std.mem.eql(u8, kind, "antigravity")) return "antigravity-usage-symbolic";
-    return @import("desktop-runtime.zig").codex_icon orelse "";
+    return @import("options").CODEX_ICON orelse "";
 }
 
 /// One bounded update, suitable for a shared session worker.

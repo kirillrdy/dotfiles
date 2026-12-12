@@ -11,31 +11,33 @@ pub const Action = enum { @"suspend", reboot, poweroff, logout };
 pub const Result = union(enum) { success, cancelled, failure: []const u8 };
 pub const Callback = *const fn (?*anyopaque, Result) void;
 
-pub fn perform(environ: *const std.process.Environ.Map, a: std.mem.Allocator, action: Action, cancel: *mainloop.Cancellable, callback: Callback, data: ?*anyopaque) void {
-    if (cancel.isCancelled()) return callback(data, .cancelled);
-    const job = a.create(Job) catch return callback(data, .{ .failure = "Could not allocate session action" });
-    job.* = .{ .allocator = a, .environ = environ, .action = action, .cancel = cancel, .callback = callback, .data = data };
+pub fn perform(environ: *const std.process.Environ.Map, a: std.mem.Allocator, loop: *mainloop.MainLoop, action: Action, callback: Callback, data: ?*anyopaque) ?*Job {
+    const job = a.create(Job) catch {
+        callback(data, .{ .failure = "Could not allocate session action" });
+        return null;
+    };
+    job.* = .{ .allocator = a, .environ = environ, .loop = loop, .action = action, .callback = callback, .data = data };
     if (action == .logout) {
         if (environ.get("XDG_SESSION_ID")) |id| {
             if (id.len != 0) job.session_id = a.dupe(u8, id) catch {
                 a.destroy(job);
-                return callback(data, .{ .failure = "Could not allocate session ID" });
+                callback(data, .{ .failure = "Could not allocate session ID" });
+                return null;
             };
         }
     }
-    _ = cancel.ref();
-    job.cancel_handler = cancel.connect(job, Job.cancelled);
     // Connect from the main loop, so a cancellation right after `perform` sends nothing.
-    job.idle = cancel.loop.idle(job, Job.start);
+    job.idle = loop.idle(job, Job.start);
+    return job;
 }
 
-const Job = struct {
+pub const Job = struct {
     allocator: std.mem.Allocator,
     environ: *const std.process.Environ.Map,
+    loop: *mainloop.MainLoop,
     action: Action,
-    cancel: *mainloop.Cancellable,
-    cancel_handler: u64 = 0,
     idle: u32 = 0,
+    cancelled: bool = false,
     callback: Callback,
     data: ?*anyopaque,
     source: ?*dbus_loop.Source = null,
@@ -44,26 +46,25 @@ const Job = struct {
     stage: enum { capability, session, action } = .capability,
     message: [512]u8 = @splat(0),
 
+    pub fn cancel(self: *Job) void {
+        if (self.cancelled) return;
+        self.cancelled = true;
+        if (self.idle != 0) _ = self.loop.remove(self.idle);
+        self.idle = self.loop.idle(self, finishCancelled);
+    }
     fn finish(self: *Job, result: Result) void {
-        if (self.idle != 0) _ = self.cancel.loop.remove(self.idle);
-        self.cancel.disconnect(self.cancel_handler);
+        if (self.idle != 0) _ = self.loop.remove(self.idle);
         if (self.source) |source| {
             source.connection.cancel(self.serial);
             dbus_loop.release(source);
         }
         self.callback(self.data, result);
-        self.cancel.unref();
         if (self.session_id) |id| self.allocator.free(id);
         self.allocator.destroy(self);
     }
     fn fail(self: *Job, comptime format: []const u8, args: anytype) void {
-        const text = std.fmt.bufPrintSentinel(&self.message, format, args, 0) catch "Session action failed";
+        const text = std.fmt.bufPrint(&self.message, format, args) catch "Session action failed";
         self.finish(.{ .failure = text });
-    }
-    /// Runs in the cancelling thread; disconnecting there could deadlock, so finish from the dbus_loop.
-    fn cancelled(self: *Job) void {
-        if (self.idle != 0) _ = self.cancel.loop.remove(self.idle);
-        self.idle = self.cancel.loop.idle(self, finishCancelled);
     }
     fn finishCancelled(self: *Job) bool {
         self.idle = 0;
@@ -72,7 +73,7 @@ const Job = struct {
     }
     fn start(self: *Job) bool {
         self.idle = 0;
-        self.source = dbus_loop.acquire(self.allocator, self.cancel.loop.io, self.environ, self.cancel.loop, .system) catch |err| {
+        self.source = dbus_loop.acquire(self.allocator, self.loop.io, self.environ, self.loop, .system) catch |err| {
             self.fail("Could not connect to the system bus: {s}", .{@errorName(err)});
             return false;
         };
@@ -107,7 +108,7 @@ const Job = struct {
             .ok => |value| value,
             .failed => |failure| return self.fail("{s}: {s}", .{ failure.name, failure.text }),
         };
-        if (self.cancel.isCancelled()) return self.finish(.cancelled);
+        if (self.cancelled) return self.finish(.cancelled);
         switch (self.stage) {
             .action => self.finish(.success),
             .session => {
