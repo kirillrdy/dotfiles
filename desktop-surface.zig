@@ -103,13 +103,7 @@ pub const Client = struct {
     failed: bool = false,
     dispatching: bool = false,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque) !*Client {
-        return createWithInput(allocator, io, environ, loop, callbacks, data, false);
-    }
-    pub fn createInteractive(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque) !*Client {
-        return createWithInput(allocator, io, environ, loop, callbacks, data, true);
-    }
-    fn createWithInput(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque, enabled: bool) !*Client {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque, enabled: bool) !*Client {
         const self = try allocator.create(Client);
         errdefer allocator.destroy(self);
         const connection = wire.Connection.connect(allocator, io, environ) catch return error.WaylandConnection;
@@ -129,7 +123,7 @@ pub const Client = struct {
             client.refs += 1;
             return client;
         };
-        const client = try createInteractive(allocator, io, environ, loop, .{}, null);
+        const client = try create(allocator, io, environ, loop, .{}, null, true);
         errdefer client.destroy();
         try client.start();
         try loop.setShared(shared_key, client);
@@ -806,7 +800,7 @@ test "integration: passive clients do not bind input seats or accept interactive
     const Noop = struct {
         fn paint(_: ?*anyopaque, _: Pixels) void {}
     };
-    const client = try Client.create(std.testing.allocator, std.testing.io, environ, loop, .{}, null);
+    const client = try Client.create(std.testing.allocator, std.testing.io, environ, loop, .{}, null, false);
     defer client.destroy();
     try std.testing.expectEqual(@as(usize, 0), client.seats.items.len);
     try std.testing.expect(!client.hasInput());
@@ -842,7 +836,7 @@ test "integration: frame callbacks coalesce redraws, finish animation and cancel
         }
     };
     var state: State = .{};
-    const client = try Client.create(std.testing.allocator, std.testing.io, environ, loop, .{}, &state);
+    const client = try Client.create(std.testing.allocator, std.testing.io, environ, loop, .{}, &state, false);
     defer client.destroy();
     const surface = try Surface.createPixels(client.outputs.items[0], .{ .namespace = "frame-pacing-test", .layer = 3, .width = 32, .height = 32 }, mainloop.erase(State.paint), &state);
     surface.next_frame = mainloop.erase(State.next);

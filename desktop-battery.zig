@@ -352,11 +352,6 @@ pub const Service = struct {
         if (self.delivery != 0) _ = self.loop.remove(self.delivery);
         self.delivery = 0;
     }
-    pub fn refresh(self: *Service) void {
-        if (self.stopped) return;
-        self.pending = true;
-        self.reads.concurrent(self.io, read, .{self}) catch self.read();
-    }
 
     fn read(self: *Service) void {
         const number = self.started.fetchAdd(1, .acq_rel) + 1;
@@ -553,8 +548,6 @@ test "destroying a service with reads in flight reports nothing afterwards" {
     var delivered = false;
     for (0..50) |_| {
         const service = try Service.create(std.testing.allocator, std.testing.io, loop, .{ .backend = .{ .root = "/nonexistent/desktop-battery-test" }, .events = false }, mainloop.erase(Callback.changed), &delivered);
-        service.refresh();
-        service.refresh();
         service.destroy();
     }
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 200000;

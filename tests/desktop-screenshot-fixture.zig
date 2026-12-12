@@ -8,7 +8,7 @@ const wl_formats = screenshot.wl.wl_shm.Format;
 const fixture_util = @import("fixture-util.zig");
 
 fn captureOutput(ctx: fixture_util.Context, output_name: ?[]const u8, file_path: []const u8) !void {
-    const client = try wire.Client.create(ctx.gpa, ctx.io, ctx.environ, ctx.loop, .{}, null);
+    const client = try wire.Client.create(ctx.gpa, ctx.io, ctx.environ, ctx.loop, .{}, null, false);
     defer client.destroy();
     if (!client.hasCapture()) return error.NoScreencopy;
     if (client.outputs.items.len == 0) return error.NoOutputs;

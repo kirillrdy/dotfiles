@@ -16,7 +16,7 @@ fn waitControls(io: std.Io, loop: *mainloop.MainLoop, controls: *quick.Controls)
 fn controlsTest(ctx: fixture_util.Context, backend: backlight.Backend, empty: bool, denied: bool) !void {
     var resources: desktop.Resources = .init(ctx.gpa, ctx.io, ctx.environ);
     defer resources.deinit();
-    const controls = quick.Controls.create(ctx.gpa, ctx.io, ctx.environ, ctx.loop, &resources);
+    const controls = quick.Controls.createWithDevices(ctx.gpa, ctx.io, ctx.environ, ctx.loop, &resources, null);
     controls.backlight_backend = backend;
     controls.refresh();
     waitControls(ctx.io, ctx.loop, controls);

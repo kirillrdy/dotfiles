@@ -15,13 +15,6 @@ pub const Node = struct {
     capture_sink: bool = false,
 };
 pub const Target = union(enum) { output, input, id: u32 };
-pub fn target(text: []const u8) !Target {
-    if (std.mem.eql(u8, text, "@DEFAULT_AUDIO_SINK@")) return .output;
-    if (std.mem.eql(u8, text, "@DEFAULT_AUDIO_SOURCE@")) return .input;
-    const id = std.fmt.parseInt(u32, text, 10) catch return error.InvalidAudioTarget;
-    if (id == 0 or id == std.math.maxInt(u32)) return error.InvalidAudioTarget;
-    return .{ .id = id };
-}
 pub const Change = union(enum) { volume: f64, mute: bool, toggle, step: i16, default };
 pub const Result = union(enum) { value: State, failure: anyerror };
 pub const Completion = *const fn (?*anyopaque, Result) void;
@@ -309,11 +302,7 @@ comptime {
     _ = @import("desktop-audio-registry.zig");
 }
 
-test "audio target names and media classes are explicit" {
-    try std.testing.expectEqual(Target.output, try target("@DEFAULT_AUDIO_SINK@"));
-    try std.testing.expectEqual(Target{ .id = 42 }, try target("42"));
-    try std.testing.expectError(error.InvalidAudioTarget, target("0"));
-    try std.testing.expectError(error.InvalidAudioTarget, target("4294967295"));
+test "audio media classes are explicit" {
     try std.testing.expectEqual(Class.recording, classOf("Stream/Input/Audio").?);
     try std.testing.expectEqual(@as(?Class, null), classOf("Video/Source"));
     try std.testing.expect(isActiveRecording(.{ .id = 1, .class = .recording, .running = true }));
@@ -462,7 +451,6 @@ const Mixer = struct {
         control.route = .{ .index = 7, .device = 3 };
         const route = control.parameter(&buffer, 75, false) orelse return error.NoRoute;
         const object = try route.object(p.SPA_TYPE_OBJECT_ParamRoute);
-        try std.testing.expectEqual(@as(u32, p.SPA_PARAM_Route), object.id());
         try std.testing.expectEqual(@as(i32, 7), try object.property(p.SPA_PARAM_ROUTE_index).?.integer());
         try std.testing.expectEqual(@as(i32, 3), try object.property(p.SPA_PARAM_ROUTE_device).?.integer());
         try std.testing.expect(try object.property(p.SPA_PARAM_ROUTE_save).?.boolean());

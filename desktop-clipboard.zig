@@ -387,7 +387,7 @@ pub fn runCopy(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pro
     }
 
     if (clear) {
-        const client = native.Client.createInteractive(allocator, io, environ, loop, .{}, null) catch return 1;
+        const client = native.Client.create(allocator, io, environ, loop, .{}, null, true) catch return 1;
         defer client.destroy();
         const mgr = client.clipboard_manager orelse return 1;
         if (client.seats.items.len == 0) return 1;
@@ -422,7 +422,7 @@ pub fn runCopy(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pro
         return 0;
     }
 
-    const client = native.Client.createInteractive(allocator, io, environ, loop, .{}, null) catch return 1;
+    const client = native.Client.create(allocator, io, environ, loop, .{}, null, true) catch return 1;
     defer client.destroy();
     const mgr = client.clipboard_manager orelse return 1;
     if (client.seats.items.len == 0) return 1;
@@ -544,7 +544,7 @@ pub fn runPaste(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pr
         }
     }
 
-    const client = native.Client.createInteractive(allocator, io, environ, loop, .{}, null) catch return 1;
+    const client = native.Client.create(allocator, io, environ, loop, .{}, null, true) catch return 1;
     defer client.destroy();
     const mgr = client.clipboard_manager orelse return 1;
     if (client.seats.items.len == 0) return 1;

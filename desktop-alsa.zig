@@ -387,13 +387,6 @@ pub const Topology = struct {
         return self;
     }
 
-    pub fn build(gpa: std.mem.Allocator, pcms: []const PcmInfo, elements: []const Element) !Topology {
-        var self: Topology = .{ .arena = .init(gpa) };
-        errdefer self.deinit();
-        try self.fill(pcms, elements);
-        return self;
-    }
-
     pub fn deinit(self: *Topology) void {
         self.arena.deinit();
     }
@@ -717,7 +710,8 @@ test "an HDA card gets speaker and headphone routes on one PCM, its mic and HDMI
         el(6, card_iface, switch_kind, "Internal Mic Phantom Jack"),
         el(7, card_iface, switch_kind, "HDMI/DP,pcm=3 Jack"),
     };
-    var topo = try Topology.build(testing.allocator, &pcms, &elems);
+    var topo: Topology = .{ .arena = .init(testing.allocator) };
+    try topo.fill(&pcms, &elems);
     defer topo.deinit();
 
     try testing.expectEqual(@as(usize, 3), topo.devices.len);
@@ -747,7 +741,8 @@ test "an HDA card gets speaker and headphone routes on one PCM, its mic and HDMI
 test "a mic jack gates the mic of a card without an internal one" {
     const pcms = [_]PcmInfo{.{ .device = 0, .playback = false, .name = "USB Audio" }};
     const elems = [_]Element{el(1, card_iface, switch_kind, "Mic Jack")};
-    var topo = try Topology.build(testing.allocator, &pcms, &elems);
+    var topo: Topology = .{ .arena = .init(testing.allocator) };
+    try topo.fill(&pcms, &elems);
     defer topo.deinit();
     try testing.expectEqual(@as(?u32, 1), topo.routes[0].jack_numid);
     try testing.expectEqual(Availability.no, topo.deviceAvailability(0));
@@ -775,7 +770,8 @@ test "split SOF SoundWire PCMs become separate speaker, headphone and mic device
         el(51, mixer_iface, switch_kind, "Dmic0 Capture Switch"),
         el(52, mixer_iface, switch_kind, "rt1318-1 DAC Switch"),
     };
-    var topo = try Topology.build(testing.allocator, &pcms, &elems);
+    var topo: Topology = .{ .arena = .init(testing.allocator) };
+    try topo.fill(&pcms, &elems);
     defer topo.deinit();
 
     try testing.expectEqual(@as(usize, 4), topo.devices.len);

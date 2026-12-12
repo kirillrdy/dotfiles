@@ -89,7 +89,7 @@ test "session: private logind actions and quick-settings lifecycle" {
     if (std.mem.startsWith(u8, scenario, "ui-")) {
         var resources: @import("desktop").Resources = .init(std.testing.allocator, std.testing.io, environ);
         defer resources.deinit();
-        const controls = quick.Controls.create(std.testing.allocator, std.testing.io, environ, loop, &resources);
+        const controls = quick.Controls.createWithDevices(std.testing.allocator, std.testing.io, environ, loop, &resources, null);
         const network = @import("desktop").network;
         try checkPowerDialog(controls);
         controls.view.submenu = .power;

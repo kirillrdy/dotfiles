@@ -6,7 +6,6 @@ const linux = std.os.linux;
 pub const Fd = i32;
 
 pub const IN: u32 = 1;
-pub const OUT: u32 = 4;
 pub const ERR: u32 = 8;
 pub const HUP: u32 = 16;
 

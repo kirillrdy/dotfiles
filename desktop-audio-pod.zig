@@ -49,9 +49,6 @@ pub const View = struct {
 };
 pub const Object = struct {
     view: View,
-    pub fn id(self: Object) u32 {
-        return word(self.view.bytes[12..]);
-    }
     fn iterator(self: Object) Iterator {
         return .{ .bytes = self.view.bytes[16..] };
     }

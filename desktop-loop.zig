@@ -16,7 +16,6 @@ const fdio = @import("desktop-fd");
 const linux = std.os.linux;
 
 pub const IN = fdio.IN;
-pub const OUT = fdio.OUT;
 pub const ERR = fdio.ERR;
 pub const HUP = fdio.HUP;
 pub const SIGINT: u6 = 2;

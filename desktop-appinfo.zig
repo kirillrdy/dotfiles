@@ -107,11 +107,6 @@ pub const App = struct {
         return std.mem.indexOf(u8, command, "%u") != null or std.mem.indexOf(u8, command, "%U") != null;
     }
 
-    pub fn argv(self: *const App, allocator: std.mem.Allocator) ![][]u8 {
-        var none: []const []const u8 = &.{};
-        return self.argvFor(allocator, &none);
-    }
-
     fn argvFor(self: *const App, allocator: std.mem.Allocator, uris: *[]const []const u8) ![][]u8 {
         const command = self.exec orelse return error.MissingCommand;
         var expanded: std.ArrayList(u8) = .empty;
@@ -871,7 +866,8 @@ test "Exec field codes expand like GIO" {
     try std.testing.expectEqualStrings("mine.png", app.icon_value.?);
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const args = try app.argv(arena.allocator());
+    var none: []const []const u8 = &.{};
+    const args = try app.argvFor(arena.allocator(), &none);
     const expected = [_][]const u8{ "sh", "-c", "echo %", "--icon", "mine", "It's Mine", "/tmp/mine dir/mine.desktop", "--flag=" };
     try std.testing.expectEqual(expected.len, args.len);
     for (expected, args) |want, got| try std.testing.expectEqualStrings(want, got);

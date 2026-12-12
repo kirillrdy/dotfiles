@@ -14,7 +14,7 @@ fn pump(io: std.Io, loop: *mainloop.MainLoop) void {
     fixture_util.pumpFor(io, loop, 100_000);
 }
 fn firstName(launcher: *apps.Launcher) []const u8 {
-    return launcher.first().?.name;
+    return launcher.visible.items[0].name;
 }
 pub fn main(ctx: fixture_util.Context) !void {
     const environ = ctx.environ;
@@ -83,7 +83,7 @@ pub fn main(ctx: fixture_util.Context) !void {
         if (std.mem.startsWith(u8, filename, applications)) fixture_count += 1;
     }
     assert(fixture_count == 4);
-    launcher.present();
+    try show(&launcher);
     pump(ctx.io, loop);
     try launcher.setSearch("EDITOR");
     eq(firstName(&launcher), "A Text Editor");
@@ -95,10 +95,9 @@ pub fn main(ctx: fixture_util.Context) !void {
     eq(firstName(&launcher), "Café");
     for ([_][*:0]const u8{ "unrelated", "/proc/self/exe", "txed", "missing" }) |query| {
         try launcher.setSearch(std.mem.span(query));
-        assert(launcher.first() == null);
         assert(launcher.visible.items.len == 0);
     }
-    launcher.present();
+    try show(&launcher);
     pump(ctx.io, loop);
     assert(launcher.visible.items.len > 0);
     eq(launcher.searchText(), "");
@@ -129,14 +128,14 @@ pub fn main(ctx: fixture_util.Context) !void {
     assert(launcher.page == 0 and launcher.selected == 0);
     try launcher.setSearch("Paged fixture 29");
     assert(launcher.page == 0 and launcher.visible.items.len == 1);
-    launcher.present();
+    try show(&launcher);
     pump(ctx.io, loop);
     launcher.search_input.?.focus(true);
     try launcher.search_input.?.insert("東京");
     eq(launcher.searchText(), "東京");
     assert(launcher.visible.items.len == 0);
     try launcher.reload();
-    launcher.present();
+    try show(&launcher);
     pump(ctx.io, loop);
 
     const data = "[Desktop Entry]\nType=Application\nName=Terminal Fixture\nIcon=utilities-terminal\nTerminal=true\nExec=/proc/self/exe \"two words\" %c %i %% %F %u\n";
@@ -160,20 +159,8 @@ pub fn main(ctx: fixture_util.Context) !void {
     var escape = apps.KeyEvent{ .state = 0, .keyval = keyboard.keys.Escape };
     assert(apps.keyPress(&launcher, &escape));
     assert(!launcher.visible_window);
-    var state: ?apps.Launcher = null;
-    defer if (state) |*instance| instance.deinit();
-    apps.activate(ctx.gpa, ctx.io, environ, loop, &resources, &state);
-    const window = state.?.host.?.surface.?;
-    assert(state.?.visible_window);
-    try state.?.setSearch("stale");
-    apps.activate(ctx.gpa, ctx.io, environ, loop, &resources, &state);
-    assert(!state.?.visible_window);
-    apps.activate(ctx.gpa, ctx.io, environ, loop, &resources, &state);
-    assert(state.?.host.?.surface.? == window and state.?.visible_window);
-    eq(state.?.searchText(), "");
-    state.?.hide();
 
-    launcher.present();
+    try show(&launcher);
     const marker = try std.fmt.allocPrint(allocator, "{s}/launched", .{base});
     var command: std.ArrayList(u8) = .empty;
     try apps.appinfo.shellQuote(allocator, &command, args[0]);
@@ -194,21 +181,6 @@ pub fn main(ctx: fixture_util.Context) !void {
     const recorded = try std.Io.Dir.cwd().readFileAlloc(ctx.io, marker, allocator, .limited(1024));
     eq(recorded, "launched");
 
-    if (environ.get("DESKTOP_APPS_SCREENSHOT")) |path| {
-        launcher.present();
-        pump(ctx.io, loop);
-        const host = launcher.host.?;
-        const scale = host.surface.?.output.scale;
-        const width = host.surface.?.width * scale;
-        const height = host.surface.?.height * scale;
-        const pixels = ctx.gpa.alloc(u32, width * height) catch @panic("out of memory");
-        defer ctx.gpa.free(pixels);
-        @memset(pixels, 0);
-        apps.Host.draw(host, .{ .pixels = pixels, .width = width, .height = height });
-        const encoded = desktop.png.encode(ctx.gpa, .{ .pixels = std.mem.sliceAsBytes(pixels), .width = width, .height = height, .stride = width * 4 }) catch @panic("PNG encoding failed");
-        defer ctx.gpa.free(encoded);
-        try std.Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = path, .data = encoded });
-    }
     std.debug.print("desktop-apps: discovery, Unicode search, IME, paging, keyboard selection, terminal argv and launch lifecycle passed\n", .{});
 }
 
@@ -216,4 +188,11 @@ fn commandApp(ctx: fixture_util.Context, environ: *const std.process.Environ.Map
     const data = try std.fmt.allocPrint(ctx.gpa, "[Desktop Entry]\nType=Application\nName={s}\nExec={s}\n", .{ name, exec });
     defer ctx.gpa.free(data);
     return (try apps.App.parse(ctx.gpa, ctx.io, environ, data, "fixture.desktop", null)).?;
+}
+
+fn show(launcher: *apps.Launcher) !void {
+    try launcher.setSearch("");
+    launcher.refresh();
+    launcher.visible_window = true;
+    launcher.search_input.?.focus(true);
 }

@@ -1,9 +1,8 @@
-//! Application discovery, search, selection and native Wayland hosting.
+//! Application discovery, search and selection for the launcher.
 const std = @import("std");
 const mainloop = @import("desktop-loop");
 const keyboard = @import("desktop-keyboard.zig");
 pub const KeyEvent = struct { state: u32 = 0, keyval: u32 };
-const wire = @import("desktop-surface.zig");
 const raster = @import("desktop-raster.zig");
 const shaping = @import("desktop-text.zig");
 const input = @import("desktop-password-entry.zig");
@@ -34,7 +33,6 @@ pub const Launcher = struct {
     environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     resources: *Resources,
-    host: ?*Host = null,
     visible_window: bool = false,
     owner: ?*anyopaque = null,
     redraw_fn: ?*const fn (?*anyopaque) void = null,
@@ -75,7 +73,7 @@ pub const Launcher = struct {
         }
     }
     pub fn redraw(self: *Launcher) void {
-        if (self.redraw_fn) |callback| callback(self.owner) else if (self.host) |host| if (host.surface) |surface| surface.redraw();
+        if (self.redraw_fn) |callback| callback(self.owner);
     }
     pub fn hide(self: *Launcher) void {
         if (self.visible_window) if (self.hide_requested_fn) |requested| if (requested(self.owner)) return;
@@ -85,14 +83,12 @@ pub const Launcher = struct {
         self.hover = null;
         self.arrow_hover = null;
         self.arrow_pressed = null;
-        if (self.hidden_fn) |callback| callback(self.owner) else if (self.host) |host| if (host.surface) |surface| surface.hide();
+        if (self.hidden_fn) |callback| callback(self.owner);
     }
     pub fn deinit(self: *Launcher) void {
         self.redraw_fn = null;
         self.hidden_fn = null;
         self.hide_requested_fn = null;
-        if (self.host) |host| host.destroy();
-        self.host = null;
         if (self.search_input) |entry_input| entry_input.destroy();
         self.freeEntries();
         self.entries.deinit();
@@ -137,9 +133,6 @@ pub const Launcher = struct {
         }
         for (all) |info| try self.add(info);
         self.refresh();
-    }
-    pub fn first(self: *Launcher) ?*Entry {
-        return if (self.visible.items.len > 0) self.visible.items[0] else null;
     }
     pub fn searchText(self: *const Launcher) []const u8 {
         return if (self.search_input) |entry_input| entry_input.buffer.valueZ() else "";
@@ -186,21 +179,6 @@ pub const Launcher = struct {
         self.search_input.?.focus(false);
 
         self.redraw();
-    }
-    pub fn present(self: *Launcher) void {
-        if (self.host == null) self.host = Host.create(self) catch |err| {
-            std.log.err("applications window: {s}", .{@errorName(err)});
-            return;
-        };
-        self.setSearch("") catch {};
-        self.refresh();
-        self.visible_window = true;
-        self.focusSearch();
-        const surface = self.host.?.surface orelse {
-            self.visible_window = false;
-            return;
-        };
-        surface.show() catch |err| std.log.err("applications window: {s}", .{@errorName(err)});
     }
     fn focusSearch(self: *Launcher) void {
         self.search_focus = true;
@@ -489,18 +467,6 @@ pub fn paint(l: *Launcher, part: Part, target: raster.Buffer, scale: u32) void {
         }
     }
 }
-pub fn activate(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, state: *?Launcher) void {
-    if (state.* == null) {
-        state.* = Launcher.init(allocator, io, environ, loop, resources);
-        state.*.?.bind();
-    }
-    const self = &state.*.?;
-    if (self.visible_window) self.hide() else {
-        self.reload() catch |err| std.log.err("loading applications: {s}", .{@errorName(err)});
-        self.present();
-    }
-}
-
 pub const Region = struct {
     x: f64 = 0,
     y: f64 = 0,
@@ -571,103 +537,6 @@ pub fn paintRegionOpacity(allocator: std.mem.Allocator, target: raster.Buffer, s
     raster.blit(target, .{ .pixels = std.mem.sliceAsBytes(pixels), .width = width, .height = height, .stride = @as(usize, width) * 4, .format = .argb }, .{ .x = region.x * @as(f64, @floatFromInt(scale)), .y = region.y * @as(f64, @floatFromInt(scale)), .width = @floatFromInt(width), .height = @floatFromInt(height) }, null) catch {};
 }
 
-pub const Host = struct {
-    launcher: *Launcher,
-    client: *wire.Client,
-    listener: wire.Listener = undefined,
-    surface: ?*wire.Surface,
-    search: Region = .{ .width = 370, .height = 37 },
-    grid: Region = .{ .width = 1040, .height = 600 },
-    message: Region = .{ .width = 1040, .height = 64 },
-    fn create(launcher: *Launcher) !*Host {
-        const allocator = launcher.allocator;
-        const self = try allocator.create(Host);
-        errdefer allocator.destroy(self);
-        const client = try wire.Client.acquire(allocator, launcher.io, launcher.environ, launcher.loop);
-        errdefer client.release();
-        if (client.outputs.items.len == 0) return error.DisplayUnavailable;
-        self.* = .{ .launcher = launcher, .client = client, .surface = null };
-        self.surface = try self.createSurface(client.outputs.items[0]);
-        errdefer self.surface.?.destroy();
-        if (launcher.search_input) |entry| entry.client = client;
-        self.listener = .{ .callbacks = .{ .added = mainloop.erase(added), .removed = mainloop.erase(removed) }, .data = self };
-        try client.subscribe(&self.listener);
-        return self;
-    }
-    fn destroy(self: *Host) void {
-        self.client.unsubscribe(&self.listener);
-        if (self.surface) |surface| surface.destroy();
-        self.client.release();
-        self.launcher.allocator.destroy(self);
-    }
-    fn added(self: *Host, output: *wire.Output) void {
-        if (self.surface == null) self.surface = self.createSurface(output) catch null;
-    }
-    fn createSurface(self: *Host, output: *wire.Output) !*wire.Surface {
-        const surface = try wire.Surface.createPixels(output, .{ .namespace = "desktop-apps", .title = "Applications", .role = .toplevel, .width = 1040, .height = 720, .interactive = true, .cursor = .arrow, .maximized = true }, mainloop.erase(draw), self);
-        surface.close = mainloop.erase(closed);
-        surface.input = .{ .symbol = mainloop.erase(symbol), .text = mainloop.erase(text), .button = mainloop.erase(button), .motion = mainloop.erase(Host.motion), .leave = mainloop.erase(leave), .focus = mainloop.erase(focus), .scroll = mainloop.erase(Host.scroll) };
-        return surface;
-    }
-    fn removed(self: *Host, output: *wire.Output) void {
-        if (self.surface) |surface| if (surface.output == output) {
-            self.launcher.hide();
-            self.surface = null;
-        };
-    }
-    fn closed(self: *Host) void {
-        self.launcher.hide();
-    }
-    pub fn draw(self: *Host, target: wire.Pixels) void {
-        const scale = self.surface.?.output.scale;
-        const width = target.width / scale;
-        const height = target.height / scale;
-        self.search.x = (@as(f64, @floatFromInt(width)) - 370) / 2;
-        self.search.y = 12;
-        self.grid = .{ .y = 55, .width = width, .height = height -| (55 + @as(u32, if (self.launcher.status.len > 0) 64 else 0)) };
-        self.message = .{ .y = @floatFromInt(height -| 64), .width = width, .height = 64 };
-        const previous = self.launcher.geometry;
-        self.launcher.geometry = view.Grid.init(@max(1, self.grid.width), @max(1, self.grid.height));
-        if (previous.width != self.launcher.geometry.width or previous.height != self.launcher.geometry.height) self.launcher.page = self.launcher.selected / self.launcher.geometry.capacity();
-        @memset(target.pixels, 0xff222226);
-        paintRegion(self.launcher.allocator, target, scale, self.search, .{ self.launcher, Part.search }, paintPart);
-        paintRegion(self.launcher.allocator, target, scale, self.grid, .{ self.launcher, Part.grid }, paintPart);
-        if (self.launcher.status.len > 0) paintRegion(self.launcher.allocator, target, scale, self.message, .{ self.launcher, Part.message }, paintPart);
-    }
-    fn symbol(self: *Host, _: *wire.Surface, key: u32, modifiers: u32, pressed: bool) bool {
-        if (!pressed) return false;
-        var event: KeyEvent = .{ .state = modifiers, .keyval = key };
-        return keyPress(self.launcher, &event);
-    }
-    fn text(self: *Host, _: *wire.Surface, value: []const u8) void {
-        self.launcher.text(value);
-    }
-    fn part(self: *Host, x: f64, y: f64) Part {
-        return if (self.search.contains(x, y)) .search else .grid;
-    }
-    fn button(self: *Host, _: *wire.Surface, code: u32, down: bool, x: f64, y: f64) void {
-        if (code != 272) return;
-        const current = self.part(x, y);
-        const rect = if (current == .search) self.search else self.grid;
-        if (down) press(self.launcher, current, x - rect.x, y - rect.y, 0) else release(self.launcher, current, x - rect.x, y - rect.y);
-    }
-    fn motion(self: *Host, _: *wire.Surface, x: f64, y: f64) void {
-        const current = if (self.launcher.search_input.?.dragging) Part.search else self.part(x, y);
-        const rect = if (current == .search) self.search else self.grid;
-        @import("desktop-apps.zig").motion(self.launcher, current, x - rect.x, y - rect.y);
-    }
-    fn leave(self: *Host, _: *wire.Surface) void {
-        self.launcher.hover = null;
-        self.launcher.search_hover = false;
-        self.launcher.redraw();
-    }
-    fn focus(self: *Host, _: *wire.Surface, value: bool) void {
-        self.launcher.search_input.?.focus(value and self.launcher.search_focus);
-    }
-    fn scroll(self: *Host, _: *wire.Surface, _: u32, amount: f64) void {
-        @import("desktop-apps.zig").scroll(self.launcher, amount);
-    }
-};
 pub fn paintPart(context: struct { *Launcher, Part }, target: raster.Buffer, scale: u32) void {
     paint(context[0], context[1], target, scale);
 }

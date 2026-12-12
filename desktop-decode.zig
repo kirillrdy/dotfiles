@@ -90,13 +90,6 @@ pub fn file(allocator: std.mem.Allocator, io: std.Io, path: []const u8, size: ?u
     return bytes(allocator, data, size);
 }
 
-pub fn dimensions(allocator: std.mem.Allocator, data: []const u8) ?[2]u32 {
-    if (std.mem.startsWith(u8, data, png.signature)) return png.dimensions(data);
-    const source = Source.open(allocator, data) orelse return null;
-    defer source.close(allocator);
-    return source.size();
-}
-
 pub fn clone(allocator: std.mem.Allocator, image: Image) ?Image {
     const pixels = allocator.alignedAlloc(u8, .of(u32), image.pixels.len) catch return null;
     @memcpy(pixels, image.pixels);
@@ -108,7 +101,6 @@ test "decoded PNGs are premultiplied ARGB scaled to the requested square" {
     const pixels: [8]u32 = @splat(0x80800000);
     const data = try @import("desktop-png.zig").encode(std.testing.allocator, .{ .pixels = std.mem.sliceAsBytes(&pixels), .width = 4, .height = 2, .stride = 16 });
     defer std.testing.allocator.free(data);
-    try std.testing.expectEqual([2]u32{ 4, 2 }, dimensions(allocator, data).?);
     const image = bytes(allocator, data, 8) orelse return error.Decode;
     defer allocator.free(image.pixels);
     try std.testing.expectEqual(@as(u32, 8), image.width);
@@ -123,7 +115,6 @@ test "decoded PNGs are premultiplied ARGB scaled to the requested square" {
 test "SVGs render at their intrinsic or viewBox size and fit a requested square" {
     const allocator = std.testing.allocator;
     const sized = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"6\" height=\"3\"><rect width=\"6\" height=\"3\" fill=\"#00f\"/></svg>";
-    try std.testing.expectEqual([2]u32{ 6, 3 }, dimensions(allocator, sized).?);
     const natural = bytes(allocator, sized, null) orelse return error.Decode;
     defer allocator.free(natural.pixels);
     try std.testing.expectEqual(@as(u32, 6), natural.width);

@@ -149,7 +149,7 @@ pub fn main(ctx: fixture_util.Context) !void {
         defer @import("desktop").window.deinit(loop);
         var resources: Resources = .init(allocator, io, environ);
         defer resources.deinit();
-        const controls = quick.Controls.create(allocator, io, environ, loop, &resources);
+        const controls = quick.Controls.createWithDevices(allocator, io, environ, loop, &resources, null);
         const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 5_000_000;
         while (controls.view.model.network_count == 0 and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) {
             _ = loop.iteration(false);

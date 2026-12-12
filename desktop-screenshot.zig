@@ -318,7 +318,7 @@ pub const SelectionOverlay = struct {
         const self = try allocator.create(SelectionOverlay);
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .resources = resources, .options = options };
-        const client = try native.Client.createInteractive(allocator, io, environ, loop, .{ .added = mainloop.erase(added), .removed = mainloop.erase(removed) }, self);
+        const client = try native.Client.create(allocator, io, environ, loop, .{ .added = mainloop.erase(added), .removed = mainloop.erase(removed) }, self, true);
         self.client = client;
         errdefer self.destroy();
         try client.start();

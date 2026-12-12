@@ -23,7 +23,7 @@ fn method(resources: *desktop.Resources, message: *const dbus.Message) void {
     const args = message.read(struct { f64, f64, f64 }) catch return connection.replyError(message, "org.freedesktop.DBus.Error.InvalidArgs", "Expected (ddd)") catch {};
     color = .{ args[0], args[1], args[2] };
     if (background == null) {
-        background = wire.Client.create(resources.allocator, resources.io, resources.environ, bus.?.loop, .{ .added = &added }, null) catch @panic("background client");
+        background = wire.Client.create(resources.allocator, resources.io, resources.environ, bus.?.loop, .{ .added = &added }, null, false) catch @panic("background client");
         background.?.start() catch @panic("background dispatch");
     }
     for (background.?.surfaces.items) |surface| surface.redraw();

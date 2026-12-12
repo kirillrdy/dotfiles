@@ -121,14 +121,6 @@ fn passSize(full: u32, start: u8, step: u8) usize {
     return (full - start + step - 1) / step;
 }
 
-pub fn dimensions(data: []const u8) ?[2]u32 {
-    if (data.len < 24 or !std.mem.startsWith(u8, data, signature) or !std.mem.eql(u8, data[12..16], "IHDR")) return null;
-    const width = std.mem.readInt(u32, data[16..20], .big);
-    const height = std.mem.readInt(u32, data[20..24], .big);
-    if (width == 0 or height == 0 or width > max_side or height > max_side) return null;
-    return .{ width, height };
-}
-
 pub fn decode(allocator: std.mem.Allocator, data: []const u8) !Image {
     if (!std.mem.startsWith(u8, data, signature)) return error.InvalidImage;
     var header: ?Header = null;
@@ -326,7 +318,6 @@ test "PNG decoding round-trips encoded premultiplied pixels" {
     for ([_]bool{ true, false }) |alpha| {
         const encoded = try encode(allocator, .{ .pixels = std.mem.sliceAsBytes(&source), .width = 3, .height = 2, .stride = 12, .format = if (alpha) .argb else .xrgb });
         defer allocator.free(encoded);
-        try std.testing.expectEqual([2]u32{ 3, 2 }, dimensions(encoded).?);
         const decoded = try decode(allocator, encoded);
         defer allocator.free(decoded.pixels);
         const words = std.mem.bytesAsSlice(u32, decoded.pixels);

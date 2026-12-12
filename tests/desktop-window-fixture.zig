@@ -47,7 +47,7 @@ pub fn main(ctx: fixture_util.Context) !void {
     if (ctx.args.len == 2 and std.mem.eql(u8, ctx.args[1], "consent")) return consent(ctx);
     if (ctx.args.len == 2 and std.mem.eql(u8, ctx.args[1], "idle")) return idle(ctx);
     var state: State = .{};
-    const client = try wire.Client.createInteractive(ctx.gpa, ctx.io, ctx.environ, ctx.loop, .{}, &state);
+    const client = try wire.Client.create(ctx.gpa, ctx.io, ctx.environ, ctx.loop, .{}, &state, true);
     defer client.destroy();
     if (client.outputs.items.len == 0) return error.NoOutputs;
     const surface = try wire.Surface.createPixels(client.outputs.items[0], .{ .namespace = "desktop-native-fixture", .title = "Native Wayland fixture", .role = .toplevel, .width = 480, .height = 320, .interactive = true, .cursor = .arrow }, desktop.mainloop.erase(State.paint), &state);
@@ -74,7 +74,7 @@ fn idle(ctx: fixture_util.Context) !void {
         }
     };
     var probe: Probe = .{};
-    const client = try wire.Client.create(ctx.gpa, ctx.io, ctx.environ, ctx.loop, .{}, null);
+    const client = try wire.Client.create(ctx.gpa, ctx.io, ctx.environ, ctx.loop, .{}, null, false);
     defer client.destroy();
     try client.start();
     const output = client.outputs.items[0];
@@ -149,7 +149,7 @@ fn forms(ctx: fixture_util.Context) !void {
     try form.setText(field, "");
     try std.testing.expect(form.handleKey('v', 4));
     try std.testing.expectEqualStrings("日本語 clipboard", form.get(field).value());
-    const external = try wire.Client.createInteractive(allocator, ctx.io, ctx.environ, ctx.loop, .{}, null);
+    const external = try wire.Client.create(allocator, ctx.io, ctx.environ, ctx.loop, .{}, null, true);
     defer external.destroy();
     try external.start();
     const device = form.get(field).entry.?.clipboard().?;

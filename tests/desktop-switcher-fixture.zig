@@ -30,7 +30,7 @@ const State = struct {
 pub fn main(ctx: fixture_util.Context) !void {
     if (ctx.args.len != 3) return error.InvalidArguments;
     var state: State = .{ .io = ctx.io, .title = ctx.args[2] };
-    const client = try wire.Client.createInteractive(ctx.gpa, ctx.io, ctx.environ, ctx.loop, .{}, &state);
+    const client = try wire.Client.create(ctx.gpa, ctx.io, ctx.environ, ctx.loop, .{}, &state, true);
     defer client.destroy();
     if (client.outputs.items.len == 0) return error.NoOutputs;
     const surface = try wire.Surface.createPixels(client.outputs.items[0], .{ .namespace = ctx.args[1], .title = ctx.args[2], .role = .toplevel, .width = 640, .height = 420, .interactive = true, .cursor = .arrow }, desktop.mainloop.erase(State.paint), &state);

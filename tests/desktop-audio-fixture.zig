@@ -57,7 +57,7 @@ fn settleVolume(io: std.Io, loop: *mainloop.MainLoop, service: *audio.Service, s
     assert(@abs(service.state(target).?.percent - percent) < 0.01);
 }
 fn ui(service: *audio.Service, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources) !void {
-    const controls = quick.Controls.create(service.allocator, io, environ, loop, resources);
+    const controls = quick.Controls.createWithDevices(service.allocator, io, environ, loop, resources, null);
     var dialogs: settings.Service = .{ .allocator = service.allocator, .io = io, .environ = environ, .loop = loop, .resources = resources };
     defer {
         controls.deinit();
@@ -224,7 +224,15 @@ pub fn main(ctx: fixture_util.Context) !void {
         return;
     }
     if (args.len < 4) return error.ExpectedTargetAndChange;
-    const target = try audio.target(args[2]);
+    const target = try parseTarget(args[2]);
     const change: audio.Change = if (std.mem.eql(u8, args[3], "volume") and args.len == 5) .{ .volume = try std.fmt.parseFloat(f64, args[4]) } else if (std.mem.eql(u8, args[3], "step") and args.len == 5) .{ .step = try std.fmt.parseInt(i16, args[4], 10) } else if (std.mem.eql(u8, args[3], "mute") and args.len == 5) .{ .mute = std.mem.eql(u8, args[4], "1") } else if (std.mem.eql(u8, args[3], "toggle")) .toggle else if (std.mem.eql(u8, args[3], "default")) .default else return error.InvalidChange;
     _ = try apply(ctx.io, loop, service, target, change);
+}
+
+fn parseTarget(text: []const u8) !audio.Target {
+    if (std.mem.eql(u8, text, "@DEFAULT_AUDIO_SINK@")) return .output;
+    if (std.mem.eql(u8, text, "@DEFAULT_AUDIO_SOURCE@")) return .input;
+    const id = std.fmt.parseInt(u32, text, 10) catch return error.InvalidAudioTarget;
+    if (id == 0 or id == std.math.maxInt(u32)) return error.InvalidAudioTarget;
+    return .{ .id = id };
 }
