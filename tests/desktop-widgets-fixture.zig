@@ -18,8 +18,8 @@ fn clickControl(controls: *@import("desktop").quick.Controls, target: @import("d
     controls.pointerButton(false, rect.x + rect.width / 2, rect.y + rect.height / 2);
 }
 /// A private sysfs and state tree, so profile changes run the real backend without touching /sys.
-fn powerTree(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !@import("desktop").power.Backend {
-    const root = try @import("desktop").paths.createTemporaryDirectory(a, io, environ, "desktop-widgets-power-");
+fn powerTree(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !@import("desktop").power.Backend {
+    const root = try @import("desktop").paths.createTemporaryDirectory(allocator, io, environ, "desktop-widgets-power-");
     const files = [_][2][]const u8{
         .{ "firmware/acpi/platform_profile_choices", "low-power balanced performance\n" },
         .{ "firmware/acpi/platform_profile", "balanced\n" },
@@ -28,18 +28,18 @@ fn powerTree(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Envir
         .{ "devices/system/cpu/cpufreq/policy0/scaling_driver", "acpi-cpufreq\n" },
     };
     for (files) |entry| {
-        const name = try std.fs.path.join(a, &.{ root, entry[0] });
-        defer a.free(name);
+        const name = try std.fs.path.join(allocator, &.{ root, entry[0] });
+        defer allocator.free(name);
         try std.Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(name).?);
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = name, .data = entry[1] });
     }
-    const state = try std.fs.path.join(a, &.{ root, "state" });
+    const state = try std.fs.path.join(allocator, &.{ root, "state" });
     try std.Io.Dir.cwd().createDirPath(io, state);
     return .{ .root = root, .state = state };
 }
-fn savedProfile(a: std.mem.Allocator, io: std.Io, backend: @import("desktop").power.Backend) ![]const u8 {
-    const name = try std.fs.path.join(a, &.{ backend.state, "profile" });
-    return std.Io.Dir.cwd().readFileAlloc(io, name, a, .limited(64));
+fn savedProfile(allocator: std.mem.Allocator, io: std.Io, backend: @import("desktop").power.Backend) ![]const u8 {
+    const name = try std.fs.path.join(allocator, &.{ backend.state, "profile" });
+    return std.Io.Dir.cwd().readFileAlloc(io, name, allocator, .limited(64));
 }
 pub fn main(ctx: fixture_util.Context) !void {
     const environ = ctx.environ;

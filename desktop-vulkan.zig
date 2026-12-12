@@ -1783,8 +1783,8 @@ pub const Target = struct {
 test "offscreen targets draw and read back without a GPU" {
     // Vulkan is linked on Linux only.
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    const a = std.testing.allocator;
-    const renderer = try Renderer.init(a, null);
+    const allocator = std.testing.allocator;
+    const renderer = try Renderer.init(allocator, null);
     defer renderer.deinit();
     const target = try renderer.createOffscreen(64, 32);
     defer target.destroy();
@@ -1816,7 +1816,7 @@ test "offscreen targets draw and read back without a GPU" {
 
 test "integration: Vulkan draws into scanout buffers on every GPU" {
     if (!@import("options").integration_tests) return error.SkipZigTest;
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var tested: usize = 0;
     var name_buffer: [32]u8 = undefined;
     for (128..136) |minor| {
@@ -1824,7 +1824,7 @@ test "integration: Vulkan draws into scanout buffers on every GPU" {
         const device = std.Io.Dir.cwd().openFile(std.testing.io, path, .{ .mode = .read_write }) catch continue;
         defer device.close(std.testing.io);
         const fd = device.handle;
-        const renderer = Renderer.init(a, fd) catch |err| {
+        const renderer = Renderer.init(allocator, fd) catch |err| {
             std.debug.print("{s}: no renderer ({s})\n", .{ path, @errorName(err) });
             continue;
         };
@@ -1855,8 +1855,8 @@ test "integration: Vulkan draws into scanout buffers on every GPU" {
         try std.testing.expect(scanout.fd >= 0 and scanout.plane_count > 0);
         // The next frame goes into another buffer, one frame old.
         try std.testing.expectEqual(@as(u32, 0), renderer.bufferAge(target));
-        const formats = try renderer.dmabufFormats(a);
-        defer a.free(formats);
+        const formats = try renderer.dmabufFormats(allocator);
+        defer allocator.free(formats);
         std.debug.print("{s}: {s}, layout {x} in {d} planes, {d} client formats\n", .{ path, renderer.name(), scanout.modifier, scanout.plane_count, formats.len });
         try std.testing.expect(formats.len > 0);
         tested += 1;
@@ -1866,7 +1866,7 @@ test "integration: Vulkan draws into scanout buffers on every GPU" {
 
 test "integration: displays take the scanout buffers Vulkan allocates" {
     if (!@import("options").integration_tests) return error.SkipZigTest;
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var tested: usize = 0;
     var name_buffer: [32]u8 = undefined;
     for (0..8) |minor| {
@@ -1874,7 +1874,7 @@ test "integration: displays take the scanout buffers Vulkan allocates" {
         const device = std.Io.Dir.cwd().openFile(std.testing.io, path, .{ .mode = .read_write }) catch continue;
         defer device.close(std.testing.io);
         const fd = device.handle;
-        const renderer = Renderer.init(a, fd) catch |err| {
+        const renderer = Renderer.init(allocator, fd) catch |err| {
             std.debug.print("{s}: no renderer ({s})\n", .{ path, @errorName(err) });
             continue;
         };

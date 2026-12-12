@@ -2,7 +2,7 @@
 //! timeouts, signals and sender filters on well-known names.
 const std = @import("std");
 const dbus = @import("dbus");
-const a = std.testing.allocator;
+const allocator = std.testing.allocator;
 const io = std.testing.io;
 
 const Daemon = struct {
@@ -19,11 +19,11 @@ const Daemon = struct {
         var reader = process.stdout.?.readerStreaming(io, &buffer);
         // The printed address may carry a guid; the runtime ignores unknown keys.
         const line = reader.interface.takeDelimiterExclusive('\n') catch return error.SkipZigTest;
-        return .{ .process = process, .address = try a.dupeSentinel(u8, line, 0) };
+        return .{ .process = process, .address = try allocator.dupeSentinel(u8, line, 0) };
     }
     fn stop(self: *Daemon) void {
         self.process.kill(io);
-        a.free(self.address);
+        allocator.free(self.address);
     }
 };
 
@@ -93,11 +93,11 @@ test "integration: native D-Bus calls, errors, timeouts and owner-filtered signa
     if (!@import("options").integration_tests) return error.SkipZigTest;
     var daemon = try Daemon.start();
     defer daemon.stop();
-    const client = try dbus.Connection.openBus(a, io, daemon.address);
+    const client = try dbus.Connection.openBus(allocator, io, daemon.address);
     defer client.close();
-    const server = try dbus.Connection.openBus(a, io, daemon.address);
+    const server = try dbus.Connection.openBus(allocator, io, daemon.address);
     defer server.close();
-    const intruder = try dbus.Connection.openBus(a, io, daemon.address);
+    const intruder = try dbus.Connection.openBus(allocator, io, daemon.address);
     defer intruder.close();
     const all = [_]*dbus.Connection{ client, server, intruder };
 

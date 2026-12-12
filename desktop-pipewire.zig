@@ -39,7 +39,7 @@ pub const Connection = struct {
 
     /// Connects like libpipewire: $PIPEWIRE_REMOTE (default pipewire-0) in
     /// $PIPEWIRE_RUNTIME_DIR or $XDG_RUNTIME_DIR, then says hello as a client.
-    pub fn connect(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, properties: []const [2][]const u8) Error!*Connection {
+    pub fn connect(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, properties: []const [2][]const u8) Error!*Connection {
         const name: []const u8 = environ.get("PIPEWIRE_REMOTE") orelse "pipewire-0";
         var path_buf: [std.Io.net.UnixAddress.max_len]u8 = undefined;
         const socket_path = if (name.len > 0 and name[0] == '/')
@@ -52,7 +52,7 @@ pub const Connection = struct {
         const stream = address.connect(io) catch return error.ConnectionFailed;
         const fd = stream.socket.handle;
         // From here the connection owns the socket.
-        const self = fromFd(a, fd) catch |err| {
+        const self = fromFd(allocator, fd) catch |err| {
             _ = linux.close(fd);
             return err;
         };
@@ -72,9 +72,9 @@ pub const Connection = struct {
         return self;
     }
 
-    pub fn fromFd(a: std.mem.Allocator, fd: c_int) Error!*Connection {
-        const self = try a.create(Connection);
-        self.* = .{ .allocator = a, .fd = fd, .out = .{ .allocator = a } };
+    pub fn fromFd(allocator: std.mem.Allocator, fd: c_int) Error!*Connection {
+        const self = try allocator.create(Connection);
+        self.* = .{ .allocator = allocator, .fd = fd, .out = .{ .allocator = allocator } };
         return self;
     }
 
@@ -457,12 +457,12 @@ fn podBytes(bytes: []const u8) Error![]const u8 {
 
 test "messages round-trip through the native framing and POD encoding" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var fds: [2]c_int = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));
-    const client = try Connection.fromFd(a, fds[0]);
+    const client = try Connection.fromFd(allocator, fds[0]);
     defer client.destroy();
-    const server = try Connection.fromFd(a, fds[1]);
+    const server = try Connection.fromFd(allocator, fds[1]);
     defer server.destroy();
 
     var message = client.begin();
@@ -519,8 +519,8 @@ test "readers reject truncated and mistyped PODs" {
 
 test "freed ids are reused last-in first-out after the server releases them" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    const a = std.testing.allocator;
-    const connection = try Connection.fromFd(a, -1);
+    const allocator = std.testing.allocator;
+    const connection = try Connection.fromFd(allocator, -1);
     defer {
         connection.fd = -1;
         connection.destroy();
@@ -556,13 +556,13 @@ fn sendWithFds(fd: c_int, id: u32, opcode: u8, body: []const u8, passed: []const
 
 test "descriptors belong to the message that carries them and are closed unless taken" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var fds: [2]c_int = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));
-    const client = try Connection.fromFd(a, fds[0]);
+    const client = try Connection.fromFd(allocator, fds[0]);
     defer client.destroy();
-    var writer: Writer = .{ .allocator = a };
-    defer writer.bytes.deinit(a);
+    var writer: Writer = .{ .allocator = allocator };
+    defer writer.bytes.deinit(allocator);
     var pipe: [2]c_int = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.pipe(&pipe));
     defer for (pipe) |end| {
@@ -606,12 +606,12 @@ test "descriptors belong to the message that carries them and are closed unless 
 
 test "messages sent just before the server closes are still delivered" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var fds: [2]c_int = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));
-    const client = try Connection.fromFd(a, fds[0]);
+    const client = try Connection.fromFd(allocator, fds[0]);
     defer client.destroy();
-    const server = try Connection.fromFd(a, fds[1]);
+    const server = try Connection.fromFd(allocator, fds[1]);
     var message = server.begin();
     message.int(-32);
     _ = try server.end(spa.PW_ID_CORE, spa.PW_CORE_EVENT_ERROR);

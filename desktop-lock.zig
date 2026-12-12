@@ -40,8 +40,8 @@ const prompt_timeout_us = 120 * std.time.us_per_s;
 /// private connection rather than the loop's. The service refuses LoginUnlock
 /// while it believes the screen is locked, so clear that first on the same
 /// connection to keep the two calls ordered.
-fn unlockSecrets(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, password: []const u8) void {
-    const connection = dbus.Connection.open(a, io, environ, .session) catch return;
+fn unlockSecrets(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, password: []const u8) void {
+    const connection = dbus.Connection.open(allocator, io, environ, .session) catch return;
     defer connection.close();
     const cleared = connection.callBlocking(.{ .destination = "org.freedesktop.secrets", .path = "/org/freedesktop/secrets", .interface = "org.dotfiles.Desktop.Secrets", .member = "SetScreenLocked", .no_auto_start = true }, .{false}, 3000) catch return;
     cleared.deinit();
@@ -135,32 +135,32 @@ pub const Locker = struct {
     pub const retry_ms = 1500;
 
     /// Asks the compositor to lock the session, covering every output.
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, options: Options, callbacks: Callbacks) !*Locker {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, options: Options, callbacks: Callbacks) !*Locker {
         const account = @import("desktop-users.zig").byId(io, linux.getuid()) orelse return error.UnknownUser;
-        const username = try a.dupeSentinel(u8, account.name(), 0);
-        errdefer a.free(username);
+        const username = try allocator.dupeSentinel(u8, account.name(), 0);
+        errdefer allocator.free(username);
         const password = try login.SecretBuffer.create(resources.secret_pages);
         errdefer password.destroy();
-        const avatar = try std.fmt.allocPrint(a, "/var/lib/AccountsService/icons/{s}", .{username});
-        defer a.free(avatar);
+        const avatar = try std.fmt.allocPrint(allocator, "/var/lib/AccountsService/icons/{s}", .{username});
+        defer allocator.free(avatar);
         // GECOS starts with the full name, as GNOME's user widget shows it.
         const gecos = account.fullName();
-        var lock_view = try view.View.init(a, resources, .{
+        var lock_view = try view.View.init(allocator, resources, .{
             .wallpaper = options.wallpaper,
             .avatar = avatar,
             .name = if (gecos.len > 0 and std.unicode.utf8ValidateSlice(gecos)) gecos else username,
         });
         errdefer lock_view.deinit();
         const desk = loop.getShared(Desk, Desk.key) orelse return error.SessionLockUnavailable;
-        const client = try native.Client.acquire(a, io, environ, loop);
+        const client = try native.Client.acquire(allocator, io, environ, loop);
         errdefer client.release();
         if (client.shell == null) return error.SessionLockUnavailable;
-        const self = try a.create(Locker);
-        errdefer a.destroy(self);
-        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .client = client, .desk = desk, .view = lock_view, .prompt = .{ .loop = loop, .io = io, .password = password }, .user = username, .authenticator = options.authenticator, .callbacks = callbacks };
+        const self = try allocator.create(Locker);
+        errdefer allocator.destroy(self);
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .client = client, .desk = desk, .view = lock_view, .prompt = .{ .loop = loop, .io = io, .password = password }, .user = username, .authenticator = options.authenticator, .callbacks = callbacks };
         if (!desk.setLocked(true)) return error.AlreadyLocked;
         self.locked = true;
-        self.bus = dbus_loop.acquire(a, io, environ, loop, .session) catch null;
+        self.bus = dbus_loop.acquire(allocator, io, environ, loop, .session) catch null;
         self.listener = .{ .callbacks = .{ .added = &outputAdded, .removed = &outputRemoved }, .data = self };
         try client.subscribe(&self.listener);
         client.flush();
@@ -174,20 +174,20 @@ pub const Locker = struct {
     /// Stops drawing the lock screen. A lock still held stays with the
     /// compositor, which keeps the session locked.
     pub fn destroy(self: *Locker) void {
-        const a = self.allocator;
+        const allocator = self.allocator;
         if (self.clock != 0) _ = self.loop.remove(self.clock);
         if (self.report != 0) _ = self.loop.remove(self.report);
         self.prompt.deinit();
         self.client.unsubscribe(&self.listener);
         for (self.screens.items) |screen| screen.destroy();
-        self.screens.deinit(a);
+        self.screens.deinit(allocator);
         self.client.flush();
         self.client.release();
         if (self.bus) |bus| dbus_loop.release(bus);
         self.view.deinit();
         self.prompt.password.destroy();
-        a.free(self.user);
-        a.destroy(self);
+        allocator.free(self.user);
+        allocator.destroy(self);
     }
 
     fn outputAdded(data: ?*anyopaque, output: *native.Output) void {

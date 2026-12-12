@@ -31,17 +31,17 @@ pub const Database = struct {
         const self = try gpa.create(Database);
         self.* = .{ .arena = .init(gpa) };
         errdefer self.deinit();
-        const a = self.arena.allocator();
+        const allocator = self.arena.allocator();
         var directories: std.ArrayList([]const u8) = .empty;
-        try directories.append(a, try std.fmt.allocPrint(a, "{s}/mime", .{dirs.data}));
+        try directories.append(allocator, try std.fmt.allocPrint(allocator, "{s}/mime", .{dirs.data}));
         const system = environ.get("XDG_DATA_DIRS") orelse "";
         var system_dirs = std.mem.splitScalar(u8, if (system.len > 0) system else "/usr/local/share/:/usr/share/", ':');
-        while (system_dirs.next()) |dir| if (dir.len > 0) try directories.append(a, try std.fmt.allocPrint(a, "{s}/mime", .{std.mem.trimEnd(u8, dir, "/")}));
+        while (system_dirs.next()) |dir| if (dir.len > 0) try directories.append(allocator, try std.fmt.allocPrint(allocator, "{s}/mime", .{std.mem.trimEnd(u8, dir, "/")}));
         for (directories.items) |directory| {
-            if (read(a, io, directory, "globs2")) |data| try self.addGlobs(a, data);
-            if (read(a, io, directory, "aliases")) |data| try self.addAliases(a, data);
-            if (read(a, io, directory, "subclasses")) |data| try self.addSubclasses(a, data);
-            if (read(a, io, directory, "magic")) |data| self.addMagic(a, data) catch {};
+            if (read(allocator, io, directory, "globs2")) |data| try self.addGlobs(allocator, data);
+            if (read(allocator, io, directory, "aliases")) |data| try self.addAliases(allocator, data);
+            if (read(allocator, io, directory, "subclasses")) |data| try self.addSubclasses(allocator, data);
+            if (read(allocator, io, directory, "magic")) |data| self.addMagic(allocator, data) catch {};
         }
         return self;
     }
@@ -52,12 +52,12 @@ pub const Database = struct {
         gpa.destroy(self);
     }
 
-    fn read(a: std.mem.Allocator, io: std.Io, directory: []const u8, name: []const u8) ?[]const u8 {
-        const path = std.fmt.allocPrint(a, "{s}/{s}", .{ directory, name }) catch return null;
-        return paths.readFile(a, io, path, 64 << 20) catch null;
+    fn read(allocator: std.mem.Allocator, io: std.Io, directory: []const u8, name: []const u8) ?[]const u8 {
+        const path = std.fmt.allocPrint(allocator, "{s}/{s}", .{ directory, name }) catch return null;
+        return paths.readFile(allocator, io, path, 64 << 20) catch null;
     }
 
-    fn addGlobs(self: *Database, a: std.mem.Allocator, data: []const u8) !void {
+    fn addGlobs(self: *Database, allocator: std.mem.Allocator, data: []const u8) !void {
         var lines = std.mem.splitScalar(u8, data, '\n');
         while (lines.next()) |line| {
             if (line.len == 0 or line[0] == '#') continue;
@@ -89,32 +89,32 @@ pub const Database = struct {
             // A repeated pattern for the same type keeps its first weight and flags.
             for (list.items) |existing| {
                 if (std.mem.eql(u8, existing.pattern, pattern) and std.mem.eql(u8, existing.mime, mime)) break;
-            } else try list.append(a, glob);
+            } else try list.append(allocator, glob);
         }
     }
 
-    fn addAliases(self: *Database, a: std.mem.Allocator, data: []const u8) !void {
+    fn addAliases(self: *Database, allocator: std.mem.Allocator, data: []const u8) !void {
         var lines = std.mem.splitScalar(u8, data, '\n');
         while (lines.next()) |line| {
             const space = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
-            const result = try self.aliases.getOrPut(a, line[0..space]);
+            const result = try self.aliases.getOrPut(allocator, line[0..space]);
             if (!result.found_existing) result.value_ptr.* = line[space + 1 ..];
         }
     }
 
-    fn addSubclasses(self: *Database, a: std.mem.Allocator, data: []const u8) !void {
+    fn addSubclasses(self: *Database, allocator: std.mem.Allocator, data: []const u8) !void {
         var lines = std.mem.splitScalar(u8, data, '\n');
         while (lines.next()) |line| {
             const space = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
-            const result = try self.parents.getOrPut(a, line[0..space]);
+            const result = try self.parents.getOrPut(allocator, line[0..space]);
             if (!result.found_existing) result.value_ptr.* = .empty;
-            try result.value_ptr.append(a, line[space + 1 ..]);
+            try result.value_ptr.append(allocator, line[space + 1 ..]);
         }
     }
 
     /// The binary magic format: [priority:type] sections of
     /// [indent]>offset=<u16 length>value[&mask][~word][+range] rules.
-    fn addMagic(self: *Database, a: std.mem.Allocator, data: []const u8) !void {
+    fn addMagic(self: *Database, allocator: std.mem.Allocator, data: []const u8) !void {
         const header = "MIME-Magic\x00\n";
         if (!std.mem.startsWith(u8, data, header)) return error.InvalidMagic;
         var i: usize = header.len;
@@ -162,24 +162,24 @@ pub const Database = struct {
                 i += 1;
                 // Values are big-endian words; this host is little-endian.
                 if (word == 2 or word == 4) {
-                    rule.value = try swapWords(a, rule.value, word);
-                    if (rule.mask) |mask| rule.mask = try swapWords(a, mask, word);
+                    rule.value = try swapWords(allocator, rule.value, word);
+                    if (rule.mask) |mask| rule.mask = try swapWords(allocator, mask, word);
                 }
                 self.sniff_len = @max(self.sniff_len, rule.start + rule.range - 1 + rule.value.len);
-                try rules.append(a, rule);
+                try rules.append(allocator, rule);
             }
-            const match: Match = .{ .priority = priority, .mime = mime, .rules = try rules.toOwnedSlice(a) };
+            const match: Match = .{ .priority = priority, .mime = mime, .rules = try rules.toOwnedSlice(allocator) };
             var at: usize = self.magic.items.len;
             for (self.magic.items, 0..) |existing, index| if (existing.priority < priority) {
                 at = index;
                 break;
             };
-            try self.magic.insert(a, at, match);
+            try self.magic.insert(allocator, at, match);
         }
     }
 
-    fn swapWords(a: std.mem.Allocator, value: []const u8, word: usize) ![]const u8 {
-        const out = try a.dupe(u8, value);
+    fn swapWords(allocator: std.mem.Allocator, value: []const u8, word: usize) ![]const u8 {
+        const out = try allocator.dupe(u8, value);
         var i: usize = 0;
         while (i + word <= out.len) : (i += word) std.mem.reverse(u8, out[i .. i + word]);
         return out;
@@ -209,9 +209,9 @@ pub const Database = struct {
     }
 
     /// The type and its declared ancestors, unaliased, breadth first.
-    pub fn ancestry(self: *const Database, a: std.mem.Allocator, mime: []const u8) ![]const []const u8 {
+    pub fn ancestry(self: *const Database, allocator: std.mem.Allocator, mime: []const u8) ![]const []const u8 {
         var list: std.ArrayList([]const u8) = .empty;
-        try list.append(a, self.unalias(mime));
+        try list.append(allocator, self.unalias(mime));
         var i: usize = 0;
         while (i < list.items.len) : (i += 1) {
             const parents = self.parents.get(list.items[i]) orelse continue;
@@ -219,10 +219,10 @@ pub const Database = struct {
                 const value = self.unalias(parent);
                 for (list.items) |existing| {
                     if (std.mem.eql(u8, existing, value)) break;
-                } else try list.append(a, value);
+                } else try list.append(allocator, value);
             }
         }
-        return list.toOwnedSlice(a);
+        return list.toOwnedSlice(allocator);
     }
 
     /// Types whose globs match a file name, best first, as xdgmime returns them.

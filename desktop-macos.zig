@@ -42,9 +42,9 @@ fn class(name: [*:0]const u8) Id {
 fn string(value: [*:0]const u8) Id {
     return send(Id, class("NSString"), "stringWithUTF8String:", .{value});
 }
-fn stringOf(a: std.mem.Allocator, value: []const u8) Id {
-    const z = a.dupeSentinel(u8, value, 0) catch return string("");
-    defer a.free(z);
+fn stringOf(allocator: std.mem.Allocator, value: []const u8) Id {
+    const z = allocator.dupeSentinel(u8, value, 0) catch return string("");
+    defer allocator.free(z);
     return string(z);
 }
 /// Defines an Objective-C subclass with the given methods.
@@ -123,37 +123,37 @@ const Widget = struct {
         return send(Id, self.item, "button", .{});
     }
 
-    fn apply(self: *Widget, a: std.mem.Allocator, update: data.Update) void {
+    fn apply(self: *Widget, allocator: std.mem.Allocator, update: data.Update) void {
         if (update.monitors) |graphs| {
-            for (graphs[0..@min(3, graphs.len)], &self.view.graphs) |graph, *shown| _ = widgets.update_graph(a, shown, graph);
-        } else if (update.items) |items| widgets.setItems(a, &self.view, items);
+            for (graphs[0..@min(3, graphs.len)], &self.view.graphs) |graph, *shown| _ = widgets.update_graph(allocator, shown, graph);
+        } else if (update.items) |items| widgets.setItems(allocator, &self.view, items);
         if (self.view.usage) widgets.setWindows(&self.view, update.windows);
-        if (self.popup) |*popup| widgets.setUsage(a, &popup.view, update);
-        self.clearLines(a);
+        if (self.popup) |*popup| widgets.setUsage(allocator, &popup.view, update);
+        self.clearLines(allocator);
         if (update.monitors) |graphs| {
-            for (graphs) |graph| self.addLines(a, graph.tooltip);
-        } else if (update.tooltip.len != 0) self.addLines(a, update.tooltip) else if (update.items) |items| {
-            for (items) |entry| self.addLines(a, entry.tooltip);
+            for (graphs) |graph| self.addLines(allocator, graph.tooltip);
+        } else if (update.tooltip.len != 0) self.addLines(allocator, update.tooltip) else if (update.items) |items| {
+            for (items) |entry| self.addLines(allocator, entry.tooltip);
         }
         self.dirty = true;
     }
-    fn clearLines(self: *Widget, a: std.mem.Allocator) void {
-        for (self.lines.items) |line| a.free(line);
+    fn clearLines(self: *Widget, allocator: std.mem.Allocator) void {
+        for (self.lines.items) |line| allocator.free(line);
         self.lines.clearRetainingCapacity();
     }
-    fn addLines(self: *Widget, a: std.mem.Allocator, value: []const u8) void {
+    fn addLines(self: *Widget, allocator: std.mem.Allocator, value: []const u8) void {
         var parts = std.mem.splitScalar(u8, value, '\n');
-        while (parts.next()) |part| self.addLine(a, a.dupe(u8, part) catch return);
+        while (parts.next()) |part| self.addLine(allocator, allocator.dupe(u8, part) catch return);
     }
-    fn addLine(self: *Widget, a: std.mem.Allocator, line: []u8) void {
-        self.lines.append(a, line) catch a.free(line);
+    fn addLine(self: *Widget, allocator: std.mem.Allocator, line: []u8) void {
+        self.lines.append(allocator, line) catch allocator.free(line);
     }
 
-    fn deinit(self: *Widget, a: std.mem.Allocator) void {
-        self.clearLines(a);
-        self.lines.deinit(a);
-        self.view.deinit(a);
-        if (self.popup) |*popup| popup.view.deinit(a);
+    fn deinit(self: *Widget, allocator: std.mem.Allocator) void {
+        self.clearLines(allocator);
+        self.lines.deinit(allocator);
+        self.view.deinit(allocator);
+        if (self.popup) |*popup| popup.view.deinit(allocator);
     }
 };
 
@@ -167,7 +167,7 @@ const Mailbox = struct {
 };
 
 const App = struct {
-    a: std.mem.Allocator,
+    allocator: std.mem.Allocator,
     io: std.Io,
     environ: *const std.process.Environ.Map,
     resources: *Resources,
@@ -186,14 +186,14 @@ const App = struct {
 
     fn tick(self: *App) void {
         self.followAppearance();
-        var arena: std.heap.ArenaAllocator = .init(self.a);
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
         if (self.monitor.sample(arena.allocator(), self.io, false)) |update| {
-            self.widget(.monitors).apply(self.a, update);
+            self.widget(.monitors).apply(self.allocator, update);
         } else |err| std.log.warn("monitors: {s}", .{@errorName(err)});
         if (self.disk_ticks == 0) {
             if (data.sample(arena.allocator(), self.io, self.environ, &self.zone, "disk", false)) |update| {
-                self.widget(.disk).apply(self.a, update);
+                self.widget(.disk).apply(self.allocator, update);
             } else |_| {}
         }
         self.disk_ticks = (self.disk_ticks + 1) % 30;
@@ -203,7 +203,7 @@ const App = struct {
         self.mailbox.mutex.unlock(self.io);
         for (&replies, usage_kinds) |*reply, kind| if (reply.*) |*value| {
             const w = self.widget(kind);
-            w.apply(self.a, value.update);
+            w.apply(self.allocator, value.update);
             value.arena.deinit();
             if (w.popup) |*popup| if (popup.open) self.paintPopup(w, popup);
         };
@@ -228,18 +228,18 @@ const App = struct {
     fn buffer(self: *App, width: u32, height: u32) ?raster.Buffer {
         const pixel_width = width * self.scale;
         const pixel_height = height * self.scale;
-        const pixels = self.a.alloc(u32, @as(usize, pixel_width) * pixel_height) catch return null;
+        const pixels = self.allocator.alloc(u32, @as(usize, pixel_width) * pixel_height) catch return null;
         return .{ .pixels = pixels, .width = pixel_width, .height = pixel_height };
     }
 
     fn render(self: *App, w: *Widget) void {
         w.dirty = false;
-        w.view.prepare(self.a, self.scale, self.height) catch |err| {
+        w.view.prepare(self.allocator, self.scale, self.height) catch |err| {
             std.log.warn("{s} layout: {s}", .{ w.source(), @errorName(err) });
             return;
         };
         const target = self.buffer(w.view.width, @intFromFloat(self.height)) orelse return;
-        defer self.a.free(target.pixels);
+        defer self.allocator.free(target.pixels);
         w.view.paint(target);
         self.dump(w.source(), target, w.lines.items);
         send(void, w.button(), "setImage:", .{image(target, self.scale)});
@@ -249,21 +249,21 @@ const App = struct {
     /// With DESKTOP_MACOS_DUMP set, writes `name`.png and its menu lines as `name`.txt there.
     fn dump(self: *App, name: []const u8, pixels: raster.Buffer, lines: []const []const u8) void {
         const dir = self.environ.get("DESKTOP_MACOS_DUMP") orelse return;
-        const encoded = @import("desktop-png.zig").encode(self.a, .{
+        const encoded = @import("desktop-png.zig").encode(self.allocator, .{
             .pixels = std.mem.sliceAsBytes(pixels.pixels),
             .width = pixels.width,
             .height = pixels.height,
             .stride = @as(usize, pixels.width) * 4,
             .alpha = true,
         }) catch return;
-        defer self.a.free(encoded);
-        const path = std.fmt.allocPrint(self.a, "{s}/{s}.png", .{ dir, name }) catch return;
-        defer self.a.free(path);
+        defer self.allocator.free(encoded);
+        const path = std.fmt.allocPrint(self.allocator, "{s}/{s}.png", .{ dir, name }) catch return;
+        defer self.allocator.free(path);
         std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = path, .data = encoded }) catch |err| std.log.warn("dump {s}: {s}", .{ path, @errorName(err) });
-        const text = std.mem.join(self.a, "\n", lines) catch return;
-        defer self.a.free(text);
-        const text_path = std.fmt.allocPrint(self.a, "{s}/{s}.txt", .{ dir, name }) catch return;
-        defer self.a.free(text_path);
+        const text = std.mem.join(self.allocator, "\n", lines) catch return;
+        defer self.allocator.free(text);
+        const text_path = std.fmt.allocPrint(self.allocator, "{s}/{s}.txt", .{ dir, name }) catch return;
+        defer self.allocator.free(text_path);
         std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = text_path, .data = text }) catch {};
     }
 
@@ -271,7 +271,7 @@ const App = struct {
         send(void, w.menu, "removeAllItems", .{});
         for (w.lines.items) |line| {
             if (line.len == 0) continue;
-            const entry = send(Id, send(Id, class("NSMenuItem"), "alloc", .{}), "initWithTitle:action:keyEquivalent:", .{ stringOf(self.a, std.mem.trim(u8, line, " ")), @as(Sel, null), string("") });
+            const entry = send(Id, send(Id, class("NSMenuItem"), "alloc", .{}), "initWithTitle:action:keyEquivalent:", .{ stringOf(self.allocator, std.mem.trim(u8, line, " ")), @as(Sel, null), string("") });
             send(void, w.menu, "addItem:", .{entry});
             send(void, entry, "release", .{});
         }
@@ -344,12 +344,12 @@ const App = struct {
 
     /// Paints the popup and places it under its item, inside the screen.
     fn paintPopup(self: *App, w: *Widget, popup: *Popup) void {
-        popup.view.prepare(self.a, self.scale) catch |err| {
+        popup.view.prepare(self.allocator, self.scale) catch |err| {
             std.log.warn("{s} popup layout: {s}", .{ w.source(), @errorName(err) });
             return;
         };
         const target = self.buffer(popup.view.width, popup.view.height) orelse return;
-        defer self.a.free(target.pixels);
+        defer self.allocator.free(target.pixels);
         popup.view.paint(target);
         self.dump("usage-popup", target, &.{});
         const width: f64 = @floatFromInt(popup.view.width);
@@ -374,7 +374,7 @@ const App = struct {
             const popup = &(w.popup orelse continue);
             if (!popup.view.enabled) continue;
             popup.view.enabled = false;
-            popup.view.checked.set(self.a, "Refreshing…");
+            popup.view.checked.set(self.allocator, "Refreshing…");
             if (popup.open) self.paintPopup(w, popup);
         }
         self.mailbox.refresh.store(true, .release);
@@ -384,7 +384,7 @@ const App = struct {
     fn fetchUsage(self: *App) void {
         while (true) {
             for (usage_kinds, 0..) |kind, i| {
-                var arena: std.heap.ArenaAllocator = .init(self.a);
+                var arena: std.heap.ArenaAllocator = .init(self.allocator);
                 const update = data.sample(arena.allocator(), self.io, self.environ, &self.zone, @tagName(kind), false) catch |err| {
                     std.log.warn("{t} usage: {s}", .{ kind, @errorName(err) });
                     arena.deinit();
@@ -473,11 +473,11 @@ fn keyDown(_: Id, _: Sel, event: Id) callconv(.c) void {
 }
 
 pub fn main(init: std.process.Init) !void {
-    const a = init.gpa;
+    const allocator = init.gpa;
     const io = init.io;
     const environ = init.environ_map;
-    try @import("desktop-paths.zig").setupDataDirs(environ, a);
-    var resources: Resources = .init(a, std.heap.page_allocator, io, environ);
+    try @import("desktop-paths.zig").setupDataDirs(environ, allocator);
+    var resources: Resources = .init(allocator, std.heap.page_allocator, io, environ);
     defer resources.deinit();
 
     const ns_app = send(Id, class("NSApplication"), "sharedApplication", .{});
@@ -505,12 +505,12 @@ pub fn main(init: std.process.Init) !void {
     });
 
     var state: App = .{
-        .a = a,
+        .allocator = allocator,
         .io = io,
         .environ = environ,
         .resources = &resources,
-        .zone = Zone.load(a, io, environ),
-        .monitor = try data.Monitor.init(a, io),
+        .zone = Zone.load(allocator, io, environ),
+        .monitor = try data.Monitor.init(allocator, io),
         .widgets = undefined,
     };
     defer state.zone.deinit();
@@ -532,7 +532,7 @@ pub fn main(init: std.process.Init) !void {
             .popup = if (usage) .{ .view = .{ .resources = &resources, .renderer = .{ .resources = &resources }, .checked = .{ .value = "Loading…" } } } else null,
         };
     }
-    defer for (&state.widgets) |*w| w.deinit(a);
+    defer for (&state.widgets) |*w| w.deinit(allocator);
     app = &state;
 
     const bar = send(Id, class("NSStatusBar"), "systemStatusBar", .{});
@@ -553,7 +553,7 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     for (usage_kinds) |kind| {
-        widgets.setItems(a, &state.widget(kind).view, &.{.{ .icon = data.usageIcon(@tagName(kind)), .text = "…" }});
+        widgets.setItems(allocator, &state.widget(kind).view, &.{.{ .icon = data.usageIcon(@tagName(kind)), .text = "…" }});
     }
 
     var fetcher = try io.concurrent(App.fetchUsage, .{&state});

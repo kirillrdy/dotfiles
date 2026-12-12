@@ -56,8 +56,8 @@ const LogindSession = struct {
     runtime_len: usize = 0,
     fifo_fd: linux.fd_t = -1,
 
-    fn open(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, uid: u32, service: []const u8, class: []const u8, vtnr: u32, tty: []const u8) ?LogindSession {
-        const conn = dbus.Connection.open(a, io, environ, .system) catch return null;
+    fn open(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, uid: u32, service: []const u8, class: []const u8, vtnr: u32, tty: []const u8) ?LogindSession {
+        const conn = dbus.Connection.open(allocator, io, environ, .system) catch return null;
         errdefer conn.close();
         const Prop = struct { []const u8, dbus.Value };
         const empty_props: []const Prop = &.{};
@@ -126,14 +126,14 @@ const LogindSession = struct {
     }
 };
 
-fn performPower(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, action_byte: u8) bool {
+fn performPower(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, action_byte: u8) bool {
     const member: []const u8 = switch (action_byte) {
         0 => "Suspend",
         1 => "Reboot",
         2 => "PowerOff",
         else => return false,
     };
-    const conn = dbus.Connection.open(a, io, environ, .system) catch return false;
+    const conn = dbus.Connection.open(allocator, io, environ, .system) catch return false;
     defer conn.close();
     const reply = conn.callBlocking(.{
         .destination = "org.freedesktop.login1",
@@ -180,17 +180,17 @@ fn copyZ(comptime N: usize, value: ?[*:0]const u8) [N:0]u8 {
 
 /// Unlocks desktop-secrets for `username` by feeding `password` over a private
 /// socketpair to `/proc/self/exe secrets-login` running as the user's UID/GID.
-fn unlockSecrets(a: std.mem.Allocator, io: std.Io, username: []const u8, uid: u32, gid: u32, home: []const u8, runtime_dir: []const u8, session_id: []const u8, password: []const u8) void {
+fn unlockSecrets(allocator: std.mem.Allocator, io: std.Io, username: []const u8, uid: u32, gid: u32, home: []const u8, runtime_dir: []const u8, session_id: []const u8, password: []const u8) void {
     if (uid == 0 or password.len == 0) return;
-    var env = std.process.Environ.Map.init(a);
+    var env = std.process.Environ.Map.init(allocator);
     defer env.deinit();
     env.put("HOME", home) catch return;
     env.put("XDG_RUNTIME_DIR", runtime_dir) catch return;
     var bus_buf: [96]u8 = undefined;
     if (std.fmt.bufPrint(&bus_buf, "unix:path=/run/user/{d}/bus", .{uid})) |bus_addr| env.put("DBUS_SESSION_BUS_ADDRESS", bus_addr) catch return else |_| {}
     env.put("XDG_SESSION_ID", session_id) catch return;
-    const envp = env.createPosixBlock(a, .{}) catch return;
-    defer envp.deinit(a);
+    const envp = env.createPosixBlock(allocator, .{}) catch return;
+    defer envp.deinit(allocator);
 
     var fds: [2]c_int = undefined;
     if (linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds) != 0) return;
@@ -228,7 +228,7 @@ fn unlockSecrets(a: std.mem.Allocator, io: std.Io, username: []const u8, uid: u3
     waitPid(child);
 }
 
-fn runGreeterRound(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, tty_path: [*:0]const u8, vt_num: u32, vt_str: []const u8) ?AuthResult {
+fn runGreeterRound(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, tty_path: [*:0]const u8, vt_num: u32, vt_str: []const u8) ?AuthResult {
     const greeter_pw = users.byName(io, "greeter") orelse {
         std.log.err("dm: user 'greeter' does not exist", .{});
         return null;
@@ -251,7 +251,7 @@ fn runGreeterRound(a: std.mem.Allocator, io: std.Io, environ: *const std.process
         _ = linux.close(fds[0]);
         attachControllingTty(tty_path);
 
-        var session = LogindSession.open(a, io, environ, greeter_uid, "desktop-greeter", "greeter", vt_num, "tty1") orelse {
+        var session = LogindSession.open(allocator, io, environ, greeter_uid, "desktop-greeter", "greeter", vt_num, "tty1") orelse {
             std.log.err("dm: logind CreateSession(desktop-greeter) failed", .{});
             linux.exit_group(1);
         };
@@ -259,7 +259,7 @@ fn runGreeterRound(a: std.mem.Allocator, io: std.Io, environ: *const std.process
         var runtime_buf: [64]u8 = undefined;
         const runtime_fallback = std.fmt.bufPrint(&runtime_buf, "/run/user/{d}", .{greeter_uid}) catch "/tmp";
         const runtime_dir = if (session.runtime_len > 0) session.runtime_dir[0..session.runtime_len] else runtime_fallback;
-        var env = std.process.Environ.Map.init(a);
+        var env = std.process.Environ.Map.init(allocator);
         defer env.deinit();
         env.put("HOME", std.mem.span(greeter_home)) catch linux.exit_group(1);
         env.put("USER", "greeter") catch linux.exit_group(1);
@@ -271,8 +271,8 @@ fn runGreeterRound(a: std.mem.Allocator, io: std.Io, environ: *const std.process
         env.put("XDG_SESSION_TYPE", "wayland") catch linux.exit_group(1);
         env.put("XCURSOR_THEME", "Adwaita") catch linux.exit_group(1);
         env.put("XCURSOR_SIZE", "24") catch linux.exit_group(1);
-        const envp = env.createPosixBlock(a, .{}) catch linux.exit_group(1);
-        defer envp.deinit(a);
+        const envp = env.createPosixBlock(allocator, .{}) catch linux.exit_group(1);
+        defer envp.deinit(allocator);
 
         const child_pid = forkProcess() orelse {
             session.close();
@@ -314,7 +314,7 @@ fn runGreeterRound(a: std.mem.Allocator, io: std.Io, environ: *const std.process
         if (op_byte[0] == @backingInt(greeter.Op.power)) {
             var action_byte: [1]u8 = undefined;
             if (!greeter.readAll(io, fds[0], &action_byte)) break;
-            const ok = performPower(a, io, environ, action_byte[0]);
+            const ok = performPower(allocator, io, environ, action_byte[0]);
             const reply = [1]u8{if (ok) @backingInt(greeter.Reply.ok) else @backingInt(greeter.Reply.failed)};
             _ = greeter.writeAll(io, fds[0], &reply);
         } else if (op_byte[0] == @backingInt(greeter.Op.auth)) {
@@ -354,7 +354,7 @@ fn runGreeterRound(a: std.mem.Allocator, io: std.Io, environ: *const std.process
     return auth_result;
 }
 
-fn runUserSession(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, auth: *AuthResult, tty_path: [*:0]const u8, vt_num: u32, vt_str: []const u8) void {
+fn runUserSession(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, auth: *AuthResult, tty_path: [*:0]const u8, vt_num: u32, vt_str: []const u8) void {
     defer auth.clearPassword();
     const username: [*:0]const u8 = &auth.username;
     const pw = users.byName(io, std.mem.span(username)) orelse return;
@@ -368,7 +368,7 @@ fn runUserSession(a: std.mem.Allocator, io: std.Io, environ: *const std.process.
     const session_pid = forkProcess() orelse return;
     if (session_pid == 0) {
         attachControllingTty(tty_path);
-        var session = LogindSession.open(a, io, environ, uid, "desktop-login", "user", vt_num, "tty1") orelse {
+        var session = LogindSession.open(allocator, io, environ, uid, "desktop-login", "user", vt_num, "tty1") orelse {
             std.log.err("dm: logind CreateSession(desktop-login) failed for {s}", .{auth.username[0..auth.username_len]});
             auth.clearPassword();
             linux.exit_group(1);
@@ -377,10 +377,10 @@ fn runUserSession(a: std.mem.Allocator, io: std.Io, environ: *const std.process.
         var runtime_buf: [64]u8 = undefined;
         const runtime_fallback = std.fmt.bufPrint(&runtime_buf, "/run/user/{d}", .{uid}) catch "/tmp";
         const runtime_dir = if (session.runtime_len > 0) session.runtime_dir[0..session.runtime_len] else runtime_fallback;
-        unlockSecrets(a, io, auth.username[0..auth.username_len], uid, gid, std.mem.span(home), runtime_dir, session.id[0..session.id_len], auth.password[0..auth.password_len]);
+        unlockSecrets(allocator, io, auth.username[0..auth.username_len], uid, gid, std.mem.span(home), runtime_dir, session.id[0..session.id_len], auth.password[0..auth.password_len]);
         auth.clearPassword();
 
-        var env = std.process.Environ.Map.init(a);
+        var env = std.process.Environ.Map.init(allocator);
         defer env.deinit();
         env.put("HOME", std.mem.span(home)) catch linux.exit_group(1);
         env.put("USER", std.mem.span(username)) catch linux.exit_group(1);
@@ -397,8 +397,8 @@ fn runUserSession(a: std.mem.Allocator, io: std.Io, environ: *const std.process.
         var bus_buf: [96]u8 = undefined;
         if (std.fmt.bufPrint(&bus_buf, "unix:path=/run/user/{d}/bus", .{uid})) |bus_addr| env.put("DBUS_SESSION_BUS_ADDRESS", bus_addr) catch linux.exit_group(1) else |_| {}
         env.put("PATH", "/run/wrappers/bin:/run/current-system/sw/bin") catch linux.exit_group(1);
-        const envp = env.createPosixBlock(a, .{}) catch linux.exit_group(1);
-        defer envp.deinit(a);
+        const envp = env.createPosixBlock(allocator, .{}) catch linux.exit_group(1);
+        defer envp.deinit(allocator);
 
         const child_pid = forkProcess() orelse {
             session.close();
@@ -438,7 +438,7 @@ fn runUserSession(a: std.mem.Allocator, io: std.Io, environ: *const std.process.
     waitChild(session_pid);
 }
 
-pub fn run(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !void {
+pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !void {
     _ = linux.sigaction(.PIPE, &.{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 }, null);
     const action: linux.Sigaction = .{ .handler = .{ .handler = &handleSignal }, .mask = linux.sigemptyset(), .flags = linux.SA.RESTART };
     for ([_]linux.SIG{ .TERM, .INT, .HUP }) |sig| _ = linux.sigaction(sig, &action, null);
@@ -450,10 +450,10 @@ pub fn run(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ
 
     while (dm_running.load(.acquire)) {
         activateVt(io, @intCast(vt_num));
-        if (runGreeterRound(a, io, environ, tty_path.ptr, vt_num, vt_str)) |auth_val| {
+        if (runGreeterRound(allocator, io, environ, tty_path.ptr, vt_num, vt_str)) |auth_val| {
             var auth = auth_val;
             defer auth.clearPassword();
-            runUserSession(a, io, environ, &auth, tty_path.ptr, vt_num, vt_str);
+            runUserSession(allocator, io, environ, &auth, tty_path.ptr, vt_num, vt_str);
         } else if (dm_running.load(.acquire)) {
             io.sleep(.fromMilliseconds(500), .awake) catch {};
         }

@@ -33,7 +33,7 @@ const Rect = struct {
 };
 
 fn create(comptime T: type, comp: *Compositor, value: T) ?*T {
-    const ptr = comp.a.create(T) catch return null;
+    const ptr = comp.allocator.create(T) catch return null;
     ptr.* = value;
     return ptr;
 }
@@ -62,7 +62,7 @@ const Pool = struct {
         if (self.refs != 0) return;
         if (self.map.len > 0) _ = linux.munmap(self.map.ptr, self.map.len);
         _ = linux.close(self.fd);
-        self.comp.a.destroy(self);
+        self.comp.allocator.destroy(self);
     }
 
     fn remap(self: *Pool, size: usize) bool {
@@ -98,7 +98,7 @@ const Buffer = struct {
         if (self.refs != 0) return;
         if (self.image) |image| if (self.comp.renderer) |renderer| renderer.release(image);
         if (self.pool) |pool| pool.unref();
-        self.comp.a.destroy(self);
+        self.comp.allocator.destroy(self);
     }
 
     /// Copies premultiplied ARGB into the buffer, as capture clients receive it.
@@ -368,8 +368,8 @@ const Surface = struct {
 
     fn ensurePixels(self: *Surface, count: usize) bool {
         if (self.pixels.len == count) return true;
-        self.comp.a.free(self.pixels);
-        self.pixels = self.comp.a.alloc(u32, count) catch {
+        self.comp.allocator.free(self.pixels);
+        self.pixels = self.comp.allocator.alloc(u32, count) catch {
             self.pixels = &.{};
             return false;
         };
@@ -456,16 +456,16 @@ const Surface = struct {
             },
             .frame => |args| {
                 args.callback.setHandler(Surface, self, null, null);
-                self.pending_frames.append(self.comp.a, args.callback) catch {};
+                self.pending_frames.append(self.comp.allocator, args.callback) catch {};
             },
             .get_release => |args| {
                 args.callback.setHandler(Surface, self, null, null);
-                self.pending_releases.append(self.comp.a, args.callback) catch {};
+                self.pending_releases.append(self.comp.allocator, args.callback) catch {};
             },
             .set_input_region => |args| {
                 // The region is copied now; later changes to it do not apply.
-                if (self.pending_input) |ops| self.comp.a.free(ops);
-                self.pending_input = if (args.region) |region| (if (region.data(Region)) |value| self.comp.a.dupe(Region.Op, value.ops.items) catch null else null) else null;
+                if (self.pending_input) |ops| self.comp.allocator.free(ops);
+                self.pending_input = if (args.region) |region| (if (region.data(Region)) |value| self.comp.allocator.dupe(Region.Op, value.ops.items) catch null else null) else null;
                 self.pending_input_set = true;
             },
             .set_opaque_region => {},
@@ -540,7 +540,7 @@ const Surface = struct {
                     self.release = release;
                     if (acquire) |point| self.useAcquirePoint(point);
                     // GPU buffers stay held until replaced; release callbacks fire then.
-                    self.held_releases.appendSlice(self.comp.a, self.pending_releases.items) catch {
+                    self.held_releases.appendSlice(self.comp.allocator, self.pending_releases.items) catch {
                         for (self.pending_releases.items) |callback| callback.sendDone(0);
                     };
                     self.pending_releases.clearRetainingCapacity();
@@ -556,7 +556,7 @@ const Surface = struct {
                 self.releaseHeld();
                 if (self.texture) |texture| if (self.comp.renderer) |renderer| renderer.release(texture);
                 self.texture = null;
-                self.comp.a.free(self.pixels);
+                self.comp.allocator.free(self.pixels);
                 self.pixels = &.{};
                 self.width = 0;
                 self.height = 0;
@@ -568,11 +568,11 @@ const Surface = struct {
         self.transform = self.pending_transform;
         if (self.pending_input_set) {
             self.pending_input_set = false;
-            if (self.input) |ops| self.comp.a.free(ops);
+            if (self.input) |ops| self.comp.allocator.free(ops);
             self.input = self.pending_input;
             self.pending_input = null;
         }
-        self.frames.appendSlice(self.comp.a, self.pending_frames.items) catch {};
+        self.frames.appendSlice(self.comp.allocator, self.pending_frames.items) catch {};
         self.pending_frames.clearRetainingCapacity();
         for (self.children.items) |child| child.parentCommitted();
         if (self.xdg) |xdg| xdg.committed();
@@ -618,8 +618,8 @@ const Surface = struct {
         if (self.xdg) |xdg| xdg.surfaceGone();
         if (self.subsurface) |sub| sub.surfaceGone();
         if (self.layer) |layer| layer.surfaceGone();
-        if (self.input) |ops| comp.a.free(ops);
-        if (self.pending_input) |ops| comp.a.free(ops);
+        if (self.input) |ops| comp.allocator.free(ops);
+        if (self.pending_input) |ops| comp.allocator.free(ops);
         comp.seat.surfaceGone(self);
         if (self.viewport) |viewport| viewport.setHandler(Compositor, comp, Compositor.inertViewportRequest, null);
         if (self.fractional) |fractional| fractional.setHandler(Surface, self, null, null);
@@ -628,27 +628,27 @@ const Surface = struct {
         };
         comp.updateInhibition();
         for (self.children.items) |child| child.parent = null;
-        self.children.deinit(comp.a);
+        self.children.deinit(comp.allocator);
         for (self.frames.items) |callback| callback.destroyResource();
         for (self.pending_frames.items) |callback| callback.destroyResource();
         for (self.pending_releases.items) |callback| callback.destroyResource();
         for (self.held_releases.items) |callback| callback.destroyResource();
-        self.pending_releases.deinit(comp.a);
-        self.held_releases.deinit(comp.a);
+        self.pending_releases.deinit(comp.allocator);
+        self.held_releases.deinit(comp.allocator);
         self.held_releases = .empty;
-        self.frames.deinit(comp.a);
-        self.pending_frames.deinit(comp.a);
+        self.frames.deinit(comp.allocator);
+        self.pending_frames.deinit(comp.allocator);
         if (self.texture) |texture| if (comp.renderer) |renderer| renderer.release(texture);
         if (self.pending_buffer) |buffer| buffer.unref();
         self.clearCached();
         self.releaseHeld();
         if (self.acquire_fence >= 0) _ = linux.close(self.acquire_fence);
         if (self.sync) |sync| sync.surface = null;
-        comp.a.free(self.pixels);
+        comp.allocator.free(self.pixels);
         comp.dragSurfaceGone(self);
         removeItem(*Surface, &comp.surfaces, self);
         comp.scheduleRepaint();
-        comp.a.destroy(self);
+        comp.allocator.destroy(self);
     }
 
     /// Whether surface-local (x, y) accepts input.
@@ -754,7 +754,7 @@ const Subsurface = struct {
         const index: usize = if (sibling == parent) 0 else for (parent.children.items, 0..) |child, i| {
             if (child.surface == sibling) break if (above) i + 1 else i;
         } else parent.children.items.len;
-        parent.children.insert(self.comp.a, @min(index, parent.children.items.len), self) catch {};
+        parent.children.insert(self.comp.allocator, @min(index, parent.children.items.len), self) catch {};
     }
 
     fn surfaceGone(self: *Subsurface) void {
@@ -770,7 +770,7 @@ const Subsurface = struct {
             surface.role = .none;
         }
         self.comp.scheduleRepaint();
-        self.comp.a.destroy(self);
+        self.comp.allocator.destroy(self);
     }
 };
 
@@ -946,7 +946,7 @@ const XdgSurface = struct {
                 surface.role = .popup;
                 self.popup = popup;
                 args.id.setHandler(Popup, popup, Popup.handle, Popup.destroyed);
-                comp.popups.append(comp.a, popup) catch {};
+                comp.popups.append(comp.allocator, popup) catch {};
             },
             .set_window_geometry => |args| {
                 if (args.width < 1 or args.height < 1) return resource.postError(ws.xdg_surface.Error.invalid_size, "window geometry must be positive", .{});
@@ -1017,7 +1017,7 @@ const XdgSurface = struct {
         for (self.comp.popups.items) |popup| if (popup.parent == self) {
             popup.parent = null;
         };
-        self.comp.a.destroy(self);
+        self.comp.allocator.destroy(self);
     }
 };
 
@@ -1052,15 +1052,15 @@ const Toplevel = struct {
     decoration: ?ws.zxdg_toplevel_decoration_v1 = null,
 
     fn handle(self: *Toplevel, _: ws.xdg_toplevel, request: ws.xdg_toplevel.Request) void {
-        const a = self.comp.a;
+        const allocator = self.comp.allocator;
         switch (request) {
             .set_title => |args| {
-                a.free(self.title);
-                self.title = a.dupe(u8, args.title) catch &.{};
+                allocator.free(self.title);
+                self.title = allocator.dupe(u8, args.title) catch &.{};
             },
             .set_app_id => |args| {
-                a.free(self.app_id);
-                self.app_id = a.dupe(u8, args.app_id) catch &.{};
+                allocator.free(self.app_id);
+                self.app_id = allocator.dupe(u8, args.app_id) catch &.{};
             },
             .set_parent => |args| self.parent = if (args.parent) |p| p.data(Toplevel) else null,
             .set_min_size => |args| self.min_size = .{ args.width, args.height },
@@ -1178,8 +1178,8 @@ const Toplevel = struct {
             if (self.output == null) self.output = comp.focusedOutput();
             self.reconfigure(false);
             self.place();
-            comp.toplevels.append(comp.a, self) catch {};
-            comp.recent.append(comp.a, self) catch {};
+            comp.toplevels.append(comp.allocator, self) catch {};
+            comp.recent.append(comp.allocator, self) catch {};
             if (self.serial == 0) {
                 comp.next_window +%= 1;
                 self.serial = comp.next_window;
@@ -1216,10 +1216,10 @@ const Toplevel = struct {
         if (self.comp.focused == self) self.comp.focused = null;
         if (self.comp.cycle_selected == self) self.comp.cycle_selected = null;
         if (self.comp.cycle_origin == self) self.comp.cycle_origin = null;
-        self.comp.a.free(self.title);
-        self.comp.a.free(self.app_id);
+        self.comp.allocator.free(self.title);
+        self.comp.allocator.free(self.app_id);
         if (self.decoration) |decoration| decoration.setHandler(Toplevel, self, null, null);
-        self.comp.a.destroy(self);
+        self.comp.allocator.destroy(self);
     }
 };
 
@@ -1288,7 +1288,7 @@ const Popup = struct {
         if (self.xdg) |xdg| xdg.popup = null;
         const grabbed = self.grabbed;
         self.comp.scheduleRepaint();
-        self.comp.a.destroy(self);
+        self.comp.allocator.destroy(self);
         if (grabbed) self.comp.updateKeyboardFocus();
     }
 };
@@ -1365,7 +1365,7 @@ const Layer = struct {
     fn committed(self: *Layer) void {
         const surface = self.surface orelse return;
         if (self.closed) return;
-        if (self.preview_target) |target| if (self.comp.desk) |desk| desk.latch(self.comp.a, target, &self.previews, &self.preview_serial);
+        if (self.preview_target) |target| if (self.comp.desk) |desk| desk.latch(self.comp.allocator, target, &self.previews, &self.preview_serial);
         const cfg = self.pending;
         const horizontal = cfg.anchor & (A.left | A.right) == A.left | A.right;
         const vertical = cfg.anchor & (A.top | A.bottom) == A.top | A.bottom;
@@ -1525,9 +1525,9 @@ const Layer = struct {
             surface.role = .none;
         }
         if (comp.focused_layer == self) comp.focused_layer = null;
-        comp.a.free(self.namespace);
-        self.previews.deinit(comp.a);
-        comp.a.destroy(self);
+        comp.allocator.free(self.namespace);
+        self.previews.deinit(comp.allocator);
+        comp.allocator.destroy(self);
         // The layer is out of the list, so the overview state is current.
         comp.publishDesk();
         comp.arrange();
@@ -1601,10 +1601,10 @@ const Output = struct {
     physical: [2]i32 = .{ 0, 0 },
 
     fn create(comp: *Compositor, index: usize, width: u32, height: u32) !*Output {
-        const self = try comp.a.create(Output);
-        errdefer comp.a.destroy(self);
-        self.* = .{ .comp = comp, .width = width, .height = height, .pixels = try comp.a.alloc(u32, @as(usize, width) * height) };
-        errdefer comp.a.free(self.pixels);
+        const self = try comp.allocator.create(Output);
+        errdefer comp.allocator.destroy(self);
+        self.* = .{ .comp = comp, .width = width, .height = height, .pixels = try comp.allocator.alloc(u32, @as(usize, width) * height) };
+        errdefer comp.allocator.free(self.pixels);
         self.name_len = (std.fmt.bufPrint(&self.name_buffer, "HEADLESS-{d}", .{index + 1}) catch unreachable).len;
         self.repaint = comp.server.loop.timer(self, repaintReady);
         errdefer _ = comp.server.loop.remove(self.repaint);
@@ -1613,12 +1613,12 @@ const Output = struct {
     }
 
     fn destroy(self: *Output) void {
-        const a = self.comp.a;
-        self.pressure.deinit(a);
-        self.resources.deinit(a);
-        self.xdg_outputs.deinit(a);
-        a.free(self.pixels);
-        a.destroy(self);
+        const allocator = self.comp.allocator;
+        self.pressure.deinit(allocator);
+        self.resources.deinit(allocator);
+        self.xdg_outputs.deinit(allocator);
+        allocator.free(self.pixels);
+        allocator.destroy(self);
     }
 
     /// Frees the GPU targets, while the renderer is still live.
@@ -1697,7 +1697,7 @@ const Output = struct {
         const self: *Output = @ptrCast(@alignCast(data));
         const output: ws.wl_output = .{ .resource = resource };
         output.setHandler(Output, self, handle, destroyed);
-        self.resources.append(self.comp.a, output) catch {};
+        self.resources.append(self.comp.allocator, output) catch {};
         self.describe(output);
         // Mapped surfaces of this client are on the output.
         for (self.comp.surfaces.items) |surface| if (surface.entered == self and surface.resource.client() == output.client()) surface.resource.sendEnter(output);
@@ -1750,8 +1750,8 @@ const Output = struct {
         var changed = scale != self.scale;
         self.scale = scale;
         if (size) |dimensions| if (dimensions[0] != self.width or dimensions[1] != self.height) {
-            const pixels = self.comp.a.alloc(u32, @as(usize, dimensions[0]) * dimensions[1]) catch return;
-            self.comp.a.free(self.pixels);
+            const pixels = self.comp.allocator.alloc(u32, @as(usize, dimensions[0]) * dimensions[1]) catch return;
+            self.comp.allocator.free(self.pixels);
             self.pixels = pixels;
             // The new buffer is uninitialized until a frame is drawn or read back into it.
             self.pixels_valid = false;
@@ -2054,12 +2054,12 @@ fn keymapSection(text: []const u8, keyword: []const u8) ?struct { start: usize, 
 /// as wtype's types and compatibility do, by substituting the compositor's
 /// own compiled sections, so clients that read complete keymaps can use it.
 /// Returns null when nothing needed replacing.
-fn completeKeymap(a: std.mem.Allocator, text: []const u8) !?[]u8 {
+fn completeKeymap(allocator: std.mem.Allocator, text: []const u8) !?[]u8 {
     var result: std.ArrayList(u8) = .empty;
-    errdefer result.deinit(a);
+    errdefer result.deinit(allocator);
     var changed = false;
     var rest = text;
-    try result.ensureTotalCapacity(a, text.len + keymap_text.len);
+    try result.ensureTotalCapacity(allocator, text.len + keymap_text.len);
     // Replace sections in the order they appear.
     while (true) {
         var next: ?struct { start: usize, end: usize, keyword: []const u8 } = null;
@@ -2070,21 +2070,21 @@ fn completeKeymap(a: std.mem.Allocator, text: []const u8) !?[]u8 {
         const section = next orelse break;
         const body = rest[section.start..section.end];
         const replacement = if (std.mem.indexOf(u8, body, "include") != null) keymapSection(keymap_text, section.keyword) else null;
-        try result.appendSlice(a, rest[0..section.start]);
+        try result.appendSlice(allocator, rest[0..section.start]);
         if (replacement) |own| {
-            try result.appendSlice(a, keymap_text[own.start..own.end]);
+            try result.appendSlice(allocator, keymap_text[own.start..own.end]);
             changed = true;
         } else {
-            try result.appendSlice(a, body);
+            try result.appendSlice(allocator, body);
         }
         rest = rest[section.end..];
     }
     if (!changed) {
-        result.deinit(a);
+        result.deinit(allocator);
         return null;
     }
-    try result.appendSlice(a, rest);
-    return try result.toOwnedSlice(a);
+    try result.appendSlice(allocator, rest);
+    return try result.toOwnedSlice(allocator);
 }
 
 /// A sealed, read-only keymap file for clients.
@@ -2107,7 +2107,7 @@ fn keymapFile(allocator: std.mem.Allocator, io: std.Io, text: []const u8) ?Keyma
 }
 
 /// Reads a client keymap and returns one clients can parse, taking ownership of `fd`.
-fn clientKeymap(a: std.mem.Allocator, io: std.Io, fd: wire.Fd, size: u32) Keymap {
+fn clientKeymap(allocator: std.mem.Allocator, io: std.Io, fd: wire.Fd, size: u32) Keymap {
     var original: Keymap = .{ .fd = fd, .size = size };
     if (size == 0 or size > 1 << 20) return original;
     const memory_rc = linux.mmap(null, size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0);
@@ -2116,12 +2116,12 @@ fn clientKeymap(a: std.mem.Allocator, io: std.Io, fd: wire.Fd, size: u32) Keymap
     defer _ = linux.munmap(memory, size);
     const bytes: [*]const u8 = @ptrCast(memory);
     const text = std.mem.sliceTo(bytes[0..size], 0);
-    const completed = (completeKeymap(a, text) catch null) orelse {
-        original.map = xkb.Keymap.parse(a, text) catch null;
+    const completed = (completeKeymap(allocator, text) catch null) orelse {
+        original.map = xkb.Keymap.parse(allocator, text) catch null;
         return original;
     };
-    defer a.free(completed);
-    const file = keymapFile(a, io, completed) orelse return original;
+    defer allocator.free(completed);
+    const file = keymapFile(allocator, io, completed) orelse return original;
     _ = linux.close(fd);
     return file;
 }
@@ -2141,20 +2141,20 @@ test "virtual keyboard keymaps that include shared types and compatibility are c
         \\};
         \\};
     ;
-    const a = std.testing.allocator;
-    const completed = (try completeKeymap(a, wtype)).?;
-    defer a.free(completed);
+    const allocator = std.testing.allocator;
+    const completed = (try completeKeymap(allocator, wtype)).?;
+    defer allocator.free(completed);
     try std.testing.expect(std.mem.indexOf(u8, completed, "include") == null);
     try std.testing.expect(std.mem.indexOf(u8, completed, "key <K1> {[U65E5]};") != null);
     try std.testing.expect(std.mem.indexOf(u8, completed, "type \"ALPHABETIC\"") != null);
     // A keymap of includes only becomes the compositor's own.
     const includes = "xkb_keymap {\n xkb_keycodes { include \"evdev+aliases(qwerty)\" };\n xkb_types { include \"complete\" };\n xkb_compatibility { include \"complete\" };\n xkb_symbols { include \"pc+us+inet(evdev)\" };\n};";
-    const own = (try completeKeymap(a, includes)).?;
-    defer a.free(own);
+    const own = (try completeKeymap(allocator, includes)).?;
+    defer allocator.free(own);
     try std.testing.expect(std.mem.indexOf(u8, own, "include") == null);
     try std.testing.expect(std.mem.indexOf(u8, own, "<ESC>") != null);
     // A complete keymap is left alone.
-    try std.testing.expect(try completeKeymap(a, keymap_text) == null);
+    try std.testing.expect(try completeKeymap(allocator, keymap_text) == null);
 }
 
 // ------------------------------------------------------------------ Seat
@@ -2271,7 +2271,7 @@ const Seat = struct {
     held: [256]u32 = @splat(0),
 
     fn init(self: *Seat) !void {
-        self.default_keymap = self.configuredKeymap() orelse keymapFile(self.comp.a, self.comp.io, keymap_text) orelse return error.Keymap;
+        self.default_keymap = self.configuredKeymap() orelse keymapFile(self.comp.allocator, self.comp.io, keymap_text) orelse return error.Keymap;
         self.active_keymap = self.default_keymap;
     }
 
@@ -2279,9 +2279,9 @@ const Seat = struct {
     /// compiled from services.xserver.xkb when the system was built.
     fn configuredKeymap(self: *Seat) ?Keymap {
         const path: []const u8 = self.comp.environ.get("DESKTOP_KEYMAP") orelse "/etc/xdg/desktop-keymap.xkb";
-        const text = std.Io.Dir.cwd().readFileAlloc(self.comp.io, path, self.comp.a, .limited(4 * 1024 * 1024)) catch return null;
-        defer self.comp.a.free(text);
-        const keymap = keymapFile(self.comp.a, self.comp.io, text) orelse {
+        const text = std.Io.Dir.cwd().readFileAlloc(self.comp.io, path, self.comp.allocator, .limited(4 * 1024 * 1024)) catch return null;
+        defer self.comp.allocator.free(text);
+        const keymap = keymapFile(self.comp.allocator, self.comp.io, text) orelse {
             std.log.warn("compositor: {s} is not a keymap; using the built-in us layout", .{path});
             return null;
         };
@@ -2295,16 +2295,16 @@ const Seat = struct {
 
     fn deinit(self: *Seat) void {
         self.default_keymap.deinit();
-        self.seats.deinit(self.comp.a);
-        self.keyboards.deinit(self.comp.a);
-        self.pointers.deinit(self.comp.a);
+        self.seats.deinit(self.comp.allocator);
+        self.keyboards.deinit(self.comp.allocator);
+        self.pointers.deinit(self.comp.allocator);
     }
 
     fn bind(data: ?*anyopaque, resource: wire.Resource) void {
         const self: *Seat = @ptrCast(@alignCast(data));
         const seat: ws.wl_seat = .{ .resource = resource };
         seat.setHandler(Seat, self, handle, destroyed);
-        self.seats.append(self.comp.a, seat) catch {};
+        self.seats.append(self.comp.allocator, seat) catch {};
         seat.sendCapabilities(ws.wl_seat.Capability.pointer | ws.wl_seat.Capability.keyboard);
         if (seat.version() >= 2) seat.sendName("seat0");
     }
@@ -2314,7 +2314,7 @@ const Seat = struct {
             .get_keyboard => |args| {
                 const keyboard = args.id;
                 keyboard.setHandler(Seat, self, keyboardRequest, keyboardGone);
-                self.keyboards.append(self.comp.a, keyboard) catch {};
+                self.keyboards.append(self.comp.allocator, keyboard) catch {};
                 keyboard.sendKeymap(ws.wl_keyboard.KeymapFormat.xkb_v1, self.active_keymap.fd, self.active_keymap.size);
                 if (keyboard.version() >= 4) keyboard.sendRepeatInfo(25, 600);
                 if (self.keyboard_focus) |surface| if (surface.resource.client() == keyboard.client()) {
@@ -2324,7 +2324,7 @@ const Seat = struct {
             },
             .get_pointer => |args| {
                 args.id.setHandler(Seat, self, pointerRequest, pointerGone);
-                self.pointers.append(self.comp.a, args.id) catch {};
+                self.pointers.append(self.comp.allocator, args.id) catch {};
                 if (self.pointer_focus) |surface| if (surface.resource.client() == args.id.client()) {
                     args.id.sendEnter(self.comp.server.nextSerial(), surface.resource, self.pointer_x - self.focus_origin[0], self.pointer_y - self.focus_origin[1]);
                     if (args.id.version() >= 5) args.id.sendFrame();
@@ -2644,7 +2644,7 @@ const VirtualKeyboard = struct {
         switch (request) {
             .keymap => |args| {
                 self.release();
-                self.keymap = clientKeymap(self.comp.a, self.comp.io, args.fd, args.size);
+                self.keymap = clientKeymap(self.comp.allocator, self.comp.io, args.fd, args.size);
             },
             .key => |args| {
                 const keymap = self.keymap orelse return resource.postError(ws.zwp_virtual_keyboard_v1.Error.no_keymap, "no keymap set", .{});
@@ -2669,7 +2669,7 @@ const VirtualKeyboard = struct {
 
     fn destroyed(self: *VirtualKeyboard, _: ws.zwp_virtual_keyboard_v1) void {
         self.release();
-        self.comp.a.destroy(self);
+        self.comp.allocator.destroy(self);
     }
 };
 
@@ -2702,7 +2702,7 @@ const VirtualPointer = struct {
     }
 
     fn destroyed(self: *VirtualPointer, _: ws.zwlr_virtual_pointer_v1) void {
-        self.comp.a.destroy(self);
+        self.comp.allocator.destroy(self);
     }
 };
 
@@ -2824,10 +2824,10 @@ const HeadManager = struct {
     fn announce(self: *HeadManager, output: *Output) void {
         const resource = self.manager.sendHead();
         if (!resource.alive()) return;
-        const head = self.comp.a.create(Head) catch return resource.destroyResource();
-        head.* = .{ .allocator = self.comp.a, .owner = self, .output = output, .head = resource };
+        const head = self.comp.allocator.create(Head) catch return resource.destroyResource();
+        head.* = .{ .allocator = self.comp.allocator, .owner = self, .output = output, .head = resource };
         resource.setHandler(Head, head, Head.request, Head.gone);
-        self.heads.append(self.comp.a, head) catch {};
+        self.heads.append(self.comp.allocator, head) catch {};
         resource.sendName(output.name());
         resource.sendDescription(output.model);
         resource.sendPhysicalSize(0, 0);
@@ -2858,9 +2858,9 @@ const HeadManager = struct {
 
     fn destroyed(self: *HeadManager, _: ws.zwlr_output_manager_v1) void {
         for (self.heads.items) |head| head.owner = null;
-        self.heads.deinit(self.comp.a);
+        self.heads.deinit(self.comp.allocator);
         removeItem(*HeadManager, &self.comp.head_managers, self);
-        self.comp.a.destroy(self);
+        self.comp.allocator.destroy(self);
     }
 };
 
@@ -2873,21 +2873,21 @@ const OutputConfig = struct {
     disabled: std.ArrayList(*Output) = .empty,
 
     fn handle(self: *OutputConfig, resource: ws.zwlr_output_configuration_v1, request: ws.zwlr_output_configuration_v1.Request) void {
-        const a = self.comp.a;
+        const allocator = self.comp.allocator;
         switch (request) {
             .enable_head => |args| {
                 if (self.used) return resource.postError(ws.zwlr_output_configuration_v1.Error.already_used, "configuration already used", .{});
                 const head = args.head.data(HeadManager.Head) orelse return args.id.setHandler(OutputConfig, self, null, null);
                 if (self.configures(head.output)) return resource.postError(ws.zwlr_output_configuration_v1.Error.already_configured_head, "head already configured", .{});
-                const config_head = a.create(ConfigHead) catch return;
+                const config_head = allocator.create(ConfigHead) catch return;
                 config_head.* = .{ .comp = self.comp, .config = self, .output = head.output };
-                self.heads.append(a, config_head) catch {};
+                self.heads.append(allocator, config_head) catch {};
                 args.id.setHandler(ConfigHead, config_head, ConfigHead.handle, ConfigHead.destroyed);
             },
             .disable_head => |args| {
                 const head = args.head.data(HeadManager.Head) orelse return;
                 if (self.configures(head.output)) return resource.postError(ws.zwlr_output_configuration_v1.Error.already_configured_head, "head already configured", .{});
-                self.disabled.append(a, head.output) catch {};
+                self.disabled.append(allocator, head.output) catch {};
             },
             .apply => self.finish(resource, true),
             .@"test" => self.finish(resource, false),
@@ -2969,9 +2969,9 @@ const OutputConfig = struct {
 
     fn destroyed(self: *OutputConfig, _: ws.zwlr_output_configuration_v1) void {
         for (self.heads.items) |head| head.config = null;
-        self.heads.deinit(self.comp.a);
-        self.disabled.deinit(self.comp.a);
-        self.comp.a.destroy(self);
+        self.heads.deinit(self.comp.allocator);
+        self.disabled.deinit(self.comp.allocator);
+        self.comp.allocator.destroy(self);
     }
 };
 
@@ -3028,7 +3028,7 @@ const ConfigHead = struct {
 
     fn destroyed(self: *ConfigHead, _: ws.zwlr_output_configuration_head_v1) void {
         if (self.config) |config| removeItem(*ConfigHead, &config.heads, self);
-        self.comp.a.destroy(self);
+        self.comp.allocator.destroy(self);
     }
 };
 
@@ -3042,7 +3042,7 @@ const CaptureSource = struct {
     output: ?*Output,
 
     fn destroyed(self: *CaptureSource, _: ws.ext_image_capture_source_v1) void {
-        self.comp.a.destroy(self);
+        self.comp.allocator.destroy(self);
     }
 };
 
@@ -3068,8 +3068,8 @@ const CaptureSession = struct {
         switch (request) {
             .create_frame => |args| {
                 const frame = create(CopyFrame, self.comp, .{ .comp = self.comp, .session = self }) orelse return;
-                self.comp.copy_frames.append(self.comp.a, frame) catch {
-                    self.comp.a.destroy(frame);
+                self.comp.copy_frames.append(self.comp.allocator, frame) catch {
+                    self.comp.allocator.destroy(frame);
                     return;
                 };
                 args.frame.setHandler(CopyFrame, frame, CopyFrame.handle, CopyFrame.destroyed);
@@ -3088,7 +3088,7 @@ const CaptureSession = struct {
             frame.session = null;
         };
         removeItem(*CaptureSession, &self.comp.output_sessions, self);
-        self.comp.a.destroy(self);
+        self.comp.allocator.destroy(self);
     }
 };
 
@@ -3130,7 +3130,7 @@ const CopyFrame = struct {
 
     fn destroyed(self: *CopyFrame, _: ws.ext_image_copy_capture_frame_v1) void {
         removeItem(*CopyFrame, &self.comp.copy_frames, self);
-        self.comp.a.destroy(self);
+        self.comp.allocator.destroy(self);
     }
 };
 
@@ -3205,8 +3205,8 @@ pub const Desk = struct {
     pub const Snapshot = struct {
         current: u32 = 0,
         windows: std.ArrayList(Window) = .empty,
-        pub fn deinit(self: *Snapshot, a: std.mem.Allocator) void {
-            self.windows.deinit(a);
+        pub fn deinit(self: *Snapshot, allocator: std.mem.Allocator) void {
+            self.windows.deinit(allocator);
         }
     };
     /// `idle`: no input for the timeout given to `setIdleTimeout`, and no window inhibiting idling.
@@ -3234,7 +3234,7 @@ pub const Desk = struct {
 
     const Slot = struct { previews: std.ArrayList(Preview) = .empty, serial: u64 = 0 };
     const Op = union(enum) {
-        snapshot: struct { a: std.mem.Allocator, out: *Snapshot },
+        snapshot: struct { allocator: std.mem.Allocator, out: *Snapshot },
         activate: []const u8,
         close: []const u8,
         switch_workspace: u32,
@@ -3278,7 +3278,7 @@ pub const Desk = struct {
                         window.setText(.id, toplevel.identifier());
                         window.setText(.title, toplevel.title);
                         window.setText(.app_id, toplevel.app_id);
-                        args.out.windows.append(args.a, window) catch return false;
+                        args.out.windows.append(args.allocator, window) catch return false;
                     }
                 },
                 .activate => |id| if (comp.findWindow(id)) |toplevel| {
@@ -3346,8 +3346,8 @@ pub const Desk = struct {
     }
 
     /// The active workspace and every window, bottom to top, into `out`.
-    pub fn snapshot(self: *Desk, a: std.mem.Allocator, out: *Snapshot) bool {
-        return self.call(.{ .snapshot = .{ .a = a, .out = out } });
+    pub fn snapshot(self: *Desk, allocator: std.mem.Allocator, out: *Snapshot) bool {
+        return self.call(.{ .snapshot = .{ .allocator = allocator, .out = out } });
     }
     pub fn activate(self: *Desk, id: []const u8) void {
         _ = self.call(.{ .activate = id });
@@ -3431,14 +3431,14 @@ pub const Desk = struct {
     }
 
     /// On the compositor's thread, as `target`'s surface commits: takes newer previews into `into`.
-    fn latch(self: *Desk, a: std.mem.Allocator, target: Target, into: *std.ArrayList(Preview), serial: *u64) void {
+    fn latch(self: *Desk, allocator: std.mem.Allocator, target: Target, into: *std.ArrayList(Preview), serial: *u64) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         const slot = &self.slots[@backingInt(target)];
         if (slot.serial == serial.*) return;
         serial.* = slot.serial;
         into.clearRetainingCapacity();
-        into.appendSlice(a, slot.previews.items) catch {};
+        into.appendSlice(allocator, slot.previews.items) catch {};
     }
 };
 
@@ -3451,7 +3451,7 @@ const IdleInhibitor = struct {
     fn destroyed(self: *IdleInhibitor, _: ws.zwp_idle_inhibitor_v1) void {
         const comp = self.comp;
         removeItem(*IdleInhibitor, &comp.idle_inhibitors, self);
-        comp.a.destroy(self);
+        comp.allocator.destroy(self);
         comp.updateInhibition();
     }
 };
@@ -3483,8 +3483,8 @@ const DataSource = struct {
 
     fn addMime(self: *DataSource, mime_type: []const u8) void {
         for (self.mimes.items) |mime| if (std.mem.eql(u8, mime, mime_type)) return;
-        const copy = self.comp.a.dupe(u8, mime_type) catch return;
-        self.mimes.append(self.comp.a, copy) catch self.comp.a.free(copy);
+        const copy = self.comp.allocator.dupe(u8, mime_type) catch return;
+        self.mimes.append(self.comp.allocator, copy) catch self.comp.allocator.free(copy);
     }
 
     fn coreRequest(self: *DataSource, _: ws.wl_data_source, request: ws.wl_data_source.Request) void {
@@ -3532,12 +3532,12 @@ const DataSource = struct {
             comp.endDrag();
         };
         for (self.offers.items) |offer| offer.source = null;
-        self.offers.deinit(comp.a);
-        for (self.mimes.items) |mime| comp.a.free(mime);
-        self.mimes.deinit(comp.a);
+        self.offers.deinit(comp.allocator);
+        for (self.mimes.items) |mime| comp.allocator.free(mime);
+        self.mimes.deinit(comp.allocator);
         if (comp.selection == self) comp.setSelection(null, false);
         if (comp.primary_selection == self) comp.setSelection(null, true);
-        comp.a.destroy(self);
+        comp.allocator.destroy(self);
     }
 };
 
@@ -3595,14 +3595,14 @@ const Offer = struct {
             drag.offer = null;
         };
         if (self.source) |source| removeItem(*Offer, &source.offers, self);
-        self.comp.a.destroy(self);
+        self.comp.allocator.destroy(self);
     }
 
     /// Records an offer of `source`, or returns null if it cannot be tracked.
     fn make(comp: *Compositor, source: *DataSource) ?*Offer {
         const record = create(Offer, comp, .{ .comp = comp, .source = source }) orelse return null;
-        source.offers.append(comp.a, record) catch {
-            comp.a.destroy(record);
+        source.offers.append(comp.allocator, record) catch {
+            comp.allocator.destroy(record);
             return null;
         };
         return record;
@@ -3665,7 +3665,7 @@ const DataDevice = struct {
 
     fn gone(self: *DataDevice) void {
         removeItem(*DataDevice, &self.comp.data_devices, self);
-        self.comp.a.destroy(self);
+        self.comp.allocator.destroy(self);
     }
 
     /// Whether this device reports the selection, or the primary selection.
@@ -3709,7 +3709,7 @@ const DataDevice = struct {
 // ------------------------------------------------------------------ Globals
 
 const Compositor = struct {
-    a: std.mem.Allocator,
+    allocator: std.mem.Allocator,
     io: std.Io,
     environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
@@ -3794,7 +3794,7 @@ const Compositor = struct {
         switch (backend) {
             .drm => self.drm = try Drm.create(self.environ, self),
             .headless => {
-                self.renderer = Gpu.Renderer.init(self.a, null) catch |err| {
+                self.renderer = Gpu.Renderer.init(self.allocator, null) catch |err| {
                     std.log.err("compositor: no offscreen Vulkan renderer ({s})", .{@errorName(err)});
                     return err;
                 };
@@ -3806,7 +3806,7 @@ const Compositor = struct {
             errdefer output.destroy();
             output.x = @intCast(index * width);
             output.usable = output.box();
-            try self.outputs.append(self.a, output);
+            try self.outputs.append(self.allocator, output);
         }
         try self.seat.init();
         self.blank_timer = self.server.loop.timer(self, blankTimeout);
@@ -3861,29 +3861,29 @@ const Compositor = struct {
         if (self.drm) |backend| backend.destroy();
         if (self.renderer) |renderer| renderer.deinit();
         self.renderer = null;
-        if (self.wallpaper) |image| decode.free(self.a, image);
+        if (self.wallpaper) |image| decode.free(self.allocator, image);
         self.wallpaper = null;
         // Clients' surfaces are already gone; clear pointers before freeing the rest.
         self.drm = null;
         self.sync_device = -1;
-        self.a.free(self.dmabuf_formats);
+        self.allocator.free(self.dmabuf_formats);
         if (self.dmabuf_table >= 0) _ = linux.close(self.dmabuf_table);
-        for (self.cursor_cache.items) |entry| if (entry.image) |image| image.deinit(self.a);
-        self.cursor_cache.deinit(self.a);
+        for (self.cursor_cache.items) |entry| if (entry.image) |image| image.deinit(self.allocator);
+        self.cursor_cache.deinit(self.allocator);
         self.seat.deinit();
-        self.surfaces.deinit(self.a);
-        self.toplevels.deinit(self.a);
-        self.recent.deinit(self.a);
-        self.idle_inhibitors.deinit(self.a);
-        self.popups.deinit(self.a);
-        self.layers.deinit(self.a);
-        self.data_devices.deinit(self.a);
-        self.head_managers.deinit(self.a);
-        self.output_sessions.deinit(self.a);
-        self.copy_frames.deinit(self.a);
-        self.activation_tokens.deinit(self.a);
+        self.surfaces.deinit(self.allocator);
+        self.toplevels.deinit(self.allocator);
+        self.recent.deinit(self.allocator);
+        self.idle_inhibitors.deinit(self.allocator);
+        self.popups.deinit(self.allocator);
+        self.layers.deinit(self.allocator);
+        self.data_devices.deinit(self.allocator);
+        self.head_managers.deinit(self.allocator);
+        self.output_sessions.deinit(self.allocator);
+        self.copy_frames.deinit(self.allocator);
+        self.activation_tokens.deinit(self.allocator);
         for (self.outputs.items) |output| output.destroy();
-        self.outputs.deinit(self.a);
+        self.outputs.deinit(self.allocator);
     }
 
     fn scheduleRepaint(self: *Compositor) void {
@@ -3995,12 +3995,12 @@ const Compositor = struct {
             new.activated = true;
             if (!self.cycling) {
                 removeItem(*Toplevel, &self.recent, new);
-                self.recent.insert(self.a, 0, new) catch {};
+                self.recent.insert(self.allocator, 0, new) catch {};
             }
             new.configure();
             // Raise the focused window.
             removeItem(*Toplevel, &self.toplevels, new);
-            self.toplevels.append(self.a, new) catch {};
+            self.toplevels.append(self.allocator, new) catch {};
         }
         self.updateKeyboardFocus();
     }
@@ -4185,7 +4185,7 @@ const Compositor = struct {
             item.selected = toplevel == self.cycle_selected;
             snapshot.len += 1;
         }
-        @import("desktop-switcher.zig").publish(self.a, self.io, self.environ, self.loop, self.resources, snapshot);
+        @import("desktop-switcher.zig").publish(self.allocator, self.io, self.environ, self.loop, self.resources, snapshot);
     }
 
     fn finishCycle(self: *Compositor, cancel: bool) void {
@@ -4193,7 +4193,7 @@ const Compositor = struct {
         self.cycling = false;
         self.cycle_origin = null;
         self.cycle_selected = null;
-        if (self.show_ui) @import("desktop-switcher.zig").publish(self.a, self.io, self.environ, self.loop, self.resources, .{});
+        if (self.show_ui) @import("desktop-switcher.zig").publish(self.allocator, self.io, self.environ, self.loop, self.resources, .{});
         if (selected) |toplevel| if (toplevel.mapped) {
             self.focused_layer = null;
             self.focus(toplevel);
@@ -4373,11 +4373,11 @@ const Compositor = struct {
             if (horizontal and dx < 0 and next_x <= left) vertical = true;
             if (vertical) {
                 next_x = left;
-                triggered = output.pressure.hit(self.a, true, dx, dy, time) or triggered;
+                triggered = output.pressure.hit(self.allocator, true, dx, dy, time) or triggered;
             }
             if (horizontal) {
                 next_y = top;
-                triggered = output.pressure.hit(self.a, false, dx, dy, time) or triggered;
+                triggered = output.pressure.hit(self.allocator, false, dx, dy, time) or triggered;
             }
             output.pressure.leave(next_x <= left and next_y >= top and next_y <= top + size, next_y <= top and next_x >= left and next_x <= left + size);
             const fullscreen = if (self.frontToplevel(output)) |front| front.fullscreen else false;
@@ -4509,12 +4509,12 @@ const Compositor = struct {
         switch (request) {
             .create_surface => |args| {
                 const surface = create(Surface, self, .{ .comp = self, .resource = args.id }) orelse return args.id.postError(wire.DisplayError.no_memory, "out of memory", .{});
-                self.surfaces.append(self.a, surface) catch {};
+                self.surfaces.append(self.allocator, surface) catch {};
                 args.id.setHandler(Surface, surface, Surface.handle, Surface.destroyed);
             },
             .create_region => |args| {
-                const region = self.a.create(Region) catch return;
-                region.* = .{ .allocator = self.a };
+                const region = self.allocator.create(Region) catch return;
+                region.* = .{ .allocator = self.allocator };
                 args.id.setHandler(Region, region, Region.handle, Region.destroyed);
             },
             .release => {},
@@ -4538,7 +4538,7 @@ const Compositor = struct {
                 const sub = create(Subsurface, self, .{ .comp = self, .resource = args.id, .surface = surface, .parent = parent }) orelse return;
                 surface.role = .subsurface;
                 surface.subsurface = sub;
-                parent.children.append(self.a, sub) catch {};
+                parent.children.append(self.allocator, sub) catch {};
                 args.id.setHandler(Subsurface, sub, Subsurface.handle, Subsurface.destroyed);
             },
         }
@@ -4613,8 +4613,8 @@ const Compositor = struct {
         switch (request) {
             .destroy, .pong => {},
             .create_positioner => |args| {
-                const positioner = self.a.create(Positioner) catch return;
-                positioner.* = .{ .allocator = self.a };
+                const positioner = self.allocator.create(Positioner) catch return;
+                positioner.* = .{ .allocator = self.allocator };
                 args.id.setHandler(Positioner, positioner, Positioner.handle, Positioner.destroyed);
             },
             .get_xdg_surface => |args| {
@@ -4635,7 +4635,7 @@ const Compositor = struct {
                 const xdg_output = args.id;
                 const output = self.findOutput(args.output) orelse return xdg_output.setHandler(Compositor, self, null, null);
                 xdg_output.setHandler(Output, output, null, Output.xdgOutputGone);
-                output.xdg_outputs.append(self.a, xdg_output) catch {};
+                output.xdg_outputs.append(self.allocator, xdg_output) catch {};
                 xdg_output.sendLogicalPosition(output.x, output.y);
                 xdg_output.sendLogicalSize(output.logicalWidth(), output.logicalHeight());
                 if (xdg_output.version() >= 2) {
@@ -4657,23 +4657,23 @@ const Compositor = struct {
                 if (surface.role != .none) return resource.postError(ws.zwlr_layer_shell_v1.Error.role, "surface already has a role", .{});
                 if (args.layer > 3) return resource.postError(ws.zwlr_layer_shell_v1.Error.invalid_layer, "invalid layer", .{});
                 if (surface.mapped()) return resource.postError(ws.zwlr_layer_shell_v1.Error.already_constructed, "surface already has a buffer", .{});
-                const namespace = self.a.dupe(u8, args.namespace) catch return;
+                const namespace = self.allocator.dupe(u8, args.namespace) catch return;
                 const config: Layer.Config = .{ .layer = args.layer };
                 // A panel asks for an output, or gets the one under the pointer.
                 const output = self.findOutput(args.output) orelse self.focusedOutput() orelse {
-                    self.a.free(namespace);
+                    self.allocator.free(namespace);
                     args.id.setHandler(Compositor, self, null, null);
                     return args.id.sendClosed();
                 };
                 const layer = create(Layer, self, .{ .comp = self, .resource = args.id, .surface = surface, .output = output, .namespace = namespace, .pending = config, .current = config }) orelse {
-                    self.a.free(namespace);
+                    self.allocator.free(namespace);
                     return;
                 };
                 // Previews show other clients' windows, so only this process's shell gets them.
                 if (resource.client().pid == linux.getpid()) layer.preview_target = Desk.Target.of(namespace);
                 surface.role = .layer;
                 surface.layer = layer;
-                self.layers.append(self.a, layer) catch {};
+                self.layers.append(self.allocator, layer) catch {};
                 args.id.setHandler(Layer, layer, Layer.handle, Layer.destroyed);
             },
         }
@@ -4718,7 +4718,7 @@ const Compositor = struct {
                 self.endDrag();
             }
             self.dismissPopups();
-            if (self.show_ui) @import("desktop-switcher.zig").publish(self.a, self.io, self.environ, self.loop, self.resources, .{});
+            if (self.show_ui) @import("desktop-switcher.zig").publish(self.allocator, self.io, self.environ, self.loop, self.resources, .{});
             self.seat.focusSurface(null);
             self.seat.updatePointerFocus();
             self.scheduleRepaint();
@@ -4735,8 +4735,8 @@ const Compositor = struct {
     }
 
     fn setWallpaper(self: *Compositor, path: []const u8) bool {
-        const image = decode.file(self.a, self.io, path, null) orelse return false;
-        if (self.wallpaper) |old| decode.free(self.a, old);
+        const image = decode.file(self.allocator, self.io, path, null) orelse return false;
+        if (self.wallpaper) |old| decode.free(self.allocator, old);
         self.wallpaper = image;
         if (self.renderer) |renderer| if (self.wallpaper_texture) |texture| renderer.release(texture);
         self.wallpaper_texture = null;
@@ -4821,7 +4821,7 @@ const Compositor = struct {
             .create_inhibitor => |args| {
                 const inhibitor = create(IdleInhibitor, self, .{ .comp = self, .surface = args.surface.data(Surface) }) orelse return;
                 args.id.setHandler(IdleInhibitor, inhibitor, null, IdleInhibitor.destroyed);
-                self.idle_inhibitors.append(self.a, inhibitor) catch {};
+                self.idle_inhibitors.append(self.allocator, inhibitor) catch {};
                 self.updateInhibition();
             },
         }
@@ -5067,8 +5067,8 @@ const Compositor = struct {
 
     /// Offers linux-dmabuf, so GL and Vulkan clients share GPU buffers.
     fn enableDmabuf(self: *Compositor, renderer: *Gpu.Renderer, major: u32, minor: u32) !void {
-        const formats = try renderer.dmabufFormats(self.a);
-        errdefer self.a.free(formats);
+        const formats = try renderer.dmabufFormats(self.allocator);
+        errdefer self.allocator.free(formats);
         if (formats.len == 0 or formats.len > std.math.maxInt(u16)) return error.NoDmabufFormats;
         // The table is a sealed memfd clients map read-only.
         const fd_rc = linux.memfd_create("dmabuf-formats", linux.MFD.CLOEXEC | linux.MFD.ALLOW_SEALING);
@@ -5116,8 +5116,8 @@ const Compositor = struct {
         feedback.sendFormatTable(self.dmabuf_table, @intCast(self.dmabuf_formats.len * @sizeOf(Gpu.FormatModifier)));
         feedback.sendMainDevice(&self.dmabuf_device);
         feedback.sendTrancheTargetDevice(&self.dmabuf_device);
-        const indices = self.a.alloc(u16, self.dmabuf_formats.len) catch return;
-        defer self.a.free(indices);
+        const indices = self.allocator.alloc(u16, self.dmabuf_formats.len) catch return;
+        defer self.allocator.free(indices);
         for (indices, 0..) |*index, position| index.* = @intCast(position);
         feedback.sendTrancheFormats(std.mem.sliceAsBytes(indices));
         feedback.sendTrancheFlags(0);
@@ -5131,13 +5131,13 @@ const Compositor = struct {
         if (self.cursor_path_len == 0) self.cursor_path_len = Xcursor.searchPath(self.environ, &self.cursor_path, @import("options").DATA_DIRS).len;
         const theme = self.environ.get("XCURSOR_THEME") orelse "Adwaita";
         const path = self.cursor_path[0..self.cursor_path_len];
-        var image = Xcursor.load(self.a, self.io, path, theme, cursor_names[shape], size);
+        var image = Xcursor.load(self.allocator, self.io, path, theme, cursor_names[shape], size);
         // Themes without the CSS name may still have the default cursor.
-        if (image == null and shape != 1) image = Xcursor.load(self.a, self.io, path, theme, "default", size);
-        if (image == null) image = Xcursor.load(self.a, self.io, path, theme, "left_ptr", size);
+        if (image == null and shape != 1) image = Xcursor.load(self.allocator, self.io, path, theme, "default", size);
+        if (image == null) image = Xcursor.load(self.allocator, self.io, path, theme, "left_ptr", size);
         if (image == null) std.log.warn("compositor: no cursor {s} in theme {s}; showing the built-in arrow", .{ cursor_names[shape], theme });
-        self.cursor_cache.append(self.a, .{ .shape = shape, .size = size, .image = image }) catch {
-            if (image) |value| value.deinit(self.a);
+        self.cursor_cache.append(self.allocator, .{ .shape = shape, .size = size, .image = image }) catch {
+            if (image) |value| value.deinit(self.allocator);
             return null;
         };
         const entry = &self.cursor_cache.items[self.cursor_cache.items.len - 1];
@@ -5193,7 +5193,7 @@ const Compositor = struct {
                 _ = std.fmt.bufPrint(token[0..23], "native-{x}", .{self.next_token}) catch {};
                 // Unused tokens expire as newer ones arrive.
                 if (self.activation_tokens.items.len >= 64) _ = self.activation_tokens.orderedRemove(0);
-                self.activation_tokens.append(self.a, token) catch {};
+                self.activation_tokens.append(self.allocator, token) catch {};
                 resource.sendDone(std.mem.sliceTo(&token, 0));
             },
             .set_serial, .set_app_id, .set_surface, .destroy => {},
@@ -5272,7 +5272,7 @@ const Compositor = struct {
                 // An output that is gone, or still unknown, stops the session at once.
                 const o = output orelse return args.session.sendStopped();
                 if (!o.enabled) return session.stop();
-                self.output_sessions.append(self.a, session) catch return session.stop();
+                self.output_sessions.append(self.allocator, session) catch return session.stop();
                 session.constraints();
             },
             .create_pointer_cursor_session => |args| args.session.setHandler(Compositor, self, null, null),
@@ -5308,7 +5308,7 @@ const Compositor = struct {
         const self: *Compositor = @ptrCast(@alignCast(data));
         const manager = create(HeadManager, self, .{ .comp = self, .manager = .{ .resource = resource } }) orelse return;
         manager.manager.setHandler(HeadManager, manager, HeadManager.request, HeadManager.destroyed);
-        self.head_managers.append(self.a, manager) catch {};
+        self.head_managers.append(self.allocator, manager) catch {};
         for (self.outputs.items) |output| manager.announce(output);
         manager.manager.sendDone(self.output_serial);
     }
@@ -5395,8 +5395,8 @@ const Compositor = struct {
 
     fn dataDevice(self: *Compositor, resource: wire.Resource, kind: Clip) ?*DataDevice {
         const device = create(DataDevice, self, .{ .comp = self, .resource = resource, .kind = kind }) orelse return null;
-        self.data_devices.append(self.a, device) catch {
-            self.a.destroy(device);
+        self.data_devices.append(self.allocator, device) catch {
+            self.allocator.destroy(device);
             return null;
         };
         return device;
@@ -5441,7 +5441,7 @@ const SyncTimeline = struct {
         self.refs -= 1;
         if (self.refs > 0) return;
         self.timeline.destroy();
-        self.comp.a.destroy(self);
+        self.comp.allocator.destroy(self);
     }
 
     fn handle(_: *SyncTimeline, _: ws.wp_linux_drm_syncobj_timeline_v1, _: ws.wp_linux_drm_syncobj_timeline_v1.Request) void {}
@@ -5480,7 +5480,7 @@ const SyncSurface = struct {
         if (self.acquire) |point| point.timeline.unref();
         if (self.release) |point| point.timeline.unref();
         if (self.surface) |surface| surface.sync = null;
-        self.comp.a.destroy(self);
+        self.comp.allocator.destroy(self);
     }
 };
 
@@ -5578,7 +5578,7 @@ const DmabufParams = struct {
 
     fn destroyed(self: *DmabufParams, _: ws.zwp_linux_buffer_params_v1) void {
         self.closePlanes();
-        self.comp.a.destroy(self);
+        self.comp.allocator.destroy(self);
     }
 };
 
@@ -5614,11 +5614,11 @@ const Drm = struct {
     const interface: evdev.Interface = .{ .open_restricted = openRestricted, .close_restricted = closeRestricted, .event = handleInput, .frame = inputFrame };
 
     fn create(environ: *const std.process.Environ.Map, comp: *Compositor) !*Drm {
-        const a = comp.a;
-        const self = try a.create(Drm);
-        errdefer a.destroy(self);
+        const allocator = comp.allocator;
+        const self = try allocator.create(Drm);
+        errdefer allocator.destroy(self);
         self.* = .{ .comp = comp, .session = undefined, .card = undefined, .card_device = undefined };
-        self.session = logind.Session.open(a, comp.io, comp.environ, .{ .context = self, .pause = paused, .@"resume" = resumed, .active = activeChanged }) catch |err| {
+        self.session = logind.Session.open(allocator, comp.io, comp.environ, .{ .context = self, .pause = paused, .@"resume" = resumed, .active = activeChanged }) catch |err| {
             std.log.err("compositor: no logind session to take control of: {s}", .{@errorName(err)});
             return err;
         };
@@ -5636,7 +5636,7 @@ const Drm = struct {
             self.card.cursor_hardware = false;
         };
         // Displays are drawn by the GPU only: NVIDIA, or Intel and others through Mesa.
-        const renderer = Gpu.Renderer.init(comp.a, self.card.fd) catch |err| {
+        const renderer = Gpu.Renderer.init(comp.allocator, self.card.fd) catch |err| {
             std.log.err("compositor: no GPU renderer on the display's card ({s})", .{@errorName(err)});
             return err;
         };
@@ -5654,19 +5654,19 @@ const Drm = struct {
         if (comp.dmabuf_formats.len > 0) comp.enableExplicitSync(renderer, self.card.fd);
         errdefer {
             for (self.sources.items) |source| _ = comp.server.loop.remove(source);
-            self.sources.deinit(a);
+            self.sources.deinit(allocator);
             if (self.input) |input| input.destroy();
             if (self.drm_monitor) |*mon| mon.close();
         }
         try self.watch(self.session.getFd(), sessionReadable);
         // Page flip events are read by the loop: the card is not a socket.
-        try self.sources.append(a, comp.server.loop.read(self.card.fd, 1024, self, cardReadable));
+        try self.sources.append(allocator, comp.server.loop.read(self.card.fd, 1024, self, cardReadable));
         // Display hotplug arrives as kernel "change" uevents on the drm subsystem.
         if (evdev.UeventMonitor.open()) |monitor| {
             self.drm_monitor = monitor;
             try self.watch(monitor.fd, hotplug);
         } else |_| {}
-        if (evdev.Context.create(a, comp.io, &comp.server.loop, interface, self)) |input| {
+        if (evdev.Context.create(allocator, comp.io, &comp.server.loop, interface, self)) |input| {
             self.input = input;
         } else |_| {}
         if (self.input == null) std.log.warn("compositor: no input devices (evdev)", .{});
@@ -5683,12 +5683,12 @@ const Drm = struct {
             if (chosen != null and index > 0) break;
             std.Io.Dir.cwd().access(self.comp.io, std.mem.span(path), .{}) catch continue;
             const device = self.session.takeDevice(path) catch continue;
-            const card = kms.Card.init(self.comp.a, device.fd) catch {
+            const card = kms.Card.init(self.comp.allocator, device.fd) catch {
                 self.session.releaseDevice(device);
                 continue;
             };
             var added: std.ArrayList(*kms.Display) = .empty;
-            defer added.deinit(self.comp.a);
+            defer added.deinit(self.comp.allocator);
             card.scan(&added) catch {};
             if (added.items.len == 0) {
                 card.deinit();
@@ -5711,7 +5711,7 @@ const Drm = struct {
                 return true;
             }
         }.ready;
-        try self.sources.append(self.comp.a, self.comp.server.loop.watch(fd, self, ready));
+        try self.sources.append(self.comp.allocator, self.comp.server.loop.watch(fd, self, ready));
     }
 
     /// Shows a display as an output: a returning one gets its old output back.
@@ -5747,7 +5747,7 @@ const Drm = struct {
         };
         output.x = right;
         output.usable = output.box();
-        try comp.outputs.append(comp.a, output);
+        try comp.outputs.append(comp.allocator, output);
         // Outputs created after start-up are announced like hotplugged ones.
         if (comp.started) {
             for (comp.head_managers.items) |manager| manager.announce(output);
@@ -5941,15 +5941,15 @@ const Drm = struct {
     /// Without a cursor plane, the image is kept to be drawn into frames.
     fn keepSoftwareCursor(self: *Drm) void {
         if (self.card.cursor_hardware) return;
-        const a = self.comp.a;
-        a.free(self.software_cursor);
+        const allocator = self.comp.allocator;
+        allocator.free(self.software_cursor);
         self.software_cursor = &.{};
         if (!self.card.cursor_visible) return;
         const cursor = self.card.cursorBuffer();
         const memory = cursor.memory orelse return;
         const width = self.card.cursor_size[0];
         const height = self.card.cursor_size[1];
-        self.software_cursor = a.alloc(u32, @as(usize, width) * height) catch return;
+        self.software_cursor = allocator.alloc(u32, @as(usize, width) * height) catch return;
         for (0..height) |row| {
             const line: [*]const u32 = @ptrCast(@alignCast(memory + row * cursor.pitch));
             @memcpy(self.software_cursor[row * width ..][0..width], line[0..width]);
@@ -6062,7 +6062,7 @@ const Drm = struct {
         }
         if (!drm_event) return;
         var added: std.ArrayList(*kms.Display) = .empty;
-        defer added.deinit(self.comp.a);
+        defer added.deinit(self.comp.allocator);
         self.card.scan(&added) catch return;
         for (added.items) |display| self.addDisplay(display) catch {};
         self.updateCursor();
@@ -6074,7 +6074,7 @@ const Drm = struct {
         const self: *Drm = @ptrCast(@alignCast(user_data));
         const device = self.session.takeDevice(path) catch return null;
         fdio.setNonblocking(device.fd, true) catch {};
-        self.devices.append(self.comp.a, device) catch {};
+        self.devices.append(self.comp.allocator, device) catch {};
         return device.fd;
     }
 
@@ -6162,12 +6162,12 @@ const Drm = struct {
     }
 
     fn destroy(self: *Drm) void {
-        const a = self.comp.a;
+        const allocator = self.comp.allocator;
         for (self.sources.items) |source| _ = self.comp.server.loop.remove(source);
-        self.sources.deinit(a);
+        self.sources.deinit(allocator);
         if (self.input) |input| input.destroy();
         for (self.devices.items) |device| self.session.releaseDevice(device);
-        self.devices.deinit(a);
+        self.devices.deinit(allocator);
         if (self.drm_monitor) |*mon| mon.close();
         for (self.comp.outputs.items) |output| {
             self.detachTarget(output);
@@ -6176,11 +6176,11 @@ const Drm = struct {
         // Scanout buffers live on the card: the renderer goes before it.
         if (self.comp.renderer) |renderer| renderer.deinit();
         self.comp.renderer = null;
-        a.free(self.software_cursor);
+        allocator.free(self.software_cursor);
         self.card.deinit();
         self.session.releaseDevice(self.card_device);
         self.session.close();
-        a.destroy(self);
+        allocator.destroy(self);
     }
 };
 
@@ -6334,14 +6334,14 @@ pub const Handle = struct {
     }
 
     fn worker(self: *Handle) void {
-        const a = self.allocator;
-        const server = wire.Server.create(a, self.io, self.environ) catch {
+        const allocator = self.allocator;
+        const server = wire.Server.create(allocator, self.io, self.environ) catch {
             self.failed = true;
             self.signal();
             return;
         };
         defer server.destroy();
-        var comp: Compositor = .{ .a = a, .io = self.io, .environ = self.environ, .loop = self.loop, .resources = self.resources, .server = server, .show_ui = self.mode == .session, .greeter = self.mode == .greeter };
+        var comp: Compositor = .{ .allocator = allocator, .io = self.io, .environ = self.environ, .loop = self.loop, .resources = self.resources, .server = server, .show_ui = self.mode == .session, .greeter = self.mode == .greeter };
         comp.desk = self.desk;
         comp.seat = .{ .comp = &comp };
         defer comp.deinit();
@@ -6415,16 +6415,16 @@ const TestEnv = struct {
     runtime_buf: [64]u8 = undefined,
     runtime_len: usize = 0,
 
-    fn start(self: *TestEnv, a: std.mem.Allocator, tag: []const u8) !void {
+    fn start(self: *TestEnv, allocator: std.mem.Allocator, tag: []const u8) !void {
         const dir = try std.fmt.bufPrintSentinel(&self.runtime_buf, "/tmp/desktop-native-{s}-{d}", .{ tag, linux.getpid() }, 0);
         self.runtime_len = dir.len;
-        self.environment = try std.testing.environ.createMap(a);
+        self.environment = try std.testing.environ.createMap(allocator);
         errdefer self.environment.deinit();
         std.Io.Dir.cwd().createDir(std.testing.io, dir, .fromMode(0o700)) catch {};
         try self.environment.put("XDG_RUNTIME_DIR", dir);
-        self.resources = .init(a, std.heap.page_allocator, std.testing.io, &self.environment);
-        self.loop = .init(a, std.testing.io);
-        self.handle = try Handle.startWith(a, std.testing.io, &self.environment, &self.loop, &self.resources, .headless, .headless);
+        self.resources = .init(allocator, std.heap.page_allocator, std.testing.io, &self.environment);
+        self.loop = .init(allocator, std.testing.io);
+        self.handle = try Handle.startWith(allocator, std.testing.io, &self.environment, &self.loop, &self.resources, .headless, .headless);
     }
 
     fn stop(self: *TestEnv) void {
@@ -6454,8 +6454,8 @@ const TestClient = struct {
     viewporter: ?wl.wp_viewporter = null,
     fractional: ?wl.wp_fractional_scale_manager_v1 = null,
 
-    fn connect(self: *TestClient, a: std.mem.Allocator, environ: *const std.process.Environ.Map) !void {
-        self.* = .{ .conn = try client_wire.Connection.connect(a, std.testing.io, environ) };
+    fn connect(self: *TestClient, allocator: std.mem.Allocator, environ: *const std.process.Environ.Map) !void {
+        self.* = .{ .conn = try client_wire.Connection.connect(allocator, std.testing.io, environ) };
         errdefer self.conn.deinit();
         const registry = (wl.wl_display{ .proxy = self.conn.display() }).get_registry();
         registry.listen(TestClient, self, global);
@@ -6591,12 +6591,12 @@ const TestWindow = struct {
 test "native compositor maps an xdg toplevel from shared memory and composites it" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const wl = @import("wayland-client");
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var env: TestEnv = .{};
-    try env.start(a, "test");
+    try env.start(allocator, "test");
     defer env.stop();
     var client: TestClient = undefined;
-    try client.connect(a, &env.environment);
+    try client.connect(allocator, &env.environment);
     defer client.deinit();
     try std.testing.expect(client.compositor != null and client.shm != null and client.wm_base != null and client.seat != null and client.output != null);
 
@@ -6656,11 +6656,11 @@ fn sameApp(a: *const Toplevel, b: *const Toplevel) bool {
 
 /// A shell action, handed to the shell in this process on its UI thread.
 fn shellCommand(self: *Compositor, action: @import("desktop-command.zig").Action) void {
-    @import("desktop-command.zig").run(self.a, self.io, self.environ, self.loop, action);
+    @import("desktop-command.zig").run(self.allocator, self.io, self.environ, self.loop, action);
 }
 
 fn launch(self: *Compositor, name: []const u8, argv: []const []const u8) void {
-    @import("desktop-command.zig").launch(self.a, self.io, self.environ, self.loop, name, argv);
+    @import("desktop-command.zig").launch(self.allocator, self.io, self.environ, self.loop, name, argv);
 }
 
 /// Keysyms the compositor binds, from xkbcommon-keysyms.h.
@@ -6757,12 +6757,12 @@ test "viewport crops and buffer transforms map to texture coordinates" {
 test "native compositor carries a drag from press to drop with negotiated actions" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const wl = @import("wayland-client");
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var env: TestEnv = .{};
-    try env.start(a, "dnd");
+    try env.start(allocator, "dnd");
     defer env.stop();
     var client: TestClient = undefined;
-    try client.connect(a, &env.environment);
+    try client.connect(allocator, &env.environment);
     defer client.deinit();
     try std.testing.expect(client.data != null and client.pointers != null);
 
@@ -6967,12 +6967,12 @@ test "wallpaper cover UV crops wide and tall images around the center" {
 test "native compositor moves a window dragged by its title bar" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const wl = @import("wayland-client");
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var env: TestEnv = .{};
-    try env.start(a, "move");
+    try env.start(allocator, "move");
     defer env.stop();
     var client: TestClient = undefined;
-    try client.connect(a, &env.environment);
+    try client.connect(allocator, &env.environment);
     defer client.deinit();
 
     const Pointer = struct {
@@ -7019,12 +7019,12 @@ test "native compositor moves a window dragged by its title bar" {
 test "native compositor hides the panel over a fullscreen window" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const wl = @import("wayland-client");
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var env: TestEnv = .{};
-    try env.start(a, "fullscreen");
+    try env.start(allocator, "fullscreen");
     defer env.stop();
     var client: TestClient = undefined;
-    try client.connect(a, &env.environment);
+    try client.connect(allocator, &env.environment);
     defer client.deinit();
 
     const State = struct {
@@ -7071,12 +7071,12 @@ test "native compositor hides the panel over a fullscreen window" {
 test "native compositor passes scroll sources, stops and wheel steps to clients" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const wl = @import("wayland-client");
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var env: TestEnv = .{};
-    try env.start(a, "scroll");
+    try env.start(allocator, "scroll");
     defer env.stop();
     var client: TestClient = undefined;
-    try client.connect(a, &env.environment);
+    try client.connect(allocator, &env.environment);
     defer client.deinit();
 
     const Events = struct {
@@ -7137,12 +7137,12 @@ test "native compositor passes scroll sources, stops and wheel steps to clients"
 
 test "native compositor shuts down cleanly with connected clients" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var env: TestEnv = .{};
-    try env.start(a, "teardown");
+    try env.start(allocator, "teardown");
     // Stop compositor BEFORE closing client connection to exercise shutdown teardown order.
     var client: TestClient = undefined;
-    try client.connect(a, &env.environment);
+    try client.connect(allocator, &env.environment);
     defer client.deinit();
     defer env.stop();
     var first: TestWindow = undefined;
@@ -7158,12 +7158,12 @@ test "native compositor shuts down cleanly with connected clients" {
 test "native compositor keeps physical wl_output mode size when rotated" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const wl = @import("wayland-client");
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var env: TestEnv = .{};
-    try env.start(a, "rotate");
+    try env.start(allocator, "rotate");
     defer env.stop();
     var client: TestClient = undefined;
-    try client.connect(a, &env.environment);
+    try client.connect(allocator, &env.environment);
     defer client.deinit();
 
     const State = struct {
@@ -7218,12 +7218,12 @@ test "native compositor keeps physical wl_output mode size when rotated" {
 
 test "native compositor handles out-of-order surface destruction" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var env: TestEnv = .{};
-    try env.start(a, "lifetime");
+    try env.start(allocator, "lifetime");
     defer env.stop();
     var client: TestClient = undefined;
-    try client.connect(a, &env.environment);
+    try client.connect(allocator, &env.environment);
     defer client.deinit();
 
     // Destroy wl_surface before its wp_viewport and wp_fractional_scale_v1.
@@ -7240,12 +7240,12 @@ test "native compositor handles out-of-order surface destruction" {
 test "the desk places windows, switches workspaces and draws previews under the shell's surfaces" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const wl = @import("wayland-client");
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var env: TestEnv = .{};
-    try env.start(a, "desk");
+    try env.start(allocator, "desk");
     defer env.stop();
     var client: TestClient = undefined;
-    try client.connect(a, &env.environment);
+    try client.connect(allocator, &env.environment);
     defer client.deinit();
     const desk = env.loop.getShared(Desk, Desk.key).?;
 
@@ -7256,8 +7256,8 @@ test "the desk places windows, switches workspaces and draws previews under the 
     try second.open(&client, .{ .title = "Second" });
     try second.map(&client, 0xff00ff00);
     var snapshot: Desk.Snapshot = .{};
-    defer snapshot.deinit(a);
-    try std.testing.expect(desk.snapshot(a, &snapshot));
+    defer snapshot.deinit(allocator);
+    try std.testing.expect(desk.snapshot(allocator, &snapshot));
     try std.testing.expectEqual(@as(usize, 2), snapshot.windows.items.len);
     try std.testing.expectEqual(@as(u32, 0), snapshot.current);
     try std.testing.expectEqualStrings("First", snapshot.windows.items[0].name());
@@ -7281,7 +7281,7 @@ test "the desk places windows, switches workspaces and draws previews under the 
 
     // The first window moves to the second workspace, which then becomes active.
     desk.move(id, 1);
-    try std.testing.expect(desk.snapshot(a, &snapshot));
+    try std.testing.expect(desk.snapshot(allocator, &snapshot));
     try std.testing.expectEqual(@as(u32, 1), snapshot.windows.items[0].workspace);
     desk.switchWorkspace(1);
     while (env.loop.iteration(false)) {}

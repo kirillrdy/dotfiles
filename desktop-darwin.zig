@@ -102,13 +102,13 @@ pub fn memory() ?Memory {
 
 /// Bytes received and sent by Ethernet-like interfaces (Ethernet and Wi-Fi),
 /// leaving out loopback and tunnels as Linux leaves out virtual devices.
-pub fn networkBytes(a: std.mem.Allocator) ?[2]u64 {
+pub fn networkBytes(allocator: std.mem.Allocator) ?[2]u64 {
     // <sys/socket.h> CTL_NET, PF_ROUTE and NET_RT_IFLIST2.
     var mib = [_]c_int{ 4, 17, 0, 0, 6, 0 };
     var length: usize = 0;
     if (std.c.sysctl(&mib, mib.len, null, &length, null, 0) != 0) return null;
-    const buffer = a.alloc(u8, length) catch return null;
-    defer a.free(buffer);
+    const buffer = allocator.alloc(u8, length) catch return null;
+    defer allocator.free(buffer);
     if (std.c.sysctl(&mib, mib.len, buffer.ptr, &length, null, 0) != 0) return null;
     return parseInterfaces(buffer[0..length]);
 }

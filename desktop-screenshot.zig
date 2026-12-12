@@ -673,13 +673,13 @@ test "native selection composites a cached text mask at the requested baseline" 
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var renderer: fonts.Renderer = .{ .resources = &resources };
     defer renderer.deinit();
-    const label = try renderer.render(a, "Adwaita Sans Bold", 11, "70 × 40");
-    defer label.deinit(a);
+    const label = try renderer.render(allocator, "Adwaita Sans Bold", 11, "70 × 40");
+    defer label.deinit(allocator);
     var pixels: [140 * 100]u32 = undefined;
     const target: raster.Buffer = .{ .pixels = &pixels, .width = 140, .height = 100 };
     const rect: Rect = .{ .x = 10, .y = 15, .w = 70, .h = 40 };

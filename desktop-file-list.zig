@@ -119,29 +119,29 @@ pub const Scan = struct {
     }
 
     fn read(self: *Scan) !void {
-        const a = self.arena.allocator();
-        const listing = paths.list(a, self.io, self.path) catch return error.DirectoryUnavailable;
+        const allocator = self.arena.allocator();
+        const listing = paths.list(allocator, self.io, self.path) catch return error.DirectoryUnavailable;
         // Names listed in the directory's .hidden file are hidden, as in GIO.
-        const hidden_list = paths.readFile(a, self.io, try std.fmt.allocPrint(a, "{s}/.hidden", .{std.mem.trimEnd(u8, self.path, "/")}), 1 << 20) catch "";
+        const hidden_list = paths.readFile(allocator, self.io, try std.fmt.allocPrint(allocator, "{s}/.hidden", .{std.mem.trimEnd(u8, self.path, "/")}), 1 << 20) catch "";
         const db = self.resources.mimeDatabase();
         for (listing) |item| {
             if (self.cancelled.load(.acquire)) return error.Cancelled;
             // A bounded model avoids unbounded allocations from huge directories.
             if (self.entries.items.len >= 65536) return error.DirectoryTooLarge;
-            const full = try std.fmt.allocPrint(a, "{s}/{s}", .{ std.mem.trimEnd(u8, self.path, "/"), item.name });
+            const full = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ std.mem.trimEnd(u8, self.path, "/"), item.name });
             const stat = std.Io.Dir.cwd().statFile(self.io, full, .{}) catch
                 // A dangling link is listed as the link itself.
                 (std.Io.Dir.cwd().statFile(self.io, full, .{ .follow_symlinks = false }) catch continue);
-            const label = try displayName(a, item.name);
-            try self.entries.append(a, .{
+            const label = try displayName(allocator, item.name);
+            try self.entries.append(allocator, .{
                 .name = item.name,
                 .label = label,
-                .content_type = if (db) |database| try a.dupe(u8, database.forFile(self.io, full)) else null,
+                .content_type = if (db) |database| try allocator.dupe(u8, database.forFile(self.io, full)) else null,
                 .directory = stat.kind == .directory,
                 .hidden = item.name[0] == '.' or listed(hidden_list, item.name),
                 .size = stat.size,
                 .modified = @intCast(@max(0, stat.mtime.toSeconds())),
-                .sort_key = try @import("desktop-unicode.zig").collateKeyForFilename(a, label),
+                .sort_key = try @import("desktop-unicode.zig").collateKeyForFilename(allocator, label),
             });
         }
     }
@@ -160,21 +160,21 @@ fn listed(list: []const u8, name: []const u8) bool {
 }
 
 /// The file name as g_filename_display_name shows it: invalid UTF-8 becomes U+FFFD.
-fn displayName(a: std.mem.Allocator, name: []const u8) ![]const u8 {
-    if (std.unicode.utf8ValidateSlice(name)) return a.dupe(u8, name);
+fn displayName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
+    if (std.unicode.utf8ValidateSlice(name)) return allocator.dupe(u8, name);
     var out: std.ArrayList(u8) = .empty;
     var i: usize = 0;
     while (i < name.len) {
         const length = std.unicode.utf8ByteSequenceLength(name[i]) catch 0;
         if (length > 0 and i + length <= name.len and std.unicode.utf8ValidateSlice(name[i .. i + length])) {
-            try out.appendSlice(a, name[i .. i + length]);
+            try out.appendSlice(allocator, name[i .. i + length]);
             i += length;
         } else {
-            try out.appendSlice(a, "\u{FFFD}");
+            try out.appendSlice(allocator, "\u{FFFD}");
             i += 1;
         }
     }
-    return out.toOwnedSlice(a);
+    return out.toOwnedSlice(allocator);
 }
 
 test "file filters preserve directories and combine glob and MIME rules" {

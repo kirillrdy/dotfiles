@@ -18,12 +18,12 @@ pub fn parseUsage(data: std.json.Value) [2]?usage.Window {
     return windows;
 }
 
-pub fn read(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) usage.Report {
-    return fetch(a, io, environ) catch unavailable("Codex usage is unavailable; check login and network");
+pub fn read(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) usage.Report {
+    return fetch(allocator, io, environ) catch unavailable("Codex usage is unavailable; check login and network");
 }
-fn fetch(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !usage.Report {
-    const dir = environ.get("CODEX_HOME") orelse try std.fmt.allocPrint(a, "{s}/.codex", .{environ.get("HOME") orelse return error.NoHome});
-    const auth = try usage.parseJson(a, try std.Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(a, "{s}/auth.json", .{dir}), a, .limited(4 * 1024 * 1024)));
+fn fetch(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !usage.Report {
+    const dir = environ.get("CODEX_HOME") orelse try std.fmt.allocPrint(allocator, "{s}/.codex", .{environ.get("HOME") orelse return error.NoHome});
+    const auth = try usage.parseJson(allocator, try std.Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(allocator, "{s}/auth.json", .{dir}), allocator, .limited(4 * 1024 * 1024)));
     const nested = usage.jsonGet(auth, "tokens");
     const tokens = if (nested == .object) nested else auth;
     const token = usage.jsonString(usage.jsonGet(tokens, "access_token"));
@@ -31,14 +31,14 @@ fn fetch(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.M
     const account = usage.jsonString(usage.jsonGet(tokens, "account_id"));
     if (std.mem.indexOfAny(u8, account, "\r\n") != null) return error.InvalidAccount;
     const headers = [_]std.http.Header{
-        try usage.bearerHeader(a, token),
+        try usage.bearerHeader(allocator, token),
         .{ .name = "ChatGPT-Account-Id", .value = account },
     };
-    const response = try usage.fetch(a, io, environ, .{
+    const response = try usage.fetch(allocator, io, environ, .{
         .url = "https://chatgpt.com/backend-api/wham/usage",
         .headers = headers[0..if (account.len > 0) 2 else 1],
     });
-    defer a.free(response.body);
-    if (try usage.statusError(a, "Codex", response.status, "Codex login needs refreshing; run codex login")) |report| return report;
-    return .{ .name = "Codex", .windows = parseUsage(try usage.parseJson(a, response.body)) };
+    defer allocator.free(response.body);
+    if (try usage.statusError(allocator, "Codex", response.status, "Codex login needs refreshing; run codex login")) |report| return report;
+    return .{ .name = "Codex", .windows = parseUsage(try usage.parseJson(allocator, response.body)) };
 }

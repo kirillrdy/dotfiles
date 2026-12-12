@@ -50,21 +50,21 @@ pub const Item = struct {
     scale: u32 = 0,
     size: u32 = 0,
     show_apps: bool = false,
-    pub fn deinit(self: *Item, a: std.mem.Allocator) void {
-        a.free(self.title);
-        if (self.window_id) |id| a.free(id);
+    pub fn deinit(self: *Item, allocator: std.mem.Allocator) void {
+        allocator.free(self.title);
+        if (self.window_id) |id| allocator.free(id);
         if (self.app) |app| app.unref();
-        if (self.fallback) |image| decode.free(a, image);
-        if (self.pixels) |image| decode.free(a, image);
+        if (self.fallback) |image| decode.free(allocator, image);
+        if (self.pixels) |image| decode.free(allocator, image);
     }
-    fn prepare(self: *Item, resources: *Resources, a: std.mem.Allocator, scale: u32, size: u32) void {
+    fn prepare(self: *Item, resources: *Resources, allocator: std.mem.Allocator, scale: u32, size: u32) void {
         if (self.scale == scale and self.size == size) return;
-        if (self.pixels) |image| decode.free(a, image);
+        if (self.pixels) |image| decode.free(allocator, image);
         self.pixels = null;
         if (self.show_apps) {
-            self.pixels = icons.load(resources, a, "view-app-grid-symbolic", size, scale, icons.foreground);
+            self.pixels = icons.load(resources, allocator, "view-app-grid-symbolic", size, scale, icons.foreground);
         } else {
-            self.pixels = icons.loadApp(resources, a, self.icon, size * scale, self.fallback, "application-x-executable");
+            self.pixels = icons.loadApp(resources, allocator, self.icon, size * scale, self.fallback, "application-x-executable");
         }
         self.scale = scale;
         self.size = size;

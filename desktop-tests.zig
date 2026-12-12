@@ -12,9 +12,9 @@ const strings = std.testing.expectEqualStrings;
 test "panel uses native microphone mute state" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const allocator = arena.allocator();
     var out: panel.Update = .{ .items = &.{} };
-    try panel.addAudio(a, &out, .{ .percent = 65 }, .{ .percent = 40, .muted = true });
+    try panel.addAudio(allocator, &out, .{ .percent = 65 }, .{ .percent = 40, .muted = true });
     try equal(@as(usize, 2), out.items.?.len);
     try strings("microphone-sensitivity-muted-symbolic", out.items.?[1].icon);
 }
@@ -22,14 +22,14 @@ test "panel uses native microphone mute state" {
 test "integration: Linux virtual files are read despite reporting size zero" {
     if (!@import("options").integration_tests) return error.SkipZigTest;
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    const a = std.testing.allocator;
-    const stat = try panel.read(a, std.testing.io, "/proc/stat");
-    defer a.free(stat);
+    const allocator = std.testing.allocator;
+    const stat = try panel.read(allocator, std.testing.io, "/proc/stat");
+    defer allocator.free(stat);
     try expect(std.mem.startsWith(u8, stat, "cpu "));
     const counters = panel.cpuCounters(stat);
     try expect(counters[0] + counters[2] + counters[3] > 0);
-    const meminfo = try panel.read(a, std.testing.io, "/proc/meminfo");
-    defer a.free(meminfo);
+    const meminfo = try panel.read(allocator, std.testing.io, "/proc/meminfo");
+    defer allocator.free(meminfo);
     try expect(panel.memoryUsage(meminfo).total > 0.001);
 }
 test "CPU categories share one total; idle and counter resets stay zero" {
@@ -48,30 +48,30 @@ test "memory separates programs buffers and cache" {
 test "network rate units" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
-    for ([_]f64{ 1024, 1048576, 1073741824 }, [_][]const u8{ "KiB/s", "MiB/s", "GiB/s" }) |rate, unit| try expect(std.mem.indexOf(u8, try panel.rateText(a, rate), unit) != null);
-    try expect(std.mem.startsWith(u8, try panel.rateText(a, -1), "0"));
+    const allocator = arena.allocator();
+    for ([_]f64{ 1024, 1048576, 1073741824 }, [_][]const u8{ "KiB/s", "MiB/s", "GiB/s" }) |rate, unit| try expect(std.mem.indexOf(u8, try panel.rateText(allocator, rate), unit) != null);
+    try expect(std.mem.startsWith(u8, try panel.rateText(allocator, -1), "0"));
 }
 test "panel numbers keep three significant digits" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const allocator = arena.allocator();
     const cases = [_]struct { f64, []const u8 }{
         .{ 0, "0" },       .{ 0.375, "0.375" }, .{ 0.001234, "0.00123" }, .{ 1, "1" },
         .{ 1.5, "1.5" },   .{ 9.996, "10" },    .{ 15.64, "15.6" },       .{ 62.5, "62.5" },
         .{ 99.96, "100" }, .{ 123.4, "123" },   .{ 1023.6, "1024" },      .{ -2.5, "-2.5" },
     };
-    for (cases) |case| try strings(case[1], try panel.shortNumber(a, case[0]));
-    try std.testing.expectError(error.InvalidNumber, panel.shortNumber(a, std.math.nan(f64)));
+    for (cases) |case| try strings(case[1], try panel.shortNumber(allocator, case[0]));
+    try std.testing.expectError(error.InvalidNumber, panel.shortNumber(allocator, std.math.nan(f64)));
 }
 test "panel appends native battery state and omits absent batteries" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const allocator = arena.allocator();
     var out: panel.Update = .{ .items = &.{.{ .icon = "audio-volume-high-symbolic" }} };
-    try panel.addBattery(a, &out, .{});
+    try panel.addBattery(allocator, &out, .{});
     try equal(@as(usize, 1), out.items.?.len);
-    try panel.addBattery(a, &out, .{ .present = true, .percent = 80, .state = 2, .time_to_empty = 9000 });
+    try panel.addBattery(allocator, &out, .{ .present = true, .percent = 80, .state = 2, .time_to_empty = 9000 });
     const items = out.items.?;
     try equal(@as(usize, 2), items.len);
     try strings("battery-level-80-symbolic", items[1].icon);
@@ -80,22 +80,22 @@ test "panel appends native battery state and omits absent batteries" {
 test "usage renders remaining budget for both popup windows" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
-    const windows = codex.parseUsage(try usage.parseJson(a, "{\"rate_limit\":{\"primary_window\":{\"used_percent\":46},\"secondary_window\":{\"used_percent\":7}}}"));
-    const out = try usage.update(a, utc, .{ .name = "Codex", .windows = windows }, "icon", 1000);
+    const allocator = arena.allocator();
+    const windows = codex.parseUsage(try usage.parseJson(allocator, "{\"rate_limit\":{\"primary_window\":{\"used_percent\":46},\"secondary_window\":{\"used_percent\":7}}}"));
+    const out = try usage.update(allocator, utc, .{ .name = "Codex", .windows = windows }, "icon", 1000);
     try strings("54%", out.items.?[0].text);
     try strings("icon", out.items.?[0].icon);
     try expect(std.mem.indexOf(u8, out.tooltip, "Codex allowance remaining") != null);
     try expect(std.mem.indexOf(u8, out.tooltip, "7d: 93% remaining") != null);
     try equal(@as(?f64, 54), out.windows[0].percent);
     try strings("", out.@"error");
-    const missing = try usage.update(a, utc, .{ .name = "Codex", .windows = codex.parseUsage(try usage.parseJson(a, "{\"rate_limit\":{\"secondary_window\":{\"used_percent\":7}}}")) }, "", 1000);
+    const missing = try usage.update(allocator, utc, .{ .name = "Codex", .windows = codex.parseUsage(try usage.parseJson(allocator, "{\"rate_limit\":{\"secondary_window\":{\"used_percent\":7}}}")) }, "", 1000);
     try strings("—", missing.items.?[0].text);
     try equal(@as(?f64, null), missing.windows[0].percent);
     try equal(@as(?f64, 93), missing.windows[1].percent);
     for ([_][]const u8{ "null", "true", "\"50\"", "{}" }) |value| {
-        const invalid = try usage.parseJson(a, try std.fmt.allocPrint(a, "{{\"rate_limit\":{{\"primary_window\":{{\"used_percent\":{s}}}}}}}", .{value}));
-        const out_invalid = try usage.update(a, utc, .{ .name = "Codex", .windows = codex.parseUsage(invalid) }, "", 1000);
+        const invalid = try usage.parseJson(allocator, try std.fmt.allocPrint(allocator, "{{\"rate_limit\":{{\"primary_window\":{{\"used_percent\":{s}}}}}}}", .{value}));
+        const out_invalid = try usage.update(allocator, utc, .{ .name = "Codex", .windows = codex.parseUsage(invalid) }, "", 1000);
         try strings("Codex usage is unavailable", out_invalid.@"error");
         try equal(@as(usize, 0), out_invalid.windows.len);
     }
@@ -103,11 +103,11 @@ test "usage renders remaining budget for both popup windows" {
 test "usage reset countdown handles missing invalid and past timestamps" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
-    try strings("Resets in 2d 3h", try usage.resetText(a, 1000 + 2 * 86400 + 3 * 3600, 1000));
-    try strings("Resets in 2h 15m", try usage.resetText(a, 1000 + 2 * 3600 + 15 * 60, 1000));
-    try strings("Resets in now", try usage.resetText(a, 900, 1000));
-    try strings("Resets: —", try usage.resetText(a, null, 1000));
+    const allocator = arena.allocator();
+    try strings("Resets in 2d 3h", try usage.resetText(allocator, 1000 + 2 * 86400 + 3 * 3600, 1000));
+    try strings("Resets in 2h 15m", try usage.resetText(allocator, 1000 + 2 * 3600 + 15 * 60, 1000));
+    try strings("Resets in now", try usage.resetText(allocator, 900, 1000));
+    try strings("Resets: —", try usage.resetText(allocator, null, 1000));
     for ([_]std.json.Value{ .null, .{ .bool = true }, .{ .string = "1000" }, .{ .float = std.math.nan(f64) }, .{ .float = std.math.inf(f64) }, .{ .float = 1e13 } }) |value| try equal(@as(?i64, null), usage.stamp(value));
     try equal(@as(?i64, 1000), usage.stamp(.{ .float = 1000.5 }));
 }
@@ -272,17 +272,17 @@ test "integration: monitor updates retain their sampled values across later samp
 test "Claude maps five-hour and weekly utilization onto the shared windows" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
-    const windows = claude.parseUsage(try usage.parseJson(a, "{\"five_hour\":{\"utilization\":46.0,\"resets_at\":\"1970-01-01T00:16:40+00:00\"},\"seven_day\":{\"utilization\":7,\"resets_at\":\"1970-01-03T03:16:40Z\"},\"seven_day_opus\":null}"));
-    const out = try usage.update(a, utc, .{ .name = "Claude", .windows = windows }, "", 1000);
+    const allocator = arena.allocator();
+    const windows = claude.parseUsage(try usage.parseJson(allocator, "{\"five_hour\":{\"utilization\":46.0,\"resets_at\":\"1970-01-01T00:16:40+00:00\"},\"seven_day\":{\"utilization\":7,\"resets_at\":\"1970-01-03T03:16:40Z\"},\"seven_day_opus\":null}"));
+    const out = try usage.update(allocator, utc, .{ .name = "Claude", .windows = windows }, "", 1000);
     try strings("54%", out.items.?[0].text);
     try expect(std.mem.indexOf(u8, out.tooltip, "Claude allowance remaining") != null);
     try strings("Resets in 2d 3h", out.windows[1].reset);
     // An idle five-hour window is reported as null and means nothing is used.
-    const idle = claude.parseUsage(try usage.parseJson(a, "{\"five_hour\":null,\"seven_day\":{\"utilization\":20}}"));
-    try strings("100%", (try usage.update(a, utc, .{ .name = "Claude", .windows = idle }, "", 1000)).items.?[0].text);
+    const idle = claude.parseUsage(try usage.parseJson(allocator, "{\"five_hour\":null,\"seven_day\":{\"utilization\":20}}"));
+    try strings("100%", (try usage.update(allocator, utc, .{ .name = "Claude", .windows = idle }, "", 1000)).items.?[0].text);
     for ([_][]const u8{ "{}", "{\"five_hour\":null,\"seven_day\":null}", "{\"error\":{}}" }) |value| {
-        const none = claude.parseUsage(try usage.parseJson(a, value));
+        const none = claude.parseUsage(try usage.parseJson(allocator, value));
         try expect(none[0] == null and none[1] == null);
     }
 }
@@ -290,8 +290,8 @@ test "Claude maps five-hour and weekly utilization onto the shared windows" {
 test "Antigravity reports the Gemini allowance, not the Claude/GPT one" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
-    const windows = antigravity.parseUsage(try usage.parseJson(a,
+    const allocator = arena.allocator();
+    const windows = antigravity.parseUsage(try usage.parseJson(allocator,
         \\{"groups":[{"displayName":"Gemini","buckets":[
         \\  {"window":"18000s","remainingFraction":0.8,"resetTime":"1970-01-01T00:16:40Z"},
         \\  {"window":"604800s","remainingFraction":0.95,"resetTime":"1970-01-03T03:16:40Z"}]},
@@ -299,13 +299,13 @@ test "Antigravity reports the Gemini allowance, not the Claude/GPT one" {
         \\  {"window":"18000s","remainingFraction":0.54,"resetTime":"1970-01-01T00:16:40Z"},
         \\  {"window":"604800s","remainingFraction":0.1,"disabled":true}]}]}
     ));
-    const out = try usage.update(a, utc, .{ .name = "Antigravity", .windows = windows }, "", 1000);
+    const out = try usage.update(allocator, utc, .{ .name = "Antigravity", .windows = windows }, "", 1000);
     try strings("80%", out.items.?[0].text);
     try expect(std.mem.indexOf(u8, out.tooltip, "Antigravity allowance remaining") != null);
     try strings("Resets in 2d 3h", out.windows[1].reset);
     try expect(@abs(out.windows[1].percent.? - 95) < 1e-9);
     // The live summary: a Gemini Models group and a Claude and GPT models group.
-    const summary = antigravity.parseUsage(try usage.parseJson(a,
+    const summary = antigravity.parseUsage(try usage.parseJson(allocator,
         \\{"groups":[{"displayName":"Gemini Models","buckets":[
         \\  {"bucketId":"gemini-weekly","window":"weekly","resetTime":"1970-01-03T00:00:00Z","remainingFraction":0.70},
         \\  {"bucketId":"gemini-5h","window":"5h","resetTime":"1970-01-01T01:00:00Z","remainingFraction":0.94}]},
@@ -315,24 +315,24 @@ test "Antigravity reports the Gemini allowance, not the Claude/GPT one" {
     ));
     try expect(@abs(summary[0].?.used - 6) < 1e-9 and @abs(summary[1].?.used - 30) < 1e-9);
     // Per-model buckets: Claude models are ignored when Gemini ones exist.
-    const models = antigravity.parseUsage(try usage.parseJson(a,
+    const models = antigravity.parseUsage(try usage.parseJson(allocator,
         \\{"buckets":[
         \\  {"modelId":"claude-opus-5-5-high","resetTime":"1970-01-01T03:00:00Z","remainingFraction":0.17},
         \\  {"modelId":"gemini-3.8-flash-high","resetTime":"1970-01-01T01:00:00Z","remainingFraction":0.93}]}
     ));
     try expect(@abs(models[0].?.used - 7) < 1e-6);
     // Unlabelled buckets are placed by reset time.
-    const ordered = antigravity.parseUsage(try usage.parseJson(a, "{\"buckets\":[{\"remainingFraction\":0.5,\"resetTime\":\"1970-01-03T00:00:00Z\"},{\"remainingFraction\":0.25,\"resetTime\":\"1970-01-01T01:00:00Z\"}]}"));
+    const ordered = antigravity.parseUsage(try usage.parseJson(allocator, "{\"buckets\":[{\"remainingFraction\":0.5,\"resetTime\":\"1970-01-03T00:00:00Z\"},{\"remainingFraction\":0.25,\"resetTime\":\"1970-01-01T01:00:00Z\"}]}"));
     try expect(@abs(ordered[0].?.used - 75) < 1e-9 and @abs(ordered[1].?.used - 50) < 1e-9);
     // Without a Gemini group, the Claude/GPT allowance is not shown in its place.
-    const third_party = antigravity.parseUsage(try usage.parseJson(a,
+    const third_party = antigravity.parseUsage(try usage.parseJson(allocator,
         \\{"groups":[{"displayName":"Claude and GPT models","buckets":[
         \\  {"bucketId":"3p-weekly","window":"weekly","resetTime":"1970-01-03T00:00:00Z","remainingFraction":0.01},
         \\  {"bucketId":"3p-5h","window":"5h","remainingFraction":1}]}]}
     ));
     try expect(third_party[0] == null and third_party[1] == null);
     for ([_][]const u8{ "{}", "{\"buckets\":[]}", "{\"groups\":[{\"buckets\":[{\"window\":\"18000s\"}]}]}" }) |value| {
-        const none = antigravity.parseUsage(try usage.parseJson(a, value));
+        const none = antigravity.parseUsage(try usage.parseJson(allocator, value));
         try expect(none[0] == null and none[1] == null);
     }
 }
@@ -340,12 +340,12 @@ test "Antigravity reports the Gemini allowance, not the Claude/GPT one" {
 test "Antigravity reads agy's stored OAuth token and notices expiry" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const allocator = arena.allocator();
     const json = "{\"access_token\":\"ya29.fixture\",\"token_type\":\"Bearer\",\"refresh_token\":\"r\",\"expiry\":\"1970-01-01T00:16:40.123456789+11:00\"}";
-    try strings("ya29.fixture", (try antigravity.parseToken(a, json, -40000)).token);
-    try expect(try antigravity.parseToken(a, json, 1000) == .expired);
-    const encoded = try std.fmt.allocPrint(a, "go-keyring-base64:{b64}", .{json});
-    try strings("ya29.fixture", (try antigravity.parseToken(a, encoded, -40000)).token);
-    try strings("ya29.nested", (try antigravity.parseToken(a, "{\"token\":{\"access_token\":\"ya29.nested\"}}", 0)).token);
-    try std.testing.expectError(error.NoToken, antigravity.parseToken(a, "{\"token_type\":\"Bearer\"}", 0));
+    try strings("ya29.fixture", (try antigravity.parseToken(allocator, json, -40000)).token);
+    try expect(try antigravity.parseToken(allocator, json, 1000) == .expired);
+    const encoded = try std.fmt.allocPrint(allocator, "go-keyring-base64:{b64}", .{json});
+    try strings("ya29.fixture", (try antigravity.parseToken(allocator, encoded, -40000)).token);
+    try strings("ya29.nested", (try antigravity.parseToken(allocator, "{\"token\":{\"access_token\":\"ya29.nested\"}}", 0)).token);
+    try std.testing.expectError(error.NoToken, antigravity.parseToken(allocator, "{\"token_type\":\"Bearer\"}", 0));
 }

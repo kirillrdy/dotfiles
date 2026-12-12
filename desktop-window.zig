@@ -16,12 +16,12 @@ const Display = struct {
 
     const key = "desktop-window.display";
 
-    fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !*Display {
-        const self = try a.create(Display);
-        errdefer a.destroy(self);
-        const client = try wire.Client.acquire(a, io, environ, loop);
+    fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !*Display {
+        const self = try allocator.create(Display);
+        errdefer allocator.destroy(self);
+        const client = try wire.Client.acquire(allocator, io, environ, loop);
         errdefer client.release();
-        self.* = .{ .allocator = a, .loop = loop, .client = client };
+        self.* = .{ .allocator = allocator, .loop = loop, .client = client };
         self.listener = .{ .callbacks = .{ .removed = &removed }, .data = self };
         try client.subscribe(&self.listener);
         errdefer client.unsubscribe(&self.listener);
@@ -69,19 +69,19 @@ pub const Window = struct {
     closing: bool = false,
     idle: u32 = 0,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, title: []const u8, namespace: []const u8, width: u32, height: u32, paint: wire.PixelPaint, context: ?*anyopaque) !*Window {
-        const self = try a.create(Window);
-        errdefer a.destroy(self);
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, title: []const u8, namespace: []const u8, width: u32, height: u32, paint: wire.PixelPaint, context: ?*anyopaque) !*Window {
+        const self = try allocator.create(Window);
+        errdefer allocator.destroy(self);
         const existing = loop.getShared(Display, Display.key);
         const fresh = existing == null;
-        const display = existing orelse try Display.create(a, io, environ, loop);
+        const display = existing orelse try Display.create(allocator, io, environ, loop);
         errdefer if (fresh) display.destroy();
         const client = display.client;
         if (client.outputs.items.len == 0) return error.DisplayUnavailable;
         const output = client.outputs.items[0];
         const surface = try wire.Surface.createPixels(output, .{ .namespace = namespace, .title = title, .role = .toplevel, .width = width, .height = @min(height, @as(u32, @intCast(@max(120, output.height() - 60)))), .interactive = true, .cursor = .arrow }, paint, context);
         errdefer surface.destroy();
-        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .resources = resources, .display = display, .surface = surface, .context = context };
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .display = display, .surface = surface, .context = context };
         try display.windows.append(display.allocator, self);
         errdefer _ = display.windows.pop();
         return self;

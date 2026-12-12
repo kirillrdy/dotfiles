@@ -17,12 +17,12 @@ pub const Service = struct {
     battery_state: battery.State = .{},
     subscribers: std.ArrayList(*Subscriber) = .empty,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !*Service {
-        const self = try a.create(Service);
-        self.* = .{ .allocator = a };
-        self.audio_service = audio.Service.create(a, io, environ, loop, &audioChanged, self) catch null;
-        self.battery_service = battery.Service.create(a, io, loop, .{}, &batteryChanged, self) catch null;
-        self.network_client = network.Client.create(a, io, environ, loop, &networkChanged, self) catch null;
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !*Service {
+        const self = try allocator.create(Service);
+        self.* = .{ .allocator = allocator };
+        self.audio_service = audio.Service.create(allocator, io, environ, loop, &audioChanged, self) catch null;
+        self.battery_service = battery.Service.create(allocator, io, loop, .{}, &batteryChanged, self) catch null;
+        self.network_client = network.Client.create(allocator, io, environ, loop, &networkChanged, self) catch null;
         return self;
     }
     pub fn destroy(self: *Service) void {
@@ -67,7 +67,7 @@ pub const Service = struct {
 };
 
 test "device subscribers receive initial state and detach before destruction" {
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     const Observer = struct {
         events: [3]usize = @splat(0),
         detach: bool = false,
@@ -78,8 +78,8 @@ test "device subscribers receive initial state and detach before destruction" {
             if (self.detach) service.unsubscribe(&self.subscription);
         }
     };
-    const service = try a.create(Service);
-    service.* = .{ .allocator = a };
+    const service = try allocator.create(Service);
+    service.* = .{ .allocator = allocator };
     defer service.destroy();
     var first: Observer = .{};
     var second: Observer = .{};

@@ -280,14 +280,14 @@ pub const Controls = struct {
         self.setSlider(target, value - (amount / 12) * 5);
     }
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources) *Controls {
-        return createWithDevices(a, io, environ, loop, resources, null);
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources) *Controls {
+        return createWithDevices(allocator, io, environ, loop, resources, null);
     }
-    pub fn createWithDevices(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, shared: ?*devices.Service) *Controls {
-        const self = a.create(Controls) catch @panic("out of memory");
-        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .view = .{ .resources = resources, .renderer = .{ .resources = resources } }, .devices = shared orelse (devices.Service.create(a, io, environ, loop) catch @panic("out of memory")), .owns_devices = shared == null };
+    pub fn createWithDevices(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, shared: ?*devices.Service) *Controls {
+        const self = allocator.create(Controls) catch @panic("out of memory");
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .view = .{ .resources = resources, .renderer = .{ .resources = resources } }, .devices = shared orelse (devices.Service.create(allocator, io, environ, loop) catch @panic("out of memory")), .owns_devices = shared == null };
         self.popup = .{
-            .allocator = a,
+            .allocator = allocator,
             .io = io,
             .environ = environ,
             .loop = loop,

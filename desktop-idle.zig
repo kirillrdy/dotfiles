@@ -99,12 +99,12 @@ pub const Service = struct {
     locker: ?*screen_lock.Locker = null,
     lock_ready: bool = false,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, options: Options) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, options: Options) !*Service {
         const desk = loop.getShared(Desk, Desk.key) orelse return error.NoCompositorInProcess;
-        const wallpaper = if (options.wallpaper) |value| try a.dupe(u8, value) else null;
-        errdefer if (wallpaper) |value| a.free(value);
-        const self = try a.create(Service);
-        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .timeout_ms = options.timeout_ms, .resources = resources, .authenticator = options.authenticator, .wallpaper = wallpaper, .session_inhibit = options.session_inhibit };
+        const wallpaper = if (options.wallpaper) |value| try allocator.dupe(u8, value) else null;
+        errdefer if (wallpaper) |value| allocator.free(value);
+        const self = try allocator.create(Service);
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .timeout_ms = options.timeout_ms, .resources = resources, .authenticator = options.authenticator, .wallpaper = wallpaper, .session_inhibit = options.session_inhibit };
         self.connectDesk(desk);
         self.connectBus();
         self.connectSessionBus();
@@ -489,12 +489,12 @@ test "ScreenSaver inhibitors track senders and enforce ownership" {
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
-    const a = std.testing.allocator;
-    var service = Service{ .allocator = a, .io = std.testing.io, .environ = environ, .loop = loop, .timeout_ms = 600_000, .resources = undefined, .authenticator = undefined, .session_inhibit = true };
+    const allocator = std.testing.allocator;
+    var service = Service{ .allocator = allocator, .io = std.testing.io, .environ = environ, .loop = loop, .timeout_ms = 600_000, .resources = undefined, .authenticator = undefined, .session_inhibit = true };
     defer {
         service.stopped = true;
         service.clearScreenSaverInhibitors();
-        service.screensaver_inhibitors.deinit(a);
+        service.screensaver_inhibitors.deinit(allocator);
     }
     try std.testing.expect(!service.idleInhibited());
     const first = try service.addScreenSaverInhibitor(":1.10");

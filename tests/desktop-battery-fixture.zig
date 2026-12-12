@@ -40,8 +40,8 @@ fn runMonitor(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proc
     fixture_util.runUntilTerm(loop);
 }
 fn report(context: *const AlertContext) bool {
-    const a = context.allocator;
-    var arena = std.heap.ArenaAllocator.init(a);
+    const allocator = context.allocator;
+    var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
     const info = data.batteryInfo(alloc, latest) catch unreachable;
@@ -65,8 +65,8 @@ fn report(context: *const AlertContext) bool {
         .warning = @backingInt(latest.warning()),
     }, .{}) catch unreachable;
     if (last == null or !std.mem.eql(u8, last.?, json)) {
-        if (last) |old| a.free(old);
-        last = a.dupe(u8, json) catch unreachable;
+        if (last) |old| allocator.free(old);
+        last = allocator.dupe(u8, json) catch unreachable;
         const terminated = alloc.dupeSentinel(u8, json, 0) catch unreachable;
         @import("fixture-util.zig").printOut(context.io, "{s}\n", .{terminated});
     }

@@ -297,30 +297,30 @@ const Server = struct {
         const notice = try self.allocator.create(Notice);
         notice.* = .{ .allocator = self.allocator, .arena = std.heap.ArenaAllocator.init(self.allocator), .id = 0, .app = "", .title = "", .body = "", .icon = "", .sender = "", .actions = &.{}, .created = @divTrunc(std.Io.Clock.real.now(self.io).toMicroseconds(), 1000000) };
         errdefer notice.destroy();
-        const a = notice.arena.allocator();
-        notice.app = try clip(a, args[0], 150);
-        notice.icon = try clip(a, args[2], 4096);
+        const allocator = notice.arena.allocator();
+        notice.app = try clip(allocator, args[0], 150);
+        notice.icon = try clip(allocator, args[2], 4096);
         if (notice.icon.len == 0) notice.icon = "application-x-executable-symbolic";
-        notice.title = try clip(a, args[3], 150);
-        notice.body = try clip(a, args[4], 850);
-        notice.sender = try a.dupe(u8, sender);
+        notice.title = try clip(allocator, args[3], 150);
+        notice.body = try clip(allocator, args[4], 850);
+        notice.sender = try allocator.dupe(u8, sender);
         const old_id = args[1];
         const hints = args[6];
         notice.critical = hintByte(hints, "urgency") == 2;
         notice.transient = hintBool(hints, "transient");
         notice.resident = hintBool(hints, "resident");
         if (hintString(hints, "desktop-entry")) |entry| {
-            const id = try std.fmt.allocPrint(a, "{s}.desktop", .{entry});
+            const id = try std.fmt.allocPrint(allocator, "{s}.desktop", .{entry});
             if (@import("desktop-appinfo.zig").lookup(self.environ, self.allocator, self.resources, id)) |info| {
                 defer info.unref();
-                notice.app = try a.dupe(u8, info.display_name);
-                if (info.icon_value) |icon| notice.icon = try a.dupe(u8, icon);
+                notice.app = try allocator.dupe(u8, info.display_name);
+                if (info.icon_value) |icon| notice.icon = try allocator.dupe(u8, icon);
             }
         }
         notice.image = imageHint(self.allocator, self.io, hints);
         const actions = args[5][0..@min(args[5].len, 64)];
-        notice.actions = try a.alloc(view.Action, actions.len / 2);
-        for (notice.actions, 0..) |*action, i| action.* = .{ .key = try clip(a, actions[i * 2], 128), .label = try clip(a, actions[i * 2 + 1], 150) };
+        notice.actions = try allocator.alloc(view.Action, actions.len / 2);
+        for (notice.actions, 0..) |*action, i| action.* = .{ .key = try clip(allocator, actions[i * 2], 128), .label = try clip(allocator, actions[i * 2 + 1], 150) };
         if (self.find(old_id)) |old| if (std.mem.eql(u8, old.sender, sender)) {
             notice.id = old.id;
             const was_active = self.active == old;
@@ -351,11 +351,11 @@ const Hints = dbus.Dict([]const u8, dbus.Value);
 /// Notify's arguments: app, replaces, icon, summary, body, actions, hints, timeout.
 const NotifyArgs = struct { []const u8, u32, []const u8, []const u8, []const u8, []const []const u8, Hints, i32 };
 /// Copies at most `limit` characters, with line breaks flattened to spaces.
-fn clip(a: std.mem.Allocator, text: []const u8, limit: usize) ![]const u8 {
+fn clip(allocator: std.mem.Allocator, text: []const u8, limit: usize) ![]const u8 {
     var end: usize = 0;
     var count: usize = 0;
     while (end < text.len and count < limit) : (count += 1) end += std.unicode.utf8ByteSequenceLength(text[end]) catch 1;
-    const result = try a.dupeSentinel(u8, text[0..@min(end, text.len)], 0);
+    const result = try allocator.dupeSentinel(u8, text[0..@min(end, text.len)], 0);
     for (result) |*ch| if (ch.* == '\n' or ch.* == '\r') {
         ch.* = ' ';
     };
@@ -383,7 +383,7 @@ fn hintString(hints: Hints, key: []const u8) ?[]const u8 {
         else => null,
     };
 }
-fn imageHint(a: std.mem.Allocator, io: std.Io, hints: Hints) ?decode.Image {
+fn imageHint(allocator: std.mem.Allocator, io: std.Io, hints: Hints) ?decode.Image {
     for ([_][]const u8{ "image-data", "image_data", "icon_data" }) |key| {
         // (iiibiiay): width, height, stride, alpha, bits per sample, channels, pixels.
         const fields = switch (hint(hints, key) orelse continue) {
@@ -422,13 +422,13 @@ fn imageHint(a: std.mem.Allocator, io: std.Io, hints: Hints) ?decode.Image {
         if (width <= 0 or height <= 0 or width > 4096 or height > 4096 or bits != 8 or channels != @as(i32, if (alpha) 4 else 3) or stride < width * channels) return null;
         const row: usize = @intCast(width * channels);
         if (bytes.len < @as(usize, @intCast(stride)) * @as(usize, @intCast(height - 1)) + row) return null;
-        return decode.Image.normalize(a, .{ .pixels = bytes, .width = @intCast(width), .height = @intCast(height), .stride = @intCast(stride), .format = if (alpha) .rgba else .rgb }) catch null;
+        return decode.Image.normalize(allocator, .{ .pixels = bytes, .width = @intCast(width), .height = @intCast(height), .stride = @intCast(stride), .format = if (alpha) .rgba else .rgb }) catch null;
     }
     const value = hintString(hints, "image-path") orelse return null;
     const files = @import("desktop-paths.zig");
-    const file = (if (std.mem.startsWith(u8, value, "file://")) files.pathFromUri(a, value) else a.dupe(u8, value) catch null) orelse return null;
-    defer a.free(file);
-    if (std.fs.path.isAbsolute(file)) return @import("desktop-decode.zig").file(a, io, file, 48);
+    const file = (if (std.mem.startsWith(u8, value, "file://")) files.pathFromUri(allocator, value) else allocator.dupe(u8, value) catch null) orelse return null;
+    defer allocator.free(file);
+    if (std.fs.path.isAbsolute(file)) return @import("desktop-decode.zig").file(allocator, io, file, 48);
     return null;
 }
 fn method(data: ?*anyopaque, message: *const dbus.Message) void {
@@ -505,8 +505,8 @@ pub const Service = struct {
         return self.server.revision;
     }
     /// The history, oldest first. The strings stay valid until the next change.
-    pub fn history(self: *Service, a: std.mem.Allocator) ![]view.Data {
-        const items = try a.alloc(view.Data, self.server.notices.items.len);
+    pub fn history(self: *Service, allocator: std.mem.Allocator) ![]view.Data {
+        const items = try allocator.alloc(view.Data, self.server.notices.items.len);
         for (items, self.server.notices.items) |*item, notice| {
             item.* = notice.data();
             // History cards show the icon; images stay with the banner.
@@ -571,7 +571,7 @@ pub const Note = struct {
 /// Shows `note` from any thread: on `loop`'s thread, through the shell's own
 /// server when it runs on that loop, and otherwise through the session's
 /// notification daemon, as from a bare compositor.
-pub fn send(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, note: Note) void {
+pub fn send(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, note: Note) void {
     const Posted = struct {
         allocator: std.mem.Allocator,
         io: std.Io,
@@ -592,8 +592,8 @@ pub fn send(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Enviro
             return false;
         }
     };
-    const posted = a.create(Posted) catch return;
-    posted.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .arena = .init(a), .note = undefined };
+    const posted = allocator.create(Posted) catch return;
+    posted.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .arena = .init(allocator), .note = undefined };
     const copy = posted.arena.allocator();
     posted.note = .{
         .app = copy.dupe(u8, note.app) catch "",

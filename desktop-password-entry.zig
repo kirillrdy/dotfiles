@@ -149,10 +149,10 @@ pub const Entry = struct {
     revision: u64 = 0,
     dead: bool = false,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, changed: *const fn (?*anyopaque) void, data: ?*anyopaque) !*Entry {
-        const self = try a.create(Entry);
-        errdefer a.destroy(self);
-        self.* = .{ .allocator = a, .io = io, .loop = loop, .renderer = .{ .resources = resources }, .buffer = try Buffer.create(resources.secret_pages), .changed = changed, .data = data };
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, changed: *const fn (?*anyopaque) void, data: ?*anyopaque) !*Entry {
+        const self = try allocator.create(Entry);
+        errdefer allocator.destroy(self);
+        self.* = .{ .allocator = allocator, .io = io, .loop = loop, .renderer = .{ .resources = resources }, .buffer = try Buffer.create(resources.secret_pages), .changed = changed, .data = data };
         return self;
     }
     pub fn makePublic(self: *Entry) void {

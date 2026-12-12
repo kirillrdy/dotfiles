@@ -14,10 +14,10 @@ const FetchOptions = struct {
     body: ?[]const u8 = null,
 };
 
-pub fn fetch(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, options: FetchOptions) !FetchResponse {
-    var proxy_arena = std.heap.ArenaAllocator.init(a);
+pub fn fetch(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, options: FetchOptions) !FetchResponse {
+    var proxy_arena = std.heap.ArenaAllocator.init(allocator);
     defer proxy_arena.deinit();
-    var client = std.http.Client{ .allocator = a, .io = io };
+    var client = std.http.Client{ .allocator = allocator, .io = io };
     defer client.deinit();
     try client.initDefaultProxies(proxy_arena.allocator(), environ);
     const uri = try std.Uri.parse(options.url);
@@ -42,7 +42,7 @@ pub fn fetch(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Envir
     var response = try req.receiveHead(&.{});
     if (response.head.content_encoding != .identity) return error.UnsupportedEncoding;
     var transfer_buffer: [4096]u8 = undefined;
-    const body = try response.reader(&transfer_buffer).allocRemaining(a, .limited(1024 * 1024));
+    const body = try response.reader(&transfer_buffer).allocRemaining(allocator, .limited(1024 * 1024));
     return .{ .status = response.head.status, .body = body };
 }
 
@@ -60,17 +60,17 @@ pub fn unavailable(name: []const u8, message: []const u8) Report {
 
 /// The report for a usage response other than HTTP 200, or null for 200.
 /// A rejected login (401 or 403) shows `relogin`.
-pub fn statusError(a: std.mem.Allocator, name: []const u8, status: std.http.Status, relogin: []const u8) !?Report {
+pub fn statusError(allocator: std.mem.Allocator, name: []const u8, status: std.http.Status, relogin: []const u8) !?Report {
     const code = @backingInt(status);
     if (code == 200) return null;
     if (code == 401 or code == 403) return unavailable(name, relogin);
-    return unavailable(name, try std.fmt.allocPrint(a, "{s} usage service returned HTTP {d}", .{ name, code }));
+    return unavailable(name, try std.fmt.allocPrint(allocator, "{s} usage service returned HTTP {d}", .{ name, code }));
 }
 
 /// Validates a bearer token against header injection and formats an Authorization header.
-pub fn bearerHeader(a: std.mem.Allocator, token: []const u8) !std.http.Header {
+pub fn bearerHeader(allocator: std.mem.Allocator, token: []const u8) !std.http.Header {
     if (std.mem.indexOfAny(u8, token, "\r\n") != null) return error.InvalidToken;
-    return .{ .name = "Authorization", .value = try std.fmt.allocPrint(a, "Bearer {s}", .{token}) };
+    return .{ .name = "Authorization", .value = try std.fmt.allocPrint(allocator, "Bearer {s}", .{token}) };
 }
 
 /// Accepts JSON epoch seconds within a range that converts and formats safely.
@@ -92,21 +92,21 @@ pub fn jsonGet(o: std.json.Value, key: []const u8) std.json.Value {
 pub fn jsonString(v: std.json.Value) []const u8 {
     return if (v == .string) v.string else "";
 }
-pub fn parseJson(a: std.mem.Allocator, s: []const u8) !std.json.Value {
-    return (try std.json.parseFromSlice(std.json.Value, a, s, .{ .allocate = .alloc_always })).value;
+pub fn parseJson(allocator: std.mem.Allocator, s: []const u8) !std.json.Value {
+    return (try std.json.parseFromSlice(std.json.Value, allocator, s, .{ .allocate = .alloc_always })).value;
 }
-pub fn localTime(a: std.mem.Allocator, zone: *const Zone, unix_time: i64, comptime format: [:0]const u8) ![]const u8 {
+pub fn localTime(allocator: std.mem.Allocator, zone: *const Zone, unix_time: i64, comptime format: [:0]const u8) ![]const u8 {
     const value = @import("desktop-datetime.zig").DateTime.fromUnix(zone, unix_time) catch return error.InvalidTime;
     var buffer: [128]u8 = undefined;
-    return a.dupe(u8, value.format(&buffer, format) catch return error.InvalidTime);
+    return allocator.dupe(u8, value.format(&buffer, format) catch return error.InvalidTime);
 }
 
-pub fn resetText(a: std.mem.Allocator, reset_at: ?i64, now: i64) ![]const u8 {
+pub fn resetText(allocator: std.mem.Allocator, reset_at: ?i64, now: i64) ![]const u8 {
     const reset = reset_at orelse return "Resets: —";
     const m: u64 = @intCast(@max(0, @divFloor(reset - now, 60)));
-    if (m >= 1440) return std.fmt.allocPrint(a, "Resets in {d}d {d}h", .{ m / 1440, m / 60 % 24 });
-    if (m >= 60) return std.fmt.allocPrint(a, "Resets in {d}h {d}m", .{ m / 60, m % 60 });
-    return if (m > 0) std.fmt.allocPrint(a, "Resets in {d}m", .{m}) else "Resets in now";
+    if (m >= 1440) return std.fmt.allocPrint(allocator, "Resets in {d}d {d}h", .{ m / 1440, m / 60 % 24 });
+    if (m >= 60) return std.fmt.allocPrint(allocator, "Resets in {d}h {d}m", .{ m / 60, m % 60 });
+    return if (m > 0) std.fmt.allocPrint(allocator, "Resets in {d}m", .{m}) else "Resets in now";
 }
 
 /// Length of the 5h and 7d windows in seconds.
@@ -120,16 +120,16 @@ pub fn pace(reset_at: ?i64, now: i64, period: i64) ?f64 {
 }
 
 /// Times in tooltips are shown in `zone`.
-pub fn update(a: std.mem.Allocator, zone: *const Zone, report: Report, icon: []const u8, now: i64) !panel.Update {
-    const items = try a.alloc(panel.Item, 1);
+pub fn update(allocator: std.mem.Allocator, zone: *const Zone, report: Report, icon: []const u8, now: i64) !panel.Update {
+    const items = try allocator.alloc(panel.Item, 1);
     items[0] = .{ .icon = icon, .text = "—" };
     if (report.@"error".len != 0 or (report.windows[0] == null and report.windows[1] == null)) {
-        const message = if (report.@"error".len != 0) report.@"error" else try std.fmt.allocPrint(a, "{s} usage is unavailable", .{report.name});
+        const message = if (report.@"error".len != 0) report.@"error" else try std.fmt.allocPrint(allocator, "{s} usage is unavailable", .{report.name});
         return .{ .items = items, .tooltip = message, .@"error" = message };
     }
-    const windows = try a.alloc(panel.Window, 2);
-    var tooltip = std.array_list.Managed(u8).init(a);
-    try tooltip.appendSlice(try std.fmt.allocPrint(a, "{s} allowance remaining", .{report.name}));
+    const windows = try allocator.alloc(panel.Window, 2);
+    var tooltip = std.array_list.Managed(u8).init(allocator);
+    try tooltip.appendSlice(try std.fmt.allocPrint(allocator, "{s} allowance remaining", .{report.name}));
     for (report.windows, [_][]const u8{ "5h", "7d" }, windows, 0..) |source, label, *window, i| {
         const w = source orelse {
             window.* = .{};
@@ -137,16 +137,16 @@ pub fn update(a: std.mem.Allocator, zone: *const Zone, report: Report, icon: []c
         };
         const left = 100 - std.math.clamp(w.used, 0, 100);
         const expected = pace(w.reset_at, now, periods[i]);
-        window.* = .{ .percent = left, .reset = try resetText(a, w.reset_at, now), .pace = expected };
-        if (i == 0) items[0].text = try std.fmt.allocPrint(a, "{d:.0}%", .{left});
-        try tooltip.appendSlice(try std.fmt.allocPrint(a, "\n{s}: {d:.0}% remaining", .{ label, left }));
-        if (w.reset_at) |reset| try tooltip.appendSlice(localTime(a, zone, reset, ", resets %a %H:%M") catch "");
+        window.* = .{ .percent = left, .reset = try resetText(allocator, w.reset_at, now), .pace = expected };
+        if (i == 0) items[0].text = try std.fmt.allocPrint(allocator, "{d:.0}%", .{left});
+        try tooltip.appendSlice(try std.fmt.allocPrint(allocator, "\n{s}: {d:.0}% remaining", .{ label, left }));
+        if (w.reset_at) |reset| try tooltip.appendSlice(localTime(allocator, zone, reset, ", resets %a %H:%M") catch "");
         if (expected) |target| {
             const difference = left - target;
-            try tooltip.appendSlice(if (@round(difference) == 0) "\n    on pace" else try std.fmt.allocPrint(a, "\n    {d:.0} points {s} pace", .{ @abs(difference), if (difference > 0) "ahead of" else "behind" }));
+            try tooltip.appendSlice(if (@round(difference) == 0) "\n    on pace" else try std.fmt.allocPrint(allocator, "\n    {d:.0} points {s} pace", .{ @abs(difference), if (difference > 0) "ahead of" else "behind" }));
         }
     }
-    const checked = try localTime(a, zone, now, "Checked: %H:%M:%S");
+    const checked = try localTime(allocator, zone, now, "Checked: %H:%M:%S");
     return .{ .items = items, .tooltip = try tooltip.toOwnedSlice(), .windows = windows, .checked = checked };
 }
 

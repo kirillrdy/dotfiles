@@ -232,13 +232,13 @@ fn list(allocator: std.mem.Allocator, out: *std.ArrayList([]const u8), value: []
         if (part.len != 0) try out.append(allocator, try allocator.dupe(u8, part));
     }
 }
-fn read(a: std.mem.Allocator, io: std.Io, path: []const u8) ?[]u8 {
-    return files.readFile(a, io, path, 1 << 20) catch null;
+fn read(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ?[]u8 {
+    return files.readFile(allocator, io, path, 1 << 20) catch null;
 }
 
 /// The Adwaita theme in the user's and the system's icon directories.
-pub fn userTheme(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, dirs: *const files.Dirs) !Resolver {
-    var arena = std.heap.ArenaAllocator.init(a);
+pub fn userTheme(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, dirs: *const files.Dirs) !Resolver {
+    var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
     var roots: std.ArrayList([]const u8) = .empty;
@@ -251,35 +251,35 @@ pub fn userTheme(a: std.mem.Allocator, io: std.Io, environ: *const std.process.E
         try roots.append(alloc, try std.fmt.allocPrint(alloc, "{s}/icons", .{path}));
     };
     try roots.append(alloc, "/usr/share/pixmaps");
-    return Resolver.init(a, io, roots.items, "Adwaita");
+    return Resolver.init(allocator, io, roots.items, "Adwaita");
 }
 
 /// An icon by absolute path or by name in the theme `resources` shares.
-pub fn load(resources: *Resources, a: std.mem.Allocator, name: []const u8, size: u32, scale: u32, tint: ?Color) ?Image {
+pub fn load(resources: *Resources, allocator: std.mem.Allocator, name: []const u8, size: u32, scale: u32, tint: ?Color) ?Image {
     if (size == 0 or size > 4096 or scale == 0 or scale > 8) return null;
-    if (std.fs.path.isAbsolute(name)) return loadPath(a, resources.io, name, size * scale, tint);
+    if (std.fs.path.isAbsolute(name)) return loadPath(allocator, resources.io, name, size * scale, tint);
     const theme = resources.iconTheme() orelse return null;
     const path = (theme.lookup(name, size, scale) catch return null) orelse return null;
-    return loadPath(a, resources.io, path, size * scale, tint);
+    return loadPath(allocator, resources.io, path, size * scale, tint);
 }
 
-fn loadPath(a: std.mem.Allocator, io: std.Io, path: []const u8, physical: u32, tint: ?Color) ?Image {
+fn loadPath(allocator: std.mem.Allocator, io: std.Io, path: []const u8, physical: u32, tint: ?Color) ?Image {
     if (tint) |rgba| {
-        if (std.mem.endsWith(u8, path, ".symbolic.png")) return symbolicPng(a, io, path, physical, rgba);
+        if (std.mem.endsWith(u8, path, ".symbolic.png")) return symbolicPng(allocator, io, path, physical, rgba);
         for ([_][]const u8{ "-symbolic.svg", "-symbolic-ltr.svg", "-symbolic-rtl.svg" }) |suffix| {
-            if (std.mem.endsWith(u8, path, suffix)) return symbolic(a, io, path, physical, rgba);
+            if (std.mem.endsWith(u8, path, suffix)) return symbolic(allocator, io, path, physical, rgba);
         }
     }
-    return decode.file(a, io, path, physical);
+    return decode.file(allocator, io, path, physical);
 }
 
 /// Loads an application icon, given as a desktop entry's Icon names it: an
 /// absolute path or a theme name. Falls back to a copy of `fallback`, then to
 /// a named icon.
-pub fn loadApp(resources: *Resources, a: std.mem.Allocator, icon: ?[]const u8, size: u32, fallback: ?Image, fallback_name: ?[]const u8) ?Image {
+pub fn loadApp(resources: *Resources, allocator: std.mem.Allocator, icon: ?[]const u8, size: u32, fallback: ?Image, fallback_name: ?[]const u8) ?Image {
     if (size == 0) return null;
     if (icon) |value| if (value.len > 0) {
-        if (load(resources, a, value, size, 1, foreground)) |image| return image;
+        if (load(resources, allocator, value, size, 1, foreground)) |image| return image;
         // Like GThemedIcon, also try the symbolic variant of a name, or the full-color one of a symbolic name.
         if (!std.fs.path.isAbsolute(value)) {
             var buffer: [256]u8 = undefined;
@@ -288,30 +288,30 @@ pub fn loadApp(resources: *Resources, a: std.mem.Allocator, icon: ?[]const u8, s
                 std.fmt.bufPrint(&buffer, "{s}", .{value[0 .. value.len - suffix.len]}) catch null
             else
                 std.fmt.bufPrint(&buffer, "{s}{s}", .{ value, suffix }) catch null;
-            if (variant) |name| if (load(resources, a, name, size, 1, foreground)) |image| return image;
+            if (variant) |name| if (load(resources, allocator, name, size, 1, foreground)) |image| return image;
         }
     };
-    if (fallback) |image| return decode.clone(a, image);
-    if (fallback_name) |name| return load(resources, a, name, size, 1, null);
+    if (fallback) |image| return decode.clone(allocator, image);
+    if (fallback_name) |name| return load(resources, allocator, name, size, 1, null);
     return null;
 }
 
-fn symbolic(a: std.mem.Allocator, io: std.Io, path: []const u8, size: u32, tint: Color) ?Image {
-    const data = decode.read(a, io, path) orelse return null;
-    defer a.free(data);
+fn symbolic(allocator: std.mem.Allocator, io: std.Io, path: []const u8, size: u32, tint: Color) ?Image {
+    const data = decode.read(allocator, io, path) orelse return null;
+    defer allocator.free(data);
     const channel = struct {
         fn f(value: f64) u32 {
             return @intFromFloat(@round(std.math.clamp(value, 0, 1) * 255));
         }
     }.f;
     const color: decode.Color = .{ .rgb = channel(tint.red) << 16 | channel(tint.green) << 8 | channel(tint.blue) };
-    return decode.symbolic(a, data, size, .{ .foreground = color }, tint.alpha);
+    return decode.symbolic(allocator, data, size, .{ .foreground = color }, tint.alpha);
 }
 
 /// Recolors GTK's symbolic PNG palette: black takes the tint, while pure red,
 /// green and blue select the success, warning and error colors.
-fn symbolicPng(a: std.mem.Allocator, io: std.Io, path: []const u8, size: u32, tint: Color) ?Image {
-    const image = decode.file(a, io, path, size) orelse return null;
+fn symbolicPng(allocator: std.mem.Allocator, io: std.Io, path: []const u8, size: u32, tint: Color) ?Image {
+    const image = decode.file(allocator, io, path, size) orelse return null;
     const colors = [_][3]u32{
         .{ @intFromFloat(std.math.clamp(tint.red, 0, 1) * 255), @intFromFloat(std.math.clamp(tint.green, 0, 1) * 255), @intFromFloat(std.math.clamp(tint.blue, 0, 1) * 255) },
         .{ 77, 153, 5 },

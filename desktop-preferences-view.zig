@@ -126,15 +126,15 @@ pub fn toast(ui: *form.Form, canvas: Canvas, id: usize, frame: Frame) !void {
 pub const Icons = struct {
     const Icon = struct { name: []const u8, size: u32, image: decode.Image };
     entries: std.ArrayList(Icon) = .empty,
-    pub fn deinit(self: *Icons, a: std.mem.Allocator) void {
-        self.clear(a);
-        self.entries.deinit(a);
+    pub fn deinit(self: *Icons, allocator: std.mem.Allocator) void {
+        self.clear(allocator);
+        self.entries.deinit(allocator);
     }
-    pub fn clear(self: *Icons, a: std.mem.Allocator) void {
-        for (self.entries.items) |entry| decode.free(a, entry.image);
+    pub fn clear(self: *Icons, allocator: std.mem.Allocator) void {
+        for (self.entries.items) |entry| decode.free(allocator, entry.image);
         self.entries.clearRetainingCapacity();
     }
-    pub fn paint(self: *Icons, resources: *Resources, a: std.mem.Allocator, canvas: Canvas, name: []const u8, x: f64, y: f64, size: u32) !void {
+    pub fn paint(self: *Icons, resources: *Resources, allocator: std.mem.Allocator, canvas: Canvas, name: []const u8, x: f64, y: f64, size: u32) !void {
         const physical: u32 = @intFromFloat(@as(f64, @floatFromInt(size)) * canvas.scale);
         var image: ?decode.Image = null;
         for (self.entries.items) |entry| if (entry.size == physical and std.mem.eql(u8, name, entry.name)) {
@@ -144,21 +144,21 @@ pub const Icons = struct {
         if (image == null) {
             const asset: ?[]const u8 = if (std.mem.eql(u8, name, "file-chooser-options-symbolic")) @embedFile("desktop-icons/file-chooser-options-symbolic.svg") else if (std.mem.eql(u8, name, "file-chooser-folder-search-symbolic")) @embedFile("desktop-icons/file-chooser-folder-search-symbolic.svg") else null;
             if (asset) |svg| {
-                image = decode.bytes(a, svg, physical);
+                image = decode.bytes(allocator, svg, physical);
             } else {
                 const symbolic = std.mem.endsWith(u8, name, "-symbolic");
-                image = @import("desktop-icons.zig").load(resources, a, name, physical, 1, if (symbolic) @import("desktop-icons.zig").white else null);
+                image = @import("desktop-icons.zig").load(resources, allocator, name, physical, 1, if (symbolic) @import("desktop-icons.zig").white else null);
             }
-            if (image) |decoded| self.entries.append(a, .{ .name = name, .size = physical, .image = decoded }) catch |err| {
-                decode.free(a, decoded);
+            if (image) |decoded| self.entries.append(allocator, .{ .name = name, .size = physical, .image = decoded }) catch |err| {
+                decode.free(allocator, decoded);
                 return err;
             };
         }
         if (image) |decoded| imaging.blit(canvas, decoded, .{ .x = x, .y = y, .width = @floatFromInt(size), .height = @floatFromInt(size) });
     }
-    pub fn paintCentered(self: *Icons, resources: *Resources, a: std.mem.Allocator, canvas: Canvas, name: []const u8, bounds: Rect, size: u32) void {
+    pub fn paintCentered(self: *Icons, resources: *Resources, allocator: std.mem.Allocator, canvas: Canvas, name: []const u8, bounds: Rect, size: u32) void {
         const s: f64 = @floatFromInt(size);
-        self.paint(resources, a, canvas, name, bounds.x + (bounds.width - s) / 2, bounds.y + (bounds.height - s) / 2, size) catch {};
+        self.paint(resources, allocator, canvas, name, bounds.x + (bounds.width - s) / 2, bounds.y + (bounds.height - s) / 2, size) catch {};
     }
 };
 pub fn iconButton(icons: *Icons, ui: *form.Form, canvas: Canvas, id: usize, icon: []const u8) !void {

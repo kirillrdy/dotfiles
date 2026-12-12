@@ -89,7 +89,7 @@ fn isModifier(keysym: u32) bool {
 const Kind = enum { ident, number, string, keyname, punct };
 const Token = struct { kind: Kind, text: []const u8 };
 
-fn tokenize(a: std.mem.Allocator, source: []const u8) ![]Token {
+fn tokenize(allocator: std.mem.Allocator, source: []const u8) ![]Token {
     var tokens: std.ArrayList(Token) = .empty;
     var i: usize = 0;
     while (i < source.len) {
@@ -106,22 +106,22 @@ fn tokenize(a: std.mem.Allocator, source: []const u8) ![]Token {
                 if (source[end] == '\\') end += 1;
             }
             if (end >= source.len) return error.InvalidKeymap;
-            try tokens.append(a, .{ .kind = .string, .text = source[i + 1 .. end] });
+            try tokens.append(allocator, .{ .kind = .string, .text = source[i + 1 .. end] });
             i = end + 1;
         } else if (c == '<') {
             const end = std.mem.indexOfScalarPos(u8, source, i, '>') orelse return error.InvalidKeymap;
-            try tokens.append(a, .{ .kind = .keyname, .text = source[i + 1 .. end] });
+            try tokens.append(allocator, .{ .kind = .keyname, .text = source[i + 1 .. end] });
             i = end + 1;
         } else if (std.ascii.isAlphanumeric(c) or c == '_') {
             const start = i;
             while (i < source.len and (std.ascii.isAlphanumeric(source[i]) or source[i] == '_')) i += 1;
-            try tokens.append(a, .{ .kind = if (std.ascii.isDigit(c)) .number else .ident, .text = source[start..i] });
+            try tokens.append(allocator, .{ .kind = if (std.ascii.isDigit(c)) .number else .ident, .text = source[start..i] });
         } else {
-            try tokens.append(a, .{ .kind = .punct, .text = source[i .. i + 1] });
+            try tokens.append(allocator, .{ .kind = .punct, .text = source[i .. i + 1] });
             i += 1;
         }
     }
-    return tokens.toOwnedSlice(a);
+    return tokens.toOwnedSlice(allocator);
 }
 
 fn isPunct(token: Token, char: u8) bool {
@@ -208,9 +208,9 @@ pub const Keymap = struct {
         const self = try gpa.create(Keymap);
         self.* = .{ .arena = .init(gpa) };
         errdefer self.deinit();
-        const a = self.arena.allocator();
-        for (real_mods) |name| try self.mod_names.append(a, name);
-        const tokens = try tokenize(a, source);
+        const allocator = self.arena.allocator();
+        for (real_mods) |name| try self.mod_names.append(allocator, name);
+        const tokens = try tokenize(allocator, source);
         if (tokens.len < 2 or !std.mem.eql(u8, tokens[0].text, "xkb_keymap")) return error.InvalidKeymap;
         const open = indexOfPunct(tokens, '{') orelse return error.InvalidKeymap;
         var sections = Splitter{ .tokens = try braced(tokens, open), .separator = ';' };
@@ -242,23 +242,23 @@ pub const Keymap = struct {
     }
 
     fn keycodes(self: *Keymap, body: []const Token) !void {
-        const a = self.arena.allocator();
+        const allocator = self.arena.allocator();
         var max: u32 = 255;
         var statements = Splitter{ .tokens = body, .separator = ';' };
         while (statements.next()) |statement| {
             if (statement.len == 4 and statement[0].kind == .ident and std.mem.eql(u8, statement[0].text, "alias") and statement[1].kind == .keyname and statement[3].kind == .keyname) {
-                try self.aliases.put(a, statement[1].text, statement[3].text);
+                try self.aliases.put(allocator, statement[1].text, statement[3].text);
             } else if (statement.len == 3 and statement[0].kind == .keyname and statement[2].kind == .number) {
                 const code = try std.fmt.parseInt(u32, statement[2].text, 0);
                 if (code > 0xffff) return error.InvalidKeymap;
                 max = @max(max, code);
-                try self.names.put(a, statement[0].text, code);
+                try self.names.put(allocator, statement[0].text, code);
             }
         }
         // A later keycodes section keeps the names of earlier ones valid.
         var names = self.names.valueIterator();
         while (names.next()) |code| max = @max(max, code.*);
-        self.keys = try a.alloc(Key, max + 1);
+        self.keys = try allocator.alloc(Key, max + 1);
         @memset(self.keys, .{});
     }
 
@@ -315,7 +315,7 @@ pub const Keymap = struct {
     }
 
     fn typesSection(self: *Keymap, body: []const Token) !void {
-        const a = self.arena.allocator();
+        const allocator = self.arena.allocator();
         var statements = Splitter{ .tokens = body, .separator = ';' };
         while (statements.next()) |statement| {
             if (statement.len == 0 or statement[0].kind != .ident) continue;
@@ -339,18 +339,18 @@ pub const Keymap = struct {
                     const existing = for (key_type.entries.items) |*entry| {
                         if (entry.mods == mods) break entry;
                     } else blk: {
-                        try key_type.entries.append(a, .{ .mods = mods, .level = 0 });
+                        try key_type.entries.append(allocator, .{ .mods = mods, .level = 0 });
                         break :blk &key_type.entries.items[key_type.entries.items.len - 1];
                     };
                     if (std.ascii.eqlIgnoreCase(name, "map")) existing.level = try level(value) else existing.preserve = try self.modMask(value);
                 }
             }
-            try self.types.append(a, key_type);
+            try self.types.append(allocator, key_type);
         }
     }
 
     fn compatSection(self: *Keymap, body: []const Token) !void {
-        const a = self.arena.allocator();
+        const allocator = self.arena.allocator();
         var default_level_one = false;
         var default_repeat = true;
         var collected: std.ArrayList(Interpret) = .empty;
@@ -395,14 +395,14 @@ pub const Keymap = struct {
                         if (mask != 0) interp.virtual_mod = @ctz(mask);
                     }
                 }
-                try collected.append(a, interp);
+                try collected.append(allocator, interp);
             }
         }
         // Most specific first, as xkbcommon's compat compiler orders them.
         for ([_]bool{ true, false }) |with_symbol| {
             for ([_]Match{ .exactly, .all, .none, .any, .any_or_none }) |match| {
                 for (collected.items) |interp| {
-                    if ((interp.keysym != NoSymbol) == with_symbol and interp.match == match) try self.interprets.append(a, interp);
+                    if ((interp.keysym != NoSymbol) == with_symbol and interp.match == match) try self.interprets.append(allocator, interp);
                 }
             }
         }
@@ -439,7 +439,7 @@ pub const Keymap = struct {
 
     /// [ a, A, { b, c } ]: one keysym list per level.
     fn levels(self: *Keymap, tokens: []const Token) !std.ArrayList([]const u32) {
-        const a = self.arena.allocator();
+        const allocator = self.arena.allocator();
         var result: std.ArrayList([]const u32) = .empty;
         var items = Splitter{ .tokens = tokens, .separator = ',' };
         while (items.next()) |item| {
@@ -449,20 +449,20 @@ pub const Keymap = struct {
                 var inner = Splitter{ .tokens = try braced(item, 0), .separator = ',' };
                 while (inner.next()) |sym| if (sym.len == 1) {
                     const value = try self.keysymToken(sym[0]);
-                    if (value != NoSymbol) try syms.append(a, value);
+                    if (value != NoSymbol) try syms.append(allocator, value);
                 };
-                try result.append(a, syms.items);
+                try result.append(allocator, syms.items);
             } else {
                 if (item.len != 1) return error.InvalidKeymap;
                 const value = try self.keysymToken(item[0]);
-                try result.append(a, if (value == NoSymbol) &.{} else try a.dupe(u32, &[_]u32{value}));
+                try result.append(allocator, if (value == NoSymbol) &.{} else try allocator.dupe(u32, &[_]u32{value}));
             }
         }
         return result;
     }
 
-    fn group(key: *Key, a: std.mem.Allocator, index: usize) !*Group {
-        while (key.groups.items.len <= index) try key.groups.append(a, .{});
+    fn group(key: *Key, allocator: std.mem.Allocator, index: usize) !*Group {
+        while (key.groups.items.len <= index) try key.groups.append(allocator, .{});
         return &key.groups.items[index];
     }
 
@@ -477,7 +477,7 @@ pub const Keymap = struct {
     }
 
     fn symbolsSection(self: *Keymap, body: []const Token) !void {
-        const a = self.arena.allocator();
+        const allocator = self.arena.allocator();
         var statements = Splitter{ .tokens = body, .separator = ';' };
         while (statements.next()) |statement| {
             if (statement.len < 3 or statement[0].kind != .ident) continue;
@@ -492,7 +492,7 @@ pub const Keymap = struct {
                 while (fields.next()) |field| {
                     if (field.len == 0) continue;
                     if (isPunct(field[0], '[')) {
-                        (try group(key, a, implicit)).levels = try self.levels(try braced(field, 0));
+                        (try group(key, allocator, implicit)).levels = try self.levels(try braced(field, 0));
                         implicit += 1;
                         continue;
                     }
@@ -504,13 +504,13 @@ pub const Keymap = struct {
                         if (eq == 1) {
                             // A key-wide type applies to every group.
                             for (0..4) |i| {
-                                const target = try group(key, a, i);
+                                const target = try group(key, allocator, i);
                                 if (target.type_name == null) target.type_name = value[0].text;
                             }
-                        } else (try group(key, a, try groupIndex(field[1..eq]))).type_name = value[0].text;
+                        } else (try group(key, allocator, try groupIndex(field[1..eq]))).type_name = value[0].text;
                     } else if (std.ascii.eqlIgnoreCase(name, "symbols")) {
                         if (value.len == 0 or !isPunct(value[0], '[')) return error.InvalidKeymap;
-                        (try group(key, a, try groupIndex(field[1..eq]))).levels = try self.levels(try braced(value, 0));
+                        (try group(key, allocator, try groupIndex(field[1..eq]))).levels = try self.levels(try braced(value, 0));
                     } else if (std.ascii.eqlIgnoreCase(name, "repeat") or std.ascii.eqlIgnoreCase(name, "repeats")) {
                         key.explicit_repeat = true;
                         key.repeats = try boolean(value);
@@ -739,39 +739,39 @@ pub const ComposeTable = struct {
     }
 
     fn add(self: *ComposeTable, sequence: []const u32, text: []const u8, keysym: u32) !void {
-        const a = self.arena.allocator();
+        const allocator = self.arena.allocator();
         var node: u32 = 0;
         for (sequence) |sym| {
             // A longer sequence replaces a shorter one that is its prefix.
             self.nodes.items[node].leaf = false;
-            const entry = try self.edges.getOrPut(a, @as(u64, node) << 32 | sym);
+            const entry = try self.edges.getOrPut(allocator, @as(u64, node) << 32 | sym);
             if (!entry.found_existing) {
                 entry.value_ptr.* = @intCast(self.nodes.items.len);
-                try self.nodes.append(a, .{});
+                try self.nodes.append(allocator, .{});
             }
             node = entry.value_ptr.*;
         }
         // A shorter sequence replaces the longer ones it prefixes.
-        self.nodes.items[node] = .{ .leaf = true, .text = try a.dupe(u8, text), .keysym = keysym };
+        self.nodes.items[node] = .{ .leaf = true, .text = try allocator.dupe(u8, text), .keysym = keysym };
     }
 
     /// Loads the file chosen as xkbcommon does: $XCOMPOSEFILE, the XDG and
     /// home XCompose files, then the locale's file under `locale_dir`.
     pub fn load(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, locale_dir: []const u8, locale: []const u8) ?*ComposeTable {
         const self = init(gpa) catch return null;
-        const a = self.arena.allocator();
+        const allocator = self.arena.allocator();
         const home = environ.get("HOME");
         var candidates: [3]?[]const u8 = .{ null, null, null };
         if (environ.get("XCOMPOSEFILE")) |path| candidates[0] = path;
         if (environ.get("XDG_CONFIG_HOME")) |config| {
-            if (config.len > 0 and config[0] == '/') candidates[1] = std.fmt.allocPrint(a, "{s}/XCompose", .{config}) catch null;
-        } else if (home) |h| candidates[1] = std.fmt.allocPrint(a, "{s}/.config/XCompose", .{h}) catch null;
-        if (home) |h| candidates[2] = std.fmt.allocPrint(a, "{s}/.XCompose", .{h}) catch null;
+            if (config.len > 0 and config[0] == '/') candidates[1] = std.fmt.allocPrint(allocator, "{s}/XCompose", .{config}) catch null;
+        } else if (home) |h| candidates[1] = std.fmt.allocPrint(allocator, "{s}/.config/XCompose", .{h}) catch null;
+        if (home) |h| candidates[2] = std.fmt.allocPrint(allocator, "{s}/.XCompose", .{h}) catch null;
         const context: Context = .{ .io = io, .environ = environ, .locale_dir = locale_dir, .locale = locale };
         for (candidates) |candidate| if (candidate) |path| {
             if (self.readFile(path, context, 0)) return self;
         };
-        if (context.localeFile(a)) |path| if (self.readFile(path, context, 0)) return self;
+        if (context.localeFile(allocator)) |path| if (self.readFile(path, context, 0)) return self;
         self.deinit();
         return null;
     }
@@ -782,19 +782,19 @@ pub const ComposeTable = struct {
         locale_dir: []const u8,
         locale: []const u8,
 
-        fn localeFile(self: Context, a: std.mem.Allocator) ?[]const u8 {
+        fn localeFile(self: Context, allocator: std.mem.Allocator) ?[]const u8 {
             var name = self.locale;
             if (std.mem.eql(u8, name, "C") or std.mem.eql(u8, name, "POSIX")) name = "en_US.UTF-8";
-            if (self.lookup(a, "locale.alias", name, false)) |alias| name = alias;
-            const file = self.lookup(a, "compose.dir", name, true) orelse self.lookup(a, "compose.dir", "en_US.UTF-8", true) orelse return null;
+            if (self.lookup(allocator, "locale.alias", name, false)) |alias| name = alias;
+            const file = self.lookup(allocator, "compose.dir", name, true) orelse self.lookup(allocator, "compose.dir", "en_US.UTF-8", true) orelse return null;
             if (file.len > 0 and file[0] == '/') return file;
-            return std.fmt.allocPrint(a, "{s}/{s}", .{ self.locale_dir, file }) catch null;
+            return std.fmt.allocPrint(allocator, "{s}/{s}", .{ self.locale_dir, file }) catch null;
         }
 
         /// compose.dir maps right to left (file ← locale); locale.alias left to right.
-        fn lookup(self: Context, a: std.mem.Allocator, registry: []const u8, name: []const u8, right_to_left: bool) ?[]const u8 {
-            const path = std.fmt.allocPrint(a, "{s}/{s}", .{ self.locale_dir, registry }) catch return null;
-            const data = readAll(a, self.io, path) orelse return null;
+        fn lookup(self: Context, allocator: std.mem.Allocator, registry: []const u8, name: []const u8, right_to_left: bool) ?[]const u8 {
+            const path = std.fmt.allocPrint(allocator, "{s}/{s}", .{ self.locale_dir, registry }) catch return null;
+            const data = readAll(allocator, self.io, path) orelse return null;
             var lines = std.mem.splitScalar(u8, data, '\n');
             while (lines.next()) |raw| {
                 const line = std.mem.trim(u8, raw, " \t\r");
@@ -813,8 +813,8 @@ pub const ComposeTable = struct {
         }
     };
 
-    fn readAll(a: std.mem.Allocator, io: std.Io, path: []const u8) ?[]const u8 {
-        return std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(8 * 1024 * 1024)) catch null;
+    fn readAll(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ?[]const u8 {
+        return std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(8 * 1024 * 1024)) catch null;
     }
 
     fn readFile(self: *ComposeTable, path: []const u8, context: Context, depth: u32) bool {
@@ -828,7 +828,7 @@ pub const ComposeTable = struct {
     }
 
     fn parse(self: *ComposeTable, data: []const u8, context: Context, depth: u32) !void {
-        const a = self.arena.allocator();
+        const allocator = self.arena.allocator();
         var lines = std.mem.splitScalar(u8, data, '\n');
         while (lines.next()) |raw| {
             var line = std.mem.trim(u8, raw, " \t\r");
@@ -836,7 +836,7 @@ pub const ComposeTable = struct {
             if (std.mem.startsWith(u8, line, "include")) {
                 const start = std.mem.indexOfScalar(u8, line, '"') orelse continue;
                 const end = std.mem.indexOfScalarPos(u8, line, start + 1, '"') orelse continue;
-                const path = expand(context.environ, a, line[start + 1 .. end], context) orelse continue;
+                const path = expand(context.environ, allocator, line[start + 1 .. end], context) orelse continue;
                 _ = self.readFile(path, context, depth + 1);
                 continue;
             }
@@ -863,7 +863,7 @@ pub const ComposeTable = struct {
             line = std.mem.trim(u8, line[colon + 1 ..], " \t");
             var text: []const u8 = "";
             if (line.len > 0 and line[0] == '"') {
-                const parsed = try unescape(a, line) orelse continue;
+                const parsed = try unescape(allocator, line) orelse continue;
                 text = parsed.text;
                 line = std.mem.trim(u8, parsed.rest, " \t");
             }
@@ -887,14 +887,14 @@ pub const ComposeTable = struct {
         return null;
     }
 
-    fn unescape(a: std.mem.Allocator, line: []const u8) !?struct { text: []const u8, rest: []const u8 } {
+    fn unescape(allocator: std.mem.Allocator, line: []const u8) !?struct { text: []const u8, rest: []const u8 } {
         var out: std.ArrayList(u8) = .empty;
         var i: usize = 1;
         while (i < line.len) : (i += 1) {
             const c = line[i];
             if (c == '"') return .{ .text = out.items, .rest = line[i + 1 ..] };
             if (c != '\\' or i + 1 >= line.len) {
-                try out.append(a, c);
+                try out.append(allocator, c);
                 continue;
             }
             i += 1;
@@ -902,40 +902,40 @@ pub const ComposeTable = struct {
                 'x', 'X' => {
                     var end = i + 1;
                     while (end < line.len and end < i + 3 and std.ascii.isHex(line[end])) end += 1;
-                    try out.append(a, std.fmt.parseInt(u8, line[i + 1 .. end], 16) catch return null);
+                    try out.append(allocator, std.fmt.parseInt(u8, line[i + 1 .. end], 16) catch return null);
                     i = end - 1;
                 },
                 '0'...'7' => {
                     var end = i;
                     while (end < line.len and end < i + 3 and line[end] >= '0' and line[end] <= '7') end += 1;
-                    try out.append(a, std.fmt.parseInt(u8, line[i..end], 8) catch return null);
+                    try out.append(allocator, std.fmt.parseInt(u8, line[i..end], 8) catch return null);
                     i = end - 1;
                 },
-                'n' => try out.append(a, '\n'),
-                else => try out.append(a, line[i]),
+                'n' => try out.append(allocator, '\n'),
+                else => try out.append(allocator, line[i]),
             }
         }
         return null;
     }
 
     /// %% → %, %H → $HOME, %L → the locale's Compose file, %S → the system directory.
-    fn expand(environ: *const std.process.Environ.Map, a: std.mem.Allocator, path: []const u8, context: Context) ?[]const u8 {
+    fn expand(environ: *const std.process.Environ.Map, allocator: std.mem.Allocator, path: []const u8, context: Context) ?[]const u8 {
         var out: std.ArrayList(u8) = .empty;
         var i: usize = 0;
         while (i < path.len) : (i += 1) {
             if (path[i] != '%' or i + 1 >= path.len) {
-                out.append(a, path[i]) catch return null;
+                out.append(allocator, path[i]) catch return null;
                 continue;
             }
             i += 1;
             const piece: []const u8 = switch (path[i]) {
                 '%' => "%",
                 'H' => environ.get("HOME") orelse return null,
-                'L' => context.localeFile(a) orelse return null,
+                'L' => context.localeFile(allocator) orelse return null,
                 'S' => context.locale_dir,
                 else => return null,
             };
-            out.appendSlice(a, piece) catch return null;
+            out.appendSlice(allocator, piece) catch return null;
         }
         return out.items;
     }

@@ -52,9 +52,9 @@ const Switcher = struct {
 };
 
 // The loop's idle queue is thread safe; presentation stays on the main thread.
-pub fn publish(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, snapshot: Snapshot) void {
-    const pending = a.create(Update) catch return;
-    pending.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .resources = resources, .snapshot = snapshot };
+pub fn publish(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, snapshot: Snapshot) void {
+    const pending = allocator.create(Update) catch return;
+    pending.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .snapshot = snapshot };
     _ = loop.idle(pending, update);
 }
 /// Frees the switcher that `loop` keeps, if the compositor ever published one.
@@ -65,8 +65,8 @@ pub fn deinit(loop: *mainloop.MainLoop) void {
     self.allocator.destroy(self);
 }
 fn release(self: *Switcher) void {
-    const a = self.allocator;
-    stopPreviews(self, a);
+    const allocator = self.allocator;
+    stopPreviews(self, allocator);
     if (self.window) |value| value.destroy();
     if (self.preview_window) |value| value.destroy();
     self.window = null;
@@ -77,18 +77,18 @@ fn release(self: *Switcher) void {
     }
     self.connection = null;
     self.monitor = null;
-    clearAssets(self, a);
+    clearAssets(self, allocator);
     if (self.renderer) |*value| value.deinit();
     self.renderer = null;
     self.displayed = .{};
     self.latest = .{};
     self.previews = .{};
 }
-fn clearAssets(self: *Switcher, a: std.mem.Allocator) void {
+fn clearAssets(self: *Switcher, allocator: std.mem.Allocator) void {
     for (&self.icons, &self.labels, &self.label_masks) |*icon, *label, *mask| {
-        if (icon.*) |value| decode.free(a, value);
-        if (label.*) |value| a.free(value);
-        if (mask.*) |value| value.deinit(a);
+        if (icon.*) |value| decode.free(allocator, value);
+        if (label.*) |value| allocator.free(value);
+        if (mask.*) |value| value.deinit(allocator);
         icon.* = null;
         label.* = null;
         mask.* = null;
@@ -126,16 +126,16 @@ fn update(pending: *Update) bool {
     return false;
 }
 fn present(self: *Switcher, snapshot: *const Snapshot) !void {
-    const a = self.allocator;
+    const allocator = self.allocator;
     if (self.renderer == null) self.renderer = .{ .resources = self.resources };
     if (!snapshot.visible or snapshot.len == 0) {
-        stopPreviews(self, a);
+        stopPreviews(self, allocator);
         self.latest = .{};
         if (self.window) |value| value.hide();
         return;
     }
     if (self.connection == null) {
-        const value = try native.Client.acquire(a, self.io, self.environ, self.loop);
+        const value = try native.Client.acquire(allocator, self.io, self.environ, self.loop);
         errdefer value.release();
         self.listener = .{ .callbacks = .{ .removed = &outputRemoved, .changed = &outputChanged }, .data = self };
         try value.subscribe(&self.listener);
@@ -152,7 +152,7 @@ fn present(self: *Switcher, snapshot: *const Snapshot) !void {
     const target = output orelse return error.NoOutputs;
     const moved = self.monitor != target;
     if (moved) {
-        stopPreviews(self, a);
+        stopPreviews(self, allocator);
         if (self.window) |value| value.destroy();
         if (self.preview_window) |value| value.destroy();
         self.window = null;
@@ -173,7 +173,7 @@ fn present(self: *Switcher, snapshot: *const Snapshot) !void {
         }
     };
     self.icon_size = next_size;
-    if (!same_items) loadAssets(self, a, &apps, target.scale);
+    if (!same_items) loadAssets(self, allocator, &apps, target.scale);
     const old_selected = selected(&self.latest);
     const new_selected = selected(snapshot);
     const changed_app = moved or old_selected == null or new_selected == null or !sameApp(old_selected.?, new_selected.?);
@@ -186,30 +186,30 @@ fn present(self: *Switcher, snapshot: *const Snapshot) !void {
     self.window.?.setLayout(width, height, 0, 0);
     try self.window.?.show();
     if (changed_app or leaving_windows) {
-        stopPreviews(self, a);
+        stopPreviews(self, allocator);
         if (changed_app) self.delay = self.loop.timeout(500, self, reveal);
     }
     if (snapshot.window_selection) self.showing_previews = true;
     if (self.showing_previews) try showPreviews(self);
 }
-fn loadAssets(self: *Switcher, a: std.mem.Allocator, snapshot: *const Snapshot, scale: u32) void {
-    clearAssets(self, a);
+fn loadAssets(self: *Switcher, allocator: std.mem.Allocator, snapshot: *const Snapshot, scale: u32) void {
+    clearAssets(self, allocator);
     for (snapshot.items[0..snapshot.len], 0..) |*item, i| {
-        const id = std.fmt.allocPrint(a, "{s}.desktop", .{std.mem.sliceTo(&item.app_id, 0)}) catch @panic("switcher desktop id");
-        defer a.free(id);
-        const info = @import("desktop-appinfo.zig").lookup(self.environ, a, self.resources, id);
+        const id = std.fmt.allocPrint(allocator, "{s}.desktop", .{std.mem.sliceTo(&item.app_id, 0)}) catch @panic("switcher desktop id");
+        defer allocator.free(id);
+        const info = @import("desktop-appinfo.zig").lookup(self.environ, allocator, self.resources, id);
         defer if (info) |value| value.unref();
         const name: []const u8 = if (info) |value| value.display_name else std.mem.sliceTo(&item.title, 0);
-        self.labels[i] = a.dupe(u8, name) catch @panic("switcher label");
-        self.label_masks[i] = makeLabel(self, a, self.labels[i].?, self.icon_size + 19, scale) catch null;
+        self.labels[i] = allocator.dupe(u8, name) catch @panic("switcher label");
+        self.label_masks[i] = makeLabel(self, allocator, self.labels[i].?, self.icon_size + 19, scale) catch null;
         const icon = if (info) |value| value.icon else null;
         const size = @as(u32, @intCast(self.icon_size)) * scale;
-        self.icons[i] = @import("desktop-icons.zig").loadApp(self.resources, a, icon, size, null, "application-x-executable");
+        self.icons[i] = @import("desktop-icons.zig").loadApp(self.resources, allocator, icon, size, null, "application-x-executable");
     }
     self.asset_scale = scale;
 }
-fn makeLabel(self: *Switcher, a: std.mem.Allocator, value: []const u8, width: i32, scale: u32) !fonts.Mask {
-    return self.renderer.?.renderLayout(a, value, .{
+fn makeLabel(self: *Switcher, allocator: std.mem.Allocator, value: []const u8, width: i32, scale: u32) !fonts.Mask {
+    return self.renderer.?.renderLayout(allocator, value, .{
         .size = 11.0 * 96.0 / 72.0 * @as(f64, @floatFromInt(scale)),
         .width = @as(u32, @intCast(@max(1, width))) * scale,
         .alignment = .center,
@@ -217,16 +217,16 @@ fn makeLabel(self: *Switcher, a: std.mem.Allocator, value: []const u8, width: i3
         .origin = .top,
     });
 }
-fn clearPreviewLabels(self: *Switcher, a: std.mem.Allocator) void {
+fn clearPreviewLabels(self: *Switcher, allocator: std.mem.Allocator) void {
     for (&self.preview_masks) |*mask| {
-        if (mask.*) |value| value.deinit(a);
+        if (mask.*) |value| value.deinit(allocator);
         mask.* = null;
     }
     self.preview_mask_items = .{};
     self.preview_mask_width = 0;
     self.preview_mask_scale = 0;
 }
-fn preparePreviewLabels(self: *Switcher, a: std.mem.Allocator, items: *const Snapshot, scale: u32) void {
+fn preparePreviewLabels(self: *Switcher, allocator: std.mem.Allocator, items: *const Snapshot, scale: u32) void {
     var same = self.preview_mask_items.len == items.len and self.preview_mask_width == self.preview_width + 4 and self.preview_mask_scale == scale;
     if (same) for (items.items[0..items.len], self.preview_mask_items.items[0..items.len]) |current, cached| {
         if (!std.mem.eql(u8, &current.title, &cached.title)) {
@@ -235,8 +235,8 @@ fn preparePreviewLabels(self: *Switcher, a: std.mem.Allocator, items: *const Sna
         }
     };
     if (same) return;
-    clearPreviewLabels(self, a);
-    for (items.items[0..items.len], 0..) |*item, i| self.preview_masks[i] = makeLabel(self, a, std.mem.sliceTo(&item.title, 0), self.preview_width + 4, scale) catch null;
+    clearPreviewLabels(self, allocator);
+    for (items.items[0..items.len], 0..) |*item, i| self.preview_masks[i] = makeLabel(self, allocator, std.mem.sliceTo(&item.title, 0), self.preview_width + 4, scale) catch null;
     self.preview_mask_items = items.*;
     self.preview_mask_width = self.preview_width + 4;
     self.preview_mask_scale = scale;
@@ -276,8 +276,8 @@ fn draw(context: ?*anyopaque, buffer: native.Pixels) void {
         arrow(canvas, x + (item_width - 8) / 2, 17 + item_width, item, self.latest.window_selection);
     }
 }
-fn stopPreviews(self: *Switcher, a: std.mem.Allocator) void {
-    clearPreviewLabels(self, a);
+fn stopPreviews(self: *Switcher, allocator: std.mem.Allocator) void {
+    clearPreviewLabels(self, allocator);
     if (self.delay != 0) _ = self.loop.remove(self.delay);
     self.delay = 0;
     self.showing_previews = false;
@@ -292,10 +292,10 @@ fn reveal(self: *Switcher) bool {
     return false;
 }
 fn showPreviews(self: *Switcher) !void {
-    const a = if (self.connection) |value| value.allocator else return;
+    const allocator = if (self.connection) |value| value.allocator else return;
     const items = previewItems(&self.latest);
     if (items.len == 0 or (items.len == 1 and !self.latest.window_selection)) {
-        stopPreviews(self, a);
+        stopPreviews(self, allocator);
         return;
     }
     const output = self.monitor orelse return;
@@ -306,7 +306,7 @@ fn showPreviews(self: *Switcher) !void {
     const app_height = self.icon_size + 57;
     const panel_y = @divTrunc(screen_height - app_height, 2) + app_height + 24;
     self.preview_height = @min(256, @max(48, screen_height - panel_y - 26 - 16 - 6 - 19));
-    preparePreviewLabels(self, a, &items, output.scale);
+    preparePreviewLabels(self, allocator, &items, output.scale);
     self.previews = items;
     var active_index: i32 = 0;
     for (self.displayed.items[0..self.displayed.len], 0..) |item, i| if (item.selected) {

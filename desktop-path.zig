@@ -66,51 +66,51 @@ pub const Path = struct {
 
     pub const Verb = enum(u8) { move, line, quad, cubic, close };
 
-    pub fn deinit(self: *Path, a: std.mem.Allocator) void {
-        self.verbs.deinit(a);
-        self.points.deinit(a);
+    pub fn deinit(self: *Path, allocator: std.mem.Allocator) void {
+        self.verbs.deinit(allocator);
+        self.points.deinit(allocator);
     }
     pub fn clear(self: *Path) void {
         self.verbs.clearRetainingCapacity();
         self.points.clearRetainingCapacity();
         self.current = null;
     }
-    pub fn moveTo(self: *Path, a: std.mem.Allocator, p: Point) !void {
-        try self.verbs.append(a, .move);
-        try self.points.append(a, p);
+    pub fn moveTo(self: *Path, allocator: std.mem.Allocator, p: Point) !void {
+        try self.verbs.append(allocator, .move);
+        try self.points.append(allocator, p);
         self.start = p;
         self.current = p;
     }
-    pub fn lineTo(self: *Path, a: std.mem.Allocator, p: Point) !void {
-        if (self.current == null) return self.moveTo(a, p);
-        try self.verbs.append(a, .line);
-        try self.points.append(a, p);
+    pub fn lineTo(self: *Path, allocator: std.mem.Allocator, p: Point) !void {
+        if (self.current == null) return self.moveTo(allocator, p);
+        try self.verbs.append(allocator, .line);
+        try self.points.append(allocator, p);
         self.current = p;
     }
-    pub fn quadTo(self: *Path, a: std.mem.Allocator, control: Point, p: Point) !void {
-        if (self.current == null) try self.moveTo(a, control);
-        try self.verbs.append(a, .quad);
-        try self.points.appendSlice(a, &.{ control, p });
+    pub fn quadTo(self: *Path, allocator: std.mem.Allocator, control: Point, p: Point) !void {
+        if (self.current == null) try self.moveTo(allocator, control);
+        try self.verbs.append(allocator, .quad);
+        try self.points.appendSlice(allocator, &.{ control, p });
         self.current = p;
     }
-    pub fn cubicTo(self: *Path, a: std.mem.Allocator, c1: Point, c2: Point, p: Point) !void {
-        if (self.current == null) try self.moveTo(a, c1);
-        try self.verbs.append(a, .cubic);
-        try self.points.appendSlice(a, &.{ c1, c2, p });
+    pub fn cubicTo(self: *Path, allocator: std.mem.Allocator, c1: Point, c2: Point, p: Point) !void {
+        if (self.current == null) try self.moveTo(allocator, c1);
+        try self.verbs.append(allocator, .cubic);
+        try self.points.appendSlice(allocator, &.{ c1, c2, p });
         self.current = p;
     }
-    pub fn close(self: *Path, a: std.mem.Allocator) !void {
+    pub fn close(self: *Path, allocator: std.mem.Allocator) !void {
         if (self.current == null) return;
-        try self.verbs.append(a, .close);
+        try self.verbs.append(allocator, .close);
         self.current = self.start;
     }
 
     /// SVG elliptical arc from the current point to `p` (SVG 1.1 F.6.5).
-    pub fn svgArc(self: *Path, a: std.mem.Allocator, radius_x: f64, radius_y: f64, rotation_degrees: f64, large: bool, sweep: bool, p: Point) !void {
-        const from = self.current orelse return self.moveTo(a, p);
+    pub fn svgArc(self: *Path, allocator: std.mem.Allocator, radius_x: f64, radius_y: f64, rotation_degrees: f64, large: bool, sweep: bool, p: Point) !void {
+        const from = self.current orelse return self.moveTo(allocator, p);
         var rx = @abs(radius_x);
         var ry = @abs(radius_y);
-        if (rx < 1e-9 or ry < 1e-9 or (from.x == p.x and from.y == p.y)) return self.lineTo(a, p);
+        if (rx < 1e-9 or ry < 1e-9 or (from.x == p.x and from.y == p.y)) return self.lineTo(allocator, p);
         const phi = std.math.degreesToRadians(rotation_degrees);
         const cos = @cos(phi);
         const sin = @sin(phi);
@@ -134,14 +134,14 @@ pub const Path = struct {
         var delta = std.math.atan2((-y1 - cy1) / ry, (-x1 - cx1) / rx) - start;
         if (sweep and delta < 0) delta += 2 * std.math.pi;
         if (!sweep and delta > 0) delta -= 2 * std.math.pi;
-        try self.ellipticalArc(a, center, rx, ry, phi, start, delta);
+        try self.ellipticalArc(allocator, center, rx, ry, phi, start, delta);
         // Land exactly on the endpoint despite rounding.
         self.points.items[self.points.items.len - 1] = p;
         self.current = p;
     }
 
     /// Appends an arc of an ellipse as cubic Béziers, continuing the current point.
-    pub fn ellipticalArc(self: *Path, a: std.mem.Allocator, center: Point, rx: f64, ry: f64, rotation: f64, start: f64, delta: f64) !void {
+    pub fn ellipticalArc(self: *Path, allocator: std.mem.Allocator, center: Point, rx: f64, ry: f64, rotation: f64, start: f64, delta: f64) !void {
         const segments: usize = @intFromFloat(@max(1, @ceil(@abs(delta) / (std.math.pi / 2.0) - 1e-9)));
         const step = delta / @as(f64, @floatFromInt(segments));
         const k = 4.0 / 3.0 * @tan(step / 4);
@@ -154,7 +154,7 @@ pub const Path = struct {
         }.f;
         var angle = start;
         const first = at(center, @cos(angle), @sin(angle), rx, ry, cos, sin);
-        if (self.current == null) try self.moveTo(a, first) else try self.lineTo(a, first);
+        if (self.current == null) try self.moveTo(allocator, first) else try self.lineTo(allocator, first);
         for (0..segments) |_| {
             const next = angle + step;
             const c0 = @cos(angle);
@@ -162,7 +162,7 @@ pub const Path = struct {
             const c1 = @cos(next);
             const s1 = @sin(next);
             try self.cubicTo(
-                a,
+                allocator,
                 at(center, c0 - k * s0, s0 + k * c0, rx, ry, cos, sin),
                 at(center, c1 + k * s1, s1 - k * c1, rx, ry, cos, sin),
                 at(center, c1, s1, rx, ry, cos, sin),
@@ -171,31 +171,31 @@ pub const Path = struct {
         }
     }
 
-    pub fn ellipse(self: *Path, a: std.mem.Allocator, center: Point, rx: f64, ry: f64) !void {
+    pub fn ellipse(self: *Path, allocator: std.mem.Allocator, center: Point, rx: f64, ry: f64) !void {
         self.current = null;
-        try self.ellipticalArc(a, center, rx, ry, 0, 0, 2 * std.math.pi);
-        try self.close(a);
+        try self.ellipticalArc(allocator, center, rx, ry, 0, 0, 2 * std.math.pi);
+        try self.close(allocator);
     }
 
-    pub fn rect(self: *Path, a: std.mem.Allocator, x: f64, y: f64, w: f64, h: f64) !void {
-        try self.moveTo(a, .{ .x = x, .y = y });
-        try self.lineTo(a, .{ .x = x + w, .y = y });
-        try self.lineTo(a, .{ .x = x + w, .y = y + h });
-        try self.lineTo(a, .{ .x = x, .y = y + h });
-        try self.close(a);
+    pub fn rect(self: *Path, allocator: std.mem.Allocator, x: f64, y: f64, w: f64, h: f64) !void {
+        try self.moveTo(allocator, .{ .x = x, .y = y });
+        try self.lineTo(allocator, .{ .x = x + w, .y = y });
+        try self.lineTo(allocator, .{ .x = x + w, .y = y + h });
+        try self.lineTo(allocator, .{ .x = x, .y = y + h });
+        try self.close(allocator);
     }
 
-    pub fn roundedRect(self: *Path, a: std.mem.Allocator, x: f64, y: f64, w: f64, h: f64, radius_x: f64, radius_y: f64) !void {
+    pub fn roundedRect(self: *Path, allocator: std.mem.Allocator, x: f64, y: f64, w: f64, h: f64, radius_x: f64, radius_y: f64) !void {
         const rx = @min(@max(radius_x, 0), w / 2);
         const ry = @min(@max(radius_y, 0), h / 2);
-        if (rx <= 0 or ry <= 0) return self.rect(a, x, y, w, h);
+        if (rx <= 0 or ry <= 0) return self.rect(allocator, x, y, w, h);
         const pi = std.math.pi;
         self.current = null;
-        try self.ellipticalArc(a, .{ .x = x + w - rx, .y = y + ry }, rx, ry, 0, -pi / 2.0, pi / 2.0);
-        try self.ellipticalArc(a, .{ .x = x + w - rx, .y = y + h - ry }, rx, ry, 0, 0, pi / 2.0);
-        try self.ellipticalArc(a, .{ .x = x + rx, .y = y + h - ry }, rx, ry, 0, pi / 2.0, pi / 2.0);
-        try self.ellipticalArc(a, .{ .x = x + rx, .y = y + ry }, rx, ry, 0, pi, pi / 2.0);
-        try self.close(a);
+        try self.ellipticalArc(allocator, .{ .x = x + w - rx, .y = y + ry }, rx, ry, 0, -pi / 2.0, pi / 2.0);
+        try self.ellipticalArc(allocator, .{ .x = x + w - rx, .y = y + h - ry }, rx, ry, 0, 0, pi / 2.0);
+        try self.ellipticalArc(allocator, .{ .x = x + rx, .y = y + h - ry }, rx, ry, 0, pi / 2.0, pi / 2.0);
+        try self.ellipticalArc(allocator, .{ .x = x + rx, .y = y + ry }, rx, ry, 0, pi, pi / 2.0);
+        try self.close(allocator);
     }
 
     /// Bounds of all points, including control points.
@@ -219,52 +219,52 @@ pub const Flat = struct {
 
     pub const Contour = struct { start: usize, len: usize, closed: bool };
 
-    pub fn deinit(self: *Flat, a: std.mem.Allocator) void {
-        self.points.deinit(a);
-        self.contours.deinit(a);
+    pub fn deinit(self: *Flat, allocator: std.mem.Allocator) void {
+        self.points.deinit(allocator);
+        self.contours.deinit(allocator);
     }
     pub fn contour(self: Flat, c: Contour) []const Point {
         return self.points.items[c.start..][0..c.len];
     }
-    fn begin(self: *Flat, a: std.mem.Allocator) !void {
-        try self.contours.append(a, .{ .start = self.points.items.len, .len = 0, .closed = false });
+    fn begin(self: *Flat, allocator: std.mem.Allocator) !void {
+        try self.contours.append(allocator, .{ .start = self.points.items.len, .len = 0, .closed = false });
     }
-    fn add(self: *Flat, a: std.mem.Allocator, p: Point) !void {
+    fn add(self: *Flat, allocator: std.mem.Allocator, p: Point) !void {
         const last = &self.contours.items[self.contours.items.len - 1];
         if (last.len > 0) {
             const previous = self.points.items[self.points.items.len - 1];
             if (previous.x == p.x and previous.y == p.y) return;
         }
-        try self.points.append(a, p);
+        try self.points.append(allocator, p);
         last.len += 1;
     }
     /// Adds a closed polygon, oriented so that every polygon has positive area.
-    fn polygon(self: *Flat, a: std.mem.Allocator, points: []const Point) !void {
+    fn polygon(self: *Flat, allocator: std.mem.Allocator, points: []const Point) !void {
         var area: f64 = 0;
         for (points, 0..) |p, i| {
             const q = points[(i + 1) % points.len];
             area += p.x * q.y - q.x * p.y;
         }
-        try self.contours.append(a, .{ .start = self.points.items.len, .len = points.len, .closed = true });
+        try self.contours.append(allocator, .{ .start = self.points.items.len, .len = points.len, .closed = true });
         if (area >= 0) {
-            try self.points.appendSlice(a, points);
+            try self.points.appendSlice(allocator, points);
         } else {
             var i = points.len;
             while (i > 0) {
                 i -= 1;
-                try self.points.append(a, points[i]);
+                try self.points.append(allocator, points[i]);
             }
         }
     }
     /// Adds a closed contour as given, optionally reversed.
-    fn contourRaw(self: *Flat, a: std.mem.Allocator, points: []const Point, reversed: bool) !void {
+    fn contourRaw(self: *Flat, allocator: std.mem.Allocator, points: []const Point, reversed: bool) !void {
         if (points.len < 3) return;
-        try self.contours.append(a, .{ .start = self.points.items.len, .len = points.len, .closed = true });
-        if (!reversed) return self.points.appendSlice(a, points);
+        try self.contours.append(allocator, .{ .start = self.points.items.len, .len = points.len, .closed = true });
+        if (!reversed) return self.points.appendSlice(allocator, points);
         var i = points.len;
         while (i > 0) {
             i -= 1;
-            try self.points.append(a, points[i]);
+            try self.points.append(allocator, points[i]);
         }
     }
     pub fn transform(self: *Flat, t: Transform) void {
@@ -279,7 +279,7 @@ fn segmentsFor(deviation: f64, tolerance: f64) usize {
 }
 
 /// Flattens `path` after applying `t`, within `tolerance` in the output space.
-pub fn flatten(a: std.mem.Allocator, path: Path, t: Transform, tolerance: f64, out: *Flat) !void {
+pub fn flatten(allocator: std.mem.Allocator, path: Path, t: Transform, tolerance: f64, out: *Flat) !void {
     var index: usize = 0;
     var open = false;
     var last: Point = .{ .x = 0, .y = 0 };
@@ -289,14 +289,14 @@ pub fn flatten(a: std.mem.Allocator, path: Path, t: Transform, tolerance: f64, o
             last = t.apply(path.points.items[index]);
             first = last;
             index += 1;
-            try out.begin(a);
-            try out.add(a, last);
+            try out.begin(allocator);
+            try out.add(allocator, last);
             open = true;
         },
         .line => {
             last = t.apply(path.points.items[index]);
             index += 1;
-            try out.add(a, last);
+            try out.add(allocator, last);
         },
         .quad => {
             const c = t.apply(path.points.items[index]);
@@ -308,7 +308,7 @@ pub fn flatten(a: std.mem.Allocator, path: Path, t: Transform, tolerance: f64, o
             for (1..n + 1) |i| {
                 const s = @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(n));
                 const u = 1 - s;
-                try out.add(a, .{ .x = u * u * last.x + 2 * u * s * c.x + s * s * p.x, .y = u * u * last.y + 2 * u * s * c.y + s * s * p.y });
+                try out.add(allocator, .{ .x = u * u * last.x + 2 * u * s * c.x + s * s * p.x, .y = u * u * last.y + 2 * u * s * c.y + s * s * p.y });
             }
             last = p;
         },
@@ -327,15 +327,15 @@ pub fn flatten(a: std.mem.Allocator, path: Path, t: Transform, tolerance: f64, o
                 const w1 = 3 * u * u * s;
                 const w2 = 3 * u * s * s;
                 const w3 = s * s * s;
-                try out.add(a, .{ .x = w0 * last.x + w1 * c1.x + w2 * c2.x + w3 * p.x, .y = w0 * last.y + w1 * c1.y + w2 * c2.y + w3 * p.y });
+                try out.add(allocator, .{ .x = w0 * last.x + w1 * c1.x + w2 * c2.x + w3 * p.x, .y = w0 * last.y + w1 * c1.y + w2 * c2.y + w3 * p.y });
             }
             last = p;
         },
         .close => if (open) {
             out.contours.items[out.contours.items.len - 1].closed = true;
             // Drawing after a close continues from the subpath's start.
-            try out.begin(a);
-            try out.add(a, first);
+            try out.begin(allocator);
+            try out.add(allocator, first);
             last = first;
         },
     };
@@ -367,7 +367,7 @@ pub const Stroke = struct {
     dash_offset: f64 = 0,
 };
 
-fn circle(a: std.mem.Allocator, out: *Flat, center: Point, radius: f64, tolerance: f64) !void {
+fn circle(allocator: std.mem.Allocator, out: *Flat, center: Point, radius: f64, tolerance: f64) !void {
     if (radius <= 0) return;
     const ratio = std.math.clamp(1 - tolerance / radius, -1, 1);
     const step = 2 * std.math.acos(ratio);
@@ -377,7 +377,7 @@ fn circle(a: std.mem.Allocator, out: *Flat, center: Point, radius: f64, toleranc
         const angle = 2 * std.math.pi * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(n));
         points[i] = .{ .x = center.x + radius * @cos(angle), .y = center.y + radius * @sin(angle) };
     }
-    try out.polygon(a, points[0..n]);
+    try out.polygon(allocator, points[0..n]);
 }
 
 fn unit(from: Point, to: Point) ?Point {
@@ -394,31 +394,31 @@ fn offset(p: Point, n: Point, distance: f64) Point {
 
 /// Appends points along a circular arc of radius `r` around `center`, from
 /// angle `start` turning by `sweep`, excluding the start point.
-fn arcPoints(a: std.mem.Allocator, list: *std.ArrayList(Point), center: Point, r: f64, start: f64, sweep: f64, tolerance: f64) !void {
+fn arcPoints(allocator: std.mem.Allocator, list: *std.ArrayList(Point), center: Point, r: f64, start: f64, sweep: f64, tolerance: f64) !void {
     const ratio = std.math.clamp(1 - tolerance / @max(r, 1e-9), -1, 1);
     const step = @max(2 * std.math.acos(ratio), 1e-3);
     const n: usize = @intFromFloat(std.math.clamp(@ceil(@abs(sweep) / step), 1, 256));
     for (1..n + 1) |i| {
         const angle = start + sweep * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(n));
-        try list.append(a, .{ .x = center.x + r * @cos(angle), .y = center.y + r * @sin(angle) });
+        try list.append(allocator, .{ .x = center.x + r * @cos(angle), .y = center.y + r * @sin(angle) });
     }
 }
 
 /// Adds the join at `v` to one side of the stroke, ending at the next segment's offset start.
 /// The outer side gets the join shape; the inner side pivots through the vertex.
-fn sideJoin(a: std.mem.Allocator, list: *std.ArrayList(Point), v: Point, d0: Point, d1: Point, sign: f64, stroke: Stroke, tolerance: f64) !void {
+fn sideJoin(allocator: std.mem.Allocator, list: *std.ArrayList(Point), v: Point, d0: Point, d1: Point, sign: f64, stroke: Stroke, tolerance: f64) !void {
     const hw = stroke.width / 2;
     const m0: Point = .{ .x = -d0.y * sign, .y = d0.x * sign };
     const m1: Point = .{ .x = -d1.y * sign, .y = d1.x * sign };
     const cross = d0.x * d1.y - d0.y * d1.x;
     const dot = d0.x * d1.x + d0.y * d1.y;
     const end = offset(v, m1, hw);
-    if (@abs(cross) < 1e-9 and dot > 0) return list.append(a, end);
+    if (@abs(cross) < 1e-9 and dot > 0) return list.append(allocator, end);
     // The side whose normal turns away from the bend is the outer side.
     const outer = (cross < 0) == (sign > 0) or (@abs(cross) < 1e-9);
     if (!outer) {
-        try list.append(a, v);
-        return list.append(a, end);
+        try list.append(allocator, v);
+        return list.append(allocator, end);
     }
     switch (stroke.join) {
         .round => {
@@ -430,55 +430,55 @@ fn sideJoin(a: std.mem.Allocator, list: *std.ArrayList(Point), v: Point, d0: Poi
                 while (sweep < 0) sweep += 2 * std.math.pi;
             }
             if (@abs(cross) < 1e-9) sweep = if (sign > 0) -std.math.pi else std.math.pi;
-            return arcPoints(a, list, v, hw, start, sweep, tolerance);
+            return arcPoints(allocator, list, v, hw, start, sweep, tolerance);
         },
         .miter => {
             const cos = m0.x * m1.x + m0.y * m1.y;
             if (cos > -1 + 1e-9) {
                 const ratio = @sqrt(2 / (1 + cos));
                 if (ratio <= stroke.miter_limit) {
-                    if (unit(.{ .x = 0, .y = 0 }, .{ .x = m0.x + m1.x, .y = m0.y + m1.y })) |mid| try list.append(a, offset(v, mid, hw * ratio));
+                    if (unit(.{ .x = 0, .y = 0 }, .{ .x = m0.x + m1.x, .y = m0.y + m1.y })) |mid| try list.append(allocator, offset(v, mid, hw * ratio));
                 }
             }
         },
         .bevel => {},
     }
-    try list.append(a, end);
+    try list.append(allocator, end);
 }
 
 /// Adds a cap at `p` facing `d`, from the left offset to the right offset.
-fn capPoints(a: std.mem.Allocator, list: *std.ArrayList(Point), p: Point, d: Point, stroke: Stroke, tolerance: f64) !void {
+fn capPoints(allocator: std.mem.Allocator, list: *std.ArrayList(Point), p: Point, d: Point, stroke: Stroke, tolerance: f64) !void {
     const hw = stroke.width / 2;
     const n: Point = .{ .x = -d.y, .y = d.x };
     switch (stroke.cap) {
         .butt => {},
         .square => {
             const tip = offset(p, d, hw);
-            try list.append(a, offset(tip, n, hw));
-            try list.append(a, offset(tip, n, -hw));
+            try list.append(allocator, offset(tip, n, hw));
+            try list.append(allocator, offset(tip, n, -hw));
         },
         .round => {
             const start = std.math.atan2(n.y, n.x);
             // From the left normal through `d` to the right normal.
             const sweep: f64 = if (n.x * d.y - n.y * d.x > 0) std.math.pi else -std.math.pi;
-            try arcPoints(a, list, p, hw, start, sweep, tolerance);
+            try arcPoints(allocator, list, p, hw, start, sweep, tolerance);
             _ = list.pop();
         },
     }
-    try list.append(a, offset(p, n, -hw));
+    try list.append(allocator, offset(p, n, -hw));
 }
 
-fn strokePolyline(a: std.mem.Allocator, raw: []const Point, closed_input: bool, stroke: Stroke, tolerance: f64, out: *Flat) !void {
+fn strokePolyline(allocator: std.mem.Allocator, raw: []const Point, closed_input: bool, stroke: Stroke, tolerance: f64, out: *Flat) !void {
     const hw = stroke.width / 2;
     // Drop repeated points; zero-length segments have no direction.
     var points: std.ArrayList(Point) = .empty;
-    defer points.deinit(a);
+    defer points.deinit(allocator);
     for (raw) |p| {
         if (points.items.len > 0) {
             const last = points.items[points.items.len - 1];
             if (std.math.hypot(p.x - last.x, p.y - last.y) < 1e-9) continue;
         }
-        try points.append(a, p);
+        try points.append(allocator, p);
     }
     var closed = closed_input;
     if (closed and points.items.len > 2) {
@@ -491,8 +491,8 @@ fn strokePolyline(a: std.mem.Allocator, raw: []const Point, closed_input: bool, 
         // Zero-length subpaths draw caps only, facing along the x axis.
         if (!closed and pts.len == 1) switch (stroke.cap) {
             .butt => {},
-            .round => try circle(a, out, pts[0], hw, tolerance),
-            .square => try out.polygon(a, &.{
+            .round => try circle(allocator, out, pts[0], hw, tolerance),
+            .square => try out.polygon(allocator, &.{
                 .{ .x = pts[0].x - hw, .y = pts[0].y - hw },
                 .{ .x = pts[0].x + hw, .y = pts[0].y - hw },
                 .{ .x = pts[0].x + hw, .y = pts[0].y + hw },
@@ -503,64 +503,64 @@ fn strokePolyline(a: std.mem.Allocator, raw: []const Point, closed_input: bool, 
     }
     if (pts.len == 2) closed = false;
     const segments = if (closed) pts.len else pts.len - 1;
-    const directions = try a.alloc(Point, segments);
-    defer a.free(directions);
+    const directions = try allocator.alloc(Point, segments);
+    defer allocator.free(directions);
     for (directions, 0..) |*d, i| d.* = unit(pts[i], pts[(i + 1) % pts.len]).?;
     var left: std.ArrayList(Point) = .empty;
-    defer left.deinit(a);
+    defer left.deinit(allocator);
     var right: std.ArrayList(Point) = .empty;
-    defer right.deinit(a);
+    defer right.deinit(allocator);
     for (directions, 0..) |d, i| {
         const n: Point = .{ .x = -d.y, .y = d.x };
         const p0 = pts[i];
         const p1 = pts[(i + 1) % pts.len];
         if (i == 0) {
-            try left.append(a, offset(p0, n, hw));
-            try right.append(a, offset(p0, n, -hw));
+            try left.append(allocator, offset(p0, n, hw));
+            try right.append(allocator, offset(p0, n, -hw));
         } else {
-            try sideJoin(a, &left, p0, directions[i - 1], d, 1, stroke, tolerance);
-            try sideJoin(a, &right, p0, directions[i - 1], d, -1, stroke, tolerance);
+            try sideJoin(allocator, &left, p0, directions[i - 1], d, 1, stroke, tolerance);
+            try sideJoin(allocator, &right, p0, directions[i - 1], d, -1, stroke, tolerance);
         }
-        try left.append(a, offset(p1, n, hw));
-        try right.append(a, offset(p1, n, -hw));
+        try left.append(allocator, offset(p1, n, hw));
+        try right.append(allocator, offset(p1, n, -hw));
     }
     if (closed) {
         // Join back into the first segment; each loop closes onto its first point.
-        try sideJoin(a, &left, pts[0], directions[segments - 1], directions[0], 1, stroke, tolerance);
-        try sideJoin(a, &right, pts[0], directions[segments - 1], directions[0], -1, stroke, tolerance);
+        try sideJoin(allocator, &left, pts[0], directions[segments - 1], directions[0], 1, stroke, tolerance);
+        try sideJoin(allocator, &right, pts[0], directions[segments - 1], directions[0], -1, stroke, tolerance);
         _ = left.pop();
         _ = right.pop();
-        try out.contourRaw(a, left.items, true);
-        try out.contourRaw(a, right.items, false);
+        try out.contourRaw(allocator, left.items, true);
+        try out.contourRaw(allocator, right.items, false);
         return;
     }
     // Open: left side, end cap, right side backwards, start cap.
-    try capPoints(a, &left, pts[pts.len - 1], directions[segments - 1], stroke, tolerance);
+    try capPoints(allocator, &left, pts[pts.len - 1], directions[segments - 1], stroke, tolerance);
     _ = left.pop();
     var i = right.items.len;
     while (i > 0) {
         i -= 1;
-        try left.append(a, right.items[i]);
+        try left.append(allocator, right.items[i]);
     }
     const first = directions[0];
-    try capPoints(a, &left, pts[0], .{ .x = -first.x, .y = -first.y }, stroke, tolerance);
+    try capPoints(allocator, &left, pts[0], .{ .x = -first.x, .y = -first.y }, stroke, tolerance);
     _ = left.pop();
     // Stroke outlines must wind in the same direction as standalone caps.
-    try out.contourRaw(a, left.items, true);
+    try out.contourRaw(allocator, left.items, true);
 }
 
 /// Builds fill polygons covering `stroke` of the user-space polylines in `flat`.
-pub fn strokeOutline(a: std.mem.Allocator, flat: Flat, stroke: Stroke, tolerance: f64, out: *Flat) !void {
+pub fn strokeOutline(allocator: std.mem.Allocator, flat: Flat, stroke: Stroke, tolerance: f64, out: *Flat) !void {
     if (!(stroke.width > 0)) return;
     var dash_total: f64 = 0;
     for (stroke.dashes) |dash| dash_total += @max(dash, 0);
     const dashed = stroke.dashes.len > 0 and dash_total > 1e-9;
     var scratch: std.ArrayList(Point) = .empty;
-    defer scratch.deinit(a);
+    defer scratch.deinit(allocator);
     for (flat.contours.items) |c| {
         const points = flat.contour(c);
         if (!dashed) {
-            try strokePolyline(a, points, c.closed, stroke, tolerance, out);
+            try strokePolyline(allocator, points, c.closed, stroke, tolerance, out);
             continue;
         }
         // Walk the polyline, emitting the "on" pieces of the dash pattern as open strokes.
@@ -573,7 +573,7 @@ pub fn strokeOutline(a: std.mem.Allocator, flat: Flat, stroke: Stroke, tolerance
         var left = @max(stroke.dashes[index % stroke.dashes.len], 0) - remaining;
         var on = index % 2 == 0;
         scratch.clearRetainingCapacity();
-        if (on) try scratch.append(a, points[0]);
+        if (on) try scratch.append(allocator, points[0]);
         const count = if (c.closed) points.len else points.len - 1;
         for (0..count) |i| {
             var p0 = points[i];
@@ -583,11 +583,11 @@ pub fn strokeOutline(a: std.mem.Allocator, flat: Flat, stroke: Stroke, tolerance
                 const t = left / length;
                 const mid: Point = .{ .x = p0.x + (p1.x - p0.x) * t, .y = p0.y + (p1.y - p0.y) * t };
                 if (on) {
-                    try scratch.append(a, mid);
-                    try strokePolyline(a, scratch.items, false, stroke, tolerance, out);
+                    try scratch.append(allocator, mid);
+                    try strokePolyline(allocator, scratch.items, false, stroke, tolerance, out);
                     scratch.clearRetainingCapacity();
                 } else {
-                    try scratch.append(a, mid);
+                    try scratch.append(allocator, mid);
                 }
                 on = !on;
                 length -= left;
@@ -596,9 +596,9 @@ pub fn strokeOutline(a: std.mem.Allocator, flat: Flat, stroke: Stroke, tolerance
                 left = @max(stroke.dashes[index % stroke.dashes.len], 0);
             }
             left -= length;
-            if (on) try scratch.append(a, p1);
+            if (on) try scratch.append(allocator, p1);
         }
-        if (on and scratch.items.len > 1) try strokePolyline(a, scratch.items, false, stroke, tolerance, out);
+        if (on and scratch.items.len > 1) try strokePolyline(allocator, scratch.items, false, stroke, tolerance, out);
     }
 }
 
@@ -612,8 +612,8 @@ pub const Mask = struct {
     height: u32 = 0,
     alpha: []f32 = &.{},
 
-    pub fn deinit(self: Mask, a: std.mem.Allocator) void {
-        a.free(self.alpha);
+    pub fn deinit(self: Mask, allocator: std.mem.Allocator) void {
+        allocator.free(self.alpha);
     }
     pub fn at(self: Mask, x: u32, y: u32) f32 {
         if (x < self.x or y < self.y or x >= self.x + self.width or y >= self.y + self.height) return 0;
@@ -650,9 +650,9 @@ pub const Spans = struct {
 
     pub const Run = struct { x: u32, len: u32, alpha: f32 };
 
-    pub fn deinit(self: Spans, a: std.mem.Allocator) void {
-        a.free(self.rows);
-        a.free(self.runs);
+    pub fn deinit(self: Spans, allocator: std.mem.Allocator) void {
+        allocator.free(self.rows);
+        allocator.free(self.runs);
     }
     /// The runs of absolute row `y`, empty outside the spans.
     pub fn row(self: Spans, y: usize) []const Run {
@@ -667,7 +667,7 @@ pub const Spans = struct {
 
 /// Accumulates runs row by row, merging equal neighbors.
 pub const Builder = struct {
-    a: std.mem.Allocator,
+    allocator: std.mem.Allocator,
     y: u32,
     height: u32,
     rows: std.ArrayList(u32) = .empty,
@@ -675,15 +675,15 @@ pub const Builder = struct {
     x0: u32 = std.math.maxInt(u32),
     x1: u32 = 0,
 
-    pub fn init(a: std.mem.Allocator, y: u32, height: u32) !Builder {
-        var builder: Builder = .{ .a = a, .y = y, .height = height };
-        try builder.rows.ensureTotalCapacity(a, height + 1);
+    pub fn init(allocator: std.mem.Allocator, y: u32, height: u32) !Builder {
+        var builder: Builder = .{ .allocator = allocator, .y = y, .height = height };
+        try builder.rows.ensureTotalCapacity(allocator, height + 1);
         builder.rows.appendAssumeCapacity(0);
         return builder;
     }
     pub fn deinit(self: *Builder) void {
-        self.rows.deinit(self.a);
-        self.runs.deinit(self.a);
+        self.rows.deinit(self.allocator);
+        self.runs.deinit(self.allocator);
     }
     pub fn add(self: *Builder, x: u32, len: u32, alpha: f32) !void {
         if (len == 0 or !(alpha > 1.0 / 512.0)) return;
@@ -697,12 +697,12 @@ pub const Builder = struct {
                 return;
             }
         }
-        try self.runs.append(self.a, .{ .x = x, .len = len, .alpha = value });
+        try self.runs.append(self.allocator, .{ .x = x, .len = len, .alpha = value });
         self.x0 = @min(self.x0, x);
         self.x1 = @max(self.x1, x + len);
     }
     pub fn endRow(self: *Builder) !void {
-        try self.rows.append(self.a, @intCast(self.runs.items.len));
+        try self.rows.append(self.allocator, @intCast(self.runs.items.len));
     }
     /// Repeats the last finished row `count` more times.
     pub fn repeatRow(self: *Builder, count: usize) !void {
@@ -710,11 +710,11 @@ pub const Builder = struct {
         const start = rows[rows.len - 2];
         const end = rows[rows.len - 1];
         // Reserve first: appending a slice of the list to itself must not reallocate.
-        try self.runs.ensureUnusedCapacity(self.a, (end - start) * count);
-        try self.rows.ensureUnusedCapacity(self.a, count);
+        try self.runs.ensureUnusedCapacity(self.allocator, (end - start) * count);
+        try self.rows.ensureUnusedCapacity(self.allocator, count);
         for (0..count) |_| {
             self.runs.appendSliceAssumeCapacity(self.runs.items[start..end]);
-            try self.rows.append(self.a, @intCast(self.runs.items.len));
+            try self.rows.append(self.allocator, @intCast(self.runs.items.len));
         }
     }
     pub fn finish(self: *Builder) !Spans {
@@ -727,8 +727,8 @@ pub const Builder = struct {
             .height = self.height,
             .x0 = self.x0,
             .x1 = self.x1,
-            .rows = try self.rows.toOwnedSlice(self.a),
-            .runs = try self.runs.toOwnedSlice(self.a),
+            .rows = try self.rows.toOwnedSlice(self.allocator),
+            .runs = try self.runs.toOwnedSlice(self.allocator),
         };
     }
 };
@@ -744,32 +744,32 @@ const Accumulator = struct {
     /// First column stored; arrays cover only the shape's columns.
     left: u32,
 
-    fn init(a: std.mem.Allocator, width: u32, left: u32, right: u32) !Accumulator {
+    fn init(allocator: std.mem.Allocator, width: u32, left: u32, right: u32) !Accumulator {
         const n = @as(usize, right - left) + 2;
-        const self: Accumulator = .{ .cover = try a.alloc(f32, n), .delta = try a.alloc(f32, n), .marked = try a.alloc(bool, n), .width = width, .left = left };
+        const self: Accumulator = .{ .cover = try allocator.alloc(f32, n), .delta = try allocator.alloc(f32, n), .marked = try allocator.alloc(bool, n), .width = width, .left = left };
         @memset(self.cover, 0);
         @memset(self.delta, 0);
         @memset(self.marked, false);
         return self;
     }
-    fn deinit(self: *Accumulator, a: std.mem.Allocator) void {
-        a.free(self.cover);
-        a.free(self.delta);
-        a.free(self.marked);
-        self.touched.deinit(a);
+    fn deinit(self: *Accumulator, allocator: std.mem.Allocator) void {
+        allocator.free(self.cover);
+        allocator.free(self.delta);
+        allocator.free(self.marked);
+        self.touched.deinit(allocator);
     }
-    fn touch(self: *Accumulator, a: std.mem.Allocator, x: u32) !void {
+    fn touch(self: *Accumulator, allocator: std.mem.Allocator, x: u32) !void {
         if (self.marked[x - self.left]) return;
         self.marked[x - self.left] = true;
-        try self.touched.append(a, x);
+        try self.touched.append(allocator, x);
     }
     /// Adds `sign` times the exact area right of a line crossing the whole row
     /// from x = `top` to x = `bottom`, per column.
-    fn edge(self: *Accumulator, a: std.mem.Allocator, top: f64, bottom: f64, sign: f32) !void {
+    fn edge(self: *Accumulator, allocator: std.mem.Allocator, top: f64, bottom: f64, sign: f32) !void {
         const fw: f64 = @floatFromInt(self.width);
         const lo = @min(top, bottom);
         const hi = @max(top, bottom);
-        if (hi - lo < 1e-9) return self.column(a, lo, 1, sign);
+        if (hi - lo < 1e-9) return self.column(allocator, lo, 1, sign);
         const height = hi - lo;
         var x = lo;
         while (x < hi) {
@@ -777,24 +777,24 @@ const Accumulator = struct {
             const next = if (x < 0) @min(hi, 0) else @min(hi, @floor(x) + 1);
             const share = (next - x) / height;
             if (x >= fw) break;
-            try self.column(a, (x + next) / 2, share, sign);
+            try self.column(allocator, (x + next) / 2, share, sign);
             x = next;
         }
     }
 
     /// A line at mean position `x` over `share` of the row's height.
-    fn column(self: *Accumulator, a: std.mem.Allocator, x: f64, share: f64, sign: f32) !void {
+    fn column(self: *Accumulator, allocator: std.mem.Allocator, x: f64, share: f64, sign: f32) !void {
         const weight: f32 = @floatCast(share);
         if (x < 0) {
             self.delta[0 - self.left] += sign * weight;
-            return self.touch(a, 0);
+            return self.touch(allocator, 0);
         }
         if (x >= @as(f64, @floatFromInt(self.width))) return;
         const i: u32 = @intFromFloat(@floor(x));
         self.cover[i - self.left] += sign * weight * @as(f32, @floatCast(@as(f64, @floatFromInt(i + 1)) - x));
         self.delta[i + 1 - self.left] += sign * weight;
-        try self.touch(a, i);
-        try self.touch(a, i + 1);
+        try self.touch(allocator, i);
+        try self.touch(allocator, i + 1);
     }
 
     /// Emits the row's runs in column order and resets the touched columns.
@@ -821,30 +821,30 @@ const Accumulator = struct {
 };
 
 /// Apply parity to sorted crossings before summing pixel coverage.
-fn evenOddRow(a: std.mem.Allocator, accumulator: *Accumulator, crossings: *std.ArrayList(f64), edges: []const Edge, y: f64, vertical: bool) !void {
+fn evenOddRow(allocator: std.mem.Allocator, accumulator: *Accumulator, crossings: *std.ArrayList(f64), edges: []const Edge, y: f64, vertical: bool) !void {
     const samples: usize = if (vertical) 1 else 16;
     const weight: f32 = 1 / @as(f32, @floatFromInt(samples));
     for (0..samples) |sample| {
         const scan_y = y + (@as(f64, @floatFromInt(sample)) + 0.5) / @as(f64, @floatFromInt(samples));
         crossings.clearRetainingCapacity();
         for (edges) |edge| {
-            if (edge.y0 <= scan_y and scan_y < edge.y1) try crossings.append(a, edge.at(scan_y));
+            if (edge.y0 <= scan_y and scan_y < edge.y1) try crossings.append(allocator, edge.at(scan_y));
         }
         const xs = crossings.items;
         std.mem.sortUnstable(f64, xs, {}, std.sort.asc(f64));
         var i: usize = 0;
         while (i + 1 < xs.len) : (i += 2) {
             if (xs[i] == xs[i + 1]) continue;
-            try accumulator.column(a, xs[i], 1, weight);
-            try accumulator.column(a, xs[i + 1], 1, -weight);
+            try accumulator.column(allocator, xs[i], 1, weight);
+            try accumulator.column(allocator, xs[i + 1], 1, -weight);
         }
     }
 }
 
 /// Computes anti-aliased coverage of the closed device-space contours in `flat` as runs.
-pub fn rasterizeSpans(a: std.mem.Allocator, flat: Flat, rule: FillRule, width: u32, height: u32) !Spans {
+pub fn rasterizeSpans(allocator: std.mem.Allocator, flat: Flat, rule: FillRule, width: u32, height: u32) !Spans {
     var edges: std.ArrayList(Edge) = .empty;
-    defer edges.deinit(a);
+    defer edges.deinit(allocator);
     var top: f64 = std.math.inf(f64);
     var min_x: f64 = std.math.inf(f64);
     var max_x: f64 = -std.math.inf(f64);
@@ -860,7 +860,7 @@ pub fn rasterizeSpans(a: std.mem.Allocator, flat: Flat, rule: FillRule, width: u
             max_x = @max(max_x, p.x);
             bottom = @max(bottom, p.y);
             if (p.y == q.y) continue;
-            try edges.append(a, if (p.y < q.y)
+            try edges.append(allocator, if (p.y < q.y)
                 .{ .x0 = p.x, .y0 = p.y, .x1 = q.x, .y1 = q.y, .dir = 1, .slope = (q.x - p.x) / (q.y - p.y) }
             else
                 .{ .x0 = q.x, .y0 = q.y, .x1 = p.x, .y1 = p.y, .dir = -1, .slope = (p.x - q.x) / (p.y - q.y) });
@@ -876,19 +876,19 @@ pub fn rasterizeSpans(a: std.mem.Allocator, flat: Flat, rule: FillRule, width: u
             return l.y0 < r.y0;
         }
     }.less);
-    var builder: Builder = try .init(a, y0, y1 - y0);
+    var builder: Builder = try .init(allocator, y0, y1 - y0);
     errdefer builder.deinit();
     var active: std.ArrayList(Edge) = .empty;
-    defer active.deinit(a);
+    defer active.deinit(allocator);
     var crossings: std.ArrayList(f64) = .empty;
-    defer crossings.deinit(a);
+    defer crossings.deinit(allocator);
     const fw: f64 = @floatFromInt(width);
     // Interpolated crossings can round an ulp past the outline's leftmost
     // point; on a whole pixel that is the column before it, so keep one spare.
     const left: u32 = @intFromFloat(std.math.clamp(@floor(min_x) - 1, 0, fw));
     const right: u32 = @intFromFloat(std.math.clamp(@ceil(max_x) + 1, 0, fw));
-    var accumulator: Accumulator = try .init(a, width, left, @max(left, right));
-    defer accumulator.deinit(a);
+    var accumulator: Accumulator = try .init(allocator, width, left, @max(left, right));
+    defer accumulator.deinit(allocator);
     var next: usize = 0;
     var row_y: usize = y0;
     while (row_y < y1) : (row_y += 1) {
@@ -901,7 +901,7 @@ pub fn rasterizeSpans(a: std.mem.Allocator, flat: Flat, rule: FillRule, width: u
         };
         active.items.len = keep;
         while (next < edges.items.len and edges.items[next].y0 < y + 1) : (next += 1) {
-            if (edges.items[next].y1 > y) try active.append(a, edges.items[next]);
+            if (edges.items[next].y1 > y) try active.append(allocator, edges.items[next]);
         }
         // Integrate signed edge areas directly for nonzero fills.
         var vertical = true;
@@ -910,11 +910,11 @@ pub fn rasterizeSpans(a: std.mem.Allocator, flat: Flat, rule: FillRule, width: u
             const ya = @max(e.y0, y);
             const yb = @min(e.y1, y + 1);
             if (yb <= ya) continue;
-            if (rule == .nonzero) try accumulator.edge(a, e.at(ya), e.at(yb), @as(f32, @floatCast(yb - ya)) * @as(f32, @floatFromInt(e.dir)));
+            if (rule == .nonzero) try accumulator.edge(allocator, e.at(ya), e.at(yb), @as(f32, @floatCast(yb - ya)) * @as(f32, @floatFromInt(e.dir)));
             vertical = vertical and e.x0 == e.x1 and ya == y and yb == y + 1;
             last = @min(last, @floor(e.y1));
         }
-        if (rule == .evenodd) try evenOddRow(a, &accumulator, &crossings, active.items, y, vertical);
+        if (rule == .evenodd) try evenOddRow(allocator, &accumulator, &crossings, active.items, y, vertical);
         try accumulator.flush(&builder);
         try builder.endRow();
         // Rows between vertical edges repeat until an edge ends or starts
@@ -930,10 +930,10 @@ pub fn rasterizeSpans(a: std.mem.Allocator, flat: Flat, rule: FillRule, width: u
 }
 
 /// Converts runs into dense per-pixel coverage over their bounding box.
-pub fn expand(a: std.mem.Allocator, spans: Spans) !Mask {
+pub fn expand(allocator: std.mem.Allocator, spans: Spans) !Mask {
     if (spans.empty()) return .{};
     const mw = spans.x1 - spans.x0;
-    const alpha = try a.alloc(f32, @as(usize, mw) * spans.height);
+    const alpha = try allocator.alloc(f32, @as(usize, mw) * spans.height);
     @memset(alpha, 0);
     for (0..spans.height) |r| {
         for (spans.row(spans.y + r)) |run| @memset(alpha[r * mw + (run.x - spans.x0) ..][0..run.len], run.alpha);
@@ -948,16 +948,16 @@ pub const Target = struct {
     height: u32,
     stride: u32,
 
-    pub fn init(a: std.mem.Allocator, width: u32, height: u32) !Target {
-        const pixels = try a.alloc(u32, @as(usize, width) * height);
+    pub fn init(allocator: std.mem.Allocator, width: u32, height: u32) !Target {
+        const pixels = try allocator.alloc(u32, @as(usize, width) * height);
         @memset(pixels, 0);
         return .{ .pixels = pixels, .width = width, .height = height, .stride = width };
     }
     pub fn fromBytes(bytes: []align(@alignOf(u32)) u8, width: u32, height: u32, stride_bytes: usize) Target {
         return .{ .pixels = std.mem.bytesAsSlice(u32, bytes), .width = width, .height = height, .stride = @intCast(stride_bytes / 4) };
     }
-    pub fn deinit(self: Target, a: std.mem.Allocator) void {
-        a.free(self.pixels);
+    pub fn deinit(self: Target, allocator: std.mem.Allocator) void {
+        allocator.free(self.pixels);
     }
 };
 
@@ -1097,16 +1097,16 @@ pub fn fill(target: Target, mask: Mask, paint: Paint, opacity: f32) void {
 }
 
 /// Fills a path in user space under transform `t`.
-pub fn fillPath(a: std.mem.Allocator, target: Target, path: Path, t: Transform, rule: FillRule, paint: Paint, opacity: f32) !void {
-    const spans = try fillSpans(a, path, t, rule, target.width, target.height, default_tolerance);
-    defer spans.deinit(a);
+pub fn fillPath(allocator: std.mem.Allocator, target: Target, path: Path, t: Transform, rule: FillRule, paint: Paint, opacity: f32) !void {
+    const spans = try fillSpans(allocator, path, t, rule, target.width, target.height, default_tolerance);
+    defer spans.deinit(allocator);
     fillRuns(target, spans, paint, opacity);
 }
 
 /// Strokes a path in user space; the stroke width scales with `t`.
-pub fn strokePath(a: std.mem.Allocator, target: Target, path: Path, t: Transform, stroke: Stroke, paint: Paint, opacity: f32) !void {
-    const spans = try strokeSpans(a, path, t, stroke, target.width, target.height, default_tolerance);
-    defer spans.deinit(a);
+pub fn strokePath(allocator: std.mem.Allocator, target: Target, path: Path, t: Transform, stroke: Stroke, paint: Paint, opacity: f32) !void {
+    const spans = try strokeSpans(allocator, path, t, stroke, target.width, target.height, default_tolerance);
+    defer spans.deinit(allocator);
     fillRuns(target, spans, paint, opacity);
 }
 
@@ -1134,37 +1134,37 @@ pub fn fillRuns(target: Target, spans: Spans, paint: Paint, opacity: f32) void {
     }
 }
 
-pub fn fillMask(a: std.mem.Allocator, path: Path, t: Transform, rule: FillRule, width: u32, height: u32) !Mask {
-    const spans = try fillSpans(a, path, t, rule, width, height, default_tolerance);
-    defer spans.deinit(a);
-    return expand(a, spans);
+pub fn fillMask(allocator: std.mem.Allocator, path: Path, t: Transform, rule: FillRule, width: u32, height: u32) !Mask {
+    const spans = try fillSpans(allocator, path, t, rule, width, height, default_tolerance);
+    defer spans.deinit(allocator);
+    return expand(allocator, spans);
 }
 
-pub fn strokeMask(a: std.mem.Allocator, path: Path, t: Transform, stroke: Stroke, width: u32, height: u32) !Mask {
-    const spans = try strokeSpans(a, path, t, stroke, width, height, default_tolerance);
-    defer spans.deinit(a);
-    return expand(a, spans);
+pub fn strokeMask(allocator: std.mem.Allocator, path: Path, t: Transform, stroke: Stroke, width: u32, height: u32) !Mask {
+    const spans = try strokeSpans(allocator, path, t, stroke, width, height, default_tolerance);
+    defer spans.deinit(allocator);
+    return expand(allocator, spans);
 }
 
 /// `tolerance` is the maximum chord deviation in device pixels.
-pub fn fillSpans(a: std.mem.Allocator, path: Path, t: Transform, rule: FillRule, width: u32, height: u32, tolerance: f64) !Spans {
+pub fn fillSpans(allocator: std.mem.Allocator, path: Path, t: Transform, rule: FillRule, width: u32, height: u32, tolerance: f64) !Spans {
     var flat: Flat = .{};
-    defer flat.deinit(a);
-    try flatten(a, path, t, tolerance, &flat);
-    return rasterizeSpans(a, flat, rule, width, height);
+    defer flat.deinit(allocator);
+    try flatten(allocator, path, t, tolerance, &flat);
+    return rasterizeSpans(allocator, flat, rule, width, height);
 }
 
-pub fn strokeSpans(a: std.mem.Allocator, path: Path, t: Transform, stroke: Stroke, width: u32, height: u32, device_tolerance: f64) !Spans {
+pub fn strokeSpans(allocator: std.mem.Allocator, path: Path, t: Transform, stroke: Stroke, width: u32, height: u32, device_tolerance: f64) !Spans {
     const factor = @max(t.scaleFactor(), 1e-6);
     const tolerance = device_tolerance / factor;
     var user: Flat = .{};
-    defer user.deinit(a);
-    try flatten(a, path, .identity, tolerance, &user);
+    defer user.deinit(allocator);
+    try flatten(allocator, path, .identity, tolerance, &user);
     var outline: Flat = .{};
-    defer outline.deinit(a);
-    try strokeOutline(a, user, stroke, tolerance, &outline);
+    defer outline.deinit(allocator);
+    try strokeOutline(allocator, user, stroke, tolerance, &outline);
     outline.transform(t);
-    return rasterizeSpans(a, outline, .nonzero, width, height);
+    return rasterizeSpans(allocator, outline, .nonzero, width, height);
 }
 
 /// Composites `layer` onto `target` scaled by `opacity` and an optional full-size `mask`.
@@ -1192,13 +1192,13 @@ pub fn composite(target: Target, layer: Target, opacity: f32, mask: ?[]const f32
 }
 
 test "filled rectangles have exact interior and fractional edge coverage" {
-    const a = std.testing.allocator;
-    const target = try Target.init(a, 8, 8);
-    defer target.deinit(a);
+    const allocator = std.testing.allocator;
+    const target = try Target.init(allocator, 8, 8);
+    defer target.deinit(allocator);
     var path: Path = .{};
-    defer path.deinit(a);
-    try path.rect(a, 1.5, 2, 4, 3);
-    try fillPath(a, target, path, .identity, .nonzero, .{ .solid = 0xffff0000 }, 1);
+    defer path.deinit(allocator);
+    try path.rect(allocator, 1.5, 2, 4, 3);
+    try fillPath(allocator, target, path, .identity, .nonzero, .{ .solid = 0xffff0000 }, 1);
     try std.testing.expectEqual(@as(u32, 0), target.pixels[1 * 8 + 3]);
     try std.testing.expectEqual(@as(u32, 0xffff0000), target.pixels[3 * 8 + 3]);
     // Half-covered left column.
@@ -1207,56 +1207,56 @@ test "filled rectangles have exact interior and fractional edge coverage" {
 }
 
 test "even-odd fill leaves holes while nonzero fills nested contours" {
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var path: Path = .{};
-    defer path.deinit(a);
-    try path.rect(a, 0, 0, 10, 10);
-    try path.rect(a, 3, 3, 4, 4);
-    const even = try fillMask(a, path, .identity, .evenodd, 10, 10);
-    defer even.deinit(a);
-    const nonzero = try fillMask(a, path, .identity, .nonzero, 10, 10);
-    defer nonzero.deinit(a);
+    defer path.deinit(allocator);
+    try path.rect(allocator, 0, 0, 10, 10);
+    try path.rect(allocator, 3, 3, 4, 4);
+    const even = try fillMask(allocator, path, .identity, .evenodd, 10, 10);
+    defer even.deinit(allocator);
+    const nonzero = try fillMask(allocator, path, .identity, .nonzero, 10, 10);
+    defer nonzero.deinit(allocator);
     try std.testing.expectEqual(@as(f32, 0), even.at(5, 5));
     try std.testing.expectEqual(@as(f32, 1), nonzero.at(5, 5));
     try std.testing.expectEqual(@as(f32, 1), even.at(1, 1));
 }
 
 test "even-odd fill cancels coincident contours along a fractional edge" {
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var path: Path = .{};
-    defer path.deinit(a);
-    try path.rect(a, 0, 0, 1.5, 2);
-    try path.rect(a, 0, 0, 1.5, 2);
-    const mask = try fillMask(a, path, .identity, .evenodd, 3, 2);
-    defer mask.deinit(a);
+    defer path.deinit(allocator);
+    try path.rect(allocator, 0, 0, 1.5, 2);
+    try path.rect(allocator, 0, 0, 1.5, 2);
+    const mask = try fillMask(allocator, path, .identity, .evenodd, 3, 2);
+    defer mask.deinit(allocator);
     try std.testing.expectEqual(@as(f32, 0), mask.at(1, 0));
 }
 
 test "standalone round caps and overlapping strokes have compatible winding" {
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var path: Path = .{};
-    defer path.deinit(a);
-    try path.moveTo(a, .{ .x = 2, .y = 8 });
-    try path.lineTo(a, .{ .x = 14, .y = 8 });
-    try path.moveTo(a, .{ .x = 8, .y = 8 });
-    try path.lineTo(a, .{ .x = 8, .y = 8 });
-    const mask = try strokeMask(a, path, .identity, .{ .width = 6, .cap = .round }, 16, 16);
-    defer mask.deinit(a);
+    defer path.deinit(allocator);
+    try path.moveTo(allocator, .{ .x = 2, .y = 8 });
+    try path.lineTo(allocator, .{ .x = 14, .y = 8 });
+    try path.moveTo(allocator, .{ .x = 8, .y = 8 });
+    try path.lineTo(allocator, .{ .x = 8, .y = 8 });
+    const mask = try strokeMask(allocator, path, .identity, .{ .width = 6, .cap = .round }, 16, 16);
+    defer mask.deinit(allocator);
     try std.testing.expectEqual(@as(f32, 1), mask.at(8, 8));
 }
 
 test "circles approximate pi r squared and strokes cover their width" {
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var path: Path = .{};
-    defer path.deinit(a);
-    try path.ellipse(a, .{ .x = 20, .y = 20 }, 10, 10);
-    const disc = try fillMask(a, path, .identity, .nonzero, 40, 40);
-    defer disc.deinit(a);
+    defer path.deinit(allocator);
+    try path.ellipse(allocator, .{ .x = 20, .y = 20 }, 10, 10);
+    const disc = try fillMask(allocator, path, .identity, .nonzero, 40, 40);
+    defer disc.deinit(allocator);
     var area: f64 = 0;
     for (disc.alpha) |value| area += value;
     try std.testing.expectApproxEqRel(std.math.pi * 100, area, 0.01);
-    const ring = try strokeMask(a, path, .identity, .{ .width = 2 }, 40, 40);
-    defer ring.deinit(a);
+    const ring = try strokeMask(allocator, path, .identity, .{ .width = 2 }, 40, 40);
+    defer ring.deinit(allocator);
     area = 0;
     for (ring.alpha) |value| area += value;
     try std.testing.expectApproxEqRel(2 * std.math.pi * 10 * 2, area, 0.02);
@@ -1264,16 +1264,16 @@ test "circles approximate pi r squared and strokes cover their width" {
 }
 
 test "miter, bevel and round joins and dashes stay within bounds" {
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var path: Path = .{};
-    defer path.deinit(a);
-    try path.moveTo(a, .{ .x = 4, .y = 16 });
-    try path.lineTo(a, .{ .x = 16, .y = 4 });
-    try path.lineTo(a, .{ .x = 28, .y = 16 });
+    defer path.deinit(allocator);
+    try path.moveTo(allocator, .{ .x = 4, .y = 16 });
+    try path.lineTo(allocator, .{ .x = 16, .y = 4 });
+    try path.lineTo(allocator, .{ .x = 28, .y = 16 });
     var areas: [3]f64 = undefined;
     for ([_]Join{ .miter, .bevel, .round }, &areas) |kind, *total| {
-        const mask = try strokeMask(a, path, .identity, .{ .width = 2, .join = kind, .cap = .butt }, 32, 32);
-        defer mask.deinit(a);
+        const mask = try strokeMask(allocator, path, .identity, .{ .width = 2, .join = kind, .cap = .butt }, 32, 32);
+        defer mask.deinit(allocator);
         total.* = 0;
         for (mask.alpha) |value| total.* += value;
         // The apex is covered and the inside of the corner is empty.
@@ -1283,19 +1283,19 @@ test "miter, bevel and round joins and dashes stay within bounds" {
     // The miter square at the outer corner equals the legs' overlap at the inner one.
     try std.testing.expect(areas[0] > areas[2] and areas[2] > areas[1]);
     try std.testing.expectApproxEqAbs(2 * 2 * 12 * std.math.sqrt2, areas[0], 0.3);
-    const dashed = try strokeMask(a, path, .identity, .{ .width = 2, .dashes = &.{ 2, 2 } }, 32, 32);
-    defer dashed.deinit(a);
+    const dashed = try strokeMask(allocator, path, .identity, .{ .width = 2, .dashes = &.{ 2, 2 } }, 32, 32);
+    defer dashed.deinit(allocator);
     var area: f64 = 0;
     for (dashed.alpha) |value| area += value;
     try std.testing.expect(area > 15 and area < 40);
 }
 
 test "SVG arcs reach their endpoints and transforms compose" {
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var path: Path = .{};
-    defer path.deinit(a);
-    try path.moveTo(a, .{ .x = 0, .y = 5 });
-    try path.svgArc(a, 5, 5, 0, false, true, .{ .x = 10, .y = 5 });
+    defer path.deinit(allocator);
+    try path.moveTo(allocator, .{ .x = 0, .y = 5 });
+    try path.svgArc(allocator, 5, 5, 0, false, true, .{ .x = 10, .y = 5 });
     const end = path.points.items[path.points.items.len - 1];
     try std.testing.expectEqual(@as(f64, 10), end.x);
     const box = path.bounds().?;
@@ -1310,17 +1310,17 @@ test "SVG arcs reach their endpoints and transforms compose" {
 test "edge crossings rounded just past a whole-pixel bound stay in the shape's columns" {
     // Interpolated crossings can land an ulp outside the outline's extremes;
     // with an extreme exactly on a pixel boundary that is the column before it.
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var prng = std.Random.DefaultPrng.init(1);
     const random = prng.random();
     for (0..2000) |_| {
         var path: Path = .{};
-        defer path.deinit(a);
+        defer path.deinit(allocator);
         const left: f64 = @floatFromInt(random.intRangeAtMost(u32, 1, 20));
-        try path.moveTo(a, .{ .x = left, .y = random.float(f64) * 30 });
-        for (0..4) |_| try path.lineTo(a, .{ .x = left + random.float(f64) * 40, .y = random.float(f64) * 30 });
-        try path.close(a);
-        const mask = try fillMask(a, path, .identity, .nonzero, 64, 32);
-        mask.deinit(a);
+        try path.moveTo(allocator, .{ .x = left, .y = random.float(f64) * 30 });
+        for (0..4) |_| try path.lineTo(allocator, .{ .x = left + random.float(f64) * 40, .y = random.float(f64) * 30 });
+        try path.close(allocator);
+        const mask = try fillMask(allocator, path, .identity, .nonzero, 64, 32);
+        mask.deinit(allocator);
     }
 }

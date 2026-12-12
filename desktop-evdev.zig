@@ -1309,11 +1309,11 @@ pub const Context = struct {
     suspended: bool = false,
     activity: Activity = .{},
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, interface: Interface, user_data: ?*anyopaque) !*Context {
-        const self = try a.create(Context);
-        errdefer a.destroy(self);
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, interface: Interface, user_data: ?*anyopaque) !*Context {
+        const self = try allocator.create(Context);
+        errdefer allocator.destroy(self);
         self.* = .{
-            .allocator = a,
+            .allocator = allocator,
             .io = io,
             .interface = interface,
             .user_data = user_data,

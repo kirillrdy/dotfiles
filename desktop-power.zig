@@ -83,8 +83,8 @@ pub const Backend = struct {
     root: []const u8 = "/sys",
     state: []const u8 = "/var/lib/desktop-power",
 
-    fn plan(self: Backend, a: std.mem.Allocator, io: std.Io, profile: Profile) !Plan {
-        var result = Plan{ .allocator = a };
+    fn plan(self: Backend, allocator: std.mem.Allocator, io: std.Io, profile: Profile) !Plan {
+        var result = Plan{ .allocator = allocator };
         errdefer result.deinit();
         var name: Path = undefined;
         var buffer: [1024]u8 = undefined;
@@ -135,10 +135,10 @@ pub const Backend = struct {
         return result;
     }
 
-    pub fn inspect(self: Backend, a: std.mem.Allocator, io: std.Io) State {
+    pub fn inspect(self: Backend, allocator: std.mem.Allocator, io: std.Io) State {
         var state = State{};
         inline for (std.meta.tags(Profile), 0..) |profile, i| {
-            if (self.plan(a, io, profile)) |value| {
+            if (self.plan(allocator, io, profile)) |value| {
                 var candidate = value;
                 defer candidate.deinit();
                 state.available[i] = true;
@@ -148,8 +148,8 @@ pub const Backend = struct {
         return state;
     }
 
-    pub fn apply(self: Backend, a: std.mem.Allocator, io: std.Io, profile: Profile) !void {
-        var changes = try self.plan(a, io, profile);
+    pub fn apply(self: Backend, allocator: std.mem.Allocator, io: std.Io, profile: Profile) !void {
+        var changes = try self.plan(allocator, io, profile);
         defer changes.deinit();
         var failure: ?anyerror = null;
         for (changes.changes.items) |change| {
@@ -186,7 +186,7 @@ pub const Backend = struct {
         std.Io.Dir.rename(std.Io.Dir.cwd(), staging, std.Io.Dir.cwd(), destination, io) catch return error.SaveFailed;
     }
 
-    pub fn restore(self: Backend, a: std.mem.Allocator, io: std.Io) !void {
+    pub fn restore(self: Backend, allocator: std.mem.Allocator, io: std.Io) !void {
         var name: Path = undefined;
         var buffer: [64]u8 = undefined;
         const value = read(io, try path(&name, "{s}/profile", .{self.state}), &buffer) catch |err| switch (err) {
@@ -194,7 +194,7 @@ pub const Backend = struct {
             else => return err,
         };
         // tmpfiles creates the file empty; nothing chosen yet means balanced.
-        try self.apply(a, io, try Profile.parse(if (value.len == 0) "balanced" else value));
+        try self.apply(allocator, io, try Profile.parse(if (value.len == 0) "balanced" else value));
     }
 
     /// Serializes changes between the session and the boot/resume restore.
@@ -207,10 +207,10 @@ pub const Backend = struct {
     }
 
     /// Applies and saves a profile chosen in the session.
-    pub fn set(self: Backend, a: std.mem.Allocator, io: std.Io, profile: Profile) !void {
+    pub fn set(self: Backend, allocator: std.mem.Allocator, io: std.Io, profile: Profile) !void {
         const held = try self.lock(io);
         defer held.close(io);
-        try self.apply(a, io, profile);
+        try self.apply(allocator, io, profile);
     }
 };
 

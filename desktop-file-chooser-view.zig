@@ -55,8 +55,8 @@ pub const View = struct {
     pub const cell_width = 168;
     pub const cell_height = 138;
 
-    pub fn deinit(self: *View, a: std.mem.Allocator) void {
-        self.icons.deinit(a);
+    pub fn deinit(self: *View, allocator: std.mem.Allocator) void {
+        self.icons.deinit(allocator);
     }
     pub fn rowHeight(self: *const View) f64 {
         return if (self.grid) cell_height else 52;

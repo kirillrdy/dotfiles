@@ -249,7 +249,7 @@ pub const Control = struct {
     }
 
     /// The card's PCM streams, with their names allocated in `a`.
-    pub fn enumPcms(self: *const Control, a: std.mem.Allocator) ![]PcmInfo {
+    pub fn enumPcms(self: *const Control, allocator: std.mem.Allocator) ![]PcmInfo {
         var list: std.ArrayList(PcmInfo) = .empty;
         var dev: c_int = -1;
         while (true) {
@@ -258,11 +258,11 @@ pub const Control = struct {
             for ([_]c_int{ abi.SNDRV_PCM_STREAM_PLAYBACK, abi.SNDRV_PCM_STREAM_CAPTURE }) |stream| {
                 var info: abi.snd_pcm_info = .{ .device = @intCast(dev), .stream = stream };
                 self.ioctl(abi.SNDRV_CTL_IOCTL_PCM_INFO, &info) catch continue;
-                try list.append(a, .{
+                try list.append(allocator, .{
                     .device = info.device,
                     .playback = stream == abi.SNDRV_PCM_STREAM_PLAYBACK,
-                    .id = try a.dupe(u8, std.mem.sliceTo(&info.id, 0)),
-                    .name = try a.dupe(u8, std.mem.sliceTo(&info.name, 0)),
+                    .id = try allocator.dupe(u8, std.mem.sliceTo(&info.id, 0)),
+                    .name = try allocator.dupe(u8, std.mem.sliceTo(&info.name, 0)),
                 });
             }
         }
@@ -270,10 +270,10 @@ pub const Control = struct {
     }
 
     /// The card's control elements, with their names allocated in `a`.
-    pub fn enumElements(self: *const Control, a: std.mem.Allocator) ![]Element {
+    pub fn enumElements(self: *const Control, allocator: std.mem.Allocator) ![]Element {
         var list_req: abi.snd_ctl_elem_list = .{};
         try self.ioctl(abi.SNDRV_CTL_IOCTL_ELEM_LIST, &list_req);
-        const ids = try a.alloc(abi.snd_ctl_elem_id, list_req.count);
+        const ids = try allocator.alloc(abi.snd_ctl_elem_id, list_req.count);
         @memset(ids, .{});
         list_req.space = list_req.count;
         list_req.pids = ids.ptr;
@@ -288,7 +288,7 @@ pub const Control = struct {
                 .device = info.id.device,
                 .kind = info.type,
                 .count = info.count,
-                .name = try a.dupe(u8, std.mem.sliceTo(&info.id.name, 0)),
+                .name = try allocator.dupe(u8, std.mem.sliceTo(&info.id.name, 0)),
             };
             const min: i64, const max: i64 = switch (info.type) {
                 abi.SNDRV_CTL_ELEM_TYPE_INTEGER => .{ info.value.integer.min, info.value.integer.max },
@@ -305,7 +305,7 @@ pub const Control = struct {
                     elem.unity = unityStep(tlv[2..], min, max) orelse max;
                 } else |_| {}
             }
-            try elements.append(a, elem);
+            try elements.append(allocator, elem);
         }
         return elements.items;
     }
@@ -414,8 +414,8 @@ pub const Topology = struct {
     pub fn read(gpa: std.mem.Allocator, control: *const Control) !Topology {
         var self: Topology = .{ .arena = .init(gpa) };
         errdefer self.deinit();
-        const a = self.arena.allocator();
-        try self.fill(try control.enumPcms(a), try control.enumElements(a));
+        const allocator = self.arena.allocator();
+        try self.fill(try control.enumPcms(allocator), try control.enumElements(allocator));
         self.refresh(control);
         for (self.devices) |*dev| dev.active_route = self.bestRoute(dev.id);
         return self;
@@ -489,7 +489,7 @@ pub const Topology = struct {
     }
 
     fn fill(self: *Topology, pcms: []const PcmInfo, elements: []const Element) !void {
-        var b: Builder = .{ .a = self.arena.allocator(), .elements = elements };
+        var b: Builder = .{ .allocator = self.arena.allocator(), .elements = elements };
         const mixer = abi.SNDRV_CTL_ELEM_IFACE_MIXER;
         const card = abi.SNDRV_CTL_ELEM_IFACE_CARD;
         const boolean = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN;
@@ -604,17 +604,17 @@ pub const Topology = struct {
         var hdmi: usize = 0;
         for (pcms) |pcm| if (pcm.playback and classify(pcm) == .hdmi) {
             defer hdmi += 1;
-            const a = b.a;
+            const allocator = b.allocator;
             try b.device(.{
                 .pcm = pcm,
-                .profile_name = if (hdmi == 0) "hdmi-stereo" else try std.fmt.allocPrint(a, "hdmi-stereo-extra{d}", .{hdmi}),
-                .profile_desc = if (hdmi == 0) "Digital Stereo (HDMI)" else try std.fmt.allocPrint(a, "Digital Stereo (HDMI {d})", .{hdmi + 1}),
+                .profile_name = if (hdmi == 0) "hdmi-stereo" else try std.fmt.allocPrint(allocator, "hdmi-stereo-extra{d}", .{hdmi}),
+                .profile_desc = if (hdmi == 0) "Digital Stereo (HDMI)" else try std.fmt.allocPrint(allocator, "Digital Stereo (HDMI {d})", .{hdmi + 1}),
                 .eld_numid = b.findNumid(abi.SNDRV_CTL_ELEM_TYPE_BYTES, "ELD", pcm.device),
             }, &.{.{
-                .name = try std.fmt.allocPrint(a, "hdmi-output-{d}", .{hdmi}),
+                .name = try std.fmt.allocPrint(allocator, "hdmi-output-{d}", .{hdmi}),
                 .desc = "HDMI / DisplayPort",
                 .priority = 59 - @as(i32, @intCast(hdmi)),
-                .jack_numid = b.findNumid(boolean, try std.fmt.allocPrint(a, "HDMI/DP,pcm={d} Jack", .{pcm.device}), null),
+                .jack_numid = b.findNumid(boolean, try std.fmt.allocPrint(allocator, "HDMI/DP,pcm={d} Jack", .{pcm.device}), null),
             }});
         };
 
@@ -648,7 +648,7 @@ fn elemId(elem: ?Element) ?u32 {
 
 /// Appends a topology's lists; ids and indexes are list positions.
 const Builder = struct {
-    a: std.mem.Allocator,
+    allocator: std.mem.Allocator,
     elements: []const Element,
     devices: std.ArrayList(DeviceSpec) = .empty,
     routes: std.ArrayList(RouteSpec) = .empty,
@@ -688,13 +688,13 @@ const Builder = struct {
     fn device(self: *Builder, spec: DeviceSpec, routes: []const RouteSpec) !void {
         var dev = spec;
         dev.id = @intCast(self.devices.items.len);
-        try self.devices.append(self.a, dev);
+        try self.devices.append(self.allocator, dev);
         for (routes) |spec_route| {
             var route = spec_route;
             route.index = @intCast(self.routes.items.len);
             route.device_id = dev.id;
             if (route.jack_numid != null) route.available = .no;
-            try self.routes.append(self.a, route);
+            try self.routes.append(self.allocator, route);
         }
     }
 };

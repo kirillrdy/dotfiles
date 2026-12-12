@@ -16,8 +16,8 @@ const Card = struct {
     /// The card's last painted pixels, reused while only the scroll offset changes.
     pixels: std.ArrayList(u32) = .empty,
     key: ?CardKey = null,
-    fn release(self: *Card, a: std.mem.Allocator) void {
-        self.pixels.deinit(a);
+    fn release(self: *Card, allocator: std.mem.Allocator) void {
+        self.pixels.deinit(allocator);
         self.pixels = .empty;
         self.key = null;
     }
@@ -36,12 +36,12 @@ const Snapshot = struct {
     /// The history revision these cards show; null before the first load.
     revision: ?u64 = null,
     cards: std.ArrayList(Card) = .empty,
-    fn deinit(self: *Snapshot, a: std.mem.Allocator) void {
+    fn deinit(self: *Snapshot, allocator: std.mem.Allocator) void {
         for (self.cards.items) |*card| {
-            card.release(a);
+            card.release(allocator);
             card.view.deinit();
         }
-        self.cards.deinit(a);
+        self.cards.deinit(allocator);
         self.arena.deinit();
     }
 };
@@ -71,8 +71,8 @@ pub const View = struct {
     /// Bumped whenever labels are re-rendered (date, minute, scale).
     generation: u64 = 0,
 
-    pub fn init(a: std.mem.Allocator, io: std.Io, resources: *Resources) !View {
-        return .{ .allocator = a, .io = io, .resources = resources, .renderer = .{ .resources = resources }, .selected = try DateTime.now(io, resources.localZone()), .snapshot = .{ .arena = std.heap.ArenaAllocator.init(a) } };
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, resources: *Resources) !View {
+        return .{ .allocator = allocator, .io = io, .resources = resources, .renderer = .{ .resources = resources }, .selected = try DateTime.now(io, resources.localZone()), .snapshot = .{ .arena = std.heap.ArenaAllocator.init(allocator) } };
     }
     pub fn deinit(self: *View) void {
         self.invalidate();
@@ -162,20 +162,20 @@ pub const View = struct {
         // strings referenced by their masks and callbacks until replacement.
         var next: Snapshot = .{ .arena = std.heap.ArenaAllocator.init(self.allocator), .revision = revision };
         errdefer next.deinit(self.allocator);
-        const a = next.arena.allocator();
+        const allocator = next.arena.allocator();
         var i = notices.len;
         while (i > 0) {
             i -= 1;
             const notice = notices[i];
-            const actions = try a.alloc(data.Action, notice.actions.len);
-            for (actions, notice.actions) |*copy, action| copy.* = .{ .key = try a.dupe(u8, action.key), .label = try a.dupe(u8, action.label) };
+            const actions = try allocator.alloc(data.Action, notice.actions.len);
+            for (actions, notice.actions) |*copy, action| copy.* = .{ .key = try allocator.dupe(u8, action.key), .label = try allocator.dupe(u8, action.label) };
             var view = banner.View.init(self.allocator, self.io, self.resources, .{
                 .id = notice.id,
                 .created = notice.created,
-                .app = try a.dupe(u8, notice.app),
-                .title = try a.dupe(u8, notice.title),
-                .body = try a.dupe(u8, notice.body),
-                .icon = try a.dupe(u8, notice.icon),
+                .app = try allocator.dupe(u8, notice.app),
+                .title = try allocator.dupe(u8, notice.title),
+                .body = try allocator.dupe(u8, notice.body),
+                .icon = try allocator.dupe(u8, notice.icon),
                 .actions = actions,
             }, .{}, 424);
             errdefer view.deinit();

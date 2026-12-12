@@ -79,11 +79,11 @@ pub fn encode(allocator: std.mem.Allocator, image: Image) ![]u8 {
 }
 
 test "PNG rejects empty, truncated, short-stride and oversized images" {
-    const a = std.testing.allocator;
-    try std.testing.expectError(error.InvalidImage, encode(a, .{ .pixels = &.{}, .width = 0, .height = 1, .stride = 0 }));
-    try std.testing.expectError(error.InvalidImage, encode(a, .{ .pixels = &.{}, .width = 1, .height = 1, .stride = 4 }));
-    try std.testing.expectError(error.InvalidImage, encode(a, .{ .pixels = &.{ 0, 0, 0, 0 }, .width = 1, .height = 1, .stride = 3 }));
-    try std.testing.expectError(error.InvalidImage, encode(a, .{ .pixels = &.{}, .width = 16385, .height = 1, .stride = 65540 }));
+    const allocator = std.testing.allocator;
+    try std.testing.expectError(error.InvalidImage, encode(allocator, .{ .pixels = &.{}, .width = 0, .height = 1, .stride = 0 }));
+    try std.testing.expectError(error.InvalidImage, encode(allocator, .{ .pixels = &.{}, .width = 1, .height = 1, .stride = 4 }));
+    try std.testing.expectError(error.InvalidImage, encode(allocator, .{ .pixels = &.{ 0, 0, 0, 0 }, .width = 1, .height = 1, .stride = 3 }));
+    try std.testing.expectError(error.InvalidImage, encode(allocator, .{ .pixels = &.{}, .width = 16385, .height = 1, .stride = 65540 }));
 }
 
 /// Premultiplied native-endian ARGB pixels with a stride of `width * 4`.
@@ -342,14 +342,14 @@ fn decodePixel(h: Header, line: []const u8, column: usize, palette: *const [256]
 }
 
 test "PNG decoding round-trips encoded premultiplied pixels" {
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     const source = [_]u32{ 0xff102030, 0x80400000, 0x00000000, 0xffffffff, 0x40102030, 0xff000000 };
     for ([_]bool{ true, false }) |alpha| {
-        const encoded = try encode(a, .{ .pixels = std.mem.sliceAsBytes(&source), .width = 3, .height = 2, .stride = 12, .alpha = alpha });
-        defer a.free(encoded);
+        const encoded = try encode(allocator, .{ .pixels = std.mem.sliceAsBytes(&source), .width = 3, .height = 2, .stride = 12, .alpha = alpha });
+        defer allocator.free(encoded);
         try std.testing.expectEqual([2]u32{ 3, 2 }, dimensions(encoded).?);
-        const decoded = try decode(a, encoded);
-        defer a.free(decoded.pixels);
+        const decoded = try decode(allocator, encoded);
+        defer allocator.free(decoded.pixels);
         const words = std.mem.bytesAsSlice(u32, decoded.pixels);
         for (source, words) |expected, actual| {
             if (!alpha) {
@@ -367,21 +367,21 @@ test "PNG decoding round-trips encoded premultiplied pixels" {
 }
 
 test "PNG decoding handles palettes, low bit depths, transparency keys and interlacing" {
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     // 2x2 one-bit palette image, Adam7 interlaced, palette entry 1 transparent.
     // Generated with Python zlib: rows "\x00\x40" each (pixels 0,1 / 0,1) split into passes.
-    var raw: std.Io.Writer.Allocating = .init(a);
+    var raw: std.Io.Writer.Allocating = .init(allocator);
     defer raw.deinit();
     // Pass 1: pixel (0,0) = 0. Pass 6: pixel (1,0) = 1. Pass 7: row 1 = 0,1.
     try raw.writer.writeAll(&.{ 0, 0x00, 0, 0x80, 0, 0x40 });
-    var zlib = try std.Io.Writer.Allocating.initCapacity(a, 64);
+    var zlib = try std.Io.Writer.Allocating.initCapacity(allocator, 64);
     defer zlib.deinit();
-    const window = try a.alloc(u8, std.compress.flate.max_window_len);
-    defer a.free(window);
+    const window = try allocator.alloc(u8, std.compress.flate.max_window_len);
+    defer allocator.free(window);
     var compressor = try std.compress.flate.Compress.init(&zlib.writer, window, .zlib, .default);
     try compressor.writer.writeAll(raw.written());
     try compressor.finish();
-    var file: std.Io.Writer.Allocating = .init(a);
+    var file: std.Io.Writer.Allocating = .init(allocator);
     defer file.deinit();
     try file.writer.writeAll(signature);
     try chunk(&file.writer, "IHDR", &.{ 0, 0, 0, 2, 0, 0, 0, 2, 1, 3, 0, 0, 1 });
@@ -389,11 +389,11 @@ test "PNG decoding handles palettes, low bit depths, transparency keys and inter
     try chunk(&file.writer, "tRNS", &.{ 255, 0 });
     try chunk(&file.writer, "IDAT", zlib.written());
     try chunk(&file.writer, "IEND", "");
-    const decoded = try decode(a, file.written());
-    defer a.free(decoded.pixels);
+    const decoded = try decode(allocator, file.written());
+    defer allocator.free(decoded.pixels);
     try std.testing.expectEqualSlices(u32, &.{ 0xffff0000, 0, 0xffff0000, 0 }, std.mem.bytesAsSlice(u32, decoded.pixels));
-    try std.testing.expectError(error.InvalidImage, decode(a, file.written()[0..40]));
-    try std.testing.expectError(error.InvalidImage, decode(a, "not a png"));
+    try std.testing.expectError(error.InvalidImage, decode(allocator, file.written()[0..40]));
+    try std.testing.expectError(error.InvalidImage, decode(allocator, "not a png"));
 }
 
 /// Straight 8-bit RGBA to premultiplied ARGB, exact x * a / 255 rounding.

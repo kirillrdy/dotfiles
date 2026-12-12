@@ -27,17 +27,17 @@ fn isLoginShell(shell: []const u8) bool {
     return true;
 }
 
-fn discoverUsers(a: std.mem.Allocator, io: std.Io) ![]DiscoveredUser {
+fn discoverUsers(allocator: std.mem.Allocator, io: std.Io) ![]DiscoveredUser {
     var list: std.ArrayList(DiscoveredUser) = .empty;
     errdefer {
         for (list.items) |entry| {
-            a.free(entry.username);
-            a.free(entry.display_name);
-            if (entry.avatar_path) |p| a.free(p);
+            allocator.free(entry.username);
+            allocator.free(entry.display_name);
+            if (entry.avatar_path) |p| allocator.free(p);
         }
-        list.deinit(a);
+        list.deinit(allocator);
     }
-    var accounts = user_db.iterate(io) catch return list.toOwnedSlice(a);
+    var accounts = user_db.iterate(io) catch return list.toOwnedSlice(allocator);
     defer accounts.close();
     while (accounts.next()) |pw| {
         const uid = pw.uid;
@@ -47,21 +47,21 @@ fn discoverUsers(a: std.mem.Allocator, io: std.Io) ![]DiscoveredUser {
         if (!isLoginShell(shell)) continue;
         const gecos = pw.fullName();
         const display = if (gecos.len > 0 and std.unicode.utf8ValidateSlice(gecos)) gecos else name;
-        const accounts_icon = try std.fmt.allocPrint(a, "/var/lib/AccountsService/icons/{s}", .{name});
+        const accounts_icon = try std.fmt.allocPrint(allocator, "/var/lib/AccountsService/icons/{s}", .{name});
         const home = pw.home();
         var avatar: ?[]u8 = null;
         if (readable(io, accounts_icon)) {
             avatar = accounts_icon;
         } else {
-            a.free(accounts_icon);
+            allocator.free(accounts_icon);
             if (home.len > 0) {
-                const face = try std.fmt.allocPrint(a, "{s}/.face", .{home});
-                if (readable(io, face)) avatar = face else a.free(face);
+                const face = try std.fmt.allocPrint(allocator, "{s}/.face", .{home});
+                if (readable(io, face)) avatar = face else allocator.free(face);
             }
         }
-        try list.append(a, .{
-            .username = try a.dupe(u8, name),
-            .display_name = try a.dupe(u8, display),
+        try list.append(allocator, .{
+            .username = try allocator.dupe(u8, name),
+            .display_name = try allocator.dupe(u8, display),
             .avatar_path = avatar,
         });
     }
@@ -70,7 +70,7 @@ fn discoverUsers(a: std.mem.Allocator, io: std.Io) ![]DiscoveredUser {
             return std.mem.order(u8, lhs.username, rhs.username) == .lt;
         }
     }.lessThan);
-    return list.toOwnedSlice(a);
+    return list.toOwnedSlice(allocator);
 }
 
 /// The greeter on one output; only the primary one shows the prompt.
@@ -440,29 +440,29 @@ fn onSignal(self: *State) bool {
 }
 
 /// `dm_fd` is the display manager control socket, or -1 when run standalone.
-pub fn run(a: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, dm_fd: c_int) !void {
+pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, dm_fd: c_int) !void {
     if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
     const own_compositor = environ.get("WAYLAND_DISPLAY") == null;
     var compositor: ?*@import("desktop-compositor.zig").Handle = null;
     if (own_compositor) {
-        compositor = try @import("desktop-compositor.zig").Handle.start(a, io, environ, loop, resources, .greeter);
+        compositor = try @import("desktop-compositor.zig").Handle.start(allocator, io, environ, loop, resources, .greeter);
     }
     defer if (compositor) |handle| handle.stop();
 
     const password = try SecretBuffer.create(resources.secret_pages);
     defer password.destroy();
 
-    const users = try discoverUsers(a, io);
+    const users = try discoverUsers(allocator, io);
     defer {
         for (users) |entry| {
-            a.free(entry.username);
-            a.free(entry.display_name);
-            if (entry.avatar_path) |p| a.free(p);
+            allocator.free(entry.username);
+            allocator.free(entry.display_name);
+            if (entry.avatar_path) |p| allocator.free(p);
         }
-        a.free(users);
+        allocator.free(users);
     }
-    const view_entries = try a.alloc(view.UserEntry, users.len);
-    defer a.free(view_entries);
+    const view_entries = try allocator.alloc(view.UserEntry, users.len);
+    defer allocator.free(view_entries);
     for (users, view_entries) |u_entry, *out| {
         out.* = .{
             .username = u_entry.username,
@@ -471,15 +471,15 @@ pub fn run(a: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.Map, 
         };
     }
 
-    var greeter_view = try view.View.init(a, resources, view_entries);
+    var greeter_view = try view.View.init(allocator, resources, view_entries);
     defer greeter_view.deinit();
 
-    const client = native.Client.acquire(a, io, environ, loop) catch return error.NoWaylandDisplay;
+    const client = native.Client.acquire(allocator, io, environ, loop) catch return error.NoWaylandDisplay;
     defer client.release();
     if (client.shell == null) return error.MissingWaylandGlobals;
 
     var state: State = .{
-        .allocator = a,
+        .allocator = allocator,
         .io = io,
         .loop = loop,
         .client = client,
@@ -493,7 +493,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.Map, 
         state.prompt.deinit();
         client.unsubscribe(&state.listener);
         for (state.screens.items) |screen| screen.destroy();
-        state.screens.deinit(a);
+        state.screens.deinit(allocator);
         state.custom_username.clear();
     }
     state.listener = .{ .callbacks = .{ .added = &State.outputAdded, .removed = &State.outputRemoved }, .data = &state };

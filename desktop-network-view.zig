@@ -80,8 +80,8 @@ pub const View = struct {
     extent: f64 = 0,
     frame: p.Frame = .{ .width = 900, .height = 700, .sidebar = 280, .x = 320, .content_width = 540 },
     icons: p.Icons = .{},
-    pub fn deinit(self: *View, a: std.mem.Allocator) void {
-        self.icons.deinit(a);
+    pub fn deinit(self: *View, allocator: std.mem.Allocator) void {
+        self.icons.deinit(allocator);
     }
     pub fn maxOffset(self: *const View) f64 {
         return @max(0, self.extent - self.frame.height + 24);

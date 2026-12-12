@@ -296,39 +296,39 @@ pub fn update_usage(m: *Module, content: panel_data.Update) void {
     if (m.usage_menu) |menu| menu.redraw();
 }
 /// Fills the usage popup from a reading and enables its refresh button.
-pub fn setUsage(a: std.mem.Allocator, usage: *native.Usage, content: panel_data.Update) void {
+pub fn setUsage(allocator: std.mem.Allocator, usage: *native.Usage, content: panel_data.Update) void {
     for (0..2) |i| {
         const window: panel_data.Window = if (i < content.windows.len) content.windows[i] else .{};
         const percent = windowPercent(window);
         var buffer: [64]u8 = undefined;
         const label = if (percent) |value| std.fmt.bufPrint(&buffer, "{d:.1}% remaining", .{value}) catch "—" else "—";
-        usage.percent[i].set(a, label);
+        usage.percent[i].set(allocator, label);
         usage.values[i] = percent orelse 0;
         usage.pace[i] = if (percent != null) window.pace else null;
-        usage.reset[i].set(a, window.reset);
+        usage.reset[i].set(allocator, window.reset);
     }
-    usage.checked.set(a, if (content.checked.len != 0) content.checked else "Checked: —");
-    usage.error_label.set(a, content.@"error");
+    usage.checked.set(allocator, if (content.checked.len != 0) content.checked else "Checked: —");
+    usage.error_label.set(allocator, content.@"error");
     usage.enabled = true;
 }
 fn update_items(m: *Module, items: []const panel_data.Item) void {
     setItems(m.allocator, &m.view, items);
 }
-pub fn setItems(a: std.mem.Allocator, view: *native.View, items: []const panel_data.Item) void {
+pub fn setItems(allocator: std.mem.Allocator, view: *native.View, items: []const panel_data.Item) void {
     for (&view.items, 0..) |*item, i| {
         item.visible = i < items.len;
         if (!item.visible) continue;
         const value = items[i];
-        item.setIcon(a, value.icon);
-        item.label.set(a, value.text);
-        item.tooltip.set(a, value.tooltip);
+        item.setIcon(allocator, value.icon);
+        item.label.set(allocator, value.text);
+        item.tooltip.set(allocator, value.tooltip);
         item.action = value.action;
     }
 }
 
 /// Appends a monitor sample to a graph's history; false if it was already shown.
-pub fn update_graph(a: std.mem.Allocator, g: *native.Graph, graph: panel_data.Graph) bool {
-    g.tooltip.set(a, graph.tooltip);
+pub fn update_graph(allocator: std.mem.Allocator, g: *native.Graph, graph: panel_data.Graph) bool {
+    g.tooltip.set(allocator, graph.tooltip);
     if (graph.sequence == g.sequence) return false;
     g.sequence = graph.sequence;
     g.series = @intCast(@min(graph.values.len, 5));

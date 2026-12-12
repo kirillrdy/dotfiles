@@ -112,16 +112,16 @@ pub fn parseUsage(data: std.json.Value) [2]?usage.Window {
 const Token = union(enum) { token: []const u8, expired };
 
 /// The keyring entry may be base64 encoded by go-keyring.
-pub fn parseToken(a: std.mem.Allocator, raw: []const u8, now: i64) !Token {
+pub fn parseToken(allocator: std.mem.Allocator, raw: []const u8, now: i64) !Token {
     var text = raw;
     const prefix = "go-keyring-base64:";
     if (std.mem.startsWith(u8, text, prefix)) {
         const encoded = text[prefix.len..];
-        const decoded = try a.alloc(u8, try std.base64.standard.Decoder.calcSizeForSlice(encoded));
+        const decoded = try allocator.alloc(u8, try std.base64.standard.Decoder.calcSizeForSlice(encoded));
         try std.base64.standard.Decoder.decode(decoded, encoded);
         text = decoded;
     }
-    const parsed = usage.parseJson(a, text) catch return .{ .token = std.mem.trim(u8, text, " \n\r\t") };
+    const parsed = usage.parseJson(allocator, text) catch return .{ .token = std.mem.trim(u8, text, " \n\r\t") };
     const nested = usage.jsonGet(parsed, "token");
     const token = if (nested == .object) nested else parsed;
     const access = usage.jsonString(usage.jsonGet(token, "access_token"));
@@ -140,8 +140,8 @@ fn call(bus: *dbus.Connection, path: []const u8, interface: []const u8, member: 
 }
 
 /// The raw keyring value for service=gemini, username=antigravity.
-fn secret(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) ![]const u8 {
-    const bus = dbus.Connection.open(a, io, environ, .session) catch return error.NoSessionBus;
+fn secret(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) ![]const u8 {
+    const bus = dbus.Connection.open(allocator, io, environ, .session) catch return error.NoSessionBus;
     defer bus.close();
     const item = blk: {
         const attributes = dbus.Dict([]const u8, []const u8){ .entries = &.{ .{ .key = "service", .value = "gemini" }, .{ .key = "username", .value = "antigravity" } } };
@@ -149,12 +149,12 @@ fn secret(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.
         defer reply.deinit();
         const found = try reply.message().read(struct { []const dbus.ObjectPath, []const dbus.ObjectPath });
         if (found[0].len == 0) return if (found[1].len > 0) error.Locked else error.NoToken;
-        break :blk try a.dupe(u8, found[0][0].value);
+        break :blk try allocator.dupe(u8, found[0][0].value);
     };
     const session = blk: {
         const reply = try call(bus, root, "org.freedesktop.Secret.Service", "OpenSession", .{ "plain", dbus.Value{ .string = "" } });
         defer reply.deinit();
-        break :blk try a.dupe(u8, (try reply.message().read(struct { dbus.Value, dbus.ObjectPath }))[1].value);
+        break :blk try allocator.dupe(u8, (try reply.message().read(struct { dbus.Value, dbus.ObjectPath }))[1].value);
     };
     defer if (call(bus, session, "org.freedesktop.Secret.Session", "Close", .{})) |reply| reply.deinit() else |_| {};
     // Replies allocate from the scratch arena in `read`.
@@ -162,11 +162,11 @@ fn secret(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.
     defer reply.deinit();
     const value = (try reply.message().read(struct { Secret }))[0];
     if (value[2].value.len > 64 * 1024) return error.InvalidReply;
-    return a.dupe(u8, value[2].value);
+    return allocator.dupe(u8, value[2].value);
 }
 
-pub fn read(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) usage.Report {
-    var arena = std.heap.ArenaAllocator.init(a);
+pub fn read(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) usage.Report {
+    var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const report = fetch(arena.allocator(), io, environ) catch |err| switch (err) {
         error.NoToken => unavailable("Sign in with agy to see account usage"),
@@ -174,27 +174,27 @@ pub fn read(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Enviro
         else => unavailable("Antigravity usage is unavailable; check login and network"),
     };
     var copy = report;
-    copy.@"error" = a.dupe(u8, report.@"error") catch "Antigravity usage is unavailable";
+    copy.@"error" = allocator.dupe(u8, report.@"error") catch "Antigravity usage is unavailable";
     return copy;
 }
-fn fetch(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !usage.Report {
+fn fetch(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !usage.Report {
     const now = std.Io.Clock.real.now(io).toSeconds();
     const home_path = environ.get("HOME") orelse return error.NoHome;
     const home = try std.Io.Dir.cwd().openDir(io, home_path, .{});
     defer home.close(io);
-    const credentials = try parseToken(a, try secret(a, io, environ), now);
+    const credentials = try parseToken(allocator, try secret(allocator, io, environ), now);
     const token = switch (credentials) {
         .token => |value| value,
         .expired => return unavailable("Antigravity login expired; run agy to refresh it"),
     };
     // Never pass authorization through process arguments or log HTTP headers.
-    const project = std.mem.trim(u8, home.readFileAlloc(io, agy_dir ++ "/cache/default_project_id.txt", a, .limited(4 * 1024 * 1024)) catch "", " \n\r\t");
-    const body = if (project.len > 0 and std.mem.indexOfAny(u8, project, "\"\\") == null) try std.fmt.allocPrint(a, "{{\"project\":\"{s}\"}}", .{project}) else "{}";
+    const project = std.mem.trim(u8, home.readFileAlloc(io, agy_dir ++ "/cache/default_project_id.txt", allocator, .limited(4 * 1024 * 1024)) catch "", " \n\r\t");
+    const body = if (project.len > 0 and std.mem.indexOfAny(u8, project, "\"\\") == null) try std.fmt.allocPrint(allocator, "{{\"project\":\"{s}\"}}", .{project}) else "{}";
     const headers = [_]std.http.Header{
-        try usage.bearerHeader(a, token),
+        try usage.bearerHeader(allocator, token),
         .{ .name = "Content-Type", .value = "application/json" },
     };
-    const response = try usage.fetch(a, io, environ, .{
+    const response = try usage.fetch(allocator, io, environ, .{
         .url = "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
         .headers = &headers,
         .body = body,
@@ -202,9 +202,9 @@ fn fetch(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.M
         // family and a minimum version (daily stopped serving it to 2.9.1).
         .user_agent = "antigravity/hub/3.0.0 linux/amd64",
     });
-    defer a.free(response.body);
-    if (try usage.statusError(a, name, response.status, "Antigravity login needs refreshing; run agy")) |report| return report;
-    const windows = parseUsage(try usage.parseJson(a, response.body));
+    defer allocator.free(response.body);
+    if (try usage.statusError(allocator, name, response.status, "Antigravity login needs refreshing; run agy")) |report| return report;
+    const windows = parseUsage(try usage.parseJson(allocator, response.body));
     if (windows[0] == null and windows[1] == null) return unavailable("Antigravity did not report a Gemini quota");
     return .{ .name = name, .windows = windows };
 }

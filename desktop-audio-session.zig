@@ -276,10 +276,10 @@ pub const Session = struct {
 
     // State.
 
-    fn stateDirectory(environ: *const std.process.Environ.Map, a: std.mem.Allocator) ![]u8 {
-        if (environ.get("XDG_STATE_HOME")) |value| if (value.len > 0 and value[0] == '/') return a.dupe(u8, value);
+    fn stateDirectory(environ: *const std.process.Environ.Map, allocator: std.mem.Allocator) ![]u8 {
+        if (environ.get("XDG_STATE_HOME")) |value| if (value.len > 0 and value[0] == '/') return allocator.dupe(u8, value);
         const home = environ.get("HOME") orelse return error.NoHome;
-        return std.fmt.allocPrint(a, "{s}/.local/state", .{home});
+        return std.fmt.allocPrint(allocator, "{s}/.local/state", .{home});
     }
     fn loadState(self: *Session) void {
         const paths = @import("desktop-paths.zig");
@@ -601,10 +601,10 @@ pub const Session = struct {
         }
     }
     /// The "name" of a `{ "name": ... }` value.
-    fn jsonName(a: std.mem.Allocator, text: []const u8) ?[]u8 {
-        const parsed = std.json.parseFromSlice(struct { name: []const u8 }, a, text, .{ .ignore_unknown_fields = true }) catch return null;
+    fn jsonName(allocator: std.mem.Allocator, text: []const u8) ?[]u8 {
+        const parsed = std.json.parseFromSlice(struct { name: []const u8 }, allocator, text, .{ .ignore_unknown_fields = true }) catch return null;
         defer parsed.deinit();
-        return a.dupe(u8, parsed.value.name) catch null;
+        return allocator.dupe(u8, parsed.value.name) catch null;
     }
 
     fn findNode(self: *Session, reference: []const u8) ?*Global {
@@ -892,32 +892,32 @@ pub const Session = struct {
     }
 };
 
-pub fn run(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !void {
-    var loop: mainloop.MainLoop = .init(a, io);
-    const connection = wire.Connection.connect(a, io, environ, &.{
+pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !void {
+    var loop: mainloop.MainLoop = .init(allocator, io);
+    const connection = wire.Connection.connect(allocator, io, environ, &.{
         .{ "application.name", "Desktop audio session" },
         .{ "media.category", "Manager" },
     }) catch return error.PipeWireUnavailable;
-    var session = Session{ .allocator = a, .io = io, .environ = environ, .loop = &loop, .connection = connection, .state = .{ .allocator = a } };
+    var session = Session{ .allocator = allocator, .io = io, .environ = environ, .loop = &loop, .connection = connection, .state = .{ .allocator = allocator } };
     defer {
         for (session.cards.items) |card| card.destroy();
-        session.cards.deinit(a);
+        session.cards.deinit(allocator);
         // The loop's tasks stop before the descriptors they wait on close.
         loop.deinit();
         for (session.globals.values()) |global| {
             global.props.deinit();
-            a.destroy(global);
+            allocator.destroy(global);
         }
-        session.globals.deinit(a);
+        session.globals.deinit(allocator);
         var targets = session.targets.valueIterator();
-        while (targets.next()) |value| a.free(value.*);
-        session.targets.deinit(a);
-        session.proxies.deinit(a);
-        session.own_links.deinit(a);
+        while (targets.next()) |value| allocator.free(value.*);
+        session.targets.deinit(allocator);
+        session.proxies.deinit(allocator);
+        session.own_links.deinit(allocator);
         while (session.meta.items.len > 0) session.metaRemove(0);
-        session.meta.deinit(a);
-        for (session.published) |value| if (value) |name| a.free(name);
-        if (session.state_path) |path| a.free(path);
+        session.meta.deinit(allocator);
+        for (session.published) |value| if (value) |name| allocator.free(name);
+        if (session.state_path) |path| allocator.free(path);
         session.state.deinit();
         if (session.inotify >= 0) _ = linux.close(session.inotify);
         connection.destroy();
@@ -930,11 +930,11 @@ pub fn run(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ
     message.int(spa.PW_VERSION_REGISTRY);
     message.uint(session.registry);
     _ = try connection.end(spa.PW_ID_CORE, spa.PW_CORE_METHOD_GET_REGISTRY);
-    var metadata = Props.init(a);
+    var metadata = Props.init(allocator);
     defer metadata.deinit();
     try metadata.set("metadata.name", "default");
     session.metadata = try session.createObject("metadata", spa.PW_TYPE_INTERFACE_Metadata, 3, &metadata);
-    try session.proxies.put(a, session.metadata, .metadata);
+    try session.proxies.put(allocator, session.metadata, .metadata);
     session.publishConfigured();
     _ = loop.watch(connection.fd, &session, Session.receive);
     session.watchCards();

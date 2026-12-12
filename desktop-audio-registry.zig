@@ -19,36 +19,36 @@ pub const Properties = struct {
         for (self.entries.items) |entry| if (std.mem.eql(u8, entry.key, key)) return entry.value;
         return null;
     }
-    fn update(self: *Properties, a: std.mem.Allocator, dict: *wire.Dict) !void {
+    fn update(self: *Properties, allocator: std.mem.Allocator, dict: *wire.Dict) !void {
         while (try dict.next()) |item| {
             const existing = for (self.entries.items, 0..) |entry, i| {
                 if (std.mem.eql(u8, entry.key, item.key)) break i;
             } else null;
             if (item.value) |value| {
-                const copy = try a.dupeSentinel(u8, value, 0);
+                const copy = try allocator.dupeSentinel(u8, value, 0);
                 if (existing) |i| {
-                    a.free(self.entries.items[i].value);
+                    allocator.free(self.entries.items[i].value);
                     self.entries.items[i].value = copy;
                 } else {
-                    errdefer a.free(copy);
+                    errdefer allocator.free(copy);
                     if (self.entries.items.len >= 1024) return error.Protocol;
-                    const key = try a.dupeSentinel(u8, item.key, 0);
-                    errdefer a.free(key);
-                    try self.entries.append(a, .{ .key = key, .value = copy });
+                    const key = try allocator.dupeSentinel(u8, item.key, 0);
+                    errdefer allocator.free(key);
+                    try self.entries.append(allocator, .{ .key = key, .value = copy });
                 }
             } else if (existing) |i| {
                 const entry = self.entries.orderedRemove(i);
-                a.free(entry.key);
-                a.free(entry.value);
+                allocator.free(entry.key);
+                allocator.free(entry.value);
             }
         }
     }
-    fn deinit(self: *Properties, a: std.mem.Allocator) void {
+    fn deinit(self: *Properties, allocator: std.mem.Allocator) void {
         for (self.entries.items) |entry| {
-            a.free(entry.key);
-            a.free(entry.value);
+            allocator.free(entry.key);
+            allocator.free(entry.value);
         }
-        self.entries.deinit(a);
+        self.entries.deinit(allocator);
     }
 };
 
@@ -208,11 +208,11 @@ pub const Registry = struct {
     ready: bool = false,
     failed: bool = false,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callback: *const fn (?*anyopaque) void, data: ?*anyopaque) !*Registry {
-        const self = try a.create(Registry);
-        self.* = .{ .allocator = a, .io = io, .loop = loop, .callback = callback, .data = data };
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callback: *const fn (?*anyopaque) void, data: ?*anyopaque) !*Registry {
+        const self = try allocator.create(Registry);
+        self.* = .{ .allocator = allocator, .io = io, .loop = loop, .callback = callback, .data = data };
         errdefer self.destroy();
-        const connection = wire.Connection.connect(a, io, environ, &.{ .{ "application.name", "desktop-zig" }, .{ "media.category", "Manager" } }) catch return error.AudioDisconnected;
+        const connection = wire.Connection.connect(allocator, io, environ, &.{ .{ "application.name", "desktop-zig" }, .{ "media.category", "Manager" } }) catch return error.AudioDisconnected;
         self.connection = connection;
         self.proxy = connection.newId();
         const message = connection.begin();
@@ -426,11 +426,11 @@ pub const Registry = struct {
 };
 
 test "unrelated parameter changes preserve Props while serial changes invalidate it" {
-    const a = std.testing.allocator;
-    var object = Object{ .allocator = a, .registry = undefined, .id = 42, .kind = .node, .proxy = 2, .param_flags = spa.SPA_PARAM_INFO_READ };
-    defer object.params.deinit(a);
+    const allocator = std.testing.allocator;
+    var object = Object{ .allocator = allocator, .registry = undefined, .id = 42, .kind = .node, .proxy = 2, .param_flags = spa.SPA_PARAM_INFO_READ };
+    defer object.params.deinit(allocator);
     defer object.clearParams();
-    try object.params.append(a, .{ .index = 0, .bytes = try a.dupe(u8, "cached") });
+    try object.params.append(allocator, .{ .index = 0, .bytes = try allocator.dupe(u8, "cached") });
     var params = [_]ParamInfo{
         .{ .id = spa.SPA_PARAM_Props, .flags = spa.SPA_PARAM_INFO_READ },
         .{ .id = 4, .flags = spa.SPA_PARAM_INFO_READ | spa.SPA_PARAM_INFO_SERIAL },
@@ -445,12 +445,12 @@ test "core barriers complete only matching round trips and release earlier ticke
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
-    const a = std.testing.allocator;
-    var registry = Registry{ .allocator = a, .io = std.testing.io, .loop = loop, .callback = undefined, .data = null, .ready = true };
-    defer registry.barriers.deinit(a);
-    try registry.barriers.append(a, .{ .sequence = 100, .ticket = 1 });
-    try registry.barriers.append(a, .{ .sequence = 101, .ticket = 2 });
-    try registry.barriers.append(a, .{ .sequence = 103, .ticket = 3 });
+    const allocator = std.testing.allocator;
+    var registry = Registry{ .allocator = allocator, .io = std.testing.io, .loop = loop, .callback = undefined, .data = null, .ready = true };
+    defer registry.barriers.deinit(allocator);
+    try registry.barriers.append(allocator, .{ .sequence = 100, .ticket = 1 });
+    try registry.barriers.append(allocator, .{ .sequence = 101, .ticket = 2 });
+    try registry.barriers.append(allocator, .{ .sequence = 103, .ticket = 3 });
     registry.done(spa.PW_ID_CORE, 99);
     try std.testing.expectEqual(@as(u64, 0), registry.completed);
     registry.done(spa.PW_ID_CORE, 101);

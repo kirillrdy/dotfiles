@@ -118,8 +118,8 @@ pub const State = struct {
 };
 
 test "choices move to the front without duplicates and survive a round trip" {
-    const a = std.testing.allocator;
-    var state = State{ .allocator = a };
+    const allocator = std.testing.allocator;
+    var state = State{ .allocator = allocator };
     defer state.deinit();
     try std.testing.expect(try state.choose(.sink, "speakers"));
     try std.testing.expect(try state.choose(.sink, "headphones"));
@@ -134,7 +134,7 @@ test "choices move to the front without duplicates and survive a round trip" {
     var buffer: [1024]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&buffer);
     try state.serialize(&writer);
-    var copy = State{ .allocator = a };
+    var copy = State{ .allocator = allocator };
     defer copy.deinit();
     try copy.parse(writer.buffered());
     try std.testing.expectEqualStrings("speakers", copy.chosen(.sink)[0]);

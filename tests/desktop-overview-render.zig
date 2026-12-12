@@ -52,12 +52,12 @@ test "strip corner masks fade with the overview controls" {
 }
 
 test "workspace corners grow with overview progress from an unrounded desktop" {
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     for ([_]u32{ 1, 2 }) |scale| {
         const width = 90 * scale;
         const height = 60 * scale;
-        const pixels = try a.alloc(u32, width * height);
-        defer a.free(pixels);
+        const pixels = try allocator.alloc(u32, width * height);
+        defer allocator.free(pixels);
         const canvas: raster.Canvas = .{ .target = .{ .pixels = pixels, .width = width, .height = height }, .scale = @floatFromInt(scale) };
         const bounds: raster.Rect = .{ .width = 90, .height = 60 };
         for ([_]f64{ 0, 0.5, 1 }) |progress| {
@@ -87,24 +87,24 @@ test "hovered window expands without white border and paints close states, capti
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     const width: u32 = 300;
     const height: u32 = 240;
-    const pixels = try a.alloc(u32, width * height);
-    defer a.free(pixels);
+    const pixels = try allocator.alloc(u32, width * height);
+    defer allocator.free(pixels);
     const canvas: raster.Canvas = .{ .target = .{ .pixels = pixels, .width = width, .height = height }, .scale = 1 };
 
     var rgb: [64 * 64 * 3]u8 = undefined;
     for (0..64 * 64) |i| rgb[i * 3 ..][0..3].* = .{ 80, 150, 240 };
-    const icon = try Image.normalize(a, .{ .pixels = &rgb, .width = 64, .height = 64, .stride = 64 * 3, .format = .rgb });
-    defer icon.deinit(a);
+    const icon = try Image.normalize(allocator, .{ .pixels = &rgb, .width = 64, .height = 64, .stride = 64 * 3, .format = .rgb });
+    defer icon.deinit(allocator);
 
     var resources: @import("../desktop-resources.zig").Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var renderer: text.Renderer = .{ .resources = &resources };
     defer renderer.deinit();
-    const mask = try renderer.renderLayout(a, "Test Caption", .{ .font = "Adwaita Sans Bold", .size = 14.6666666667, .dpi = 96, .line_height = 19, .origin = .top });
-    defer mask.deinit(a);
+    const mask = try renderer.renderLayout(allocator, "Test Caption", .{ .font = "Adwaita Sans Bold", .size = 14.6666666667, .dpi = 96, .line_height = 19, .origin = .top });
+    defer mask.deinit(allocator);
 
     const win: raster.Rect = .{ .x = 60, .y = 40, .width = 160, .height = 100 };
     const expanded = view.previewRect(win, true, 1);
@@ -154,10 +154,10 @@ test "hovered window expands without white border and paints close states, capti
 }
 
 test "tiny wallpaper stays opaque and uniformly colored when enlarged" {
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var source: [4]u32 = @splat(0xff142850);
-    const pixels = try a.alloc(u32, 200 * 120);
-    defer a.free(pixels);
+    const pixels = try allocator.alloc(u32, 200 * 120);
+    defer allocator.free(pixels);
     @memset(pixels, 0);
     const canvas: raster.Canvas = .{ .target = .{ .pixels = pixels, .width = 200, .height = 120 }, .scale = 1 };
     view.workspaceCard(canvas, .{ .width = 200, .height = 120 }, .{ .pixels = std.mem.sliceAsBytes(&source), .width = 2, .height = 2, .stride = 8, .format = .argb }, 30, false, false);

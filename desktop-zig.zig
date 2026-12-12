@@ -144,8 +144,8 @@ fn runCommand(context: *anyopaque, action: commands.Action) anyerror!void {
     if (!self.serving) return error.SessionNotRunning;
     return perform(self, action);
 }
-fn forward(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, args: []const []const u8) !void {
-    return dbus_loop.forwardCommand(a, io, environ, "desktop-zig", shell_name, shell_path, args);
+fn forward(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, args: []const []const u8) !void {
+    return dbus_loop.forwardCommand(allocator, io, environ, "desktop-zig", shell_name, shell_path, args);
 }
 /// Runs a command line forwarded by another `desktop-zig` invocation.
 fn dispatch(self: *Session, args: []const []const u8) !void {
@@ -167,15 +167,15 @@ fn perform(self: *Session, action: commands.Action) !void {
 }
 
 pub fn main(init: std.process.Init) !void {
-    const a = init.gpa;
+    const allocator = init.gpa;
     const io = init.io;
     const environ = init.environ_map;
-    var resources: Resources = .init(a, std.heap.page_allocator, io, environ);
+    var resources: Resources = .init(allocator, std.heap.page_allocator, io, environ);
     defer resources.deinit();
-    var main_loop: mainloop.MainLoop = .init(a, io);
+    var main_loop: mainloop.MainLoop = .init(allocator, io);
     defer main_loop.deinit();
     const loop = &main_loop;
-    try paths.setupDataDirs(environ, a);
+    try paths.setupDataDirs(environ, allocator);
     const arguments = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arguments);
     var handle: ?*compositor.Handle = null;
@@ -194,7 +194,7 @@ pub fn main(init: std.process.Init) !void {
         break :blk copy;
     } else null;
     if (std.mem.eql(u8, verb, "compositor") or std.mem.eql(u8, verb, "compositor-only")) {
-        handle = try compositor.Handle.start(a, io, environ, loop, &resources, if (std.mem.eql(u8, verb, "compositor-only")) .headless else .session);
+        handle = try compositor.Handle.start(allocator, io, environ, loop, &resources, if (std.mem.eql(u8, verb, "compositor-only")) .headless else .session);
         if (std.mem.eql(u8, verb, "compositor-only")) {
             handle.?.wait();
             handle = null;
@@ -204,9 +204,9 @@ pub fn main(init: std.process.Init) !void {
     const name = std.fs.path.basename(args[0]);
     // Executable aliases implement the SSH askpass, xdg-open and clipboard tool interfaces.
     if (std.mem.eql(u8, name, "desktop-askpass")) return helperStatus(try runAskpass(init, environ, loop, &resources, args));
-    if (std.mem.eql(u8, name, "xdg-open")) return helperStatus(try runOpen(a, io, environ, loop, &resources, args[1..]));
-    if (std.mem.eql(u8, name, "wl-copy")) return helperStatus(try @import("desktop-clipboard.zig").runCopy(a, io, environ, loop, args[1..]));
-    if (std.mem.eql(u8, name, "wl-paste")) return helperStatus(try @import("desktop-clipboard.zig").runPaste(a, io, environ, loop, args[1..]));
+    if (std.mem.eql(u8, name, "xdg-open")) return helperStatus(try runOpen(allocator, io, environ, loop, &resources, args[1..]));
+    if (std.mem.eql(u8, name, "wl-copy")) return helperStatus(try @import("desktop-clipboard.zig").runCopy(allocator, io, environ, loop, args[1..]));
+    if (std.mem.eql(u8, name, "wl-paste")) return helperStatus(try @import("desktop-clipboard.zig").runPaste(allocator, io, environ, loop, args[1..]));
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help")) {
         std.debug.print("Usage: desktop-zig compositor WALLPAPER | compositor-only\n       desktop-zig dm | greeter [FD]\n       desktop-zig overview | overview-corner | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | ping\n       desktop-zig lock\n       desktop-zig secrets | secrets-login | audio-session\n       desktop-zig power|screenshot [ARGS...]\n", .{});
         if (args.len < 2) return error.ExpectedCommand;
@@ -214,17 +214,17 @@ pub fn main(init: std.process.Init) !void {
     }
     if (std.mem.eql(u8, args[1], "dm")) {
         if (args.len != 2) return error.InvalidDmArguments;
-        return @import("desktop-dm.zig").run(a, io, environ);
+        return @import("desktop-dm.zig").run(allocator, io, environ);
     }
     if (std.mem.eql(u8, args[1], "greeter")) {
         // The display manager passes the descriptor of its control socket.
         if (args.len > 3) return error.InvalidGreeterArguments;
         const dm_fd: c_int = if (args.len == 3) std.fmt.parseInt(c_int, args[2], 10) catch return error.InvalidGreeterArguments else -1;
-        return @import("desktop-greeter.zig").run(a, io, environ, loop, &resources, dm_fd);
+        return @import("desktop-greeter.zig").run(allocator, io, environ, loop, &resources, dm_fd);
     }
     if (std.mem.eql(u8, args[1], "secrets")) {
         if (args.len != 2) return error.InvalidSecretsArguments;
-        return @import("desktop-secrets.zig").run(a, io, environ, loop, &resources);
+        return @import("desktop-secrets.zig").run(allocator, io, environ, loop, &resources);
     }
     if (std.mem.eql(u8, args[1], "secrets-login")) {
         if (args.len != 2) return error.InvalidSecretsArguments;
@@ -240,23 +240,23 @@ pub fn main(init: std.process.Init) !void {
             };
         }
         if (length == 0 or length > 4096) return error.InvalidPassword;
-        return @import("desktop-secrets.zig").loginUnlock(a, io, environ, password[0..length]);
+        return @import("desktop-secrets.zig").loginUnlock(allocator, io, environ, password[0..length]);
     }
     if (std.mem.eql(u8, args[1], "audio-session")) {
         if (args.len != 2) return error.InvalidAudioSessionArguments;
-        return @import("desktop-audio-session.zig").run(a, io, environ);
+        return @import("desktop-audio-session.zig").run(allocator, io, environ);
     }
     if (std.mem.eql(u8, args[1], "power")) return @import("desktop-power.zig").runArgs(init, args[1..]);
     if (std.mem.eql(u8, args[1], "screenshot")) return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, environ, loop, &resources, args[1..]));
     // Every other command goes to the running shell.
-    if (handle == null) return forward(a, io, environ, args[1..]);
-    const bus = dbus_loop.acquire(a, io, environ, loop, .session) catch return error.NoSessionBus;
+    if (handle == null) return forward(allocator, io, environ, args[1..]);
+    const bus = dbus_loop.acquire(allocator, io, environ, loop, .session) catch return error.NoSessionBus;
     defer dbus_loop.release(bus);
     // A second compositor must not start another shell.
     if ((bus.connection.requestName(shell_name, 4) catch return error.NoSessionBus) != 1) return error.AlreadyRunning;
-    var introspection = try dbus.Introspection.parse(a, shell_xml);
+    var introspection = try dbus.Introspection.parse(allocator, shell_xml);
     defer introspection.deinit();
-    var session = Session{ .allocator = a, .io = io, .environ = environ, .loop = loop, .resources = &resources, .bus = bus, .media = .init(a, io, environ, loop), .dialogs = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .resources = &resources } };
+    var session = Session{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = &resources, .bus = bus, .media = .init(allocator, io, environ, loop), .dialogs = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = &resources } };
     defer session.deinit();
     const exported = try bus.connection.exportObject(shell_path, &introspection.interfaces[0], &command, null, &session);
     defer bus.connection.unregister(exported);
@@ -273,7 +273,7 @@ pub fn main(init: std.process.Init) !void {
     // Under the systemd user unit, graphical session units start once the shell
     // owns its bus names, so autostarted applications find the portal and the
     // notification server.
-    if (notify_socket) |socket_path| try announceSession(a, environ, bus.connection, socket_path);
+    if (notify_socket) |socket_path| try announceSession(allocator, environ, bus.connection, socket_path);
     // The shell quits when another process takes the notification name.
     const notices = session.notices.?;
     while (running and !bus.connection.closed and !notices.name_lost) _ = loop.iteration(true);
@@ -286,8 +286,8 @@ const session_variables = [_][]const u8{ "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP
 /// Gives the user manager this session's variables, unsetting those this
 /// session lacks so a previous session's do not linger, then tells systemd
 /// the unit is ready, which starts graphical-session.target.
-fn announceSession(a: std.mem.Allocator, environ: *const std.process.Environ.Map, connection: *dbus.Connection, socket_path: []const u8) !void {
-    var arena = std.heap.ArenaAllocator.init(a);
+fn announceSession(allocator: std.mem.Allocator, environ: *const std.process.Environ.Map, connection: *dbus.Connection, socket_path: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     var unset: std.ArrayList([]const u8) = .empty;
     var assignments: std.ArrayList([]const u8) = .empty;
@@ -314,9 +314,9 @@ fn notifyReady(socket_path: []const u8) !void {
     const length: linux.socklen_t = @intCast(@offsetOf(linux.sockaddr.un, "path") + socket_path.len);
     if (linux.errno(linux.sendto(fd, message, message.len, 0, @ptrCast(&address), length)) != .SUCCESS) return error.NotifyFailed;
 }
-fn runOpen(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, args: []const [:0]const u8) !u8 {
+fn runOpen(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, args: []const [:0]const u8) !u8 {
     if (args.len != 1 or args[0].len == 0) return 1;
-    var arena_state = std.heap.ArenaAllocator.init(a);
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const target: []const u8 = args[0];
@@ -335,7 +335,7 @@ fn runOpen(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ
         }
     };
     var state: State = .{};
-    @import("desktop-appinfo.zig").launchDefaultForUri(environ, a, resources, loop, uri, .{}, &State.finished, &state) catch return 1;
+    @import("desktop-appinfo.zig").launchDefaultForUri(environ, allocator, resources, loop, uri, .{}, &State.finished, &state) catch return 1;
     while (!state.done) _ = loop.iteration(true);
     return if (state.ok) 0 else 1;
 }

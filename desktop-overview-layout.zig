@@ -36,11 +36,11 @@ const Candidate = struct { scale: f64, space: f64, height: f64 };
 pub const Layout = struct {
     items: std.ArrayList(Item) = .empty,
     rows: std.ArrayList(Row) = .empty,
-    pub fn deinit(self: *Layout, a: std.mem.Allocator) void {
-        self.items.deinit(a);
-        self.rows.deinit(a);
+    pub fn deinit(self: *Layout, allocator: std.mem.Allocator) void {
+        self.items.deinit(allocator);
+        self.rows.deinit(allocator);
     }
-    fn candidate(self: *Layout, a: std.mem.Allocator, n: usize, area: Rect) !Candidate {
+    fn candidate(self: *Layout, allocator: std.mem.Allocator, n: usize, area: Rect) !Candidate {
         self.rows.clearRetainingCapacity();
         std.mem.sort(Item, self.items.items, {}, Item.vertical);
         var total: f64 = 0;
@@ -67,14 +67,14 @@ pub const Layout = struct {
                 max_columns = row.end - row.start;
             }
             grid_height += row.height;
-            try self.rows.append(a, row);
+            try self.rows.append(allocator, row);
         }
         const hs = @as(f64, @floatFromInt(max_columns -| 1)) * 32;
         const vs = @as(f64, @floatFromInt(n - 1)) * 32;
         const scale = @max(0, @min(0.95, @min((area.w - hs) / @max(1, grid_width), (area.h - vs) / @max(1, grid_height))));
         return .{ .scale = scale, .space = (grid_width * scale + hs) * (grid_height * scale + vs) / (area.w * area.h), .height = grid_height * scale };
     }
-    pub fn compute(self: *Layout, a: std.mem.Allocator, monitor_height: f64, workarea: Rect, area: Rect) !void {
+    pub fn compute(self: *Layout, allocator: std.mem.Allocator, monitor_height: f64, workarea: Rect, area: Rect) !void {
         if (self.items.items.len == 0) return;
         for (self.items.items) |*item| item.scale = 1.5 - 0.5 * item.geometry.h / monitor_height;
         var best: Candidate = undefined;
@@ -84,7 +84,7 @@ pub const Layout = struct {
         while (n <= self.items.items.len) : (n += 1) {
             const columns = (self.items.items.len + n - 1) / n;
             if (columns == last_columns) break;
-            const next = try self.candidate(a, n, workarea);
+            const next = try self.candidate(allocator, n, workarea);
             if (n > 1) {
                 const better = if (next.scale > best.scale and next.space > best.space) true else if (next.scale > best.scale) next.scale - best.scale > (next.space - best.space) * 0.1 else if (next.space > best.space) (next.space - best.space) * 0.1 > next.scale - best.scale else false;
                 if (!better) break;
@@ -93,7 +93,7 @@ pub const Layout = struct {
             best_rows = n;
             last_columns = columns;
         }
-        best = try self.candidate(a, best_rows, workarea);
+        best = try self.candidate(allocator, best_rows, workarea);
         const vs = @as(f64, @floatFromInt(best_rows - 1)) * 32;
         const vertical_scale = @min(1, @max(0, area.h - vs) / @max(1, best.height));
         var compensation: f64 = 0;
@@ -125,11 +125,11 @@ pub const Layout = struct {
 
 // Frozen measurements from GNOME Shell 50.4's headless test tool, at scale 1.
 test "small windows never enlarge past GNOME's preview cap" {
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var layout: Layout = .{};
-    defer layout.deinit(a);
-    try layout.items.append(a, .{ .geometry = .{ .w = 200, .h = 160 }, .index = 0 });
-    try layout.compute(a, 1080, .{ .w = 1728, .h = 1048 }, .{ .w = 1298, .h = 787 });
+    defer layout.deinit(allocator);
+    try layout.items.append(allocator, .{ .geometry = .{ .w = 200, .h = 160 }, .index = 0 });
+    try layout.compute(allocator, 1080, .{ .w = 1728, .h = 1048 }, .{ .w = 1298, .h = 787 });
     try std.testing.expectApproxEqAbs(@as(f64, 190), layout.items.items[0].slot.w, 0.01);
     try std.testing.expectApproxEqAbs(@as(f64, 152), layout.items.items[0].slot.h, 0.01);
 }

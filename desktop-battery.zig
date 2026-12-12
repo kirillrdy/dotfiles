@@ -339,13 +339,13 @@ pub const Service = struct {
     pending: bool = true,
     stopped: bool = false,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, options: Options, callback: *const fn (?*anyopaque, State) void, data: ?*anyopaque) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, options: Options, callback: *const fn (?*anyopaque, State) void, data: ?*anyopaque) !*Service {
         if (options.poll_ms == 0) return error.InvalidPollInterval;
-        const self = try a.create(Service);
-        errdefer a.destroy(self);
-        const root = try a.dupe(u8, options.backend.root);
-        errdefer a.free(root);
-        self.* = .{ .allocator = a, .io = io, .loop = loop, .callback = callback, .data = data, .backend = .{ .root = root }, .root = root, .poll_ms = options.poll_ms, .events = options.events };
+        const self = try allocator.create(Service);
+        errdefer allocator.destroy(self);
+        const root = try allocator.dupe(u8, options.backend.root);
+        errdefer allocator.free(root);
+        self.* = .{ .allocator = allocator, .io = io, .loop = loop, .callback = callback, .data = data, .backend = .{ .root = root }, .root = root, .poll_ms = options.poll_ms, .events = options.events };
         self.watcher = try io.concurrent(watch, .{self});
         return self;
     }
@@ -555,14 +555,14 @@ test "only complete kernel power-supply events trigger a scan" {
 }
 
 /// Session-only warnings, shown by the shell; the system monitor never raises them.
-pub fn notifyWarning(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, level: Warning) void {
+pub fn notifyWarning(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, level: Warning) void {
     const title: []const u8 = switch (level) {
         .low => "Battery Low",
         .critical => "Battery Critically Low",
         .action => "Battery Almost Empty",
         else => return,
     };
-    @import("desktop-notifications.zig").send(a, io, environ, loop, .{ .app = "desktop-zig", .icon = "battery-caution-symbolic", .summary = title, .body = "Connect a power source.", .urgency = if (level == .low) 1 else 2 });
+    @import("desktop-notifications.zig").send(allocator, io, environ, loop, .{ .app = "desktop-zig", .icon = "battery-caution-symbolic", .summary = title, .body = "Connect a power source.", .urgency = if (level == .low) 1 else 2 });
 }
 
 test "destroying a service with reads in flight reports nothing afterwards" {

@@ -61,9 +61,9 @@ pub const Service = struct {
     ready: bool = false,
     stopped: bool = false,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callback: *const fn (?*anyopaque, *Service) void, data: ?*anyopaque) !*Service {
-        const self = try a.create(Service);
-        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .callback = callback, .data = data };
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callback: *const fn (?*anyopaque, *Service) void, data: ?*anyopaque) !*Service {
+        const self = try allocator.create(Service);
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .callback = callback, .data = data };
         self.connect();
         self.timer = loop.timeoutSeconds(5, self, maintain);
         return self;

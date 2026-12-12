@@ -3,13 +3,13 @@ const std = @import("std");
 const mainloop = @import("desktop-loop");
 const process = @import("desktop-process.zig");
 
-pub fn launch(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, name: []const u8, argv: []const []const u8) void {
-    const pending = a.create(Pending) catch @panic("command allocation");
-    pending.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .name = a.dupe(u8, name) catch @panic("command allocation") };
-    process.Process.spawn(a, io, environ, loop, argv, &exited, pending) catch |err| {
+pub fn launch(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, name: []const u8, argv: []const []const u8) void {
+    const pending = allocator.create(Pending) catch @panic("command allocation");
+    pending.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .name = allocator.dupe(u8, name) catch @panic("command allocation") };
+    process.Process.spawn(allocator, io, environ, loop, argv, &exited, pending) catch |err| {
         pending.destroy();
         var buffer: [512]u8 = undefined;
-        return report(a, io, environ, loop, name, std.fmt.bufPrint(&buffer, "Failed to execute child process “{s}” ({s})", .{ argv[0], switch (err) {
+        return report(allocator, io, environ, loop, name, std.fmt.bufPrint(&buffer, "Failed to execute child process “{s}” ({s})", .{ argv[0], switch (err) {
             error.FileNotFound => "No such file or directory",
             error.AccessDenied => "Permission denied",
             else => @errorName(err),
@@ -59,7 +59,7 @@ pub const Shell = struct {
 
 /// Runs `action` on `loop`'s thread after the current event; callable from any thread.
 /// A bare compositor has no shell, so there the action only reports the failure.
-pub fn run(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, action: Action) void {
+pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, action: Action) void {
     const Posted = struct {
         allocator: std.mem.Allocator,
         io: std.Io,
@@ -77,8 +77,8 @@ pub fn run(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ
             return false;
         }
     };
-    const posted = a.create(Posted) catch return;
-    posted.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .action = action };
+    const posted = allocator.create(Posted) catch return;
+    posted.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .action = action };
     _ = loop.idle(posted, Posted.run);
 }
 
@@ -114,30 +114,30 @@ fn exited(data: ?*anyopaque, result: *const process.Result) void {
     report(pending.allocator, pending.io, pending.environ, pending.loop, pending.name, result.describe(&buffer));
 }
 
-fn report(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, name: []const u8, reason: []const u8) void {
+fn report(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, name: []const u8, reason: []const u8) void {
     std.log.err("{s}: {s}", .{ name, reason });
     var message: std.ArrayList(u8) = .empty;
-    defer message.deinit(a);
-    escapeMarkup(a, &message, name) catch return;
-    message.appendSlice(a, ": ") catch return;
-    escapeMarkup(a, &message, reason) catch return;
-    @import("desktop-notifications.zig").send(a, io, environ, loop, .{ .app = "Desktop", .icon = "dialog-error-symbolic", .summary = "Desktop command failed", .body = message.items });
+    defer message.deinit(allocator);
+    escapeMarkup(allocator, &message, name) catch return;
+    message.appendSlice(allocator, ": ") catch return;
+    escapeMarkup(allocator, &message, reason) catch return;
+    @import("desktop-notifications.zig").send(allocator, io, environ, loop, .{ .app = "Desktop", .icon = "dialog-error-symbolic", .summary = "Desktop command failed", .body = message.items });
 }
 
 /// Escapes text for notification body markup, as g_markup_escape_text.
-pub fn escapeMarkup(a: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
+pub fn escapeMarkup(allocator: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
     for (text) |byte| switch (byte) {
-        '&' => try out.appendSlice(a, "&amp;"),
-        '<' => try out.appendSlice(a, "&lt;"),
-        '>' => try out.appendSlice(a, "&gt;"),
-        '\'' => try out.appendSlice(a, "&apos;"),
-        '"' => try out.appendSlice(a, "&quot;"),
-        else => try out.append(a, byte),
+        '&' => try out.appendSlice(allocator, "&amp;"),
+        '<' => try out.appendSlice(allocator, "&lt;"),
+        '>' => try out.appendSlice(allocator, "&gt;"),
+        '\'' => try out.appendSlice(allocator, "&apos;"),
+        '"' => try out.appendSlice(allocator, "&quot;"),
+        else => try out.append(allocator, byte),
     };
 }
 
 test "markup escaping encodes XML entities" {
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     const cases = [_][2][]const u8{
         .{ "plain", "plain" },
         .{ "a & b <c> \"d\" 'e'", "a &amp; b &lt;c&gt; &quot;d&quot; &apos;e&apos;" },
@@ -145,8 +145,8 @@ test "markup escaping encodes XML entities" {
     };
     for (cases) |case| {
         var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(a);
-        try escapeMarkup(a, &out, case[0]);
+        defer out.deinit(allocator);
+        try escapeMarkup(allocator, &out, case[0]);
         try std.testing.expectEqualStrings(case[1], out.items);
     }
 }

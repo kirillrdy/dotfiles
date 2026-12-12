@@ -87,12 +87,12 @@ const Overview = struct {
     workspace_rect: Rect = .{},
     monitor: raster.IntRect = .{ .x = 0, .y = 0, .width = 1728, .height = 1080 },
 
-    fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, path: []const u8) *Overview {
-        const self = a.create(Overview) catch @panic("out of memory");
-        const native = wire.Client.acquire(a, io, environ, loop) catch @panic("native overview connection");
+    fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, path: []const u8) *Overview {
+        const self = allocator.create(Overview) catch @panic("out of memory");
+        const native = wire.Client.acquire(allocator, io, environ, loop) catch @panic("native overview connection");
         if (native.outputs.items.len == 0) @panic("overview needs an output");
-        const wallpaper = decode.file(a, io, path, null);
-        self.* = .{ .allocator = a, .resources = resources, .dash_view = .{ .allocator = a, .resources = resources, .renderer = .{ .resources = resources } }, .launcher = apps.Launcher.init(a, io, environ, loop, resources), .native = native, .surface = null, .wallpaper = wallpaper, .desk = loop.getShared(Desk, Desk.key).? };
+        const wallpaper = decode.file(allocator, io, path, null);
+        self.* = .{ .allocator = allocator, .resources = resources, .dash_view = .{ .allocator = allocator, .resources = resources, .renderer = .{ .resources = resources } }, .launcher = apps.Launcher.init(allocator, io, environ, loop, resources), .native = native, .surface = null, .wallpaper = wallpaper, .desk = loop.getShared(Desk, Desk.key).? };
         self.surface = self.createSurface(native.outputs.items[0]) catch @panic("native overview surface");
         self.background = self.createBackground(native.outputs.items[0]) catch @panic("overview background");
         self.launcher.bind();
@@ -105,7 +105,7 @@ const Overview = struct {
         self.launcher.activate_running_fn = &activateRunning;
         self.launcher.search_context = self;
         self.launcher.overview_search = true;
-        self.client = Windows.create(a, environ, self.desk, resources, self, &changed) catch @panic("out of memory");
+        self.client = Windows.create(allocator, environ, self.desk, resources, self, &changed) catch @panic("out of memory");
         self.listener = .{ .callbacks = .{ .added = &outputAdded, .removed = &outputRemoved }, .data = self };
         native.subscribe(&self.listener) catch @panic("overview outputs");
         return self;
@@ -1158,8 +1158,8 @@ fn pixelRect(rect: Rect) raster.Rect {
 }
 
 pub const State = struct { overview: ?*Overview = null, wallpaper: []const u8 };
-pub fn activate(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, state: *State) void {
-    if (state.overview == null) state.overview = Overview.create(a, io, environ, loop, resources, state.wallpaper);
+pub fn activate(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, state: *State) void {
+    if (state.overview == null) state.overview = Overview.create(allocator, io, environ, loop, resources, state.wallpaper);
     const self = state.overview.?;
     if (self.launcher.visible_window and self.transition.shown) self.launcher.hide() else self.present();
 }
@@ -1168,7 +1168,7 @@ pub fn deinit(state: *State) void {
     state.overview = null;
 }
 
-pub fn activateCorner(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, state: *State) void {
+pub fn activateCorner(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, state: *State) void {
     if (state.overview) |self| {
         const now = std.Io.Clock.awake.now(self.native.io).toMicroseconds();
         // overview.js shouldToggleByCornerOrButton(): don't interrupt an
@@ -1176,7 +1176,7 @@ pub fn activateCorner(a: std.mem.Allocator, io: std.Io, environ: *const std.proc
         if (self.transition.active(now) or self.dragging or self.drag != null) return;
         if (self.activation_time != 0 and now - self.activation_time <= 500_000) return;
     }
-    activate(a, io, environ, loop, resources, state);
+    activate(allocator, io, environ, loop, resources, state);
 }
 
 // ------------------------------------------------------------------ Windows
@@ -1196,10 +1196,10 @@ const Window = struct {
     icon: ?decode.Image = null,
 
     fn destroy(self: *Window) void {
-        const a = self.windows.allocator;
-        if (self.icon) |icon| decode.free(a, icon);
-        for ([_][]const u8{ self.id, self.title, self.app_id }) |value| freeString(a, value);
-        a.destroy(self);
+        const allocator = self.windows.allocator;
+        if (self.icon) |icon| decode.free(allocator, icon);
+        for ([_][]const u8{ self.id, self.title, self.app_id }) |value| freeString(allocator, value);
+        allocator.destroy(self);
     }
 };
 
@@ -1329,15 +1329,15 @@ const Windows = struct {
 };
 
 /// Window strings are owned by the client's allocator, except the shared empty string.
-fn dupeString(a: std.mem.Allocator, value: []const u8) ![]const u8 {
-    return if (value.len == 0) "" else try a.dupe(u8, value);
+fn dupeString(allocator: std.mem.Allocator, value: []const u8) ![]const u8 {
+    return if (value.len == 0) "" else try allocator.dupe(u8, value);
 }
-fn setString(a: std.mem.Allocator, slot: *[]const u8, value: []const u8) void {
-    freeString(a, slot.*);
-    slot.* = dupeString(a, value) catch "";
+fn setString(allocator: std.mem.Allocator, slot: *[]const u8, value: []const u8) void {
+    freeString(allocator, slot.*);
+    slot.* = dupeString(allocator, value) catch "";
 }
-fn freeString(a: std.mem.Allocator, value: []const u8) void {
-    if (value.len > 0) a.free(value);
+fn freeString(allocator: std.mem.Allocator, value: []const u8) void {
+    if (value.len > 0) allocator.free(value);
 }
 
 test "overview snapshots add, rename and remove windows and track stacking without changing picker order" {

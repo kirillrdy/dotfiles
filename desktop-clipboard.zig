@@ -215,7 +215,7 @@ const Request = struct {
     }
     fn finish(self: *Request, value: ?[]const u8) void {
         const io = self.device.seat.client.io;
-        const a = self.device.seat.client.allocator;
+        const allocator = self.device.seat.client.allocator;
         if (self.reader) |*f| f.cancel(io);
         self.reader = null;
         const pending = self.deliver_source.swap(0, .acq_rel);
@@ -228,7 +228,7 @@ const Request = struct {
         };
         self.callback(self.context, value);
         std.crypto.secureZero(u8, &self.bytes);
-        a.destroy(self);
+        allocator.destroy(self);
     }
 };
 

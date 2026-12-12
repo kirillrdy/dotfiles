@@ -20,23 +20,23 @@ pub const Label = struct {
     limit: ?u32 = null,
     bold: bool = false,
     markup: bool = false,
-    pub fn set(self: *Label, a: std.mem.Allocator, value: []const u8) void {
+    pub fn set(self: *Label, allocator: std.mem.Allocator, value: []const u8) void {
         if (std.mem.eql(u8, self.value, value)) return;
-        const copy = a.dupe(u8, value) catch @panic("out of memory");
-        self.deinit(a);
+        const copy = allocator.dupe(u8, value) catch @panic("out of memory");
+        self.deinit(allocator);
         self.* = .{ .value = copy, .owned = true };
     }
-    pub fn deinit(self: *Label, a: std.mem.Allocator) void {
-        if (self.mask) |mask| mask.deinit(a);
-        if (self.owned) a.free(self.value);
+    pub fn deinit(self: *Label, allocator: std.mem.Allocator) void {
+        if (self.mask) |mask| mask.deinit(allocator);
+        if (self.owned) allocator.free(self.value);
         self.* = .{};
     }
-    pub fn prepare(self: *Label, a: std.mem.Allocator, renderer: *text.Renderer, scale: u32, size: f64, bold: bool, limit: ?u32, markup: bool) !void {
+    pub fn prepare(self: *Label, allocator: std.mem.Allocator, renderer: *text.Renderer, scale: u32, size: f64, bold: bool, limit: ?u32, markup: bool) !void {
         if (self.scale == scale and self.size == size and self.limit == limit and self.bold == bold and self.markup == markup) return;
-        if (self.mask) |mask| mask.deinit(a);
+        if (self.mask) |mask| mask.deinit(allocator);
         self.mask = null;
         self.scale = 0;
-        self.mask = try renderer.renderLayout(a, self.value, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = size * @as(f64, @floatFromInt(scale)), .dpi = 96 * @as(f64, @floatFromInt(scale)), .origin = .top, .width = if (limit) |w| w * scale else null, .lines = if (limit != null or std.mem.indexOfScalar(u8, self.value, '\n') != null) 8 else null, .markup = markup });
+        self.mask = try renderer.renderLayout(allocator, self.value, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = size * @as(f64, @floatFromInt(scale)), .dpi = 96 * @as(f64, @floatFromInt(scale)), .origin = .top, .width = if (limit) |w| w * scale else null, .lines = if (limit != null or std.mem.indexOfScalar(u8, self.value, '\n') != null) 8 else null, .markup = markup });
         self.scale = scale;
         self.size = size;
         self.limit = limit;
@@ -60,31 +60,31 @@ pub const Tooltip = struct {
     x: f64 = 0,
     y: f64 = 0,
 
-    pub fn deinit(self: *Tooltip, a: std.mem.Allocator, loop: *mainloop.MainLoop) void {
+    pub fn deinit(self: *Tooltip, allocator: std.mem.Allocator, loop: *mainloop.MainLoop) void {
         self.hide(loop);
-        self.label.deinit(a);
+        self.label.deinit(allocator);
     }
     pub fn hide(self: *Tooltip, loop: *mainloop.MainLoop) void {
         if (self.timer != 0) _ = loop.remove(self.timer);
         self.timer = 0;
         self.visible = false;
     }
-    pub fn update(self: *Tooltip, a: std.mem.Allocator, loop: *mainloop.MainLoop, x: f64, y: f64, value: ?[]const u8, active: bool, context: anytype, comptime callback: anytype) void {
+    pub fn update(self: *Tooltip, allocator: std.mem.Allocator, loop: *mainloop.MainLoop, x: f64, y: f64, value: ?[]const u8, active: bool, context: anytype, comptime callback: anytype) void {
         self.x = x;
         self.y = y;
         self.hide(loop);
-        self.label.set(a, value orelse "");
+        self.label.set(allocator, value orelse "");
         if (active and value != null) self.timer = loop.timeout(500, context, callback);
     }
     pub fn show(self: *Tooltip) void {
         self.timer = 0;
         self.visible = true;
     }
-    pub fn paint(self: *Tooltip, a: std.mem.Allocator, target: raster.Buffer, renderer: *text.Renderer, scale: u32) !void {
+    pub fn paint(self: *Tooltip, allocator: std.mem.Allocator, target: raster.Buffer, renderer: *text.Renderer, scale: u32) !void {
         if (!self.visible or self.label.value.len == 0) return;
         const logical_width = target.width / scale;
         const logical_height = target.height / scale;
-        try self.label.prepare(a, renderer, scale, 12, false, logical_width -| 32, false);
+        try self.label.prepare(allocator, renderer, scale, 12, false, logical_width -| 32, false);
         const w = @min(@as(f64, @floatFromInt(logical_width)), self.label.width() + 16);
         const h = self.label.height() + 12;
         const x = std.math.clamp(self.x + 12, 0, @max(0, @as(f64, @floatFromInt(logical_width)) - w));
@@ -102,27 +102,27 @@ pub const Item = struct {
     icon_scale: u32 = 0,
     visible: bool = false,
     rect: Rect = .{ .x = 0, .y = 0, .width = 0, .height = 0 },
-    pub fn deinit(self: *Item, a: std.mem.Allocator) void {
-        self.label.deinit(a);
-        self.icon.deinit(a);
-        self.tooltip.deinit(a);
-        if (self.image) |image| decode.free(a, image);
+    pub fn deinit(self: *Item, allocator: std.mem.Allocator) void {
+        self.label.deinit(allocator);
+        self.icon.deinit(allocator);
+        self.tooltip.deinit(allocator);
+        if (self.image) |image| decode.free(allocator, image);
         self.image = null;
     }
-    pub fn setIcon(self: *Item, a: std.mem.Allocator, value: []const u8) void {
+    pub fn setIcon(self: *Item, allocator: std.mem.Allocator, value: []const u8) void {
         if (std.mem.eql(u8, self.icon.value, value)) return;
-        self.icon.set(a, value);
-        if (self.image) |image| decode.free(a, image);
+        self.icon.set(allocator, value);
+        if (self.image) |image| decode.free(allocator, image);
         self.image = null;
         self.icon_scale = 0;
     }
-    fn prepare(self: *Item, resources: *Resources, a: std.mem.Allocator, renderer: *text.Renderer, scale: u32, small: bool, tint: raster.Color) !void {
-        try self.label.prepare(a, renderer, scale, if (small) 12 else 14.666, true, null, false);
+    fn prepare(self: *Item, resources: *Resources, allocator: std.mem.Allocator, renderer: *text.Renderer, scale: u32, small: bool, tint: raster.Color) !void {
+        try self.label.prepare(allocator, renderer, scale, if (small) 12 else 14.666, true, null, false);
         if (self.icon_scale == scale) return;
-        if (self.image) |image| decode.free(a, image);
+        if (self.image) |image| decode.free(allocator, image);
         self.image = null;
         if (self.icon.value.len != 0) {
-            self.image = @import("desktop-icons.zig").load(resources, a, self.icon.value, 16, scale, tint);
+            self.image = @import("desktop-icons.zig").load(resources, allocator, self.icon.value, 16, scale, tint);
         }
         self.icon_scale = scale;
     }
@@ -150,9 +150,9 @@ pub const Graph = struct {
     autoscale: c_int = 0,
     tooltip: Label = .{},
     name: Label = .{},
-    pub fn deinit(self: *Graph, a: std.mem.Allocator) void {
-        self.tooltip.deinit(a);
-        self.name.deinit(a);
+    pub fn deinit(self: *Graph, allocator: std.mem.Allocator) void {
+        self.tooltip.deinit(allocator);
+        self.name.deinit(allocator);
     }
     pub fn paint(self: *const Graph, canvas: raster.Canvas, x: f64, width: f64, height: f64, foreground: raster.Color) void {
         if (width <= 0 or height <= 0) return;
@@ -235,13 +235,13 @@ pub const View = struct {
     foreground: raster.Color = white,
     scale: u32 = 1,
     width: u32 = 1,
-    pub fn deinit(self: *View, a: std.mem.Allocator) void {
-        for (&self.items) |*item| item.deinit(a);
-        for (&self.graphs) |*graph| graph.deinit(a);
-        self.clock.deinit(a);
+    pub fn deinit(self: *View, allocator: std.mem.Allocator) void {
+        for (&self.items) |*item| item.deinit(allocator);
+        for (&self.graphs) |*graph| graph.deinit(allocator);
+        self.clock.deinit(allocator);
         self.renderer.deinit();
     }
-    pub fn prepare(self: *View, a: std.mem.Allocator, scale: u32, height: f64) !void {
+    pub fn prepare(self: *View, allocator: std.mem.Allocator, scale: u32, height: f64) !void {
         self.scale = scale;
         const padding = self.sidePadding();
         var x = padding;
@@ -250,16 +250,16 @@ pub const View = struct {
             x += 26 + @as(f64, @floatFromInt(count - 1)) * 13;
         } else if (self.monitors) {
             if (!self.compact) for (&self.graphs, [_][]const u8{ "cpu", "mem", "net" }) |*graph, name| {
-                graph.name.set(a, name);
-                try graph.name.prepare(a, &self.renderer, scale, 9.166, true, null, false);
+                graph.name.set(allocator, name);
+                try graph.name.prepare(allocator, &self.renderer, scale, 9.166, true, null, false);
             };
             x += 3 * self.graphSlot();
         } else if (self.clock.value.len != 0) {
-            try self.clock.prepare(a, &self.renderer, scale, 14.666, true, null, false);
+            try self.clock.prepare(allocator, &self.renderer, scale, 14.666, true, null, false);
             x += self.clock.width();
         } else for (&self.items) |*item| {
             if (!item.visible) continue;
-            try item.prepare(self.resources, a, &self.renderer, scale, self.usage, self.foreground);
+            try item.prepare(self.resources, allocator, &self.renderer, scale, self.usage, self.foreground);
             const gap: f64 = if (self.status) 8 else 0;
             x += gap / 2;
             const width = if (self.hasBars())
@@ -427,35 +427,35 @@ pub const Usage = struct {
     scale: u32 = 1,
     width: u32 = 340,
     height: u32 = 280,
-    pub fn deinit(self: *Usage, a: std.mem.Allocator) void {
-        for (&self.titles) |*label| label.deinit(a);
-        for (&self.percent) |*label| label.deinit(a);
-        for (&self.reset) |*label| label.deinit(a);
-        self.checked.deinit(a);
-        self.error_label.deinit(a);
-        self.refresh.deinit(a);
-        if (self.refresh_icon) |mask| mask.deinit(a);
+    pub fn deinit(self: *Usage, allocator: std.mem.Allocator) void {
+        for (&self.titles) |*label| label.deinit(allocator);
+        for (&self.percent) |*label| label.deinit(allocator);
+        for (&self.reset) |*label| label.deinit(allocator);
+        self.checked.deinit(allocator);
+        self.error_label.deinit(allocator);
+        self.refresh.deinit(allocator);
+        if (self.refresh_icon) |mask| mask.deinit(allocator);
         self.renderer.deinit();
     }
-    pub fn prepare(self: *Usage, a: std.mem.Allocator, scale: u32) !void {
+    pub fn prepare(self: *Usage, allocator: std.mem.Allocator, scale: u32) !void {
         self.scale = scale;
-        for (&self.titles) |*label| try label.prepare(a, &self.renderer, scale, 13, true, null, false);
-        for (&self.percent) |*label| try label.prepare(a, &self.renderer, scale, 13, true, null, false);
-        for (&self.reset) |*label| try label.prepare(a, &self.renderer, scale, 11, false, 300, false);
-        try self.refresh.prepare(a, &self.renderer, scale, 12, true, null, false);
-        try self.prepareRefreshIcon(a, scale);
-        try self.checked.prepare(a, &self.renderer, scale, 10, false, 174, false);
-        try self.error_label.prepare(a, &self.renderer, scale, 11, false, 300, false);
+        for (&self.titles) |*label| try label.prepare(allocator, &self.renderer, scale, 13, true, null, false);
+        for (&self.percent) |*label| try label.prepare(allocator, &self.renderer, scale, 13, true, null, false);
+        for (&self.reset) |*label| try label.prepare(allocator, &self.renderer, scale, 11, false, 300, false);
+        try self.refresh.prepare(allocator, &self.renderer, scale, 12, true, null, false);
+        try self.prepareRefreshIcon(allocator, scale);
+        try self.checked.prepare(allocator, &self.renderer, scale, 10, false, 174, false);
+        try self.error_label.prepare(allocator, &self.renderer, scale, 11, false, 300, false);
         self.height = @intFromFloat(280 + (if (self.error_label.value.len == 0) @as(f64, 0) else self.error_label.height() + 12));
     }
-    fn prepareRefreshIcon(self: *Usage, a: std.mem.Allocator, scale: u32) !void {
+    fn prepareRefreshIcon(self: *Usage, allocator: std.mem.Allocator, scale: u32) !void {
         if (self.refresh_icon_scale == scale) return;
-        const image = @import("desktop-icons.zig").load(self.resources, a, "view-refresh-symbolic", 14, scale, @import("desktop-icons.zig").white) orelse return;
-        defer decode.free(a, image);
+        const image = @import("desktop-icons.zig").load(self.resources, allocator, "view-refresh-symbolic", 14, scale, @import("desktop-icons.zig").white) orelse return;
+        defer decode.free(allocator, image);
         var width: u32 = 0;
         var height: u32 = 0;
-        const coverage = try imaging.alphaMask(a, image, &width, &height);
-        if (self.refresh_icon) |old| old.deinit(a);
+        const coverage = try imaging.alphaMask(allocator, image, &width, &height);
+        if (self.refresh_icon) |old| old.deinit(allocator);
         self.refresh_icon = .{ .pixels = coverage, .width = width, .height = height, .left = 0, .top = 0 };
         self.refresh_icon_scale = scale;
     }
@@ -508,30 +508,30 @@ test "panel labels retain masks across hover, refresh at output scale, and drop 
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
-    defer view.deinit(a);
+    defer view.deinit(allocator);
     view.items[0].visible = true;
-    view.items[0].label.set(a, "54%");
+    view.items[0].label.set(allocator, "54%");
     view.items[1].visible = true;
-    view.items[1].label.set(a, "Disk");
-    try view.prepare(a, 1, 32);
+    view.items[1].label.set(allocator, "Disk");
+    try view.prepare(allocator, 1, 32);
     const mask = view.items[0].label.mask.?.pixels.ptr;
     const width = view.width;
     view.hovered = true;
-    try view.prepare(a, 1, 32);
+    try view.prepare(allocator, 1, 32);
     try std.testing.expectEqual(mask, view.items[0].label.mask.?.pixels.ptr);
     const rect = view.items[1].rect;
     try std.testing.expectEqual(@as(?usize, 1), view.hit(rect.x + 1, 16));
     view.items[1].visible = false;
-    try view.prepare(a, 2, 32);
+    try view.prepare(allocator, 2, 32);
     try std.testing.expect(view.width < width);
     try std.testing.expectEqual(@as(u32, 2), view.items[0].label.scale);
     try std.testing.expectEqual(@as(?usize, null), view.hit(rect.x + 1, 16));
-    const pixels = try a.alloc(u32, view.width * 128 + 2);
-    defer a.free(pixels);
+    const pixels = try allocator.alloc(u32, view.width * 128 + 2);
+    defer allocator.free(pixels);
     @memset(pixels, 0x12345678);
     view.paint(.{ .pixels = pixels[1 .. pixels.len - 1], .width = view.width * 2, .height = 64 });
     try std.testing.expectEqual(@as(u32, 0x12345678), pixels[0]);
@@ -542,22 +542,22 @@ test "integration: Usage wraps errors, scales pixels, and retains remaining-budg
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     if (!@import("options").integration_tests) return error.SkipZigTest;
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var view: Usage = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
-    defer view.deinit(a);
-    try view.prepare(a, 1);
+    defer view.deinit(allocator);
+    try view.prepare(allocator, 1);
     const height = view.height;
-    view.error_label.set(a, "Cannot refresh usage. Sign in with codex login and try again.");
+    view.error_label.set(allocator, "Cannot refresh usage. Sign in with codex login and try again.");
     view.values = .{ 54, 0 };
     view.enabled = true;
-    try view.prepare(a, 2);
+    try view.prepare(allocator, 2);
     try std.testing.expect(view.height > height);
     try std.testing.expect(usageColor(10).red > usageColor(100).red);
-    const pixels = try a.alloc(u32, view.width * view.height * 4);
-    defer a.free(pixels);
+    const pixels = try allocator.alloc(u32, view.width * view.height * 4);
+    defer allocator.free(pixels);
     view.paint(.{ .pixels = pixels, .width = view.width * 2, .height = view.height * 2 });
     try std.testing.expectEqual(@as(u32, 0), pixels[0]);
     try std.testing.expect(pixels[100 * view.width * 2 + 100] != 0);
@@ -567,18 +567,18 @@ test "native tooltips preserve explicit line breaks without forcing a fixed widt
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var renderer: text.Renderer = .{ .resources = &resources };
     defer renderer.deinit();
     var label: Label = .{};
-    defer label.deinit(a);
-    label.set(a, "5h: 54% remaining");
-    try label.prepare(a, &renderer, 1, 13.333, false, null, false);
+    defer label.deinit(allocator);
+    label.set(allocator, "5h: 54% remaining");
+    try label.prepare(allocator, &renderer, 1, 13.333, false, null, false);
     const height = label.height();
-    label.set(a, "5h: 54% remaining\n7d: 93% remaining");
-    try label.prepare(a, &renderer, 1, 13.333, false, null, false);
+    label.set(allocator, "5h: 54% remaining\n7d: 93% remaining");
+    try label.prepare(allocator, &renderer, 1, 13.333, false, null, false);
     try std.testing.expect(label.height() > height * 1.5);
     try std.testing.expect(label.width() < 300);
 }
@@ -587,27 +587,27 @@ test "usage panel view paints icon then 5-hour and weekly pace bars instead of t
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var resources: Resources = .init(std.testing.allocator, std.heap.page_allocator, std.testing.io, environ);
     defer resources.deinit();
     var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources }, .usage = true };
-    defer view.deinit(a);
+    defer view.deinit(allocator);
     view.items[0].visible = true;
-    view.items[0].setIcon(a, "test-usage-symbolic");
-    view.items[0].label.set(a, "54%");
+    view.items[0].setIcon(allocator, "test-usage-symbolic");
+    view.items[0].label.set(allocator, "54%");
 
     // Without usage data, the label layout is kept.
-    try view.prepare(a, 1, 32);
+    try view.prepare(allocator, 1, 32);
     const label_width = view.width;
 
     view.window_percent = .{ 20, 85 };
     view.window_pace = .{ 65, 40 };
-    try view.prepare(a, 1, 32);
+    try view.prepare(allocator, 1, 32);
     const width = view.width;
     try std.testing.expect(width != label_width);
     try std.testing.expectEqual(@as(u32, 8 + 16 + 8 + 44 + 8), width);
-    const pixels = try a.alloc(u32, width * 32);
-    defer a.free(pixels);
+    const pixels = try allocator.alloc(u32, width * 32);
+    defer allocator.free(pixels);
 
     // Bars are centred: 5-hour spans rows 8.5..14.5, weekly rows 17.5..23.5.
     const five_row = 11 * width;

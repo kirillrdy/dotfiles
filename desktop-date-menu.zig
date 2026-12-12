@@ -24,15 +24,15 @@ pub const Controls = struct {
     pointer_y: f64 = 0,
     scroll_grab: ?f64 = null,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, callbacks: Callbacks) !*Controls {
-        const self = try a.create(Controls);
-        errdefer a.destroy(self);
-        var view = try native.View.init(a, io, resources);
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, callbacks: Callbacks) !*Controls {
+        const self = try allocator.create(Controls);
+        errdefer allocator.destroy(self);
+        var view = try native.View.init(allocator, io, resources);
         errdefer view.deinit();
         try view.prepare(1);
-        self.* = .{ .allocator = a, .io = io, .view = view, .callbacks = callbacks };
+        self.* = .{ .allocator = allocator, .io = io, .view = view, .callbacks = callbacks };
         self.popup = .{
-            .allocator = a,
+            .allocator = allocator,
             .io = io,
             .environ = environ,
             .loop = loop,

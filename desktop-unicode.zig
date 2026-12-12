@@ -78,40 +78,40 @@ pub fn decomposeCanonical(cp: u21) ?[]const u21 {
 pub const composePair = compose;
 
 /// Decodes UTF-8, replacing invalid sequences with U+FFFD.
-fn decode(a: std.mem.Allocator, text: []const u8) ![]u21 {
+fn decode(allocator: std.mem.Allocator, text: []const u8) ![]u21 {
     var out: std.ArrayList(u21) = .empty;
     var i: usize = 0;
     while (i < text.len) {
         const length = std.unicode.utf8ByteSequenceLength(text[i]) catch 0;
         if (length > 0 and i + length <= text.len) {
             if (std.unicode.utf8Decode(text[i .. i + length])) |cp| {
-                try out.append(a, cp);
+                try out.append(allocator, cp);
                 i += length;
                 continue;
             } else |_| {}
         }
-        try out.append(a, 0xFFFD);
+        try out.append(allocator, 0xFFFD);
         i += 1;
     }
-    return out.toOwnedSlice(a);
+    return out.toOwnedSlice(allocator);
 }
 
-fn encode(a: std.mem.Allocator, chars: []const u21) ![]u8 {
+fn encode(allocator: std.mem.Allocator, chars: []const u21) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     for (chars) |cp| {
         var buffer: [4]u8 = undefined;
         const length = std.unicode.utf8Encode(cp, &buffer) catch {
-            try out.appendSlice(a, "\u{FFFD}");
+            try out.appendSlice(allocator, "\u{FFFD}");
             continue;
         };
-        try out.appendSlice(a, buffer[0..length]);
+        try out.appendSlice(allocator, buffer[0..length]);
     }
-    return out.toOwnedSlice(a);
+    return out.toOwnedSlice(allocator);
 }
 
 /// Full case folding for caseless matching, as g_utf8_casefold.
-pub fn casefold(a: std.mem.Allocator, text: []const u8) ![]u8 {
-    var arena = std.heap.ArenaAllocator.init(a);
+pub fn casefold(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
+    var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const chars = try decode(arena.allocator(), text);
     var out: std.ArrayList(u21) = .empty;
@@ -120,7 +120,7 @@ pub fn casefold(a: std.mem.Allocator, text: []const u8) ![]u8 {
             try out.appendSlice(arena.allocator(), tables.data[fold.start..][0..fold.len]);
         } else try out.append(arena.allocator(), toLower(cp));
     }
-    return encode(a, out.items);
+    return encode(allocator, out.items);
 }
 
 const hangul = struct {
@@ -135,20 +135,20 @@ const hangul = struct {
     const s_count = l_count * n_count;
 };
 
-fn decomposeInto(a: std.mem.Allocator, out: *std.ArrayList(u21), cp: u21, compat: bool) !void {
+fn decomposeInto(allocator: std.mem.Allocator, out: *std.ArrayList(u21), cp: u21, compat: bool) !void {
     if (cp >= hangul.s_base and cp < hangul.s_base + hangul.s_count) {
         const index = cp - hangul.s_base;
-        try out.append(a, hangul.l_base + index / hangul.n_count);
-        try out.append(a, hangul.v_base + (index % hangul.n_count) / hangul.t_count);
+        try out.append(allocator, hangul.l_base + index / hangul.n_count);
+        try out.append(allocator, hangul.v_base + (index % hangul.n_count) / hangul.t_count);
         const t = index % hangul.t_count;
-        if (t != 0) try out.append(a, hangul.t_base + t);
+        if (t != 0) try out.append(allocator, hangul.t_base + t);
         return;
     }
     if (find(tables.Expansion, &tables.decompositions, cp)) |entry| if (compat or !entry.compat) {
-        for (tables.data[entry.start..][0..entry.len]) |part| try decomposeInto(a, out, part, compat);
+        for (tables.data[entry.start..][0..entry.len]) |part| try decomposeInto(allocator, out, part, compat);
         return;
     };
-    try out.append(a, cp);
+    try out.append(allocator, cp);
 }
 
 /// Stable reordering of combining marks by class, as the canonical ordering algorithm.
@@ -188,15 +188,15 @@ fn compose(first: u21, second: u21) ?u21 {
 }
 
 /// NFKC, as g_utf8_normalize with G_NORMALIZE_ALL_COMPOSE.
-pub fn normalize(a: std.mem.Allocator, text: []const u8) ![]u8 {
-    var arena = std.heap.ArenaAllocator.init(a);
+pub fn normalize(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
+    var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    return encode(a, try nfkc(arena.allocator(), try decode(arena.allocator(), text)));
+    return encode(allocator, try nfkc(arena.allocator(), try decode(arena.allocator(), text)));
 }
 
-fn nfkc(a: std.mem.Allocator, chars: []const u21) ![]u21 {
+fn nfkc(allocator: std.mem.Allocator, chars: []const u21) ![]u21 {
     var decomposed: std.ArrayList(u21) = .empty;
-    for (chars) |cp| try decomposeInto(a, &decomposed, cp, true);
+    for (chars) |cp| try decomposeInto(allocator, &decomposed, cp, true);
     const buffer = decomposed.items;
     canonicalOrder(buffer);
     // GLib's composition: a character joins the last starter unless a mark
@@ -223,35 +223,35 @@ fn nfkc(a: std.mem.Allocator, chars: []const u21) ![]u21 {
 
 /// Whether `needle` occurs in `haystack` ignoring case, comparing their case foldings.
 /// `a` holds the foldings while comparing.
-pub fn containsCaseless(a: std.mem.Allocator, haystack: []const u8, needle: []const u8) bool {
+pub fn containsCaseless(allocator: std.mem.Allocator, haystack: []const u8, needle: []const u8) bool {
     if (needle.len == 0) return true;
-    const folded_haystack = casefold(a, haystack) catch return false;
-    defer a.free(folded_haystack);
-    const folded_needle = casefold(a, needle) catch return false;
-    defer a.free(folded_needle);
+    const folded_haystack = casefold(allocator, haystack) catch return false;
+    defer allocator.free(folded_haystack);
+    const folded_needle = casefold(allocator, needle) catch return false;
+    defer allocator.free(folded_needle);
     return std.mem.indexOf(u8, folded_haystack, folded_needle) != null;
 }
 
 /// g_utf8_collate_key_for_filename: dots sort first and digit runs sort by
 /// value, so "file10" follows "file9"; leading zeros break ties at the end.
-pub fn collateKeyForFilename(a: std.mem.Allocator, text: []const u8) ![]u8 {
+pub fn collateKeyForFilename(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
     const sentinel = "\x01\x01\x01";
     var result: std.ArrayList(u8) = .empty;
-    defer result.deinit(a);
+    defer result.deinit(allocator);
     var append: std.ArrayList(u8) = .empty;
-    defer append.deinit(a);
+    defer append.deinit(allocator);
     var prev: usize = 0;
     var p: usize = 0;
     while (p < text.len) : (p += 1) {
         switch (text[p]) {
             '.' => {
-                if (prev != p) try appendKey(a, &result, text[prev..p]);
-                try result.appendSlice(a, sentinel ++ "\x01");
+                if (prev != p) try appendKey(allocator, &result, text[prev..p]);
+                try result.appendSlice(allocator, sentinel ++ "\x01");
                 prev = p + 1;
             },
             '0'...'9' => {
-                if (prev != p) try appendKey(a, &result, text[prev..p]);
-                try result.appendSlice(a, sentinel ++ "\x02");
+                if (prev != p) try appendKey(allocator, &result, text[prev..p]);
+                try result.appendSlice(allocator, sentinel ++ "\x02");
                 prev = p;
                 var leading_zeros: usize = undefined;
                 var digits: usize = undefined;
@@ -278,44 +278,44 @@ pub fn collateKeyForFilename(a: std.mem.Allocator, text: []const u8) ![]u8 {
                         break;
                     }
                 }
-                while (digits > 1) : (digits -= 1) try result.append(a, ':');
+                while (digits > 1) : (digits -= 1) try result.append(allocator, ':');
                 // The count of leading zeros breaks ties after everything else.
                 if (leading_zeros > 0) {
-                    try append.append(a, @truncate(leading_zeros));
+                    try append.append(allocator, @truncate(leading_zeros));
                     prev += leading_zeros;
                 }
-                try result.appendSlice(a, text[prev..p]);
+                try result.appendSlice(allocator, text[prev..p]);
                 prev = p;
                 p -= 1;
             },
             else => {},
         }
     }
-    if (prev != p) try appendKey(a, &result, text[prev..p]);
-    try result.appendSlice(a, append.items);
-    return result.toOwnedSlice(a);
+    if (prev != p) try appendKey(allocator, &result, text[prev..p]);
+    try result.appendSlice(allocator, append.items);
+    return result.toOwnedSlice(allocator);
 }
 
-fn appendKey(a: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
-    const key = try normalize(a, text);
-    defer a.free(key);
-    try out.appendSlice(a, key);
+fn appendKey(allocator: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
+    const key = try normalize(allocator, text);
+    defer allocator.free(key);
+    try out.appendSlice(allocator, key);
 }
 
 test "case folding, NFKC normalization, and natural filename collation" {
-    const a = std.testing.allocator;
-    const folded = try casefold(a, "Straße");
-    defer a.free(folded);
+    const allocator = std.testing.allocator;
+    const folded = try casefold(allocator, "Straße");
+    defer allocator.free(folded);
     try std.testing.expectEqualStrings("strasse", folded);
-    const composed = try normalize(a, "Cafe\u{301}");
-    defer a.free(composed);
+    const composed = try normalize(allocator, "Cafe\u{301}");
+    defer allocator.free(composed);
     try std.testing.expectEqualStrings("Café", composed);
-    const compat = try normalize(a, "ﬁle １２３");
-    defer a.free(compat);
+    const compat = try normalize(allocator, "ﬁle １２３");
+    defer allocator.free(compat);
     try std.testing.expectEqualStrings("file 123", compat);
-    const key9 = try collateKeyForFilename(a, "file9.txt");
-    defer a.free(key9);
-    const key10 = try collateKeyForFilename(a, "file10.txt");
-    defer a.free(key10);
+    const key9 = try collateKeyForFilename(allocator, "file9.txt");
+    defer allocator.free(key9);
+    const key10 = try collateKeyForFilename(allocator, "file10.txt");
+    defer allocator.free(key10);
     try std.testing.expect(std.mem.order(u8, key9, key10) == .lt);
 }

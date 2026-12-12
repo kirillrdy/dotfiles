@@ -53,22 +53,22 @@ fn isKeyword(name: []const u8) bool {
     return false;
 }
 
-fn ident(a: std.mem.Allocator, name: []const u8) ![]const u8 {
+fn ident(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
     if (name.len == 0 or isKeyword(name) or !(std.ascii.isAlphabetic(name[0]) or name[0] == '_')) {
-        return std.fmt.allocPrint(a, "@\"{s}\"", .{name});
+        return std.fmt.allocPrint(allocator, "@\"{s}\"", .{name});
     }
     return name;
 }
 
-fn camel(a: std.mem.Allocator, name: []const u8) ![]const u8 {
+fn camel(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     var parts = std.mem.splitScalar(u8, name, '_');
     while (parts.next()) |part| {
         if (part.len == 0) continue;
-        try out.append(a, std.ascii.toUpper(part[0]));
-        try out.appendSlice(a, part[1..]);
+        try out.append(allocator, std.ascii.toUpper(part[0]));
+        try out.appendSlice(allocator, part[1..]);
     }
-    return out.toOwnedSlice(a);
+    return out.toOwnedSlice(allocator);
 }
 
 fn kindChar(kind: []const u8) !u8 {
@@ -83,20 +83,20 @@ fn kindChar(kind: []const u8) !u8 {
     return error.UnknownArgType;
 }
 
-fn signature(a: std.mem.Allocator, message: Message) ![]const u8 {
+fn signature(allocator: std.mem.Allocator, message: Message) ![]const u8 {
     var sig: std.ArrayList(u8) = .empty;
     for (message.args) |arg| {
         if (std.mem.eql(u8, arg.kind, "new_id") and arg.interface == null) {
-            try sig.appendSlice(a, "sun");
+            try sig.appendSlice(allocator, "sun");
             continue;
         }
-        if (arg.allow_null) try sig.append(a, '?');
-        try sig.append(a, try kindChar(arg.kind));
+        if (arg.allow_null) try sig.append(allocator, '?');
+        try sig.append(allocator, try kindChar(arg.kind));
     }
-    return sig.toOwnedSlice(a);
+    return sig.toOwnedSlice(allocator);
 }
 
-fn eventType(a: std.mem.Allocator, arg: Arg, known: *const std.StringHashMapUnmanaged(void)) ![]const u8 {
+fn eventType(allocator: std.mem.Allocator, arg: Arg, known: *const std.StringHashMapUnmanaged(void)) ![]const u8 {
     if (std.mem.eql(u8, arg.kind, "int")) return "i32";
     if (std.mem.eql(u8, arg.kind, "uint")) return "u32";
     if (std.mem.eql(u8, arg.kind, "fixed")) return "f64";
@@ -105,22 +105,22 @@ fn eventType(a: std.mem.Allocator, arg: Arg, known: *const std.StringHashMapUnma
     if (std.mem.eql(u8, arg.kind, "fd")) return "wire.Fd";
     if (std.mem.eql(u8, arg.kind, "object") or std.mem.eql(u8, arg.kind, "new_id")) {
         const base = if (arg.interface) |target| (if (known.contains(target)) target else "wire.Proxy") else "wire.Proxy";
-        return if (arg.allow_null) std.fmt.allocPrint(a, "?{s}", .{base}) else base;
+        return if (arg.allow_null) std.fmt.allocPrint(allocator, "?{s}", .{base}) else base;
     }
     return error.UnknownArgType;
 }
 
-fn requestType(a: std.mem.Allocator, arg: Arg, known: *const std.StringHashMapUnmanaged(void)) ![]const u8 {
+fn requestType(allocator: std.mem.Allocator, arg: Arg, known: *const std.StringHashMapUnmanaged(void)) ![]const u8 {
     if (std.mem.eql(u8, arg.kind, "string")) return if (arg.allow_null) "?[]const u8" else "[]const u8";
     if (std.mem.eql(u8, arg.kind, "array")) return "[]const u8";
     if (std.mem.eql(u8, arg.kind, "fd")) return "i32";
-    return eventType(a, arg, known);
+    return eventType(allocator, arg, known);
 }
 
-fn formatMessages(a: std.mem.Allocator, list: []const Message, known: *const std.StringHashMapUnmanaged(void)) ![]const u8 {
+fn formatMessages(allocator: std.mem.Allocator, list: []const Message, known: *const std.StringHashMapUnmanaged(void)) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     for (list, 0..) |message, idx| {
-        if (idx > 0) try out.appendSlice(a, ", ");
+        if (idx > 0) try out.appendSlice(allocator, ", ");
         var new_id: ?[]const u8 = null;
         for (message.args) |arg| {
             if (std.mem.eql(u8, arg.kind, "new_id")) {
@@ -129,18 +129,18 @@ fn formatMessages(a: std.mem.Allocator, list: []const Message, known: *const std
                 };
             }
         }
-        try out.print(a, ".{{ .name = \"{s}\", .signature = \"{s}\", .since = {s}, .destructor = {s}", .{
+        try out.print(allocator, ".{{ .name = \"{s}\", .signature = \"{s}\", .since = {s}, .destructor = {s}", .{
             message.name,
-            try signature(a, message),
+            try signature(allocator, message),
             message.since,
             if (message.destructor) "true" else "false",
         });
         if (new_id) |target| {
-            try out.print(a, ", .new_id = struct {{ fn get() *const wire.Interface {{ return &{s}.interface; }} }}.get", .{target});
+            try out.print(allocator, ", .new_id = struct {{ fn get() *const wire.Interface {{ return &{s}.interface; }} }}.get", .{target});
         }
-        try out.appendSlice(a, " }");
+        try out.appendSlice(allocator, " }");
     }
-    return out.toOwnedSlice(a);
+    return out.toOwnedSlice(allocator);
 }
 
 fn attribute(attributes: []const u8, key: []const u8) ?[]const u8 {
@@ -158,7 +158,7 @@ fn attribute(attributes: []const u8, key: []const u8) ?[]const u8 {
     }
 }
 
-fn parseXml(a: std.mem.Allocator, xml: []const u8, interfaces: *std.ArrayList(Interface)) !void {
+fn parseXml(allocator: std.mem.Allocator, xml: []const u8, interfaces: *std.ArrayList(Interface)) !void {
     var current_iface: ?Interface = null;
     var requests: std.ArrayList(Message) = .empty;
     var events: std.ArrayList(Message) = .empty;
@@ -193,10 +193,10 @@ fn parseXml(a: std.mem.Allocator, xml: []const u8, interfaces: *std.ArrayList(In
         if (std.mem.eql(u8, element, "interface")) {
             if (closing) {
                 var iface = current_iface orelse return error.InvalidXml;
-                iface.requests = try requests.toOwnedSlice(a);
-                iface.events = try events.toOwnedSlice(a);
-                iface.enums = try enums.toOwnedSlice(a);
-                try interfaces.append(a, iface);
+                iface.requests = try requests.toOwnedSlice(allocator);
+                iface.events = try events.toOwnedSlice(allocator);
+                iface.enums = try enums.toOwnedSlice(allocator);
+                try interfaces.append(allocator, iface);
                 current_iface = null;
             } else if (!self_closing) {
                 current_iface = .{
@@ -216,12 +216,12 @@ fn parseXml(a: std.mem.Allocator, xml: []const u8, interfaces: *std.ArrayList(In
             }
             if (closing or self_closing) {
                 var msg = current_msg orelse return error.InvalidXml;
-                msg.args = try args.toOwnedSlice(a);
-                if (current_msg_is_event) try events.append(a, msg) else try requests.append(a, msg);
+                msg.args = try args.toOwnedSlice(allocator);
+                if (current_msg_is_event) try events.append(allocator, msg) else try requests.append(allocator, msg);
                 current_msg = null;
             }
         } else if (current_msg != null and std.mem.eql(u8, element, "arg") and !closing) {
-            try args.append(a, .{
+            try args.append(allocator, .{
                 .name = attribute(attrs, "name") orelse return error.InvalidXml,
                 .kind = attribute(attrs, "type") orelse return error.InvalidXml,
                 .interface = attribute(attrs, "interface"),
@@ -234,12 +234,12 @@ fn parseXml(a: std.mem.Allocator, xml: []const u8, interfaces: *std.ArrayList(In
             }
             if (closing or self_closing) {
                 var e = current_enum orelse return error.InvalidXml;
-                e.entries = try entries.toOwnedSlice(a);
-                try enums.append(a, e);
+                e.entries = try entries.toOwnedSlice(allocator);
+                try enums.append(allocator, e);
                 current_enum = null;
             }
         } else if (current_enum != null and std.mem.eql(u8, element, "entry") and !closing) {
-            try entries.append(a, .{
+            try entries.append(allocator, .{
                 .name = attribute(attrs, "name") orelse return error.InvalidXml,
                 .value = attribute(attrs, "value") orelse return error.InvalidXml,
             });
@@ -247,7 +247,7 @@ fn parseXml(a: std.mem.Allocator, xml: []const u8, interfaces: *std.ArrayList(In
     }
 }
 
-fn serverArgType(a: std.mem.Allocator, arg: Arg, known: *const std.StringHashMapUnmanaged(void), sending: bool) ![]const u8 {
+fn serverArgType(allocator: std.mem.Allocator, arg: Arg, known: *const std.StringHashMapUnmanaged(void), sending: bool) ![]const u8 {
     if (std.mem.eql(u8, arg.kind, "int")) return "i32";
     if (std.mem.eql(u8, arg.kind, "uint")) return "u32";
     if (std.mem.eql(u8, arg.kind, "fixed")) return "f64";
@@ -259,58 +259,58 @@ fn serverArgType(a: std.mem.Allocator, arg: Arg, known: *const std.StringHashMap
     if (std.mem.eql(u8, arg.kind, "fd")) return "wire.Fd";
     if (std.mem.eql(u8, arg.kind, "object") or std.mem.eql(u8, arg.kind, "new_id")) {
         const base = if (arg.interface) |target| (if (known.contains(target)) target else "wire.Resource") else "wire.Resource";
-        return if (arg.allow_null) std.fmt.allocPrint(a, "?{s}", .{base}) else base;
+        return if (arg.allow_null) std.fmt.allocPrint(allocator, "?{s}", .{base}) else base;
     }
     return error.UnknownArgType;
 }
 
-fn emitHeader(a: std.mem.Allocator, out: *std.ArrayList(u8), iface: Interface, known: *const std.StringHashMapUnmanaged(void), field: []const u8) !void {
-    try out.print(a, "pub const {s} = struct {{\n    {s},\n    const Self = @This();\n", .{ iface.name, field });
-    try out.print(a, "    pub const interface: wire.Interface = .{{ .name = \"{s}\", .version = {s}, .requests = &.{{ {s} }}, .events = &.{{ {s} }} }};\n", .{
+fn emitHeader(allocator: std.mem.Allocator, out: *std.ArrayList(u8), iface: Interface, known: *const std.StringHashMapUnmanaged(void), field: []const u8) !void {
+    try out.print(allocator, "pub const {s} = struct {{\n    {s},\n    const Self = @This();\n", .{ iface.name, field });
+    try out.print(allocator, "    pub const interface: wire.Interface = .{{ .name = \"{s}\", .version = {s}, .requests = &.{{ {s} }}, .events = &.{{ {s} }} }};\n", .{
         iface.name,
         iface.version,
-        try formatMessages(a, iface.requests, known),
-        try formatMessages(a, iface.events, known),
+        try formatMessages(allocator, iface.requests, known),
+        try formatMessages(allocator, iface.events, known),
     });
 }
 
-fn emitEnums(a: std.mem.Allocator, out: *std.ArrayList(u8), iface: Interface) !void {
+fn emitEnums(allocator: std.mem.Allocator, out: *std.ArrayList(u8), iface: Interface) !void {
     for (iface.enums) |e| {
-        try out.print(a, "    pub const {s} = struct {{\n", .{try camel(a, e.name)});
-        for (e.entries) |entry| try out.print(a, "        pub const {s}: u32 = {s};\n", .{ try ident(a, entry.name), entry.value });
-        try out.appendSlice(a, "    };\n");
+        try out.print(allocator, "    pub const {s} = struct {{\n", .{try camel(allocator, e.name)});
+        for (e.entries) |entry| try out.print(allocator, "        pub const {s}: u32 = {s};\n", .{ try ident(allocator, entry.name), entry.value });
+        try out.appendSlice(allocator, "    };\n");
     }
 }
 
 /// Emit typed server bindings for desktop-wire-server.zig: a `Request` union
 /// per interface, `setHandler`, and one `send` method per event.
-fn emitServer(a: std.mem.Allocator, interfaces: []const Interface) ![]const u8 {
+fn emitServer(allocator: std.mem.Allocator, interfaces: []const Interface) ![]const u8 {
     var known: std.StringHashMapUnmanaged(void) = .empty;
-    for (interfaces) |iface| try known.put(a, iface.name, {});
+    for (interfaces) |iface| try known.put(allocator, iface.name, {});
     var out: std.ArrayList(u8) = .empty;
-    try out.appendSlice(a, "// Generated from protocol XML by tools/wayland-zig.zig --server. Do not edit.\n");
-    try out.appendSlice(a, "const wire = @import(\"wayland-server-wire\");\n");
+    try out.appendSlice(allocator, "// Generated from protocol XML by tools/wayland-zig.zig --server. Do not edit.\n");
+    try out.appendSlice(allocator, "const wire = @import(\"wayland-server-wire\");\n");
     for (interfaces) |iface| {
-        try emitHeader(a, &out, iface, &known, "resource: wire.Resource");
-        try out.appendSlice(a, "    pub const Request = union(enum) {\n");
+        try emitHeader(allocator, &out, iface, &known, "resource: wire.Resource");
+        try out.appendSlice(allocator, "    pub const Request = union(enum) {\n");
         for (iface.requests) |req| {
-            try out.print(a, "        {s}: struct {{ ", .{try ident(a, req.name)});
+            try out.print(allocator, "        {s}: struct {{ ", .{try ident(allocator, req.name)});
             var first = true;
             for (req.args) |arg| {
                 if (std.mem.eql(u8, arg.kind, "new_id") and arg.interface == null) {
                     // Untyped new ids carry their interface name and version on the wire.
-                    try out.print(a, "{s}{s}_interface: []const u8, {s}_version: u32, {s}: wire.Resource", .{ if (first) "" else ", ", arg.name, arg.name, try ident(a, arg.name) });
+                    try out.print(allocator, "{s}{s}_interface: []const u8, {s}_version: u32, {s}: wire.Resource", .{ if (first) "" else ", ", arg.name, arg.name, try ident(allocator, arg.name) });
                     first = false;
                     continue;
                 }
-                try out.print(a, "{s}{s}: {s}", .{ if (first) "" else ", ", try ident(a, arg.name), try serverArgType(a, arg, &known, false) });
+                try out.print(allocator, "{s}{s}: {s}", .{ if (first) "" else ", ", try ident(allocator, arg.name), try serverArgType(allocator, arg, &known, false) });
                 first = false;
             }
-            try out.appendSlice(a, " },\n");
+            try out.appendSlice(allocator, " },\n");
         }
-        try out.appendSlice(a, "    };\n");
-        try emitEnums(a, &out, iface);
-        try out.appendSlice(a,
+        try out.appendSlice(allocator, "    };\n");
+        try emitEnums(allocator, &out, iface);
+        try out.appendSlice(allocator,
             \\    /// Routes requests to `handler` and destruction (by request, server or disconnect) to `destructor`.
             \\    pub fn setHandler(self: Self, comptime Data: type, context: *Data, comptime handler: ?fn (*Data, Self, Request) void, comptime destructor: ?fn (*Data, Self) void) void {
             \\        self.resource.setHandler(context, if (handler) |h| &wire.Dispatcher(Self, Data, h).dispatch else null, if (destructor) |d| &wire.Finalizer(Self, Data, d).destroy else null);
@@ -338,45 +338,45 @@ fn emitServer(a: std.mem.Allocator, interfaces: []const Interface) ![]const u8 {
         );
         for (iface.events, 0..) |event, opcode| {
             var params: std.ArrayList(u8) = .empty;
-            try params.appendSlice(a, "self: Self");
+            try params.appendSlice(allocator, "self: Self");
             var values: std.ArrayList(u8) = .empty;
             var returns: []const u8 = "void";
             var new_interface: []const u8 = "null";
             for (event.args) |arg| {
                 if (std.mem.eql(u8, arg.kind, "new_id")) {
                     const target = arg.interface orelse return error.UntypedServerNewId;
-                    if (values.items.len > 0) try values.appendSlice(a, ", ");
-                    try values.appendSlice(a, "wire.new_id");
+                    if (values.items.len > 0) try values.appendSlice(allocator, ", ");
+                    try values.appendSlice(allocator, "wire.new_id");
                     returns = if (known.contains(target)) target else "wire.Resource";
-                    new_interface = if (known.contains(target)) try std.fmt.allocPrint(a, "&{s}.interface", .{target}) else "null";
+                    new_interface = if (known.contains(target)) try std.fmt.allocPrint(allocator, "&{s}.interface", .{target}) else "null";
                     continue;
                 }
-                const raw = if (std.mem.eql(u8, arg.name, "self") or std.mem.eql(u8, arg.name, "data") or std.mem.eql(u8, arg.name, "client") or std.mem.eql(u8, arg.name, "version") or std.mem.eql(u8, arg.name, "interface")) try std.fmt.allocPrint(a, "{s}_value", .{arg.name}) else arg.name;
-                const aname = try ident(a, raw);
-                try params.print(a, ", {s}: {s}", .{ aname, try serverArgType(a, arg, &known, true) });
-                if (values.items.len > 0) try values.appendSlice(a, ", ");
-                try values.appendSlice(a, aname);
+                const raw = if (std.mem.eql(u8, arg.name, "self") or std.mem.eql(u8, arg.name, "data") or std.mem.eql(u8, arg.name, "client") or std.mem.eql(u8, arg.name, "version") or std.mem.eql(u8, arg.name, "interface")) try std.fmt.allocPrint(allocator, "{s}_value", .{arg.name}) else arg.name;
+                const aname = try ident(allocator, raw);
+                try params.print(allocator, ", {s}: {s}", .{ aname, try serverArgType(allocator, arg, &known, true) });
+                if (values.items.len > 0) try values.appendSlice(allocator, ", ");
+                try values.appendSlice(allocator, aname);
             }
-            const call = try std.fmt.allocPrint(a, "self.resource.send({d}, interface.events[{d}], {s}, .{{ {s} }})", .{ opcode, opcode, new_interface, values.items });
-            try out.print(a, "    pub fn send{s}({s}) {s} {{\n", .{ try camel(a, event.name), params.items, returns });
+            const call = try std.fmt.allocPrint(allocator, "self.resource.send({d}, interface.events[{d}], {s}, .{{ {s} }})", .{ opcode, opcode, new_interface, values.items });
+            try out.print(allocator, "    pub fn send{s}({s}) {s} {{\n", .{ try camel(allocator, event.name), params.items, returns });
             if (std.mem.eql(u8, returns, "void")) {
-                try out.print(a, "        _ = {s};\n", .{call});
+                try out.print(allocator, "        _ = {s};\n", .{call});
             } else if (std.mem.eql(u8, returns, "wire.Resource")) {
-                try out.print(a, "        return {s};\n", .{call});
+                try out.print(allocator, "        return {s};\n", .{call});
             } else {
-                try out.print(a, "        return .{{ .resource = {s} }};\n", .{call});
+                try out.print(allocator, "        return .{{ .resource = {s} }};\n", .{call});
             }
-            try out.appendSlice(a, "    }\n");
+            try out.appendSlice(allocator, "    }\n");
         }
-        try out.appendSlice(a, "};\n");
+        try out.appendSlice(allocator, "};\n");
     }
-    return out.toOwnedSlice(a);
+    return out.toOwnedSlice(allocator);
 }
 
 pub fn main(init: std.process.Init) !void {
-    const a = init.arena.allocator();
+    const allocator = init.arena.allocator();
     const io = init.io;
-    var args = try init.minimal.args.toSlice(a);
+    var args = try init.minimal.args.toSlice(allocator);
     if (args.len < 3) return error.Usage;
     const server_mode = std.mem.eql(u8, args[1], "--server");
     if (server_mode) args = args[1..];
@@ -384,100 +384,100 @@ pub fn main(init: std.process.Init) !void {
     const cwd = std.Io.Dir.cwd();
     var interfaces: std.ArrayList(Interface) = .empty;
     for (args[2..]) |path| {
-        const xml = try cwd.readFileAlloc(io, path, a, .limited(16 << 20));
-        try parseXml(a, xml, &interfaces);
+        const xml = try cwd.readFileAlloc(io, path, allocator, .limited(16 << 20));
+        try parseXml(allocator, xml, &interfaces);
     }
-    if (server_mode) return cwd.writeFile(io, .{ .sub_path = args[1], .data = try emitServer(a, interfaces.items) });
+    if (server_mode) return cwd.writeFile(io, .{ .sub_path = args[1], .data = try emitServer(allocator, interfaces.items) });
     var known: std.StringHashMapUnmanaged(void) = .empty;
-    for (interfaces.items) |iface| try known.put(a, iface.name, {});
+    for (interfaces.items) |iface| try known.put(allocator, iface.name, {});
 
     var out: std.ArrayList(u8) = .empty;
-    try out.appendSlice(a, "// Generated from protocol XML by tools/wayland-zig.zig. Do not edit.\n");
-    try out.appendSlice(a, "const wire = @import(\"wayland-wire\");\n");
+    try out.appendSlice(allocator, "// Generated from protocol XML by tools/wayland-zig.zig. Do not edit.\n");
+    try out.appendSlice(allocator, "const wire = @import(\"wayland-wire\");\n");
     for (interfaces.items) |iface| {
-        try emitHeader(a, &out, iface, &known, "proxy: wire.Proxy");
-        try out.appendSlice(a, "    pub const Event = union(enum) {\n");
+        try emitHeader(allocator, &out, iface, &known, "proxy: wire.Proxy");
+        try out.appendSlice(allocator, "    pub const Event = union(enum) {\n");
         for (iface.events) |event| {
-            try out.print(a, "        {s}: struct {{ ", .{try ident(a, event.name)});
+            try out.print(allocator, "        {s}: struct {{ ", .{try ident(allocator, event.name)});
             for (event.args, 0..) |arg, idx| {
-                if (idx > 0) try out.appendSlice(a, ", ");
-                try out.print(a, "{s}: {s}", .{ try ident(a, arg.name), try eventType(a, arg, &known) });
+                if (idx > 0) try out.appendSlice(allocator, ", ");
+                try out.print(allocator, "{s}: {s}", .{ try ident(allocator, arg.name), try eventType(allocator, arg, &known) });
             }
-            try out.appendSlice(a, " },\n");
+            try out.appendSlice(allocator, " },\n");
         }
-        try out.appendSlice(a, "    };\n");
+        try out.appendSlice(allocator, "    };\n");
         // Parameters must not shadow the struct's own declarations.
         var taken: std.StringHashMapUnmanaged(void) = .empty;
         for ([_][]const u8{ "Self", "Event", "interface", "listen", "version", "destroy", "proxy", "wire" }) |reserved| {
-            try taken.put(a, reserved, {});
+            try taken.put(allocator, reserved, {});
         }
-        for (iface.requests) |req| try taken.put(a, req.name, {});
-        for (iface.enums) |e| try taken.put(a, try camel(a, e.name), {});
+        for (iface.requests) |req| try taken.put(allocator, req.name, {});
+        for (iface.enums) |e| try taken.put(allocator, try camel(allocator, e.name), {});
 
-        try emitEnums(a, &out, iface);
-        try out.appendSlice(a, "    pub fn listen(self: Self, comptime Data: type, data: *Data, comptime handler: fn (*Data, Self, Event) void) void {\n");
-        try out.appendSlice(a, "        self.proxy.listen(Self, Data, data, handler);\n");
-        try out.appendSlice(a, "    }\n");
-        try out.appendSlice(a, "    pub fn version(self: Self) u32 {\n");
-        try out.appendSlice(a, "        return self.proxy.version();\n");
-        try out.appendSlice(a, "    }\n");
+        try emitEnums(allocator, &out, iface);
+        try out.appendSlice(allocator, "    pub fn listen(self: Self, comptime Data: type, data: *Data, comptime handler: fn (*Data, Self, Event) void) void {\n");
+        try out.appendSlice(allocator, "        self.proxy.listen(Self, Data, data, handler);\n");
+        try out.appendSlice(allocator, "    }\n");
+        try out.appendSlice(allocator, "    pub fn version(self: Self) u32 {\n");
+        try out.appendSlice(allocator, "        return self.proxy.version();\n");
+        try out.appendSlice(allocator, "    }\n");
         var has_destroy = false;
         for (iface.requests, 0..) |req, opcode| {
             if (std.mem.eql(u8, req.name, "destroy")) has_destroy = true;
             var params: std.ArrayList(u8) = .empty;
-            try params.appendSlice(a, "self: Self");
+            try params.appendSlice(allocator, "self: Self");
             var values: std.ArrayList(u8) = .empty;
             var returns: []const u8 = "void";
             var new_interface: []const u8 = "null";
             var untyped = false;
             for (req.args) |arg| {
-                const raw = if (taken.contains(arg.name)) try std.fmt.allocPrint(a, "{s}_value", .{arg.name}) else arg.name;
-                const aname = try ident(a, raw);
+                const raw = if (taken.contains(arg.name)) try std.fmt.allocPrint(allocator, "{s}_value", .{arg.name}) else arg.name;
+                const aname = try ident(allocator, raw);
                 if (std.mem.eql(u8, arg.kind, "new_id")) {
                     if (arg.interface) |target| {
-                        if (values.items.len > 0) try values.appendSlice(a, ", ");
-                        try values.appendSlice(a, "wire.new_id");
+                        if (values.items.len > 0) try values.appendSlice(allocator, ", ");
+                        try values.appendSlice(allocator, "wire.new_id");
                         returns = if (known.contains(target)) target else "wire.Proxy";
-                        new_interface = if (known.contains(target)) try std.fmt.allocPrint(a, "&{s}.interface", .{target}) else "null";
+                        new_interface = if (known.contains(target)) try std.fmt.allocPrint(allocator, "&{s}.interface", .{target}) else "null";
                     } else {
                         untyped = true;
-                        try params.appendSlice(a, ", comptime T: type, bind_version: u32");
-                        if (values.items.len > 0) try values.appendSlice(a, ", ");
-                        try values.appendSlice(a, "T.interface.name, bind_version, wire.new_id");
+                        try params.appendSlice(allocator, ", comptime T: type, bind_version: u32");
+                        if (values.items.len > 0) try values.appendSlice(allocator, ", ");
+                        try values.appendSlice(allocator, "T.interface.name, bind_version, wire.new_id");
                         returns = "T";
                         new_interface = "&T.interface";
                     }
                     continue;
                 }
-                try params.print(a, ", {s}: {s}", .{ aname, try requestType(a, arg, &known) });
-                if (values.items.len > 0) try values.appendSlice(a, ", ");
-                try values.appendSlice(a, aname);
+                try params.print(allocator, ", {s}: {s}", .{ aname, try requestType(allocator, arg, &known) });
+                if (values.items.len > 0) try values.appendSlice(allocator, ", ");
+                try values.appendSlice(allocator, aname);
             }
             const ver = if (untyped) "bind_version" else "null";
-            const call = try std.fmt.allocPrint(a, "self.proxy.send({d}, interface.requests[{d}], {s}, {s}, .{{ {s} }})", .{
+            const call = try std.fmt.allocPrint(allocator, "self.proxy.send({d}, interface.requests[{d}], {s}, {s}, .{{ {s} }})", .{
                 opcode,
                 opcode,
                 new_interface,
                 ver,
                 values.items,
             });
-            try out.print(a, "    pub fn {s}({s}) {s} {{\n", .{ try ident(a, req.name), params.items, returns });
+            try out.print(allocator, "    pub fn {s}({s}) {s} {{\n", .{ try ident(allocator, req.name), params.items, returns });
             if (std.mem.eql(u8, returns, "void")) {
-                try out.print(a, "        _ = {s};\n", .{call});
+                try out.print(allocator, "        _ = {s};\n", .{call});
             } else if (std.mem.eql(u8, returns, "wire.Proxy")) {
-                try out.print(a, "        return {s};\n", .{call});
+                try out.print(allocator, "        return {s};\n", .{call});
             } else {
-                try out.print(a, "        return .{{ .proxy = {s} }};\n", .{call});
+                try out.print(allocator, "        return .{{ .proxy = {s} }};\n", .{call});
             }
-            try out.appendSlice(a, "    }\n");
+            try out.appendSlice(allocator, "    }\n");
         }
         if (!has_destroy) {
-            try out.appendSlice(a, "    /// Forgets the object locally; the protocol has no destructor request.\n");
-            try out.appendSlice(a, "    pub fn destroy(self: Self) void {\n");
-            try out.appendSlice(a, "        self.proxy.forget();\n");
-            try out.appendSlice(a, "    }\n");
+            try out.appendSlice(allocator, "    /// Forgets the object locally; the protocol has no destructor request.\n");
+            try out.appendSlice(allocator, "    pub fn destroy(self: Self) void {\n");
+            try out.appendSlice(allocator, "        self.proxy.forget();\n");
+            try out.appendSlice(allocator, "    }\n");
         }
-        try out.appendSlice(a, "};\n");
+        try out.appendSlice(allocator, "};\n");
     }
     try cwd.writeFile(io, .{ .sub_path = args[1], .data = out.items });
 }

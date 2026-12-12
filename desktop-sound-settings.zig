@@ -27,11 +27,11 @@ pub const Sound = struct {
     feedback: audio.Feedback,
     // The settings shell owns window lifetime, drawing, and input dispatch.
     /// Uses `shared` when the session lends its audio connection; the owner then reports changes through `audioChanged`.
-    pub fn create(a: std.mem.Allocator, window: *host.Window, context: ?*anyopaque, navigate: *const fn (?*anyopaque, native.Control) void, shared: ?*audio.Service) !*Sound {
-        const self = try a.create(Sound);
-        self.* = .{ .allocator = a, .feedback = .{ .allocator = a, .io = window.io, .environ = window.environ, .loop = window.loop }, .view = .{ .resources = window.resources, .renderer = .{ .resources = window.resources } }, .window = window, .navigation_context = context, .navigate = navigate, .owns_service = shared == null };
+    pub fn create(allocator: std.mem.Allocator, window: *host.Window, context: ?*anyopaque, navigate: *const fn (?*anyopaque, native.Control) void, shared: ?*audio.Service) !*Sound {
+        const self = try allocator.create(Sound);
+        self.* = .{ .allocator = allocator, .feedback = .{ .allocator = allocator, .io = window.io, .environ = window.environ, .loop = window.loop }, .view = .{ .resources = window.resources, .renderer = .{ .resources = window.resources } }, .window = window, .navigation_context = context, .navigate = navigate, .owns_service = shared == null };
         self.view.test_enabled = @import("options").SOUND_FILE.len > 0;
-        self.service = shared orelse audio.Service.create(a, window.io, window.environ, window.loop, &changed, self) catch null;
+        self.service = shared orelse audio.Service.create(allocator, window.io, window.environ, window.loop, &changed, self) catch null;
         self.refresh() catch self.renderFailure();
         return self;
     }

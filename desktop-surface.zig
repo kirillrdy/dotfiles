@@ -80,18 +80,18 @@ pub const Client = struct {
     /// Set while a batch of events is dispatched; surfaces render once after it.
     dispatching: bool = false,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque) !*Client {
-        return createWithInput(a, io, environ, loop, callbacks, data, false);
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque) !*Client {
+        return createWithInput(allocator, io, environ, loop, callbacks, data, false);
     }
-    pub fn createInteractive(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque) !*Client {
-        return createWithInput(a, io, environ, loop, callbacks, data, true);
+    pub fn createInteractive(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque) !*Client {
+        return createWithInput(allocator, io, environ, loop, callbacks, data, true);
     }
-    fn createWithInput(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque, enabled: bool) !*Client {
-        const self = try a.create(Client);
-        errdefer a.destroy(self);
-        const connection = wire.Connection.connect(a, io, environ) catch return error.WaylandConnection;
+    fn createWithInput(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque, enabled: bool) !*Client {
+        const self = try allocator.create(Client);
+        errdefer allocator.destroy(self);
+        const connection = wire.Connection.connect(allocator, io, environ) catch return error.WaylandConnection;
         const display: wl.wl_display = .{ .proxy = connection.display() };
-        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .connection = connection, .registry = display.get_registry(), .callbacks = callbacks, .data = data, .input_enabled = enabled };
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .connection = connection, .registry = display.get_registry(), .callbacks = callbacks, .data = data, .input_enabled = enabled };
         errdefer self.clear();
         self.registry.listen(Client, self, registryEvent);
         connection.roundtrip() catch return error.WaylandDispatch;
@@ -105,13 +105,13 @@ pub const Client = struct {
     /// The interactive connection shared by everything on `loop`, connecting
     /// and starting it on first use, like `dbus_loop.acquire`. Pair with `release`.
     /// Holders destroy their own surfaces before releasing.
-    pub fn acquire(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !*Client {
+    pub fn acquire(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !*Client {
         if (loop.getShared(Client, shared_key)) |client| if (!client.failed) {
             client.refs += 1;
             return client;
         };
         // A failed connection stays with its current holders; new callers get a fresh one.
-        const client = try createInteractive(a, io, environ, loop, .{}, null);
+        const client = try createInteractive(allocator, io, environ, loop, .{}, null);
         errdefer client.destroy();
         try client.start();
         try loop.setShared(shared_key, client);
@@ -394,17 +394,17 @@ const Buffer = struct {
     drawn: raster.Region = .{ .x = 0, .y = 0, .width = 0, .height = 0 },
 
     fn create(owner: *Surface, width: u32, height: u32) !*Buffer {
-        const a = owner.client.allocator;
+        const allocator = owner.client.allocator;
         _ = try bufferSize(width, height);
         const shm = try client_helpers.shmBuffer(owner.client.shm.?, "desktop-surface", width, height, wl.wl_shm.Format.argb8888);
         errdefer {
             shm.buffer.destroy();
             shm.unmap();
         }
-        const self = try a.create(Buffer);
-        errdefer a.destroy(self);
+        const self = try allocator.create(Buffer);
+        errdefer allocator.destroy(self);
         self.* = .{ .client = owner.client, .owner = owner, .shm = shm, .width = width, .height = height };
-        try owner.client.buffers.append(a, self);
+        try owner.client.buffers.append(allocator, self);
         shm.buffer.listen(Buffer, self, released);
         return self;
     }
@@ -527,11 +527,11 @@ pub const Surface = struct {
     damage_hint: ?raster.IntRect = null,
 
     pub fn createPixels(output: *Output, options: Options, paint: PixelPaint, data: ?*anyopaque) !*Surface {
-        const a = output.client.allocator;
-        const self = try a.create(Surface);
-        errdefer a.destroy(self);
+        const allocator = output.client.allocator;
+        const self = try allocator.create(Surface);
+        errdefer allocator.destroy(self);
         self.* = .{ .client = output.client, .output = output, .options = options, .paint = paint, .data = data };
-        try self.client.surfaces.append(a, self);
+        try self.client.surfaces.append(allocator, self);
         return self;
     }
     pub fn show(self: *Surface) !void {

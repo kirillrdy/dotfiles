@@ -118,16 +118,16 @@ pub const Tile = struct {
     image: ?decode.Image = null,
     scale: u32 = 0,
     size: u32 = 0,
-    pub fn deinit(self: *Tile, a: std.mem.Allocator) void {
-        if (self.mask) |mask| mask.deinit(a);
-        if (self.image) |image| decode.free(a, image);
+    pub fn deinit(self: *Tile, allocator: std.mem.Allocator) void {
+        if (self.mask) |mask| mask.deinit(allocator);
+        if (self.image) |image| decode.free(allocator, image);
         self.* = .{};
     }
-    pub fn paint(self: *Tile, resources: *Resources, a: std.mem.Allocator, canvas: raster.Canvas, scale: u32, renderer: *text.Renderer, name: []const u8, icon: ?[]const u8, rect: Rect, size: u32, hover: bool, focused: bool, selected: bool, pressed: bool) !void {
+    pub fn paint(self: *Tile, resources: *Resources, allocator: std.mem.Allocator, canvas: raster.Canvas, scale: u32, renderer: *text.Renderer, name: []const u8, icon: ?[]const u8, rect: Rect, size: u32, hover: bool, focused: bool, selected: bool, pressed: bool) !void {
         if (self.scale != scale or self.size != size) {
-            self.deinit(a);
-            self.mask = try renderer.renderLayout(a, name, .{ .size = 14.6666666667 * canvas.scale, .dpi = 96 * canvas.scale, .width = @intFromFloat((rect.width - 24) * canvas.scale), .alignment = .center, .ellipsize = true, .origin = .top });
-            self.image = icons_theme.loadApp(resources, a, icon, size * scale, null, "application-x-executable");
+            self.deinit(allocator);
+            self.mask = try renderer.renderLayout(allocator, name, .{ .size = 14.6666666667 * canvas.scale, .dpi = 96 * canvas.scale, .width = @intFromFloat((rect.width - 24) * canvas.scale), .alignment = .center, .ellipsize = true, .origin = .top });
+            self.image = icons_theme.loadApp(resources, allocator, icon, size * scale, null, "application-x-executable");
             self.scale = scale;
             self.size = size;
         }
@@ -151,21 +151,21 @@ pub const Search = struct {
     find: ?decode.Image = null,
     clear: ?decode.Image = null,
     scale: u32 = 0,
-    pub fn deinit(self: *Search, a: std.mem.Allocator) void {
-        if (self.find) |image| decode.free(a, image);
-        if (self.clear) |image| decode.free(a, image);
+    pub fn deinit(self: *Search, allocator: std.mem.Allocator) void {
+        if (self.find) |image| decode.free(allocator, image);
+        if (self.clear) |image| decode.free(allocator, image);
         self.* = .{};
     }
-    fn prepare(self: *Search, resources: *Resources, a: std.mem.Allocator, scale: u32) void {
+    fn prepare(self: *Search, resources: *Resources, allocator: std.mem.Allocator, scale: u32) void {
         if (self.scale == scale) return;
-        self.deinit(a);
-        self.find = symbol(resources, a, "edit-find-symbolic", scale);
-        self.clear = symbol(resources, a, "edit-clear-symbolic", scale);
+        self.deinit(allocator);
+        self.find = symbol(resources, allocator, "edit-find-symbolic", scale);
+        self.clear = symbol(resources, allocator, "edit-clear-symbolic", scale);
         self.scale = scale;
     }
-    fn symbol(resources: *Resources, a: std.mem.Allocator, name: []const u8, scale: u32) ?decode.Image {
+    fn symbol(resources: *Resources, allocator: std.mem.Allocator, name: []const u8, scale: u32) ?decode.Image {
         const tint: raster.Color = .{ .red = 0.98, .green = 0.98, .blue = 0.984, .alpha = 0.7 };
-        return icons_theme.load(resources, a, name, 16, scale, tint);
+        return icons_theme.load(resources, allocator, name, 16, scale, tint);
     }
     fn paintIcon(image: ?decode.Image, canvas: raster.Canvas, x: f64, y: f64) !void {
         const icon = image orelse return;
@@ -206,51 +206,51 @@ pub fn paintPages(canvas: raster.Canvas, grid: Grid, page: usize, count: usize, 
         canvas.draw(&.{ .{ .line = .{ .start = .{ .x = x - 4 * sign, .y = y - 7 }, .end = .{ .x = x + 3 * sign, .y = y }, .radius = 1.5 } }, .{ .line = .{ .start = .{ .x = x + 3 * sign, .y = y }, .end = .{ .x = x - 4 * sign, .y = y + 7 }, .radius = 1.5 } } }, color(0xfafafb));
     }
 }
-pub fn measure(a: std.mem.Allocator, renderer: *text.Renderer, value: []const u8, scale: u32) !f64 {
+pub fn measure(allocator: std.mem.Allocator, renderer: *text.Renderer, value: []const u8, scale: u32) !f64 {
     const factor: f64 = @floatFromInt(scale);
-    const mask = try renderer.renderLayout(a, value, .{ .size = 14.6666666667 * factor, .dpi = 96 * factor });
-    defer mask.deinit(a);
+    const mask = try renderer.renderLayout(allocator, value, .{ .size = 14.6666666667 * factor, .dpi = 96 * factor });
+    defer mask.deinit(allocator);
     return @as(f64, @floatFromInt(mask.logical_width)) / factor;
 }
-fn drawCenteredText(a: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, value: []const u8, font: []const u8, size: f64, tint: raster.Color, offset_y: f64) !void {
+fn drawCenteredText(allocator: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, value: []const u8, font: []const u8, size: f64, tint: raster.Color, offset_y: f64) !void {
     const factor: f64 = @floatFromInt(scale);
-    const mask = try renderer.renderLayout(a, value, .{ .font = font, .size = size * factor, .dpi = 96 * factor, .width = @max(1, target.width - @min(target.width - 1, 48 * scale)), .alignment = .center, .lines = 2, .ellipsize = true, .origin = .top });
-    defer mask.deinit(a);
+    const mask = try renderer.renderLayout(allocator, value, .{ .font = font, .size = size * factor, .dpi = 96 * factor, .width = @max(1, target.width - @min(target.width - 1, 48 * scale)), .alignment = .center, .lines = 2, .ellipsize = true, .origin = .top });
+    defer mask.deinit(allocator);
     drawMaskColor(.{ .target = target, .scale = factor }, mask, 24, (@as(f64, @floatFromInt(target.height)) - @as(f64, @floatFromInt(mask.logical_height))) / (2 * factor) + offset_y, tint);
 }
-pub fn centerText(a: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, value: []const u8, rgb: u32) !void {
-    try drawCenteredText(a, target, scale, renderer, value, "Adwaita Sans", 14.6666666667, color(rgb), 0);
+pub fn centerText(allocator: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, value: []const u8, rgb: u32) !void {
+    try drawCenteredText(allocator, target, scale, renderer, value, "Adwaita Sans", 14.6666666667, color(rgb), 0);
 }
-pub fn statusText(a: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, value: []const u8) !void {
+pub fn statusText(allocator: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, value: []const u8) !void {
     // GNOME centers a 64px spinner, 24px spacing and label as one box.
     // The stopped spinner keeps its allocation, placing the label 44px below center.
-    try drawCenteredText(a, target, scale, renderer, value, "Adwaita Sans Extra-Bold", 26.6666666667, raster.Color.rgb(0xfafafb, 0.8), 44);
+    try drawCenteredText(allocator, target, scale, renderer, value, "Adwaita Sans Extra-Bold", 26.6666666667, raster.Color.rgb(0xfafafb, 0.8), 44);
 }
-pub fn paintSearch(resources: *Resources, a: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, icons: *Search, entry: anytype, hover: bool, offset: *f64) !void {
+pub fn paintSearch(resources: *Resources, allocator: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, icons: *Search, entry: anytype, hover: bool, offset: *f64) !void {
     const factor: f64 = @floatFromInt(scale);
     const canvas: raster.Canvas = .{ .target = target, .scale = factor };
     const w = @as(f64, @floatFromInt(target.width)) / factor;
     const h = @as(f64, @floatFromInt(target.height)) / factor;
     rounded(canvas, .{ .x = 0, .y = 0, .width = w, .height = h }, h / 2, if (entry.focused) 0x43464c else if (hover) 0x4a4a50 else 0x404045);
     if (entry.focused) canvas.draw(&.{.{ .rounded_stroke = .{ .rect = .{ .x = 1, .y = 1, .width = w - 2, .height = h - 2 }, .radius = h / 2 - 1, .width = 2 } }}, color(0x719ed2));
-    icons.prepare(resources, a, scale);
+    icons.prepare(resources, allocator, scale);
     try Search.paintIcon(icons.find, canvas, 13, @floor((h - 16) / 2) + 1);
     const value = entry.buffer.valueZ();
-    const cursor = try measure(a, renderer, value[0..entry.buffer.cursor], scale);
-    const anchor = try measure(a, renderer, value[0..entry.buffer.anchor], scale);
+    const cursor = try measure(allocator, renderer, value[0..entry.buffer.cursor], scale);
+    const anchor = try measure(allocator, renderer, value[0..entry.buffer.anchor], scale);
     const available = @max(1, w - 82);
     if (cursor - offset.* > available) offset.* = cursor - available;
     if (cursor < offset.*) offset.* = cursor;
     if (value.len == 0) offset.* = 0;
     // Paint text into a clipped scratch strip, keeping long queries off icons.
     const strip_width: u32 = @intFromFloat(available * factor);
-    const pixels = try a.alloc(u32, strip_width * target.height);
-    defer a.free(pixels);
+    const pixels = try allocator.alloc(u32, strip_width * target.height);
+    defer allocator.free(pixels);
     @memset(pixels, 0);
     const strip: raster.Buffer = .{ .pixels = pixels, .width = strip_width, .height = target.height };
     const sc: raster.Canvas = .{ .target = strip, .scale = factor };
-    const mask = try renderer.renderLayout(a, if (value.len == 0) "Type to search" else value, .{ .size = 14.6666666667 * factor, .dpi = 96 * factor, .origin = .top });
-    defer mask.deinit(a);
+    const mask = try renderer.renderLayout(allocator, if (value.len == 0) "Type to search" else value, .{ .size = 14.6666666667 * factor, .dpi = 96 * factor, .origin = .top });
+    defer mask.deinit(allocator);
     const y = (h - @as(f64, @floatFromInt(mask.logical_height)) / factor) / 2;
     if (entry.buffer.selected() and entry.focused) rounded(sc, .{ .x = @min(cursor, anchor) - offset.*, .y = y, .width = @abs(cursor - anchor), .height = @as(f64, @floatFromInt(mask.logical_height)) / factor }, 0, 0x36577d);
     drawMask(sc, mask, -offset.*, y, if (value.len == 0) 0xb6b6b9 else 0xfafafb);

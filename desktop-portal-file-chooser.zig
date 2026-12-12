@@ -175,19 +175,19 @@ pub const Dialog = struct {
         try self.places.append(self.arena.allocator(), .{ .item = try self.ui.add(.button, label, "", false), .path = try self.arena.allocator().dupe(u8, path), .icon = icon });
     }
     fn addBookmarks(self: *Dialog) !void {
-        const a = self.arena.allocator();
-        const filename = try std.fmt.allocPrint(a, "{s}/gtk-3.0/bookmarks", .{self.window.resources.dirs().config});
-        const contents = disk.readFile(a, self.window.io, filename, 1 << 20) catch return;
+        const allocator = self.arena.allocator();
+        const filename = try std.fmt.allocPrint(allocator, "{s}/gtk-3.0/bookmarks", .{self.window.resources.dirs().config});
+        const contents = disk.readFile(allocator, self.window.io, filename, 1 << 20) catch return;
         var lines = std.mem.splitScalar(u8, contents, '\n');
         while (lines.next()) |line| {
             const trimmed = std.mem.trim(u8, line, "\r");
             const split = std.mem.indexOfScalar(u8, trimmed, ' ') orelse trimmed.len;
             if (!std.mem.startsWith(u8, trimmed, "file://")) continue;
-            const path = disk.pathFromUri(a, trimmed[0..split]) orelse continue;
+            const path = disk.pathFromUri(allocator, trimmed[0..split]) orelse continue;
             if (!disk.isDirectory(self.window.io, path)) continue;
             const label = if (split < trimmed.len) trimmed[split + 1 ..] else std.fs.path.basename(path);
             if (!std.unicode.utf8ValidateSlice(label)) continue;
-            try self.addPlace(try a.dupe(u8, label), path, "folder-symbolic");
+            try self.addPlace(try allocator.dupe(u8, label), path, "folder-symbolic");
         }
     }
     fn layout(ui: *form.Form) void {
@@ -256,13 +256,13 @@ pub const Dialog = struct {
     }
     fn addFilter(self: *Dialog, value: dbus.Value) !void {
         try validateFilter(value);
-        const a = self.arena.allocator();
+        const allocator = self.arena.allocator();
         var parsed: std.ArrayList(files.Rule) = .empty;
         for (value.structure[1].array.items) |rule| {
-            try parsed.append(a, .{ .mime = rule.structure[0].uint32 == 1, .pattern = try a.dupe(u8, rule.structure[1].string) });
+            try parsed.append(allocator, .{ .mime = rule.structure[0].uint32 == 1, .pattern = try allocator.dupe(u8, rule.structure[1].string) });
         }
-        const filter: Filter = .{ .value = value, .id = try std.fmt.allocPrint(a, "{d}", .{self.filters.items.len}), .name = try a.dupe(u8, value.structure[0].string), .rules = parsed.items };
-        try self.filters.append(a, filter);
+        const filter: Filter = .{ .value = value, .id = try std.fmt.allocPrint(allocator, "{d}", .{self.filters.items.len}), .name = try allocator.dupe(u8, value.structure[0].string), .rules = parsed.items };
+        try self.filters.append(allocator, filter);
     }
     fn configureFilters(self: *Dialog) !void {
         if (try option(self.options, "filters", "a(sa(us))")) |filters| {
@@ -791,8 +791,8 @@ pub const Dialog = struct {
         return false;
     }
     fn results(self: *Dialog) !portal_options.Dict {
-        const a = self.arena.allocator();
-        var out: portal_options.Results = .{ .arena = a };
+        const allocator = self.arena.allocator();
+        var out: portal_options.Results = .{ .arena = allocator };
         var uris: std.ArrayList(dbus.Value) = .empty;
         const selected = try self.selectedPaths();
         defer {
@@ -818,7 +818,7 @@ pub const Dialog = struct {
                     };
                     if (!disk.exists(self.window.io, child) and !duplicate) {
                         try generated.append(self.arena.allocator(), uri);
-                        try uris.append(a, .{ .string = uri });
+                        try uris.append(allocator, .{ .string = uri });
                         break;
                     }
                     suffix += 1;
@@ -829,15 +829,15 @@ pub const Dialog = struct {
                 }
             }
         } else {
-            for (selected.items) |path| try uris.append(a, .{ .string = try disk.fileUri(a, path) });
+            for (selected.items) |path| try uris.append(allocator, .{ .string = try disk.fileUri(allocator, path) });
         }
         try out.put("uris", .{ .array = .{ .element = "s", .items = uris.items } });
         if (self.currentFilter()) |filter| try out.put("current_filter", filter.value);
         var choices: std.ArrayList(dbus.Value) = .empty;
         for (self.choices.items) |choice| {
             const value: []const u8 = if (choice.boolean) (if (self.ui.get(choice.item).checked) "true" else "false") else self.ui.get(choice.item).selectedId().?;
-            const pair = try a.dupe(dbus.Value, &.{ .{ .string = choice.id }, .{ .string = try a.dupe(u8, value) } });
-            try choices.append(a, .{ .structure = pair });
+            const pair = try allocator.dupe(dbus.Value, &.{ .{ .string = choice.id }, .{ .string = try allocator.dupe(u8, value) } });
+            try choices.append(allocator, .{ .structure = pair });
         }
         try out.put("choices", .{ .array = .{ .element = "(ss)", .items = choices.items } });
         const writable = if (self.read_only) |id| !self.ui.get(id).checked else true;

@@ -19,7 +19,7 @@ fn firstName(launcher: *apps.Launcher) []const u8 {
 pub fn main(ctx: fixture_util.Context) !void {
     const environ = ctx.environ;
     const loop = ctx.loop;
-    const a = ctx.arena;
+    const allocator = ctx.arena;
     const args = ctx.args;
     if (args.len == 3 and std.mem.eql(u8, args[1], "--record")) {
         try std.Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = args[2], .data = "launched" });
@@ -28,9 +28,9 @@ pub fn main(ctx: fixture_util.Context) !void {
     // GLib can cache XDG paths in library constructors, before main. Re-exec
     // with the isolated paths already in the environment.
     if (environ.get("DESKTOP_APPS_FIXTURE_ROOT") == null) {
-        const root = try desktop.paths.createTemporaryDirectory(a, ctx.io, environ, "desktop-apps-");
+        const root = try desktop.paths.createTemporaryDirectory(allocator, ctx.io, environ, "desktop-apps-");
         defer std.Io.Dir.cwd().deleteTree(ctx.io, root) catch {};
-        var env = try environ.clone(a);
+        var env = try environ.clone(allocator);
         for ([_][]const u8{ "DESKTOP_APPS_FIXTURE_ROOT", "XDG_DATA_HOME", "XDG_DATA_DIRS", "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_CACHE_HOME" }) |key| try env.put(key, root);
         try env.put("XDG_CURRENT_DESKTOP", "wlroots");
         try env.put("LANGUAGE", "C");
@@ -40,17 +40,17 @@ pub fn main(ctx: fixture_util.Context) !void {
         return;
     }
     const base = environ.get("DESKTOP_APPS_FIXTURE_ROOT").?;
-    const applications = try std.fmt.allocPrint(a, "{s}/applications", .{base});
+    const applications = try std.fmt.allocPrint(allocator, "{s}/applications", .{base});
     try std.Io.Dir.createDirAbsolute(ctx.io, applications, .default_dir);
-    const theme = try std.fmt.allocPrint(a, "{s}/icons/hicolor", .{base});
-    const icon_directory = try std.fmt.allocPrint(a, "{s}/scalable/apps", .{theme});
+    const theme = try std.fmt.allocPrint(allocator, "{s}/icons/hicolor", .{base});
+    const icon_directory = try std.fmt.allocPrint(allocator, "{s}/scalable/apps", .{theme});
     try std.Io.Dir.cwd().createDirPath(ctx.io, icon_directory);
     try std.Io.Dir.cwd().writeFile(ctx.io, .{
-        .sub_path = try std.fmt.allocPrint(a, "{s}/index.theme", .{theme}),
+        .sub_path = try std.fmt.allocPrint(allocator, "{s}/index.theme", .{theme}),
         .data = "[Icon Theme]\nName=Fixture\nDirectories=scalable/apps\n[scalable/apps]\nSize=96\nMinSize=1\nMaxSize=512\nType=Scalable\nContext=Applications\n",
     });
     try std.Io.Dir.cwd().writeFile(ctx.io, .{
-        .sub_path = try std.fmt.allocPrint(a, "{s}/desktop-apps-fixture-icon.svg", .{icon_directory}),
+        .sub_path = try std.fmt.allocPrint(allocator, "{s}/desktop-apps-fixture-icon.svg", .{icon_directory}),
         .data = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"96\" height=\"96\"><rect width=\"96\" height=\"96\" fill=\"red\"/></svg>",
     });
     const fixtures = [_]struct { name: []const u8, text: []const u8 }{
@@ -66,8 +66,8 @@ pub fn main(ctx: fixture_util.Context) !void {
     };
     for (fixtures) |fixture| {
         try std.Io.Dir.cwd().writeFile(ctx.io, .{
-            .sub_path = try std.fmt.allocPrint(a, "{s}/{s}.desktop", .{ applications, fixture.name }),
-            .data = try std.fmt.allocPrint(a, "[Desktop Entry]\nType=Application\nExec=/proc/self/exe\nComment=unrelated description\n{s}", .{fixture.text}),
+            .sub_path = try std.fmt.allocPrint(allocator, "{s}/{s}.desktop", .{ applications, fixture.name }),
+            .data = try std.fmt.allocPrint(allocator, "[Desktop Entry]\nType=Application\nExec=/proc/self/exe\nComment=unrelated description\n{s}", .{fixture.text}),
         });
     }
     var resources: Resources = .init(ctx.gpa, std.heap.page_allocator, ctx.io, environ);
@@ -109,7 +109,7 @@ pub fn main(ctx: fixture_util.Context) !void {
     // Paging and keyboard selection must stay on valid results, including the
     // last partial page. Exercise actual native input-method commits as well.
     for (0..30) |index| {
-        const source = try std.fmt.allocPrint(a, "[Desktop Entry]\nType=Application\nName=Paged fixture {d:0>2}\nExec=true\n", .{index});
+        const source = try std.fmt.allocPrint(allocator, "[Desktop Entry]\nType=Application\nName=Paged fixture {d:0>2}\nExec=true\n", .{index});
         const info = (try apps.App.parse(ctx.gpa, ctx.io, environ, source, "", null)).?;
         try launcher.add(info);
         info.unref();
@@ -149,7 +149,7 @@ pub fn main(ctx: fixture_util.Context) !void {
     const data = "[Desktop Entry]\nType=Application\nName=Terminal Fixture\nIcon=utilities-terminal\nTerminal=true\nExec=/proc/self/exe \"two words\" %c %i %% %F %u\n";
     const terminal = (try apps.App.parse(ctx.gpa, ctx.io, environ, data, "terminal-fixture.desktop", null)).?;
     defer terminal.unref();
-    const argv = try terminal.launchArgs(a);
+    const argv = try terminal.launchArgs(allocator);
     const expected = [_][]const u8{ "ghostty", "-e", "/proc/self/exe", "two words", "Terminal Fixture", "--icon", "utilities-terminal", "%" };
     assert(argv.len == expected.len);
     for (argv, expected) |actual, want| eq(actual, want);
@@ -179,11 +179,11 @@ pub fn main(ctx: fixture_util.Context) !void {
     state.?.hide();
 
     launcher.present();
-    const marker = try std.fmt.allocPrint(a, "{s}/launched", .{base});
+    const marker = try std.fmt.allocPrint(allocator, "{s}/launched", .{base});
     var command: std.ArrayList(u8) = .empty;
-    try apps.appinfo.shellQuote(a, &command, args[0]);
-    try command.appendSlice(a, " --record ");
-    try apps.appinfo.shellQuote(a, &command, marker);
+    try apps.appinfo.shellQuote(allocator, &command, args[0]);
+    try command.appendSlice(allocator, " --record ");
+    try apps.appinfo.shellQuote(allocator, &command, marker);
     const success = try apps.App.fromCommandLine(ctx.gpa, command.items, "Launch fixture");
     defer success.unref();
     assert(launcher.launch(success));
@@ -196,7 +196,7 @@ pub fn main(ctx: fixture_util.Context) !void {
         } else |_| {}
         pump(ctx.io, loop);
     }
-    const recorded = try std.Io.Dir.cwd().readFileAlloc(ctx.io, marker, a, .limited(1024));
+    const recorded = try std.Io.Dir.cwd().readFileAlloc(ctx.io, marker, allocator, .limited(1024));
     eq(recorded, "launched");
 
     // Render a screenshot when explicitly requested for visual inspection.

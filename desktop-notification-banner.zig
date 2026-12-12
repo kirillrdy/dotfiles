@@ -58,8 +58,8 @@ pub const View = struct {
     /// Bumped whenever masks, icon or layout are dropped, so cached pixels go stale.
     generation: u64 = 0,
 
-    pub fn init(a: std.mem.Allocator, io: std.Io, resources: *Resources, notice: data.Data, theme: Theme, width: u32) View {
-        var self: View = .{ .allocator = a, .io = io, .resources = resources, .renderer = .{ .resources = resources }, .notice = notice, .theme = theme, .width = @max(160, width) };
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, notice: data.Data, theme: Theme, width: u32) View {
+        var self: View = .{ .allocator = allocator, .io = io, .resources = resources, .renderer = .{ .resources = resources }, .notice = notice, .theme = theme, .width = @max(160, width) };
         for (notice.actions) |action| {
             if (std.mem.eql(u8, action.key, "default") or self.action_count == 3) continue;
             self.action_keys[self.action_count] = action.key;
@@ -233,23 +233,23 @@ pub const View = struct {
 
 // GNOME's 0 2px 4px 2px shadow: spread the rounded outline, then blur it.
 // Cache the mask alongside text so pointer motion only composites pixels.
-fn shadowMask(a: std.mem.Allocator, width: u32, height: u32, scale: u32) ![]u8 {
+fn shadowMask(allocator: std.mem.Allocator, width: u32, height: u32, scale: u32) ![]u8 {
     const w = width * scale;
     const h = height * scale;
-    const pixels = try a.alloc(u32, w * h);
-    defer a.free(pixels);
+    const pixels = try allocator.alloc(u32, w * h);
+    defer allocator.free(pixels);
     @memset(pixels, 0);
     const canvas: raster.Canvas = .{ .target = .{ .pixels = pixels, .width = w, .height = h }, .scale = @floatFromInt(scale) };
     const outline: Rect = .{ .x = 6, .y = 8, .width = @floatFromInt(width - 12), .height = @floatFromInt(height - 12) };
     canvas.draw(&.{outline.shape(18)}, .{ .red = 0, .green = 0, .blue = 0 });
-    const horizontal = try a.alloc(f64, pixels.len);
-    defer a.free(horizontal);
-    const result = try a.alloc(u8, pixels.len);
-    errdefer a.free(result);
+    const horizontal = try allocator.alloc(f64, pixels.len);
+    defer allocator.free(horizontal);
+    const result = try allocator.alloc(u8, pixels.len);
+    errdefer allocator.free(result);
     const radius: i32 = @intCast(6 * scale);
     const sigma: f64 = @floatFromInt(2 * scale);
-    const kernel = try a.alloc(f64, @intCast(2 * radius + 1));
-    defer a.free(kernel);
+    const kernel = try allocator.alloc(f64, @intCast(2 * radius + 1));
+    defer allocator.free(kernel);
     var total: f64 = 0;
     for (kernel, 0..) |*weight, i| {
         const offset: f64 = @floatFromInt(@as(i32, @intCast(i)) - radius);

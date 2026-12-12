@@ -20,8 +20,8 @@ pub const Props = struct {
 
     pub const Pair = struct { key: []const u8, value: []const u8 };
 
-    pub fn init(a: std.mem.Allocator) Props {
-        return .{ .arena = .init(a) };
+    pub fn init(allocator: std.mem.Allocator) Props {
+        return .{ .arena = .init(allocator) };
     }
     pub fn deinit(self: *Props) void {
         self.arena.deinit();
@@ -39,13 +39,13 @@ pub const Props = struct {
         return std.mem.eql(u8, value, "true") or std.mem.eql(u8, value, "1");
     }
     pub fn set(self: *Props, key: []const u8, value: []const u8) !void {
-        const a = self.arena.allocator();
-        const owned = try a.dupe(u8, value);
+        const allocator = self.arena.allocator();
+        const owned = try allocator.dupe(u8, value);
         for (self.items.items) |*item| if (std.mem.eql(u8, item.key, key)) {
             item.value = owned;
             return;
         };
-        try self.items.append(a, .{ .key = try a.dupe(u8, key), .value = owned });
+        try self.items.append(allocator, .{ .key = try allocator.dupe(u8, key), .value = owned });
     }
     pub fn print(self: *Props, key: []const u8, comptime format: []const u8, arguments: anytype) !void {
         var buffer: [512]u8 = undefined;
@@ -259,7 +259,7 @@ pub const Card = struct {
     params_serial: u32 = 0,
 
     pub fn create(session: *Session, number: u32, initial_props: Props) !*Card {
-        const a = session.allocator;
+        const allocator = session.allocator;
         var props = initial_props;
         var control = try alsa.Control.open(number);
         errdefer control.close();
@@ -280,12 +280,12 @@ pub const Card = struct {
             if (value.len > 0) try props.set(field[0], value);
         }
 
-        var topo = try alsa.Topology.read(a, &control);
+        var topo = try alsa.Topology.read(allocator, &control);
         errdefer topo.deinit();
         control.subscribeEvents() catch {};
 
-        const self = try a.create(Card);
-        errdefer a.destroy(self);
+        const self = try allocator.create(Card);
+        errdefer allocator.destroy(self);
         self.* = .{
             .session = session,
             .number = number,
@@ -633,8 +633,8 @@ pub const Card = struct {
 };
 
 test "udev records and the ALSA card list yield WirePlumber's device names" {
-    const a = std.testing.allocator;
-    var props = Props.init(a);
+    const allocator = std.testing.allocator;
+    var props = Props.init(allocator);
     defer props.deinit();
     const record =
         \\I:6750260
@@ -655,20 +655,20 @@ test "udev records and the ALSA card list yield WirePlumber's device names" {
     try std.testing.expectEqualStrings("HDA Intel PCH", props.get("device.nick").?);
     try std.testing.expectEqualStrings("audio-card-analog-pci", props.get("device.icon-name").?);
     try std.testing.expectEqualStrings("hw:1", props.get("api.alsa.path").?);
-    var ignored = Props.init(a);
+    var ignored = Props.init(allocator);
     defer ignored.deinit();
     try std.testing.expect(!try deviceProperties(&ignored, 2, "E:ACP_IGNORE=1\n", null));
 }
 
 test "ALSA PCMs become nodes named, described and ranked like WirePlumber's" {
-    const a = std.testing.allocator;
-    var device = Props.init(a);
+    const allocator = std.testing.allocator;
+    var device = Props.init(allocator);
     defer device.deinit();
     try device.set("device.name", "alsa_card.pci-0000_00_1f.3");
     try device.set("device.description", "Built-in Audio");
     try device.set("device.bus", "pci");
     try device.set("api.alsa.card.name", "HDA Intel PCH");
-    var node = Props.init(a);
+    var node = Props.init(allocator);
     defer node.deinit();
     try node.set("api.alsa.pcm.stream", "playback");
     try node.set("alsa.device", "0");
@@ -684,11 +684,11 @@ test "ALSA PCMs become nodes named, described and ranked like WirePlumber's" {
     try std.testing.expectEqualStrings("46", node.get("device.id").?);
     try std.testing.expectEqualStrings("HDA Intel PCH", node.get("api.alsa.card.name").?);
 
-    var hdmi_device = Props.init(a);
+    var hdmi_device = Props.init(allocator);
     defer hdmi_device.deinit();
     try hdmi_device.set("device.name", "alsa_card.pci-0000_01_00.1");
     try hdmi_device.set("device.description", "AD104 High Definition Audio Controller");
-    var hdmi = Props.init(a);
+    var hdmi = Props.init(allocator);
     defer hdmi.deinit();
     try hdmi.set("api.alsa.pcm.stream", "playback");
     try hdmi.set("alsa.device", "3");

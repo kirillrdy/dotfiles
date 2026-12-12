@@ -14,8 +14,8 @@ const wire = native.host.wire;
 const input = @import("desktop-input.zig");
 const raster = @import("desktop-raster.zig");
 const Resources = @import("desktop-resources.zig").Resources;
-fn z(a: std.mem.Allocator, value: []const u8) []u8 {
-    return a.dupe(u8, value) catch @panic("out of memory");
+fn z(allocator: std.mem.Allocator, value: []const u8) []u8 {
+    return allocator.dupe(u8, value) catch @panic("out of memory");
 }
 pub const Mode = enum { sound, network, power };
 const Page = struct {
@@ -50,10 +50,10 @@ pub const Settings = struct {
     row_arena: std.heap.ArenaAllocator,
     dynamic_start: usize = 0,
     initial_page: bool = true,
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, shared: ?*devices.Service) *Settings {
-        const self = a.create(Settings) catch @panic("out of memory");
-        const ui = native.Form.create(a, io, environ, loop, resources, "Settings", self, &action, &fieldChanged) catch @panic("out of memory");
-        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .row_arena = .init(a), .window = ui.window, .ui = ui, .devices = shared, .message = undefined, .manual = undefined, .password = undefined };
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, shared: ?*devices.Service) *Settings {
+        const self = allocator.create(Settings) catch @panic("out of memory");
+        const ui = native.Form.create(allocator, io, environ, loop, resources, "Settings", self, &action, &fieldChanged) catch @panic("out of memory");
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .row_arena = .init(allocator), .window = ui.window, .ui = ui, .devices = shared, .message = undefined, .manual = undefined, .password = undefined };
         self.manual = self.add(.entry, "Wi-Fi network name", "Enter the hidden network’s name", false);
         self.password = self.add(.entry, "Password", "Leave empty for a saved or open network", true);
         self.message = ui.get(ui.addPinned(.label, "") catch @panic("out of memory"));
@@ -85,7 +85,7 @@ pub const Settings = struct {
         ui.scrolled = &scroll;
         ui.shortcut = &shortcut;
         ui.reveal = &reveal;
-        self.network_client = if (shared) |service| service.network_client else network.Client.create(a, io, environ, loop, &networkChanged, self) catch null;
+        self.network_client = if (shared) |service| service.network_client else network.Client.create(allocator, io, environ, loop, &networkChanged, self) catch null;
         ui.close_callback = &destroyed;
         self.form_input = ui.window.surface.?.input;
         self.page = self.networkPage();
@@ -404,8 +404,8 @@ pub const Settings = struct {
         }
         if (self.view.page == .wifi or self.view.page == .saved) std.mem.sort(network_view.Row, self.rows.items, self, lessRow);
     }
-    fn matches(a: std.mem.Allocator, title: []const u8, query: []const u8) bool {
-        return @import("desktop-unicode.zig").containsCaseless(a, title, query);
+    fn matches(allocator: std.mem.Allocator, title: []const u8, query: []const u8) bool {
+        return @import("desktop-unicode.zig").containsCaseless(allocator, title, query);
     }
     fn lessRow(self: *Settings, left: network_view.Row, right: network_view.Row) bool {
         if (left.connected != right.connected) return left.connected;

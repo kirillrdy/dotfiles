@@ -104,13 +104,13 @@ pub const Form = struct {
     closed: bool = false,
     renderer: text.Renderer,
     title_mask: ?text.Mask = null,
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, title: []const u8, context: ?*anyopaque, action: *const fn (?*anyopaque, usize) void, changed: *const fn (?*anyopaque, usize) void) !*Form {
-        const self = try a.create(Form);
-        errdefer a.destroy(self);
-        const owned_title = try a.dupe(u8, title);
-        errdefer a.free(owned_title);
-        const window = try host.Window.create(a, io, environ, loop, resources, owned_title, "desktop-form", 620, 700, &draw, self);
-        self.* = .{ .allocator = a, .window = window, .renderer = .{ .resources = resources }, .title = owned_title, .context = context, .action = action, .changed = changed };
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, title: []const u8, context: ?*anyopaque, action: *const fn (?*anyopaque, usize) void, changed: *const fn (?*anyopaque, usize) void) !*Form {
+        const self = try allocator.create(Form);
+        errdefer allocator.destroy(self);
+        const owned_title = try allocator.dupe(u8, title);
+        errdefer allocator.free(owned_title);
+        const window = try host.Window.create(allocator, io, environ, loop, resources, owned_title, "desktop-form", 620, 700, &draw, self);
+        self.* = .{ .allocator = allocator, .window = window, .renderer = .{ .resources = resources }, .title = owned_title, .context = context, .action = action, .changed = changed };
         window.context = self;
         window.closed = &destroyed;
         window.surface.?.options.min_width = 480;
@@ -657,11 +657,11 @@ pub const Form = struct {
         }
         return damage;
     }
-    fn resizeImage(a: std.mem.Allocator, storage: *[]u32, width: u32, height: u32) !raster.Buffer {
+    fn resizeImage(allocator: std.mem.Allocator, storage: *[]u32, width: u32, height: u32) !raster.Buffer {
         const bytes = try wire.bufferSize(width, height);
         if (storage.len != bytes / 4) {
-            const pixels = try a.alloc(u32, bytes / 4);
-            a.free(storage.*);
+            const pixels = try allocator.alloc(u32, bytes / 4);
+            allocator.free(storage.*);
             storage.* = pixels;
         }
         return .{ .pixels = storage.*, .width = width, .height = height };

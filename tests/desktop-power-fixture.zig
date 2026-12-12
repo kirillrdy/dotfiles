@@ -5,9 +5,9 @@ const assert = std.debug.assert;
 const Fixture = struct {
     io: std.Io,
     root: []const u8,
-    a: std.mem.Allocator,
+    allocator: std.mem.Allocator,
     fn file(self: Fixture, relative: []const u8) ![]const u8 {
-        return std.fmt.allocPrint(self.a, "{s}/{s}", .{ self.root, relative });
+        return std.fmt.allocPrint(self.allocator, "{s}/{s}", .{ self.root, relative });
     }
     fn write(self: Fixture, relative: []const u8, value: []const u8) !void {
         const name = try self.file(relative);
@@ -15,11 +15,11 @@ const Fixture = struct {
         try std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = name, .data = value });
     }
     fn expect(self: Fixture, relative: []const u8, expected: []const u8) !void {
-        const value = try std.Io.Dir.cwd().readFileAlloc(self.io, try self.file(relative), self.a, .limited(1024));
+        const value = try std.Io.Dir.cwd().readFileAlloc(self.io, try self.file(relative), self.allocator, .limited(1024));
         assert(std.mem.eql(u8, std.mem.trim(u8, value, "\n "), expected));
     }
     fn policy(self: Fixture, name: []const u8, attribute: []const u8, value: []const u8) !void {
-        try self.write(try std.fmt.allocPrint(self.a, "devices/system/cpu/cpufreq/{s}/{s}", .{ name, attribute }), value);
+        try self.write(try std.fmt.allocPrint(self.allocator, "devices/system/cpu/cpufreq/{s}/{s}", .{ name, attribute }), value);
     }
 };
 test "integration: power profiles apply, persist, restore and roll back in private sysfs trees" {
@@ -29,10 +29,10 @@ test "integration: power profiles apply, persist, restore and roll back in priva
     if (!@import("options").integration_tests) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
-    const root = try @import("../desktop-paths.zig").createTemporaryDirectory(a, std.testing.io, environ, "desktop-power-");
+    const allocator = arena.allocator();
+    const root = try @import("../desktop-paths.zig").createTemporaryDirectory(allocator, std.testing.io, environ, "desktop-power-");
     defer std.Io.Dir.cwd().deleteTree(std.testing.io, root) catch {};
-    const f = Fixture{ .io = std.testing.io, .root = root, .a = a };
+    const f = Fixture{ .io = std.testing.io, .root = root, .allocator = allocator };
     const state = try f.file("state");
     try std.Io.Dir.cwd().createDirPath(std.testing.io, state);
     const backend = power.Backend{ .root = f.root, .state = state };

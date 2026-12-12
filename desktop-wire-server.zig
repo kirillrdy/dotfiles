@@ -888,8 +888,8 @@ test "server runtime binds globals, dispatches typed requests and recycles destr
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
-    const a = std.testing.allocator;
-    const server = try Server.create(a, std.testing.io, environ);
+    const allocator = std.testing.allocator;
+    const server = try Server.create(allocator, std.testing.io, environ);
     defer server.destroy();
     const State = struct {
         pokes: u32 = 0,
@@ -1009,8 +1009,8 @@ test "a blocked client is written by the loop until it drains" {
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
-    const a = std.testing.allocator;
-    const server = try Server.create(a, std.testing.io, environ);
+    const allocator = std.testing.allocator;
+    const server = try Server.create(allocator, std.testing.io, environ);
     defer server.destroy();
     var fds: [2]Fd = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0, &fds));

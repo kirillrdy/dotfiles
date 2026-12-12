@@ -13,10 +13,10 @@ pub const App = appinfo.App;
 const unicode = @import("desktop-unicode.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 // Normalize before matching so composed/decomposed names and Unicode casing agree.
-pub fn fold(a: std.mem.Allocator, text: []const u8) ![]u8 {
-    const lower = try unicode.casefold(a, text);
-    defer a.free(lower);
-    return unicode.normalize(a, lower);
+pub fn fold(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
+    const lower = try unicode.casefold(allocator, text);
+    defer allocator.free(lower);
+    return unicode.normalize(allocator, lower);
 }
 pub fn rank(n: []const u8, q: []const u8) u8 {
     return if (std.mem.startsWith(u8, n, q)) 0 else if (std.mem.indexOf(u8, n, q) != null) 1 else 2;

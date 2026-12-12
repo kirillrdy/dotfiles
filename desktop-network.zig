@@ -29,13 +29,13 @@ const agent_xml =
     \\</interface></node>
 ;
 
-fn z(a: std.mem.Allocator, value: []const u8) []u8 {
-    return a.dupe(u8, value) catch @panic("out of memory");
+fn z(allocator: std.mem.Allocator, value: []const u8) []u8 {
+    return allocator.dupe(u8, value) catch @panic("out of memory");
 }
 
 const Proxy = objects.Interface;
-fn text(a: std.mem.Allocator, proxy: *const Proxy, key: []const u8) []u8 {
-    return z(a, switch (proxy.property(key) orelse return z(a, "")) {
+fn text(allocator: std.mem.Allocator, proxy: *const Proxy, key: []const u8) []u8 {
+    return z(allocator, switch (proxy.property(key) orelse return z(allocator, "")) {
         .string, .object_path => |value| value,
         else => "",
     });
@@ -120,22 +120,22 @@ pub const State = struct {
     access_points: std.ArrayList(AccessPoint) = .empty,
     profiles: std.ArrayList(Profile) = .empty,
 
-    fn clear(self: *State, a: std.mem.Allocator) void {
+    fn clear(self: *State, allocator: std.mem.Allocator) void {
         for (self.devices.items) |d| {
-            a.free(d.path);
-            a.free(d.interface);
-            a.free(d.operational_state);
+            allocator.free(d.path);
+            allocator.free(d.interface);
+            allocator.free(d.operational_state);
         }
         for (self.access_points.items) |p| {
-            a.free(p.path);
-            a.free(p.ssid);
-            a.free(p.title);
-            if (p.known) |k| a.free(k);
+            allocator.free(p.path);
+            allocator.free(p.ssid);
+            allocator.free(p.title);
+            if (p.known) |k| allocator.free(k);
         }
         for (self.profiles.items) |p| {
-            a.free(p.path);
-            a.free(p.title);
-            a.free(p.kind);
+            allocator.free(p.path);
+            allocator.free(p.title);
+            allocator.free(p.kind);
         }
         self.devices.clearRetainingCapacity();
         self.access_points.clearRetainingCapacity();
@@ -148,11 +148,11 @@ pub const State = struct {
         self.hardware_enabled = true;
     }
 
-    fn deinit(self: *State, a: std.mem.Allocator) void {
-        self.clear(a);
-        self.devices.deinit(a);
-        self.access_points.deinit(a);
-        self.profiles.deinit(a);
+    fn deinit(self: *State, allocator: std.mem.Allocator) void {
+        self.clear(allocator);
+        self.devices.deinit(allocator);
+        self.access_points.deinit(allocator);
+        self.profiles.deinit(allocator);
     }
 
     pub fn ap(self: *const State, path: []const u8) ?AccessPoint {
@@ -241,14 +241,14 @@ pub const Service = struct {
     operations: std.ArrayList(*Operation) = .empty,
     closing: bool = false,
 
-    fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !*Service {
-        const self = try a.create(Service);
-        self.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop };
+    fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !*Service {
+        const self = try allocator.create(Service);
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop };
         live_services += 1;
         errdefer self.destroy();
-        if (dbus_loop.acquire(a, io, environ, loop, .system)) |bus| {
+        if (dbus_loop.acquire(allocator, io, environ, loop, .system)) |bus| {
             self.bus = bus;
-            self.iwd = objects.Manager.create(a, bus.connection, iwd_name, iwd_root, &iwdEvent, self) catch null;
+            self.iwd = objects.Manager.create(allocator, bus.connection, iwd_name, iwd_root, &iwdEvent, self) catch null;
             self.networkd_sub = bus.connection.subscribe(networkd_name, "org.freedesktop.DBus.Properties", "PropertiesChanged", null, &networkdPropsChanged, self) catch 0;
             self.networkd_watcher = dbus.NameWatcher.create(bus.connection, networkd_name, &networkdAppeared, &networkdVanished, self) catch null;
         } else |_| {}
@@ -519,8 +519,8 @@ pub const Service = struct {
     }
 
     fn rebuild(self: *Service) void {
-        const a = self.allocator;
-        self.state.clear(a);
+        const allocator = self.allocator;
+        self.state.clear(allocator);
         const iwd_up = if (self.iwd) |mgr| mgr.owner != null else false;
         self.state.iwd_available = iwd_up;
         self.state.networkd_available = self.networkd_owner;
@@ -549,14 +549,14 @@ pub const Service = struct {
                 const connected = boolean(net, "Connected");
                 const known_str = textSlice(net, "KnownNetwork");
                 if (connected and known_str.len > 0) connected_known = known_str;
-                self.state.access_points.append(a, .{
-                    .path = z(a, obj.path),
-                    .ssid = a.dupe(u8, ssid_str) catch @panic("out of memory"),
-                    .title = z(a, ssid_str),
+                self.state.access_points.append(allocator, .{
+                    .path = z(allocator, obj.path),
+                    .ssid = allocator.dupe(u8, ssid_str) catch @panic("out of memory"),
+                    .title = z(allocator, ssid_str),
                     .strength = self.strengthFor(obj.path),
                     .security = Security.parse(textSlice(net, "Type")),
                     .connected = connected,
-                    .known = if (known_str.len > 0) z(a, known_str) else null,
+                    .known = if (known_str.len > 0) z(allocator, known_str) else null,
                 }) catch @panic("out of memory");
             }
 
@@ -571,21 +571,21 @@ pub const Service = struct {
 
             for (mgr.objects.items) |obj| {
                 const known = obj.interface(iwd_known_iface) orelse continue;
-                self.state.profiles.append(a, .{
-                    .path = z(a, obj.path),
-                    .title = text(a, known, "Name"),
-                    .kind = text(a, known, "Type"),
+                self.state.profiles.append(allocator, .{
+                    .path = z(allocator, obj.path),
+                    .title = text(allocator, known, "Name"),
+                    .kind = text(allocator, known, "Type"),
                     .active = connected_known.len > 0 and std.mem.eql(u8, connected_known, obj.path),
                 }) catch @panic("out of memory");
             }
         }
 
         for (self.links.items) |link| {
-            self.state.devices.append(a, .{
-                .path = z(a, link.path),
-                .interface = z(a, link.interface),
+            self.state.devices.append(allocator, .{
+                .path = z(allocator, link.path),
+                .interface = z(allocator, link.interface),
                 .is_wifi = self.isIwdInterface(link.interface),
-                .operational_state = z(a, link.operational_state),
+                .operational_state = z(allocator, link.operational_state),
                 .connected = link.connected,
             }) catch @panic("out of memory");
         }
@@ -621,22 +621,22 @@ const Operation = struct {
     done: bool = false,
 
     fn start(service: *Service, action: Action, callback: ?Done, data: ?*anyopaque) void {
-        const a = service.allocator;
+        const allocator = service.allocator;
         if (!service.state.iwd_available) {
             if (callback) |cb| cb(data, .{ .failure = "iwd unavailable" });
             return;
         }
-        const op = a.create(Operation) catch {
+        const op = allocator.create(Operation) catch {
             if (callback) |cb| cb(data, .{ .failure = "Out of memory" });
             return;
         };
-        op.* = .{ .service = service, .allocator = a, .callback = callback, .data = data };
-        service.operations.append(a, op) catch {
-            a.destroy(op);
+        op.* = .{ .service = service, .allocator = allocator, .callback = callback, .data = data };
+        service.operations.append(allocator, op) catch {
+            allocator.destroy(op);
             if (callback) |cb| cb(data, .{ .failure = "Out of memory" });
             return;
         };
-        op.connection = dbus_loop.acquire(a, service.io, service.environ, service.loop, .system) catch {
+        op.connection = dbus_loop.acquire(allocator, service.io, service.environ, service.loop, .system) catch {
             op.finish(.{ .failure = "System bus unavailable" });
             return;
         };
@@ -660,14 +660,14 @@ const Operation = struct {
             .connect => |req| {
                 if (req.hidden) {
                     if (req.ssid.len == 0) return op.finish(.{ .failure = "Network name required" });
-                    op.hidden_ssid = z(a, req.ssid);
+                    op.hidden_ssid = z(allocator, req.ssid);
                 } else {
                     if (req.network_path.len == 0) return op.finish(.{ .failure = "Network not found" });
-                    op.target_path = z(a, req.network_path);
+                    op.target_path = z(allocator, req.network_path);
                 }
                 if (req.password.len > 0) {
-                    op.passphrase = a.dupe(u8, req.password) catch return op.finish(.{ .failure = "Out of memory" });
-                    op.introspection = dbus.Introspection.parse(a, agent_xml) catch return op.finish(.{ .failure = "Agent setup failed" });
+                    op.passphrase = allocator.dupe(u8, req.password) catch return op.finish(.{ .failure = "Out of memory" });
+                    op.introspection = dbus.Introspection.parse(allocator, agent_xml) catch return op.finish(.{ .failure = "Agent setup failed" });
                     op.agent_reg = conn.exportObject(iwd_agent_path, &op.introspection.?.interfaces[0], &agentMethod, null, op) catch return op.finish(.{ .failure = "Agent export failed" });
                     op.serial = conn.call(.{ .destination = iwd_name, .path = iwd_agent_manager_path, .interface = iwd_agent_manager_iface, .member = "RegisterAgent" }, .{dbus.ObjectPath{ .value = iwd_agent_path }}, 15_000, &agentRegistered, op) catch return op.finish(.{ .failure = "RegisterAgent failed" });
                 } else {
@@ -733,12 +733,12 @@ const Operation = struct {
     }
 
     fn fail(self: *Operation, text_msg: []const u8) void {
-        const a = self.allocator;
-        const copy = a.dupe(u8, text_msg) catch {
+        const allocator = self.allocator;
+        const copy = allocator.dupe(u8, text_msg) catch {
             self.finish(.{ .failure = "Operation failed" });
             return;
         };
-        defer a.free(copy);
+        defer allocator.free(copy);
         self.finish(.{ .failure = copy });
     }
 
@@ -779,15 +779,15 @@ pub const Client = struct {
     changed: ?Changed,
     data: ?*anyopaque,
 
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, changed: ?Changed, data: ?*anyopaque) !*Client {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, changed: ?Changed, data: ?*anyopaque) !*Client {
         const service: *Service = loop.getShared(Service, shared_key) orelse blk: {
-            const created = try Service.create(a, io, environ, loop);
+            const created = try Service.create(allocator, io, environ, loop);
             errdefer created.destroy();
             try loop.setShared(shared_key, created);
             break :blk created;
         };
-        const self = try a.create(Client);
-        self.* = .{ .allocator = a, .service = service, .changed = changed, .data = data };
+        const self = try allocator.create(Client);
+        self.* = .{ .allocator = allocator, .service = service, .changed = changed, .data = data };
         try service.clients.append(service.allocator, self);
         return self;
     }

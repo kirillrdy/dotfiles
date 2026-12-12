@@ -829,15 +829,15 @@ pub const Card = struct {
 
     /// Finds connected connectors with a free CRTC; returns displays added since the last scan.
     pub fn scan(self: *Card, added: *std.ArrayList(*Display)) Error!void {
-        const a = self.allocator;
+        const allocator = self.allocator;
         var resources: CardResources = .{};
         if (!call(self.fd, ioctl.get_resources, &resources)) return error.DrmFailed;
-        const crtcs = try a.alloc(u32, resources.count_crtcs);
-        defer a.free(crtcs);
-        const connectors = try a.alloc(u32, resources.count_connectors);
-        defer a.free(connectors);
-        const encoders = try a.alloc(u32, resources.count_encoders);
-        defer a.free(encoders);
+        const crtcs = try allocator.alloc(u32, resources.count_crtcs);
+        defer allocator.free(crtcs);
+        const connectors = try allocator.alloc(u32, resources.count_connectors);
+        defer allocator.free(connectors);
+        const encoders = try allocator.alloc(u32, resources.count_encoders);
+        defer allocator.free(encoders);
         resources = .{ .crtc_id_ptr = @intFromPtr(crtcs.ptr), .connector_id_ptr = @intFromPtr(connectors.ptr), .encoder_id_ptr = @intFromPtr(encoders.ptr), .count_crtcs = @intCast(crtcs.len), .count_connectors = @intCast(connectors.len), .count_encoders = @intCast(encoders.len) };
         if (!call(self.fd, ioctl.get_resources, &resources)) return error.DrmFailed;
         const present = connectors[0..@min(connectors.len, resources.count_connectors)];
@@ -856,7 +856,7 @@ pub const Card = struct {
                 if (known) |display| self.remove(display);
                 continue;
             };
-            defer info.deinit(a);
+            defer info.deinit(allocator);
             if (info.header.connection != connected or info.modes.len == 0) {
                 // A display that was unplugged.
                 if (known) |display| self.remove(display);
@@ -870,17 +870,17 @@ pub const Card = struct {
                 break;
             };
             const planes = self.findPlanes(crtc.index);
-            const display = try a.create(Display);
-            errdefer a.destroy(display);
-            const modes = try a.dupe(ModeInfo, info.modes);
-            errdefer a.free(modes);
+            const display = try allocator.create(Display);
+            errdefer allocator.destroy(display);
+            const modes = try allocator.dupe(ModeInfo, info.modes);
+            errdefer allocator.free(modes);
             display.* = .{ .card = self, .connector = connector_id, .crtc = crtc.id, .primary_plane = planes.primary, .cursor_plane = planes.cursor, .mode = mode, .mm_width = info.header.mm_width, .mm_height = info.header.mm_height, .modes = modes };
             display.name_len = connectorName(&display.name_buffer, info.header.connector_type, info.header.connector_type_id).len;
             if (self.findProperty(connector_id, object_connector, "vrr_capable")) |property| display.vrr_capable = property.value != 0;
             if (self.findProperty(crtc.id, object_crtc, "VRR_ENABLED")) |property| display.vrr_enabled = property.value != 0;
-            try self.displays.append(a, display);
+            try self.displays.append(allocator, display);
             errdefer _ = self.displays.pop();
-            try added.append(a, display);
+            try added.append(allocator, display);
         }
     }
 
@@ -891,29 +891,29 @@ pub const Card = struct {
         modes: []ModeInfo,
         encoders: []u32,
 
-        fn deinit(self: ConnectorInfo, a: std.mem.Allocator) void {
-            a.free(self.modes_alloc);
-            a.free(self.encoders_alloc);
+        fn deinit(self: ConnectorInfo, allocator: std.mem.Allocator) void {
+            allocator.free(self.modes_alloc);
+            allocator.free(self.encoders_alloc);
         }
     };
 
     fn connector(self: *Card, id: u32) ?ConnectorInfo {
-        const a = self.allocator;
+        const allocator = self.allocator;
         var header: Connector = .{ .connector_id = id };
         if (!call(self.fd, ioctl.get_connector, &header)) return null;
         // The counts may change between calls when a display is plugged in; retry until stable.
         for (0..4) |_| {
-            const modes = a.alloc(ModeInfo, header.count_modes) catch return null;
-            const encoders = a.alloc(u32, header.count_encoders) catch {
-                a.free(modes);
+            const modes = allocator.alloc(ModeInfo, header.count_modes) catch return null;
+            const encoders = allocator.alloc(u32, header.count_encoders) catch {
+                allocator.free(modes);
                 return null;
             };
             var full: Connector = .{ .connector_id = id, .modes_ptr = @intFromPtr(modes.ptr), .count_modes = @intCast(modes.len), .encoders_ptr = @intFromPtr(encoders.ptr), .count_encoders = @intCast(encoders.len) };
             if (call(self.fd, ioctl.get_connector, &full) and full.count_modes <= modes.len and full.count_encoders <= encoders.len) {
                 return .{ .header = full, .modes_alloc = modes, .encoders_alloc = encoders, .modes = modes[0..full.count_modes], .encoders = encoders[0..full.count_encoders] };
             }
-            a.free(modes);
-            a.free(encoders);
+            allocator.free(modes);
+            allocator.free(encoders);
             header = full;
         }
         return null;

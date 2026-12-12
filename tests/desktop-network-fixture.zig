@@ -38,16 +38,16 @@ fn waitReady(io: std.Io, loop: *mainloop.MainLoop, client: *network.Client) !voi
     return error.Timeout;
 }
 
-fn writeJsonState(a: std.mem.Allocator, io: std.Io, s: *const network.State) !void {
+fn writeJsonState(allocator: std.mem.Allocator, io: std.Io, s: *const network.State) !void {
     const ApJson = struct { path: []const u8, title: []const u8, strength: u8, connected: bool, secure: bool };
     const DevJson = struct { iface: []const u8, is_wifi: bool, state: []const u8, connected: bool };
-    var aps = try a.alloc(ApJson, s.access_points.items.len);
-    defer a.free(aps);
+    var aps = try allocator.alloc(ApJson, s.access_points.items.len);
+    defer allocator.free(aps);
     for (s.access_points.items, 0..) |ap, i| {
         aps[i] = .{ .path = ap.path, .title = ap.title, .strength = ap.strength, .connected = ap.connected, .secure = ap.passwordRequired() };
     }
-    var devs = try a.alloc(DevJson, s.devices.items.len);
-    defer a.free(devs);
+    var devs = try allocator.alloc(DevJson, s.devices.items.len);
+    defer allocator.free(devs);
     for (s.devices.items, 0..) |d, i| {
         devs[i] = .{ .iface = d.interface, .is_wifi = d.is_wifi, .state = d.operational_state, .connected = d.connected };
     }
@@ -61,8 +61,8 @@ fn writeJsonState(a: std.mem.Allocator, io: std.Io, s: *const network.State) !vo
         .aps = aps,
         .devices = devs,
     };
-    const json = try std.json.Stringify.valueAlloc(a, payload, .{});
-    defer a.free(json);
+    const json = try std.json.Stringify.valueAlloc(allocator, payload, .{});
+    defer allocator.free(json);
     const stdout = std.Io.File.stdout();
     try stdout.writeStreamingAll(io, json);
     try stdout.writeStreamingAll(io, "\n");
@@ -79,9 +79,9 @@ const EventPrinter = struct {
     }
 };
 
-fn runAction(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, client: *network.Client, action: network.Action) !void {
-    var wait = Wait{ .allocator = a };
-    defer if (wait.message.len > 0) a.free(wait.message);
+fn runAction(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, client: *network.Client, action: network.Action) !void {
+    var wait = Wait{ .allocator = allocator };
+    defer if (wait.message.len > 0) allocator.free(wait.message);
     client.perform(action, &Wait.finished, &wait);
     const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 8_000_000;
     while (!wait.done and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) {
@@ -96,7 +96,7 @@ fn runAction(a: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, client:
 }
 
 pub fn main(ctx: fixture_util.Context) !void {
-    const a = ctx.gpa;
+    const allocator = ctx.gpa;
     const io = ctx.io;
     const environ = ctx.environ;
     const loop = ctx.loop;
@@ -105,8 +105,8 @@ pub fn main(ctx: fixture_util.Context) !void {
     const cmd = args[1];
 
     if (std.mem.eql(u8, cmd, "events")) {
-        var printer = EventPrinter{ .allocator = a, .io = io };
-        const client = try network.Client.create(a, io, environ, loop, &EventPrinter.changed, &printer);
+        var printer = EventPrinter{ .allocator = allocator, .io = io };
+        const client = try network.Client.create(allocator, io, environ, loop, &EventPrinter.changed, &printer);
         defer client.destroy();
         const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 10_000_000;
         while (std.Io.Clock.awake.now(io).toMicroseconds() < deadline) {
@@ -117,28 +117,28 @@ pub fn main(ctx: fixture_util.Context) !void {
         return;
     }
 
-    const client = try network.Client.create(a, io, environ, loop, null, null);
+    const client = try network.Client.create(allocator, io, environ, loop, null, null);
     defer client.destroy();
     try waitReady(io, loop, client);
 
     if (std.mem.eql(u8, cmd, "state")) {
-        try writeJsonState(a, io, client.state());
+        try writeJsonState(allocator, io, client.state());
     } else if (std.mem.eql(u8, cmd, "wifi") and args.len == 3) {
-        try runAction(a, io, loop, client, .{ .wifi = std.mem.eql(u8, args[2], "on") });
+        try runAction(allocator, io, loop, client, .{ .wifi = std.mem.eql(u8, args[2], "on") });
     } else if (std.mem.eql(u8, cmd, "scan")) {
-        try runAction(a, io, loop, client, .scan);
+        try runAction(allocator, io, loop, client, .scan);
     } else if (std.mem.eql(u8, cmd, "connect-ap") and args.len >= 4) {
         const ap = client.state().ap(args[2]) orelse return error.ApNotFound;
-        try runAction(a, io, loop, client, .{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid, .password = args[3] } });
+        try runAction(allocator, io, loop, client, .{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid, .password = args[3] } });
     } else if (std.mem.eql(u8, cmd, "connect-hidden") and args.len >= 4) {
-        try runAction(a, io, loop, client, .{ .connect = .{ .ssid = args[2], .password = args[3], .hidden = true } });
+        try runAction(allocator, io, loop, client, .{ .connect = .{ .ssid = args[2], .password = args[3], .hidden = true } });
     } else if (std.mem.eql(u8, cmd, "disconnect")) {
-        try runAction(a, io, loop, client, .disconnect);
+        try runAction(allocator, io, loop, client, .disconnect);
     } else if (std.mem.eql(u8, cmd, "forget") and args.len >= 3) {
-        try runAction(a, io, loop, client, .{ .forget = args[2] });
+        try runAction(allocator, io, loop, client, .{ .forget = args[2] });
     } else if (std.mem.eql(u8, cmd, "cancel")) {
-        var wait = Wait{ .allocator = a };
-        defer if (wait.message.len > 0) a.free(wait.message);
+        var wait = Wait{ .allocator = allocator };
+        defer if (wait.message.len > 0) allocator.free(wait.message);
         client.perform(.scan, &Wait.finished, &wait);
         client.cancel(&wait);
         const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 2_000_000;
@@ -149,9 +149,9 @@ pub fn main(ctx: fixture_util.Context) !void {
         if (!wait.done or wait.ok) return error.CancelFailed;
     } else if (std.mem.eql(u8, cmd, "ui")) {
         defer @import("desktop").window.deinit(loop);
-        var resources: Resources = .init(a, std.heap.page_allocator, io, environ);
+        var resources: Resources = .init(allocator, std.heap.page_allocator, io, environ);
         defer resources.deinit();
-        const controls = quick.Controls.create(a, io, environ, loop, &resources);
+        const controls = quick.Controls.create(allocator, io, environ, loop, &resources);
         const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 5_000_000;
         while (controls.view.model.network_count == 0 and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) {
             _ = loop.iteration(false);
@@ -172,7 +172,7 @@ pub fn main(ctx: fixture_util.Context) !void {
             io.sleep(.fromMilliseconds(10), .awake) catch {};
         }
         controls.deinit();
-        const ui = settings.Settings.create(a, io, environ, loop, &resources, .network, null);
+        const ui = settings.Settings.create(allocator, io, environ, loop, &resources, .network, null);
         ui.showPage(.wifi);
         ui.showPage(.saved);
         ui.showPage(.network);

@@ -147,11 +147,11 @@ pub const Node = struct {
     };
 
     /// Creates the node in the server and starts its task.
-    pub fn create(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, options: Options, handler: Handler) !*Node {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, options: Options, handler: Handler) !*Node {
         const properties = options.properties;
-        const self = try a.create(Node);
-        errdefer a.destroy(self);
-        self.* = .{ .allocator = a, .io = io, .arena = .init(a), .connection = undefined, .proxy = 0, .handler = handler, .driver = false, .ports = &.{} };
+        const self = try allocator.create(Node);
+        errdefer allocator.destroy(self);
+        self.* = .{ .allocator = allocator, .io = io, .arena = .init(allocator), .connection = undefined, .proxy = 0, .handler = handler, .driver = false, .ports = &.{} };
         errdefer self.arena.deinit();
         const arena = self.arena.allocator();
         self.ports = try arena.alloc(Port, options.ports.len);
@@ -164,7 +164,7 @@ pub const Node = struct {
             _ = linux.close(fd);
         };
         fdio.setNonblocking(self.wake[1], true) catch {};
-        self.connection = wire.Connection.connect(a, io, environ, &.{ .{ "application.name", "desktop-zig" }, .{ "client.api", "native" } }) catch return error.PipeWireUnavailable;
+        self.connection = wire.Connection.connect(allocator, io, environ, &.{ .{ "application.name", "desktop-zig" }, .{ "client.api", "native" } }) catch return error.PipeWireUnavailable;
         errdefer self.connection.destroy();
         self.proxy = self.connection.newId();
         try self.announce(properties, options.format);

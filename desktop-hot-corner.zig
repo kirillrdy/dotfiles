@@ -10,8 +10,8 @@ pub const Pressure = struct {
     vertical: bool = false,
     horizontal: bool = false,
 
-    pub fn deinit(self: *Pressure, a: std.mem.Allocator) void {
-        self.events.deinit(a);
+    pub fn deinit(self: *Pressure, allocator: std.mem.Allocator) void {
+        self.events.deinit(allocator);
     }
     pub fn reset(self: *Pressure) void {
         self.events.clearRetainingCapacity();
@@ -25,7 +25,7 @@ pub const Pressure = struct {
         self.horizontal = self.horizontal and horizontal;
         if (!self.vertical and !self.horizontal) self.reset();
     }
-    pub fn hit(self: *Pressure, a: std.mem.Allocator, vertical: bool, dx: f64, dy: f64, time: u32) bool {
+    pub fn hit(self: *Pressure, allocator: std.mem.Allocator, vertical: bool, dx: f64, dy: f64, time: u32) bool {
         if (vertical) self.vertical = true else self.horizontal = true;
         if (self.triggered) return false;
         const distance = @abs(if (vertical) dx else dy);
@@ -42,7 +42,7 @@ pub const Pressure = struct {
         std.mem.copyForwards(Event, self.events.items[0..remaining], self.events.items[expired..]);
         self.events.shrinkRetainingCapacity(remaining);
         const contribution = @min(15, distance);
-        self.events.append(a, .{ .time = time, .distance = contribution }) catch @panic("hot corner pressure");
+        self.events.append(allocator, .{ .time = time, .distance = contribution }) catch @panic("hot corner pressure");
         self.total += contribution;
         return if (self.total >= 100) self.trigger() else false;
     }

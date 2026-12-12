@@ -10,7 +10,7 @@ const linux = std.os.linux;
 /// quotes are literal, double quotes allow \ before $ ` " \ and newline, a
 /// backslash outside quotes escapes the next byte, and # starts a comment at
 /// the beginning of a word. Nothing is expanded.
-pub fn shellParse(a: std.mem.Allocator, command: []const u8) ![][]u8 {
+pub fn shellParse(allocator: std.mem.Allocator, command: []const u8) ![][]u8 {
     var words: std.ArrayList([]u8) = .empty;
     var word: std.ArrayList(u8) = .empty;
     var in_word = false;
@@ -20,11 +20,11 @@ pub fn shellParse(a: std.mem.Allocator, command: []const u8) ![][]u8 {
         switch (byte) {
             ' ', '\t', '\n' => {
                 if (in_word) {
-                    try words.append(a, try word.toOwnedSlice(a));
+                    try words.append(allocator, try word.toOwnedSlice(allocator));
                     in_word = false;
                 }
             },
-            '#' => if (in_word) try word.append(a, byte) else {
+            '#' => if (in_word) try word.append(allocator, byte) else {
                 while (i < command.len and command[i] != '\n') i += 1;
             },
             '\\' => {
@@ -32,12 +32,12 @@ pub fn shellParse(a: std.mem.Allocator, command: []const u8) ![][]u8 {
                 if (i + 1 >= command.len) return error.InvalidCommand;
                 i += 1;
                 // A backslash-newline pair joins lines.
-                if (command[i] != '\n') try word.append(a, command[i]);
+                if (command[i] != '\n') try word.append(allocator, command[i]);
             },
             '\'' => {
                 in_word = true;
                 const close = std.mem.indexOfScalarPos(u8, command, i + 1, '\'') orelse return error.InvalidCommand;
-                try word.appendSlice(a, command[i + 1 .. close]);
+                try word.appendSlice(allocator, command[i + 1 .. close]);
                 i = close;
             },
             '"' => {
@@ -49,28 +49,28 @@ pub fn shellParse(a: std.mem.Allocator, command: []const u8) ![][]u8 {
                         '"' => break,
                         '\\' => if (i + 1 < command.len and std.mem.indexOfScalar(u8, "$`\"\\\n", command[i + 1]) != null) {
                             i += 1;
-                            if (command[i] != '\n') try word.append(a, command[i]);
-                        } else try word.append(a, '\\'),
-                        else => |value| try word.append(a, value),
+                            if (command[i] != '\n') try word.append(allocator, command[i]);
+                        } else try word.append(allocator, '\\'),
+                        else => |value| try word.append(allocator, value),
                     }
                 }
             },
             else => {
                 in_word = true;
-                try word.append(a, byte);
+                try word.append(allocator, byte);
             },
         }
     }
-    if (in_word) try words.append(a, try word.toOwnedSlice(a));
+    if (in_word) try words.append(allocator, try word.toOwnedSlice(allocator));
     if (words.items.len == 0) return error.EmptyCommand;
-    return words.toOwnedSlice(a);
+    return words.toOwnedSlice(allocator);
 }
 
 /// Appends `value` single-quoted for a shell, as g_shell_quote.
-pub fn shellQuote(a: std.mem.Allocator, out: *std.ArrayList(u8), value: []const u8) !void {
-    try out.append(a, '\'');
-    for (value) |byte| if (byte == '\'') try out.appendSlice(a, "'\\''") else try out.append(a, byte);
-    try out.append(a, '\'');
+pub fn shellQuote(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: []const u8) !void {
+    try out.append(allocator, '\'');
+    for (value) |byte| if (byte == '\'') try out.appendSlice(allocator, "'\\''") else try out.append(allocator, byte);
+    try out.append(allocator, '\'');
 }
 
 pub const Options = struct {
@@ -130,9 +130,9 @@ pub const SelfReadyError = error{ PipeFailed, SpawnFailed, NotReady, OutOfMemory
 /// it writes "1" to a pipe whose descriptor number follows `args`. Fails with
 /// error.NotReady, once the child is reaped, if it writes anything else or
 /// closes the pipe first.
-pub fn spawnSelfReady(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, args: []const []const u8, options: SelfReadyOptions) SelfReadyError!void {
-    const argv = try a.alloc([]const u8, args.len + 1);
-    defer a.free(argv);
+pub fn spawnSelfReady(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, args: []const []const u8, options: SelfReadyOptions) SelfReadyError!void {
+    const argv = try allocator.alloc([]const u8, args.len + 1);
+    defer allocator.free(argv);
     var fds: [2]linux.fd_t = undefined;
     if (linux.errno(linux.pipe2(&fds, .{ .CLOEXEC = true })) != .SUCCESS) return error.PipeFailed;
     defer _ = linux.close(fds[0]);
@@ -246,15 +246,15 @@ pub const Process = struct {
 test "command lines split and quote like GLib" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
-    const words = try shellParse(a, "env 'a b' \"c \\\"d\\\" \\x\" e\\ f #comment\n g");
+    const allocator = arena.allocator();
+    const words = try shellParse(allocator, "env 'a b' \"c \\\"d\\\" \\x\" e\\ f #comment\n g");
     const expected = [_][]const u8{ "env", "a b", "c \"d\" \\x", "e f", "g" };
     try std.testing.expectEqual(expected.len, words.len);
     for (expected, words) |want, got| try std.testing.expectEqualStrings(want, got);
-    try std.testing.expectError(error.InvalidCommand, shellParse(a, "'unterminated"));
-    try std.testing.expectError(error.EmptyCommand, shellParse(a, "  # only a comment"));
+    try std.testing.expectError(error.InvalidCommand, shellParse(allocator, "'unterminated"));
+    try std.testing.expectError(error.EmptyCommand, shellParse(allocator, "  # only a comment"));
     var quoted: std.ArrayList(u8) = .empty;
-    try shellQuote(a, &quoted, "it's");
+    try shellQuote(allocator, &quoted, "it's");
     try std.testing.expectEqualStrings("'it'\\''s'", quoted.items);
 }
 
@@ -263,11 +263,11 @@ test "detached programs report exec failures" {
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
-    const a = std.testing.allocator;
-    try spawnDetached(std.testing.io, environ, a, null, &.{ "true", "argument" }, .{});
-    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, environ, a, null, &.{"/nonexistent/desktop-process-test"}, .{}));
-    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, environ, a, null, &.{"desktop-process-test-missing-program"}, .{}));
-    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, environ, a, null, &.{"true"}, .{ .directory = "/nonexistent/directory" }));
+    const allocator = std.testing.allocator;
+    try spawnDetached(std.testing.io, environ, allocator, null, &.{ "true", "argument" }, .{});
+    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, environ, allocator, null, &.{"/nonexistent/desktop-process-test"}, .{}));
+    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, environ, allocator, null, &.{"desktop-process-test-missing-program"}, .{}));
+    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, environ, allocator, null, &.{"true"}, .{ .directory = "/nonexistent/directory" }));
 }
 
 test "watched processes report status and work across threads" {
@@ -278,7 +278,7 @@ test "watched processes report status and work across threads" {
     var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
     defer test_loop.deinit();
     const loop = &test_loop;
-    const a = std.testing.allocator;
+    const allocator = std.testing.allocator;
     const Outcome = struct {
         result: ?Result = null,
         fn done(data: ?*anyopaque, result: *const Result) void {
@@ -291,7 +291,7 @@ test "watched processes report status and work across threads" {
         }
     };
     var failing: Outcome = .{};
-    try Process.spawn(a, std.testing.io, environ, loop, &.{ "sh", "-c", "exit 3" }, &Outcome.done, &failing);
+    try Process.spawn(allocator, std.testing.io, environ, loop, &.{ "sh", "-c", "exit 3" }, &Outcome.done, &failing);
     const failed = failing.wait(loop);
     try std.testing.expectEqual(@as(?u8, 3), failed.code);
     try std.testing.expect(!failed.successful());
@@ -313,10 +313,10 @@ test "watched processes report status and work across threads" {
             }
         }
     };
-    var worker_spawn: WorkerSpawn = .{ .gpa = a, .io = std.testing.io, .environ = environ, .loop = loop };
+    var worker_spawn: WorkerSpawn = .{ .gpa = allocator, .io = std.testing.io, .environ = environ, .loop = loop };
     var spawner = try std.testing.io.concurrent(WorkerSpawn.run, .{&worker_spawn});
     while (worker_spawn.count.load(.acquire) < 8) _ = loop.iteration(true);
     spawner.await(std.testing.io);
 
-    try std.testing.expectError(error.FileNotFound, Process.spawn(a, std.testing.io, environ, loop, &.{"desktop-process-test-missing-program"}, &Outcome.done, &failing));
+    try std.testing.expectError(error.FileNotFound, Process.spawn(allocator, std.testing.io, environ, loop, &.{"desktop-process-test-missing-program"}, &Outcome.done, &failing));
 }
