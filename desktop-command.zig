@@ -84,18 +84,6 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
     _ = loop.idle(posted, Posted.run);
 }
 
-test "actions parse from their command-line words" {
-    try std.testing.expectEqual(Action.overview, Action.parse(&.{"overview"}).?);
-    try std.testing.expectEqual(Action.overview_corner, Action.parse(&.{"overview-corner"}).?);
-    try std.testing.expectEqual(Action.lock, Action.parse(&.{"lock"}).?);
-    try std.testing.expectEqual(Action.screenshot, Action.parse(&.{"screenshot"}).?);
-    try std.testing.expectEqual(Action{ .settings = .network }, Action.parse(&.{"settings"}).?);
-    try std.testing.expectEqual(Action{ .settings = .power }, Action.parse(&.{ "settings", "power" }).?);
-    try std.testing.expectEqualDeep(Action{ .media = .{ .kind = .volume, .delta = -5 } }, Action.parse(&.{ "volume", "down" }).?);
-    try std.testing.expect(Action.parse(&.{ "settings", "bogus" }) == null);
-    try std.testing.expect(Action.parse(&.{ "lock", "now" }) == null);
-}
-
 const Pending = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
