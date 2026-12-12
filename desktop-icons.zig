@@ -438,7 +438,7 @@ test "symbolic SVG icons use the GTK palette, opacity and scale" {
     const tint: Color = .{ .red = 0.3, .green = 0.6, .blue = 0.9, .alpha = 0.7 };
     for ([_]u32{ 1, 2 }) |scale| {
         const image = symbolic(std.testing.allocator, std.testing.io, (try lookup.lookup("probe-symbolic", 16, scale)).?, 16 * scale, tint) orelse return error.IconDecode;
-        defer decode.free(std.testing.allocator, image);
+        defer image.deinit(std.testing.allocator);
         try std.testing.expectEqual(16 * scale, image.width);
         try std.testing.expectEqual(16 * scale, image.height);
         // Sample each stripe's center: the tint, then success, warning and error.
@@ -468,10 +468,10 @@ test "symbolic PNG palettes and icon files decode to premultiplied images" {
     var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     const tinted = load(&resources, std.testing.allocator, path, 4, 1, .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.5 }) orelse return error.IconDecode;
-    defer decode.free(std.testing.allocator, tinted);
+    defer tinted.deinit(std.testing.allocator);
     try std.testing.expectEqualSlices(u32, &.{ premultiplied(0xffffff, 127), premultiplied(0x4d9905, 127), premultiplied(0xf4783d, 127), premultiplied(0xcb0000, 63) }, std.mem.bytesAsSlice(u32, tinted.pixels));
     const loaded = loadApp(&resources, std.testing.allocator, path, 8, null, null) orelse return error.IconDecode;
-    defer decode.free(std.testing.allocator, loaded);
+    defer loaded.deinit(std.testing.allocator);
     try std.testing.expectEqual(@as(u32, 8), loaded.width);
     try std.testing.expectEqual(@as(u32, 2), loaded.height);
 }
@@ -486,7 +486,7 @@ test "native icon lookup renders installed Adwaita symbols at both output scales
     for ([_][]const u8{ "view-app-grid-symbolic", "view-refresh-symbolic", "audio-volume-high-symbolic", "battery-level-50-symbolic" }) |name| {
         for ([_]u32{ 1, 2 }) |scale| {
             const image = load(&resources, std.testing.allocator, name, 16, scale, white) orelse return error.InstalledIconMissing;
-            defer decode.free(std.testing.allocator, image);
+            defer image.deinit(std.testing.allocator);
             try std.testing.expectEqual(16 * scale, image.width);
             var visible = false;
             for (std.mem.bytesAsSlice(u32, image.pixels)) |pixel| visible = visible or pixel >> 24 != 0;

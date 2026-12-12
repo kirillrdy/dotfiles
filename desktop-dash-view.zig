@@ -54,12 +54,12 @@ pub const Item = struct {
         allocator.free(self.title);
         if (self.window_id) |id| allocator.free(id);
         if (self.app) |app| app.unref();
-        if (self.fallback) |image| decode.free(allocator, image);
-        if (self.pixels) |image| decode.free(allocator, image);
+        if (self.fallback) |image| image.deinit(allocator);
+        if (self.pixels) |image| image.deinit(allocator);
     }
     fn prepare(self: *Item, resources: *Resources, allocator: std.mem.Allocator, scale: u32, size: u32) void {
         if (self.scale == scale and self.size == size) return;
-        if (self.pixels) |image| decode.free(allocator, image);
+        if (self.pixels) |image| image.deinit(allocator);
         self.pixels = null;
         if (self.show_apps) {
             self.pixels = icons.load(resources, allocator, "view-app-grid-symbolic", size, scale, icons.foreground);

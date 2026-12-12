@@ -1,5 +1,5 @@
 //! The desktop's only image decoder. PNG and SVG are decoded in Zig and
-//! painted into owned premultiplied ARGB images. Release results with `free`.
+//! painted into owned premultiplied ARGB images. Release results with `Image.deinit`.
 const std = @import("std");
 const png = @import("desktop-png.zig");
 const svg = @import("desktop-svg.zig");
@@ -45,7 +45,7 @@ const Source = union(enum) {
                 const image = create(allocator, width, height) catch return null;
                 @memset(image.pixels, 0);
                 doc.render(allocator, vec.Target.fromBytes(image.pixels, width, height, image.stride), options) catch {
-                    free(allocator, image);
+                    image.deinit(allocator);
                     return null;
                 };
                 return image;
@@ -108,10 +108,6 @@ pub fn clone(allocator: std.mem.Allocator, image: Image) ?Image {
     return .{ .pixels = pixels, .width = image.width, .height = image.height, .stride = image.stride };
 }
 
-pub fn free(allocator: std.mem.Allocator, image: Image) void {
-    image.deinit(allocator);
-}
-
 /// Allocates an uninitialized image for tests and generated content.
 pub fn create(allocator: std.mem.Allocator, width: u32, height: u32) !Image {
     const stride = @as(usize, width) * 4;
@@ -125,12 +121,12 @@ test "decoded PNGs are premultiplied ARGB scaled to the requested square" {
     defer std.testing.allocator.free(data);
     try std.testing.expectEqual([2]u32{ 4, 2 }, dimensions(allocator, data).?);
     const image = bytes(allocator, data, 8) orelse return error.Decode;
-    defer free(allocator, image);
+    defer image.deinit(allocator);
     try std.testing.expectEqual(@as(u32, 8), image.width);
     try std.testing.expectEqual(@as(u32, 4), image.height);
     for (std.mem.bytesAsSlice(u32, image.pixels)) |pixel| try std.testing.expectEqual(@as(u32, 0x80800000), pixel);
     const copy = clone(allocator, image) orelse return error.OutOfMemory;
-    defer free(allocator, copy);
+    defer copy.deinit(allocator);
     try std.testing.expectEqualSlices(u8, image.pixels, copy.pixels);
     try std.testing.expectEqual(@as(?Image, null), bytes(allocator, data[0 .. data.len - 20], null));
 }
@@ -140,12 +136,12 @@ test "SVGs render at their intrinsic or viewBox size and fit a requested square"
     const sized = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"6\" height=\"3\"><rect width=\"6\" height=\"3\" fill=\"#00f\"/></svg>";
     try std.testing.expectEqual([2]u32{ 6, 3 }, dimensions(allocator, sized).?);
     const natural = bytes(allocator, sized, null) orelse return error.Decode;
-    defer free(allocator, natural);
+    defer natural.deinit(allocator);
     try std.testing.expectEqual(@as(u32, 6), natural.width);
     try std.testing.expectEqual(@as(u32, 0xff0000ff), std.mem.bytesAsSlice(u32, natural.pixels)[0]);
     const boxed = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 2 4\"><rect width=\"2\" height=\"4\"/></svg>";
     const scaled = bytes(allocator, boxed, 16) orelse return error.Decode;
-    defer free(allocator, scaled);
+    defer scaled.deinit(allocator);
     try std.testing.expectEqual([2]u32{ 8, 16 }, [2]u32{ scaled.width, scaled.height });
     try std.testing.expectEqual(@as(?Image, null), bytes(allocator, "not an image", 16));
 }
@@ -155,10 +151,10 @@ test "PNG resampling averages when shrinking and pads edges when growing" {
     var pixels = [_]u32{ 0xff000000, 0xffffffff, 0xff000000, 0xffffffff };
     const resample = @import("desktop-image.zig").resample;
     const shrunk = try resample(allocator, .{ .pixels = std.mem.sliceAsBytes(&pixels), .width = 4, .height = 1, .stride = 16 }, 2, 1);
-    defer free(allocator, shrunk);
+    defer shrunk.deinit(allocator);
     for (std.mem.bytesAsSlice(u32, shrunk.pixels)) |pixel| try std.testing.expectEqual(@as(u32, 0xff808080), pixel);
     var single = [_]u32{0xff00ff00};
     const grown = try resample(allocator, .{ .pixels = std.mem.sliceAsBytes(&single), .width = 1, .height = 1, .stride = 4 }, 3, 3);
-    defer free(allocator, grown);
+    defer grown.deinit(allocator);
     for (std.mem.bytesAsSlice(u32, grown.pixels)) |pixel| try std.testing.expectEqual(@as(u32, 0xff00ff00), pixel);
 }

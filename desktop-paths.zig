@@ -101,10 +101,6 @@ pub fn identity(path: []const u8) ?u128 {
     return (@as(u128, device) << 64) | info.ino;
 }
 
-pub fn exists(io: std.Io, path: []const u8) bool {
-    return kind(io, path) != .missing;
-}
-
 pub fn isDirectory(io: std.Io, path: []const u8) bool {
     return kind(io, path) == .directory;
 }

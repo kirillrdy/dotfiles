@@ -106,20 +106,20 @@ pub const Item = struct {
         self.label.deinit(allocator);
         self.icon.deinit(allocator);
         self.tooltip.deinit(allocator);
-        if (self.image) |image| decode.free(allocator, image);
+        if (self.image) |image| image.deinit(allocator);
         self.image = null;
     }
     pub fn setIcon(self: *Item, allocator: std.mem.Allocator, value: []const u8) void {
         if (std.mem.eql(u8, self.icon.value, value)) return;
         self.icon.set(allocator, value);
-        if (self.image) |image| decode.free(allocator, image);
+        if (self.image) |image| image.deinit(allocator);
         self.image = null;
         self.icon_scale = 0;
     }
     fn prepare(self: *Item, resources: *Resources, allocator: std.mem.Allocator, renderer: *text.Renderer, scale: u32, small: bool, tint: raster.Color) !void {
         try self.label.prepare(allocator, renderer, scale, if (small) 12 else 14.666, true, null, false);
         if (self.icon_scale == scale) return;
-        if (self.image) |image| decode.free(allocator, image);
+        if (self.image) |image| image.deinit(allocator);
         self.image = null;
         if (self.icon.value.len != 0) {
             self.image = @import("desktop-icons.zig").load(resources, allocator, self.icon.value, 16, scale, tint);
@@ -451,7 +451,7 @@ pub const Usage = struct {
     fn prepareRefreshIcon(self: *Usage, allocator: std.mem.Allocator, scale: u32) !void {
         if (self.refresh_icon_scale == scale) return;
         const image = @import("desktop-icons.zig").load(self.resources, allocator, "view-refresh-symbolic", 14, scale, @import("desktop-icons.zig").white) orelse return;
-        defer decode.free(allocator, image);
+        defer image.deinit(allocator);
         var width: u32 = 0;
         var height: u32 = 0;
         const coverage = try imaging.alphaMask(allocator, image, &width, &height);

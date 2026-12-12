@@ -89,8 +89,8 @@ pub const View = struct {
     pub fn deinit(self: *View) void {
         self.release();
         self.renderer.deinit();
-        if (self.backdrop) |image| decode.free(self.allocator, image);
-        if (self.avatar) |image| decode.free(self.allocator, image);
+        if (self.backdrop) |image| image.deinit(self.allocator);
+        if (self.avatar) |image| image.deinit(self.allocator);
         self.allocator.free(self.name);
         self.* = undefined;
     }
@@ -282,7 +282,7 @@ fn boxPass(line: []u32, step: usize, len: usize, radius: usize, scratch: []u32) 
 
 test "blur keeps flat colours flat and dims them like GNOME" {
     const image = try decode.create(std.testing.allocator, 40, 30);
-    defer decode.free(std.testing.allocator, image);
+    defer image.deinit(std.testing.allocator);
     @memset(std.mem.bytesAsSlice(u32, image.pixels), 0xff6496c8);
     blur(image);
     for (std.mem.bytesAsSlice(u32, image.pixels)) |pixel| try std.testing.expectEqual(@as(u32, 0xff416282), pixel);
@@ -290,7 +290,7 @@ test "blur keeps flat colours flat and dims them like GNOME" {
 
 test "blur spreads a bright point without overflowing channels" {
     const image = try decode.create(std.testing.allocator, 32, 32);
-    defer decode.free(std.testing.allocator, image);
+    defer image.deinit(std.testing.allocator);
     const pixels = std.mem.bytesAsSlice(u32, image.pixels);
     @memset(pixels, 0xff000000);
     pixels[16 * 32 + 16] = 0xffffffff;

@@ -60,7 +60,7 @@ pub fn main(ctx: fixture_util.Context) !void {
             for ([_]u32{ 1, 2 }) |scale| {
                 const image = icons.load(&resources, ctx.gpa, name, 16, scale, null).?;
                 assert(image.width > 0 and image.height > 0);
-                decode.free(ctx.gpa, image);
+                image.deinit(ctx.gpa);
             }
         }
     }

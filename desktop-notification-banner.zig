@@ -83,7 +83,7 @@ pub const View = struct {
             if (slot.*) |mask| mask.deinit(self.allocator);
             slot.* = null;
         }
-        if (self.icon) |icon| decode.free(self.allocator, icon);
+        if (self.icon) |icon| icon.deinit(self.allocator);
         self.icon = null;
         self.scale = 0;
     }

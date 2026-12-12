@@ -73,7 +73,7 @@ pub fn main(ctx: fixture_util.Context) !void {
     var resources: Resources = .init(ctx.gpa, ctx.io, environ);
     defer resources.deinit();
     const svg = icons.load(&resources, ctx.gpa, "desktop-apps-fixture-icon", 96, 1, null).?;
-    defer decode.free(ctx.gpa, svg);
+    defer svg.deinit(ctx.gpa);
     assert(svg.width == 96 and svg.height == 96);
     var launcher = apps.Launcher.init(ctx.gpa, ctx.io, environ, loop, &resources);
     defer launcher.deinit();

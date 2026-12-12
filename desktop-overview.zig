@@ -127,7 +127,7 @@ const Overview = struct {
         self.previews.deinit(self.allocator);
         self.picker_layout.deinit(self.allocator);
         self.clearCaption();
-        if (self.wallpaper) |image| decode.free(self.allocator, image);
+        if (self.wallpaper) |image| image.deinit(self.allocator);
         self.allocator.destroy(self);
     }
     fn clearCaption(self: *Overview) void {
@@ -1196,7 +1196,7 @@ const Window = struct {
 
     fn destroy(self: *Window) void {
         const allocator = self.windows.allocator;
-        if (self.icon) |icon| decode.free(allocator, icon);
+        if (self.icon) |icon| icon.deinit(allocator);
         for ([_][]const u8{ self.id, self.title, self.app_id }) |value| freeString(allocator, value);
         allocator.destroy(self);
     }
@@ -1315,7 +1315,7 @@ const Windows = struct {
         if (dirty) self.changed(self.context);
     }
     fn loadIcon(self: *Windows, window: *Window) void {
-        if (window.icon) |icon| decode.free(self.allocator, icon);
+        if (window.icon) |icon| icon.deinit(self.allocator);
         window.icon = null;
         var filename: [1024]u8 = undefined;
         const info = if (std.fmt.bufPrint(&filename, "{s}.desktop", .{window.app_id})) |path|

@@ -131,7 +131,7 @@ pub const Icons = struct {
         self.entries.deinit(allocator);
     }
     pub fn clear(self: *Icons, allocator: std.mem.Allocator) void {
-        for (self.entries.items) |entry| decode.free(allocator, entry.image);
+        for (self.entries.items) |entry| entry.image.deinit(allocator);
         self.entries.clearRetainingCapacity();
     }
     pub fn paint(self: *Icons, resources: *Resources, allocator: std.mem.Allocator, canvas: Canvas, name: []const u8, x: f64, y: f64, size: u32) !void {
@@ -150,7 +150,7 @@ pub const Icons = struct {
                 image = @import("desktop-icons.zig").load(resources, allocator, name, physical, 1, if (symbolic) @import("desktop-icons.zig").white else null);
             }
             if (image) |decoded| self.entries.append(allocator, .{ .name = name, .size = physical, .image = decoded }) catch |err| {
-                decode.free(allocator, decoded);
+                decoded.deinit(allocator);
                 return err;
             };
         }

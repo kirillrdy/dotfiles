@@ -142,7 +142,7 @@ const Icon = struct {
         self.scale = scale;
         if (name.len == 0) return;
         const image = @import("desktop-icons.zig").load(resources, allocator, name, 16, scale, @import("desktop-icons.zig").white) orelse return;
-        defer decode.free(allocator, image);
+        defer image.deinit(allocator);
         self.pixels = try imaging.alphaMask(allocator, image, &self.width, &self.height);
     }
 };

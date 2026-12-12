@@ -620,8 +620,6 @@ const Detached = struct {
     }
 };
 
-/// A reference-counted cancellation flag with callbacks: callbacks run on the
-/// cancelling thread, and connecting to a cancelled one runs the callback at once.
 fn exerciseLoop(loop: *MainLoop) !void {
     const io = loop.io;
     const State = struct {

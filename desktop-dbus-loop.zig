@@ -8,8 +8,6 @@ const dbus = @import("dbus");
 
 pub const Source = struct {
     allocator: std.mem.Allocator,
-    io: std.Io,
-    environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     connection: *dbus.Connection,
     watch: u32 = 0,
@@ -26,7 +24,7 @@ pub const Source = struct {
         const connection = try dbus.Connection.open(allocator, io, environ, bus);
         errdefer connection.close();
         const self = try allocator.create(Source);
-        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .connection = connection };
+        self.* = .{ .allocator = allocator, .loop = loop, .connection = connection };
         connection.on_schedule = &scheduled;
         connection.on_backlog = &backlogged;
         connection.schedule_context = self;

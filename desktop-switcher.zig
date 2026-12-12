@@ -86,7 +86,7 @@ fn release(self: *Switcher) void {
 }
 fn clearAssets(self: *Switcher, allocator: std.mem.Allocator) void {
     for (&self.icons, &self.labels, &self.label_masks) |*icon, *label, *mask| {
-        if (icon.*) |value| decode.free(allocator, value);
+        if (icon.*) |value| value.deinit(allocator);
         if (label.*) |value| allocator.free(value);
         if (mask.*) |value| value.deinit(allocator);
         icon.* = null;

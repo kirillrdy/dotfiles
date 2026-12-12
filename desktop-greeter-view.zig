@@ -235,7 +235,7 @@ pub const View = struct {
     pub fn deinit(self: *View) void {
         self.releaseMasks();
         for (self.users) |user| {
-            if (user.avatar) |image| decode.free(self.allocator, image);
+            if (user.avatar) |image| image.deinit(self.allocator);
             if (user.display_name) |name| self.allocator.free(name);
         }
         if (self.users.len > 0) self.allocator.free(self.users);
@@ -254,7 +254,7 @@ pub const View = struct {
             user.list_mask = null;
             user.prompt_mask = null;
         }
-        if (self.power_icon) |icon| decode.free(self.allocator, icon);
+        if (self.power_icon) |icon| icon.deinit(self.allocator);
         self.power_icon = null;
         if (self.custom_entry_mask) |mask| mask.deinit(self.allocator);
         self.custom_entry_mask = null;

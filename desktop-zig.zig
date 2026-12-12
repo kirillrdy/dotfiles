@@ -281,7 +281,7 @@ pub fn main(init: std.process.Init) !void {
     if (running) return error.SessionBusDisconnected;
 }
 /// Variables that units in graphical-session.target need from this session.
-const session_variables = [_][]const u8{ "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", "PATH", "DISPLAY", "XCURSOR_THEME", "XCURSOR_SIZE", "GI_TYPELIB_PATH", "GDK_PIXBUF_MODULE_FILE", "EDITOR", "NEOVIDE_FORK" };
+const session_variables = [_][]const u8{ "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", "PATH", "DISPLAY", "XCURSOR_THEME", "XCURSOR_SIZE", "EDITOR", "NEOVIDE_FORK" };
 
 /// Gives the user manager this session's variables, unsetting those this
 /// session lacks so a previous session's do not linger, then tells systemd

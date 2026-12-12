@@ -38,7 +38,7 @@ const Notice = struct {
     pending: bool = true,
 
     fn destroy(self: *Notice) void {
-        if (self.image) |image| decode.free(self.allocator, image);
+        if (self.image) |image| image.deinit(self.allocator);
         self.arena.deinit();
         self.allocator.destroy(self);
     }

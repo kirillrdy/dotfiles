@@ -120,7 +120,7 @@ pub const Tile = struct {
     size: u32 = 0,
     pub fn deinit(self: *Tile, allocator: std.mem.Allocator) void {
         if (self.mask) |mask| mask.deinit(allocator);
-        if (self.image) |image| decode.free(allocator, image);
+        if (self.image) |image| image.deinit(allocator);
         self.* = .{};
     }
     pub fn paint(self: *Tile, resources: *Resources, allocator: std.mem.Allocator, canvas: raster.Canvas, scale: u32, renderer: *text.Renderer, name: []const u8, icon: ?[]const u8, rect: Rect, size: u32, hover: bool, focused: bool, selected: bool, pressed: bool) !void {
@@ -152,8 +152,8 @@ pub const Search = struct {
     clear: ?decode.Image = null,
     scale: u32 = 0,
     pub fn deinit(self: *Search, allocator: std.mem.Allocator) void {
-        if (self.find) |image| decode.free(allocator, image);
-        if (self.clear) |image| decode.free(allocator, image);
+        if (self.find) |image| image.deinit(allocator);
+        if (self.clear) |image| image.deinit(allocator);
         self.* = .{};
     }
     fn prepare(self: *Search, resources: *Resources, allocator: std.mem.Allocator, scale: u32) void {

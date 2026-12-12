@@ -64,7 +64,7 @@ in
       TTYVTDisallocate = true;
     };
   };
-  # Mesa's Vulkan, GBM and EGL drivers, for the native compositor and clients.
+  # Mesa's Vulkan driver for the native compositor, plus EGL/GBM for clients.
   hardware.graphics.enable = true;
   # A switch re-activates getty.target; a getty on tty1 would conflict with and
   # stop the display manager. NixOS' display-manager module disables it the same way.
@@ -163,8 +163,7 @@ in
       };
       serviceConfig = {
         Type = "notify";
-        # Match the former tty1 login session: environment.variables (GIO_EXTRA_MODULES,
-        # XCURSOR_PATH, GTK_PATH, ...) and the full user PATH only come from /etc/profile.
+        # Source /etc/profile for environment.variables and the full user PATH.
         ExecStart = "${pkgs.writeShellScript "desktop-zig-session" ''
           . /etc/profile
           # Drop any stale display variables inherited from the user manager.

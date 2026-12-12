@@ -18,12 +18,13 @@ fn added(_: ?*anyopaque, output: *wire.Output) void {
 const dbus = desktop.dbus;
 const dbus_loop = desktop.dbus_loop;
 var bus: ?*dbus_loop.Source = null;
-fn method(_: ?*anyopaque, message: *const dbus.Message) void {
+fn method(data: ?*anyopaque, message: *const dbus.Message) void {
+    const resources: *desktop.Resources = @ptrCast(@alignCast(data.?));
     const connection = bus.?.connection;
     const args = message.read(struct { f64, f64, f64 }) catch return connection.replyError(message, "org.freedesktop.DBus.Error.InvalidArgs", "Expected (ddd)") catch {};
     color = .{ args[0], args[1], args[2] };
     if (background == null) {
-        background = wire.Client.create(bus.?.allocator, bus.?.io, bus.?.environ, bus.?.loop, .{ .added = &added }, null) catch @panic("background client");
+        background = wire.Client.create(resources.allocator, resources.io, resources.environ, bus.?.loop, .{ .added = &added }, null) catch @panic("background client");
         background.?.start() catch @panic("background dispatch");
     }
     for (background.?.surfaces.items) |surface| surface.redraw();
@@ -41,7 +42,7 @@ pub fn main(ctx: fixture_util.Context) !void {
     defer dbus_loop.release(source);
     var introspection = try dbus.Introspection.parse(allocator.allocator(), "<node><interface name='org.dotfiles.CaptureFixture'><method name='Color'><arg type='d' direction='in'/><arg type='d' direction='in'/><arg type='d' direction='in'/></method></interface></node>");
     defer introspection.deinit();
-    const registration = if (ctx.environ.get("DESKTOP_PORTAL_FIXTURE_CAPTURE") != null) try source.connection.exportObject("/org/dotfiles/CaptureFixture", &introspection.interfaces[0], &method, null, null) else 0;
+    const registration = if (ctx.environ.get("DESKTOP_PORTAL_FIXTURE_CAPTURE") != null) try source.connection.exportObject("/org/dotfiles/CaptureFixture", &introspection.interfaces[0], &method, null, &resources) else 0;
     defer {
         if (registration != 0) source.connection.unregister(registration);
     }

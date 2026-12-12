@@ -3861,7 +3861,7 @@ const Compositor = struct {
         if (self.drm) |backend| backend.destroy();
         if (self.renderer) |renderer| renderer.deinit();
         self.renderer = null;
-        if (self.wallpaper) |image| decode.free(self.allocator, image);
+        if (self.wallpaper) |image| image.deinit(self.allocator);
         self.wallpaper = null;
         // Clients' surfaces are already gone; clear pointers before freeing the rest.
         self.drm = null;
@@ -4736,7 +4736,7 @@ const Compositor = struct {
 
     fn setWallpaper(self: *Compositor, path: []const u8) bool {
         const image = decode.file(self.allocator, self.io, path, null) orelse return false;
-        if (self.wallpaper) |old| decode.free(self.allocator, old);
+        if (self.wallpaper) |old| old.deinit(self.allocator);
         self.wallpaper = image;
         if (self.renderer) |renderer| if (self.wallpaper_texture) |texture| renderer.release(texture);
         self.wallpaper_texture = null;

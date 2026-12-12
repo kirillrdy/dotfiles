@@ -820,7 +820,7 @@ pub const Dialog = struct {
                         duplicate = true;
                         break;
                     };
-                    if (!disk.exists(self.window.io, child) and !duplicate) {
+                    if (disk.kind(self.window.io, child) == .missing and !duplicate) {
                         try generated.append(self.arena.allocator(), uri);
                         try uris.append(allocator, .{ .string = uri });
                         break;

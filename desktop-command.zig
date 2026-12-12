@@ -168,16 +168,12 @@ const Result = struct {
 
 const Done = *const fn (?*anyopaque, *const Result) void;
 
-/// A child watched on the event loop via `std.Io`. `done` runs once on the
-/// main loop's thread after the process exits; may be started from any thread.
+/// A child watched on the event loop via `MainLoop.background`. `done` runs
+/// once on the main loop's thread after the process exits; may be started from any thread.
 const Process = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    loop: *mainloop.MainLoop,
     child: std.process.Child,
-    term: ?std.process.Child.Term = null,
-    started: std.Io.Event = .unset,
-    wait_future: ?std.Io.Future(void) = null,
     done: Done,
     context: ?*anyopaque,
 
@@ -196,36 +192,23 @@ const Process = struct {
             _ = child.wait(io) catch {};
             return err;
         };
-        self.* = .{ .allocator = gpa, .io = io, .loop = loop, .child = child, .done = done, .context = context };
-        self.wait_future = io.concurrent(waitWork, .{self}) catch |err| {
-            _ = self.child.wait(io) catch {};
-            gpa.destroy(self);
-            return switch (err) {
-                error.ConcurrencyUnavailable => error.SpawnFailed,
-            };
-        };
-        // Publish `wait_future` before `waitWork` can schedule `waitDone` and free `self`.
-        self.started.set(io);
+        self.* = .{ .allocator = gpa, .io = io, .child = child, .done = done, .context = context };
+        loop.background(self, waitWork, waitDone);
     }
 
-    fn waitWork(self: *Process) void {
-        self.started.waitUncancelable(self.io);
-        self.term = self.child.wait(self.io) catch std.process.Child.Term{ .unknown = 0 };
-        _ = self.loop.timeout(0, self, waitDone);
-    }
-
-    fn waitDone(self: *Process) bool {
-        if (self.wait_future) |*f| f.await(self.io);
-        const term = self.term orelse std.process.Child.Term{ .unknown = 0 };
-        const result: Result = switch (term) {
+    fn waitWork(self: *Process) Result {
+        const term = self.child.wait(self.io) catch std.process.Child.Term{ .unknown = 0 };
+        return switch (term) {
             .exited => |code| .{ .code = code },
             .signal => |sig| .{ .code = null, .signal = @intCast(@backingInt(sig)) },
             .stopped => |sig| .{ .code = null, .signal = @intCast(@backingInt(sig)) },
             .unknown => |val| .{ .code = null, .signal = val },
         };
+    }
+
+    fn waitDone(self: *Process, result: Result) void {
         self.done(self.context, &result);
         self.allocator.destroy(self);
-        return false;
     }
 };
 
