@@ -2,7 +2,7 @@
 //! for filtered image scaling and antialiased shapes.
 const std = @import("std");
 const raster = @import("desktop-raster.zig");
-const Image = @import("desktop-image.zig").Image;
+const Image = @import("desktop-raster.zig").Image;
 const text = @import("desktop-text.zig");
 const Rect = raster.Rect;
 const Canvas = raster.Canvas;
@@ -57,9 +57,6 @@ fn drawImage(canvas: Canvas, pixels: raster.Image, r: Rect, clip: Rect, clip_rad
     }) catch {};
 }
 
-/// Cover the corners of GPU previews without repainting their content.
-/// Fades with the strip it masks; at full strength the corners would sit
-/// over the zooming wallpaper while the overview animates in or out.
 pub fn roundedMask(canvas: Canvas, rect: Rect, radius: f64, opacity: f64) void {
     roundedMaskOptions(canvas, rect, radius, false, opacity);
 }
@@ -77,7 +74,6 @@ fn roundedMaskOptions(canvas: Canvas, rect: Rect, radius: f64, shadow: bool, opa
     const rect_shape = rect.shape(0);
     const round_shape = rect.shape(rad);
 
-    // Precompute the shadow steps if needed.
     const ShadowShape = struct { shape: raster.Shape, alpha: f64, solid: u32 };
     var shadow_steps: [shadow_step_count]ShadowShape = undefined;
     var shadow_count: usize = 0;
@@ -93,7 +89,6 @@ fn roundedMaskOptions(canvas: Canvas, rect: Rect, radius: f64, shadow: bool, opa
         }
     }
 
-    // Only the four corner squares can have nonzero (rect \ rounded_rect) coverage.
     const w_f: f64 = @floatFromInt(canvas.target.width);
     const h_f: f64 = @floatFromInt(canvas.target.height);
     const left_x0: usize = @intFromFloat(std.math.clamp(@floor((rect.x + canvas.origin.x) * canvas.scale - 1), 0, w_f));
@@ -139,7 +134,6 @@ fn roundedMaskOptions(canvas: Canvas, rect: Rect, radius: f64, shadow: bool, opa
 const shadow_step_count = 8;
 const ShadowStep = struct { rect: Rect, radius: f64, alpha: f64 };
 
-/// Stacked rounded rectangles approximating a CSS box shadow.
 fn shadowSteps(r: Rect, corner_radius: f64, offset_y: f64, spread: f64, blur: f64, alpha: f64) struct { items: [shadow_step_count]ShadowStep, len: usize } {
     var result: [shadow_step_count]ShadowStep = undefined;
     var len: usize = 0;
@@ -149,7 +143,6 @@ fn shadowSteps(r: Rect, corner_radius: f64, offset_y: f64, spread: f64, blur: f6
     for (0..shadow_step_count) |step| {
         const t = @as(f64, @floatFromInt(step + 1)) / @as(f64, @floatFromInt(shadow_step_count));
         const expand = outer + (inner - outer) * t;
-        // Smoothstep cumulative profile matching CSS spread + blur decay.
         const target = alpha * (t * t * (3 - 2 * t));
         if (target <= cum or cum >= 0.999) continue;
         const step_alpha = std.math.clamp((target - cum) / (1 - cum), 0, 1);
@@ -344,7 +337,6 @@ pub fn workspaceCard(canvas: Canvas, r: Rect, wallpaper: ?raster.Image, corner_r
     }
 }
 
-/// Decorations around a window preview the compositor draws beneath this surface.
 pub fn window(canvas: Canvas, r: Rect, icon_image: ?Image, state: WindowState) void {
     const preview = previewRect(r, state.hovered, state.ease);
     if (icon_image) |icon| {
@@ -352,7 +344,7 @@ pub fn window(canvas: Canvas, r: Rect, icon_image: ?Image, state: WindowState) v
         const icon_y = preview.y + preview.height - icon_size * icon_overlap;
         drawIconShadow(canvas, icon, icon_x, icon_y, icon_size, 2, 0.4 * state.ease);
         const icon_rect: Rect = .{ .x = icon_x, .y = icon_y, .width = icon_size, .height = icon_size };
-        drawImage(canvas, icon.view(), icon_rect, icon_rect, 0, state.ease, false);
+        drawImage(canvas, icon, icon_rect, icon_rect, 0, state.ease, false);
     }
     if (state.hovered) {
         const close_r = closeButtonRect(preview);

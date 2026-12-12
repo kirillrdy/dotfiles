@@ -17,7 +17,6 @@ const Resources = @import("desktop-resources.zig").Resources;
 pub const Target = native.Target;
 const power_backend = @import("desktop-power.zig");
 const notifications = @import("desktop-notifications.zig");
-/// "Until 14:30", with the weekday when the deadline is not today.
 fn dndSubtitle(buffer: []u8, zone: *const @import("desktop-datetime.zig").Zone, deadline: i64, now: i64) []const u8 {
     const DateTime = @import("desktop-datetime.zig").DateTime;
     const end = DateTime.fromUnix(zone, deadline) catch return "";
@@ -42,7 +41,6 @@ pub const Controls = struct {
     devices: *devices.Service,
     owns_devices: bool = false,
     subscription: devices.Subscriber = undefined,
-    /// Unix seconds when Do Not Disturb turns itself off; 0 when untimed.
     dnd_until: i64 = 0,
     timer: u32 = 0,
     volume_timer: u32 = 0,
@@ -202,7 +200,6 @@ pub const Controls = struct {
         if (!self.popup.visible or self.popup.close_idle != 0) return;
         const previous_hover = self.view.hover;
         const tooltip_was_visible = self.tooltip.visible;
-        // Pointer motion can repaint synchronously when the hovered control changes.
         self.tooltip.hide(self.loop);
         const local = self.popup.point(x, y);
         if (self.popup.contains(x, y) or native.View.slider(self.view.pressed)) {
@@ -290,17 +287,16 @@ pub const Controls = struct {
             .namespace = "desktop-quick-settings",
             .paint = mainloop.erase(draw),
             .input = .{ .motion = mainloop.erase(motion), .button = mainloop.erase(button), .leave = mainloop.erase(leave), .symbol = mainloop.erase(key), .scroll = mainloop.erase(scroll) },
-            .dismiss = mainloop.erase(dismiss),
+            .dismiss = mainloop.erase(hide),
         };
         self.syncPreferences();
-        self.expireDnd();
+        if (self.dnd_until != 0 and unixNow(self.io) >= self.dnd_until) self.setDnd(false, null);
         self.subscription = .{ .context = self, .changed = mainloop.erase(deviceChanged) };
         self.devices.subscribe(&self.subscription);
         self.timer = loop.timeoutSeconds(5, self, refreshTimer);
         self.redraw();
         return self;
     }
-    /// The shell's notification server, which owns Do Not Disturb; absent in fixtures.
     fn notices(self: *Controls) ?*notifications.Service {
         return self.loop.getShared(notifications.Service, notifications.Service.shared_key);
     }
@@ -310,16 +306,11 @@ pub const Controls = struct {
         self.view.model.dnd_subtitle.set(if (self.dnd_until != 0) dndSubtitle(&buffer, self.view.resources.localZone(), self.dnd_until, unixNow(self.io)) else "");
         self.redraw();
     }
-    /// Turns Do Not Disturb on for `duration` seconds (null: until turned off) or off.
     fn setDnd(self: *Controls, enabled: bool, duration: ?i64) void {
         self.dnd_until = if (enabled) if (duration) |seconds| unixNow(self.io) + seconds else 0 else 0;
         self.view.model.dnd = enabled;
         if (self.notices()) |service| service.setBannersEnabled(!enabled);
         self.syncPreferences();
-    }
-    /// Checked against the wall clock, so time spent suspended counts.
-    fn expireDnd(self: *Controls) void {
-        if (self.dnd_until != 0 and unixNow(self.io) >= self.dnd_until) self.setDnd(false, null);
     }
     fn dialogError(self: *Controls, err: anyerror) void {
         std.log.err("quick-settings dialog: {s}", .{@errorName(err)});
@@ -353,12 +344,9 @@ pub const Controls = struct {
         self.dialog = dialog;
         self.dialog_power = true;
         dialog.choice_context = self;
-        dialog.choice_selected = mainloop.erase(dialogProfile);
+        dialog.choice_selected = mainloop.erase(selectProfile);
         self.refs += 1;
         dialog.onResponse(self, closeDialog);
-    }
-    fn dialogProfile(self: *Controls, index: usize) void {
-        self.selectProfile(index);
     }
     fn closeDialog(self: *Controls) void {
         const dialog = self.dialog orelse return;
@@ -402,11 +390,8 @@ pub const Controls = struct {
     fn requestHide(self: *Controls) void {
         self.popup.requestHide();
     }
-    fn dismiss(self: *Controls) void {
-        self.hide();
-    }
     fn refreshTimer(self: *Controls) bool {
-        if (!self.dead) self.expireDnd();
+        if (!self.dead) if (self.dnd_until != 0 and unixNow(self.io) >= self.dnd_until) self.setDnd(false, null);
         if (self.popup.visible) self.refresh();
         return true;
     }
@@ -501,7 +486,6 @@ pub const Controls = struct {
         model.wifi_enabled = state.wifi_enabled;
         model.wifi_sensitive = state.available and state.hardware_enabled;
         model.network_title.set(if (!state.available) "Unavailable" else if (!state.hardware_enabled) "Hardware Blocked" else if (!state.wifi_enabled) "Off" else "Not Connected");
-        // Never activate a different AP if discovery reorders rows mid-click.
         if (@backingInt(self.view.pressed) >= @backingInt(native.Target.network0) and @backingInt(self.view.pressed) <= @backingInt(native.Target.network7)) self.view.pressed = .none;
         self.clearNetworks();
         for (state.access_points.items, 0..) |ap, index| {
@@ -611,8 +595,6 @@ pub const Controls = struct {
         self.release();
         return false;
     }
-    /// Mirrors GNOME Shell's end-session dialog: the action runs on its own
-    /// when the countdown expires unless it is cancelled.
     const end_session_timeout = 60;
     fn endSessionTitle(action: session.Action) []const u8 {
         return switch (action) {
@@ -654,7 +636,6 @@ pub const Controls = struct {
         self.end_session_seconds = end_session_timeout;
         self.end_session_timer = self.loop.timeout(1000, self, endSessionTick);
         self.refs += 1;
-        // GNOME focuses the action button so Enter confirms.
         dialog.focus(.accept);
         dialog.onResponse(self, confirmed);
     }
@@ -713,7 +694,6 @@ test "timed Do Not Disturb subtitles name the weekday only past today" {
     const environ = &test_environment;
     const DateTime = @import("desktop-datetime.zig").DateTime;
     var buffer: [64]u8 = undefined;
-    // Local noon keeps both instants on one day in any time zone.
     var zone: @import("desktop-datetime.zig").Zone = .load(std.testing.allocator, std.testing.io, environ);
     defer zone.deinit();
     const noon = try DateTime.now(std.testing.io, &zone);

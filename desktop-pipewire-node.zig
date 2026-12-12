@@ -23,38 +23,24 @@ pub const State = enum(u8) { connecting, paused, streaming, failed, finished };
 
 pub const Direction = enum(u32) { input = spa.SPA_DIRECTION_INPUT, output = spa.SPA_DIRECTION_OUTPUT };
 
-/// One port: its direction, properties and the formats it accepts.
 pub const PortSpec = struct {
     direction: Direction = .output,
     properties: []const [2][]const u8,
-    /// A complete EnumFormat object POD.
     enum_format: []const u8,
 };
 
-/// A mapped buffer for one cycle. On an output port, setting `chunk.size`
-/// above zero publishes it to the port's peers. On an input port it is the
-/// buffer a peer delivered, which the handler only reads; an input port takes
-/// one link.
 pub const Buffer = struct { data: []u8, chunk: *spa.spa_chunk };
 
 pub const Cycle = struct {
-    /// Samples (or ticks) in this cycle and the graph rate.
     duration: u64,
     rate: u32,
-    /// One buffer per port, or null while the port has no buffers or peers,
-    /// or, for an input port, while no peer delivered one this cycle.
     buffers: []?Buffer,
-    /// Set by the handler once it has nothing more to play; the node then
-    /// leaves the graph after this cycle.
     finished: bool = false,
 };
 
 pub const Handler = struct {
     context: *anyopaque,
-    /// The server chose `format` for `port`. Writes the port's Buffers
-    /// parameter into `out` and returns it, or returns null to reject.
     format: *const fn (context: *anyopaque, port: u32, format: []const u8, out: []align(8) u8) ?[]const u8,
-    /// Fills output buffers and reads input buffers. Runs on the node thread.
     process: *const fn (context: *anyopaque, cycle: *Cycle) void,
 };
 
@@ -73,7 +59,6 @@ const Mapping = struct {
 
     fn create(io: std.Io, fd: i32, offset: u32, size: u32) !Mapping {
         if (size == 0) return error.InvalidMemory;
-        // Mapping past the end of the file would fault (SIGBUS) on access.
         const file = fdio.blockingFile(fd);
         const file_size = file.length(io) catch return error.InvalidMemory;
         if (@as(u64, offset) + size > file_size) return error.InvalidMemory;
@@ -112,17 +97,11 @@ pub const Node = struct {
     driver: bool,
     ports: []Port,
     io: std.Io,
-    /// The node's task; destroy cancels it.
     task: ?std.Io.Future(void) = null,
-    /// Read end blocking, write end nonblocking.
     wake: [2]i32 = .{ -1, -1 },
-    /// Published to other tasks.
     global_id: std.atomic.Value(u32) = .init(invalid),
     state: std.atomic.Value(State) = .init(.connecting),
-    /// A trigger from another task writes at most one pending byte to the
-    /// wake pipe, so the pipe never fills.
     trigger_pending: std.atomic.Value(bool) = .init(false),
-    // Owned by the node thread.
     memory: std.ArrayList(Memory) = .empty,
     activation: ?Mapping = null,
     readfd: i32 = -1,
@@ -132,21 +111,15 @@ pub const Node = struct {
     targets: std.ArrayList(Target) = .empty,
     running: bool = false,
     scratch: [4096]u8 align(8) = undefined,
-    /// The node's stream format, and its Props serial flag.
     format: ?[]const u8 = null,
     props_serial: bool = false,
 
     pub const Options = struct {
-        /// The node's properties (media class, name, ...). Driver nodes set
-        /// `node.driver` and start cycles with `trigger`.
         properties: []const [2][]const u8,
         ports: []const PortSpec,
-        /// The node's own EnumFormat, describing its ports as one stream.
-        /// The session manager reads it to decide how to link audio nodes.
         format: ?[]const u8 = null,
     };
 
-    /// Creates the node in the server and starts its task.
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, options: Options, handler: Handler) !*Node {
         const properties = options.properties;
         const self = try allocator.create(Node);
@@ -172,7 +145,6 @@ pub const Node = struct {
         return self;
     }
 
-    /// Leaves the graph, stops the task and releases everything.
     pub fn destroy(self: *Node) void {
         if (self.task) |*task| task.cancel(self.io);
         self.release();
@@ -182,7 +154,6 @@ pub const Node = struct {
         self.allocator.destroy(self);
     }
 
-    /// Asks a driving node to start a graph cycle. Callable from any task.
     pub fn trigger(self: *Node) void {
         if (self.trigger_pending.swap(true, .acq_rel)) return;
         _ = linux.write(self.wake[1], "t", 1);
@@ -211,9 +182,6 @@ pub const Node = struct {
         _ = try connection.end(self.proxy, spa.PW_CLIENT_NODE_METHOD_SET_ACTIVE);
     }
 
-    /// Sends the node's parameters and info. A node with a stream format also
-    /// has (empty) Props: session managers wait for Props to change after
-    /// configuring an adapter's ports, and this node's ports are fixed.
     fn updateNode(self: *Node, properties: []const [2][]const u8, initial: bool) !void {
         var props: [16]u8 align(8) = undefined;
         const props_param = (Pod.Builder.init(&props, spa.SPA_TYPE_OBJECT_Props, spa.SPA_PARAM_Props) catch unreachable).view().bytes;
@@ -247,14 +215,12 @@ pub const Node = struct {
         return count;
     }
 
-    /// A port's index among the node's ports of its direction.
     fn portIndex(self: *Node, port: *const Port) u32 {
         var index: u32 = 0;
         for (self.ports[0 .. port - self.ports.ptr]) |other| index += @intFromBool(other.spec.direction == port.spec.direction);
         return index;
     }
 
-    /// Sends a port's parameters and info, as they stand.
     fn updatePort(self: *Node, port: *Port) !void {
         var io: [64]u8 align(8) = undefined;
         const io_param = paramIO(&io);
@@ -289,13 +255,10 @@ pub const Node = struct {
 
     fn run(self: *Node) void {
         if (self.loop()) |_| unreachable else |err| switch (err) {
-            // Destroy cancelled the task; it leaves the graph itself.
             error.Canceled => return,
             error.Finished => self.state.store(.finished, .release),
             else => self.state.store(.failed, .release),
         }
-        // A node that stopped on its own leaves the graph at once, rather than
-        // staying registered with nobody servicing it until destroy.
         self.leave();
     }
 
@@ -307,9 +270,6 @@ pub const Node = struct {
             var wake_data = [_][]u8{&wake_bytes};
             var cycle_count: u64 = 0;
             var cycle_data = [_][]u8{std.mem.asBytes(&cycle_count)};
-            // The node is the connection's only reader, so it reads the socket
-            // here rather than waiting for readiness. (A peeking net_receive
-            // in a batch trips a std.Io.Threaded bug when it completes at once.)
             var socket_data = [_][]u8{try self.connection.readBuffer()};
             var control: [wire.control_capacity]u8 align(8) = undefined;
             var storage: [3]std.Io.Operation.Storage = undefined;
@@ -319,8 +279,6 @@ pub const Node = struct {
             if (self.running) batch.addAt(@backingInt(Wait.cycle), .{ .file_read_streaming = .{ .file = fdio.blockingFile(self.readfd), .data = &cycle_data } });
             batch.awaitConcurrent(self.io, .none) catch |err| {
                 batch.cancel(self.io);
-                // A read can complete before a later operation reports the
-                // cancelation; the connection takes its descriptors.
                 while (batch.next()) |completion| if (completion.index == @backingInt(Wait.connection)) {
                     if (completion.result.net_read) |result| {
                         self.connection.accept(result.data_len, control[0..result.control_len], result.control_truncated) catch {};
@@ -340,7 +298,6 @@ pub const Node = struct {
                 .connection => read = completion.result.net_read catch return error.IoFailed,
                 .cycle => cycle = (completion.result.file_read_streaming catch 0) == 8,
             };
-            // Take received descriptors before anything below can fail.
             if (read) |result| try self.connection.accept(result.data_len, control[0..result.control_len], result.control_truncated);
             if (cycle) try self.processNode(nanoseconds(self.io));
             for (wake_bytes[0..woke]) |byte| if (byte == 't') {
@@ -385,7 +342,7 @@ pub const Node = struct {
             },
             spa.PW_CORE_EVENT_ADD_MEM => {
                 const id = try body.uint();
-                _ = try body.id(); // type: the descriptor is mapped whatever it is
+                _ = try body.id();
                 const fd = try self.connection.takeFd(try body.fd());
                 self.removeMemory(id);
                 self.memory.append(self.allocator, .{ .id = id, .fd = fd }) catch {
@@ -407,9 +364,6 @@ pub const Node = struct {
                     return err;
                 };
                 self.closeTransport();
-                // The server's eventfd is nonblocking; only this node reads it, and an
-                // `std.Io` read must block until the cycle signal (io_uring returns
-                // EAGAIN for nonblocking files instead of waiting).
                 fdio.setNonblocking(readfd, false) catch {};
                 self.readfd = readfd;
                 self.writefd = writefd;
@@ -421,8 +375,6 @@ pub const Node = struct {
                 activation.active_driver_id = self.currentPosition().clock.id;
             },
             spa.PW_CLIENT_NODE_EVENT_SET_PARAM => {
-                // The ports are fixed, so a port configuration is accepted as
-                // is; announcing new Props tells the sender it took effect.
                 if (try body.id() != spa.SPA_PARAM_PortConfig or self.format == null) return;
                 self.props_serial = !self.props_serial;
                 try self.updateNode(&.{}, false);
@@ -459,7 +411,7 @@ pub const Node = struct {
             },
             spa.PW_CLIENT_NODE_EVENT_PORT_USE_BUFFERS => {
                 const port = try self.findPort(try body.uint(), try body.uint());
-                _ = try body.uint(); // mix: a port's buffers serve its one link
+                _ = try body.uint();
                 _ = try body.int();
                 try self.useBuffers(port, body);
             },
@@ -562,7 +514,7 @@ pub const Node = struct {
             for (0..datas) |index| {
                 const kind = try body.id();
                 const data = try body.uint();
-                _ = try body.int(); // flags
+                _ = try body.int();
                 const map_offset = try body.uint();
                 const max_size = try body.uint();
                 if (index > 0) continue;
@@ -592,7 +544,6 @@ pub const Node = struct {
         port.buffers.clearRetainingCapacity();
     }
 
-    /// Maps `size` bytes of memory `id` at `offset`, which must suit structures of `alignment`.
     fn mapMemory(self: *Node, id: u32, offset: u32, size: u32, minimum: usize, alignment: u32) !Mapping {
         if (offset % alignment != 0) return error.Protocol;
         if (size < minimum) return error.Protocol;
@@ -645,8 +596,6 @@ pub const Node = struct {
         self.memory.deinit(self.allocator);
     }
 
-    /// Leaves the graph without waiting for destroy: closing the socket
-    /// makes the server remove the node and stop scheduling it.
     fn leave(self: *Node) void {
         self.stop();
         _ = linux.shutdown(self.connection.fd, linux.SHUT.RDWR);
@@ -656,7 +605,6 @@ pub const Node = struct {
         return @ptrCast(@alignCast(self.activation.?.bytes.ptr));
     }
 
-    /// The driver's position, or this node's own until the server assigns one.
     fn currentPosition(self: *Node) *spa.spa_io_position {
         if (self.position) |map| return @ptrCast(@alignCast(map.bytes.ptr));
         return &self.own().position;
@@ -670,8 +618,6 @@ pub const Node = struct {
 
     fn start(self: *Node) void {
         if (self.activation == null or self.running) return;
-        // Drop a stale cycle signal without waiting: the eventfd is blocking.
-        // Protected so a pending cancel is left for the loop, not swallowed.
         const protection = self.io.swapCancelProtection(.blocked);
         defer _ = self.io.swapCancelProtection(protection);
         var count: u64 = 0;
@@ -686,19 +632,16 @@ pub const Node = struct {
         if (!self.running) return;
         self.running = false;
         const old = @atomicRmw(u32, &self.own().status, .Xchg, inactive, .seq_cst);
-        // Peers still count on this node in the current cycle.
         if (old <= awake) self.triggerTargets(nanoseconds(self.io));
         if (self.state.load(.acquire) == .streaming) self.state.store(.paused, .release);
     }
 
-    /// The node's eventfd fired: process this cycle, then wake dependants.
     fn processNode(self: *Node, now: u64) !void {
         const activation = self.own();
         if (@cmpxchgStrong(u32, &activation.status, triggered, awake, .seq_cst, .seq_cst) != null) return;
         activation.awake_time = now;
         _ = @atomicRmw(u32, &activation.bits, .And, ~@as(u32, pending_sync_bit), .seq_cst);
         const driving_now = self.driving();
-        // A driver's own wakeup ends the cycle it started: there is nothing to produce.
         var done = false;
         const status: i32 = if (driving_now) spa.SPA_STATUS_NEED_DATA else self.produce(&done);
         activation.state[0].status = status;
@@ -709,12 +652,10 @@ pub const Node = struct {
         if (done) return error.Finished;
     }
 
-    /// Starts a cycle as the graph's driver.
     fn startCycle(self: *Node) !void {
         if (!self.running or !self.driving()) return;
         const activation = self.own();
         const now = nanoseconds(self.io);
-        // An unfinished previous cycle is completed before the next starts.
         while (true) {
             const old = @atomicLoad(u32, &activation.status, .seq_cst);
             if (old == finished_status) break;
@@ -760,8 +701,6 @@ pub const Node = struct {
         }
     }
 
-    /// Hands the handler the buffers delivered to input ports and one buffer
-    /// per output port, then recycles the inputs and publishes the outputs filled.
     fn produce(self: *Node, done: *bool) i32 {
         const position = self.currentPosition();
         const parity = position.clock.cycle & 1;
@@ -781,7 +720,6 @@ pub const Node = struct {
                 delivered[index] = io;
                 continue;
             }
-            // Each buffer is valid for a cycle; rotate so peers never see a buffer being rewritten.
             chosen[index] = value.next % value.buffers.items.len;
             value.next = chosen[index] + 1;
             const buffer = value.buffers.items[chosen[index]];
@@ -791,7 +729,6 @@ pub const Node = struct {
         var cycle: Cycle = .{ .duration = position.clock.duration, .rate = position.clock.rate.denom, .buffers = buffers[0..count] };
         self.handler.process(self.handler.context, &cycle);
         done.* = cycle.finished;
-        // Delivered buffers go back to the peer for its next cycle.
         for (delivered[0..count]) |io| if (io) |value| @atomicStore(i32, &value.status, spa.SPA_STATUS_NEED_DATA, .seq_cst);
         var status: i32 = spa.SPA_STATUS_NEED_DATA;
         for (self.ports[0..count], buffers[0..count], 0..) |*value, buffer, index| {
@@ -801,8 +738,6 @@ pub const Node = struct {
             status = spa.SPA_STATUS_HAVE_DATA;
             for (value.mixes.items) |entry| {
                 const map = entry.map orelse continue;
-                // Async links have two slots; the output side writes the one
-                // the input side reads in the next cycle.
                 const slot: usize = if (map.bytes.len >= 2 * @sizeOf(spa.spa_io_buffers)) parity ^ 1 else 0;
                 const io: *spa.spa_io_buffers = @ptrCast(@alignCast(map.bytes[slot * @sizeOf(spa.spa_io_buffers) ..].ptr));
                 @atomicStore(u32, &io.buffer_id, @intCast(chosen[index]), .seq_cst);
@@ -813,8 +748,6 @@ pub const Node = struct {
     }
 };
 
-/// The io area through which an input port's link delivers this cycle's
-/// buffer: of an async link's two slots, the one its output side wrote last cycle.
 fn inputIo(port: *Port, parity: u64) ?*spa.spa_io_buffers {
     const map = port.mixes.items[0].map orelse return null;
     const slot: usize = if (map.bytes.len >= 2 * @sizeOf(spa.spa_io_buffers)) @intCast(parity) else 0;
@@ -837,7 +770,6 @@ fn dictionary(message: *wire.Writer, entries: []const [2][]const u8) void {
     message.endStruct();
 }
 
-/// Dictionary items inline in an info struct: a count, then key/value pairs.
 fn items(message: *wire.Writer, entries: []const [2][]const u8) void {
     message.int(@intCast(entries.len));
     for (entries) |entry| {
@@ -846,7 +778,6 @@ fn items(message: *wire.Writer, entries: []const [2][]const u8) void {
     }
 }
 
-/// Ports exchange buffers through a spa_io_buffers area.
 fn paramIO(bytes: *align(8) [64]u8) []const u8 {
     var builder = Pod.Builder.init(bytes, spa.SPA_TYPE_OBJECT_ParamIO, spa.SPA_PARAM_IO) catch unreachable;
     builder.identifier(spa.SPA_PARAM_IO_id, spa.SPA_IO_Buffers) catch unreachable;
@@ -855,7 +786,6 @@ fn paramIO(bytes: *align(8) [64]u8) []const u8 {
 }
 
 comptime {
-    // Layout of PipeWire's private activation record (src/pipewire/private.h, 1.x).
     std.debug.assert(@sizeOf(Activation) == 2312);
     std.debug.assert(@offsetOf(Activation, "client_version") == 540);
     std.debug.assert(@offsetOf(Activation, "position") == 560);

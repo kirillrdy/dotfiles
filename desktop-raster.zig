@@ -28,10 +28,8 @@ pub fn hex(value: u32) Color {
     return Color.rgb(value, 1);
 }
 pub const Region = struct { x: i32, y: i32, width: u32, height: u32 };
-/// An integer rectangle in logical pixels, as reported for text-input carets.
 pub const IntRect = struct { x: i32 = 0, y: i32 = 0, width: i32 = 0, height: i32 = 0 };
 
-/// Composite a premultiplied ARGB source over a premultiplied destination.
 pub fn over(destination: u32, source: u32) u32 {
     const remaining = 255 - (source >> 24);
     var result: u32 = 0;
@@ -51,7 +49,6 @@ pub fn colorPixel(color: Color, coverage: f64) u32 {
     return result;
 }
 
-/// Clip integer pixel rectangles, including source replacement for clear holes.
 pub fn fill(target: Buffer, rect: Region, pixel_value: u32, operation: enum { source, over }) void {
     const x0: usize = @intCast(std.math.clamp(@as(i64, rect.x), 0, target.width));
     const y0: usize = @intCast(std.math.clamp(@as(i64, rect.y), 0, target.height));
@@ -63,7 +60,6 @@ pub fn fill(target: Buffer, rect: Region, pixel_value: u32, operation: enum { so
     }
 }
 
-/// Composite a grayscale mask, preserving clipping and premultiplied alpha.
 pub fn mask(target: Buffer, rect: Region, coverage: []const u8, color: Color) void {
     std.debug.assert(coverage.len == @as(usize, rect.width) * rect.height);
     const x0: usize = @intCast(std.math.clamp(-@as(i64, rect.x), 0, rect.width));
@@ -112,7 +108,6 @@ pub const Shape = union(enum) {
     rounded_stroke: struct { rect: Rect, radius: f64, width: f64 = 1 },
     circle: struct { center: Point, radius: f64 },
     line: struct { start: Point, end: Point, radius: f64 = 1 },
-    /// Counterclockwise arc, with a sweep of at most pi and round caps.
     arc: struct { center: Point, radius: f64, start: f64, end: f64, stroke: f64 = 1 },
     polygon: []const Point,
 
@@ -147,7 +142,6 @@ pub const Shape = union(enum) {
                 const y = p.y - v.center.y;
                 const start: Point = .{ .x = @cos(v.start), .y = @sin(v.start) };
                 const end: Point = .{ .x = @cos(v.end), .y = @sin(v.end) };
-                // Within the arc's angular interval, the closest point is radial.
                 if (start.x * y - start.y * x >= -0.0000001 and x * end.y - y * end.x >= -0.0000001)
                     break :blk @abs(length(x, y) - v.radius) - v.stroke;
                 break :blk @min(length(x - start.x * v.radius, y - start.y * v.radius), length(x - end.x * v.radius, y - end.y * v.radius)) - v.stroke;
@@ -181,7 +175,6 @@ const ScanlineSpan = struct {
     outer_x1: usize,
 };
 
-/// Exact outer (coverage > 0) and inner (coverage == 1) pixel column ranges for a rounded rect on scanline `py`.
 fn roundedScanlineSpan(cx: f64, cy: f64, half_w: f64, half_h: f64, rad: f64, margin: f64, py: f64, origin_x: f64, scale: f64, clip_x0: usize, clip_x1: usize) ?ScanlineSpan {
     const dy = @abs(py - cy) - half_h + rad;
     const outer_r = rad + margin;
@@ -199,7 +192,6 @@ fn roundedScanlineSpan(cx: f64, cy: f64, half_w: f64, half_h: f64, rad: f64, mar
     else
         -1;
     if (inner_half <= 0) return .{ .outer_x0 = outer_x0, .inner_x0 = outer_x1, .inner_x1 = outer_x1, .outer_x1 = outer_x1 };
-    // Pixel x has center (x + 0.5) / scale - origin_x; require center strictly inside [cx - inner_half, cx + inner_half].
     const inner_x0: usize = @min(outer_x1, @max(outer_x0, @as(usize, @intFromFloat(std.math.clamp(@ceil((cx - inner_half + origin_x) * scale - 0.5), 0, max_f)))));
     const inner_x1: usize = @min(outer_x1, @max(inner_x0, @as(usize, @intFromFloat(std.math.clamp(@floor((cx + inner_half + origin_x) * scale - 0.5) + 1, 0, max_f)))));
     return .{ .outer_x0 = outer_x0, .inner_x0 = inner_x0, .inner_x1 = inner_x1, .outer_x1 = outer_x1 };
@@ -216,13 +208,11 @@ fn segmentDistance(p: Point, start: Point, end: Point) f64 {
     return length(p.x - start.x - t * dx, p.y - start.y - t * dy);
 }
 
-/// Antialiased shapes in logical coordinates, composited into premultiplied ARGB.
 pub const Canvas = struct {
     target: Buffer,
     scale: f64,
     origin: Point = .{ .x = 0, .y = 0 },
 
-    /// Shapes in one call form a single fill/stroke, including at intersections.
     pub fn draw(self: Canvas, shapes: []const Shape, color: Color) void {
         if (shapes.len == 0 or color.alpha <= 0) return;
         const solid = colorPixel(color, 1);
@@ -276,8 +266,6 @@ pub const Canvas = struct {
         };
     }
 
-    /// Draw a rounded rectangle, optionally skipping pixels strictly inside `occlude`
-    /// (for shadows painted beneath an opaque rounded card).
     pub fn drawRoundedExcluded(self: Canvas, rect: Rect, requested_radius: f64, color: Color, occlude: struct { rect: Rect, radius: f64 }) void {
         if (color.alpha <= 0 or rect.width <= 0 or rect.height <= 0) return;
         const solid = colorPixel(color, 1);
@@ -303,13 +291,11 @@ pub const Canvas = struct {
             const py = (@as(f64, @floatFromInt(y)) + 0.5) / self.scale - self.origin.y;
             const span = roundedScanlineSpan(cx, cy, half_w, half_h, rad, margin, py, self.origin.x, self.scale, x0, x1) orelse continue;
             const row = self.target.pixels[y * self.target.width ..];
-            // Left antialiased fringe
             for (span.outer_x0..span.inner_x0) |x| {
                 const px = (@as(f64, @floatFromInt(x)) + 0.5) / self.scale - self.origin.x;
                 const cov = std.math.clamp(0.5 - roundedDistance(rect, rad, .{ .x = px, .y = py }) * self.scale, 0, 1);
                 if (cov > 0) row[x] = if (cov >= 1) (if (solid >> 24 == 255) solid else over(row[x], solid)) else over(row[x], colorPixel(color, cov));
             }
-            // Full-coverage interior, optionally split around an opaque occluder
             if (span.inner_x1 > span.inner_x0) {
                 if (occlude) |o| {
                     if (roundedScanlineSpan(o.rect.x + o.rect.width / 2, o.rect.y + o.rect.height / 2, o.rect.width / 2, o.rect.height / 2, occ_rad, margin, py, self.origin.x, self.scale, span.inner_x0, span.inner_x1)) |hole| {
@@ -326,7 +312,6 @@ pub const Canvas = struct {
                     vec.overSolid(row[span.inner_x0..span.inner_x1], solid);
                 }
             }
-            // Right antialiased fringe
             for (span.inner_x1..span.outer_x1) |x| {
                 const px = (@as(f64, @floatFromInt(x)) + 0.5) / self.scale - self.origin.x;
                 const cov = std.math.clamp(0.5 - roundedDistance(rect, rad, .{ .x = px, .y = py }) * self.scale, 0, 1);
@@ -353,7 +338,6 @@ pub const Canvas = struct {
             const row_x1: usize = @min(x1, @as(usize, @intFromFloat(std.math.clamp(@ceil((cx + outer_half + self.origin.x) * self.scale), 0, @as(f64, @floatFromInt(x1))))));
             if (row_x1 <= row_x0) continue;
             const row = self.target.pixels[y * self.target.width ..];
-            // Skip the empty interior when the stroke doesn't reach it.
             const inner_r = rad - half_stroke - margin;
             const hole_half: f64 = if (dy <= -half_stroke - margin)
                 half_w - half_stroke - margin
@@ -375,9 +359,6 @@ pub const Canvas = struct {
         }
     }
 
-    /// Resolve polygon interiors once per scanline and evaluate antialiasing
-    /// only within half a device pixel of an edge. Bounded scratch storage also
-    /// keeps long stepped panel charts independent of allocation and image size.
     fn drawPolygon(self: Canvas, points: []const Point, color: Color, solid: u32, x0: usize, y0: usize, x1: usize, y1: usize) void {
         const limit = 0.5 / self.scale;
         var crossings: [256]f64 = undefined;
@@ -485,7 +466,6 @@ test "polygon edge culling preserves coverage for concave, crossing and stepped 
         canvas.draw(&.{shape}, color);
         for (0..32) |y| for (0..768) |x| {
             const p: Point = .{ .x = (@as(f64, @floatFromInt(x)) + 0.5) / scale - 1, .y = (@as(f64, @floatFromInt(y)) + 0.5) / scale - 1 };
-            // Unculled signed-distance reference, including all polygon edges.
             var nearest = std.math.inf(f64);
             var inside = false;
             var last = points[points.len - 1];
@@ -500,13 +480,13 @@ test "polygon edge culling preserves coverage for concave, crossing and stepped 
     };
 }
 
-/// Byte RGB/RGBA or native-endian premultiplied ARGB/XRGB, with row padding.
 pub const Image = struct {
-    pixels: []const u8,
+    pixels: []align(@alignOf(u32)) const u8,
     width: u32,
     height: u32,
     stride: usize,
-    format: enum { rgb, rgba, argb, xrgb, abgr, xbgr },
+    format: enum { rgb, rgba, argb, xrgb, abgr, xbgr } = .argb,
+    y_invert: bool = false,
 
     fn bytesPerPixel(self: Image) usize {
         return if (self.format == .rgb) 3 else 4;
@@ -519,7 +499,6 @@ pub const Image = struct {
     }
 };
 
-/// The 24-logical-pixel selection cursor at an integer Wayland buffer scale.
 pub fn crosshair(pixels: []u32, scale: u32) void {
     std.debug.assert(scale >= 1 and scale <= 8);
     const size = 24 * scale;
@@ -562,7 +541,6 @@ fn pixel(image: Image, x: usize, y: usize) [4]u32 {
     }
     const rgb = image.pixels[offset..][0..3];
     const alpha: u32 = if (image.format == .rgba) image.pixels[offset + 3] else 255;
-    // Premultiply before interpolation to keep invisible RGB out of the edges.
     return .{ (@as(u32, rgb[0]) * alpha + 127) / 255, (@as(u32, rgb[1]) * alpha + 127) / 255, (@as(u32, rgb[2]) * alpha + 127) / 255, alpha };
 }
 
@@ -609,7 +587,6 @@ const FilterAxis = struct {
     last: i64,
 
     fn init(center: f64, step: f64) FilterAxis {
-        // Cairo's GOOD filter switches to area averaging below 3/4 scale.
         const area = step > 4.0 / 3.0;
         const start = if (area) center + 0.5 - step / 2 else @floor(center);
         const end = if (area) center + 0.5 + step / 2 else start + 2;
@@ -653,16 +630,12 @@ fn filteredImage(image: Image, x: f64, y: f64, step_x: f64, step_y: f64, filter:
     return result;
 }
 
-/// Scale and composite with bilinear magnification and area minification.
-/// Source edges are transparent by default, or clamped with `.extend = .pad`.
-/// Destination coordinates and the optional clip are in physical pixels.
 pub fn blit(target: Buffer, image: Image, destination: Rect, clip: ?Region) !void {
     return blitWithOptions(target, image, destination, .{ .clip = clip });
 }
 
 const BlitOptions = struct {
     clip: ?Region = null,
-    /// Antialiased clipping shape in physical pixel coordinates.
     shape: ?Shape = null,
     opacity: f64 = 1,
     filter: Filter = .good,
@@ -681,7 +654,6 @@ test "image opacity and rounded clipping preserve premultiplication and adjacent
     try std.testing.expectEqual(@as(u32, 0xff800000), pixels[5]);
     try std.testing.expectEqual(@as(u32, 0xff000000), pixels[0]);
     try std.testing.expectError(error.InvalidImage, blitWithOptions(target, image, destination, .{ .opacity = std.math.nan(f64) }));
-    // Pad extend keeps edges opaque under both bilinear and area downscaling.
     var small: [4]u32 = @splat(0);
     const big: [64]u32 = @splat(0xff112233);
     const big_img: Image = .{ .pixels = std.mem.sliceAsBytes(&big), .width = 8, .height = 8, .stride = 32, .format = .argb };
@@ -872,8 +844,6 @@ fn compositeBlitRow(dest_row: []u32, out_row: []const u32, tx0: usize, tx1: usiz
     }
 }
 
-/// Unscaled, pixel-aligned blit. Bilinear taps there carry weights 256/0, so
-/// the sampled row is exactly the source row; skip sampling and composite it.
 fn blitArgbAligned(target: Buffer, image: Image, destination: Rect, x0: usize, y0: usize, x1: usize, y1: usize, options: BlitOptions) void {
     @setRuntimeSafety(false);
     const opacity_255: u32 = @intFromFloat(@round(options.opacity * 255));
@@ -913,7 +883,6 @@ test "aligned unscaled blit matches the bilinear path exactly, including offsets
         const target_fast: Buffer = .{ .pixels = &fast, .width = 10, .height = 8 };
         const target_slow: Buffer = .{ .pixels = &slow, .width = 10, .height = 8 };
         try blitWithOptions(target_fast, image, case.destination, case.options);
-        // Reproduce the bounds blitWithOptions computes, then force the bilinear path.
         const d = case.destination;
         var x0: usize = @intFromFloat(std.math.clamp(@floor(d.x), 0, 10));
         var y0: usize = @intFromFloat(std.math.clamp(@floor(d.y), 0, 8));
@@ -951,7 +920,6 @@ fn blitArgbBilinear(target: Buffer, image: Image, destination: Rect, x0: usize, 
     const half: Lanes = @splat(128);
     const last_x = image.width - 1;
 
-    // Limit tile width so its source X span fits inside row_scratch.
     const max_tile_by_step: usize = if (step_x > 1) @max(1, @as(usize, @intFromFloat(@floor(@as(f64, scratch_max - 4) / step_x)))) else tile_max;
     const tile_step = @min(tile_max, max_tile_by_step);
 
@@ -1151,7 +1119,8 @@ test "image compositing preserves premultiplied alpha and ignores unused XRGB bi
     var pixels: [1]u32 = .{0xff000000};
     const target: Buffer = .{ .pixels = &pixels, .width = 1, .height = 1 };
     const rect: Rect = .{ .x = 0, .y = 0, .width = 1, .height = 1 };
-    try blit(target, .{ .pixels = &.{ 255, 0, 0, 128 }, .width = 1, .height = 1, .stride = 4, .format = .rgba }, rect, null);
+    const rgba align(4) = [_]u8{ 255, 0, 0, 128 };
+    try blit(target, .{ .pixels = &rgba, .width = 1, .height = 1, .stride = 4, .format = .rgba }, rect, null);
     try std.testing.expectEqual(@as(u32, 0xff800000), pixels[0]);
     var word = [_]u32{0x80800000};
     pixels[0] = 0xff000000;
@@ -1165,7 +1134,8 @@ test "image compositing preserves premultiplied alpha and ignores unused XRGB bi
 test "image compositing respects destination clips and transparent source edges" {
     var pixels: [3]u32 = @splat(0xff000000);
     const target: Buffer = .{ .pixels = &pixels, .width = 3, .height = 1 };
-    const image: Image = .{ .pixels = &.{ 255, 0, 0 }, .width = 1, .height = 1, .stride = 3, .format = .rgb };
+    const rgb align(4) = [_]u8{ 255, 0, 0 };
+    const image: Image = .{ .pixels = &rgb, .width = 1, .height = 1, .stride = 3, .format = .rgb };
     try blit(target, image, .{ .x = 0, .y = 0, .width = 3, .height = 1 }, .{ .x = 1, .y = 0, .width = 1, .height = 1 });
     try std.testing.expectEqualSlices(u32, &.{ 0xff000000, 0xffff0000, 0xff000000 }, &pixels);
     try blit(target, image, .{ .x = 10, .y = 0, .width = 3, .height = 1 }, null);
@@ -1175,8 +1145,6 @@ test "image compositing respects destination clips and transparent source edges"
     try std.testing.expectEqual(@as(u32, 0x8f8f0000), scaled[0]);
 }
 
-/// Center-crop to fill the physical buffer, bilinearly sample with padded edges,
-/// and composite over opaque black. Physical dimensions include output scaling.
 pub fn cover(target: Buffer, image: Image) !void {
     try image.validate();
     if (target.width == 0 or target.height == 0) return error.InvalidImage;
@@ -1209,7 +1177,8 @@ pub fn cover(target: Buffer, image: Image) !void {
 }
 
 test "bilinear fill premultiplies alpha before sampling and pads source edges" {
-    const image: Image = .{ .pixels = &.{ 255, 0, 0, 255, 0, 255, 0, 0 }, .width = 2, .height = 1, .stride = 8, .format = .rgba };
+    const rgba align(4) = [_]u8{ 255, 0, 0, 255, 0, 255, 0, 0 };
+    const image: Image = .{ .pixels = &rgba, .width = 2, .height = 1, .stride = 8, .format = .rgba };
     var pixels: [8]u32 = undefined;
     try cover(.{ .pixels = &pixels, .width = 4, .height = 2 }, image);
     try std.testing.expectEqualSlices(u32, &.{ 0xffff0000, 0xffbf0000, 0xff400000, 0xff000000 }, pixels[0..4]);
@@ -1219,15 +1188,16 @@ test "bilinear fill premultiplies alpha before sampling and pads source edges" {
 test "bilinear fill rejects invalid source and destination bounds" {
     var pixels: [1]u32 = undefined;
     const target: Buffer = .{ .pixels = &pixels, .width = 1, .height = 1 };
-    var image: Image = .{ .pixels = &.{ 1, 2, 3 }, .width = 1, .height = 1, .stride = 3, .format = .rgb };
+    const rgb align(4) = [_]u8{ 1, 2, 3 };
+    var image: Image = .{ .pixels = &rgb, .width = 1, .height = 1, .stride = 3, .format = .rgb };
     try cover(target, image);
     try std.testing.expectEqual(@as(u32, 0xff010203), pixels[0]);
     image.stride = 2;
     try std.testing.expectError(error.InvalidImage, cover(target, image));
     image.stride = 3;
-    image.pixels = &.{ 1, 2 };
+    image.pixels = rgb[0..2];
     try std.testing.expectError(error.InvalidImage, cover(target, image));
-    image.pixels = &.{ 1, 2, 3 };
+    image.pixels = &rgb;
     try std.testing.expectError(error.InvalidImage, cover(.{ .pixels = &pixels, .width = 2, .height = 1 }, image));
     image.width = 0;
     try std.testing.expectError(error.InvalidImage, cover(target, image));

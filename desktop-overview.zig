@@ -2,7 +2,7 @@
 const wire = @import("desktop-surface.zig");
 const std = @import("std");
 const decode = @import("desktop-decode.zig");
-const Image = decode.Image;
+const Image = raster.Image;
 const apps = @import("desktop-apps.zig");
 const appinfo = @import("desktop-appinfo.zig");
 const icons = @import("desktop-icons.zig");
@@ -59,9 +59,7 @@ const Overview = struct {
     apps_mode: bool = false,
     selected: usize = 0,
     window_paints: std.ArrayList(WindowPaint) = .empty,
-    /// The compositor in this process, which draws the live window previews.
     desk: *Desk,
-    /// Previews for the frame being painted, handed to the desk with it.
     previews: std.ArrayList(@import("desktop-compositor.zig").Preview) = .empty,
     picker_layout: picker.Layout = .{},
     caption_mask: ?text.Mask = null,
@@ -96,10 +94,10 @@ const Overview = struct {
         self.launcher.bind();
         self.launcher.search_input.?.client = native;
         self.launcher.owner = self;
-        self.launcher.redraw_fn = mainloop.erase(redraw);
+        self.launcher.redraw_fn = mainloop.erase(redrawSelf);
         self.launcher.hidden_fn = mainloop.erase(hidden);
         self.launcher.hide_requested_fn = mainloop.erase(hideRequested);
-        self.launcher.on_search = mainloop.erase(searchChanged);
+        self.launcher.on_search = mainloop.erase(updateMode);
         self.launcher.activate_running_fn = mainloop.erase(activateRunning);
         self.launcher.search_context = self;
         self.launcher.overview_search = true;
@@ -126,7 +124,7 @@ const Overview = struct {
         self.previews.deinit(self.allocator);
         self.picker_layout.deinit(self.allocator);
         self.clearCaption();
-        if (self.wallpaper) |image| image.deinit(self.allocator);
+        if (self.wallpaper) |image| self.allocator.free(image.pixels);
         self.allocator.destroy(self);
     }
     fn clearCaption(self: *Overview) void {
@@ -226,7 +224,6 @@ const Overview = struct {
     fn rebuildDash(self: *Overview) void {
         self.hideTooltip();
         self.dash_view.clear();
-        // The dash lists running applications, one entry per app id.
         if (self.client) |client| for (client.windows.items, 0..) |window, i| {
             const duplicate = for (client.windows.items[0..i]) |previous| {
                 if (std.mem.eql(u8, previous.app_id, window.app_id)) break true;
@@ -350,7 +347,6 @@ const Overview = struct {
         return self.transition.active(now) or !self.transition.shown or now - self.workspace_started < 250000;
     }
     fn hideRequested(self: *Overview) bool {
-        // App-grid/search transitions are separate from the window picker.
         if (self.apps_mode or self.launcher.searchText().len != 0 or self.surface == null or self.surface.?.role == null) return false;
         const now = std.Io.Clock.awake.now(self.native.io).toMicroseconds();
         if (!self.transition.shown) return self.transition.active(now);
@@ -381,9 +377,6 @@ const Overview = struct {
         if (self.surface) |surface| surface.hide();
         if (self.background) |background| background.hide();
     }
-    fn searchChanged(self: *Overview) void {
-        self.updateMode();
-    }
     fn escape(self: *Overview) void {
         if (self.launcher.searchText().len != 0) self.launcher.setSearch("") catch {} else if (self.apps_mode) {
             self.apps_mode = false;
@@ -399,7 +392,6 @@ const Overview = struct {
             self.focusPart(.grid);
         } else self.focusPart(.stage);
     }
-    /// Raise the most recently used window of a running app, if any.
     fn activateRunning(self: *Overview, app: *appinfo.App) bool {
         const client = self.client orelse return false;
         if (app.id.len == 0) return false;
@@ -536,7 +528,6 @@ const Overview = struct {
     }
     fn stripGeometry(self: *const Overview, width: f64, count: usize) struct { thumb_w: f64, thumb_h: f64, spacing: f64, step: f64, left: f64 } {
         const work_h: f64 = @floatFromInt(@max(1, self.monitor.height - 32));
-        // ControlsManager caps the entire padded strip at 5% of the workarea.
         const geometry = picker.Geometry.init(width, work_h, 0, count);
         const thumb_h = geometry.thumbnail_height;
         const thumb_w = geometry.thumbnail_width;
@@ -672,19 +663,12 @@ const Overview = struct {
         surface.ready = mainloop.erase(backgroundReady);
         return surface;
     }
-    /// GPU previews belong to the overview surface's commits, so the opaque
-    /// background must never reach the screen without them: a lone background
-    /// frame covers every window with wallpaper or a stale stage layout. The
-    /// background only renders inside the overview paint and defers its flush,
-    /// so its commit travels in the same write as the overview's commit.
     fn surfaceReady(self: *Overview, _: *wire.Surface) bool {
         const background = self.background orelse return true;
-        // A background that failed to show must not hold the overview back.
         return background.configured or background.role == null;
     }
     fn backgroundReady(self: *Overview, _: *wire.Surface) bool {
         if (self.painting) return true;
-        // Configure or a buffer release: repaint both surfaces together.
         self.redrawSelf();
         return false;
     }
@@ -693,17 +677,10 @@ const Overview = struct {
             self.launcher.hide();
             return false;
         }
-        // The last animated paint requests one more frame, which finishes the
-        // transition and restores full-quality filtering before going idle.
         return self.launcher.visible_window and (self.animating or surface.buffer_scale != renderScale(self, surface));
     }
     fn renderScale(self: *Overview, surface: *wire.Surface) u32 {
         const now = std.Io.Clock.awake.now(self.native.io).toMicroseconds();
-        // Fractional outputs otherwise render at the next integer scale (for
-        // example 2x buffers on a 1.625x display). Keep motion inexpensive, then
-        // restore native text/icon detail on the final compositor-paced frame.
-        // Workspace switches keep full scale: the search entry stays still, so
-        // a low-resolution frame would visibly change its text rendering.
         if (!self.apps_mode and self.launcher.searchText().len == 0 and (self.transition.active(now) or !self.transition.shown)) return 1;
         return surface.output.scale;
     }
@@ -727,9 +704,6 @@ const Overview = struct {
     }
     fn closed(self: *Overview) void {
         self.launcher.hide();
-    }
-    fn redraw(self: *Overview) void {
-        self.redrawSelf();
     }
     fn redrawSelf(self: *Overview) void {
         if (!self.painting and self.launcher.visible_window and self.repaint_source == 0) self.repaint_source = self.native.loop.idle(self, repaint);
@@ -851,7 +825,6 @@ const Overview = struct {
         if (self.apps_mode or self.launcher.searchText().len != 0) apps.scroll(&self.launcher, amount) else if (@abs(amount) >= 1) self.stepWorkspace(if (amount > 0) 1 else -1);
     }
     fn layoutRegions(self: *Overview, width: u32, height: u32) void {
-        // Search callbacks can arrive before the first layer-surface configure.
         if (width == 0 or height <= 32) return;
         const start_y: u32 = 32;
         const work_h: f64 = @floatFromInt(@max(1, height -| start_y));
@@ -899,7 +872,6 @@ const Overview = struct {
         const footer = self.dash_view.layout.height;
         const status: u32 = if (self.launcher.status.len > 0) 64 else 0;
         self.layoutRegions(width, height);
-        // The previews apply with the buffer this paint commits.
         self.previews.clearRetainingCapacity();
         defer self.desk.setPreviews(.overview, self.previews.items);
         if (self.background) |background| background.redraw();
@@ -935,7 +907,6 @@ const Overview = struct {
         const preview = @import("desktop-compositor.zig").Preview.init(window.id, values) orelse return;
         self.previews.append(self.allocator, preview) catch {};
     }
-    /// Emit the windows of one workspace scaled into `card`, in stacking order.
     fn emitWorkspacePreviews(self: *Overview, windows: []const *Window, workspace: usize, card: Rect, origin_x: f64, origin_y: f64) void {
         self.window_paints.clearRetainingCapacity();
         for (windows) |window| {
@@ -1036,7 +1007,7 @@ const Overview = struct {
                 const bg = layout.cardRect(i, position);
                 if (bg.x > width or bg.x + bg.w < 0) continue;
                 const radius = @max(10.0, 30.0 * (bg.h / @max(1.0, work_h * 0.74)));
-                if (self.painting_background) view.workspaceCard(canvas, pixelRect(bg), if (self.wallpaper) |image| image.view() else null, radius, true, animated);
+                if (self.painting_background) view.workspaceCard(canvas, pixelRect(bg), self.wallpaper, radius, true, animated);
                 if (self.painting_background) continue;
                 self.emitWorkspacePreviews(client.windows.items, i, bg, 0, self.stage.y);
                 view.roundedMaskShadow(canvas, pixelRect(bg), radius);
@@ -1060,7 +1031,7 @@ const Overview = struct {
                 .h = start.h + (base.h * ratio - start.h) * ease,
             };
             if (background.x > width or background.x + background.w < 0) continue;
-            if (self.painting_background) view.workspaceProgress(canvas, pixelRect(background), if (self.wallpaper) |image| image.view() else null, ease, animated);
+            if (self.painting_background) view.workspaceProgress(canvas, pixelRect(background), self.wallpaper, ease, animated);
             if (self.painting_background) continue;
             self.drawWindows(canvas, client, @intCast(i), background, height, ratio, if (i == client.current) ease else 1, width);
         }
@@ -1090,9 +1061,6 @@ const Overview = struct {
             const x = container_x + item.slot.x * ratio;
             const y = (height - height * ratio) / 2 + item.slot.y * ratio;
             if (workspace_index == client.current) window.target = .{ .x = x, .y = y, .w = w, .h = h };
-            // GNOME first projects the desktop geometry into the moving
-            // workspace, then interpolates that clone into the picker layout.
-            // Composing both transforms keeps windows attached to the zoom.
             const sx = background.w / @as(f64, @floatFromInt(self.monitor.width));
             const sy = background.h / @as(f64, @floatFromInt(self.monitor.height - 32));
             const start = Rect{
@@ -1104,8 +1072,6 @@ const Overview = struct {
             const r = Rect{ .x = start.x + (x - start.x) * ease, .y = start.y + (y - start.y) * ease, .w = start.w + (w - start.w) * ease, .h = start.h + (h - start.h) * ease };
             self.window_paints.append(self.allocator, .{ .window = window, .rect = r, .hovered = workspace_index == client.current and self.hover == index }) catch @panic("out of memory");
         }
-        // Keep picker positions stable while painting overlapping clones in the
-        // same order as the desktop, including a newly activated older window.
         std.mem.sort(WindowPaint, self.window_paints.items, {}, WindowPaint.below);
         for (self.window_paints.items) |item| {
             const window = item.window;
@@ -1150,19 +1116,12 @@ pub fn deinit(state: *State) void {
 pub fn activateCorner(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, state: *State) void {
     if (state.overview) |self| {
         const now = std.Io.Clock.awake.now(self.native.io).toMicroseconds();
-        // overview.js shouldToggleByCornerOrButton(): don't interrupt an
-        // animation or drag, and debounce for 500 ms after opening.
         if (self.transition.active(now) or self.dragging or self.drag != null) return;
         if (self.activation_time != 0 and now - self.activation_time <= 500_000) return;
     }
     activate(allocator, io, environ, loop, resources, state);
 }
 
-// ------------------------------------------------------------------ Windows
-
-/// The desktop as the overview shows it: windows, workspaces and window actions,
-/// all read from and applied through the compositor's desk in this process,
-/// which also draws live window previews itself.
 const Window = struct {
     windows: *Windows,
     id: []const u8 = "",
@@ -1172,12 +1131,12 @@ const Window = struct {
     stacking: usize = 0,
     geometry: Rect = .{},
     target: Rect = .{},
-    icon: ?decode.Image = null,
+    icon: ?raster.Image = null,
 
     fn destroy(self: *Window) void {
         const allocator = self.windows.allocator;
-        if (self.icon) |icon| icon.deinit(allocator);
-        for ([_][]const u8{ self.id, self.title, self.app_id }) |value| freeString(allocator, value);
+        if (self.icon) |icon| allocator.free(icon.pixels);
+        for ([_][]const u8{ self.id, self.title, self.app_id }) |value| if (value.len > 0) allocator.free(value);
         allocator.destroy(self);
     }
 };
@@ -1185,12 +1144,9 @@ const Window = struct {
 const Windows = struct {
     allocator: std.mem.Allocator,
     environ: *const std.process.Environ.Map,
-    /// Application entries and icons for window icons.
     resources: *Resources,
     desk: *Desk,
-    /// Windows in the order the overview first saw them, which keeps picker order stable.
     windows: std.ArrayList(*Window) = .empty,
-    /// The last snapshot, reused between refreshes.
     snapshot: Desk.Snapshot = .{},
     count: u32 = Desk.workspaces,
     current: u32 = 0,
@@ -1209,7 +1165,6 @@ const Windows = struct {
         self.snapshot.deinit(self.allocator);
         self.allocator.destroy(self);
     }
-    /// Reads windows, names and placement from the compositor, calling `changed` if any differ.
     pub fn refresh(self: *Windows) void {
         const desk = self.desk;
         if (!desk.snapshot(self.allocator, &self.snapshot)) return;
@@ -1218,8 +1173,6 @@ const Windows = struct {
     pub fn activate(self: *Windows, window: *Window) void {
         const desk = self.desk;
         desk.activate(window.id);
-        // The closing transition must already have the newly raised window
-        // above its neighbours, even before the next periodic refresh.
         self.refresh();
     }
     pub fn close(self: *Windows, window: *Window) void {
@@ -1240,11 +1193,9 @@ const Windows = struct {
         for (self.windows.items) |window| if (std.mem.eql(u8, window.id, id)) return window;
         return null;
     }
-    /// Brings the known windows in line with a snapshot, calling `changed` if anything differs.
     fn apply(self: *Windows, snapshot: Desk.Snapshot) void {
         var dirty = self.current != snapshot.current;
         self.current = snapshot.current;
-        // Closed windows leave; the rest keep their order.
         var index: usize = 0;
         while (index < self.windows.items.len) {
             const window = self.windows.items[index];
@@ -1295,7 +1246,7 @@ const Windows = struct {
         if (dirty) self.changed(self.context);
     }
     fn loadIcon(self: *Windows, window: *Window) void {
-        if (window.icon) |icon| icon.deinit(self.allocator);
+        if (window.icon) |icon| self.allocator.free(icon.pixels);
         window.icon = null;
         var filename: [1024]u8 = undefined;
         const info = if (std.fmt.bufPrint(&filename, "{s}.desktop", .{window.app_id})) |path|
@@ -1307,16 +1258,12 @@ const Windows = struct {
     }
 };
 
-/// Window strings are owned by the client's allocator, except the shared empty string.
 fn dupeString(allocator: std.mem.Allocator, value: []const u8) ![]const u8 {
     return if (value.len == 0) "" else try allocator.dupe(u8, value);
 }
 fn setString(allocator: std.mem.Allocator, slot: *[]const u8, value: []const u8) void {
-    freeString(allocator, slot.*);
+    if (slot.*.len > 0) allocator.free(slot.*);
     slot.* = dupeString(allocator, value) catch "";
-}
-fn freeString(allocator: std.mem.Allocator, value: []const u8) void {
-    if (value.len > 0) allocator.free(value);
 }
 
 test "overview snapshots add, rename and remove windows and track stacking without changing picker order" {
@@ -1332,7 +1279,6 @@ test "overview snapshots add, rename and remove windows and track stacking witho
     var state: Changes = .{};
     var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
-    // The desk is only needed for refreshing and actions, which this test leaves out.
     var client: Windows = .{ .allocator = std.testing.allocator, .environ = environ, .desk = undefined, .resources = &resources, .context = &state, .changed = mainloop.erase(Changes.change) };
     defer {
         for (client.windows.items) |window| window.destroy();
@@ -1357,7 +1303,6 @@ test "overview snapshots add, rename and remove windows and track stacking witho
     try std.testing.expect(older.stacking < newer.stacking);
     state.changes = 0;
 
-    // Reactivate the older window with identical geometry.
     snapshot.windows.clearRetainingCapacity();
     try snapshot.windows.appendSlice(std.testing.allocator, &.{ placed.window("newer", "Newer"), placed.window("older", "Older") });
     client.apply(snapshot);
@@ -1368,7 +1313,6 @@ test "overview snapshots add, rename and remove windows and track stacking witho
     client.apply(snapshot);
     try std.testing.expectEqual(@as(usize, 1), state.changes);
 
-    // A retitled window keeps its place; a closed one leaves.
     snapshot.windows.items[1] = placed.window("older", "Renamed");
     client.apply(snapshot);
     try std.testing.expectEqual(@as(usize, 2), state.changes);
@@ -1381,12 +1325,9 @@ test "overview snapshots add, rename and remove windows and track stacking witho
     try std.testing.expectEqual(older, client.windows.items[0]);
 }
 
-/// GNOME Shell 50.4 overviewControls.js: 250 ms, OUT_SINE in, OUT_QUAD out.
 const animation = struct {
     const duration_us: i64 = 250_000;
 
-    /// Clear overview controls before the desktop completes its return to full size.
-    /// Deriving opacity from position also keeps interrupted transitions continuous.
     fn controlsOpacity(progress: f64) f64 {
         return std.math.clamp((progress - 0.25) / 0.75, 0, 1);
     }
@@ -1443,7 +1384,6 @@ test "overview transition reversals preserve position and repeated requests do n
     try std.testing.expectEqual(@as(f64, 1), transition.value(1_400_000));
 }
 
-/// GNOME 51 overview geometry and unaligned window layout (workspace.js).
 const picker = struct {
     const Geometry = struct {
         strip_y: f64,
@@ -1567,7 +1507,6 @@ const picker = struct {
     };
 };
 
-// Frozen measurements from GNOME Shell 50.4's headless test tool, at scale 1.
 test "small windows never enlarge past GNOME's preview cap" {
     const allocator = std.testing.allocator;
     var layout: picker.Layout = .{};
@@ -1578,7 +1517,6 @@ test "small windows never enlarge past GNOME's preview cap" {
     try std.testing.expectApproxEqAbs(@as(f64, 152), layout.items.items[0].slot.h, 0.01);
 }
 
-// GNOME Shell 51.0, 1728x1080, 32px panel and 112px dash; four maximized clients.
 test "overview geometry remains finite for an unconfigured or tiny output" {
     for ([_][2]f64{ .{ 0, 0 }, .{ 1, 1 }, .{ 12, 20 } }) |size| {
         const geometry = picker.Geometry.init(size[0], size[1], 112, 4);

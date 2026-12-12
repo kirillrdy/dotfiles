@@ -14,7 +14,6 @@ const notifications = @import("desktop-notifications.zig");
 pub const Options = struct {
     kind: []const u8 = "indicator",
     source: []const u8 = "",
-    /// The sysfs and state trees power profiles change; fixtures substitute their own.
     power: power_backend.Backend = .{},
 };
 pub const Module = struct {
@@ -22,14 +21,12 @@ pub const Module = struct {
     io: std.Io,
     environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
-    /// Set by the panel when the session can refresh usage readings.
     refresh: ?Refresh = null,
     resources: *Resources,
     dead: i32 = 0,
     monitors: i32 = 0,
     status: i32 = 0,
     date_controls: ?*date_menu.Controls = null,
-    /// The session's notification history, for a clock's calendar.
     notices: ?*notifications.Service = null,
     history_listener: notifications.Listener = undefined,
     history_idle: u32 = 0,
@@ -46,7 +43,6 @@ pub const Module = struct {
     redraw_context: ?*anyopaque = null,
 };
 
-/// Native popup controller using the module's existing usage view.
 const UsagePopup = struct {
     module: *Module,
     popup: popup.Host = undefined,
@@ -61,10 +57,10 @@ const UsagePopup = struct {
             .loop = module.loop,
             .context = self,
             .namespace = "desktop-usage",
-            .partial = true, // Draws only through blit.
+            .partial = true,
             .paint = mainloop.erase(draw),
             .input = .{ .button = mainloop.erase(button), .motion = mainloop.erase(motion), .leave = mainloop.erase(leave), .symbol = mainloop.erase(key) },
-            .dismiss = mainloop.erase(dismiss),
+            .dismiss = mainloop.erase(hide),
         };
         return self;
     }
@@ -89,9 +85,6 @@ const UsagePopup = struct {
     }
     fn redraw(self: *UsagePopup) void {
         self.popup.redraw();
-    }
-    fn dismiss(self: *UsagePopup) void {
-        self.hide();
     }
     fn draw(self: *UsagePopup, target: wire.Pixels) void {
         self.paint(target) catch |err| {
@@ -180,8 +173,6 @@ fn native_profile_selected(self: *Module, index: usize) void {
     const profiles = comptime std.meta.tags(power_backend.Profile);
     if (index < profiles.len) select_power(self, profiles[index]);
 }
-/// The session has write access to the profile controls (see desktop.nix), so a
-/// change is a few direct sysfs writes rather than a privileged helper.
 fn select_power(m: *Module, profile: power_backend.Profile) void {
     if (m.dead != 0) return;
     const controls = m.quick orelse return;
@@ -230,7 +221,6 @@ fn history_dismiss(m: *Module, id: u32) void {
 fn history_activate(m: *Module, id: u32, key: []const u8) void {
     if (m.notices) |notices| notices.activate(id, key);
 }
-/// Reloads after the change finishes, as the change may come from this calendar's own click.
 fn history_changed(m: *Module) void {
     if (m.dead == 0 and m.history_idle == 0) m.history_idle = m.loop.idle(m, history_pending);
 }
@@ -247,7 +237,6 @@ fn history_reload(m: *Module) void {
     defer m.allocator.free(items);
     controls.load(items, notices.revision());
 }
-/// Gives a clock its calendar's notification history; the session calls it once after `init`.
 pub fn attachNotifications(m: *Module, notices: *notifications.Service) void {
     if (m.date_controls == null) return;
     m.notices = notices;
@@ -264,15 +253,10 @@ pub fn usage_refresh(m: *Module) void {
     if (m.on_redraw) |cb| cb(m.redraw_context);
     refresh.call(refresh.context, source);
 }
-fn make_usage_menu(m: *Module) callconv(.c) void {
-    m.usage_menu = UsagePopup.create(m) catch @panic("cannot create usage popup");
-}
-/// The remaining percent of a usage window, if it is a number.
 fn windowPercent(window: panel_data.Window) ?f64 {
     const percent = window.percent orelse return null;
     return if (std.math.isFinite(percent)) std.math.clamp(percent, 0, 100) else null;
 }
-/// Shows the 5-hour and weekly windows as the view's pace bars.
 pub fn setWindows(view: *native.View, windows: []const panel_data.Window) void {
     for (0..2) |i| {
         const window: panel_data.Window = if (i < windows.len) windows[i] else .{};
@@ -285,7 +269,6 @@ fn update_usage(m: *Module, content: panel_data.Update) void {
     setUsage(m.allocator, &m.usage, content);
     if (m.usage_menu) |menu| menu.redraw();
 }
-/// Fills the usage popup from a reading and enables its refresh button.
 pub fn setUsage(allocator: std.mem.Allocator, usage: *native.Usage, content: panel_data.Update) void {
     for (0..2) |i| {
         const window: panel_data.Window = if (i < content.windows.len) content.windows[i] else .{};
@@ -301,9 +284,6 @@ pub fn setUsage(allocator: std.mem.Allocator, usage: *native.Usage, content: pan
     usage.error_label.set(allocator, content.@"error");
     usage.enabled = true;
 }
-fn update_items(m: *Module, items: []const panel_data.Item) void {
-    setItems(m.allocator, &m.view, items);
-}
 pub fn setItems(allocator: std.mem.Allocator, view: *native.View, items: []const panel_data.Item) void {
     for (&view.items, 0..) |*item, i| {
         item.visible = i < items.len;
@@ -316,7 +296,6 @@ pub fn setItems(allocator: std.mem.Allocator, view: *native.View, items: []const
     }
 }
 
-/// Appends a monitor sample to a graph's history; false if it was already shown.
 pub fn update_graph(allocator: std.mem.Allocator, g: *native.Graph, graph: panel_data.Graph) bool {
     g.tooltip.set(allocator, graph.tooltip);
     if (graph.sequence == g.sequence) return false;
@@ -348,7 +327,7 @@ pub fn update(m: *Module, value: panel_data.Update) void {
         if (value.monitors) |graphs| for (graphs[0..@min(3, graphs.len)], 0..) |graph, i| {
             if (update_graph(m.allocator, &m.view.graphs[i], graph)) changed = true;
         };
-    } else if (value.items) |items| update_items(m, items);
+    } else if (value.items) |items| setItems(m.allocator, &m.view, items);
     if (m.tooltip) |text| m.allocator.free(text);
     m.tooltip = m.allocator.dupe(u8, value.tooltip) catch null;
     if (m.view.usage) update_usage(m, value);
@@ -390,10 +369,10 @@ fn initCommon(m: *Module, options: Options, devices: ?*@import("desktop-devices.
         resize(m);
     } else if (m.view.usage) {
         const icon = panel_data.usageIcon(options.source);
-        update_items(m, &.{.{ .icon = icon, .text = if (icon.len == 0) "Codex…" else "…" }});
+        setItems(m.allocator, &m.view, &.{.{ .icon = icon, .text = if (icon.len == 0) "Codex…" else "…" }});
         m.tooltip = std.fmt.allocPrint(m.allocator, "Loading {s} usage…", .{panel_data.usageName(options.source)}) catch null;
         m.usage.checked.set(m.allocator, "Loading…");
-        make_usage_menu(m);
+        m.usage_menu = UsagePopup.create(m) catch @panic("cannot create usage popup");
     } else if (m.status != 0) {
         m.quick = quick.Controls.createWithDevices(m.allocator, m.io, m.environ, m.loop, m.resources, devices);
         const controls = m.quick.?;
@@ -466,7 +445,6 @@ test "usage indicators are visible before either collector returns" {
 
 pub fn deinit(m: *Module) void {
     if (m.notices) |notices| {
-        // Closing a clock during panel/output teardown must restore banners.
         if (m.date_controls.?.popup.visible) notices.setCalendarOpen(false);
         notices.unsubscribe(&m.history_listener);
         m.notices = null;
@@ -486,8 +464,6 @@ pub fn deinit(m: *Module) void {
     destroy(m);
 }
 
-/// How a usage widget asks the session's collectors for a fresh reading;
-/// called on the main loop's thread.
 pub const Refresh = struct {
     context: *anyopaque,
     call: *const fn (?*anyopaque, []const u8) void,
@@ -508,7 +484,6 @@ pub fn setOverviewState(m: *Module, active: bool, workspace_count: u8, workspace
     if (changed) if (m.on_redraw) |cb| cb(m.redraw_context);
 }
 
-// Native Wayland calendar and notification-history popup.
 const date_menu = struct {
     const keyboard = @import("desktop-keyboard.zig");
     const calendar_view = @import("desktop-date-menu-view.zig");
@@ -544,10 +519,10 @@ const date_menu = struct {
                 .loop = loop,
                 .context = self,
                 .namespace = "desktop-date-menu",
-                .partial = true, // Draws only through blit.
+                .partial = true,
                 .paint = mainloop.erase(draw),
                 .input = .{ .motion = mainloop.erase(motion), .button = mainloop.erase(button), .leave = mainloop.erase(leave), .symbol = mainloop.erase(key), .scroll = mainloop.erase(scroll) },
-                .dismiss = mainloop.erase(dismiss),
+                .dismiss = mainloop.erase(hide),
             };
             return self;
         }
@@ -571,9 +546,6 @@ const date_menu = struct {
         }
         fn requestHide(self: *Controls) void {
             self.popup.requestHide();
-        }
-        fn dismiss(self: *Controls) void {
-            self.hide();
         }
         pub fn reset(self: *Controls) void {
             self.view.navigate(0);

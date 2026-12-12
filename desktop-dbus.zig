@@ -6,18 +6,16 @@
 //! (variants). The runtime has no GLib dependency; callers drive it from any
 //! event loop through `getFd`, `readAndDispatch` and `expire`.
 const std = @import("std");
+const mainloop = @import("desktop-loop");
 const fdio = @import("desktop-fd");
 const linux = std.os.linux;
 
 pub const Bus = enum { session, system };
 pub const ObjectPath = struct { value: []const u8 };
 const Signature = struct { value: []const u8 };
-/// A byte array (`ay`); plain `[]const u8` is a string.
 pub const Bytes = struct { value: []const u8 };
-/// A Unix file descriptor (`h`). Sent descriptors are duplicated; received ones belong to the caller.
 pub const Fd = struct { value: i32 };
 
-/// A dictionary (`a{KV}`) as an ordered list of entries.
 pub fn Dict(comptime K: type, comptime V: type) type {
     return struct {
         entries: []const Entry,
@@ -26,10 +24,8 @@ pub fn Dict(comptime K: type, comptime V: type) type {
     };
 }
 
-/// String-keyed values, such as `a{sv}` options and properties.
 pub const Properties = Dict([]const u8, Value);
 
-/// A deep copy of `properties` owned by the caller, freed with freeProperties.
 pub fn cloneProperties(allocator: std.mem.Allocator, properties: Properties) error{OutOfMemory}!Properties {
     const entries = try allocator.alloc(Properties.Entry, properties.entries.len);
     var done: usize = 0;
@@ -49,7 +45,6 @@ pub fn cloneProperties(allocator: std.mem.Allocator, properties: Properties) err
     return .{ .entries = entries };
 }
 
-/// Frees properties returned by cloneProperties with the same allocator.
 pub fn freeProperties(allocator: std.mem.Allocator, properties: Properties) void {
     for (properties.entries) |entry| {
         allocator.free(entry.key);
@@ -58,7 +53,6 @@ pub fn freeProperties(allocator: std.mem.Allocator, properties: Properties) void
     allocator.free(properties.entries);
 }
 
-/// A dynamically typed value, used for variants (`v`) and anything decoded without a static type.
 pub const Value = union(enum) {
     byte: u8,
     boolean: bool,
@@ -73,15 +67,12 @@ pub const Value = union(enum) {
     object_path: []const u8,
     signature: []const u8,
     fd: i32,
-    /// A byte array (`ay`), kept as one slice rather than a Value per byte.
     bytes: []const u8,
-    /// Items share one element signature; dictionaries hold `dict_entry` items.
     array: struct { element: []const u8, items: []const Value },
     structure: []const Value,
     dict_entry: *const [2]Value,
     variant: *const Value,
 
-    /// The value's D-Bus type signature, written into `buffer`.
     pub fn signatureInto(self: Value, buffer: []u8) error{NoSpaceLeft}![]const u8 {
         var writer: std.Io.Writer = .fixed(buffer);
         self.writeSignature(&writer) catch return error.NoSpaceLeft;
@@ -122,7 +113,6 @@ pub const Value = union(enum) {
         }
     }
 
-    /// A deep copy owned by the caller, freed with deinit.
     pub fn clone(self: Value, allocator: std.mem.Allocator) error{OutOfMemory}!Value {
         return switch (self) {
             .string => |v| .{ .string = try allocator.dupe(u8, v) },
@@ -167,7 +157,6 @@ pub const Value = union(enum) {
         return items;
     }
 
-    /// Frees a value returned by clone with the same allocator.
     pub fn deinit(self: Value, allocator: std.mem.Allocator) void {
         switch (self) {
             .string, .object_path, .signature, .bytes => |v| allocator.free(v),
@@ -193,7 +182,6 @@ pub const Value = union(enum) {
         }
     }
 
-    /// Looks up `key` in an `a{sv}`-style dictionary, unwrapping the variant.
     pub fn lookup(self: Value, key: []const u8) ?Value {
         const array = switch (self) {
             .array => |value| value,
@@ -213,7 +201,6 @@ pub const Value = union(enum) {
         return null;
     }
 
-    /// The `index`th member of a structure, unwrapping the variant.
     pub fn lookupIndex(self: Value, index: usize) ?Value {
         return switch (self) {
             .variant => |inner| inner.lookupIndex(index),
@@ -243,7 +230,6 @@ fn stringSlice(value: anytype) []const u8 {
     };
 }
 
-/// The D-Bus signature for a Zig type, computed at compile time.
 fn signatureOf(comptime T: type) []const u8 {
     return comptime computeSignature(T);
 }
@@ -279,7 +265,6 @@ fn computeSignature(comptime T: type) []const u8 {
     @compileError("no D-Bus signature for " ++ @typeName(T));
 }
 
-/// The signature of a message body: the concatenated signatures of a tuple's fields.
 fn bodySignature(comptime Args: type) []const u8 {
     return comptime blk: {
         var result: []const u8 = "";
@@ -298,13 +283,11 @@ fn alignment(code: u8) usize {
     };
 }
 
-/// Appends D-Bus-encoded data; positions are relative to the message start.
 pub const Writer = struct {
     bytes: std.ArrayList(u8) = .empty,
     allocator: std.mem.Allocator,
     fds: std.ArrayList(i32) = .empty,
 
-    /// Frees the buffers after zeroing them, since message bodies may carry secrets.
     pub fn deinit(self: *Writer) void {
         std.crypto.secureZero(u8, self.bytes.allocatedSlice());
         self.bytes.deinit(self.allocator);
@@ -332,7 +315,6 @@ pub const Writer = struct {
         try self.bytes.appendSlice(self.allocator, value);
         try self.bytes.append(self.allocator, 0);
     }
-    /// Writes an array whose elements align to `element_align`, calling `body` for the contents.
     fn array(self: *Writer, element_align: usize, context: anytype, comptime body: fn (@TypeOf(context), *Writer) anyerror!void) !void {
         try self.pad(4);
         const length_at = self.bytes.items.len;
@@ -360,7 +342,6 @@ pub const Writer = struct {
             try self.int(u32, @intCast(self.fds.items.len));
             return self.fds.append(self.allocator, value.value);
         }
-        // A Value fills a variant position: its own signature, then its contents.
         if (T == Value) return self.putValue(.{ .variant = &value });
         if (T == Bytes) return self.array(1, value.value, struct {
             fn body(bytes: []const u8, w: *Writer) anyerror!void {
@@ -431,7 +412,6 @@ pub const Writer = struct {
     }
 };
 
-/// Decodes D-Bus data; strings and byte arrays point into the message.
 pub const Reader = struct {
     bytes: []const u8,
     position: usize = 0,
@@ -466,7 +446,6 @@ pub const Reader = struct {
         defer self.position += 1 + len + 1;
         return self.bytes[self.position + 1 ..][0..len];
     }
-    /// Returns the end offset of an array after skipping to its first element.
     fn arrayStart(self: *Reader, element_align: usize) !usize {
         const length = try self.int(u32);
         if (length > 64 * 1024 * 1024) return error.InvalidMessage;
@@ -537,7 +516,6 @@ pub const Reader = struct {
         @compileError("cannot decode " ++ @typeName(T));
     }
 
-    /// Decodes one complete type described by `code`.
     fn value(self: *Reader, code: []const u8) anyerror!Value {
         self.depth += 1;
         defer self.depth -= 1;
@@ -596,7 +574,6 @@ pub const Reader = struct {
     }
 };
 
-/// Whether `path` is a valid object path: `/` or `/`-separated non-empty [A-Za-z0-9_] elements.
 fn isObjectPath(path: []const u8) bool {
     if (path.len == 0 or path[0] != '/') return false;
     if (path.len == 1) return true;
@@ -616,7 +593,6 @@ test "object paths follow the D-Bus rules" {
     for ([_][]const u8{ "", "a", "/a/", "//a", "/a//b", "/desktop-zig", "/a.b" }) |invalid| try std.testing.expect(!isObjectPath(invalid));
 }
 
-/// The end index of the single complete type starting at `start` in `code`.
 fn completeType(code: []const u8, start: usize) !usize {
     if (start >= code.len) return error.InvalidMessage;
     switch (code[start]) {
@@ -641,7 +617,6 @@ fn completeType(code: []const u8, start: usize) !usize {
 pub const Kind = enum(u8) { method_call = 1, method_return = 2, @"error" = 3, signal = 4, _ };
 const no_reply_expected: u8 = 0x1;
 
-/// A decoded message; slices point into its arena and stay valid during dispatch.
 pub const Message = struct {
     kind: Kind,
     flags: u8 = 0,
@@ -658,7 +633,6 @@ pub const Message = struct {
     fds: []const i32 = &.{},
     arena: std.mem.Allocator,
 
-    /// Decodes the body as the tuple or struct `T`, whose fields must match the signature.
     pub fn read(self: *const Message, comptime T: type) !T {
         if (!std.mem.eql(u8, self.signature, bodySignature(T))) return error.UnexpectedSignature;
         var reader: Reader = .{ .bytes = self.body, .arena = self.arena, .fds = self.fds };
@@ -667,7 +641,6 @@ pub const Message = struct {
         if (reader.position != self.body.len) return error.InvalidMessage;
         return result;
     }
-    /// Decodes every argument dynamically, whatever the signature.
     pub fn values(self: *const Message) ![]const Value {
         var reader: Reader = .{ .bytes = self.body, .arena = self.arena, .fds = self.fds };
         var result: std.ArrayList(Value) = .empty;
@@ -680,7 +653,6 @@ pub const Message = struct {
         if (reader.position != self.body.len) return error.InvalidMessage;
         return result.items;
     }
-    /// The first string argument, as error replies carry their description there.
     pub fn errorText(self: *const Message) []const u8 {
         if (!std.mem.startsWith(u8, self.signature, "s")) return "";
         var reader: Reader = .{ .bytes = self.body, .arena = self.arena };
@@ -688,9 +660,7 @@ pub const Message = struct {
     }
 };
 
-/// A message body whose arguments are only known at run time, encoded value by value.
 pub const Body = struct { values: []const Value };
-/// Encodes a complete message with `args` (a tuple) as its body.
 pub fn encode(allocator: std.mem.Allocator, header: Message, args: anytype) !Writer {
     var body: Writer = .{ .allocator = allocator };
     defer body.deinit();
@@ -717,7 +687,6 @@ pub fn encode(allocator: std.mem.Allocator, header: Message, args: anytype) !Wri
     var fields: [9]Field = undefined;
     var count: usize = 0;
     if (header.path) |v| {
-        // The bus disconnects senders of invalid messages, so refuse them here.
         if (!isObjectPath(v)) return error.InvalidMessage;
         addField(&fields, &count, 1, .{ .object_path = v });
     }
@@ -747,7 +716,6 @@ fn addField(fields: anytype, count: *usize, code: u8, value: Value) void {
     count.* += 1;
 }
 
-/// Parses one complete message. With `fds` null, descriptor accounting is skipped (header-only use).
 pub fn parse(arena: std.mem.Allocator, bytes: []const u8, fds: ?[]const i32) !Message {
     if (bytes.len < 16 or bytes[0] != 'l' or bytes[3] != 1) return error.InvalidMessage;
     var reader: Reader = .{ .bytes = bytes, .position = 4, .arena = arena };
@@ -802,7 +770,6 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8, fds: ?[]const i32) !Me
     return message;
 }
 
-/// The total length of the message starting at `bytes`, once its fixed header is available.
 fn messageLength(bytes: []const u8) !?usize {
     if (bytes.len < 16) return null;
     if (bytes[0] != 'l') return error.InvalidMessage;
@@ -812,10 +779,8 @@ fn messageLength(bytes: []const u8) !?usize {
     return std.mem.alignForward(usize, 16 + fields, 8) + body;
 }
 
-/// The outcome of a method call, valid for the duration of the callback.
 pub const Reply = union(enum) {
     ok: *const Message,
-    /// A D-Bus error, or a local one such as a timeout or a closed connection.
     failed: struct { name: []const u8, text: []const u8 },
 };
 pub const ReplyHandler = *const fn (context: ?*anyopaque, reply: Reply) void;
@@ -824,9 +789,7 @@ const MessageHandler = *const fn (context: ?*anyopaque, message: *const Message)
 const Pending = struct { serial: u32, deadline: i64, handler: ReplyHandler, context: ?*anyopaque };
 const Subscription = struct { id: u32, handler: MessageHandler, context: ?*anyopaque, sender: ?[]u8, interface: ?[]u8, member: ?[]u8, path: ?[]u8, arg0: ?[]u8 = null, rule: []u8 };
 
-/// Reads a property for `Properties.Get`/`GetAll`; values may use `arena`. Null means unavailable.
 const PropertyGetter = *const fn (context: ?*anyopaque, path: []const u8, interface: []const u8, property: []const u8, arena: std.mem.Allocator) ?Value;
-/// Answers Properties.Set; returns null on success or the D-Bus error to reply with.
 const PropertySetter = *const fn (context: ?*anyopaque, path: []const u8, interface: []const u8, property: []const u8, value: Value) ?Failure;
 pub const Failure = struct { name: []const u8, text: []const u8 };
 const Export = struct {
@@ -835,13 +798,10 @@ const Export = struct {
     interface: []u8,
     handler: ?MessageHandler,
     context: ?*anyopaque,
-    /// From introspection XML: enables argument checks, introspection and properties.
     info: ?*const InterfaceInfo = null,
     get: ?PropertyGetter = null,
     set: ?PropertySetter = null,
 };
-/// The current unique owner of a well-known name used as a signal sender filter.
-/// Signals carry unique sender names, so filters on well-known names compare against the owner.
 const NameWatch = struct {
     connection: *Connection,
     name: []u8,
@@ -850,7 +810,6 @@ const NameWatch = struct {
     refs: u32 = 1,
     serial: u32 = 0,
 
-    /// Records a new owner; an empty name means the name is no longer owned.
     fn setOwner(self: *NameWatch, value: []const u8) void {
         const allocator = self.connection.allocator;
         if (self.owner) |old| allocator.free(old);
@@ -858,7 +817,6 @@ const NameWatch = struct {
     }
 };
 
-/// Well-known names need owner tracking; unique names and the bus itself are literal.
 fn isWellKnown(name: []const u8) bool {
     return name.len > 0 and name[0] != ':' and !std.mem.eql(u8, name, bus_name);
 }
@@ -889,9 +847,7 @@ pub const Connection = struct {
     next_id: u32 = 0,
     closed: bool = false,
     dispatching: bool = false,
-    /// Notified when the earliest timeout may have changed, so a loop can reschedule.
     on_schedule: ?*const fn (?*anyopaque) void = null,
-    /// Notified when received messages wait in the buffer, e.g. after a blocking call.
     on_backlog: ?*const fn (?*anyopaque) void = null,
     schedule_context: ?*anyopaque = null,
 
@@ -900,18 +856,15 @@ pub const Connection = struct {
         path: []const u8,
         interface: ?[]const u8 = null,
         member: []const u8,
-        /// Fail instead of asking the bus to start the destination service.
         no_auto_start: bool = false,
     };
 
-    /// Connects to a message bus, authenticates and registers with Hello.
     pub fn open(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, bus: Bus) Error!*Connection {
         const variable: []const u8 = if (bus == .session) "DBUS_SESSION_BUS_ADDRESS" else "DBUS_SYSTEM_BUS_ADDRESS";
         const address = environ.get(variable) orelse if (bus == .system) "unix:path=/run/dbus/system_bus_socket" else return error.ConnectionFailed;
         return openBus(allocator, io, address);
     }
 
-    /// Connects to the message bus at `address`, authenticates and registers with Hello.
     pub fn openBus(allocator: std.mem.Allocator, io: std.Io, address: []const u8) Error!*Connection {
         const self = try openAddress(allocator, io, address);
         errdefer self.close();
@@ -925,7 +878,6 @@ pub const Connection = struct {
         return self;
     }
 
-    /// Connects and authenticates to `address` without registering on a bus.
     fn openAddress(allocator: std.mem.Allocator, io: std.Io, address: []const u8) Error!*Connection {
         var entries = std.mem.splitScalar(u8, address, ';');
         while (entries.next()) |entry| {
@@ -944,11 +896,10 @@ pub const Connection = struct {
         return error.ConnectionFailed;
     }
 
-    /// Fails pending calls and frees the connection. Never call this from within its own dispatch.
     pub fn close(self: *Connection) void {
         std.debug.assert(!self.dispatching);
         self.closed = true;
-        self.failAll("org.freedesktop.DBus.Error.Disconnected", "Connection closed");
+        while (self.pending.pop()) |item| item.handler(item.context, .{ .failed = .{ .name = "org.freedesktop.DBus.Error.Disconnected", .text = "Connection closed" } });
         for (self.subscriptions.items) |item| self.freeSubscription(item);
         self.subscriptions.deinit(self.allocator);
         for (self.names.items) |watch| self.freeWatch(watch);
@@ -960,7 +911,6 @@ pub const Connection = struct {
         self.exports.deinit(self.allocator);
         for (self.in_fds.items) |fd| _ = linux.close(fd);
         for (self.out_fds.items) |fd| _ = linux.close(fd);
-        // Sent and received bytes may include secrets such as passwords.
         std.crypto.secureZero(u8, self.in.allocatedSlice());
         std.crypto.secureZero(u8, self.out.allocatedSlice());
         self.pending.deinit(self.allocator);
@@ -975,7 +925,6 @@ pub const Connection = struct {
 
     fn authenticate(self: *Connection) Error!void {
         var line: [128]u8 = undefined;
-        // A NUL byte precedes authentication; the uid is sent as hex-encoded decimal digits.
         var digits: [16]u8 = undefined;
         const uid = std.fmt.bufPrint(&digits, "{d}", .{linux.getuid()}) catch unreachable;
         var hex: [32]u8 = undefined;
@@ -984,13 +933,12 @@ pub const Connection = struct {
         try self.writeRaw(auth);
         if (!std.mem.startsWith(u8, try self.readLine(&line), "OK ")) return error.AuthenticationFailed;
         try self.writeRaw("NEGOTIATE_UNIX_FD\r\n");
-        _ = try self.readLine(&line); // AGREE_UNIX_FD, or ERROR when descriptors cannot be passed.
+        _ = try self.readLine(&line);
         try self.writeRaw("BEGIN\r\n");
     }
     fn writeRaw(self: *Connection, bytes: []const u8) Error!void {
         fdio.blockingFile(self.fd).writeStreamingAll(self.io, bytes) catch return error.IoFailed;
     }
-    /// Reads one CRLF line a byte at a time so no message bytes are consumed early.
     fn readLine(self: *Connection, buffer: []u8) Error![]const u8 {
         const io = self.io;
         var len: usize = 0;
@@ -1030,7 +978,6 @@ pub const Connection = struct {
         return .{ .kind = .method_call, .flags = flags | (if (target.no_auto_start) @as(u8, 0x2) else 0), .serial = serial, .destination = target.destination, .path = target.path, .interface = target.interface, .member = target.member, .arena = undefined };
     }
 
-    /// Sends a method call; `handler` receives the reply or failure exactly once unless cancelled.
     pub fn call(self: *Connection, target: Call, args: anytype, timeout_ms: u32, handler: ReplyHandler, context: ?*anyopaque) Error!u32 {
         const serial = self.nextSerial();
         try self.queue(callHeader(serial, 0, target), args);
@@ -1039,12 +986,10 @@ pub const Connection = struct {
         if (self.on_schedule) |notify| notify(self.schedule_context);
         return serial;
     }
-    /// Sends a method call whose reply is not wanted.
     pub fn send(self: *Connection, target: Call, args: anytype) Error!void {
         try self.queue(callHeader(self.nextSerial(), no_reply_expected, target), args);
         try self.flush();
     }
-    /// Forgets a pending call; its handler will not run.
     pub fn cancel(self: *Connection, serial: u32) void {
         for (self.pending.items, 0..) |item, i| if (item.serial == serial) {
             _ = self.pending.orderedRemove(i);
@@ -1054,12 +999,10 @@ pub const Connection = struct {
     pub fn emit(self: *Connection, path: []const u8, interface: []const u8, member: []const u8, args: anytype) Error!void {
         return self.emitTo(null, path, interface, member, args);
     }
-    /// Emits a signal; with a destination it is unicast to that connection only.
     pub fn emitTo(self: *Connection, destination: ?[]const u8, path: []const u8, interface: []const u8, member: []const u8, args: anytype) Error!void {
         try self.queue(.{ .kind = .signal, .serial = self.nextSerial(), .destination = destination, .path = path, .interface = interface, .member = member, .arena = undefined }, args);
         try self.flush();
     }
-    /// Replies to a method call received through `register`.
     pub fn reply(self: *Connection, to: *const Message, args: anytype) Error!void {
         if (to.flags & no_reply_expected != 0) return;
         try self.queue(.{ .kind = .method_return, .serial = self.nextSerial(), .reply_serial = to.serial, .destination = to.sender, .arena = undefined }, args);
@@ -1071,11 +1014,9 @@ pub const Connection = struct {
         try self.flush();
     }
 
-    /// Receives matching signals; null filters match anything. Adds a bus match rule.
     pub fn subscribe(self: *Connection, sender: ?[]const u8, interface: ?[]const u8, member: ?[]const u8, path: ?[]const u8, handler: MessageHandler, context: ?*anyopaque) Error!u32 {
         return self.subscribeArg0(sender, interface, member, path, null, handler, context);
     }
-    /// Like `subscribe`, also requiring the first argument to be the string `arg0`.
     pub fn subscribeArg0(self: *Connection, sender: ?[]const u8, interface: ?[]const u8, member: ?[]const u8, path: ?[]const u8, arg0: ?[]const u8, handler: MessageHandler, context: ?*anyopaque) Error!u32 {
         var rule: std.Io.Writer.Allocating = .init(self.allocator);
         defer rule.deinit();
@@ -1112,7 +1053,6 @@ pub const Connection = struct {
         self.allocator.free(item.rule);
     }
 
-    /// Starts tracking the owner of `name`: a match rule for its NameOwnerChanged and a GetNameOwner query.
     fn watchName(self: *Connection, name: []const u8) Error!void {
         for (self.names.items) |watch| if (std.mem.eql(u8, watch.name, name)) {
             watch.refs += 1;
@@ -1128,7 +1068,7 @@ pub const Connection = struct {
         try self.names.append(self.allocator, watch);
         if (self.unique_name.len == 0) return;
         self.send(.{ .destination = bus_name, .path = bus_path, .interface = bus_name, .member = "AddMatch" }, .{rule}) catch {};
-        watch.serial = self.call(.{ .destination = bus_name, .path = bus_path, .interface = bus_name, .member = "GetNameOwner" }, .{name}, 25000, &ownerReply, watch) catch 0;
+        watch.serial = self.call(.{ .destination = bus_name, .path = bus_path, .interface = bus_name, .member = "GetNameOwner" }, .{name}, 25000, mainloop.erase(ownerReply), watch) catch 0;
     }
     fn unwatchName(self: *Connection, name: []const u8) void {
         for (self.names.items, 0..) |watch, i| if (std.mem.eql(u8, watch.name, name)) {
@@ -1147,10 +1087,8 @@ pub const Connection = struct {
         self.allocator.free(watch.rule);
         self.allocator.destroy(watch);
     }
-    fn ownerReply(context: ?*anyopaque, result: Reply) void {
-        const watch: *NameWatch = @ptrCast(@alignCast(context));
+    fn ownerReply(watch: *NameWatch, result: Reply) void {
         watch.serial = 0;
-        // NameHasNoOwner leaves the name unowned until NameOwnerChanged says otherwise.
         const message = switch (result) {
             .ok => |value| value,
             .failed => return,
@@ -1158,7 +1096,6 @@ pub const Connection = struct {
         const owner = message.read(struct { []const u8 }) catch return;
         watch.setOwner(owner[0]);
     }
-    /// The unique name currently owning `name`, if it is being watched and owned.
     pub fn ownerOf(self: *const Connection, name: []const u8) ?[]const u8 {
         for (self.names.items) |watch| if (std.mem.eql(u8, watch.name, name)) return watch.owner;
         return null;
@@ -1171,7 +1108,6 @@ pub const Connection = struct {
         return std.mem.eql(u8, owner, actual);
     }
 
-    /// Routes method calls for `interface` at `path` to `handler`, which must reply.
     pub fn register(self: *Connection, path: []const u8, interface: []const u8, handler: MessageHandler, context: ?*anyopaque) Error!u32 {
         self.next_id += 1;
         const owned_path = try self.allocator.dupe(u8, path);
@@ -1181,13 +1117,9 @@ pub const Connection = struct {
         try self.exports.append(self.allocator, .{ .id = self.next_id, .path = owned_path, .interface = owned_interface, .handler = handler, .context = context });
         return self.next_id;
     }
-    /// Exports `info` at `path`: calls are checked against its method signatures before
-    /// reaching `handler`, and introspection and properties (through `get`) are answered here.
-    /// `info` must outlive the export.
     pub fn exportObject(self: *Connection, path: []const u8, info: *const InterfaceInfo, handler: ?MessageHandler, get: ?PropertyGetter, context: ?*anyopaque) Error!u32 {
         return self.exportWritable(path, info, handler, get, null, context);
     }
-    /// Like `exportObject`, with `set` answering Properties.Set for writable properties.
     pub fn exportWritable(self: *Connection, path: []const u8, info: *const InterfaceInfo, handler: ?MessageHandler, get: ?PropertyGetter, set: ?PropertySetter, context: ?*anyopaque) Error!u32 {
         const id = try self.register(path, info.name, handler orelse &ignoreCall, context);
         const item = &self.exports.items[self.exports.items.len - 1];
@@ -1199,7 +1131,6 @@ pub const Connection = struct {
     }
     fn ignoreCall(_: ?*anyopaque, _: *const Message) void {}
 
-    /// Requests a well-known name and waits for the bus; returns RequestName's reply code (1 = primary owner).
     pub fn requestName(self: *Connection, name: []const u8, flags: u32) (Error || error{CallFailed})!u32 {
         const result = try self.callBlocking(.{ .destination = bus_name, .path = bus_path, .interface = bus_name, .member = "RequestName" }, .{ name, flags }, 25000);
         defer result.deinit();
@@ -1233,7 +1164,6 @@ pub const Connection = struct {
         };
     }
 
-    /// Sends buffered messages, blocking until the socket accepts them.
     pub fn flush(self: *Connection) Error!void {
         while (self.out.items.len > 0) {
             var iov = [_]std.posix.iovec_const{.{ .base = self.out.items.ptr, .len = self.out.items.len }};
@@ -1242,8 +1172,8 @@ pub const Connection = struct {
             const fd_count = @min(self.out_fds.items.len, 64);
             if (fd_count > 0) {
                 std.mem.writeInt(usize, control[0..8], 16 + fd_count * 4, .little);
-                std.mem.writeInt(i32, control[8..12], 1, .little); // SOL_SOCKET
-                std.mem.writeInt(i32, control[12..16], 1, .little); // SCM_RIGHTS
+                std.mem.writeInt(i32, control[8..12], 1, .little);
+                std.mem.writeInt(i32, control[12..16], 1, .little);
                 for (self.out_fds.items[0..fd_count], 0..) |fd, i| std.mem.writeInt(i32, control[16 + i * 4 ..][0..4], fd, .little);
                 header.control = &control;
                 header.controllen = std.mem.alignForward(usize, 16 + fd_count * 4, 8);
@@ -1264,7 +1194,6 @@ pub const Connection = struct {
         }
     }
 
-    /// Reads available bytes without blocking; returns whether any arrived.
     fn read(self: *Connection) Error!bool {
         if (self.closed) return error.ConnectionClosed;
         try self.in.ensureUnusedCapacity(self.allocator, 64 * 1024);
@@ -1283,14 +1212,12 @@ pub const Connection = struct {
         return true;
     }
 
-    /// A received message together with the arena that owns its contents.
     pub const Owned = struct {
         arena: *std.heap.ArenaAllocator,
         value: Message,
         pub fn message(self: *const Owned) *const Message {
             return &self.value;
         }
-        /// Closes the message's descriptors too: like a GUnixFDList, keepers must dup what they keep.
         pub fn deinit(self: *const Owned) void {
             for (self.value.fds) |fd| _ = linux.close(fd);
             const child = self.arena.child_allocator;
@@ -1299,7 +1226,6 @@ pub const Connection = struct {
         }
     };
 
-    /// Takes the complete message at `offset` in the receive buffer, if there is one.
     fn take(self: *Connection, offset: usize) Error!?Owned {
         const rest = self.in.items[offset..];
         const length = (messageLength(rest) catch return error.InvalidMessage) orelse return null;
@@ -1313,7 +1239,6 @@ pub const Connection = struct {
         const bytes = try arena.allocator().dupe(u8, rest[0..length]);
         std.mem.copyForwards(u8, self.in.items[offset .. self.in.items.len - length], self.in.items[offset + length ..]);
         self.in.items.len -= length;
-        // Descriptors are queued in arrival order and consumed by the messages that declare them.
         const fds = try arena.allocator().dupe(i32, self.in_fds.items);
         const value = parse(arena.allocator(), bytes, fds) catch return error.InvalidMessage;
         const used = value.fds.len;
@@ -1322,8 +1247,6 @@ pub const Connection = struct {
         return .{ .arena = arena, .value = value };
     }
 
-    /// Calls and waits for the reply, leaving other messages for later dispatch.
-    /// A D-Bus error reply becomes `error.CallFailed`; use `call` to see its details.
     pub fn callBlocking(self: *Connection, target: Call, args: anytype, timeout_ms: u32) (Error || error{CallFailed})!Owned {
         const result = try self.callBlockingRaw(target, args, timeout_ms);
         if (result.value.kind == .@"error") {
@@ -1332,10 +1255,7 @@ pub const Connection = struct {
         }
         return result;
     }
-    /// Like `callBlocking`, but returns error replies too, for callers that report their details.
     pub fn callBlockingRaw(self: *Connection, target: Call, args: anytype, timeout_ms: u32) Error!Owned {
-        // Messages read while waiting stay buffered; an event loop must be told to dispatch them,
-        // because the socket will not become readable for data already received.
         defer if (self.in.items.len > 0) if (self.on_backlog) |notify| notify(self.schedule_context);
         const serial = self.nextSerial();
         try self.queue(callHeader(serial, 0, target), args);
@@ -1359,7 +1279,6 @@ pub const Connection = struct {
         }
     }
 
-    /// Reads without blocking and dispatches every complete message.
     pub fn readAndDispatch(self: *Connection) Error!void {
         while (try self.read()) {}
         try self.dispatchPending();
@@ -1390,7 +1309,6 @@ pub const Connection = struct {
             },
             .signal => {
                 self.trackOwner(message);
-                // Collect matches first: handlers may subscribe or unsubscribe while running.
                 var ids: [64]u32 = undefined;
                 var count: usize = 0;
                 for (self.subscriptions.items) |item| {
@@ -1408,7 +1326,6 @@ pub const Connection = struct {
             _ => {},
         }
     }
-    /// Applies NameOwnerChanged from the bus to watched names.
     fn trackOwner(self: *Connection, message: *const Message) void {
         if (!matches(bus_name, message.sender) or !matches(bus_name, message.interface) or !matches("NameOwnerChanged", message.member)) return;
         const change = message.read(struct { []const u8, []const u8, []const u8 }) catch return;
@@ -1438,7 +1355,6 @@ pub const Connection = struct {
             if (interface) |name| if (!std.mem.eql(u8, name, item.interface)) continue;
             if (item.info) |info| {
                 const method = info.method(member) orelse {
-                    // Without an interface, another export at this path may have the method.
                     if (interface == null) continue;
                     return self.replyErrorFormat(message, "org.freedesktop.DBus.Error.UnknownMethod", "No such method “{s}”", .{member});
                 };
@@ -1448,8 +1364,6 @@ pub const Connection = struct {
             handler(item.context, message);
             return;
         }
-        // Like GDBus, an unknown path is reported the same way as an unknown interface,
-        // so clients written against GDBus services see the same error.
         return self.replyErrorFormat(message, "org.freedesktop.DBus.Error.UnknownMethod", "No such interface “{s}” on object at path {s}", .{ interface orelse "", path });
     }
     fn replyErrorFormat(self: *Connection, to: *const Message, name: []const u8, comptime format: []const u8, args: anytype) Error!void {
@@ -1491,7 +1405,6 @@ pub const Connection = struct {
         return self.replyErrorFormat(message, "org.freedesktop.DBus.Error.UnknownMethod", "No such method “{s}”", .{member});
     }
 
-    /// Describes the interfaces exported at `path` and its immediate children.
     fn introspect(self: *Connection, message: *const Message, path: []const u8) Error!void {
         var xml: std.Io.Writer.Allocating = .init(message.arena);
         const w = &xml.writer;
@@ -1505,7 +1418,6 @@ pub const Connection = struct {
             } else w.print("  <interface name=\"{s}\"/>\n", .{item.interface}) catch return error.OutOfMemory;
         }
         if (found) w.writeAll(standard_interfaces) catch return error.OutOfMemory;
-        // Child nodes, each named once.
         const prefix_len = if (std.mem.eql(u8, path, "/")) 1 else path.len + 1;
         var children: std.ArrayList([]const u8) = .empty;
         for (self.exports.items) |item| {
@@ -1524,7 +1436,6 @@ pub const Connection = struct {
         return self.reply(message, .{xml.written()});
     }
 
-    /// Fails calls whose timeout has passed; returns milliseconds until the next deadline, if any.
     pub fn expire(self: *Connection) ?i64 {
         const now = monotonicMs(self.io);
         var index: usize = 0;
@@ -1543,25 +1454,18 @@ pub const Connection = struct {
         return if (earliest) |value| @max(0, value - now) else null;
     }
 
-    /// Milliseconds until the earliest pending call times out, without running handlers.
     pub fn nextTimeout(self: *const Connection) ?i64 {
         var earliest: ?i64 = null;
         for (self.pending.items) |item| earliest = if (earliest) |value| @min(value, item.deadline) else item.deadline;
         return if (earliest) |value| @max(0, value - monotonicMs(self.io)) else null;
     }
 
-    /// Marks the connection broken and fails every pending call, without freeing it.
     pub fn disconnect(self: *Connection) void {
         self.closed = true;
-        self.failAll("org.freedesktop.DBus.Error.Disconnected", "Connection closed");
-    }
-
-    fn failAll(self: *Connection, name: []const u8, text: []const u8) void {
-        while (self.pending.pop()) |item| item.handler(item.context, .{ .failed = .{ .name = name, .text = text } });
+        while (self.pending.pop()) |item| item.handler(item.context, .{ .failed = .{ .name = "org.freedesktop.DBus.Error.Disconnected", .text = "Connection closed" } });
     }
 };
 
-/// The first body argument when it is a string or object path, for arg0 matching.
 fn firstString(message: *const Message) ?[]const u8 {
     if (message.signature.len == 0 or (message.signature[0] != 's' and message.signature[0] != 'o')) return null;
     var reader: Reader = .{ .bytes = message.body, .arena = message.arena };
@@ -1596,9 +1500,7 @@ fn connectEntry(io: std.Io, entry: []const u8) !i32 {
     return stream.socket.handle;
 }
 
-/// Decodes D-Bus address escapes (%xx) into `out`, leaving room for a terminator.
 fn unescape(value: []const u8, out: []u8) !usize {
-    // std.Uri leaves malformed escapes as they are; D-Bus addresses reject them.
     var len = value.len;
     var at: usize = 0;
     while (std.mem.indexOfScalarPos(u8, value, at, '%')) |percent| {
@@ -1610,8 +1512,6 @@ fn unescape(value: []const u8, out: []u8) !usize {
     if (len >= out.len) return error.Unsupported;
     return std.Uri.percentDecodeBackwards(out[0..len], value).len;
 }
-
-// ---------------------------------------------------------------- Introspection
 
 const introspection_header =
     \\<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
@@ -1636,18 +1536,13 @@ const standard_interfaces =
     \\
 ;
 
-/// Follows the owner of a bus name like `g_bus_watch_name`: the first callback
-/// reports the current state, then each change calls `vanished` for a lost
-/// owner and `appeared` for a new one. Callbacks may stop the watcher.
 pub const NameWatcher = struct {
     connection: *Connection,
     name: []u8,
     subscription: u32 = 0,
     serial: u32 = 0,
     owner: ?[]u8 = null,
-    /// Set once the first state is known; a reply older than a signal is ignored.
     known: bool = false,
-    /// While callbacks run, `destroy` only marks the watcher.
     dispatching: bool = false,
     dying: bool = false,
     appeared: *const fn (context: ?*anyopaque, owner: []const u8) void,
@@ -1661,9 +1556,9 @@ pub const NameWatcher = struct {
         const copy = try allocator.dupe(u8, name);
         errdefer allocator.free(copy);
         self.* = .{ .connection = connection, .name = copy, .appeared = appeared, .vanished = vanished, .context = context };
-        self.subscription = try connection.subscribeArg0(bus_name, bus_name, "NameOwnerChanged", bus_path, name, &changed, self);
+        self.subscription = try connection.subscribeArg0(bus_name, bus_name, "NameOwnerChanged", bus_path, name, mainloop.erase(changed), self);
         errdefer connection.unsubscribe(self.subscription);
-        self.serial = try connection.call(.{ .destination = bus_name, .path = bus_path, .interface = bus_name, .member = "GetNameOwner" }, .{name}, 25000, &replied, self);
+        self.serial = try connection.call(.{ .destination = bus_name, .path = bus_path, .interface = bus_name, .member = "GetNameOwner" }, .{name}, 25000, mainloop.erase(replied), self);
         return self;
     }
     pub fn destroy(self: *NameWatcher) void {
@@ -1680,8 +1575,7 @@ pub const NameWatcher = struct {
         allocator.free(self.name);
         allocator.destroy(self);
     }
-    fn replied(context: ?*anyopaque, reply: Reply) void {
-        const self: *NameWatcher = @ptrCast(@alignCast(context));
+    fn replied(self: *NameWatcher, reply: Reply) void {
         self.serial = 0;
         if (self.known) return;
         const owner: ?[]const u8 = switch (reply) {
@@ -1692,12 +1586,10 @@ pub const NameWatcher = struct {
         self.update(owner);
         self.finish();
     }
-    fn changed(context: ?*anyopaque, message: *const Message) void {
-        const self: *NameWatcher = @ptrCast(@alignCast(context));
+    fn changed(self: *NameWatcher, message: *const Message) void {
         const args = message.read(struct { []const u8, []const u8, []const u8 }) catch return;
         if (!std.mem.eql(u8, args[0], self.name)) return;
         self.dispatching = true;
-        // A lost owner is reported before its replacement appears.
         if (self.owner != null and args[2].len > 0) self.update(null);
         if (!self.dying) self.update(if (args[2].len > 0) args[2] else null);
         self.finish();
@@ -1729,7 +1621,6 @@ const MethodInfo = struct { name: []const u8, in: []const u8, out: []const u8 };
 const PropertyInfo = struct { name: []const u8, signature: []const u8, readable: bool, writable: bool };
 pub const InterfaceInfo = struct {
     name: []const u8,
-    /// The interface's original element, served verbatim by Introspect.
     xml: []const u8,
     methods: []const MethodInfo,
     properties: []const PropertyInfo,
@@ -1744,13 +1635,10 @@ pub const InterfaceInfo = struct {
     }
 };
 
-/// Interfaces parsed from introspection XML. Names point into the XML, which must outlive this.
 pub const Introspection = struct {
     allocator: std.mem.Allocator,
     interfaces: []const InterfaceInfo,
 
-    /// Parses the subset of introspection XML used by interface definitions:
-    /// node, interface, method, signal, property, arg and annotation elements.
     pub fn parse(allocator: std.mem.Allocator, xml: []const u8) !Introspection {
         var interfaces: std.ArrayList(InterfaceInfo) = .empty;
         errdefer {
@@ -1793,7 +1681,6 @@ pub const Introspection = struct {
                     try interfaces.ensureUnusedCapacity(allocator, 1);
                     const owned_properties = try properties.toOwnedSlice(allocator);
                     errdefer allocator.free(owned_properties);
-                    // Taken last: nothing can fail after the methods leave their list.
                     const owned_methods = try methods.toOwnedSlice(allocator);
                     interfaces.appendAssumeCapacity(.{ .name = name, .xml = xml[interface_start..position], .methods = owned_methods, .properties = owned_properties });
                     interface_name = null;
@@ -1807,7 +1694,6 @@ pub const Introspection = struct {
                 }
             } else if (std.mem.eql(u8, element, "method") and interface_name != null) {
                 if (!closing) {
-                    // A new method, possibly self-closing with no arguments.
                     method_name = attribute(attributes, "name") orelse return error.InvalidXml;
                     in.clearRetainingCapacity();
                     out.clearRetainingCapacity();
@@ -1857,7 +1743,6 @@ pub const Introspection = struct {
     }
 };
 
-/// The value of `key="value"` (or single-quoted) within an element's attributes.
 fn attribute(attributes: []const u8, key: []const u8) ?[]const u8 {
     var rest = attributes;
     while (true) {
@@ -1874,8 +1759,6 @@ fn attribute(attributes: []const u8, key: []const u8) ?[]const u8 {
     }
 }
 
-// ---------------------------------------------------------------- Tests
-
 test "signatures follow D-Bus type codes for Zig types" {
     try std.testing.expectEqualStrings("s", signatureOf([]const u8));
     try std.testing.expectEqualStrings("as", signatureOf([]const []const u8));
@@ -1891,7 +1774,6 @@ test "messages round-trip with alignment, nested containers and variants" {
     const hints = Dict([]const u8, Value){ .entries = &.{.{ .key = "urgency", .value = urgency }} };
     var message = try encode(allocator, .{ .kind = .method_call, .serial = 7, .destination = "org.freedesktop.Notifications", .path = "/org/freedesktop/Notifications", .interface = "org.freedesktop.Notifications", .member = "Notify", .arena = undefined }, .{ "desktop-zig", @as(u32, 0), "icon", "Title", "Body", @as([]const []const u8, &.{"default"}), hints, @as(i32, -1) });
     defer message.deinit();
-    // The body starts 8-aligned after the header fields.
     try std.testing.expectEqual(@as(usize, 0), (message.bytes.items.len - std.mem.readInt(u32, message.bytes.items[4..8], .little)) % 8);
     var arena: std.heap.ArenaAllocator = .init(allocator);
     defer arena.deinit();
@@ -1907,7 +1789,6 @@ test "messages round-trip with alignment, nested containers and variants" {
     try std.testing.expectEqualStrings("urgency", args[6].entries[0].key);
     try std.testing.expectEqual(@as(u8, 2), args[6].entries[0].value.byte);
     try std.testing.expectEqual(@as(i32, -1), args[7]);
-    // A dictionary read as a single Value needs the matching signature.
     try std.testing.expectError(error.UnexpectedSignature, parsed.read(struct { []const u8, u32, []const u8, []const u8, []const u8, []const []const u8, Value, i32 }));
 }
 
@@ -1928,7 +1809,6 @@ test "dynamic values decode any signature and look up dictionary keys" {
     try std.testing.expectEqual(@as(f64, 2.5), values[2]);
     try std.testing.expectEqualStrings("/a/b", values[3].value);
     var buffer: [32]u8 = undefined;
-    // Decoding a variant yields the value it contains.
     try std.testing.expectEqualStrings("a{sv}", try values[0].signatureInto(&buffer));
 }
 
@@ -1938,13 +1818,12 @@ test "malformed messages are rejected" {
     defer message.deinit();
     var arena: std.heap.ArenaAllocator = .init(allocator);
     defer arena.deinit();
-    // The body is "text" (length, 4 bytes, NUL, padding to 12) followed by a u32 boolean.
     try std.testing.expectError(error.InvalidMessage, parse(arena.allocator(), message.bytes.items[0 .. message.bytes.items.len - 1], &.{}));
     var bytes = try arena.allocator().dupe(u8, message.bytes.items);
     bytes[bytes.len - 4] = 2;
     try std.testing.expectError(error.InvalidMessage, (try parse(arena.allocator(), bytes, &.{})).read(struct { []const u8, bool }));
     bytes[bytes.len - 4] = 1;
-    bytes[bytes.len - 8] = 'x'; // the string's terminator
+    bytes[bytes.len - 8] = 'x';
     try std.testing.expectError(error.InvalidMessage, (try parse(arena.allocator(), bytes, &.{})).read(struct { []const u8, bool }));
     bytes[bytes.len - 8] = 0;
     try std.testing.expect((try (try parse(arena.allocator(), bytes, &.{})).read(struct { []const u8, bool }))[1]);

@@ -16,15 +16,11 @@ const Resources = @import("desktop-resources.zig").Resources;
 pub const App = struct {
     refs: u32 = 1,
     arena: std.heap.ArenaAllocator,
-    /// The desktop file ID, such as "org.gnome.Nautilus.desktop"; empty for commands.
     id: []const u8 = "",
     filename: ?[]const u8 = null,
     name: []const u8 = "Unnamed",
-    /// X-GNOME-FullName when present, otherwise the name.
     display_name: []const u8 = "Unnamed",
-    /// The raw Icon value.
     icon_value: ?[]const u8 = null,
-    /// The icon to load: an absolute path, or a theme name without an image suffix.
     icon: ?[]const u8 = null,
     exec: ?[]const u8 = null,
     path: ?[]const u8 = null,
@@ -34,7 +30,6 @@ pub const App = struct {
     dbus_activatable: bool = false,
     only_show_in: ?[]const []const u8 = null,
     not_show_in: ?[]const []const u8 = null,
-    /// The MimeType list, as written.
     mime_types: []const []const u8 = &.{},
 
     pub fn ref(self: *App) *App {
@@ -50,8 +45,6 @@ pub const App = struct {
         }
     }
 
-    /// Parses a desktop entry; null when GIO would not consider it an application.
-    /// Parses a desktop entry; `io` checks that its programs exist.
     pub fn parse(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, data: []const u8, id: []const u8, filename: ?[]const u8) !?*App {
         var arena = std.heap.ArenaAllocator.init(gpa);
         const self = build(&arena, io, environ, data, id, filename) catch |err| {
@@ -98,7 +91,6 @@ pub const App = struct {
         return self;
     }
 
-    /// An application that runs `command`, like g_app_info_create_from_commandline.
     pub fn fromCommandLine(gpa: std.mem.Allocator, command: []const u8, name: []const u8) !*App {
         var arena = std.heap.ArenaAllocator.init(gpa);
         errdefer arena.deinit();
@@ -110,7 +102,6 @@ pub const App = struct {
         return self;
     }
 
-    /// Whether menus list the application, honouring XDG_CURRENT_DESKTOP.
     pub fn shouldShow(self: *const App, environ: *const std.process.Environ.Map) bool {
         if (self.no_display) return false;
         var desktops = std.mem.splitScalar(u8, environ.get("XDG_CURRENT_DESKTOP") orelse "", ':');
@@ -122,22 +113,16 @@ pub const App = struct {
         return self.only_show_in == null;
     }
 
-    /// Whether the command accepts URIs (%u or %U) rather than only local files.
     fn supportsUris(self: *const App) bool {
         const command = self.exec orelse return false;
         return std.mem.indexOf(u8, command, "%u") != null or std.mem.indexOf(u8, command, "%U") != null;
     }
 
-    /// The command with field codes expanded and no files, split into arguments.
     pub fn argv(self: *const App, allocator: std.mem.Allocator) ![][]u8 {
         var none: []const []const u8 = &.{};
         return self.argvFor(allocator, &none);
     }
 
-    /// The command for the next of `uris`, consuming those it uses, as GIO's
-    /// expand_application_parameters: %u and %f take one, %U and %F take all,
-    /// and a command without them gets one file appended. %f gives local paths
-    /// and skips URIs without one.
     fn argvFor(self: *const App, allocator: std.mem.Allocator, uris: *[]const []const u8) ![][]u8 {
         const command = self.exec orelse return error.MissingCommand;
         var expanded: std.ArrayList(u8) = .empty;
@@ -152,7 +137,6 @@ pub const App = struct {
             i += 1;
             try self.expandCode(allocator, &expanded, command[i], uris);
         }
-        // GIO appends a file argument when no field code took one.
         if (offered > 0 and uris.len == offered) {
             try expanded.append(allocator, ' ');
             try self.expandCode(allocator, &expanded, 'f', uris);
@@ -180,24 +164,17 @@ pub const App = struct {
                 }
                 uris.* = uris.*[uris.len..];
             },
-            // Deprecated and unknown codes expand to nothing.
             else => {},
         }
     }
 
     fn expandUri(allocator: std.mem.Allocator, out: *std.ArrayList(u8), code: u8, uri: []const u8) !void {
         if (code == 'u' or code == 'U') return shellQuote(allocator, out, uri);
-        // %f and %F want paths; a plain path is already one.
         if (std.fs.path.isAbsolute(uri)) return shellQuote(allocator, out, uri);
         const path = paths.pathFromUri(allocator, uri) orelse return;
         try shellQuote(allocator, out, path);
     }
 
-    /// Starts the application with `options`: D-Bus activation or Open when the
-    /// entry asks for it, otherwise its command once per URI group, in a
-    /// terminal when Terminal is set. Errors that are known at once are
-    /// returned; otherwise `done`, when given, later receives the outcome on
-    /// the main loop.
     pub fn launch(self: *const App, gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, options: LaunchOptions, done: ?Done, context: ?*anyopaque) !void {
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
@@ -221,7 +198,6 @@ pub const App = struct {
         if (done) |callback| Completion.later(gpa, loop, callback, context, true);
     }
 
-    /// The arguments `launch` executes without URIs.
     pub fn launchArgs(self: *const App, allocator: std.mem.Allocator) ![][]u8 {
         var none: []const []const u8 = &.{};
         return self.launchArgsFor(allocator, &none);
@@ -230,7 +206,6 @@ pub const App = struct {
     fn launchArgsFor(self: *const App, allocator: std.mem.Allocator, uris: *[]const []const u8) ![][]u8 {
         const args = try self.argvFor(allocator, uris);
         if (!self.terminal) return args;
-        // GIO's terminal list does not consistently include Ghostty.
         const wrapped = try allocator.alloc([]u8, args.len + 2);
         wrapped[0] = try allocator.dupe(u8, "ghostty");
         wrapped[1] = try allocator.dupe(u8, "-e");
@@ -241,15 +216,12 @@ pub const App = struct {
 
 const LaunchOptions = struct {
     uris: []const []const u8 = &.{},
-    /// An xdg-activation token for the started application.
     activation_token: ?[]const u8 = null,
-    /// Optional slot filled with the pending D-Bus activation request, if any.
     request: ?*?*@import("desktop-dbus-loop.zig").Request = null,
 };
 
 pub const Done = *const fn (?*anyopaque, bool) void;
 
-/// Delivers a launch outcome on the main loop.
 const Completion = struct {
     allocator: std.mem.Allocator,
     done: Done,
@@ -283,7 +255,6 @@ const Completion = struct {
     }
 };
 
-/// A desktop file ID without ".desktop", when it is a valid D-Bus name.
 fn busName(id: []const u8) ?[]const u8 {
     if (!std.mem.endsWith(u8, id, ".desktop")) return null;
     const name = id[0 .. id.len - ".desktop".len];
@@ -296,8 +267,6 @@ fn busName(id: []const u8) ?[]const u8 {
     return name;
 }
 
-/// org.freedesktop.Application Activate, or Open with URIs, on the
-/// application's well-known name, without waiting for the reply.
 fn activate(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, name: []const u8, options: LaunchOptions, done: ?Done, context: ?*anyopaque) !void {
     const dbus = @import("dbus");
     var arena = std.heap.ArenaAllocator.init(gpa);
@@ -333,7 +302,6 @@ fn activate(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Envi
     if (options.request) |slot| slot.* = req;
 }
 
-/// GThemedIcon names drop image suffixes; absolute paths are files.
 fn iconName(value: []const u8) []const u8 {
     if (std.fs.path.isAbsolute(value)) return value;
     for ([_][]const u8{ ".png", ".xpm", ".svg", ".svgz" }) |suffix| if (std.mem.endsWith(u8, value, suffix)) {
@@ -342,9 +310,6 @@ fn iconName(value: []const u8) []const u8 {
     return value;
 }
 
-/// The languages to try for localized keys, as g_get_language_names: each
-/// locale from $LANGUAGE, $LC_ALL, $LC_MESSAGES or $LANG with its variants
-/// from most to least specific, then "C".
 fn languageNames(environ: *const std.process.Environ.Map, allocator: std.mem.Allocator) ![]const []const u8 {
     var value: []const u8 = "C";
     for ([_][]const u8{ "LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG" }) |name| if (environ.get(name)) |found| if (found.len > 0) {
@@ -358,7 +323,6 @@ fn languageNames(environ: *const std.process.Environ.Map, allocator: std.mem.All
     return names.toOwnedSlice(allocator);
 }
 
-/// language[_territory][.codeset][@modifier], most specific first.
 fn appendVariants(allocator: std.mem.Allocator, names: *std.ArrayList([]const u8), locale: []const u8) !void {
     const at = std.mem.indexOfScalar(u8, locale, '@');
     const modifier = if (at) |index| locale[index..] else "";
@@ -384,8 +348,6 @@ fn appendVariants(allocator: std.mem.Allocator, names: *std.ArrayList([]const u8
     }
 }
 
-/// The parts of GKeyFile the desktop entry specification needs. Values are
-/// decoded into the allocator given to `parse`, normally an arena.
 const KeyFile = struct {
     allocator: std.mem.Allocator,
     first_group: ?[]const u8 = null,
@@ -413,7 +375,6 @@ const KeyFile = struct {
             const key = std.mem.trimEnd(u8, line[0..equals], " \t");
             if (key.len == 0) return error.InvalidKeyFile;
             const value = std.mem.trimStart(u8, line[equals + 1 ..], " \t");
-            // A later duplicate replaces the earlier value.
             for (self.entries.items) |*entry| {
                 if (std.mem.eql(u8, entry.group, current) and std.mem.eql(u8, entry.key, key)) {
                     entry.value = value;
@@ -433,7 +394,6 @@ const KeyFile = struct {
         return self.unescape(self.raw(group, key) orelse return null) catch null;
     }
 
-    /// The value for the first matching language, as g_key_file_get_locale_string.
     fn localeString(self: *const KeyFile, group: []const u8, key: []const u8, languages: []const []const u8) ?[]const u8 {
         var name: [256]u8 = undefined;
         for (languages) |language| {
@@ -448,7 +408,6 @@ const KeyFile = struct {
         return std.mem.eql(u8, value, "true") or std.mem.eql(u8, value, "1");
     }
 
-    /// A semicolon-separated list; an escaped "\;" stays in its element.
     pub fn list(self: *const KeyFile, group: []const u8, key: []const u8) ?[]const []const u8 {
         const value = self.raw(group, key) orelse return null;
         var items: std.ArrayList([]const u8) = .empty;
@@ -467,7 +426,6 @@ const KeyFile = struct {
         return items.toOwnedSlice(self.allocator) catch null;
     }
 
-    /// GKeyFile escapes: \s \n \t \r \\ and, inside lists, \;.
     fn unescape(self: *const KeyFile, value: []const u8) ![]const u8 {
         var out = try self.allocator.alloc(u8, value.len);
         var len: usize = 0;
@@ -493,10 +451,6 @@ const KeyFile = struct {
     }
 };
 
-/// Splits a command line as g_shell_parse_argv: blanks separate words, single
-/// quotes are literal, double quotes allow \ before $ ` " \ and newline, a
-/// backslash outside quotes escapes the next byte, and # starts a comment at
-/// the beginning of a word. Nothing is expanded.
 fn shellParse(allocator: std.mem.Allocator, command: []const u8) ![][]u8 {
     var words: std.ArrayList([]u8) = .empty;
     var word: std.ArrayList(u8) = .empty;
@@ -518,7 +472,6 @@ fn shellParse(allocator: std.mem.Allocator, command: []const u8) ![][]u8 {
                 in_word = true;
                 if (i + 1 >= command.len) return error.InvalidCommand;
                 i += 1;
-                // A backslash-newline pair joins lines.
                 if (command[i] != '\n') try word.append(allocator, command[i]);
             },
             '\'' => {
@@ -553,7 +506,6 @@ fn shellParse(allocator: std.mem.Allocator, command: []const u8) ![][]u8 {
     return words.toOwnedSlice(allocator);
 }
 
-/// Appends `value` single-quoted for a shell, as g_shell_quote.
 pub fn shellQuote(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: []const u8) !void {
     try out.append(allocator, '\'');
     for (value) |byte| if (byte == '\'') try out.appendSlice(allocator, "'\\''") else try out.append(allocator, byte);
@@ -574,8 +526,6 @@ fn reapDetached(ptr: *anyopaque) bool {
     return (linux.errno(rc) == .SUCCESS and rc == 0) or linux.errno(rc) == .INTR;
 }
 
-/// Starts `args` in its own process group. When `loop` is given, a non-allocating
-/// timer reaps the child once it exits so long-running sessions leave no zombies.
 fn spawnDetached(io: std.Io, environ: *const std.process.Environ.Map, gpa: std.mem.Allocator, loop: ?*mainloop.MainLoop, args: []const []const u8, options: DetachedOptions) SpawnError!void {
     if (args.len == 0) return error.EmptyCommand;
     var extra_env: ?std.process.Environ.Map = null;
@@ -630,7 +580,6 @@ test "detached programs report exec failures" {
     try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, environ, allocator, null, &.{"true"}, .{ .directory = "/nonexistent/directory" }));
 }
 
-/// The directories searched for desktop files, highest priority first.
 fn applicationDirectories(environ: *const std.process.Environ.Map, allocator: std.mem.Allocator, dirs: *const paths.Dirs) ![]const []const u8 {
     var directories: std.ArrayList([]const u8) = .empty;
     try directories.append(allocator, try std.fmt.allocPrint(allocator, "{s}/applications", .{dirs.data}));
@@ -639,7 +588,6 @@ fn applicationDirectories(environ: *const std.process.Environ.Map, allocator: st
     while (system_dirs.next()) |dir| if (dir.len > 0) {
         try directories.append(allocator, try std.fmt.allocPrint(allocator, "{s}/applications", .{std.mem.trimEnd(u8, dir, "/")}));
     };
-    // Nixpkgs patches GIO to also search the Nix profiles, after the XDG directories.
     try directories.append(allocator, "/nix/var/nix/profiles/system/sw/share/applications");
     const state = environ.get("XDG_STATE_HOME") orelse "";
     if (state.len > 0)
@@ -651,8 +599,6 @@ fn applicationDirectories(environ: *const std.process.Environ.Map, allocator: st
     return directories.toOwnedSlice(allocator);
 }
 
-/// Every application, each ID once from the highest-priority directory; a
-/// Hidden entry hides that ID entirely. The caller unrefs each application.
 pub fn all(gpa: std.mem.Allocator, resources: *Resources) ![]*App {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -693,7 +639,6 @@ fn collect(gpa: std.mem.Allocator, allocator: std.mem.Allocator, io: std.Io, env
     }
 }
 
-/// The application with a desktop file ID such as "org.gnome.Nautilus.desktop".
 pub fn lookup(environ: *const std.process.Environ.Map, gpa: std.mem.Allocator, resources: *Resources, id: []const u8) ?*App {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -702,7 +647,6 @@ pub fn lookup(environ: *const std.process.Environ.Map, gpa: std.mem.Allocator, r
     const io = resources.io;
     const directories = applicationDirectories(environ, allocator, resources.dirs()) catch return null;
     for (directories) |directory| {
-        // "a-b-c.desktop" may be a-b-c.desktop, a/b-c.desktop, a-b/c.desktop or a/b/c.desktop.
         const dashes = std.mem.count(u8, id, "-");
         if (dashes > 12) continue;
         var choice: u32 = 0;
@@ -727,17 +671,12 @@ pub fn lookup(environ: *const std.process.Environ.Map, gpa: std.mem.Allocator, r
     return null;
 }
 
-/// A directory GIO consults for associations: its mimeapps.list files and,
-/// for application directories, the mimeinfo.cache update-desktop-database
-/// writes there.
 const AssociationDir = struct {
     lists: []const KeyFile,
     applications: ?[]const u8,
     cache: ?KeyFile = null,
 };
 
-/// Configuration directories, then application directories, highest priority
-/// first; each reads the lists for the current desktops, then mimeapps.list.
 fn associationDirs(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, dirs: *const paths.Dirs) ![]const AssociationDir {
     var desktops: std.ArrayList([]const u8) = .empty;
     var current = std.mem.splitScalar(u8, environ.get("XDG_CURRENT_DESKTOP") orelse "", ':');
@@ -767,7 +706,6 @@ fn readKeyFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ?KeyF
     return KeyFile.parse(allocator, data) catch null;
 }
 
-/// The IDs a group gives for `mime`, with keys unaliased as GIO does.
 fn associated(file: *const KeyFile, group: []const u8, mime: []const u8, db: ?*const @import("desktop-mime.zig").Database) []const []const u8 {
     for (file.entries.items) |entry| {
         if (!std.mem.eql(u8, entry.group, group)) continue;
@@ -782,7 +720,6 @@ fn contains(list: []const []const u8, value: []const u8) bool {
     return false;
 }
 
-/// Whether an application directory before `dir` provides `id`, hiding it here.
 fn masked(dirs: []const AssociationDir, dir: usize, apps: []const *App, id: []const u8) bool {
     const app = for (apps) |candidate| {
         if (std.mem.eql(u8, candidate.id, id)) break candidate;
@@ -794,13 +731,11 @@ fn masked(dirs: []const AssociationDir, dir: usize, apps: []const *App, id: []co
     return false;
 }
 
-/// Whether the application's desktop file was found under `directory`.
 fn inDirectory(app: *const App, directory: []const u8) bool {
     const filename = app.filename orelse return false;
     return std.mem.startsWith(u8, filename, directory) and filename.len > directory.len and filename[directory.len] == '/';
 }
 
-/// Whether the application's MimeType key lists `mime`, compared unaliased.
 fn declares(app: *const App, mime: []const u8, db: ?*const @import("desktop-mime.zig").Database) bool {
     for (app.mime_types) |value| {
         const declared = if (db) |database| database.unalias(value) else value;
@@ -809,9 +744,6 @@ fn declares(app: *const App, mime: []const u8, db: ?*const @import("desktop-mime
     return false;
 }
 
-/// The application GIO's g_app_info_get_default_for_type picks: for the type
-/// and then each ancestor, the defaults from every mimeapps.list, then added
-/// associations and each directory's mimeinfo.cache, skipping removed ones.
 fn defaultFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u8, must_support_uris: bool) ?*App {
     const apps = allFor(gpa, resources, content_type) catch return null;
     defer {
@@ -822,10 +754,6 @@ fn defaultFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []con
     return null;
 }
 
-/// Every application for a type, best first, as g_app_info_get_all_for_type:
-/// for the type and then each ancestor, the defaults from every mimeapps.list,
-/// then added associations and each directory's mimeinfo.cache, skipping
-/// removed ones. The caller unrefs each application and frees the slice.
 fn allFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u8) ![]*App {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -858,8 +786,6 @@ fn allFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u
                     if (!masked(dirs, index, apps, id) and !contains(blocklist.items, id) and !contains(results.items, id)) try results.append(allocator, id);
                 }
             } else if (dir.applications) |directory| {
-                // Without a mimeinfo.cache, as in a Nix user profile, GIO reads
-                // the MimeType of each desktop file the directory provides.
                 for (apps) |app| {
                     if (!inDirectory(app, directory) or !declares(app, mime, db)) continue;
                     if (!contains(blocklist.items, app.id) and !contains(results.items, app.id)) try results.append(allocator, app.id);
@@ -879,7 +805,6 @@ fn allFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u
     return found.toOwnedSlice(gpa);
 }
 
-/// The handler for "x-scheme-handler/<scheme>".
 pub fn defaultForScheme(gpa: std.mem.Allocator, resources: *Resources, scheme: []const u8) ?*App {
     const prefix = "x-scheme-handler/";
     const mime = std.fmt.allocPrint(gpa, prefix ++ "{s}", .{scheme}) catch return null;
@@ -888,7 +813,6 @@ pub fn defaultForScheme(gpa: std.mem.Allocator, resources: *Resources, scheme: [
     return defaultFor(gpa, resources, mime, false);
 }
 
-/// A URI's scheme as RFC 3986 defines it, or null.
 fn uriScheme(uri: []const u8) ?[]const u8 {
     if (uri.len == 0 or !std.ascii.isAlphabetic(uri[0])) return null;
     for (uri, 0..) |byte, i| {
@@ -898,8 +822,6 @@ fn uriScheme(uri: []const u8) ?[]const u8 {
     return null;
 }
 
-/// Opens a URI with its default handler, as g_app_info_launch_default_for_uri:
-/// the scheme's handler, or for a local file the handler of its content type.
 pub fn launchDefaultForUri(environ: *const std.process.Environ.Map, gpa: std.mem.Allocator, resources: *Resources, loop: *mainloop.MainLoop, uri: []const u8, options: LaunchOptions, done: ?Done, context: ?*anyopaque) !void {
     const io = resources.io;
     const scheme = uriScheme(uri) orelse return error.InvalidUri;
@@ -983,7 +905,6 @@ test "URIs expand into field codes like GIO" {
         .{ .exec = "plain", .uris = &.{"file:///tmp/x"}, .expected = &.{&.{ "plain", "/tmp/x" }} },
     };
     for (cases) |case| {
-        // The programs need not exist, so the command line is used directly.
         const app = try App.fromCommandLine(std.testing.allocator, case.exec, "Case");
         defer app.unref();
         var remaining = case.uris;

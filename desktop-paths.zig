@@ -5,24 +5,14 @@ const fdio = @import("desktop-fd");
 const linux = std.os.linux;
 const darwin = @import("builtin").os.tag.isDarwin();
 
-/// The user's directories, read from the environment and the password database.
-/// Owners load them once and pass them down.
 pub const Dirs = struct {
-    /// Owns every string below.
     allocator: std.mem.Allocator,
-    /// $HOME, else the password database, else "/".
     home: []const u8,
-    /// The login name from the password database, else "somebody".
     user_name: []const u8,
-    /// The full name from the password database's GECOS field, or "".
     real_name: []const u8,
-    /// $XDG_DATA_HOME or ~/.local/share.
     data: []const u8,
-    /// $XDG_CONFIG_HOME or ~/.config.
     config: []const u8,
-    /// $XDG_CACHE_HOME or ~/.cache.
     cache: []const u8,
-    /// $XDG_RUNTIME_DIR, else the cache directory.
     runtime: []const u8,
 
     pub fn load(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) error{OutOfMemory}!Dirs {
@@ -61,13 +51,11 @@ pub const Dirs = struct {
     }
 };
 
-/// The environment variable `name`, borrowed, unless unset or empty.
 fn nonEmpty(environ: *const std.process.Environ.Map, name: []const u8) ?[]const u8 {
     const value = environ.get(name) orelse return null;
     return if (value.len == 0) null else value;
 }
 
-/// An owned copy of $`name`, else `base`/`child`.
 fn envOrJoin(allocator: std.mem.Allocator, environ: *const std.process.Environ.Map, name: []const u8, base: []const u8, child: []const u8) ![]const u8 {
     if (nonEmpty(environ, name)) |value| return allocator.dupe(u8, value);
     return join(allocator, base, child);
@@ -79,7 +67,6 @@ fn join(allocator: std.mem.Allocator, base: []const u8, child: []const u8) ![]co
 
 pub const Kind = enum { missing, file, directory, other };
 
-/// The type of `path`, following symbolic links.
 pub fn kind(io: std.Io, path: []const u8) Kind {
     if (path.len == 0) return .missing;
     const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch return .missing;
@@ -90,7 +77,6 @@ pub fn kind(io: std.Io, path: []const u8) Kind {
     };
 }
 
-/// The device and inode a path resolves to, identifying the file however it is reached.
 pub fn identity(path: []const u8) ?u128 {
     var name: [std.fs.max_path_bytes:0]u8 = undefined;
     const z = terminate(path, &name) orelse return null;
@@ -112,7 +98,6 @@ fn terminate(path: []const u8, buffer: *[std.fs.max_path_bytes:0]u8) ?[*:0]const
     return buffer;
 }
 
-/// The names in a directory, without "." and "..", in directory order.
 pub fn list(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ![]Listed {
     var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return error.FileNotFound;
     defer dir.close(io);
@@ -136,25 +121,19 @@ pub fn list(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ![]Liste
     return entries.toOwnedSlice(allocator);
 }
 
-/// Frees a listing returned by `list`.
 pub fn freeList(allocator: std.mem.Allocator, entries: []const Listed) void {
     for (entries) |entry| allocator.free(entry.name);
     allocator.free(entries);
 }
 
-/// A directory entry. When `resolved` is false (symbolic links and file systems
-/// without types), `kind` is unknown and the caller asks `kind()` for the target.
 pub const Listed = struct { name: []const u8, kind: Kind, resolved: bool };
 
-/// Whether `path` is an executable regular file, following symbolic links.
 fn isExecutable(io: std.Io, path: []const u8) bool {
     if (kind(io, path) != .file) return false;
     std.Io.Dir.cwd().access(io, path, .{ .execute = true }) catch return false;
     return true;
 }
 
-/// Finds a program as g_find_program_for_path does: a path containing a slash
-/// is used as given, otherwise each $PATH directory is searched.
 pub fn findProgram(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, program: []const u8) ?[]u8 {
     if (program.len == 0) return null;
     if (std.mem.indexOfScalar(u8, program, '/') != null) {
@@ -171,14 +150,12 @@ pub fn findProgram(allocator: std.mem.Allocator, io: std.Io, environ: *const std
     return null;
 }
 
-/// Creates `path` and any missing parents; succeeds if it is already a directory.
 pub fn makeDirectories(io: std.Io, path: []const u8, mode: u32) !void {
     if (path.len == 0) return error.InvalidPath;
     _ = std.Io.Dir.cwd().createDirPathStatus(io, path, .fromMode(@intCast(mode))) catch return error.CreateDirectoryFailed;
     if (!isDirectory(io, path)) return error.CreateDirectoryFailed;
 }
 
-/// Reads a whole file, including procfs files that report a zero size.
 pub fn readFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8, limit: usize) ![]u8 {
     var file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return error.FileNotFound;
     defer file.close(io);
@@ -206,8 +183,6 @@ fn fillRandomSuffix(io: std.Io, tail: []u8) void {
     for (random, tail) |byte, *slot| slot.* = alphabet[byte % alphabet.len];
 }
 
-/// Creates a new file named `prefix` plus six random characters, readable and
-/// writable only by the user, like mkstemp. The caller closes the descriptor.
 pub fn createTemporary(allocator: std.mem.Allocator, io: std.Io, prefix: []const u8) !struct { fd: std.Io.File.Handle, path: []u8 } {
     const path = try std.fmt.allocPrint(allocator, "{s}XXXXXX", .{prefix});
     errdefer allocator.free(path);
@@ -226,8 +201,6 @@ pub fn createTemporary(allocator: std.mem.Allocator, io: std.Io, prefix: []const
     return error.CreateFileFailed;
 }
 
-/// Creates a new private directory named `prefix` plus six random characters
-/// in $TMPDIR or /tmp, like g_dir_make_tmp.
 pub fn createTemporaryDirectory(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, prefix: []const u8) ![]u8 {
     const base = environ.get("TMPDIR") orelse "/tmp";
     const path = try std.fmt.allocPrint(allocator, "{s}/{s}XXXXXX", .{ std.mem.trimEnd(u8, if (base.len > 0) base else "/tmp", "/"), prefix });
@@ -243,9 +216,6 @@ pub fn createTemporaryDirectory(allocator: std.mem.Allocator, io: std.Io, enviro
     return error.CreateDirectoryFailed;
 }
 
-/// Resolves "." and ".." and repeated or trailing slashes without touching the
-/// file system, as GLib does for file paths. Exactly two leading slashes stay,
-/// as POSIX allows them a distinct meaning.
 fn canonicalize(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
     if (path.len == 0 or path[0] != '/') return error.RelativePath;
     var out: std.ArrayList(u8) = .empty;
@@ -269,8 +239,6 @@ fn canonicalize(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
     return out.toOwnedSlice(allocator);
 }
 
-/// A file:// URI for an absolute path, canonicalized and percent-encoded like
-/// g_file_get_uri.
 pub fn fileUri(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
     const canonical = try canonicalize(allocator, path);
     defer allocator.free(canonical);
@@ -285,9 +253,6 @@ pub fn fileUri(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
     return out.toOwnedSlice(allocator);
 }
 
-/// The local path of a file: URI, like g_filename_from_uri: any host is
-/// accepted, a query or fragment is dropped, and escaped slashes or NULs and
-/// relative paths are rejected.
 pub fn pathFromUri(allocator: std.mem.Allocator, uri: []const u8) ?[]u8 {
     return decodeFileUri(allocator, uri) catch null;
 }
@@ -300,7 +265,6 @@ fn decodeFileUri(allocator: std.mem.Allocator, uri: []const u8) ![]u8 {
         for (rest[2..slash]) |byte| if (!(std.ascii.isAlphanumeric(byte) or byte == '-' or byte == '.')) return error.InvalidUri;
         rest = rest[slash..];
     }
-    // A query or fragment is not part of the path.
     rest = rest[0 .. std.mem.indexOfAny(u8, rest, "?#") orelse rest.len];
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
@@ -362,7 +326,6 @@ test "user directories load from the environment and free everything when an all
     try std.testing.expectEqualStrings("/home/u/.cache", dirs.cache);
     try std.testing.expectEqualStrings("/home/u/.local/share", dirs.data);
     try std.testing.expectEqualStrings("/etc/xdg-test", dirs.config);
-    // An empty XDG_RUNTIME_DIR falls back to its own copy of the cache directory.
     try std.testing.expectEqualStrings(dirs.cache, dirs.runtime);
     try std.testing.expect(dirs.runtime.ptr != dirs.cache.ptr);
 
@@ -417,8 +380,6 @@ test "files, links, directories and temporary files" {
     std.Io.Dir.cwd().deleteDir(io, base) catch {};
 }
 
-/// Prepends package data directories to XDG_DATA_DIRS, which launched
-/// applications also read.
 pub fn setupDataDirs(environ: *std.process.Environ.Map, allocator: std.mem.Allocator) !void {
     if (@import("options").DATA_DIRS) |prefix| {
         const inherited = environ.get("XDG_DATA_DIRS");

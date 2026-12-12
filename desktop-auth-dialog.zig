@@ -37,7 +37,6 @@ pub const Dialog = struct {
         accept: ?[]const u8 = null,
         confirmation: bool = false,
         cancel: ?[]const u8 = null,
-        // Choices and their labels must outlive the dialog; flags may update in place.
         choices: []const native.Choice = &.{},
     };
     pub fn create(alloc: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, prompt_text: []const u8, options: Options) !*Dialog {
@@ -326,7 +325,6 @@ pub const Dialog = struct {
         if (self.response_idle != 0) return;
         self.response_idle = self.window.loop.idle(self, deliverResponse);
     }
-    /// Calls `callback(context, accepted)`, or `callback(context)`, when the dialog is answered.
     pub fn onResponse(self: *Dialog, context: anytype, comptime callback: anytype) void {
         self.response_context = context;
         self.responded = &struct {
@@ -368,7 +366,6 @@ pub const Dialog = struct {
             self.failed = true;
             return;
         };
-        // Preserve asynchronous response hooks; synchronous callers use a local loop.
         const previous_callback = self.responded;
         const previous_context = self.response_context;
         var done = false;

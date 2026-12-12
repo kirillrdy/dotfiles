@@ -33,13 +33,9 @@ pub const Target = union(enum) {
 pub const Frame = struct {
     stage: Stage = .user_list,
     status: Status = .ready,
-    /// Selected index in user_list (0..users.len-1 = user, users.len = "Not listed?").
     selected: usize = 0,
-    /// Active user index in .password stage, or null if entered via "Not listed?".
     active_user: ?usize = null,
-    /// Typed username in .username stage (or custom username shown in .password stage).
     username_text: []const u8 = "",
-    /// Password character count shown as bullets.
     typed: usize = 0,
     caps_lock: bool = false,
     spin: f64 = 0,
@@ -47,7 +43,6 @@ pub const Frame = struct {
     hover: Target = .none,
 };
 
-// GNOME Shell / GDM Adwaita dark palette.
 const background_pixel: u32 = 0xff222226;
 const popover_bg: u32 = 0x2e2e32;
 const warning = login.warning;
@@ -198,7 +193,7 @@ pub const Layout = struct {
 
 const CachedUser = struct {
     display_name: ?[]u8 = null,
-    avatar: ?decode.Image = null,
+    avatar: ?raster.Image = null,
     list_mask: ?text.Mask = null,
     prompt_mask: ?text.Mask = null,
 };
@@ -210,7 +205,7 @@ pub const View = struct {
     users: []CachedUser = &.{},
     clock_text: [64:0]u8 = @splat(0),
     masks: [static_label_count]?text.Mask = @splat(null),
-    power_icon: ?decode.Image = null,
+    power_icon: ?raster.Image = null,
     custom_text_buf: [256:0]u8 = @splat(0),
     custom_text_len: usize = 0,
     custom_entry_mask: ?text.Mask = null,
@@ -235,7 +230,7 @@ pub const View = struct {
     pub fn deinit(self: *View) void {
         self.releaseMasks();
         for (self.users) |user| {
-            if (user.avatar) |image| image.deinit(self.allocator);
+            if (user.avatar) |image| self.allocator.free(image.pixels);
             if (user.display_name) |name| self.allocator.free(name);
         }
         if (self.users.len > 0) self.allocator.free(self.users);
@@ -254,7 +249,7 @@ pub const View = struct {
             user.list_mask = null;
             user.prompt_mask = null;
         }
-        if (self.power_icon) |icon| icon.deinit(self.allocator);
+        if (self.power_icon) |icon| self.allocator.free(icon.pixels);
         self.power_icon = null;
         if (self.custom_entry_mask) |mask| mask.deinit(self.allocator);
         self.custom_entry_mask = null;
@@ -411,7 +406,6 @@ pub const View = struct {
         if (self.power_icon) |icon| {
             @import("desktop-image.zig").blit(canvas, icon, .{ .x = ix, .y = iy, .width = 16, .height = 16 });
         } else {
-            // Crisp fallback power symbol when icon theme is absent in unit tests.
             const cx = pill.x + pill.width / 2;
             const cy = pill.y + pill.height / 2;
             canvas.draw(&.{
@@ -496,10 +490,8 @@ pub const View = struct {
         const row_y = layout.entry.y;
         const center_y = row_y + entry_height / 2;
 
-        // Back button (left of entry).
         login.paintBackButton(canvas, layout.back, busy, frame.hover == .back);
 
-        // Pill entry with GNOME's focus ring.
         const entry = layout.entry;
         login.paintEntryFrame(canvas, entry, busy);
 
@@ -518,7 +510,6 @@ pub const View = struct {
             login.paintPasswordDots(canvas, entry, frame.typed, busy, self.masks[@backingInt(StaticLabel.password_placeholder)], self.scale);
         }
 
-        // Right well: spinner while authenticating, or circular submit button.
         const submit = layout.submit;
         const sx = submit.x + button_size / 2;
         if (busy) {
@@ -601,7 +592,6 @@ test "greeter layout hit-tests user list, prompt buttons, and power menu" {
     try std.testing.expectEqual(Target{ .power_action = .@"suspend" }, layout.hitTest(menu_frame, layout.power_items[0].x + 5, layout.power_items[0].y + 5));
     try std.testing.expectEqual(Target{ .power_action = .reboot }, layout.hitTest(menu_frame, layout.power_items[1].x + 5, layout.power_items[1].y + 5));
     try std.testing.expectEqual(Target{ .power_action = .poweroff }, layout.hitTest(menu_frame, layout.power_items[2].x + 5, layout.power_items[2].y + 5));
-    // While the power menu is open, clicking a user row underneath dismisses rather than selecting.
     try std.testing.expectEqual(Target.none, layout.hitTest(menu_frame, row0.x + 10, row0.y + 10));
 
     const prompt_frame: Frame = .{ .stage = .password };

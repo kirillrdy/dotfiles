@@ -39,15 +39,12 @@ fn checkEditing(ctx: fixture_util.Context) !void {
     while (!receipt.done and std.Io.Clock.awake.now(ctx.io).toMicroseconds() < deadline) pump(ctx.io, ctx.loop);
     try std.testing.expect(receipt.matches);
     try std.testing.expectEqualStrings("replacement", entry.buffer.value());
-    // A late clipboard response must neither use the destroyed dialog nor
-    // repopulate the password after clear/cancellation.
     entry.paste();
     dialog.clear();
     while (entry.refs > 1 and std.Io.Clock.awake.now(ctx.io).toMicroseconds() < deadline) pump(ctx.io, ctx.loop);
     try std.testing.expectEqualStrings("", entry.buffer.value());
     entry.paste();
     dialog.destroy();
-    // Drain the outstanding clipboard request after the owner has been freed.
     fixture_util.pumpFor(ctx.io, ctx.loop, 100_000);
 }
 const Trigger = enum { response, enter, escape, allow_key, accept_click, cancel_click, term, interrupt };
@@ -104,7 +101,6 @@ fn check(ctx: fixture_util.Context, root: []const u8, mode: Mode, accepted: bool
     }
 }
 pub fn main(ctx: fixture_util.Context) !void {
-    // Clipboard ownership keeps the shared connection after the last dialog closes.
     defer desktop.window.deinit(ctx.loop);
     try checkEditing(ctx);
     const root = try desktop.paths.createTemporaryDirectory(ctx.arena, ctx.io, ctx.environ, "desktop-askpass-");

@@ -25,8 +25,6 @@ pub fn main(ctx: fixture_util.Context) !void {
         try std.Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = args[2], .data = "launched" });
         return;
     }
-    // GLib can cache XDG paths in library constructors, before main. Re-exec
-    // with the isolated paths already in the environment.
     if (environ.get("DESKTOP_APPS_FIXTURE_ROOT") == null) {
         const root = try desktop.paths.createTemporaryDirectory(allocator, ctx.io, environ, "desktop-apps-");
         defer std.Io.Dir.cwd().deleteTree(ctx.io, root) catch {};
@@ -73,13 +71,12 @@ pub fn main(ctx: fixture_util.Context) !void {
     var resources: Resources = .init(ctx.gpa, ctx.io, environ);
     defer resources.deinit();
     const svg = icons.load(&resources, ctx.gpa, "desktop-apps-fixture-icon", 96, 1, null).?;
-    defer svg.deinit(ctx.gpa);
+    defer ctx.gpa.free(svg.pixels);
     assert(svg.width == 96 and svg.height == 96);
     var launcher = apps.Launcher.init(ctx.gpa, ctx.io, environ, loop, &resources);
     defer launcher.deinit();
     launcher.bind();
     try launcher.load();
-    // Nix's patched GIO also searches installed profiles outside XDG_DATA_DIRS.
     var fixture_count: usize = 0;
     for (launcher.entries.items) |item| {
         const filename = item.info.filename orelse continue;
@@ -106,8 +103,6 @@ pub fn main(ctx: fixture_util.Context) !void {
     assert(launcher.visible.items.len > 0);
     eq(launcher.searchText(), "");
 
-    // Paging and keyboard selection must stay on valid results, including the
-    // last partial page. Exercise actual native input-method commits as well.
     for (0..30) |index| {
         const source = try std.fmt.allocPrint(allocator, "[Desktop Entry]\nType=Application\nName=Paged fixture {d:0>2}\nExec=true\n", .{index});
         const info = (try apps.App.parse(ctx.gpa, ctx.io, environ, source, "", null)).?;
@@ -123,20 +118,19 @@ pub fn main(ctx: fixture_util.Context) !void {
     assert(apps.keyPress(&launcher, &navigation));
     try std.testing.expectEqual(@as(usize, 1), launcher.page);
     try std.testing.expectEqual(@as(usize, 24), launcher.selected);
-    navigation.keyval = 0xff57; // End
+    navigation.keyval = 0xff57;
     _ = apps.keyPress(&launcher, &navigation);
     try std.testing.expectEqual(@as(usize, 29), launcher.selected);
     navigation.keyval = keyboard.keys.Right;
     _ = apps.keyPress(&launcher, &navigation);
     try std.testing.expectEqual(@as(usize, 29), launcher.selected);
-    navigation.keyval = 0xff50; // Home
+    navigation.keyval = 0xff50;
     _ = apps.keyPress(&launcher, &navigation);
     assert(launcher.page == 0 and launcher.selected == 0);
     try launcher.setSearch("Paged fixture 29");
     assert(launcher.page == 0 and launcher.visible.items.len == 1);
     launcher.present();
     pump(ctx.io, loop);
-    // A headless compositor may have no keyboard device/focus yet.
     launcher.search_input.?.focus(true);
     try launcher.search_input.?.insert("東京");
     eq(launcher.searchText(), "東京");
@@ -145,7 +139,6 @@ pub fn main(ctx: fixture_util.Context) !void {
     launcher.present();
     pump(ctx.io, loop);
 
-    // Verify desktop Exec quoting/field expansion for terminal applications.
     const data = "[Desktop Entry]\nType=Application\nName=Terminal Fixture\nIcon=utilities-terminal\nTerminal=true\nExec=/proc/self/exe \"two words\" %c %i %% %F %u\n";
     const terminal = (try apps.App.parse(ctx.gpa, ctx.io, environ, data, "terminal-fixture.desktop", null)).?;
     defer terminal.unref();
@@ -154,14 +147,12 @@ pub fn main(ctx: fixture_util.Context) !void {
     assert(argv.len == expected.len);
     for (argv, expected) |actual, want| eq(actual, want);
 
-    // A failed launch must leave the grid visible and show an actionable error.
     const failing = try apps.App.fromCommandLine(ctx.gpa, "/nonexistent-desktop-apps-fixture", "Broken");
     defer failing.unref();
     assert(!launcher.launch(failing));
     assert(launcher.visible_window);
     assert(launcher.status.len != 0);
 
-    // Exercise Escape and repeat activation, including clearing a stale query.
     var escape = apps.KeyEvent{ .state = 0, .keyval = keyboard.keys.Escape };
     assert(apps.keyPress(&launcher, &escape));
     assert(!launcher.visible_window);
@@ -199,7 +190,6 @@ pub fn main(ctx: fixture_util.Context) !void {
     const recorded = try std.Io.Dir.cwd().readFileAlloc(ctx.io, marker, allocator, .limited(1024));
     eq(recorded, "launched");
 
-    // Render a screenshot when explicitly requested for visual inspection.
     if (environ.get("DESKTOP_APPS_SCREENSHOT")) |path| {
         launcher.present();
         pump(ctx.io, loop);
@@ -211,7 +201,7 @@ pub fn main(ctx: fixture_util.Context) !void {
         defer ctx.gpa.free(pixels);
         @memset(pixels, 0);
         apps.Host.draw(host, .{ .pixels = pixels, .width = width, .height = height });
-        const encoded = desktop.png.encode(ctx.gpa, .{ .pixels = std.mem.sliceAsBytes(pixels), .width = width, .height = height, .stride = width * 4, .alpha = true }) catch @panic("PNG encoding failed");
+        const encoded = desktop.png.encode(ctx.gpa, .{ .pixels = std.mem.sliceAsBytes(pixels), .width = width, .height = height, .stride = width * 4 }) catch @panic("PNG encoding failed");
         defer ctx.gpa.free(encoded);
         try std.Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = path, .data = encoded });
     }

@@ -13,7 +13,7 @@ pub const Mask = struct {
     width: u32,
     height: u32,
     left: i32,
-    top: i32, // Relative to the requested baseline, in physical pixels.
+    top: i32,
     logical_height: u32 = 0,
     logical_width: u32 = 0,
     ellipsized: bool = false,
@@ -40,14 +40,11 @@ pub fn paintMask(canvas: @import("desktop-raster.zig").Canvas, value: ?Mask, x: 
     if (value) |mask| mask.paint(canvas, x, y, color);
 }
 
-/// A loaded face from a font match: the mapped file, its Zig outline reader
-/// and its shaping tables.
 const Face = struct {
     file: opentype.Mapped,
     font: opentype.Font,
     shaping: shaper.Face,
     embolden: bool,
-    /// Design coordinates per axis, and the normalized ones outlines use.
     design: [opentype.max_axes]f32 = @splat(0),
     coords: [opentype.max_axes]f32 = @splat(0),
     size: f64 = 0,
@@ -58,7 +55,6 @@ const Face = struct {
         return self.font.glyphIndex(codepoint) != 0;
     }
 
-    /// Sets the pixel size, optical size and weight used for shaping and rendering.
     fn configure(self: *Face, size: f64, points: f64, weight: f64) void {
         if (self.size == size and self.points == points and self.weight == weight) return;
         self.size = size;
@@ -75,13 +71,11 @@ const Face = struct {
         }
     }
 
-    /// Ascent and descent at 1/1024 pixel precision, matching Pango's units.
     fn extents(self: *Face) [2]f64 {
         const value = self.shaping.extents(self.coords[0..self.font.axis_count], @round(self.size * 1024));
         return .{ @as(f64, @floatFromInt(value[0])) / 1024, @as(f64, @floatFromInt(-value[1])) / 1024 };
     }
 
-    /// Shapes `text[start..end]` at the configured size and variation.
     fn shape(self: *Face, allocator: std.mem.Allocator, text: []const u8, start: usize, end: usize, rtl: bool) ![]shaper.Glyph {
         return shaper.shape(allocator, &self.shaping, self.coords[0..self.font.axis_count], self.size, text, start, end, if (rtl) .rtl else .ltr);
     }
@@ -92,11 +86,9 @@ const Face = struct {
     }
 };
 
-/// The fallback list for one family, weight and slant.
 const Family = struct {
     matches: []const fonts.Match,
     faces: []?*Face,
-    /// Faces that failed to load are not retried.
     failed: []bool,
     weight: f64,
 
@@ -116,8 +108,6 @@ const Bitmap = opentype.Bitmap;
 const GlyphKey = struct { face: *Face, glyph: u32, size: u32, points: u32, weight: u32 };
 
 pub const Renderer = struct {
-    /// The font catalog to match families against. Its allocator owns the
-    /// caches below, which outlive the layouts that fill them.
     resources: *Resources,
     families: std.StringHashMapUnmanaged(*Family) = .empty,
     glyphs: std.AutoHashMapUnmanaged(GlyphKey, Bitmap) = .empty,
@@ -155,7 +145,6 @@ pub const Renderer = struct {
 
     fn family(self: *Renderer, description: Description) !*Family {
         const allocator = self.resources.allocator;
-        // Looked up for every rendered character: only a new family keeps its key.
         var buffer: [512]u8 = undefined;
         const lookup = std.fmt.bufPrint(&buffer, "{s}|{d}|{}", .{ description.family, description.weight, description.italic }) catch return error.FontMap;
         if (self.families.get(lookup)) |existing| return existing;
@@ -192,14 +181,11 @@ pub const Renderer = struct {
             return null;
         };
         value.* = .{ .file = file, .font = font, .shaping = undefined, .embolden = match.embolden };
-        // Shaping reads tables through the face's own Font, at its final address. Its
-        // cached plans outlive layouts and are freed when the renderer destroys the face.
         value.shaping = shaper.Face.init(self.resources.allocator, &value.font);
         owner.faces[index] = value;
         return value;
     }
 
-    /// The first face in the fallback list covering `codepoint`.
     fn pick(self: *Renderer, owner: *Family, codepoint: u21) ?*Face {
         for (0..owner.faces.len) |i| {
             const candidate = self.face(owner, i) orelse continue;
@@ -213,10 +199,8 @@ pub const Renderer = struct {
     fn glyph(self: *Renderer, owner: *Face, id: u32) ?Bitmap {
         const key: GlyphKey = .{ .face = owner, .glyph = id, .size = @intFromFloat(owner.size * 64), .points = @intFromFloat(owner.points * 64), .weight = @intFromFloat(owner.weight) };
         if (self.glyphs.get(key)) |cached| return cached;
-        // Outlines are rendered unhinted; faces without outlines (bitmap emoji) draw nothing.
         const allocator = self.resources.allocator;
         const rendered = opentype.render(allocator, &owner.font, id, owner.coords[0..owner.font.axis_count], owner.size, owner.embolden) catch return null;
-        // The cache owns the pixels: a glyph that cannot be cached is not drawn.
         self.glyphs.put(allocator, key, rendered) catch {
             allocator.free(rendered.pixels);
             return null;
@@ -224,14 +208,11 @@ pub const Renderer = struct {
         return rendered;
     }
 
-    /// The returned mask belongs to `allocator`; scratch for the layout comes
-    /// from it too.
     pub fn renderLayout(self: *Renderer, allocator: std.mem.Allocator, value: []const u8, options: Options) !Mask {
         if (!std.math.isFinite(options.size) or options.size <= 0 or options.size > 1024 or !std.math.isFinite(options.dpi) or options.dpi <= 0 or options.dpi > 1536 or value.len > 4096 or !std.unicode.utf8ValidateSlice(value)) return error.InvalidText;
         if (options.width) |limit| if (limit == 0 or limit > 32768) return error.InvalidText;
         if (options.lines) |lines| if (lines == 0 or lines > 64) return error.InvalidText;
         if (options.line_height) |height| if (height == 0 or height > 4096) return error.InvalidText;
-        // Match GTK labels: malformed markup is displayed literally.
         const parsed: ?Markup = if (options.markup) parseMarkup(allocator, value) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => null,
@@ -251,11 +232,8 @@ pub const Renderer = struct {
     }
 };
 
-// ---------------------------------------------------------------- Fonts
-
 const Description = struct { family: []const u8, weight: f64 = 400, italic: bool = false };
 
-/// Parses Pango-style descriptions such as "Adwaita Sans Bold Italic 11".
 fn parseDescription(text: []const u8) Description {
     var result: Description = .{ .family = std.mem.trim(u8, text, " ") };
     const styles = [_]struct { word: []const u8, weight: ?f64 = null, italic: bool = false }{
@@ -286,8 +264,6 @@ fn parseDescription(text: []const u8) Description {
     return result;
 }
 
-// ---------------------------------------------------------------- Markup
-
 const Style = struct {
     weight: ?f64 = null,
     italic: ?bool = null,
@@ -297,7 +273,6 @@ const Style = struct {
     family: ?[]const u8 = null,
 };
 const Span = struct { start: usize, end: usize, style: Style };
-/// Text with its markup removed and the styled spans; both owned.
 const Markup = struct {
     text: []const u8,
     spans: []const Span,
@@ -308,7 +283,6 @@ const Markup = struct {
     }
 };
 
-/// Pango markup: b, i, u, s, tt, big, small, sub, sup and span attributes.
 fn parseMarkup(allocator: std.mem.Allocator, value: []const u8) !Markup {
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(allocator);
@@ -391,7 +365,6 @@ fn spanAttributes(text: []const u8, style: *Style) !void {
         const eql = std.mem.eql;
         if (eql(u8, name, "weight") or eql(u8, name, "font_weight")) {
             const number = std.fmt.parseFloat(f64, value) catch 400;
-            // CSS weights run from 1 to 1000; anything else (or NaN) is normal.
             style.weight = if (eql(u8, value, "bold")) 700 else if (eql(u8, value, "normal")) 400 else if (eql(u8, value, "light")) 300 else if (eql(u8, value, "heavy")) 900 else if (eql(u8, value, "semibold")) 600 else if (number >= 1 and number <= 1000) number else 400;
         } else if (eql(u8, name, "style") or eql(u8, name, "font_style")) {
             style.italic = !eql(u8, value, "normal");
@@ -403,18 +376,13 @@ fn spanAttributes(text: []const u8, style: *Style) !void {
             style.scale = if (eql(u8, value, "larger")) 1.2 else if (eql(u8, value, "smaller")) 1.0 / 1.2 else if (eql(u8, value, "large")) 1.2 else if (eql(u8, value, "small")) 1.0 / 1.2 else if (eql(u8, value, "x-large")) 1.44 else if (eql(u8, value, "x-small")) 1.0 / 1.44 else 1;
         } else if (eql(u8, name, "face") or eql(u8, name, "font_family")) {
             style.family = value;
-        } else if (eql(u8, name, "foreground") or eql(u8, name, "fgcolor") or eql(u8, name, "color") or eql(u8, name, "background") or eql(u8, name, "bgcolor") or eql(u8, name, "alpha") or eql(u8, name, "fgalpha") or eql(u8, name, "lang") or eql(u8, name, "font") or eql(u8, name, "font_desc") or eql(u8, name, "rise") or eql(u8, name, "letter_spacing") or eql(u8, name, "stretch") or eql(u8, name, "variant")) {
-            // Colors do not apply to grayscale masks; other attributes are accepted and ignored.
-        } else return error.InvalidMarkup;
+        } else if (eql(u8, name, "foreground") or eql(u8, name, "fgcolor") or eql(u8, name, "color") or eql(u8, name, "background") or eql(u8, name, "bgcolor") or eql(u8, name, "alpha") or eql(u8, name, "fgalpha") or eql(u8, name, "lang") or eql(u8, name, "font") or eql(u8, name, "font_desc") or eql(u8, name, "rise") or eql(u8, name, "letter_spacing") or eql(u8, name, "stretch") or eql(u8, name, "variant")) {} else return error.InvalidMarkup;
     }
 }
-
-// ---------------------------------------------------------------- Bidi
 
 const Class = enum { l, r, en, an, neutral, mark };
 
 fn classify(c: u21) Class {
-    // Checked in order: numbers and marks before the right-to-left blocks containing them.
     return switch (c) {
         '0'...'9', 0x06F0...0x06F9 => .en,
         0x0660...0x0669, 0x066B, 0x066C => .an,
@@ -426,9 +394,6 @@ fn classify(c: u21) Class {
     };
 }
 
-/// Resolves embedding levels for one paragraph with a simplified UBA:
-/// strong types, numbers after right-to-left text, neutrals between equal
-/// strong types and marks following their base.
 fn resolveLevels(classes: []const Class, levels: []u8, base: u8) void {
     var last_strong: Class = if (base == 1) .r else .l;
     for (classes, levels) |class, *level| {
@@ -449,7 +414,6 @@ fn resolveLevels(classes: []const Class, levels: []u8, base: u8) void {
         }
         var j = i;
         while (j < classes.len and levels[j] == 255) j += 1;
-        // Marks attach to the preceding character.
         const before: ?u8 = if (i > 0) levels[i - 1] else null;
         const after: ?u8 = if (j < classes.len) levels[j] else null;
         const rtl = struct {
@@ -465,8 +429,6 @@ fn resolveLevels(classes: []const Class, levels: []u8, base: u8) void {
     }
 }
 
-// ---------------------------------------------------------------- Layout
-
 const Item = struct {
     start: usize,
     end: usize,
@@ -477,7 +439,6 @@ const Item = struct {
     style: Style,
 };
 
-/// Glyph positions snap to whole pixels, as with Pango's default rounding.
 fn snap(value: i32) f64 {
     return @round(@as(f64, @floatFromInt(value)) / 64);
 }
@@ -485,7 +446,6 @@ fn snap(value: i32) f64 {
 const Glyph = struct { face: *Face, id: u32, x: f64, y: f64, size: f64, weight: f64, points: f64 };
 const Decoration = struct { x: f64, width: f64, y: f64, thickness: f64 };
 
-/// Pango marks intra-word breaks with U+2010 HYPHEN.
 const hyphen_symbol = "\u{2010}";
 
 const Line = struct {
@@ -495,8 +455,6 @@ const Line = struct {
     hyphen: bool = false,
 };
 
-/// One renderLayout call. Text and spans are borrowed; the rest is owned and
-/// freed by deinit.
 const Layout = struct {
     renderer: *Renderer,
     allocator: std.mem.Allocator,
@@ -505,7 +463,6 @@ const Layout = struct {
     options: Renderer.Options,
     base: Description,
     items: std.ArrayList(Item) = .empty,
-    /// Advance per byte offset; glyph advances accumulate on their cluster.
     advances: []f64 = &.{},
     levels: []u8 = &.{},
     paragraph_rtl: []bool = &.{},
@@ -531,7 +488,6 @@ const Layout = struct {
         for (self.spans) |span| if (offset >= span.start and offset < span.end) {
             if (span.style.weight) |w| style.weight = w;
             if (span.style.italic) |v| style.italic = v;
-            // Deeply nested big/small stays within a sane size range.
             style.scale = std.math.clamp(style.scale * span.style.scale, 1.0 / 64.0, 64);
             style.underline = style.underline or span.style.underline;
             style.strike = style.strike or span.style.strike;
@@ -549,12 +505,9 @@ const Layout = struct {
     }
 
     fn points(self: *const Layout, size: f64) f64 {
-        // Optical size follows the point size at the output DPI, as the patched
-        // pangoft2 applied it, so scaled outputs keep the 1x text proportions.
         return size * 72 / self.options.dpi;
     }
 
-    /// Splits text into runs of one face, style and bidi level.
     fn itemize(self: *Layout) !void {
         const text = self.text;
         var codepoints: std.ArrayList(struct { offset: usize, value: u21 }) = .empty;
@@ -567,7 +520,6 @@ const Layout = struct {
         }
         self.levels = try self.allocator.alloc(u8, text.len);
         self.paragraph_rtl = try self.allocator.alloc(bool, text.len);
-        // Resolve bidi levels paragraph by paragraph.
         var start: usize = 0;
         while (start < codepoints.items.len) {
             var stop = start;
@@ -603,7 +555,6 @@ const Layout = struct {
             const style = self.styleAt(cp.offset);
             const owner = try self.renderer.family(self.descriptionFor(style));
             const class = classify(cp.value);
-            // Neutral and combining characters stay in the previous face when it covers them.
             var chosen: ?*Face = null;
             if ((class == .neutral or class == .mark) and previous_face != null and previous_face.?.has(cp.value)) chosen = previous_face;
             if (chosen == null) chosen = self.renderer.pick(owner, if (cp.value == '\n') ' ' else cp.value);
@@ -662,8 +613,6 @@ const Layout = struct {
         };
     }
 
-    /// Byte offsets where a line may start: after spaces, after hyphens and
-    /// around ideographs.
     fn breakAllowed(self: *const Layout, offset: usize) bool {
         if (offset == 0 or offset >= self.text.len) return false;
         const prev, const next = self.around(offset) orelse return false;
@@ -673,7 +622,6 @@ const Layout = struct {
         return false;
     }
 
-    /// The lines to place, owned by the caller.
     fn breakLines(self: *Layout) ![]Line {
         var lines: std.ArrayList(Line) = .empty;
         errdefer lines.deinit(self.allocator);
@@ -685,7 +633,6 @@ const Layout = struct {
         const text = self.text;
         while (start <= text.len) {
             if (max_lines) |m| if (lines.items.len == m) break;
-            // The paragraph ends at a newline when newlines separate lines.
             var stop = text.len;
             if (multiline) {
                 if (std.mem.indexOfScalarPos(u8, text, start, '\n')) |nl| stop = nl;
@@ -693,7 +640,6 @@ const Layout = struct {
             var end = stop;
             if (limit) |w| {
                 if (self.width(start, stop) > w) {
-                    // Last allowed break that fits; else characters when allowed.
                     var best: ?usize = null;
                     var offset = start + 1;
                     while (offset < stop) : (offset += 1) {
@@ -706,7 +652,6 @@ const Layout = struct {
                     }
                     var hyphen = false;
                     if (best == null and char_wrap) {
-                        // Break inside the word, leaving room for a hyphen between letters.
                         const hyphen_width = try self.symbolWidth(start, hyphen_symbol);
                         offset = start + 1;
                         while (offset < stop) : (offset += 1) {
@@ -736,12 +681,10 @@ const Layout = struct {
             }
             if (start >= text.len and end != stop) break;
         }
-        // Ellipsize the last line when text remains or it overflows.
         if (max_lines != null and lines.items.len > 0) {
             const last = &lines.items[lines.items.len - 1];
             var remaining = last.end < text.len;
             if (remaining) {
-                // Only whitespace after the last line does not count.
                 remaining = std.mem.trim(u8, text[last.end..], " \t\n").len > 0;
             }
             const overflow = if (limit) |w| self.width(last.start, last.end) > w else false;
@@ -760,7 +703,6 @@ const Layout = struct {
         return i;
     }
 
-    /// The codepoints just before and at a byte offset, or null on invalid UTF-8.
     fn around(self: *const Layout, offset: usize) ?struct { u21, u21 } {
         const prev = std.unicode.utf8Decode(self.text[previousStart(self.text, offset)..offset]) catch return null;
         const len = std.unicode.utf8ByteSequenceLength(self.text[offset]) catch return null;
@@ -770,7 +712,6 @@ const Layout = struct {
 
     const Run = struct { item: Item, start: usize, end: usize };
 
-    /// Letters on both sides: Pango shows a hyphen when breaking there.
     fn intraWord(self: *const Layout, offset: usize) bool {
         const prev, const next = self.around(offset) orelse return false;
         const letter = struct {
@@ -790,11 +731,6 @@ const Layout = struct {
 
     const SymbolInfo = struct { glyphs: []shaper.Glyph, item: Item, width: f64 };
 
-    fn ellipsisItem(self: *Layout, near: Item) !SymbolInfo {
-        return self.symbolItem(near, "\u{2026}");
-    }
-
-    /// Shapes `symbol` (an ellipsis or hyphen) in the face and style of `near`.
     fn symbolItem(self: *Layout, near: Item, symbol: []const u8) !SymbolInfo {
         var item = near;
         const codepoint = std.unicode.utf8Decode(symbol) catch '-';
@@ -820,14 +756,12 @@ const Layout = struct {
             return;
         }
         try self.itemize();
-        // No face could be opened for any of the text: nothing can be laid out.
         if (self.items.items.len == 0) return error.FontMap;
         try self.measure();
         const lines = try self.breakLines();
         defer self.allocator.free(lines);
         const limit: ?f64 = if (self.options.width) |w| @floatFromInt(w) else null;
         var y: f64 = 0;
-        // Lay out lines first so alignment can use the widest line.
         const Placed = struct { runs: []Run, width: f64, ascent: f64, descent: f64, ellipsis: ?Item, ellipsis_width: f64, rtl: bool, hyphen: ?Item };
         var placed: std.ArrayList(Placed) = .empty;
         defer {
@@ -837,19 +771,17 @@ const Layout = struct {
         var widest: f64 = 0;
         for (lines) |line| {
             var end = line.end;
-            // Trailing spaces do not take part in the visible width.
             while (end > line.start and (self.isSpace(end - 1) or self.text[end - 1] == '\n')) end -= 1;
             var ellipsis_item: ?Item = null;
             var ellipsis_width: f64 = 0;
             if (line.ellipsis) {
                 const near = self.itemAt(if (end > line.start) previousStart(self.text, end) else line.start) orelse self.items.items[0];
-                const info = try self.ellipsisItem(near);
+                const info = try self.symbolItem(near, "\u{2026}");
                 self.allocator.free(info.glyphs);
                 ellipsis_item = info.item;
                 ellipsis_width = info.width;
                 if (limit) |w| {
                     while (end > line.start and self.width(line.start, end) + ellipsis_width > w) end = previousStart(self.text, end);
-                    // Pango keeps a space before the ellipsis.
                 }
             }
             var runs: std.ArrayList(Run) = .empty;
@@ -876,7 +808,6 @@ const Layout = struct {
                 ascent = m[0];
                 descent = m[1];
             }
-            // Reorder runs visually: reverse sequences from the highest level down to the lowest odd level.
             var max_level: u8 = 0;
             var min_odd: u8 = 255;
             for (runs.items) |r| {
@@ -901,7 +832,6 @@ const Layout = struct {
                 }
             }
             const rtl = self.paragraph_rtl[line.start];
-            // Pango gives an ellipsized line the full layout width.
             var hyphen_item: ?Item = null;
             var hyphen_width: f64 = 0;
             if (line.hyphen and end > line.start) {
@@ -911,7 +841,6 @@ const Layout = struct {
                 hyphen_item = info.item;
                 hyphen_width = info.width;
             }
-            // Pango gives an ellipsized line the full layout width.
             const line_width = if (ellipsis_item != null and limit != null) limit.? else self.width(line.start, end) + ellipsis_width + hyphen_width;
             widest = @max(widest, line_width);
             try placed.ensureUnusedCapacity(self.allocator, 1);
@@ -923,7 +852,6 @@ const Layout = struct {
             const height = if (self.options.line_height) |h| @as(f64, @floatFromInt(h)) else natural;
             const extra = height - natural;
             const baseline = @round(y + extra / 2 + line.ascent);
-            // Masks are positioned against the truncated baseline, as pango_layout_get_baseline() / PANGO_SCALE was.
             if (index == 0) self.baseline = @trunc(y + extra / 2 + line.ascent);
             var alignment = self.options.alignment;
             if (line.rtl) alignment = switch (alignment) {
@@ -938,7 +866,6 @@ const Layout = struct {
             };
             self.logical_left = @min(self.logical_left, x);
             self.logical_width = @max(self.logical_width, x + line.width);
-            // An ellipsis in a right-to-left line sits at its visual start.
             const ellipsis_first = line.ellipsis != null and line.ellipsis.?.level % 2 == 1;
             if (ellipsis_first) x = try self.placeEllipsis(line.ellipsis.?, x, baseline);
             for (line.runs) |r| {
@@ -993,7 +920,6 @@ const Layout = struct {
 
     fn mask(self: *Layout) !Mask {
         const allocator = self.allocator;
-        // Glyphs are drawn at whole-pixel pen positions, as FreeType renders them.
         const Placed = struct { bitmap: Bitmap, x: i32, y: i32 };
         var placed: std.ArrayList(Placed) = .empty;
         defer placed.deinit(allocator);
@@ -1029,7 +955,6 @@ const Layout = struct {
             .height = 0,
             .left = 0,
             .top = 0,
-            // Like pango_layout_get_pixel_extents, logical extents round outward.
             .logical_height = @intFromFloat(@ceil(self.logical_height - 1e-6)),
             .logical_width = @intFromFloat(@max(0, @ceil(self.logical_width - 1e-6) - @floor(self.logical_left))),
             .ellipsized = self.ellipsized,
@@ -1193,10 +1118,8 @@ test "renderLayout frees everything when an allocation fails" {
     defer resources.deinit();
     var renderer: Renderer = .{ .resources = &resources };
     defer renderer.deinit();
-    // Markup, mixed directions, wrapping with hyphens, decorations and an ellipsis.
     const text = "<b>Bold</b> <u>underlined</u> <s>struck</s> \u{645}\u{631}\u{62D}\u{628}\u{627} unbreakablewordthatmustsplit\nsecond line\nthird";
     const options: Renderer.Options = .{ .size = 14, .markup = true, .width = 90, .lines = 3, .ellipsize = true };
-    // The renderer's font and glyph caches outlive layouts; fill them first.
     const warm = try renderer.renderLayout(std.testing.allocator, text, options);
     warm.deinit(std.testing.allocator);
     try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
@@ -1212,8 +1135,6 @@ test "the renderer caches free everything whichever allocation fails" {
     defer test_environment.deinit();
     var resources: Resources = .init(std.testing.allocator, std.testing.io, &test_environment);
     defer resources.deinit();
-    // The catalog is loaded once per process; only the renderer's own caches
-    // are filled through the failing allocator below.
     _ = resources.fontCatalog();
     const text = "<b>Bold</b> \u{645}\u{631}\u{62D}\u{628}\u{627} text";
     const options: Renderer.Options = .{ .size = 14, .markup = true };
@@ -1224,8 +1145,6 @@ test "the renderer caches free everything whichever allocation fails" {
         defer resources.allocator = std.testing.allocator;
         var renderer: Renderer = .{ .resources = &resources };
         defer renderer.deinit();
-        // A face or glyph that cannot be cached is skipped, so the call may
-        // succeed or fail; either way nothing may leak.
         if (renderer.renderLayout(failing.allocator(), text, options)) |result| result.deinit(failing.allocator()) else |_| {}
         if (!failing.has_induced_failure) break;
     }

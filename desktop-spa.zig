@@ -1,6 +1,5 @@
 //! SPA and PipeWire protocol constants, declared explicitly. The PipeWire
 //! integration tests exercise them against a live server.
-// POD types.
 pub const SPA_TYPE_None = 1;
 pub const SPA_TYPE_Bool = 2;
 pub const SPA_TYPE_Id = 3;
@@ -18,7 +17,6 @@ pub const SPA_TYPE_OBJECT_ParamBuffers = 0x40004;
 pub const SPA_TYPE_OBJECT_ParamProfile = 0x40007;
 pub const SPA_TYPE_OBJECT_ParamRoute = 0x40009;
 pub const SPA_CHOICE_Flags = 4;
-// Parameters and their properties.
 pub const SPA_PARAM_Props = 2;
 pub const SPA_PARAM_Buffers = 5;
 pub const SPA_PARAM_EnumProfile = 8;
@@ -56,7 +54,6 @@ pub const SPA_DEVICE_CHANGE_MASK_PARAMS = 1 << 2;
 pub const SPA_RESULT_TYPE_DEVICE_PARAMS = 1;
 pub const SPA_PARAM_BUFFERS_dataType = 6;
 pub const SPA_DATA_MemFd = 2;
-// Objects.
 pub const PW_ID_CORE = 0;
 pub const PW_ID_ANY = 0xffffffff;
 pub const PW_VERSION_CORE = 4;
@@ -70,7 +67,6 @@ pub const PW_NODE_CHANGE_MASK_PROPS = 1 << 3;
 pub const PW_NODE_CHANGE_MASK_PARAMS = 1 << 4;
 pub const PW_DEVICE_CHANGE_MASK_PROPS = 1 << 0;
 pub const PW_DEVICE_CHANGE_MASK_PARAMS = 1 << 1;
-// Native protocol opcodes.
 pub const PW_CORE_METHOD_HELLO = 1;
 pub const PW_CORE_METHOD_SYNC = 2;
 pub const PW_CORE_METHOD_PONG = 3;
@@ -91,7 +87,6 @@ pub const PW_NODE_EVENT_PARAM = 1;
 pub const PW_DEVICE_METHOD_SET_PARAM = 3;
 pub const PW_METADATA_METHOD_SET_PROPERTY = 1;
 pub const PW_METADATA_EVENT_PROPERTY = 0;
-// Exported nodes: the client-node interface, its media and buffer parameters.
 pub const SPA_TYPE_Rectangle = 10;
 pub const SPA_TYPE_Fraction = 11;
 pub const SPA_TYPE_OBJECT_Format = 0x40003;
@@ -170,7 +165,6 @@ pub const PW_CLIENT_NODE_EVENT_PORT_USE_BUFFERS = 8;
 pub const PW_CLIENT_NODE_EVENT_PORT_SET_IO = 9;
 pub const PW_CLIENT_NODE_EVENT_SET_ACTIVATION = 10;
 pub const PW_CLIENT_NODE_EVENT_PORT_SET_MIX_INFO = 11;
-// Shared memory: io areas, buffer chunks and the driver's clock and position.
 pub const spa_io_buffers = extern struct { status: i32, buffer_id: u32 };
 pub const spa_chunk = extern struct { offset: u32, size: u32, stride: i32, flags: i32 };
 const spa_fraction = extern struct { num: u32, denom: u32 };
@@ -199,8 +193,6 @@ pub const spa_io_position = extern struct {
     n_segments: u32,
     segments: [8 * 184]u8 align(8),
 };
-// PipeWire's node activation record (src/pipewire/private.h), shared between
-// the server and each client. Its first word after `status` holds bitfields.
 const pw_node_activation_state = extern struct { status: i32, required: i32, pending: i32 };
 pub const pw_node_activation = extern struct {
     status: u32,

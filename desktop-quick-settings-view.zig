@@ -48,7 +48,6 @@ pub const Target = enum {
     dnd_forever,
 };
 const Submenu = enum { none, network, profiles, power, dnd };
-/// Do Not Disturb durations offered by the tile's menu, in seconds.
 pub const dnd_durations = [_]i64{ 30 * 60, 60 * 60, 4 * 60 * 60, 8 * 60 * 60 };
 const dnd_duration_names = [_][]const u8{ "For 30 Minutes", "For 1 Hour", "For 4 Hours", "For 8 Hours" };
 pub const Text = struct {
@@ -79,7 +78,6 @@ const Model = struct {
     power_state: power.State = .{},
     message: Text = .{},
     dnd: bool = false,
-    /// Shown under the Do Not Disturb title while it ends on its own.
     dnd_subtitle: Text = .{},
     session_busy: bool = false,
 };
@@ -142,13 +140,12 @@ const Icon = struct {
         self.scale = scale;
         if (name.len == 0) return;
         const image = @import("desktop-icons.zig").load(resources, allocator, name, 16, scale, @import("desktop-icons.zig").white) orelse return;
-        defer image.deinit(allocator);
+        defer allocator.free(image.pixels);
         self.pixels = try imaging.alphaMask(allocator, image, &self.width, &self.height);
     }
 };
 
 pub const View = struct {
-    /// Icons for the rows.
     resources: *Resources,
     model: Model = .{},
     submenu: Submenu = .none,
@@ -392,7 +389,6 @@ fn paintButton(canvas: raster.Canvas, rect: Rect, radius: f64, cap: Cap, color: 
         canvas.draw(&.{rect.shape(radius)}, color);
         return;
     }
-    // A split tile has a square seam and a semicircle only at its outer end.
     var points: [27]raster.Point = undefined;
     const edge = if (cap == .left) rect.x + rect.width else rect.x;
     points[0] = .{ .x = edge, .y = rect.y };
@@ -419,7 +415,7 @@ test "quick-settings layout keeps hit regions separate and omits unavailable dev
     defer view.deinit(std.testing.allocator);
     view.layout();
     try std.testing.expect(view.item(.volume) == null and view.item(.brightness) == null and view.item(.battery) == null);
-    try std.testing.expectEqual(Target.none, view.hit(40, 90)); // Disabled Wi-Fi.
+    try std.testing.expectEqual(Target.none, view.hit(40, 90));
     view.model.volume = 47;
     view.model.brightness = 30;
     view.model.battery.set("80%");
@@ -489,13 +485,11 @@ test "integration: quick-settings pixels support Unicode, menu states, scaling a
         try std.testing.expectEqual(@as(u32, 0), storage[1]);
         try std.testing.expectEqual(@as(u32, 0x12345678), storage[0]);
         try std.testing.expectEqual(@as(u32, 0x12345678), storage[storage.len - 1]);
-        // Pointer and focus changes reuse existing text/icon masks.
         view.hover = .dnd;
         view.focus = .volume;
         view.keyboard_focus = true;
         var no_allocations = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
         try view.paint(no_allocations.allocator(), .{ .pixels = storage[1 .. storage.len - 1], .width = width, .height = height }, scale);
-        // A scrolled viewport can clip the canvas without touching other memory.
         try view.paint(allocator, .{ .pixels = storage[1..21], .width = 5, .height = 4 }, scale);
         try std.testing.expectEqual(@as(u32, 0x12345678), storage[0]);
         try std.testing.expectEqual(@as(u32, 0x12345678), storage[storage.len - 1]);

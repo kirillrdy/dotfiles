@@ -41,13 +41,11 @@ fn audioLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.MainLo
         while (loop.iteration(false)) {}
         try std.testing.expect(completion.finished);
     } else {
-        // Native registry ownership is checked by the Zig allocator and Valgrind.
         service.destroy();
         while (loop.iteration(false)) {}
     }
 }
 fn batteryLifetime(loop: *mainloop.MainLoop, settle: bool) !void {
-    // Destroying stops the service's tasks before it returns, so nothing outlives it.
     const service = try battery.Service.create(std.testing.allocator, std.testing.io, loop, .{}, &batteryChanged, null);
     if (settle) {
         const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 15_000_000;
@@ -82,7 +80,6 @@ fn networkLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.Main
         var resources: @import("desktop").Resources = .init(std.testing.allocator, std.testing.io, environ);
         defer resources.deinit();
         const ui = settings.Settings.create(std.testing.allocator, std.testing.io, environ, loop, &resources, .network, null);
-        // Start a real asynchronous action, then cancel it during window teardown.
         ui.refresh();
         ui.ui.close();
         while (!ui.closed) _ = loop.iteration(true);
@@ -143,8 +140,6 @@ fn widgetLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.MainL
         }
     }
     if (module.date_controls) |controls| {
-        // Exercise native buffers and event sources, then destroy the module
-        // with a dismissal still queued rather than merely freeing its model.
         for (0..2) |cycle| {
             try controls.show(320, 32);
             const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 5_000_000;
@@ -153,7 +148,6 @@ fn widgetLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.MainL
             if (cycle == 0) controls.hide() else _ = controls.handleKey(0xff1b, 0);
         }
     }
-    // Updating owned strings exercises replacement allocations and final cleanup.
     widgets.update(module, .{ .items = &.{.{ .icon = "audio-volume-high-symbolic", .text = "old" }}, .tooltip = "old" });
     widgets.update(module, .{ .items = &.{.{ .text = "new" }}, .tooltip = "new", .windows = &.{} });
     widgets.deinit(module);

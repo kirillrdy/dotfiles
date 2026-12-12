@@ -23,7 +23,6 @@ const State = struct {
     fn focus(self: *State, _: *wire.Surface, active: bool) void {
         self.focused = active;
         if (!active) return;
-        // Mapped and focused: what the checks wait for before typing, in the shell's window log format.
         if (self.focus_events == 0) std.debug.print("window: shown “Native Wayland fixture”\n", .{});
         self.focus_events += 1;
     }

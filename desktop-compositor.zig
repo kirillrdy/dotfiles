@@ -6,6 +6,7 @@
 //! Shared-memory buffers are copied on commit and released at once, so clients
 //! may reuse them immediately.
 const std = @import("std");
+const Image = @import("desktop-raster.zig").Image;
 const fdio = @import("desktop-fd");
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
@@ -24,7 +25,6 @@ const Rect = struct {
     width: i32 = 0,
     height: i32 = 0,
 
-    /// The smallest rectangle covering both.
     fn merge(self: Rect, other: Rect) Rect {
         const left = @min(self.x, other.x);
         const top = @min(self.y, other.y);
@@ -48,8 +48,6 @@ fn removeItem(comptime T: type, list: *std.ArrayList(T), value: T) void {
 fn nowMs(io: std.Io) u32 {
     return @truncate(@as(u64, @intCast(@divTrunc(std.Io.Clock.awake.now(io).toMicroseconds(), 1000))));
 }
-
-// ------------------------------------------------------------------ Buffers
 
 const Pool = struct {
     comp: *Compositor,
@@ -79,17 +77,14 @@ const Pool = struct {
 const Buffer = struct {
     comp: *Compositor,
     resource: ws.wl_buffer,
-    /// Shared memory, or null for a single-pixel buffer of `solid` colour.
     pool: ?*Pool,
     solid: u32 = 0,
-    /// A client's GPU buffer, imported for sampling; such buffers have no pool.
     image: ?*Gpu.Texture = null,
     offset: usize,
     width: u32,
     height: u32,
     stride: usize,
     format: u32,
-    /// Kept alive while held by a surface even if the client destroys wl_buffer.
     refs: u32 = 1,
     alive: bool = true,
 
@@ -101,7 +96,6 @@ const Buffer = struct {
         self.comp.allocator.destroy(self);
     }
 
-    /// Copies premultiplied ARGB into the buffer, as capture clients receive it.
     fn write(self: *Buffer, pixels: []const u32, opaque_pixels: bool) bool {
         if (self.bytes() == null) return false;
         const size = self.offset + self.stride * self.height;
@@ -119,13 +113,10 @@ const Buffer = struct {
         return true;
     }
 
-    /// The pixels, if the pool still holds them. A client that shrinks the
-    /// file behind the mapping must not make the compositor fault.
     fn bytes(self: *Buffer) ?[]const u8 {
         const size = self.stride * self.height;
         const pool = self.pool orelse return null;
         if (self.offset + size > pool.map.len) return null;
-        // The file must still cover the buffer, or reading it would fault.
         const file = fdio.blockingFile(pool.fd);
         const end = file.length(pool.comp.io) catch return null;
         if (end < self.offset + size) return null;
@@ -133,9 +124,6 @@ const Buffer = struct {
     }
 };
 
-// ------------------------------------------------------------------ Surfaces
-
-/// A wl_region: rectangles added and subtracted in order.
 const Region = struct {
     allocator: std.mem.Allocator,
     ops: std.ArrayList(Op) = .empty,
@@ -175,8 +163,6 @@ const Surface = struct {
     xdg: ?*XdgSurface = null,
     subsurface: ?*Subsurface = null,
     layer: ?*Layer = null,
-    /// Pending state, applied on commit.
-    /// Input regions; null accepts input everywhere on the surface.
     pending_input: ?[]Region.Op = null,
     pending_input_set: bool = false,
     input: ?[]Region.Op = null,
@@ -190,45 +176,31 @@ const Surface = struct {
     pending_frames: std.ArrayList(ws.wl_callback) = .empty,
     pending_releases: std.ArrayList(ws.wl_callback) = .empty,
     held_releases: std.ArrayList(ws.wl_callback) = .empty,
-    /// Current content: premultiplied ARGB, buffer-sized.
     pixels: []u32 = &.{},
     width: u32 = 0,
     height: u32 = 0,
     opaque_format: bool = false,
-    /// What is drawn: the held GPU buffer, or `pixels` uploaded when the content changed.
     texture: ?*Gpu.Texture = null,
     texture_stale: bool = true,
-    /// The client's GPU buffer being shown, released when replaced. `pixels`
-    /// then holds a CPU copy only once something needs one.
     held: ?*Buffer = null,
     cpu_stale: bool = false,
-    /// Explicit sync: the surface's syncobj object, the client's fence the
-    /// GPU waits for before sampling the held buffer, and the point that
-    /// signals when the buffer is released.
     sync: ?*SyncSurface = null,
     acquire_fence: i32 = -1,
     release: ?SyncPoint = null,
     scale: i32 = 1,
     frames: std.ArrayList(ws.wl_callback) = .empty,
-    /// Subsurfaces drawn above this surface, bottom to top.
     children: std.ArrayList(*Subsurface) = .empty,
-    /// The output the surface is shown on.
     entered: ?*Output = null,
-    /// wp_viewport destination size, which overrides buffer size / scale.
     pending_destination: ?[2]i32 = null,
     destination: ?[2]i32 = null,
-    /// wp_viewport source crop, in surface coordinates of the transformed buffer.
     pending_source: ?[4]f64 = null,
     source: ?[4]f64 = null,
-    /// wl_surface buffer transform, a wl_output.transform value.
     pending_transform: u32 = 0,
     transform: u32 = 0,
     viewport: ?ws.wp_viewport = null,
-    /// Damage collected for the next commit, in surface coordinates.
     pending_damage: ?Rect = null,
     fractional: ?ws.wp_fractional_scale_v1 = null,
 
-    /// Damage in surface coordinates since the last commit.
     fn addDamage(self: *Surface, x: i32, y: i32, width: i32, height: i32) void {
         if (width <= 0 or height <= 0) return;
         const box: Rect = .{ .x = x, .y = y, .width = width, .height = height };
@@ -239,7 +211,6 @@ const Surface = struct {
         return self.width > 0 and (self.pixels.len > 0 or self.held != null);
     }
 
-    /// Shows a GPU buffer; it stays the client's until the next one replaces it.
     fn hold(self: *Surface, buffer: *Buffer) void {
         if (self.held != buffer) {
             self.releaseHeld();
@@ -248,7 +219,7 @@ const Surface = struct {
         }
         self.width = buffer.width;
         self.height = buffer.height;
-        self.opaque_format = buffer.format == 0x34325258 or buffer.format == 0x34324258; // XRGB8888, XBGR8888
+        self.opaque_format = buffer.format == 0x34325258 or buffer.format == 0x34324258;
         self.cpu_stale = true;
     }
 
@@ -263,8 +234,6 @@ const Surface = struct {
         buffer.unref();
     }
 
-    /// Signals the held buffer's release point once the GPU is done with the
-    /// frames drawn so far, as the last frame's fence says.
     fn signalRelease(self: *Surface) void {
         const point = self.release orelse return;
         self.release = null;
@@ -290,7 +259,6 @@ const Surface = struct {
         self.cached_attach = false;
     }
 
-    /// Checks and takes the explicit sync points of a commit; false after a protocol error.
     fn takeSyncPoints(self: *Surface) ?struct { acquire: ?SyncPoint, release: ?SyncPoint } {
         const sync = self.sync orelse return .{ .acquire = null, .release = null };
         const Error = ws.wp_linux_drm_syncobj_surface_v1.Error;
@@ -323,13 +291,11 @@ const Surface = struct {
         return .{ .acquire = acquire, .release = release };
     }
 
-    /// Turns the acquire point into a fence for the GPU to wait on.
     fn useAcquirePoint(self: *Surface, point: SyncPoint) void {
         defer point.timeline.unref();
         if (self.acquire_fence >= 0) _ = linux.close(self.acquire_fence);
         self.acquire_fence = -1;
         const timeline = point.timeline.timeline;
-        // Clients normally submit before committing; bound the wait so a stalled client cannot freeze the compositor.
         const timeout_ns = 50 * std.time.ns_per_ms;
         if (timeline.waitSubmitted(self.comp.io, point.value, timeout_ns)) {
             if (timeline.exportPoint(point.value)) |fence| {
@@ -337,27 +303,22 @@ const Surface = struct {
                 return;
             }
         }
-        // Without a fence to hand the GPU, wait briefly for the client's work here.
         _ = timeline.waitSignalled(self.comp.io, point.value, timeout_ns);
     }
 
-    /// Makes `texture` show the current content: the GPU buffer, or uploaded pixels.
     fn syncTexture(self: *Surface, renderer: *Gpu.Renderer) void {
         if (!self.texture_stale) return;
         self.texture_stale = false;
-        // The client's rendering must finish before the buffer is sampled.
         if (self.acquire_fence >= 0) {
             _ = renderer.waitFence(self.acquire_fence);
             self.acquire_fence = -1;
         }
         if (self.held) |buffer| {
-            // The client's buffer is drawn as it is, without a copy.
             const image = buffer.image orelse return;
             if (self.texture) |texture| renderer.release(texture);
             self.texture = renderer.retain(image);
             return;
         }
-        // Shared memory goes into a texture of the surface's own.
         if (self.texture) |texture| if (texture.foreign) {
             renderer.release(texture);
             self.texture = null;
@@ -376,7 +337,6 @@ const Surface = struct {
         return true;
     }
 
-    /// Whether `pixels` holds the content, reading a GPU buffer back if needed.
     fn cpuReady(self: *Surface) bool {
         if (self.held != null and self.cpu_stale) {
             const renderer = self.comp.renderer orelse return false;
@@ -391,7 +351,6 @@ const Surface = struct {
         return self.pixels.len == @as(usize, self.width) * self.height and self.pixels.len > 0;
     }
 
-    /// Size in surface-local (logical) coordinates.
     fn logicalWidth(self: *const Surface) i32 {
         if (self.destination) |size| return size[0];
         if (self.source) |crop| return @intFromFloat(@round(crop[2]));
@@ -403,14 +362,10 @@ const Surface = struct {
         return @divTrunc(@as(i32, @intCast(self.transformedSize()[1])), @max(1, self.scale));
     }
 
-    /// The buffer's size as displayed: quarter turns swap its sides.
     fn transformedSize(self: *const Surface) [2]u32 {
         return if (self.transform & 1 != 0) .{ self.height, self.width } else .{ self.width, self.height };
     }
 
-    /// How the surface's texture is sampled: the source crop, then the
-    /// inverse of the buffer transform (the buffer holds content already
-    /// turned by it, counter-clockwise, flipping first).
     fn uvMap(self: *const Surface) Gpu.UvMap {
         const shown = self.transformedSize();
         var crop = [4]f64{ 0, 0, 1, 1 };
@@ -445,7 +400,6 @@ const Surface = struct {
             .offset => {},
             .damage => |args| self.addDamage(args.x, args.y, args.width, args.height),
             .damage_buffer => |args| {
-                // Buffer pixels to surface coordinates, rounding outwards.
                 const fx = if (self.width > 0) @as(f64, @floatFromInt(self.logicalWidth())) / @as(f64, @floatFromInt(self.transformedSize()[0])) else 1;
                 const fy = if (self.height > 0) @as(f64, @floatFromInt(self.logicalHeight())) / @as(f64, @floatFromInt(self.transformedSize()[1])) else 1;
                 const x0: f64 = @floor(@as(f64, @floatFromInt(args.x)) * fx);
@@ -463,7 +417,6 @@ const Surface = struct {
                 self.pending_releases.append(self.comp.allocator, args.callback) catch {};
             },
             .set_input_region => |args| {
-                // The region is copied now; later changes to it do not apply.
                 if (self.pending_input) |ops| self.comp.allocator.free(ops);
                 self.pending_input = if (args.region) |region| (if (region.data(Region)) |value| self.comp.allocator.dupe(Region.Op, value.ops.items) catch null else null) else null;
                 self.pending_input_set = true;
@@ -492,7 +445,6 @@ const Surface = struct {
             self.pending_attach = false;
             self.pending_buffer = null;
         }
-        // Synchronized subsurfaces apply their state with the parent.
         if (self.subsurface) |sub| if (sub.synchronized()) {
             sub.has_cache = true;
             return;
@@ -501,8 +453,6 @@ const Surface = struct {
     }
 
     fn apply(self: *Surface) void {
-        // A commit that maps, unmaps or resizes redraws everything; otherwise
-        // only what the client damaged.
         const was_mapped = self.mapped();
         const old_size = [2]i32{ self.logicalWidth(), self.logicalHeight() };
         const attached = self.cached_attach;
@@ -511,7 +461,6 @@ const Surface = struct {
             self.pending_damage = null;
             const whole: Rect = .{ .width = self.logicalWidth(), .height = self.logicalHeight() };
             if (attached and damage == null) damage = whole;
-            // Clients damage "everything" with huge rectangles; keep to the surface.
             if (damage) |box| {
                 const left = @max(box.x, 0);
                 const top = @max(box.y, 0);
@@ -535,11 +484,9 @@ const Surface = struct {
             if (buffer) |b| {
                 if (b.image != null) {
                     self.hold(b);
-                    // A re-committed buffer's earlier release point is released now.
                     self.signalRelease();
                     self.release = release;
                     if (acquire) |point| self.useAcquirePoint(point);
-                    // GPU buffers stay held until replaced; release callbacks fire then.
                     self.held_releases.appendSlice(self.comp.allocator, self.pending_releases.items) catch {
                         for (self.pending_releases.items) |callback| callback.sendDone(0);
                     };
@@ -548,7 +495,6 @@ const Surface = struct {
                     self.releaseHeld();
                     self.copy(b);
                     if (b.alive) b.resource.sendRelease();
-                    // SHM buffers are copied at commit, so release callbacks fire with it.
                     for (self.pending_releases.items) |callback| callback.sendDone(0);
                     self.pending_releases.clearRetainingCapacity();
                 }
@@ -582,7 +528,6 @@ const Surface = struct {
 
     fn copy(self: *Surface, buffer: *Buffer) void {
         if (buffer.pool == null) {
-            // A single-pixel buffer stretches to the viewport destination.
             if (!self.ensurePixels(1)) return;
             self.pixels[0] = buffer.solid;
             self.width = 1;
@@ -651,13 +596,11 @@ const Surface = struct {
         comp.allocator.destroy(self);
     }
 
-    /// Whether surface-local (x, y) accepts input.
     fn accepts(self: *const Surface, x: i32, y: i32) bool {
         if (!self.mapped() or x < 0 or y < 0 or x >= self.logicalWidth() or y >= self.logicalHeight()) return false;
         return if (self.input) |ops| Region.contains(ops, x, y) else true;
     }
 
-    /// The topmost surface of this tree under (x, y), relative to this surface's origin.
     fn hit(self: *Surface, x: i32, y: i32) ?Hit {
         var index = self.children.items.len;
         while (index > 0) {
@@ -670,8 +613,6 @@ const Surface = struct {
         return null;
     }
 
-    /// Draws the surface tree with surface-local coordinates scaled by
-    /// (fx, fy) from (x, y) in output pixels, clipped and faded.
     fn drawScaled(self: *Surface, renderer: *Gpu.Renderer, x: f64, y: f64, fx: f64, fy: f64, clip: Gpu.Clip, opacity: f32) void {
         if (self.mapped()) {
             self.syncTexture(renderer);
@@ -680,8 +621,6 @@ const Surface = struct {
         for (self.children.items) |child| if (child.surface) |surface| surface.drawScaled(renderer, x + @as(f64, @floatFromInt(child.x)) * fx, y + @as(f64, @floatFromInt(child.y)) * fy, fx, fy, clip, opacity);
     }
 
-    /// Draws this surface and its subsurfaces with its origin at (x, y).
-    /// Coordinates are logical; `scale` converts them to output pixels.
     fn draw(self: *Surface, renderer: *Gpu.Renderer, x: i32, y: i32, scale: f64) void {
         if (self.mapped()) {
             const fx: f64 = @floatFromInt(x);
@@ -705,7 +644,6 @@ const Subsurface = struct {
     sync: bool = true,
     has_cache: bool = false,
 
-    /// Synchronized itself or through any ancestor.
     fn synchronized(self: *const Subsurface) bool {
         if (self.sync) return true;
         var parent = self.parent;
@@ -750,7 +688,6 @@ const Subsurface = struct {
         const parent = self.parent orelse return;
         const sibling = sibling_resource.data(Surface) orelse return;
         removeItem(*Subsurface, &parent.children, self);
-        // The parent itself sorts below every child in this order.
         const index: usize = if (sibling == parent) 0 else for (parent.children.items, 0..) |child, i| {
             if (child.surface == sibling) break if (above) i + 1 else i;
         } else parent.children.items.len;
@@ -773,8 +710,6 @@ const Subsurface = struct {
         self.comp.allocator.destroy(self);
     }
 };
-
-// ------------------------------------------------------------------ xdg-shell
 
 const Positioner = struct {
     allocator: std.mem.Allocator,
@@ -813,7 +748,6 @@ const Positioner = struct {
         self.allocator.destroy(self);
     }
 
-    /// The popup rectangle relative to the parent's window geometry, before constraints.
     fn place(self: Positioner) Rect {
         const r = self.anchor_rect;
         const A = ws.xdg_positioner.Anchor;
@@ -845,11 +779,8 @@ const Positioner = struct {
         return .{ .x = left + self.offset_x, .y = top + self.offset_y, .width = self.width, .height = self.height };
     }
 
-    /// The positioner mirrored horizontally or vertically, for flipping.
     fn flipped(self: Positioner, horizontal: bool) Positioner {
         var result = self;
-        // Anchor and gravity share values: 1 top, 2 bottom, 3 left, 4 right,
-        // 5 top-left, 6 bottom-left, 7 top-right, 8 bottom-right.
         const swap_x = [_]u32{ 0, 1, 2, 4, 3, 7, 8, 5, 6 };
         const swap_y = [_]u32{ 0, 2, 1, 3, 4, 6, 5, 8, 7 };
         const table = if (horizontal) swap_x else swap_y;
@@ -859,8 +790,6 @@ const Positioner = struct {
         return result;
     }
 
-    /// Fits the popup into `bounds` (parent-relative) as the client allows:
-    /// flipping, then sliding, then resizing, along each axis.
     fn constrain(self: Positioner, placed: Rect, bounds: Rect) Rect {
         var result = placed;
         const CA = ws.xdg_positioner.ConstraintAdjustment;
@@ -967,7 +896,6 @@ const XdgSurface = struct {
         if (self.pending_geometry) |geometry| self.geometry = geometry;
         const surface = self.surface orelse return;
         if (!self.initial_sent) {
-            // The first commit asks for a configure; content may only follow its ack.
             if (surface.mapped()) return self.resource.postError(ws.xdg_surface.Error.unconfigured_buffer, "buffer attached before the first configure", .{});
             self.initial_sent = true;
             if (self.toplevel) |toplevel| toplevel.configure();
@@ -976,7 +904,6 @@ const XdgSurface = struct {
         }
         if (self.toplevel) |toplevel| {
             toplevel.mapChanged(surface.mapped() and self.acked);
-            // Dialogs size themselves; they stay centred as they do.
             if (toplevel.mapped and toplevel.dialog()) {
                 const before = [2]i32{ toplevel.x, toplevel.y };
                 toplevel.place();
@@ -992,7 +919,6 @@ const XdgSurface = struct {
         }
     }
 
-    /// Window geometry, defaulting to the surface's own size.
     fn windowGeometry(self: *const XdgSurface) Rect {
         if (self.geometry) |geometry| return geometry;
         const surface = self.surface orelse return .{};
@@ -1032,23 +958,17 @@ const Toplevel = struct {
     mapped: bool = false,
     activated: bool = false,
     output: ?*Output = null,
-    /// Windows open maximized to the usable area, as with the wlroots compositor.
     maximized: bool = true,
     fullscreen: bool = false,
-    /// Super+Left and Super+Right tile a window to half of the usable area.
     tile: enum { none, left, right } = .none,
-    /// Where an unmaximized window sits, as the wlroots compositor kept it.
     floating: ?Rect = null,
     parent: ?*Toplevel = null,
     min_size: [2]i32 = .{ 0, 0 },
     max_size: [2]i32 = .{ 0, 0 },
-    /// The last configure sent, so unchanged layouts do not wake the client.
     sent: ?struct { width: i32, height: i32, states: u32, activated: bool } = null,
     workspace: u32 = 0,
-    /// Distinguishes windows in the desk.
     serial: u64 = 0,
     id_buffer: [24]u8 = undefined,
-    /// xdg-decoration: clients always decorate themselves, as with the wlroots compositor.
     decoration: ?ws.zxdg_toplevel_decoration_v1 = null,
 
     fn handle(self: *Toplevel, _: ws.xdg_toplevel, request: ws.xdg_toplevel.Request) void {
@@ -1069,7 +989,6 @@ const Toplevel = struct {
             .unset_maximized => self.requestState(.{ .maximized = false }),
             .set_fullscreen => self.requestState(.{ .fullscreen = true }),
             .unset_fullscreen => self.requestState(.{ .fullscreen = false }),
-            // Dragging a title bar or a border.
             .move => self.comp.beginGrab(self, 0),
             .resize => |args| self.comp.beginGrab(self, args.edges),
             else => {},
@@ -1079,7 +998,6 @@ const Toplevel = struct {
     fn requestState(self: *Toplevel, change: struct { maximized: ?bool = null, fullscreen: ?bool = null }) void {
         if (change.maximized) |value| {
             self.maximized = value;
-            // Unmaximizing for the first time gives a centred two-thirds of the area.
             if (!value and self.floating == null) if (self.output orelse self.comp.primary()) |output| {
                 const u = output.usable;
                 self.floating = .{ .x = u.x + @divTrunc(u.width, 6), .y = u.y + @divTrunc(u.height, 6), .width = @divTrunc(u.width * 2, 3), .height = @divTrunc(u.height * 2, 3) };
@@ -1090,7 +1008,6 @@ const Toplevel = struct {
         if (self.xdg) |xdg| if (xdg.initial_sent) self.configure();
     }
 
-    /// Dialogs keep their own size and are centred over the usable area.
     fn dialog(self: *const Toplevel) bool {
         return self.parent != null or (self.max_size[0] > 0 and self.max_size[1] > 0 and self.min_size[0] == self.max_size[0] and self.min_size[1] == self.max_size[1]);
     }
@@ -1107,7 +1024,6 @@ const Toplevel = struct {
         return box;
     }
 
-    /// Places the window: filling its area, or centred in it when it sizes itself.
     fn place(self: *Toplevel) void {
         const box = self.area();
         if (self.sized()) {
@@ -1124,7 +1040,6 @@ const Toplevel = struct {
         return self.fullscreen or (!self.dialog() and (self.maximized or self.tile != .none or self.floating != null));
     }
 
-    /// Sends a configure if the size or states changed, or when `force` is set.
     fn reconfigure(self: *Toplevel, force: bool) void {
         const box = self.area();
         const width: i32 = if (self.sized()) @max(1, box.width) else 0;
@@ -1193,7 +1108,6 @@ const Toplevel = struct {
             if (comp.grab) |grab| if (grab.toplevel == self) {
                 comp.grab = null;
             };
-            // A window closing while selected moves the selection on, as before.
             if (comp.cycle_selected == self) comp.cycle(false, comp.cycle_app);
             if (comp.cycle_origin == self) comp.cycle_origin = null;
             removeItem(*Toplevel, &comp.recent, self);
@@ -1229,11 +1143,9 @@ const Popup = struct {
     xdg: ?*XdgSurface,
     parent: ?*XdgSurface,
     positioner: Positioner,
-    /// Set when a layer surface adopts the popup with get_popup.
     layer_parent: ?*Layer = null,
     rect: Rect = .{},
     mapped: bool = false,
-    /// Grabbing popups (menus) take the keyboard while shown.
     grabbed: bool = false,
 
     fn handle(self: *Popup, _: ws.xdg_popup, request: ws.xdg_popup.Request) void {
@@ -1249,7 +1161,6 @@ const Popup = struct {
         }
     }
 
-    /// The window this popup ultimately belongs to, if any.
     fn toplevelRoot(self: *const Popup) ?*Toplevel {
         const parent = self.parent orelse return null;
         if (parent.toplevel) |toplevel| return toplevel;
@@ -1257,7 +1168,6 @@ const Popup = struct {
         return null;
     }
 
-    /// The parent's origin on the output and its window geometry offset.
     fn parentOrigin(self: *const Popup) ?[2]i32 {
         if (self.layer_parent) |layer| return .{ layer.rect.x, layer.rect.y };
         const parent = self.parent orelse return null;
@@ -1293,8 +1203,6 @@ const Popup = struct {
     }
 };
 
-// ------------------------------------------------------------------ Layer shell
-
 const Layer = struct {
     comp: *Compositor,
     resource: ws.zwlr_layer_surface_v1,
@@ -1303,17 +1211,13 @@ const Layer = struct {
     namespace: []u8,
     pending: Config,
     current: Config,
-    /// Arranged position and size on the output.
     rect: Rect = .{},
     configured: ?[2]u32 = null,
     configure_serial: u32 = 0,
     acked: bool = false,
     initial_sent: bool = false,
     mapped: bool = false,
-    /// Sent closed when its output went away; the client must destroy it.
     closed: bool = false,
-    /// Set for the shell's overview and switcher surfaces: the live window
-    /// previews drawn beneath them, taken from the desk as they commit.
     preview_target: ?Desk.Target = null,
     preview_serial: u64 = 0,
     previews: std.ArrayList(Preview) = .empty,
@@ -1324,7 +1228,6 @@ const Layer = struct {
         height: u32 = 0,
         anchor: u32 = 0,
         zone: i32 = 0,
-        /// Top, right, bottom, left.
         margin: [4]i32 = .{ 0, 0, 0, 0 },
         interactivity: u32 = 0,
     };
@@ -1386,7 +1289,6 @@ const Layer = struct {
         if (changed) {
             if (std.mem.eql(u8, self.namespace, "desktop-overview")) self.comp.publishDesk();
             if (mapped) self.output.enter(surface);
-            // A layer that takes the keyboard gets it when it appears, as before.
             if (mapped and !self.comp.locked and self.current.interactivity != 0) self.comp.focused_layer = self;
             if (!mapped and self.comp.focused_layer == self) self.comp.focused_layer = null;
             self.comp.updateKeyboardFocus();
@@ -1397,7 +1299,6 @@ const Layer = struct {
         }
     }
 
-    /// Places the surface within `bounds`, following anchors and margins.
     fn place(self: *Layer, bounds: Rect) Rect {
         const cfg = self.current;
         const m = cfg.margin;
@@ -1429,7 +1330,6 @@ const Layer = struct {
         return box;
     }
 
-    /// Shrinks `usable` by this surface's exclusive zone, if it claims an edge.
     fn exclude(self: *Layer, usable: *Rect) void {
         const cfg = self.current;
         if (cfg.zone <= 0) return;
@@ -1437,8 +1337,6 @@ const Layer = struct {
         const edges = cfg.anchor;
         const horizontal = edges & (A.left | A.right);
         const vertical = edges & (A.top | A.bottom);
-        // The zone applies to the single edge the surface is anchored to,
-        // possibly stretched along it between the two perpendicular edges.
         if (edges & A.top != 0 and vertical == A.top and (horizontal == 0 or horizontal == A.left | A.right)) {
             usable.y += cfg.zone + m[0];
             usable.height -= cfg.zone + m[0];
@@ -1467,7 +1365,6 @@ const Layer = struct {
         self.comp.scheduleRepaint();
     }
 
-    /// Draws each previewed window scaled into its rectangle, clipped and faded.
     fn drawPreviews(self: *Layer, renderer: *Gpu.Renderer, scale: f64) void {
         const comp = self.comp;
         const s = scale;
@@ -1486,7 +1383,6 @@ const Layer = struct {
                 .width = @intFromFloat(@ceil(v[6] * s)),
                 .height = @intFromFloat(@ceil(v[7] * s)),
             };
-            // Straight from the window's textures: no copy per frame.
             const xdg = toplevel.xdg orelse continue;
             const surface = xdg.surface orelse continue;
             const geometry = xdg.windowGeometry();
@@ -1528,7 +1424,6 @@ const Layer = struct {
         comp.allocator.free(self.namespace);
         self.previews.deinit(comp.allocator);
         comp.allocator.destroy(self);
-        // The layer is out of the list, so the overview state is current.
         comp.publishDesk();
         comp.arrange();
         comp.updateKeyboardFocus();
@@ -1536,64 +1431,38 @@ const Layer = struct {
     }
 };
 
-// ------------------------------------------------------------------ Output
-
 const Output = struct {
     comp: *Compositor,
     name_buffer: [16]u8 = undefined,
     name_len: usize = 0,
-    /// Position in the global logical layout.
     x: i32 = 0,
     y: i32 = 0,
     width: u32,
     height: u32,
-    /// Fractional; wl_output and preferred_buffer_scale advertise it rounded up.
     scale: f64 = 1,
     pixels: []u32,
-    /// The output area left after layer surfaces' exclusive zones, in global coordinates.
     usable: Rect = .{},
     resources: std.ArrayList(ws.wl_output) = .empty,
     xdg_outputs: std.ArrayList(ws.zxdg_output_v1) = .empty,
     repaint: u32 = 0,
     scheduled: bool = false,
-    /// Frames rendered so far; tests wait on it.
     frames: u64 = 0,
     enabled: bool = true,
     global: ?*wire.Global = null,
-    /// The display showing this output, with the DRM backend.
     display: ?*Drm.kms.Display = null,
-    /// A rendered frame waits for the display's previous flip.
     unpresented: bool = false,
-    /// The pending repaint only answers frame callbacks: nothing on screen changed.
     frame_only: bool = false,
-    /// What changed since the last frame (output pixels), whether everything
-    /// did, and the damage of recent frames for buffers that are reused.
     damage: ?Gpu.Clip = null,
     damage_full: bool = true,
     damage_history: [4]?Gpu.Clip = @splat(null),
     history_len: u32 = 0,
-    /// How the display is turned (a wl_output transform); `width` and
-    /// `height` are the upright scene's, swapped from the mode's by quarter turns.
     transform: u32 = 0,
-    /// The hot corner's barriers at this output's top-left corner.
     pressure: HotCornerPressure = .{},
-    /// Where frames are drawn: the display's scanout target, or an offscreen
-    /// one for a headless output.
     target: ?*Gpu.Target = null,
-    /// An offscreen target for captures of a display, drawn upright on demand.
     capture_target: ?*Gpu.Target = null,
-    /// The buffers the display takes: those in explicit layout modifiers
-    /// until it rejects them, then linear ones from the GPU, then linear
-    /// ones the card allocates itself (xe takes no buffer Vulkan exports).
     scanout_buffers: enum { explicit, linear, card } = .explicit,
-    /// Whether `pixels` holds the latest frame; headless frames are always
-    /// read back, and a display's are drawn again offscreen when a capture needs them.
     pixels_valid: bool = false,
-    /// Until when (awake clock, microseconds) display frames are also read back
-    /// into `pixels`: set by repeated captures, so a screencast copies each
-    /// finished frame instead of drawing the whole scene again per capture.
     capture_until: i64 = 0,
-    /// When the last capture was taken; a one-off screenshot is drawn offscreen.
     last_capture: ?i64 = null,
     make: []const u8 = "Headless",
     model: []const u8 = "Headless output",
@@ -1621,18 +1490,15 @@ const Output = struct {
         allocator.destroy(self);
     }
 
-    /// Frees the GPU targets, while the renderer is still live.
     fn releaseTargets(self: *Output) void {
         if (self.capture_target) |target| target.destroy();
         self.capture_target = null;
-        // A display's scanout target belongs to the DRM backend.
         if (self.display == null) {
             if (self.target) |target| target.destroy();
             self.target = null;
         }
     }
 
-    /// An offscreen target of the output's upright size, made again when it changes.
     fn offscreen(self: *Output, slot: *?*Gpu.Target) ?*Gpu.Target {
         if (slot.*) |target| {
             if (target.width == self.width and target.height == self.height) return target;
@@ -1644,7 +1510,6 @@ const Output = struct {
             std.log.err("compositor: {s}: no offscreen target ({s})", .{ self.name(), @errorName(err) });
             return null;
         };
-        // A new target holds nothing yet.
         if (slot == &self.target) self.damage_full = true;
         return slot.*;
     }
@@ -1653,15 +1518,9 @@ const Output = struct {
         return self.name_buffer[0..self.name_len];
     }
 
-    /// The physical (untransformed) mode size in pixels.
-    fn physicalSize(self: *const Output) [2]u32 {
-        return if (self.transform & 1 != 0) .{ self.height, self.width } else .{ self.width, self.height };
-    }
-
-    /// The modes output management offers: the connector's, or the current size.
     fn modeList(self: *const Output, buffer: []OutputMode) []OutputMode {
         const display = self.display orelse {
-            buffer[0] = .{ .size = self.physicalSize(), .refresh = @intCast(self.refresh), .preferred = true };
+            buffer[0] = .{ .size = if (self.transform & 1 != 0) .{ self.height, self.width } else .{ self.width, self.height }, .refresh = @intCast(self.refresh), .preferred = true };
             return buffer[0..1];
         };
         var count: usize = 0;
@@ -1683,7 +1542,6 @@ const Output = struct {
         self.name_len = len;
     }
 
-    /// The output's area in global logical coordinates.
     fn box(self: *const Output) Rect {
         return .{ .x = self.x, .y = self.y, .width = self.logicalWidth(), .height = self.logicalHeight() };
     }
@@ -1698,12 +1556,11 @@ const Output = struct {
         output.setHandler(Output, self, handle, destroyed);
         self.resources.append(self.comp.allocator, output) catch {};
         self.describe(output);
-        // Mapped surfaces of this client are on the output.
         for (self.comp.surfaces.items) |surface| if (surface.entered == self and surface.resource.client() == output.client()) surface.resource.sendEnter(output);
     }
 
     fn describe(self: *Output, output: ws.wl_output) void {
-        const size = self.physicalSize();
+        const size = if (self.transform & 1 != 0) .{ self.height, self.width } else .{ self.width, self.height };
         output.sendGeometry(self.x, self.y, self.physical[0], self.physical[1], ws.wl_output.Subpixel.unknown, self.make, self.model, @intCast(self.transform));
         output.sendMode(ws.wl_output.Mode.current | ws.wl_output.Mode.preferred, @intCast(size[0]), @intCast(size[1]), self.refresh);
         if (output.version() >= 2) output.sendScale(self.bufferScale());
@@ -1725,12 +1582,10 @@ const Output = struct {
         return @intFromFloat(@ceil(self.scale));
     }
 
-    /// The scale in 120ths, as wp_fractional_scale_v1 reports it.
     fn fractionalScale(self: *const Output) u32 {
         return @intFromFloat(@round(self.scale * 120));
     }
 
-    /// Re-announces geometry, mode and scale to wl_output and xdg-output clients.
     fn announce(self: *Output) void {
         for (self.xdg_outputs.items) |xdg_output| {
             xdg_output.sendLogicalPosition(self.x, self.y);
@@ -1744,7 +1599,6 @@ const Output = struct {
         };
     }
 
-    /// Changes the output's scale, mode or position and tells every client.
     fn configure(self: *Output, scale: f64, size: ?[2]u32, position: ?[2]i32) void {
         var changed = scale != self.scale;
         self.scale = scale;
@@ -1752,7 +1606,6 @@ const Output = struct {
             const pixels = self.comp.allocator.alloc(u32, @as(usize, dimensions[0]) * dimensions[1]) catch return;
             self.comp.allocator.free(self.pixels);
             self.pixels = pixels;
-            // The new buffer is uninitialized until a frame is drawn or read back into it.
             self.pixels_valid = false;
             self.width = dimensions[0];
             self.height = dimensions[1];
@@ -1780,7 +1633,6 @@ const Output = struct {
         removeItem(ws.zxdg_output_v1, &self.xdg_outputs, resource);
     }
 
-    /// Sends wl_surface.enter for this output, and leave for the one it was on.
     fn enter(self: *Output, surface: *Surface) void {
         if (surface.entered == self) return;
         if (surface.entered) |old| for (old.resources.items) |output| {
@@ -1792,13 +1644,11 @@ const Output = struct {
         if (surface.fractional) |fractional| fractional.sendPreferredScale(self.fractionalScale());
     }
 
-    /// Redraws the whole output at the next frame.
     fn scheduleRepaint(self: *Output) void {
         self.damage_full = true;
         self.armRepaint();
     }
 
-    /// Redraws `box` (output pixels) at the next frame.
     fn addDamage(self: *Output, area: Gpu.Clip) void {
         const left = @max(0, area.x);
         const top = @max(0, area.y);
@@ -1810,7 +1660,6 @@ const Output = struct {
         self.armRepaint();
     }
 
-    /// The region to redraw into a buffer `age` frames old, consuming this frame's damage.
     fn takeDamage(self: *Output, age: u32) ?Gpu.Clip {
         const full = self.damage_full or self.damage == null;
         const frame: ?Gpu.Clip = if (full) null else self.damage;
@@ -1823,7 +1672,6 @@ const Output = struct {
             self.history_len = @min(self.history_len + 1, self.damage_history.len);
         }
         var region = frame orelse return null;
-        // The buffer misses the frames drawn since it was last shown.
         if (age == 0 or age > self.history_len + 1) return null;
         for (self.damage_history[0 .. age - 1]) |older| region = unionClip(region, older orelse return null);
         return region;
@@ -1831,25 +1679,17 @@ const Output = struct {
 
     fn armRepaint(self: *Output) void {
         if (!self.enabled) return;
-        // Damage turns a pending frame-callback-only repaint into a real one, soon.
         const was_frame_only = self.frame_only;
         self.frame_only = false;
-        // While a page flip is in flight, draw right when it completes instead of waking a 1 ms timer.
         if (self.display) |display| if (display.flipping) {
             self.unpresented = true;
             return;
         };
         if (self.scheduled and !was_frame_only) return;
         self.scheduled = true;
-        // Displays are paced by their page flips (a frame waits for the last one),
-        // so draw almost at once and keep up with fast panels. Headless and
-        // nested outputs composite at most once per 60 Hz frame.
         self.comp.server.loop.arm(self.repaint, if (self.display != null) 1 else 16);
     }
 
-    /// Answers frame callbacks at the display's next refresh, for commits that
-    /// changed nothing on screen. Clients such as Firefox pace themselves this
-    /// way, committing a frame request without new content.
     fn scheduleFrame(self: *Output) void {
         if (self.scheduled or !self.enabled) return;
         self.scheduled = true;
@@ -1857,10 +1697,9 @@ const Output = struct {
         self.comp.server.loop.arm(self.repaint, self.msToRefresh());
     }
 
-    /// Milliseconds until the display's next refresh, judged from its last flip.
     fn msToRefresh(self: *const Output) u32 {
         const refresh: i64 = if (self.refresh > 0) self.refresh else 60000;
-        const period = @divTrunc(1_000_000_000, refresh); // microseconds
+        const period = @divTrunc(1_000_000_000, refresh);
         const display = self.display orelse return @intCast(@divTrunc(period + 999, 1000));
         const last = @as(i64, display.flip_time[0]) * std.time.us_per_s + display.flip_time[1];
         const now = std.Io.Clock.awake.now(self.comp.io).toMicroseconds();
@@ -1868,7 +1707,6 @@ const Output = struct {
         return @intCast(@max(1, @divTrunc(until + 999, 1000)));
     }
 
-    /// Draws pending commits now, as a capture of the next frame would show them.
     fn flush(self: *Output) void {
         if (!self.scheduled) return;
         self.scheduled = false;
@@ -1879,10 +1717,8 @@ const Output = struct {
     fn render(self: *Output) void {
         const comp = self.comp;
         if (!self.enabled) return;
-        // A display turned off on the lock screen shows nothing until woken.
         if (comp.blanked and self.display != null) return;
         if (self.display) |display| if (display.flipping or !display.card.active) {
-            // The next frame is drawn once the last one is on screen.
             self.unpresented = true;
             return;
         };
@@ -1900,10 +1736,8 @@ const Output = struct {
         if (target) |frame_target| {
             const renderer = comp.renderer.?;
             const region = self.takeDamage(renderer.bufferAge(frame_target));
-            // Offscreen targets hold the upright scene, as captures want it.
             if (renderer.begin(frame_target, self.backgroundColor(), region, if (headless) 0 else self.transform)) {
                 self.drawScene(renderer);
-                // Headless frames are only seen through captures and tests: read each back.
                 const capturing = headless or std.Io.Clock.awake.now(comp.io).toMicroseconds() < self.capture_until;
                 self.pixels_valid = capturing and self.readFrame(renderer, frame_target);
                 if (comp.drm) |backend| if (!headless) backend.showGpu(self, frame_target);
@@ -1972,28 +1806,22 @@ const Output = struct {
         self.drawWallpaper(renderer);
         var roots: [256]Root = undefined;
         for (self.comp.stack(&roots)) |root| {
-            // Previews sit beneath their layer, which draws icons and captions over them.
             if (root.surface.layer) |layer| if (layer.previews.items.len > 0 and layer.output == self) layer.drawPreviews(renderer, self.scale);
             root.surface.draw(renderer, root.x - self.x, root.y - self.y, self.scale);
         }
-        // The drag icon follows the pointer, above everything else.
         if (self.comp.drag) |drag| if (drag.icon) |icon| if (self.contains(self.comp.seat.pointer_x, self.comp.seat.pointer_y)) {
             icon.draw(renderer, @as(i32, @intFromFloat(@floor(self.comp.seat.pointer_x))) - self.x, @as(i32, @intFromFloat(@floor(self.comp.seat.pointer_y))) - self.y, self.scale);
         };
         if (self.display != null) if (self.comp.drm) |backend| backend.drawSoftwareCursor(self, renderer);
     }
 
-    /// Reads the upright frame just drawn into `target` back into `pixels`.
     fn readFrame(self: *Output, renderer: *Gpu.Renderer, target: *Gpu.Target) bool {
         const upright = target.offscreen() or self.transform == 0;
         return upright and target.width == self.width and target.height == self.height and
             self.pixels.len == @as(usize, self.width) * self.height and renderer.readFrame(self.width, self.height, self.pixels);
     }
 
-    /// Pending commits drawn into `pixels`, for captures.
     fn capturePixels(self: *Output) void {
-        // Repeated captures (screencasts) keep display readback on for a while; a
-        // single screenshot doesn't make every following frame read back.
         const now = std.Io.Clock.awake.now(self.comp.io).toMicroseconds();
         const window = 2 * std.time.us_per_s;
         if (self.last_capture) |last| if (now - last < window) {
@@ -2002,7 +1830,6 @@ const Output = struct {
         self.last_capture = now;
         self.flush();
         if (self.pixels_valid) return;
-        // The whole scene, upright, into the output's offscreen target.
         const renderer = self.comp.renderer orelse return;
         const target = self.offscreen(if (self.display == null) &self.target else &self.capture_target) orelse return;
         if (!renderer.begin(target, self.backgroundColor(), null, 0)) return;
@@ -2016,14 +1843,10 @@ const Output = struct {
     }
 };
 
-// ------------------------------------------------------------------ Keymaps
-
-/// The byte range of a top-level keymap section such as `xkb_types "name" { ... };`.
 fn keymapSection(text: []const u8, keyword: []const u8) ?struct { start: usize, end: usize } {
     var from: usize = 0;
     while (std.mem.indexOfPos(u8, text, from, keyword)) |start| {
         from = start + keyword.len;
-        // Skip names that merely contain the keyword, such as xkb_types_extra.
         if (from < text.len and (std.ascii.isAlphanumeric(text[from]) or text[from] == '_')) continue;
         const open = std.mem.indexOfScalarPos(u8, text, from, '{') orelse return null;
         var depth: usize = 0;
@@ -2049,17 +1872,12 @@ fn keymapSection(text: []const u8, keyword: []const u8) ?struct { start: usize, 
     return null;
 }
 
-/// Completes a client keymap whose sections include shared definitions,
-/// as wtype's types and compatibility do, by substituting the compositor's
-/// own compiled sections, so clients that read complete keymaps can use it.
-/// Returns null when nothing needed replacing.
 fn completeKeymap(allocator: std.mem.Allocator, text: []const u8) !?[]u8 {
     var result: std.ArrayList(u8) = .empty;
     errdefer result.deinit(allocator);
     var changed = false;
     var rest = text;
     try result.ensureTotalCapacity(allocator, text.len + keymap_text.len);
-    // Replace sections in the order they appear.
     while (true) {
         var next: ?struct { start: usize, end: usize, keyword: []const u8 } = null;
         for ([_][]const u8{ "xkb_keycodes", "xkb_types", "xkb_compatibility", "xkb_symbols" }) |keyword| {
@@ -2086,7 +1904,6 @@ fn completeKeymap(allocator: std.mem.Allocator, text: []const u8) !?[]u8 {
     return try result.toOwnedSlice(allocator);
 }
 
-/// A sealed, read-only keymap file for clients.
 fn keymapFile(allocator: std.mem.Allocator, io: std.Io, text: []const u8) ?Keymap {
     const fd_rc = linux.memfd_create("desktop-keymap", linux.MFD.CLOEXEC | linux.MFD.ALLOW_SEALING);
     if (linux.errno(fd_rc) != .SUCCESS) return null;
@@ -2105,7 +1922,6 @@ fn keymapFile(allocator: std.mem.Allocator, io: std.Io, text: []const u8) ?Keyma
     return .{ .fd = fd, .size = @intCast(size), .map = xkb.Keymap.parse(allocator, text) catch null };
 }
 
-/// Reads a client keymap and returns one clients can parse, taking ownership of `fd`.
 fn clientKeymap(allocator: std.mem.Allocator, io: std.Io, fd: wire.Fd, size: u32) Keymap {
     var original: Keymap = .{ .fd = fd, .size = size };
     if (size == 0 or size > 1 << 20) return original;
@@ -2146,39 +1962,30 @@ test "virtual keyboard keymaps that include shared types and compatibility are c
     try std.testing.expect(std.mem.indexOf(u8, completed, "include") == null);
     try std.testing.expect(std.mem.indexOf(u8, completed, "key <K1> {[U65E5]};") != null);
     try std.testing.expect(std.mem.indexOf(u8, completed, "type \"ALPHABETIC\"") != null);
-    // A keymap of includes only becomes the compositor's own.
     const includes = "xkb_keymap {\n xkb_keycodes { include \"evdev+aliases(qwerty)\" };\n xkb_types { include \"complete\" };\n xkb_compatibility { include \"complete\" };\n xkb_symbols { include \"pc+us+inet(evdev)\" };\n};";
     const own = (try completeKeymap(allocator, includes)).?;
     defer allocator.free(own);
     try std.testing.expect(std.mem.indexOf(u8, own, "include") == null);
     try std.testing.expect(std.mem.indexOf(u8, own, "<ESC>") != null);
-    // A complete keymap is left alone.
     try std.testing.expect(try completeKeymap(allocator, keymap_text) == null);
 }
 
-// ------------------------------------------------------------------ Seat
-
 const Hit = struct { surface: *Surface, x: i32, y: i32 };
-/// A surface tree drawn at an output position.
 const Root = struct { surface: *Surface, x: i32, y: i32 };
 
-/// Shared-memory formats clients may use, as wlroots' renderers accept them;
-/// they are converted to premultiplied ARGB8888 when committed.
 const shm_formats = [_]u32{ 0, 1, 0x34324241, 0x34324258, 0x36314752, 0x30335241, 0x30335258, 0x30334241, 0x30334258 };
 
 fn shmLayout(format: u32) ?struct { bytes: usize, opaque_pixels: bool } {
     return switch (format) {
         0, 0x34324241, 0x30335241, 0x30334241 => .{ .bytes = 4, .opaque_pixels = false },
         1, 0x34324258, 0x30335258, 0x30334258 => .{ .bytes = 4, .opaque_pixels = true },
-        0x36314752 => .{ .bytes = 2, .opaque_pixels = true }, // RGB565
+        0x36314752 => .{ .bytes = 2, .opaque_pixels = true },
         else => null,
     };
 }
 
-/// One pixel of a shared-memory buffer as premultiplied ARGB8888.
 fn shmPixel(format: u32, bytes: []const u8) u32 {
     switch (format) {
-        // ABGR8888 and XBGR8888: red and blue swap places.
         0x34324241, 0x34324258 => {
             const value = std.mem.readInt(u32, bytes[0..4], .little);
             const alpha = if (format == 0x34324258) 0xff000000 else value & 0xff000000;
@@ -2191,7 +1998,6 @@ fn shmPixel(format: u32, bytes: []const u8) u32 {
             const b: u32 = value & 0x1f;
             return 0xff000000 | (((r << 3) | (r >> 2)) << 16) | (((g << 2) | (g >> 4)) << 8) | ((b << 3) | (b >> 2));
         },
-        // 10-bit channels with a 2-bit alpha, red or blue first from the top.
         0x30335241, 0x30335258, 0x30334241, 0x30334258 => {
             const value = std.mem.readInt(u32, bytes[0..4], .little);
             const high: u32 = (value >> 22) & 0xff;
@@ -2217,14 +2023,12 @@ fn clampInt(value: f64) i32 {
     return @intFromFloat(std.math.clamp(value, -1e9, 1e9));
 }
 
-/// XKB state under wl_keyboard.modifiers values: depressed, latched, locked and group.
 fn keyState(map: *const xkb.Keymap, values: [4]u32) xkb.State {
     var state: xkb.State = .{ .keymap = map };
     state.update(values[0], values[1], values[2], values[3]);
     return state;
 }
 
-/// A keymap file served to clients, with its parsed form for compositor shortcuts.
 const Keymap = struct {
     fd: wire.Fd = -1,
     size: u32 = 0,
@@ -2243,30 +2047,21 @@ const Seat = struct {
     pointers: std.ArrayList(ws.wl_pointer) = .empty,
     keyboard_focus: ?*Surface = null,
     cursor: ?*Surface = null,
-    /// What the pointer shows: the client's cursor surface, the built-in arrow, or nothing.
     cursor_mode: enum { default, surface, hidden } = .default,
     cursor_hotspot: [2]i32 = .{ 0, 0 },
-    /// The themed cursor shown in `.default` mode, a wp_cursor_shape_device_v1 shape.
     cursor_shape: u32 = 1,
     default_keymap: Keymap = .{},
-    /// The keymap clients last received; virtual keyboards bring their own.
     active_keymap: Keymap = .{},
     modifiers: [4]u32 = .{ 0, 0, 0, 0 },
     pointer_x: f64 = 0,
     pointer_y: f64 = 0,
     pointer_focus: ?*Surface = null,
-    /// The focused surface's origin on the output.
     focus_origin: [2]f64 = .{ 0, 0 },
     buttons: u32 = 0,
-    /// Scrolling within a frame: whether its source was sent, and the
-    /// fraction of a wheel click per axis not yet sent as a whole click.
     source_sent: bool = false,
     scroll_remainder: [2]i32 = .{ 0, 0 },
-    /// The scroll source a virtual pointer set for its next axis events.
     pending_source: ?u32 = null,
-    /// Keys a shortcut consumed; their release is withheld from clients too.
     consumed: [256]bool = @splat(false),
-    /// Modifiers held by each pressed key, from the keymap's modifier_map.
     held: [256]u32 = @splat(0),
 
     fn init(self: *Seat) !void {
@@ -2274,8 +2069,6 @@ const Seat = struct {
         self.active_keymap = self.default_keymap;
     }
 
-    /// The system's layout: DESKTOP_KEYMAP or /etc/xdg/desktop-keymap.xkb,
-    /// compiled from services.xserver.xkb when the system was built.
     fn configuredKeymap(self: *Seat) ?Keymap {
         const path: []const u8 = self.comp.environ.get("DESKTOP_KEYMAP") orelse "/etc/xdg/desktop-keymap.xkb";
         const text = std.Io.Dir.cwd().readFileAlloc(self.comp.io, path, self.comp.allocator, .limited(4 * 1024 * 1024)) catch return null;
@@ -2380,9 +2173,6 @@ const Seat = struct {
         }
     }
 
-    // -------------------------------------------------------------- Keyboard
-
-    /// Moves keyboard focus, sending leave and enter to the affected clients.
     fn focusSurface(self: *Seat, surface: ?*Surface) void {
         if (self.keyboard_focus == surface) return;
         const server = self.comp.server;
@@ -2397,12 +2187,10 @@ const Seat = struct {
         };
     }
 
-    /// Sends `keymap` to every keyboard unless clients already have it.
     fn useKeymap(self: *Seat, keymap: Keymap) void {
         if (keymap.fd == self.active_keymap.fd) return;
         self.active_keymap = keymap;
         for (self.keyboards.items) |keyboard| keyboard.sendKeymap(ws.wl_keyboard.KeymapFormat.xkb_v1, keymap.fd, keymap.size);
-        // Modifiers are re-read under the new keymap, as wlroots does when the seat changes keyboards.
         const surface = self.keyboard_focus orelse return;
         for (self.keyboards.items) |keyboard| {
             if (keyboard.client() == surface.resource.client()) keyboard.sendModifiers(self.comp.server.nextSerial(), self.modifiers[0], self.modifiers[1], self.modifiers[2], self.modifiers[3]);
@@ -2434,10 +2222,7 @@ const Seat = struct {
         if (keymap.map) |map| self.trackModifiers(keymap, map, code, pressed);
     }
 
-    /// Derives modifier state from modifier keys, as xkbcommon does for SetMods
-    /// and LockMods: held keys set depressed modifiers, lock keys toggle locked ones.
     fn trackModifiers(self: *Seat, keymap: Keymap, map: *const xkb.Keymap, code: u32, pressed: bool) void {
-        // Layout switching (grp:* options) locks another group, as LockGroup does.
         if (pressed) {
             const state = keyState(map, self.modifiers);
             const count = map.groupCount();
@@ -2474,7 +2259,6 @@ const Seat = struct {
         self.useKeymap(keymap);
         self.modifiers = values;
         if (self.comp.drm) |backend| if (keymap.map) |map| backend.updateLeds(map, values[2]);
-        // Releasing Alt or Super confirms the switcher selection.
         if (self.comp.cycling) if (keymap.map) |map| {
             const xkb_state = keyState(map, values);
             if (!xkb_state.active("Mod1") and !xkb_state.active("Mod4")) self.comp.finishCycle(false);
@@ -2485,16 +2269,12 @@ const Seat = struct {
         }
     }
 
-    // --------------------------------------------------------------- Pointer
-
-    /// Re-targets the pointer at the surface under it, sending leave and enter.
     fn updatePointerFocus(self: *Seat) void {
         const server = self.comp.server;
         const found = self.comp.surfaceAt(self.pointer_x, self.pointer_y);
         const target = if (found) |value| value.surface else null;
         if (found) |value| self.focus_origin = .{ @floor(self.pointer_x) - @as(f64, @floatFromInt(value.x)), @floor(self.pointer_y) - @as(f64, @floatFromInt(value.y)) };
         if (target == self.pointer_focus) return;
-        // The new client sets its own cursor on enter; the desktop shows the arrow.
         self.cursor = null;
         self.cursor_mode = .default;
         self.cursor_shape = 1;
@@ -2512,7 +2292,6 @@ const Seat = struct {
         };
     }
 
-    /// Keeps the pointer on the output layout.
     fn clampPointer(self: *Seat) void {
         const b = self.comp.layoutBox();
         self.pointer_x = std.math.clamp(self.pointer_x, @as(f64, @floatFromInt(b.x)), @as(f64, @floatFromInt(b.x + b.width)) - 1);
@@ -2524,10 +2303,9 @@ const Seat = struct {
         self.pointer_x = x;
         self.pointer_y = y;
         self.clampPointer();
-        defer self.comp.cursorMoved();
+        defer if (self.comp.drm) |backend| backend.moveCursor();
         if (self.comp.grab != null) return self.comp.grabMotion();
         if (self.comp.drag != null) return self.comp.dragMotion(time);
-        // An implicit grab keeps events on the pressed surface until release.
         if (self.buttons == 0) self.updatePointerFocus();
         const surface = self.pointer_focus orelse return;
         for (self.pointers.items) |pointer| {
@@ -2535,13 +2313,11 @@ const Seat = struct {
         }
     }
 
-    /// Relative motion, which can press against the hot corner's barriers.
     fn moveBy(self: *Seat, dx: f64, dy: f64, time: u32) void {
         const next = self.comp.cornerMotion(self.pointer_x, self.pointer_y, dx, dy, time);
         self.moveTo(next[0], next[1], time);
     }
 
-    /// Absolute motion has no pressure; it releases barriers it leaves.
     fn moveToAbsolute(self: *Seat, x: f64, y: f64, time: u32) void {
         self.moveTo(x, y, time);
         self.comp.cornerReleased();
@@ -2549,7 +2325,6 @@ const Seat = struct {
 
     fn button(self: *Seat, time: u32, code: u32, pressed: bool) void {
         self.comp.activity();
-        // Releasing a button ends moving or resizing a window.
         if (!pressed) self.comp.grab = null;
         if (self.comp.drag != null) {
             if (pressed) {
@@ -2579,24 +2354,16 @@ const Seat = struct {
         time: u32,
         axis: u32,
         value: f64 = 0,
-        /// High-resolution wheel motion, 120 to a click.
         value120: ?i32 = null,
-        /// wl_pointer.axis_source: wheel, finger, continuous or tilt.
         source: ?u32 = null,
-        /// Natural scrolling: content follows the fingers.
         inverted: bool = false,
-        /// Fingers left the touchpad: kinetic scrolling may start.
         stop: bool = false,
     };
 
-    /// Sends one axis of scrolling, as wlroots' seat passed it on: the source
-    /// once per frame, the direction, then a stop or the value with its
-    /// high-resolution or whole-click steps.
     fn scroll(self: *Seat, event: Scroll) void {
         self.comp.activity();
         const surface = self.pointer_focus orelse return;
         const index = @min(event.axis, 1);
-        // Clients before high-resolution scrolling get whole clicks as they add up.
         var clicks: i32 = 0;
         if (event.value120) |v120| {
             self.scroll_remainder[index] += v120;
@@ -2632,7 +2399,6 @@ const Seat = struct {
     }
 };
 
-/// zwp_virtual_keyboard_v1: keys from a client, under the keymap it uploads.
 const VirtualKeyboard = struct {
     comp: *Compositor,
     keymap: ?Keymap = null,
@@ -2656,7 +2422,6 @@ const VirtualKeyboard = struct {
         }
     }
 
-    /// Returns clients to the default keymap if this keyboard's was active.
     fn release(self: *VirtualKeyboard) void {
         const keymap = self.keymap orelse return;
         const seat = &self.comp.seat;
@@ -2671,7 +2436,6 @@ const VirtualKeyboard = struct {
     }
 };
 
-/// zwlr_virtual_pointer_v1: pointer events from a client, as wlrctl sends.
 const VirtualPointer = struct {
     comp: *Compositor,
 
@@ -2704,22 +2468,16 @@ const VirtualPointer = struct {
     }
 };
 
-// ------------------------------------------------------------------ Output management
-
-/// One zwlr_output_manager_v1, with the head and current mode it was shown per output.
 const HeadManager = struct {
     comp: *Compositor,
     manager: ws.zwlr_output_manager_v1,
     heads: std.ArrayList(*Head) = .empty,
 
-    /// A zwlr_output_mode_v1: one of a head's modes. It outlives its head
-    /// until the client lets go of it, so configurations can still name it.
     const ModeObject = struct {
         head: *Head,
         resource: ws.zwlr_output_mode_v1,
         size: [2]u32,
         refresh: u32,
-        /// No longer offered; choosing it fails the configuration.
         finished: bool = false,
 
         fn request(_: *ModeObject, _: ws.zwlr_output_mode_v1, _: ws.zwlr_output_mode_v1.Request) void {}
@@ -2742,7 +2500,6 @@ const HeadManager = struct {
         owner: ?*HeadManager,
         output: *Output,
         head: ?ws.zwlr_output_head_v1 = null,
-        /// Mode objects still held by the client, and how many there are.
         modes: std.ArrayList(*ModeObject) = .empty,
         live: u32 = 0,
 
@@ -2758,7 +2515,6 @@ const HeadManager = struct {
             }
         }
 
-        /// Announces the output's modes, finishing ones it no longer has.
         fn announceModes(self: *Head) void {
             const head = self.head orelse return;
             var wanted: [128]OutputMode = undefined;
@@ -2797,14 +2553,13 @@ const HeadManager = struct {
             }
         }
 
-        /// The state that configurations change.
         fn describe(self: *Head) void {
             const head = self.head orelse return;
             const output = self.output;
             head.sendEnabled(@intFromBool(output.enabled));
             if (!output.enabled) return;
             self.announceModes();
-            const physical = output.physicalSize();
+            const physical = if (output.transform & 1 != 0) .{ output.height, output.width } else .{ output.width, output.height };
             for (self.modes.items) |mode| if (!mode.finished and mode.size[0] == physical[0] and mode.size[1] == physical[1] and mode.refresh == @as(u32, @intCast(output.refresh))) {
                 head.sendCurrentMode(mode.resource);
                 break;
@@ -2862,7 +2617,6 @@ const HeadManager = struct {
     }
 };
 
-/// A zwlr_output_configuration_v1 being assembled by a client.
 const OutputConfig = struct {
     comp: *Compositor,
     serial: u32,
@@ -2909,9 +2663,7 @@ const OutputConfig = struct {
             if (!std.math.isFinite(scale) or scale < 0.5 or scale > 4) return resource.sendFailed();
             if (head.stale) return resource.sendFailed();
             if (head.size) |size| if (size[0] == 0 or size[1] == 0 or size[0] > 8192 or size[1] > 8192) return resource.sendFailed();
-            // Displays only take the modes their connector offers.
             if (head.size) |size| if (head.output.display) |display| if (findMode(display, size, head.refresh) == null) return resource.sendFailed();
-            // Variable refresh needs a display that supports it.
             if (head.adaptive_sync) |enabled| if (enabled) if (head.output.display == null or !head.output.display.?.vrr_capable) return resource.sendFailed();
         }
         if (apply) {
@@ -2935,7 +2687,6 @@ const OutputConfig = struct {
                         ok = false;
                     }
                 };
-                // The scene is the mode's size, its sides swapped by quarter turns.
                 const transform = head.transform orelse head.output.transform;
                 var size = if (mode_ok) head.size else null;
                 if (transform != head.output.transform or size != null) {
@@ -2945,7 +2696,6 @@ const OutputConfig = struct {
                 const transform_changed = transform != head.output.transform;
                 if (transform_changed) {
                     head.output.transform = transform;
-                    // The cursor plane is not turned; rotated displays draw the cursor into frames.
                     if (comp.drm) |backend| backend.updateCursorHardware();
                 }
                 const prev_scale = head.output.scale;
@@ -2973,8 +2723,6 @@ const OutputConfig = struct {
     }
 };
 
-/// The connector's mode of `size`, at `refresh` mHz if asked (within 1 Hz),
-/// else the fastest.
 fn findMode(display: *const Drm.kms.Display, size: [2]u32, refresh: u32) ?Drm.kms.ModeInfo {
     var best: ?Drm.kms.ModeInfo = null;
     for (display.modes) |mode| {
@@ -2989,7 +2737,6 @@ fn findMode(display: *const Drm.kms.Display, size: [2]u32, refresh: u32) ?Drm.km
     return best;
 }
 
-/// A mode as output management lists it.
 const OutputMode = struct { size: [2]u32, refresh: u32, preferred: bool = false };
 
 const ConfigHead = struct {
@@ -2998,9 +2745,7 @@ const ConfigHead = struct {
     output: *Output,
     scale: ?f64 = null,
     size: ?[2]u32 = null,
-    /// The refresh rate asked for, in mHz; 0 takes any.
     refresh: u32 = 0,
-    /// A mode that is no longer offered was chosen.
     stale: bool = false,
     adaptive_sync: ?bool = null,
     transform: ?u32 = null,
@@ -3030,11 +2775,8 @@ const ConfigHead = struct {
     }
 };
 
-// ------------------------------------------------------------------ Workspaces and capture
-
 const workspace_count = 4;
 
-/// An ext_image_capture_source_v1 for one output.
 const CaptureSource = struct {
     comp: *Compositor,
     output: ?*Output,
@@ -3044,7 +2786,6 @@ const CaptureSource = struct {
     }
 };
 
-/// An ext_image_copy_capture_session_v1 copying one output.
 const CaptureSession = struct {
     comp: *Compositor,
     resource: ws.ext_image_copy_capture_session_v1,
@@ -3132,12 +2873,9 @@ const CopyFrame = struct {
     }
 };
 
-/// A live window that the compositor draws beneath a shell surface, at
-/// coordinates local to that surface.
 pub const Preview = struct {
     id: [128]u8 = @splat(0),
     id_len: usize = 0,
-    /// Destination x, y, width, height, clip x, y, width, height, opacity.
     values: [9]f64 = @splat(0),
 
     pub fn init(id: []const u8, values: [9]f64) ?Preview {
@@ -3151,15 +2889,10 @@ pub const Preview = struct {
     }
 };
 
-/// Workspaces, windows and live previews for the shell running in this
-/// process. The shell calls it from its own loop; anything that reads or
-/// changes compositor state runs on the compositor's thread while the shell
-/// waits, and state changes reach the shell's loop as `Listener` calls.
 pub const Desk = struct {
     pub const key = "desktop-desk";
     pub const workspaces: u32 = workspace_count;
 
-    /// The shell surfaces that show previews, by layer namespace.
     pub const Target = enum {
         overview,
         switcher,
@@ -3190,7 +2923,6 @@ pub const Desk = struct {
         pub fn appId(self: *const Window) []const u8 {
             return self.app_id[0..self.app_id_len];
         }
-        /// Copies `value`, cut at a character boundary if it does not fit.
         pub fn setText(self: *Window, comptime field: enum { id, title, app_id }, value: []const u8) void {
             const buffer = &@field(self, @tagName(field));
             var len = @min(value.len, buffer.len);
@@ -3199,7 +2931,6 @@ pub const Desk = struct {
             @field(self, @tagName(field) ++ "_len") = len;
         }
     };
-    /// Windows in stacking order, bottom to top, and the active workspace.
     pub const Snapshot = struct {
         current: u32 = 0,
         windows: std.ArrayList(Window) = .empty,
@@ -3207,7 +2938,6 @@ pub const Desk = struct {
             self.windows.deinit(allocator);
         }
     };
-    /// `idle`: no input for the timeout given to `setIdleTimeout`, and no window inhibiting idling.
     pub const State = struct { overview: bool = false, current: u32 = 0, idle: bool = false };
     pub const Listener = struct {
         context: *anyopaque,
@@ -3216,18 +2946,14 @@ pub const Desk = struct {
 
     allocator: std.mem.Allocator,
     io: std.Io,
-    /// The shell's loop, where listeners run.
     shell_loop: *mainloop.MainLoop,
-    /// The compositor's loop and state; set while the compositor runs.
     comp: ?*Compositor = null,
     mutex: std.Io.Mutex = .init,
-    /// Guarded by `mutex`.
     closed: bool = false,
     calls: std.ArrayList(*Call) = .empty,
     state: State = .{},
     notify: u32 = 0,
     slots: [2]Slot = .{ .{}, .{} },
-    /// Used on the shell's loop only.
     listeners: std.ArrayList(*Listener) = .empty,
 
     const Slot = struct { previews: std.ArrayList(Preview) = .empty, serial: u64 = 0 };
@@ -3258,7 +2984,6 @@ pub const Desk = struct {
             if (pending) |index| _ = desk.calls.swapRemove(index);
             const comp = desk.comp;
             desk.mutex.unlock(desk.io);
-            // Closed while queued: `close` has already failed it.
             if (pending == null) return false;
             self.ok = if (comp) |c| self.apply(c) else false;
             self.done.set(desk.io);
@@ -3305,7 +3030,6 @@ pub const Desk = struct {
         return self;
     }
 
-    /// Frees the desk on the shell's loop, after the compositor has closed it.
     fn destroy(self: *Desk) void {
         if (self.notify != 0) _ = self.shell_loop.remove(self.notify);
         for (&self.slots) |*slot| slot.previews.deinit(self.allocator);
@@ -3314,7 +3038,6 @@ pub const Desk = struct {
         self.allocator.destroy(self);
     }
 
-    /// Called on the compositor's thread as it stops: queued calls fail and later ones are refused.
     fn shutdown(self: *Desk) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
@@ -3328,7 +3051,6 @@ pub const Desk = struct {
         self.calls.clearRetainingCapacity();
     }
 
-    /// Runs `op` on the compositor's thread and waits for it; false once the compositor has stopped.
     fn call(self: *Desk, op: Op) bool {
         var pending: Call = .{ .desk = self, .op = op };
         {
@@ -3343,7 +3065,6 @@ pub const Desk = struct {
         return pending.ok;
     }
 
-    /// The active workspace and every window, bottom to top, into `out`.
     pub fn snapshot(self: *Desk, allocator: std.mem.Allocator, out: *Snapshot) bool {
         return self.call(.{ .snapshot = .{ .allocator = allocator, .out = out } });
     }
@@ -3360,23 +3081,18 @@ pub const Desk = struct {
         _ = self.call(.{ .move = .{ .id = id, .workspace = workspace } });
     }
 
-    /// Reports `State.idle` after `timeout_ms` without input, or stops with null.
-    /// Setting it again restarts the timer, as after user activity.
     pub fn setIdleTimeout(self: *Desk, timeout_ms: ?u32) void {
         _ = self.call(.{ .idle_timeout = timeout_ms });
     }
 
-    /// Locks or unlocks the session on the compositor; locking fails if already locked.
     pub fn setLocked(self: *Desk, locked: bool) bool {
         return self.call(.{ .set_locked = locked });
     }
 
-    /// Loads `path` as the desktop background image drawn behind every output.
     pub fn setWallpaper(self: *Desk, path: []const u8) bool {
         return self.call(.{ .set_wallpaper = path });
     }
 
-    /// Replaces the previews drawn beneath `target`'s surface from its next commit.
     pub fn setPreviews(self: *Desk, target: Target, previews: []const Preview) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
@@ -3386,20 +3102,17 @@ pub const Desk = struct {
         slot.serial +%= 1;
     }
 
-    /// Removes `target`'s previews now, without waiting for a commit.
     pub fn clearPreviews(self: *Desk, target: Target) void {
         self.setPreviews(target, &.{});
         _ = self.call(.{ .clear = target });
     }
 
-    /// The overview's visibility and the active workspace.
     pub fn current(self: *Desk) State {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         return self.state;
     }
 
-    /// Calls `listener` on the shell's loop whenever `current` changes.
     pub fn subscribe(self: *Desk, listener: *Listener) void {
         self.listeners.append(self.allocator, listener) catch @panic("out of memory");
     }
@@ -3410,7 +3123,6 @@ pub const Desk = struct {
         };
     }
 
-    /// On the compositor's thread: records `state` and tells the shell if it changed.
     fn publish(self: *Desk, state: State) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
@@ -3428,7 +3140,6 @@ pub const Desk = struct {
         return false;
     }
 
-    /// On the compositor's thread, as `target`'s surface commits: takes newer previews into `into`.
     fn latch(self: *Desk, allocator: std.mem.Allocator, target: Target, into: *std.ArrayList(Preview), serial: *u64) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
@@ -3439,8 +3150,6 @@ pub const Desk = struct {
         into.appendSlice(allocator, slot.previews.items) catch {};
     }
 };
-
-// ------------------------------------------------------------------ Idle
 
 const IdleInhibitor = struct {
     comp: *Compositor,
@@ -3454,9 +3163,6 @@ const IdleInhibitor = struct {
     }
 };
 
-// ------------------------------------------------------------------ Clipboard
-
-/// Which protocol a clipboard object belongs to.
 fn goneAs(comptime Self: type, comptime T: type) fn (*Self, T) void {
     return struct {
         fn call(self: *Self, _: T) void {
@@ -3467,16 +3173,12 @@ fn goneAs(comptime Self: type, comptime T: type) fn (*Self, T) void {
 
 const Clip = enum { core, control, primary };
 
-/// A selection source. Core and data-control sources may become the selection;
-/// primary-selection and data-control sources may become the primary selection.
 const DataSource = struct {
     comp: *Compositor,
     resource: wire.Resource,
     kind: Clip,
     mimes: std.ArrayList([]u8) = .empty,
-    /// Offers made from this source; they stop working when it goes away.
     offers: std.ArrayList(*Offer) = .empty,
-    /// Drag-and-drop actions the source supports (wl_data_device_manager.dnd_action).
     actions: u32 = 0,
 
     fn addMime(self: *DataSource, mime_type: []const u8) void {
@@ -3542,8 +3244,6 @@ const DataSource = struct {
 const Offer = struct {
     comp: *Compositor,
     source: ?*DataSource,
-    /// Drag-and-drop offers: whether the target accepts a type, and the
-    /// actions it supports and prefers.
     drag: bool = false,
     accepted: bool = false,
     actions: u32 = 0,
@@ -3552,7 +3252,6 @@ const Offer = struct {
 
     fn receive(self: *Offer, mime_type: []const u8, fd: wire.Fd) void {
         defer _ = linux.close(fd);
-        // A replaced selection no longer answers; the pipe closes empty.
         const source = self.source orelse return;
         source.send(mime_type, fd);
     }
@@ -3596,7 +3295,6 @@ const Offer = struct {
         self.comp.allocator.destroy(self);
     }
 
-    /// Records an offer of `source`, or returns null if it cannot be tracked.
     fn make(comp: *Compositor, source: *DataSource) ?*Offer {
         const record = create(Offer, comp, .{ .comp = comp, .source = source }) orelse return null;
         source.offers.append(comp.allocator, record) catch {
@@ -3607,18 +3305,15 @@ const Offer = struct {
     }
 };
 
-/// A drag-and-drop operation, from start_drag until the button is released.
 const Drag = struct {
     source: ?*DataSource,
     origin: *Surface,
     icon: ?*Surface,
-    /// The surface under the pointer that was sent enter, and its offer.
     focus: ?*Surface = null,
     offer: ?*Offer = null,
     action: u32 = 0,
 };
 
-/// A wl_data_device, primary-selection device or wlr-data-control device.
 const DataDevice = struct {
     comp: *Compositor,
     resource: wire.Resource,
@@ -3666,7 +3361,6 @@ const DataDevice = struct {
         self.comp.allocator.destroy(self);
     }
 
-    /// Whether this device reports the selection, or the primary selection.
     fn carries(self: *const DataDevice, primary: bool) bool {
         return switch (self.kind) {
             .core => !primary,
@@ -3675,7 +3369,6 @@ const DataDevice = struct {
         };
     }
 
-    /// Sends a selection to this device's client.
     fn offer(self: *DataDevice, source: ?*DataSource, primary: bool) void {
         switch (self.kind) {
             .control => self.offerTyped(ws.zwlr_data_control_device_v1, Offer.simpleRequest(ws.zwlr_data_control_offer_v1), source, primary),
@@ -3704,53 +3397,35 @@ const DataDevice = struct {
     }
 };
 
-// ------------------------------------------------------------------ Globals
-
 const Compositor = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
-    /// Applications, icons and fonts for the switcher.
     resources: *Resources,
     server: *wire.Server,
-    /// Session compositors publish the switcher UI and end the session when they stop.
     show_ui: bool = false,
-    /// The greeter serves the login screen without desktop shortcuts.
     greeter: bool = false,
     outputs: std.ArrayList(*Output) = .empty,
     drm: ?*Drm = null,
-    /// Vulkan, which draws every output: on the display's card, or offscreen
-    /// for headless outputs. Set once the backend starts.
     renderer: ?*Gpu.Renderer = null,
-    /// linux-dmabuf: the formats GPU buffers may use, shared as a sealed table.
     dmabuf_formats: []Gpu.FormatModifier = &.{},
     dmabuf_table: i32 = -1,
-    /// The card's dev_t, as feedback main_device sends it.
     dmabuf_device: [8]u8 = @splat(0),
-    /// The DRM device clients' timelines are imported into.
     sync_device: i32 = -1,
-    /// Themed cursors by shape and size, and where themes are searched.
-    cursor_cache: std.ArrayList(struct { shape: u32, size: u32, image: ?Xcursor.Image }) = .empty,
+    cursor_cache: std.ArrayList(struct { shape: u32, size: u32, cursor: ?Xcursor.Cursor }) = .empty,
     cursor_path: [4096]u8 = undefined,
     cursor_path_len: usize = 0,
-    /// The drag-and-drop operation in progress.
     drag: ?Drag = null,
-    /// A window being moved or resized with the pointer.
     grab: ?struct { toplevel: *Toplevel, edges: u32, start: [2]f64, box: Rect } = null,
-    /// GNOME's enable-hot-corners setting, read in sessions.
-    /// Turns displays off while locked; set while they are off.
     blank_timer: u32 = 0,
     blanked: bool = false,
-    /// Set once start-up finished; later outputs are hotplugged.
     started: bool = false,
     seat: Seat = undefined,
     surfaces: std.ArrayList(*Surface) = .empty,
-    /// Mapped toplevels, bottom to top.
     toplevels: std.ArrayList(*Toplevel) = .empty,
     popups: std.ArrayList(*Popup) = .empty,
     focused: ?*Toplevel = null,
-    /// Mapped toplevels, most recently focused first; Alt-Tab cycles through them.
     recent: std.ArrayList(*Toplevel) = .empty,
     cycling: bool = false,
     cycle_app: bool = false,
@@ -3760,17 +3435,13 @@ const Compositor = struct {
     workspace: u32 = 0,
     next_window: u64 = 0,
     locked: bool = false,
-    /// The shell's idle timeout through the desk, if it watches for idleness.
     idle_timeout: ?u32 = null,
     idle_timer: u32 = 0,
-    /// No input for `idle_timeout`, while nothing inhibits idling.
     idle: bool = false,
     idle_inhibitors: std.ArrayList(*IdleInhibitor) = .empty,
     idle_inhibited: bool = false,
-    /// The in-process shell's workspaces, windows and previews.
     desk: ?*Desk = null,
     layers: std.ArrayList(*Layer) = .empty,
-    /// A layer surface given keyboard focus by a click (on-demand interactivity).
     focused_layer: ?*Layer = null,
     selection: ?*DataSource = null,
     primary_selection: ?*DataSource = null,
@@ -3780,13 +3451,11 @@ const Compositor = struct {
     copy_frames: std.ArrayList(*CopyFrame) = .empty,
     activation_tokens: std.ArrayList([24]u8) = .empty,
     next_token: u64 = 0,
-    /// Changes whenever the output configuration does.
     output_serial: u32 = 1,
     background: u32 = 0xff303030,
-    wallpaper: ?decode.Image = null,
+    wallpaper: ?Image = null,
     wallpaper_texture: ?*Gpu.Texture = null,
 
-    /// Creates `count` outputs side by side, as wlroots lays them out, shown by `backend`.
     fn init(self: *Compositor, backend: Backend, width: u32, height: u32, count: usize) !void {
         self.seat = .{ .comp = self };
         switch (backend) {
@@ -3847,25 +3516,22 @@ const Compositor = struct {
     }
 
     fn deinit(self: *Compositor) void {
-        // Disconnect clients while compositor lists and the GPU renderer are still live.
         self.server.disconnectAll();
         if (self.renderer) |renderer| {
             if (self.wallpaper_texture) |texture| renderer.release(texture);
             self.wallpaper_texture = null;
             for (self.outputs.items) |output| output.releaseTargets();
         }
-        // The display backend frees the renderer with its card; headless frees it here.
         if (self.drm) |backend| backend.destroy();
         if (self.renderer) |renderer| renderer.deinit();
         self.renderer = null;
-        if (self.wallpaper) |image| image.deinit(self.allocator);
+        if (self.wallpaper) |image| self.allocator.free(image.pixels);
         self.wallpaper = null;
-        // Clients' surfaces are already gone; clear pointers before freeing the rest.
         self.drm = null;
         self.sync_device = -1;
         self.allocator.free(self.dmabuf_formats);
         if (self.dmabuf_table >= 0) _ = linux.close(self.dmabuf_table);
-        for (self.cursor_cache.items) |entry| if (entry.image) |image| image.deinit(self.allocator);
+        for (self.cursor_cache.items) |entry| if (entry.cursor) |cursor| self.allocator.free(cursor.image.pixels);
         self.cursor_cache.deinit(self.allocator);
         self.seat.deinit();
         self.surfaces.deinit(self.allocator);
@@ -3887,17 +3553,13 @@ const Compositor = struct {
         for (self.outputs.items) |output| output.scheduleRepaint();
     }
 
-    /// Redraws the part of the outputs a committed surface damaged.
     fn surfaceDamaged(self: *Compositor, surface: *Surface, damage: ?Rect) void {
         const box = damage orelse {
-            // A shown surface that asks for a frame without new content still
-            // gets its callback at the next refresh, as wlroots' scene does.
             if (surface.frames.items.len > 0 and self.surfaceOrigin(surface) != null) {
                 for (self.outputs.items) |output| output.scheduleFrame();
             }
             return;
         };
-        // Previews and the drag icon show surfaces outside the stack.
         for (self.layers.items) |layer| if (layer.previews.items.len > 0) return self.scheduleRepaint();
         if (self.drag) |drag| if (drag.icon == surface) return self.scheduleRepaint();
         const origin = self.surfaceOrigin(surface) orelse return;
@@ -3906,7 +3568,6 @@ const Compositor = struct {
             const s = output.scale;
             const x: f64 = @floatFromInt(origin[0] + box.x - output.x);
             const y: f64 = @floatFromInt(origin[1] + box.y - output.y);
-            // One pixel more each side covers filtering at fractional scales.
             const left = clampInt(@floor(x * s) - 1);
             const top = clampInt(@floor(y * s) - 1);
             const right = clampInt(@ceil((x + @as(f64, @floatFromInt(box.width))) * s) + 1);
@@ -3915,8 +3576,6 @@ const Compositor = struct {
         }
     }
 
-    /// Where a shown surface is, in global coordinates: a root of the stack
-    /// or a subsurface of one.
     fn surfaceOrigin(self: *Compositor, surface: *Surface) ?[2]i32 {
         var roots: [256]Root = undefined;
         for (self.stack(&roots)) |root| if (findIn(root.surface, surface, root.x, root.y)) |found| return found;
@@ -3931,7 +3590,6 @@ const Compositor = struct {
         return null;
     }
 
-    /// The first enabled output, where windows go when no other output fits.
     fn primary(self: *Compositor) ?*Output {
         for (self.outputs.items) |output| if (output.enabled) return output;
         return null;
@@ -3942,12 +3600,10 @@ const Compositor = struct {
         return null;
     }
 
-    /// The output under the pointer, where new windows and panels appear.
     fn focusedOutput(self: *Compositor) ?*Output {
         return self.outputAt(self.seat.pointer_x, self.seat.pointer_y) orelse self.primary();
     }
 
-    /// The bounding box of every enabled output.
     fn layoutBox(self: *Compositor) Rect {
         var result: ?Rect = null;
         for (self.outputs.items) |output| {
@@ -3965,7 +3621,6 @@ const Compositor = struct {
         return null;
     }
 
-    /// Offers the selection to the newly focused client, as wlroots does on focus.
     fn sendSelection(self: *Compositor) void {
         const surface = self.seat.keyboard_focus orelse return;
         for (self.data_devices.items) |device| {
@@ -3995,14 +3650,12 @@ const Compositor = struct {
                 self.recent.insert(self.allocator, 0, new) catch {};
             }
             new.configure();
-            // Raise the focused window.
             removeItem(*Toplevel, &self.toplevels, new);
             self.toplevels.append(self.allocator, new) catch {};
         }
         self.updateKeyboardFocus();
     }
 
-    /// Focuses the most recently used window on the active workspace.
     fn refocus(self: *Compositor) void {
         for (self.recent.items) |toplevel| if (toplevel.mapped and toplevel.workspace == self.workspace) {
             return self.focus(toplevel);
@@ -4030,16 +3683,12 @@ const Compositor = struct {
         return false;
     }
 
-    /// Tells the shell when the overview opens or closes, or the workspace changes.
     fn publishDesk(self: *Compositor) void {
         if (self.desk) |desk| desk.publish(.{ .overview = self.overviewActive(), .current = self.workspace, .idle = self.idle });
     }
 
-    // ---------------------------------------------------------- Shortcuts
-
     const Mods = struct { shift: bool, alt: bool, logo: bool };
 
-    /// Handles a key before clients see it; returns whether it was consumed.
     fn shortcut(self: *Compositor, sym: u32, mods: Mods, pressed: bool) bool {
         if (self.locked or self.greeter) return false;
         if (sym == keysyms.Super_L) {
@@ -4091,7 +3740,6 @@ const Compositor = struct {
                 keysyms.l => shellCommand(self, .lock),
                 keysyms.e, keysyms.E => {
                     if (!mods.shift) return false;
-                    // The UI thread ends a session; a bare compositor stops its loop.
                     if (self.show_ui) _ = linux.kill(linux.getpid(), .TERM) else self.server.quit = true;
                 },
                 keysyms.Left, keysyms.Right, keysyms.Up, keysyms.Down => if (self.focused) |toplevel| {
@@ -4116,16 +3764,11 @@ const Compositor = struct {
         return true;
     }
 
-    /// The first window of `toplevel`'s application in most-recently-used
-    /// order, on any workspace.
     fn representative(self: *Compositor, toplevel: *Toplevel) *Toplevel {
         for (self.recent.items) |candidate| if (candidate.mapped and sameApp(toplevel, candidate)) return candidate;
         return toplevel;
     }
 
-    /// Alt-Tab: moves the selection by application, or by window within one,
-    /// across all workspaces like GNOME; confirming a window on another
-    /// workspace switches to it.
     fn cycle(self: *Compositor, reverse: bool, same_app: bool) void {
         if (!self.cycling) {
             self.cycle_origin = self.focused;
@@ -4136,8 +3779,6 @@ const Compositor = struct {
         const windows = self.recent.items;
         const selected = self.cycle_selected;
         const start_window = if (!same_app and selected != null) self.representative(selected.?) else selected;
-        // With nothing focused, as on an empty workspace, Tab starts at the
-        // most recent window rather than skipping past it.
         var start: usize = if (selected == null and !reverse and windows.len > 0) windows.len - 1 else 0;
         for (windows, 0..) |candidate, index| if (candidate == start_window) {
             start = index;
@@ -4156,7 +3797,6 @@ const Compositor = struct {
         if (same_app) self.cycle(reverse, false) else self.finishCycle(true);
     }
 
-    /// Publishes the switcher's contents to the UI thread.
     fn showSwitcher(self: *Compositor) void {
         if (!self.show_ui) return;
         const ui = @import("desktop-switcher.zig");
@@ -4197,8 +3837,6 @@ const Compositor = struct {
         };
     }
 
-    /// Keyboard focus: an exclusive layer surface on the top or overlay layer,
-    /// then a layer surface the user clicked, then the focused window.
     fn updateKeyboardFocus(self: *Compositor) void {
         var target: ?*Surface = null;
         if (self.locked) {
@@ -4221,7 +3859,6 @@ const Compositor = struct {
         if (target == null) if (self.focused) |toplevel| {
             if (toplevel.xdg) |xdg| target = xdg.surface;
         };
-        // The topmost grabbing popup of the focused client takes the keyboard.
         if (target) |focused| {
             var index = self.popups.items.len;
             while (index > 0) {
@@ -4239,7 +3876,6 @@ const Compositor = struct {
         self.sendSelection();
     }
 
-    /// Lays out layer surfaces: exclusive zones first, from the overlay down.
     fn arrange(self: *Compositor) void {
         for (self.outputs.items) |output| if (output.enabled) self.arrangeOutput(output);
         for (self.layers.items) |layer| if (layer.initial_sent and !layer.closed) layer.configure();
@@ -4266,8 +3902,6 @@ const Compositor = struct {
         output.usable = usable;
     }
 
-    /// Mapped surfaces bottom to top with their positions on the output.
-    /// The topmost window of the current workspace on `output`.
     fn frontToplevel(self: *Compositor, output: *Output) ?*Toplevel {
         var index = self.toplevels.items.len;
         while (index > 0) {
@@ -4278,9 +3912,6 @@ const Compositor = struct {
         return null;
     }
 
-    // ---------------------------------------------------------- Moving and resizing
-
-    /// Starts moving (no edges) or resizing a window from a button press on it.
     fn beginGrab(self: *Compositor, toplevel: *Toplevel, edges: u32) void {
         if (self.locked or toplevel.fullscreen or !toplevel.mapped or self.seat.buttons == 0) return;
         const pressed_on = self.seat.pointer_focus orelse return;
@@ -4321,11 +3952,6 @@ const Compositor = struct {
         self.scheduleRepaint();
     }
 
-    // ---------------------------------------------------------- Hot corner
-
-    /// Relative motion against the top-left corner's barriers, as GNOME Shell's
-    /// pressure barriers: enough pressure opens the overview. Returns where
-    /// the pointer goes, held at a barrier it presses against.
     fn cornerMotion(self: *Compositor, x: f64, y: f64, dx: f64, dy: f64, time: u32) [2]f64 {
         var next_x = x + dx;
         var next_y = y + dy;
@@ -4342,7 +3968,6 @@ const Compositor = struct {
             const area = output.box();
             const left: f64 = @floatFromInt(area.x);
             const top: f64 = @floatFromInt(area.y);
-            // GNOME always enables the primary corner; others need no monitor above or to their left.
             var exposed = true;
             if (index != 0) for (self.outputs.items) |other| {
                 if (other == output or !other.enabled) continue;
@@ -4365,7 +3990,6 @@ const Compositor = struct {
                 const cross_x = x + dx * ((top - y) / dy);
                 horizontal = cross_x >= left and cross_x <= left + size;
             }
-            // After hitting one arm, the remaining motion can hit the other.
             if (vertical and dy < 0 and next_y <= top) horizontal = true;
             if (horizontal and dx < 0 and next_x <= left) vertical = true;
             if (vertical) {
@@ -4384,7 +4008,6 @@ const Compositor = struct {
         return .{ next_x, next_y };
     }
 
-    /// Absolute pointers have no pressure; leaving a barrier releases it.
     fn cornerReleased(self: *Compositor) void {
         const x = self.seat.pointer_x;
         const y = self.seat.pointer_y;
@@ -4397,7 +4020,6 @@ const Compositor = struct {
         }
     }
 
-    /// The barriers reach as far as the panel is tall.
     fn barrierSize(self: *Compositor, output: *Output) f64 {
         for (self.layers.items) |layer| {
             if (layer.output == output and std.mem.eql(u8, layer.namespace, "desktop-panel") and layer.current.zone > 0) return @floatFromInt(layer.current.zone);
@@ -4429,8 +4051,6 @@ const Compositor = struct {
             const geometry = xdg.windowGeometry();
             add(out, &count, xdg.surface, toplevel.x - geometry.x, toplevel.y - geometry.y);
         }
-        // The panel stays above other top-layer surfaces, such as the overview,
-        // and hides over a fullscreen window unless the overview is open.
         const overview = self.overviewActive();
         for ([_]bool{ false, true }) |panel| for (self.layers.items) |layer| {
             if (!layer.mapped or layer.current.layer != 2 or std.mem.eql(u8, layer.namespace, "desktop-panel") != panel) continue;
@@ -4451,7 +4071,6 @@ const Compositor = struct {
         return out[0..count];
     }
 
-    /// The topmost surface accepting input at an output position.
     fn surfaceAt(self: *Compositor, x: f64, y: f64) ?Hit {
         var roots: [256]Root = undefined;
         const ordered = self.stack(&roots);
@@ -4466,7 +4085,6 @@ const Compositor = struct {
         return null;
     }
 
-    /// Click to focus, and dismiss popups when clicking outside them.
     fn pointerPressed(self: *Compositor, surface: ?*Surface) void {
         var root = surface;
         while (root) |candidate| {
@@ -4526,7 +4144,6 @@ const Compositor = struct {
                 const parent = args.parent.data(Surface) orelse return;
                 if (surface == parent) return resource.postError(ws.wl_subcompositor.Error.bad_parent, "a surface cannot be its own parent", .{});
                 if (surface.role != .none and surface.role != .subsurface or surface.subsurface != null) return resource.postError(ws.wl_subcompositor.Error.bad_surface, "surface already has a role", .{});
-                // A parent may not be a descendant of the surface.
                 var ancestor: ?*Surface = parent;
                 while (ancestor) |candidate| {
                     if (candidate == surface) return resource.postError(ws.wl_subcompositor.Error.bad_parent, "parent is a descendant", .{});
@@ -4639,7 +4256,6 @@ const Compositor = struct {
                     xdg_output.sendDescription(output.model);
                 }
                 if (xdg_output.version() < 3) xdg_output.sendDone();
-                // wl_output.done completes xdg_output state since version 3.
                 for (output.resources.items) |wl_output| if (wl_output.client() == xdg_output.client() and wl_output.version() >= 2) wl_output.sendDone();
             },
         }
@@ -4655,7 +4271,6 @@ const Compositor = struct {
                 if (surface.mapped()) return resource.postError(ws.zwlr_layer_shell_v1.Error.already_constructed, "surface already has a buffer", .{});
                 const namespace = self.allocator.dupe(u8, args.namespace) catch return;
                 const config: Layer.Config = .{ .layer = args.layer };
-                // A panel asks for an output, or gets the one under the pointer.
                 const output = self.findOutput(args.output) orelse self.focusedOutput() orelse {
                     self.allocator.free(namespace);
                     args.id.setHandler(Compositor, self, null, null);
@@ -4665,7 +4280,6 @@ const Compositor = struct {
                     self.allocator.free(namespace);
                     return;
                 };
-                // Previews show other clients' windows, so only this process's shell gets them.
                 if (resource.client().pid == linux.getpid()) layer.preview_target = Desk.Target.of(namespace);
                 surface.role = .layer;
                 surface.layer = layer;
@@ -4732,7 +4346,7 @@ const Compositor = struct {
 
     fn setWallpaper(self: *Compositor, path: []const u8) bool {
         const image = decode.file(self.allocator, self.io, path, null) orelse return false;
-        if (self.wallpaper) |old| old.deinit(self.allocator);
+        if (self.wallpaper) |old| self.allocator.free(old.pixels);
         self.wallpaper = image;
         if (self.renderer) |renderer| if (self.wallpaper_texture) |texture| renderer.release(texture);
         self.wallpaper_texture = null;
@@ -4740,15 +4354,11 @@ const Compositor = struct {
         return true;
     }
 
-    /// User input ends idleness and restarts the idle timer.
     fn activity(self: *Compositor) void {
         self.armIdle();
-        // Input on the lock screen lights the displays for another while.
         if (self.locked) self.wakeDisplays(true);
     }
 
-    /// Displays turn off a while after the lock screen is up, as the wlroots
-    /// compositor did, until input or unlocking.
     const lock_blank_ms = 10_000;
 
     fn armBlank(self: *Compositor) void {
@@ -4774,7 +4384,6 @@ const Compositor = struct {
         self.cursorChanged();
     }
 
-    /// Idle is inhibited by a visible window's inhibitor, never while locked.
     fn updateInhibition(self: *Compositor) void {
         var inhibited = false;
         if (!self.locked) for (self.idle_inhibitors.items) |inhibitor| {
@@ -4790,13 +4399,11 @@ const Compositor = struct {
         self.armIdle();
     }
 
-    /// Sets or clears the shell's idle timeout; either way the session is no longer idle.
     fn setIdleTimeout(self: *Compositor, timeout: ?u32) void {
         self.idle_timeout = timeout;
         self.armIdle();
     }
 
-    /// Restarts the idle timer, which an inhibiting window holds off, and ends idleness.
     fn armIdle(self: *Compositor) void {
         const timeout = self.idle_timeout orelse 0;
         self.server.loop.arm(self.idle_timer, if (self.idle_inhibited) 0 else timeout);
@@ -4837,7 +4444,6 @@ const Compositor = struct {
         switch (request) {
             .destroy => {},
             .create_u32_rgba_buffer => |args| {
-                // Channels are premultiplied 32-bit values.
                 const channel = struct {
                     fn f(value: u32) u32 {
                         return value >> 24;
@@ -4865,14 +4471,10 @@ const Compositor = struct {
         }
     }
 
-    // ---------------------------------------------------------- Drag and drop
-
-    /// Starts a drag from a button press on the requesting client's surface.
     fn startDrag(self: *Compositor, device: *DataDevice, source_resource: ?ws.wl_data_source, origin_resource: ws.wl_surface, icon_resource: ?ws.wl_surface) void {
         const source = if (source_resource) |resource| resource.data(DataSource) else null;
         const origin = origin_resource.data(Surface) orelse return;
         const pressed_on = self.seat.pointer_focus;
-        // Only during an implicit grab of this client's surface, as wlroots checks.
         if (self.drag != null or self.seat.buttons == 0 or pressed_on == null or pressed_on.?.resource.client() != device.resource.client) {
             if (source) |value| value.cancel();
             return;
@@ -4884,7 +4486,6 @@ const Compositor = struct {
             icon = surface;
         };
         self.drag = .{ .source = source, .origin = origin, .icon = icon };
-        // The pointer leaves its surface while dragging; drag events take over.
         if (self.seat.pointer_focus) |old| for (self.seat.pointers.items) |pointer| {
             if (pointer.client() != old.resource.client()) continue;
             pointer.sendLeave(self.server.nextSerial(), old.resource);
@@ -4894,17 +4495,14 @@ const Compositor = struct {
         self.dragMotion(nowMs(self.io));
     }
 
-    /// Sends drag enter, leave and motion to the clients under the pointer.
     fn dragMotion(self: *Compositor, time: u32) void {
         const drag = &(self.drag orelse return);
         const seat = &self.seat;
         const hit = self.surfaceAt(seat.pointer_x, seat.pointer_y);
         var target = if (hit) |value| value.surface else null;
-        // A drag without a source stays within its own client.
         if (drag.source == null) if (target) |surface| if (surface.resource.client() != drag.origin.resource.client()) {
             target = null;
         };
-        // The hit is the pointer's whole pixel in the surface; add back the fraction.
         const x = if (hit) |value| @as(f64, @floatFromInt(value.x)) + seat.pointer_x - @floor(seat.pointer_x) else 0;
         const y = if (hit) |value| @as(f64, @floatFromInt(value.y)) + seat.pointer_y - @floor(seat.pointer_y) else 0;
         if (target != drag.focus) {
@@ -4952,14 +4550,12 @@ const Compositor = struct {
         for (self.data_devices.items) |device| if (device.kind == .core and device.resource.client == surface.resource.client()) {
             (ws.wl_data_device{ .resource = device.resource }).sendLeave();
         };
-        // An offer that was left no longer reaches the source.
         if (drag.offer) |offer| offer.drag = false;
         drag.offer = null;
         drag.focus = null;
         drag.action = 0;
     }
 
-    /// Agrees an action both sides support, preferring the target's choice.
     fn updateDragAction(self: *Compositor) void {
         const drag = &(self.drag orelse return);
         const source = drag.source orelse return;
@@ -4978,7 +4574,6 @@ const Compositor = struct {
         if (source_resource.version() >= 3) source_resource.sendAction(action);
     }
 
-    /// The button was released: drop on an accepting target, or cancel.
     fn dragDrop(self: *Compositor) void {
         const drag = &(self.drag orelse return);
         var dropped = false;
@@ -5006,7 +4601,6 @@ const Compositor = struct {
         self.endDrag();
     }
 
-    /// Ends the drag; the pointer goes back to the surface under it.
     fn endDrag(self: *Compositor) void {
         const drag = self.drag orelse return;
         if (drag.icon) |icon| icon.role = .none;
@@ -5029,7 +4623,6 @@ const Compositor = struct {
         }
     }
 
-    /// Offers linux-drm-syncobj on NVIDIA, whose clients synchronise explicitly.
     fn enableExplicitSync(self: *Compositor, renderer: *Gpu.Renderer, card_fd: i32) void {
         if (std.mem.indexOf(u8, renderer.name(), "NVIDIA") == null) return;
         if (!renderer.sync_files or !Syncobj.supported(card_fd)) {
@@ -5061,12 +4654,10 @@ const Compositor = struct {
         }
     }
 
-    /// Offers linux-dmabuf, so GL and Vulkan clients share GPU buffers.
     fn enableDmabuf(self: *Compositor, renderer: *Gpu.Renderer, major: u32, minor: u32) !void {
         const formats = try renderer.dmabufFormats(self.allocator);
         errdefer self.allocator.free(formats);
         if (formats.len == 0 or formats.len > std.math.maxInt(u16)) return error.NoDmabufFormats;
-        // The table is a sealed memfd clients map read-only.
         const fd_rc = linux.memfd_create("dmabuf-formats", linux.MFD.CLOEXEC | linux.MFD.ALLOW_SEALING);
         if (linux.errno(fd_rc) != .SUCCESS) return error.NoMemory;
         const fd: linux.fd_t = @intCast(fd_rc);
@@ -5074,7 +4665,6 @@ const Compositor = struct {
         const bytes = std.mem.sliceAsBytes(formats);
         const file = fdio.blockingFile(fd);
         file.writeStreamingAll(self.io, bytes) catch return error.NoMemory;
-        // F_ADD_SEALS: no shrinking, growing or writing.
         _ = linux.fcntl(fd, linux.F.ADD_SEALS, linux.F.SEAL_SHRINK | linux.F.SEAL_GROW | linux.F.SEAL_WRITE);
         const dev: u64 = (minor & 0xff) | ((@as(u64, major) & 0xfff) << 8) | ((@as(u64, minor) & ~@as(u64, 0xff)) << 12) | ((@as(u64, major) & ~@as(u64, 0xfff)) << 32);
         self.dmabuf_device = @bitCast(dev);
@@ -5087,7 +4677,6 @@ const Compositor = struct {
     fn bindDmabuf(self: *Compositor, resource: wire.Resource) void {
         const dmabuf: ws.zwp_linux_dmabuf_v1 = .{ .resource = resource };
         dmabuf.setHandler(Compositor, self, dmabufRequest, null);
-        // Before feedback (version 4), formats are announced on bind.
         if (dmabuf.version() < 4) for (self.dmabuf_formats) |entry| {
             if (dmabuf.version() >= 3) dmabuf.sendModifier(entry.format, @truncate(entry.modifier >> 32), @truncate(entry.modifier)) else if (entry.modifier == Gpu.modifier_invalid) dmabuf.sendFormat(entry.format);
         };
@@ -5105,7 +4694,6 @@ const Compositor = struct {
         }
     }
 
-    /// One tranche: every format, rendered by the card that scans out.
     fn sendFeedback(self: *Compositor, feedback: ws.zwp_linux_dmabuf_feedback_v1) void {
         feedback.setHandler(Compositor, self, null, null);
         feedback.sendFormatTable(self.dmabuf_table, @intCast(self.dmabuf_formats.len * @sizeOf(Gpu.FormatModifier)));
@@ -5120,35 +4708,28 @@ const Compositor = struct {
         feedback.sendDone();
     }
 
-    /// The themed cursor `shape` near `size` pixels, loaded once per size.
-    fn cursorImage(self: *Compositor, shape: u32, size: u32) ?*const Xcursor.Image {
-        for (self.cursor_cache.items) |*entry| if (entry.shape == shape and entry.size == size) return if (entry.image) |*image| image else null;
+    fn cursorImage(self: *Compositor, shape: u32, size: u32) ?*const Xcursor.Cursor {
+        for (self.cursor_cache.items) |*entry| if (entry.shape == shape and entry.size == size) return if (entry.cursor) |*cursor| cursor else null;
         if (self.cursor_path_len == 0) self.cursor_path_len = Xcursor.searchPath(self.environ, &self.cursor_path, @import("options").DATA_DIRS).len;
         const theme = self.environ.get("XCURSOR_THEME") orelse "Adwaita";
         const path = self.cursor_path[0..self.cursor_path_len];
         var image = Xcursor.load(self.allocator, self.io, path, theme, cursor_names[shape], size);
-        // Themes without the CSS name may still have the default cursor.
         if (image == null and shape != 1) image = Xcursor.load(self.allocator, self.io, path, theme, "default", size);
         if (image == null) image = Xcursor.load(self.allocator, self.io, path, theme, "left_ptr", size);
         if (image == null) std.log.warn("compositor: no cursor {s} in theme {s}; showing the built-in arrow", .{ cursor_names[shape], theme });
-        self.cursor_cache.append(self.allocator, .{ .shape = shape, .size = size, .image = image }) catch {
-            if (image) |value| value.deinit(self.allocator);
+        self.cursor_cache.append(self.allocator, .{ .shape = shape, .size = size, .cursor = image }) catch {
+            if (image) |value| self.allocator.free(value.image.pixels);
             return null;
         };
         const entry = &self.cursor_cache.items[self.cursor_cache.items.len - 1];
-        return if (entry.image) |*value| value else null;
+        return if (entry.cursor) |*value| value else null;
     }
 
     fn cursorChanged(self: *Compositor) void {
         if (self.drm) |backend| backend.updateCursor();
     }
 
-    fn cursorMoved(self: *Compositor) void {
-        if (self.drm) |backend| backend.moveCursor();
-    }
-
     fn cursorShapeRequest(self: *Compositor, _: ws.wp_cursor_shape_manager_v1, request: ws.wp_cursor_shape_manager_v1.Request) void {
-        // Shapes are accepted; cursors are drawn once outputs are real displays.
         switch (request) {
             .destroy => {},
             .get_pointer => |args| args.cursor_shape_device.setHandler(Compositor, self, cursorShapeDevice, null),
@@ -5168,7 +4749,6 @@ const Compositor = struct {
                     break;
                 };
                 if (!known) return;
-                // An activated window is focused, as with the wlroots compositor.
                 const surface = args.surface.data(Surface) orelse return;
                 const xdg = surface.xdg orelse return;
                 const toplevel = xdg.toplevel orelse return;
@@ -5186,7 +4766,6 @@ const Compositor = struct {
                 self.next_token +%= 1;
                 var token: [24]u8 = @splat(0);
                 _ = std.fmt.bufPrint(token[0..23], "native-{x}", .{self.next_token}) catch {};
-                // Unused tokens expire as newer ones arrive.
                 if (self.activation_tokens.items.len >= 64) _ = self.activation_tokens.orderedRemove(0);
                 self.activation_tokens.append(self.allocator, token) catch {};
                 resource.sendDone(std.mem.sliceTo(&token, 0));
@@ -5264,7 +4843,6 @@ const Compositor = struct {
                 const output = if (args.source.data(CaptureSource)) |s| s.output else null;
                 const session = create(CaptureSession, self, .{ .comp = self, .resource = args.session, .output = output }) orelse return;
                 args.session.setHandler(CaptureSession, session, CaptureSession.handle, CaptureSession.destroyed);
-                // An output that is gone, or still unknown, stops the session at once.
                 const o = output orelse return args.session.sendStopped();
                 if (!o.enabled) return session.stop();
                 self.output_sessions.append(self.allocator, session) catch return session.stop();
@@ -5290,7 +4868,6 @@ const Compositor = struct {
     fn decorationRequest(toplevel: *Toplevel, _: ws.zxdg_toplevel_decoration_v1, request: ws.zxdg_toplevel_decoration_v1.Request) void {
         switch (request) {
             .destroy => {},
-            // Mode requests before the first commit wait for its configure.
             .set_mode, .unset_mode => if (toplevel.xdg) |xdg| if (xdg.initial_sent) toplevel.configure(),
         }
     }
@@ -5307,7 +4884,6 @@ const Compositor = struct {
         manager.manager.sendDone(self.output_serial);
     }
 
-    /// Turns an output off, as unplugging it, or back on.
     fn setOutputEnabled(self: *Compositor, output: *Output, enabled: bool) void {
         if (output.enabled == enabled) return;
         output.enabled = enabled;
@@ -5328,7 +4904,6 @@ const Compositor = struct {
             for (self.surfaces.items) |surface| if (surface.entered == output) {
                 surface.entered = null;
             };
-            // Windows move to an output that is still there.
             for (self.toplevels.items) |toplevel| if (toplevel.output == output) {
                 toplevel.output = self.primary();
                 if (toplevel.output) |other| if (toplevel.xdg) |xdg| if (xdg.surface) |surface| other.enter(surface);
@@ -5346,7 +4921,6 @@ const Compositor = struct {
         output.scheduleRepaint();
     }
 
-    /// Tells output management clients about the new configuration.
     fn outputChanged(self: *Compositor) void {
         self.output_serial +%= 1;
         for (self.head_managers.items) |manager| manager.describe();
@@ -5396,7 +4970,6 @@ const Compositor = struct {
         return device;
     }
 
-    /// Clipboard managers learn the selections at once; others when they have keyboard focus.
     fn offerToNewDevice(self: *Compositor, device: *DataDevice) void {
         const focused = if (self.seat.keyboard_focus) |surface| surface.resource.client() == device.resource.client else false;
         if (device.kind != .control and !focused) return;
@@ -5404,7 +4977,6 @@ const Compositor = struct {
         if (device.carries(true)) device.offer(self.primary_selection, true);
     }
 
-    /// Replaces a selection and tells data-control clients and the focused client.
     fn setSelection(self: *Compositor, source: ?*DataSource, is_primary: bool) void {
         if (is_primary) self.primary_selection = source else self.selection = source;
         const focus_client = if (self.seat.keyboard_focus) |surface| surface.resource.client() else null;
@@ -5415,12 +4987,8 @@ const Compositor = struct {
     }
 };
 
-// ------------------------------------------------------------------ Explicit sync
-
 const Syncobj = @import("desktop-drm.zig").syncobj;
 
-/// A client's DRM timeline (wp_linux_drm_syncobj_timeline_v1), kept while
-/// points on it are pending even if the client destroys the object.
 const SyncTimeline = struct {
     comp: *Compositor,
     timeline: Syncobj.Timeline,
@@ -5447,7 +5015,6 @@ const SyncTimeline = struct {
 
 const SyncPoint = struct { timeline: *SyncTimeline, value: u64 };
 
-/// wp_linux_drm_syncobj_surface_v1: the points set for the next commit.
 const SyncSurface = struct {
     comp: *Compositor,
     resource: ws.wp_linux_drm_syncobj_surface_v1,
@@ -5478,9 +5045,6 @@ const SyncSurface = struct {
     }
 };
 
-// ------------------------------------------------------------------ GPU buffers
-
-/// zwp_linux_buffer_params_v1: the planes of a client's GPU buffer.
 const DmabufParams = struct {
     comp: *Compositor,
     resource: ws.zwp_linux_buffer_params_v1,
@@ -5524,7 +5088,6 @@ const DmabufParams = struct {
         }
     }
 
-    /// Imports the planes; the descriptors are closed either way.
     fn import(self: *DmabufParams, resource: ws.zwp_linux_buffer_params_v1, width: i32, height: i32, format: u32) ?*Gpu.Texture {
         defer self.closePlanes();
         if (self.used) {
@@ -5576,10 +5139,6 @@ const DmabufParams = struct {
     }
 };
 
-// ------------------------------------------------------------------ DRM backend
-
-/// Runs on the displays, using DRM, native evdev input and a logind session:
-/// frames are composited by the GPU into buffers it shares with the display.
 const Drm = struct {
     const kms = @import("desktop-drm.zig");
     const logind = @import("desktop-logind.zig");
@@ -5591,18 +5150,14 @@ const Drm = struct {
     card_device: logind.Device,
     drm_monitor: ?evdev.UeventMonitor = null,
     input: ?*evdev.Context = null,
-    /// Input devices opened through the session, closed with it.
     devices: std.ArrayList(logind.Device) = .empty,
     leds: u32 = 0,
     pointer_moved: bool = false,
     sources: std.ArrayList(u32) = .empty,
     active: bool = true,
-    /// The scale the cursor image was chosen for, and its copy for displays
-    /// without a cursor plane.
     cursor_scale: f64 = 1,
     cursor_force_software: bool = false,
     software_cursor: []u32 = &.{},
-    /// A display rejecting GPU buffers is reported once for each kind of buffers.
     fb_warned: bool = false,
 
     const interface: evdev.Interface = .{ .open_restricted = openRestricted, .close_restricted = closeRestricted, .event = mainloop.erase(handleInput), .frame = mainloop.erase(inputFrame) };
@@ -5624,12 +5179,10 @@ const Drm = struct {
         }
         self.card.on_remove = mainloop.erase(unplugged);
         self.card.remove_context = self;
-        // DESKTOP_CURSOR=software draws the cursor into frames, as without a cursor plane.
         if (environ.get("DESKTOP_CURSOR")) |value| if (std.mem.eql(u8, value, "software")) {
             self.cursor_force_software = true;
             self.card.cursor_hardware = false;
         };
-        // Displays are drawn by the GPU only: NVIDIA, or Intel and others through Mesa.
         const renderer = Gpu.Renderer.init(comp.allocator, self.card.fd) catch |err| {
             std.log.err("compositor: no GPU renderer on the display's card ({s})", .{@errorName(err)});
             return err;
@@ -5653,9 +5206,7 @@ const Drm = struct {
             if (self.drm_monitor) |*mon| mon.close();
         }
         try self.watch(self.session.getFd(), sessionReadable);
-        // Page flip events are read by the loop: the card is not a socket.
         try self.sources.append(allocator, comp.server.loop.read(self.card.fd, 1024, self, cardReadable));
-        // Display hotplug arrives as kernel "change" uevents on the drm subsystem.
         if (evdev.UeventMonitor.open()) |monitor| {
             self.drm_monitor = monitor;
             try self.watch(monitor.fd, hotplug);
@@ -5667,8 +5218,6 @@ const Drm = struct {
         return self;
     }
 
-    /// Takes the first card with a connected display, or DESKTOP_DRM_DEVICE
-    /// (such as /dev/dri/card1) on machines with several GPUs.
     fn openCard(self: *Drm) !void {
         var path_buffer: [256]u8 = undefined;
         const chosen = self.comp.environ.get("DESKTOP_DRM_DEVICE");
@@ -5708,7 +5257,6 @@ const Drm = struct {
         try self.sources.append(self.comp.allocator, self.comp.server.loop.watch(fd, self, ready));
     }
 
-    /// Shows a display as an output: a returning one gets its old output back.
     fn addDisplay(self: *Drm, display: *kms.Display) !void {
         const comp = self.comp;
         display.on_flip = mainloop.erase(flipped);
@@ -5732,9 +5280,7 @@ const Drm = struct {
         output.model = "Display";
         output.refresh = @intCast(display.mode.refreshMilli());
         output.physical = .{ @intCast(display.mm_width), @intCast(display.mm_height) };
-        // The laptop panel starts at the scale the wlroots compositor gave it.
         if (std.mem.eql(u8, display.name(), "eDP-1")) output.scale = 1.625;
-        // New displays go to the right of the others, as wlroots' auto layout places them.
         var right: i32 = 0;
         for (comp.outputs.items) |other| if (other.enabled) {
             right = @max(right, other.x + other.logicalWidth());
@@ -5742,7 +5288,6 @@ const Drm = struct {
         output.x = right;
         output.usable = output.box();
         try comp.outputs.append(comp.allocator, output);
-        // Outputs created after start-up are announced like hotplugged ones.
         if (comp.started) {
             for (comp.head_managers.items) |manager| manager.announce(output);
             comp.outputChanged();
@@ -5770,7 +5315,6 @@ const Drm = struct {
         }
     }
 
-    /// Switches a display's mode; its buffers follow the new size.
     fn switchMode(self: *Drm, output: *Output, display: *kms.Display, mode: kms.ModeInfo) bool {
         if (std.meta.eql(mode, display.mode)) return true;
         const previous_mode = display.mode;
@@ -5788,8 +5332,6 @@ const Drm = struct {
         return true;
     }
 
-    /// GPU frames go to scanout buffers the size of the display.
-    /// Returns false when the GPU cannot draw for the display; it then shows nothing.
     fn attachTarget(self: *Drm, output: *Output) bool {
         const renderer = self.comp.renderer orelse return false;
         const display = output.display orelse return false;
@@ -5809,7 +5351,6 @@ const Drm = struct {
         output.target = null;
     }
 
-    /// Scans out the frame just drawn into `target`.
     fn showGpu(self: *Drm, output: *Output, target: *Gpu.Target) void {
         const renderer = self.comp.renderer orelse return;
         const display = output.display orelse return;
@@ -5819,10 +5360,8 @@ const Drm = struct {
             _ = self.fallBackToImplicit(output, target);
             return;
         };
-        // The display waits for the GPU to finish drawing the frame.
         switch (display.show(fb, renderer.last_fence)) {
             .shown => {
-                // A mode set shows the frame at once, without a flip event.
                 target.pending = scanout;
                 target.flipped();
             },
@@ -5838,9 +5377,6 @@ const Drm = struct {
         }
     }
 
-    /// Replaces a target that never reached the screen with the next kind of
-    /// buffers: from explicit layouts to linear GPU buffers, then to the
-    /// card's own linear buffers, which displays always take.
     fn fallBackToImplicit(self: *Drm, output: *Output, target: *Gpu.Target) bool {
         if (target.shown) return false;
         switch (output.scanout_buffers) {
@@ -5857,7 +5393,6 @@ const Drm = struct {
             },
             .card => return false,
         }
-        // The next kind's rejection is reported too.
         self.fb_warned = false;
         self.detachTarget(output);
         if (!self.attachTarget(output)) return false;
@@ -5866,7 +5401,6 @@ const Drm = struct {
         return true;
     }
 
-    /// The framebuffer of a scanout buffer, registered on first use and removed with it.
     fn framebuffer(self: *Drm, scanout: *Gpu.Scanout) ?u32 {
         if (scanout.framebuffer != 0) return scanout.framebuffer;
         scanout.framebuffer = self.card.addFramebuffer(scanout.shared()) orelse {
@@ -5885,10 +5419,6 @@ const Drm = struct {
         card.removeFramebuffer(framebuffer_id);
     }
 
-    // ---------------------------------------------------------- Cursor
-
-    /// Sends the pointer image to the cursor plane: the client's cursor
-    /// surface, a built-in arrow, or nothing when the client hid it.
     fn updateCursor(self: *Drm) void {
         const seat = &self.comp.seat;
         switch (seat.cursor_mode) {
@@ -5902,13 +5432,12 @@ const Drm = struct {
                 }
             } else self.card.setCursor(null, 0, .{ 0, 0 }),
             .default => {
-                // XCURSOR_SIZE logical pixels at the scale of the output under the pointer.
                 const base: f64 = if (self.comp.environ.get("XCURSOR_SIZE")) |value| std.fmt.parseFloat(f64, value) catch 24 else 24;
                 const output = self.comp.outputAt(seat.pointer_x, seat.pointer_y) orelse self.comp.primary();
                 const scale = if (output) |o| o.scale else 1;
                 const size: u32 = @intFromFloat(std.math.clamp(@round(base * scale), 8, 256));
-                if (self.comp.cursorImage(seat.cursor_shape, size)) |image| {
-                    self.card.setCursor(image.pixels, image.width, image.hotspot);
+                if (self.comp.cursorImage(seat.cursor_shape, size)) |cursor| {
+                    self.card.setCursor(std.mem.bytesAsSlice(u32, cursor.image.pixels), cursor.image.width, cursor.hotspot);
                 } else self.card.setCursor(&default_cursor.data, default_cursor.width_pixels, .{ 0, 0 });
             },
         }
@@ -5930,7 +5459,6 @@ const Drm = struct {
         self.updateCursor();
     }
 
-    /// Without a cursor plane, the image is kept to be drawn into frames.
     fn keepSoftwareCursor(self: *Drm) void {
         if (self.card.cursor_hardware) return;
         const allocator = self.comp.allocator;
@@ -5948,7 +5476,6 @@ const Drm = struct {
         }
     }
 
-    /// Draws the cursor into a frame where the display has no cursor plane.
     fn drawSoftwareCursor(self: *Drm, output: *Output, renderer: *Gpu.Renderer) void {
         if (self.card.cursor_hardware) return;
         if (self.software_cursor.len == 0) self.keepSoftwareCursor();
@@ -5964,7 +5491,6 @@ const Drm = struct {
 
     fn moveCursor(self: *Drm) void {
         const seat = &self.comp.seat;
-        // Crossing to an output of another scale needs a cursor of its size.
         if (self.comp.outputAt(seat.pointer_x, seat.pointer_y)) |output| if (output.scale != self.cursor_scale) return self.updateCursor();
         if (!self.card.cursor_hardware) {
             for (self.comp.outputs.items) |output| if (output.display != null) output.scheduleRepaint();
@@ -5973,18 +5499,14 @@ const Drm = struct {
         for (self.comp.outputs.items) |output| if (output.display) |display| {
             const x = (seat.pointer_x - @as(f64, @floatFromInt(output.x))) * output.scale;
             const y = (seat.pointer_y - @as(f64, @floatFromInt(output.y))) * output.scale;
-            // The plane is placed by its top-left corner.
             display.moveCursor(@as(i32, @intFromFloat(@floor(x))) - self.card.cursor_hotspot[0], @as(i32, @intFromFloat(@floor(y))) - self.card.cursor_hotspot[1]);
         };
     }
-
-    // ---------------------------------------------------------- Session
 
     fn sessionReadable(self: *Drm) void {
         self.session.dispatch();
     }
 
-    /// Handles signals that arrived during blocking session calls.
     fn idle(self: *Drm) void {
         if (self.session.backlog) self.session.dispatch();
     }
@@ -5993,16 +5515,13 @@ const Drm = struct {
         std.log.info("compositor: session paused device {d}:{d}", .{ major, minor });
         if (major == self.card_device.major and minor == self.card_device.minor) {
             self.card.pause();
-            // A flip still pending when the session left will not report back.
             for (self.comp.outputs.items) |output| if (output.target) |target| if (target.pending != null) target.flipped();
-            // The card pauses when the session is switched away, as wlroots' logind backend took it.
             setActive(self, false);
         }
     }
 
     fn resumed(self: *Drm, major: u32, minor: u32, fd: i32) void {
         std.log.info("compositor: session resumed device {d}:{d}", .{ major, minor });
-        // The card keeps its descriptor; logind made it master again.
         _ = linux.close(fd);
         if (major != self.card_device.major or minor != self.card_device.minor) return;
         self.card.resumeWith(self.card.fd);
@@ -6014,7 +5533,6 @@ const Drm = struct {
         self.updateCursor();
     }
 
-    /// Switching VTs: input devices close with the session and reopen on return.
     fn setActive(self: *Drm, active: bool) void {
         if (self.active == active) return;
         self.active = active;
@@ -6024,15 +5542,11 @@ const Drm = struct {
             if (active) input.resumeDevices() else input.suspendDevices();
         }
         if (!active) {
-            // Keys held while switching away are released.
             seat.held = @splat(0);
             seat.setModifiers(seat.default_keymap, .{ 0, 0, seat.modifiers[2], seat.modifiers[3] });
         }
     }
 
-    // ---------------------------------------------------------- Displays
-
-    /// Stops reading once the card is gone or failed.
     fn cardReadable(self: *Drm, bytes: []const u8, events: u32) bool {
         if (events & mainloop.IN == 0) return false;
         self.card.handleEvents(bytes);
@@ -6054,8 +5568,6 @@ const Drm = struct {
         self.updateCursor();
     }
 
-    // ---------------------------------------------------------- Input
-
     fn openRestricted(path: [*:0]const u8, user_data: ?*anyopaque) ?linux.fd_t {
         const self: *Drm = @ptrCast(@alignCast(user_data));
         const device = self.session.takeDevice(path) catch return null;
@@ -6074,7 +5586,6 @@ const Drm = struct {
         _ = linux.close(fd);
     }
 
-    /// A device's batch of events is done: pointer motion ends with a frame.
     fn inputFrame(self: *Drm) void {
         if (!self.pointer_moved) return;
         self.pointer_moved = false;
@@ -6093,7 +5604,6 @@ const Drm = struct {
                 self.pointer_moved = true;
             },
             .motion_absolute => |m| {
-                // Tablets and virtual machines' pointers span the whole layout.
                 const b = self.comp.layoutBox();
                 const x = m.x * @as(f64, @floatFromInt(@max(1, b.width)));
                 const y = m.y * @as(f64, @floatFromInt(@max(1, b.height)));
@@ -6113,9 +5623,6 @@ const Drm = struct {
                 seat.scroll(.{ .time = s.time, .axis = s.axis, .value = s.value, .value120 = s.value120, .source = source, .inverted = s.inverted, .stop = s.stop });
                 self.pointer_moved = true;
             },
-            // Each evdev report is its own wl_pointer.frame: clients such as GTK keep
-            // only the last axis value of a frame, so reports read together in one
-            // dispatch would otherwise lose all but the last bit of scrolling.
             .frame => if (self.pointer_moved) {
                 self.pointer_moved = false;
                 seat.frame();
@@ -6123,7 +5630,6 @@ const Drm = struct {
         }
     }
 
-    /// Lights Caps Lock and Num Lock as the locked modifiers say, as wlroots did.
     fn updateLeds(self: *Drm, map: *const xkb.Keymap, locked: u32) void {
         const state = keyState(map, .{ 0, 0, locked, 0 });
         var leds: u32 = 0;
@@ -6134,7 +5640,6 @@ const Drm = struct {
         if (self.input) |input| input.updateLeds(leds);
     }
 
-    /// Ctrl+Alt+Fn switches virtual terminals.
     fn switchVt(self: *Drm, code: u32) bool {
         const seat = &self.comp.seat;
         const map = seat.default_keymap.map orelse return false;
@@ -6157,7 +5662,6 @@ const Drm = struct {
             self.detachTarget(output);
             output.display = null;
         }
-        // Scanout buffers live on the card: the renderer goes before it.
         if (self.comp.renderer) |renderer| renderer.deinit();
         self.comp.renderer = null;
         allocator.free(self.software_cursor);
@@ -6168,11 +5672,8 @@ const Drm = struct {
     }
 };
 
-/// Xcursor names of wp_cursor_shape_device_v1 shapes, by enum value.
 const cursor_names = [_][]const u8{ "default", "default", "context-menu", "help", "pointer", "progress", "wait", "cell", "crosshair", "text", "vertical-text", "alias", "copy", "move", "no-drop", "not-allowed", "grab", "grabbing", "e-resize", "n-resize", "ne-resize", "nw-resize", "s-resize", "se-resize", "sw-resize", "w-resize", "ew-resize", "ns-resize", "nesw-resize", "nwse-resize", "col-resize", "row-resize", "all-scroll", "zoom-in", "zoom-out", "dnd-ask", "all-resize" };
 
-/// The pointer shown when no cursor theme is installed: a
-/// white arrow with a black outline, premultiplied ARGB.
 const default_cursor = blk: {
     const rows = [_][]const u8{
         "X           ",
@@ -6211,14 +5712,10 @@ const default_cursor = blk: {
     };
 };
 
-// ------------------------------------------------------------------ Thread
-
 pub const Mode = enum { session, headless, greeter };
 
-/// Where outputs are shown: memory only, or real displays.
 pub const Backend = enum { headless, drm };
 
-/// Chooses the backend: WLR_BACKENDS=headless for headless, else DRM displays.
 fn selectBackend(environ: *const std.process.Environ.Map) Backend {
     if (environ.get("WLR_BACKENDS")) |text| {
         if (std.mem.indexOf(u8, text, "headless") != null) return .headless;
@@ -6234,31 +5731,24 @@ pub const Handle = struct {
     resources: *Resources,
     mode: Mode = .headless,
     stopping: std.atomic.Value(bool) = .init(false),
-    /// Overrides the environment's backend choice; tests run headless.
     backend: ?Backend = null,
     task: std.Io.Future(void) = undefined,
     stop_fd: wire.Fd = -1,
-    /// Set once the worker has started or failed.
     ready: std.Io.Event = .unset,
-    /// Set once the caller has finished updating `environ` with `WAYLAND_DISPLAY`.
     env_ready: std.Io.Event = .unset,
     failed: bool = false,
     socket: [32:0]u8 = @splat(0),
     width: u32 = 1280,
     height: u32 = 720,
-    /// For tests: a copy of the last rendered frame, guarded by `snapshot_lock`.
     snapshot_lock: std.Io.Mutex = .init,
     snapshot: []u32 = &.{},
     snapshot_frames: u64 = 0,
-    /// Shared with the shell on `loop` while the compositor runs.
     desk: *Desk = undefined,
 
-    /// Starts the compositor thread and sets WAYLAND_DISPLAY for clients.
     pub fn start(allocator: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode) !*Handle {
         return startWith(allocator, io, environ, loop, resources, mode, null);
     }
 
-    /// Starts with a fixed backend instead of the environment's choice.
     fn startWith(allocator: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, backend: ?Backend) !*Handle {
         const self = try allocator.create(Handle);
         errdefer allocator.destroy(self);
@@ -6329,7 +5819,6 @@ pub const Handle = struct {
         comp.desk = self.desk;
         comp.seat = .{ .comp = &comp };
         defer comp.deinit();
-        // Runs before comp.deinit: no shell call may reach a compositor being torn down.
         defer self.desk.shutdown();
         const backend = self.backend orelse selectBackend(self.environ);
         comp.init(backend, self.width, self.height, if (backend == .headless) headlessOutputs(self.environ) else 1) catch |err| {
@@ -6355,15 +5844,12 @@ pub const Handle = struct {
             const output = comp.outputs.items[0];
             const before = output.frames;
             server.dispatch(-1);
-            // Headless tests read frames back; displays do not need a copy of each.
             if (output.frames != before and comp.drm == null) self.publish(output);
             if (comp.drm) |display_backend| display_backend.idle();
         }
-        // A shortcut or failure that ends the compositor also ends the UI and the session.
         if (self.mode == .session and !self.stopping.load(.acquire)) _ = linux.kill(linux.getpid(), .TERM);
     }
 
-    /// How many headless outputs to create; WLR_HEADLESS_OUTPUTS is honoured as with wlroots.
     fn headlessOutputs(environ: *const std.process.Environ.Map) usize {
         const value = environ.get("WLR_HEADLESS_OUTPUTS") orelse return 1;
         return std.math.clamp(std.fmt.parseInt(usize, value, 10) catch 1, 1, 8);
@@ -6380,7 +5866,6 @@ pub const Handle = struct {
         self.snapshot_frames = output.frames;
     }
 
-    /// The pixel at (x, y) of the most recent frame, and how many frames were rendered.
     pub fn pixel(self: *Handle, x: u32, y: u32) struct { value: u32, frames: u64 } {
         self.snapshot_lock.lockUncancelable(self.io);
         defer self.snapshot_lock.unlock(self.io);
@@ -6388,8 +5873,6 @@ pub const Handle = struct {
         return .{ .value = self.snapshot[@as(usize, y) * self.width + x], .frames = self.snapshot_frames };
     }
 };
-
-// ------------------------------------------------------------------ Tests
 
 const TestEnv = struct {
     handle: *Handle = undefined,
@@ -6494,14 +5977,12 @@ const TestClient = struct {
         return pool.create_buffer(0, @intCast(width), @intCast(height), @intCast(width * 4), 0);
     }
 
-    /// Dispatches events for up to three seconds until `value` is set: true, or nonzero.
     fn waitFor(self: *TestClient, value: anytype) !void {
         const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
         while (!isSet(value.*) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) _ = try self.conn.dispatchTimeout(20);
         try std.testing.expect(isSet(value.*));
     }
 
-    /// Dispatches events for up to three seconds until the compositor shows `color` at (x, y).
     fn waitPixel(self: *TestClient, env: *TestEnv, x: u32, y: u32, color: u32) !void {
         const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
         while (env.handle.pixel(x, y).value != color and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) _ = try self.conn.dispatchTimeout(20);
@@ -6513,7 +5994,6 @@ const TestClient = struct {
     }
 };
 
-/// An xdg toplevel that acknowledges its configures and records what they offer.
 const TestWindow = struct {
     const wl = TestClient.wl;
 
@@ -6525,7 +6005,6 @@ const TestWindow = struct {
     activated: bool = false,
     size: [2]i32 = .{ 0, 0 },
 
-    /// Creates the window and waits for its first configure.
     fn open(self: *TestWindow, client: *TestClient, options: struct { title: ?[]const u8 = null, fullscreen: bool = false }) !void {
         self.* = .{};
         self.surface = client.compositor.?.create_surface();
@@ -6539,7 +6018,6 @@ const TestWindow = struct {
         try client.conn.roundtrip();
     }
 
-    /// Maps it with a buffer of the offered size, filled with `color` when given.
     fn map(self: *TestWindow, client: *TestClient, color: ?u32) !void {
         self.buffer = try client.shmBuffer(@intCast(@max(1, self.size[0])), @intCast(@max(1, self.size[1])), color);
         self.surface.attach(self.buffer, 0, 0);
@@ -6614,7 +6092,6 @@ test "native compositor maps an xdg toplevel from shared memory and composites i
     try std.testing.expectEqual(@as(u32, 1), toplevel.configures);
     try std.testing.expect(window.keymap_size > 1000);
 
-    // A 100x50 opaque red buffer.
     const buffer = try client.shmBuffer(100, 50, 0xffff0000);
     toplevel.buffer = buffer;
     buffer.listen(Window, &window, Window.buffer);
@@ -6627,7 +6104,6 @@ test "native compositor maps an xdg toplevel from shared memory and composites i
     try std.testing.expect(window.released);
     try std.testing.expect(toplevel.activated);
     try std.testing.expect(window.entered);
-    // Windows open maximized; this one draws less than it was offered, from the corner.
     try client.waitPixel(&env, 50, 25, 0xffff0000);
     try std.testing.expectEqual(@as(u32, 0xff303030), env.handle.pixel(640, 360).value);
     toplevel.close();
@@ -6638,7 +6114,6 @@ fn sameApp(a: *const Toplevel, b: *const Toplevel) bool {
     return a == b or (a.app_id.len > 0 and std.mem.eql(u8, a.app_id, b.app_id));
 }
 
-/// A shell action, handed to the shell in this process on its UI thread.
 fn shellCommand(self: *Compositor, action: @import("desktop-command.zig").Action) void {
     @import("desktop-command.zig").run(self.allocator, self.io, self.environ, self.loop, action);
 }
@@ -6647,7 +6122,6 @@ fn launch(self: *Compositor, name: []const u8, argv: []const []const u8) void {
     @import("desktop-command.zig").launch(self.allocator, self.io, self.environ, self.loop, name, argv);
 }
 
-/// Keysyms the compositor binds, from xkbcommon-keysyms.h.
 const keysyms = struct {
     const Tab: u32 = 0xff09;
     const ISO_Left_Tab: u32 = 0xfe20;
@@ -6695,15 +6169,12 @@ test "popups flip, slide and shrink into the output as their positioner allows" 
     const G = ws.xdg_positioner.Gravity;
     const CA = ws.xdg_positioner.ConstraintAdjustment;
     const bounds: Rect = .{ .x = 0, .y = 0, .width = 1000, .height = 600 };
-    // A submenu to the right of an item near the right edge opens to its left.
     var menu: Positioner = .{ .allocator = std.testing.allocator, .width = 200, .height = 100, .anchor_rect = .{ .x = 850, .y = 100, .width = 100, .height = 20 }, .anchor = A.top_right, .gravity = G.bottom_right, .adjustment = CA.flip_x | CA.slide_y };
     const flipped = menu.constrain(menu.place(), bounds);
     try std.testing.expectEqual(@as(i32, 650), flipped.x);
     try std.testing.expectEqual(@as(i32, 100), flipped.y);
-    // Without room either way, sliding keeps it on screen.
     menu.adjustment = CA.slide_x;
     try std.testing.expectEqual(@as(i32, 800), menu.constrain(menu.place(), bounds).x);
-    // A list taller than the output shrinks to fit below its anchor.
     var list: Positioner = .{ .allocator = std.testing.allocator, .width = 300, .height = 900, .anchor_rect = .{ .x = 100, .y = 50, .width = 100, .height = 20 }, .anchor = A.bottom_left, .gravity = G.bottom_right, .adjustment = CA.resize_y };
     const shrunk = list.constrain(list.place(), bounds);
     try std.testing.expectEqual(@as(i32, 70), shrunk.y);
@@ -6714,15 +6185,12 @@ test "popups flip, slide and shrink into the output as their positioner allows" 
 
 test "viewport crops and buffer transforms map to texture coordinates" {
     var surface: Surface = .{ .comp = undefined, .resource = undefined, .width = 200, .height = 100 };
-    // A crop of the right half, in a buffer of scale 1.
     surface.source = .{ 100, 0, 100, 100 };
     var map = surface.uvMap();
     try std.testing.expectEqual([2]f32{ 0.5, 0 }, map.origin);
     try std.testing.expectEqual([2]f32{ 0.5, 0 }, map.x);
     try std.testing.expectEqual([2]f32{ 0, 1 }, map.y);
     try std.testing.expectEqual(@as(i32, 100), surface.logicalWidth());
-    // A buffer turned a quarter counter-clockwise: the shown top-left is the
-    // buffer's bottom-left, and the sides swap.
     surface.source = null;
     surface.transform = 1;
     map = surface.uvMap();
@@ -6731,7 +6199,6 @@ test "viewport crops and buffer transforms map to texture coordinates" {
     try std.testing.expectEqual([2]f32{ 1, 0 }, map.y);
     try std.testing.expectEqual(@as(i32, 100), surface.logicalWidth());
     try std.testing.expectEqual(@as(i32, 200), surface.logicalHeight());
-    // Flipped: mirrored left to right.
     surface.transform = 4;
     map = surface.uvMap();
     try std.testing.expectEqual([2]f32{ 1, 0 }, map.origin);
@@ -6825,12 +6292,10 @@ test "native compositor carries a drag from press to drop with negotiated action
     const surface = window.surface;
     window.buffer = try client.shmBuffer(400, 300, null);
     surface.attach(window.buffer, 0, 0);
-    // "Everything", as GL clients damage it, must not overflow the compositor.
     surface.damage(0, 0, std.math.maxInt(i32), std.math.maxInt(i32));
     surface.commit();
     try client.conn.roundtrip();
 
-    // Press inside the window, then start dragging text from it.
     const virtual = client.pointers.?.create_virtual_pointer(client.seat.?);
     virtual.motion_absolute(0, 100, 100, 1280, 720);
     virtual.frame();
@@ -6846,12 +6311,10 @@ test "native compositor carries a drag from press to drop with negotiated action
     try client.conn.roundtrip();
     try client.conn.roundtrip();
     try std.testing.expectEqual(@as(u32, 1), dnd.enters);
-    // Drag positions are surface-local, like the pointer's.
     try std.testing.expectEqual(dnd.pointer_at, dnd.drag_at);
     try std.testing.expect(dnd.offered_text);
     try std.testing.expectEqual(@as(u32, 3), dnd.source_actions);
 
-    // The target accepts text and prefers moving it.
     dnd.offer.?.accept(dnd.enter_serial, "text/plain");
     dnd.offer.?.set_actions(wl.wl_data_device_manager.DndAction.copy | wl.wl_data_device_manager.DndAction.move, wl.wl_data_device_manager.DndAction.move);
     try client.conn.roundtrip();
@@ -6881,15 +6344,12 @@ test "native compositor carries a drag from press to drop with negotiated action
 
 test "outputs redraw the damage of the frames a reused buffer missed" {
     var output: Output = .{ .comp = undefined, .width = 1000, .height = 800, .pixels = &.{} };
-    output.scheduled = true; // keep the repaint timer out of it
-    // The first frame, and frames after a full repaint, draw everything.
+    output.scheduled = true;
     try std.testing.expectEqual(@as(?Gpu.Clip, null), output.takeDamage(1));
     output.addDamage(.{ .x = 10, .y = 10, .width = 20, .height = 20 });
     try std.testing.expectEqual(@as(?Gpu.Clip, .{ .x = 10, .y = 10, .width = 20, .height = 20 }), output.takeDamage(1));
     output.addDamage(.{ .x = 500, .y = 500, .width = 10, .height = 10 });
-    // A buffer two frames old also lacks the previous frame's change.
     try std.testing.expectEqual(@as(?Gpu.Clip, .{ .x = 10, .y = 10, .width = 500, .height = 500 }), output.takeDamage(2));
-    // Damage is clipped to the output, and unknown buffer ages redraw everything.
     output.addDamage(.{ .x = 990, .y = -5, .width = 50, .height = 10 });
     try std.testing.expectEqual(@as(?Gpu.Clip, null), output.takeDamage(0));
     output.addDamage(.{ .x = 990, .y = -5, .width = 50, .height = 10 });
@@ -6904,11 +6364,9 @@ test "keyboards switch layouts on the keymap's group keys" {
     defer keymap.deinit();
     const map = keymap.map orelse return error.Keymap;
     try std.testing.expectEqual(@as(u32, 2), map.groupCount());
-    // With Alt held, Shift is the layout switch of grp:alt_shift_toggle.
     var state: xkb.State = .{ .keymap = map };
     state.update(map.modifierMask(56 + 8), 0, 0, 0);
     try std.testing.expectEqual(keysyms.ISO_Next_Group, state.keysym(42 + 8));
-    // The second layout types Cyrillic: Q is й.
     state.update(0, 0, 0, 1);
     try std.testing.expectEqual(@as(u32, 0x6ca), state.keysym(16 + 8));
     state.update(0, 0, 0, 0);
@@ -6917,16 +6375,12 @@ test "keyboards switch layouts on the keymap's group keys" {
 
 test "shared-memory formats convert to premultiplied ARGB" {
     var bytes: [4]u8 = undefined;
-    // ABGR8888 half-transparent red (premultiplied): 0x80 alpha, 0x80 red.
     std.mem.writeInt(u32, &bytes, 0x80000080, .little);
     try std.testing.expectEqual(@as(u32, 0x80800000), shmPixel(0x34324241, &bytes));
-    // RGB565 pure green widens to 0xff.
     std.mem.writeInt(u16, bytes[0..2], 0x07e0, .little);
     try std.testing.expectEqual(@as(u32, 0xff00ff00), shmPixel(0x36314752, &bytes));
-    // XRGB2101010 full red: top 8 of the 10 bits.
     std.mem.writeInt(u32, &bytes, 0x3ff00000, .little);
     try std.testing.expectEqual(@as(u32, 0xffff0000), shmPixel(0x30335258, &bytes));
-    // ABGR2101010 opaque blue: blue in the high bits.
     std.mem.writeInt(u32, &bytes, 0xfff00000, .little);
     try std.testing.expectEqual(@as(u32, 0xff0000ff), shmPixel(0x30334241, &bytes));
     try std.testing.expectEqual(@as(usize, 2), shmLayout(0x36314752).?.bytes);
@@ -6973,7 +6427,6 @@ test "native compositor moves a window dragged by its title bar" {
     var presses: Pointer = .{};
     const pointer = client.seat.?.get_pointer();
     pointer.listen(Pointer, &presses, Pointer.pointer);
-    // A red window of the size it was given (the output's usable area).
     var window: TestWindow = undefined;
     try window.open(&client, .{});
     try window.map(&client, 0xffff0000);
@@ -6989,7 +6442,6 @@ test "native compositor moves a window dragged by its title bar" {
     virtual.motion(0, 200, 150);
     virtual.frame();
     try client.conn.roundtrip();
-    // The window keeps its size and follows the pointer; its old corner shows the background.
     try client.waitPixel(&env, 50, 50, 0xff303030);
     try client.waitPixel(&env, 250, 200, 0xffff0000);
     virtual.button(0, 0x110, 0);
@@ -7021,7 +6473,6 @@ test "native compositor hides the panel over a fullscreen window" {
         }
     };
     var state: State = .{};
-    // A blue panel across the top, in the top layer.
     const panel_surface = client.compositor.?.create_surface();
     const panel = client.layers.?.get_layer_surface(panel_surface, null, 2, "desktop-panel");
     panel.listen(State, &state, State.layer);
@@ -7034,13 +6485,11 @@ test "native compositor hides the panel over a fullscreen window" {
     const panel_buffer = try client.shmBuffer(1280, 32, 0xff0000ff);
     panel_surface.attach(panel_buffer, 0, 0);
     panel_surface.commit();
-    // A red window that goes fullscreen.
     var window: TestWindow = undefined;
     try window.open(&client, .{ .fullscreen = true });
     try std.testing.expectEqual([2]i32{ 1280, 720 }, window.size);
     try window.map(&client, 0xffff0000);
     try client.waitPixel(&env, 10, 10, 0xffff0000);
-    // Leaving fullscreen brings the panel back over the maximized window.
     window.toplevel.unset_fullscreen();
     try client.conn.roundtrip();
     try client.waitPixel(&env, 10, 10, 0xff0000ff);
@@ -7096,7 +6545,6 @@ test "native compositor passes scroll sources, stops and wheel steps to clients"
     virtual.motion_absolute(0, 200, 200, 1280, 720);
     virtual.frame();
     try client.waitFor(&events.entered);
-    // Two fingers on a touchpad, both axes in one frame, then lifted.
     virtual.axis_source(1);
     virtual.axis(0, 0, 10);
     virtual.axis(0, 1, 4);
@@ -7104,7 +6552,6 @@ test "native compositor passes scroll sources, stops and wheel steps to clients"
     virtual.axis_source(1);
     virtual.axis_stop(1, 0);
     virtual.frame();
-    // One wheel click.
     virtual.axis_source(0);
     virtual.axis_discrete(2, 0, 15, 1);
     virtual.frame();
@@ -7124,7 +6571,6 @@ test "native compositor shuts down cleanly with connected clients" {
     const allocator = std.testing.allocator;
     var env: TestEnv = .{};
     try env.start(allocator, "teardown");
-    // Stop compositor BEFORE closing client connection to exercise shutdown teardown order.
     var client: TestClient = undefined;
     try client.connect(allocator, &env.environment);
     defer client.deinit();
@@ -7136,7 +6582,6 @@ test "native compositor shuts down cleanly with connected clients" {
     try second.open(&client, .{});
     try second.map(&client, null);
     try client.conn.roundtrip();
-    // Intentionally leave both windows and their buffers live when env.stop() runs.
 }
 
 test "native compositor keeps physical wl_output mode size when rotated" {
@@ -7210,7 +6655,6 @@ test "native compositor handles out-of-order surface destruction" {
     try client.connect(allocator, &env.environment);
     defer client.deinit();
 
-    // Destroy wl_surface before its wp_viewport and wp_fractional_scale_v1.
     const doomed = client.compositor.?.create_surface();
     const vp = client.viewporter.?.get_viewport(doomed);
     const fs = client.fractional.?.get_fractional_scale(doomed);
@@ -7262,7 +6706,6 @@ test "the desk places windows, switches workspaces and draws previews under the 
     desk.subscribe(&listener);
     defer desk.unsubscribe(&listener);
 
-    // The first window moves to the second workspace, which then becomes active.
     desk.move(id, 1);
     try std.testing.expect(desk.snapshot(allocator, &snapshot));
     try std.testing.expectEqual(@as(u32, 1), snapshot.windows.items[0].workspace);
@@ -7274,8 +6717,6 @@ test "the desk places windows, switches workspaces and draws previews under the 
     while (env.loop.iteration(false)) {}
     try std.testing.expectEqual(@as(u32, 0), seen.state.current);
 
-    // Without input, the desk reports idleness after the shell's timeout, and
-    // clearing the timeout ends it.
     desk.setIdleTimeout(20);
     const idle_deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 2_000_000;
     while (!seen.state.idle and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < idle_deadline) _ = env.loop.iteration(true);
@@ -7284,8 +6725,6 @@ test "the desk places windows, switches workspaces and draws previews under the 
     while (env.loop.iteration(false)) {}
     try std.testing.expect(!seen.state.idle);
 
-    // A transparent overview surface from this process shows the hidden window
-    // in the rectangle it asks for, from the commit that follows.
     const State = struct {
         serial: u32 = 0,
         fn layer(self: *@This(), _: wl.zwlr_layer_surface_v1, event: wl.zwlr_layer_surface_v1.Event) void {
@@ -7324,7 +6763,6 @@ test "the desk places windows, switches workspaces and draws previews under the 
     try client.conn.roundtrip();
 }
 
-/// GNOME Shell 50.4 layout.js PressureBarrier, using compositor pointer motion.
 const HotCornerPressure = struct {
     const Event = struct { time: u32, distance: f64 };
     events: std.ArrayList(Event) = .empty,

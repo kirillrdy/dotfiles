@@ -61,7 +61,6 @@ pub const Dialog = struct {
     finish_code: u32 = 1,
     finish_result: portal_options.Dict = portal_options.empty,
     dead: bool = false,
-    // Only visible rows and a small look-ahead window own form controls.
     const window_items = 512;
 
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, method: []const u8, parent: []const u8, title: []const u8, options: portal_options.Dict, callback: Completion, data: ?*anyopaque) !*Dialog {
@@ -74,7 +73,6 @@ pub const Dialog = struct {
             ui.deinit();
             self.freeResources();
         }
-        // The message's options are borrowed; filters and names outlive it.
         self.options = try dbus.cloneProperties(allocator, options);
         self.directory = kind == .save_files or (kind == .open and try boolean(options, "directory", false));
         self.multiple = kind == .open and try boolean(options, "multiple", false);
@@ -138,7 +136,7 @@ pub const Dialog = struct {
         ui.window.surface.?.options.min_height = 348;
         ui.layout = &layout;
         ui.painter = &paint;
-        ui.scrolled = mainloop.erase(scrolled);
+        ui.scrolled = mainloop.erase(scrollBy);
         ui.double_clicked = mainloop.erase(activated);
         const folder = try option(options, "current_folder", "ay");
         var initial: []const u8 = if (folder) |value| try self.bytes(value, false) else dirs.home;
@@ -159,9 +157,8 @@ pub const Dialog = struct {
                 }
             }
         }
-        // Start asynchronous work only after all fallible option validation.
         try self.navigate(initial);
-        ui.close_callback = mainloop.erase(closed);
+        ui.close_callback = mainloop.erase(cancel);
         ui.shortcut = mainloop.erase(key);
         ui.show();
         ui.focus = null;
@@ -204,9 +201,6 @@ pub const Dialog = struct {
         self.view.offset = std.math.clamp(self.view.offset + delta, 0, self.view.maxOffset());
         self.renderRows() catch self.message("Unable to display files.");
     }
-    fn scrolled(self: *Dialog, delta: f64) void {
-        self.scrollBy(delta);
-    }
     fn activated(self: *Dialog, id: usize) void {
         for (self.rows.items) |row| if (row.item == id) {
             self.openEntry(row.entry);
@@ -247,7 +241,6 @@ pub const Dialog = struct {
         } else if (!std.fs.path.isAbsolute(path)) return error.InvalidFileName;
         return try self.arena.allocator().dupe(u8, path);
     }
-    /// A filter is `(sa(us))`: a name and rules of kind (0 glob, 1 MIME type) and pattern.
     fn validateFilter(value: dbus.Value) !void {
         const fields = value.structure;
         if (fields[0].string.len > 1024) return error.InvalidFileFilter;
@@ -299,7 +292,6 @@ pub const Dialog = struct {
         return self.filters.items[self.ui.get(item).selected.?];
     }
     fn configureChoices(self: *Dialog, readonly: bool) !void {
-        // Each choice is `(ssa(ss)s)`: id, label, options (none for a toggle) and the initial selection.
         if (try option(self.options, "choices", "a(ssa(ss)s)")) |choices| {
             if (choices.array.items.len > 32) return error.TooManyFileChoices;
             for (choices.array.items) |value| {
@@ -770,10 +762,6 @@ pub const Dialog = struct {
         }
         return true;
     }
-    fn closed(self: *Dialog) void {
-        self.cancel();
-    }
-    /// `result` lives in the dialog's arena, which outlasts the callback.
     fn finish(self: *Dialog, code: u32, result: ?portal_options.Dict) void {
         if (self.finished) return;
         self.finished = true;

@@ -16,8 +16,6 @@ const tag = opentype.tag;
 
 pub const Direction = enum { ltr, rtl };
 
-/// A shaped glyph. Positions are 26.6 fixed-point pixels; `cluster` is the
-/// byte offset in the text of the first character the glyph belongs to.
 pub const Glyph = struct {
     id: u32,
     cluster: u32,
@@ -27,8 +25,6 @@ pub const Glyph = struct {
     y_offset: i32 = 0,
 };
 
-/// Shaping tables of one face, with plans cached per script, direction and
-/// variation coordinates.
 pub const Face = struct {
     allocator: std.mem.Allocator,
     font: *const opentype.Font,
@@ -41,7 +37,6 @@ pub const Face = struct {
     gdef: Gdef = .{},
     gsub: ?Layout = null,
     gpos: ?Layout = null,
-    /// cmap format 14: glyphs for variation sequences.
     sequences: ?Bytes = null,
     plans: std.ArrayList(*Plan) = .empty,
 
@@ -66,8 +61,6 @@ pub const Face = struct {
         self.* = undefined;
     }
 
-    /// Ascender and descender (negative below the baseline) at `scale` units per em,
-    /// as hb_font_get_h_extents reports them.
     pub fn extents(self: *const Face, coords: []const f32, scale: f64) [2]i32 {
         const upem: f64 = @floatFromInt(self.font.units_per_em);
         var result: [2]i32 = .{ 0, 0 };
@@ -103,7 +96,6 @@ pub const Face = struct {
         return 0;
     }
 
-    /// The glyph for `cp` followed by variation selector `selector`, if the font maps the sequence.
     fn variationGlyph(self: *const Face, cp: u21, selector: u21) ?u32 {
         const table = self.sequences orelse return null;
         const count = table.u32At(6) catch return null;
@@ -121,7 +113,6 @@ pub const Face = struct {
                 high = mid;
                 continue;
             }
-            // Default sequences use the nominal glyph; others name their own.
             const defaults = table.u32At(at + 3) catch return null;
             if (defaults != 0) if (table.from(defaults) catch null) |ranges| {
                 const ranges_count = ranges.u32At(0) catch return null;
@@ -149,7 +140,6 @@ pub const Face = struct {
         return null;
     }
 
-    /// Horizontal advance in whole font units, with HVAR deltas rounded as HarfBuzz does.
     fn advance(self: *const Face, glyph: u32, coords: []const f32) f32 {
         const hmtx = self.hmtx orelse return 0;
         if (self.metrics_count == 0) return 0;
@@ -165,7 +155,6 @@ pub const Face = struct {
         for (self.plans.items) |existing| {
             if (existing.script == script and existing.direction == direction and std.mem.eql(f32, existing.coords[0..existing.coord_count], coords)) return existing;
         }
-        // Each weight and optical size has its own plan; keep the most recent few.
         if (self.plans.items.len >= max_plans) self.plans.orderedRemove(0).destroy(self.allocator);
         const value = try Plan.create(self, script, direction, coords);
         errdefer value.destroy(self.allocator);
@@ -174,7 +163,6 @@ pub const Face = struct {
     }
 };
 
-/// The Unicode variation sequences subtable (cmap format 14), if present.
 fn sequenceTable(cmap: Bytes) ?Bytes {
     const count = cmap.u16At(2) catch return null;
     for (0..count) |i| {
@@ -217,7 +205,6 @@ fn hvarDelta(hvar: Bytes, glyph: u32, coords: []const f32) Error!f32 {
     return varDelta(store, std.math.cast(u16, outer) orelse return 0, std.math.cast(u16, inner) orelse return 0, coords);
 }
 
-/// The interpolated delta of an ItemVariationStore entry.
 fn varDelta(store: Bytes, outer: u16, inner: u16, coords: []const f32) f32 {
     return varDeltaChecked(store, outer, inner, coords) catch 0;
 }
@@ -270,8 +257,6 @@ fn varDeltaChecked(store: Bytes, outer: u16, inner: u16, coords: []const f32) Er
     }
     return sum;
 }
-
-// ------------------------------------------------------------------ Tables
 
 fn coverage(table: Bytes, glyph: u32) ?u16 {
     return coverageChecked(table, glyph) catch null;
@@ -329,14 +314,12 @@ fn classChecked(table: Bytes, glyph: u32) Error!u16 {
     }
 }
 
-/// Follows a 16-bit offset, which is null when zero.
 fn offset16(table: Bytes, at: usize) ?Bytes {
     const value = table.u16At(at) catch return null;
     if (value == 0) return null;
     return table.from(value) catch null;
 }
 
-// Glyph properties, matching the lookup flag bits they are tested against.
 const base_glyph: u32 = 0x02;
 const ligature_glyph: u32 = 0x04;
 const mark_glyph: u32 = 0x08;
@@ -378,7 +361,6 @@ const Gdef = struct {
     }
 };
 
-/// A GSUB or GPOS table.
 const Layout = struct {
     scripts: Bytes,
     features: Bytes,
@@ -400,7 +382,6 @@ const Layout = struct {
         return self;
     }
 
-    /// The default language system of the first script found among `candidates`.
     fn langSys(self: Layout, candidates: []const u32) ?Bytes {
         const count = self.scripts.u16At(0) catch return null;
         for (candidates) |candidate| {
@@ -417,7 +398,6 @@ const Layout = struct {
         return self.features.u32At(2 + 6 * @as(usize, index)) catch 0;
     }
 
-    /// The first FeatureVariations record whose conditions hold at `coords`.
     fn variationRecord(self: Layout, coords: []const f32) ?u32 {
         const table = self.variations orelse return null;
         const count = table.u32At(4) catch return null;
@@ -462,8 +442,6 @@ const Layout = struct {
     }
 };
 
-// ------------------------------------------------------------------- Plans
-
 const global_mask: u32 = 1;
 const rtlm_mask: u32 = 1 << 8;
 
@@ -487,7 +465,6 @@ const Plan = struct {
         @memcpy(self.coords[0..self.coord_count], coords[0..self.coord_count]);
         const tags = scriptTags(script);
 
-        // Variation substitutions run alone in stage 0; the rest share stage 1.
         const common = [_]*const [4]u8{ "abvm", "blwm", "ccmp", "locl", "mark", "mkmk", "rlig", "calt", "clig", "curs", "dist", "kern", "liga", "rclt" };
         var specs: [3 + common.len]Spec = undefined;
         specs[0] = .{ .tag = tag("rvrn"), .stage = 0 };
@@ -509,8 +486,6 @@ const Plan = struct {
         allocator.destroy(self);
     }
 
-    /// Lookups of the requested features in stage order, then lookup order,
-    /// with duplicates within a stage merged.
     fn collect(allocator: std.mem.Allocator, layout: Layout, tags: []const u32, specs: []const Spec, coords: []const f32, single_stage: bool) ![]LookupRef {
         var refs: std.ArrayList(LookupRef) = .empty;
         defer refs.deinit(allocator);
@@ -563,7 +538,6 @@ fn iso(code: *const [4]u8) u32 {
     return std.mem.readInt(u32, code, .big);
 }
 
-/// OpenType script tags to try for an ISO 15924 script, most preferred first.
 fn scriptTags(script: u32) [4]u32 {
     var out: [4]u32 = .{ tag("DFLT"), tag("dflt"), tag("latn"), tag("DFLT") };
     const new: ?*const [4]u8 = switch (script) {
@@ -603,8 +577,6 @@ fn isRtlScript(script: u32) bool {
     };
 }
 
-// ----------------------------------------------------------------- Shaping
-
 const Space = enum(u8) { none, em, em_2, em_3, em_4, em_5, em_6, em_16, em_4_18, figure, punctuation, narrow, space };
 
 const Attach = enum(u8) { none, mark, cursive };
@@ -621,7 +593,6 @@ const Info = struct {
     zwj: bool = false,
     zwnj: bool = false,
     continuation: bool = false,
-    /// A glyph chosen by a variation sequence, or 0.
     preset: u32 = 0,
     substituted: bool = false,
     multiplied: bool = false,
@@ -653,18 +624,15 @@ const Shaper = struct {
     scale: i32,
     ppem: u32,
     mult: i64,
-    /// Font units to 26.6 pixels in single precision, as HarfBuzz scales fractional values.
     multf: f32,
     buffer: std.ArrayList(Info) = .empty,
     direction: Direction,
     next_lig_id: u8 = 0,
-    // The lookup being applied.
     gpos: bool = false,
     layout: Layout = undefined,
     props: u32 = 0,
     mask: u32 = global_mask,
     nesting: u8 = 0,
-    /// The glyph count multiple substitutions may grow the buffer to.
     max_len: usize = 0,
 
     fn em(self: *const Shaper, value: i32) i32 {
@@ -683,8 +651,6 @@ const Shaper = struct {
         return self.face.font.glyphIndex(cp);
     }
 
-    // ---------------------------------------------------------- Matching
-
     fn checkProps(self: *const Shaper, item: Info, props: u32) bool {
         if (item.props & props & ignore_flags != 0) return false;
         if (item.props & mark_glyph != 0) {
@@ -694,8 +660,6 @@ const Shaper = struct {
         return true;
     }
 
-    /// Whether matching passes over a glyph: filtered by the lookup flags, or
-    /// a default ignorable that the lookup does not see.
     fn skippable(self: *const Shaper, item: Info, context: bool) bool {
         if (!self.checkProps(item, self.props)) return true;
         const ignore_zwnj = self.gpos or context;
@@ -717,9 +681,6 @@ const Shaper = struct {
         return null;
     }
 
-    /// The next (or previous) glyph matching element `k` of `seq`. Glyphs the
-    /// lookup flags filter are passed over; default ignorables are taken when
-    /// they match (a ZWJ in an emoji sequence) and passed over otherwise.
     fn step(self: *Shaper, from: usize, forward: bool, context: bool, seq: Sequence, k: usize) ?usize {
         var j = from;
         while (true) {
@@ -732,14 +693,12 @@ const Shaper = struct {
             }
             const item = self.buffer.items[j];
             if (!self.checkProps(item, self.props)) continue;
-            // Input glyphs must carry the feature; context glyphs need not.
             const matched = (context or item.mask & self.mask != 0) and seq.matches(k, item.glyph);
             if (matched) return j;
             if (!self.skippable(item, context)) return null;
         }
     }
 
-    /// Matches `count` input glyphs starting at `i`; `rest` describes all but the first.
     fn matchInput(self: *Shaper, i: usize, rest: Sequence, count: usize, positions: *[max_context]usize) bool {
         if (count == 0 or count > max_context) return false;
         positions[0] = i;
@@ -763,8 +722,6 @@ const Shaper = struct {
         return true;
     }
 
-    // ---------------------------------------------------------- Lookups
-
     fn applyPlan(self: *Shaper, layout: Layout, refs: []const LookupRef, gpos: bool) void {
         self.gpos = gpos;
         self.layout = layout;
@@ -787,7 +744,6 @@ const Shaper = struct {
 
     fn lookupType(lookup: Bytes) u16 {
         const kind = lookup.u16At(0) catch return 0;
-        // Extension lookups take the type of their subtables.
         if (kind == 7 or kind == 9) {
             const first = offset16(lookup, 6) orelse return kind;
             if ((first.u16At(0) catch 0) == 1) return first.u16At(2) catch kind;
@@ -807,7 +763,6 @@ const Shaper = struct {
             }
             return;
         }
-        // Malformed fonts can make substitutions undo each other; bound the work.
         var budget = 64 * self.buffer.items.len + 1024;
         var i: usize = 0;
         while (i < self.buffer.items.len) {
@@ -824,7 +779,6 @@ const Shaper = struct {
         }
     }
 
-    /// Applies the first subtable that matches at `i`; returns where to continue.
     fn applyAt(self: *Shaper, lookup: Bytes, i: usize) ?usize {
         const kind = lookup.u16At(0) catch return null;
         const count = lookup.u16At(4) catch return null;
@@ -836,7 +790,6 @@ const Shaper = struct {
         return null;
     }
 
-    /// Applies lookup `index` once at `i`, from a contextual lookup.
     fn applyNested(self: *Shaper, index: u16, i: usize) bool {
         if (self.nesting >= max_nesting) return false;
         const lookup = self.layout.lookup(index) orelse return false;
@@ -849,8 +802,6 @@ const Shaper = struct {
         }
         return self.applyAt(lookup, i) != null;
     }
-
-    // ----------------------------------------------------- Substitution
 
     fn setGlyph(self: *Shaper, item: *Info, glyph: u32, class_guess: u32) void {
         item.glyph = glyph;
@@ -889,7 +840,6 @@ const Shaper = struct {
                     return i + 1;
                 }
                 if (count == 0) {
-                    // Deleting is outside the specification, but fonts rely on it.
                     _ = self.buffer.orderedRemove(i);
                     return i;
                 }
@@ -980,7 +930,6 @@ const Shaper = struct {
         items[first].lig_id = lig_id;
         items[first].lig_comp = 0;
         items[first].multiplied = false;
-        // Marks skipped between components attach to the component before them.
         for (positions[1..], 1..) |p, component| {
             if (mark_ligature) break;
             for (positions[component - 1] + 1..p) |k| {
@@ -995,7 +944,6 @@ const Shaper = struct {
         }
     }
 
-    /// Gives glyphs `start..end` one cluster, extended over neighbors already sharing an end's cluster.
     fn mergeClusters(self: *Shaper, start_in: usize, end_in: usize) void {
         const items = self.buffer.items;
         if (end_in - start_in < 2) return;
@@ -1008,8 +956,6 @@ const Shaper = struct {
         for (items[start..end]) |*item| item.cluster = cluster;
     }
 
-    // ------------------------------------------------------- Contextual
-
     fn contextual(self: *Shaper, chained: bool, sub: Bytes, i: usize) Error!?usize {
         const glyph = self.buffer.items[i].glyph;
         const format = try sub.u16At(0);
@@ -1017,7 +963,6 @@ const Shaper = struct {
         switch (format) {
             1, 2 => {
                 const index = coverage(offset16(sub, 2) orelse return null, glyph) orelse return null;
-                // Format 2 selects rule sets by the input class of the first glyph.
                 var backtrack_classes: ?Bytes = null;
                 var input_classes: ?Bytes = null;
                 var lookahead_classes: ?Bytes = null;
@@ -1100,8 +1045,6 @@ const Shaper = struct {
         }
     }
 
-    /// Applies sequence lookup records to matched input, tracking positions as
-    /// nested substitutions change the glyph count (as HarfBuzz's apply_lookup).
     fn applyRecords(self: *Shaper, positions: *[max_context]usize, matched: usize, records: Bytes, record_count: usize) Error!?usize {
         var count: isize = @intCast(matched);
         var end: isize = @intCast(positions[matched - 1] + 1);
@@ -1127,7 +1070,6 @@ const Shaper = struct {
                 delta = @max(delta, following - count);
                 following -= delta;
             }
-            // Shift later positions to make room for, or close over, changed glyphs.
             const tail: usize = @intCast(count - following);
             const from: usize = @intCast(following);
             const to: usize = @intCast(following + delta);
@@ -1147,8 +1089,6 @@ const Shaper = struct {
         }
         return @intCast(@max(end, 0));
     }
-
-    // ------------------------------------------------------ Positioning
 
     fn deviceDelta(self: *const Shaper, table: Bytes, offset: u16) i32 {
         if (offset == 0) return 0;
@@ -1194,7 +1134,6 @@ const Shaper = struct {
             item.x_advance +|= self.em(try record.i16At(at));
             at += 2;
         }
-        // Vertical advances do not apply to horizontal text.
         if (format & 0x08 != 0) at += 2;
         if (format & 0x10 != 0) {
             item.x_offset +|= self.deviceDelta(base, try record.u16At(at));
@@ -1339,10 +1278,8 @@ const Shaper = struct {
                 const mark_anchor = offset16(marks, 2 + 4 * @as(usize, mark_index) + 2) orelse return null;
                 const saved = self.props;
                 defer self.props = saved;
-                // Bases and ligatures are found past marks; marks attach to the previous mark.
                 self.props = if (kind == 6) saved & ~ignore_flags else 0x08;
                 var j = self.prev(i, false) orelse return null;
-                // A mark attaches to the first glyph of a multiple substitution, not later parts.
                 while (kind == 4 and items[j].multiplied and items[j].lig_comp != 0 and j > 0) {
                     const before = items[j - 1];
                     if (before.isMark() or !before.multiplied or before.lig_id != items[j].lig_id or @as(u16, before.lig_comp) + 1 != items[j].lig_comp) break;
@@ -1393,7 +1330,6 @@ const Shaper = struct {
         }
     }
 
-    /// Resolves attachment chains into offsets relative to each glyph's pen position.
     fn propagate(self: *Shaper, i: usize, depth: u8) void {
         const items = self.buffer.items;
         const chain = items[i].chain;
@@ -1417,8 +1353,6 @@ const Shaper = struct {
         }
     }
 
-    // ------------------------------------------------------ Preparation
-
     fn spaceType(cp: u21) Space {
         return switch (cp) {
             0x00A0, 0x1680 => .space,
@@ -1441,7 +1375,6 @@ const Shaper = struct {
         return self.nominal(cp) != 0;
     }
 
-    /// Appends a character, decomposed when the font lacks it but has its parts.
     fn decompose(self: *Shaper, out: *std.ArrayList(Info), item: Info, depth: u8) !bool {
         if (depth > 8) return false;
         const parts = unicode.decomposeCanonical(item.cp) orelse return false;
@@ -1460,16 +1393,11 @@ const Shaper = struct {
         return true;
     }
 
-    /// HarfBuzz's normalization in its composed-diacritics mode: decompose
-    /// what the font cannot show, order marks canonically, and recompose
-    /// pairs the font has a precomposed glyph for.
     fn normalize(self: *Shaper) !void {
         var out: std.ArrayList(Info) = .empty;
         defer out.deinit(self.allocator);
         try out.ensureTotalCapacity(self.allocator, self.buffer.items.len);
         for (self.buffer.items) |item| {
-            // A variation sequence the font maps becomes one glyph; otherwise the
-            // selector stays for GSUB and is hidden after it.
             if (isVariationSelector(item.cp)) {
                 if (out.items.len > 0) {
                     const base = &out.items[out.items.len - 1];
@@ -1497,7 +1425,6 @@ const Shaper = struct {
             }
             try out.append(self.allocator, fallback);
         }
-        // Canonical ordering of mark sequences.
         const items = out.items;
         var i: usize = 0;
         while (i < items.len) {
@@ -1514,7 +1441,6 @@ const Shaper = struct {
             }.less);
             i = end;
         }
-        // Recompose marks onto their starter where the font has the result.
         self.buffer.clearRetainingCapacity();
         var starter: ?usize = null;
         for (items) |item| {
@@ -1533,7 +1459,6 @@ const Shaper = struct {
     }
 };
 
-/// An input, backtrack or lookahead sequence of a contextual rule.
 const Sequence = struct {
     const Kind = enum { glyphs, classes, coverages };
     kind: Kind,
@@ -1555,9 +1480,6 @@ fn isExtendedPictographic(cp: u21) bool {
     return (cp >= 0x1F000 and cp <= 0x1FAFF) or (cp >= 0x2600 and cp <= 0x27BF) or cp == 0x2B50 or cp == 0x2B55 or cp == 0x00A9 or cp == 0x00AE or cp == 0x203C or cp == 0x2049 or cp == 0x2122;
 }
 
-/// Shapes `text[start..end]` in `direction` at `size` pixels per em with the
-/// normalized variation coordinates `coords`. Glyphs come back in visual
-/// order.
 pub fn shape(allocator: std.mem.Allocator, face: *Face, coords: []const f32, size: f64, text: []const u8, start: usize, end: usize, direction: Direction) ![]Glyph {
     if (!std.math.isFinite(size) or size <= 0 or size > 16384 or end > text.len) return error.InvalidText;
     if (start >= end) return allocator.alloc(Glyph, 0);
@@ -1575,7 +1497,6 @@ pub fn shape(allocator: std.mem.Allocator, face: *Face, coords: []const f32, siz
     };
     defer s.buffer.deinit(allocator);
 
-    // Characters with Unicode properties and grapheme clusters.
     var script: ?u32 = null;
     var view = std.unicode.Utf8View.initUnchecked(text[start..end]).iterator();
     var offset: usize = start;
@@ -1596,10 +1517,8 @@ pub fn shape(allocator: std.mem.Allocator, face: *Face, coords: []const f32, siz
         }
         try s.buffer.append(allocator, item);
     }
-    // As HarfBuzz, substitutions may multiply the text 64 times, or to 16384 glyphs.
     s.max_len = @min(@max(64 * s.buffer.items.len, 16384), 1 << 20);
     const resolved_script = script orelse iso("Zzzz");
-    // Text against its script's direction is shaped reversed, in visual order.
     if (script) |value| if ((direction == .rtl) != isRtlScript(value)) {
         std.mem.reverse(Info, s.buffer.items);
         s.direction = if (direction == .rtl) .ltr else .rtl;
@@ -1614,7 +1533,6 @@ pub fn shape(allocator: std.mem.Allocator, face: *Face, coords: []const f32, siz
     };
     const plan = try face.planFor(resolved_script, direction, coords);
 
-    // Glyphs and their GDEF classes, synthesized from Unicode without them.
     const space_glyph = s.nominal(' ');
     for (s.buffer.items) |*item| {
         item.glyph = if (item.preset != 0) item.preset else if (item.space != .none) space_glyph else s.nominal(item.cp);
@@ -1622,7 +1540,6 @@ pub fn shape(allocator: std.mem.Allocator, face: *Face, coords: []const f32, siz
     }
     if (face.gsub) |layout| s.applyPlan(layout, plan.gsub, false);
 
-    // Default ignorables the font did not substitute are hidden.
     var i: usize = 0;
     while (i < s.buffer.items.len) {
         const item = &s.buffer.items[i];
@@ -1636,7 +1553,6 @@ pub fn shape(allocator: std.mem.Allocator, face: *Face, coords: []const f32, siz
         i += 1;
     }
 
-    // Advances, then GPOS.
     for (s.buffer.items) |*item| {
         item.x_advance = s.em(@intFromFloat(face.advance(item.glyph, coords)));
         switch (item.space) {

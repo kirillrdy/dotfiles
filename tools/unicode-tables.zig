@@ -30,7 +30,6 @@ pub fn main(init: std.process.Init) !void {
     var upper: std.ArrayList([2]u21) = .empty;
     var classes: std.ArrayList([2]u21) = .empty;
     var decompositions: std.ArrayList(Decomposition) = .empty;
-    // Categories the shaper distinguishes: 1 Mn, 2 Mc, 3 Me, 4 Cf, 5 Zs.
     var categories: std.ArrayList(Range) = .empty;
     var lines = std.mem.splitScalar(u8, unicode_data, '\n');
     while (lines.next()) |line| {
@@ -64,7 +63,6 @@ pub fn main(init: std.process.Init) !void {
         const cp = try std.fmt.parseInt(u21, parts.next().?, 16);
         const status = parts.next().?;
         const mapping = std.mem.trimEnd(u8, parts.next().?, ";");
-        // Common and full foldings; simple (S) and Turkic (T) ones are alternatives.
         if (!std.mem.eql(u8, status, "C") and !std.mem.eql(u8, status, "F")) continue;
         try folds.append(allocator, .{ .cp = cp, .chars = try codepoints(allocator, mapping) });
     }
@@ -129,7 +127,6 @@ pub fn main(init: std.process.Init) !void {
     for (compositions.items) |item| try out.print(allocator, "    .{{ .first = 0x{X}, .second = 0x{X}, .composed = 0x{X} }},\n", .{ item[0], item[1], item[2] });
     try out.appendSlice(allocator, "};\n\n");
 
-    // Script property: long value names map to ISO 15924 codes, stored as big-endian tags.
     var codes: std.StringHashMapUnmanaged(u32) = .empty;
     lines = std.mem.splitScalar(u8, aliases, '\n');
     while (lines.next()) |raw| {
@@ -176,7 +173,6 @@ fn rangeLess(_: void, x: Range, y: Range) bool {
     return x.first < y.first;
 }
 
-/// Appends a range, merging it into the previous one when adjacent with the same value.
 fn appendRange(allocator: std.mem.Allocator, list: *std.ArrayList(Range), first: u21, last: u21, value: u32) !void {
     if (list.items.len > 0) {
         const previous = &list.items[list.items.len - 1];
@@ -188,7 +184,6 @@ fn appendRange(allocator: std.mem.Allocator, list: *std.ArrayList(Range), first:
     try list.append(allocator, .{ .first = first, .last = last, .value = value });
 }
 
-/// Reads a "range ; value" property file; `mapper.value` returns null for lines to skip.
 fn parseProperty(allocator: std.mem.Allocator, text: []const u8, list: *std.ArrayList(Range), mapper: anytype) !void {
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| {
@@ -204,7 +199,6 @@ fn parseProperty(allocator: std.mem.Allocator, text: []const u8, list: *std.Arra
         try list.append(allocator, .{ .first = first, .last = last, .value = value });
     }
     std.mem.sort(Range, list.items, {}, rangeLess);
-    // Merge adjacent ranges with equal values to keep lookups short.
     var merged: std.ArrayList(Range) = .empty;
     for (list.items) |item| try appendRange(allocator, &merged, item.first, item.last, item.value);
     list.* = merged;

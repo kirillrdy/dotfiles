@@ -3,7 +3,7 @@ const std = @import("std");
 const raster = @import("../desktop-raster.zig");
 const text = @import("../desktop-text.zig");
 const view = @import("../desktop-overview-view.zig");
-const Image = @import("../desktop-image.zig").Image;
+const Image = @import("../desktop-raster.zig").Image;
 
 test "GPU preview corner masks match rounded content over the cached background" {
     const allocator = std.testing.allocator;
@@ -64,14 +64,12 @@ test "workspace corners grow with overview progress from an unrounded desktop" {
             @memset(pixels, 0);
             view.workspaceProgress(canvas, bounds, null, progress, true);
             try std.testing.expectEqual(@as(u32, 255), pixels[(30 * scale) * width + 45 * scale] >> 24);
-            // Outside rounded corners, only translucent black drop shadow may remain; never the blue card fill.
             if (progress == 0) {
                 try std.testing.expectEqual(@as(u32, 255), pixels[0] >> 24);
             } else {
                 try std.testing.expect((pixels[0] & 0x00ffffff) == 0);
                 try std.testing.expect((pixels[0] >> 24) < 64);
             }
-            // Outside the fully rounded corner, only the outer drop shadow may appear (never the blue card fill).
             if (progress < 1) {
                 try std.testing.expectEqual(@as(u32, 255), pixels[(5 * scale) * width + 5 * scale] >> 24);
             } else {
@@ -94,10 +92,10 @@ test "hovered window expands without white border and paints close states, capti
     defer allocator.free(pixels);
     const canvas: raster.Canvas = .{ .target = .{ .pixels = pixels, .width = width, .height = height }, .scale = 1 };
 
-    var rgb: [64 * 64 * 3]u8 = undefined;
+    var rgb: [64 * 64 * 3]u8 align(4) = undefined;
     for (0..64 * 64) |i| rgb[i * 3 ..][0..3].* = .{ 80, 150, 240 };
-    const icon = try Image.normalize(allocator, .{ .pixels = &rgb, .width = 64, .height = 64, .stride = 64 * 3, .format = .rgb });
-    defer icon.deinit(allocator);
+    const icon = try @import("../desktop-image.zig").normalize(allocator, .{ .pixels = &rgb, .width = 64, .height = 64, .stride = 64 * 3, .format = .rgb });
+    defer allocator.free(icon.pixels);
 
     var resources: @import("../desktop-resources.zig").Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
@@ -113,7 +111,6 @@ test "hovered window expands without white border and paints close states, capti
     try std.testing.expectEqual(@as(f64, 170), expanded.width);
     try std.testing.expectEqual(@as(f64, 106.25), expanded.height);
 
-    // Normal vs hover vs pressed close button fill.
     const states = [_]struct { state: view.WindowState, expected_r: u8 }{
         .{ .state = .{ .hovered = true, .ease = 1, .caption = .{ .mask = mask, .scale = 1 }, .bounds_width = 180 }, .expected_r = 63 },
         .{ .state = .{ .hovered = true, .close_hovered = true, .ease = 1, .caption = .{ .mask = mask, .scale = 1 }, .bounds_width = 180 }, .expected_r = 80 },
@@ -125,28 +122,22 @@ test "hovered window expands without white border and paints close states, capti
     for (states) |entry| {
         @memset(pixels, 0xff222226);
         view.window(canvas, win, icon, entry.state);
-        // No white hover border stroke along bottom/left edges of preview.
         try std.testing.expect(pixels[@as(usize, @intFromFloat(expanded.y + expanded.height - 2)) * width + @as(usize, @intFromFloat(expanded.x + 20))] != 0xffffffff);
         try std.testing.expect(pixels[@as(usize, @intFromFloat(expanded.y + 40)) * width + @as(usize, @intFromFloat(expanded.x))] != 0xffffffff);
-        // Icon drop shadow darkens area just beneath 64px icon (icon bottom is at expanded.y + expanded.height + 19.2).
         const shadow_px = pixels[@as(usize, @intFromFloat(expanded.y + expanded.height + 22)) * width + @as(usize, @intFromFloat(expanded.x + expanded.width / 2))];
         try std.testing.expect(((shadow_px >> 16) & 255) < 34);
-        // Caption pill sits 6px below icon bottom and is darker than background #222226.
         const pill_px = pixels[@as(usize, @intFromFloat(expanded.y + expanded.height + 34)) * width + @as(usize, @intFromFloat(expanded.x + 48))];
         try std.testing.expect(((pill_px >> 16) & 255) < 20);
-        // Close button matches expected GNOME RGB state.
         const close_px = pixels[close_sample_y * width + close_sample_x];
         const r_chan: u8 = @intCast((close_px >> 16) & 255);
         try std.testing.expect(@abs(@as(i32, r_chan) - @as(i32, entry.expected_r)) <= 3);
     }
 
-    // Active workspace thumbnail indicator draws border only (center remains transparent).
     @memset(pixels, 0);
     view.thumbnailIndicator(canvas, .{ .x = 20, .y = 20, .width = 86, .height = 52 }, 1);
     try std.testing.expectEqual(@as(u32, 0), pixels[46 * width + 63]);
     try std.testing.expectEqual(@as(u32, 0xff3584e4), pixels[19 * width + 63]);
 
-    // Workspace card paints soft outer drop shadow beyond card rect.
     @memset(pixels, 0xff222226);
     view.workspaceCard(canvas, .{ .x = 40, .y = 30, .width = 160, .height = 100 }, null, 12, true, false);
     const card_shadow = pixels[134 * width + 120];

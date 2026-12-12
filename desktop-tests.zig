@@ -4,7 +4,6 @@ const usage = @import("desktop-usage.zig");
 const codex = usage.codex;
 const claude = usage.claude;
 const antigravity = usage.antigravity;
-/// Usage tests format times in UTC.
 const utc = &@import("desktop-datetime.zig").Zone.utc;
 const expect = std.testing.expect;
 const equal = std.testing.expectEqual;
@@ -110,9 +109,6 @@ test "disk usage uses fragment sizes and excludes free reserved blocks" {
 }
 
 test "only the C library bindings call into libc" {
-    // The C library still linked (the Vulkan loader) brings libc with it;
-    // the binding modules may use it, and everything else goes through Zig
-    // and the kernel. On macOS libSystem is the kernel interface.
     const bindings = [_][]const u8{ "desktop-vulkan.zig", "desktop-darwin.zig", "desktop-macos.zig", "desktop-tests.zig" };
     const forbidden = [_][]const u8{ "std.c.", "extern \"c\"", "extern fn", "c_allocator", "std.DynLib" };
     const io = std.testing.io;
@@ -133,7 +129,6 @@ test "only the C library bindings call into libc" {
         };
         checked += 1;
     }
-    // Run from anywhere but the source tree, there is nothing to check.
     if (checked == 0) return error.SkipZigTest;
 }
 
@@ -250,7 +245,6 @@ test "Claude maps five-hour and weekly utilization onto the shared windows" {
     try strings("54%", out.items.?[0].text);
     try expect(std.mem.indexOf(u8, out.tooltip, "Claude allowance remaining") != null);
     try strings("Resets in 2d 3h", out.windows[1].reset);
-    // An idle five-hour window is reported as null and means nothing is used.
     const idle = claude.parseUsage(try usage.parseJson(allocator, "{\"five_hour\":null,\"seven_day\":{\"utilization\":20}}"));
     try strings("100%", (try usage.update(allocator, utc, .{ .name = "Claude", .windows = idle }, "", 1000)).items.?[0].text);
     for ([_][]const u8{ "{}", "{\"five_hour\":null,\"seven_day\":null}", "{\"error\":{}}" }) |value| {
@@ -276,7 +270,6 @@ test "Antigravity reports the Gemini allowance, not the Claude/GPT one" {
     try expect(std.mem.indexOf(u8, out.tooltip, "Antigravity allowance remaining") != null);
     try strings("Resets in 2d 3h", out.windows[1].reset);
     try expect(@abs(out.windows[1].percent.? - 95) < 1e-9);
-    // The live summary: a Gemini Models group and a Claude and GPT models group.
     const summary = antigravity.parseUsage(try usage.parseJson(allocator,
         \\{"groups":[{"displayName":"Gemini Models","buckets":[
         \\  {"bucketId":"gemini-weekly","window":"weekly","resetTime":"1970-01-03T00:00:00Z","remainingFraction":0.70},
@@ -286,17 +279,14 @@ test "Antigravity reports the Gemini allowance, not the Claude/GPT one" {
         \\  {"bucketId":"3p-5h","window":"5h","resetTime":"1970-01-01T03:00:00Z","remainingFraction":0.52}]}]}
     ));
     try expect(@abs(summary[0].?.used - 6) < 1e-9 and @abs(summary[1].?.used - 30) < 1e-9);
-    // Per-model buckets: Claude models are ignored when Gemini ones exist.
     const models = antigravity.parseUsage(try usage.parseJson(allocator,
         \\{"buckets":[
         \\  {"modelId":"claude-opus-5-5-high","resetTime":"1970-01-01T03:00:00Z","remainingFraction":0.17},
         \\  {"modelId":"gemini-3.8-flash-high","resetTime":"1970-01-01T01:00:00Z","remainingFraction":0.93}]}
     ));
     try expect(@abs(models[0].?.used - 7) < 1e-6);
-    // Unlabelled buckets are placed by reset time.
     const ordered = antigravity.parseUsage(try usage.parseJson(allocator, "{\"buckets\":[{\"remainingFraction\":0.5,\"resetTime\":\"1970-01-03T00:00:00Z\"},{\"remainingFraction\":0.25,\"resetTime\":\"1970-01-01T01:00:00Z\"}]}"));
     try expect(@abs(ordered[0].?.used - 75) < 1e-9 and @abs(ordered[1].?.used - 50) < 1e-9);
-    // Without a Gemini group, the Claude/GPT allowance is not shown in its place.
     const third_party = antigravity.parseUsage(try usage.parseJson(allocator,
         \\{"groups":[{"displayName":"Claude and GPT models","buckets":[
         \\  {"bucketId":"3p-weekly","window":"weekly","resetTime":"1970-01-03T00:00:00Z","remainingFraction":0.01},

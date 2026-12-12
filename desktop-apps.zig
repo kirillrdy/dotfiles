@@ -12,7 +12,6 @@ pub const appinfo = @import("desktop-appinfo.zig");
 pub const App = appinfo.App;
 const unicode = @import("desktop-unicode.zig");
 const Resources = @import("desktop-resources.zig").Resources;
-// Normalize before matching so composed/decomposed names and Unicode casing agree.
 pub fn fold(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
     const lower = try unicode.casefold(allocator, text);
     defer allocator.free(lower);
@@ -25,7 +24,6 @@ pub const Entry = struct {
     info: *App,
     name: []const u8,
     folded: []u8,
-    /// Orders names as GLib's collation does in the C locale.
     collation: []u8,
     tile: view.Tile = .{},
 };
@@ -41,7 +39,6 @@ pub const Launcher = struct {
     owner: ?*anyopaque = null,
     redraw_fn: ?*const fn (?*anyopaque) void = null,
     hidden_fn: ?*const fn (?*anyopaque) void = null,
-    /// Return true when the owner defers hiding for an exit animation.
     hide_requested_fn: ?*const fn (?*anyopaque) bool = null,
     search_input: ?*input.Entry = null,
     entries: std.array_list.Managed(*Entry),
@@ -63,8 +60,6 @@ pub const Launcher = struct {
     arrow_pressed: ?view.PageArrow = null,
     status: []u8,
     on_search: ?*const fn (?*anyopaque) void = null,
-    /// Focus an already running window of the app instead of starting another
-    /// instance, as GNOME Shell's app grid does; true when one was activated.
     activate_running_fn: ?*const fn (?*anyopaque, *App) bool = null,
     search_context: ?*anyopaque = null,
     wheel: f64 = 0,
@@ -93,7 +88,6 @@ pub const Launcher = struct {
         if (self.hidden_fn) |callback| callback(self.owner) else if (self.host) |host| if (host.surface) |surface| surface.hide();
     }
     pub fn deinit(self: *Launcher) void {
-        // Stop callbacks before freeing the native connection and entry state.
         self.redraw_fn = null;
         self.hidden_fn = null;
         self.hide_requested_fn = null;
@@ -129,7 +123,6 @@ pub const Launcher = struct {
         errdefer self.allocator.destroy(item);
         const folded = try fold(self.allocator, info.display_name);
         errdefer self.allocator.free(folded);
-        // As g_utf8_collate_key in the C locale: NFKC bytes order as their code points.
         const collation = try unicode.normalize(self.allocator, info.display_name);
         errdefer self.allocator.free(collation);
         item.* = .{ .info = info.ref(), .name = info.display_name, .folded = folded, .collation = collation };
@@ -153,7 +146,6 @@ pub const Launcher = struct {
     }
     pub fn setSearch(self: *Launcher, value: []const u8) !void {
         const entry_input = self.search_input orelse return error.NotBound;
-        // Validate before clearing, so a rejected update preserves the query.
         var buffer: input.Buffer = .{};
         try buffer.insert(value);
         entry_input.clear();
@@ -313,7 +305,6 @@ pub fn keyPress(self: *Launcher, event: *KeyEvent) bool {
     {
         const entry = self.search_input.?;
         if (entry.buffer.cursor == entry.buffer.len and !entry.buffer.selected()) {
-            // The first result is already highlighted while the query has focus.
             self.selected = 1;
             self.hover = null;
             self.focusGrid();
@@ -451,7 +442,6 @@ pub fn scroll(self: *Launcher, amount: f64) void {
 }
 
 fn searchPoint(self: *Launcher, x: f64) usize {
-    // Use shaped prefix advances, so proportional fonts and CJK hit correctly.
     const value = self.searchText();
     var previous: f64 = 0;
     var offset: usize = 0;
@@ -492,8 +482,6 @@ pub fn paint(l: *Launcher, part: Part, target: raster.Buffer, scale: u32) void {
             for (start..@max(start, end)) |i| {
                 const item = l.visible.items[i];
                 const focused = !l.search_focus and l.selected == i;
-                // GNOME marks the default search result selected while the entry
-                // retains focus; the keyboard focus ring belongs to the grid only.
                 const selected = l.search_focus and l.query.len != 0 and l.selected == i;
                 item.tile.paint(l.resources, l.allocator, canvas, scale, &l.renderer, item.name, item.info.icon, l.geometry.tile(i - start), l.geometry.icon_size, l.hover == i, focused, selected, l.pressed == i) catch {};
             }
@@ -523,8 +511,6 @@ pub const Region = struct {
     }
 };
 
-/// Paint over existing pixels when the region occupies complete destination
-/// rows. The painter must preserve the backdrop in transparent areas.
 pub fn paintRegionInPlace(allocator: std.mem.Allocator, target: raster.Buffer, scale: u32, region: Region, context: anytype, comptime painter: anytype) void {
     if (region.width == 0 or region.height == 0) return;
     const width = region.width * scale;

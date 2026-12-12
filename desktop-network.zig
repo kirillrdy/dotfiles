@@ -213,9 +213,7 @@ const LinkFetch = struct {
     serial: u32 = 0,
 };
 
-/// Clients on one loop share a Service, which the loop keeps under this key.
 const shared_key = "desktop-network.service";
-/// Services not yet freed, so lifetime tests can wait for teardown.
 pub var live_services: usize = 0;
 
 pub const Service = struct {
@@ -470,8 +468,6 @@ pub const Service = struct {
                 if (entry.value == .string) admin_state = entry.value.string;
             }
         }
-        // Skip unmanaged virtual/tunnel links (e.g. tailscale0, lo) so they are
-        // not mistaken for connected wired interfaces.
         if (std.mem.eql(u8, admin_state, "unmanaged")) return;
         const connected = std.mem.eql(u8, op_state, "routable") or std.mem.eql(u8, op_state, "degraded");
         self.links.append(self.allocator, .{
@@ -552,7 +548,6 @@ pub const Service = struct {
                 }) catch @panic("out of memory");
             }
 
-            // Sort APs: connected first, then strongest signal, then alphabetical.
             std.mem.sort(AccessPoint, self.state.access_points.items, {}, struct {
                 fn less(_: void, lhs: AccessPoint, rhs: AccessPoint) bool {
                     if (lhs.connected != rhs.connected) return lhs.connected;
@@ -833,14 +828,9 @@ test "State.indicator prefers wired, then connected Wi-Fi, then offline status" 
     try std.testing.expectEqualStrings("Network disconnected", state.indicator().title);
 }
 
-// A client for `org.freedesktop.DBus.ObjectManager`, like GDBusObjectManagerClient:
-// it follows the service's owner, mirrors its objects and their properties, and
-// reports changes.
 const objects = struct {
     pub const Event = enum {
-        /// The service gained or lost its owner; all objects were dropped.
         owner,
-        /// Objects or interfaces were added or removed.
         objects,
         properties,
     };
@@ -848,7 +838,6 @@ const objects = struct {
 
     pub const Interface = struct {
         name: []u8,
-        /// Deep copies owned by the manager; replaced whole when properties change.
         properties: []const Values.Entry = &.{},
 
         pub fn property(self: *const Interface, key: []const u8) ?dbus.Value {
@@ -881,7 +870,6 @@ const objects = struct {
         owner: ?[]u8 = null,
         objects: std.ArrayList(*Object) = .empty,
         subscriptions: std.ArrayList(u32) = .empty,
-        /// The pending GetManagedObjects call.
         serial: u32 = 0,
 
         pub fn create(allocator: std.mem.Allocator, connection: *dbus.Connection, name: []const u8, root: []const u8, handler: Handler, context: ?*anyopaque) !*Manager {
@@ -975,7 +963,6 @@ const objects = struct {
                 break :blk created;
             };
             for (interfaces.entries) |entry| {
-                // Message storage is short-lived, so properties are deep-copied.
                 const fresh = try dbus.cloneProperties(self.allocator, entry.value);
                 errdefer dbus.freeProperties(self.allocator, fresh);
                 if (item.interface(entry.key)) |existing| {
@@ -1014,7 +1001,6 @@ const objects = struct {
             const args = message.read(struct { []const u8, Values, []const []const u8 }) catch return;
             const entry = self.interface(message.path orelse return, args[0]) orelse return;
             const old = Values{ .entries = entry.properties };
-            // Borrows from the old properties and the message until copied below.
             var merged: std.ArrayList(Values.Entry) = .empty;
             defer merged.deinit(self.allocator);
             for (old.entries) |value| {

@@ -84,7 +84,6 @@ pub const Server = struct {
     last_kind: Kind = .volume,
     last_state: State = .{ .percent = 0 },
     audio_service: ?*audio.Service = null,
-    /// False when the session lends its device service's connection.
     owns_audio: bool = false,
     audio_busy: bool = false,
     hide_timer: u32 = 0,
@@ -94,7 +93,6 @@ pub const Server = struct {
         return .{ .allocator = allocator, .feedback_player = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop } };
     }
 
-    /// Uses `shared` for volume keys when the session has one; otherwise opens its own.
     pub fn start(self: *Server, shared: ?*audio.Service) !void {
         const client = try native.Client.acquire(self.allocator, self.feedback_player.io, self.feedback_player.environ, self.feedback_player.loop);
         self.client = client;

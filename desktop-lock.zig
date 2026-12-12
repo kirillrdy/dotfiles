@@ -16,30 +16,18 @@ const login = @import("desktop-login-ui.zig");
 pub const Authenticator = *const fn ([*:0]const u8, [*:0]const u8) bool;
 
 pub const Options = struct {
-    /// Shown blurred behind the lock screen, as GNOME does.
     wallpaper: ?[]const u8 = null,
-    /// PAM in the session; fixtures substitute their own.
     authenticator: Authenticator = auth.authenticate,
 };
 
-/// Both run on the locker's loop.
 pub const Callbacks = struct {
     context: ?*anyopaque,
-    /// The compositor now shows only the lock screen.
     locked: *const fn (?*anyopaque) void,
-    /// The lock ended: unlocked after authentication (true), or refused or lost.
-    /// The locker may be destroyed from here.
     finished: *const fn (?*anyopaque, bool) void,
 };
 
-/// GNOME returns an unattended prompt to the clock after two minutes.
 const prompt_timeout_us = 120 * std.time.us_per_s;
 
-/// Unlocks the session's secrets with the password that unlocked the screen.
-/// It runs on the authentication thread, which owns the password, so it uses a
-/// private connection rather than the loop's. The service refuses LoginUnlock
-/// while it believes the screen is locked, so clear that first on the same
-/// connection to keep the two calls ordered.
 fn unlockSecrets(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, password: []const u8) void {
     const connection = dbus.Connection.open(allocator, io, environ, .session) catch return;
     defer connection.close();
@@ -49,7 +37,6 @@ fn unlockSecrets(allocator: std.mem.Allocator, io: std.Io, environ: *const std.p
     reply.deinit();
 }
 
-/// The lock surface on one output, with the wallpaper blurred to its size.
 const Screen = struct {
     locker: *Locker,
     surface: *native.Surface,
@@ -96,7 +83,6 @@ const Screen = struct {
 
     fn focus(self: *Screen, _: *native.Surface, focused: bool) void {
         const locker = self.locker;
-        // Leaving the keyboard forgets what was typed, unless it is being checked.
         if (focused or locker.prompt.busy) return;
         locker.prompt.reset();
         locker.render();
@@ -111,7 +97,6 @@ pub const Locker = struct {
     client: *native.Client,
     desk: *Desk,
     listener: native.Listener = undefined,
-    /// For telling the secrets service that the screen is locked.
     bus: ?*dbus_loop.Source = null,
     screens: std.ArrayList(*Screen) = .empty,
     view: view.View,
@@ -129,7 +114,6 @@ pub const Locker = struct {
 
     pub const retry_ms = 1500;
 
-    /// Asks the compositor to lock the session, covering every output.
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, options: Options, callbacks: Callbacks) !*Locker {
         const account = @import("desktop-users.zig").byId(io, linux.getuid()) orelse return error.UnknownUser;
         const username = try allocator.dupeSentinel(u8, account.name(), 0);
@@ -138,7 +122,6 @@ pub const Locker = struct {
         errdefer password.destroy();
         const avatar = try std.fmt.allocPrint(allocator, "/var/lib/AccountsService/icons/{s}", .{username});
         defer allocator.free(avatar);
-        // GECOS starts with the full name, as GNOME's user widget shows it.
         const gecos = account.fullName();
         var lock_view = try view.View.init(allocator, resources, .{
             .wallpaper = options.wallpaper,
@@ -166,8 +149,6 @@ pub const Locker = struct {
         return self;
     }
 
-    /// Stops drawing the lock screen. A lock still held stays with the
-    /// compositor, which keeps the session locked.
     pub fn destroy(self: *Locker) void {
         const allocator = self.allocator;
         if (self.clock != 0) _ = self.loop.remove(self.clock);
@@ -219,7 +200,6 @@ pub const Locker = struct {
         };
     }
 
-    /// Reports the end outside Wayland dispatch, so the owner may destroy the locker.
     fn end(self: *Locker) void {
         if (self.ended) return;
         self.ended = true;
@@ -266,12 +246,10 @@ pub const Locker = struct {
     fn key(self: *Locker, surface: *native.Surface, symbol: u32, pressed: bool) bool {
         for (self.client.seats.items) |seat| if (seat.keyboard_focus == surface) self.prompt.setCapsLock(seat.xkb.capsLock());
         if (!pressed or !self.locked) return true;
-        // Modifiers alone, including Caps Lock, neither reveal nor edit the prompt.
         if (symbol >= 0xffe1 and symbol <= 0xffee) return true;
         self.last_activity = std.Io.Clock.awake.now(self.io).toMicroseconds();
         const enter = symbol == 0xff0d or symbol == 0xff8d;
         if (self.stage == .clock) {
-            // Like GNOME, any key raises the prompt and a printable one starts the password.
             self.stage = .prompt;
             self.render();
             return enter or symbol == 0xff1b or symbol == 0xff08;
@@ -299,14 +277,12 @@ pub const Locker = struct {
     }
 
     fn showClock(self: *Locker) void {
-        // The worker thread owns the password while authentication runs.
         if (self.prompt.busy) return;
         self.prompt.reset();
         self.stage = .clock;
         self.render();
     }
 
-    /// Once a second: advance the clock and retire an unattended prompt.
     fn tick(self: *Locker) bool {
         if (self.stage == .prompt and !self.prompt.busy and std.Io.Clock.awake.now(self.io).toMicroseconds() - self.last_activity > prompt_timeout_us) {
             _ = self.view.tick();

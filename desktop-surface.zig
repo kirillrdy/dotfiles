@@ -15,18 +15,15 @@ const ShmBuffer = struct {
     memory: [*]u8,
     size: usize,
 
-    /// Unmaps the pixels; the caller destroys `buffer` when the compositor is done with it.
     pub fn unmap(self: ShmBuffer) void {
         _ = linux.munmap(@ptrCast(self.memory), self.size);
     }
 };
 
-/// A memfd-backed buffer of `width` x `height` 32-bit pixels in `format`.
 pub fn shmBuffer(shm: wl.wl_shm, name: [*:0]const u8, width: u32, height: u32, format: u32) !ShmBuffer {
     return shmBufferLayout(shm, name, @as(usize, width) * height * 4, width, height, width * 4, format);
 }
 
-/// Like `shmBuffer` with an explicit row stride and a mapping of at least `size` bytes.
 pub fn shmBufferLayout(shm: wl.wl_shm, name: [*:0]const u8, size: usize, width: u32, height: u32, stride: u32, format: u32) !ShmBuffer {
     if (width == 0 or height == 0 or width > 16384 or height > 16384) return error.SharedMemory;
     if (size < @as(usize, stride) * height or size > std.math.maxInt(i32)) return error.SharedMemory;
@@ -38,7 +35,6 @@ pub fn shmBufferLayout(shm: wl.wl_shm, name: [*:0]const u8, size: usize, width: 
     const memory_rc = linux.mmap(null, size, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, 0);
     if (linux.errno(memory_rc) != .SUCCESS) return error.SharedMemory;
     const memory: [*]u8 = @ptrFromInt(memory_rc);
-    // The pool only lives long enough to carve out one buffer; the buffer keeps the memory.
     const pool = shm.create_pool(fd, @intCast(size));
     defer pool.destroy();
     const buffer = pool.create_buffer(0, @intCast(width), @intCast(height), @intCast(stride), format);
@@ -57,22 +53,18 @@ fn erase(comptime T: type, list: *std.ArrayList(T), value: T) void {
     };
 }
 
-/// Whether two optional handles name the same live protocol object.
 pub fn same(first: anytype, second: anytype) bool {
     const x = first orelse return false;
     const y = second orelse return false;
     return x.proxy.id == y.proxy.id;
 }
 
-/// Output notifications once the client has started; clients that only
-/// read `outputs` pass none.
 pub const Callbacks = struct {
     added: ?*const fn (?*anyopaque, *Output) void = null,
     removed: ?*const fn (?*anyopaque, *Output) void = null,
     changed: ?*const fn (?*anyopaque, *Output) void = null,
 };
 
-/// A holder of the shared client that follows outputs; see `Client.subscribe`.
 pub const Listener = struct {
     callbacks: Callbacks,
     data: ?*anyopaque,
@@ -95,7 +87,6 @@ pub const Client = struct {
     clipboard_manager: ?wl.zwlr_data_control_manager_v1 = null,
     output_manager: ?wl.zxdg_output_manager_v1 = null,
     cursor_manager: ?wl.wp_cursor_shape_manager_v1 = null,
-    /// Output capture, for screenshots and the portal.
     output_capture: ?wl.ext_output_image_capture_source_manager_v1 = null,
     copy_capture: ?wl.ext_image_copy_capture_manager_v1 = null,
     outputs: std.ArrayList(*Output) = .empty,
@@ -103,17 +94,13 @@ pub const Client = struct {
     buffers: std.ArrayList(*Buffer) = .empty,
     seats: std.ArrayList(*input.Seat) = .empty,
     input_enabled: bool = false,
-    /// A private owner's output callbacks; the shared client has none.
     callbacks: Callbacks,
     data: ?*anyopaque,
-    /// Holders of the shared client that follow outputs.
     listeners: std.ArrayList(*Listener) = .empty,
-    /// Holders of the shared client; zero for a private one.
     refs: usize = 0,
     source: u32 = 0,
     running: bool = false,
     failed: bool = false,
-    /// Set while a batch of events is dispatched; surfaces render once after it.
     dispatching: bool = false,
 
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque) !*Client {
@@ -133,20 +120,15 @@ pub const Client = struct {
         connection.roundtrip() catch return error.WaylandDispatch;
         if (self.compositor == null or self.shm == null) return error.MissingWaylandGlobals;
         if (self.compositor.?.version() < 3) return error.UnsupportedCompositor;
-        // xdg-output can be advertised after wl_output. Bind it after discovery.
         for (self.outputs.items) |output| output.bindLogical();
         connection.roundtrip() catch return error.WaylandDispatch;
         return self;
     }
-    /// The interactive connection shared by everything on `loop`, connecting
-    /// and starting it on first use, like `dbus_loop.acquire`. Pair with `release`.
-    /// Holders destroy their own surfaces before releasing.
     pub fn acquire(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !*Client {
         if (loop.getShared(Client, shared_key)) |client| if (!client.failed) {
             client.refs += 1;
             return client;
         };
-        // A failed connection stays with its current holders; new callers get a fresh one.
         const client = try createInteractive(allocator, io, environ, loop, .{}, null);
         errdefer client.destroy();
         try client.start();
@@ -162,7 +144,6 @@ pub const Client = struct {
         std.debug.assert(self.listeners.items.len == 0);
         self.destroy();
     }
-    /// Calls `listener` as outputs come, change and go, starting with those already announced.
     pub fn subscribe(self: *Client, listener: *Listener) !void {
         try self.listeners.append(self.allocator, listener);
         if (self.running) if (listener.callbacks.added) |added| for (self.outputs.items) |output| {
@@ -172,7 +153,6 @@ pub const Client = struct {
     pub fn unsubscribe(self: *Client, listener: *Listener) void {
         erase(*Listener, &self.listeners, listener);
     }
-    /// Tells the private owner and every listener; a callback may unsubscribe any listener.
     fn notify(self: *Client, comptime event: enum { added, removed, changed }, output: *Output) void {
         if (@field(self.callbacks, @tagName(event))) |callback| callback(self.data, output);
         var snapshot: [32]*Listener = undefined;
@@ -232,7 +212,6 @@ pub const Client = struct {
         if (self.failed) return;
         self.connection.flush() catch self.fail();
     }
-    /// Blocks until the compositor has handled every request sent so far.
     pub fn roundtrip(self: *Client) void {
         if (self.failed) return;
         self.connection.roundtrip() catch self.fail();
@@ -246,8 +225,6 @@ pub const Client = struct {
             self.fail();
             return false;
         }
-        // Render after the whole batch, so an output change and the configure
-        // that follows it reach the compositor as one frame.
         self.dispatching = true;
         const ok = if (self.connection.readAndDispatch()) true else |_| false;
         self.dispatching = false;
@@ -283,7 +260,6 @@ pub const Client = struct {
         } else if (self.input_enabled and std.mem.eql(u8, kind, "xdg_activation_v1")) {
             self.activation = registry.bind(name, wl.xdg_activation_v1, 1);
         } else if (std.mem.eql(u8, kind, "zxdg_output_manager_v1")) {
-            // Version 2 has an explicit done event, independent of wl_output.
             self.output_manager = registry.bind(name, wl.zxdg_output_manager_v1, @min(version, 2));
         } else if (self.input_enabled and std.mem.eql(u8, kind, "wp_cursor_shape_manager_v1")) {
             self.cursor_manager = registry.bind(name, wl.wp_cursor_shape_manager_v1, 1);
@@ -298,7 +274,7 @@ pub const Client = struct {
         } else if (std.mem.eql(u8, kind, "ext_image_copy_capture_manager_v1")) {
             self.copy_capture = registry.bind(name, wl.ext_image_copy_capture_manager_v1, 1);
         } else if (std.mem.eql(u8, kind, "wl_output")) {
-            if (version < 2) return; // Buffer scale requires wl_output version 2.
+            if (version < 2) return;
             const output = self.allocator.create(Output) catch @panic("out of memory");
             output.* = .{ .client = self, .name = name, .proxy = registry.bind(name, wl.wl_output, @min(version, 4)) };
             self.outputs.append(self.allocator, output) catch @panic("out of memory");
@@ -309,7 +285,6 @@ pub const Client = struct {
     fn remove(self: *Client, name: u32) void {
         for (self.outputs.items) |output| if (output.name == name) {
             if (self.running and output.announced) self.notify(.removed, output);
-            // Also revoke any surfaces whose owner did not remove them.
             var i: usize = 0;
             while (i < self.surfaces.items.len) {
                 if (self.surfaces.items[i].output == output) self.surfaces.items[i].destroy() else i += 1;
@@ -425,8 +400,6 @@ const Buffer = struct {
     width: u32,
     height: u32,
     busy: bool = false,
-    /// Physical bounds of every non-transparent pixel, for painters that skip
-    /// clear_buffer. New shm memory is zero-filled, so it starts empty.
     drawn: raster.Region = .{ .x = 0, .y = 0, .width = 0, .height = 0 },
 
     fn create(owner: *Surface, width: u32, height: u32) !*Buffer {
@@ -486,18 +459,13 @@ pub const Options = struct {
     maximized: bool = false,
     min_width: i32 = 240,
     min_height: i32 = 120,
-    /// Disable only when the painter replaces every destination pixel.
     clear_buffer: bool = true,
     fully_opaque: bool = false,
-    /// Leave the commit queued for a sibling surface's flush, so both commits
-    /// reach the compositor in one write and render in the same frame.
     defer_flush: bool = false,
 };
 pub const Pixels = raster.Buffer;
-/// Physical pixels, cleared by default, writable only during the callback.
 pub const PixelPaint = *const fn (?*anyopaque, Pixels) void;
 
-/// A small SHM cursor keeps interactive clients independent of GTK cursor APIs.
 pub fn setCursor(owner: *Surface, cursor: wl.wl_surface, pointer: wl.wl_pointer, serial: u32) !void {
     const scale = owner.output.scale;
     const buffer = try Buffer.create(owner, 24 * scale, 24 * scale);
@@ -530,21 +498,15 @@ pub const Surface = struct {
     data: ?*anyopaque,
     input: input.Events = .{},
     proxy: ?wl.wl_surface = null,
-    /// The layer surface or toplevel while mapped; null when hidden.
     role: ?wire.Proxy = null,
     layer: ?wl.zwlr_layer_surface_v1 = null,
     toplevel: ?wl.xdg_toplevel = null,
     xdg_surface: ?wl.xdg_surface = null,
     activation_token: ?wl.xdg_activation_token_v1 = null,
     close: ?*const fn (?*anyopaque) void = null,
-    /// Opt into compositor-paced commits. Return true to animate another frame;
-    /// queued redraws are coalesced until the compositor is ready for them.
     next_frame: ?*const fn (?*anyopaque, *Surface, u32) bool = null,
     frame_callback: ?wl.wl_callback = null,
-    /// Optional quality policy for the next buffer; logical geometry is stable.
     render_scale: ?*const fn (?*anyopaque, *Surface) u32 = null,
-    /// Optional commit gate. Returning false keeps the redraw pending, so
-    /// surfaces that must appear together can commit in the same dispatch.
     ready: ?*const fn (?*anyopaque, *Surface) bool = null,
     buffer_scale: u32 = 1,
     pending_width: u32 = 0,
@@ -552,14 +514,11 @@ pub const Surface = struct {
     width: u32 = 0,
     height: u32 = 0,
     configured: bool = false,
-    /// Whether this toplevel has logged `window: shown` and owes a matching `closed`.
     reported: bool = false,
     pending: bool = false,
     rendering: bool = false,
     buffers: [2]?*Buffer = .{ null, null },
-    /// The buffer being painted, valid only inside the paint callback.
     painting: ?*Buffer = null,
-    /// Logical region changed since the previous commit; null damages everything.
     damage_hint: ?raster.IntRect = null,
 
     pub fn createPixels(output: *Output, options: Options, paint: PixelPaint, data: ?*anyopaque) !*Surface {
@@ -582,7 +541,6 @@ pub const Surface = struct {
         self.proxy = surface;
         errdefer self.hide();
         if (!self.options.interactive) {
-            // Passive feedback never intercepts input.
             const region = compositor.create_region();
             surface.set_input_region(region);
             region.destroy();
@@ -702,8 +660,6 @@ pub const Surface = struct {
             self.client.flush();
         }
     }
-    /// For clear_buffer=false painters that draw into one rectangle: returns the
-    /// physical bounds the current buffer last held content in and records `next`.
     pub fn swapDrawn(self: *Surface, next: raster.Region) raster.Region {
         const buffer = self.painting orelse return .{ .x = 0, .y = 0, .width = 0, .height = 0 };
         const previous = buffer.drawn;
@@ -739,7 +695,7 @@ pub const Surface = struct {
             available = slot.*;
             break;
         }
-        const buffer = available orelse return; // release retries the newest state.
+        const buffer = available orelse return;
         const surface = self.proxy.?;
         self.buffer_scale = scale;
         if (self.options.clear_buffer) {
@@ -749,9 +705,6 @@ pub const Surface = struct {
         self.damage_hint = null;
         self.painting = buffer;
         {
-            // This frame is already being rendered, even mid-batch (a frame
-            // callback), so surfaces it redraws while painting, such as the
-            // overview's background, render with it instead of after the batch.
             const dispatching = self.client.dispatching;
             self.client.dispatching = false;
             defer self.client.dispatching = dispatching;
@@ -781,7 +734,6 @@ pub const Surface = struct {
         if (!self.options.defer_flush) self.client.flush();
     }
     fn frameDone(self: *Surface, _: wl.wl_callback, event: wl.wl_callback.Event) void {
-        // The callback is gone once done arrives; the runtime retires it.
         self.frame_callback = null;
         if (self.next_frame) |next| if (next(self.data, self, event.done.callback_data)) {
             self.pending = true;
@@ -798,8 +750,6 @@ pub const Surface = struct {
                 self.width = next_width;
                 self.height = next_height;
                 self.configured = true;
-                // Layout can be configured again after any layer commits. Acknowledge
-                // unchanged geometry without creating a commit/configure feedback loop.
                 if (changed) self.redraw() else self.client.flush();
             },
             .closed => self.hide(),
@@ -925,7 +875,6 @@ test "integration: frame callbacks coalesce redraws, finish animation and cancel
     const hidden_paints = state.paints;
     @import("tests/desktop-surface-capture.zig").pump(loop);
     try std.testing.expectEqual(hidden_paints, state.paints);
-    // Remapping must start a fresh callback rather than await the cancelled one.
     try surface.show();
     @import("tests/desktop-surface-capture.zig").pump(loop);
     try std.testing.expect(state.paints > hidden_paints);

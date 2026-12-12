@@ -26,7 +26,6 @@ pub fn perform(environ: *const std.process.Environ.Map, allocator: std.mem.Alloc
             };
         }
     }
-    // Connect from the main loop, so a cancellation right after `perform` sends nothing.
     job.idle = loop.idle(job, Job.start);
     return job;
 }

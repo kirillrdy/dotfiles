@@ -5,7 +5,6 @@ const fdio = @import("desktop-fd");
 const linux = std.os.linux;
 const xkb = @import("desktop-xkb.zig");
 
-/// X keysyms used by the native key handlers.
 pub const keys = struct {
     pub const BackSpace: i32 = 0xff08;
     pub const Return: i32 = 0xff0d;
@@ -20,7 +19,6 @@ pub const keys = struct {
     pub const Super_L: i32 = 0xffeb;
     pub const Super_R: i32 = 0xffec;
 };
-/// Modifier bits, at the positions X and GDK use.
 pub const Modifiers = u32;
 pub const shift = 1;
 pub const control = 4;
@@ -40,7 +38,6 @@ pub const Keyboard = struct {
         defer _ = linux.close(fd);
         self.deinit();
         if (format != 1 or size == 0 or size > 16 * 1024 * 1024) return;
-        // wl_keyboard v7: the keymap fd may be sealed read-only, so it is mapped privately.
         const memory_rc = linux.mmap(null, size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0);
         if (linux.errno(memory_rc) != .SUCCESS) return;
         const memory: [*]u8 = @ptrFromInt(memory_rc);
@@ -86,15 +83,13 @@ pub const Keyboard = struct {
     pub fn reset(self: *Keyboard) void {
         if (self.compose) |*compose| compose.reset();
     }
-    /// Temporary UTF-8 storage belongs to the caller and can be securely erased
-    /// after a password entry has consumed it.
     pub fn text(self: *Keyboard, code: u32, buffer: *[128]u8) []const u8 {
         const state = self.state orelse return "";
         if (self.modifiers() & (control | alt | super) != 0) return "";
         var value: []const u8 = undefined;
         if (self.compose) |*compose| {
             switch (compose.feed(self.symbol(code))) {
-                .composing => return "", // A dead key or Compose sequence is in progress.
+                .composing => return "",
                 .composed => {
                     value = compose.utf8(buffer);
                     compose.reset();
@@ -118,7 +113,6 @@ test "native XKB input follows modifiers, composes accents and suppresses contro
     var test_environment = try std.testing.environ.createMap(std.testing.allocator);
     defer test_environment.deinit();
     const environ = &test_environment;
-    // Compiled by xkbcommon at build time (xkbcli compile-keymap --layout us --variant intl).
     const keymap = @import("xkb-reference").us_intl;
     const fd_rc = linux.memfd_create("native-keyboard-test", linux.MFD.CLOEXEC);
     try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(fd_rc));
@@ -141,7 +135,6 @@ test "native XKB input follows modifiers, composes accents and suppresses contro
     try std.testing.expectEqualStrings("", keyboard.text(40, &buffer));
     try std.testing.expectEqualStrings("é", keyboard.text(18, &buffer));
     try std.testing.expectEqualStrings("a", keyboard.text(30, &buffer));
-    // AltGr (Mod5) reaches the third level of us(intl).
     keyboard.update(1 << 7, 0, 0, 0);
     try std.testing.expectEqualStrings("é", keyboard.text(18, &buffer));
     keyboard.update(0, 0, 0, 0);

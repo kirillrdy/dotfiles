@@ -16,7 +16,6 @@ fn clickControl(controls: *@import("desktop").quick.Controls, target: @import("d
     controls.pointerButton(true, rect.x + rect.width / 2, rect.y + rect.height / 2);
     controls.pointerButton(false, rect.x + rect.width / 2, rect.y + rect.height / 2);
 }
-/// A private sysfs and state tree, so profile changes run the real backend without touching /sys.
 fn powerTree(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !@import("desktop").power.Backend {
     const root = try @import("desktop").paths.createTemporaryDirectory(allocator, io, environ, "desktop-widgets-power-");
     const files = [_][2][]const u8{
@@ -45,7 +44,6 @@ pub fn main(ctx: fixture_util.Context) !void {
     const loop = ctx.loop;
     var resources: desktop.Resources = .init(ctx.gpa, ctx.io, environ);
     defer resources.deinit();
-    // Resolve and decode the SVGs through the native icon loader.
     if (environ.get("DESKTOP_PANEL_ICON_PATH") != null) {
         for ([_][:0]const u8{
             "network-wireless-signal-good-symbolic",
@@ -59,7 +57,7 @@ pub fn main(ctx: fixture_util.Context) !void {
             for ([_]u32{ 1, 2 }) |scale| {
                 const image = icons.load(&resources, ctx.gpa, name, 16, scale, null).?;
                 assert(image.width > 0 and image.height > 0);
-                image.deinit(ctx.gpa);
+                ctx.gpa.free(image.pixels);
             }
         }
     }
@@ -71,12 +69,10 @@ pub fn main(ctx: fixture_util.Context) !void {
     p.update(status, .{ .items = &.{ .{ .icon = "audio-volume-high-symbolic" }, .{ .icon = "battery-level-80-symbolic" } } });
     assert(status.view.items[0].visible and status.view.items[1].visible);
     p.update(status, .{ .items = &.{.{ .icon = "network-wired-symbolic", .tooltip = "Wired network" }} });
-    // Collector tooltips must not overwrite the quick-settings connection name.
     assert(std.mem.eql(u8, status.quick.?.view.model.network_title.slice(), initial_network_title.slice()));
     assert(status.quick.?.view.item(.wifi).?.rect.height == 48);
     const controls = status.quick.?;
     assert(controls.view.model.power_state.active == .balanced);
-    // A second panel borrows the same services and detaches independently.
     const peer = p.init(ctx.gpa, ctx.io, environ, loop, &resources, .{ .source = "status", .power = power_tree }, controls.devices, null, null);
     assert(peer.quick.?.devices == controls.devices);
     assert(controls.devices.subscribers.items.len == 2);
@@ -90,12 +86,10 @@ pub fn main(ctx: fixture_util.Context) !void {
     assert(controls.view.item(.profile0) == null and controls.view.item(.profile1) != null);
     assert(std.mem.eql(u8, controls.view.item(.profile_toggle).?.subtitle, "Balanced"));
     p.update_power(status);
-    // A click writes the controls and saves the choice before the tile refreshes.
     clickControl(controls, .profile0);
     assert(controls.view.model.power_state.active == .performance);
     assert(controls.view.model.message.len == 0);
     assert(std.mem.eql(u8, try savedProfile(ctx.arena, ctx.io, power_tree), "performance"));
-    // A failed change reports why and leaves the previous profile in place.
     const state = status.power.state;
     status.power.state = try std.fs.path.join(ctx.arena, &.{ power_tree.root, "missing" });
     clickControl(controls, .profile2);
@@ -104,14 +98,11 @@ pub fn main(ctx: fixture_util.Context) !void {
     assert(controls.view.model.power_state.active == .performance);
     clickControl(controls, .profiles);
 
-    // Refreshing the tile must never launch another profile change, including
-    // transitions between balanced (inactive) and either active toggle state.
     for ([_]?desktop.power.Profile{ .performance, .balanced, .@"power-saver", .balanced, null }) |profile| {
         p.apply_power_state(status, .{ .available = .{ true, true, true }, .active = profile });
         assert(controls.view.item(.profile_toggle).?.active == (profile != null and profile.? != .balanced));
     }
     assert(std.mem.eql(u8, try savedProfile(ctx.arena, ctx.io, power_tree), "performance"));
-    // A toggle click changes the profile once.
     p.update_power(status);
     clickControl(controls, .profile_toggle);
     assert(!std.mem.eql(u8, try savedProfile(ctx.arena, ctx.io, power_tree), "performance"));
@@ -120,13 +111,11 @@ pub fn main(ctx: fixture_util.Context) !void {
     assert(controls.view.model.dnd);
     clickControl(controls, .dnd);
     assert(!controls.view.model.dnd);
-    // A timed pause turns banners off and shows when they come back.
     clickControl(controls, .dnd_menu);
     assert(controls.view.submenu == .dnd);
     clickControl(controls, .dnd1);
     assert(controls.view.submenu == .none and controls.view.model.dnd);
     assert(controls.dnd_until != 0 and controls.view.item(.dnd).?.subtitle.len > 0);
-    // Turning it off by hand cancels the pending deadline.
     clickControl(controls, .dnd);
     assert(!controls.view.model.dnd and controls.dnd_until == 0);
     clickControl(controls, .profiles);
@@ -146,9 +135,9 @@ pub fn main(ctx: fixture_util.Context) !void {
     controls.pointerButton(false, slider.x + slider.width + 100, slider.y + 100);
     assert(controls.view.pressed == .none and controls.view.model.volume.? == 100);
     controls.view.focus = .volume;
-    assert(controls.handleKey(0xff50, 0) and controls.view.model.volume.? == 0); // Home
-    assert(controls.handleKey(0xff53, 0) and controls.view.model.volume.? == 5); // Right
-    assert(controls.handleKey(0xff57, 0) and controls.view.model.volume.? == 100); // End
+    assert(controls.handleKey(0xff50, 0) and controls.view.model.volume.? == 0);
+    assert(controls.handleKey(0xff53, 0) and controls.view.model.volume.? == 5);
+    assert(controls.handleKey(0xff57, 0) and controls.view.model.volume.? == 100);
     controls.view.focus = .network;
     assert(controls.handleKey(0xff0d, 0) and controls.view.submenu == .network);
     assert(controls.handleKey(0xff1b, 0) and controls.view.submenu == .none and controls.view.focus == .network);
@@ -179,7 +168,6 @@ pub fn main(ctx: fixture_util.Context) !void {
     assert(usage.usage.pressed);
     codex_surface.input.button.?(usage_menu, codex_surface, 272, false, rx, ry);
     assert(refresh_count == 1);
-    // Ignore another activation until the collector delivers completion.
     p.usage_refresh(usage);
     assert(refresh_count == 1);
     assert(!usage.usage.enabled);
@@ -204,7 +192,6 @@ pub fn main(ctx: fixture_util.Context) !void {
     p.update(usage, .{ .items = &.{.{ .text = "—" }}, .windows = &.{}, .@"error" = "Sign in with codex login" });
     eq(usage.usage.percent[0].value, "—");
     assert(usage.usage.values[0] == 0 and usage.usage.error_label.value.len > 0);
-    // Disposal must cancel a dismissal queued from native keyboard input.
     try usage_menu.show(320, 32);
     assert(usage_menu.handleKey(0xff1b));
     assert(usage_menu.popup.close_idle != 0);
@@ -224,7 +211,6 @@ pub fn main(ctx: fixture_util.Context) !void {
     clock.date_controls.?.reset();
     assert(date.selected.sameDay(try DateTime.now(ctx.io, resources.localZone())));
     p.deinit(clock);
-    // Exercise graph history rollover and the native draw callback after migration.
     const monitors = p.init(ctx.gpa, ctx.io, environ, loop, &resources, .{ .kind = "monitors" }, null, null, null);
     for (0..130) |i| {
         p.update(monitors, .{ .monitors = &.{.{ .sequence = @intCast(i), .values = &.{@floatFromInt(i)}, .colors = &.{0x0072b3}, .maximum = 100 }} });
@@ -234,7 +220,6 @@ pub fn main(ctx: fixture_util.Context) !void {
     var pixels: [100 * 32]u32 = @splat(0);
     monitors.view.graphs[0].paint(.{ .target = .{ .pixels = &pixels, .width = 100, .height = 32 }, .scale = 1 }, 0, 100, 32, monitors.view.foreground);
     assert(pixels[pixels.len - 1] != 0);
-    // Verify #ffffff16 background and clipped polygon bounds on a step graph.
     const empty_graph = p.init(ctx.gpa, ctx.io, environ, loop, &resources, .{ .kind = "monitors" }, null, null, null);
     var step_pixels: [110 * 32]u32 = @splat(0);
     empty_graph.view.graphs[0].paint(.{ .target = .{ .pixels = &step_pixels, .width = 110, .height = 32 }, .scale = 1 }, 5, 100, 32, empty_graph.view.foreground);

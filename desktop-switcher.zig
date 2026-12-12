@@ -12,13 +12,10 @@ pub const Item = struct {
     title: [256:0]u8 = @splat(0),
     selected: bool = false,
     count: usize = 1,
-    /// Window geometry, for fitting its live preview.
     width: u32 = 0,
     height: u32 = 0,
 };
 pub const Snapshot = struct { items: [64]Item = @splat(.{}), len: usize = 0, visible: bool = false, window_selection: bool = false, output_x: i32 = 0, output_y: i32 = 0 };
-/// The switcher's surfaces, assets and preview state for one loop, which
-/// keeps it under `key` from the compositor's first publish.
 const Switcher = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -36,7 +33,7 @@ const Switcher = struct {
     showing_previews: bool = false,
     icon_size: i32 = 96,
     asset_scale: u32 = 0,
-    icons: [64]?decode.Image = @splat(null),
+    icons: [64]?raster.Image = @splat(null),
     labels: [64]?[]u8 = @splat(null),
     label_masks: [64]?fonts.Mask = @splat(null),
     preview_masks: [64]?fonts.Mask = @splat(null),
@@ -51,13 +48,11 @@ const Switcher = struct {
     const key = "desktop-switcher";
 };
 
-// The loop's idle queue is thread safe; presentation stays on the main thread.
 pub fn publish(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, snapshot: Snapshot) void {
     const pending = allocator.create(Update) catch return;
     pending.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .snapshot = snapshot };
     _ = loop.idle(pending, update);
 }
-/// Frees the switcher that `loop` keeps, if the compositor ever published one.
 pub fn deinit(loop: *mainloop.MainLoop) void {
     const self = loop.getShared(Switcher, Switcher.key) orelse return;
     loop.removeShared(Switcher.key);
@@ -86,7 +81,7 @@ fn release(self: *Switcher) void {
 }
 fn clearAssets(self: *Switcher, allocator: std.mem.Allocator) void {
     for (&self.icons, &self.labels, &self.label_masks) |*icon, *label, *mask| {
-        if (icon.*) |value| value.deinit(allocator);
+        if (icon.*) |value| allocator.free(value.pixels);
         if (label.*) |value| allocator.free(value);
         if (mask.*) |value| value.deinit(allocator);
         icon.* = null;
@@ -95,7 +90,6 @@ fn clearAssets(self: *Switcher, allocator: std.mem.Allocator) void {
     }
     self.asset_scale = 0;
 }
-/// Output callbacks' context is the switcher.
 fn outputRemoved(self: *Switcher, output: *native.Output) void {
     if (self.monitor != output) return;
     stopPreviews(self, output.client.allocator);
@@ -268,7 +262,7 @@ fn draw(self: *Switcher, buffer: native.Pixels) void {
         const size: f64 = @floatFromInt(self.icon_size);
         const item_width = size + 31;
         highlight(canvas, x, item_width, item_width, item.selected, self.latest.window_selection);
-        if (self.icons[i]) |icon| raster.blit(buffer, icon.view(), .{ .x = (x + (item_width - size) / 2) * canvas.scale, .y = 19 * canvas.scale, .width = size * canvas.scale, .height = size * canvas.scale }, null) catch |err| std.log.warn("switcher icon: {s}", .{@errorName(err)});
+        if (self.icons[i]) |icon| raster.blit(buffer, icon, .{ .x = (x + (item_width - size) / 2) * canvas.scale, .y = 19 * canvas.scale, .width = size * canvas.scale, .height = size * canvas.scale }, null) catch |err| std.log.warn("switcher icon: {s}", .{@errorName(err)});
         paintLabel(canvas, self.label_masks[i], x + 6, 19 + size);
         arrow(canvas, x + (item_width - 8) / 2, 17 + item_width, item, self.latest.window_selection);
     }
@@ -318,12 +312,9 @@ fn showPreviews(self: *Switcher) !void {
     self.preview_window.?.setLayout(@intCast(panel_width), @intCast(panel_height), @max(0, @min(panel_y, screen_height - panel_height)), @max(0, @min(x, screen_width - panel_width)));
     try self.preview_window.?.show();
 }
-/// Paints the panel with a transparent hole per window; the compositor draws
-/// each live window into its hole, beneath this surface.
 fn drawPreviews(self: *Switcher, buffer: native.Pixels) void {
     const surface = self.preview_window orelse return;
     const compositor = @import("desktop-compositor.zig");
-    // The compositor in this process draws the previews with the buffer this paint commits.
     var previews: [64]compositor.Preview = undefined;
     var count: usize = 0;
     defer if (self.loop.getShared(compositor.Desk, compositor.Desk.key)) |desk| desk.setPreviews(.switcher, previews[0..count]);
@@ -342,7 +333,6 @@ fn drawPreviews(self: *Switcher, buffer: native.Pixels) void {
         count += 1;
     }
 }
-/// Where a window's preview sits in the slot at `x`, fitted without stretching.
 fn previewRect(item: Item, x: f64, width: i32, height: i32) ?raster.Rect {
     if (item.width == 0 or item.height == 0 or item.id[0] == 0) return null;
     const iw: f64 = @floatFromInt(item.width);
@@ -429,7 +419,6 @@ test "integration: native switcher preserves its role and icons across selection
     const original_label = switcher.labels[0].?.ptr;
     const original_mask = switcher.label_masks[0].?.pixels.ptr;
     try std.testing.expect(original_icon != null);
-    // The switcher shows the compositor's cycling and never takes input itself.
     try std.testing.expect(!original_window.options.interactive);
     try std.testing.expectEqual(@as(u32, 292), original_window.width);
     try std.testing.expectEqual(@as(u32, 153), original_window.height);
@@ -444,7 +433,6 @@ test "integration: native switcher preserves its role and icons across selection
     try std.testing.expectEqual(original_label, switcher.labels[0].?.ptr);
     try std.testing.expectEqual(original_mask, switcher.label_masks[0].?.pixels.ptr);
     try std.testing.expect(!switcher.displayed.items[0].selected and switcher.displayed.items[1].selected);
-    // Confirm the native layer is visible on the composed desktop.
     const frame = try probe.capture(environ, loop);
     defer frame.deinit();
     const x = (frame.width - switcher.window.?.width) / 2;

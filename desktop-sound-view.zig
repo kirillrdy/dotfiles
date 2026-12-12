@@ -318,7 +318,6 @@ pub const View = struct {
                     break;
                 };
                 if (selected) |n| {
-                    // Device labels have their own bounded mask so long names cannot cover the row title.
                     if (self.rows.items[n].summary_mask) |mask| {
                         const label_width = @as(f64, @floatFromInt(mask.logical_width)) / canvas.scale;
                         const label_x = x + w - (if (self.deviceCount(i) > 1) @as(f64, 36) else 14) - label_width;
@@ -376,7 +375,6 @@ pub const View = struct {
                 self.caption(canvas, .no_streams, .{ .x = x, .y = y + 88, .width = w, .height = 36 }, true, 0xffffff);
             }
         }
-        // Fixed chrome covers scrolled content and cannot be hit through.
         p.fill(canvas, .{ .x = 0, .y = 0, .width = self.sidebar(), .height = @floatFromInt(self.viewport_height) }, 0x2e2e32, 0);
         p.fill(canvas, .{ .x = self.sidebar(), .y = 0, .width = @as(f64, @floatFromInt(self.width)) - self.sidebar(), .height = 46 }, p.background, 0);
         self.caption(canvas, .settings, .{ .x = 0, .y = 0, .width = self.sidebar(), .height = 46 }, true, 0xffffff);

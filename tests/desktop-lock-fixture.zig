@@ -28,7 +28,6 @@ const State = struct {
             return true;
         };
         self.locker = locker;
-        // A second lock while already locked must be refused.
         if (lock.Locker.create(self.allocator, self.io, self.environ, self.loop, self.resources, .{ .authenticator = authenticate }, .{ .context = self, .locked = &locked, .finished = mainloop.erase(finished) })) |dup| {
             dup.destroy();
             std.debug.print("duplicate-lock: accepted\n", .{});

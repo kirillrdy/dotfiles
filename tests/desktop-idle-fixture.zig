@@ -5,7 +5,6 @@ const idle = desktop.idle;
 const fixture_util = @import("fixture-util.zig");
 var service_ptr: ?*idle.Service = null;
 var audio_inhibited = false;
-/// The lock screen's fixture password.
 fn authenticate(_: [*:0]const u8, password: [*:0]const u8) bool {
     const success = std.mem.eql(u8, std.mem.span(password), "fixture-password");
     std.debug.print("fixture-auth: {s}\n", .{if (success) "accepted" else "rejected"});
@@ -26,7 +25,6 @@ pub fn main(ctx: fixture_util.Context) !void {
         compositor.stop();
         while (ctx.loop.iteration(false)) {}
     }
-    // The checks drive input and the lock screen through this display.
     std.debug.print("display: {s}\n", .{ctx.environ.get("WAYLAND_DISPLAY").?});
     const service = try idle.Service.create(ctx.gpa, ctx.io, ctx.environ, ctx.loop, &resources, .{
         .timeout_ms = try std.fmt.parseInt(u32, ctx.args[1], 10),

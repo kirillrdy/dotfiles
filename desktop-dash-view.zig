@@ -43,10 +43,9 @@ pub const Item = struct {
     title: []u8,
     app: ?*App = null,
     window_id: ?[]u8 = null,
-    /// The application's icon; the item's reference keeps it alive.
     icon: ?[]const u8 = null,
-    fallback: ?decode.Image = null,
-    pixels: ?decode.Image = null,
+    fallback: ?raster.Image = null,
+    pixels: ?raster.Image = null,
     scale: u32 = 0,
     size: u32 = 0,
     show_apps: bool = false,
@@ -54,12 +53,12 @@ pub const Item = struct {
         allocator.free(self.title);
         if (self.window_id) |id| allocator.free(id);
         if (self.app) |app| app.unref();
-        if (self.fallback) |image| image.deinit(allocator);
-        if (self.pixels) |image| image.deinit(allocator);
+        if (self.fallback) |image| allocator.free(image.pixels);
+        if (self.pixels) |image| allocator.free(image.pixels);
     }
     fn prepare(self: *Item, resources: *Resources, allocator: std.mem.Allocator, scale: u32, size: u32) void {
         if (self.scale == scale and self.size == size) return;
-        if (self.pixels) |image| image.deinit(allocator);
+        if (self.pixels) |image| allocator.free(image.pixels);
         self.pixels = null;
         if (self.show_apps) {
             self.pixels = icons.load(resources, allocator, "view-app-grid-symbolic", size, scale, icons.foreground);
@@ -97,7 +96,7 @@ pub const View = struct {
         self.pressed = null;
         self.invalidateTooltip();
     }
-    pub fn add(self: *View, title: []const u8, app: ?*App, window_id: ?[]const u8, fallback: ?decode.Image) !void {
+    pub fn add(self: *View, title: []const u8, app: ?*App, window_id: ?[]const u8, fallback: ?raster.Image) !void {
         const owned = try self.allocator.dupe(u8, title);
         errdefer self.allocator.free(owned);
         const id = if (window_id) |value| try self.allocator.dupe(u8, value) else null;
@@ -159,8 +158,7 @@ pub const View = struct {
             const checked = item.show_apps and self.apps_mode;
             if (hover or pressed or focused or checked) rounded(canvas, rect, 16, if (pressed) (if (focused) @as(u32, 0x505359) else @as(u32, 0x4e4e52)) else if (hover) (if (checked) @as(u32, 0x5c5c61) else if (focused) @as(u32, 0x4c4f55) else @as(u32, 0x49494d)) else if (checked) 0x4b4b4f else 0x3b3e43);
             if (focused) canvas.draw(&.{.{ .rounded_stroke = .{ .rect = .{ .x = rect.x + 1, .y = rect.y + 1, .width = rect.width - 2, .height = rect.height - 2 }, .radius = 15, .width = 2 } }}, color(0x769dcc));
-            if (item.pixels) |image| {
-                const source = image.view();
+            if (item.pixels) |source| {
                 const size: f64 = @floatFromInt(self.layout.icon_size);
                 const ratio = @as(f64, @floatFromInt(source.width)) / @as(f64, @floatFromInt(source.height));
                 const w = if (ratio > 1) size else size * ratio;

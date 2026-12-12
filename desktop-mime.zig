@@ -11,22 +11,17 @@ pub const empty = "application/x-zerosize";
 pub const Database = struct {
     arena: std.heap.ArenaAllocator,
     literals: std.ArrayList(Glob) = .empty,
-    /// "*.ext" patterns, matched as suffixes.
     suffixes: std.ArrayList(Glob) = .empty,
-    /// Other patterns, matched with fnmatch rules.
     patterns: std.ArrayList(Glob) = .empty,
     aliases: std.StringHashMapUnmanaged([]const u8) = .empty,
     parents: std.StringHashMapUnmanaged(std.ArrayList([]const u8)) = .empty,
-    /// Highest priority first; equal priorities keep file order.
     magic: std.ArrayList(Match) = .empty,
-    /// How many leading bytes sniffing can examine.
     sniff_len: usize = 0,
 
     const Glob = struct { weight: u32, mime: []const u8, pattern: []const u8, case_sensitive: bool };
     const Match = struct { priority: u32, mime: []const u8, rules: []const Rule };
     const Rule = struct { indent: u32, start: usize, range: usize, value: []const u8, mask: ?[]const u8 };
 
-    /// Reads mime/ under $XDG_DATA_HOME and each of $XDG_DATA_DIRS, highest priority first.
     pub fn load(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, dirs: *const paths.Dirs) !*Database {
         const self = try gpa.create(Database);
         self.* = .{ .arena = .init(gpa) };
@@ -66,7 +61,6 @@ pub const Database = struct {
             const mime = fields.next() orelse continue;
             const pattern = fields.next() orelse continue;
             const flags = fields.next() orelse "";
-            // A higher-priority directory may clear the globs below it.
             if (std.mem.eql(u8, pattern, "__NOGLOBS__")) {
                 inline for (.{ &self.literals, &self.suffixes, &self.patterns }) |list| {
                     var i: usize = 0;
@@ -86,7 +80,6 @@ pub const Database = struct {
                 &self.suffixes
             else
                 &self.patterns;
-            // A repeated pattern for the same type keeps its first weight and flags.
             for (list.items) |existing| {
                 if (std.mem.eql(u8, existing.pattern, pattern) and std.mem.eql(u8, existing.mime, mime)) break;
             } else try list.append(allocator, glob);
@@ -112,8 +105,6 @@ pub const Database = struct {
         }
     }
 
-    /// The binary magic format: [priority:type] sections of
-    /// [indent]>offset=<u16 length>value[&mask][~word][+range] rules.
     fn addMagic(self: *Database, allocator: std.mem.Allocator, data: []const u8) !void {
         const header = "MIME-Magic\x00\n";
         if (!std.mem.startsWith(u8, data, header)) return error.InvalidMagic;
@@ -160,7 +151,6 @@ pub const Database = struct {
                 }
                 if (i >= data.len or data[i] != '\n') return error.InvalidMagic;
                 i += 1;
-                // Values are big-endian words; this host is little-endian.
                 if (word == 2 or word == 4) {
                     rule.value = try swapWords(allocator, rule.value, word);
                     if (rule.mask) |mask| rule.mask = try swapWords(allocator, mask, word);
@@ -189,7 +179,6 @@ pub const Database = struct {
         return self.aliases.get(mime) orelse mime;
     }
 
-    /// Whether `mime` is `base` or derives from it, as xdg_mime_mime_type_subclass.
     pub fn isA(self: *const Database, mime: []const u8, base: []const u8) bool {
         return self.subclass(self.unalias(mime), self.unalias(base), 0);
     }
@@ -208,7 +197,6 @@ pub const Database = struct {
         return false;
     }
 
-    /// The type and its declared ancestors, unaliased, breadth first.
     pub fn ancestry(self: *const Database, allocator: std.mem.Allocator, mime: []const u8) ![]const []const u8 {
         var list: std.ArrayList([]const u8) = .empty;
         try list.append(allocator, self.unalias(mime));
@@ -225,7 +213,6 @@ pub const Database = struct {
         return list.toOwnedSlice(allocator);
     }
 
-    /// Types whose globs match a file name, best first, as xdgmime returns them.
     fn fromName(self: *const Database, name: []const u8, out: *[10][]const u8) usize {
         var lower_buffer: [std.fs.max_name_bytes]u8 = undefined;
         if (name.len > lower_buffer.len) return 0;
@@ -248,7 +235,6 @@ pub const Database = struct {
                 count += 1;
             }
         };
-        // Duplicates keep their highest weight.
         var unique: usize = 0;
         outer: for (found[0..count]) |item| {
             for (found[0..unique]) |*kept| if (std.mem.eql(u8, kept.mime, item.mime)) {
@@ -269,9 +255,6 @@ pub const Database = struct {
 
     const Weighted = struct { mime: []const u8, weight: u32 };
 
-    /// The globs of the longest suffix of `name` that has any: the
-    /// case-insensitive pass sees the lower-cased name and only globs without
-    /// the "cs" flag, the case-sensitive pass sees every glob.
     fn suffixMatches(self: *const Database, name: []const u8, case_sensitive_check: bool, found: *[10]Weighted, start: usize) usize {
         var longest: usize = 0;
         for (self.suffixes.items) |glob| {
@@ -294,7 +277,6 @@ pub const Database = struct {
         return count;
     }
 
-    /// The magic match for leading file data, as xdg_mime_get_mime_type_for_data.
     pub fn fromData(self: *const Database, data: []const u8) struct { mime: []const u8, priority: u32 } {
         if (data.len == 0) return .{ .mime = empty, .priority = 100 };
         for (self.magic.items) |match| if (level(match.rules, 0, data, 0)) return .{ .mime = match.mime, .priority = match.priority };
@@ -328,7 +310,6 @@ pub const Database = struct {
         return false;
     }
 
-    /// g_content_type_guess: `uncertain` reports when sniffing more data could help.
     pub fn guess(self: *const Database, name: ?[]const u8, data: ?[]const u8, uncertain: ?*bool) []const u8 {
         var names: [10][]const u8 = undefined;
         const count = if (name) |value| self.fromName(std.fs.path.basename(value), &names) else 0;
@@ -341,7 +322,6 @@ pub const Database = struct {
             sniffed = result.mime;
             priority = result.priority;
             if (std.mem.eql(u8, sniffed, unknown) and looksLikeText(bytes)) sniffed = "text/plain";
-            // A desktop file is never recognized by content alone.
             if (name != null and std.mem.eql(u8, sniffed, "application/x-desktop")) sniffed = "text/plain";
         }
         if (count == 0) {
@@ -358,11 +338,8 @@ pub const Database = struct {
         return names[0];
     }
 
-    /// The content type GIO reports for a file: by name, then by up to the
-    /// sniff length of its contents when the name is not conclusive.
     pub fn forFile(self: *const Database, io: std.Io, path: []const u8) []const u8 {
         const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch {
-            // A dangling link is described as the link itself.
             const link_stat = std.Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch return unknown;
             if (link_stat.kind == .sym_link) return "inode/symlink";
             return unknown;
@@ -375,7 +352,6 @@ pub const Database = struct {
             .unix_domain_socket => return "inode/socket",
             else => {},
         }
-        // Empty files are never sniffed: /proc and /sys files report size zero.
         if (stat.size == 0) return empty;
         var uncertain = false;
         const by_name = self.guess(path, null, &uncertain);
@@ -402,10 +378,8 @@ fn readHead(io: std.Io, path: []const u8, buffer: []u8) ?[]const u8 {
     return buffer[0..len];
 }
 
-/// GIO's test: no control characters other than whitespace and backspace.
 fn looksLikeText(data: []const u8) bool {
     if (!std.unicode.utf8ValidateSlice(data)) {
-        // A sequence cut off at the end of the sample still counts as text.
         var end = data.len;
         while (end > 0 and end + 4 > data.len and !std.unicode.utf8ValidateSlice(data[0..end])) end -= 1;
         if (end + 4 <= data.len or !std.unicode.utf8ValidateSlice(data[0..end])) return false;
@@ -414,7 +388,6 @@ fn looksLikeText(data: []const u8) bool {
     return true;
 }
 
-/// fnmatch without flags beyond case folding: * ? and [...] classes.
 fn fnmatch(pattern: []const u8, name: []const u8, fold: bool) bool {
     var p: usize = 0;
     var n: usize = 0;

@@ -124,19 +124,19 @@ pub fn toast(ui: *form.Form, canvas: Canvas, id: usize, frame: Frame) !void {
 }
 
 pub const Icons = struct {
-    const Icon = struct { name: []const u8, size: u32, image: decode.Image };
+    const Icon = struct { name: []const u8, size: u32, image: raster.Image };
     entries: std.ArrayList(Icon) = .empty,
     pub fn deinit(self: *Icons, allocator: std.mem.Allocator) void {
         self.clear(allocator);
         self.entries.deinit(allocator);
     }
     pub fn clear(self: *Icons, allocator: std.mem.Allocator) void {
-        for (self.entries.items) |entry| entry.image.deinit(allocator);
+        for (self.entries.items) |entry| allocator.free(entry.image.pixels);
         self.entries.clearRetainingCapacity();
     }
     pub fn paint(self: *Icons, resources: *Resources, allocator: std.mem.Allocator, canvas: Canvas, name: []const u8, x: f64, y: f64, size: u32) !void {
         const physical: u32 = @intFromFloat(@as(f64, @floatFromInt(size)) * canvas.scale);
-        var image: ?decode.Image = null;
+        var image: ?raster.Image = null;
         for (self.entries.items) |entry| if (entry.size == physical and std.mem.eql(u8, name, entry.name)) {
             image = entry.image;
             break;
@@ -150,7 +150,7 @@ pub const Icons = struct {
                 image = @import("desktop-icons.zig").load(resources, allocator, name, physical, 1, if (symbolic) @import("desktop-icons.zig").white else null);
             }
             if (image) |decoded| self.entries.append(allocator, .{ .name = name, .size = physical, .image = decoded }) catch |err| {
-                decoded.deinit(allocator);
+                allocator.free(decoded.pixels);
                 return err;
             };
         }

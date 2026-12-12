@@ -72,9 +72,7 @@ const Server = struct {
     clients: std.ArrayList(*Client) = .empty,
     requests: std.ArrayList(*Request) = .empty,
     sessions: std.ArrayList(*Session) = .empty,
-    /// The shell's idle service; the portal fixture runs without one.
     inactivity: ?*idle.Service = null,
-    /// Whether a request or a started screencast should keep the session awake.
     idle_inhibited: bool = false,
     serial: u64 = 0,
     quitting: bool = false,
@@ -355,10 +353,8 @@ const Request = struct {
             const request = session_info.pending orelse return;
             session_info.state = .started;
             server.updateIdleInhibition();
-            // streams: a(ua{sv}) of the PipeWire node and its properties.
             const size = [_]dbus.Value{ .{ .int32 = session_info.width }, .{ .int32 = session_info.height } };
             const properties = [_]Dict.Entry{ .{ .key = "source_type", .value = .{ .uint32 = 1 } }, .{ .key = "size", .value = .{ .structure = &size } } };
-            // Results are a{sv}, so the stream's own dictionary is built as a dynamic value.
             var property_items: [2]dbus.Value = undefined;
             var property_pairs: [2][2]dbus.Value = undefined;
             var boxed: [2]dbus.Value = .{ properties[0].value, properties[1].value };
@@ -387,7 +383,6 @@ const Request = struct {
         self.dbus_request = null;
         if (!self.closed and !self.server.quitting) switch (reply) {
             .ok => |message| if (message.read(struct { dbus.Fd })) |args| {
-                // The reply owns its descriptor; keep a duplicate for the lifetime of the inhibition.
                 const fd = linux.fcntl(args[0].value, linux.F.DUPFD_CLOEXEC, 0);
                 if (linux.errno(fd) == .SUCCESS) {
                     self.inhibitor_fd = @intCast(fd);
@@ -404,13 +399,11 @@ const Request = struct {
         defer self.destroy();
         self.respond(if (ok) 0 else 2, portal_options.empty);
     }
-    /// Opens `uri` with its default handler and answers the request when it has started.
     fn launchUri(self: *Request, uri: []const u8, activation_token: ?[]const u8) void {
         appinfo.launchDefaultForUri(self.server.environ, self.server.allocator, self.server.resources, self.server.loop, uri, .{ .activation_token = activation_token, .request = &self.dbus_request }, mainloop.erase(uriFinished), self) catch uriFinished(self, false);
     }
 };
 
-/// A string argument as a C string, allocated from the message's arena.
 fn cstring(message: *const dbus.Message, value: dbus.Value) ![]const u8 {
     return message.arena.dupe(u8, value.string);
 }
@@ -461,8 +454,6 @@ fn chooseFile(server: *Server, client_info: *Client, method: []const u8, args: [
 fn openRemote(environ: *const std.process.Environ.Map, server: *Server, client_info: *Client, args: []const dbus.Value, message: *const dbus.Message) !void {
     const session_info = server.session(args[0].object_path, client_info.sender) orelse return error.InvalidSession;
     if (session_info.state != .started) return error.InvalidSessionState;
-    // Host clients already have access to this socket. Sandboxed callers are
-    // rejected before dispatch rather than receiving an unrestricted remote.
     const runtime = environ.get("XDG_RUNTIME_DIR") orelse return error.NoRuntimeDirectory;
     const remote: []const u8 = environ.get("PIPEWIRE_REMOTE") orelse "pipewire-0";
     var path_buf: [std.Io.net.UnixAddress.max_len]u8 = undefined;
@@ -490,7 +481,6 @@ fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []co
         uri = try request.arena.allocator().dupe(u8, args[1].string);
         if (std.mem.indexOfScalar(u8, uri, ':') == null) return error.InvalidUri;
     } else {
-        // The handle carries the descriptor number; the message owns it, so work on a duplicate.
         const passed = args[1].fd;
         if (std.mem.indexOfScalar(i32, message.fds, passed) == null) return error.InvalidFileDescriptor;
         const fd_rc = linux.fcntl(passed, linux.F.DUPFD_CLOEXEC, 0);
@@ -537,7 +527,6 @@ fn replyHandle(server: *Server, message: *const dbus.Message, handle: []const u8
     server.connection.reply(message, .{dbus.ObjectPath{ .value = handle }}) catch {};
 }
 fn methodCall(server: *Server, message: *const dbus.Message) void {
-    // Exported methods only receive arguments matching their introspected signature.
     const args = message.values() catch return server.connection.replyError(message, "org.freedesktop.portal.Error.InvalidArgument", "InvalidArguments") catch {};
     dispatch(server.environ, server, message.sender orelse "", message.interface orelse "", message.member orelse "", args, message) catch |err| {
         server.connection.replyError(message, if (err == error.SandboxedClientUnsupported) "org.freedesktop.portal.Error.NotAllowed" else if (err == error.NotSupported) "org.freedesktop.portal.Error.NotSupported" else "org.freedesktop.portal.Error.InvalidArgument", @errorName(err)) catch {};
@@ -588,8 +577,6 @@ fn closeSessionCall(session_info: *Session, message: *const dbus.Message) void {
     server.closeSession(session_info);
     server.connection.reply(message, .{}) catch {};
 }
-/// The portal on a shared session connection: the shell hosts one while it
-/// serves, and the portal fixture runs one on its own.
 pub const Service = struct {
     server: Server,
 
@@ -612,7 +599,6 @@ pub const Service = struct {
     }
 };
 
-/// Fixed GNOME appearance values matching desktop.nix.
 const portal_settings = struct {
     const Setting = struct { key: []const u8, value: dbus.Value };
     const Namespace = struct { name: []const u8, settings: []const Setting };
@@ -679,21 +665,17 @@ const portal_settings = struct {
         }
         const args = try message.read(struct { []const u8, []const u8 });
         const value = read(args[0], args[1]) orelse return connection.replyError(message, "org.freedesktop.portal.Error.NotFound", "Requested setting not found");
-        // The deprecated Read wraps the value in a second variant.
         if (std.mem.eql(u8, method, "Read")) return connection.reply(message, .{dbus.Value{ .variant = &value }});
         try connection.reply(message, .{value});
     }
 };
 
-// Screen video producer: a native PipeWire node that drives its own graph,
-// starting a cycle for each captured frame. Capture and lifecycle run on the
-// broker's main loop; frames are copied into PipeWire buffers on the node thread.
 const Video = struct {
     const spa = @import("desktop-spa.zig");
     const Pod = @import("desktop-audio-pod.zig");
     const pipewire = @import("desktop-pipewire-node.zig");
     const Capturer = Capture.Capture;
-    const Image = @import("desktop-image.zig").Image;
+    const Image = @import("desktop-raster.zig").Image;
     pub const Stream = struct {
         allocator: std.mem.Allocator,
         io: std.Io,
@@ -711,10 +693,8 @@ const Video = struct {
         ticks: u32 = 0,
         callback: *const fn (?*anyopaque, ?u32) void,
         data: ?*anyopaque,
-        /// The latest frame, shared with the node thread.
         mutex: std.Io.Mutex = .init,
         image: ?Image = null,
-        /// Set on the node thread when a frame does not fit its buffer.
         broken: std.atomic.Value(bool) = .init(false),
 
         pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, name: []const u8, cursor: bool, callback: *const fn (?*anyopaque, ?u32) void, data: ?*anyopaque) !*Stream {
@@ -728,7 +708,7 @@ const Video = struct {
             if (self.timer != 0) _ = self.loop.remove(self.timer);
             if (self.capture) |capture| capture.destroy();
             if (self.node) |node| node.destroy();
-            if (self.image) |image| image.deinit(self.allocator);
+            if (self.image) |image| self.allocator.free(image.pixels);
             self.allocator.free(self.name);
             self.allocator.destroy(self);
         }
@@ -738,7 +718,7 @@ const Video = struct {
                 return;
             };
             if (self.node != null and (self.width != value.width or self.height != value.height)) {
-                value.deinit(self.allocator);
+                self.allocator.free(value.pixels);
                 self.failed = true;
                 return;
             }
@@ -746,7 +726,7 @@ const Video = struct {
             const old = self.image;
             self.image = value;
             self.mutex.unlock(self.io);
-            if (old) |previous| previous.deinit(self.allocator);
+            if (old) |previous| self.allocator.free(previous.pixels);
             if (self.node == null) {
                 self.width = value.width;
                 self.height = value.height;
@@ -793,7 +773,6 @@ const Video = struct {
                 if (node != spa.PW_ID_ANY) {
                     self.announced = true;
                     self.callback(self.data, node);
-                    // A successful callback retains this stream in the session.
                 }
             }
             if (self.announced and self.ticks % (if (state == .streaming) @as(u32, 3) else @as(u32, 100)) == 0) {
@@ -814,7 +793,6 @@ const Video = struct {
             builder.flags(spa.SPA_PARAM_BUFFERS_dataType, 1 << spa.SPA_DATA_MemFd) catch return null;
             return builder.view().bytes;
         }
-        /// Copies the latest frame into the cycle's buffer.
         fn process(self: *Stream, cycle: *pipewire.Cycle) void {
             const buffer = cycle.buffers[0] orelse return;
             self.mutex.lockUncancelable(self.io);

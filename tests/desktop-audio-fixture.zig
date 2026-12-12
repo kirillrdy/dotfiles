@@ -66,7 +66,6 @@ fn ui(service: *audio.Service, io: std.Io, environ: *const std.process.Environ.M
     try dialogs.show(.sound);
     const shell = dialogs.windows.items[0];
     const sound = shell.sound.?;
-    // Both shortcuts must reuse one native window and its audio controller.
     try dialogs.show(.network);
     assert(dialogs.windows.items.len == 1 and shell.mode == .network);
     shell.showPage(.wifi);
@@ -83,7 +82,6 @@ fn ui(service: *audio.Service, io: std.Io, environ: *const std.process.Environ.M
     deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 5_000_000;
     while ((controls.volume_timer != 0 or @abs((service.state(.output) orelse return error.NoOutput).percent - 63) > 0.01) and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) pump(loop);
     assert(@abs(service.state(.output).?.percent - 63) < 0.01);
-    // Rows survive volume-only changes, so dragging cannot target a freed row.
     const row = sound.view.rows.items.ptr;
     sound.setVolume(0, 47);
     try settleVolume(io, loop, service, sound, .output, 47);
@@ -95,7 +93,7 @@ fn ui(service: *audio.Service, io: std.Io, environ: *const std.process.Environ.M
     assert(service.state(.input).?.muted);
     const previous = service.node(.output).?.id;
     var selected: ?u32 = null;
-    sound.setVolume(0, 52); // This pending write belongs to the current device.
+    sound.setVolume(0, 52);
     click(sound, 0, .device);
     assert(sound.view.expanded == 0);
     for (sound.view.rows.items, 0..) |candidate, index| {
@@ -114,7 +112,6 @@ fn ui(service: *audio.Service, io: std.Io, environ: *const std.process.Environ.M
     assert(service.node(.output).?.id == selected.?);
     try settleVolume(io, loop, service, sound, .{ .id = previous }, 52);
     assert(sound.view.expanded == null);
-    // The device selector also opens, navigates and dismisses through the keyboard.
     sound.view.focus = .{ .control = .device };
     assert(sound.handleKey(0xff0d, 0));
     assert(sound.view.expanded == 0);
@@ -141,19 +138,16 @@ fn ui(service: *audio.Service, io: std.Io, environ: *const std.process.Environ.M
     assert(application_classes == 3);
     assert(sound.handleKey(0xff1b, 0));
     assert(sound.view.page == .sound and !sound.closed);
-    // Keyboard input uses the same path as native Wayland key events.
     sound.view.focus = null;
-    assert(sound.handleKey(0xff09, 0)); // Tab to the output slider.
+    assert(sound.handleKey(0xff09, 0));
     assert(sound.view.focus.?.row == 0 and sound.view.focus.?.control == .volume);
-    assert(sound.handleKey(0xff50, 0)); // Home clamps to zero.
-    assert(sound.handleKey(0xff53, 0)); // Right increases by five.
+    assert(sound.handleKey(0xff50, 0));
+    assert(sound.handleKey(0xff53, 0));
     try settleVolume(io, loop, service, sound, .output, 5);
-    // A pointer press/release on the track sets volume through native hit testing.
     click(sound, 0, .volume);
     try settleVolume(io, loop, service, sound, .output, 50);
     click(sound, 0, .test_sound);
     assert(sound.feedback.playing());
-    // Closing with a debounced write must remove its timeout and drain callbacks.
     sound.setVolume(0, 33);
     assert(sound.timer != 0);
     sound.activate(.{ .control = .mute });
@@ -204,8 +198,8 @@ pub fn main(ctx: fixture_util.Context) !void {
         assert(player.playing());
         const start_time = std.Io.Clock.awake.now(ctx.io).toMicroseconds();
         while (std.Io.Clock.awake.now(ctx.io).toMicroseconds() < start_time + 600_000) pump(loop);
-        assert(player.playing()); // The two-second stream is still delivering audio.
-        player.play(args[2]); // Repeated volume keys keep the existing sound.
+        assert(player.playing());
+        player.play(args[2]);
         while (std.Io.Clock.awake.now(ctx.io).toMicroseconds() < start_time + 2_300_000) pump(loop);
         assert(!player.playing());
         fixture_util.printOut(ctx.io, "PASS native event-sound playback without overlap\n", .{});

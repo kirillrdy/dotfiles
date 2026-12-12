@@ -11,7 +11,6 @@ const native = @import("desktop-panel-view.zig");
 const widgets = @import("desktop-widgets.zig");
 const raster = @import("desktop-raster.zig");
 
-// Objective-C runtime.
 const Id = ?*anyopaque;
 const Sel = ?*anyopaque;
 extern "c" fn objc_getClass(name: [*:0]const u8) Id;
@@ -21,7 +20,6 @@ extern "c" fn objc_allocateClassPair(superclass: Id, name: [*:0]const u8, extra:
 extern "c" fn objc_registerClassPair(class: Id) void;
 extern "c" fn class_addMethod(class: Id, name: Sel, imp: *const anyopaque, types: [*:0]const u8) bool;
 
-/// Sends `selector` with up to five arguments; arm64 needs the exact signature, not varargs.
 fn send(comptime R: type, target: Id, selector: [*:0]const u8, args: anytype) R {
     const s = sel_registerName(selector);
     const T = @TypeOf(args);
@@ -47,7 +45,6 @@ fn stringOf(allocator: std.mem.Allocator, value: []const u8) Id {
     defer allocator.free(z);
     return string(z);
 }
-/// Defines an Objective-C subclass with the given methods.
 fn subclass(superclass: [*:0]const u8, name: [*:0]const u8, methods: []const struct { [*:0]const u8, *const anyopaque, [*:0]const u8 }) Id {
     const result = objc_allocateClassPair(class(superclass), name, 0);
     for (methods) |method| _ = class_addMethod(result, sel_registerName(method[0]), method[1], method[2]);
@@ -55,7 +52,6 @@ fn subclass(superclass: [*:0]const u8, name: [*:0]const u8, methods: []const str
     return result;
 }
 
-// Core Graphics and Core Foundation.
 const NSSize = extern struct { width: f64, height: f64 };
 const NSPoint = extern struct { x: f64, y: f64 };
 const NSRect = extern struct { x: f64, y: f64, width: f64, height: f64 };
@@ -68,7 +64,6 @@ extern "c" fn CGDataProviderRelease(provider: ?*anyopaque) void;
 extern "c" fn CGImageCreate(width: usize, height: usize, bits_per_component: usize, bits_per_pixel: usize, bytes_per_row: usize, space: ?*anyopaque, info: u32, provider: ?*anyopaque, decode: ?[*]const f64, interpolate: bool, intent: i32) ?*anyopaque;
 extern "c" fn CGImageRelease(image: ?*anyopaque) void;
 
-/// A CGImage of premultiplied native-endian ARGB pixels; the caller releases it.
 fn cgImage(pixels: raster.Buffer) ?*anyopaque {
     const bytes = std.mem.sliceAsBytes(pixels.pixels);
     const copy = CFDataCreate(null, bytes.ptr, @intCast(bytes.len)) orelse return null;
@@ -77,11 +72,9 @@ fn cgImage(pixels: raster.Buffer) ?*anyopaque {
     defer CGDataProviderRelease(provider);
     const space = CGColorSpaceCreateDeviceRGB();
     defer CGColorSpaceRelease(space);
-    // kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little.
     return CGImageCreate(pixels.width, pixels.height, 8, 32, pixels.width * 4, space, 2 | (2 << 12), provider, null, false, 0);
 }
 
-/// An NSImage of the pixels, `scale` pixels per point.
 fn image(pixels: raster.Buffer, scale: u32) Id {
     const cg = cgImage(pixels) orelse return null;
     defer CGImageRelease(cg);
@@ -91,18 +84,14 @@ fn image(pixels: raster.Buffer, scale: u32) Id {
     return send(Id, result, "autorelease", .{});
 }
 
-/// Left to right; macOS hides the leftmost items first when the menu bar is full.
 const Kind = enum { claude, monitors, disk };
-/// Widgets whose readings come from the network, fetched off the main thread.
 const usage_kinds = [_]Kind{.claude};
 
-/// The Linux usage popup: the same view, in a borderless panel under the item.
 const Popup = struct {
     view: native.Usage,
     window: Id = null,
     content: Id = null,
     open: bool = false,
-    /// When it last closed; a click on the item that closed it must not reopen it.
     closed_at: i96 = 0,
 };
 
@@ -112,7 +101,6 @@ const Widget = struct {
     item: Id = null,
     menu: Id = null,
     popup: ?Popup = null,
-    /// Menu lines: the tooltip, then usage details.
     lines: std.ArrayList([]u8) = .empty,
     dirty: bool = true,
 
@@ -157,7 +145,6 @@ const Widget = struct {
     }
 };
 
-/// Usage replies, handed from the fetching thread to the main thread.
 const Mailbox = struct {
     mutex: std.Io.Mutex = .init,
     replies: [usage_kinds.len]?Reply = @splat(null),
@@ -210,7 +197,6 @@ const App = struct {
         for (&self.widgets) |*w| if (w.dirty) self.render(w);
     }
 
-    /// Menu bar text is dark on a light bar and light on a dark one.
     fn followAppearance(self: *App) void {
         const appearance = send(Id, self.widgets[0].button(), "effectiveAppearance", .{});
         const name = send(?[*:0]const u8, send(Id, appearance, "name", .{}), "UTF8String", .{}) orelse return;
@@ -224,7 +210,6 @@ const App = struct {
         }
     }
 
-    /// A buffer of `width` by `height` points at the screen's scale; the caller frees its pixels.
     fn buffer(self: *App, width: u32, height: u32) ?raster.Buffer {
         const pixel_width = width * self.scale;
         const pixel_height = height * self.scale;
@@ -246,7 +231,6 @@ const App = struct {
         if (w.menu != null) self.fillMenu(w);
     }
 
-    /// With DESKTOP_MACOS_DUMP set, writes `name`.png and its menu lines as `name`.txt there.
     fn dump(self: *App, name: []const u8, pixels: raster.Buffer, lines: []const []const u8) void {
         const dir = self.environ.get("DESKTOP_MACOS_DUMP") orelse return;
         const encoded = @import("desktop-png.zig").encode(self.allocator, .{
@@ -254,7 +238,6 @@ const App = struct {
             .width = pixels.width,
             .height = pixels.height,
             .stride = @as(usize, pixels.width) * 4,
-            .alpha = true,
         }) catch return;
         defer self.allocator.free(encoded);
         const path = std.fmt.allocPrint(self.allocator, "{s}/{s}.png", .{ dir, name }) catch return;
@@ -281,7 +264,6 @@ const App = struct {
         send(void, quit, "release", .{});
     }
 
-    /// The widget whose popup is open, if any.
     fn openPopup(self: *App) ?*Widget {
         for (&self.widgets) |*w| if (w.popup) |popup| if (popup.open) return w;
         return null;
@@ -290,7 +272,6 @@ const App = struct {
     fn toggle(self: *App, w: *Widget) void {
         const popup = &(w.popup orelse return);
         if (popup.open) return self.hide(w);
-        // The click that took focus from an open popup arrives after it closed.
         const now = std.Io.Clock.awake.now(self.io).nanoseconds;
         if (now - popup.closed_at < 300 * std.time.ns_per_ms) return;
         self.show(w, popup);
@@ -304,20 +285,18 @@ const App = struct {
         if (popup.window == null) {
             const window = send(Id, send(Id, panel_class, "alloc", .{}), "initWithContentRect:styleMask:backing:defer:", .{
                 NSRect{ .x = 0, .y = 0, .width = 1, .height = 1 },
-                @as(usize, 0), // NSWindowStyleMaskBorderless
-                @as(usize, 2), // NSBackingStoreBuffered
+                @as(usize, 0),
+                @as(usize, 2),
                 false,
             });
             send(void, window, "setOpaque:", .{false});
             send(void, window, "setBackgroundColor:", .{send(Id, class("NSColor"), "clearColor", .{})});
             send(void, window, "setHasShadow:", .{true});
-            // NSPopUpMenuWindowLevel, above the menu bar like a menu.
             send(void, window, "setLevel:", .{@as(isize, 101)});
             send(void, window, "setReleasedWhenClosed:", .{false});
             send(void, window, "setDelegate:", .{receiver});
             const content = send(Id, send(Id, popup_view_class, "alloc", .{}), "initWithFrame:", .{NSRect{ .x = 0, .y = 0, .width = 1, .height = 1 }});
             send(void, content, "setWantsLayer:", .{true});
-            // Mouse moved, entered and exited, always, over the visible rect.
             const tracking = send(Id, send(Id, class("NSTrackingArea"), "alloc", .{}), "initWithRect:options:owner:userInfo:", .{ NSRect{ .x = 0, .y = 0, .width = 0, .height = 0 }, @as(usize, 0x1 | 0x2 | 0x80 | 0x200), content, @as(Id, null) });
             send(void, content, "addTrackingArea:", .{tracking});
             send(void, tracking, "release", .{});
@@ -342,7 +321,6 @@ const App = struct {
         send(void, popup.window, "orderOut:", .{@as(Id, null)});
     }
 
-    /// Paints the popup and places it under its item, inside the screen.
     fn paintPopup(self: *App, w: *Widget, popup: *Popup) void {
         popup.view.prepare(self.allocator, self.scale) catch |err| {
             std.log.warn("{s} popup layout: {s}", .{ w.source(), @errorName(err) });
@@ -367,7 +345,6 @@ const App = struct {
         send(void, layer, "setContents:", .{cg});
     }
 
-    /// Asks the fetcher for fresh usage, as the popup's refresh button does on Linux.
     fn refresh(self: *App) void {
         for (usage_kinds) |kind| {
             const w = self.widget(kind);
@@ -380,7 +357,6 @@ const App = struct {
         self.mailbox.refresh.store(true, .release);
     }
 
-    /// Fetches usage every two minutes, or sooner when asked.
     fn fetchUsage(self: *App) void {
         while (true) {
             for (usage_kinds, 0..) |kind, i| {
@@ -424,31 +400,27 @@ fn acceptsFirstMouse(_: Id, _: Sel, _: Id) callconv(.c) bool {
     return true;
 }
 
-/// The open popup and the pointer in its view's points, top-left origin.
 fn pointer(event: Id) ?struct { *Widget, *Popup, NSPoint } {
     const w = app.openPopup() orelse return null;
     const popup = &w.popup.?;
     const location = send(NSPoint, event, "locationInWindow", .{});
     return .{ w, popup, send(NSPoint, popup.content, "convertPoint:fromView:", .{ location, @as(Id, null) }) };
 }
-fn onRefreshButton(popup: *const Popup, point: NSPoint) bool {
-    return popup.view.refreshRect().contains(point.x, point.y);
-}
 fn mouseDown(_: Id, _: Sel, event: Id) callconv(.c) void {
     const w, const popup, const point = pointer(event) orelse return;
     popup.view.keyboard_focus = false;
-    popup.view.pressed = popup.view.enabled and onRefreshButton(popup, point);
+    popup.view.pressed = popup.view.enabled and popup.view.refreshRect().contains(point.x, point.y);
     app.paintPopup(w, popup);
 }
 fn mouseUp(_: Id, _: Sel, event: Id) callconv(.c) void {
     const w, const popup, const point = pointer(event) orelse return;
-    const activate = popup.view.pressed and onRefreshButton(popup, point);
+    const activate = popup.view.pressed and popup.view.refreshRect().contains(point.x, point.y);
     popup.view.pressed = false;
     if (activate) app.refresh() else app.paintPopup(w, popup);
 }
 fn mouseMoved(_: Id, _: Sel, event: Id) callconv(.c) void {
     const w, const popup, const point = pointer(event) orelse return;
-    const hovered = onRefreshButton(popup, point);
+    const hovered = popup.view.refreshRect().contains(point.x, point.y);
     if (popup.view.hovered == hovered) return;
     popup.view.hovered = hovered;
     app.paintPopup(w, popup);
@@ -464,9 +436,9 @@ fn keyDown(_: Id, _: Sel, event: Id) callconv(.c) void {
     const w = app.openPopup() orelse return;
     const popup = &w.popup.?;
     switch (send(u16, event, "keyCode", .{})) {
-        53 => app.hide(w), // Escape
-        48 => popup.view.keyboard_focus = true, // Tab
-        36, 76, 49 => app.refresh(), // Return, keypad Enter, Space
+        53 => app.hide(w),
+        48 => popup.view.keyboard_focus = true,
+        36, 76, 49 => app.refresh(),
         else => return,
     }
     if (popup.open) app.paintPopup(w, popup);
@@ -481,7 +453,6 @@ pub fn main(init: std.process.Init) !void {
     defer resources.deinit();
 
     const ns_app = send(Id, class("NSApplication"), "sharedApplication", .{});
-    // NSApplicationActivationPolicyAccessory: no Dock icon or menu.
     _ = send(bool, ns_app, "setActivationPolicy:", .{@as(isize, 1)});
 
     receiver = send(Id, subclass("NSObject", "DesktopZigTarget", &.{
@@ -489,7 +460,6 @@ pub fn main(init: std.process.Init) !void {
         .{ "toggle:", @ptrCast(&onToggle), "v@:@" },
         .{ "windowDidResignKey:", @ptrCast(&onResignKey), "v@:@" },
     }), "new", .{});
-    // Borderless windows refuse key status, which keyboard input and closing on focus loss need.
     panel_class = subclass("NSPanel", "DesktopZigPanel", &.{
         .{ "canBecomeKeyWindow", @ptrCast(&yes), "B@:" },
     });
@@ -524,7 +494,6 @@ pub fn main(init: std.process.Init) !void {
                 .renderer = .{ .resources = &resources },
                 .monitors = kind == .monitors,
                 .compact = true,
-                // The menu bar is shared with other items: unlabeled graphs of the latest 30 samples.
                 .graph_width = 30,
                 .usage = usage,
                 .disk = kind == .disk,
@@ -539,10 +508,8 @@ pub fn main(init: std.process.Init) !void {
     state.height = @min(send(f64, bar, "thickness", .{}), 24);
     const screen = send(Id, class("NSScreen"), "mainScreen", .{});
     state.scale = @intFromFloat(@max(1, @round(send(f64, screen, "backingScaleFactor", .{}))));
-    // Status items fill in from the right, so add the rightmost first.
     var order = std.mem.reverseIterator(&state.widgets);
     while (order.nextPtr()) |w| {
-        // NSVariableStatusItemLength.
         w.item = send(Id, send(Id, bar, "statusItemWithLength:", .{@as(f64, -1)}), "retain", .{});
         if (w.popup != null) {
             send(void, w.button(), "setTarget:", .{receiver});

@@ -65,7 +65,6 @@ const osd_name = "org.dotfiles.DesktopOsd";
 const osd_path = "/org/dotfiles/DesktopOsd";
 var running = true;
 
-/// Runs `serve` or a media command forwarded by another invocation.
 fn run(self: *osd.Server, args: []const []const u8) ![]const u8 {
     if ((args.len == 1 or args.len == 2) and std.mem.eql(u8, args[0], "serve")) {
         if (self.ready) return "";

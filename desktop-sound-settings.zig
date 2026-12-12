@@ -25,8 +25,6 @@ pub const Sound = struct {
     refreshing: bool = false,
     flushing: bool = false,
     feedback: audio.Feedback,
-    // The settings shell owns window lifetime, drawing, and input dispatch.
-    /// Uses `shared` when the session lends its audio connection; the owner then reports changes through `audioChanged`.
     pub fn create(allocator: std.mem.Allocator, window: *host.Window, context: ?*anyopaque, navigate: *const fn (?*anyopaque, native.Control) void, shared: ?*audio.Service) !*Sound {
         const self = try allocator.create(Sound);
         self.* = .{ .allocator = allocator, .feedback = .{ .allocator = allocator, .io = window.io, .environ = window.environ, .loop = window.loop }, .view = .{ .resources = window.resources, .renderer = .{ .resources = window.resources } }, .window = window, .navigation_context = context, .navigate = navigate, .owns_service = shared == null };
@@ -107,7 +105,6 @@ pub const Sound = struct {
         }
         const layout = hash.final();
         if (self.layout == null or self.layout.? != layout) {
-            // Keep debounced writes attached to their old IDs before rebuilding.
             self.flushVolumes();
             self.view.invalidate(self.allocator);
             for (self.view.rows.items) |row| self.allocator.free(row.title);
@@ -154,7 +151,6 @@ pub const Sound = struct {
     fn flushVolumes(self: *Sound) void {
         if (self.timer != 0) _ = self.window.loop.remove(self.timer);
         self.timer = 0;
-        // Rejected writes may complete synchronously; keep row storage stable.
         self.flushing = true;
         defer self.flushing = false;
         for (self.view.rows.items) |*row| if (row.pending) |value| {
@@ -235,7 +231,6 @@ pub const Sound = struct {
                 self.failed = true;
                 self.setMessage(@errorName(err)) catch {};
             },
-            // Panels follow PipeWire's own change events.
             .value => {},
         }
         self.refresh() catch self.renderFailure();
@@ -363,7 +358,7 @@ pub const Sound = struct {
         }
         switch (symbol) {
             0xff1b => if (self.view.page == .levels) self.showPage(.sound) else self.close(),
-            0xff09, 0xfe20 => { // Tab / Shift-Tab
+            0xff09, 0xfe20 => {
                 self.view.moveFocus(modifiers & keyboard.shift != 0 or symbol == 0xfe20);
                 self.focus();
             },

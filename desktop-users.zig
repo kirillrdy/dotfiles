@@ -9,8 +9,6 @@ const linux = std.os.linux;
 const passwd_path = "/etc/passwd";
 const group_path = "/etc/group";
 
-/// One /etc/passwd entry. Its text fields point into its own line, so a copy
-/// of the struct stays valid while the original goes away.
 pub const User = struct {
     line: [1024]u8 = undefined,
     fields: [7]Field = undefined,
@@ -26,7 +24,6 @@ pub const User = struct {
     pub fn name(self: *const User) [:0]const u8 {
         return self.field(0);
     }
-    /// The first comma-separated part of the comment (GECOS) field.
     pub fn fullName(self: *const User) []const u8 {
         return std.mem.sliceTo(self.field(4), ',');
     }
@@ -37,10 +34,8 @@ pub const User = struct {
         return self.field(6);
     }
 
-    /// Parses a passwd line; null for comments, malformed or oversized lines.
     pub fn parse(text: []const u8) ?User {
         if (text.len == 0 or text.len >= @sizeOf(@FieldType(User, "line")) or text[0] == '#') return null;
-        // NIS compatibility entries name no account of their own.
         if (text[0] == '+' or text[0] == '-') return null;
         if (std.mem.indexOfScalar(u8, text, 0) != null) return null;
         var user: User = .{};
@@ -61,9 +56,6 @@ pub const User = struct {
     }
 };
 
-/// Reads a file line by line through a fixed buffer. Lines longer than the
-/// buffer are skipped whole. The std.Io.Threaded file calls this makes are
-/// plain system calls, so a forked child may use it before exec.
 const Lines = struct {
     reader: std.Io.File.Reader,
     buffer: [4096]u8 = undefined,
@@ -79,7 +71,6 @@ const Lines = struct {
 
     fn next(self: *Lines) ?[]const u8 {
         const reader = &self.reader.interface;
-        // The buffer moves with the struct, so point the reader at it anew.
         reader.buffer = &self.buffer;
         while (true) return reader.takeDelimiter('\n') catch |err| switch (err) {
             error.StreamTooLong => {
@@ -91,7 +82,6 @@ const Lines = struct {
     }
 };
 
-/// Iterates over every entry of a passwd file, like getpwent(3).
 pub const Iterator = struct {
     lines: Lines,
 
@@ -115,7 +105,6 @@ pub fn iterate(io: std.Io) error{Unavailable}!Iterator {
 
 const Key = union(enum) { name: []const u8, id: linux.uid_t };
 
-/// The first account in the passwd file at `path` matching `key`.
 fn lookupIn(io: std.Io, path: []const u8, key: Key) ?User {
     var users = iterateFile(io, path) catch return null;
     defer users.close();
@@ -129,21 +118,16 @@ fn lookupIn(io: std.Io, path: []const u8, key: Key) ?User {
     return null;
 }
 
-/// The first local account with this name, like getpwnam(3).
 pub fn byName(io: std.Io, name: []const u8) ?User {
     return lookupIn(io, passwd_path, .{ .name = name });
 }
 
-/// The first local account with this user ID, like getpwuid(3).
 pub fn byId(io: std.Io, uid: linux.uid_t) ?User {
     return lookupIn(io, passwd_path, .{ .id = uid });
 }
 
-/// The most supplementary groups one user is given, bounding the stack buffer.
 const max_groups = 1024;
 
-/// `primary` followed by every group in the group file listing `user` as a
-/// member, like getgrouplist(3). Groups past `out.len` are left out.
 fn groupsIn(io: std.Io, path: []const u8, user: []const u8, primary: linux.gid_t, out: []linux.gid_t) []linux.gid_t {
     if (out.len == 0) return out;
     out[0] = primary;
@@ -154,8 +138,8 @@ fn groupsIn(io: std.Io, path: []const u8, user: []const u8, primary: linux.gid_t
         if (count == out.len) break;
         if (line.len == 0 or line[0] == '#' or line[0] == '+' or line[0] == '-') continue;
         var fields = std.mem.splitScalar(u8, line, ':');
-        _ = fields.next() orelse continue; // name
-        _ = fields.next() orelse continue; // password
+        _ = fields.next() orelse continue;
+        _ = fields.next() orelse continue;
         const gid = std.fmt.parseInt(linux.gid_t, fields.next() orelse continue, 10) catch continue;
         var members = std.mem.splitScalar(u8, fields.next() orelse continue, ',');
         while (members.next()) |member| {
@@ -170,17 +154,12 @@ fn groupsIn(io: std.Io, path: []const u8, user: []const u8, primary: linux.gid_t
     return out[0..count];
 }
 
-/// Sets the calling thread's supplementary groups for `user`, like
-/// initgroups(3). Linux applies credentials per thread, so call this in a
-/// single-threaded child, as with `setIdentity`.
 fn initGroups(io: std.Io, user: []const u8, primary: linux.gid_t) error{SetGroupsFailed}!void {
     var buffer: [max_groups]linux.gid_t = undefined;
     const list = groupsIn(io, group_path, user, primary, &buffer);
     if (linux.errno(linux.setgroups(list.len, list.ptr)) != .SUCCESS) return error.SetGroupsFailed;
 }
 
-/// Drops to `user`'s groups, group and user ID, in that order. The system
-/// calls change only the calling thread, so this is for a forked child.
 pub fn setIdentity(io: std.Io, user: []const u8, uid: linux.uid_t, gid: linux.gid_t) error{ SetGroupsFailed, SetIdFailed }!void {
     try initGroups(io, user, gid);
     if (linux.errno(linux.setresgid(gid, gid, gid)) != .SUCCESS) return error.SetIdFailed;

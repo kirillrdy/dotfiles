@@ -42,7 +42,6 @@ pub const View = struct {
     pub fn object(self: View, expected: u32) Error!Object {
         if (self.kind() != p.SPA_TYPE_Object or self.bytes.len < 16 or word(self.bytes[8..]) != expected) return error.WrongPodType;
         const result = Object{ .view = self };
-        // Validate the entire object, including properties after the ones used.
         var cursor = result.iterator();
         while (try cursor.next() != null) {}
         return result;
@@ -192,7 +191,6 @@ test "SPA flags choice encodes choice header, Int child, and mask value" {
     const object = try builder.view().object(p.SPA_TYPE_OBJECT_ParamBuffers);
     const prop = object.property(p.SPA_PARAM_BUFFERS_dataType).?;
     try std.testing.expectEqual(@as(u32, p.SPA_TYPE_Choice), prop.kind());
-    // spa_pod_choice_body: choice type, flags, then the child {size, type}.
     try std.testing.expectEqual(@as(u32, p.SPA_CHOICE_Flags), word(prop.bytes[8..]));
     try std.testing.expectEqual(@as(u32, 4), word(prop.bytes[16..]));
     try std.testing.expectEqual(@as(u32, p.SPA_TYPE_Int), word(prop.bytes[20..]));

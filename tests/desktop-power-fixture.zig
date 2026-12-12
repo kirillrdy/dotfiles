@@ -51,7 +51,6 @@ test "integration: power profiles apply, persist, restore and roll back in priva
     }
     assert(backend.inspect(std.testing.allocator, std.testing.io).active == .balanced);
     for (backend.inspect(std.testing.allocator, std.testing.io).available) |available| assert(available);
-    // With no saved selection, boot defaults to balanced.
     try backend.restore(std.testing.allocator, std.testing.io);
     try f.expect("state/profile", "balanced");
     try backend.apply(std.testing.allocator, std.testing.io, .performance);
@@ -65,11 +64,10 @@ test "integration: power profiles apply, persist, restore and roll back in priva
     try f.expect("devices/system/cpu/cpufreq/policy2/energy_performance_preference", "power");
     try f.expect("state/profile", "power-saver");
     try f.write("firmware/acpi/platform_profile", "balanced");
-    assert(backend.inspect(std.testing.allocator, std.testing.io).active == null); // Mixed/external settings are not mislabelled.
+    assert(backend.inspect(std.testing.allocator, std.testing.io).active == null);
     try backend.restore(std.testing.allocator, std.testing.io);
     assert(backend.inspect(std.testing.allocator, std.testing.io).active == .@"power-saver");
 
-    // An unsupported platform profile must fail before changing any CPU settings.
     try f.write("firmware/acpi/platform_profile_choices", "quiet balanced\n");
     assert(!backend.inspect(std.testing.allocator, std.testing.io).available[0]);
     if (backend.apply(std.testing.allocator, std.testing.io, .performance)) |_| return error.ExpectedUnsupported else |err| assert(err == error.UnsupportedProfile);
@@ -77,7 +75,6 @@ test "integration: power profiles apply, persist, restore and roll back in priva
     try backend.apply(std.testing.allocator, std.testing.io, .@"power-saver");
     try f.expect("firmware/acpi/platform_profile", "quiet");
 
-    // Persistence failure rolls back every applied control and preserves saved state.
     const broken = power.Backend{ .root = f.root, .state = try f.file("missing-state") };
     if (broken.apply(std.testing.allocator, std.testing.io, .balanced)) |_| return error.ExpectedSaveFailure else |err| assert(err == error.SaveFailed);
     try f.expect("firmware/acpi/platform_profile", "quiet");
@@ -85,7 +82,6 @@ test "integration: power profiles apply, persist, restore and roll back in priva
     try f.expect("devices/system/cpu/cpufreq/policy2/energy_performance_preference", "power");
     try f.expect("state/profile", "power-saver");
 
-    // EPP-only systems work too, and a performance governor is changed first.
     try std.Io.Dir.cwd().deleteFile(std.testing.io, try f.file("firmware/acpi/platform_profile_choices"));
     try f.policy("policy0", "scaling_governor", "performance");
     try backend.apply(std.testing.allocator, std.testing.io, .balanced);
@@ -95,7 +91,6 @@ test "integration: power profiles apply, persist, restore and roll back in priva
     assert(!backend.inspect(std.testing.allocator, std.testing.io).available[0]);
     try backend.apply(std.testing.allocator, std.testing.io, .@"power-saver");
     try f.expect("devices/system/cpu/cpufreq/policy2/energy_performance_preference", "balance_power");
-    // Unsupported/corrupt persistent state is rejected, never interpreted as a path.
     try f.write("state/profile", "../performance");
     if (backend.restore(std.testing.allocator, std.testing.io)) |_| return error.ExpectedInvalid else |err| assert(err == error.InvalidProfile);
     std.debug.print("desktop-power: platform and EPP profiles, all policies, capability detection, persistence, restore and rollback passed\n", .{});

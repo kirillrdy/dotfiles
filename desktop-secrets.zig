@@ -50,13 +50,11 @@ fn without(comptime T: type, allocator: std.mem.Allocator, old: []const T, id: u
     }
     return out.toOwnedSlice(allocator);
 }
-/// A transferred secret: session, parameters, value and content type (`(oayays)`).
 const Secret = struct { dbus.ObjectPath, dbus.Bytes, dbus.Bytes, []const u8 };
 const SecretMap = dbus.Dict(dbus.ObjectPath, Secret);
 const Attributes = dbus.Dict([]const u8, []const u8);
 const Attribute = Attributes.Entry;
 const Properties = dbus.Dict([]const u8, dbus.Value);
-/// Arguments of the expected signature, or InvalidArgs.
 fn read(message: *const dbus.Message, comptime T: type) !T {
     return message.read(T) catch error.InvalidArgs;
 }
@@ -64,7 +62,6 @@ fn lookup(properties: Properties, key: []const u8) ?dbus.Value {
     for (properties.entries) |entry| if (std.mem.eql(u8, entry.key, key)) return entry.value;
     return null;
 }
-/// An `a{ss}` property value as attributes.
 fn attributeValue(allocator: std.mem.Allocator, value: dbus.Value) ![]const Attribute {
     const array = switch (value) {
         .array => |array| array,
@@ -225,7 +222,6 @@ const Server = struct {
     }
     fn lock(self: *Server) void {
         self.vault.lock();
-        // A pending prompt must not unlock after a screen-lock event.
         var i: usize = 0;
         while (i < self.objects.items.len) {
             const o = self.objects.items[i];
@@ -305,7 +301,6 @@ const Server = struct {
         }
         return true;
     }
-    /// A property's current value, allocated from `allocator`; null for unknown properties.
     fn property(self: *Server, o: *Object, prop: []const u8, allocator: std.mem.Allocator) !?dbus.Value {
         if (o.kind == .service and std.mem.eql(u8, prop, "Collections")) {
             const collections = self.vault.index().collections;
@@ -355,7 +350,6 @@ const Server = struct {
         if (targets.len != 0) o.targets = try self.allocator.dupe(Target, targets);
         return o;
     }
-    /// Ends a prompt; `result` is sent as the variant of Completed.
     fn complete(self: *Server, o: *Object, dismissed: bool, result: dbus.Value) void {
         self.bus.emitTo(o.owner, o.path, iface(.prompt), "Completed", .{ dismissed, result }) catch {};
         self.remove(o);
@@ -364,7 +358,6 @@ const Server = struct {
         if (o.started) return error.InvalidArgs;
         if (self.screen_locked or self.sleeping) return error.IsLocked;
         o.started = true;
-        // The service can start before Wayland; only prompts open a connection.
         const creating = self.vault.saved == null;
         const dialog = try Dialog.create(self.allocator, self.io, self.environ, self.loop, self.resources, .password, if (creating) "Choose a password for your new password vault." else "Enter your password to unlock saved passwords.", .{
             .title = if (creating) "Create Password Vault" else "Unlock Passwords",
@@ -481,7 +474,6 @@ const Server = struct {
             }
             if (o.kind == .collection) return bus.reply(message, .{@as([]const dbus.ObjectPath, found.items)});
             const none: []const dbus.ObjectPath = &.{};
-            // Unlocked, then locked results.
             return if (self.vault.key == null) bus.reply(message, .{ none, @as([]const dbus.ObjectPath, found.items) }) else bus.reply(message, .{ @as([]const dbus.ObjectPath, found.items), none });
         }
         if (std.mem.eql(u8, verb, "Lock") or std.mem.eql(u8, verb, "Unlock")) {
@@ -709,8 +701,6 @@ fn ownerChanged(self: *Server, message: *const dbus.Message) void {
         if (o.owner.len != 0 and std.mem.eql(u8, o.owner, args[0])) self.remove(o) else i += 1;
     }
 }
-/// Sleep locks every collection. The screen lock arrives as SetScreenLocked: this
-/// user service runs outside the login session, so logind's session signals never name it.
 fn prepareForSleep(self: *Server, message: *const dbus.Message) void {
     self.sleeping = (message.read(struct { bool }) catch return)[0];
     if (self.sleeping) self.lock();
@@ -742,8 +732,6 @@ pub fn runAt(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proce
     _ = try server.register(.service, 0, root, "");
     _ = try server.register(.login, 0, root, "");
     try server.reconcile();
-    // Activation releases queued client calls as soon as the name is owned.
-    // Register the complete object tree first.
     if ((bus.requestName(name, 4) catch return error.NameUnavailable) != 1) return error.NameUnavailable;
     const owners = try bus.subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", "/org/freedesktop/DBus", mainloop.erase(ownerChanged), &server);
     defer bus.unsubscribe(owners);
@@ -762,7 +750,6 @@ pub fn runAt(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proce
     }
     while (!server.stopping and !bus.closed) _ = loop.iteration(true);
 }
-/// Called by the display manager's dropped-privilege helper. Passwords travel through stdin, never argv or environment.
 pub fn loginUnlock(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, password: []const u8) !void {
     const bus = dbus.Connection.open(allocator, io, environ, .session) catch return error.NoSessionBus;
     defer bus.close();
@@ -773,7 +760,6 @@ test {
     _ = transport;
 }
 
-// The vault rewrites one authenticated snapshot on every set.
 const Aead = std.crypto.aead.chacha_poly.XChaCha20Poly1305;
 const file_name = "secrets.json";
 const max_size = 16 * 1024 * 1024;
@@ -866,8 +852,6 @@ const Vault = struct {
         return find(if (self.values) |values| values.value else &.{}, id);
     }
 
-    /// Replaces the listed secrets and drops secrets whose items were deleted.
-    /// The index and values take effect together after the file is replaced.
     fn set(self: *Vault, next_index: Index, updates: []const Value) !void {
         if (self.key == null) return error.IsLocked;
         var values: std.ArrayList(Value) = .empty;
@@ -968,7 +952,6 @@ test "set persists binary values and locking requires the password again" {
     }
 }
 
-/// Secret Service's specified legacy DH/HKDF/AES-CBC transport.
 const transport = struct {
     const Hkdf = std.crypto.kdf.hkdf.HkdfSha256;
     const algorithm = "dh-ietf1024-sha256-aes128-cbc-pkcs7";
@@ -983,7 +966,6 @@ const transport = struct {
         const m = try Mod.fromBytes(&prime, .big);
         const g = try Fe.fromPrimitive(u8, m, 2);
         const y = try Fe.fromBytes(m, peer, .big);
-        // Reject trivial peer keys, including p-1.
         if (Fe.compare(y, g) == .lt or Fe.compare(y, m.sub(try Fe.fromPrimitive(u8, m, 0), m.one())) != .lt) return error.InvalidPublicKey;
         var exponent: [32]u8 = undefined;
         defer std.crypto.secureZero(u8, &exponent);

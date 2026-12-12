@@ -3,7 +3,6 @@ const std = @import("std");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
 const fdio = @import("desktop-fd");
-// Test builds account for service state and asynchronous callback allocations.
 
 pub const State = struct {
     present: bool = false,
@@ -12,7 +11,6 @@ pub const State = struct {
     energy_full: f64 = 0,
     energy_full_design: f64 = 0,
     capacity: f64 = 0,
-    /// Charge cycles reported by a single battery; zero when unknown or aggregated.
     cycle_count: u32 = 0,
     energy_rate: f64 = 0,
     percent: f64 = 0,
@@ -33,8 +31,6 @@ pub const State = struct {
     }
     pub fn icon(self: State, buffer: []u8) ![]u8 {
         if (!self.visible()) return std.fmt.bufPrint(buffer, "battery-missing-symbolic", .{});
-        // Full batteries can report slightly less than 100%; Adwaita only
-        // provides the charged icon at level 100.
         if (self.state == 4 or (self.state == 1 and self.percent >= 100)) return std.fmt.bufPrint(buffer, "battery-level-100-charged-symbolic", .{});
         const level: u32 = @as(u32, @intFromFloat(self.percent)) / 10 * 10;
         const suffix: []const u8 = if (self.state == 1) "-charging" else if (self.state == 5 and self.charge_threshold) "-plugged-in" else "";
@@ -76,7 +72,6 @@ test "battery presentation preserves levels, charging states, and exact estimate
 const Warning = enum(u32) { none = 1, discharging = 2, low = 3, critical = 4, action = 5 };
 pub const Alerts = struct {
     last: Warning = .none,
-    /// Notify once per severity per discharge, with hysteresis when recovering.
     pub fn update(self: *Alerts, value: State) ?Warning {
         if (!value.visible() or !value.on_battery or value.percent > 22) self.last = .none;
         const level = value.warning();
@@ -308,11 +303,6 @@ fn powerSupplyEvent(payload: []const u8, sender_pid: u32) bool {
     return false;
 }
 
-/// Reads the batteries in `std.Io` tasks and reports changes on the main loop.
-///
-/// One task polls every `poll_ms` and, with `events`, reads again 100 ms
-/// after a power_supply uevent; `refresh` asks for a read now. Readings are
-/// numbered as they start, so a slower, older read never replaces a newer one.
 pub const Service = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -324,18 +314,14 @@ pub const Service = struct {
     poll_ms: u32,
     events: bool,
     watcher: ?std.Io.Future(void) = null,
-    /// Reads asked for by `refresh`.
     reads: std.Io.Group = .init,
     started: std.atomic.Value(u64) = .init(0),
-    /// The newest reading on its way to the main loop, guarded by `mailbox`.
     mailbox: std.Io.Mutex = .init,
     latest: ?State = null,
     latest_number: u64 = 0,
     delivery: u32 = 0,
-    // Main loop state.
     value: State = .{},
     sent: bool = false,
-    /// A reading was asked for and has not been reported yet.
     pending: bool = true,
     stopped: bool = false,
 
@@ -354,7 +340,6 @@ pub const Service = struct {
         self.allocator.free(self.root);
         self.allocator.destroy(self);
     }
-    /// Stops reading; nothing is reported afterwards.
     pub fn stop(self: *Service) void {
         if (self.stopped) return;
         self.stopped = true;
@@ -367,18 +352,14 @@ pub const Service = struct {
         if (self.delivery != 0) _ = self.loop.remove(self.delivery);
         self.delivery = 0;
     }
-    /// Reads the batteries again now.
     pub fn refresh(self: *Service) void {
         if (self.stopped) return;
         self.pending = true;
-        // Concurrently, so a busy pool never runs the sysfs read on the UI thread.
         self.reads.concurrent(self.io, read, .{self}) catch self.read();
     }
 
     fn read(self: *Service) void {
         const number = self.started.fetchAdd(1, .acq_rel) + 1;
-        // Backend reads swallow errors, Canceled included, and a cancel request is
-        // delivered only once: shield them so `watch` still sees it and `stop` returns.
         const protection = self.io.swapCancelProtection(.blocked);
         const state = self.backend.read(self.io);
         _ = self.io.swapCancelProtection(protection);
@@ -434,7 +415,6 @@ pub const Service = struct {
                     .none => {},
                     .lost => self.read(),
                     .power => {
-                        // Events arrive in bursts; read once they settle.
                         io.sleep(.fromMilliseconds(100), .awake) catch return;
                         if (drain(socket.?) == .closed) closeEvents(&socket);
                         self.read();
@@ -447,7 +427,6 @@ pub const Service = struct {
                 continue;
             }
             if (std.Io.Clock.awake.now(io).nanoseconds < next_poll.raw.nanoseconds) continue;
-            // Lost or never opened events are tried again at each poll.
             connect = self.events;
             self.read();
             next_poll = .fromNow(io, .{ .raw = .fromMilliseconds(self.poll_ms), .clock = .awake });
@@ -471,7 +450,6 @@ pub const Service = struct {
         return fd;
     }
 
-    /// Reads every queued uevent without waiting.
     const Drained = enum { none, power, lost, closed };
 
     fn drain(fd: linux.fd_t) Drained {
@@ -485,7 +463,6 @@ pub const Service = struct {
                 .SUCCESS => {},
                 .INTR => continue,
                 .AGAIN => return result,
-                // A lost event is recovered by reading sysfs.
                 .NOBUFS => return if (result == .power) .power else .lost,
                 else => return .closed,
             }
@@ -554,7 +531,6 @@ test "only complete kernel power-supply events trigger a scan" {
     try std.testing.expect(!powerSupplyEvent("NOT_SUBSYSTEM=power_supply\x00", 0));
 }
 
-/// Session-only warnings, shown by the shell; the system monitor never raises them.
 pub fn notifyWarning(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, level: Warning) void {
     const title: []const u8 = switch (level) {
         .low => "Battery Low",
@@ -575,12 +551,10 @@ test "destroying a service with reads in flight reports nothing afterwards" {
         }
     };
     var delivered = false;
-    // Repeated, so stopping lands in the middle of a read some of the time.
     for (0..50) |_| {
         const service = try Service.create(std.testing.allocator, std.testing.io, loop, .{ .backend = .{ .root = "/nonexistent/desktop-battery-test" }, .events = false }, mainloop.erase(Callback.changed), &delivered);
         service.refresh();
         service.refresh();
-        // Stopping waits for the reads, and drops a delivery they queued.
         service.destroy();
     }
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 200000;
@@ -610,12 +584,9 @@ test "a service reports its first reading, then only changes" {
         std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expect(!service.pending);
-    // Polls every 10 ms read the same empty tree: one report.
     try std.testing.expectEqual(@as(u32, 1), count.reports);
 }
 
-// Critical-battery protection for the session: after a grace period on battery
-// at the action level, ask logind for hybrid sleep, hibernation or power-off.
 pub const critical = struct {
     const dbus = @import("dbus");
     const dbus_loop = @import("desktop-dbus-loop.zig");
@@ -640,11 +611,9 @@ pub const critical = struct {
         }
     };
     const GuardOptions = struct {
-        /// Re-read just before acting; tests supply their own tree.
         backend: Backend = .{},
         action_delay_us: i64 = 20 * 1000000,
     };
-    /// Fed battery readings by its owner; acts through logind on the system bus.
     pub const Guard = struct {
         allocator: std.mem.Allocator,
         io: std.Io,
@@ -666,7 +635,6 @@ pub const critical = struct {
             self.timer = loop.timeout(250, self, tick);
             return self;
         }
-        /// Waits for logind calls already sent; jobs re-reading sysfs finish first.
         pub fn destroy(self: *Guard) void {
             self.stopping = true;
             _ = self.loop.remove(self.timer);
@@ -706,7 +674,6 @@ pub const critical = struct {
             return true;
         }
     };
-    /// One critical action: the first action logind allows, after re-reading the batteries.
     const Job = struct {
         guard: *Guard,
         generation: u64,
@@ -752,7 +719,6 @@ pub const critical = struct {
             if (!self.current()) return self.finish(false);
             const message = switch (reply) {
                 .ok => |value| value,
-                // A refused capability or a failed action falls back to the next action.
                 .failed => {
                     self.index += 1;
                     return self.next();
@@ -761,7 +727,6 @@ pub const critical = struct {
             if (self.stage == .action) return self.finish(true);
             const status = message.read(struct { []const u8 }) catch .{""};
             if (std.mem.eql(u8, status[0], "yes")) {
-                // Re-read AC and every battery after capability negotiation, before acting.
                 self.guard.loop.background(self, validateWork, validated);
                 return;
             }

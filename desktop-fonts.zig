@@ -9,14 +9,11 @@ const paths = @import("desktop-paths.zig");
 pub const Font = struct {
     path: []const u8,
     index: c_long,
-    /// The typographic family (name ID 16) and the legacy family (name ID 1).
     families: [2][]const u8,
     weight: f64,
-    /// OpenType wght axis range; equal to `weight` for static faces.
     weight_min: f64,
     weight_max: f64,
     italic: bool,
-    /// OS/2 usWidthClass: 5 is normal.
     width: u16,
 
     fn deinit(self: Font, allocator: std.mem.Allocator) void {
@@ -25,25 +22,16 @@ pub const Font = struct {
     }
 };
 
-/// A fallback candidate for one requested family, weight and slant.
 pub const Match = struct {
     font: *const Font,
-    /// Synthesize bold: the request is bold but the face is at most medium.
     embolden: bool,
 };
 
-/// The installed faces and family aliases, scanned once by an owner that
-/// renders text and freed with it.
 pub const Catalog = struct {
     allocator: std.mem.Allocator,
-    /// Each font owns its path and both family names.
     fonts: []const Font,
-    /// Family names in lower case, each mapped to its alias expansion. Keys
-    /// and every listed family are owned.
     aliases: std.StringHashMapUnmanaged(Alias),
 
-    /// Reads fonts.conf ($FONTCONFIG_FILE, else /etc/fonts/fonts.conf) and the
-    /// faces in its directories; `dirs` resolves "xdg" prefixes and "~/".
     pub fn load(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, dirs: *const paths.Dirs) Catalog {
         const file = environ.get("FONTCONFIG_FILE") orelse "/etc/fonts/fonts.conf";
         var config: Config = .{ .io = io, .user_dirs = dirs, .allocator = allocator };
@@ -91,7 +79,6 @@ fn freeAliases(allocator: std.mem.Allocator, aliases: *std.StringHashMapUnmanage
     aliases.deinit(allocator);
 }
 
-/// Replaces `list` with copies of `added` placed before or after its families.
 fn extend(allocator: std.mem.Allocator, list: *[]const []const u8, added: []const []const u8, position: enum { front, back }) !void {
     if (added.len == 0) return;
     const result = try allocator.alloc([]const u8, list.len + added.len);
@@ -113,16 +100,11 @@ fn extend(allocator: std.mem.Allocator, list: *[]const []const u8, added: []cons
 
 const generic = [_][]const u8{ "sans-serif", "serif", "monospace", "emoji", "math", "system-ui", "cursive", "fantasy" };
 
-// ---------------------------------------------------------------- fonts.conf
-
 const Config = struct {
     io: std.Io,
-    /// Where "xdg" prefixes and "~/" point.
     user_dirs: *const paths.Dirs,
     allocator: std.mem.Allocator,
-    /// Font directories, owned and freed by freeDirs.
     dirs: std.ArrayList([]const u8) = .empty,
-    /// Moved into the catalog; see Catalog.aliases.
     aliases: std.StringHashMapUnmanaged(Alias) = .empty,
 
     fn freeDirs(self: *Config) void {
@@ -130,7 +112,6 @@ const Config = struct {
         self.dirs.deinit(self.allocator);
     }
 
-    /// Reads a configuration file or, for a directory, its *.conf files in name order.
     fn read(self: *Config, path: []const u8, depth: u32) void {
         if (depth > 8) return;
         if (paths.isDirectory(self.io, path)) {
@@ -156,7 +137,6 @@ const Config = struct {
 
     fn parse(self: *Config, xml: []const u8, base: []const u8, depth: u32) !void {
         var tags: Tags = .{ .xml = xml };
-        // Only <dir>, <include> and <alias> at the top level carry anything we use.
         while (tags.next()) |tag| {
             if (tag.closing or tag.self_closing) continue;
             if (std.mem.eql(u8, tag.name, "dir")) {
@@ -181,8 +161,6 @@ const Config = struct {
 
     fn alias(self: *Config, tags: *Tags) !void {
         const allocator = self.allocator;
-        // Every family outside prefer/accept/default is matched, as in
-        // fontconfig: 45-latin.conf lists many families in one alias.
         var names: std.ArrayList([]const u8) = .empty;
         var lists: [3]std.ArrayList([]const u8) = .{ .empty, .empty, .empty };
         defer {
@@ -215,14 +193,12 @@ const Config = struct {
             };
             if (entry.found_existing) allocator.free(key) else entry.value_ptr.* = .{};
             const value = entry.value_ptr;
-            // Later rules apply after earlier ones: their prefers land closer to the family.
             try extend(allocator, &value.prefer, lists[0].items, .back);
             try extend(allocator, &value.accept, lists[1].items, .front);
             try extend(allocator, &value.default, lists[2].items, .back);
         }
     }
 
-    /// The directory `value` names, owned by the caller; null when empty.
     fn resolve(self: *Config, value: []const u8, prefix: ?[]const u8, base: []const u8, xdg: enum { data, config }) !?[]const u8 {
         if (value.len == 0) return null;
         if (prefix) |p| if (std.mem.eql(u8, p, "xdg")) {
@@ -236,7 +212,6 @@ const Config = struct {
 
 const Tag = struct { name: []const u8, attributes: []const u8, closing: bool, self_closing: bool, end: usize };
 
-/// A minimal XML tag scanner for fontconfig's configuration format.
 const Tags = struct {
     xml: []const u8,
     position: usize = 0,
@@ -261,7 +236,6 @@ const Tags = struct {
         return null;
     }
 
-    /// The text up to the matching close tag, which is consumed.
     fn text(self: *Tags, name: []const u8) []const u8 {
         const start = self.position;
         while (self.next()) |tag| {
@@ -287,7 +261,6 @@ fn attribute(attributes: []const u8, key: []const u8) ?[]const u8 {
     return null;
 }
 
-/// `value` with XML entities replaced, owned by the caller.
 fn decode(allocator: std.mem.Allocator, value: []const u8) ![]const u8 {
     if (std.mem.indexOfScalar(u8, value, '&') == null) return allocator.dupe(u8, value);
     var out: std.ArrayList(u8) = .empty;
@@ -308,8 +281,6 @@ fn decode(allocator: std.mem.Allocator, value: []const u8) ![]const u8 {
     }
     return out.toOwnedSlice(allocator);
 }
-
-// ---------------------------------------------------------------- Scanning
 
 fn scanDirectory(io: std.Io, allocator: std.mem.Allocator, dir: []const u8, seen: *std.AutoHashMapUnmanaged(u128, void), fonts: *std.ArrayList(Font), depth: u32) void {
     if (depth > 8) return;
@@ -334,9 +305,6 @@ fn scanDirectory(io: std.Io, allocator: std.mem.Allocator, dir: []const u8, seen
         const known = for ([_][]const u8{ ".ttf", ".otf", ".ttc", ".otc" }) |suffix| {
             if (std.ascii.eqlIgnoreCase(extension, suffix)) break true;
         } else false;
-        // Directories are often listed twice through different store paths:
-        // the same file is scanned once, while equal names in different
-        // directories are different fonts.
         if (!known) continue;
         const id = paths.identity(path) orelse continue;
         if ((seen.getOrPut(allocator, id) catch continue).found_existing) continue;
@@ -349,7 +317,6 @@ fn scanFile(io: std.Io, allocator: std.mem.Allocator, path: []const u8, fonts: *
     defer file.close();
     for (0..file.faces()) |index| {
         const face = opentype.Font.init(file.bytes, @intCast(index)) catch continue;
-        // Faces without outlines are skipped, except color emoji, as in fontconfig.
         if (!face.scalable() and !face.color) continue;
         const font = describe(allocator, &face, path, @intCast(index)) catch continue;
         fonts.append(allocator, font) catch {
@@ -359,14 +326,12 @@ fn scanFile(io: std.Io, allocator: std.mem.Allocator, path: []const u8, fonts: *
     }
 }
 
-/// A catalog entry for `face`, owning a copy of `path` and both family names.
 fn describe(allocator: std.mem.Allocator, face: *const opentype.Font, path: []const u8, index: c_long) !Font {
     const names = try face.familyNames(allocator);
     errdefer names.deinit(allocator);
     const first = names.typographic orelse names.legacy orelse return error.Unnamed;
     const owned_path = try allocator.dupe(u8, path);
     errdefer allocator.free(owned_path);
-    // A face with only one family name gets a copy, so each font frees both.
     const second = if (names.typographic != null and names.legacy != null) names.legacy.? else try allocator.dupe(u8, first);
     const style = face.style();
     var font: Font = .{ .path = owned_path, .index = index, .families = .{ first, second }, .weight = style.weight, .weight_min = style.weight, .weight_max = style.weight, .italic = style.italic, .width = style.width };
@@ -378,15 +343,9 @@ fn describe(allocator: std.mem.Allocator, face: *const opentype.Font, path: []co
     return font;
 }
 
-// ---------------------------------------------------------------- Matching
-
-/// The fallback order for a comma-separated family list: the requested
-/// families and their aliases, then the generic sans-serif family, then
-/// every other installed family. Each family contributes its closest face.
 pub fn sort(allocator: std.mem.Allocator, from: *const Catalog, families: []const u8, weight: f64, italic: bool) ![]Match {
     var order: std.ArrayList([]const u8) = .empty;
     defer order.deinit(allocator);
-    // Matches refer to the catalog, so the lowered request names are temporary.
     var keys: std.ArrayList([]const u8) = .empty;
     defer {
         for (keys.items) |key| allocator.free(key);
@@ -405,7 +364,6 @@ pub fn sort(allocator: std.mem.Allocator, from: *const Catalog, families: []cons
         for (generic) |g| requested_generic = requested_generic or std.mem.eql(u8, key, g);
         try expand(allocator, from, key, &order, 0);
     }
-    // fontconfig appends sans-serif to requests that name no generic family.
     if (!requested_generic) try expand(allocator, from, "sans-serif", &order, 0);
 
     const used = try allocator.alloc(bool, from.fonts.len);
@@ -418,7 +376,6 @@ pub fn sort(allocator: std.mem.Allocator, from: *const Catalog, families: []cons
     for (order.items) |family| {
         if (try best(allocator, from, family, weight, italic, used, &families_taken)) |match| try result.append(allocator, match);
     }
-    // Every remaining family, in catalog order, for coverage fallback.
     for (from.fonts) |font| {
         if (families_taken.contains(font.families[0])) continue;
         if (try best(allocator, from, font.families[0], weight, italic, used, &families_taken)) |match| try result.append(allocator, match);
@@ -440,7 +397,6 @@ fn expand(allocator: std.mem.Allocator, from: *const Catalog, family: []const u8
     for (alias.default) |name| try expand(allocator, from, name, order, depth + 1);
 }
 
-/// The face of `family` closest in slant, then weight, then width.
 fn best(allocator: std.mem.Allocator, from: *const Catalog, family: []const u8, weight: f64, italic: bool, used: []bool, taken: *std.StringHashMapUnmanaged(void)) !?Match {
     var chosen: ?usize = null;
     var chosen_score: f64 = std.math.inf(f64);
@@ -451,7 +407,6 @@ fn best(allocator: std.mem.Allocator, from: *const Catalog, family: []const u8, 
         const distance = if (weight < font.weight_min) font.weight_min - weight else if (weight > font.weight_max) weight - font.weight_max else 0;
         var score = distance + @as(f64, @floatFromInt(@abs(@as(i32, font.width) - 5))) * 0.1;
         if (font.italic != italic) score += 10000;
-        // A face whose legacy family is the request is the canonical one (not Condensed).
         if (!legacy_match) score += 0.05;
         if (score < chosen_score) {
             chosen = i;

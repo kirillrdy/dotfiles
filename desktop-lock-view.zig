@@ -15,10 +15,8 @@ pub const Stage = enum { clock, prompt };
 pub const Frame = struct {
     stage: Stage = .clock,
     status: Status = .ready,
-    /// Characters shown as bullets; the password itself never reaches the view.
     typed: usize = 0,
     caps_lock: bool = false,
-    /// Spinner rotation in radians while authenticating.
     spin: f64 = 0,
 };
 
@@ -28,7 +26,6 @@ pub const Options = struct {
     name: []const u8,
 };
 
-// GNOME Shell unlockDialog.js dims the blurred wallpaper to BLUR_BRIGHTNESS.
 const brightness = 0.65;
 const fallback_background: u32 = 0xff1d1d20;
 const warning = login.warning;
@@ -42,7 +39,6 @@ const row_spacing = login.row_spacing;
 const Label = enum { time, date, hint, name, placeholder, failed, caps };
 const label_count = @typeInfo(Label).@"enum".field_names.len;
 
-/// The geometry the client needs for pointer hit testing, in logical pixels.
 pub const Layout = struct {
     back: raster.Rect,
 
@@ -63,8 +59,8 @@ pub const View = struct {
     allocator: std.mem.Allocator,
     resources: *Resources,
     renderer: text.Renderer,
-    backdrop: ?decode.Image = null,
-    avatar: ?decode.Image = null,
+    backdrop: ?raster.Image = null,
+    avatar: ?raster.Image = null,
     name: []u8,
     time: [32:0]u8 = @splat(0),
     date: [96:0]u8 = @splat(0),
@@ -74,7 +70,6 @@ pub const View = struct {
     pub fn init(allocator: std.mem.Allocator, resources: *Resources, options: Options) !View {
         var self: View = .{ .allocator = allocator, .resources = resources, .renderer = .{ .resources = resources }, .name = try allocator.dupe(u8, options.name) };
         if (options.wallpaper) |path| {
-            // A small decode is enough: the blur removes all detail anyway.
             if (decode.file(allocator, resources.io, path, 256)) |image| {
                 blur(image);
                 self.backdrop = image;
@@ -89,8 +84,8 @@ pub const View = struct {
     pub fn deinit(self: *View) void {
         self.release();
         self.renderer.deinit();
-        if (self.backdrop) |image| image.deinit(self.allocator);
-        if (self.avatar) |image| image.deinit(self.allocator);
+        if (self.backdrop) |image| self.allocator.free(image.pixels);
+        if (self.avatar) |image| self.allocator.free(image.pixels);
         self.allocator.free(self.name);
         self.* = undefined;
     }
@@ -102,12 +97,10 @@ pub const View = struct {
         }
     }
 
-    /// Reformats the clock; returns whether the visible text changed.
     pub fn tick(self: *View) bool {
         const now = DateTime.now(self.resources.io, self.resources.localZone()) catch return false;
         var changed = false;
         var scratch: [64]u8 = undefined;
-        // GNOME's unlock dialog formats: 24-hour time and "%A %B %-d".
         for ([_]struct { buffer: []u8, format: []const u8 }{ .{ .buffer = &self.time, .format = "%H:%M" }, .{ .buffer = &self.date, .format = "%A %B %-d" } }) |entry| {
             const formatted = now.format(&scratch, entry.format) catch continue;
             if (formatted.len >= entry.buffer.len) continue;
@@ -148,7 +141,6 @@ pub const View = struct {
                 .caps => "Caps lock is on.",
             };
             if (value.len == 0) continue;
-            // Sizes follow gnome-shell's stylesheet: 64pt clock, 16pt date, 15pt title.
             const font: []const u8, const size: f64 = switch (label) {
                 .time => .{ "Adwaita Sans Light", 85.333 },
                 .date => .{ "Adwaita Sans", 21.333 },
@@ -162,15 +154,13 @@ pub const View = struct {
         }
     }
 
-    /// Paints the blurred wallpaper. Callers cache the result per output size.
     pub fn background(self: *const View, target: raster.Buffer) void {
         const full: raster.Region = .{ .x = 0, .y = 0, .width = target.width, .height = target.height };
         if (self.backdrop) |image| {
-            raster.cover(target, image.view()) catch raster.fill(target, full, fallback_background, .source);
+            raster.cover(target, image) catch raster.fill(target, full, fallback_background, .source);
         } else raster.fill(target, full, fallback_background, .source);
     }
 
-    /// Paints the dialog over a buffer that already holds `background`.
     pub fn paint(self: *View, target: raster.Buffer, scale: u32, frame: Frame) void {
         self.prepare(scale) catch {};
         const canvas: raster.Canvas = .{ .target = target, .scale = @floatFromInt(scale) };
@@ -186,7 +176,6 @@ pub const View = struct {
         return self.masks[@backingInt(label)];
     }
 
-    /// Logical width and height of a label.
     fn extent(self: *const View, label: Label) [2]f64 {
         return login.maskExtent(self.labelMask(label), self.scale);
     }
@@ -214,15 +203,12 @@ pub const View = struct {
         const layout = Layout.compute(width, height);
         const row_y = layout.back.y;
         const center_y = row_y + entry_height / 2;
-        // Back button, as GNOME's circular cancel button returns to the clock.
         login.paintBackButton(canvas, layout.back, busy, false);
 
-        // Pill-shaped entry with GNOME's focus ring.
         const entry: raster.Rect = .{ .x = @round((width - entry_width) / 2), .y = row_y, .width = entry_width, .height = entry_height };
         login.paintEntryFrame(canvas, entry, busy);
         login.paintPasswordDots(canvas, entry, frame.typed, busy, self.labelMask(.placeholder), self.scale);
 
-        // The right well holds GNOME's spinner while PAM runs.
         if (busy) {
             login.paintSpinner(canvas, entry.x + entry_width + row_spacing + button_size / 2, center_y, frame.spin);
         }
@@ -232,9 +218,8 @@ pub const View = struct {
     }
 };
 
-/// Three box-blur passes approximate a Gaussian; the result is dimmed like GNOME's.
-fn blur(image: decode.Image) void {
-    const pixels = std.mem.bytesAsSlice(u32, image.pixels);
+fn blur(image: raster.Image) void {
+    const pixels: []u32 = @constCast(std.mem.bytesAsSlice(u32, image.pixels));
     const stride = image.stride / 4;
     const radius: usize = @max(1, @max(image.width, image.height) / 48);
     var scratch: [4096]u32 = undefined;
@@ -253,7 +238,6 @@ fn blur(image: decode.Image) void {
     };
 }
 
-/// One running-sum box filter along a row or column, clamping at the edges.
 fn boxPass(line: []u32, step: usize, len: usize, radius: usize, scratch: []u32) void {
     for (0..len) |i| scratch[i] = line[i * step];
     const window: u32 = @intCast(2 * radius + 1);
@@ -281,20 +265,19 @@ fn boxPass(line: []u32, step: usize, len: usize, radius: usize, scratch: []u32) 
 }
 
 test "blur keeps flat colours flat and dims them like GNOME" {
-    const image = try decode.create(std.testing.allocator, 40, 30);
-    defer image.deinit(std.testing.allocator);
-    @memset(std.mem.bytesAsSlice(u32, image.pixels), 0xff6496c8);
-    blur(image);
-    for (std.mem.bytesAsSlice(u32, image.pixels)) |pixel| try std.testing.expectEqual(@as(u32, 0xff416282), pixel);
+    const pixels = try std.testing.allocator.alloc(u32, 40 * 30);
+    defer std.testing.allocator.free(pixels);
+    @memset(pixels, 0xff6496c8);
+    blur(.{ .pixels = std.mem.sliceAsBytes(pixels), .width = 40, .height = 30, .stride = 40 * 4 });
+    for (pixels) |pixel| try std.testing.expectEqual(@as(u32, 0xff416282), pixel);
 }
 
 test "blur spreads a bright point without overflowing channels" {
-    const image = try decode.create(std.testing.allocator, 32, 32);
-    defer image.deinit(std.testing.allocator);
-    const pixels = std.mem.bytesAsSlice(u32, image.pixels);
+    const pixels = try std.testing.allocator.alloc(u32, 32 * 32);
+    defer std.testing.allocator.free(pixels);
     @memset(pixels, 0xff000000);
     pixels[16 * 32 + 16] = 0xffffffff;
-    blur(image);
+    blur(.{ .pixels = std.mem.sliceAsBytes(pixels), .width = 32, .height = 32, .stride = 32 * 4 });
     try std.testing.expect(pixels[16 * 32 + 16] & 0xff < 255);
     try std.testing.expect(pixels[16 * 32 + 15] & 0xff > 0);
     for (pixels) |pixel| try std.testing.expectEqual(@as(u32, 255), pixel >> 24);

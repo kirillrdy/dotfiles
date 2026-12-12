@@ -48,7 +48,6 @@ fn attachControllingTty(tty_path: [*:0]const u8) void {
     }
 }
 
-/// A systemd-logind session opened directly over the system D-Bus, replacing pam_systemd.
 const LogindSession = struct {
     conn: *dbus.Connection,
     id: [128:0]u8 = @splat(0),
@@ -179,8 +178,6 @@ fn copyZ(comptime N: usize, value: ?[*:0]const u8) [N:0]u8 {
     return out;
 }
 
-/// Unlocks desktop-secrets for `username` by feeding `password` over a private
-/// socketpair to `/proc/self/exe secrets-login` running as the user's UID/GID.
 fn unlockSecrets(allocator: std.mem.Allocator, io: std.Io, username: []const u8, uid: u32, gid: u32, home: []const u8, runtime_dir: []const u8, session_id: []const u8, password: []const u8) void {
     if (uid == 0 or password.len == 0) return;
     var env = std.process.Environ.Map.init(allocator);
@@ -241,8 +238,6 @@ fn runGreeterRound(allocator: std.mem.Allocator, io: std.Io, environ: *const std
     var fds: [2]i32 = undefined;
     if (linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM, 0, &fds) != 0) return null;
 
-    // Fork a dedicated session leader so logind never moves the DM daemon
-    // itself into the greeter's session scope.
     const session_pid = forkProcess() orelse {
         _ = linux.close(fds[0]);
         _ = linux.close(fds[1]);
@@ -298,7 +293,6 @@ fn runGreeterRound(allocator: std.mem.Allocator, io: std.Io, environ: *const std
         }
 
         _ = linux.close(fds[1]);
-        // Session leaders inherit handleSignal; forward the DM's SIGTERM to the greeter.
         waitChild(child_pid);
         session.close();
         linux.exit_group(0);
@@ -350,7 +344,6 @@ fn runGreeterRound(allocator: std.mem.Allocator, io: std.Io, environ: *const std
         } else break;
     }
     _ = linux.close(fds[0]);
-    // Wait for the greeter session leader (and compositor) to exit and close its logind session.
     waitPid(session_pid);
     return auth_result;
 }
@@ -364,8 +357,6 @@ fn runUserSession(allocator: std.mem.Allocator, io: std.Io, environ: *const std.
     const home: [*:0]const u8 = if (pw.home().len > 0) pw.home().ptr else "/";
     const shell: [*:0]const u8 = if (pw.shell().len > 0) pw.shell().ptr else "/bin/sh";
 
-    // Fork a dedicated user session leader so logind puts it (not the DM
-    // daemon) in the user's session-N.scope and starts user@<uid>.service.
     const session_pid = forkProcess() orelse return;
     if (session_pid == 0) {
         attachControllingTty(tty_path);
@@ -412,8 +403,6 @@ fn runUserSession(allocator: std.mem.Allocator, io: std.Io, environ: *const std.
             users.setIdentity(io, std.mem.span(username), uid, gid) catch linux.exit_group(1);
             _ = linux.chdir(&saved_home);
 
-            // Only this login knows its logind session; hand it to systemd --user.
-            // desktop-zig.service sources /etc/profile and exports the rest itself.
             const script =
                 \\set -e
                 \\systemctl --user import-environment XDG_SESSION_ID XDG_SEAT XDG_VTNR
@@ -429,7 +418,6 @@ fn runUserSession(allocator: std.mem.Allocator, io: std.Io, environ: *const std.
             linux.exit_group(127);
         }
 
-        // Forward the DM's SIGTERM so the shell's trap stops desktop-zig.service.
         waitChild(child_pid);
         session.close();
         linux.exit_group(0);
@@ -444,7 +432,6 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
     const action: linux.Sigaction = .{ .handler = .{ .handler = &handleSignal }, .mask = linux.sigemptyset(), .flags = linux.SA.RESTART };
     for ([_]linux.SIG{ .TERM, .INT, .HUP }) |sig| _ = linux.sigaction(sig, &action, null);
 
-    // desktop.nix runs the display manager on tty1.
     const vt_str = "1";
     const vt_num: u32 = 1;
     const tty_path: [:0]const u8 = "/dev/tty1";

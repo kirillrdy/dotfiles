@@ -15,11 +15,8 @@ pub const Resources = struct {
     environ: *const std.process.Environ.Map,
     loaded_dirs: Once(paths.Dirs) = .{},
     loaded_fonts: Once(fonts.Catalog) = .{},
-    /// Null when the database could not be read.
     loaded_mime: Once(?*mime.Database) = .{},
     loaded_zone: Once(datetime.Zone) = .{},
-    /// Shared by every icon lookup; like the theme data it caches, it is not
-    /// guarded for concurrent use.
     icon_theme: ?icons.Resolver = null,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Resources {
@@ -35,7 +32,6 @@ pub const Resources = struct {
         self.* = undefined;
     }
 
-    /// The user's directories, read on first use.
     pub fn dirs(self: *Resources) *const paths.Dirs {
         return self.loaded_dirs.get(self, loadDirs);
     }
@@ -44,7 +40,6 @@ pub const Resources = struct {
         return paths.Dirs.load(self.allocator, self.io, self.environ) catch @panic("out of memory");
     }
 
-    /// The installed fonts, scanned on first use.
     pub fn fontCatalog(self: *Resources) *const fonts.Catalog {
         return self.loaded_fonts.get(self, loadFonts);
     }
@@ -53,7 +48,6 @@ pub const Resources = struct {
         return .load(self.allocator, self.io, self.environ, self.dirs());
     }
 
-    /// The shared-mime-info database, read on first use; null if it cannot be.
     pub fn mimeDatabase(self: *Resources) ?*const mime.Database {
         return self.loaded_mime.get(self, loadMime).*;
     }
@@ -62,7 +56,6 @@ pub const Resources = struct {
         return mime.Database.load(self.allocator, self.io, self.environ, self.dirs()) catch null;
     }
 
-    /// The zone libc would use for local time, loaded once like libc's and GLib's.
     pub fn localZone(self: *Resources) *const datetime.Zone {
         return self.loaded_zone.get(self, loadZone);
     }
@@ -71,14 +64,12 @@ pub const Resources = struct {
         return .load(self.allocator, self.io, self.environ);
     }
 
-    /// The icon theme, indexed on first use; null while it cannot be read.
     pub fn iconTheme(self: *Resources) ?*icons.Resolver {
         if (self.icon_theme == null) self.icon_theme = icons.userTheme(self.allocator, self.io, self.environ, self.dirs()) catch return null;
         return &self.icon_theme.?;
     }
 };
 
-/// A value computed once on first use, from any thread.
 fn Once(comptime T: type) type {
     return struct {
         value: T = undefined,

@@ -13,7 +13,6 @@ const Pod = @import("desktop-audio-pod.zig");
 const Session = @import("desktop-audio-session.zig").Session;
 const mainloop = @import("desktop-loop");
 
-/// Owned string pairs in insertion order.
 pub const Props = struct {
     arena: std.heap.ArenaAllocator,
     items: std.ArrayList(Pair) = .empty,
@@ -51,17 +50,14 @@ pub const Props = struct {
         var buffer: [512]u8 = undefined;
         try self.set(key, std.fmt.bufPrint(&buffer, format, arguments) catch return error.ValueTooLong);
     }
-    /// Copies a dictionary received from the daemon.
     pub fn updateWire(self: *Props, d: *wire.Dict) !void {
         while (try d.next()) |entry| if (entry.value) |value| try self.set(entry.key, value);
     }
-    /// Writes the pairs as a PipeWire dictionary: Struct(Int n, (String, String)*).
     pub fn write(self: *const Props, writer: *wire.Writer) void {
         writer.beginStruct();
         self.writeItems(writer);
         writer.endStruct();
     }
-    /// Writes the count and pairs of a dictionary inside an enclosing struct.
     fn writeItems(self: *const Props, writer: *wire.Writer) void {
         writer.int(@intCast(self.items.items.len));
         for (self.items.items) |item| {
@@ -71,7 +67,6 @@ pub const Props = struct {
     }
 };
 
-/// Characters WirePlumber keeps in device and node names; others become '_'.
 fn sanitize(buffer: []u8, text: []const u8) []const u8 {
     const length = @min(buffer.len, text.len);
     for (text[0..length], buffer[0..length]) |char, *slot| {
@@ -80,7 +75,6 @@ fn sanitize(buffer: []u8, text: []const u8) []const u8 {
     return buffer[0..length];
 }
 
-/// The value of `E:key=` in a udev database record.
 pub fn udevProperty(record: []const u8, key: []const u8) ?[]const u8 {
     var lines = std.mem.splitScalar(u8, record, '\n');
     while (lines.next()) |line| {
@@ -90,7 +84,6 @@ pub fn udevProperty(record: []const u8, key: []const u8) ?[]const u8 {
     return null;
 }
 
-/// The card's name from /proc/asound/cards: " 1 [PCH  ]: HDA-Intel - HDA Intel PCH".
 pub fn cardName(cards: []const u8, number: u32) ?[]const u8 {
     var lines = std.mem.splitScalar(u8, cards, '\n');
     while (lines.next()) |line| {
@@ -104,8 +97,6 @@ pub fn cardName(cards: []const u8, number: u32) ?[]const u8 {
     return null;
 }
 
-/// Device properties for card `number`, as WirePlumber's ALSA monitor sets
-/// them. Returns false when udev marks the card to be ignored.
 pub fn deviceProperties(props: *Props, number: u32, udev: []const u8, name: ?[]const u8) !bool {
     if (udevProperty(udev, "ACP_IGNORE")) |value| if (std.mem.eql(u8, value, "1")) return false;
     if (udevProperty(udev, "PULSE_IGNORE")) |value| if (std.mem.eql(u8, value, "1")) return false;
@@ -163,13 +154,10 @@ fn nonEmpty(value: ?[]const u8) ?[]const u8 {
     return if (text.len == 0) null else text;
 }
 
-/// Completes the properties createDeviceNode sets for a PCM into those of a
-/// session node: name, description, nick, class and priority.
 fn nodeProperties(props: *Props, device: *const Props, factory: []const u8, device_global: u32) !void {
     try props.print("device.id", "{d}", .{device_global});
     try props.set("factory.name", factory);
     try props.set("node.pause-on-idle", "false");
-    // Device nodes keep their own channel layout and expose monitor ports.
     try props.set("adapter.auto-port-config", "{ mode = dsp monitor = true control = false position = preserve }");
     const capture = std.mem.eql(u8, props.get("api.alsa.pcm.stream") orelse "", "capture");
     const dev = props.get("alsa.device") orelse "0";
@@ -216,28 +204,23 @@ fn replaceColons(buffer: []u8, text: []const u8) []const u8 {
     return buffer[0..length];
 }
 
-/// Levels given to a route the first time it is used, as WirePlumber does:
-/// 40% on the desktop's cubic scale for outputs, full for inputs.
 const default_output_volume: f32 = 0.064;
 const default_input_volume: f32 = 1.0;
 
 const RouteState = struct { volumes: [2]f32, mute: bool, saved: bool };
 
-/// A route's saved volume and mute, or the default level when it has none.
 fn savedRouteState(session: *Session, key: []const u8, playback: bool) RouteState {
     const fallback: f32 = if (playback) default_output_volume else default_input_volume;
     const entry = session.state.route(key) orelse return .{ .volumes = .{ fallback, fallback }, .mute = false, .saved = false };
     return .{ .volumes = alsa.stereo(entry.volumes, fallback), .mute = entry.mute, .saved = true };
 }
 
-/// A PCM node created in the daemon for one active device on this card.
 const CardNode = struct {
     device_id: i32,
     proxy: u32,
     name: []u8,
 };
 
-/// A card is either off, or on with a node for each of its devices.
 const profiles = [_][2][]const u8{ .{ "off", "Off" }, .{ "on", "On" } };
 
 pub const Card = struct {
@@ -246,16 +229,11 @@ pub const Card = struct {
     props: Props,
     control: alsa.Control,
     topo: alsa.Topology,
-    /// The exported device's proxy, and its global once the daemon binds it.
     proxy: u32,
     global: ?u32 = null,
-    /// An index into `profiles`.
     active_profile: i32 = 0,
     nodes: std.ArrayList(CardNode) = .empty,
-    /// Reads the control's events; null once the card stops answering.
     control_source: u32 = 0,
-    /// Toggled with each params change: the daemon caches a device's params
-    /// and re-reads, and tells subscribers about, only those whose flags change.
     params_serial: u32 = 0,
 
     pub fn create(session: *Session, number: u32, initial_props: Props) !*Card {
@@ -295,8 +273,6 @@ pub const Card = struct {
             .proxy = 0,
             .active_profile = 1,
         };
-        // Export the client-device to PipeWire and announce its info + params.
-        // The session maps the proxy to this card once create returns.
         self.proxy = try session.createObject("client-device", "Spa:Pointer:Interface:Device", spa.SPA_VERSION_DEVICE, &self.props);
         self.emitInfo(spa.SPA_DEVICE_CHANGE_MASK_FLAGS | spa.SPA_DEVICE_CHANGE_MASK_PROPS | spa.SPA_DEVICE_CHANGE_MASK_PARAMS);
         self.control_source = session.loop.read(self.control.fd, 16 * @sizeOf(alsa.abi.snd_ctl_event), self, onControlEvent);
@@ -315,7 +291,6 @@ pub const Card = struct {
         session.allocator.destroy(self);
     }
 
-    /// The devices of the active profile: every device when on, none when off.
     fn activeDevices(self: *const Card) []alsa.DeviceSpec {
         return if (self.active_profile == 0) &.{} else self.topo.devices;
     }
@@ -324,18 +299,10 @@ pub const Card = struct {
         return self.props.get("device.name") orelse "";
     }
 
-    /// The key a route's levels are saved under.
-    fn routeKey(self: *const Card, buffer: []u8, route: *const alsa.RouteSpec) ?[]const u8 {
-        return std.fmt.bufPrint(buffer, "{s}:{s}:{s}", .{ self.name(), if (self.topo.isPlayback(route)) "output" else "input", route.name }) catch null;
-    }
-
-    /// Whether the node on logical device index `device` has something plugged
-    /// in, or cannot tell, like built-in speakers and microphones.
     pub fn available(self: *const Card, device: i32) bool {
         return self.topo.deviceAvailability(device) != .no;
     }
 
-    /// The daemon registered the exported device.
     pub fn bound(self: *Card, global: u32) void {
         self.global = global;
         self.rebuildNodes();
@@ -344,27 +311,23 @@ pub const Card = struct {
         self.session.scheduleRescan();
     }
 
-    /// A method call from the daemon on the exported device.
     pub fn request(self: *Card, opcode: u8, body: *wire.Reader) wire.Error!void {
         switch (opcode) {
-            // sync(seq)
             1 => {
                 const seq = try body.int();
                 self.emitResult(seq, 0, 0, null);
             },
-            // enum_params(seq, id, index, max, filter)
             2 => {
                 const seq = try body.int();
                 const id = try body.id();
                 const start_index = try body.uint();
                 const max = try body.uint();
-                _ = try body.raw(); // filter
+                _ = try body.raw();
                 self.enumParams(seq, id, start_index, max);
             },
-            // set_param(id, flags, param)
             3 => {
                 const id = try body.id();
-                _ = try body.uint(); // flags
+                _ = try body.uint();
                 const param = try body.raw();
                 self.setParam(id, param);
             },
@@ -373,15 +336,10 @@ pub const Card = struct {
     }
 
     fn onControlEvent(self: *Card, bytes: []const u8, events: u32) bool {
-        // A disconnected card's control fails every read; stop watching it
-        // and leave the card to the /dev/snd rescan.
         if (events & mainloop.IN == 0) {
             self.control_source = 0;
             return false;
         }
-        // Our own mixer writes come back as value events too; only jack, ELD
-        // and element changes alter the state reported below. The kernel
-        // reads whole events.
         const Event = alsa.abi.snd_ctl_event;
         const read: []align(8) const u8 = @alignCast(bytes);
         var changed = false;
@@ -390,7 +348,6 @@ pub const Card = struct {
         }
         if (!changed) return true;
         self.topo.refresh(&self.control);
-        // Auto-switch route on jack plug/unplug for each active device.
         var route_switched = false;
         for (self.activeDevices()) |*dev| {
             const best = self.topo.bestRoute(dev.id);
@@ -458,7 +415,7 @@ pub const Card = struct {
         for (self.activeDevices()) |dev| {
             const route = alsa.at(self.topo.routes, dev.active_route orelse continue) orelse continue;
             var key_buf: [512]u8 = undefined;
-            const key = self.routeKey(&key_buf, route) orelse continue;
+            const key = std.fmt.bufPrint(&key_buf, "{s}:{s}:{s}", .{ self.name(), if (self.topo.isPlayback(route)) "output" else "input", route.name }) catch continue;
             const saved = savedRouteState(self.session, key, self.topo.isPlayback(route));
             self.applyRouteState(route, &saved.volumes, saved.mute, false);
             if (!saved.saved) {
@@ -508,12 +465,10 @@ pub const Card = struct {
             const switched = dev.active_route != index;
             dev.active_route = index;
             var key_buf: [512]u8 = undefined;
-            const key = self.routeKey(&key_buf, route) orelse return;
+            const key = std.fmt.bufPrint(&key_buf, "{s}:{s}:{s}", .{ self.name(), if (self.topo.isPlayback(route)) "output" else "input", route.name }) catch return;
             var levels = route.volumes;
             var mute = route.mute;
             if (switched) {
-                // A route that was not active has never been applied, so its
-                // levels are only placeholders: start from its saved state.
                 const saved = savedRouteState(self.session, key, self.topo.isPlayback(route));
                 levels = saved.volumes;
                 mute = saved.mute;

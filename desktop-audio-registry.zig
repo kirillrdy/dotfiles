@@ -11,7 +11,6 @@ pub const Kind = enum { node, device, metadata };
 const Param = struct { index: u32, bytes: []u8 };
 const ParamInfo = struct { id: u32, flags: u32 };
 
-/// Global properties, updated from info events; a null value removes a key.
 pub const Properties = struct {
     entries: std.ArrayList(struct { key: [:0]u8, value: [:0]u8 }) = .empty,
 
@@ -101,7 +100,6 @@ pub const Object = struct {
         message.int(0);
         message.int(std.math.maxInt(i32));
         message.none();
-        // Node and device share the enum_params opcode.
         _ = connection.end(self.proxy, spa.PW_NODE_METHOD_ENUM_PARAMS) catch self.registry.fail();
     }
     fn info(self: *Object, body: *wire.Reader) wire.Error!void {
@@ -109,19 +107,19 @@ pub const Object = struct {
         var props_bit: u64 = undefined;
         var params_bit: u64 = undefined;
         if (self.kind == .node) {
-            _ = try body.uint(); // id
-            _ = try body.int(); // max input ports
-            _ = try body.int(); // max output ports
+            _ = try body.uint();
+            _ = try body.int();
+            _ = try body.int();
             mask = @bitCast(try body.long());
-            _ = try body.int(); // input ports
-            _ = try body.int(); // output ports
+            _ = try body.int();
+            _ = try body.int();
             const state: i32 = @bitCast(try body.id());
-            _ = try body.string(); // error
+            _ = try body.string();
             if (mask & spa.PW_NODE_CHANGE_MASK_STATE != 0) self.running = state == spa.PW_NODE_STATE_RUNNING;
             props_bit = spa.PW_NODE_CHANGE_MASK_PROPS;
             params_bit = spa.PW_NODE_CHANGE_MASK_PARAMS;
         } else {
-            _ = try body.uint(); // id
+            _ = try body.uint();
             mask = @bitCast(try body.long());
             props_bit = spa.PW_DEVICE_CHANGE_MASK_PROPS;
             params_bit = spa.PW_DEVICE_CHANGE_MASK_PARAMS;
@@ -148,12 +146,11 @@ pub const Object = struct {
         return changed and flags != null and (flags.? & spa.SPA_PARAM_INFO_READ) != 0;
     }
     fn parameter(self: *Object, body: *wire.Reader) wire.Error!void {
-        _ = try body.int(); // seq
+        _ = try body.int();
         const id = try body.id();
         const index = try body.uint();
-        _ = try body.uint(); // next
+        _ = try body.uint();
         const pod = try body.raw();
-        // raw() has already checked the header with Pod.View.init.
         if (id != self.paramId()) return;
         const copy = try self.allocator.dupe(u8, pod);
         for (self.params.items) |*param| if (param.index == index) {
@@ -269,10 +266,8 @@ pub const Registry = struct {
         };
         return false;
     }
-    /// Starts a round trip; the ticket completes once every earlier request is processed.
     pub fn sync(self: *Registry) ?u64 {
         const connection = self.connection orelse return null;
-        // libpipewire marks sync sequences as asynchronous results.
         const sequence: i32 = @bitCast(0x40000000 | (connection.sequence & 0x3fffffff));
         const message = connection.begin();
         message.int(spa.PW_ID_CORE);
@@ -329,15 +324,12 @@ pub const Registry = struct {
             },
             spa.PW_CORE_EVENT_ERROR => {
                 const id = try body.uint();
-                _ = try body.int(); // seq
+                _ = try body.int();
                 const res = try body.int();
                 if (id == spa.PW_ID_CORE or res == -32 or res == -104) self.failed = true;
             },
             spa.PW_CORE_EVENT_REMOVE_ID => {
                 const id = try body.uint();
-                // Normally global_remove already dropped the object. A proxy the
-                // server destroys first (a failed bind) is dead: drop it, so a
-                // new proxy reusing the id is not mistaken for it.
                 for (self.objects.items, 0..) |object, index| if (object.proxy == id) {
                     _ = self.objects.orderedRemove(index);
                     object.destroy();
@@ -368,7 +360,7 @@ pub const Registry = struct {
         switch (opcode) {
             spa.PW_REGISTRY_EVENT_GLOBAL => {
                 const id = try body.uint();
-                _ = try body.uint(); // permissions
+                _ = try body.uint();
                 const kind_name = try body.string() orelse return error.Protocol;
                 const version = try body.uint();
                 var dict = try body.dict();
@@ -376,7 +368,6 @@ pub const Registry = struct {
             },
             spa.PW_REGISTRY_EVENT_GLOBAL_REMOVE => {
                 const id = try body.uint();
-                // The server destroys our proxy and later sends remove_id for it.
                 for (self.objects.items, 0..) |object, index| if (object.id == id) {
                     _ = self.objects.orderedRemove(index);
                     object.destroy();
@@ -415,7 +406,6 @@ pub const Registry = struct {
         if (kind != .metadata) {
             message = connection.begin();
             message.ids(&.{object.paramId()});
-            // Node and device share the subscribe_params opcode.
             _ = try connection.end(object.proxy, spa.PW_NODE_METHOD_SUBSCRIBE_PARAMS);
         }
         if (self.sync()) |ticket| {

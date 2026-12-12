@@ -25,11 +25,12 @@ fn captureOutput(ctx: fixture_util.Context, output_name: ?[]const u8, file_path:
     while (!frame.done and !frame.failed) try client.connection.dispatch();
     if (frame.failed or frame.memory == null) return error.CaptureFailed;
     const encoded = try screenshot.png.encode(ctx.gpa, .{
-        .pixels = frame.memory.?[0..frame.length],
+        .pixels = @alignCast(frame.memory.?[0..frame.length]),
         .width = frame.width,
         .height = frame.height,
         .stride = frame.stride,
         .y_invert = frame.y_invert,
+        .format = .xrgb,
     });
     defer ctx.gpa.free(encoded);
     var file = try std.Io.Dir.cwd().createFile(ctx.io, file_path, .{ .truncate = true });
@@ -37,7 +38,7 @@ fn captureOutput(ctx: fixture_util.Context, output_name: ?[]const u8, file_path:
     try file.writeStreamingAll(ctx.io, encoded);
 }
 
-fn roundTrip(allocator: std.mem.Allocator, io: std.Io, image: screenshot.png.Image) !void {
+fn roundTrip(allocator: std.mem.Allocator, io: std.Io, image: @import("desktop").raster.Image) !void {
     const encoded = try screenshot.png.encode(allocator, image);
     defer allocator.free(encoded);
     try std.testing.expectEqualStrings("\x89PNG\r\n\x1a\n", encoded[0..8]);
@@ -49,10 +50,9 @@ fn roundTrip(allocator: std.mem.Allocator, io: std.Io, image: screenshot.png.Ima
         defer _ = linux.close(created.fd);
         try std.Io.File.writeStreamingAll(.{ .handle = created.fd, .flags = .{ .nonblocking = false } }, io, encoded);
     }
-    // Decode with the existing C library as an independent reference.
     const decode = @import("desktop").decode;
     const decoded = decode.file(allocator, io, path, null) orelse return error.PngDecodeFailed;
-    defer decoded.deinit(allocator);
+    defer allocator.free(decoded.pixels);
     try std.testing.expectEqual(image.width, decoded.width);
     try std.testing.expectEqual(image.height, decoded.height);
     const pixels = std.mem.bytesAsSlice(u32, decoded.pixels);
@@ -66,30 +66,26 @@ fn roundTrip(allocator: std.mem.Allocator, io: std.Io, image: screenshot.png.Ima
 }
 fn testPngEncoding(allocator: std.mem.Allocator, io: std.Io) !void {
     var random: std.Random.DefaultPrng = .init(1234);
-    // Include incompressible data crossing the compressor window and IDAT chunks.
     for ([_][2]u32{ .{ 1, 1 }, .{ 64, 64 }, .{ 257, 129 } }) |size| {
         const stride = @as(usize, size[0]) * 4 + 12;
-        const pixels = try allocator.alloc(u8, stride * size[1]);
+        const pixels = try allocator.alignedAlloc(u8, .of(u32), stride * size[1]);
         defer allocator.free(pixels);
         random.random().bytes(pixels);
         for ([_]bool{ false, true }) |inverted| {
-            try roundTrip(allocator, io, .{ .pixels = pixels, .width = size[0], .height = size[1], .stride = stride, .y_invert = inverted });
+            try roundTrip(allocator, io, .{ .pixels = pixels, .width = size[0], .height = size[1], .stride = stride, .y_invert = inverted, .format = .xrgb });
         }
         if (size[0] > 1) {
-            // A portal crop ends before the source stride, including on its last row.
             const offset = stride + 4;
             const length = (size[1] - 2) * stride + (size[0] - 1) * 4;
-            try roundTrip(allocator, io, .{ .pixels = pixels[offset..][0..length], .width = size[0] - 1, .height = size[1] - 1, .stride = stride });
+            try roundTrip(allocator, io, .{ .pixels = @alignCast(pixels[offset..][0..length]), .width = size[0] - 1, .height = size[1] - 1, .stride = stride, .format = .xrgb });
         }
     }
 }
 
 fn testCaptureFormats(allocator: std.mem.Allocator, io: std.Io) !void {
     const endian = @import("builtin").cpu.arch.endian();
-    // NVIDIA readback can advertise packed BGR888 rather than a 32-bit format.
-    // Cover tight rows, source padding, and strides wider than the output row.
     for ([_]u32{ 6, 8, 12 }) |stride| {
-        var pixels: [24]u8 = @splat(0xa5);
+        var pixels: [24]u8 align(4) = @splat(0xa5);
         const colors = [_]u32{ 0xff112233, 0xff445566, 0xff778899, 0xffaabbcc };
         for (colors, 0..) |color, i| {
             const offset = (i / 2) * stride + (i % 2) * 3;
@@ -114,10 +110,10 @@ fn testCaptureFormats(allocator: std.mem.Allocator, io: std.Io) !void {
             const offset = (i / 2) * frame.stride + (i % 2) * 4;
             try std.testing.expectEqual(color, std.mem.readInt(u32, pixels[offset..][0..4], endian));
         }
-        try roundTrip(allocator, io, .{ .pixels = &pixels, .width = 2, .height = 2, .stride = frame.stride, .y_invert = true });
+        try roundTrip(allocator, io, .{ .pixels = &pixels, .width = 2, .height = 2, .stride = frame.stride, .y_invert = true, .format = .xrgb });
     }
     for ([_]u32{ wl_formats.xrgb8888, wl_formats.argb8888, wl_formats.xbgr8888, wl_formats.abgr8888 }) |format| {
-        var pixels: [24]u8 = @splat(0xa5); // Two rows, including stride padding.
+        var pixels: [24]u8 align(4) = @splat(0xa5);
         const swapped = format == wl_formats.xbgr8888 or format == wl_formats.abgr8888;
         for (0..2) |y| for (0..2) |x| {
             std.mem.writeInt(u32, pixels[y * 12 + x * 4 ..][0..4], if (swapped) 0x7f332211 else 0x7f112233, endian);
@@ -140,7 +136,7 @@ fn testCaptureFormats(allocator: std.mem.Allocator, io: std.Io) !void {
             for (0..2) |x| try std.testing.expectEqual(@as(u32, 0x7f112233), std.mem.readInt(u32, pixels[y * 12 + x * 4 ..][0..4], endian));
             try std.testing.expectEqualSlices(u8, &.{ 0xa5, 0xa5, 0xa5, 0xa5 }, pixels[y * 12 + 8 ..][0..4]);
         }
-        try roundTrip(allocator, io, .{ .pixels = &pixels, .width = 2, .height = 2, .stride = 12, .y_invert = true });
+        try roundTrip(allocator, io, .{ .pixels = &pixels, .width = 2, .height = 2, .stride = 12, .y_invert = true, .format = .xrgb });
     }
 }
 

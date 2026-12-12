@@ -282,8 +282,6 @@ fn emitEnums(allocator: std.mem.Allocator, out: *std.ArrayList(u8), iface: Inter
     }
 }
 
-/// Emit typed server bindings for desktop-wire-server.zig: a `Request` union
-/// per interface, `setHandler`, and one `send` method per event.
 fn emitServer(allocator: std.mem.Allocator, interfaces: []const Interface) ![]const u8 {
     var known: std.StringHashMapUnmanaged(void) = .empty;
     for (interfaces) |iface| try known.put(allocator, iface.name, {});
@@ -298,7 +296,6 @@ fn emitServer(allocator: std.mem.Allocator, interfaces: []const Interface) ![]co
             var first = true;
             for (req.args) |arg| {
                 if (std.mem.eql(u8, arg.kind, "new_id") and arg.interface == null) {
-                    // Untyped new ids carry their interface name and version on the wire.
                     try out.print(allocator, "{s}{s}_interface: []const u8, {s}_version: u32, {s}: wire.Resource", .{ if (first) "" else ", ", arg.name, arg.name, try ident(allocator, arg.name) });
                     first = false;
                     continue;
@@ -406,7 +403,6 @@ pub fn main(init: std.process.Init) !void {
             try out.appendSlice(allocator, " },\n");
         }
         try out.appendSlice(allocator, "    };\n");
-        // Parameters must not shadow the struct's own declarations.
         var taken: std.StringHashMapUnmanaged(void) = .empty;
         for ([_][]const u8{ "Self", "Event", "interface", "listen", "version", "destroy", "proxy", "wire" }) |reserved| {
             try taken.put(allocator, reserved, {});

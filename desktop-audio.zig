@@ -2,7 +2,6 @@
 const std = @import("std");
 const mainloop = @import("desktop-loop");
 const Registry = @import("desktop-audio-registry.zig").Registry;
-// Test builds account for service state and asynchronous callback allocations.
 pub const Class = enum { output, input, playback, recording };
 pub const State = struct { percent: f64, muted: bool = false };
 pub const Node = struct {
@@ -96,10 +95,7 @@ pub const Service = struct {
         return true;
     }
     fn connect(self: *Service) void {
-        self.registry = Registry.create(self.allocator, self.io, self.environ, self.loop, mainloop.erase(changed), self) catch null;
-    }
-    fn changed(self: *Service) void {
-        self.schedule();
+        self.registry = Registry.create(self.allocator, self.io, self.environ, self.loop, mainloop.erase(schedule), self) catch null;
     }
     fn schedule(self: *Service) void {
         if (!self.stopped and self.idle == 0) self.idle = self.loop.timeout(0, self, updated);
@@ -308,7 +304,6 @@ const Call = struct {
 };
 
 comptime {
-    // Include parser tests even when only control APIs are used.
     _ = @import("desktop-audio-defaults.zig");
     _ = Mixer;
     _ = @import("desktop-audio-registry.zig");
@@ -327,7 +322,6 @@ test "audio target names and media classes are explicit" {
     try std.testing.expect(!isActiveRecording(.{ .id = 4, .class = .playback, .running = true }));
 }
 
-// Audio control through cached PipeWire Props and device Route parameters.
 const Mixer = struct {
     const p = @import("desktop-spa.zig");
     const Object = @import("desktop-audio-registry.zig").Object;
@@ -369,7 +363,6 @@ const Mixer = struct {
             return true;
         }
         pub fn percent(self: *const Control) f64 {
-            // Keep the desktop's existing first-channel, cubic volume scale.
             const linear: f64 = if (self.count > 0) self.channels[0] else self.scalar;
             return @min(std.math.cbrt(linear) * 100, 100);
         }
@@ -378,8 +371,6 @@ const Mixer = struct {
             const linear = value * value * value;
             var result = self.channels;
             for (result[0..self.count]) |*channel| {
-                // Preserve relative channel levels. At silence there is no balance
-                // to recover, so start all channels at the requested level.
                 channel.* = @floatCast(if (self.channels[0] > 0) @as(f64, channel.*) / self.channels[0] * linear else linear);
             }
             return result;
@@ -481,7 +472,6 @@ const Mixer = struct {
     }
 
     test "native reader accepts scalar-only Props from C layouts" {
-        // spa_pod, spa_pod_object_body and spa_pod_prop as laid out in the SPA headers.
         const Header = extern struct { size: u32, type: u32 };
         const Body = extern struct { type: u32, id: u32 };
         const Prop = extern struct { key: u32, flags: u32, value: Header };
@@ -536,10 +526,6 @@ const Mixer = struct {
     }
 };
 
-// Bounded PCM WAV decoding and event playback through a native PipeWire node.
-// The node offers one 32-bit float DSP port per output channel, like a JACK
-// client, so the sink links it without a converter in this process; the
-// sound is resampled to the graph rate as it plays.
 const spa = @import("desktop-spa.zig");
 const Pod = @import("desktop-audio-pod.zig");
 const pipewire = @import("desktop-pipewire-node.zig");
@@ -577,7 +563,6 @@ const Wave = struct {
     }
 };
 
-/// The largest graph quantum a DSP port buffer must hold, as pw_filter assumes.
 const quantum_limit = 8192;
 
 pub const Feedback = struct {
@@ -588,7 +573,6 @@ pub const Feedback = struct {
     node: ?*pipewire.Node = null,
     bytes: ?[]u8 = null,
     wave: Wave = undefined,
-    /// Playback position in source frames; advanced on the node thread.
     position: f64 = 0,
     deadline: i64 = 0,
 
@@ -620,8 +604,6 @@ pub const Feedback = struct {
             .{ .enum_format = enum_format, .properties = &.{ .{ "port.name", "output_FL" }, .{ "audio.channel", "FL" }, .{ "format.dsp", "32 bit float mono audio" } } },
             .{ .enum_format = enum_format, .properties = &.{ .{ "port.name", "output_FR" }, .{ "audio.channel", "FR" }, .{ "format.dsp", "32 bit float mono audio" } } },
         };
-        // The session manager links audio streams by the stream format their
-        // node reports: planar float stereo, one channel per DSP port.
         var stream: [256]u8 align(8) = undefined;
         var stream_builder = Pod.Builder.init(&stream, spa.SPA_TYPE_OBJECT_Format, spa.SPA_PARAM_EnumFormat) catch unreachable;
         stream_builder.identifier(spa.SPA_FORMAT_mediaType, spa.SPA_MEDIA_TYPE_audio) catch unreachable;
@@ -661,7 +643,6 @@ pub const Feedback = struct {
         return builder.view().bytes;
     }
 
-    /// Writes one quantum per channel, interpolating source frames linearly.
     fn process(self: *Feedback, cycle: *pipewire.Cycle) void {
         if (cycle.rate == 0) return;
         const frames_total = self.wave.samples.len / (@as(usize, self.wave.channels) * 2);
@@ -683,7 +664,6 @@ pub const Feedback = struct {
             value.chunk.* = .{ .offset = 0, .size = @intCast(frames * @sizeOf(f32)), .stride = @sizeOf(f32), .flags = 0 };
         }
         self.position += @as(f64, @floatFromInt(frames)) * step;
-        // One silent quantum after the sound lets the sink drain its last samples.
         if (self.position >= @as(f64, @floatFromInt(frames_total)) + @as(f64, @floatFromInt(frames)) * step) cycle.finished = true;
     }
 

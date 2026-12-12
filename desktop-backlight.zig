@@ -17,7 +17,6 @@ pub const Device = struct {
 };
 
 pub const Backend = struct {
-    // Tests supply an isolated sysfs tree; the desktop uses /sys/class/backlight.
     root: []const u8 = "/sys/class/backlight",
 
     fn attribute(self: Backend, io: std.Io, name: []const u8, field: []const u8, buffer: []u8) ![]const u8 {
@@ -66,7 +65,6 @@ pub const Backend = struct {
         const file_path = try std.fmt.bufPrint(&path, "{s}/{s}/brightness", .{ self.root, name });
         var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .mode = .write_only, .follow_symlinks = false }) catch return error.SetBrightnessFailed;
         defer file.close(io);
-        // Truncate regular files (test fixtures) while ignoring errors on sysfs attributes.
         file.setLength(io, 0) catch {};
         var text: [32]u8 = undefined;
         const value = try std.fmt.bufPrint(&text, "{d}\n", .{level});

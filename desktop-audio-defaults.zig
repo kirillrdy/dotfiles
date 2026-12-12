@@ -3,7 +3,6 @@ const std = @import("std");
 
 const Device = struct { name: []const u8 };
 fn decode(allocator: std.mem.Allocator, bytes: []const u8) !std.json.Parsed(Device) {
-    // Metadata comes from another client; bound parser allocations.
     if (bytes.len > 64 * 1024) return error.InvalidDefaultDevice;
     return std.json.parseFromSlice(Device, allocator, bytes, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
 }

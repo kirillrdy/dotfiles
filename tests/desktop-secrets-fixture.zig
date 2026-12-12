@@ -24,7 +24,6 @@ fn checkPrompt(dialog: *secrets.Dialog) !void {
     try std.testing.expectEqual(@import("desktop").askpass_view.Target.entry, dialog.view.focus);
     try dialog.entry.?.insert("integration-vault-password");
     if (dialog.confirmation) |entry| try entry.insert("integration-vault-password");
-    // The successful response is delivered after this callback returns.
     _ = dialog.handleKey(0xff0d, 0);
 }
 fn checkDialogs(ctx: fixture_util.Context) !void {
@@ -58,7 +57,6 @@ fn checkDialogs(ctx: fixture_util.Context) !void {
     try std.testing.expect(dialog.handleKey(0xff09, 0));
     try dialog.confirmation.?.insert("test-東京🔑");
     try std.testing.expect(try dialog.validatePassword());
-    // Editing/select-all in the second field must leave the first intact.
     try std.testing.expect(dialog.handleKey('a', keyboard.control));
     try dialog.confirmation.?.insert("replacement");
     try std.testing.expectEqualStrings("test-東京🔑", dialog.entry.?.buffer.value());

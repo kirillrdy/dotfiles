@@ -21,10 +21,8 @@ const Resources = @import("desktop-resources.zig").Resources;
 
 pub const Options = struct {
     timeout_ms: u32 = 10 * 60 * 1000,
-    /// PAM in the session; fixtures substitute their own.
     authenticator: screen_lock.Authenticator = @import("desktop-lock-auth.zig").authenticate,
     session_inhibit: bool = false,
-    /// Shown blurred behind the lock screen, as GNOME does.
     wallpaper: ?[]const u8 = null,
 };
 const ScreenSaverInhibitor = struct {
@@ -32,12 +30,10 @@ const ScreenSaverInhibitor = struct {
     sender: []u8,
 };
 
-// An epoch prevents replies from a previous logind owner from changing current state.
 const Call = struct {
     service: *Service,
     epoch: u64,
     sleep_serial: u64,
-    /// The connection carrying the call and its serial, so a disconnect can cancel it.
     source: ?*dbus_loop.Source = null,
     serial: u32 = 0,
     fn create(self: *Service) *Call {
@@ -66,10 +62,8 @@ pub const Service = struct {
     refs: usize = 1,
     stopped: bool = false,
     timer: u32 = 0,
-    /// The compositor in this process, which reports idleness.
     desk: ?*Desk = null,
     desk_listener: Desk.Listener = undefined,
-    /// Whether the desk has this service's idle timeout, and the idleness it last reported.
     watching: bool = false,
     idle: bool = false,
     bus: ?*dbus_loop.Source = null,
@@ -82,7 +76,6 @@ pub const Service = struct {
     inhibitor: i32 = -1,
     inhibit_pending: bool = false,
     session_bus: ?*dbus_loop.Source = null,
-    /// Calls awaiting replies; each holds a reference on the service.
     calls: std.ArrayList(*Call) = .empty,
     screensaver_introspection: ?dbus.Introspection = null,
     screensaver_regs: [screensaver_paths.len]u32 = @splat(0),
@@ -95,7 +88,6 @@ pub const Service = struct {
     io: std.Io,
     environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
-    /// The lock screen while it is up, and whether the compositor has confirmed it.
     locker: ?*screen_lock.Locker = null,
     lock_ready: bool = false,
 
@@ -117,7 +109,6 @@ pub const Service = struct {
         self.disconnectDesk();
         self.disconnectBus();
         self.disconnectSessionBus();
-        // The lock screen goes with the session's compositor.
         if (self.locker) |locker| locker.destroy();
         self.locker = null;
         self.unref();
@@ -139,7 +130,7 @@ pub const Service = struct {
             if (self.session_bus == null) self.connectSessionBus();
         }
         self.acquire();
-        if (self.sleeping or self.allIdle()) self.lockScreen();
+        if (self.sleeping or (!self.idleInhibited() and self.watching and self.idle)) self.lockScreen();
         return true;
     }
     pub fn setAudioInhibited(self: *Service, active: bool) void {
@@ -155,7 +146,6 @@ pub const Service = struct {
     fn idleInhibited(self: *const Service) bool {
         return self.audio_inhibited or self.portal_inhibited or self.screensaver_inhibitors.items.len > 0;
     }
-    /// Watches for idleness through the compositor in this process, unless inhibited.
     fn watchIdle(self: *Service) void {
         const desk = self.desk orelse return;
         if (self.stopped or self.idleInhibited()) return;
@@ -176,9 +166,6 @@ pub const Service = struct {
         self.last_inhibited = active;
         if (active) self.unwatchIdle() else self.watchIdle();
     }
-    fn allIdle(self: *Service) bool {
-        return !self.idleInhibited() and self.watching and self.idle;
-    }
     fn connectDesk(self: *Service, desk: *Desk) void {
         self.desk = desk;
         self.desk_listener = .{ .context = self, .changed = mainloop.erase(deskChanged) };
@@ -195,7 +182,7 @@ pub const Service = struct {
     fn deskChanged(self: *Service, state: Desk.State) void {
         if (!self.watching or self.idle == state.idle) return;
         self.idle = state.idle;
-        if (self.allIdle()) self.lockScreen();
+        if (!self.idleInhibited() and self.watching and self.idle) self.lockScreen();
     }
     fn send(self: *Service, source: *dbus_loop.Source, target: dbus.Connection.Call, args: anytype, handler: dbus.ReplyHandler) bool {
         const call = Call.create(self);
@@ -211,7 +198,6 @@ pub const Service = struct {
         self.calls.appendAssumeCapacity(call);
         return true;
     }
-    /// Forgets an answered call; the caller still owns it and must deinit it.
     fn answered(call: *Call) void {
         const calls = &call.service.calls;
         for (calls.items, 0..) |item, i| if (item == call) {
@@ -239,7 +225,7 @@ pub const Service = struct {
             return;
         };
         self.bus = source;
-        self.login_watch = dbus.NameWatcher.create(source.connection, login_name, mainloop.erase(appeared), mainloop.erase(vanished), self) catch {
+        self.login_watch = dbus.NameWatcher.create(source.connection, login_name, mainloop.erase(appeared), mainloop.erase(resetOwner), self) catch {
             self.disconnectBus();
             return;
         };
@@ -272,9 +258,6 @@ pub const Service = struct {
         self.acquire();
         _ = self.send(self.bus.?, .{ .destination = self.owner.?, .path = login_path, .interface = "org.freedesktop.DBus.Properties", .member = "Get" }, .{ login_interface, "PreparingForSleep" }, mainloop.erase(preparingRead));
     }
-    fn vanished(self: *Service) void {
-        self.resetOwner();
-    }
     fn acquire(self: *Service) void {
         if (self.stopped or self.owner == null or self.inhibitor >= 0 or self.inhibit_pending or self.sleeping) return;
         self.inhibit_pending = self.send(self.bus.?, .{ .destination = self.owner.?, .path = login_path, .interface = login_interface, .member = "Inhibit" }, .{ "sleep", "desktop-zig", "Lock the session before sleep", "delay" }, mainloop.erase(inhibited));
@@ -295,7 +278,6 @@ pub const Service = struct {
         };
         if (!call.current()) return;
         self.inhibit_pending = false;
-        // The reply owns its descriptor; keep a duplicate.
         if (message.read(struct { dbus.Fd })) |args| {
             const fd = linux.fcntl(args[0].value, linux.F.DUPFD_CLOEXEC, 0);
             if (linux.errno(fd) == .SUCCESS) self.inhibitor = @intCast(fd);
@@ -337,7 +319,6 @@ pub const Service = struct {
             self.screensaver_regs[i] = connection.exportObject(object_path, &self.screensaver_introspection.?.interfaces[0], mainloop.erase(screensaverCall), null, self) catch 0;
             if (self.screensaver_regs[i] == 0) std.log.warn("idle: failed to register ScreenSaver at {s}", .{object_path});
         }
-        // Like g_bus_own_name without flags: queue behind any current owner.
         connection.send(.{ .destination = "org.freedesktop.DBus", .path = "/org/freedesktop/DBus", .interface = "org.freedesktop.DBus", .member = "RequestName" }, .{ screensaver_name, @as(u32, 0) }) catch {};
         self.name_signal = connection.subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", "/org/freedesktop/DBus", mainloop.erase(sessionOwnerChanged), self) catch 0;
     }
@@ -449,7 +430,6 @@ pub const Service = struct {
             if (self.lock_ready) self.release();
         } else self.acquire();
     }
-    /// Locks the screen unless it already is, as idleness, suspend or the lock command ask.
     pub fn lockScreen(self: *Service) void {
         if (self.stopped or self.locker != null) return;
         self.lock_ready = false;
@@ -468,7 +448,6 @@ pub const Service = struct {
         self.lock_ready = false;
         locker.destroy();
         if (!unlocked) std.log.warn("idle: the lock screen was refused; retaining sleep inhibitor", .{});
-        // Unlocked while the system is about to sleep: lock again before it does.
         if (!self.stopped and self.sleeping and unlocked) self.lockScreen();
     }
 };

@@ -38,7 +38,6 @@ pub const Settings = struct {
     ui: *native.Form,
     message: *native.Item,
     network_client: ?*network.Client = null,
-    /// The session's device connections, when it lends them; otherwise this window owns its own.
     devices: ?*devices.Service = null,
     subscription: devices.Subscriber = undefined,
     network_operations: usize = 0,
@@ -138,7 +137,6 @@ pub const Settings = struct {
     }
     pub fn selectMode(self: *Settings, mode: Mode) void {
         if (self.closed) return;
-        // Power is a page of the form view, so it runs in network mode.
         if (mode == .power) return self.showPage(.power);
         if (self.page.deactivate) |callback| callback(self.page.context);
         self.ui.focus = null;
@@ -230,7 +228,7 @@ pub const Settings = struct {
                 self.view.searching = false;
                 self.ui.setText(self.view.query, "") catch {};
                 self.ui.focus = null;
-                self.renderCurrent();
+                if (self.network_client) |client| self.renderNetwork(client.state()) else self.ui.relayout();
                 return true;
             }
             if (self.view.page == .hidden or self.view.page == .saved) {
@@ -255,19 +253,12 @@ pub const Settings = struct {
         self.view.offset = 0;
         self.password.entry.?.clear();
         self.ui.focus = null;
-        if (page == .power) self.readBattery();
-        self.renderCurrent();
-    }
-    /// The session's reading when it shares devices; otherwise a direct sysfs read.
-    fn readBattery(self: *Settings) void {
-        self.view.battery = if (self.devices) |service| service.battery_state else (battery.Backend{}).read(self.io);
+        if (page == .power) self.view.battery = if (self.devices) |service| service.battery_state else (battery.Backend{}).read(self.io);
+        if (self.network_client) |client| self.renderNetwork(client.state()) else self.ui.relayout();
     }
     fn updateBattery(self: *Settings) void {
-        self.readBattery();
+        self.view.battery = if (self.devices) |service| service.battery_state else (battery.Backend{}).read(self.io);
         self.ui.relayout();
-    }
-    fn renderCurrent(self: *Settings) void {
-        if (self.network_client) |client| self.renderNetwork(client.state()) else self.ui.relayout();
     }
     fn sensitivity(self: *Settings) void {
         const idle = self.network_operations == 0;
@@ -365,7 +356,6 @@ pub const Settings = struct {
     }
     fn addNetworkRow(self: *Settings, title: []const u8, row: network_view.Row) void {
         var next = row;
-        // Rows outlive the backend snapshot, including while a dialog runs.
         const allocator = self.row_arena.allocator();
         next.key = allocator.dupe(u8, row.key) catch @panic("out of memory");
         next.item = self.ui.add(.button, title, "", false) catch @panic("out of memory");
@@ -411,7 +401,7 @@ pub const Settings = struct {
         }
         if (id == self.view.query) {
             self.view.offset = 0;
-            self.renderCurrent();
+            if (self.network_client) |client| self.renderNetwork(client.state()) else self.ui.relayout();
             return;
         }
     }
@@ -425,7 +415,6 @@ pub const Settings = struct {
         const dialog = auth.Dialog.create(self.allocator, self.io, self.environ, self.loop, self.window.resources, .confirm, "Forget the selected connection and its saved credentials?", .{ .title = "Forget Connection", .role = "desktop-network-forget", .accept = "Forget", .cancel = "Cancel" }) catch return;
         defer dialog.destroy();
         dialog.window.parent = self.window;
-        // Hold the controller across the nested dialog loop, even if its parent closes.
         self.network_operations += 1;
         self.sensitivity();
         dialog.run();
@@ -521,7 +510,6 @@ pub const Service = struct {
     loop: *mainloop.MainLoop,
     resources: *Resources,
     windows: std.ArrayList(*Settings) = .empty,
-    /// The session's device connections, shared with every settings window.
     devices: ?*devices.Service = null,
     pub fn show(self: *Service, mode: Mode) !void {
         self.reap();

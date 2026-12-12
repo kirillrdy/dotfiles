@@ -23,11 +23,9 @@ const chosen: dbus.Value = .{ .array = .{ .element = "(ss)", .items = &.{
     .{ .structure = &.{ .{ .string = "encoding" }, .{ .string = "utf8" } } },
     .{ .structure = &.{ .{ .string = "remember" }, .{ .string = "false" } } },
 } } };
-/// Options holding one constant entry, in static memory.
 fn oneOption(comptime key: []const u8, comptime value: dbus.Value) Dict {
     return .{ .entries = &.{.{ .key = key, .value = value }} };
 }
-/// Options with `current_folder` set to `root` as a nul-terminated byte string.
 const Builder = struct {
     allocator: std.mem.Allocator,
     folder: []const u8,
@@ -58,7 +56,6 @@ const Done = struct {
     result: Dict = .{ .entries = &.{} },
     fn completed(self: *Done, code: u32, result: Dict) void {
         self.code = code;
-        // Results are only borrowed for the call.
         const copy = dbus.cloneProperties(self.allocator, result) catch @panic("out of memory");
         dbus.freeProperties(self.allocator, self.result);
         self.result = copy;
@@ -141,7 +138,6 @@ pub fn main(ctx: fixture_util.Context) !void {
         try expectEqual(@as(usize, 3), uris(done.result).len);
         try checkUri(allocator, done.result, first);
         try checkUri(allocator, done.result, unicode);
-        // Values are compared structurally, as g_variant_equal compared them.
         try std.testing.expectEqualDeep(text_filter, lookup(done.result, "current_filter").?);
         try expect(!lookup(done.result, "writable").?.boolean);
         try std.testing.expectEqualDeep(chosen, lookup(done.result, "choices").?);
@@ -188,8 +184,6 @@ pub fn main(ctx: fixture_util.Context) !void {
         try expectEqual(@as(?u32, 1), done.code);
     }
     {
-        // An existing output requires a second, explicit acceptance. Editing
-        // the name after the warning must not retain overwrite consent.
         var b = Builder.init(allocator, root);
         defer b.deinit();
         b.put("current_name", .{ .string = "report.txt" });
@@ -263,7 +257,7 @@ pub fn main(ctx: fixture_util.Context) !void {
         try expect(dialog.view.offset > 0);
         try expect(dialog.rows.items[0].ordinal > 0);
         try expect(dialog.rows.items.len <= 512);
-        try expect(dialog.ui.shortcut.?(dialog, 0xff57, 0)); // End reveals and selects the last file.
+        try expect(dialog.ui.shortcut.?(dialog, 0xff57, 0));
         try expectEqual(dialog.view.count - 1, dialog.rows.items[dialog.rows.items.len - 1].ordinal);
         dialog.ui.activate(dialog.view.toggle_view);
         try expect(!dialog.view.grid and dialog.view.columns == 1);
@@ -290,8 +284,6 @@ pub fn main(ctx: fixture_util.Context) !void {
         defer b.deinit();
         var done: Done = .{ .allocator = allocator };
         defer done.deinit();
-        // Both scans may finish after the dialog has been destroyed. Neither
-        // may touch its controls or deliver a portal response.
         const dialog = try Dialog.create(allocator, io, environ, loop, &resources, "OpenFile", "", "Cancelled scan fixture", b.dict(), mainloop.erase(Done.completed), &done);
         try dialog.navigate(root);
         dialog.destroy();
@@ -305,7 +297,6 @@ pub fn main(ctx: fixture_util.Context) !void {
         try std.testing.expectError(error.InvalidFileFilter, Dialog.create(allocator, io, environ, loop, &resources, "OpenFile", "", "Invalid", oneOption("filters", .{ .array = .{ .element = "(sa(us))", .items = &.{.{ .structure = &.{ .{ .string = "Invalid" }, .{ .array = .{ .element = "(us)", .items = &.{.{ .structure = &.{ .{ .uint32 = 2 }, .{ .string = "*" } } }} } } } }} } }), mainloop.erase(Done.completed), &done));
         try std.testing.expectError(error.InvalidFileChoice, Dialog.create(allocator, io, environ, loop, &resources, "OpenFile", "", "Invalid", oneOption("choices", .{ .array = .{ .element = "(ssa(ss)s)", .items = &.{ .{ .structure = &.{ .{ .string = "same" }, .{ .string = "First" }, .{ .array = .{ .element = "(ss)", .items = &.{} } }, .{ .string = "true" } } }, .{ .structure = &.{ .{ .string = "same" }, .{ .string = "Second" }, .{ .array = .{ .element = "(ss)", .items = &.{} } }, .{ .string = "false" } } } } } }), mainloop.erase(Done.completed), &done));
     }
-    // Drain cancelled asynchronous enumeration before the leak assertion.
     for (0..30) |_| pump(io, loop);
     std.debug.print("PASS native file dialogs: Unicode, filters, choices, read-only, overwrite consent, multi-save, multiple folders, virtual scrolling, keyboard selection, grid/list, search, hidden files, cancelled scans and invalid options\n", .{});
 }

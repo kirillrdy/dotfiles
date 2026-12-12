@@ -9,7 +9,6 @@ const path = @import("desktop-path.zig");
 
 pub const Error = error{ InvalidFont, Unsupported, OutOfMemory };
 
-/// A read-only memory mapping of a font file.
 pub const Mapped = struct {
     bytes: []const u8,
 
@@ -19,7 +18,6 @@ pub const Mapped = struct {
         const length = opened.length(io) catch return null;
         if (length < 12 or length > 1 << 30) return null;
         const end: usize = @intCast(length);
-        // The mapping outlives the descriptor, which std.Io.File.MemoryMap does not allow.
         if (darwin) return .{ .bytes = @import("desktop-darwin.zig").mapReadOnly(opened.handle, end) orelse return null };
         const memory_rc = linux.mmap(null, end, .{ .READ = true }, .{ .TYPE = .SHARED }, opened.handle, 0);
         if (linux.errno(memory_rc) != .SUCCESS) return null;
@@ -32,7 +30,6 @@ pub const Mapped = struct {
         _ = linux.munmap(self.bytes.ptr, self.bytes.len);
     }
 
-    /// The number of faces: a collection's count, else one.
     pub fn faces(self: Mapped) u32 {
         const file: Bytes = .{ .data = self.bytes };
         if ((file.u32At(0) catch return 0) != tag("ttcf")) return 1;
@@ -40,15 +37,12 @@ pub const Mapped = struct {
     }
 };
 
-/// Variable fonts in use have far fewer (Roboto Flex has 13); larger ones render
-/// only at their default coordinates.
 pub const max_axes = 64;
 
 pub fn tag(text: *const [4]u8) u32 {
     return std.mem.readInt(u32, text, .big);
 }
 
-/// Bounds-checked big-endian reads.
 pub const Bytes = struct {
     data: []const u8,
 
@@ -85,7 +79,6 @@ pub const Bytes = struct {
 
 pub const Axis = struct { tag: u32, min: f32, default: f32, max: f32 };
 
-/// A face within a font file. `data` must outlive it.
 pub const Font = struct {
     data: Bytes,
     units_per_em: u16 = 1000,
@@ -103,10 +96,8 @@ pub const Font = struct {
     color: bool = false,
     axes: [max_axes]Axis = undefined,
     axis_count: usize = 0,
-    /// Offset of this face's table directory in `data`.
     directory: usize = 0,
 
-    /// Opens face `index` of a font file or collection.
     pub fn init(data: []const u8, index: u32) Error!Font {
         const file: Bytes = .{ .data = data };
         var offset: usize = 0;
@@ -146,7 +137,6 @@ pub const Font = struct {
         return self;
     }
 
-    /// The contents of table `table_tag` (see `tag`), if the face has it.
     pub fn findTable(self: *const Font, table_tag: u32) ?Bytes {
         const count = self.data.u16At(self.directory + 4) catch return null;
         for (0..count) |i| {
@@ -159,7 +149,6 @@ pub const Font = struct {
         return null;
     }
 
-    /// Whether glyphs have outlines this module can draw.
     pub fn scalable(self: *const Font) bool {
         return self.glyf != null and self.loca != null;
     }
@@ -172,7 +161,6 @@ pub const Font = struct {
             const encoding = try table.u16At(6 + 8 * i);
             const sub = try table.from(try table.u32At(8 + 8 * i));
             const format = try sub.u16At(0);
-            // Prefer full Unicode (format 12), then the BMP (format 4).
             const rank: u32 = switch (format) {
                 12 => if ((platform == 3 and encoding == 10) or platform == 0) 3 else 0,
                 4 => if ((platform == 3 and encoding == 1) or platform == 0) 2 else 0,
@@ -197,12 +185,10 @@ pub const Font = struct {
             const default = try table.fixed(at + 8);
             const low = try table.fixed(at + 4);
             const high = try table.fixed(at + 12);
-            // Malformed ranges are widened to hold the default, so clamping stays valid.
             self.axes[i] = .{ .tag = try table.u32At(at), .min = @min(low, high, default), .default = default, .max = @max(low, high, default) };
         }
     }
 
-    /// The glyph for a character, or 0.
     pub fn glyphIndex(self: *const Font, cp: u32) u32 {
         const table = self.cmap orelse return 0;
         return switch (self.cmap_format) {
@@ -250,7 +236,6 @@ pub const Font = struct {
         return 0;
     }
 
-    /// Normalized coordinates (-1..1, after avar) for design-space values per axis.
     pub fn normalize(self: *const Font, design: []const f32, out: []f32) void {
         for (out[0..self.axis_count], 0..) |*value, i| {
             const axis = self.axes[i];
@@ -258,7 +243,6 @@ pub const Font = struct {
             value.* = if (v < axis.default) (if (axis.default > axis.min) (v - axis.default) / (axis.default - axis.min) else 0) else if (v > axis.default) (if (axis.max > axis.default) (v - axis.default) / (axis.max - axis.default) else 0) else 0;
         }
         if (self.avar) |table| avarMap(table, out[0..self.axis_count]) catch {};
-        // Coordinates are F2Dot14 values in the font format.
         for (out[0..self.axis_count]) |*value| value.* = @round(value.* * 16384) / 16384;
     }
 
@@ -287,7 +271,6 @@ pub const Font = struct {
         }
     }
 
-    /// Appends a glyph outline in font units at normalized coordinates `coords`.
     pub fn outline(self: *const Font, allocator: std.mem.Allocator, glyph: u32, coords: []const f32, out: *path.Path) Error!void {
         if (glyph >= self.num_glyphs) return error.InvalidFont;
         if (self.glyf == null or self.loca == null) return error.Unsupported;
@@ -299,8 +282,6 @@ pub const Font = struct {
         try emitQuadratic(allocator, points.items, ends.items, out);
     }
 
-    // ------------------------------------------------------------ TrueType
-
     const Point = struct { x: f32, y: f32, on: bool };
 
     fn glyphData(self: *const Font, glyph: u32) Error![]const u8 {
@@ -311,7 +292,6 @@ pub const Font = struct {
         return self.glyf.?.slice(start, end - start);
     }
 
-    /// Appends a glyph's points (variations applied, composites resolved).
     fn glyphPoints(self: *const Font, allocator: std.mem.Allocator, glyph: u32, coords: []const f32, points: *std.ArrayList(Point), ends: *std.ArrayList(u16), depth: u32) Error!void {
         if (depth > 8 or glyph >= self.num_glyphs) return error.InvalidFont;
         const data: Bytes = .{ .data = try self.glyphData(glyph) };
@@ -329,7 +309,6 @@ pub const Font = struct {
             for (simple_ends.items) |end| try ends.append(allocator, std.math.cast(u16, base + end) orelse return error.InvalidFont);
             return;
         }
-        // Composite: each component's offset is one varied "point".
         var components: std.ArrayList(Component) = .empty;
         defer components.deinit(allocator);
         var offset: usize = 10;
@@ -338,7 +317,6 @@ pub const Font = struct {
             var component: Component = .{ .glyph = try data.u16At(offset + 2) };
             offset += 4;
             if (flags & 0x0001 != 0) {
-                // Offsets are signed words; point indices are unsigned.
                 if (flags & 0x0002 != 0) {
                     component.arg1 = try data.i16At(offset);
                     component.arg2 = try data.i16At(offset + 2);
@@ -350,7 +328,6 @@ pub const Font = struct {
             } else {
                 const first = try data.u8At(offset);
                 const second = try data.u8At(offset + 1);
-                // Offsets are signed bytes; point indices are unsigned.
                 component.arg1 = if (flags & 0x0002 != 0) @as(i8, @bitCast(first)) else first;
                 component.arg2 = if (flags & 0x0002 != 0) @as(i8, @bitCast(second)) else second;
                 offset += 2;
@@ -371,11 +348,9 @@ pub const Font = struct {
             try components.append(allocator, component);
             if (flags & 0x0020 == 0) break;
         }
-        // Component offsets vary like points, followed by the phantom points.
         const offsets = try allocator.alloc(Point, components.items.len);
         defer allocator.free(offsets);
         for (components.items, offsets) |component, *point| point.* = .{ .x = @floatFromInt(component.arg1), .y = @floatFromInt(component.arg2), .on = true };
-        // Component offsets have no contours, so omitted ones are not interpolated.
         try self.vary(allocator, glyph, coords, offsets, &.{}, components.items);
         for (components.items, offsets) |component, point| {
             const start = points.items.len;
@@ -397,7 +372,6 @@ pub const Font = struct {
                     dy = m[1] * x + m[3] * dy;
                 }
             } else {
-                // Align point arg2 of the component with point arg1 of the glyph so far.
                 const parent: usize = @intCast(component.arg1);
                 const child = start + @as(usize, @intCast(component.arg2));
                 if (parent >= start or child >= points.items.len) return error.InvalidFont;
@@ -424,7 +398,6 @@ pub const Font = struct {
         var count: usize = 0;
         for (0..contours) |i| {
             const end = try data.u16At(10 + 2 * i);
-            // Contour ends strictly increase, as FreeType requires.
             if (i > 0 and end <= ends.items[i - 1]) return error.InvalidFont;
             try ends.append(allocator, end);
             count = @as(usize, end) + 1;
@@ -477,7 +450,6 @@ pub const Font = struct {
         }
     }
 
-    /// Applies gvar deltas to a glyph's points (or component offsets).
     fn vary(self: *const Font, allocator: std.mem.Allocator, glyph: u32, coords: []const f32, points: []Point, ends: []const u16, components: ?[]const Component) Error!void {
         _ = components;
         const gvar = self.gvar orelse return;
@@ -497,7 +469,6 @@ pub const Font = struct {
         const end: usize = if (long) try gvar.u32At(24 + 4 * glyph) else @as(usize, try gvar.u16At(22 + 2 * glyph)) * 2;
         if (end <= start) return;
         const data: Bytes = .{ .data = try gvar.slice(array + start, end - start) };
-        // The variation data covers the points plus four phantom points.
         const total = points.len + 4;
         const deltas = try allocator.alloc([2]f32, total);
         defer allocator.free(deltas);
@@ -539,12 +510,10 @@ pub const Font = struct {
             var cursor = body_start;
             var private: ?[]u16 = null;
             defer if (private) |list| allocator.free(list);
-            // Private numbers replace shared ones; an empty private list means every point.
             const has_private = index & 0x2000 != 0;
             if (has_private) private = try readPoints(allocator, data, &cursor, total);
             const numbers = if (has_private) private else shared_points;
             const count = if (numbers) |list| list.len else total;
-            // X then Y deltas form one packed stream; runs may cross between them.
             const packed_deltas = try allocator.alloc(f32, 2 * count);
             defer allocator.free(packed_deltas);
             try readDeltas(data, &cursor, packed_deltas);
@@ -554,7 +523,6 @@ pub const Font = struct {
             if (numbers) |list| {
                 @memset(touched, false);
                 for (list) |n| touched[n] = true;
-                // Interpolate untouched points (IUP) within each contour.
                 var tuple_deltas = try allocator.alloc([2]f32, total);
                 defer allocator.free(tuple_deltas);
                 @memset(tuple_deltas, .{ 0, 0 });
@@ -597,7 +565,6 @@ pub const Font = struct {
         return scalar;
     }
 
-    /// Packed point numbers; null means every point.
     fn readPoints(allocator: std.mem.Allocator, data: Bytes, cursor: *usize, total: usize) Error!?[]u16 {
         var count: usize = try data.u8At(cursor.*);
         cursor.* += 1;
@@ -640,7 +607,6 @@ pub const Font = struct {
             for (0..run) |_| {
                 if (filled == out.len) return error.InvalidFont;
                 if (control & 0xc0 == 0xc0) {
-                    // DELTAS_ARE_LONGS (OpenType 1.9.1): 32-bit deltas.
                     out[filled] = @floatFromInt(@as(i32, @bitCast(try data.u32At(cursor.*))));
                     cursor.* += 4;
                 } else if (control & 0x80 != 0) {
@@ -657,7 +623,6 @@ pub const Font = struct {
         }
     }
 
-    /// Infers deltas for untouched points from the nearest touched ones in each contour.
     fn interpolate(points: []const Point, ends: []const u16, touched: []const bool, deltas: [][2]f32) void {
         var start: usize = 0;
         for (ends) |end_u16| {
@@ -704,8 +669,6 @@ pub const Font = struct {
         }
     }
 
-    // ------------------------------------------------------------ Metadata
-
     pub const Names = struct {
         typographic: ?[]const u8 = null,
         legacy: ?[]const u8 = null,
@@ -716,14 +679,10 @@ pub const Font = struct {
         }
     };
 
-    /// English family names, lowercased, from name IDs 16 and 1. The caller
-    /// owns both and frees them with Names.deinit.
     pub fn familyNames(self: *const Font, allocator: std.mem.Allocator) Error!Names {
         const table = self.name orelse return .{};
         var names: Names = .{};
         errdefer names.deinit(allocator);
-        // English names win; otherwise the first in any language with a
-        // Unicode encoding (Windows or Unicode platform), as FreeType falls back.
         var other: Names = .{};
         defer other.deinit(allocator);
         const count = try table.u16At(2);
@@ -752,11 +711,9 @@ pub const Font = struct {
             }
             const raw = try table.slice(at, length);
             const value = if (windows) try utf16be(allocator, raw) else try std.ascii.allocLowerString(allocator, raw);
-            // A later English record replaces an earlier one.
             if (slot.*) |old| allocator.free(old);
             slot.* = value;
         }
-        // Fallbacks move into empty slots; the rest are freed with `other`.
         if (names.typographic == null) std.mem.swap(?[]const u8, &names.typographic, &other.typographic);
         if (names.legacy == null) std.mem.swap(?[]const u8, &names.legacy, &other.legacy);
         return names;
@@ -805,12 +762,8 @@ pub const Font = struct {
     }
 };
 
-/// A rendered glyph: 8-bit coverage, placed relative to the pen position with
-/// `top` measured upward from the baseline, as FreeType places bitmaps.
 pub const Bitmap = struct { left: i32, top: i32, width: u32, height: u32, pixels: []u8 };
 
-/// Renders a glyph at `size` pixels per em. Emboldening widens strokes by
-/// size/24 pixels, as FreeType's FT_GlyphSlot_Embolden does.
 pub fn render(allocator: std.mem.Allocator, font: *const Font, glyph: u32, coords: []const f32, size: f64, embolden: bool) Error!Bitmap {
     var outline: path.Path = .{};
     defer outline.deinit(allocator);
@@ -819,7 +772,6 @@ pub fn render(allocator: std.mem.Allocator, font: *const Font, glyph: u32, coord
     const scale = size / @as(f64, @floatFromInt(font.units_per_em));
     const grow: f64 = if (embolden) size / 24 / 2 else 0;
     const edges = [4]f64{ @floor(bounds[0] * scale - grow), @ceil(bounds[2] * scale + grow), @floor(bounds[1] * scale - grow), @ceil(bounds[3] * scale + grow) };
-    // Malformed outlines (huge or non-finite coordinates) render nothing.
     for (edges) |edge| if (!(@abs(edge) <= 1 << 24)) return .{ .left = 0, .top = 0, .width = 0, .height = 0, .pixels = &.{} };
     const left: i32 = @intFromFloat(edges[0]);
     const right: i32 = @intFromFloat(edges[1]);
@@ -828,7 +780,6 @@ pub fn render(allocator: std.mem.Allocator, font: *const Font, glyph: u32, coord
     const width: u32 = @intCast(@max(0, right - left));
     const height: u32 = @intCast(@max(0, top - bottom));
     if (width == 0 or height == 0 or width > 4096 or height > 4096) return .{ .left = left, .top = top, .width = 0, .height = 0, .pixels = &.{} };
-    // Font units (y up) to bitmap pixels (y down).
     const transform: path.Transform = .{ .a = scale, .b = 0, .c = 0, .d = -scale, .e = -@as(f64, @floatFromInt(left)), .f = @floatFromInt(top) };
     const mask = path.fillMask(allocator, outline, transform, .nonzero, width, height) catch return error.OutOfMemory;
     defer mask.deinit(allocator);
@@ -844,7 +795,6 @@ pub fn render(allocator: std.mem.Allocator, font: *const Font, glyph: u32, coord
     return .{ .left = left, .top = top, .width = width, .height = height, .pixels = pixels };
 }
 
-/// TrueType contours (quadratic, with implied on-curve midpoints) to a path.
 fn emitQuadratic(allocator: std.mem.Allocator, points: []const Font.Point, ends: []const u16, out: *path.Path) Error!void {
     var start: usize = 0;
     for (ends) |end_u16| {
@@ -853,14 +803,12 @@ fn emitQuadratic(allocator: std.mem.Allocator, points: []const Font.Point, ends:
         defer start = end + 1;
         const contour = points[start .. end + 1];
         if (contour.len < 2) continue;
-        // Start on an on-curve point, or the midpoint of two off-curve points.
         const first_on = for (contour, 0..) |p, i| {
             if (p.on) break i;
         } else null;
         const origin: path.Point = if (first_on) |i| .{ .x = contour[i].x, .y = contour[i].y } else .{ .x = (contour[0].x + contour[contour.len - 1].x) / 2, .y = (contour[0].y + contour[contour.len - 1].y) / 2 };
         const offset = first_on orelse 0;
         try out.moveTo(allocator, origin);
-        // Without an on-curve point, the first control precedes the start midpoint.
         var control: ?path.Point = if (first_on == null) .{ .x = contour[0].x, .y = contour[0].y } else null;
         const steps = if (first_on == null) contour.len else contour.len + 1;
         for (1..steps) |step| {
@@ -907,11 +855,11 @@ test "tuple scalars follow the OpenType variation algorithm" {
 
 test "malformed fvar axis ranges are widened instead of breaking clamping" {
     var table: [36]u8 = @splat(0);
-    std.mem.writeInt(u16, table[4..6], 16, .big); // axes offset
-    std.mem.writeInt(u16, table[8..10], 1, .big); // axis count
-    std.mem.writeInt(u16, table[10..12], 20, .big); // axis record size
+    std.mem.writeInt(u16, table[4..6], 16, .big);
+    std.mem.writeInt(u16, table[8..10], 1, .big);
+    std.mem.writeInt(u16, table[10..12], 20, .big);
     @memcpy(table[16..20], "wght");
-    std.mem.writeInt(i32, table[20..24], 900 << 16, .big); // min above max
+    std.mem.writeInt(i32, table[20..24], 900 << 16, .big);
     std.mem.writeInt(i32, table[24..28], 400 << 16, .big);
     std.mem.writeInt(i32, table[28..32], 100 << 16, .big);
     var font: Font = .{ .data = .{ .data = &.{} } };

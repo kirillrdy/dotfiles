@@ -13,8 +13,6 @@ pub const Buffer = struct {
     cursor: usize = 0,
     anchor: usize = 0,
 
-    /// Allocates whole private pages via mmap so `mlock`/`munlock` never
-    /// share a page with another allocation.
     pub fn create() !*Buffer {
         const size = std.mem.alignForward(usize, @sizeOf(Buffer), std.heap.pageSize());
         const addr = linux.mmap(null, size, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
@@ -132,8 +130,6 @@ pub const Entry = struct {
     data: ?*anyopaque,
     rect: Rect = .{ .x = 0, .y = 0, .width = 400, .height = 42 },
     focused: bool = false,
-    // Echoed PAM challenges and public form fields use visible glyphs.
-    // Only explicitly public fields may copy their text to the clipboard.
     echo: bool = false,
     public_text: bool = false,
     dragging: bool = false,
@@ -220,7 +216,6 @@ pub const Entry = struct {
             },
             'c', 'C', 'x', 'X' => {
                 if (!control) return false;
-                // Echoed authentication responses still remain private.
                 if (!self.public_text or !self.buffer.selected()) return true;
                 const device = self.clipboard() orelse return true;
                 const start = @min(self.buffer.cursor, self.buffer.anchor);
@@ -434,8 +429,6 @@ test "native password pixels depend on character count rather than plaintext" {
         try entry.insert("秘密abcde");
         try entry.paint(.{ .pixels = second, .width = width, .height = height }, scale);
         try std.testing.expectEqualSlices(u32, first, second);
-        // PAM ECHO_ON draws visible glyphs; returning to ECHO_OFF restores
-        // identical masked pixels without retaining a plaintext layout.
         entry.echo = true;
         @memset(second, 0);
         try entry.paint(.{ .pixels = second, .width = width, .height = height }, scale);
@@ -486,7 +479,6 @@ test "public entries shape Adwaita text and place the caret using proportional a
         @memset(expected, 0xff242427);
         const target: raster.Buffer = .{ .pixels = actual, .width = 400 * scale, .height = 64 * scale };
         try entry.paint(target, scale);
-        // Compare the entry's glyphs with a whole-line layout, as used by overview search.
         const reference = try renderer.renderLayout(allocator, entry.buffer.valueZ(), .{ .font = "Adwaita Sans", .size = 14.6666666667 * factor, .dpi = 96 * factor, .origin = .top });
         defer reference.deinit(allocator);
         reference.paint(.{ .target = .{ .pixels = expected, .width = target.width, .height = target.height }, .scale = factor }, 32, 10 + (42 - @as(f64, @floatFromInt(reference.logical_height)) / factor) / 2, color(0xffffff));

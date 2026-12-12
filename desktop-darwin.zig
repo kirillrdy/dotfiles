@@ -2,7 +2,6 @@
 //! so this binding module is where code outside Linux reaches the C library.
 const std = @import("std");
 
-/// A read-only shared mapping of `length` bytes of `fd`, or null.
 pub fn mapReadOnly(fd: std.posix.fd_t, length: usize) ?[]const u8 {
     const mapping = std.c.mmap(null, length, .{ .READ = true }, .{ .TYPE = .SHARED }, fd, 0);
     if (mapping == std.c.MAP_FAILED) return null;
@@ -17,7 +16,6 @@ pub fn getuid() std.posix.uid_t {
     return std.c.getuid();
 }
 
-/// The device and inode `path` resolves to.
 pub fn identity(path: [*:0]const u8) ?u128 {
     var info: std.c.Stat = undefined;
     if (std.c.stat(path, &info) != 0) return null;
@@ -27,7 +25,6 @@ pub fn identity(path: [*:0]const u8) ?u128 {
 extern "c" fn host_statistics(host: std.c.mach_port_t, flavor: c_int, info: [*]c_int, count: *c_uint) c_int;
 extern "c" fn host_statistics64(host: std.c.mach_port_t, flavor: c_int, info: [*]c_int, count: *c_uint) c_int;
 
-/// mach_host_self() returns a new send right on every call; keep one.
 var host_port: std.atomic.Value(std.c.mach_port_t) = .init(0);
 fn host() std.c.mach_port_t {
     const port = host_port.load(.acquire);
@@ -37,7 +34,6 @@ fn host() std.c.mach_port_t {
     return fresh;
 }
 
-/// Ticks since boot spent in user, system, idle and nice states, summed over CPUs.
 pub const CpuTicks = struct { user: u64, system: u64, idle: u64, nice: u64 };
 pub fn cpuTicks() ?CpuTicks {
     const HOST_CPU_LOAD_INFO = 3;
@@ -47,7 +43,6 @@ pub fn cpuTicks() ?CpuTicks {
     return .{ .user = ticks[0], .system = ticks[1], .idle = ticks[2], .nice = ticks[3] };
 }
 
-/// <mach/vm_statistics.h> struct vm_statistics64.
 const VmStatistics64 = extern struct {
     free_count: u32,
     active_count: u32,
@@ -78,8 +73,6 @@ comptime {
     std.debug.assert(@sizeOf(VmStatistics64) == 38 * 4);
 }
 
-/// Memory in bytes as Activity Monitor groups it: app memory, wired and
-/// compressed pages are in use; file-backed and purgeable pages are cache.
 pub const Memory = struct { total: u64, used: u64, cache: u64 };
 pub fn memory() ?Memory {
     const HOST_VM_INFO64 = 4;
@@ -100,10 +93,7 @@ pub fn memory() ?Memory {
     };
 }
 
-/// Bytes received and sent by Ethernet-like interfaces (Ethernet and Wi-Fi),
-/// leaving out loopback and tunnels as Linux leaves out virtual devices.
 pub fn networkBytes(allocator: std.mem.Allocator) ?[2]u64 {
-    // <sys/socket.h> CTL_NET, PF_ROUTE and NET_RT_IFLIST2.
     var mib = [_]c_int{ 4, 17, 0, 0, 6, 0 };
     var length: usize = 0;
     if (std.c.sysctl(&mib, mib.len, null, &length, null, 0) != 0) return null;
@@ -113,7 +103,6 @@ pub fn networkBytes(allocator: std.mem.Allocator) ?[2]u64 {
     return parseInterfaces(buffer[0..length]);
 }
 
-/// Sums if_msghdr2 records: the 32-byte header, then a 4-byte-packed if_data64.
 fn parseInterfaces(bytes: []const u8) [2]u64 {
     const RTM_IFINFO2 = 0x12;
     const IFF_LOOPBACK = 0x8;
@@ -147,7 +136,6 @@ test "interface records sum Ethernet traffic and skip loopback and tunnels" {
     try std.testing.expectEqual([2]u64{ 1000, 500 }, parseInterfaces(std.mem.asBytes(&records)));
 }
 
-/// <sys/mount.h> struct statfs with 64-bit inodes, the arm64 and default x86_64 layout.
 const Statfs = extern struct {
     bsize: u32,
     iosize: i32,
@@ -170,7 +158,6 @@ const Statfs = extern struct {
 extern "c" fn statfs(path: [*:0]const u8, buf: *Statfs) c_int;
 
 pub const Disk = struct { blocks: u64, free: u64, block_size: u64 };
-/// The volume holding `path`; on macOS user data lives on /System/Volumes/Data.
 pub fn disk(path: [*:0]const u8) ?Disk {
     var info: Statfs = undefined;
     if (statfs(path, &info) != 0) return null;

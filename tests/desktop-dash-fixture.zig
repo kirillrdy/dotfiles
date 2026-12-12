@@ -95,7 +95,7 @@ fn tooltipSnapshot(allocator: std.mem.Allocator, io: std.Io, screenshots: ?[]con
 fn snapshot(allocator: std.mem.Allocator, io: std.Io, root: []const u8, pixels: []const u32, width: u32, height: u32, scale: u32, state: []const u8) !void {
     const path = try std.fmt.allocPrint(allocator, "{s}/dash-{s}-{d}x.png", .{ root, state, scale });
     defer allocator.free(path);
-    const encoded = try desktop.png.encode(allocator, .{ .pixels = std.mem.sliceAsBytes(pixels), .width = width, .height = height, .stride = width * 4, .alpha = true });
+    const encoded = try desktop.png.encode(allocator, .{ .pixels = std.mem.sliceAsBytes(pixels), .width = width, .height = height, .stride = width * 4 });
     defer allocator.free(encoded);
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = encoded });
 }

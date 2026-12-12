@@ -36,14 +36,10 @@ const SPA_PARAM_PORT_CONFIG_format = 5;
 const SPA_PARAM_PORT_CONFIG_MODE_dsp = 3;
 const SPA_DIRECTION_INPUT = 0;
 
-/// ALSA devices are closed after this long without use.
 const suspend_ms = 5000;
-/// Coalesces bursts of registry changes into one policy pass.
 const rescan_ms = 10;
-/// Cards udev has not finished setting up are looked at again after this.
 const card_retry_ms = 1000;
 
-/// SPA's audio channel names, by enum value (spa/param/audio/raw.h).
 const channel_names = [_][]const u8{
     "UNK", "NA",  "MONO", "FL",  "FR",  "FC",  "LFE", "SL",   "SR",  "FLC", "FRC", "RC",   "RL",   "RR",  "TC",  "TFL",  "TFC",  "TFR",
     "TRL", "TRC", "TRR",  "RLC", "RRC", "FLW", "FRW", "LFE2", "FLH", "FCH", "FRH", "TFLC", "TFRC", "TSL", "TSR", "LLFE", "RLFE", "BC",
@@ -59,7 +55,6 @@ fn channelId(name: []const u8) u32 {
     return 0;
 }
 
-/// The channel names of an `audio.position` value such as "[ FL, FR ]".
 fn positions(text: []const u8, out: [][]const u8) usize {
     var count: usize = 0;
     var tokens = std.mem.tokenizeAny(u8, text, "[], \"");
@@ -71,7 +66,6 @@ fn positions(text: []const u8, out: [][]const u8) usize {
     return count;
 }
 
-/// How well an output port's channel fits an input port's, as WirePlumber scores it.
 fn score(out: []const u8, in: []const u8, in_visited: bool) u32 {
     var value: u32 = 0;
     const pair = struct {
@@ -98,15 +92,12 @@ fn score(out: []const u8, in: []const u8, in_visited: bool) u32 {
 
 const Global = struct {
     id: u32,
-    /// The session that tracks this global, for its timers.
     session: *Session,
     kind: enum { node, port, link, client },
     props: Props,
-    /// Our proxy for a bound node or client.
     proxy: u32 = 0,
     state: i32 = 0,
     suspend_timer: u32 = 0,
-    /// The node and channel layout a stream's ports were last configured for.
     configured_for: u32 = 0,
     configured_layout: u64 = 0,
 
@@ -143,11 +134,8 @@ pub const Session = struct {
     proxies: std.AutoHashMapUnmanaged(u32, Proxy) = .empty,
     globals: std.AutoArrayHashMapUnmanaged(u32, *Global) = .empty,
     own_links: std.ArrayList(OwnLink) = .empty,
-    /// Per-stream targets set through the metadata (pactl move-sink-input).
     targets: std.AutoHashMapUnmanaged(u32, []u8) = .empty,
-    /// The properties of the "default" metadata.
     meta: std.ArrayList(MetaEntry) = .empty,
-    /// The defaults last published, per kind.
     published: [2]?[]u8 = .{ null, null },
     rescan_timer: u32 = 0,
     card_timer: u32 = 0,
@@ -157,8 +145,6 @@ pub const Session = struct {
     pub fn fail(self: *Session) void {
         self.failed = true;
     }
-
-    // Requests on the daemon connection.
 
     pub fn createObject(self: *Session, factory: []const u8, interface: []const u8, version: u32, props: *const Props) !u32 {
         const proxy = self.connection.newId();
@@ -172,13 +158,11 @@ pub const Session = struct {
         try self.proxies.put(self.allocator, proxy, .created);
         return proxy;
     }
-    /// Destroys a proxy and, for objects this client created, the object.
     pub fn destroyProxy(self: *Session, proxy: u32) void {
         if (proxy == 0) return;
         const message = self.connection.begin();
         message.uint(proxy);
         _ = self.connection.end(spa.PW_ID_CORE, PW_CORE_METHOD_DESTROY) catch self.fail();
-        // Ignore its events until remove_id frees the id.
         self.proxies.put(self.allocator, proxy, .created) catch {};
     }
     pub fn setParam(self: *Session, proxy: u32, id: u32, param: Pod.View) void {
@@ -202,9 +186,6 @@ pub const Session = struct {
         self.metaSet(0, key, if (json != null) "Spa:String:JSON" else null, json);
     }
 
-    // The "default" metadata is implemented here: the daemon forwards other
-    // clients' calls to this client and broadcasts the property events it sends.
-
     fn emitProperty(self: *Session, subject: u32, key: ?[]const u8, kind: ?[]const u8, value: ?[]const u8) void {
         if (self.metadata == 0) return;
         const message = self.connection.begin();
@@ -220,7 +201,6 @@ pub const Session = struct {
         if (entry.kind) |kind| self.allocator.free(kind);
         self.allocator.free(entry.value);
     }
-    /// Stores a property and announces it. A null key removes the subject's properties.
     fn metaSet(self: *Session, subject: u32, key: ?[]const u8, kind: ?[]const u8, value: ?[]const u8) void {
         var index: usize = 0;
         while (index < self.meta.items.len) {
@@ -237,7 +217,6 @@ pub const Session = struct {
     }
     fn metadataMethod(self: *Session, opcode: u8, body: *wire.Reader) !void {
         switch (opcode) {
-            // A client bound the metadata: it receives every property.
             0 => for (self.meta.items) |entry| self.emitProperty(entry.subject, entry.key, entry.kind, entry.value),
             1 => {
                 const subject = try body.uint();
@@ -256,7 +235,6 @@ pub const Session = struct {
         }
     }
 
-    /// Makes `node.name` unique among the nodes this session created.
     pub fn uniqueNodeName(self: *Session, props: *Props) !void {
         const base = try self.allocator.dupe(u8, props.get("node.name") orelse return);
         defer self.allocator.free(base);
@@ -270,8 +248,6 @@ pub const Session = struct {
         for (self.cards.items) |card| for (card.nodes.items) |node| if (std.mem.eql(u8, node.name, name)) return true;
         return false;
     }
-
-    // State.
 
     fn stateDirectory(environ: *const std.process.Environ.Map, allocator: std.mem.Allocator) ![]u8 {
         if (environ.get("XDG_STATE_HOME")) |value| if (value.len > 0 and value[0] == '/') return allocator.dupe(u8, value);
@@ -303,8 +279,6 @@ pub const Session = struct {
         std.Io.Dir.rename(cwd, staging, cwd, path, self.io) catch {};
     }
 
-    // Cards.
-
     fn scanCards(self: *Session) void {
         const paths = @import("desktop-paths.zig");
         const entries = paths.list(self.allocator, self.io, "/sys/class/sound") catch &.{};
@@ -331,7 +305,6 @@ pub const Session = struct {
                 continue;
             };
             defer self.allocator.free(record);
-            // udev grants the session access once the card is initialized.
             if (cards.udevProperty(record, "SOUND_INITIALIZED") == null) {
                 retry = true;
                 continue;
@@ -344,7 +317,6 @@ pub const Session = struct {
             }
             self.uniqueDeviceName(&props) catch {};
             const card = Card.create(self, number, props) catch |err| {
-                // Access granted later shows as a change to /dev/snd, which rescans.
                 std.log.warn("card {d}: {s}", .{ number, @errorName(err) });
                 props.deinit();
                 continue;
@@ -386,16 +358,12 @@ pub const Session = struct {
         _ = linux.inotify_add_watch(self.inotify, "/dev", linux.IN.CREATE | linux.IN.ONLYDIR);
         _ = self.loop.read(self.inotify, 4096, self, cardsChanged);
     }
-    /// Any change rescans the cards; the events themselves are not needed.
     fn cardsChanged(self: *Session, _: []const u8, events: u32) bool {
         if (events & mainloop.IN == 0) return false;
-        // /dev/snd may appear after start; watching it again is harmless.
         _ = linux.inotify_add_watch(self.inotify, "/dev/snd", linux.IN.CREATE | linux.IN.DELETE | linux.IN.ATTRIB);
         self.loop.arm(self.card_timer, 500);
         return true;
     }
-
-    // Registry.
 
     fn receive(self: *Session, _: linux.fd_t, events: u32) bool {
         self.dispatch() catch |err| {
@@ -443,10 +411,7 @@ pub const Session = struct {
                 _ = try body.int();
                 const res = try body.int();
                 const text = try body.string() orelse "";
-                // ENOENT: a request about an object that went away meanwhile.
                 if (res == -2) std.log.debug("PipeWire error on {d}: {s}", .{ id, text }) else std.log.warn("PipeWire error on {d}: {s} ({d})", .{ id, text, res });
-                // Errors about a request that raced with an object going away are
-                // reported on the core too; only a broken connection is fatal.
                 if (id == spa.PW_ID_CORE and (res == -32 or res == -104)) return error.ConnectionFailed;
                 for (self.own_links.items, 0..) |link, index| if (link.proxy == id) {
                     _ = self.own_links.orderedRemove(index);
@@ -488,7 +453,6 @@ pub const Session = struct {
                 try global.props.updateWire(&dict);
                 try self.globals.put(self.allocator, id, global);
                 switch (kind) {
-                    // Streams' targets and layouts are only in the full node properties.
                     .node => global.proxy = try self.bind(id, interface, 3, .{ .node = id }),
                     .client => {
                         const access = global.props.get("pipewire.access") orelse "";
@@ -527,7 +491,6 @@ pub const Session = struct {
         try self.proxies.put(self.allocator, new, proxy);
         return new;
     }
-    /// Sandboxed clients may see and use every object, as WirePlumber allows.
     fn grant(self: *Session, proxy: u32) void {
         const message = self.connection.begin();
         message.int(1);
@@ -557,7 +520,6 @@ pub const Session = struct {
         }
     }
 
-    /// Suspends an ALSA node that stays idle, closing the device.
     fn idleChanged(self: *Session, global: *Global) void {
         if (global.props.get("api.alsa.path") == null) return;
         if (global.state == PW_NODE_STATE_IDLE) {
@@ -569,8 +531,6 @@ pub const Session = struct {
         const self = global.session;
         if (global.state == PW_NODE_STATE_IDLE and global.proxy != 0) self.command(global.proxy, spa.SPA_NODE_COMMAND_Suspend);
     }
-
-    // Defaults.
 
     fn metadataProperty(self: *Session, subject: u32, key: []const u8, value: ?[]const u8) !void {
         if (subject == 0) {
@@ -594,7 +554,6 @@ pub const Session = struct {
             self.scheduleRescan();
         }
     }
-    /// The "name" of a `{ "name": ... }` value.
     fn jsonName(allocator: std.mem.Allocator, text: []const u8) ?[]u8 {
         const parsed = std.json.parseFromSlice(struct { name: []const u8 }, allocator, text, .{ .ignore_unknown_fields = true }) catch return null;
         defer parsed.deinit();
@@ -617,17 +576,12 @@ pub const Session = struct {
             .source => std.mem.eql(u8, class, "Audio/Source") or std.mem.eql(u8, class, "Audio/Source/Virtual") or std.mem.eql(u8, class, "Audio/Duplex"),
         };
     }
-    /// Whether a card's node has something plugged in, as the jacks of its
-    /// routes tell, so that priority alone does not pick a node with nothing
-    /// connected, like an HDMI output without a monitor.
     fn available(self: *Session, global: *const Global) bool {
         const device = std.fmt.parseInt(u32, global.props.get("device.id") orelse return true, 10) catch return true;
         const index = std.fmt.parseInt(i32, global.props.get("card.profile.device") orelse return true, 10) catch return true;
         for (self.cards.items) |card| if ((card.global orelse continue) == device) return card.available(index);
         return true;
     }
-    /// The user's choice or the highest priority device, preferring ones with
-    /// something plugged in.
     fn chooseDefault(self: *Session, kind: Kind) ?*Global {
         return self.pickDefault(kind, true) orelse self.pickDefault(kind, false);
     }
@@ -671,8 +625,6 @@ pub const Session = struct {
             if (chosen.len > 0) self.setNamedMetadata(kind.key(), chosen[0]);
         }
     }
-
-    // Linking.
 
     pub fn scheduleRescan(self: *Session) void {
         if (!self.loop.armed(self.rescan_timer)) self.loop.arm(self.rescan_timer, rescan_ms);
@@ -731,7 +683,6 @@ pub const Session = struct {
         }.less);
     }
     fn connect(self: *Session, stream: *Global, target: *Global, playback: bool, video: bool) void {
-        // A sink is captured through its monitor ports.
         const target_is_sink = std.mem.eql(u8, target.class(), "Audio/Sink") or std.mem.eql(u8, target.class(), "Audio/Duplex");
         if (!video and !stream.props.flag("stream.dont-remix")) self.configure(stream, target, playback);
         var outs: std.ArrayList(*Global) = .empty;
@@ -789,7 +740,6 @@ pub const Session = struct {
         }
         return false;
     }
-    /// Removes this session's links of `stream` other than `keep`.
     fn unlink(self: *Session, stream: u32, keep: ?[]const [2]u32) void {
         var index: usize = 0;
         while (index < self.own_links.items.len) {
@@ -804,8 +754,6 @@ pub const Session = struct {
             } else index += 1;
         }
     }
-    /// The channel layout of a node: its `audio.position`, else the usual
-    /// layout for its `audio.channels`.
     fn layout(global: *const Global) []const u8 {
         if (global.props.get("audio.position")) |position| return position;
         const channels = global.number("audio.channels");
@@ -819,7 +767,6 @@ pub const Session = struct {
             else => "FL,FR",
         };
     }
-    /// Sets a node's ports to one DSP port per channel of `position`.
     fn portConfig(self: *Session, node: *Global, direction: u32, monitor: bool, position: []const u8) void {
         var names: [64][]const u8 = undefined;
         const count = positions(position, &names);
@@ -840,22 +787,17 @@ pub const Session = struct {
         config.boolean(SPA_PARAM_PORT_CONFIG_monitor, monitor) catch return;
         config.boolean(SPA_PARAM_PORT_CONFIG_control, false) catch return;
         config.object(SPA_PARAM_PORT_CONFIG_format, format.view()) catch return;
-        // PortConfig only applies to a node that is not running.
         if (node.state >= PW_NODE_STATE_IDLE) self.command(node.proxy, spa.SPA_NODE_COMMAND_Suspend);
         self.setParam(node.proxy, spa.SPA_PARAM_PortConfig, config.view());
     }
-    /// Gives a device node without configured ports one port per channel,
-    /// with monitor ports on sinks.
     fn configureDevice(self: *Session, node: *Global) void {
         if (node.configured_for != 0 or node.proxy == 0) return;
-        // Only adapters take a PortConfig; ALSA nodes configure themselves.
         if (!std.mem.startsWith(u8, node.props.get("library.name") orelse "", "audioconvert/")) return;
         if (node.props.get("adapter.auto-port-config") != null) return;
         const sink = isDevice(node, .sink);
         const source = isDevice(node, .source);
         if (!sink and !source) return;
         node.configured_for = node.id;
-        // Ports left by an earlier session run stay as they are.
         if (self.hasPorts(node.id, !sink)) return;
         self.portConfig(node, if (sink) SPA_DIRECTION_INPUT else spa.SPA_DIRECTION_OUTPUT, sink, layout(node));
     }
@@ -863,7 +805,6 @@ pub const Session = struct {
         for (self.globals.values()) |global| if (global.kind == .port and global.node() == node and global.output() == output) return true;
         return false;
     }
-    /// Whether a node already has one port per channel of `position`, in order.
     fn portsMatch(self: *Session, node: u32, output: bool, position: []const u8) bool {
         var names: [64][]const u8 = undefined;
         const count = positions(position, &names);
@@ -874,7 +815,6 @@ pub const Session = struct {
         for (ports.items, names[0..count]) |port, name| if (!std.mem.eql(u8, port.props.get("audio.channel") orelse "", name)) return false;
         return true;
     }
-    /// Converts a stream to its target's channel layout in the stream itself.
     fn configure(self: *Session, stream: *Global, target: *Global, playback: bool) void {
         const position = layout(target);
         const hash = std.hash.Wyhash.hash(0, position);
@@ -896,7 +836,6 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
     defer {
         for (session.cards.items) |card| card.destroy();
         session.cards.deinit(allocator);
-        // The loop's tasks stop before the descriptors they wait on close.
         loop.deinit();
         for (session.globals.values()) |global| {
             global.props.deinit();
@@ -952,10 +891,6 @@ test "channel names map to SPA positions and ports score like WirePlumber" {
     try std.testing.expectEqual(@as(u32, 0), score("FL", "FR", false));
 }
 
-// What the audio session remembers between runs: the default devices the
-// user chose, most recent first, and the volume and mute of each device
-// route. Stored as `key=value` lines in $XDG_STATE_HOME/desktop-audio/state.
-
 const Kind = enum {
     sink,
     source,
@@ -969,12 +904,10 @@ const Kind = enum {
 
 const Route = struct { mute: bool, volumes: []f32 };
 
-/// Remembered defaults beyond the current one, per kind.
 const history_limit = 16;
 
 const State = struct {
     allocator: std.mem.Allocator,
-    /// Chosen node names, most recent first.
     defaults: [2]std.ArrayList([]u8) = .{ .empty, .empty },
     routes: std.StringArrayHashMapUnmanaged(Route) = .empty,
 
@@ -993,7 +926,6 @@ const State = struct {
     pub fn chosen(self: *const State, kind: Kind) []const []const u8 {
         return @ptrCast(self.defaults[@backingInt(kind)].items);
     }
-    /// Records `name` as the newest choice; returns whether anything changed.
     pub fn choose(self: *State, kind: Kind, name: []const u8) !bool {
         const list = &self.defaults[@backingInt(kind)];
         if (list.items.len > 0 and std.mem.eql(u8, list.items[0], name)) return false;
@@ -1011,7 +943,6 @@ const State = struct {
     pub fn route(self: *const State, key: []const u8) ?Route {
         return self.routes.get(key);
     }
-    /// Stores a route's levels; returns whether they differ from the stored ones.
     pub fn setRoute(self: *State, key: []const u8, mute: bool, volumes: []const f32) !bool {
         if (self.routes.getPtr(key)) |existing| {
             if (existing.mute == mute and std.mem.eql(f32, existing.volumes, volumes)) return false;
@@ -1028,7 +959,6 @@ const State = struct {
         return true;
     }
 
-    /// Reads this module's own format.
     pub fn parse(self: *State, text: []const u8) !void {
         var lines = std.mem.splitScalar(u8, text, '\n');
         while (lines.next()) |line| {

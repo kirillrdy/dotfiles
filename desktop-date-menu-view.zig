@@ -13,7 +13,6 @@ pub const Effect = union(enum) { none, clear, dismiss: u32, activate: struct { i
 const Card = struct {
     view: banner.View,
     y: f64 = 0,
-    /// The card's last painted pixels, reused while only the scroll offset changes.
     pixels: std.ArrayList(u32) = .empty,
     key: ?CardKey = null,
     fn release(self: *Card, allocator: std.mem.Allocator) void {
@@ -24,7 +23,6 @@ const Card = struct {
 };
 const CardKey = struct { generation: u64, scale: u32, width: u32, height: u32, expanded: bool, hover: banner.Target, pressed: banner.Target };
 const ChromeKey = struct { generation: u64, width: u32, height: u32, empty: bool, keyboard_focus: bool, focus: Target, hover: Target, pressed: Target };
-/// History targets are painted every frame, so they never invalidate the chrome.
 fn chromeTarget(target: Target) Target {
     return switch (target) {
         .notice, .scrollbar => .none,
@@ -33,7 +31,6 @@ fn chromeTarget(target: Target) Target {
 }
 const Snapshot = struct {
     arena: std.heap.ArenaAllocator,
-    /// The history revision these cards show; null before the first load.
     revision: ?u64 = null,
     cards: std.ArrayList(Card) = .empty,
     fn deinit(self: *Snapshot, allocator: std.mem.Allocator) void {
@@ -65,10 +62,8 @@ pub const View = struct {
     renderer: text.Renderer,
     masks: [54]?text.Mask = @splat(null),
     targets: std.ArrayList(Target) = .empty,
-    /// Cached calendar side and frame, reused while scrolling the history.
     chrome: std.ArrayList(u32) = .empty,
     chrome_key: ?ChromeKey = null,
-    /// Bumped whenever labels are re-rendered (date, minute, scale).
     generation: u64 = 0,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, resources: *Resources) !View {
@@ -148,8 +143,6 @@ pub const View = struct {
     pub fn count(self: *const View) usize {
         return self.snapshot.cards.items.len;
     }
-    /// Shows `notices`, oldest first, newest at the top. A snapshot with the
-    /// same `revision` is only laid out again.
     pub fn load(self: *View, notices: []const data.Data, revision: u64) !void {
         if (self.snapshot.revision == revision) {
             self.pressed = .none;
@@ -158,8 +151,6 @@ pub const View = struct {
             self.ensureFocusVisible();
             return;
         }
-        // Commit only a fully prepared snapshot. Existing cards own the
-        // strings referenced by their masks and callbacks until replacement.
         var next: Snapshot = .{ .arena = std.heap.ArenaAllocator.init(self.allocator), .revision = revision };
         errdefer next.deinit(self.allocator);
         const allocator = next.arena.allocator();
@@ -197,7 +188,7 @@ pub const View = struct {
         if (minute != self.minute) {
             self.minute = minute;
             self.invalidate();
-            for (self.snapshot.cards.items) |*card| card.view.invalidate();
+            for (self.snapshot.cards.items) |*card| card.view.clear();
         }
         if (self.scale != scale) {
             self.invalidate();
@@ -213,7 +204,6 @@ pub const View = struct {
                 slot.* = day;
                 try self.dateLabel(10 + i, day, "%d", 12, true, 36, scale);
                 if (i < 7) {
-                    // The first character of the abbreviated weekday name.
                     var buffer: [64]u8 = undefined;
                     const name = day.format(&buffer, "%a") catch return error.DateUnavailable;
                     const len = @min(std.unicode.utf8ByteSequenceLength(name[0]) catch 1, name.len);
@@ -361,7 +351,6 @@ pub const View = struct {
         if (self.focus == .day and (symbol == 0xff50 or symbol == 0xff55 or symbol == 0xff56)) self.focus = .{ .day = self.selectedIndex() };
         return .none;
     }
-    /// Everything the calendar side and frame depend on; scrolling changes none of it.
     fn chromeKey(self: *const View, target: raster.Buffer) ChromeKey {
         return .{
             .generation = self.generation,
@@ -415,7 +404,6 @@ pub const View = struct {
         self.paintButton(canvas, .clear, 18, if (self.count() == 0) 0x404044 else 0x505054);
         self.center(canvas, 52, self.rect(.clear), if (self.count() == 0) 0x929296 else 0xffffff);
         if (self.count() == 0) {
-            // Bell outline and strike use the same raster primitives as controls.
             canvas.draw(&.{
                 .{ .arc = .{ .center = .{ .x = 220, .y = 137 }, .radius = 30, .start = std.math.pi, .end = 2 * std.math.pi, .stroke = 4 } },
                 .{ .line = .{ .start = .{ .x = 190, .y = 137 }, .end = .{ .x = 184, .y = 171 }, .radius = 2 } },
@@ -427,7 +415,6 @@ pub const View = struct {
             self.center(canvas, 53, .{ .x = 8, .y = 214, .width = 424, .height = 36 }, 0x929296);
         }
     }
-    /// Cards, scrollbar and card focus ring: the parts that move with scrolling.
     fn paintHistory(self: *View, target: raster.Buffer) !void {
         const scale: f64 = @floatFromInt(self.scale);
         const canvas: raster.Canvas = .{ .target = target, .scale = scale };
@@ -435,7 +422,7 @@ pub const View = struct {
         for (self.snapshot.cards.items) |*card| {
             const y = area.y + card.y - self.scroll;
             if (y + @as(f64, @floatFromInt(card.view.height)) <= area.y or y >= area.y + area.height) {
-                card.release(self.allocator); // Bound memory to the cards on screen.
+                card.release(self.allocator);
                 continue;
             }
             const id = card.view.notice.id;
@@ -516,7 +503,6 @@ test "native calendar navigates leap days and years with keyboard focus at both 
         _ = try view.key(0xff56, false);
         try std.testing.expectEqual(@as(i32, 3), view.selected.month());
         try std.testing.expectEqual(view.selectedIndex(), view.focus.day);
-        // An arrow moves from the cell reached by Tab, including adjacent months.
         view.focus = .{ .day = 0 };
         const expected = try view.days[0].?.addDays(1);
         _ = try view.key(0xff53, false);
@@ -585,7 +571,6 @@ test "integration: native history preserves expansion and focus across snapshots
         try view.paint(.{ .pixels = pixels[1 .. count_pixels + 1], .width = view.width * scale, .height = view.height * scale });
         try std.testing.expectEqual(@as(u32, 0x12345678), pixels[0]);
         try std.testing.expectEqual(@as(u32, 0x12345678), pixels[count_pixels + 1]);
-        // History must never paint over Clear or into the calendar.
         try std.testing.expectEqual(@as(u32, 0xff36363a), pixels[1 + (365 * scale) * view.width * scale + 220 * scale]);
     }
     const dismissal = try view.activate(.{ .notice = .{ .id = 2, .part = .close } });
@@ -644,7 +629,6 @@ test "cached calendar chrome and cards paint the same pixels as a full repaint w
             try view.paint(buffer(fresh, &view, scale));
             try std.testing.expectEqualSlices(u32, fresh, cached);
         }
-        // Expanding changes the card's height and content; the cache must follow.
         view.scrollBy(-100000);
         try view.paint(buffer(cached, &view, scale));
         _ = try view.activate(.{ .notice = .{ .id = 6, .part = .expand } });

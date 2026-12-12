@@ -6,6 +6,7 @@
 //! callers keep ownership of theirs; descriptors received in events belong
 //! to the handler.
 const std = @import("std");
+const mainloop = @import("desktop-loop");
 const fdio = @import("desktop-fd");
 const linux = std.os.linux;
 
@@ -13,11 +14,9 @@ pub const Fd = i32;
 
 pub const Message = struct {
     name: []const u8,
-    /// libwayland's argument codes without the version prefix: i u f s o n a h, `?` marks nullable.
     signature: []const u8,
     since: u32 = 1,
     destructor: bool = false,
-    /// The interface of a typed new_id argument, resolved lazily to allow cycles.
     new_id: ?*const fn () *const Interface = null,
 };
 
@@ -28,7 +27,6 @@ pub const Interface = struct {
     events: []const Message,
 };
 
-/// Placeholder for the new_id argument of a request.
 pub const NewId = struct {};
 pub const new_id: NewId = .{};
 
@@ -39,13 +37,11 @@ const Object = struct {
     version: u32,
     data: ?*anyopaque = null,
     handler: ?Handler = null,
-    /// False once destroyed locally; the id stays reserved until delete_id.
     live: bool = true,
 };
 
 pub const server_base: u32 = 0xff000000;
 pub const max_message = 4096;
-/// libwayland's per-sendmsg descriptor limit.
 pub const max_fds = 28;
 
 pub const Error = error{ ConnectionFailed, ConnectionClosed, Protocol, OutOfMemory, IoFailed, Canceled };
@@ -59,14 +55,12 @@ pub const Proxy = struct {
         return object.version;
     }
 
-    /// Routes this object's events, decoded as `T.Event`, to `handler`.
     pub fn listen(self: Proxy, comptime T: type, comptime Data: type, data: *Data, comptime handler: fn (*Data, T, T.Event) void) void {
         const object = self.connection.object(self.id) orelse return;
         object.data = data;
         object.handler = &Dispatcher(T, Data, handler).dispatch;
     }
 
-    /// Releases the object locally without telling the server.
     pub fn forget(self: Proxy) void {
         self.connection.retire(self.id);
     }
@@ -79,7 +73,6 @@ pub const Proxy = struct {
     }
 };
 
-/// One received message while its handler runs; strings and arrays point into it.
 const Incoming = struct {
     connection: *Connection,
     id: u32,
@@ -101,7 +94,6 @@ const Incoming = struct {
         return self.object(T, id);
     }
 
-    /// Decodes an event payload struct according to the event's signature.
     fn decode(self: *Incoming, comptime S: type, comptime signature: []const u8) Error!S {
         return decodePayload(S, signature, self.body, self.fds, &self.taken, self);
     }
@@ -126,8 +118,6 @@ fn Dispatcher(comptime T: type, comptime Data: type, comptime handler: fn (*Data
     };
 }
 
-// wl_display and wl_callback, which the connection itself needs for errors,
-// id recycling and round trips. Generated bindings carry the full protocol.
 const display_interface: Interface = .{ .name = "wl_display", .version = 1, .requests = &.{
     .{ .name = "sync", .signature = "n", .new_id = struct {
         fn get() *const Interface {
@@ -158,10 +148,8 @@ pub const Connection = struct {
     in_len: usize = 0,
     in_fds: std.ArrayList(Fd) = .empty,
     failure: ?Error = null,
-    /// WAYLAND_DEBUG=1 or WAYLAND_DEBUG=client logs messages like libwayland.
     debug: bool = false,
 
-    /// Connects like libwayland: WAYLAND_SOCKET, then WAYLAND_DISPLAY in XDG_RUNTIME_DIR.
     pub fn connect(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Error!*Connection {
         if (environ.get("WAYLAND_SOCKET")) |value| {
             const fd = std.fmt.parseInt(Fd, value, 10) catch return error.ConnectionFailed;
@@ -183,9 +171,7 @@ pub const Connection = struct {
         return fromFd(allocator, io, environ, fd);
     }
 
-    /// Takes ownership of a connected socket.
     pub fn fromFd(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, fd: Fd) Error!*Connection {
-        // Reads block in std.Io; a launcher may have made the socket nonblocking.
         fdio.setNonblocking(fd, false) catch return error.ConnectionFailed;
         const self = try allocator.create(Connection);
         errdefer allocator.destroy(self);
@@ -193,8 +179,7 @@ pub const Connection = struct {
             break :blk std.mem.eql(u8, text, "1") or std.mem.indexOf(u8, text, "client") != null;
         } else false;
         self.* = .{ .allocator = allocator, .io = io, .fd = fd, .debug = debug };
-        // Id 0 is null; id 1 is the display.
-        try self.client.appendSlice(allocator, &.{ null, .{ .interface = &display_interface, .version = 1, .data = self, .handler = &displayEvent } });
+        try self.client.appendSlice(allocator, &.{ null, .{ .interface = &display_interface, .version = 1, .data = self, .handler = mainloop.erase(displayEvent) } });
         return self;
     }
 
@@ -209,7 +194,6 @@ pub const Connection = struct {
         self.allocator.destroy(self);
     }
 
-    /// The wl_display object; wrap it in the generated `wl_display` type.
     pub fn display(self: *Connection) Proxy {
         return .{ .connection = self, .id = 1 };
     }
@@ -289,7 +273,6 @@ pub const Connection = struct {
         return .{ .connection = self, .id = encode.created };
     }
 
-    /// Sends buffered requests, blocking until the socket accepts them.
     pub fn flush(self: *Connection) Error!void {
         if (self.failure) |err| return err;
         while (self.out_len > 0) {
@@ -321,18 +304,16 @@ pub const Connection = struct {
         return err;
     }
 
-    /// Reads whatever the socket holds without blocking; returns whether data arrived.
     pub fn read(self: *Connection) Error!bool {
         if (self.failure) |err| return err;
         if (self.in_len == self.in.len) return self.broken(error.Protocol);
         const received = (fdio.receive(self.fd, self.in[self.in_len..], self.allocator, &self.in_fds, std.math.maxInt(usize), max_fds) catch |err| return self.broken(err)) orelse return false;
-        if (received.truncated) return self.broken(error.Protocol); // lost descriptors
+        if (received.truncated) return self.broken(error.Protocol);
         if (received.len == 0) return self.broken(error.ConnectionClosed);
         self.in_len += received.len;
         return true;
     }
 
-    /// Dispatches every complete message already read.
     pub fn dispatchPending(self: *Connection) Error!void {
         while (self.failure == null and self.in_len >= 8) {
             const id = std.mem.readInt(u32, self.in[0..4], .little);
@@ -340,7 +321,6 @@ pub const Connection = struct {
             const size: usize = word >> 16;
             if (size < 8 or size > max_message or size % 4 != 0) return self.broken(error.Protocol);
             if (self.in_len < size) break;
-            // Copy out first so handlers may send, read or round-trip.
             var message: [max_message]u8 = undefined;
             @memcpy(message[0..size], self.in[0..size]);
             std.mem.copyForwards(u8, self.in[0 .. self.in_len - size], self.in[size..self.in_len]);
@@ -354,7 +334,6 @@ pub const Connection = struct {
         const target = self.object(id) orelse return self.broken(error.Protocol);
         if (opcode >= target.interface.events.len) return self.broken(error.Protocol);
         const event = target.interface.events[opcode];
-        // Validate the body and register server-created objects before any handler sees them.
         var fd_count: usize = 0;
         var at: usize = 0;
         var nullable = false;
@@ -394,12 +373,10 @@ pub const Connection = struct {
         if (self.debug) self.trace(if (target.live) "" else "discarded ", target.interface.name, id, event, body);
         var incoming: Incoming = .{ .connection = self, .id = id, .opcode = opcode, .body = body, .fds = fds[0..fd_count] };
         if (target.live) if (target.handler) |handler| handler(target.data, &incoming);
-        // Descriptors the handler did not decode are closed, as libwayland does.
         for (fds[incoming.taken..fd_count]) |fd| _ = linux.close(fd);
         if (event.destructor) self.retire(id);
     }
 
-    /// Prints one message in libwayland's WAYLAND_DEBUG format; bodies are already validated.
     fn trace(self: *Connection, prefix: []const u8, interface: []const u8, id: u32, message: Message, body: []const u8) void {
         var line: [2048]u8 = undefined;
         var writer: std.Io.Writer = .fixed(&line);
@@ -436,8 +413,7 @@ pub const Connection = struct {
         std.Io.File.stderr().writeStreamingAll(self.io, writer.buffered()) catch {};
     }
 
-    fn displayEvent(data: ?*anyopaque, incoming: *Incoming) void {
-        const self: *Connection = @ptrCast(@alignCast(data));
+    fn displayEvent(self: *Connection, incoming: *Incoming) void {
         switch (incoming.opcode) {
             0 => {
                 const payload = incoming.decode(struct { object: Proxy, code: u32, message: []const u8 }, "ous") catch return self.fail(error.Protocol);
@@ -456,14 +432,12 @@ pub const Connection = struct {
         }
     }
 
-    /// Reads and dispatches without blocking, for use from a main-loop fd watch.
     pub fn readAndDispatch(self: *Connection) Error!void {
         while (try self.read()) {}
         try self.dispatchPending();
         try self.flush();
     }
 
-    /// Flushes, then blocks until at least one message arrives and dispatches it.
     pub fn dispatch(self: *Connection) Error!void {
         try self.flush();
         try self.dispatchPending();
@@ -471,7 +445,6 @@ pub const Connection = struct {
         try self.dispatchPending();
     }
 
-    /// Waits for the socket to become readable; cancellation leaves the connection usable.
     fn awaitReadable(self: *Connection, timeout: std.Io.Timeout) Error!bool {
         return fdio.waitReadable(self.io, self.fd, timeout) catch |err| switch (err) {
             error.Canceled => error.Canceled,
@@ -479,7 +452,6 @@ pub const Connection = struct {
         };
     }
 
-    /// Like `dispatch`, but gives up after `timeout_ms`; returns whether anything arrived.
     pub fn dispatchTimeout(self: *Connection, timeout_ms: i32) Error!bool {
         try self.flush();
         try self.dispatchPending();
@@ -491,18 +463,16 @@ pub const Connection = struct {
         return true;
     }
 
-    /// Blocks until the server has processed every request sent so far.
     pub fn roundtrip(self: *Connection) Error!void {
         var done = false;
         const callback = try self.marshal(self.display(), 0, display_interface.requests[0], &callback_interface, null, .{new_id});
         const object_ = self.object(callback.id).?;
         object_.data = &done;
-        object_.handler = &struct {
-            fn handle(data: ?*anyopaque, _: *Incoming) void {
-                const flag: *bool = @ptrCast(@alignCast(data));
+        object_.handler = mainloop.erase(struct {
+            fn handle(flag: *bool, _: *Incoming) void {
                 flag.* = true;
             }
-        }.handle;
+        }.handle);
         while (!done) try self.dispatch();
     }
 };
@@ -517,14 +487,12 @@ fn objectId(value: anytype) u32 {
     };
 }
 
-/// Reads the word of a message body at `at`, moving past it.
 fn readWord(body: []const u8, at: *usize) Error!u32 {
     if (at.* + 4 > body.len) return error.Protocol;
     defer at.* += 4;
     return std.mem.readInt(u32, body[at.*..][0..4], .little);
 }
 
-/// Reads the string or array of a message body at `at`, moving past its padding.
 pub fn readBytes(body: []const u8, at: *usize) Error![]const u8 {
     const len = try readWord(body, at);
     const padded = std.mem.alignForward(usize, len, 4);
@@ -564,7 +532,6 @@ pub fn putString(buffer: *[max_message]u8, len: *usize, value: anytype) Error!vo
     len.* += padded;
 }
 
-/// Decodes a Wayland message payload struct according to `signature`.
 pub fn decodePayload(comptime S: type, comptime signature: []const u8, body: []const u8, fds: []const Fd, taken: *usize, context: anytype) Error!S {
     var result: S = undefined;
     const info = @typeInfo(S).@"struct";
@@ -608,7 +575,6 @@ pub fn decodePayload(comptime S: type, comptime signature: []const u8, body: []c
     return result;
 }
 
-/// Encodes `args` into `buffer[8..]` and `fds`, returning the total message length.
 pub fn encodeBody(comptime message: Message, buffer: *[max_message]u8, fds: *[max_fds]Fd, fd_count: *usize, args: anytype, context: anytype) Error!usize {
     var len: usize = 8;
     const fields = @typeInfo(@TypeOf(args)).@"struct".field_names;
@@ -641,8 +607,6 @@ pub fn encodeBody(comptime message: Message, buffer: *[max_message]u8, fds: *[ma
     comptime std.debug.assert(field == fields.len);
     return len;
 }
-
-// ---------------------------------------------------------------- Tests
 
 const test_registry: Interface = .{ .name = "wl_registry", .version = 1, .requests = &.{
     .{ .name = "bind", .signature = "usun" },
@@ -708,13 +672,10 @@ test "requests encode ids, strings, arrays, fixed values and descriptors" {
     var buffer: [256]u8 align(4) = undefined;
     const len = try readAll(fds[1], &buffer);
     const words = std.mem.bytesAsSlice(u32, buffer[0..len]);
-    // get_registry: id 1, opcode 1, size 12, new id 2.
     try std.testing.expectEqualSlices(u32, &.{ 1, 12 << 16 | 1, 2 }, words[0..3]);
-    // bind: name 7, "test_thing\0" padded to 12, version 3, new id 3.
     try std.testing.expectEqualSlices(u32, &.{ 2, 36 << 16, 7, 11 }, words[3..7]);
     try std.testing.expectEqualStrings("test_thing", buffer[28..38]);
     try std.testing.expectEqualSlices(u32, &.{ 3, 3 }, words[10..12]);
-    // set: -5, 1.5 as 384, "hi", object 2, 5-byte array; the fd travels out of band.
     try std.testing.expectEqualSlices(u32, &.{ 3, 40 << 16, @bitCast(@as(i32, -5)), 384, 3 }, words[12..17]);
     try std.testing.expectEqualSlices(u32, &.{ 2, 5 }, words[18..20]);
     try std.testing.expectEqualStrings("abcde", buffer[80..85]);
@@ -767,14 +728,9 @@ test "events decode into typed payloads with descriptors and server objects" {
     registry.proxy.listen(Registry, Seen, &seen, Seen.onRegistry);
     thing.proxy.listen(Thing, Seen, &seen, Seen.onThing);
     const messages = [_]u32{
-        // global(9, "wl_seat", 4), then global_remove(4).
         2,            28 << 16 | 0, 9,                                        8, std.mem.readInt(u32, "wl_s", .little), std.mem.readInt(u32, "eat\x00", .little), 4,
-        2,            12 << 16 | 1, 4,
-        // info(-2, 2.25, null, "xyz", fd), then child(0xff000000).
-                                               3, 28 << 16 | 0,                          @bitCast(@as(i32, -2)),                   576,
-        0,            3,            std.mem.readInt(u32, "xyz\x00", .little), 3, 12 << 16 | 1,                          0xff000000,
-        // delete_id(3) releases the client id for reuse.
-                                      1,
+        2,            12 << 16 | 1, 4,                                        3, 28 << 16 | 0,                          @bitCast(@as(i32, -2)),                   576,
+        0,            3,            std.mem.readInt(u32, "xyz\x00", .little), 3, 12 << 16 | 1,                          0xff000000,                               1,
         12 << 16 | 1, 3,
     };
     const bytes = std.mem.asBytes(&messages);
@@ -799,7 +755,6 @@ test "events decode into typed payloads with descriptors and server objects" {
     try std.testing.expectEqual(@as(u32, 0xff000000), seen.child.?.proxy.id);
     try std.testing.expectEqual(@as(u32, 2), seen.child.?.proxy.version());
     try std.testing.expect(connection.object(3) == null);
-    // The next client object reuses id 3.
     const again = registry.proxy.send(0, test_registry.requests[0], &test_thing, 1, .{ 1, "test_thing", 1, new_id });
     try std.testing.expectEqual(@as(u32, 3), again.id);
 }
@@ -815,7 +770,6 @@ test "protocol errors from the server stop the connection" {
     const message = [_]u32{ 1, 28 << 16 | 0, 1, 3, 8, std.mem.readInt(u32, "bad ", .little), std.mem.readInt(u32, "id!\x00", .little) };
     const bytes = std.mem.sliceAsBytes(&message);
     try fdio.blockingFile(fds[1]).writeStreamingAll(std.testing.io, bytes);
-    // The connection logs the error as a warning; the build would show it as test stderr.
     std.testing.log_level = .err;
     try std.testing.expectError(error.Protocol, connection.readAndDispatch());
     try std.testing.expectError(error.Protocol, connection.flush());

@@ -11,11 +11,8 @@ const manager_path = "/org/freedesktop/login1";
 
 pub const Listener = struct {
     context: ?*anyopaque = null,
-    /// A device was paused; its descriptor stops working until resumed.
     pause: ?*const fn (?*anyopaque, major: u32, minor: u32) void = null,
-    /// A device came back with a new descriptor, owned by the listener.
     @"resume": ?*const fn (?*anyopaque, major: u32, minor: u32, fd: i32) void = null,
-    /// The session became active or inactive.
     active: ?*const fn (?*anyopaque, bool) void = null,
 };
 
@@ -31,10 +28,8 @@ pub const Session = struct {
     seat_buffer: [256]u8 = undefined,
     seat_len: usize = 0,
     active: bool = true,
-    /// Messages arrived during a blocking call and wait for `dispatch`.
     backlog: bool = false,
 
-    /// Finds this user's graphical session and takes control of it.
     pub fn open(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, listener: Listener) !*Session {
         const connection = try dbus.Connection.open(allocator, io, environ, .system);
         errdefer connection.close();
@@ -66,7 +61,6 @@ pub const Session = struct {
         return self.connection.getFd();
     }
 
-    /// Reads and handles signals; call when the bus is readable or after `backlog`.
     pub fn dispatch(self: *Session) void {
         self.backlog = false;
         self.connection.readAndDispatch() catch {};
@@ -83,8 +77,6 @@ pub const Session = struct {
         return true;
     }
 
-    /// XDG_SESSION_ID, else this process's session, else the user's display
-    /// session (a compositor started by the user manager is outside the session scope).
     fn findSession(self: *Session) !void {
         const connection = self.connection;
         if (self.environ.get("XDG_SESSION_ID")) |id| {
@@ -105,7 +97,6 @@ pub const Session = struct {
         const display = try connection.callBlocking(.{ .destination = login, .path = user_path, .interface = "org.freedesktop.DBus.Properties", .member = "Get" }, .{ "org.freedesktop.login1.User", "Display" }, 2000);
         defer display.deinit();
         const value = (try display.message().read(struct { dbus.Value }))[0];
-        // Display is (so): the session id and its object path.
         const object = value.lookupIndex(1) orelse return error.NoSession;
         const text = switch (object) {
             .object_path => |p| p,
@@ -125,7 +116,6 @@ pub const Session = struct {
         }
     }
 
-    /// Opens a device node through logind; the descriptor survives VT switches as paused.
     pub fn takeDevice(self: *Session, node: [*:0]const u8) !Device {
         var info: linux.Statx = undefined;
         if (linux.errno(linux.statx(linux.AT.FDCWD, node, 0, .{ .TYPE = true }, &info)) != .SUCCESS) return error.NoDevice;
@@ -134,7 +124,6 @@ pub const Session = struct {
         const reply = try self.connection.callBlocking(.{ .destination = login, .path = self.path(), .interface = "org.freedesktop.login1.Session", .member = "TakeDevice" }, .{ major, minor }, 5000);
         defer reply.deinit();
         const result = try reply.message().read(struct { dbus.Fd, bool });
-        // The reply closes its descriptors; keep a copy.
         const fd_rc = linux.fcntl(result[0].value, linux.F.DUPFD_CLOEXEC, 0);
         if (linux.errno(fd_rc) != .SUCCESS) return error.NoDevice;
         const fd: linux.fd_t = @intCast(fd_rc);
@@ -147,7 +136,6 @@ pub const Session = struct {
         reply.deinit();
     }
 
-    /// Switches to virtual terminal `vt`, as Ctrl+Alt+Fn does.
     pub fn switchTo(self: *Session, vt: u32) void {
         if (self.seat_len == 0) return;
         self.connection.send(.{ .destination = login, .path = self.seat_buffer[0..self.seat_len], .interface = "org.freedesktop.login1.Seat", .member = "SwitchTo" }, .{vt}) catch {};
@@ -158,7 +146,6 @@ pub const Session = struct {
         if (std.mem.eql(u8, member, "PauseDevice")) {
             const args = message.read(struct { u32, u32, []const u8 }) catch return;
             if (self.listener.pause) |callback| callback(self.listener.context, args[0], args[1]);
-            // A "pause" waits for acknowledgement; "force" and "gone" do not.
             if (std.mem.eql(u8, args[2], "pause")) {
                 self.connection.send(.{ .destination = login, .path = self.path(), .interface = "org.freedesktop.login1.Session", .member = "PauseDeviceComplete" }, .{ args[0], args[1] }) catch {};
             }

@@ -12,7 +12,6 @@ const Consumer = struct {
     height: u32,
     red: usize = 0,
     blue: usize = 0,
-    /// Set on the node thread, read once it has stopped.
     failed: bool = false,
     fn buffers(self: *Consumer, _: u32, _: []const u8, out: []align(8) u8) ?[]const u8 {
         var builder = Pod.Builder.init(out, spa.SPA_TYPE_OBJECT_ParamBuffers, spa.SPA_PARAM_Buffers) catch return null;
@@ -76,7 +75,6 @@ pub fn main(ctx: fixture_util.Context) !void {
             else => try ctx.io.sleep(.fromMilliseconds(50), .awake),
         }
     }
-    // The node stops itself on finishing or failing; until then its thread owns the counts.
     const state = node.state.load(.acquire);
     if (state != .finished or consumer.failed or consumer.red < 2 or consumer.blue < 2) return error.MissingVideoFrames;
 }

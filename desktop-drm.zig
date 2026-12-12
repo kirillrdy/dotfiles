@@ -32,12 +32,11 @@ pub const ModeInfo = extern struct {
 
     pub const type_preferred: u32 = 1 << 3;
 
-    /// Refresh rate in millihertz, as wl_output reports it.
     pub fn refreshMilli(self: ModeInfo) u32 {
         if (self.htotal == 0 or self.vtotal == 0) return self.vrefresh * 1000;
         var refresh = (@as(u64, self.clock) * 1_000_000 / self.htotal + self.vtotal / 2) / self.vtotal;
-        if (self.flags & 0x10 != 0) refresh *= 2; // DRM_MODE_FLAG_INTERLACE
-        if (self.flags & 0x20 != 0) refresh /= 2; // DRM_MODE_FLAG_DBLSCAN
+        if (self.flags & 0x10 != 0) refresh *= 2;
+        if (self.flags & 0x20 != 0) refresh /= 2;
         if (self.vscan > 1) refresh /= self.vscan;
         return @intCast(refresh);
     }
@@ -127,16 +126,12 @@ const MapDumb = extern struct {
 
 const DestroyDumb = extern struct { handle: u32 = 0 };
 
-/// struct drm_prime_handle and struct drm_gem_close.
 const PrimeHandle = extern struct { handle: u32 = 0, flags: u32 = 0, fd: i32 = -1 };
 const GemClose = extern struct { handle: u32, pad: u32 = 0 };
-/// DRM_CLOEXEC | DRM_RDWR: the descriptor PRIME hands out.
 const prime_flags: u32 = 0o2000000 | 0o2;
 
-/// Where one plane lies in a shared buffer.
 pub const PlaneLayout = struct { offset: u32, stride: u32 };
 
-/// A GPU buffer shared as a dmabuf: one buffer holding up to four planes.
 pub const SharedBuffer = struct {
     fd: i32,
     width: u32,
@@ -146,13 +141,9 @@ pub const SharedBuffer = struct {
     planes: []const PlaneLayout,
 };
 
-/// Registers a dmabuf as a framebuffer on the card open as `fd`. Tiled
-/// layouts (NVIDIA's always are) need their modifier, where the driver
-/// takes modifiers (`modifiers`); DRM_FORMAT_MOD_INVALID keeps the implicit layout.
 pub fn dmabufFramebuffer(fd: i32, modifiers: bool, buffer: SharedBuffer) ?u32 {
     var prime: PrimeHandle = .{ .fd = buffer.fd };
     if (!call(fd, ioctl.prime_fd_to_handle, &prime)) return null;
-    // The framebuffer keeps the buffer; the handle is only needed to name it.
     defer closeHandle(fd, prime.handle);
     const explicit = buffer.modifier != modifier_invalid and modifiers;
     var command: FbCommand2 = .{ .width = buffer.width, .height = buffer.height, .pixel_format = buffer.format, .flags = if (explicit) fb_modifiers else 0 };
@@ -166,19 +157,15 @@ pub fn dmabufFramebuffer(fd: i32, modifiers: bool, buffer: SharedBuffer) ?u32 {
     return command.fb_id;
 }
 
-/// A linear 32-bit buffer on the card open as `fd`, shared as a dmabuf: what
-/// a GPU of its own draws into for a card without one (a virtual display).
 pub fn sharedDumbBuffer(fd: i32, width: u32, height: u32) ?struct { fd: i32, stride: u32 } {
     var request: CreateDumb = .{ .width = width, .height = height, .bpp = 32 };
     if (!call(fd, ioctl.create_dumb, &request)) return null;
-    // The dmabuf keeps the buffer.
     defer closeHandle(fd, request.handle);
     var prime: PrimeHandle = .{ .handle = request.handle, .flags = prime_flags };
     if (!call(fd, ioctl.prime_handle_to_fd, &prime)) return null;
     return .{ .fd = prime.fd, .stride = request.pitch };
 }
 
-/// Whether the card open as `fd` is driven by the kernel driver `name`.
 pub fn driverIs(fd: i32, name: []const u8) bool {
     var buffer: [16]u8 = undefined;
     var version: Version = .{ .name_len = buffer.len, .name = @intFromPtr(&buffer) };
@@ -186,28 +173,20 @@ pub fn driverIs(fd: i32, name: []const u8) bool {
     return std.mem.eql(u8, buffer[0..@min(version.name_len, buffer.len)], name);
 }
 
-/// A buffer of `size` bytes on an xe card open as `fd`, made for the display
-/// and shared as a dmabuf. xe registers framebuffers only from buffers made
-/// for it or not yet mapped by any GPU, so never from ones Vulkan exports.
 pub fn xeScanoutBuffer(fd: i32, size: u64) ?i32 {
     var request: XeGemCreate = .{
-        // Video memory pages may be 64 KiB.
         .size = std.mem.alignForward(u64, size, 64 * 1024),
         .placement = xePlacement(fd) orelse return null,
         .flags = xe_create_scanout,
-        // The display reads past the CPU's caches.
         .cpu_caching = xe_caching_write_combined,
     };
     if (!call(fd, ioctl.xe_gem_create, &request)) return null;
-    // The dmabuf keeps the buffer.
     defer closeHandle(fd, request.handle);
     var prime: PrimeHandle = .{ .handle = request.handle, .flags = prime_flags };
     if (!call(fd, ioctl.prime_handle_to_fd, &prime)) return null;
     return prime.fd;
 }
 
-/// Where xe places scanout buffers: in video memory where the card has
-/// some, as its dumb buffers are, else in system memory.
 fn xePlacement(fd: i32) ?u32 {
     var query: XeDeviceQuery = .{ .query = xe_query_mem_regions };
     if (!call(fd, ioctl.xe_device_query, &query)) return null;
@@ -228,7 +207,6 @@ fn xePlacement(fd: i32) ?u32 {
     return system;
 }
 
-/// struct drm_version, for the driver's name.
 const Version = extern struct {
     major: i32 = 0,
     minor: i32 = 0,
@@ -241,7 +219,6 @@ const Version = extern struct {
     desc: u64 = 0,
 };
 
-/// struct drm_xe_gem_create.
 const XeGemCreate = extern struct {
     extensions: u64 = 0,
     size: u64,
@@ -256,7 +233,6 @@ const XeGemCreate = extern struct {
 const xe_create_scanout: u32 = 1 << 1;
 const xe_caching_write_combined: u16 = 2;
 
-/// struct drm_xe_device_query, and the memory regions it lists.
 const XeDeviceQuery = extern struct {
     extensions: u64 = 0,
     query: u32,
@@ -351,7 +327,6 @@ const GetBlob = extern struct {
     data: u64 = 0,
 };
 
-/// struct drm_format_modifier_blob, the header of a plane's IN_FORMATS.
 const FormatModifierBlob = extern struct {
     version: u32,
     flags: u32,
@@ -361,8 +336,6 @@ const FormatModifierBlob = extern struct {
     modifiers_offset: u32,
 };
 
-/// struct drm_format_modifier: `modifier` applies to the formats whose bits
-/// are set in `formats`, counted from the format list's index `offset`.
 const FormatModifier = extern struct {
     formats: u64,
     offset: u32,
@@ -370,7 +343,6 @@ const FormatModifier = extern struct {
     modifier: u64,
 };
 
-/// The modifiers an IN_FORMATS blob allows with `format`, written to `out`.
 pub fn formatModifiers(blob: []const u8, format: u32, out: []u64) []u64 {
     if (blob.len < @sizeOf(FormatModifierBlob)) return out[0..0];
     const header = std.mem.bytesToValue(FormatModifierBlob, blob[0..@sizeOf(FormatModifierBlob)]);
@@ -398,7 +370,6 @@ const object_crtc: u32 = 0xcccccccc;
 const object_connector: u32 = 0xc0c0c0c0;
 const object_plane: u32 = 0xeeeeeeee;
 
-/// struct drm_event_vblank, the payload of page flip completion events.
 const VblankEvent = extern struct {
     type: u32,
     length: u32,
@@ -450,13 +421,12 @@ const cap_dumb_buffer: u64 = 0x1;
 const cap_cursor_width: u64 = 0x8;
 const cap_addfb2_modifiers: u64 = 0x10;
 const fb_modifiers: u32 = 1 << 1;
-/// DRM_FORMAT_MOD_INVALID: no explicit layout.
 pub const modifier_invalid: u64 = 0x00ffffffffffffff;
 const cap_cursor_height: u64 = 0x9;
 const client_cap_atomic: u64 = 0x3;
 const plane_type_primary: u64 = 1;
 const plane_type_cursor: u64 = 2;
-const format_argb8888: u32 = 0x34325241; // 'AR24'
+const format_argb8888: u32 = 0x34325241;
 const connected: u32 = 1;
 
 pub fn call(fd: i32, request: u32, argument: anytype) bool {
@@ -470,14 +440,12 @@ pub fn call(fd: i32, request: u32, argument: anytype) bool {
     }
 }
 
-/// The kernel's connector names, as wlroots and wlr-randr show them (e.g. eDP-1, HDMI-A-1).
 fn connectorName(buffer: []u8, kind: u32, index: u32) []const u8 {
     const names = [_][]const u8{ "Unknown", "VGA", "DVI-I", "DVI-D", "DVI-A", "Composite", "SVIDEO", "LVDS", "Component", "DIN", "DP", "HDMI-A", "HDMI-B", "TV", "eDP", "Virtual", "DSI", "DPI", "Writeback", "SPI", "USB" };
     const base = if (kind < names.len) names[kind] else "Unknown";
     return std.fmt.bufPrint(buffer, "{s}-{d}", .{ base, index }) catch base;
 }
 
-/// A scan-out buffer: CPU-mapped dumb memory registered as a framebuffer.
 const Dumb = struct {
     handle: u32 = 0,
     fb: u32 = 0,
@@ -518,19 +486,15 @@ const Dumb = struct {
 const PrimaryPlane = struct {
     id: u32 = 0,
     fb_id: u32 = 0,
-    /// The IN_FORMATS blob: the formats and layout modifiers the plane scans out.
     in_formats: u32 = 0,
-    /// IN_FENCE_FD: a fence the flip waits for before scanning out; 0 without it.
     in_fence_fd: u32 = 0,
 };
 
 const CursorPlane = struct {
     id: u32 = 0,
-    /// FB_ID, CRTC_ID, CRTC_X, CRTC_Y, CRTC_W, CRTC_H, SRC_X, SRC_Y, SRC_W, SRC_H.
     props: [10]u32 = @splat(0),
 };
 
-/// A connected display driven by one CRTC.
 pub const Display = struct {
     card: *Card,
     connector: u32,
@@ -538,17 +502,13 @@ pub const Display = struct {
     primary_plane: PrimaryPlane = .{},
     cursor_plane: CursorPlane = .{},
     mode: ModeInfo,
-    /// Every mode the connector offers, preferred first as the kernel lists them.
     modes: []ModeInfo = &.{},
     name_buffer: [32]u8 = undefined,
     name_len: usize = 0,
     mm_width: u32 = 0,
     mm_height: u32 = 0,
-    /// Whether an atomic commit is pending.
     flipping: bool = false,
-    /// True when the pending atomic commit updates only the cursor plane.
     cursor_commit: bool = false,
-    /// Desired cursor position in display pixels, and what is currently committed.
     cursor_x: i32 = 0,
     cursor_y: i32 = 0,
     cursor_committed_x: i32 = 0,
@@ -556,16 +516,11 @@ pub const Display = struct {
     cursor_committed_fb: u32 = 0,
     cursor_shown: bool = false,
     cursor_dirty: bool = false,
-    /// When the last flip reached the screen (CLOCK_MONOTONIC seconds and
-    /// microseconds, from the vblank event) and its vblank count.
     flip_time: [2]u32 = .{ 0, 0 },
     flip_sequence: u32 = 0,
-    /// Whether the display can vary its refresh rate, and whether it does.
     vrr_capable: bool = false,
     vrr_enabled: bool = false,
-    /// The first frame sets the mode; later ones flip.
     modeset: bool = false,
-    /// Called when an atomic commit finished (`primary` is false for cursor-only commits).
     on_flip: ?*const fn (?*anyopaque, bool) void = null,
     context: ?*anyopaque = null,
 
@@ -611,13 +566,8 @@ pub const Display = struct {
         };
     }
 
-    /// Scans out framebuffer `fb`: the first frame sets the mode and shows at
-    /// once; later ones flip atomically at the next vblank (folding in any
-    /// pending cursor update) and report it through on_flip. The flip waits
-    /// for `fence` (a sync_file, or -1): the GPU finishing the frame.
     pub fn show(self: *Display, fb: u32, fence: i32) Shown {
         if (self.flipping or !self.card.active) return .failed;
-        // Without IN_FENCE_FD (and for mode sets) the frame is waited for here.
         const fenced = fence >= 0 and self.modeset and self.primary_plane.in_fence_fd != 0;
         if (fence >= 0 and !fenced) {
             var poll = [_]linux.pollfd{.{ .fd = fence, .events = linux.POLL.IN, .revents = 0 }};
@@ -663,7 +613,6 @@ pub const Display = struct {
         var used_cursor = with_cursor;
         if (!call(self.card.fd, ioctl.atomic, &request)) {
             if (with_cursor) {
-                // Retry the primary flip alone if the cursor plane rejected the commit.
                 used_cursor = false;
                 self.cursor_dirty = false;
                 request.count_objs = 1;
@@ -695,7 +644,6 @@ pub const Display = struct {
         self.cursor_committed_y = self.cursor_y;
     }
 
-    /// Places the cursor image's top-left corner, in this display's pixels.
     pub fn moveCursor(self: *Display, x: i32, y: i32) void {
         self.cursor_x = x;
         self.cursor_y = y;
@@ -737,7 +685,6 @@ pub const Display = struct {
         self.markCursorCommitted(want_visible, want_fb);
     }
 
-    /// Turns the display off until the next frame sets its mode again.
     pub fn disable(self: *Display) void {
         if (!self.card.active) return;
         var request: Crtc = .{ .crtc_id = self.crtc };
@@ -759,7 +706,6 @@ pub const Display = struct {
         if (self.cursor_dirty and !self.flipping) self.commitCursor();
     }
 
-    /// Turns variable refresh on or off, as the CRTC's VRR_ENABLED property.
     pub fn setAdaptiveSync(self: *Display, enabled: bool) bool {
         if (enabled == self.vrr_enabled) return true;
         if (enabled and !self.vrr_capable) return false;
@@ -770,7 +716,6 @@ pub const Display = struct {
         return true;
     }
 
-    /// Switches to another of the connector's modes at the next frame.
     pub fn setMode(self: *Display, mode: ModeInfo) void {
         if (std.meta.eql(mode, self.mode)) return;
         self.mode = mode;
@@ -782,24 +727,18 @@ pub const Display = struct {
     }
 };
 
-/// A DRM device opened through the session, with its connected displays.
 pub const Card = struct {
     allocator: std.mem.Allocator,
     fd: i32,
     displays: std.ArrayList(*Display) = .empty,
-    /// False while the session is switched away; flips wait for resumption.
     active: bool = true,
-    /// Double-buffered cursor image shared by every display.
     cursors: [2]Dumb = .{ .{}, .{} },
     cursor_front: usize = 0,
     cursor_size: [2]u32 = .{ 64, 64 },
     cursor_hotspot: [2]i32 = .{ 0, 0 },
     cursor_visible: bool = false,
-    /// Whether framebuffers may carry layout modifiers.
     modifiers: bool = false,
-    /// False when software cursor is requested (e.g. rotated displays or tests).
     cursor_hardware: bool = true,
-    /// Called before a display that was unplugged is freed.
     on_remove: ?*const fn (?*anyopaque, *Display) void = null,
     remove_context: ?*anyopaque = null,
 
@@ -834,7 +773,6 @@ pub const Card = struct {
         self.allocator.destroy(self);
     }
 
-    /// Finds connected connectors with a free CRTC; returns displays added since the last scan.
     pub fn scan(self: *Card, added: *std.ArrayList(*Display)) Error!void {
         const allocator = self.allocator;
         var resources: CardResources = .{};
@@ -848,7 +786,6 @@ pub const Card = struct {
         resources = .{ .crtc_id_ptr = @intFromPtr(crtcs.ptr), .connector_id_ptr = @intFromPtr(connectors.ptr), .encoder_id_ptr = @intFromPtr(encoders.ptr), .count_crtcs = @intCast(crtcs.len), .count_connectors = @intCast(connectors.len), .count_encoders = @intCast(encoders.len) };
         if (!call(self.fd, ioctl.get_resources, &resources)) return error.DrmFailed;
         const present = connectors[0..@min(connectors.len, resources.count_connectors)];
-        // Remove displays whose dynamic connector (e.g. DP MST) vanished from resources.
         var existing = self.displays.items.len;
         while (existing > 0) {
             existing -= 1;
@@ -865,7 +802,6 @@ pub const Card = struct {
             };
             defer info.deinit(allocator);
             if (info.header.connection != connected or info.modes.len == 0) {
-                // A display that was unplugged.
                 if (known) |display| self.remove(display);
                 continue;
             }
@@ -908,7 +844,6 @@ pub const Card = struct {
         const allocator = self.allocator;
         var header: Connector = .{ .connector_id = id };
         if (!call(self.fd, ioctl.get_connector, &header)) return null;
-        // The counts may change between calls when a display is plugged in; retry until stable.
         for (0..4) |_| {
             const modes = allocator.alloc(ModeInfo, header.count_modes) catch return null;
             const encoders = allocator.alloc(u32, header.count_encoders) catch {
@@ -944,7 +879,6 @@ pub const Card = struct {
 
     const Planes = struct { primary: PrimaryPlane = .{}, cursor: CursorPlane = .{} };
 
-    /// Finds the primary and cursor planes compatible with `crtc_index`, with their atomic property IDs.
     fn findPlanes(self: *Card, crtc_index: u5) Planes {
         var result: Planes = .{};
         var resources: PlaneResources = .{};
@@ -1001,7 +935,6 @@ pub const Card = struct {
         self.allocator.destroy(display);
     }
 
-    /// A DRM object's property by name, with its current value.
     fn findProperty(self: *Card, object: u32, kind: u32, name: []const u8) ?struct { id: u32, value: u64 } {
         var ids: [64]u32 = undefined;
         var values: [64]u64 = undefined;
@@ -1016,13 +949,10 @@ pub const Card = struct {
         return null;
     }
 
-    /// Registers a GPU buffer shared as a dmabuf as a framebuffer, for `Display.show`.
     pub fn addFramebuffer(self: *Card, buffer: SharedBuffer) ?u32 {
         return dmabufFramebuffer(self.fd, self.modifiers, buffer);
     }
 
-    /// The layout modifiers `display`'s primary plane scans out `format` in,
-    /// written to `out`; empty when the driver doesn't list them.
     pub fn scanoutModifiers(self: *Card, display: *const Display, format: u32, out: []u64) []u64 {
         const blob_id = display.primary_plane.in_formats;
         if (!self.modifiers or blob_id == 0) return out[0..0];
@@ -1040,8 +970,6 @@ pub const Card = struct {
         _ = call(self.fd, ioctl.remove_fb, &id);
     }
 
-    /// Shows premultiplied ARGB `pixels` (`width` wide) as the cursor on every
-    /// display, or hides it when null. Images larger than the cursor plane are cropped.
     pub fn setCursor(self: *Card, pixels: ?[]const u32, width: u32, hotspot: [2]i32) void {
         self.cursor_visible = false;
         if (pixels) |image| if (width > 0) {
@@ -1059,7 +987,6 @@ pub const Card = struct {
             self.cursor_hotspot = hotspot;
             self.cursor_visible = true;
         };
-        // Without the plane, the image is only kept for drawing into frames.
         if (!self.active or !self.cursor_hardware) return;
         for (self.displays.items) |display| {
             display.cursor_dirty = true;
@@ -1067,7 +994,6 @@ pub const Card = struct {
         }
     }
 
-    /// Handles page flip events read from the device; `bytes` is 8-aligned.
     pub fn handleEvents(self: *Card, bytes: []const u8) void {
         var offset: usize = 0;
         while (offset + @sizeOf(VblankEvent) <= bytes.len) {
@@ -1083,7 +1009,6 @@ pub const Card = struct {
         }
     }
 
-    /// The session was switched away: flips stop and master is released by the session.
     pub fn pause(self: *Card) void {
         self.active = false;
         for (self.displays.items) |display| {
@@ -1092,7 +1017,6 @@ pub const Card = struct {
         }
     }
 
-    /// The session is back: every display sets its mode again.
     pub fn resumeWith(self: *Card, fd: i32) void {
         self.fd = fd;
         self.active = true;
@@ -1129,7 +1053,6 @@ test "IN_FORMATS blobs list the modifiers of one format" {
     try std.testing.expectEqualSlices(u64, &.{ 0, 0x0100000000000009 }, formatModifiers(bytes, xr24, &out));
     try std.testing.expectEqualSlices(u64, &.{ 0, 0x0100000000000002 }, formatModifiers(bytes, nv12, &out));
     try std.testing.expectEqual(@as(usize, 0), formatModifiers(bytes, 0x36314752, &out).len);
-    // A truncated blob lists nothing rather than reading past its end.
     try std.testing.expectEqual(@as(usize, 0), formatModifiers(bytes[0..48], xr24, &out).len);
 }
 
@@ -1166,9 +1089,6 @@ test "atomic cursor properties encode signed coordinates and 16.16 source sizes"
     try std.testing.expect(!display.cursorVisible());
 }
 
-// DRM timeline synchronization objects without libdrm, for explicit sync
-// (linux-drm-syncobj-v1): importing clients' timelines, waiting for their
-// acquire points, and signalling release points from GPU fences.
 pub const syncobj = struct {
     pub const Create = extern struct { handle: u32 = 0, flags: u32 = 0 };
     pub const Destroy = extern struct { handle: u32 = 0, pad: u32 = 0 };
@@ -1183,18 +1103,15 @@ pub const syncobj = struct {
     const wait_available: u32 = 1 << 2;
     const cap_syncobj_timeline: u64 = 0x14;
 
-    /// Whether the device supports timeline syncobjs.
     pub fn supported(fd: i32) bool {
         var cap: GetCap = .{ .capability = cap_syncobj_timeline };
         return call(fd, ioctl.get_cap, &cap) and cap.value != 0;
     }
 
-    /// A syncobj handle on a DRM device.
     pub const Timeline = struct {
         device: i32,
         handle: u32,
 
-        /// Takes a client's timeline descriptor.
         pub fn import(device: i32, fd: i32) ?Timeline {
             var request: Handle = .{ .fd = fd };
             if (!call(device, ioctl.syncobj_fd_to_handle, &request)) return null;
@@ -1212,13 +1129,10 @@ pub const syncobj = struct {
             _ = call(self.device, ioctl.syncobj_destroy, &request);
         }
 
-        /// Waits until `point` has a fence (submitted), up to `timeout_ns`, without
-        /// waiting for the GPU work itself.
         pub fn waitSubmitted(self: Timeline, io: std.Io, point: u64, timeout_ns: i64) bool {
             return self.wait(io, point, timeout_ns, wait_for_submit | wait_available);
         }
 
-        /// Whether `point` has signalled, waiting up to `timeout_ns`.
         pub fn waitSignalled(self: Timeline, io: std.Io, point: u64, timeout_ns: i64) bool {
             return self.wait(io, point, timeout_ns, wait_for_submit);
         }
@@ -1232,7 +1146,6 @@ pub const syncobj = struct {
             return call(self.device, ioctl.syncobj_timeline_wait, &request);
         }
 
-        /// A sync_file of the fence at `point`, for the GPU to wait on.
         pub fn exportPoint(self: Timeline, point: u64) ?i32 {
             const binary = create(self.device) orelse return null;
             defer binary.destroy();
@@ -1243,7 +1156,6 @@ pub const syncobj = struct {
             return request.fd;
         }
 
-        /// Makes `point` signal when the GPU fence in `sync_file` does.
         pub fn importPoint(self: Timeline, point: u64, sync_file: i32) bool {
             const binary = create(self.device) orelse return false;
             defer binary.destroy();
@@ -1253,7 +1165,6 @@ pub const syncobj = struct {
             return call(self.device, ioctl.syncobj_transfer, &move);
         }
 
-        /// Signals `point` now, from the CPU.
         pub fn signal(self: Timeline, point: u64) bool {
             var handle = self.handle;
             var value = point;
@@ -1275,7 +1186,6 @@ pub const syncobj = struct {
                 std.debug.print("{s}: no timeline syncobjs\n", .{path});
                 continue;
             }
-            // A client's timeline, shared as a descriptor.
             const client = Timeline.create(device) orelse return error.Create;
             defer client.destroy();
             var shared: Handle = .{ .handle = client.handle };
@@ -1283,11 +1193,9 @@ pub const syncobj = struct {
             const imported = Timeline.import(device, shared.fd) orelse return error.Import;
             _ = linux.close(shared.fd);
             defer imported.destroy();
-            // An unsubmitted acquire point is not waited on forever.
             try std.testing.expect(!imported.waitSubmitted(std.testing.io, 1, 10 * std.time.ns_per_ms));
             try std.testing.expect(client.signal(1));
             try std.testing.expect(imported.waitSubmitted(std.testing.io, 1, std.time.ns_per_s));
-            // Its fence, as the renderer waits on it, signals a release point.
             const fence = imported.exportPoint(1) orelse return error.Export;
             defer _ = linux.close(fence);
             try std.testing.expect(imported.importPoint(2, fence));

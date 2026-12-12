@@ -4,7 +4,6 @@ const std = @import("std");
 
 pub const Point = struct { x: f64, y: f64 };
 
-/// Affine transform mapping (x, y) to (a·x + c·y + e, b·x + d·y + f).
 pub const Transform = struct {
     a: f64 = 1,
     b: f64 = 0,
@@ -18,7 +17,6 @@ pub const Transform = struct {
     pub fn apply(self: Transform, p: Point) Point {
         return .{ .x = self.a * p.x + self.c * p.y + self.e, .y = self.b * p.x + self.d * p.y + self.f };
     }
-    /// Applies `inner` first, then `self`.
     pub fn mul(self: Transform, inner: Transform) Transform {
         return .{
             .a = self.a * inner.a + self.c * inner.b,
@@ -52,7 +50,6 @@ pub const Transform = struct {
             .f = (self.b * self.e - self.a * self.f) / det,
         };
     }
-    /// The geometric mean of the axis scales, used for curve tolerances.
     pub fn scaleFactor(self: Transform) f64 {
         return @sqrt(@abs(self.a * self.d - self.b * self.c));
     }
@@ -105,7 +102,6 @@ pub const Path = struct {
         self.current = self.start;
     }
 
-    /// SVG elliptical arc from the current point to `p` (SVG 1.1 F.6.5).
     pub fn svgArc(self: *Path, allocator: std.mem.Allocator, radius_x: f64, radius_y: f64, rotation_degrees: f64, large: bool, sweep: bool, p: Point) !void {
         const from = self.current orelse return self.moveTo(allocator, p);
         var rx = @abs(radius_x);
@@ -135,12 +131,10 @@ pub const Path = struct {
         if (sweep and delta < 0) delta += 2 * std.math.pi;
         if (!sweep and delta > 0) delta -= 2 * std.math.pi;
         try self.ellipticalArc(allocator, center, rx, ry, phi, start, delta);
-        // Land exactly on the endpoint despite rounding.
         self.points.items[self.points.items.len - 1] = p;
         self.current = p;
     }
 
-    /// Appends an arc of an ellipse as cubic Béziers, continuing the current point.
     fn ellipticalArc(self: *Path, allocator: std.mem.Allocator, center: Point, rx: f64, ry: f64, rotation: f64, start: f64, delta: f64) !void {
         const segments: usize = @intFromFloat(@max(1, @ceil(@abs(delta) / (std.math.pi / 2.0) - 1e-9)));
         const step = delta / @as(f64, @floatFromInt(segments));
@@ -198,7 +192,6 @@ pub const Path = struct {
         try self.close(allocator);
     }
 
-    /// Bounds of all points, including control points.
     pub fn bounds(self: Path) ?[4]f64 {
         if (self.points.items.len == 0) return null;
         var box = [4]f64{ std.math.inf(f64), std.math.inf(f64), -std.math.inf(f64), -std.math.inf(f64) };
@@ -212,7 +205,6 @@ pub const Path = struct {
     }
 };
 
-/// Polylines produced by flattening curves.
 pub const Flat = struct {
     points: std.ArrayList(Point) = .empty,
     contours: std.ArrayList(Contour) = .empty,
@@ -238,7 +230,6 @@ pub const Flat = struct {
         try self.points.append(allocator, p);
         last.len += 1;
     }
-    /// Adds a closed polygon, oriented so that every polygon has positive area.
     fn polygon(self: *Flat, allocator: std.mem.Allocator, points: []const Point) !void {
         var area: f64 = 0;
         for (points, 0..) |p, i| {
@@ -256,7 +247,6 @@ pub const Flat = struct {
             }
         }
     }
-    /// Adds a closed contour as given, optionally reversed.
     fn contourRaw(self: *Flat, allocator: std.mem.Allocator, points: []const Point, reversed: bool) !void {
         if (points.len < 3) return;
         try self.contours.append(allocator, .{ .start = self.points.items.len, .len = points.len, .closed = true });
@@ -278,7 +268,6 @@ fn segmentsFor(deviation: f64, tolerance: f64) usize {
     return @intFromFloat(@min(n, 500));
 }
 
-/// Flattens `path` after applying `t`, within `tolerance` in the output space.
 pub fn flatten(allocator: std.mem.Allocator, path: Path, t: Transform, tolerance: f64, out: *Flat) !void {
     var index: usize = 0;
     var open = false;
@@ -333,13 +322,11 @@ pub fn flatten(allocator: std.mem.Allocator, path: Path, t: Transform, tolerance
         },
         .close => if (open) {
             out.contours.items[out.contours.items.len - 1].closed = true;
-            // Drawing after a close continues from the subpath's start.
             try out.begin(allocator);
             try out.add(allocator, first);
             last = first;
         },
     };
-    // Drop empty contours left by trailing closes.
     var write: usize = 0;
     for (out.contours.items) |c| {
         if (c.len == 0 or (c.len == 1 and c.closed == false and isRestart(out, c))) continue;
@@ -350,7 +337,6 @@ pub fn flatten(allocator: std.mem.Allocator, path: Path, t: Transform, tolerance
 }
 
 fn isRestart(out: *const Flat, c: Flat.Contour) bool {
-    // A one-point contour created only to continue after `close`.
     if (c.start == 0) return false;
     for (out.contours.items) |other| if (other.closed and other.start + other.len == c.start) return true;
     return false;
@@ -392,8 +378,6 @@ fn offset(p: Point, n: Point, distance: f64) Point {
     return .{ .x = p.x + n.x * distance, .y = p.y + n.y * distance };
 }
 
-/// Appends points along a circular arc of radius `r` around `center`, from
-/// angle `start` turning by `sweep`, excluding the start point.
 fn arcPoints(allocator: std.mem.Allocator, list: *std.ArrayList(Point), center: Point, r: f64, start: f64, sweep: f64, tolerance: f64) !void {
     const ratio = std.math.clamp(1 - tolerance / @max(r, 1e-9), -1, 1);
     const step = @max(2 * std.math.acos(ratio), 1e-3);
@@ -404,8 +388,6 @@ fn arcPoints(allocator: std.mem.Allocator, list: *std.ArrayList(Point), center: 
     }
 }
 
-/// Adds the join at `v` to one side of the stroke, ending at the next segment's offset start.
-/// The outer side gets the join shape; the inner side pivots through the vertex.
 fn sideJoin(allocator: std.mem.Allocator, list: *std.ArrayList(Point), v: Point, d0: Point, d1: Point, sign: f64, stroke: Stroke, tolerance: f64) !void {
     const hw = stroke.width / 2;
     const m0: Point = .{ .x = -d0.y * sign, .y = d0.x * sign };
@@ -414,7 +396,6 @@ fn sideJoin(allocator: std.mem.Allocator, list: *std.ArrayList(Point), v: Point,
     const dot = d0.x * d1.x + d0.y * d1.y;
     const end = offset(v, m1, hw);
     if (@abs(cross) < 1e-9 and dot > 0) return list.append(allocator, end);
-    // The side whose normal turns away from the bend is the outer side.
     const outer = (cross < 0) == (sign > 0) or (@abs(cross) < 1e-9);
     if (!outer) {
         try list.append(allocator, v);
@@ -446,7 +427,6 @@ fn sideJoin(allocator: std.mem.Allocator, list: *std.ArrayList(Point), v: Point,
     try list.append(allocator, end);
 }
 
-/// Adds a cap at `p` facing `d`, from the left offset to the right offset.
 fn capPoints(allocator: std.mem.Allocator, list: *std.ArrayList(Point), p: Point, d: Point, stroke: Stroke, tolerance: f64) !void {
     const hw = stroke.width / 2;
     const n: Point = .{ .x = -d.y, .y = d.x };
@@ -459,7 +439,6 @@ fn capPoints(allocator: std.mem.Allocator, list: *std.ArrayList(Point), p: Point
         },
         .round => {
             const start = std.math.atan2(n.y, n.x);
-            // From the left normal through `d` to the right normal.
             const sweep: f64 = if (n.x * d.y - n.y * d.x > 0) std.math.pi else -std.math.pi;
             try arcPoints(allocator, list, p, hw, start, sweep, tolerance);
             _ = list.pop();
@@ -470,7 +449,6 @@ fn capPoints(allocator: std.mem.Allocator, list: *std.ArrayList(Point), p: Point
 
 fn strokePolyline(allocator: std.mem.Allocator, raw: []const Point, closed_input: bool, stroke: Stroke, tolerance: f64, out: *Flat) !void {
     const hw = stroke.width / 2;
-    // Drop repeated points; zero-length segments have no direction.
     var points: std.ArrayList(Point) = .empty;
     defer points.deinit(allocator);
     for (raw) |p| {
@@ -488,7 +466,6 @@ fn strokePolyline(allocator: std.mem.Allocator, raw: []const Point, closed_input
     }
     const pts = points.items;
     if (pts.len < 2) {
-        // Zero-length subpaths draw caps only, facing along the x axis.
         if (!closed and pts.len == 1) switch (stroke.cap) {
             .butt => {},
             .round => try circle(allocator, out, pts[0], hw, tolerance),
@@ -525,7 +502,6 @@ fn strokePolyline(allocator: std.mem.Allocator, raw: []const Point, closed_input
         try right.append(allocator, offset(p1, n, -hw));
     }
     if (closed) {
-        // Join back into the first segment; each loop closes onto its first point.
         try sideJoin(allocator, &left, pts[0], directions[segments - 1], directions[0], 1, stroke, tolerance);
         try sideJoin(allocator, &right, pts[0], directions[segments - 1], directions[0], -1, stroke, tolerance);
         _ = left.pop();
@@ -534,7 +510,6 @@ fn strokePolyline(allocator: std.mem.Allocator, raw: []const Point, closed_input
         try out.contourRaw(allocator, right.items, false);
         return;
     }
-    // Open: left side, end cap, right side backwards, start cap.
     try capPoints(allocator, &left, pts[pts.len - 1], directions[segments - 1], stroke, tolerance);
     _ = left.pop();
     var i = right.items.len;
@@ -545,11 +520,9 @@ fn strokePolyline(allocator: std.mem.Allocator, raw: []const Point, closed_input
     const first = directions[0];
     try capPoints(allocator, &left, pts[0], .{ .x = -first.x, .y = -first.y }, stroke, tolerance);
     _ = left.pop();
-    // Stroke outlines must wind in the same direction as standalone caps.
     try out.contourRaw(allocator, left.items, true);
 }
 
-/// Builds fill polygons covering `stroke` of the user-space polylines in `flat`.
 fn strokeOutline(allocator: std.mem.Allocator, flat: Flat, stroke: Stroke, tolerance: f64, out: *Flat) !void {
     if (!(stroke.width > 0)) return;
     var dash_total: f64 = 0;
@@ -563,7 +536,6 @@ fn strokeOutline(allocator: std.mem.Allocator, flat: Flat, stroke: Stroke, toler
             try strokePolyline(allocator, points, c.closed, stroke, tolerance, out);
             continue;
         }
-        // Walk the polyline, emitting the "on" pieces of the dash pattern as open strokes.
         var index: usize = 0;
         var remaining = @mod(stroke.dash_offset, dash_total);
         while (remaining >= @max(stroke.dashes[index % stroke.dashes.len], 0)) {
@@ -604,7 +576,6 @@ fn strokeOutline(allocator: std.mem.Allocator, flat: Flat, stroke: Stroke, toler
 
 pub const FillRule = enum { nonzero, evenodd };
 
-/// Per-pixel coverage over a clipped bounding box of the target.
 pub const Mask = struct {
     x: u32 = 0,
     y: u32 = 0,
@@ -633,18 +604,13 @@ const Edge = struct {
         return self.x0 + (y - self.y0) * self.slope;
     }
 };
-/// Maximum chord deviation of flattened curves, in device pixels.
 const default_tolerance = 0.03;
 
-/// Coverage as runs of constant alpha per row; pixels outside every run are 0.
-/// Interiors and empty areas cost one run each, so large shapes stay cheap.
 const Spans = struct {
     y: u32 = 0,
     height: u32 = 0,
-    /// Bounds of all runs, for clipping regions.
     x0: u32 = 0,
     x1: u32 = 0,
-    /// Runs of row `y + i` are `runs[rows[i]..rows[i + 1]]`, sorted by x.
     rows: []u32 = &.{},
     runs: []Run = &.{},
 
@@ -654,7 +620,6 @@ const Spans = struct {
         allocator.free(self.rows);
         allocator.free(self.runs);
     }
-    /// The runs of absolute row `y`, empty outside the spans.
     pub fn row(self: Spans, y: usize) []const Run {
         if (y < self.y or y >= self.y + self.height) return &.{};
         const i = y - self.y;
@@ -665,7 +630,6 @@ const Spans = struct {
     }
 };
 
-/// Accumulates runs row by row, merging equal neighbors.
 pub const Builder = struct {
     allocator: std.mem.Allocator,
     y: u32,
@@ -701,15 +665,10 @@ pub const Builder = struct {
         self.x0 = @min(self.x0, x);
         self.x1 = @max(self.x1, x + len);
     }
-    fn endRow(self: *Builder) !void {
-        try self.rows.append(self.allocator, @intCast(self.runs.items.len));
-    }
-    /// Repeats the last finished row `count` more times.
     fn repeatRow(self: *Builder, count: usize) !void {
         const rows = self.rows.items;
         const start = rows[rows.len - 2];
         const end = rows[rows.len - 1];
-        // Reserve first: appending a slice of the list to itself must not reallocate.
         try self.runs.ensureUnusedCapacity(self.allocator, (end - start) * count);
         try self.rows.ensureUnusedCapacity(self.allocator, count);
         for (0..count) |_| {
@@ -735,15 +694,12 @@ pub const Builder = struct {
     }
 };
 
-/// Per-row partial-pixel coverage and run deltas, with each touched column
-/// recorded once.
 const Accumulator = struct {
     cover: []f32,
     delta: []f32,
     touched: std.ArrayList(u32) = .empty,
     marked: []bool,
     width: u32,
-    /// First column stored; arrays cover only the shape's columns.
     left: u32,
 
     fn init(allocator: std.mem.Allocator, width: u32, left: u32, right: u32) !Accumulator {
@@ -769,8 +725,6 @@ const Accumulator = struct {
         self.marked[x - self.left] = true;
         try self.touched.append(allocator, x);
     }
-    /// Adds `sign` times the exact area right of a line crossing the whole row
-    /// from x = `top` to x = `bottom`, per column.
     fn edge(self: *Accumulator, allocator: std.mem.Allocator, top: f64, bottom: f64, sign: f32) !void {
         const fw: f64 = @floatFromInt(self.width);
         const lo = @min(top, bottom);
@@ -779,7 +733,6 @@ const Accumulator = struct {
         const height = hi - lo;
         var x = lo;
         while (x < hi) {
-            // Everything left of the canvas is one step: it fully covers column 0 onward.
             const next = if (x < 0) @min(hi, 0) else @min(hi, @floor(x) + 1);
             const share = (next - x) / height;
             if (x >= fw) break;
@@ -788,7 +741,6 @@ const Accumulator = struct {
         }
     }
 
-    /// A line at mean position `x` over `share` of the row's height.
     fn column(self: *Accumulator, allocator: std.mem.Allocator, x: f64, share: f64, sign: f32) !void {
         const weight: f32 = @floatCast(share);
         if (x < 0) {
@@ -803,7 +755,6 @@ const Accumulator = struct {
         try self.touch(allocator, i + 1);
     }
 
-    /// Emits the row's runs in column order and resets the touched columns.
     fn flush(self: *Accumulator, builder: *Builder) !void {
         const items = self.touched.items;
         if (items.len < 32) std.sort.insertion(u32, items, {}, std.sort.asc(u32)) else std.sort.pdq(u32, items, {}, std.sort.asc(u32));
@@ -826,7 +777,6 @@ const Accumulator = struct {
     }
 };
 
-/// Apply parity to sorted crossings before summing pixel coverage.
 fn evenOddRow(allocator: std.mem.Allocator, accumulator: *Accumulator, crossings: *std.ArrayList(f64), edges: []const Edge, y: f64, vertical: bool) !void {
     const samples: usize = if (vertical) 1 else 16;
     const weight: f32 = 1 / @as(f32, @floatFromInt(samples));
@@ -847,7 +797,6 @@ fn evenOddRow(allocator: std.mem.Allocator, accumulator: *Accumulator, crossings
     }
 }
 
-/// Computes anti-aliased coverage of the closed device-space contours in `flat` as runs.
 fn rasterizeSpans(allocator: std.mem.Allocator, flat: Flat, rule: FillRule, width: u32, height: u32) !Spans {
     var edges: std.ArrayList(Edge) = .empty;
     defer edges.deinit(allocator);
@@ -889,8 +838,6 @@ fn rasterizeSpans(allocator: std.mem.Allocator, flat: Flat, rule: FillRule, widt
     var crossings: std.ArrayList(f64) = .empty;
     defer crossings.deinit(allocator);
     const fw: f64 = @floatFromInt(width);
-    // Interpolated crossings can round an ulp past the outline's leftmost
-    // point; on a whole pixel that is the column before it, so keep one spare.
     const left: u32 = @intFromFloat(std.math.clamp(@floor(min_x) - 1, 0, fw));
     const right: u32 = @intFromFloat(std.math.clamp(@ceil(max_x) + 1, 0, fw));
     var accumulator: Accumulator = try .init(allocator, width, left, @max(left, right));
@@ -899,7 +846,6 @@ fn rasterizeSpans(allocator: std.mem.Allocator, flat: Flat, rule: FillRule, widt
     var row_y: usize = y0;
     while (row_y < y1) : (row_y += 1) {
         const y: f64 = @floatFromInt(row_y);
-        // Retire finished edges and admit those starting in this row.
         var keep: usize = 0;
         for (active.items) |e| if (e.y1 > y) {
             active.items[keep] = e;
@@ -909,7 +855,6 @@ fn rasterizeSpans(allocator: std.mem.Allocator, flat: Flat, rule: FillRule, widt
         while (next < edges.items.len and edges.items[next].y0 < y + 1) : (next += 1) {
             if (edges.items[next].y1 > y) try active.append(allocator, edges.items[next]);
         }
-        // Integrate signed edge areas directly for nonzero fills.
         var vertical = true;
         var last: f64 = @floatFromInt(y1);
         for (active.items) |e| {
@@ -922,9 +867,7 @@ fn rasterizeSpans(allocator: std.mem.Allocator, flat: Flat, rule: FillRule, widt
         }
         if (rule == .evenodd) try evenOddRow(allocator, &accumulator, &crossings, active.items, y, vertical);
         try accumulator.flush(&builder);
-        try builder.endRow();
-        // Rows between vertical edges repeat until an edge ends or starts
-        // (Cairo renders such rows in one step too).
+        try builder.rows.append(builder.allocator, @intCast(builder.runs.items.len));
         if (next < edges.items.len) last = @min(last, @floor(edges.items[next].y0));
         if (vertical and last - 1 > y) {
             const repeat: usize = @intFromFloat(last - 1 - y);
@@ -935,7 +878,6 @@ fn rasterizeSpans(allocator: std.mem.Allocator, flat: Flat, rule: FillRule, widt
     return builder.finish();
 }
 
-/// Converts runs into dense per-pixel coverage over their bounding box.
 pub fn expand(allocator: std.mem.Allocator, spans: Spans) !Mask {
     if (spans.empty()) return .{};
     const mw = spans.x1 - spans.x0;
@@ -947,7 +889,6 @@ pub fn expand(allocator: std.mem.Allocator, spans: Spans) !Mask {
     return .{ .x = spans.x0, .y = spans.y, .width = mw, .height = spans.height, .alpha = alpha };
 }
 
-/// Premultiplied native-endian ARGB pixels; `stride` counts pixels.
 pub const Target = struct {
     pixels: []u32,
     width: u32,
@@ -967,31 +908,25 @@ pub const Target = struct {
     }
 };
 
-/// Premultiplied ARGB from straight color components in 0..1.
 pub fn premultiply(red: f64, green: f64, blue: f64, alpha: f64) u32 {
     const al = std.math.clamp(alpha, 0, 1);
     const channel = struct {
         fn f(v: f64, al_: f64) u32 {
-            // Non-negative, so truncating x + 0.5 rounds without a libcall on baseline x86.
             return @intFromFloat(std.math.clamp(v, 0, 1) * al_ * 255 + 0.5);
         }
     }.f;
     return (@as(u32, @intFromFloat(al * 255 + 0.5)) << 24) | (channel(red, al) << 16) | (channel(green, al) << 8) | channel(blue, al);
 }
 
-/// Multiplies two packed channel pairs (0x00XX00YY) by `factor`/255, rounded.
 fn scalePair(pair: u32, factor: u32) u32 {
     const t = pair * factor + 0x00800080;
     return ((t + ((t >> 8) & 0x00ff00ff)) >> 8) & 0x00ff00ff;
 }
 
-/// Scales every channel of a premultiplied pixel by `factor` in 0..255.
 pub fn fade(pixel: u32, factor: u32) u32 {
     return scalePair(pixel & 0x00ff00ff, factor) | (scalePair((pixel >> 8) & 0x00ff00ff, factor) << 8);
 }
 
-// SIMD blending of four premultiplied pixels at a time. Pixels are native
-// u32 ARGB, so on little-endian targets each pixel's bytes are B, G, R, A.
 comptime {
     std.debug.assert(@import("builtin").cpu.arch.endian() == .little);
 }
@@ -999,7 +934,6 @@ const Lanes = @Vector(16, u16);
 const Bytes = @Vector(16, u8);
 const alpha_lanes: @Vector(16, i32) = .{ 3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15 };
 
-/// x / 255 rounded, exact for products of two bytes.
 inline fn div255(x: Lanes) Lanes {
     const t = x + @as(Lanes, @splat(128));
     return (t + (t >> @splat(8))) >> @splat(8);
@@ -1013,7 +947,6 @@ inline fn store4(pixels: []u32, value: Lanes) void {
     pixels[0..4].* = @bitCast(bytes);
 }
 
-/// OVER with one source color for every pixel, as for solid fills.
 pub fn overSolid(pixels: []u32, source: u32) void {
     if (source >> 24 == 255) return @memset(pixels, source);
     if (source == 0) return;
@@ -1024,7 +957,6 @@ pub fn overSolid(pixels: []u32, source: u32) void {
     while (i < pixels.len) : (i += 1) pixels[i] = over(pixels[i], source);
 }
 
-/// OVER with per-pixel sources scaled by `factor` (0..255).
 pub fn overSpan(pixels: []u32, sources: []const u32, factor: u32) void {
     const scale: Lanes = @splat(@intCast(factor));
     const full: Lanes = @splat(255);
@@ -1060,7 +992,6 @@ pub fn over(destination: u32, source: u32) u32 {
     const faded = fade(destination, inverse);
     const rb = (source & 0x00ff00ff) + (faded & 0x00ff00ff);
     const ag = ((source >> 8) & 0x00ff00ff) + ((faded >> 8) & 0x00ff00ff);
-    // Invalid (non-premultiplied) sources can exceed 255; saturate each channel.
     const r: u32 = @min(rb >> 16 & 0x1ff, 255);
     const b: u32 = @min(rb & 0x1ff, 255);
     const al: u32 = @min(ag >> 16 & 0x1ff, 255);
@@ -1068,7 +999,6 @@ pub fn over(destination: u32, source: u32) u32 {
     return (al << 24) | (r << 16) | (g << 8) | b;
 }
 
-/// A pixel source evaluated at device-space pixel centers.
 const Shader = struct {
     context: *const anyopaque,
     sample: *const fn (context: *const anyopaque, x: f64, y: f64) u32,
@@ -1078,7 +1008,6 @@ pub const Paint = union(enum) {
     shader: Shader,
 };
 
-/// Composites `paint` through coverage `mask`, scaled by `opacity`.
 pub fn fill(target: Target, mask: Mask, paint: Paint, opacity: f32) void {
     if (mask.width == 0) return;
     const scale = std.math.clamp(opacity, 0, 1) * 255;
@@ -1102,21 +1031,18 @@ pub fn fill(target: Target, mask: Mask, paint: Paint, opacity: f32) void {
     }
 }
 
-/// Fills a path in user space under transform `t`.
 pub fn fillPath(allocator: std.mem.Allocator, target: Target, path: Path, t: Transform, rule: FillRule, paint: Paint, opacity: f32) !void {
     const spans = try fillSpans(allocator, path, t, rule, target.width, target.height, default_tolerance);
     defer spans.deinit(allocator);
     fillRuns(target, spans, paint, opacity);
 }
 
-/// Strokes a path in user space; the stroke width scales with `t`.
 pub fn strokePath(allocator: std.mem.Allocator, target: Target, path: Path, t: Transform, stroke: Stroke, paint: Paint, opacity: f32) !void {
     const spans = try strokeSpans(allocator, path, t, stroke, target.width, target.height, default_tolerance);
     defer spans.deinit(allocator);
     fillRuns(target, spans, paint, opacity);
 }
 
-/// Composites `paint` over each coverage run; solid paint blends a whole run at once.
 fn fillRuns(target: Target, spans: Spans, paint: Paint, opacity: f32) void {
     const scale = std.math.clamp(opacity, 0, 1) * 255;
     for (0..spans.height) |r| {
@@ -1152,7 +1078,6 @@ pub fn strokeMask(allocator: std.mem.Allocator, path: Path, t: Transform, stroke
     return expand(allocator, spans);
 }
 
-/// `tolerance` is the maximum chord deviation in device pixels.
 fn fillSpans(allocator: std.mem.Allocator, path: Path, t: Transform, rule: FillRule, width: u32, height: u32, tolerance: f64) !Spans {
     var flat: Flat = .{};
     defer flat.deinit(allocator);
@@ -1173,12 +1098,10 @@ fn strokeSpans(allocator: std.mem.Allocator, path: Path, t: Transform, stroke: S
     return rasterizeSpans(allocator, outline, .nonzero, width, height);
 }
 
-/// Composites `layer` onto `target` scaled by `opacity` and an optional full-size `mask`.
 pub fn composite(target: Target, layer: Target, opacity: f32, mask: ?[]const f32) void {
     const scale = std.math.clamp(opacity, 0, 1) * 255;
     const width = @min(target.width, layer.width);
     if (mask == null) {
-        // Uniform opacity: blend whole rows four pixels at a time.
         const factor: u32 = @intFromFloat(scale + 0.5);
         if (factor == 0) return;
         for (0..@min(target.height, layer.height)) |y| overSpan(target.pixels[y * target.stride ..][0..width], layer.pixels[y * layer.stride ..][0..width], factor);
@@ -1207,7 +1130,6 @@ test "filled rectangles have exact interior and fractional edge coverage" {
     try fillPath(allocator, target, path, .identity, .nonzero, .{ .solid = 0xffff0000 }, 1);
     try std.testing.expectEqual(@as(u32, 0), target.pixels[1 * 8 + 3]);
     try std.testing.expectEqual(@as(u32, 0xffff0000), target.pixels[3 * 8 + 3]);
-    // Half-covered left column.
     try std.testing.expectEqual(@as(u32, 0x80800000), target.pixels[3 * 8 + 1]);
     try std.testing.expectEqual(@as(u32, 0), target.pixels[3 * 8 + 6]);
 }
@@ -1282,11 +1204,9 @@ test "miter, bevel and round joins and dashes stay within bounds" {
         defer mask.deinit(allocator);
         total.* = 0;
         for (mask.alpha) |value| total.* += value;
-        // The apex is covered and the inside of the corner is empty.
         try std.testing.expect(mask.at(16, 4) > 0.5);
         try std.testing.expectEqual(@as(f32, 0), mask.at(16, 12));
     }
-    // The miter square at the outer corner equals the legs' overlap at the inner one.
     try std.testing.expect(areas[0] > areas[2] and areas[2] > areas[1]);
     try std.testing.expectApproxEqAbs(2 * 2 * 12 * std.math.sqrt2, areas[0], 0.3);
     const dashed = try strokeMask(allocator, path, .identity, .{ .width = 2, .dashes = &.{ 2, 2 } }, 32, 32);
@@ -1314,8 +1234,6 @@ test "SVG arcs reach their endpoints and transforms compose" {
 }
 
 test "edge crossings rounded just past a whole-pixel bound stay in the shape's columns" {
-    // Interpolated crossings can land an ulp outside the outline's extremes;
-    // with an extreme exactly on a pixel boundary that is the column before it.
     const allocator = std.testing.allocator;
     var prng = std.Random.DefaultPrng.init(1);
     const random = prng.random();

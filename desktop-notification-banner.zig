@@ -13,7 +13,7 @@ pub const Data = struct {
     title: []const u8,
     body: []const u8,
     icon: []const u8 = "application-x-executable-symbolic",
-    image: ?decode.Image = null,
+    image: ?raster.Image = null,
     actions: []const Action = &.{},
     created: i64,
 };
@@ -46,16 +46,15 @@ pub const View = struct {
     pressed: Target = .none,
     scale: u32 = 0,
     renderer: text.Renderer,
-    masks: [7]?text.Mask = @splat(null), // app, title, body, three actions, age
+    masks: [7]?text.Mask = @splat(null),
     shadow: ?[]u8 = null,
-    icon: ?decode.Image = null,
+    icon: ?raster.Image = null,
     action_keys: [3]?[]const u8 = @splat(null),
     action_labels: [3]?[]const u8 = @splat(null),
     action_count: usize = 0,
     action_widths: [3]f64 = @splat(0),
     body_height: u32 = 19,
     age_x: f64 = 0,
-    /// Bumped whenever masks, icon or layout are dropped, so cached pixels go stale.
     generation: u64 = 0,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, notice: data.Data, theme: Theme, width: u32) View {
@@ -72,10 +71,7 @@ pub const View = struct {
         self.clear();
         self.renderer.deinit();
     }
-    pub fn invalidate(self: *View) void {
-        self.clear();
-    }
-    fn clear(self: *View) void {
+    pub fn clear(self: *View) void {
         self.generation +%= 1;
         if (self.shadow) |pixels| self.allocator.free(pixels);
         self.shadow = null;
@@ -83,7 +79,7 @@ pub const View = struct {
             if (slot.*) |mask| mask.deinit(self.allocator);
             slot.* = null;
         }
-        if (self.icon) |icon| icon.deinit(self.allocator);
+        if (self.icon) |icon| self.allocator.free(icon.pixels);
         self.icon = null;
         self.scale = 0;
     }
@@ -191,8 +187,6 @@ pub const View = struct {
     pub fn paint(self: *const View, buffer: raster.Buffer) void {
         const canvas: raster.Canvas = .{ .target = buffer, .scale = @floatFromInt(self.scale) };
         const card: Rect = .{ .x = 8, .y = 8, .width = @floatFromInt(self.width - 16), .height = @floatFromInt(self.height - 16) };
-        // A released buffer can be repainted before the compositor acknowledges
-        // an expanded size. Clip the new mask to that older destination.
         if (self.shadow) |pixels| raster.mask(buffer, .{ .x = 0, .y = 0, .width = self.width * self.scale, .height = self.height * self.scale }, pixels, .{ .red = 0, .green = 0, .blue = 0, .alpha = 0.2 });
         canvas.draw(&.{card.shape(16)}, self.theme.background);
         self.button(canvas, self.closeRect(), .close, 14);
@@ -231,8 +225,6 @@ pub const View = struct {
     }
 };
 
-// GNOME's 0 2px 4px 2px shadow: spread the rounded outline, then blur it.
-// Cache the mask alongside text so pointer motion only composites pixels.
 fn shadowMask(allocator: std.mem.Allocator, width: u32, height: u32, scale: u32) ![]u8 {
     const w = width * scale;
     const h = height * scale;
@@ -333,7 +325,6 @@ test "integration: GNOME header keeps the age beside the source and reserves but
         try std.testing.expectEqual(@as(u32, 118), card.height);
         try std.testing.expect(card.age_x > 100 and card.age_x < 125);
         try std.testing.expectEqual(@as(f64, 483), card.closeRect().x);
-        // A long application name must ellipsize before reaching the controls.
         card.notice.app = "An application with an extremely long source name that must be ellipsized";
         card.scale = 0;
         try card.prepare(scale);

@@ -32,7 +32,6 @@ fn method(resources: *desktop.Resources, message: *const dbus.Message) void {
 pub fn main(ctx: fixture_util.Context) !void {
     var allocator: std.heap.DebugAllocator(.{}) = .init;
     defer if (allocator.deinit() == .leak) @panic("portal allocation leak");
-    // The portal shares this connection, so tests reach the fixture at the portal's unique name.
     var resources: desktop.Resources = .init(allocator.allocator(), ctx.io, ctx.environ);
     defer resources.deinit();
     defer desktop.window.deinit(ctx.loop);

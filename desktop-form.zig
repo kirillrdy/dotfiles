@@ -64,7 +64,6 @@ pub const Form = struct {
     offset: f64 = 0,
     image: []u32 = &.{},
     footer_image: []u32 = &.{},
-    /// The last committed frame, so the next commit damages only what changed.
     previous: []u32 = &.{},
     previous_width: u32 = 0,
     close_callback: ?*const fn (?*anyopaque) void = null,
@@ -86,7 +85,6 @@ pub const Form = struct {
     painter: ?*const fn (*Form, raster.Buffer, u32) anyerror!void = null,
     scrolled: ?*const fn (?*anyopaque, f64) void = null,
     double_clicked: ?*const fn (?*anyopaque, usize) void = null,
-    /// Sees every button press first, with the item under it; returning true consumes it.
     pressed_hook: ?*const fn (?*anyopaque, u32, ?usize, f64, f64) bool = null,
     reveal: ?*const fn (?*anyopaque, usize) void = null,
     focus: ?usize = null,
@@ -115,7 +113,7 @@ pub const Form = struct {
         window.closed = mainloop.erase(destroyed);
         window.surface.?.options.min_width = 480;
         window.surface.?.options.min_height = 200;
-        window.surface.?.close = mainloop.erase(closeRequested);
+        window.surface.?.close = mainloop.erase(close);
         window.surface.?.input = .{ .button = mainloop.erase(button), .motion = mainloop.erase(motion), .leave = mainloop.erase(leave), .scroll = mainloop.erase(scrollEvent), .symbol = mainloop.erase(key), .text = mainloop.erase(commit), .focus = mainloop.erase(focusChanged) };
         return self;
     }
@@ -176,10 +174,8 @@ pub const Form = struct {
     pub fn get(self: *Form, id: usize) *Item {
         return self.items.items[id];
     }
-    /// Remove a dynamic suffix without replacing the window or fixed controls.
     pub fn truncate(self: *Form, count: usize) void {
         std.debug.assert(count <= self.items.items.len);
-        // IDs in the dynamic suffix may be reused by the next listing.
         self.actions.clearRetainingCapacity();
         if (self.action_idle != 0) _ = self.window.loop.remove(self.action_idle);
         self.action_idle = 0;
@@ -196,7 +192,6 @@ pub const Form = struct {
         const field = self.get(id);
         if (field.entry) |entry| {
             if (std.mem.eql(u8, entry.buffer.value(), value)) return;
-            // Validate before clearing so a rejected edit preserves the old value.
             if (value.len > input.Buffer.capacity or !std.unicode.utf8ValidateSlice(value) or std.mem.indexOfAny(u8, value, "\r\n") != null) return error.InvalidText;
             self.updating = true;
             defer self.updating = false;
@@ -333,14 +328,11 @@ pub const Form = struct {
         };
         return self.viewport_height -| (if (pinned) @min(self.footer_height, self.viewport_height) else @as(u32, 0));
     }
-    fn clampOffset(self: *Form) void {
-        self.offset = if (self.layout != null) 0 else std.math.clamp(self.offset, 0, @as(f64, @floatFromInt(self.height -| self.bodyHeight())));
-    }
     fn revealBounds(self: *Form, top: f64, bottom: f64) void {
         if (self.layout != null) return;
         if (top < self.offset) self.offset = top;
         if (bottom > self.offset + @as(f64, @floatFromInt(self.bodyHeight()))) self.offset = bottom - @as(f64, @floatFromInt(self.bodyHeight()));
-        self.clampOffset();
+        self.offset = if (self.layout != null) 0 else std.math.clamp(self.offset, 0, @as(f64, @floatFromInt(self.height -| self.bodyHeight())));
     }
     pub fn focusItem(self: *Form, id: usize) void {
         self.focus = id;
@@ -406,7 +398,6 @@ pub const Form = struct {
     }
     fn orderedId(self: *const Form, ordinal: usize) usize {
         var index: usize = 0;
-        // Dynamically appended fields stay before the fixed footer in tab order.
         for ([_]bool{ false, true }) |pinned| for (self.items.items) |field| {
             if (field.pinned != pinned) continue;
             if (index == ordinal) return field.id;
@@ -486,9 +477,6 @@ pub const Form = struct {
         self.closed = true;
         self.updateFocus();
         if (self.close_callback) |callback| callback(self.context);
-    }
-    fn closeRequested(self: *Form) void {
-        self.close();
     }
     fn focusedEntry(self: *Form) ?*input.Entry {
         const id = self.focus orelse return null;
@@ -581,7 +569,6 @@ pub const Form = struct {
             if (self.hitSurface(x, y, pos.footer) == id) self.activate(id);
         }
     }
-    // A button action may destroy its form or enter a nested dialog loop.
     fn button(self: *Form, surface: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
         if (code != 0x110 and self.pressed_hook == null) return;
         self.dispatching = true;
@@ -611,7 +598,7 @@ pub const Form = struct {
         if (axis != 0) return;
         if (self.scrolled) |callback| callback(self.context, delta * 3) else {
             self.offset += delta * 3;
-            self.clampOffset();
+            self.offset = if (self.layout != null) 0 else std.math.clamp(self.offset, 0, @as(f64, @floatFromInt(self.height -| self.bodyHeight())));
             self.redraw();
         }
     }
@@ -620,8 +607,6 @@ pub const Form = struct {
         const surface = self.window.surface orelse return;
         surface.damage_hint = self.trackDamage(target, surface.output.scale);
     }
-    /// The logical region where `target` differs from the previous frame, or
-    /// null to damage everything; remembers `target` for the next frame.
     fn trackDamage(self: *Form, target: raster.Buffer, scale: u32) ?raster.IntRect {
         const pixels = target.pixels[0 .. @as(usize, target.width) * target.height];
         const damage = if (self.previous.len == pixels.len and self.previous_width == target.width)
@@ -629,7 +614,6 @@ pub const Form = struct {
         else
             null;
         if (damage) |rect| {
-            // Rows outside the damage already match; copy only its rows (in pixels).
             const s: usize = @max(scale, 1);
             const width: usize = target.width;
             const top = @as(usize, @intCast(rect.y)) * s;
@@ -667,7 +651,7 @@ pub const Form = struct {
             try self.paintPixels(target, scale, false);
             return;
         }
-        self.clampOffset();
+        self.offset = if (self.layout != null) 0 else std.math.clamp(self.offset, 0, @as(f64, @floatFromInt(self.height -| self.bodyHeight())));
         const body = self.bodyHeight() * scale;
         const image = try resizeImage(self.allocator, &self.image, target.width, @max(self.height * scale, body));
         try self.paintPixels(image, scale, false);
@@ -757,8 +741,6 @@ pub const Form = struct {
     }
 };
 const color = raster.hex;
-/// The logical bounding box of the pixels that differ between two frames of
-/// the same size, rounded outward to whole logical pixels; empty when equal.
 fn changedRegion(old: []const u32, new: []const u32, width: usize, height: usize, scale: u32) raster.IntRect {
     var top: usize = 0;
     while (top < height and std.mem.eql(u32, old[top * width ..][0..width], new[top * width ..][0..width])) top += 1;
@@ -844,7 +826,6 @@ test "integration: native forms preserve selections, isolate passwords and navig
     form.focusItem(secret);
     try std.testing.expect(form.handleKey('a', keyboard.control));
     try std.testing.expect(form.handleKey('c', keyboard.control));
-    // A password copy must leave the public clipboard selection untouched.
     try form.setText(name, "");
     form.focusItem(name);
     try std.testing.expect(form.handleKey('v', keyboard.control));

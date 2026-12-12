@@ -39,12 +39,10 @@ fn rangeValue(ranges: []const tables.Range, cp: u21) ?u32 {
     return null;
 }
 
-/// The ISO 15924 script code as a big-endian tag, e.g. "Latn"; "Zzzz" when unassigned.
 pub fn script(cp: u21) u32 {
     return rangeValue(&tables.scripts, cp) orelse std.mem.readInt(u32, "Zzzz", .big);
 }
 
-/// The general categories text shaping distinguishes.
 pub const Category = enum(u32) { other, nonspacing_mark, spacing_mark, enclosing_mark, format, space };
 
 pub fn category(cp: u21) Category {
@@ -62,12 +60,10 @@ pub fn isDefaultIgnorable(cp: u21) bool {
     return rangeValue(&tables.ignorables, cp) != null;
 }
 
-/// The Bidi_Mirroring_Glyph of a character, if it has one.
 pub fn mirror(cp: u21) ?u21 {
     return if (find(tables.Mapping, &tables.mirrors, cp)) |entry| entry.to else null;
 }
 
-/// The canonical decomposition of a character into two parts (or one), unless it has none.
 pub fn decomposeCanonical(cp: u21) ?[]const u21 {
     if (cp >= hangul.s_base and cp < hangul.s_base + hangul.s_count) return null;
     const entry = find(tables.Expansion, &tables.decompositions, cp) orelse return null;
@@ -77,7 +73,6 @@ pub fn decomposeCanonical(cp: u21) ?[]const u21 {
 
 pub const composePair = compose;
 
-/// Decodes UTF-8, replacing invalid sequences with U+FFFD.
 fn decode(allocator: std.mem.Allocator, text: []const u8) ![]u21 {
     var out: std.ArrayList(u21) = .empty;
     var i: usize = 0;
@@ -109,7 +104,6 @@ fn encode(allocator: std.mem.Allocator, chars: []const u21) ![]u8 {
     return out.toOwnedSlice(allocator);
 }
 
-/// Full case folding for caseless matching, as g_utf8_casefold.
 pub fn casefold(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -151,7 +145,6 @@ fn decomposeInto(allocator: std.mem.Allocator, out: *std.ArrayList(u21), cp: u21
     try out.append(allocator, cp);
 }
 
-/// Stable reordering of combining marks by class, as the canonical ordering algorithm.
 fn canonicalOrder(chars: []u21) void {
     var i: usize = 0;
     while (i < chars.len) {
@@ -171,7 +164,6 @@ fn canonicalOrder(chars: []u21) void {
 }
 
 fn compose(first: u21, second: u21) ?u21 {
-    // Hangul LV and LVT syllables compose algorithmically.
     if (first >= hangul.l_base and first < hangul.l_base + hangul.l_count and second >= hangul.v_base and second < hangul.v_base + hangul.v_count)
         return hangul.s_base + ((first - hangul.l_base) * hangul.v_count + (second - hangul.v_base)) * hangul.t_count;
     if (first >= hangul.s_base and first < hangul.s_base + hangul.s_count and (first - hangul.s_base) % hangul.t_count == 0 and second > hangul.t_base and second < hangul.t_base + hangul.t_count)
@@ -187,7 +179,6 @@ fn compose(first: u21, second: u21) ?u21 {
     return null;
 }
 
-/// NFKC, as g_utf8_normalize with G_NORMALIZE_ALL_COMPOSE.
 pub fn normalize(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -199,8 +190,6 @@ fn nfkc(allocator: std.mem.Allocator, chars: []const u21) ![]u21 {
     for (chars) |cp| try decomposeInto(allocator, &decomposed, cp, true);
     const buffer = decomposed.items;
     canonicalOrder(buffer);
-    // GLib's composition: a character joins the last starter unless a mark
-    // of the same or higher class lies between them.
     var n = buffer.len;
     var last_start: usize = 0;
     var last_class: u8 = 0;
@@ -221,8 +210,6 @@ fn nfkc(allocator: std.mem.Allocator, chars: []const u21) ![]u21 {
     return buffer[0..n];
 }
 
-/// Whether `needle` occurs in `haystack` ignoring case, comparing their case foldings.
-/// `a` holds the foldings while comparing.
 pub fn containsCaseless(allocator: std.mem.Allocator, haystack: []const u8, needle: []const u8) bool {
     if (needle.len == 0) return true;
     const folded_haystack = casefold(allocator, haystack) catch return false;
@@ -232,8 +219,6 @@ pub fn containsCaseless(allocator: std.mem.Allocator, haystack: []const u8, need
     return std.mem.indexOf(u8, folded_haystack, folded_needle) != null;
 }
 
-/// g_utf8_collate_key_for_filename: dots sort first and digit runs sort by
-/// value, so "file10" follows "file9"; leading zeros break ties at the end.
 pub fn collateKeyForFilename(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
     const sentinel = "\x01\x01\x01";
     var result: std.ArrayList(u8) = .empty;
@@ -270,7 +255,6 @@ pub fn collateKeyForFilename(allocator: std.mem.Allocator, text: []const u8) ![]
                     } else if (std.ascii.isDigit(text[p])) {
                         digits += 1;
                     } else {
-                        // An all-zero run counts as one digit plus leading zeros.
                         if (digits == 0) {
                             digits += 1;
                             leading_zeros -= 1;
@@ -279,7 +263,6 @@ pub fn collateKeyForFilename(allocator: std.mem.Allocator, text: []const u8) ![]
                     }
                 }
                 while (digits > 1) : (digits -= 1) try result.append(allocator, ':');
-                // The count of leading zeros breaks ties after everything else.
                 if (leading_zeros > 0) {
                     try append.append(allocator, @truncate(leading_zeros));
                     prev += leading_zeros;

@@ -19,7 +19,6 @@ pub const Entry = struct {
     sort_key: []const u8 = "",
 };
 pub const Rule = struct { mime: bool, pattern: []const u8 };
-/// `database` decides MIME rules; without one only name patterns match.
 pub fn matches(entry: Entry, rules: []const Rule, database: ?*const mime.Database) bool {
     if (entry.directory or rules.len == 0) return true;
     for (rules) |rule| {
@@ -33,7 +32,6 @@ pub fn matches(entry: Entry, rules: []const Rule, database: ?*const mime.Databas
     return false;
 }
 
-/// g_pattern_match_simple: `*` matches any run and `?` any one character.
 fn simpleMatch(pattern: []const u8, name: []const u8) bool {
     const view = std.unicode.Utf8View.init(name) catch return false;
     var characters: std.ArrayList(u21) = .empty;
@@ -74,12 +72,9 @@ fn matchFrom(pattern: []const u8, name: []const u21) bool {
     return p == pattern.len;
 }
 
-/// A scan owns its strings and remains alive until its final callback. Cancellation
-/// still invokes completion, so callers can release their asynchronous reference.
 pub const Scan = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    /// Supplies the MIME database for content types.
     resources: *Resources,
     arena: std.heap.ArenaAllocator,
     entries: std.ArrayList(Entry) = .empty,
@@ -121,16 +116,13 @@ pub const Scan = struct {
     fn read(self: *Scan) !void {
         const allocator = self.arena.allocator();
         const listing = paths.list(allocator, self.io, self.path) catch return error.DirectoryUnavailable;
-        // Names listed in the directory's .hidden file are hidden, as in GIO.
         const hidden_list = paths.readFile(allocator, self.io, try std.fmt.allocPrint(allocator, "{s}/.hidden", .{std.mem.trimEnd(u8, self.path, "/")}), 1 << 20) catch "";
         const db = self.resources.mimeDatabase();
         for (listing) |item| {
             if (self.cancelled.load(.acquire)) return error.Cancelled;
-            // A bounded model avoids unbounded allocations from huge directories.
             if (self.entries.items.len >= 65536) return error.DirectoryTooLarge;
             const full = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ std.mem.trimEnd(u8, self.path, "/"), item.name });
             const stat = std.Io.Dir.cwd().statFile(self.io, full, .{}) catch
-                // A dangling link is listed as the link itself.
                 (std.Io.Dir.cwd().statFile(self.io, full, .{ .follow_symlinks = false }) catch continue);
             const label = try displayName(allocator, item.name);
             try self.entries.append(allocator, .{
@@ -159,7 +151,6 @@ fn listed(list: []const u8, name: []const u8) bool {
     return false;
 }
 
-/// The file name as g_filename_display_name shows it: invalid UTF-8 becomes U+FFFD.
 fn displayName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
     if (std.unicode.utf8ValidateSlice(name)) return allocator.dupe(u8, name);
     var out: std.ArrayList(u8) = .empty;

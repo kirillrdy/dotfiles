@@ -4,7 +4,7 @@ const std = @import("std");
 const png = @import("desktop-png.zig");
 const svg = @import("desktop-svg.zig");
 const vec = @import("desktop-path.zig");
-pub const Image = @import("desktop-image.zig").Image;
+const Image = @import("desktop-raster.zig").Image;
 pub const Symbolic = svg.Symbolic;
 pub const Color = svg.Color;
 
@@ -12,7 +12,7 @@ const max_side = 8192;
 const max_encoded = 64 << 20;
 
 const Source = union(enum) {
-    png: png.Decoded,
+    png: Image,
     svg: *svg.Document,
 
     fn open(allocator: std.mem.Allocator, data: []const u8) ?Source {
@@ -40,21 +40,21 @@ const Source = union(enum) {
 
     fn render(self: Source, allocator: std.mem.Allocator, width: u32, height: u32, options: svg.Options) ?Image {
         switch (self) {
-            .png => |image| return @import("desktop-image.zig").resample(allocator, .{ .pixels = image.pixels, .width = image.width, .height = image.height, .stride = @as(usize, image.width) * 4 }, width, height) catch null,
+            .png => |image| return @import("desktop-image.zig").resample(allocator, image, width, height) catch null,
             .svg => |doc| {
-                const image = create(allocator, width, height) catch return null;
-                @memset(image.pixels, 0);
-                doc.render(allocator, vec.Target.fromBytes(image.pixels, width, height, image.stride), options) catch {
-                    image.deinit(allocator);
+                const stride = @as(usize, width) * 4;
+                const pixels = allocator.alignedAlloc(u8, .of(u32), stride * height) catch return null;
+                @memset(pixels, 0);
+                doc.render(allocator, vec.Target.fromBytes(pixels, width, height, stride), options) catch {
+                    allocator.free(pixels);
                     return null;
                 };
-                return image;
+                return .{ .pixels = pixels, .width = width, .height = height, .stride = stride };
             },
         }
     }
 };
 
-/// Fits a natural size into a `size` square, keeping its aspect ratio.
 fn fit(natural: [2]u32, size: u32) [2]u32 {
     const width: f64 = @floatFromInt(natural[0]);
     const height: f64 = @floatFromInt(natural[1]);
@@ -72,29 +72,24 @@ fn decodeWith(allocator: std.mem.Allocator, data: []const u8, size: ?u32, option
     return source.render(allocator, target[0], target[1], options);
 }
 
-/// Decodes PNG or SVG bytes at their natural size, or scaled to fit a `size` square.
 pub fn bytes(allocator: std.mem.Allocator, data: []const u8, size: ?u32) ?Image {
     return decodeWith(allocator, data, size, .{});
 }
 
-/// Renders a symbolic SVG icon recolored with GTK's palette, faded by `opacity`.
 pub fn symbolic(allocator: std.mem.Allocator, data: []const u8, size: u32, palette: Symbolic, opacity: f64) ?Image {
     return decodeWith(allocator, data, size, .{ .symbolic = palette, .opacity = std.math.clamp(opacity, 0, 1) });
 }
 
-/// Reads a whole image file, bounded by the decoder's input limit.
 pub fn read(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ?[]const u8 {
     return @import("desktop-paths.zig").readFile(allocator, io, path, max_encoded) catch null;
 }
 
-/// Decodes a PNG or SVG file at its natural size, or scaled to fit a `size` square.
 pub fn file(allocator: std.mem.Allocator, io: std.Io, path: []const u8, size: ?u32) ?Image {
     const data = read(allocator, io, path) orelse return null;
     defer allocator.free(data);
     return bytes(allocator, data, size);
 }
 
-/// Reads the natural dimensions of encoded PNG or SVG bytes.
 pub fn dimensions(allocator: std.mem.Allocator, data: []const u8) ?[2]u32 {
     if (std.mem.startsWith(u8, data, png.signature)) return png.dimensions(data);
     const source = Source.open(allocator, data) orelse return null;
@@ -108,25 +103,19 @@ pub fn clone(allocator: std.mem.Allocator, image: Image) ?Image {
     return .{ .pixels = pixels, .width = image.width, .height = image.height, .stride = image.stride };
 }
 
-/// Allocates an uninitialized image for tests and generated content.
-pub fn create(allocator: std.mem.Allocator, width: u32, height: u32) !Image {
-    const stride = @as(usize, width) * 4;
-    return .{ .pixels = try allocator.alignedAlloc(u8, .of(u32), stride * height), .width = width, .height = height, .stride = stride };
-}
-
 test "decoded PNGs are premultiplied ARGB scaled to the requested square" {
     const allocator = std.testing.allocator;
     const pixels: [8]u32 = @splat(0x80800000);
-    const data = try @import("desktop-png.zig").encode(std.testing.allocator, .{ .pixels = std.mem.sliceAsBytes(&pixels), .width = 4, .height = 2, .stride = 16, .alpha = true });
+    const data = try @import("desktop-png.zig").encode(std.testing.allocator, .{ .pixels = std.mem.sliceAsBytes(&pixels), .width = 4, .height = 2, .stride = 16 });
     defer std.testing.allocator.free(data);
     try std.testing.expectEqual([2]u32{ 4, 2 }, dimensions(allocator, data).?);
     const image = bytes(allocator, data, 8) orelse return error.Decode;
-    defer image.deinit(allocator);
+    defer allocator.free(image.pixels);
     try std.testing.expectEqual(@as(u32, 8), image.width);
     try std.testing.expectEqual(@as(u32, 4), image.height);
     for (std.mem.bytesAsSlice(u32, image.pixels)) |pixel| try std.testing.expectEqual(@as(u32, 0x80800000), pixel);
     const copy = clone(allocator, image) orelse return error.OutOfMemory;
-    defer copy.deinit(allocator);
+    defer allocator.free(copy.pixels);
     try std.testing.expectEqualSlices(u8, image.pixels, copy.pixels);
     try std.testing.expectEqual(@as(?Image, null), bytes(allocator, data[0 .. data.len - 20], null));
 }
@@ -136,12 +125,12 @@ test "SVGs render at their intrinsic or viewBox size and fit a requested square"
     const sized = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"6\" height=\"3\"><rect width=\"6\" height=\"3\" fill=\"#00f\"/></svg>";
     try std.testing.expectEqual([2]u32{ 6, 3 }, dimensions(allocator, sized).?);
     const natural = bytes(allocator, sized, null) orelse return error.Decode;
-    defer natural.deinit(allocator);
+    defer allocator.free(natural.pixels);
     try std.testing.expectEqual(@as(u32, 6), natural.width);
     try std.testing.expectEqual(@as(u32, 0xff0000ff), std.mem.bytesAsSlice(u32, natural.pixels)[0]);
     const boxed = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 2 4\"><rect width=\"2\" height=\"4\"/></svg>";
     const scaled = bytes(allocator, boxed, 16) orelse return error.Decode;
-    defer scaled.deinit(allocator);
+    defer allocator.free(scaled.pixels);
     try std.testing.expectEqual([2]u32{ 8, 16 }, [2]u32{ scaled.width, scaled.height });
     try std.testing.expectEqual(@as(?Image, null), bytes(allocator, "not an image", 16));
 }
@@ -151,10 +140,10 @@ test "PNG resampling averages when shrinking and pads edges when growing" {
     var pixels = [_]u32{ 0xff000000, 0xffffffff, 0xff000000, 0xffffffff };
     const resample = @import("desktop-image.zig").resample;
     const shrunk = try resample(allocator, .{ .pixels = std.mem.sliceAsBytes(&pixels), .width = 4, .height = 1, .stride = 16 }, 2, 1);
-    defer shrunk.deinit(allocator);
+    defer allocator.free(shrunk.pixels);
     for (std.mem.bytesAsSlice(u32, shrunk.pixels)) |pixel| try std.testing.expectEqual(@as(u32, 0xff808080), pixel);
     var single = [_]u32{0xff00ff00};
     const grown = try resample(allocator, .{ .pixels = std.mem.sliceAsBytes(&single), .width = 1, .height = 1, .stride = 4 }, 3, 3);
-    defer grown.deinit(allocator);
+    defer allocator.free(grown.pixels);
     for (std.mem.bytesAsSlice(u32, grown.pixels)) |pixel| try std.testing.expectEqual(@as(u32, 0xff00ff00), pixel);
 }

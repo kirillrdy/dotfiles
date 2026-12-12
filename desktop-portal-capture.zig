@@ -2,29 +2,25 @@
 const native = @import("desktop-surface.zig");
 const form = @import("desktop-form.zig");
 const std = @import("std");
+const Image = @import("desktop-raster.zig").Image;
 const fdio = @import("desktop-fd");
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop");
 const Resources = @import("desktop-resources.zig").Resources;
 const sc = @import("desktop-screenshot.zig");
-pub const Image = @import("desktop-image.zig").Image;
 const portal_options = @import("desktop-portal-options.zig");
 const dbus = @import("dbus");
 const Options = portal_options.Options(error.InvalidScreenshotOptions);
 pub const Completion = portal_options.Completion;
 
-/// Captures through the loop's shared Wayland connection, finishing from the
-/// main loop once the frame is ready.
 pub const Capture = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     loop: *mainloop.MainLoop,
     client: *native.Client,
     frame: ?sc.FrameCapture = null,
-    /// Completes the capture after the dispatch that finished its frame.
     complete_idle: u32 = 0,
     timeout: u32 = 0,
-    // A successful callback owns the image and frees it with this allocator.
     callback: *const fn (?*anyopaque, ?Image) void,
     data: ?*anyopaque,
 
@@ -49,7 +45,6 @@ pub const Capture = struct {
         if (self.client.failed) return error.CaptureFailed;
         self.timeout = self.loop.timeoutSeconds(10, self, expired);
     }
-    /// Whether a frame is still on its way.
     pub fn busy(self: *const Capture) bool {
         return self.timeout != 0 or self.complete_idle != 0;
     }
@@ -81,18 +76,16 @@ pub const Capture = struct {
         self.timeout = 0;
         const frame = &self.frame.?;
         const result = if (frame.done and !frame.failed) image(self.allocator, frame) catch null else null;
-        // Ownership passes to the callback, which may destroy this capture.
         self.callback(self.data, result);
         return false;
     }
 };
 
-/// Copy XRGB/ARGB capture pixels into an owned, top-down Zig image.
 pub fn image(allocator: std.mem.Allocator, frame: *const sc.FrameCapture) !Image {
     if (frame.memory == null) return error.InvalidFrame;
     if (frame.format != sc.wl.wl_shm.Format.xrgb8888 and frame.format != sc.wl.wl_shm.Format.argb8888) return error.UnsupportedFormat;
-    return Image.copy(allocator, .{
-        .pixels = frame.memory.?[0..frame.length],
+    return @import("desktop-image.zig").copy(allocator, .{
+        .pixels = @alignCast(frame.memory.?[0..frame.length]),
         .width = frame.width,
         .height = frame.height,
         .stride = frame.stride,
@@ -101,7 +94,6 @@ pub fn image(allocator: std.mem.Allocator, frame: *const sc.FrameCapture) !Image
 }
 
 pub const Picked = struct { name: []const u8, width: i32, height: i32 };
-/// Consent and output selection are shared by screenshots and screencasts.
 pub const Picker = struct {
     allocator: std.mem.Allocator,
     ui: *form.Form,
@@ -126,7 +118,6 @@ pub const Picker = struct {
         var choices: std.ArrayList(form.Option) = .empty;
         defer choices.deinit(allocator);
         const surface = ui.window.surface orelse return error.DisplayUnavailable;
-        // Checked before the consent window is shown.
         if (!surface.client.hasCapture()) return error.CaptureUnavailable;
         for (surface.client.outputs.items) |item| {
             if (item.width() <= 0 or item.height() <= 0) continue;
@@ -143,7 +134,7 @@ pub const Picker = struct {
         surface.options.parent = owned_parent;
         ui.close_callback = mainloop.erase(closed);
         ui.shortcut = mainloop.erase(shortcut);
-        ui.focus = cancel; // Enter never grants consent by default.
+        ui.focus = cancel;
         ui.window.setSize(560, ui.height);
         try ui.window.show();
         return self;
@@ -184,7 +175,7 @@ pub const Picker = struct {
                 if (output.width() <= 0 or output.height() <= 0) break;
                 const area = if (self.area) |id| self.ui.get(id).checked else false;
                 self.callback(self.data, .{ .name = name, .width = output.width(), .height = output.height() }, area);
-                return; // The callback may destroy both the picker and form.
+                return;
             };
         };
         self.callback(self.data, null, false);
@@ -240,8 +231,6 @@ pub const Operation = struct {
                 .min_size = 0,
                 .cancel_on_other_button = true,
             }) catch return self.finish(2, null);
-            // Completion runs outside Wayland dispatch: callbacks can destroy
-            // the operation, its input seats, and the private connection.
             self.timer = self.loop.timeout(16, self, selectionFinished);
         } else self.schedule();
     }
@@ -272,7 +261,7 @@ pub const Operation = struct {
     fn captured(self: *Operation, source: ?Image) void {
         const surface = source orelse return self.finish(2, null);
         const allocator = self.allocator;
-        defer surface.deinit(allocator);
+        defer allocator.free(surface.pixels);
         const width: i32 = @intCast(surface.width);
         const height: i32 = @intCast(surface.height);
         var x: i32 = 0;
@@ -280,7 +269,6 @@ pub const Operation = struct {
         var w = width;
         var h = height;
         if (self.region) |region| {
-            // Native surface coordinates are logical; screencopy pixels are physical.
             x = @intCast(@divFloor(@as(i64, region.x) * width, self.width));
             y = @intCast(@divFloor(@as(i64, region.y) * height, self.height));
             w = @intCast(@divFloor(@as(i64, region.w) * width, self.width));
@@ -309,7 +297,7 @@ pub const Operation = struct {
             const offset = @as(usize, @intCast(y)) * stride + @as(usize, @intCast(x)) * 4;
             const length = @as(usize, @intCast(h - 1)) * stride + @as(usize, @intCast(w)) * 4;
             const encoded = sc.png.encode(allocator, .{
-                .pixels = pixels[offset..][0..length],
+                .pixels = @alignCast(pixels[offset..][0..length]),
                 .width = @intCast(w),
                 .height = @intCast(h),
                 .stride = stride,
@@ -357,7 +345,7 @@ test "capture images normalize inverted rows and preserve padding and RGB channe
         .y_invert = true,
     };
     const surface = try image(std.testing.allocator, &frame);
-    defer surface.deinit(std.testing.allocator);
+    defer std.testing.allocator.free(surface.pixels);
     const bytes = surface.pixels;
     const stride = surface.stride;
     const endian = @import("builtin").cpu.arch.endian();

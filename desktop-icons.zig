@@ -1,9 +1,9 @@
 //! Icon theme lookup in Zig. Images decode through desktop-decode.zig.
 const std = @import("std");
+const Image = @import("desktop-raster.zig").Image;
 const decode = @import("desktop-decode.zig");
 const files = @import("desktop-paths.zig");
 const Resources = @import("desktop-resources.zig").Resources;
-const Image = decode.Image;
 const Color = @import("desktop-raster.zig").Color;
 
 pub const white: Color = .{ .red = 1, .green = 1, .blue = 1, .alpha = 1 };
@@ -32,7 +32,6 @@ const Directory = struct {
         return @max(0, @max(low - requested, requested - high));
     }
 
-    /// Prefer smaller distance; on ties, prefer downscaling over upscaling and matching scale.
     fn betterThan(self: Directory, candidate_d: i64, current: ?Directory, current_d: i64, size: u32, scale: u32) bool {
         const best = current orelse return true;
         if (candidate_d != current_d) return candidate_d < current_d;
@@ -65,8 +64,6 @@ pub const Resolver = struct {
         const alloc = arena.allocator();
         const owned = try alloc.alloc([]const u8, roots.len);
         for (owned, roots) |*out, root| out.* = try alloc.dupe(u8, root);
-        // Allocate everything before copying the arena into the result: a
-        // buffer the arena gains after the copy would never be freed.
         const owned_theme = try alloc.dupe(u8, theme);
         return .{ .io = io, .arena = arena, .scratch = std.heap.ArenaAllocator.init(allocator), .roots = owned, .theme = owned_theme };
     }
@@ -131,8 +128,6 @@ pub const Resolver = struct {
             }
             break;
         }
-        // Private hicolor overlays may contain assets without their own index.
-        // The system hicolor index, when present, supplies the full directory list.
         if (theme.dirs.items.len == 0 and std.mem.eql(u8, name, "hicolor")) {
             for ([_][]const u8{ "actions", "apps", "categories", "devices", "emblems", "mimetypes", "places", "status" }) |context| {
                 try theme.dirs.append(alloc, .{ .path = try std.fmt.allocPrint(alloc, "scalable/{s}", .{context}), .size = 16, .kind = .scalable, .min = 1, .max = 512 });
@@ -182,8 +177,6 @@ pub const Resolver = struct {
         }
         return null;
     }
-    /// Results are borrowed until the next lookup. Size is logical. Both hits
-    /// and misses are cached, with a fixed entry limit for long-lived sessions.
     pub fn lookup(self: *Resolver, name: []const u8, size: u32, scale: u32) !?[]const u8 {
         if (!validName(name) or size == 0 or size > 4096 or scale == 0 or scale > 8) return null;
         for (self.cache.items) |entry| if (entry.size == size and entry.scale == scale and std.mem.eql(u8, entry.name, name)) return entry.path;
@@ -236,7 +229,6 @@ fn read(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ?[]u8 {
     return files.readFile(allocator, io, path, 1 << 20) catch null;
 }
 
-/// The Adwaita theme in the user's and the system's icon directories.
 pub fn userTheme(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, dirs: *const files.Dirs) !Resolver {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -254,7 +246,6 @@ pub fn userTheme(allocator: std.mem.Allocator, io: std.Io, environ: *const std.p
     return Resolver.init(allocator, io, roots.items, "Adwaita");
 }
 
-/// An icon by absolute path or by name in the theme `resources` shares.
 pub fn load(resources: *Resources, allocator: std.mem.Allocator, name: []const u8, size: u32, scale: u32, tint: ?Color) ?Image {
     if (size == 0 or size > 4096 or scale == 0 or scale > 8) return null;
     if (std.fs.path.isAbsolute(name)) return loadPath(allocator, resources.io, name, size * scale, tint);
@@ -273,14 +264,10 @@ fn loadPath(allocator: std.mem.Allocator, io: std.Io, path: []const u8, physical
     return decode.file(allocator, io, path, physical);
 }
 
-/// Loads an application icon, given as a desktop entry's Icon names it: an
-/// absolute path or a theme name. Falls back to a copy of `fallback`, then to
-/// a named icon.
 pub fn loadApp(resources: *Resources, allocator: std.mem.Allocator, icon: ?[]const u8, size: u32, fallback: ?Image, fallback_name: ?[]const u8) ?Image {
     if (size == 0) return null;
     if (icon) |value| if (value.len > 0) {
         if (load(resources, allocator, value, size, 1, foreground)) |image| return image;
-        // Like GThemedIcon, also try the symbolic variant of a name, or the full-color one of a symbolic name.
         if (!std.fs.path.isAbsolute(value)) {
             var buffer: [256]u8 = undefined;
             const suffix = "-symbolic";
@@ -308,8 +295,6 @@ fn symbolic(allocator: std.mem.Allocator, io: std.Io, path: []const u8, size: u3
     return decode.symbolic(allocator, data, size, .{ .foreground = color }, tint.alpha);
 }
 
-/// Recolors GTK's symbolic PNG palette: black takes the tint, while pure red,
-/// green and blue select the success, warning and error colors.
 fn symbolicPng(allocator: std.mem.Allocator, io: std.Io, path: []const u8, size: u32, tint: Color) ?Image {
     const image = decode.file(allocator, io, path, size) orelse return null;
     const colors = [_][3]u32{
@@ -319,7 +304,8 @@ fn symbolicPng(allocator: std.mem.Allocator, io: std.Io, path: []const u8, size:
         .{ 203, 0, 0 },
     };
     const opacity: u32 = @intFromFloat(std.math.clamp(tint.alpha, 0, 1) * 255);
-    for (std.mem.bytesAsSlice(u32, image.pixels)) |*pixel| {
+    const words: []u32 = @constCast(std.mem.bytesAsSlice(u32, image.pixels));
+    for (words) |*pixel| {
         const alpha = pixel.* >> 24;
         if (alpha == 0) {
             pixel.* = 0;
@@ -383,7 +369,6 @@ test "theme lookup respects root overrides, size, scale and inheritance cycles" 
     defer theme.deinit();
     try std.testing.expect(std.mem.endsWith(u8, (try theme.lookup("app", 16, 1)).?, "user/Child/16/apps/app.svg"));
     try std.testing.expect(std.mem.endsWith(u8, (try theme.lookup("app", 16, 2)).?, "Child/16@2/apps/app.svg"));
-    // A closer match in a parent must not override an icon in the child theme.
     try std.testing.expect(std.mem.endsWith(u8, (try theme.lookup("app", 32, 1)).?, "Child/16@2/apps/app.svg"));
     try std.testing.expect(std.mem.endsWith(u8, (try theme.lookup("app", 40, 1)).?, "Child/48/apps/app.png"));
     try std.testing.expect(std.mem.endsWith(u8, (try theme.lookup("state-symbolic", 24, 2)).?, "scalable/status/state-symbolic.svg"));
@@ -438,10 +423,9 @@ test "symbolic SVG icons use the GTK palette, opacity and scale" {
     const tint: Color = .{ .red = 0.3, .green = 0.6, .blue = 0.9, .alpha = 0.7 };
     for ([_]u32{ 1, 2 }) |scale| {
         const image = symbolic(std.testing.allocator, std.testing.io, (try lookup.lookup("probe-symbolic", 16, scale)).?, 16 * scale, tint) orelse return error.IconDecode;
-        defer image.deinit(std.testing.allocator);
+        defer std.testing.allocator.free(image.pixels);
         try std.testing.expectEqual(16 * scale, image.width);
         try std.testing.expectEqual(16 * scale, image.height);
-        // Sample each stripe's center: the tint, then success, warning and error.
         for ([_]u32{ 0x4d99e6, 0x4e9a06, 0xf5793e, 0xcc0000 }, 0..) |rgb, stripe| {
             const pixel = pixelAt(image, (stripe * 4 + 2) * scale, 8 * scale);
             const expected = premultiplied(rgb, 179);
@@ -460,7 +444,7 @@ test "symbolic PNG palettes and icon files decode to premultiplied images" {
     var fixture = try Fixture.init();
     defer fixture.deinit();
     const palette = [_]u32{ 0xff000000, 0xffff0000, 0xff00ff00, 0x80000080 };
-    const data = try @import("desktop-png.zig").encode(std.testing.allocator, .{ .pixels = std.mem.sliceAsBytes(&palette), .width = 4, .height = 1, .stride = 16, .alpha = true });
+    const data = try @import("desktop-png.zig").encode(std.testing.allocator, .{ .pixels = std.mem.sliceAsBytes(&palette), .width = 4, .height = 1, .stride = 16 });
     defer std.testing.allocator.free(data);
     try fixture.put("palette-symbolic.symbolic.png", data);
     const path = try std.fmt.allocPrint(std.testing.allocator, "{s}/palette-symbolic.symbolic.png", .{fixture.root});
@@ -468,10 +452,10 @@ test "symbolic PNG palettes and icon files decode to premultiplied images" {
     var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
     const tinted = load(&resources, std.testing.allocator, path, 4, 1, .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.5 }) orelse return error.IconDecode;
-    defer tinted.deinit(std.testing.allocator);
+    defer std.testing.allocator.free(tinted.pixels);
     try std.testing.expectEqualSlices(u32, &.{ premultiplied(0xffffff, 127), premultiplied(0x4d9905, 127), premultiplied(0xf4783d, 127), premultiplied(0xcb0000, 63) }, std.mem.bytesAsSlice(u32, tinted.pixels));
     const loaded = loadApp(&resources, std.testing.allocator, path, 8, null, null) orelse return error.IconDecode;
-    defer loaded.deinit(std.testing.allocator);
+    defer std.testing.allocator.free(loaded.pixels);
     try std.testing.expectEqual(@as(u32, 8), loaded.width);
     try std.testing.expectEqual(@as(u32, 2), loaded.height);
 }
@@ -486,7 +470,7 @@ test "native icon lookup renders installed Adwaita symbols at both output scales
     for ([_][]const u8{ "view-app-grid-symbolic", "view-refresh-symbolic", "audio-volume-high-symbolic", "battery-level-50-symbolic" }) |name| {
         for ([_]u32{ 1, 2 }) |scale| {
             const image = load(&resources, std.testing.allocator, name, 16, scale, white) orelse return error.InstalledIconMissing;
-            defer image.deinit(std.testing.allocator);
+            defer std.testing.allocator.free(image.pixels);
             try std.testing.expectEqual(16 * scale, image.width);
             var visible = false;
             for (std.mem.bytesAsSlice(u32, image.pixels)) |pixel| visible = visible or pixel >> 24 != 0;

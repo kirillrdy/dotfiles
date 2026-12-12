@@ -61,16 +61,10 @@ pub const Seat = struct {
         self.xkb.deinit();
         if (self.cursor_shape) |value| value.destroy();
         if (self.cursor) |value| value.destroy();
-        if (self.pointer) |value| releasePointer(value);
-        if (self.keyboard) |value| releaseKeyboard(value);
+        if (self.pointer) |value| if (value.version() >= 3) value.release() else value.destroy();
+        if (self.keyboard) |value| if (value.version() >= 3) value.release() else value.destroy();
         if (self.proxy.version() >= 5) self.proxy.release() else self.proxy.destroy();
         self.client.allocator.destroy(self);
-    }
-    fn releasePointer(pointer: wl.wl_pointer) void {
-        if (pointer.version() >= 3) pointer.release() else pointer.destroy();
-    }
-    fn releaseKeyboard(value: wl.wl_keyboard) void {
-        if (value.version() >= 3) value.release() else value.destroy();
     }
     pub fn forget(self: *Seat, surface: *native.Surface) void {
         if (self.pointer_focus == surface) self.pointer_focus = null;
@@ -100,7 +94,7 @@ pub const Seat = struct {
             self.leaveFocus();
             if (self.cursor_shape) |value| value.destroy();
             self.cursor_shape = null;
-            releasePointer(pointer);
+            if (pointer.version() >= 3) pointer.release() else pointer.destroy();
             self.pointer = null;
             self.pointer_focus = null;
         };
@@ -111,7 +105,7 @@ pub const Seat = struct {
         } else if (flags & wl.wl_seat.Capability.keyboard == 0) if (self.keyboard) |value| {
             self.leaveKeyboard();
             self.xkb.deinit();
-            releaseKeyboard(value);
+            if (value.version() >= 3) value.release() else value.destroy();
             self.keyboard = null;
             self.keyboard_focus = null;
         };

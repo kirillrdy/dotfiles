@@ -12,7 +12,6 @@ const endian = @import("builtin").cpu.arch.endian();
 pub const Error = error{ ConnectionFailed, ConnectionClosed, IoFailed, Protocol, OutOfMemory };
 
 const max_message = 1024 * 1024;
-/// Control data for one read: SCM_RIGHTS with up to 28 descriptors.
 pub const control_capacity = 16 + 28 * 4;
 
 pub const Message = struct { id: u32, opcode: u8, body: Reader, fds: []i32 };
@@ -21,24 +20,15 @@ pub const Connection = struct {
     allocator: std.mem.Allocator,
     fd: i32,
     sequence: u32 = 0,
-    /// Next id never used; freed ids are reused last-in first-out, as the
-    /// server's id map requires.
     next_id: u32 = 2,
     free_ids: std.ArrayList(u32) = .empty,
     in: std.ArrayList(u8) = .empty,
-    /// Bytes of `in` belonging to the message last returned by `next`.
     consumed: usize = 0,
-    /// Received descriptors not yet claimed by a message, in arrival order.
     fds: std.ArrayList(i32) = .empty,
-    /// Descriptors of the message last returned by `next`; those not taken
-    /// are closed when the next message is returned.
     message_fds: std.ArrayList(i32) = .empty,
-    /// The server closed the socket.
     closed: bool = false,
     out: Writer,
 
-    /// Connects like libpipewire: $PIPEWIRE_REMOTE (default pipewire-0) in
-    /// $PIPEWIRE_RUNTIME_DIR or $XDG_RUNTIME_DIR, then says hello as a client.
     pub fn connect(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, properties: []const [2][]const u8) Error!*Connection {
         const name: []const u8 = environ.get("PIPEWIRE_REMOTE") orelse "pipewire-0";
         var path_buf: [std.Io.net.UnixAddress.max_len]u8 = undefined;
@@ -51,7 +41,6 @@ pub const Connection = struct {
         const address = std.Io.net.UnixAddress.init(socket_path) catch return error.ConnectionFailed;
         const stream = address.connect(io) catch return error.ConnectionFailed;
         const fd = stream.socket.handle;
-        // From here the connection owns the socket.
         const self = fromFd(allocator, fd) catch |err| {
             _ = linux.close(fd);
             return err;
@@ -90,29 +79,24 @@ pub const Connection = struct {
         self.allocator.destroy(self);
     }
 
-    /// A client id for a new proxy.
     pub fn newId(self: *Connection) u32 {
         if (self.free_ids.pop()) |id| return id;
         defer self.next_id += 1;
         return self.next_id;
     }
 
-    /// The server released `id` (Core remove_id); it may be reused.
     pub fn releaseId(self: *Connection, id: u32) void {
         if (id < 2 or id >= self.next_id) return;
         for (self.free_ids.items) |free| if (free == id) return;
         self.free_ids.append(self.allocator, id) catch {};
     }
 
-    /// Starts a message body; its fields go in the returned top-level Struct.
     pub fn begin(self: *Connection) *Writer {
         self.out.reset();
         self.out.beginStruct();
         return &self.out;
     }
 
-    /// Sends the message begun with `begin`, blocking until it is written.
-    /// Returns the message sequence number.
     pub fn end(self: *Connection, id: u32, opcode: u8) Error!u32 {
         self.out.endStruct();
         if (self.out.failed) return error.OutOfMemory;
@@ -143,7 +127,6 @@ pub const Connection = struct {
         }
     }
 
-    /// Claims descriptor `index` of the current message; the caller then owns it.
     pub fn takeFd(self: *Connection, index: i64) Error!i32 {
         if (index < 0 or index >= self.message_fds.items.len) return error.Protocol;
         const fd = self.message_fds.items[@intCast(index)];
@@ -159,9 +142,6 @@ pub const Connection = struct {
         self.message_fds.clearRetainingCapacity();
     }
 
-    /// Reads what the socket holds without blocking, queueing any descriptors.
-    /// After the server closes the socket, messages already received are still
-    /// returned by `next`; the following read reports the closed connection.
     pub fn read(self: *Connection) Error!void {
         while (true) {
             const spare = try self.readBuffer();
@@ -180,8 +160,6 @@ pub const Connection = struct {
         }
     }
 
-    /// Room for a read the caller performs on `fd` itself; report it with
-    /// `accept` before touching the connection again.
     pub fn readBuffer(self: *Connection) Error![]u8 {
         if (self.closed) return error.ConnectionClosed;
         if (self.in.items.len > 4 * max_message) return error.Protocol;
@@ -189,11 +167,8 @@ pub const Connection = struct {
         return self.in.unusedCapacitySlice();
     }
 
-    /// Accepts `len` bytes read into `readBuffer()`, with the control data that
-    /// came with them; a zero-length read means the server closed the socket.
     pub fn accept(self: *Connection, len: usize, control: []const u8, truncated: bool) Error!void {
         try self.queueFds(control);
-        // Lost descriptors would shift every later message's descriptors.
         if (truncated) return error.Protocol;
         if (len == 0) {
             self.closed = true;
@@ -203,8 +178,6 @@ pub const Connection = struct {
         self.in.items.len += len;
     }
 
-    /// The next complete message already read. Its body and descriptors are
-    /// valid until the next call.
     pub fn next(self: *Connection) Error!?Message {
         self.closeMessageFds();
         if (self.consumed > 0) {
@@ -218,21 +191,16 @@ pub const Connection = struct {
         const word = get(data[4..8]);
         const size: usize = word & 0xffffff;
         if (data.len < 16 + size) return null;
-        // Descriptors arrive with the first byte of their message, so once the
-        // whole message is read, all of its descriptors are queued.
         const count = get(data[12..16]);
         if (count > self.fds.items.len) return error.Protocol;
         try self.message_fds.appendSlice(self.allocator, self.fds.items[0..count]);
         std.mem.copyForwards(i32, self.fds.items, self.fds.items[count..]);
         self.fds.items.len -= count;
         self.consumed = 16 + size;
-        // A footer POD may follow the body; only the first POD is the message.
-        // Some calls, such as metadata add_listener, have no body at all.
         const body: Reader = if (size == 0) .{ .rest = &.{} } else try Reader.init(data[16..][0..size]);
         return .{ .id = get(data[0..4]), .opcode = @intCast(word >> 24), .body = body, .fds = self.message_fds.items };
     }
 
-    /// Queues SCM_RIGHTS descriptors. On failure, every one received is closed.
     fn queueFds(self: *Connection, control: []const u8) Error!void {
         var failed = false;
         var offset: usize = 0;
@@ -261,7 +229,6 @@ pub const Connection = struct {
 const get = Pod.word;
 const put = Pod.put;
 
-/// Builds a POD: each value is a {size, type} header and a body padded to 8 bytes.
 pub const Writer = struct {
     allocator: std.mem.Allocator,
     bytes: std.ArrayList(u8) = .empty,
@@ -360,14 +327,12 @@ pub const Writer = struct {
         }
         self.pad();
     }
-    /// Appends a complete POD (header included).
     pub fn pod(self: *Writer, bytes: []const u8) void {
         self.append(bytes);
         self.pad();
     }
 };
 
-/// Reads the fields of a Struct POD in order, validating every size.
 pub const Reader = struct {
     rest: []const u8,
 
@@ -376,7 +341,6 @@ pub const Reader = struct {
         if (get(whole[4..8]) != spa.SPA_TYPE_Struct) return error.Protocol;
         return .{ .rest = whole[8..] };
     }
-    /// The next POD with its header; advances past its padding.
     pub fn raw(self: *Reader) Error![]const u8 {
         const whole = try podBytes(self.rest);
         const padded = std.mem.alignForward(usize, whole.len, 8);
@@ -400,14 +364,12 @@ pub const Reader = struct {
     pub fn long(self: *Reader) Error!i64 {
         return std.mem.readInt(i64, (try self.typed(spa.SPA_TYPE_Long, 8))[0..8], endian);
     }
-    /// A descriptor's index in the message's descriptor list.
     pub fn fd(self: *Reader) Error!i64 {
         return std.mem.readInt(i64, (try self.typed(spa.SPA_TYPE_Fd, 8))[0..8], endian);
     }
     pub fn boolean(self: *Reader) Error!bool {
         return get(try self.typed(spa.SPA_TYPE_Bool, 4)) != 0;
     }
-    /// An Object POD with its header, or null for a None POD.
     pub fn object(self: *Reader) Error!?[]const u8 {
         const whole = try self.raw();
         return switch (get(whole[4..8])) {
@@ -416,7 +378,6 @@ pub const Reader = struct {
             else => error.Protocol,
         };
     }
-    /// A String, or null for a None POD.
     pub fn string(self: *Reader) Error!?[:0]const u8 {
         const whole = try self.raw();
         const kind = get(whole[4..8]);
@@ -430,7 +391,6 @@ pub const Reader = struct {
     pub fn structure(self: *Reader) Error!Reader {
         return Reader.init(try self.raw());
     }
-    /// A dictionary as PipeWire sends it: Struct(Int count, (String key, String value)*).
     pub fn dict(self: *Reader) Error!Dict {
         var inner = try self.structure();
         const count = try inner.int();
@@ -450,7 +410,6 @@ pub const Dict = struct {
     }
 };
 
-/// The bytes of the POD at the start of `bytes`, header included and padding excluded.
 fn podBytes(bytes: []const u8) Error![]const u8 {
     return (Pod.View.init(bytes) catch return error.Protocol).bytes;
 }
@@ -536,7 +495,6 @@ test "freed ids are reused last-in first-out after the server releases them" {
     try std.testing.expectEqual(@as(u32, 5), connection.newId());
 }
 
-/// Sends one message with `passed` descriptors attached, as the server does.
 fn sendWithFds(fd: i32, id: u32, opcode: u8, body: []const u8, passed: []const i32, claimed: usize) !void {
     var header: [16]u8 = undefined;
     put(header[0..4], id);
@@ -545,8 +503,8 @@ fn sendWithFds(fd: i32, id: u32, opcode: u8, body: []const u8, passed: []const i
     put(header[12..16], @intCast(claimed));
     var control: [16 + 4 * 4]u8 align(8) = @splat(0);
     std.mem.writeInt(usize, control[0..8], 16 + 4 * passed.len, endian);
-    std.mem.writeInt(i32, control[8..12], 1, endian); // SOL_SOCKET
-    std.mem.writeInt(i32, control[12..16], 1, endian); // SCM_RIGHTS
+    std.mem.writeInt(i32, control[8..12], 1, endian);
+    std.mem.writeInt(i32, control[12..16], 1, endian);
     for (passed, 0..) |value, index| std.mem.writeInt(i32, control[16 + 4 * index ..][0..4], value, endian);
     var iov = [_]std.posix.iovec_const{ .{ .base = &header, .len = header.len }, .{ .base = body.ptr, .len = body.len } };
     const length = if (passed.len == 0) 0 else std.mem.alignForward(usize, 16 + 4 * passed.len, 8);
@@ -568,7 +526,6 @@ test "descriptors belong to the message that carries them and are closed unless 
     defer for (pipe) |end| {
         _ = linux.close(end);
     };
-    // add_mem-like: an id and a descriptor index; then a message without descriptors.
     writer.beginStruct();
     writer.uint(7);
     var index: [8]u8 = undefined;
@@ -581,7 +538,6 @@ test "descriptors belong to the message that carries them and are closed unless 
     writer.uint(8);
     writer.endStruct();
     try sendWithFds(fds[1], 0, 7, writer.bytes.items, &.{}, 0);
-    // Claims a descriptor that never arrived.
     try sendWithFds(fds[1], 0, 7, writer.bytes.items, &.{}, 1);
 
     try client.read();
@@ -598,7 +554,6 @@ test "descriptors belong to the message that carries them and are closed unless 
     var second = (try client.next()).?;
     try std.testing.expectEqual(@as(usize, 0), second.fds.len);
     try std.testing.expectEqual(@as(u32, 8), try second.body.uint());
-    // The first message's unclaimed descriptor was closed with it.
     try std.testing.expectEqual(linux.E.BADF, linux.errno(linux.fcntl(untaken, linux.F.GETFD, 0)));
     try std.testing.expectError(error.Protocol, client.next());
     _ = linux.close(fds[1]);

@@ -5,13 +5,11 @@ const linux = std.os.linux;
 
 pub const Fd = i32;
 
-/// The events loops report to their callbacks, numbered as in poll(2).
 pub const IN: u32 = 1;
 pub const OUT: u32 = 4;
 pub const ERR: u32 = 8;
 pub const HUP: u32 = 16;
 
-/// What a socket has when it stops blocking a peek.
 const SocketState = enum {
     readable,
     hangup,
@@ -26,8 +24,6 @@ const SocketState = enum {
     }
 };
 
-/// Waits until blocking socket `fd` has data to read, has hung up or has
-/// failed, without consuming anything; null when `timeout` passes first.
 pub fn peekSocket(io: std.Io, fd: Fd, timeout: std.Io.Timeout) error{ Canceled, IoFailed }!?SocketState {
     var message = [_]std.Io.net.IncomingMessage{.init};
     var byte: [1]u8 = undefined;
@@ -45,14 +41,10 @@ pub fn peekSocket(io: std.Io, fd: Fd, timeout: std.Io.Timeout) error{ Canceled, 
     return if (failure != null) .failed else if (count == 0 or message[0].data.len == 0) .hangup else .readable;
 }
 
-/// Waits until blocking socket `fd` has data to read or has hung up, without
-/// consuming anything; returns false when `timeout` passes first.
 pub fn waitReadable(io: std.Io, fd: Fd, timeout: std.Io.Timeout) error{ Canceled, IoFailed }!bool {
     return try peekSocket(io, fd, timeout) != null;
 }
 
-/// Sets or clears O_NONBLOCK on `fd`. `std.Io` reads and writes wait by
-/// blocking, so descriptors they use must be blocking.
 pub fn setNonblocking(fd: Fd, nonblocking: bool) error{IoFailed}!void {
     const flags = linux.fcntl(fd, linux.F.GETFL, 0);
     if (linux.errno(flags) != .SUCCESS) return error.IoFailed;
@@ -61,7 +53,6 @@ pub fn setNonblocking(fd: Fd, nonblocking: bool) error{IoFailed}!void {
     if (wanted != flags and linux.errno(linux.fcntl(fd, linux.F.SETFL, wanted)) != .SUCCESS) return error.IoFailed;
 }
 
-/// `fd` as a `std.Io.File` that reads and writes by blocking.
 pub fn blockingFile(fd: Fd) std.Io.File {
     return .{ .handle = fd, .flags = .{ .nonblocking = false } };
 }
@@ -80,23 +71,16 @@ pub fn readAll(io: std.Io, fd: Fd, bytes: []u8) bool {
     return true;
 }
 
-/// Converts a poll(2)-style millisecond timeout, negative meaning forever.
 pub fn timeoutMs(ms: i64) std.Io.Timeout {
     if (ms < 0) return .none;
     return .{ .duration = .{ .raw = .fromMilliseconds(ms), .clock = .awake } };
 }
 
-/// What one `receive` read.
 pub const Received = struct {
     len: usize,
-    /// The control data was cut short, so descriptors were lost (MSG_CTRUNC).
     truncated: bool,
 };
 
-/// Reads what socket `fd` holds into `buffer` without waiting, appending
-/// passed descriptors to `fds`, at most `limit` queued in all and
-/// `max_fds` per read. Null when nothing is queued; a zero length means
-/// the peer hung up.
 pub fn receive(fd: Fd, buffer: []u8, allocator: std.mem.Allocator, fds: *std.ArrayList(Fd), limit: usize, comptime max_fds: usize) error{ IoFailed, OutOfMemory, Protocol }!?Received {
     var iov = [_]std.posix.iovec{.{ .base = buffer.ptr, .len = buffer.len }};
     var control: [cmsgSpace(max_fds)]u8 align(8) = undefined;
@@ -114,8 +98,6 @@ pub fn receive(fd: Fd, buffer: []u8, allocator: std.mem.Allocator, fds: *std.Arr
     return .{ .len = received, .truncated = header.flags & 0x8 != 0 };
 }
 
-/// Extracts SCM_RIGHTS file descriptors from a recvmsg control buffer, closing
-/// any remaining descriptors on limit overflow or OOM.
 fn takeFds(allocator: std.mem.Allocator, list: *std.ArrayList(Fd), control: []const u8, limit: usize) error{ OutOfMemory, Protocol }!void {
     var offset: usize = 0;
     while (offset + 16 <= control.len) {
@@ -123,7 +105,7 @@ fn takeFds(allocator: std.mem.Allocator, list: *std.ArrayList(Fd), control: []co
         const level = std.mem.readInt(i32, control[offset + 8 ..][0..4], .little);
         const kind = std.mem.readInt(i32, control[offset + 12 ..][0..4], .little);
         if (len < 16 or offset + len > control.len) break;
-        if (level == 1 and kind == 1) { // SOL_SOCKET, SCM_RIGHTS
+        if (level == 1 and kind == 1) {
             var at = offset + 16;
             while (at + 4 <= offset + len) : (at += 4) {
                 const fd = std.mem.readInt(i32, control[at..][0..4], .little);
@@ -154,8 +136,8 @@ pub fn cmsgSpace(count: usize) usize {
 
 pub fn writeCmsg(control: []u8, fds: []const Fd) void {
     std.mem.writeInt(usize, control[0..8], 16 + fds.len * 4, .little);
-    std.mem.writeInt(i32, control[8..12], 1, .little); // SOL_SOCKET
-    std.mem.writeInt(i32, control[12..16], 1, .little); // SCM_RIGHTS
+    std.mem.writeInt(i32, control[8..12], 1, .little);
+    std.mem.writeInt(i32, control[12..16], 1, .little);
     for (fds, 0..) |fd, i| std.mem.writeInt(i32, control[16 + i * 4 ..][0..4], fd, .little);
 }
 

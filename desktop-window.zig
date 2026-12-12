@@ -5,8 +5,6 @@ const mainloop = @import("desktop-loop");
 pub const wire = @import("desktop-surface.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 
-/// The windows on one loop and their hold on its shared connection.
-/// The loop keeps it under `key` while it exists.
 const Display = struct {
     allocator: std.mem.Allocator,
     loop: *mainloop.MainLoop,
@@ -39,14 +37,12 @@ const Display = struct {
 
     fn removed(self: *Display, output: *wire.Output) void {
         for (self.windows.items) |window| if (window.surface) |surface| if (surface.output == output) {
-            window.surface = null; // Client owns destruction after this callback.
+            window.surface = null;
             window.close();
         };
     }
 };
 
-/// Releases the connection that `loop`'s windows kept for clipboard ownership
-/// after the last of them closed.
 pub fn deinit(loop: *mainloop.MainLoop) void {
     const display = loop.getShared(Display, Display.key) orelse return;
     std.debug.assert(display.windows.items.len == 0);
@@ -58,7 +54,6 @@ pub const Window = struct {
     io: std.Io,
     environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
-    /// Fonts, icons and directories for what the window shows.
     resources: *Resources,
     display: *Display,
     surface: ?*wire.Surface,
@@ -148,8 +143,6 @@ pub const Window = struct {
         const display = self.display;
         self.allocator.destroy(self);
         if (display.windows.items.len == 0) {
-            // Clipboard ownership survives closing the last form, just as it
-            // does for a toolkit display. Reuse that connection for later UI.
             var serving_clipboard = false;
             for (display.client.seats.items) |seat| if (seat.clipboard) |device| {
                 serving_clipboard = serving_clipboard or device.source != null;

@@ -12,7 +12,6 @@ const FetchOptions = struct {
     url: []const u8,
     headers: []const std.http.Header = &.{},
     user_agent: []const u8 = "codex-cli",
-    /// Sent as a POST body when set; otherwise the request is a bodiless GET.
     body: ?[]const u8 = null,
 };
 
@@ -30,7 +29,6 @@ pub fn fetch(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proce
             .user_agent = .{ .override = options.user_agent },
             .accept_encoding = .{ .override = "identity" },
         },
-        // Redirects are disabled, so credentials remain on the original URL.
         .extra_headers = options.headers,
     });
     defer req.deinit();
@@ -52,7 +50,6 @@ pub const Window = struct { used: f64, reset_at: ?i64 = null };
 const Report = struct {
     name: []const u8,
     windows: [2]?Window = .{ null, null },
-    /// Explains why usage cannot be shown; becomes the tooltip and popup error.
     @"error": []const u8 = "",
 };
 
@@ -60,8 +57,6 @@ pub fn unavailable(name: []const u8, message: []const u8) Report {
     return .{ .name = name, .@"error" = message };
 }
 
-/// The report for a usage response other than HTTP 200, or null for 200.
-/// A rejected login (401 or 403) shows `relogin`.
 fn statusError(allocator: std.mem.Allocator, name: []const u8, status: std.http.Status, relogin: []const u8) !?Report {
     const code = @backingInt(status);
     if (code == 200) return null;
@@ -69,13 +64,11 @@ fn statusError(allocator: std.mem.Allocator, name: []const u8, status: std.http.
     return unavailable(name, try std.fmt.allocPrint(allocator, "{s} usage service returned HTTP {d}", .{ name, code }));
 }
 
-/// Validates a bearer token against header injection and formats an Authorization header.
 fn bearerHeader(allocator: std.mem.Allocator, token: []const u8) !std.http.Header {
     if (std.mem.indexOfAny(u8, token, "\r\n") != null) return error.InvalidToken;
     return .{ .name = "Authorization", .value = try std.fmt.allocPrint(allocator, "Bearer {s}", .{token}) };
 }
 
-/// Accepts JSON epoch seconds within a range that converts and formats safely.
 pub fn stamp(value: std.json.Value) ?i64 {
     const n = jsonNumber(value) orelse return null;
     return if (@abs(n) < 1e12) @intFromFloat(n) else null;
@@ -111,17 +104,14 @@ pub fn resetText(allocator: std.mem.Allocator, reset_at: ?i64, now: i64) ![]cons
     return if (m > 0) std.fmt.allocPrint(allocator, "Resets in {d}m", .{m}) else "Resets in now";
 }
 
-/// Length of the 5h and 7d windows in seconds.
 const periods = [2]i64{ 5 * 3600, 7 * 86400 };
 
-/// The remaining percentage expected if usage were spread evenly until the reset.
 pub fn pace(reset_at: ?i64, now: i64, period: i64) ?f64 {
     const reset = reset_at orelse return null;
     const left: f64 = @floatFromInt(reset - now);
     return std.math.clamp(left / @as(f64, @floatFromInt(period)) * 100, 0, 100);
 }
 
-/// Times in tooltips are shown in `zone`.
 pub fn update(allocator: std.mem.Allocator, zone: *const Zone, report: Report, icon: []const u8, now: i64) !panel.Update {
     const items = try allocator.alloc(panel.Item, 1);
     items[0] = .{ .icon = icon, .text = "—" };
@@ -152,7 +142,6 @@ pub fn update(allocator: std.mem.Allocator, zone: *const Zone, report: Report, i
     return .{ .items = items, .tooltip = try tooltip.toOwnedSlice(), .windows = windows, .checked = checked };
 }
 
-/// Fixed usage for screenshots and demos.
 pub fn demo(now: i64) Report {
     return .{ .name = "Codex", .windows = .{
         .{ .used = 46, .reset_at = now + 2 * 3600 + 15 * 60 },
@@ -160,9 +149,7 @@ pub fn demo(now: i64) Report {
     } };
 }
 
-/// Codex allowance data using the existing login. Credentials stay in memory.
 pub const codex = struct {
-    /// Reads `rate_limit.{primary,secondary}_window` from the usage response.
     pub fn parseUsage(data: std.json.Value) [2]?Window {
         const limits = jsonGet(data, "rate_limit");
         var windows: [2]?Window = .{ null, null };
@@ -201,12 +188,7 @@ pub const codex = struct {
     }
 };
 
-/// Claude allowance data using Claude Code's existing OAuth login. The token is
-/// only read; Claude Code itself owns refreshing and rotating it.
 pub const claude = struct {
-    /// Reads the OAuth usage response. A null window means no usage has started it
-    /// yet; at least one window object is required so an unexpected response is
-    /// not shown as a full budget.
     pub fn parseUsage(data: std.json.Value) [2]?Window {
         const keys = [_][]const u8{ "five_hour", "seven_day" };
         var windows: [2]?Window = .{ null, null };
@@ -250,7 +232,6 @@ pub const claude = struct {
         return .{ .name = "Claude", .windows = parseUsage(try parseJson(allocator, response.body)) };
     }
 
-    /// On macOS Claude Code keeps the same JSON in the login keychain instead of a file.
     fn keychain(allocator: std.mem.Allocator, io: std.Io) ?[]const u8 {
         const result = std.process.run(allocator, io, .{
             .argv = &.{ "/usr/bin/security", "find-generic-password", "-s", "Claude Code-credentials", "-w" },
@@ -266,8 +247,6 @@ pub const claude = struct {
     }
 };
 
-/// Antigravity allowance data using agy's Google login from Secret Service.
-/// agy owns refreshing the token. Credentials stay in a scratch arena for each report.
 pub const antigravity = struct {
     const name = "Antigravity";
     const agy_dir = ".gemini/antigravity-cli";
@@ -358,7 +337,6 @@ pub const antigravity = struct {
 
     const Token = union(enum) { token: []const u8, expired };
 
-    /// The keyring entry may be base64 encoded by go-keyring.
     pub fn parseToken(allocator: std.mem.Allocator, raw: []const u8, now: i64) !Token {
         var text = raw;
         const prefix = "go-keyring-base64:";
@@ -455,16 +433,13 @@ pub const antigravity = struct {
 
 test "pace marks the remaining share expected from even usage until the reset" {
     const now: i64 = 1_000_000;
-    // 2h15m left of a 5h window: spending evenly leaves 45%.
     try std.testing.expectApproxEqAbs(@as(f64, 45), pace(now + 2 * 3600 + 15 * 60, now, periods[0]).?, 1e-9);
     try std.testing.expectEqual(@as(?f64, null), pace(null, now, periods[0]));
-    // Past resets and clock skew stay within the bar.
     try std.testing.expectEqual(@as(f64, 0), pace(now - 60, now, periods[1]).?);
     try std.testing.expectEqual(@as(f64, 100), pace(now + 8 * 86400, now, periods[1]).?);
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const result = try update(arena.allocator(), &Zone.utc, demo(now), "icon", now);
-    // The demo has 54% left with 45% expected (ahead) and 93% left with ~62% expected.
     try std.testing.expectApproxEqAbs(@as(f64, 45), result.windows[0].pace.?, 1e-9);
     try std.testing.expect(std.mem.indexOf(u8, result.tooltip, "9 points ahead of pace") != null);
 }

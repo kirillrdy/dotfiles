@@ -3,6 +3,7 @@ const native = @import("desktop-surface.zig");
 const banner = @import("desktop-notification-banner.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const std = @import("std");
+const Image = @import("desktop-raster.zig").Image;
 const view = banner;
 const decode = @import("desktop-decode.zig");
 const mainloop = @import("desktop-loop");
@@ -31,14 +32,14 @@ const Notice = struct {
     sender: []const u8,
     actions: []view.Action,
     created: i64,
-    image: ?decode.Image = null,
+    image: ?Image = null,
     critical: bool = false,
     transient: bool = false,
     resident: bool = false,
     pending: bool = true,
 
     fn destroy(self: *Notice) void {
-        if (self.image) |image| image.deinit(self.allocator);
+        if (self.image) |image| self.allocator.free(image.pixels);
         self.arena.deinit();
         self.allocator.destroy(self);
     }
@@ -52,7 +53,6 @@ const Server = struct {
     environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     resources: *Resources,
-    /// The shared session connection, once the service has registered its objects.
     connection: ?*dbus.Connection = null,
     registration: u32 = 0,
     owned: bool = false,
@@ -67,9 +67,7 @@ const Server = struct {
     timer: u32 = 0,
     hovered: bool = false,
     calendar_open: bool = false,
-    /// Off while Do Not Disturb is on; it lasts for the session, so banners return after a restart.
     banners_enabled: bool = true,
-    /// Counts history changes, so viewers can skip unchanged snapshots.
     revision: u64 = 0,
     listeners: std.ArrayList(*Listener) = .empty,
 
@@ -88,7 +86,6 @@ const Server = struct {
             surface.destroy();
             self.surface = null;
             self.resetHover();
-            // The registry callback runs before the removed output is erased.
             for (self.client.?.outputs.items) |other| if (other != output) {
                 self.map(other) catch |err| std.log.err("notification output: {s}", .{@errorName(err)});
                 break;
@@ -191,7 +188,6 @@ const Server = struct {
     fn clear(self: *Server) void {
         while (self.notices.items.len > 0) self.close(self.notices.items[0].id, 2);
     }
-    /// While the calendar shows the history, banners wait and new ones go straight to it.
     fn setCalendarOpen(self: *Server, open: bool) void {
         self.calendar_open = open;
         if (open) {
@@ -255,7 +251,6 @@ const Server = struct {
         return false;
     }
     fn left(self: *Server, surface: *native.Surface) void {
-        // Another seat can still be pointing at this banner.
         for (surface.client.seats.items) |seat| if (seat.pointer_focus == surface) return;
         if (self.card) |*card| {
             card.hover = .none;
@@ -340,9 +335,7 @@ const Server = struct {
     }
 };
 const Hints = dbus.Dict([]const u8, dbus.Value);
-/// Notify's arguments: app, replaces, icon, summary, body, actions, hints, timeout.
 const NotifyArgs = struct { []const u8, u32, []const u8, []const u8, []const u8, []const []const u8, Hints, i32 };
-/// Copies at most `limit` characters, with line breaks flattened to spaces.
 fn clip(allocator: std.mem.Allocator, text: []const u8, limit: usize) ![]const u8 {
     var end: usize = 0;
     var count: usize = 0;
@@ -375,9 +368,8 @@ fn hintString(hints: Hints, key: []const u8) ?[]const u8 {
         else => null,
     };
 }
-fn imageHint(allocator: std.mem.Allocator, io: std.Io, hints: Hints) ?decode.Image {
+fn imageHint(allocator: std.mem.Allocator, io: std.Io, hints: Hints) ?Image {
     for ([_][]const u8{ "image-data", "image_data", "icon_data" }) |key| {
-        // (iiibiiay): width, height, stride, alpha, bits per sample, channels, pixels.
         const fields = switch (hint(hints, key) orelse continue) {
             .structure => |value| value,
             else => continue,
@@ -414,7 +406,10 @@ fn imageHint(allocator: std.mem.Allocator, io: std.Io, hints: Hints) ?decode.Ima
         if (width <= 0 or height <= 0 or width > 4096 or height > 4096 or bits != 8 or channels != @as(i32, if (alpha) 4 else 3) or stride < width * channels) return null;
         const row: usize = @intCast(width * channels);
         if (bytes.len < @as(usize, @intCast(stride)) * @as(usize, @intCast(height - 1)) + row) return null;
-        return decode.Image.normalize(allocator, .{ .pixels = bytes, .width = @intCast(width), .height = @intCast(height), .stride = @intCast(stride), .format = if (alpha) .rgba else .rgb }) catch null;
+        const aligned = allocator.alignedAlloc(u8, .of(u32), bytes.len) catch return null;
+        defer allocator.free(aligned);
+        @memcpy(aligned, bytes);
+        return @import("desktop-image.zig").normalize(allocator, .{ .pixels = aligned, .width = @intCast(width), .height = @intCast(height), .stride = @intCast(stride), .format = if (alpha) .rgba else .rgb }) catch null;
     }
     const value = hintString(hints, "image-path") orelse return null;
     const files = @import("desktop-paths.zig");
@@ -443,7 +438,6 @@ fn method(self: *Server, message: *const dbus.Message) void {
         connection.reply(message, .{}) catch {};
     }
 }
-/// An in-process history viewer, such as the panel's calendar.
 pub const Listener = struct {
     context: ?*anyopaque,
     changed: *const fn (?*anyopaque) void,
@@ -454,7 +448,6 @@ pub const Service = struct {
     introspection: dbus.Introspection,
     source: ?*dbus_loop.Source = null,
     lost_subscription: u32 = 0,
-    /// Set when another process takes the notification name; the shell then quits.
     name_lost: bool = false,
 
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources) !*Service {
@@ -474,7 +467,6 @@ pub const Service = struct {
         self.server.connection = connection;
         self.server.registration = try connection.exportObject(path, &self.introspection.interfaces[0], mainloop.erase(method), null, &self.server);
         self.lost_subscription = try connection.subscribeArg0("org.freedesktop.DBus", "org.freedesktop.DBus", "NameLost", "/org/freedesktop/DBus", name, mainloop.erase(lost), self);
-        // Like g_bus_own_name without flags: wait in the queue if another daemon owns the name.
         const code = connection.requestName(name, 0) catch 0;
         self.server.owned = code == 1;
         if (!self.server.owned) std.log.warn("notifications: {s} is owned by another process", .{name});
@@ -482,7 +474,6 @@ pub const Service = struct {
         return self;
     }
 
-    /// Calls `listener` on the main loop whenever the history changes.
     pub fn subscribe(self: *Service, listener: *Listener) void {
         self.server.listeners.append(self.server.allocator, listener) catch @panic("out of memory");
     }
@@ -495,12 +486,10 @@ pub const Service = struct {
     pub fn revision(self: *const Service) u64 {
         return self.server.revision;
     }
-    /// The history, oldest first. The strings stay valid until the next change.
     pub fn history(self: *Service, allocator: std.mem.Allocator) ![]view.Data {
         const items = try allocator.alloc(view.Data, self.server.notices.items.len);
         for (items, self.server.notices.items) |*item, notice| {
             item.* = notice.data();
-            // History cards show the icon; images stay with the banner.
             item.image = null;
         }
         return items;
@@ -520,11 +509,9 @@ pub const Service = struct {
     pub fn bannersEnabled(self: *const Service) bool {
         return self.server.banners_enabled;
     }
-    /// Do Not Disturb: later notifications go to the history without a banner unless critical.
     pub fn setBannersEnabled(self: *Service, enabled: bool) void {
         self.server.banners_enabled = enabled;
     }
-    /// Shows a notification raised by the shell itself, as if sent over D-Bus.
     fn post(self: *Service, note: Note) void {
         const entries = [_]Hints.Entry{.{ .key = "urgency", .value = .{ .byte = note.urgency } }};
         _ = self.server.notify("", .{ note.app, 0, note.icon, note.summary, note.body, &.{}, .{ .entries = &entries }, -1 }) catch |err| std.log.err("notification: {s}", .{@errorName(err)});
@@ -548,19 +535,14 @@ pub const Service = struct {
     }
 };
 
-/// A notification this process raises itself.
 const Note = struct {
     app: []const u8,
     icon: []const u8,
     summary: []const u8,
     body: []const u8,
-    /// 0 low, 1 normal, 2 critical.
     urgency: u8 = 1,
 };
 
-/// Shows `note` from any thread: on `loop`'s thread, through the shell's own
-/// server when it runs on that loop, and otherwise through the session's
-/// notification daemon, as from a bare compositor.
 pub fn send(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, note: Note) void {
     const Posted = struct {
         allocator: std.mem.Allocator,

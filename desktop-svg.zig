@@ -20,8 +20,6 @@ pub const Color = struct {
     }
 };
 
-/// GTK's symbolic palette: shapes take `foreground` unless classed as
-/// success, warning or error; a `stroke` class strokes instead of filling.
 pub const Symbolic = struct {
     foreground: Color,
     success: Color = .{ .rgb = 0x4e9a06 },
@@ -128,14 +126,12 @@ pub const Document = struct {
         for (node.children) |child| try self.index(allocator, child, rules, depth + 1);
     }
 
-    /// The intrinsic size in pixels: absolute width and height, else the viewBox size.
     pub fn size(self: *const Document) ?[2]f64 {
         if (self.width != null and self.height != null) return .{ self.width.?, self.height.? };
         if (self.view_box) |box| return .{ box[2], box[3] };
         return null;
     }
 
-    /// Draws the document scaled to fill `target`, keeping its aspect ratio.
     pub fn render(self: *const Document, gpa: std.mem.Allocator, target: vec.Target, options: Options) !void {
         const natural = self.size() orelse return error.InvalidSvg;
         const w: f64 = @floatFromInt(target.width);
@@ -202,8 +198,6 @@ fn parseAspect(value: ?[]const u8) Align {
     return result;
 }
 
-// ---------------------------------------------------------------- XML
-
 const entities = std.StaticStringMap([]const u8).initComptime(.{
     .{ "lt", "<" }, .{ "gt", ">" }, .{ "amp", "&" }, .{ "quot", "\"" }, .{ "apos", "'" },
 });
@@ -243,7 +237,6 @@ fn unescape(allocator: std.mem.Allocator, text: []const u8, custom: *const std.S
 }
 
 fn localName(name: []const u8) []const u8 {
-    // SVG elements are sometimes written with a namespace prefix ("svg:path").
     if (std.mem.startsWith(u8, name, "svg:")) return name[4..];
     return name;
 }
@@ -276,7 +269,6 @@ fn parseXml(allocator: std.mem.Allocator, data: []const u8) !*Node {
         } else if (std.mem.startsWith(u8, rest, "<?")) {
             i = (std.mem.indexOfPos(u8, data, i + 2, "?>") orelse return error.InvalidSvg) + 2;
         } else if (std.mem.startsWith(u8, rest, "<!")) {
-            // DOCTYPE, possibly with an internal subset declaring entities.
             var j = i + 2;
             var depth: u32 = 0;
             while (j < data.len) : (j += 1) switch (data[j]) {
@@ -364,8 +356,6 @@ fn parseXml(allocator: std.mem.Allocator, data: []const u8) !*Node {
     return root orelse error.InvalidSvg;
 }
 
-// ---------------------------------------------------------------- CSS
-
 fn parseDeclarations(allocator: std.mem.Allocator, text: []const u8) ![]Declaration {
     var out: std.ArrayList(Declaration) = .empty;
     var parts = std.mem.splitScalar(u8, text, ';');
@@ -403,7 +393,6 @@ fn parseCss(allocator: std.mem.Allocator, source: []const u8, rules: *std.ArrayL
     while (i < text.len) {
         const open = std.mem.indexOfScalarPos(u8, text, i, '{') orelse break;
         const prelude = std.mem.trim(u8, text[i..open], " \t\r\n");
-        // Find the matching close brace; at-rules may nest blocks.
         var depth: u32 = 1;
         var j = open + 1;
         while (j < text.len and depth > 0) : (j += 1) switch (text[j]) {
@@ -419,7 +408,6 @@ fn parseCss(allocator: std.mem.Allocator, source: []const u8, rules: *std.ArrayL
         while (selectors.next()) |raw| {
             const selector = std.mem.trim(u8, raw, " \t\r\n");
             if (selector.len == 0) continue;
-            // Only compound selectors: type, *, .class and #id without combinators.
             if (std.mem.indexOfAny(u8, selector, " \t\r\n>+~:[") != null) continue;
             var rule: Rule = .{ .tag = null, .id = null, .classes = &.{}, .specificity = 0, .order = @intCast(rules.items.len), .declarations = declarations };
             var classes: std.ArrayList([]const u8) = .empty;
@@ -452,8 +440,6 @@ fn parseCss(allocator: std.mem.Allocator, source: []const u8, rules: *std.ArrayL
     }
 }
 
-// ---------------------------------------------------------------- Values
-
 const Scanner = struct {
     text: []const u8,
     i: usize = 0,
@@ -470,7 +456,6 @@ const Scanner = struct {
         self.skip();
         return if (self.i < self.text.len) self.text[self.i] else null;
     }
-    /// SVG number grammar, so that "1.5.5" and "1-2" split into two numbers.
     fn number(self: *Scanner) ?f64 {
         self.skip();
         const start = self.i;
@@ -736,8 +721,6 @@ fn parseOpacity(text: []const u8) ?f64 {
     return std.math.clamp(parseNumber(text) orelse return null, 0, 1);
 }
 
-// ---------------------------------------------------------------- Style
-
 const Style = struct {
     fill: Paint = .{ .solid = .{ .color = .black } },
     fill_opacity: f64 = 1,
@@ -753,7 +736,6 @@ const Style = struct {
     dash_offset: f64 = 0,
     color: Color = .black,
     visible: bool = true,
-    // Not inherited.
     display: bool = true,
     opacity: f64 = 1,
     clip_path: ?[]const u8 = null,
@@ -847,12 +829,9 @@ fn parseDashes(allocator: std.mem.Allocator, text: []const u8) []const f64 {
         if (length.percent or length.value < 0) return &.{};
         values.append(allocator, length.value) catch return &.{};
     }
-    // An odd number of values repeats to make an even list.
     if (values.items.len % 2 == 1) values.appendSlice(allocator, values.items) catch return &.{};
     return values.items;
 }
-
-// ---------------------------------------------------------------- Rendering
 
 const max_depth = 64;
 
@@ -985,7 +964,6 @@ const Renderer = struct {
         const is_use = eql(u8, name, "use");
         const fill_visible = style.fill.solid != .none or style.fill.url != null;
         const stroke_visible = (style.stroke.solid != .none or style.stroke.url != null) and style.stroke_width > 0;
-        // A single paint operation can carry the group opacity without a layer.
         const filter = if (style.filter) |id| self.doc.ids.get(id) else null;
         if (is_shape and filter == null and (style.clip_path != null or style.mask != null)) {
             const box = path.bounds() orelse return;
@@ -1030,7 +1008,6 @@ const Renderer = struct {
                 }
             }
         } else {
-            // svg, g, a and unknown containers render their children.
             for (node.children) |child| try self.element(dest, child, local, style, depth + 1);
         }
 
@@ -1038,8 +1015,6 @@ const Renderer = struct {
         var mask: ?[]f32 = null;
         defer if (mask) |values| self.gpa.free(values);
         if (style.clip_path != null or style.mask != null) {
-            // A group's geometry bounds omit descendant strokes and referenced
-            // images. Check its rendered layer before allocating the masks.
             if (filter == null and std.mem.allEqual(u32, value.pixels, 0)) return;
             const box = self.bbox(node, depth);
             if (style.clip_path) |id| mask = try self.clipCoverage(id, local, box, depth);
@@ -1144,7 +1119,6 @@ const Renderer = struct {
         try vec.fillPath(self.gpa, dest, outline, placement, .nonzero, .{ .shader = .{ .context = &sampler, .sample = ImageShader.sample } }, @floatCast(opacity));
     }
 
-    /// Whether a shape's bounds, including its stroke, overlap the target.
     fn visible(self: *Renderer, box: [4]f64, t: vec.Transform, style: Style, stroke_visible: bool) bool {
         const cap_extent: f64 = if (style.cap == .square) @sqrt(2.0) else 1;
         const join_extent = if (style.join == .miter) style.miter_limit else 1;
@@ -1163,10 +1137,8 @@ const Renderer = struct {
         return hi.x + pad_x > 0 and hi.y + pad_y > 0 and lo.x - pad_x < w and lo.y - pad_y < h;
     }
 
-    /// Bounding box in the element's own user space (after its transform).
     fn bbox(self: *Renderer, node: *const Node, depth: u32) ?[4]f64 {
         if (depth > max_depth) return null;
-        // Nested masked groups ask for the same boxes repeatedly; compute each once.
         if (self.boxes.get(node)) |cached| return cached;
         const box = self.computeBbox(node, depth);
         self.boxes.put(self.gpa, node, box) catch {};
@@ -1230,7 +1202,6 @@ const Renderer = struct {
                 out.* = 1 - (1 - out.*) * (1 - value);
             };
         }
-        // A clip path may itself be clipped.
         if (node.get("clip-path")) |value| if (parseUrl(value)) |nested| if (depth < max_depth) {
             if (try self.clipCoverage(nested, ctm, box, depth + 1)) |outer| {
                 defer self.gpa.free(outer);
@@ -1262,7 +1233,6 @@ const Renderer = struct {
             const bl: f32 = @floatFromInt(pixel & 255);
             out.* = (0.2125 * r + 0.7154 * g + 0.0721 * bl) / 255;
         }
-        // Clip to the mask region (default: the bounding box grown by 10%).
         const user_units = std.mem.eql(u8, node.get("maskUnits") orelse "", "userSpaceOnUse");
         var region: [4]f64 = undefined;
         if (user_units) {
@@ -1294,7 +1264,6 @@ const Renderer = struct {
     }
 };
 
-/// Applies a filter made only of `feColorMatrix` primitives; other filters are skipped.
 fn applyFilter(node: *const Node, layer: vec.Target) void {
     if (!std.mem.eql(u8, node.name, "filter")) return;
     var matrices: [8][20]f64 = undefined;
@@ -1305,8 +1274,6 @@ fn applyFilter(node: *const Node, layer: vec.Target) void {
         count += 1;
     }
     if (count == 0) return;
-    // Adwaita's alpha-to-white matrix: integer path. Otherwise skip transparent
-    // pixels whenever the matrix keeps them transparent.
     const white = [20]f64{ 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0 };
     if (count == 1 and std.mem.eql(f64, &matrices[0], &white)) {
         for (layer.pixels) |*pixel| {
@@ -1390,7 +1357,6 @@ const ImageShader = struct {
     fn sample(context: *const anyopaque, x: f64, y: f64) u32 {
         const self: *const ImageShader = @ptrCast(@alignCast(context));
         const p = self.inverse.apply(.{ .x = x, .y = y });
-        // Bilinear filtering with edges padded from the nearest pixel.
         const fx = std.math.clamp(p.x - 0.5, 0, @as(f64, @floatFromInt(self.width - 1)));
         const fy = std.math.clamp(p.y - 0.5, 0, @as(f64, @floatFromInt(self.height - 1)));
         const x0: u32 = @intFromFloat(@floor(fx));
@@ -1441,7 +1407,6 @@ fn chainAttribute(chain: []const *const Node, name: []const u8) ?[]const u8 {
     return null;
 }
 
-/// A pattern tile rendered at device resolution and repeated by wrapping.
 const Pattern = struct {
     tile: ?vec.Target = null,
     inverse: vec.Transform = .identity,
@@ -1493,7 +1458,6 @@ const Pattern = struct {
         const tile = try vec.Target.init(renderer.gpa, tw, th);
         self.tile = tile;
         var sub = renderer.*;
-        // The copy gets its own cache so growing it cannot invalidate the original.
         sub.boxes = .empty;
         defer sub.boxes.deinit(renderer.gpa);
         sub.width = tw;
@@ -1525,14 +1489,12 @@ const Gradient = struct {
     inverse: vec.Transform = .identity,
     radial: bool = false,
     spread: enum { pad, reflect, repeat } = .pad,
-    // Linear: start and end. Radial: center, radius and focus.
     x1: f64 = 0,
     y1: f64 = 0,
     x2: f64 = 0,
     y2: f64 = 0,
     r: f64 = 0,
 
-    /// Resolves attributes along the `href` chain and builds the color table.
     fn init(self: *Gradient, renderer: *Renderer, start: *const Node, style: Style, box: ?[4]f64, ctm: vec.Transform) bool {
         self.* = .{};
         var chain: [16]*const Node = undefined;
@@ -1605,7 +1567,6 @@ const Gradient = struct {
             self.y1 = cy;
             self.x2 = renderer.resolveLength(lookup(nodes, "fx"), .x, cx, bbox_units);
             self.y2 = renderer.resolveLength(lookup(nodes, "fy"), .y, cy, bbox_units);
-            // Keep the focus inside the circle.
             const dx = self.x2 - cx;
             const dy = self.y2 - cy;
             const distance = @sqrt(dx * dx + dy * dy);
@@ -1639,7 +1600,6 @@ const Gradient = struct {
         const p = self.inverse.apply(.{ .x = x, .y = y });
         var t: f64 = undefined;
         if (self.radial) {
-            // Find t where p lies on the circle centered at f + t(c − f) with radius t·r.
             const dx = self.x1 - self.x2;
             const dy = self.y1 - self.y2;
             const px = p.x - self.x2;
@@ -1665,8 +1625,6 @@ const Gradient = struct {
         return self.lut[@intFromFloat(@round(t * 255))];
     }
 };
-
-// ---------------------------------------------------------------- Path data
 
 fn parsePathData(allocator: std.mem.Allocator, data: []const u8, path: *vec.Path) !void {
     var s: Scanner = .{ .text = data };
@@ -1775,8 +1733,6 @@ fn reflect(control: vec.Point, around: vec.Point) vec.Point {
     return .{ .x = 2 * around.x - control.x, .y = 2 * around.y - control.y };
 }
 
-// ---------------------------------------------------------------- Tests
-
 fn renderTest(svg: []const u8, width: u32, height: u32, options: Options) ![]u32 {
     const allocator = std.testing.allocator;
     const doc = try Document.parse(allocator, svg);
@@ -1854,7 +1810,6 @@ test "SVG symbolic recoloring follows GTK classes and opacity" {
     try std.testing.expectEqual(@as(u32, 0xffffffff), pixels[0]);
     try std.testing.expectEqual(@as(u32, 0xffcc0000), pixels[1]);
     try std.testing.expectEqual(@as(u32, 0xff4e9a06), pixels[2]);
-    // The stroke-classed circle is not filled.
     try std.testing.expectEqual(@as(u32, 0), pixels[3]);
     const faded = try renderTest(svg, 4, 2, .{ .symbolic = .{ .foreground = .{ .rgb = 0xffffff } }, .opacity = 0.5 });
     defer allocator.free(faded);
@@ -1887,25 +1842,21 @@ test "SVG gradients, use, clip paths, masks and group opacity" {
             return p[y * 100 + x];
         }
     }.f;
-    // The ramp brightens left to right and is clipped at x = 50.
     try std.testing.expect((at(pixels, 10, 2) & 255) < (at(pixels, 40, 2) & 255));
     try std.testing.expectEqual(@as(u32, 0xff), at(pixels, 40, 2) >> 24);
     try std.testing.expectEqual(@as(u32, 0), at(pixels, 60, 2));
     try std.testing.expectEqual(@as(u32, 0xff00ff00), at(pixels, 65, 7));
-    // Overlapping shapes in a translucent group do not double their opacity.
     try std.testing.expectEqual(at(pixels, 82, 7), at(pixels, 87, 7));
     try std.testing.expectEqual(@as(u32, 0x80), at(pixels, 87, 7) >> 24);
-    // A mid-gray luminance mask halves the white rectangle.
     const masked = at(pixels, 5, 7) >> 24;
     try std.testing.expect(masked > 0x70 and masked < 0x90);
-    // The radial gradient is opaque at its center and fades outward.
     try std.testing.expect(at(pixels, 30, 7) >> 24 > at(pixels, 31, 9) >> 24);
 }
 
 test "SVG embedded PNG images are drawn scaled" {
     const allocator = std.testing.allocator;
     const pixel = [_]u32{0xff00ff00};
-    const encoded = try png.encode(allocator, .{ .pixels = std.mem.sliceAsBytes(&pixel), .width = 1, .height = 1, .stride = 4, .alpha = true });
+    const encoded = try png.encode(allocator, .{ .pixels = std.mem.sliceAsBytes(&pixel), .width = 1, .height = 1, .stride = 4 });
     defer allocator.free(encoded);
     const base64 = try allocator.alloc(u8, std.base64.standard.Encoder.calcSize(encoded.len));
     defer allocator.free(base64);

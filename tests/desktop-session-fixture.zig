@@ -92,7 +92,6 @@ test "session: private logind actions and quick-settings lifecycle" {
         const controls = quick.Controls.create(std.testing.allocator, std.testing.io, environ, loop, &resources);
         const network = @import("desktop").network;
         try checkPowerDialog(controls);
-        // Power Off asks first, as GNOME does, with the action focused and a countdown.
         controls.view.submenu = .power;
         controls.redraw();
         controls.activate(.poweroff);
@@ -104,13 +103,12 @@ test "session: private logind actions and quick-settings lifecycle" {
         try std.testing.expect(controls.dialog.?.handleKey(0xff1b, 0));
         pump(std.testing.io, loop);
         try std.testing.expect(controls.dialog == null and !controls.session_busy and controls.end_session_timer == 0);
-        // Suspend has no confirmation in GNOME and sends exactly one action.
         controls.view.submenu = .power;
         controls.redraw();
         controls.activate(.suspend_action);
         try std.testing.expect(controls.dialog == null);
         pump(std.testing.io, loop);
-        controls.sessionAction(.reboot); // A pending action must prevent duplicate requests.
+        controls.sessionAction(.reboot);
         if (std.mem.eql(u8, scenario, "ui-denied")) {
             while (controls.session_busy and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(std.testing.io, loop);
             try std.testing.expect(!controls.session_busy);
@@ -120,7 +118,6 @@ test "session: private logind actions and quick-settings lifecycle" {
             while (std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < ready) pump(std.testing.io, loop);
             try std.testing.expect(controls.session_busy);
         }
-        // A shown native dialog must release its reference during shutdown.
         controls.view.submenu = .profiles;
         controls.redraw();
         controls.activate(.power_settings);

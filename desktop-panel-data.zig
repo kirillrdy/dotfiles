@@ -22,7 +22,6 @@ pub const Graph = struct {
     tooltip: []const u8 = "",
     maximum: f64 = 0,
 };
-/// `pace` is the remaining share expected if usage were spread evenly over the period.
 pub const Window = struct { percent: ?f64 = null, reset: []const u8 = "Resets: —", pace: ?f64 = null };
 pub const Update = struct {
     items: ?[]const Item = null,
@@ -77,7 +76,6 @@ pub fn memoryUsage(contents: []const u8) Memory {
     const used = total -| (integerField(contents, "MemFree") + buffers + cache);
     return memoryShares(total, .{ used, buffers, cache }, 1024 * 1024);
 }
-/// Shares of `total` used by programs, buffers and cache; `per_gib` units make a GiB.
 fn memoryShares(total: u64, parts: [3]u64, per_gib: f64) Memory {
     const whole: f64 = @floatFromInt(@max(1, total));
     var values: [3]f64 = undefined;
@@ -94,7 +92,6 @@ test "macOS memory counts cache apart from programs" {
 fn readCpu(allocator: std.mem.Allocator, io: std.Io) ![8]u64 {
     if (darwin) {
         const ticks = macos.cpuTicks() orelse return error.CpuUnavailable;
-        // /proc/stat order: user, nice, system, idle, then states macOS does not report.
         return .{ ticks.user, ticks.nice, ticks.system, ticks.idle, 0, 0, 0, 0 };
     }
     return cpuCounters(try read(allocator, io, "/proc/stat"));
@@ -109,7 +106,6 @@ fn readMemory(allocator: std.mem.Allocator, io: std.Io) !Memory {
 pub fn read(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ![]const u8 {
     const file = try std.Io.Dir.cwd().openFile(io, path, .{});
     defer file.close(io);
-    // procfs/sysfs files can report size zero while still returning data.
     var reader = file.readerStreaming(io, &.{});
     return reader.interface.allocRemaining(allocator, .limited(4 * 1024 * 1024)) catch |err| switch (err) {
         error.ReadFailed => return reader.err.?,
@@ -131,15 +127,11 @@ fn networkCounters(allocator: std.mem.Allocator, io: std.Io) ![2]u64 {
     }
     return result;
 }
-// Three significant digits without trailing zeros, matching the compact GNOME
-// graph labels. Unlike C's %.3g, values of 1000 and more keep their integer
-// digits instead of switching to exponent notation.
 pub fn shortNumber(allocator: std.mem.Allocator, value: f64) ![]const u8 {
     if (!std.math.isFinite(value)) return error.InvalidNumber;
     if (value == 0) return allocator.dupe(u8, "0");
     const digits = 3;
     var exponent: i32 = @intFromFloat(@floor(@log10(@abs(value))));
-    // Rounding can carry into the next power of ten, as 9.996 becomes 10.0.
     if (@round(@abs(value) * std.math.pow(f64, 10, @floatFromInt(digits - 1 - exponent))) >= std.math.pow(f64, 10, digits)) exponent += 1;
     const decimals: usize = @intCast(@max(0, digits - 1 - exponent));
     const text = try std.fmt.allocPrint(allocator, "{d:.[1]}", .{ value, decimals });
@@ -247,7 +239,6 @@ fn diskSize(allocator: std.mem.Allocator, bytes: u128) ![]const u8 {
     return std.fmt.allocPrint(allocator, "{d:.0}{c}", .{ @ceil(size), units[unit] });
 }
 
-/// The kernel's statfs(2) result on the desktop's 64-bit targets.
 pub const Statfs = extern struct {
     f_type: c_long = 0,
     f_bsize: c_long = 0,
@@ -264,18 +255,15 @@ pub const Statfs = extern struct {
 };
 
 pub fn diskUsageText(allocator: std.mem.Allocator, stats: Statfs) ![]const u8 {
-    // f_bfree includes reserved blocks; f_bavail would count them as used.
     const block_size: u128 = @intCast(stats.f_frsize);
     const total = @as(u128, stats.f_blocks) * block_size;
     const used = @as(u128, stats.f_blocks -| stats.f_bfree) * block_size;
     return std.fmt.allocPrint(allocator, "{s}/{s}", .{ try diskSize(allocator, used), try diskSize(allocator, total) });
 }
 
-/// Sources shown as allowance usage indicators.
 pub fn isUsage(kind: []const u8) bool {
     return std.mem.eql(u8, kind, "codex") or std.mem.eql(u8, kind, "claude") or std.mem.eql(u8, kind, "antigravity");
 }
-/// The usage indicator's display name, as used in its loading tooltip.
 pub fn usageName(kind: []const u8) []const u8 {
     return if (std.mem.eql(u8, kind, "claude")) "Claude" else if (std.mem.eql(u8, kind, "antigravity")) "Antigravity" else "Codex";
 }
@@ -286,8 +274,6 @@ pub fn usageIcon(kind: []const u8) []const u8 {
     return @import("options").CODEX_ICON orelse "";
 }
 
-/// One bounded update, suitable for a shared session worker.
-/// Usage times are shown in `zone`.
 pub fn sample(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, zone: *const @import("desktop-datetime.zig").Zone, kind: []const u8, demo: bool) !Update {
     if (std.mem.eql(u8, kind, "status")) return .{ .items = if (demo) &.{
         .{ .icon = "network-wireless-signal-excellent-symbolic", .tooltip = "Wi-Fi" },

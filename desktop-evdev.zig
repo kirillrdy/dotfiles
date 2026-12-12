@@ -6,8 +6,6 @@ const std = @import("std");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
 
-// ------------------------------------------------------------------ Linux evdev ABI
-
 const InputEvent = extern struct {
     sec: isize = 0,
     usec: isize = 0,
@@ -127,8 +125,6 @@ fn bitSet(bits: []const u8, bit: usize) bool {
     return (bits[byte] & (@as(u8, 1) << @intCast(bit & 7))) != 0;
 }
 
-// ------------------------------------------------------------------ Netlink uevents
-
 const Uevent = struct {
     action: []const u8 = "",
     subsystem: []const u8 = "",
@@ -146,7 +142,6 @@ const Uevent = struct {
     }
 };
 
-/// Kernel uevent monitor on NETLINK_KOBJECT_UEVENT (group 1).
 pub const UeventMonitor = struct {
     fd: linux.fd_t,
 
@@ -165,7 +160,6 @@ pub const UeventMonitor = struct {
         self.fd = -1;
     }
 
-    /// Reads one pending uevent into `buffer`, or null when the socket is drained.
     pub fn receive(self: *const UeventMonitor, buffer: []u8) ?Uevent {
         while (true) {
             var sender = linux.sockaddr.nl{ .pid = 0, .groups = 0 };
@@ -183,14 +177,11 @@ pub const UeventMonitor = struct {
     }
 };
 
-// ------------------------------------------------------------------ Emitted events
-
 const ScrollSource = enum { wheel, finger };
 
 pub const Event = union(enum) {
     key: struct { time: u32, code: u32, pressed: bool },
     motion: struct { time: u32, dx: f64, dy: f64 },
-    /// Normalized to [0, 1] across the device's physical range.
     motion_absolute: struct { time: u32, x: f64, y: f64 },
     button: struct { time: u32, button: u32, pressed: bool },
     scroll: struct {
@@ -202,14 +193,11 @@ pub const Event = union(enum) {
         inverted: bool,
         stop: bool,
     },
-    /// End of one evdev report (SYN_REPORT): the events since the last one
-    /// belong together, like a libinput event, and make one wl_pointer.frame.
     frame: struct { time: u32 },
 };
 
 const EventHandler = *const fn (user_data: ?*anyopaque, event: Event) void;
 
-/// Where decoded events go: the handler and the user data it is called with.
 pub const Sink = struct {
     handler: EventHandler,
     user_data: ?*anyopaque,
@@ -226,21 +214,12 @@ pub const Sink = struct {
 pub const Interface = struct {
     open_restricted: *const fn (path: [*:0]const u8, user_data: ?*anyopaque) ?linux.fd_t,
     close_restricted: *const fn (fd: linux.fd_t, user_data: ?*anyopaque) void,
-    /// Each decoded event, then `frame` once a batch read from a device is done.
     event: EventHandler,
     frame: *const fn (user_data: ?*anyopaque) void,
 };
 
-// ------------------------------------------------------------------ Device state
-
 const max_slots = 10;
 
-/// Two-finger scrolling's axis lock, as libinput's
-/// tp_gesture_apply_scroll_constraints: a scroll sticks to the axis it moves
-/// along most of the time and frees both only for deliberate diagonal motion.
-/// Without it a vertical swipe's sideways wobble reaches clients as horizontal
-/// scrolling, and GTK gives a frame with both to whichever scroll controller
-/// claims it first (Ghostty's horizontal one takes touchpad scrolls for tabs).
 const ScrollLock = struct {
     active_h: bool = false,
     active_v: bool = false,
@@ -253,15 +232,12 @@ const ScrollLock = struct {
     const active_threshold: i64 = 100_000;
     const inactive_threshold: i64 = 50_000;
     const event_timeout: i64 = 100_000;
-    // Slopes |dy/dx| of 75, 60, 30 and 15 degrees.
     const degree_75 = 3.73;
     const degree_60 = 1.73;
     const degree_30 = 0.57;
     const degree_15 = 0.27;
-    /// mm per event_timeout before the direction counts.
     const min_vector = 0.15;
 
-    /// The motion in mm with any locked-out axis zeroed.
     fn apply(self: *ScrollLock, dx_mm: f64, dy_mm: f64, now_us: i64) [2]f64 {
         if (self.active_h and self.active_v) return .{ dx_mm, dy_mm };
 
@@ -269,7 +245,6 @@ const ScrollLock = struct {
         if (tdelta > event_timeout or tdelta < 0) tdelta = 0;
         self.time_prev = now_us;
 
-        // Older motion fades: a two-part linear stand-in for 0.97^tdelta.
         var decay: f64 = 0;
         if (tdelta > 0) {
             const t: f64 = @floatFromInt(tdelta);
@@ -281,8 +256,6 @@ const ScrollLock = struct {
         const length = std.math.hypot(self.vector_x, self.vector_y);
         const slope = if (self.vector_x != 0) @abs(self.vector_y / self.vector_x) else std.math.inf(f64);
 
-        // Time spent moving mostly along each axis; moving clearly along one
-        // takes time off the other, so a scroll can switch axes.
         if (slope >= degree_30 and length > min_vector) {
             self.duration_v = @min(self.duration_v + tdelta, active_threshold);
             if (slope >= degree_75) self.duration_h = @max(self.duration_h - tdelta, 0);
@@ -299,7 +272,6 @@ const ScrollLock = struct {
             self.active_v = true;
             if (self.duration_h < inactive_threshold) self.active_h = false;
         }
-        // A long enough diagonal frees both axes for the rest of the scroll.
         if (length > 5.0 and slope < degree_60 and slope >= degree_30) {
             self.active_h = true;
             self.active_v = true;
@@ -308,7 +280,6 @@ const ScrollLock = struct {
         var out: [2]f64 = .{ dx_mm, dy_mm };
         if (self.active_v and !self.active_h) out[0] = 0;
         if (self.active_h and !self.active_v) out[1] = 0;
-        // No axis settled yet: go by the slope meanwhile.
         if (!self.active_h and !self.active_v) {
             if (slope >= degree_60) out[0] = 0;
             if (slope < degree_30) out[1] = 0;
@@ -317,26 +288,23 @@ const ScrollLock = struct {
     }
 };
 
-/// Libinput-style adaptive pointer acceleration (1000 DPI normalized baseline).
 const PointerAccel = struct {
     pub const Profile = enum { mouse, touchpad };
 
     const history_len = 16;
     const motion_timeout_us: i64 = 1_000_000;
     const max_velocity_window_us: i64 = 300_000;
-    const max_velocity_diff: f64 = 1.0; // units/ms
-    const default_dt_ms: f64 = 10.0; // fallback after a pause
+    const max_velocity_diff: f64 = 1.0;
+    const default_dt_ms: f64 = 10.0;
 
-    // Default libinput linear mouse profile constants (speed = 0.0, 1000 DPI).
-    const threshold: f64 = 0.4; // units/ms (~10 mm/s)
+    const threshold: f64 = 0.4;
     const max_accel: f64 = 2.0;
     const incline: f64 = 1.1;
 
-    // libinput 1.31 touchpad profile constants (filter-touchpad.c, speed = 0.0, 1000 DPI).
     const dpi_per_mm: f64 = 1000.0 / 25.4;
     const tp_magic_slowdown: f64 = 0.2968;
     const tp_baseline: f64 = 0.9;
-    const tp_threshold_mm_s: f64 = 130.0; // mm/s
+    const tp_threshold_mm_s: f64 = 130.0;
 
     const Sample = struct {
         dx: f64 = 0,
@@ -348,30 +316,23 @@ const PointerAccel = struct {
     samples: [history_len]Sample = @splat(.{}),
     head: usize = 0,
     count: usize = 0,
-    last_velocity: f64 = 0, // units/ms
-    /// Touchpad only: time of the previous delta or filter restart, null before either.
+    last_velocity: f64 = 0,
     last_us: ?i64 = null,
 
     pub fn reset(self: *PointerAccel) void {
         self.* = .{ .kind = self.kind };
     }
 
-    /// libinput's touchpad_accelerator_restart: forget earlier motion so the next delta is
-    /// timed from `now_us`, but keep the last velocity for Simpson smoothing.
     pub fn restart(self: *PointerAccel, now_us: i64) void {
         self.last_us = now_us;
     }
 
-    /// Maps mouse input velocity (units/ms at 1000 DPI) to a unitless acceleration factor.
     pub fn profile(speed_ms: f64) f64 {
         const s1 = @min(1.0, 0.3 + speed_ms * 10.0);
         const s2 = 1.0 + (speed_ms - threshold) * incline;
         return @min(max_accel, if (s2 > 1.0) s2 else s1);
     }
 
-    /// Maps touchpad input velocity (units/ms at 1000 DPI) to a unitless acceleration factor,
-    /// following libinput's touchpad_accel_profile_linear including TP_MAGIC_SLOWDOWN.
-    /// GNOME's default speed (0.0) gives libinput's speed_factor of exactly 1.0.
     fn touchpadProfile(speed_ms: f64) f64 {
         const speed_mm_s = speed_ms * 25.4;
         const factor = if (speed_mm_s < 7.0)
@@ -379,7 +340,6 @@ const PointerAccel = struct {
         else if (speed_mm_s < tp_threshold_mm_s)
             tp_baseline
         else blk: {
-            // Curve up to four times the threshold, then a plateau (max 4.8x).
             const v = @min(speed_mm_s, tp_threshold_mm_s * 4.0);
             break :blk 0.0025 * (v / tp_threshold_mm_s) * (v - tp_threshold_mm_s) + tp_baseline;
         };
@@ -424,7 +384,6 @@ const PointerAccel = struct {
                 result = v;
             }
 
-            // Stop averaging across sharp direction changes (> ~45 deg).
             const dot = dx * s.dx + dy * s.dy;
             const mag = std.math.hypot(dx, dy) * std.math.hypot(s.dx, s.dy);
             if (mag > 0 and dot < mag * 0.707) break;
@@ -439,7 +398,6 @@ const PointerAccel = struct {
         return result;
     }
 
-    /// Accelerates raw relative mouse deltas (dx, dy) at monotonic timestamp `now_us`.
     pub fn apply(self: *PointerAccel, dx: f64, dy: f64, now_us: i64) [2]f64 {
         if (self.kind == .touchpad) return self.applyInstant(dx, dy, now_us);
         const prev_time = if (self.count > 0) self.samples[(self.head + history_len - 1) % history_len].time_us else 0;
@@ -447,7 +405,6 @@ const PointerAccel = struct {
         const v = self.velocityMs(dx, dy, now_us);
         const v_prev = if (timed_out) v else self.last_velocity;
         const v_mid = (v_prev + v) * 0.5;
-        // Simpson's rule smoothing across velocity transitions, matching libinput.
         const factor = (self.evalProfile(v_prev) + 4.0 * self.evalProfile(v_mid) + self.evalProfile(v)) / 6.0;
 
         self.samples[self.head] = .{ .dx = dx, .dy = dy, .time_us = now_us };
@@ -458,10 +415,6 @@ const PointerAccel = struct {
         return .{ dx * factor, dy * factor };
     }
 
-    /// libinput's touchpad filter without the velocity-averaging quirk keeps two trackers,
-    /// so its velocity is just the newest delta over the time since the previous delta or
-    /// restart (trackers_velocity). Past MOTION_TIMEOUT, or before any motion, the delta
-    /// is timed over the timeout itself (trackers_velocity_after_timeout).
     fn applyInstant(self: *PointerAccel, dx: f64, dy: f64, now_us: i64) [2]f64 {
         const dt_us: ?i64 = if (self.last_us) |last|
             (if (now_us < last) null else @min(now_us - last, motion_timeout_us))
@@ -485,16 +438,11 @@ const PalmState = enum {
     pressure,
 };
 
-/// Libinput-style disable-while-typing (DWT) tracker across keyboard events.
-/// Mirrors libinput's tp_keyboard_event/tp_keyboard_timeout: the timer is armed
-/// on key press only (200ms for the first key, 500ms while already active) and
-/// keeps re-arming in 500ms steps while any typing key is held.
 const KeyboardDwt = struct {
     const timeout_short_us: i64 = 200_000;
     const timeout_long_us: i64 = 500_000;
 
     mod_mask: u8 = 0,
-    /// Held typing keys, by key code: shouldIgnoreKey leaves only codes below KEY_F1.
     typing_keys: u64 = 0,
     active_until_us: i64 = 0,
     last_press_us: i64 = 0,
@@ -507,14 +455,11 @@ const KeyboardDwt = struct {
             KEY_RIGHTALT => 1 << 3,
             KEY_LEFTMETA => 1 << 4,
             KEY_RIGHTMETA => 1 << 5,
-            // Libinput's tp_key_is_modifier also counts Tab, for Alt+Tab and the like.
             KEY_TAB => 1 << 6,
             else => null,
         };
     }
 
-    /// Libinput's tp_key_ignore_for_dwt: only the "typewriter" block counts as typing.
-    /// F-keys, arrows, navigation, numpad and multimedia keys (>= KEY_F1) never trigger DWT.
     fn shouldIgnoreKey(code: u16) bool {
         return switch (code) {
             0, KEY_ESC, KEY_KPASTERISK, KEY_LEFTSHIFT, KEY_RIGHTSHIFT, KEY_CAPSLOCK => true,
@@ -522,23 +467,15 @@ const KeyboardDwt = struct {
         };
     }
 
-    /// Forgets held keys and modifiers whose releases may have been lost (SYN_DROPPED),
-    /// so a missing release can't keep the touchpad disabled or DWT off. The timeout
-    /// already running is kept.
     fn releaseKeys(self: *KeyboardDwt) void {
         self.mod_mask = 0;
         self.typing_keys = 0;
     }
 
-    fn keysDown(self: *const KeyboardDwt) bool {
-        return self.typing_keys != 0;
-    }
-
     pub fn isActive(self: *const KeyboardDwt, now_us: i64) bool {
-        return self.keysDown() or now_us < self.active_until_us;
+        return self.typing_keys != 0 or now_us < self.active_until_us;
     }
 
-    /// Processes a keyboard EV_KEY event. Returns true if touchpad DWT state should be updated.
     fn processKey(self: *KeyboardDwt, code: u16, value: i32, now_us: i64) bool {
         if (value != 0 and value != 1) return false;
         const pressed = value == 1;
@@ -552,7 +489,6 @@ const KeyboardDwt = struct {
         const bit_mask = @as(u64, 1) << @intCast(code);
 
         if (pressed) {
-            // Non-Shift modifier combos (Ctrl+C, Alt+drag, Super+drag) do not trigger DWT.
             if (self.mod_mask != 0) return false;
             const timeout = if (self.isActive(now_us)) timeout_long_us else timeout_short_us;
             self.typing_keys |= bit_mask;
@@ -562,8 +498,6 @@ const KeyboardDwt = struct {
         } else {
             if ((self.typing_keys & bit_mask) == 0) return false;
             if (now_us >= self.active_until_us) {
-                // Libinput's timer kept re-arming every 500ms while the key was held,
-                // bumping last_press each time; reproduce where that sequence stands now.
                 const steps = @divFloor(now_us - self.active_until_us, timeout_long_us);
                 self.last_press_us = self.active_until_us + steps * timeout_long_us;
                 self.active_until_us = self.last_press_us + timeout_long_us;
@@ -574,9 +508,6 @@ const KeyboardDwt = struct {
     }
 };
 
-/// Libinput-style pointing-stick activity tracker (tp_trackpoint_event/tp_trackpoint_timeout).
-/// Buttons are ignored (they're used together with the touchpad) and at least three motion
-/// frames within the activity timeout are needed before the touchpad is disabled.
 const TrackpointActivity = struct {
     const timeout_us: i64 = 300_000;
     const min_events: u32 = 3;
@@ -585,7 +516,6 @@ const TrackpointActivity = struct {
     event_count: u32 = 0,
     last_event_us: i64 = 0,
 
-    /// Returns true when this event completes a motion frame that should disable the touchpad.
     fn processEvent(self: *TrackpointActivity, ev: InputEvent) bool {
         if (ev.type == EV_REL and (ev.code == REL_X or ev.code == REL_Y) and ev.value != 0) {
             self.frame_motion = true;
@@ -601,10 +531,8 @@ const TrackpointActivity = struct {
     }
 };
 
-/// Keyboard and pointing-stick activity, kept once by the Context and read by its touchpads.
 pub const Activity = struct {
     dwt: KeyboardDwt = .{},
-    // Pointing-stick activity: touchpads are disabled until trackpoint_until_us.
     trackpoint_until_us: i64 = 0,
     trackpoint_last_us: i64 = 0,
 
@@ -616,10 +544,8 @@ pub const Activity = struct {
     }
 };
 
-/// Per-touch palm bookkeeping (libinput tp_touch.palm).
 const PalmTrack = struct {
     state: PalmState = .none,
-    /// Set on touch begin; cleared once the first frame with a position is classified.
     is_new: bool = false,
     time_us: i64 = 0,
     first_x: i32 = 0,
@@ -644,7 +570,6 @@ pub const Device = struct {
 
     fd: linux.fd_t,
     path_buf: [64]u8 = @splat(0),
-    /// The loop source reading the device, and the context it belongs to.
     source: u32 = 0,
     context: ?*Context = null,
 
@@ -663,33 +588,25 @@ pub const Device = struct {
 
     abs_x: AbsInfo = .{},
     abs_y: AbsInfo = .{},
-    /// Touchpads: the palm exclusion zones, fixed once the axes are known.
     palm_edges: PalmEdges = .{},
 
-    // Pending relative deltas within one SYN_REPORT frame.
     rel: Rel = .{},
     rel_accel: PointerAccel = .{},
 
-    // Pending absolute pointer position.
     cur_abs_x: i32 = 0,
     cur_abs_y: i32 = 0,
     abs_dirty: bool = false,
 
-    // Touchpad state (MT protocol B; a single-touch pad keeps its touch in slot 0).
     slots: [max_slots]TouchSlot = @splat(.{}),
     current_slot: usize = 0,
-    /// Single-touch pads: the BTN_TOOL_* finger count.
     st_fingers: u8 = 0,
     prev_active_fingers: u8 = 0,
     scrolling_v: bool = false,
     scrolling_h: bool = false,
     scroll_lock: ScrollLock = .{},
     touch_accel: PointerAccel = .{ .kind = .touchpad },
-    // The context's keyboard and pointing-stick activity (none when standalone).
     activity: *const Activity = &Activity.idle,
-    // Activity tracker used when this device is itself a pointing stick.
     stick_activity: TrackpointActivity = .{},
-    /// Button code actually emitted when a clickpad's BTN_LEFT is held.
     clickpad_button: ?u16 = null,
 
     const Rel = struct {
@@ -705,13 +622,11 @@ pub const Device = struct {
         return std.mem.sliceTo(&self.path_buf, 0);
     }
 
-    /// Queries capabilities of an open evdev file descriptor.
     pub fn probe(fd: linux.fd_t, dev_path: []const u8) Device {
         var dev: Device = .{ .fd = fd };
         const n = @min(dev_path.len, dev.path_buf.len - 1);
         @memcpy(dev.path_buf[0..n], dev_path[0..n]);
 
-        // Request monotonic timestamps so event times match the compositor's clock.
         var clock_id: i32 = @intCast(@backingInt(linux.CLOCK.MONOTONIC));
         _ = linux.ioctl(fd, eviocsclockid, @intFromPtr(&clock_id));
 
@@ -732,7 +647,6 @@ pub const Device = struct {
         dev.has_topbuttons = bitSet(&prop_bits, INPUT_PROP_TOPBUTTONPAD);
         dev.is_pointing_stick = bitSet(&prop_bits, INPUT_PROP_POINTING_STICK);
 
-        // Keyboards advertise standard key codes (KEY_ESC..KEY_MICMUTE, 1..255).
         if (bitSet(&ev_bits, EV_KEY)) {
             for (1..256) |code| {
                 if (bitSet(&key_bits, code)) {
@@ -779,10 +693,6 @@ pub const Device = struct {
         _ = linux.ioctl(self.fd, eviocgabs(y_code), @intFromPtr(&self.abs_y));
     }
 
-    fn useful(self: *const Device) bool {
-        return self.is_keyboard or self.is_relative or self.is_absolute or self.is_touchpad;
-    }
-
     fn setLeds(self: *const Device, leds: u32) void {
         if (!self.is_keyboard or !self.has_leds or self.fd < 0) return;
         const events = [_]InputEvent{
@@ -795,20 +705,15 @@ pub const Device = struct {
         _ = linux.write(self.fd, bytes.ptr, bytes.len);
     }
 
-    /// Reads the kernel's current slot state (EVIOCGMTSLOTS), as libevdev does after
-    /// SYN_DROPPED: the dropped events may have changed any slot, and later events only
-    /// carry values that differ from it.
     fn syncSlots(self: *Device) void {
         if (!self.is_mt or self.fd < 0) return;
-        // The kernel fills only the device's own slots; past them the request keeps its
-        // zeros, which would read as tracking ID 0 (a touch that never lifts).
         var slot_info: AbsInfo = .{};
         if (linux.errno(linux.ioctl(self.fd, eviocgabs(ABS_MT_SLOT), @intFromPtr(&slot_info))) != .SUCCESS) return;
         const num_slots: usize = @intCast(std.math.clamp(slot_info.maximum + 1, 0, max_slots));
         const codes = [_]u16{ ABS_MT_TRACKING_ID, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TOOL_TYPE, ABS_MT_PRESSURE };
         for (codes) |code| {
             var request: extern struct { code: u32, values: [max_slots]i32 } = .{ .code = code, .values = @splat(0) };
-            const rc = linux.ioctl(self.fd, linux.IOCTL.IOR('E', 0x0a, @TypeOf(request)), @intFromPtr(&request)); // EVIOCGMTSLOTS
+            const rc = linux.ioctl(self.fd, linux.IOCTL.IOR('E', 0x0a, @TypeOf(request)), @intFromPtr(&request));
             if (linux.errno(rc) != .SUCCESS) continue;
             for (self.slots[0..num_slots], request.values[0..num_slots]) |*slot, value| switch (code) {
                 ABS_MT_TRACKING_ID => {
@@ -864,7 +769,6 @@ pub const Device = struct {
         }
     };
 
-    /// Libinput's tp_init_palmdetect_edge.
     fn palmEdges(self: *const Device) PalmEdges {
         const span_x = self.abs_x.maximum - self.abs_x.minimum;
         const span_y = self.abs_y.maximum - self.abs_y.minimum;
@@ -873,22 +777,18 @@ pub const Device = struct {
         const res_y = resolution(self.abs_y);
         const width_mm = @as(f64, @floatFromInt(span_x)) / res_x;
         const height_mm = @as(f64, @floatFromInt(span_y)) / res_y;
-        // Edge palm detection only for touchpads >= 70mm wide.
         if (width_mm < 70.0) return .{};
-        // Palm edges are 8% of the width on each side, capped at 8mm.
         const edge_x: i32 = @intFromFloat(@round(@min(width_mm * 0.08, 8.0) * res_x));
         var edges: PalmEdges = .{
             .left = self.abs_x.minimum + edge_x,
             .right = self.abs_x.maximum - edge_x,
         };
-        // Top edge is 5% of the height, unless the top of the pad is a button area.
         if (!self.has_topbuttons and height_mm > 55.0) {
             edges.upper = self.abs_y.minimum + @as(i32, @intFromFloat(@round(height_mm * 0.05 * res_y)));
         }
         return edges;
     }
 
-    /// Libinput's compass directions (enum directions in libinput-util.h).
     const dir_n: u8 = 1 << 0;
     const dir_ne: u8 = 1 << 1;
     const dir_e: u8 = 1 << 2;
@@ -898,7 +798,6 @@ pub const Device = struct {
     const dir_w: u8 = 1 << 6;
     const dir_nw: u8 = 1 << 7;
 
-    /// Libinput's xy_get_direction for a delta in mm (y grows downwards).
     fn xyDirection(x: f64, y: f64) u8 {
         if (@abs(x) < 2.0 and @abs(y) < 2.0) {
             if (x > 0 and y > 0) return dir_s | dir_se | dir_e;
@@ -911,7 +810,6 @@ pub const Device = struct {
             if (y < 0) return dir_ne | dir_n | dir_nw;
             return 0;
         }
-        // r in [0, 8) with 0 = North, then mark one or two close enough octants.
         var r = std.math.atan2(y, x);
         r = @mod(r + 2.5 * std.math.pi, 2.0 * std.math.pi);
         r *= 4.0 / std.math.pi;
@@ -920,9 +818,6 @@ pub const Device = struct {
         return (@as(u8, 1) << d1) | (@as(u8, 1) << d2);
     }
 
-    /// Libinput's tp_palm_detect_move_out_of_edge: an edge palm is released if it leaves
-    /// the zone within 200ms, moving within 45 degrees of horizontal (side edges) or
-    /// downwards (top edge).
     fn palmMovedOutOfEdge(self: *const Device, edges: PalmEdges, t: *const PalmTrack, x: i32, y: i32, now_us: i64) bool {
         if (now_us >= t.time_us + palm_edge_timeout_us or edges.contains(x, y)) return false;
         const directions: u8 = if (edges.inSideEdge(t.first_x))
@@ -938,32 +833,23 @@ pub const Device = struct {
         return (dirs & directions) != 0 and (dirs & ~directions) == 0;
     }
 
-    /// Libinput's default palm pressure threshold (raw units, no quirks applied).
     const palm_pressure_threshold: i32 = 130;
 
     fn isPalmPressure(self: *const Device, pressure: i32) bool {
         return self.has_mt_pressure and pressure > palm_pressure_threshold;
     }
 
-    /// Libinput's tp_stop_actions, on typing or pointing-stick activity: cancel scrolling
-    /// and acceleration unless a clickpad button is held. Existing touches are not turned
-    /// into palms; their motion is only suppressed while the activity lasts, as in libinput.
     fn stopActions(self: *Device, time: u32, sink: Sink) void {
         if (self.clickpad_button != null) return;
         self.touch_accel.reset();
         self.endScroll(time, sink);
     }
 
-    /// Whether pointer motion/scrolling is currently suppressed (libinput's tp_post_events
-    /// bails out while the keyboard or trackpoint is active).
     fn motionSuppressed(self: *const Device, now_us: i64) bool {
         if (self.clickpad_button != null) return false;
         return self.activity.dwt.isActive(now_us) or now_us < self.activity.trackpoint_until_us;
     }
 
-    /// Per-touch palm classification following libinput's tp_palm_detect ordering.
-    /// `other_finger` is whether another active, non-palm touch is down (tp_palm_detect_multifinger).
-    /// Returns true if the touch was released from palm state this frame.
     fn classifyPalm(self: *const Device, t: *PalmTrack, x: i32, y: i32, tool_type: i32, pressure: i32, other_finger: bool, now_us: i64) bool {
         const was_palm = t.state != .none;
         const begin = t.is_new;
@@ -974,12 +860,9 @@ pub const Device = struct {
             t.first_y = y;
         }
 
-        // Pressure: once a palm, always a palm.
         if ((t.state == .none or t.state == .pressure) and self.isPalmPressure(pressure)) t.state = .pressure;
         if (t.state == .pressure) return false;
 
-        // Disable-while-typing: touches starting while typing are palms; released once
-        // typing stops if no key was pressed after the touch began.
         if (begin and self.activity.dwt.isActive(now_us)) {
             t.state = .typing;
             return false;
@@ -989,7 +872,6 @@ pub const Device = struct {
             t.state = .none;
         }
 
-        // Trackpoint: same model as DWT.
         if (begin and now_us < self.activity.trackpoint_until_us) {
             t.state = .trackpoint;
             return false;
@@ -999,7 +881,6 @@ pub const Device = struct {
             t.state = .none;
         }
 
-        // Hardware palm tool type follows the kernel in both directions.
         if (t.state == .none and tool_type == MT_TOOL_PALM) {
             t.state = .tool_palm;
         } else if (t.state == .tool_palm and tool_type != MT_TOOL_PALM) {
@@ -1007,8 +888,6 @@ pub const Device = struct {
         }
         if (t.state == .tool_palm) return false;
 
-        // Edge (tp_palm_detect_edge): palms must start in the exclusion zone; released when
-        // another finger is in use or the touch swipes out of the zone quickly.
         const edges = self.palm_edges;
         if (t.state == .edge) {
             if (other_finger or self.palmMovedOutOfEdge(edges, t, x, y, now_us)) t.state = .none;
@@ -1040,7 +919,6 @@ pub const Device = struct {
         for (self.slots) |slot| if (slot.tracking_id >= 0 and slot.palm.state == .none) {
             count += 1;
         };
-        // A single-touch pad reports further fingers only through BTN_TOOL_*.
         if (self.is_mt or count == 0) return count;
         return @max(self.st_fingers, 1);
     }
@@ -1048,22 +926,18 @@ pub const Device = struct {
     fn resolution(info: AbsInfo) f64 {
         if (info.resolution > 0) return @floatFromInt(info.resolution);
         const span = info.maximum - info.minimum;
-        // Assume ~100mm touchpad width if firmware omits resolution.
         if (span > 0) return @as(f64, @floatFromInt(span)) / 100.0;
         return 40.0;
     }
 
-    /// Feeds one raw evdev InputEvent into the device state machine.
     fn processEvent(self: *Device, ev: InputEvent, sink: Sink) void {
         const time = ev.timeMs();
         switch (ev.type) {
             EV_KEY => {
-                // Ignore kernel auto-repeat (value == 2); Wayland handles repeat.
                 if (ev.value != 0 and ev.value != 1) return;
                 const pressed = ev.value == 1;
                 if (self.is_touchpad) {
                     if (ev.code == BTN_TOUCH) {
-                        // A single-touch pad's touch lives in slot 0.
                         if (!self.is_mt) {
                             const slot = &self.slots[0];
                             if (pressed and slot.tracking_id < 0) {
@@ -1084,7 +958,6 @@ pub const Device = struct {
                         else => null,
                     };
                     if (tool_fingers) |n| {
-                        // A BTN_TOOL_FINGER press doesn't lower a multi-finger count.
                         if (pressed) {
                             self.st_fingers = if (n == 1) @max(self.st_fingers, 1) else n;
                         } else if (self.st_fingers == n) {
@@ -1110,7 +983,6 @@ pub const Device = struct {
                 if (ev.code >= BTN_MOUSE and ev.code <= BTN_TASK) {
                     sink.emit(.{ .button = .{ .time = time, .button = ev.code, .pressed = pressed } });
                 } else if (self.is_keyboard and (ev.code < BTN_MOUSE or ev.code >= 0x160)) {
-                    // Keys, and consumer / media keys (KEY_OK and above).
                     sink.emit(.{ .key = .{ .time = time, .code = ev.code, .pressed = pressed } });
                 }
             },
@@ -1132,9 +1004,6 @@ pub const Device = struct {
                                 if (ev.value >= 0 and ev.value < max_slots) self.current_slot = @intCast(ev.value);
                             },
                             ABS_MT_TRACKING_ID => {
-                                // MT protocol B: the kernel keeps a slot's axis values across
-                                // touches and drops any that repeat, so x, y, tool type and
-                                // pressure carry over from the slot's previous touch.
                                 slot.tracking_id = ev.value;
                                 slot.have_prev = false;
                                 if (ev.value < 0) {
@@ -1197,7 +1066,6 @@ pub const Device = struct {
         const time = syn.timeMs();
         const now_us = syn.timeUs();
 
-        // Relative mouse motion & wheel scroll.
         const rel = self.rel;
         self.rel = .{};
         if (rel.dx != 0 or rel.dy != 0) {
@@ -1215,7 +1083,6 @@ pub const Device = struct {
             if (v120 != 0) sink.emitScroll(time, axis, @as(f64, @floatFromInt(v120)) * (15.0 / 120.0), v120, .wheel, false);
         }
 
-        // Absolute pointer (VM tablet).
         if (self.abs_dirty) {
             self.abs_dirty = false;
             const span_x = self.abs_x.maximum - self.abs_x.minimum;
@@ -1227,7 +1094,6 @@ pub const Device = struct {
             }
         }
 
-        // Touchpad motion and two-finger natural scrolling.
         if (self.is_touchpad) self.flushTouchpad(time, now_us, sink);
     }
 
@@ -1268,15 +1134,11 @@ pub const Device = struct {
     fn emitTouchDelta(self: *Device, active: u8, dx_mm: f64, dy_mm: f64, time: u32, now_us: i64, sink: Sink) void {
         if (active == 1) {
             if (dx_mm == 0 and dy_mm == 0) return;
-            // Normalize mm to libinput's 1000 DPI units and apply touchpad acceleration.
             const accel = self.touch_accel.apply(dx_mm * PointerAccel.dpi_per_mm, dy_mm * PointerAccel.dpi_per_mm, now_us);
             if (@abs(accel[0]) > 0.01 or @abs(accel[1]) > 0.01) {
                 sink.emit(.{ .motion = .{ .time = time, .dx = accel[0], .dy = accel[1] } });
             }
         } else if (active == 2) {
-            // Natural scrolling: fingers moving up (-dy) scroll content down (+axis).
-            // libinput's touchpad_scroll_filter scales finger scrolling like unaccelerated
-            // motion on the 0.9x plateau, and mutter passes it to wl_pointer.axis as is.
             const scroll_scale = PointerAccel.dpi_per_mm * PointerAccel.tp_baseline * PointerAccel.tp_magic_slowdown;
             const locked = self.scroll_lock.apply(dx_mm, dy_mm, now_us);
             const sv = -locked[1] * scroll_scale;
@@ -1293,14 +1155,11 @@ pub const Device = struct {
     }
 };
 
-// ------------------------------------------------------------------ Context
-
 pub const Context = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     interface: Interface,
     user_data: ?*anyopaque,
-    /// Reads devices and hotplug events, and calls the interface back.
     loop: *mainloop.MainLoop,
     uevent: ?UeventMonitor = null,
     uevent_source: u32 = 0,
@@ -1336,7 +1195,6 @@ pub const Context = struct {
         return true;
     }
 
-    /// A batch read from a device: its events, or its removal once reading fails.
     fn deviceReady(dev: *Device, bytes: []const u8, events: u32) bool {
         const self = dev.context.?;
         if (events & mainloop.IN == 0) {
@@ -1415,10 +1273,9 @@ pub const Context = struct {
         self.addOpenedDevice(fd, path) catch self.interface.close_restricted(fd, self.user_data);
     }
 
-    /// Adds the device open on `fd` unless it's of no use; on error the caller closes `fd`.
     fn addOpenedDevice(self: *Context, fd: linux.fd_t, path: [:0]const u8) !void {
         const probed = Device.probe(fd, path);
-        if (!probed.useful()) return error.Unsupported;
+        if (!(probed.is_keyboard or probed.is_relative or probed.is_absolute or probed.is_touchpad)) return error.Unsupported;
         const dev = try self.allocator.create(Device);
         errdefer self.allocator.destroy(dev);
         dev.* = probed;
@@ -1428,10 +1285,6 @@ pub const Context = struct {
         dev.activity = &self.activity;
         dev.source = self.loop.read(fd, 64 * @sizeOf(InputEvent), dev, deviceReady);
         dev.setLeds(self.leds);
-    }
-
-    fn removeDeviceByPath(self: *Context, path: []const u8) void {
-        if (self.indexOfPath(path)) |index| self.removeDeviceAt(index);
     }
 
     fn removeDeviceAt(self: *Context, index: usize) void {
@@ -1465,13 +1318,11 @@ pub const Context = struct {
             if (std.mem.eql(u8, uev.action, "add")) {
                 self.addDevice(path);
             } else if (std.mem.eql(u8, uev.action, "remove")) {
-                self.removeDeviceByPath(path);
+                if (self.indexOfPath(path)) |index| self.removeDeviceAt(index);
             }
         }
     }
 };
-
-// ------------------------------------------------------------------ Tests
 
 const Recorder = struct {
     events: [32]Event = undefined,
@@ -1528,34 +1379,28 @@ test "relative mouse accumulates motion and translates wheel direction" {
     send(&dev, &rec, 2, 0, EV_REL, REL_WHEEL_HI_RES, -120);
     send(&dev, &rec, 2, 0, EV_SYN, SYN_REPORT, 0);
     try std.testing.expectEqual(@as(usize, 2), rec.count);
-    // Low-to-moderate speed (~0.22 units/ms) sits on the 1:1 plateau.
     try std.testing.expectApproxEqAbs(@as(f64, 2.0), rec.events[0].motion.dx, 0.001);
     try std.testing.expectApproxEqAbs(@as(f64, -1.0), rec.events[0].motion.dy, 0.001);
-    // Kernel -120 (scroll down) -> Wayland +120 (+15.0 px).
     try std.testing.expectEqual(@as(?i32, 120), rec.events[1].scroll.value120);
     try std.testing.expectApproxEqAbs(@as(f64, 15.0), rec.events[1].scroll.value, 0.001);
 }
 
 test "relative mouse pointer acceleration matches libinput linear curve" {
-    // Profile checkpoints: slow precision, 1:1 plateau, and 2x fast cap.
     try std.testing.expectApproxEqAbs(@as(f64, 0.3), PointerAccel.profile(0.0), 0.001);
     try std.testing.expectApproxEqAbs(@as(f64, 1.0), PointerAccel.profile(0.07), 0.001);
     try std.testing.expectApproxEqAbs(@as(f64, 1.0), PointerAccel.profile(0.4), 0.001);
     try std.testing.expectApproxEqAbs(@as(f64, 2.0), PointerAccel.profile(1.5), 0.001);
 
     var accel: PointerAccel = .{};
-    // Very slow micro-movement (1 count every 50ms = 0.02 units/ms -> factor ~0.5).
     _ = accel.apply(1, 0, 1_000_000);
     const slow = accel.apply(1, 0, 1_050_000);
     try std.testing.expect(slow[0] > 0.4 and slow[0] < 0.9);
 
-    // Pause > 1s resets velocity tracking, then fast flick (20 counts / 8ms = 2.5 units/ms -> 2.0x).
     _ = accel.apply(20, 0, 3_000_000);
     const fast = accel.apply(20, 0, 3_008_000);
     try std.testing.expectApproxEqAbs(@as(f64, 40.0), fast[0], 0.001);
     try std.testing.expectApproxEqAbs(@as(f64, 0.0), fast[1], 0.001);
 
-    // Sharp direction reversal keeps accurate instantaneous velocity without cancelling deltas.
     const rev = accel.apply(-20, 0, 3_016_000);
     try std.testing.expectApproxEqAbs(@as(f64, -40.0), rev[0], 0.001);
 }
@@ -1580,20 +1425,16 @@ test "multitouch touchpad emits single-finger motion, two-finger natural scroll 
     var dev = testTouchpad();
     var rec: Recorder = .{};
 
-    // Finger 0 touches down at (400, 400) -> no motion yet.
     touch(&dev, &rec, 1, 0, 0, 1, 400, 400);
     try std.testing.expectEqual(@as(usize, 0), rec.count);
 
-    // Finger 0 moves +40 units (+1mm) in X -> emits positive dx motion.
     moveSlot(&dev, &rec, 1, 10_000, 0, 440, null);
     try std.testing.expectEqual(@as(usize, 1), rec.count);
     try std.testing.expect(rec.events[0].motion.dx > 0);
 
-    // Second finger lands (transition frame -> no jump).
     touch(&dev, &rec, 1, 20_000, 1, 2, 600, 400);
     try std.testing.expectEqual(@as(usize, 1), rec.count);
 
-    // Two-finger clickpad press -> BTN_RIGHT.
     send(&dev, &rec, 1, 25_000, EV_KEY, BTN_LEFT, 1);
     send(&dev, &rec, 1, 26_000, EV_KEY, BTN_LEFT, 0);
     try std.testing.expectEqual(@as(usize, 3), rec.count);
@@ -1602,7 +1443,6 @@ test "multitouch touchpad emits single-finger motion, two-finger natural scroll 
     try std.testing.expectEqual(@as(u32, BTN_RIGHT), rec.events[2].button.button);
     try std.testing.expect(!rec.events[2].button.pressed);
 
-    // Both fingers move up (-80 units = -2mm) -> natural scroll down (+value, inverted=true).
     send(&dev, &rec, 1, 30_000, EV_ABS, ABS_MT_SLOT, 0);
     send(&dev, &rec, 1, 30_000, EV_ABS, ABS_MT_POSITION_Y, 320);
     send(&dev, &rec, 1, 30_000, EV_ABS, ABS_MT_SLOT, 1);
@@ -1614,21 +1454,16 @@ test "multitouch touchpad emits single-finger motion, two-finger natural scroll 
     try std.testing.expect(rec.events[3].scroll.inverted);
     try std.testing.expect(!rec.events[3].scroll.stop);
 
-    // Finger 1 lifts -> scroll stop event.
     touch(&dev, &rec, 1, 40_000, 1, -1, 0, 0);
     try std.testing.expectEqual(@as(usize, 5), rec.count);
     try std.testing.expect(rec.events[4].scroll.stop);
 
-    // Every report ends a frame, so the compositor never folds two reports' scrolling
-    // into one wl_pointer.frame (GTK keeps only the last axis value of a frame).
     try std.testing.expectEqual(@as(usize, 5), rec.frames);
 }
 
 test "touchpad pointer acceleration matches libinput linear curve" {
     const mm_to_units_ms = 1.0 / 25.4;
-    const slowdown = 0.2968; // TP_MAGIC_SLOWDOWN
-    // Profile checkpoints: 0 mm/s -> 0.3x, 7..130 mm/s -> 0.9x baseline,
-    // curve above 130 mm/s, 4.8x plateau from 520 mm/s.
+    const slowdown = 0.2968;
     try std.testing.expectApproxEqAbs(@as(f64, 0.3 * slowdown), PointerAccel.touchpadProfile(0.0), 0.001);
     try std.testing.expectApproxEqAbs(@as(f64, 0.9 * slowdown), PointerAccel.touchpadProfile(7.0 * mm_to_units_ms), 0.001);
     try std.testing.expectApproxEqAbs(@as(f64, 0.9 * slowdown), PointerAccel.touchpadProfile(129.0 * mm_to_units_ms), 0.001);
@@ -1638,15 +1473,11 @@ test "touchpad pointer acceleration matches libinput linear curve" {
     try std.testing.expectApproxEqAbs(@as(f64, 4.8 * slowdown), PointerAccel.touchpadProfile(2000.0 * mm_to_units_ms), 0.001);
 
     var accel: PointerAccel = .{ .kind = .touchpad };
-    // Very slow micro-movement (0.04mm every 20ms = 2 mm/s, below the 0.9x baseline). The
-    // first event has no history and is timed over the 1s motion timeout (0.04 mm/s ->
-    // 0.304x), so Simpson smoothing towards 2 mm/s (0.5x) via 1.02 mm/s (0.402x) gives 0.402x.
     const slow_u = 0.04 * PointerAccel.dpi_per_mm;
     _ = accel.apply(slow_u, 0, 1_000_000);
     const slow = accel.apply(slow_u, 0, 1_020_000);
     try std.testing.expectApproxEqAbs(slow_u * 0.402 * slowdown, slow[0], 0.002);
 
-    // Steady baseline speed (0.2mm every 10ms = 20 mm/s -> 0.9x), timed from a restart.
     accel.reset();
     accel.restart(2_000_000);
     const mid_u = 0.2 * PointerAccel.dpi_per_mm;
@@ -1654,7 +1485,6 @@ test "touchpad pointer acceleration matches libinput linear curve" {
     const mid = accel.apply(mid_u, 0, 2_020_000);
     try std.testing.expectApproxEqAbs(mid_u * 0.9 * slowdown, mid[0], 0.01);
 
-    // Fast flick (6mm every 10ms = 600 mm/s -> 4.8x plateau).
     accel.reset();
     accel.restart(3_000_000);
     const fast_u = 6.0 * PointerAccel.dpi_per_mm;
@@ -1666,8 +1496,6 @@ test "touchpad pointer acceleration matches libinput linear curve" {
 test "touchpad velocity is the newest delta alone, as in libinput's two trackers" {
     var accel: PointerAccel = .{ .kind = .touchpad };
     accel.restart(1_000_000);
-    // Steady 20 mm/s for a while, then one 6mm delta in 10ms (600 mm/s): the flick is
-    // accelerated at once rather than averaged with the slower history.
     const mid_u = 0.2 * PointerAccel.dpi_per_mm;
     var t: i64 = 1_000_000;
     for (0..10) |_| {
@@ -1681,7 +1509,6 @@ test "touchpad velocity is the newest delta alone, as in libinput's two trackers
     const fast = accel.apply(fast_u, 0, t + 10_000);
     try std.testing.expectApproxEqAbs(fast_u * want, fast[0], 0.001);
 
-    // A restart keeps the last velocity but times the next delta from the restart.
     accel.restart(t + 500_000);
     const after = accel.apply(mid_u, 0, t + 510_000);
     const v_mid = mid_u / 10.001;
@@ -1695,7 +1522,7 @@ fn testTouchpad() Device {
         .is_touchpad = true,
         .is_mt = true,
         .is_buttonpad = true,
-        .abs_x = .{ .minimum = 0, .maximum = 4000, .resolution = 40 }, // 100mm wide, 5mm (200u) edge zones
+        .abs_x = .{ .minimum = 0, .maximum = 4000, .resolution = 40 },
         .abs_y = .{ .minimum = 0, .maximum = 3000, .resolution = 40 },
     };
     dev.palm_edges = dev.palmEdges();
@@ -1719,13 +1546,11 @@ fn sendMtTouch(dev: *Device, rec: *Recorder, sec: isize, usec: isize, slot: i32,
     }
 }
 
-/// A touch change in one slot and the report that ends it.
 fn touch(dev: *Device, rec: *Recorder, sec: isize, usec: isize, slot: i32, id: i32, x: i32, y: i32) void {
     sendMtTouch(dev, rec, sec, usec, slot, id, x, y);
     sendSyn(dev, rec, sec, usec);
 }
 
-/// Moves a slot's touch to x, and to y unless it's null, in one report.
 fn moveSlot(dev: *Device, rec: *Recorder, sec: isize, usec: isize, slot: i32, x: i32, y: ?i32) void {
     send(dev, rec, sec, usec, EV_ABS, ABS_MT_SLOT, slot);
     send(dev, rec, sec, usec, EV_ABS, ABS_MT_POSITION_X, x);
@@ -1737,25 +1562,20 @@ test "palm rejection ignores MT_TOOL_PALM and excludes it from multi-finger coun
     var dev = testTouchpad();
     var rec: Recorder = .{};
 
-    // Slot 0: hardware palm in the center of the touchpad.
     sendMtTouch(&dev, &rec, 1, 0, 0, 1, 2000, 1500);
     send(&dev, &rec, 1, 0, EV_ABS, ABS_MT_TOOL_TYPE, MT_TOOL_PALM);
     sendSyn(&dev, &rec, 1, 0);
 
-    // Moving the palm produces no motion.
     moveSlot(&dev, &rec, 1, 10_000, 0, 2080, null);
     try std.testing.expectEqual(@as(usize, 0), rec.count);
 
-    // Slot 1: real finger touches down while palm is still resting.
     touch(&dev, &rec, 1, 20_000, 1, 2, 1000, 1000);
 
-    // Moving slot 1 emits single-finger pointer motion (not two-finger scroll).
     moveSlot(&dev, &rec, 1, 30_000, 1, 1080, null);
     try std.testing.expectEqual(@as(usize, 1), rec.count);
     try std.testing.expect(rec.events[0] == .motion);
     try std.testing.expect(rec.events[0].motion.dx > 0);
 
-    // Clickpad press with 1 finger + 1 palm emits BTN_LEFT (not BTN_RIGHT).
     send(&dev, &rec, 1, 35_000, EV_KEY, BTN_LEFT, 1);
     send(&dev, &rec, 1, 36_000, EV_KEY, BTN_LEFT, 0);
     try std.testing.expectEqual(@as(usize, 3), rec.count);
@@ -1766,7 +1586,6 @@ test "palm rejection edge zones ignore resting palms and allow fast edge escape"
     var dev = testTouchpad();
     var rec: Recorder = .{};
 
-    // Touch starts in left edge zone (x=80 < 200) and stays >= 200ms -> remains palm even if it drifts out.
     touch(&dev, &rec, 1, 0, 0, 1, 80, 1500);
     moveSlot(&dev, &rec, 1, 100_000, 0, 120, null);
     moveSlot(&dev, &rec, 1, 250_000, 0, 500, null);
@@ -1774,10 +1593,8 @@ test "palm rejection edge zones ignore resting palms and allow fast edge escape"
     try std.testing.expectEqual(@as(usize, 0), rec.count);
     touch(&dev, &rec, 1, 270_000, 0, -1, 0, 0);
 
-    // Touch starts in right edge zone (x=3920 > 3800) and moves out within 200ms -> un-palms and moves cursor.
     touch(&dev, &rec, 2, 0, 0, 2, 3920, 1500);
     moveSlot(&dev, &rec, 2, 50_000, 0, 3500, null);
-    // Transition frame sets baseline without jump; next frame emits motion.
     try std.testing.expectEqual(@as(usize, 0), rec.count);
     moveSlot(&dev, &rec, 2, 60_000, 0, 3420, null);
     try std.testing.expectEqual(@as(usize, 1), rec.count);
@@ -1789,18 +1606,15 @@ test "palm rejection filters high pressure contacts and releases MT_TOOL_PALM wh
     dev.has_mt_pressure = true;
     var rec: Recorder = .{};
 
-    // Pressure above libinput's default threshold (130) marks the touch as palm.
     sendMtTouch(&dev, &rec, 1, 0, 0, 1, 1000, 1000);
     send(&dev, &rec, 1, 0, EV_ABS, ABS_MT_PRESSURE, 150);
     sendSyn(&dev, &rec, 1, 0);
-    // Dropping the pressure again doesn't release it.
     send(&dev, &rec, 1, 10_000, EV_ABS, ABS_MT_PRESSURE, 40);
     moveSlot(&dev, &rec, 1, 10_000, 0, 1100, null);
     moveSlot(&dev, &rec, 1, 20_000, 0, 1200, null);
     try std.testing.expectEqual(@as(usize, 0), rec.count);
     touch(&dev, &rec, 1, 30_000, 0, -1, 0, 0);
 
-    // MT_TOOL_PALM follows the kernel: switching back to MT_TOOL_FINGER releases the touch.
     sendMtTouch(&dev, &rec, 2, 0, 0, 2, 1000, 1000);
     send(&dev, &rec, 2, 0, EV_ABS, ABS_MT_TOOL_TYPE, MT_TOOL_PALM);
     sendSyn(&dev, &rec, 2, 0);
@@ -1808,7 +1622,7 @@ test "palm rejection filters high pressure contacts and releases MT_TOOL_PALM wh
     try std.testing.expectEqual(@as(usize, 0), rec.count);
     send(&dev, &rec, 2, 20_000, EV_ABS, ABS_MT_TOOL_TYPE, MT_TOOL_FINGER);
     moveSlot(&dev, &rec, 2, 20_000, 0, 1200, null);
-    try std.testing.expectEqual(@as(usize, 0), rec.count); // release frame re-baselines
+    try std.testing.expectEqual(@as(usize, 0), rec.count);
     moveSlot(&dev, &rec, 2, 30_000, 0, 1300, null);
     try std.testing.expectEqual(@as(usize, 1), rec.count);
 }
@@ -1816,33 +1630,28 @@ test "palm rejection filters high pressure contacts and releases MT_TOOL_PALM wh
 test "disable-while-typing follows libinput timeouts and ignores modifier combos and non-typing keys" {
     var dwt: KeyboardDwt = .{};
 
-    // Ctrl+C must NOT trigger DWT (allows Ctrl+scroll, Alt+drag, etc.).
     try std.testing.expect(!dwt.processKey(KEY_LEFTCTRL, 1, 1_000_000));
-    try std.testing.expect(!dwt.processKey(46, 1, 1_010_000)); // KEY_C
+    try std.testing.expect(!dwt.processKey(46, 1, 1_010_000));
     try std.testing.expect(!dwt.processKey(46, 0, 1_020_000));
     try std.testing.expect(!dwt.processKey(KEY_LEFTCTRL, 0, 1_030_000));
-    // Arrows, F-keys and Esc are not typing.
-    try std.testing.expect(!dwt.processKey(103, 1, 1_040_000)); // KEY_UP
+    try std.testing.expect(!dwt.processKey(103, 1, 1_040_000));
     try std.testing.expect(!dwt.processKey(KEY_F1, 1, 1_050_000));
     try std.testing.expect(!dwt.processKey(KEY_ESC, 1, 1_060_000));
     try std.testing.expect(!dwt.isActive(1_070_000));
 
-    // Shift+A triggers DWT with the 200ms timeout from the press; release doesn't extend it.
     try std.testing.expect(!dwt.processKey(KEY_LEFTSHIFT, 1, 2_000_000));
     try std.testing.expect(dwt.processKey(30, 1, 2_010_000));
     try std.testing.expect(dwt.processKey(30, 0, 2_050_000));
     try std.testing.expect(!dwt.processKey(KEY_LEFTSHIFT, 0, 2_060_000));
     try std.testing.expectEqual(@as(i64, 2_210_000), dwt.active_until_us);
 
-    // A second key while active uses the 500ms timeout.
     try std.testing.expect(dwt.processKey(48, 1, 2_100_000));
     try std.testing.expect(dwt.processKey(48, 0, 2_150_000));
     try std.testing.expectEqual(@as(i64, 2_600_000), dwt.active_until_us);
 
-    // Holding a key keeps re-arming in 500ms steps from the original timeout.
-    try std.testing.expect(dwt.processKey(30, 1, 3_000_000)); // until 3.2s
+    try std.testing.expect(dwt.processKey(30, 1, 3_000_000));
     try std.testing.expect(dwt.isActive(4_000_000));
-    try std.testing.expect(dwt.processKey(30, 0, 4_000_000)); // re-arms at 3.2, 3.7 -> until 4.2s
+    try std.testing.expect(dwt.processKey(30, 0, 4_000_000));
     try std.testing.expectEqual(@as(i64, 3_700_000), dwt.last_press_us);
     try std.testing.expectEqual(@as(i64, 4_200_000), dwt.active_until_us);
 }
@@ -1850,21 +1659,18 @@ test "disable-while-typing follows libinput timeouts and ignores modifier combos
 test "disable-while-typing treats Tab as a modifier and forgets keys after SYN_DROPPED" {
     var dwt: KeyboardDwt = .{};
 
-    // Tab alone, and Tab+key, don't trigger DWT (libinput's tp_key_is_modifier).
     try std.testing.expect(!dwt.processKey(KEY_TAB, 1, 1_000_000));
     try std.testing.expect(!dwt.processKey(30, 1, 1_010_000));
     try std.testing.expect(!dwt.processKey(30, 0, 1_020_000));
     try std.testing.expect(!dwt.processKey(KEY_TAB, 0, 1_030_000));
     try std.testing.expect(!dwt.isActive(1_040_000));
 
-    // A key whose release was dropped would keep the touchpad off for good.
     try std.testing.expect(dwt.processKey(30, 1, 2_000_000));
     try std.testing.expect(dwt.isActive(10_000_000));
     dwt.releaseKeys();
-    try std.testing.expect(dwt.isActive(2_100_000)); // the running timeout is kept
+    try std.testing.expect(dwt.isActive(2_100_000));
     try std.testing.expect(!dwt.isActive(2_300_000));
 
-    // So would a modifier whose release was dropped, by blocking DWT.
     try std.testing.expect(!dwt.processKey(KEY_LEFTCTRL, 1, 3_000_000));
     dwt.releaseKeys();
     try std.testing.expect(dwt.processKey(30, 1, 3_010_000));
@@ -1874,21 +1680,18 @@ test "a new touch keeps the slot's axis values the kernel doesn't repeat" {
     var dev = testTouchpad();
     var rec: Recorder = .{};
 
-    // First touch in slot 0 at x=1500, lifted.
     touch(&dev, &rec, 1, 0, 0, 1, 1500, 1500);
     touch(&dev, &rec, 1, 10_000, 0, -1, 0, 0);
 
-    // Second touch at the same x: the kernel sends only the new tracking ID and y.
     send(&dev, &rec, 1, 100_000, EV_ABS, ABS_MT_TRACKING_ID, 2);
     send(&dev, &rec, 1, 100_000, EV_ABS, ABS_MT_POSITION_Y, 1600);
     sendSyn(&dev, &rec, 1, 100_000);
-    try std.testing.expectEqual(PalmState.none, dev.slots[0].palm.state); // not a left-edge palm at x=0
+    try std.testing.expectEqual(PalmState.none, dev.slots[0].palm.state);
     moveSlot(&dev, &rec, 1, 110_000, 0, 1540, null);
     try std.testing.expectEqual(@as(usize, 1), rec.count);
-    try std.testing.expect(rec.events[0].motion.dx > 0 and rec.events[0].motion.dx < 20); // 1mm, not a jump from x=0
+    try std.testing.expect(rec.events[0].motion.dx > 0 and rec.events[0].motion.dx < 20);
     touch(&dev, &rec, 1, 120_000, 0, -1, 0, 0);
 
-    // A palm followed by another palm in the same slot: MT_TOOL_PALM isn't sent again.
     sendMtTouch(&dev, &rec, 2, 0, 0, 3, 2000, 1500);
     send(&dev, &rec, 2, 0, EV_ABS, ABS_MT_TOOL_TYPE, MT_TOOL_PALM);
     sendSyn(&dev, &rec, 2, 0);
@@ -1898,14 +1701,12 @@ test "a new touch keeps the slot's axis values the kernel doesn't repeat" {
     moveSlot(&dev, &rec, 2, 70_000, 0, 2300, null);
     try std.testing.expectEqual(@as(usize, 1), rec.count);
 
-    // SYN_DROPPED ends the touches but keeps the axes (no kernel state to read here).
     send(&dev, &rec, 2, 80_000, EV_SYN, SYN_DROPPED, 0);
     try std.testing.expectEqual(@as(i32, -1), dev.slots[0].tracking_id);
     try std.testing.expectEqual(@as(i32, 2300), dev.slots[0].x);
     try std.testing.expectEqual(@as(i32, MT_TOOL_PALM), dev.slots[0].tool_type);
 }
 
-/// Feeds a key to the shared activity and stops the touchpad, as Context does.
 fn typeKey(activity: *Activity, tp: *Device, rec: *Recorder, code: u16, value: i32, now_us: i64) void {
     if (activity.dwt.processKey(code, value, now_us)) tp.stopActions(@intCast(@divTrunc(now_us, 1000)), rec.sink());
 }
@@ -1916,57 +1717,48 @@ test "disable-while-typing releases touches started after the last key and only 
     tp.activity = &activity;
     var rec: Recorder = .{};
 
-    // Finger already resting/moving on the touchpad when a key is pressed.
     touch(&tp, &rec, 1, 0, 0, 1, 1500, 1500);
     moveSlot(&tp, &rec, 1, 10_000, 0, 1580, null);
     try std.testing.expectEqual(@as(usize, 1), rec.count);
 
-    typeKey(&activity, &tp, &rec, 30, 1, 1_020_000); // until 1.22s
+    typeKey(&activity, &tp, &rec, 30, 1, 1_020_000);
     typeKey(&activity, &tp, &rec, 30, 0, 1_050_000);
 
-    // Motion is paused while DWT is active...
     moveSlot(&tp, &rec, 1, 100_000, 0, 1660, null);
     try std.testing.expectEqual(@as(usize, 1), rec.count);
-    // ...and resumes for the same touch afterwards, without a jump.
     moveSlot(&tp, &rec, 1, 300_000, 0, 1740, null);
     try std.testing.expectEqual(@as(usize, 2), rec.count);
     try std.testing.expect(rec.events[1].motion.dx > 0);
     touch(&tp, &rec, 1, 310_000, 0, -1, 0, 0);
 
-    // Touch starting during DWT after the last key press: palm until DWT ends, then released.
-    typeKey(&activity, &tp, &rec, 48, 1, 2_000_000); // until 2.2s
+    typeKey(&activity, &tp, &rec, 48, 1, 2_000_000);
     typeKey(&activity, &tp, &rec, 48, 0, 2_030_000);
     touch(&tp, &rec, 2, 100_000, 0, 2, 1500, 1500);
     moveSlot(&tp, &rec, 2, 150_000, 0, 1600, null);
-    moveSlot(&tp, &rec, 2, 250_000, 0, 1700, null); // released here, re-baselined
+    moveSlot(&tp, &rec, 2, 250_000, 0, 1700, null);
     try std.testing.expectEqual(@as(usize, 2), rec.count);
     moveSlot(&tp, &rec, 2, 260_000, 0, 1780, null);
     try std.testing.expectEqual(@as(usize, 3), rec.count);
     touch(&tp, &rec, 2, 270_000, 0, -1, 0, 0);
 
-    // Touch that started during DWT and then saw another key press (resting palm while typing)
-    // stays a palm until lifted.
     typeKey(&activity, &tp, &rec, 30, 1, 3_000_000);
     touch(&tp, &rec, 3, 50_000, 0, 3, 1500, 1500);
     typeKey(&activity, &tp, &rec, 30, 0, 3_060_000);
-    typeKey(&activity, &tp, &rec, 48, 1, 3_100_000); // until 3.6s
+    typeKey(&activity, &tp, &rec, 48, 1, 3_100_000);
     typeKey(&activity, &tp, &rec, 48, 0, 3_150_000);
     moveSlot(&tp, &rec, 3, 700_000, 0, 1600, null);
     moveSlot(&tp, &rec, 3, 710_000, 0, 1700, null);
     try std.testing.expectEqual(@as(usize, 3), rec.count);
 }
 
-/// A pointing-stick event at 1 s + `usec`.
 fn stickEv(usec: isize, @"type": u16, code: u16, value: i32) InputEvent {
     return .{ .sec = 1, .usec = usec, .type = @"type", .code = code, .value = value };
 }
 
 test "trackpoint activity needs three motion frames, ignores buttons and only pauses existing touches" {
     var stick: TrackpointActivity = .{};
-    // Buttons never count (ThinkPad buttons live on the TrackPoint device).
     try std.testing.expect(!stick.processEvent(stickEv(0, EV_KEY, BTN_LEFT, 1)));
     try std.testing.expect(!stick.processEvent(stickEv(0, EV_SYN, SYN_REPORT, 0)));
-    // One motion frame with both axes counts once; three frames are needed.
     try std.testing.expect(!stick.processEvent(stickEv(10_000, EV_REL, REL_X, 1)));
     try std.testing.expect(!stick.processEvent(stickEv(10_000, EV_REL, REL_Y, 1)));
     try std.testing.expect(!stick.processEvent(stickEv(10_000, EV_SYN, SYN_REPORT, 0)));
@@ -1975,7 +1767,6 @@ test "trackpoint activity needs three motion frames, ignores buttons and only pa
     try std.testing.expect(!stick.processEvent(stickEv(30_000, EV_REL, REL_X, 0)));
     try std.testing.expect(!stick.processEvent(stickEv(30_000, EV_SYN, SYN_REPORT, 0)));
     try std.testing.expect(!stick.processEvent(stickEv(600_000, EV_REL, REL_X, 1)));
-    // Quiet for >300ms resets the count.
     try std.testing.expect(!stick.processEvent(stickEv(600_000, EV_SYN, SYN_REPORT, 0)));
     _ = stick.processEvent(stickEv(610_000, EV_REL, REL_X, 1));
     try std.testing.expect(!stick.processEvent(stickEv(610_000, EV_SYN, SYN_REPORT, 0)));
@@ -1987,7 +1778,6 @@ test "trackpoint activity needs three motion frames, ignores buttons and only pa
     tp.activity = &activity;
     var rec: Recorder = .{};
 
-    // Existing touch: paused while the trackpoint is active, resumes afterwards.
     touch(&tp, &rec, 2, 0, 0, 1, 1500, 1500);
     activity.trackpointMoved(2_010_000);
     tp.stopActions(2010, rec.sink());
@@ -1997,43 +1787,38 @@ test "trackpoint activity needs three motion frames, ignores buttons and only pa
     try std.testing.expectEqual(@as(usize, 1), rec.count);
     touch(&tp, &rec, 2, 410_000, 0, -1, 0, 0);
 
-    // New touch during activity is a palm and gets released once the trackpoint goes quiet.
     activity.trackpointMoved(3_000_000);
     tp.stopActions(3000, rec.sink());
     touch(&tp, &rec, 3, 100_000, 0, 2, 1500, 1500);
     moveSlot(&tp, &rec, 3, 200_000, 0, 1600, null);
-    moveSlot(&tp, &rec, 3, 350_000, 0, 1700, null); // released, re-baselined
+    moveSlot(&tp, &rec, 3, 350_000, 0, 1700, null);
     try std.testing.expectEqual(@as(usize, 1), rec.count);
     moveSlot(&tp, &rec, 3, 360_000, 0, 1780, null);
     try std.testing.expectEqual(@as(usize, 2), rec.count);
 }
 
 test "palm rejection edge escape requires horizontal motion and honours multifinger and top edge" {
-    var dev = testTouchpad(); // 100x75mm: side zones 8mm (320u), top zone 3.75mm (150u)
+    var dev = testTouchpad();
     var rec: Recorder = .{};
 
-    // Leaving the left edge mostly downwards within 200ms keeps it a palm.
     touch(&dev, &rec, 1, 0, 0, 1, 80, 1000);
     moveSlot(&dev, &rec, 1, 50_000, 0, 400, 1600);
     moveSlot(&dev, &rec, 1, 60_000, 0, 480, null);
     try std.testing.expectEqual(@as(usize, 0), rec.count);
     touch(&dev, &rec, 1, 70_000, 0, -1, 0, 0);
 
-    // A second finger in use releases an edge palm (two-finger scroll starting at the edge).
     touch(&dev, &rec, 2, 0, 0, 2, 1500, 1500);
     touch(&dev, &rec, 2, 10_000, 1, 3, 3950, 1500);
     try std.testing.expectEqual(PalmState.none, dev.slots[1].palm.state);
     sendMtTouch(&dev, &rec, 2, 20_000, 0, -1, 0, 0);
     touch(&dev, &rec, 2, 20_000, 1, -1, 0, 0);
 
-    // Top edge: starts as palm, released only when moving downwards out of the zone.
     touch(&dev, &rec, 3, 0, 0, 4, 2000, 50);
     try std.testing.expectEqual(PalmState.edge, dev.slots[0].palm.state);
     moveSlot(&dev, &rec, 3, 50_000, 0, 2000, 300);
     try std.testing.expectEqual(PalmState.none, dev.slots[0].palm.state);
     touch(&dev, &rec, 3, 60_000, 0, -1, 0, 0);
 
-    // No top zone when the pad has top software buttons (ThinkPad TOPBUTTONPAD).
     dev.has_topbuttons = true;
     dev.palm_edges = dev.palmEdges();
     touch(&dev, &rec, 4, 0, 0, 5, 2000, 50);
@@ -2054,18 +1839,15 @@ test "palm edge direction matches libinput xy_get_direction" {
 test "two-finger scrolling locks to the axis it moves along" {
     var lock: ScrollLock = .{};
     var t: i64 = 1_000_000;
-    // A mostly vertical swipe with sideways wobble, one report every 7ms.
     for (0..20) |_| {
         _ = lock.apply(0.15, -1.0, t);
         t += 7_000;
     }
     try std.testing.expect(lock.active_v and !lock.active_h);
-    // Once locked, a sideways wobble no longer reaches clients as horizontal scrolling.
     const out = lock.apply(0.4, -0.5, t);
     try std.testing.expectEqual(@as(f64, 0), out[0]);
     try std.testing.expectEqual(@as(f64, -0.5), out[1]);
 
-    // A steady sideways swipe locks to horizontal.
     lock = .{};
     for (0..20) |_| {
         _ = lock.apply(1.0, 0.1, t);
@@ -2074,7 +1856,6 @@ test "two-finger scrolling locks to the axis it moves along" {
     try std.testing.expect(lock.active_h and !lock.active_v);
     try std.testing.expectEqual(@as(f64, 0), lock.apply(1.0, 0.3, t)[1]);
 
-    // A long deliberate diagonal frees both axes.
     lock = .{};
     for (0..20) |_| {
         _ = lock.apply(1.0, 1.0, t);

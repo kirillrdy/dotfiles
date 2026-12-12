@@ -14,9 +14,6 @@ const max_mods = 32;
 const real_mods = [_][]const u8{ "Shift", "Lock", "Control", "Mod1", "Mod2", "Mod3", "Mod4", "Mod5" };
 const lock_mask: u32 = 1 << 1;
 
-// ---------------------------------------------------------------- Keysyms
-
-/// A keysym by name, as xkbcommon accepts it: a known name, "0x…" or "U…".
 pub fn keysymFromName(name: []const u8) ?u32 {
     const byName = struct {
         fn order(target: []const u8, entry: tables.Name) std.math.Order {
@@ -33,17 +30,15 @@ pub fn keysymFromName(name: []const u8) ?u32 {
     return null;
 }
 
-/// The character a keysym produces, or 0 (xkb_keysym_to_utf32).
 pub fn toUnicode(keysym: u32) u21 {
     if ((keysym >= 0x20 and keysym <= 0x7e) or (keysym >= 0xa0 and keysym <= 0xff)) return @intCast(keysym);
-    if (keysym == 0xff80) return ' '; // KP_Space
-    // BackSpace..Clear, KP_Multiply..KP_9, Return, Escape, Delete, KP_Tab, KP_Enter, KP_Equal.
+    if (keysym == 0xff80) return ' ';
     if ((keysym >= 0xff08 and keysym <= 0xff0b) or (keysym >= 0xffaa and keysym <= 0xffb9) or keysym == 0xff0d or keysym == 0xff1b or keysym == 0xffff or keysym == 0xff89 or keysym == 0xff8d or keysym == 0xffbd) return @intCast(keysym & 0x7f);
     if (keysym >= 0x0100d800 and keysym <= 0x0100dfff) return 0;
     if (keysym >= 0x01000000 and keysym <= 0x0110ffff) return @intCast(keysym - 0x01000000);
-    if (keysym >= 0x10081200 and keysym <= 0x10081209) return @intCast(keysym - 0x10081200 + '0'); // XF86Numeric0..9
-    if (keysym == 0x1008120a) return '*'; // XF86NumericStar
-    if (keysym == 0x1008120b) return '#'; // XF86NumericPound
+    if (keysym >= 0x10081200 and keysym <= 0x10081209) return @intCast(keysym - 0x10081200 + '0');
+    if (keysym == 0x1008120a) return '*';
+    if (keysym == 0x1008120b) return '#';
     const byKeysym = struct {
         fn order(target: u32, entry: tables.Pair) std.math.Order {
             return std.math.order(target, entry.keysym);
@@ -53,7 +48,6 @@ pub fn toUnicode(keysym: u32) u21 {
     return tables.unicode[index].cp;
 }
 
-/// The keysym for a character, preferring a current legacy keysym (xkb_utf32_to_keysym).
 fn fromUnicode(cp: u21) u32 {
     if ((cp >= 0x20 and cp <= 0x7e) or (cp >= 0xa0 and cp <= 0xff)) return cp;
     for (tables.unicode) |entry| if (entry.cp == cp and !entry.deprecated) return entry.keysym;
@@ -70,21 +64,16 @@ fn isUpper(keysym: u32) bool {
 fn isKeypad(keysym: u32) bool {
     return keysym >= 0xff80 and keysym <= 0xffbd;
 }
-/// The Caps Lock transformation: the uppercase keysym, when there is one.
 fn toUpperKeysym(keysym: u32) u32 {
     const cp = toUnicode(keysym);
     if (cp == 0) return keysym;
-    // xkbcommon uppercases ß to ẞ, which Unicode's simple mappings leave alone.
     if (cp == 0xdf) return 0x1001e9e;
     const upper = unicode.toUpper(cp);
     return if (upper == cp) keysym else fromUnicode(upper);
 }
-/// Keysyms Compose ignores: modifier and lock keys.
 fn isModifier(keysym: u32) bool {
     return (keysym >= 0xffe1 and keysym <= 0xffee) or (keysym >= 0xfe01 and keysym <= 0xfe13) or keysym == 0xff7e or keysym == 0xff7f;
 }
-
-// ---------------------------------------------------------------- Tokens
 
 const Kind = enum { ident, number, string, keyname, punct };
 const Token = struct { kind: Kind, text: []const u8 };
@@ -128,7 +117,6 @@ fn isPunct(token: Token, char: u8) bool {
     return token.kind == .punct and token.text[0] == char;
 }
 
-/// Splits tokens at `separator` outside brackets.
 const Splitter = struct {
     tokens: []const Token,
     separator: u8,
@@ -153,7 +141,6 @@ const Splitter = struct {
     }
 };
 
-/// The tokens between the brace starting at `tokens[open]` and its match.
 fn braced(tokens: []const Token, open: usize) ![]const Token {
     if (open >= tokens.len or tokens[open].kind != .punct or std.mem.indexOfScalar(u8, "{[(", tokens[open].text[0]) == null) return error.InvalidKeymap;
     var depth: usize = 0;
@@ -177,8 +164,6 @@ fn indexOfPunct(tokens: []const Token, char: u8) ?usize {
     return null;
 }
 
-// ---------------------------------------------------------------- Keymap
-
 const Entry = struct { mods: u32, mask: u32 = 0, level: u32, preserve: u32 = 0, preserve_mask: u32 = 0 };
 const Type = struct { name: []const u8, mods: u32 = 0, mask: u32 = 0, entries: std.ArrayList(Entry) = .empty };
 const Group = struct { type_name: ?[]const u8 = null, type: ?*const Type = null, levels: std.ArrayList([]const u32) = .empty };
@@ -198,7 +183,6 @@ pub const Keymap = struct {
     mod_names: std.ArrayList([]const u8) = .empty,
     mapping: [max_mods]u32 = @splat(0),
     types: std.ArrayList(Type) = .empty,
-    /// Indexed by XKB keycode (evdev code + 8).
     keys: []Key = &.{},
     names: std.StringHashMapUnmanaged(u32) = .empty,
     aliases: std.StringHashMapUnmanaged([]const u8) = .empty,
@@ -227,7 +211,6 @@ pub const Keymap = struct {
             if (std.mem.eql(u8, name, "xkb_compatibility") or std.mem.eql(u8, name, "xkb_compat")) compat = body;
             if (std.mem.eql(u8, name, "xkb_symbols")) symbols = body;
         }
-        // Virtual modifiers are declared in types and compat before use.
         if (types) |body| try self.typesSection(body);
         if (compat) |body| try self.compatSection(body);
         if (symbols) |body| try self.symbolsSection(body);
@@ -255,7 +238,6 @@ pub const Keymap = struct {
                 try self.names.put(allocator, statement[0].text, code);
             }
         }
-        // A later keycodes section keeps the names of earlier ones valid.
         var names = self.names.valueIterator();
         while (names.next()) |code| max = @max(max, code.*);
         self.keys = try allocator.alloc(Key, max + 1);
@@ -268,7 +250,6 @@ pub const Keymap = struct {
         return null;
     }
 
-    /// virtual_modifiers A,B=0x4000,…
     fn virtualModifiers(self: *Keymap, statement: []const Token) !void {
         var items = Splitter{ .tokens = statement[1..], .separator = ',' };
         while (items.next()) |item| {
@@ -284,7 +265,6 @@ pub const Keymap = struct {
         }
     }
 
-    /// A modifier expression such as Shift+LevelThree, none, all or a number.
     fn modMask(self: *const Keymap, tokens: []const Token) !u32 {
         var mask: u32 = 0;
         var terms = Splitter{ .tokens = tokens, .separator = '+' };
@@ -362,7 +342,7 @@ pub const Keymap = struct {
                 try self.virtualModifiers(statement);
             } else if (std.mem.eql(u8, head, "interpret") and statement.len >= 3 and isPunct(statement[1], '.')) {
                 const eq = indexOfPunct(statement, '=') orelse continue;
-                if (std.ascii.eqlIgnoreCase(statement[2].text, "useModMapMods")) default_level_one = isLevelOne(statement[eq + 1 ..]);
+                if (std.ascii.eqlIgnoreCase(statement[2].text, "useModMapMods")) default_level_one = statement[eq + 1 ..].len == 1 and (std.ascii.eqlIgnoreCase(statement[eq + 1 ..][0].text, "level1") or std.ascii.eqlIgnoreCase(statement[eq + 1 ..][0].text, "levelone"));
                 if (std.ascii.eqlIgnoreCase(statement[2].text, "repeat")) default_repeat = try boolean(statement[eq + 1 ..]);
             } else if (std.mem.eql(u8, head, "interpret")) {
                 const open = indexOfPunct(statement, '{') orelse continue;
@@ -388,7 +368,7 @@ pub const Keymap = struct {
                     if (eq == 0) continue;
                     const name = field[0].text;
                     const value = field[eq + 1 ..];
-                    if (std.ascii.eqlIgnoreCase(name, "useModMapMods")) interp.level_one = isLevelOne(value);
+                    if (std.ascii.eqlIgnoreCase(name, "useModMapMods")) interp.level_one = value.len == 1 and (std.ascii.eqlIgnoreCase(value[0].text, "level1") or std.ascii.eqlIgnoreCase(value[0].text, "levelone"));
                     if (std.ascii.eqlIgnoreCase(name, "repeat")) interp.repeat = try boolean(value);
                     if (std.ascii.eqlIgnoreCase(name, "virtualModifier") or std.ascii.eqlIgnoreCase(name, "virtualMod")) {
                         const mask = try self.modMask(value);
@@ -398,7 +378,6 @@ pub const Keymap = struct {
                 try collected.append(allocator, interp);
             }
         }
-        // Most specific first, as xkbcommon's compat compiler orders them.
         for ([_]bool{ true, false }) |with_symbol| {
             for ([_]Match{ .exactly, .all, .none, .any, .any_or_none }) |match| {
                 for (collected.items) |interp| {
@@ -416,9 +395,6 @@ pub const Keymap = struct {
         if (std.ascii.eqlIgnoreCase(name, "Exactly")) return .exactly;
         return error.InvalidKeymap;
     }
-    fn isLevelOne(value: []const Token) bool {
-        return value.len == 1 and (std.ascii.eqlIgnoreCase(value[0].text, "level1") or std.ascii.eqlIgnoreCase(value[0].text, "levelone"));
-    }
     fn boolean(value: []const Token) !bool {
         if (value.len != 1) return error.InvalidKeymap;
         for ([_][]const u8{ "true", "yes", "on" }) |word| if (std.ascii.eqlIgnoreCase(value[0].text, word)) return true;
@@ -428,7 +404,6 @@ pub const Keymap = struct {
 
     fn keysymToken(_: *const Keymap, token: Token) !u32 {
         if (token.kind == .number) {
-            // Single digits name the digit keysyms; other numbers are keysym values.
             if (token.text.len == 1) return '0' + @as(u32, token.text[0] - '0');
             return std.fmt.parseInt(u32, token.text, 0);
         }
@@ -437,7 +412,6 @@ pub const Keymap = struct {
         return keysymFromName(token.text) orelse NoSymbol;
     }
 
-    /// [ a, A, { b, c } ]: one keysym list per level.
     fn levels(self: *Keymap, tokens: []const Token) !std.ArrayList([]const u32) {
         const allocator = self.arena.allocator();
         var result: std.ArrayList([]const u32) = .empty;
@@ -466,7 +440,6 @@ pub const Keymap = struct {
         return &key.groups.items[index];
     }
 
-    /// [Group2] or [2] → 1.
     fn groupIndex(tokens: []const Token) !usize {
         if (tokens.len != 3 or !isPunct(tokens[0], '[')) return error.InvalidKeymap;
         const text = tokens[1].text;
@@ -502,7 +475,6 @@ pub const Keymap = struct {
                     if (std.ascii.eqlIgnoreCase(name, "type")) {
                         if (value.len != 1 or value[0].kind != .string) return error.InvalidKeymap;
                         if (eq == 1) {
-                            // A key-wide type applies to every group.
                             for (0..4) |i| {
                                 const target = try group(key, allocator, i);
                                 if (target.type_name == null) target.type_name = value[0].text;
@@ -518,7 +490,6 @@ pub const Keymap = struct {
                         key.vmods = try self.modMask(value);
                     }
                 }
-                // Trailing groups with neither symbols nor an explicit type do not exist.
                 while (key.groups.items.len > 0 and key.groups.items[key.groups.items.len - 1].levels.items.len == 0) _ = key.groups.pop();
             } else if (std.mem.eql(u8, statement[0].text, "modifier_map")) {
                 const mask = try self.modMask(statement[1..2]);
@@ -531,7 +502,6 @@ pub const Keymap = struct {
                             self.keys[code].modmap |= mask;
                         };
                     } else {
-                        // A keysym names the first key that produces it.
                         const sym = try self.keysymToken(member[0]);
                         search: for (self.keys) |*key| for (key.groups.items) |g| for (g.levels.items) |syms| for (syms) |s| if (s == sym) {
                             key.modmap |= mask;
@@ -548,7 +518,6 @@ pub const Keymap = struct {
         return null;
     }
 
-    /// xkbcommon's FindAutomaticType.
     fn automaticType(g: *const Group) []const u8 {
         const width = g.levels.items.len;
         if (width <= 1) return "ONE_LEVEL";
@@ -595,7 +564,6 @@ pub const Keymap = struct {
                 const name = g.type_name orelse automaticType(g);
                 g.type = self.findType(name) orelse self.findType("ONE_LEVEL") orelse return error.InvalidKeymap;
             }
-            // Interprets set repeat and virtual modifiers from the keysyms.
             var vmodmap = key.vmods;
             for (key.groups.items, 0..) |g, group_index| for (g.levels.items, 0..) |syms, level_index| {
                 for (syms) |sym| {
@@ -626,9 +594,6 @@ pub const Keymap = struct {
         return code < self.keys.len and self.keys[code].defined and self.keys[code].repeats;
     }
 
-    /// The real modifiers a key sets through modifier_map, for compositors
-    /// tracking modifier state from key presses.
-    /// How many layouts (groups) the keymap has.
     pub fn groupCount(self: *const Keymap) u32 {
         var count: usize = 1;
         for (self.keys) |key| count = @max(count, key.groups.items.len);
@@ -640,8 +605,6 @@ pub const Keymap = struct {
     }
 };
 
-// ---------------------------------------------------------------- State
-
 pub const State = struct {
     keymap: *const Keymap,
     mods: u32 = 0,
@@ -652,7 +615,6 @@ pub const State = struct {
         self.group = group;
     }
 
-    /// Whether a modifier (by name, real or virtual) is in effect.
     pub fn active(self: *const State, name: []const u8) bool {
         for (self.keymap.mod_names.items, 0..) |mod, i| if (std.mem.eql(u8, mod, name)) {
             const mask = self.keymap.resolve(@as(u32, 1) << @intCast(i));
@@ -672,7 +634,6 @@ pub const State = struct {
         var level_index: usize = 0;
         var preserve: u32 = 0;
         for (key_type.entries.items) |entry| {
-            // Entries naming only unmapped virtual modifiers never match.
             if (entry.mods != 0 and entry.mask == 0) continue;
             if (entry.mask == mods) {
                 level_index = entry.level;
@@ -688,14 +649,12 @@ pub const State = struct {
         return self.mods & lock_mask != 0 and consumed & lock_mask == 0;
     }
 
-    /// The single keysym a key produces, after the Caps Lock transformation.
     pub fn keysym(self: *const State, code: u32) u32 {
         const found = self.lookup(code) orelse return NoSymbol;
         if (found.syms.len != 1) return NoSymbol;
         return if (self.capsActive(found.consumed)) toUpperKeysym(found.syms[0]) else found.syms[0];
     }
 
-    /// UTF-8 for a key, or an empty slice.
     pub fn utf8(self: *const State, code: u32, buffer: []u8) []const u8 {
         const found = self.lookup(code) orelse return "";
         var length: usize = 0;
@@ -710,11 +669,8 @@ pub const State = struct {
     }
 };
 
-// ---------------------------------------------------------------- Compose
-
 pub const Status = enum { nothing, composing, composed, cancelled };
 
-/// A Compose table (XCompose format) as a trie of keysym sequences.
 pub const ComposeTable = struct {
     arena: std.heap.ArenaAllocator,
     nodes: std.ArrayList(Node) = .empty,
@@ -742,7 +698,6 @@ pub const ComposeTable = struct {
         const allocator = self.arena.allocator();
         var node: u32 = 0;
         for (sequence) |sym| {
-            // A longer sequence replaces a shorter one that is its prefix.
             self.nodes.items[node].leaf = false;
             const entry = try self.edges.getOrPut(allocator, @as(u64, node) << 32 | sym);
             if (!entry.found_existing) {
@@ -751,12 +706,9 @@ pub const ComposeTable = struct {
             }
             node = entry.value_ptr.*;
         }
-        // A shorter sequence replaces the longer ones it prefixes.
         self.nodes.items[node] = .{ .leaf = true, .text = try allocator.dupe(u8, text), .keysym = keysym };
     }
 
-    /// Loads the file chosen as xkbcommon does: $XCOMPOSEFILE, the XDG and
-    /// home XCompose files, then the locale's file under `locale_dir`.
     pub fn load(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, locale_dir: []const u8, locale: []const u8) ?*ComposeTable {
         const self = init(gpa) catch return null;
         const allocator = self.arena.allocator();
@@ -791,7 +743,6 @@ pub const ComposeTable = struct {
             return std.fmt.allocPrint(allocator, "{s}/{s}", .{ self.locale_dir, file }) catch null;
         }
 
-        /// compose.dir maps right to left (file ← locale); locale.alias left to right.
         fn lookup(self: Context, allocator: std.mem.Allocator, registry: []const u8, name: []const u8, right_to_left: bool) ?[]const u8 {
             const path = std.fmt.allocPrint(allocator, "{s}/{s}", .{ self.locale_dir, registry }) catch return null;
             const data = readAll(allocator, self.io, path) orelse return null;
@@ -801,7 +752,6 @@ pub const ComposeTable = struct {
                 if (line.len == 0 or line[0] == '#') continue;
                 const split = std.mem.indexOfAny(u8, line, " \t:") orelse continue;
                 const left = line[0..split];
-                // Either side of the colon may have spaces: "en_US.utf8 : en_US.UTF-8".
                 var rest = std.mem.trimStart(u8, line[split..], " \t");
                 if (rest.len > 0 and rest[0] == ':') rest = rest[1..];
                 rest = std.mem.trim(u8, rest, " \t");
@@ -819,7 +769,6 @@ pub const ComposeTable = struct {
 
     fn readFile(self: *ComposeTable, path: []const u8, context: Context, depth: u32) bool {
         if (depth > 8) return false;
-        // Parsed results are copied into the table, so the file itself is temporary.
         const gpa = self.arena.child_allocator;
         const data = readAll(gpa, context.io, path) orelse return false;
         defer gpa.free(data);
@@ -918,7 +867,6 @@ pub const ComposeTable = struct {
         return null;
     }
 
-    /// %% → %, %H → $HOME, %L → the locale's Compose file, %S → the system directory.
     fn expand(environ: *const std.process.Environ.Map, allocator: std.mem.Allocator, path: []const u8, context: Context) ?[]const u8 {
         var out: std.ArrayList(u8) = .empty;
         var i: usize = 0;
@@ -948,7 +896,6 @@ pub const Compose = struct {
 
     pub fn feed(self: *Compose, sym: u32) Status {
         if (isModifier(sym)) return self.status();
-        // A completed sequence starts over from the root.
         const from: u32 = if (self.table.nodes.items[self.node].leaf) 0 else self.node;
         self.previous = from;
         self.node = self.table.child(from, sym) orelse 0;
@@ -962,7 +909,6 @@ pub const Compose = struct {
         self.node = 0;
         self.previous = 0;
     }
-    /// The composed text, after `feed` returned `.composed`.
     pub fn utf8(self: *const Compose, buffer: []u8) []const u8 {
         const node = self.table.nodes.items[self.node];
         if (node.text.len > 0) return if (node.text.len <= buffer.len) blk: {
@@ -974,8 +920,6 @@ pub const Compose = struct {
         return buffer[0 .. std.unicode.utf8Encode(cp, buffer) catch return ""];
     }
 };
-
-// ---------------------------------------------------------------- Tests
 
 const test_keymap =
     \\xkb_keymap {
@@ -1026,25 +970,21 @@ test "compiled keymaps choose levels from types, virtual modifiers and Caps Lock
     var buffer: [16]u8 = undefined;
     try std.testing.expectEqual(@as(u32, 'a'), state.keysym(38));
     try std.testing.expectEqualStrings("2", state.utf8(11, &buffer));
-    state.update(1, 0, 0, 0); // Shift
+    state.update(1, 0, 0, 0);
     try std.testing.expectEqual(@as(u32, 'A'), state.keysym(38));
     try std.testing.expectEqualStrings("@", state.utf8(11, &buffer));
-    // Lock is consumed by ALPHABETIC but transforms TWO_LEVEL symbols.
     state.update(0, 0, lock_mask, 0);
     try std.testing.expectEqualStrings("A", state.utf8(38, &buffer));
     try std.testing.expectEqualStrings("2", state.utf8(11, &buffer));
-    // LevelThree maps to Mod5 through the interpret and modifier_map.
     state.update(1 << 7, 0, 0, 0);
     try std.testing.expectEqualStrings("é", state.utf8(26, &buffer));
     try std.testing.expect(state.active("LevelThree"));
     state.update(1 << 7 | 1, 0, 0, 0);
     try std.testing.expectEqualStrings("É", state.utf8(26, &buffer));
-    // NumLock (Mod2) selects the keypad digit.
     state.update(0, 0, 1 << 4, 0);
     try std.testing.expectEqual(@as(u32, 0xffb7), state.keysym(79));
     state.update(0, 0, 0, 0);
     try std.testing.expectEqual(@as(u32, 0xff95), state.keysym(79));
-    // Several keysyms on one level produce text but no single keysym.
     try std.testing.expectEqual(NoSymbol, state.keysym(66));
     try std.testing.expectEqualStrings("ab", state.utf8(66, &buffer));
     try std.testing.expect(keymap.repeats(38));
@@ -1089,7 +1029,7 @@ test "compose sequences complete, cancel, ignore modifiers and override prefixes
     var buffer: [16]u8 = undefined;
     try std.testing.expectEqual(Status.nothing, compose.feed('x'));
     try std.testing.expectEqual(Status.composing, compose.feed(0xfe51));
-    try std.testing.expectEqual(Status.composing, compose.feed(0xffe1)); // Shift_L is ignored.
+    try std.testing.expectEqual(Status.composing, compose.feed(0xffe1));
     try std.testing.expectEqual(Status.composed, compose.feed('e'));
     try std.testing.expectEqualStrings("é", compose.utf8(&buffer));
     try std.testing.expectEqual(Status.composing, compose.feed(0xff20));
@@ -1112,15 +1052,12 @@ test "compose sequences complete, cancel, ignore modifiers and override prefixes
 
 test "malformed keymaps fail instead of panicking" {
     const malformed = [_][]const u8{
-        // A type without a body.
         "xkb_keymap { xkb_keycodes { <A> = 38; }; xkb_types { type \"X\" }; }; };",
-        // An interpret predicate without its closing parenthesis.
         "xkb_keymap { xkb_keycodes { <A> = 38; }; xkb_compat { interpret Any+AnyOf( { }; }; };",
     };
     for (malformed) |text| {
         if (Keymap.parse(std.testing.allocator, text)) |keymap| keymap.deinit() else |_| {}
     }
-    // A second, smaller keycodes section keeps keys named by the first.
     const keymap = try Keymap.parse(std.testing.allocator,
         \\xkb_keymap {
         \\  xkb_keycodes { <HIGH> = 400; };

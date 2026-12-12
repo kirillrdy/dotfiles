@@ -12,14 +12,11 @@ pub const Source = struct {
     connection: *dbus.Connection,
     watch: u32 = 0,
     timer: u32 = 0,
-    /// An idle dispatch for messages buffered by a blocking call.
     backlog: u32 = 0,
     busy: u32 = 0,
-    /// Holders of a shared source (see `acquire`).
     refs: u32 = 1,
     dying: bool = false,
 
-    /// Connects to `bus` (blocking for authentication and Hello) and attaches to the default context.
     pub fn open(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, bus: dbus.Bus) !*Source {
         const connection = try dbus.Connection.open(allocator, io, environ, bus);
         errdefer connection.close();
@@ -49,7 +46,6 @@ pub const Source = struct {
 
     fn readable(self: *Source, _: i32, condition: u32) bool {
         self.busy += 1;
-        // After a hangup, drain anything still buffered, then fail what can no longer be answered.
         var keep = condition & (mainloop.ERR | mainloop.HUP) == 0;
         self.connection.readAndDispatch() catch {
             keep = false;
@@ -74,8 +70,6 @@ pub const Source = struct {
     fn scheduled(self: *Source) void {
         if (!self.dying) self.arm();
     }
-    /// Ends a dispatch: finalizes a source destroyed during it, else re-arms
-    /// the timer. Returns whether the source is still alive.
     fn leave(self: *Source) bool {
         self.busy -= 1;
         if (self.dying) {
@@ -85,7 +79,6 @@ pub const Source = struct {
         self.arm();
         return true;
     }
-    /// Re-arms the timer for the earliest call deadline.
     fn arm(self: *Source) void {
         if (self.timer != 0) _ = self.loop.remove(self.timer);
         self.timer = 0;
@@ -101,15 +94,10 @@ pub const Source = struct {
     }
 };
 
-/// One long-lived connection per bus and loop, shared like GLib's bus
-/// singletons; the loop keeps it under this key.
 fn sharedKey(comptime bus: dbus.Bus) []const u8 {
     return "desktop-dbus-loop." ++ @tagName(bus);
 }
 
-/// Returns the shared connection to `bus`, connecting on first use. Pair with `release`.
-/// Holders must cancel their pending calls and unsubscribe before releasing.
-/// The allocator used to create the connection must remain valid until its last release.
 pub fn acquire(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, bus: dbus.Bus) !*Source {
     switch (bus) {
         inline else => |known| {
@@ -118,7 +106,6 @@ pub fn acquire(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pro
                 source.refs += 1;
                 return source;
             };
-            // A broken connection stays with its current holders; new callers get a fresh one.
             const source = try Source.open(allocator, io, environ, loop, bus);
             errdefer source.destroy();
             try loop.setShared(key, source);
@@ -136,12 +123,8 @@ pub fn release(source: *Source) void {
     source.destroy();
 }
 
-/// A single method call on a private connection that closes once the reply arrives.
-/// The handler always runs later from the main loop, exactly once; calling `cancel`
-/// on the returned handle delivers a failure named `Cancelled`.
 pub fn request(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, bus: dbus.Bus, target: dbus.Connection.Call, args: anytype, timeout_ms: u32, handler: dbus.ReplyHandler, context: ?*anyopaque) ?*Request {
     const self = allocator.create(Request) catch {
-        // Without memory there is no way to defer; failing synchronously is the only option.
         handler(context, .{ .failed = .{ .name = "org.freedesktop.DBus.Error.NoMemory", .text = "Out of memory" } });
         return null;
     };
@@ -189,7 +172,7 @@ pub const Request = struct {
     }
     fn replied(self: *Request, reply: dbus.Reply) void {
         self.serial = 0;
-        if (self.idle != 0) return; // A cancellation already owns completion.
+        if (self.idle != 0) return;
         self.finish(reply);
     }
     fn finish(self: *Request, reply: dbus.Reply) void {
@@ -203,11 +186,8 @@ pub const Request = struct {
     }
 };
 
-/// A reply handler for calls whose outcome does not matter.
 pub fn ignore(_: ?*anyopaque, _: dbus.Reply) void {}
 
-/// Sends a desktop notification and ignores the outcome: a missing
-/// notification daemon must never affect the caller.
 pub fn notify(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, app_name: []const u8, icon: []const u8, summary: []const u8, body: []const u8, urgency: ?u8) void {
     const Hints = dbus.Dict([]const u8, dbus.Value);
     const entries = [_]Hints.Entry{.{ .key = "urgency", .value = .{ .byte = urgency orelse 1 } }};
@@ -215,12 +195,9 @@ pub fn notify(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proc
     _ = request(allocator, io, environ, loop, .session, .{ .destination = "org.freedesktop.Notifications", .path = "/org/freedesktop/Notifications", .interface = "org.freedesktop.Notifications", .member = "Notify" }, .{ app_name, @as(u32, 0), icon, summary, body, @as([]const []const u8, &.{}), hints, @as(i32, -1) }, 3000, &ignore, null);
 }
 
-/// Introspection XML for a single-instance service's `Command(as)` method.
 pub fn commandXml(comptime name: []const u8) []const u8 {
     return "<node><interface name='" ++ name ++ "'><method name='Command'><arg type='as' direction='in'/></method></interface></node>";
 }
-/// Sends `args` to the process owning `name` and waits. A failure is printed as
-/// `program: reason` and exits with status 1; with no owner, nothing is started.
 pub fn forwardCommand(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, program: []const u8, name: []const u8, path: []const u8, args: []const []const u8) error{ NoSessionBus, SessionNotRunning }!void {
     const connection = dbus.Connection.open(allocator, io, environ, .session) catch return error.NoSessionBus;
     defer connection.close();

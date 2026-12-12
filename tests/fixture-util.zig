@@ -27,7 +27,6 @@ fn stopFlag(done: *bool) bool {
     return true;
 }
 
-/// Runs `loop` until SIGTERM arrives.
 pub fn runUntilTerm(loop: *mainloop.MainLoop) void {
     var done = false;
     const signal = loop.signal(mainloop.SIGTERM, &done, stopFlag);

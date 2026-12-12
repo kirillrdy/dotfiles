@@ -125,7 +125,6 @@ pub const Device = struct {
                 self.stopped = true;
                 while (self.requests.items.len != 0) self.requests.items[0].finish(null);
             },
-            // Primary selection offers are not tracked; destroy them so they do not leak.
             .primary_selection => |value| if (value.id) |offer| {
                 for (self.offers.items, 0..) |entry, index| if (entry.proxy.proxy.id == offer.proxy.id) {
                     _ = self.offers.orderedRemove(index);
@@ -165,7 +164,6 @@ const Source = struct {
     }
     fn write(self: *Source, fd: i32) void {
         const client = self.device.seat.client;
-        // Text is bounded to PIPE_BUF, so the empty transfer pipe cannot block.
         if (self.bytes.len <= capacity) {
             defer _ = linux.close(fd);
             fdio.blockingFile(fd).writeStreamingAll(client.io, self.bytes) catch {};
@@ -270,8 +268,6 @@ const Request = struct {
 
 const native = @import("desktop-surface.zig");
 
-/// Hands `data` to a background `wl-copy` process that owns the
-/// selection until another client replaces it. Returns once the selection is set.
 fn copyBytes(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, data: []const u8, mime: ?[]const u8, primary: bool, paste_once: bool) !void {
     _ = allocator;
     const created = linux.memfd_create("desktop-clipboard", linux.MFD.CLOEXEC);

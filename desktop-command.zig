@@ -17,8 +17,6 @@ pub fn launch(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proc
     loop.background(pending, Pending.wait, Pending.finish);
 }
 
-/// Something the running shell does on request: from a key binding, a panel
-/// click, or a `desktop-zig VERB…` command line forwarded over the session bus.
 pub const Action = union(enum) {
     overview,
     overview_corner,
@@ -36,7 +34,6 @@ pub const Action = union(enum) {
     pub const brightness_up = parse(&.{ "brightness", "up" }).?;
     pub const brightness_down = parse(&.{ "brightness", "down" }).?;
 
-    /// The action named by command-line words such as `settings sound`.
     pub fn parse(args: []const []const u8) ?Action {
         if (args.len == 1 and std.mem.eql(u8, args[0], "overview")) return .overview;
         if (args.len == 1 and std.mem.eql(u8, args[0], "overview-corner")) return .overview_corner;
@@ -51,16 +48,12 @@ pub const Action = union(enum) {
     }
 };
 
-/// The running shell's action handler. The shell registers it on its main loop
-/// while it serves, so the compositor and panels in the same process reach it directly.
 pub const Shell = struct {
     context: *anyopaque,
     run: *const fn (?*anyopaque, Action) anyerror!void,
     pub const key = "desktop-shell-commands";
 };
 
-/// Runs `action` on `loop`'s thread after the current event; callable from any thread.
-/// A bare compositor has no shell, so there the action only reports the failure.
 pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, action: Action) void {
     const Posted = struct {
         allocator: std.mem.Allocator,
@@ -122,7 +115,6 @@ fn report(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.
     @import("desktop-notifications.zig").send(allocator, io, environ, loop, .{ .app = "Desktop", .icon = "dialog-error-symbolic", .summary = "Desktop command failed", .body = message.items });
 }
 
-/// Escapes text for notification body markup, as g_markup_escape_text.
 fn escapeMarkup(allocator: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
     for (text) |byte| switch (byte) {
         '&' => try out.appendSlice(allocator, "&amp;"),

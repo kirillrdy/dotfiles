@@ -22,17 +22,14 @@ const Session = struct {
     environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     resources: *Resources,
-    /// The shared session connection that owns org.dotfiles.Desktop.
     bus: *dbus_loop.Source,
     devices: ?*device_service.Service = null,
     device_subscription: device_service.Subscriber = undefined,
     device_subscribed: bool = false,
     panels: ?*panel.Service = null,
     notices: ?*notifications.Service = null,
-    /// The XDG desktop portal, on the shell's session connection.
     desktop_portal: ?*portal.Service = null,
     inactivity: ?*idle.Service = null,
-    /// Hibernates or powers off at a critically low battery.
     critical: ?*battery.critical.Guard = null,
     media: osd.Server,
     activities: overview.State = .{ .wallpaper = "" },
@@ -115,21 +112,17 @@ const Session = struct {
         if (self.panels) |panels| panels.destroy();
         if (self.devices) |devices| devices.destroy();
         if (self.notices) |notices| notices.destroy();
-        // Drain cancelled widget reads while their reference-counted states survive.
         while (self.loop.iteration(false)) {}
         if (self.image) |image| self.allocator.free(image);
     }
 };
-/// Lets usage widgets ask the session's collectors for a fresh reading.
 fn refreshUsage(session: *Session, kind: []const u8) void {
     if (session.serving and !session.stopping) session.data.refresh(kind);
 }
-/// Clears the main loop's `running` flag on SIGTERM/SIGINT.
 fn quit(running: *bool) bool {
     running.* = false;
     return true;
 }
-/// Runs a command forwarded by another `desktop-zig` invocation.
 fn command(self: *Session, message: *const dbus.Message) void {
     const connection = self.bus.connection;
     const args = message.read(struct { []const []const u8 }) catch return connection.replyError(message, "org.freedesktop.DBus.Error.InvalidArgs", "Expected (as)") catch {};
@@ -144,7 +137,6 @@ fn runCommand(self: *Session, action: commands.Action) anyerror!void {
 fn forward(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, args: []const []const u8) !void {
     return dbus_loop.forwardCommand(allocator, io, environ, "desktop-zig", shell_name, shell_path, args);
 }
-/// Runs a command line forwarded by another `desktop-zig` invocation.
 fn dispatch(self: *Session, args: []const []const u8) !void {
     if (self.stopping) return error.SessionStopping;
     if (args.len == 0) return error.ExpectedCommand;
@@ -184,7 +176,6 @@ pub fn main(init: std.process.Init) !void {
         window.deinit(loop);
     }
     const verb: []const u8 = if (args.len >= 2) args[1] else "";
-    // Consume NOTIFY_SOCKET before starting threads so children never inherit it.
     const notify_socket: ?[]const u8 = if (std.mem.eql(u8, verb, "compositor")) blk: {
         const value = environ.get("NOTIFY_SOCKET") orelse break :blk null;
         const copy = try arguments.dupe(u8, value);
@@ -200,7 +191,6 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     const name = std.fs.path.basename(args[0]);
-    // Executable aliases implement the SSH askpass, xdg-open and clipboard tool interfaces.
     if (std.mem.eql(u8, name, "desktop-askpass")) return helperStatus(try runAskpass(init, environ, loop, &resources, args));
     if (std.mem.eql(u8, name, "xdg-open")) return helperStatus(try runOpen(allocator, io, environ, loop, &resources, args[1..]));
     if (std.mem.eql(u8, name, "wl-copy")) return helperStatus(try @import("desktop-clipboard.zig").runCopy(allocator, io, environ, loop, args[1..]));
@@ -215,7 +205,6 @@ pub fn main(init: std.process.Init) !void {
         return @import("desktop-dm.zig").run(allocator, io, environ);
     }
     if (std.mem.eql(u8, args[1], "greeter")) {
-        // The display manager passes the descriptor of its control socket.
         if (args.len > 3) return error.InvalidGreeterArguments;
         const dm_fd: i32 = if (args.len == 3) std.fmt.parseInt(i32, args[2], 10) catch return error.InvalidGreeterArguments else -1;
         return @import("desktop-greeter.zig").run(allocator, io, environ, loop, &resources, dm_fd);
@@ -245,11 +234,9 @@ pub fn main(init: std.process.Init) !void {
         return @import("desktop-audio-session.zig").run(allocator, io, environ);
     }
     if (std.mem.eql(u8, args[1], "power")) return @import("desktop-power.zig").runArgs(init, args[1..]);
-    // Every other command goes to the running shell.
     if (handle == null) return forward(allocator, io, environ, args[1..]);
     const bus = dbus_loop.acquire(allocator, io, environ, loop, .session) catch return error.NoSessionBus;
     defer dbus_loop.release(bus);
-    // A second compositor must not start another shell.
     if ((bus.connection.requestName(shell_name, 4) catch return error.NoSessionBus) != 1) return error.AlreadyRunning;
     var introspection = try dbus.Introspection.parse(allocator, shell_xml);
     defer introspection.deinit();
@@ -257,7 +244,6 @@ pub fn main(init: std.process.Init) !void {
     defer session.deinit();
     const exported = try bus.connection.exportObject(shell_path, &introspection.interfaces[0], mainloop.erase(command), null, &session);
     defer bus.connection.unregister(exported);
-    // The compositor thread in this process hands its key bindings straight to the shell.
     var shell_commands: commands.Shell = .{ .context = &session, .run = mainloop.erase(runCommand) };
     try loop.setShared(commands.Shell.key, &shell_commands);
     defer loop.removeShared(commands.Shell.key);
@@ -267,22 +253,14 @@ pub fn main(init: std.process.Init) !void {
     defer _ = loop.remove(term);
     defer _ = loop.remove(interrupt);
     try session.start(args[2..]);
-    // Under the systemd user unit, graphical session units start once the shell
-    // owns its bus names, so autostarted applications find the portal and the
-    // notification server.
     if (notify_socket) |socket_path| try announceSession(allocator, environ, bus.connection, socket_path);
-    // The shell quits when another process takes the notification name.
     const notices = session.notices.?;
     while (running and !bus.connection.closed and !notices.name_lost) _ = loop.iteration(true);
     if (notices.name_lost) return error.NotificationNameUnavailable;
     if (running) return error.SessionBusDisconnected;
 }
-/// Variables that units in graphical-session.target need from this session.
 const session_variables = [_][]const u8{ "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", "PATH", "DISPLAY", "XCURSOR_THEME", "XCURSOR_SIZE", "EDITOR", "NEOVIDE_FORK" };
 
-/// Gives the user manager this session's variables, unsetting those this
-/// session lacks so a previous session's do not linger, then tells systemd
-/// the unit is ready, which starts graphical-session.target.
 fn announceSession(allocator: std.mem.Allocator, environ: *const std.process.Environ.Map, connection: *dbus.Connection, socket_path: []const u8) !void {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -296,12 +274,10 @@ fn announceSession(allocator: std.mem.Allocator, environ: *const std.process.Env
     try notifyReady(socket_path);
 }
 
-/// Sends READY=1 to systemd's notification socket, as sd_notify does.
 fn notifyReady(socket_path: []const u8) !void {
     var address: linux.sockaddr.un = .{ .path = @splat(0) };
     if (socket_path.len == 0 or socket_path.len >= address.path.len) return error.InvalidNotifySocket;
     @memcpy(address.path[0..socket_path.len], socket_path);
-    // A leading '@' names an abstract socket.
     if (address.path[0] == '@') address.path[0] = 0;
     const opened = linux.socket(linux.AF.UNIX, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC, 0);
     if (linux.errno(opened) != .SUCCESS) return error.NotifyFailed;
@@ -336,8 +312,6 @@ fn runOpen(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
     return if (state.ok) 0 else 1;
 }
 fn runAskpass(init: std.process.Init, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, args: []const []const u8) !u8 {
-    // Passwords should not appear in a core dump or another process's ptrace
-    // view. No password is copied into argv, an environment variable or a file.
     if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return 1;
     const text = if (args.len > 1) args[1] else "Enter your SSH passphrase:";
     const hint = environ.get("SSH_ASKPASS_PROMPT");
@@ -350,13 +324,13 @@ fn helperStatus(status: u8) void {
     if (status != 0) std.process.exit(status);
 }
 
-// Shared production namespace for isolated protocol and lifecycle clients.
 pub const mainloop = @import("desktop-loop");
 pub const keyboard = @import("desktop-keyboard.zig");
 pub const paths = @import("desktop-paths.zig");
 pub const appinfo = @import("desktop-appinfo.zig");
 pub const decode = @import("desktop-decode.zig");
 pub const png = @import("desktop-png.zig");
+pub const raster = @import("desktop-raster.zig");
 pub const power = @import("desktop-power.zig");
 pub const secrets = @import("desktop-secrets.zig");
 pub const portal = @import("desktop-portal.zig");
@@ -385,19 +359,17 @@ pub const session_actions = @import("desktop-session.zig");
 pub const commands = @import("desktop-command.zig");
 pub const dbus_loop = @import("desktop-dbus-loop.zig");
 
-// Shared collectors: blocking device and API queries run on background threads.
 const collectors = struct {
     const data = @import("desktop-panel-data.zig");
     const devices = @import("desktop-devices.zig");
     const kinds = [_][]const u8{ "monitors", "status", "disk", "codex", "claude", "antigravity" };
-    const intervals = [_]u32{ 1, 10, 10, 240, 240, 240 }; // Half-second ticks.
+    const intervals = [_]u32{ 1, 10, 10, 240, 240, 240 };
 
     pub const Service = struct {
         allocator: std.mem.Allocator,
         io: std.Io,
         environ: *const std.process.Environ.Map,
         loop: *mainloop.MainLoop,
-        /// The local time zone for usage times.
         resources: *Resources,
         panel: *panel.Service,
         sources: [kinds.len]Source = undefined,
@@ -407,7 +379,6 @@ const collectors = struct {
         devices: *devices.Service,
         subscription: devices.Subscriber = undefined,
         battery_alerts: battery.Alerts = .{},
-        /// WB_PANEL_DEMO=1 shows fixed values for screenshots instead of live data.
         demo: bool = false,
 
         pub fn start(self: *Service) void {
@@ -430,7 +401,6 @@ const collectors = struct {
         fn tick(self: *Service) bool {
             const revision = self.panel.revision();
             for (&self.sources, kinds) |*source, kind| {
-                // Initialize new panels without repeatedly repainting unchanged data.
                 if (revision != self.revision) source.publish(kind);
                 if (source.remaining > 0) source.remaining -= 1;
                 if (source.remaining == 0 and !source.busy) source.launch();
@@ -461,7 +431,7 @@ const collectors = struct {
         busy: bool = false,
         usage_error: []const u8 = "",
         cached: ?*Output = null,
-        monitor: ?data.Monitor = null, // Accessed only by this source's worker.
+        monitor: ?data.Monitor = null,
 
         fn publish(self: *Source, kind: []const u8) void {
             const placeholder = [_]data.Item{.{ .icon = data.usageIcon(kind), .text = "—" }};
@@ -497,7 +467,6 @@ const collectors = struct {
                 }
                 break :blk data.sample(alloc, self.owner.io, self.owner.environ, self.owner.resources.localZone(), kinds[self.index], self.owner.demo) catch null;
             };
-            // Transfer the arena and its typed update to the main thread.
             if (result) |value| {
                 output.value = value;
                 return output;

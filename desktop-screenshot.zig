@@ -48,12 +48,10 @@ pub const FrameCapture = struct {
     done: bool = false,
     failed: bool = false,
     y_invert: bool = false,
-    /// Called once, during Wayland dispatch, when the frame is done or has failed.
     finished: ?*const fn (?*anyopaque) void = null,
     finished_context: ?*anyopaque = null,
     reported: bool = false,
 
-    /// Starts capturing `output`; `self` must stay at this address.
     pub fn start(self: *FrameCapture, client: *const native.Client, output: wl.wl_output, paint_cursors: bool) !void {
         const source_mgr = client.output_capture orelse return error.NoScreencopy;
         const copy_mgr = client.copy_capture orelse return error.NoScreencopy;
@@ -65,7 +63,6 @@ pub const FrameCapture = struct {
         session.listen(FrameCapture, self, sessionEvent);
     }
 
-    /// Destroys the frame, session, source and releases any buffer it was copied into.
     pub fn deinit(self: *FrameCapture) void {
         if (self.frame) |frame| frame.destroy();
         if (self.session) |session| session.destroy();
@@ -154,16 +151,11 @@ pub const FrameCapture = struct {
         }
     }
 
-    /// Normalizes received pixels to XRGB/ARGB; runs on the ready event.
     pub fn onReady(self: *FrameCapture) void {
         const formats = wl.wl_shm.Format;
-        // GPU renderers can offer XBGR/ABGR instead of XRGB/ARGB. Normalize
-        // once here so PNG, clipboard, portal images and color picking agree.
         if (self.memory) |memory| {
             if (self.format == formats.bgr888) {
                 const stride = @max(self.stride, self.width * 4);
-                // Expand backwards so neither later rows nor unread pixels
-                // are overwritten, including when source rows have padding.
                 var y: usize = self.height;
                 while (y > 0) {
                     y -= 1;
@@ -171,7 +163,6 @@ pub const FrameCapture = struct {
                     while (x > 0) {
                         x -= 1;
                         const source = memory[y * self.stride + x * 3 ..][0..3];
-                        // BGR888 stores R, G, B bytes in increasing addresses.
                         const value = @as(u32, source[0]) << 16 | @as(u32, source[1]) << 8 | source[2] | 0xff000000;
                         std.mem.writeInt(u32, memory[y * stride + x * 4 ..][0..4], value, @import("builtin").cpu.arch.endian());
                     }
@@ -271,7 +262,7 @@ pub const SelectionOverlay = struct {
         fn button(self: *Layer, _: *native.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
             const owner = self.owner;
             if (owner.done) return;
-            if (code != 272) { // BTN_LEFT, independent of keyboard layout.
+            if (code != 272) {
                 if (pressed and owner.options.cancel_on_other_button) owner.cancel();
                 return;
             }
@@ -305,12 +296,11 @@ pub const SelectionOverlay = struct {
             }
         }
         fn key(self: *Layer, _: *native.Surface, code: u32, pressed: bool) void {
-            if (code != 1 or !pressed) return; // KEY_ESC.
+            if (code != 1 or !pressed) return;
             self.owner.cancel();
         }
     };
     allocator: std.mem.Allocator = undefined,
-    /// Fonts for the size labels and optional prompt hint.
     resources: *Resources = undefined,
     client: ?*native.Client = null,
     layers: std.ArrayList(*Layer) = .empty,
@@ -345,7 +335,6 @@ pub const SelectionOverlay = struct {
         self.layers.deinit(allocator);
         self.layers = .empty;
         if (self.client) |client| {
-            // Ensure overlays are gone before a new connection captures pixels.
             client.roundtrip();
             client.destroy();
         }
@@ -414,7 +403,7 @@ pub const SelectionOverlay = struct {
 };
 
 fn paintSelectionRegion(buffer: raster.Buffer, scale: u32, selected: ?Rect) void {
-    @memset(buffer.pixels, 0x59000000); // 35% black, including inactive outputs.
+    @memset(buffer.pixels, 0x59000000);
     const rect = selected orelse return;
     if (rect.w <= 1 or rect.h <= 1) return;
     const factor: i32 = @intCast(scale);
@@ -444,12 +433,9 @@ fn paintSelection(buffer: raster.Buffer, scale: u32, selected: ?Rect, label: ?fo
     if (label) |value| raster.mask(buffer, .{ .x = label_x + 8 * factor + value.left, .y = label_y + 15 * factor + value.top, .width = value.width, .height = value.height }, value.pixels, .{ .red = 1, .green = 1, .blue = 1 });
 }
 
-/// Interactive screenshot service running on the shell's main loop:
-/// drags a selection, captures the chosen output, saves to ~/Pictures/Screenshots,
-/// and places the PNG on the clipboard.
 pub const Service = struct {
     const Capture = @import("desktop-portal-capture.zig").Capture;
-    const Image = @import("desktop-image.zig").Image;
+    const Image = @import("desktop-raster.zig").Image;
 
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -504,7 +490,7 @@ pub const Service = struct {
         if (self.capture) |cap| cap.destroy();
         self.capture = null;
         const chosen = self.selected orelse {
-            if (source) |image| image.deinit(self.allocator);
+            if (source) |image| self.allocator.free(image.pixels);
             return;
         };
         self.selected = null;
@@ -512,7 +498,7 @@ pub const Service = struct {
             std.log.err("screenshot capture: failed", .{});
             return;
         };
-        defer image.deinit(self.allocator);
+        defer self.allocator.free(image.pixels);
         self.saveAndCopy(image, chosen) catch |err| std.log.err("screenshot: {s}", .{@errorName(err)});
     }
 
@@ -532,10 +518,11 @@ pub const Service = struct {
         if (x1 <= x0 or y1 <= y0) return error.CaptureFailed;
         const offset = @as(usize, y0) * image.stride + @as(usize, x0) * 4;
         const encoded = try png.encode(self.allocator, .{
-            .pixels = image.pixels[offset..],
+            .pixels = @alignCast(image.pixels[offset..]),
             .width = x1 - x0,
             .height = y1 - y0,
             .stride = image.stride,
+            .format = .xrgb,
         });
         defer self.allocator.free(encoded);
 

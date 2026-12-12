@@ -35,15 +35,12 @@ pub fn main(init: std.process.Init) !void {
         const keysym = std.fmt.parseInt(u32, value[2..], 16) catch continue;
         const name = macro["XKB_KEY_".len..];
         if (!(try seen.getOrPut(allocator, name)).found_existing) try names.append(allocator, .{ .name = name, .keysym = keysym });
-        // Legacy keysyms carry their character as "U+XXXX" (or "(U+XXXX)" when deprecated).
         const marker = std.mem.indexOf(u8, line, "U+") orelse continue;
         var end = marker + 2;
         while (end < line.len and std.ascii.isHex(line[end])) end += 1;
         var cp = std.fmt.parseInt(u32, line[marker + 2 .. end], 16) catch continue;
-        // xkbcommon maps the angle brackets to the mathematical ones, not the deprecated U+2329/U+232A.
         if (keysym == 0xabc) cp = 0x27e8;
         if (keysym == 0xabe) cp = 0x27e9;
-        // Latin-1 and Unicode keysyms convert arithmetically; others need the table.
         if ((keysym >= 0x20 and keysym <= 0x7e) or (keysym >= 0xa0 and keysym <= 0xff) or keysym >= 0x01000000) continue;
         const deprecated = marker > 0 and line[marker - 1] == '(';
         if (!(try mapped.getOrPut(allocator, keysym)).found_existing) try unicode.append(allocator, .{ .keysym = keysym, .cp = cp, .deprecated = deprecated });

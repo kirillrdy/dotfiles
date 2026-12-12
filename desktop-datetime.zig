@@ -8,7 +8,6 @@ const std = @import("std");
 
 const seconds_per_day = std.time.s_per_day;
 
-/// Parses an RFC 3339 timestamp into Unix seconds, discarding fractional seconds.
 pub fn parseTimestamp(s: []const u8) ?i64 {
     if (s.len < 20 or s[4] != '-' or s[7] != '-' or (s[10] != 'T' and s[10] != ' ') or s[13] != ':' or s[16] != ':') return null;
     const year = std.fmt.parseInt(i32, s[0..4], 10) catch return null;
@@ -38,13 +37,10 @@ pub fn parseTimestamp(s: []const u8) ?i64 {
 }
 
 pub const DateTime = struct {
-    /// Days since 1970-01-01 in local time.
     days: i64,
-    /// Seconds since local midnight.
     second: u32 = 0,
     microsecond: u32 = 0,
 
-    /// The current time in `zone`.
     pub fn now(io: std.Io, zone: *const Zone) !DateTime {
         const ts = std.Io.Clock.real.now(io);
         const sec = @divFloor(ts.nanoseconds, std.time.ns_per_s);
@@ -54,13 +50,11 @@ pub const DateTime = struct {
         return value;
     }
 
-    /// The wall-clock time in `zone` at a Unix instant.
     pub fn fromUnix(zone: *const Zone, seconds: i64) !DateTime {
         const wall = std.math.add(i64, seconds, zone.offsetAt(seconds)) catch return error.DateUnavailable;
         return .{ .days = @divFloor(wall, seconds_per_day), .second = @intCast(@mod(wall, seconds_per_day)) };
     }
 
-    /// A local time from calendar fields; month is 1 to 12.
     pub fn local(year_value: i32, month_value: i32, day_value: i32, h: i32, m: i32, s: i32) !DateTime {
         if (month_value < 1 or month_value > 12 or day_value < 1 or day_value > daysInMonth(year_value, month_value)) return error.DateUnavailable;
         if (h < 0 or h > 23 or m < 0 or m > 59 or s < 0 or s > 59) return error.DateUnavailable;
@@ -73,7 +67,6 @@ pub const DateTime = struct {
         return value;
     }
 
-    /// Moves by whole months, clamping the day to the target month's length.
     pub fn addMonths(self: DateTime, months: i32) !DateTime {
         const date = civilFromDays(self.days);
         const total = @as(i64, date.year) * 12 + (date.month - 1) + months;
@@ -88,7 +81,6 @@ pub const DateTime = struct {
         return civilFromDays(self.days).year;
     }
 
-    /// 1 (January) to 12.
     pub fn month(self: DateTime) i32 {
         return civilFromDays(self.days).month;
     }
@@ -97,12 +89,10 @@ pub const DateTime = struct {
         return civilFromDays(self.days).day;
     }
 
-    /// ISO weekday: 1 (Monday) to 7 (Sunday). 1970-01-01 was a Thursday.
     pub fn dayOfWeek(self: DateTime) i32 {
         return @intCast(@mod(self.days + 3, 7) + 1);
     }
 
-    /// 1 to 366.
     fn dayOfYear(self: DateTime) i32 {
         return @intCast(self.days - daysFromCivil(self.year(), 1, 1) + 1);
     }
@@ -119,9 +109,6 @@ pub const DateTime = struct {
         return self.days == other.days;
     }
 
-    /// strftime-style formatting into `buffer`, NUL-terminated.
-    /// Supports %a %A %b %B %d %e %f %H %I %j %m %M %p %S %y %Y %%, and a `-`
-    /// flag that drops padding. Fails when the result does not fit.
     pub fn format(self: DateTime, buffer: []u8, pattern: []const u8) ![]u8 {
         if (buffer.len == 0) return error.DateFormatFailed;
         var writer: std.Io.Writer = .fixed(buffer[0 .. buffer.len - 1]);
@@ -193,7 +180,6 @@ fn daysInMonth(year: i32, month: i32) i32 {
 
 const Civil = struct { year: i32, month: i32, day: i32 };
 
-/// Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's algorithm).
 fn daysFromCivil(year: i32, month: i32, day: i32) i64 {
     const y: i64 = @as(i64, year) - @intFromBool(month <= 2);
     const era = @divFloor(y, 400);
@@ -217,7 +203,6 @@ fn civilFromDays(days: i64) Civil {
     return .{ .year = year, .month = month, .day = day };
 }
 
-/// A POSIX TZ rule such as "AEST-10AEDT,M10.1.0,M4.1.0/3". Offsets are seconds east of UTC.
 pub const Rule = struct {
     std_offset: i32,
     dst: ?Dst = null,
@@ -225,17 +210,12 @@ pub const Rule = struct {
     const Dst = struct { offset: i32, start: Change, end: Change };
     const Change = struct {
         date: union(enum) {
-            /// Jn: 1 to 365, February 29 never counted.
             julian: u16,
-            /// n: 0 to 365, counting February 29.
             ordinal: u16,
-            /// Mm.w.d: weekday d (0 = Sunday) of week w (5 = last) of month m.
             weekday: struct { month: u8, week: u8, weekday: u8 },
         },
-        /// Seconds after local midnight; may be negative or past a day.
         time: i32 = 2 * 3600,
 
-        /// Days since the epoch on which the change happens in `year`.
         fn day(self: Change, year: i32) i64 {
             const jan1 = daysFromCivil(year, 1, 1);
             switch (self.date) {
@@ -252,7 +232,6 @@ pub const Rule = struct {
             }
         }
 
-        /// The UTC instant of the change in `year`, given the offset in effect before it.
         fn instant(self: Change, year: i32, offset_before: i32) i64 {
             return self.day(year) * seconds_per_day + self.time - offset_before;
         }
@@ -265,7 +244,6 @@ pub const Rule = struct {
         if (parser.done()) return .{ .std_offset = std_offset };
         try parser.name();
         const dst_offset = if (!parser.done() and parser.peek() != ',') -try parser.time(false) else std_offset + 3600;
-        // Without explicit rules, glibc and musl apply the US rules.
         var start: Change = .{ .date = .{ .weekday = .{ .month = 3, .week = 2, .weekday = 0 } } };
         var end: Change = .{ .date = .{ .weekday = .{ .month = 11, .week = 1, .weekday = 0 } } };
         if (!parser.done()) {
@@ -283,7 +261,6 @@ pub const Rule = struct {
         const year = civilFromDays(@divFloor(t + self.std_offset, seconds_per_day)).year;
         const start = dst.start.instant(year, self.std_offset);
         const end = dst.end.instant(year, dst.offset);
-        // Southern-hemisphere rules start daylight saving late in the year and end it early.
         const in_dst = if (start < end) t >= start and t < end else !(t >= end and t < start);
         return if (in_dst) dst.offset else self.std_offset;
     }
@@ -323,7 +300,6 @@ pub const Rule = struct {
             if (self.index == start) return error.InvalidTimeZone;
             return value;
         }
-        /// [+-]hh[:mm[:ss]] in seconds. Rule times may reach 167 hours (RFC 8536).
         fn time(self: *Parser, rule_time: bool) !i32 {
             var sign: i32 = 1;
             if (!self.done() and (self.peek() == '+' or self.peek() == '-')) {
@@ -372,24 +348,20 @@ pub const Rule = struct {
     };
 };
 
-/// A time zone: TZif transitions with an optional rule for later times, a bare rule, or UTC.
 pub const Zone = struct {
     tz: ?std.tz.Tz = null,
     rule: ?Rule = null,
 
     pub const utc: Zone = .{};
 
-    /// Seconds east of UTC in effect at the instant `t`.
     fn offsetAt(self: *const Zone, t: i64) i32 {
         const tz = self.tz orelse return if (self.rule) |rule| rule.offsetAt(t) else 0;
         const transitions = tz.transitions;
         if (transitions.len == 0 or t < transitions[0].ts) {
             if (transitions.len == 0) if (self.rule) |rule| return rule.offsetAt(t);
-            // RFC 8536: local time type 0 applies before the first transition.
             return if (tz.timetypes.len > 0) tz.timetypes[0].offset else 0;
         }
         if (t >= transitions[transitions.len - 1].ts) if (self.rule) |rule| return rule.offsetAt(t);
-        // The last transition at or before t; the first one is, as checked above.
         const atOrBefore = struct {
             fn predicate(instant: i64, transition: std.tz.Transition) bool {
                 return transition.ts <= instant;
@@ -399,7 +371,6 @@ pub const Zone = struct {
         return transitions[after - 1].timetype.offset;
     }
 
-    /// Parses TZif data; the zone owns allocations from `allocator`.
     pub fn parse(allocator: std.mem.Allocator, data: []const u8) !Zone {
         var reader: std.Io.Reader = .fixed(data);
         var tz = try std.tz.Tz.parse(allocator, &reader);
@@ -413,8 +384,6 @@ pub const Zone = struct {
         self.* = .{};
     }
 
-    /// The zone libc would use: $TZ as a file path, a zoneinfo name or a POSIX
-    /// rule, otherwise /etc/localtime, otherwise UTC.
     pub fn load(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Zone {
         var value = environ.get("TZ") orelse return loadFile(allocator, io, "/etc/localtime") orelse utc;
         if (value.len > 0 and value[0] == ':') value = value[1..];
@@ -432,7 +401,6 @@ pub const Zone = struct {
     }
 
     fn loadFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ?Zone {
-        // Compiled zones are a few kilobytes; the largest is well under this.
         const buffer = @import("desktop-paths.zig").readFile(allocator, io, path, 256 * 1024) catch return null;
         defer allocator.free(buffer);
         return parse(allocator, buffer) catch null;
@@ -484,7 +452,6 @@ test "formatting matches strftime in the C locale" {
 
 test "POSIX rules place daylight saving in both hemispheres" {
     const melbourne = try Rule.parse("AEST-10AEDT,M10.1.0,M4.1.0/3");
-    // 2024-10-06 02:00 AEST starts AEDT; 2025-04-06 03:00 AEDT ends it.
     const start: i64 = daysFromCivil(2024, 10, 6) * seconds_per_day + 2 * 3600 - 10 * 3600;
     try std.testing.expectEqual(@as(i32, 10 * 3600), melbourne.offsetAt(start - 1));
     try std.testing.expectEqual(@as(i32, 11 * 3600), melbourne.offsetAt(start));

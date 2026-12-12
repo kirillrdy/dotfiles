@@ -98,7 +98,7 @@ pub const Item = struct {
     icon: Label = .{},
     tooltip: Label = .{},
     action: ?@import("desktop-command.zig").Action = null,
-    image: ?decode.Image = null,
+    image: ?raster.Image = null,
     icon_scale: u32 = 0,
     visible: bool = false,
     rect: Rect = .{ .x = 0, .y = 0, .width = 0, .height = 0 },
@@ -106,20 +106,20 @@ pub const Item = struct {
         self.label.deinit(allocator);
         self.icon.deinit(allocator);
         self.tooltip.deinit(allocator);
-        if (self.image) |image| image.deinit(allocator);
+        if (self.image) |image| allocator.free(image.pixels);
         self.image = null;
     }
     pub fn setIcon(self: *Item, allocator: std.mem.Allocator, value: []const u8) void {
         if (std.mem.eql(u8, self.icon.value, value)) return;
         self.icon.set(allocator, value);
-        if (self.image) |image| image.deinit(allocator);
+        if (self.image) |image| allocator.free(image.pixels);
         self.image = null;
         self.icon_scale = 0;
     }
     fn prepare(self: *Item, resources: *Resources, allocator: std.mem.Allocator, renderer: *text.Renderer, scale: u32, small: bool, tint: raster.Color) !void {
         try self.label.prepare(allocator, renderer, scale, if (small) 12 else 14.666, true, null, false);
         if (self.icon_scale == scale) return;
-        if (self.image) |image| image.deinit(allocator);
+        if (self.image) |image| allocator.free(image.pixels);
         self.image = null;
         if (self.icon.value.len != 0) {
             self.image = @import("desktop-icons.zig").load(resources, allocator, self.icon.value, 16, scale, tint);
@@ -134,10 +134,6 @@ pub const Item = struct {
         if (!show_label) return;
         if (self.icon.value.len != 0) x += 16 + (if (self.label.value.len != 0) @as(f64, 6) else 0);
         self.label.paint(buffer, x, (self.rect.height - self.label.height()) / 2, foreground);
-    }
-    /// Usage widgets with an icon replace the percent label with the pace bars.
-    fn barsReplaceLabel(self: *const Item) bool {
-        return self.icon.value.len != 0;
     }
 };
 pub const Graph = struct {
@@ -156,7 +152,6 @@ pub const Graph = struct {
     }
     pub fn paint(self: *const Graph, canvas: raster.Canvas, x: f64, width: f64, height: f64, foreground: raster.Color) void {
         if (width <= 0 or height <= 0) return;
-        // Match system-monitor-next's #ffffff16 chart background and stepped area polygon.
         canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = x, .y = 0, .width = width, .height = height }, .radius = 0 } }}, withAlpha(foreground, @as(f64, 0x16) / 255.0));
         if (self.series == 0 or self.count < 2) return;
         var maximum = self.maximum;
@@ -208,7 +203,6 @@ pub const Graph = struct {
 };
 
 pub const View = struct {
-    /// Icons for the items.
     resources: *Resources,
     renderer: text.Renderer,
     items: [8]Item = @splat(.{}),
@@ -218,7 +212,6 @@ pub const View = struct {
     monitors: bool = false,
     status: bool = false,
     usage: bool = false,
-    /// Remaining percent and expected pace for the 5-hour (0) and weekly (1) windows.
     window_percent: [2]?f64 = .{ null, null },
     window_pace: [2]?f64 = .{ null, null },
     disk: bool = false,
@@ -227,11 +220,8 @@ pub const View = struct {
     overview: bool = false,
     workspace_count: u8 = 2,
     workspace_active: u8 = 0,
-    /// Width of each monitor graph; one point per sample, so 100 shows the whole history.
     graph_width: f64 = 100,
-    /// Tight padding and unlabeled graphs, for a crowded macOS menu bar.
     compact: bool = false,
-    /// Text, icon and chart chrome color; the panel is dark, macOS menu bars may be light.
     foreground: raster.Color = white,
     scale: u32 = 1,
     width: u32 = 1,
@@ -262,8 +252,8 @@ pub const View = struct {
             try item.prepare(self.resources, allocator, &self.renderer, scale, self.usage, self.foreground);
             const gap: f64 = if (self.status) 8 else 0;
             x += gap / 2;
-            const width = if (self.hasBars())
-                (if (item.barsReplaceLabel()) @as(f64, 16) else item.label.width()) + usage_bar_spacing + usage_bar_width
+            const width = if (self.usage and (self.window_percent[0] != null or self.window_percent[1] != null))
+                (if (item.icon.value.len != 0) @as(f64, 16) else item.label.width()) + usage_bar_spacing + usage_bar_width
             else
                 (if (item.icon.value.len != 0) @as(f64, 16) else 0) + (if (item.icon.value.len != 0 and item.label.value.len != 0) @as(f64, 6) else 0) + item.label.width();
             item.rect = .{ .x = x, .y = 0, .width = width, .height = height };
@@ -271,25 +261,19 @@ pub const View = struct {
         }
         self.width = @intFromFloat(@ceil(@max(1, x + padding)));
     }
-    /// A monitor's rotated name, its graph and the gap before the next one.
     fn graphSlot(self: *const View) f64 {
         return self.graphLabel() + self.graph_width + 4;
     }
-    /// The rotated monitor name before each graph, which compact views leave out.
     fn graphLabel(self: *const View) f64 {
         return if (self.compact) 0 else 14;
     }
     fn sidePadding(self: *const View) f64 {
         return if (self.disk) 0 else if (self.compact) 4 else if (self.usage) 8 else 18;
     }
-    /// Changes the foreground; icons are tinted again on the next prepare.
     pub fn setForeground(self: *View, color: raster.Color) void {
         if (std.meta.eql(self.foreground, color)) return;
         self.foreground = color;
         for (&self.items) |*item| item.icon_scale = 0;
-    }
-    fn hasBars(self: *const View) bool {
-        return self.usage and (self.window_percent[0] != null or self.window_percent[1] != null);
     }
     pub fn hit(self: *const View, x: f64, y: f64) ?usize {
         for (self.items, 0..) |item, i| if (item.visible and item.rect.contains(x, y)) return i;
@@ -328,7 +312,6 @@ pub const View = struct {
         } else if (self.monitors) {
             for (self.graphs, 0..) |graph, i| {
                 const x = padding + @as(f64, @floatFromInt(i)) * self.graphSlot();
-                // Rotate the cached name mask counterclockwise without Cairo.
                 if (graph.name.mask) |m| {
                     for (0..m.height) |y| for (0..m.width) |column| {
                         const alpha = m.pixels[y * m.width + column];
@@ -340,12 +323,11 @@ pub const View = struct {
                 graph.paint(canvas, x + self.graphLabel(), self.graph_width, height, fg);
             }
         } else if (self.clock.value.len != 0) self.clock.paint(buffer, padding, (height - self.clock.height()) / 2, fg) else {
-            const has_bars = self.hasBars();
+            const has_bars = self.usage and (self.window_percent[0] != null or self.window_percent[1] != null);
             for (self.items) |item| {
                 if (!item.visible) continue;
-                item.paint(buffer, self.scale, fg, !has_bars or !item.barsReplaceLabel());
+                item.paint(buffer, self.scale, fg, !has_bars or item.icon.value.len == 0);
                 if (!has_bars) continue;
-                // Icon on the left; 5-hour bar on top, weekly bar underneath, centred vertically.
                 const bar_x = item.rect.x + item.rect.width - usage_bar_width;
                 const top = (height - 2 * usage_bar_height - usage_bar_gap) / 2;
                 for (self.window_percent, self.window_pace, 0..) |percent, pace, i| {
@@ -406,14 +388,12 @@ fn paintUsageBar(canvas: raster.Canvas, bar: raster.Rect, percent: f64, pace: ?f
 }
 
 pub const Usage = struct {
-    /// The refresh icon.
     resources: *Resources,
     renderer: text.Renderer,
     titles: [2]Label = .{ .{ .value = "5-Hour Remaining" }, .{ .value = "Weekly Remaining" } },
     percent: [2]Label = .{ .{ .value = "—" }, .{ .value = "—" } },
     reset: [2]Label = .{ .{ .value = "Resets: —" }, .{ .value = "Resets: —" } },
     values: [2]f64 = .{ 0, 0 },
-    /// Remaining share expected from even usage; fill beyond the marker is surplus, short of it deficit.
     pace: [2]?f64 = .{ null, null },
     checked: Label = .{ .value = "Checked: —" },
     error_label: Label = .{},
@@ -451,7 +431,7 @@ pub const Usage = struct {
     fn prepareRefreshIcon(self: *Usage, allocator: std.mem.Allocator, scale: u32) !void {
         if (self.refresh_icon_scale == scale) return;
         const image = @import("desktop-icons.zig").load(self.resources, allocator, "view-refresh-symbolic", 14, scale, @import("desktop-icons.zig").white) orelse return;
-        defer image.deinit(allocator);
+        defer allocator.free(image.pixels);
         var width: u32 = 0;
         var height: u32 = 0;
         const coverage = try imaging.alphaMask(allocator, image, &width, &height);
@@ -478,7 +458,6 @@ pub const Usage = struct {
             filled.width *= self.values[i] / 100;
             if (filled.width > 0) canvas.draw(&.{.{ .rounded = filled }}, usageColor(self.values[i]));
             if (self.pace[i]) |expected| {
-                // Even-usage marker: the fill reaching past it is surplus, stopping short is deficit.
                 const x = bar.x + bar.width * std.math.clamp(expected, 0, 100) / 100;
                 const marker: raster.Shape = .{ .line = .{ .start = .{ .x = x, .y = bar.y - 4 }, .end = .{ .x = x, .y = bar.y + bar.height + 4 }, .radius = 1 } };
                 const outline: raster.Shape = .{ .line = .{ .start = marker.line.start, .end = marker.line.end, .radius = 2 } };
@@ -596,7 +575,6 @@ test "usage panel view paints icon then 5-hour and weekly pace bars instead of t
     view.items[0].setIcon(allocator, "test-usage-symbolic");
     view.items[0].label.set(allocator, "54%");
 
-    // Without usage data, the label layout is kept.
     try view.prepare(allocator, 1, 32);
     const label_width = view.width;
 
@@ -609,21 +587,18 @@ test "usage panel view paints icon then 5-hour and weekly pace bars instead of t
     const pixels = try allocator.alloc(u32, width * 32);
     defer allocator.free(pixels);
 
-    // Bars are centred: 5-hour spans rows 8.5..14.5, weekly rows 17.5..23.5.
     const five_row = 11 * width;
     const weekly_row = 20 * width;
     const bar_x: f64 = @as(f64, @floatFromInt(width)) - 8 - 44;
     const surplus_x: usize = @intFromFloat(bar_x + 44 * 0.65);
     const deficit_x: usize = @intFromFloat(bar_x + 44 * 0.42);
 
-    // Weekly surplus (85% vs 40% pace) is green; 5-hour deficit (20% vs 65% pace) is red/orange.
     view.paint(.{ .pixels = pixels, .width = width, .height = 32 });
     const surplus_px = pixels[weekly_row + surplus_x];
     try std.testing.expect(((surplus_px >> 8) & 255) > ((surplus_px >> 16) & 255) + 50);
     const deficit_px = pixels[five_row + deficit_x];
     try std.testing.expect(((deficit_px >> 16) & 255) > ((deficit_px >> 8) & 255) + 50);
 
-    // And the other way round.
     view.window_percent = .{ 85, 20 };
     view.window_pace = .{ 40, 65 };
     view.paint(.{ .pixels = pixels, .width = width, .height = 32 });

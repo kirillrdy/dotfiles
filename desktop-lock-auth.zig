@@ -6,18 +6,15 @@ const linux = std.os.linux;
 
 const default_helper: [*:0]const u8 = "/run/wrappers/bin/unix_chkpwd";
 
-/// Verifies `user`'s password and account validity using `/run/wrappers/bin/unix_chkpwd`.
 pub fn authenticate(user: [*:0]const u8, password: [*:0]const u8) bool {
     const ok = authenticateWith(default_helper, user, password);
     if (!ok) std.log.warn("auth: authentication failure for {s}", .{std.mem.span(user)});
     return ok;
 }
 
-/// Runs `helper <user> nonull` (with NUL-terminated `password` on stdin) and `helper <user> chkexpiry`.
 fn authenticateWith(helper: [*:0]const u8, user: [*:0]const u8, password: [*:0]const u8) bool {
     const pass = std.mem.span(password);
     if (pass.len == 0 or pass.len > 4096) return false;
-    // unix_chkpwd's read_passwords expects a NUL-terminated password on stdin.
     if (!runHelper(helper, user, "nonull", pass.ptr[0 .. pass.len + 1])) return false;
     return runHelper(helper, user, "chkexpiry", null);
 }

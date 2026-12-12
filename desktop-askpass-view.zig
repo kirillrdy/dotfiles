@@ -78,15 +78,12 @@ pub const View = struct {
             .confirm => "Allow",
             .information => "Close",
         } }, 0..) |value, i| {
-            // GNOME Shell's message dialogs centre an extra-bold headline.
             self.masks[i] = if (i == 0)
                 try self.renderer.renderLayout(allocator, value, .{ .font = "Adwaita Sans Extra-Bold", .size = 20 * @as(f64, @floatFromInt(scale)), .dpi = 96 * @as(f64, @floatFromInt(scale)), .width = (self.width - 2 * margin) * scale, .line_height = 26 * scale, .lines = 4, .alignment = .center, .origin = .top })
             else
                 try self.renderer.renderLayout(allocator, value, .{ .font = "Adwaita Sans Bold", .size = 14.666 * @as(f64, @floatFromInt(scale)), .dpi = 96 * @as(f64, @floatFromInt(scale)), .origin = .top });
         }
         self.title_height = @max(26, std.math.divCeil(u32, self.masks[0].?.logical_height, scale) catch unreachable);
-        // Cache public text in bounded paragraphs. Long prompts are scrollable
-        // and retain every character, including host-key fingerprints.
         var paragraphs = std.mem.splitScalar(u8, prompt, '\n');
         while (paragraphs.next()) |paragraph| {
             var remaining = paragraph;
@@ -121,7 +118,6 @@ pub const View = struct {
         self.height = @intFromFloat(self.barY() + bar_height);
         self.scale = scale;
     }
-    /// Top of the description, below the centred headline.
     fn promptY(self: *const View) f64 {
         return margin_top + @as(f64, @floatFromInt(self.title_height)) + 12;
     }
@@ -132,9 +128,6 @@ pub const View = struct {
         var rect = self.entryRect();
         rect.y += 86;
         return rect;
-    }
-    fn lastEntryRect(self: *const View) Rect {
-        return if (self.confirmation) self.confirmationRect() else self.entryRect();
     }
     fn choiceRect(self: *const View, index: usize) Rect {
         return .{ .x = margin, .y = self.entryRect().y + @as(f64, @floatFromInt(index * 50)), .width = @floatFromInt(self.width - 2 * margin), .height = 42 };
@@ -147,9 +140,8 @@ pub const View = struct {
         for (choice_targets, 0..) |choice, i| if (target == choice) return i < self.choices.len and self.enabled and self.choices[i].enabled;
         return false;
     }
-    /// Top of GNOME's button bar, which spans the dialog's full width.
     fn barY(self: *const View) f64 {
-        const content = self.lastEntryRect().y - 24 + @as(f64, @floatFromInt(self.choices.len * 50)) + @as(f64, @floatFromInt(self.status_height)) + (if (self.mode == .password) @as(f64, 66) else @as(f64, 0));
+        const content = (if (self.confirmation) self.confirmationRect() else self.entryRect()).y - 24 + @as(f64, @floatFromInt(self.choices.len * 50)) + @as(f64, @floatFromInt(self.status_height)) + (if (self.mode == .password) @as(f64, 66) else @as(f64, 0));
         return content + margin_top;
     }
     pub fn buttonRect(self: *const View, target: Target) Rect {
@@ -189,7 +181,6 @@ pub const View = struct {
         self.keyboard_focus = true;
     }
     pub fn paint(self: *const View, target: raster.Buffer) void {
-        // Transparent outside the rounded card, as GNOME Shell's modal dialogs.
         @memset(target.pixels, 0);
         const canvas: raster.Canvas = .{ .target = target, .scale = @floatFromInt(self.scale) };
         const width: f64 = @floatFromInt(self.width);
@@ -205,7 +196,7 @@ pub const View = struct {
             paintMask(canvas, self.masks[5].?, margin, self.confirmationRect().y - 24);
         }
         if (self.masks[3]) |mask| {
-            mask.paint(canvas, margin, self.lastEntryRect().y + 54, color(if (self.status_error) 0xff7b83 else 0xffffff));
+            mask.paint(canvas, margin, (if (self.confirmation) self.confirmationRect() else self.entryRect()).y + 54, color(if (self.status_error) 0xff7b83 else 0xffffff));
         }
         for (self.choices, 0..) |choice, i| {
             const rect = self.choiceRect(i);
@@ -228,7 +219,6 @@ pub const View = struct {
         }
     }
 };
-// GNOME Shell modal dialog metrics (dark style).
 const margin = 40;
 const margin_top = 32;
 const radius = 18;
@@ -286,7 +276,6 @@ test "askpass geometry scales, wraps public text and defaults confirmation to de
     try std.testing.expect(long_view.parts.items.len > 10 and long_view.prompt_height > 1000);
     const excessive = try allocator.dupeSentinel(u8, &@as([500]u8, @splat('\n')), 0);
     defer allocator.free(excessive);
-    // A preparation failure must release every partially prepared mask once.
     try std.testing.expectError(error.PromptTooLarge, long_view.prepare(allocator, excessive, 2));
 }
 

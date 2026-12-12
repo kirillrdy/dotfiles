@@ -3,11 +3,9 @@ const std = @import("std");
 const dbus = @import("dbus");
 
 pub const Dict = dbus.Properties;
-/// Reports a portal response code and its results; the results are borrowed for the call.
 pub const Completion = *const fn (?*anyopaque, u32, Dict) void;
 pub const empty: Dict = .{ .entries = &.{} };
 
-/// Extracts an `a{sv}` D-Bus dictionary value into a `Dict` (entries borrow from `value`).
 pub fn fromValue(arena: std.mem.Allocator, value: dbus.Value) !Dict {
     const items = switch (value) {
         .array => |array| array.items,
@@ -18,7 +16,6 @@ pub fn fromValue(arena: std.mem.Allocator, value: dbus.Value) !Dict {
     return .{ .entries = entries };
 }
 
-/// Untyped lookup by key in a `Dict`.
 pub fn lookup(entries: []const Dict.Entry, key: []const u8) ?dbus.Value {
     for (entries) |entry| if (std.mem.eql(u8, entry.key, key)) return entry.value;
     return null;
@@ -26,7 +23,6 @@ pub fn lookup(entries: []const Dict.Entry, key: []const u8) ?dbus.Value {
 
 pub fn Options(comptime invalid: anyerror) type {
     return struct {
-        /// The option's value, null when missing, or `invalid` when it has another type.
         pub fn get(options: Dict, key: []const u8, signature: []const u8) !?dbus.Value {
             for (options.entries) |entry| {
                 if (!std.mem.eql(u8, entry.key, key)) continue;
@@ -46,7 +42,6 @@ pub fn Options(comptime invalid: anyerror) type {
     };
 }
 
-/// Collects response results.
 pub const Results = struct {
     arena: std.mem.Allocator,
     entries: std.ArrayList(Dict.Entry) = .empty,

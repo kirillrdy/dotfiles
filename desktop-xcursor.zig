@@ -4,29 +4,18 @@
 const std = @import("std");
 const paths = @import("desktop-paths.zig");
 
-pub const Image = struct {
-    width: u32,
-    height: u32,
-    hotspot: [2]i32,
-    /// Premultiplied ARGB, row-major.
-    pixels: []u32,
-
-    pub fn deinit(self: Image, allocator: std.mem.Allocator) void {
-        allocator.free(self.pixels);
-    }
-};
+const Image = @import("desktop-raster.zig").Image;
+pub const Cursor = struct { image: Image, hotspot: [2]i32 };
 
 const magic = "Xcur";
 const image_type: u32 = 0xfffd0002;
 const max_file = 4 * 1024 * 1024;
 
-/// Decodes the image closest to `size` from an Xcursor file's bytes.
-pub fn decode(allocator: std.mem.Allocator, bytes: []const u8, size: u32) !Image {
+pub fn decode(allocator: std.mem.Allocator, bytes: []const u8, size: u32) !Cursor {
     if (bytes.len < 16 or !std.mem.eql(u8, bytes[0..4], magic)) return error.InvalidCursor;
     const header = read(bytes, 4) orelse return error.InvalidCursor;
     const count = read(bytes, 12) orelse return error.InvalidCursor;
     if (header < 16 or count > 0x10000) return error.InvalidCursor;
-    // The nominal size nearest to the one wanted, as libXcursor chooses.
     var best: ?u32 = null;
     var best_position: u32 = 0;
     for (0..count) |index| {
@@ -43,7 +32,6 @@ pub fn decode(allocator: std.mem.Allocator, bytes: []const u8, size: u32) !Image
     }
     if (best == null) return error.NoCursorImage;
     const chunk: usize = best_position;
-    // Chunk header: size, type, subtype, version, then width, height, hotspot, delay.
     if ((read(bytes, chunk + 4) orelse return error.InvalidCursor) != image_type) return error.InvalidCursor;
     const width = read(bytes, chunk + 16) orelse return error.InvalidCursor;
     const height = read(bytes, chunk + 20) orelse return error.InvalidCursor;
@@ -53,9 +41,9 @@ pub fn decode(allocator: std.mem.Allocator, bytes: []const u8, size: u32) !Image
     const start = chunk + 36;
     const length = @as(usize, width) * height;
     if (start + length * 4 > bytes.len) return error.InvalidCursor;
-    const pixels = try allocator.alloc(u32, length);
-    for (pixels, 0..) |*pixel, index| pixel.* = std.mem.readInt(u32, bytes[start + index * 4 ..][0..4], .little);
-    return .{ .width = width, .height = height, .hotspot = .{ @intCast(xhot), @intCast(yhot) }, .pixels = pixels };
+    const pixels = try allocator.alignedAlloc(u8, .of(u32), length * 4);
+    for (std.mem.bytesAsSlice(u32, pixels), 0..) |*pixel, index| pixel.* = std.mem.readInt(u32, bytes[start + index * 4 ..][0..4], .little);
+    return .{ .image = .{ .pixels = pixels, .width = width, .height = height, .stride = @as(usize, width) * 4 }, .hotspot = .{ @intCast(xhot), @intCast(yhot) } };
 }
 
 fn read(bytes: []const u8, offset: usize) ?u32 {
@@ -63,8 +51,6 @@ fn read(bytes: []const u8, offset: usize) ?u32 {
     return std.mem.readInt(u32, bytes[offset..][0..4], .little);
 }
 
-/// Where themes live: XCURSOR_PATH, else the XDG data directories' icons,
-/// ~/.icons, `extra` (the desktop's own data directories) and the system's.
 pub fn searchPath(environ: *const std.process.Environ.Map, buffer: []u8, extra: ?[]const u8) []const u8 {
     if (environ.get("XCURSOR_PATH")) |text| {
         if (text.len <= buffer.len) {
@@ -86,12 +72,11 @@ pub fn searchPath(environ: *const std.process.Environ.Map, buffer: []u8, extra: 
     return writer.buffered();
 }
 
-/// Loads cursor `name` from `theme` (or a theme it inherits), closest to `size`.
-pub fn load(allocator: std.mem.Allocator, io: std.Io, path: []const u8, theme: []const u8, name: []const u8, size: u32) ?Image {
+pub fn load(allocator: std.mem.Allocator, io: std.Io, path: []const u8, theme: []const u8, name: []const u8, size: u32) ?Cursor {
     return loadDepth(allocator, io, path, theme, name, size, 0);
 }
 
-fn loadDepth(allocator: std.mem.Allocator, io: std.Io, path: []const u8, theme: []const u8, name: []const u8, size: u32, depth: u8) ?Image {
+fn loadDepth(allocator: std.mem.Allocator, io: std.Io, path: []const u8, theme: []const u8, name: []const u8, size: u32, depth: u8) ?Cursor {
     if (depth > 4 or theme.len == 0) return null;
     var dirs = std.mem.tokenizeScalar(u8, path, ':');
     while (dirs.next()) |dir| {
@@ -101,7 +86,6 @@ fn loadDepth(allocator: std.mem.Allocator, io: std.Io, path: []const u8, theme: 
         defer allocator.free(bytes);
         if (decode(allocator, bytes, size)) |image| return image else |_| {}
     }
-    // Then the themes it inherits, from the first index.theme found.
     dirs = std.mem.tokenizeScalar(u8, path, ':');
     while (dirs.next()) |dir| {
         var file_buffer: [std.fs.max_path_bytes]u8 = undefined;
@@ -124,10 +108,7 @@ fn loadDepth(allocator: std.mem.Allocator, io: std.Io, path: []const u8, theme: 
     return null;
 }
 
-/// An Xcursor file with one square image per size, each filled with its size.
 fn testFile(allocator: std.mem.Allocator, sizes: []const u32) ![]u8 {
-    // A 16-byte header, a 12-byte table entry per image, then each image's
-    // 36-byte header and pixels.
     var length: usize = 16 + sizes.len * 12;
     for (sizes) |size| length += 36 + @as(usize, size) * size * 4;
     const bytes = try allocator.alloc(u8, length);
@@ -152,14 +133,14 @@ test "the image nearest the asked size is decoded with its hotspot" {
     const allocator = std.testing.allocator;
     const bytes = try testFile(allocator, &.{ 24, 32, 48 });
     defer allocator.free(bytes);
-    const image = try decode(allocator, bytes, 39);
-    defer image.deinit(allocator);
-    try std.testing.expectEqual(@as(u32, 32), image.width);
-    try std.testing.expectEqual([2]i32{ 8, 16 }, image.hotspot);
-    try std.testing.expectEqual(@as(u32, 0xff000000 | 32), image.pixels[0]);
+    const cursor = try decode(allocator, bytes, 39);
+    defer allocator.free(cursor.image.pixels);
+    try std.testing.expectEqual(@as(u32, 32), cursor.image.width);
+    try std.testing.expectEqual([2]i32{ 8, 16 }, cursor.hotspot);
+    try std.testing.expectEqual(@as(u32, 0xff000000 | 32), std.mem.bytesAsSlice(u32, cursor.image.pixels)[0]);
     const large = try decode(allocator, bytes, 60);
-    defer large.deinit(allocator);
-    try std.testing.expectEqual(@as(u32, 48), large.width);
+    defer allocator.free(large.image.pixels);
+    try std.testing.expectEqual(@as(u32, 48), large.image.width);
 }
 
 test "truncated and foreign files are rejected" {

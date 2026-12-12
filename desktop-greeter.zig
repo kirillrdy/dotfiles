@@ -73,7 +73,6 @@ fn discoverUsers(allocator: std.mem.Allocator, io: std.Io) ![]DiscoveredUser {
     return list.toOwnedSlice(allocator);
 }
 
-/// The greeter on one output; only the primary one shows the prompt.
 const Screen = struct {
     state: *State,
     surface: *native.Surface,
@@ -89,7 +88,6 @@ const Screen = struct {
     }
     fn motion(self: *Screen, _: *native.Surface, x: f64, y: f64) void {
         const state = self.state;
-        // The prompt follows the pointer to its output.
         if (state.primary != self) {
             state.primary = self;
             state.render();
@@ -190,7 +188,6 @@ const State = struct {
             }
         };
         if (!pressed or !self.prompt.accepting()) return true;
-        // Modifiers alone, including Caps Lock, neither reveal nor edit the prompt.
         if (symbol >= 0xffe1 and symbol <= 0xffee) return true;
         if (self.power_menu_open) {
             if (symbol == 0xff1b) {
@@ -203,11 +200,11 @@ const State = struct {
             .user_list => {
                 const count = self.users.len + 1;
                 switch (symbol) {
-                    0xff52 => { // Up
+                    0xff52 => {
                         self.selected = if (self.selected == 0) count - 1 else self.selected - 1;
                         self.render();
                     },
-                    0xff54, 0xff09 => { // Down / Tab
+                    0xff54, 0xff09 => {
                         self.selected = (self.selected + 1) % count;
                         self.render();
                     },
@@ -236,7 +233,6 @@ const State = struct {
         return true;
     }
 
-    /// Text typed into the username or password entry.
     fn typed(self: *State, value: []const u8) void {
         if (self.power_menu_open or !self.prompt.accepting()) return;
         switch (self.stage) {
@@ -416,7 +412,6 @@ fn onSignal(self: *State) bool {
     return false;
 }
 
-/// `dm_fd` is the display manager control socket, or -1 when run standalone.
 pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, dm_fd: i32) !void {
     if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
     const own_compositor = environ.get("WAYLAND_DISPLAY") == null;

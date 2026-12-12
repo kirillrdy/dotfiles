@@ -186,7 +186,6 @@ pub const View = struct {
             }
             if (ui.focus == row.item) canvas.draw(&.{.{ .rounded_stroke = .{ .rect = .{ .x = r.x + inset + 1, .y = r.y + (if (self.grid) @as(f64, 3) else 5), .width = r.width - inset * 2 - 2, .height = r.height - (if (self.grid) @as(f64, 8) else 10) }, .radius = if (self.grid) 11 else 7, .width = 2 } }}, raster.Color.rgb(0x868688, 1));
         }
-        // Toolbar/sidebar/footer cover partial rows while the file view scrolls.
         fill(canvas, .{ .x = 0, .y = 0, .width = self.sidebar - 1, .height = self.height }, 0x2e2e32, 0);
         fill(canvas, .{ .x = self.sidebar, .y = 0, .width = self.width - self.sidebar, .height = header_height }, 0x1d1d20, 0);
         fill(canvas, .{ .x = self.sidebar, .y = self.height - footer_height, .width = self.width - self.sidebar, .height = footer_height }, 0x1d1d20, 0);

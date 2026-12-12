@@ -20,12 +20,10 @@ pub const new_id = wire.new_id;
 const max_message = wire.max_message;
 const max_fds = wire.max_fds;
 const server_base = wire.server_base;
-/// A client whose unsent events exceed this is disconnected, as libwayland does when its buffer fills.
 const max_pending = 4 << 20;
 
 pub const Error = wire.Error || error{Disconnected};
 
-/// wl_display error codes.
 pub const DisplayError = struct {
     const invalid_object: u32 = 0;
     const invalid_method: u32 = 1;
@@ -41,11 +39,9 @@ const Object = struct {
     data: ?*anyopaque = null,
     handler: ?Handler = null,
     destructor: ?Destructor = null,
-    /// Changes whenever the slot is reused, so stale references are detected.
     generation: u32 = 0,
 };
 
-/// A protocol object owned by one client.
 pub const Resource = struct {
     client: *Client,
     id: u32,
@@ -66,7 +62,6 @@ pub const Resource = struct {
         return if (self.object()) |value| value.interface else null;
     }
 
-    /// Routes this object's requests to `handler` and its destruction to `destructor`.
     pub fn setHandler(self: Resource, data: ?*anyopaque, handler: ?Handler, destructor: ?Destructor) void {
         const value = self.object() orelse return;
         value.data = data;
@@ -78,12 +73,10 @@ pub const Resource = struct {
         return if (self.object()) |value| value.data else null;
     }
 
-    /// Destroys the object on the server side, as wl_resource_destroy.
     pub fn destroy(self: Resource) void {
         self.client.destroyObject(self.id, true);
     }
 
-    /// Sends wl_display.error for this object and disconnects the client once flushed.
     pub fn postError(self: Resource, code: u32, comptime format: []const u8, args: anytype) void {
         var text: [512]u8 = undefined;
         const message = std.fmt.bufPrint(&text, format, args) catch format;
@@ -98,7 +91,6 @@ pub const Resource = struct {
     }
 };
 
-/// One received request while its handler runs; strings and arrays point into it.
 pub const Request = struct {
     client: *Client,
     id: u32,
@@ -112,7 +104,6 @@ pub const Request = struct {
         switch (@typeInfo(T)) {
             .optional => |o| return if (id == 0) null else try self.resource(o.child, id),
             else => {
-                // Object arguments must have the interface the protocol names.
                 const found = self.client.object(id) orelse return error.Protocol;
                 if (found.interface != &T.interface and !std.mem.eql(u8, found.interface.name, T.interface.name)) return error.Protocol;
                 return .{ .resource = .{ .client = self.client, .id = id } };
@@ -124,7 +115,6 @@ pub const Request = struct {
         return self.resource(T, id);
     }
 
-    /// Decodes a request payload struct according to the request's signature.
     pub fn decode(self: *Request, comptime S: type, comptime signature: []const u8) Error!S {
         const start_taken = self.taken;
         errdefer self.taken = start_taken;
@@ -132,7 +122,6 @@ pub const Request = struct {
     }
 };
 
-/// Routes typed requests of interface binding `T` to `handler(data, self, request)`.
 pub fn Dispatcher(comptime T: type, comptime Data: type, comptime handler: fn (*Data, T, T.Request) void) type {
     return struct {
         pub fn dispatch(data: ?*anyopaque, request: *Request) void {
@@ -160,7 +149,6 @@ pub fn Finalizer(comptime T: type, comptime Data: type, comptime destructor: fn 
     };
 }
 
-// wl_display, wl_registry and wl_callback belong to the runtime itself.
 const display_interface: Interface = .{ .name = "wl_display", .version = 1, .requests = &.{
     .{ .name = "sync", .signature = "n", .new_id = struct {
         fn get() *const Interface {
@@ -191,7 +179,6 @@ pub const Global = struct {
     version: u32,
     data: ?*anyopaque,
     bind: *const fn (data: ?*anyopaque, resource: Resource) void,
-    /// Hides privileged globals from clients that may not use them.
     visible: ?*const fn (data: ?*anyopaque, client: *Client) bool = null,
     removed: bool = false,
 
@@ -199,7 +186,6 @@ pub const Global = struct {
         return if (self.visible) |check| check(self.data, client) else true;
     }
 
-    /// Announces removal; binds that race with it still succeed until `destroy`.
     pub fn remove(self: *Global) void {
         if (self.removed) return;
         self.removed = true;
@@ -234,25 +220,19 @@ pub const Client = struct {
     in_fds: std.ArrayList(Fd) = .empty,
     out: std.ArrayList(u8) = .empty,
     out_fds: std.ArrayList(Fd) = .empty,
-    /// Set once the connection must close; it does after pending events are flushed.
     closing: bool = false,
     failure: ?Error = null,
     generation: u32 = 0,
-    /// A chunk is being written by `writer` because the socket was full;
-    /// it holds the first `sending_fds` descriptors of `out_fds`.
     writable_wait: bool = false,
     sending_fds: usize = 0,
-    /// The chunk `writer` writes, copied out of `out`, which may grow meanwhile.
     sending: [4096]u8 = undefined,
     sending_control: [fdio.cmsgSpace(max_fds)]u8 align(8) = undefined,
     writer: ?std.Io.Future(void) = null,
-    /// What `writer` wrote, and the loop source that reports it.
     written: usize = 0,
     written_source: u32 = 0,
     source: u32 = 0,
     pid: i32 = 0,
     uid: u32 = 0,
-    /// Compositor state for this client.
     data: ?*anyopaque = null,
     on_destroy: ?*const fn (data: ?*anyopaque, client: *Client) void = null,
     debug: bool = false,
@@ -272,7 +252,6 @@ pub const Client = struct {
         self.closing = true;
     }
 
-    /// Registers a client-allocated id; ids must be fresh and allocated in order.
     fn insertClient(self: *Client, id: u32, value: Object) Error!void {
         if (id == 0 or id >= server_base or id > self.objects.items.len) return error.Protocol;
         self.generation +%= 1;
@@ -299,7 +278,6 @@ pub const Client = struct {
         return server_base + @as(u32, @intCast(self.server_objects.items.len - 1));
     }
 
-    /// Creates a resource for a client-allocated new_id, as wl_resource_create.
     fn createResource(self: *Client, interface: *const Interface, version: u32, id: u32) Error!Resource {
         try self.insertClient(id, .{ .interface = interface, .version = version });
         return .{ .client = self, .id = id };
@@ -313,7 +291,6 @@ pub const Client = struct {
         value.destructor = null;
         value.handler = null;
         if (destructor) |cb| cb(data, .{ .client = self, .id = id });
-        // The destructor may have destroyed the object itself.
         const current = self.object(id) orelse return;
         if (current.generation != generation) return;
         for (self.registries.items, 0..) |registry, index| if (registry.id == id) {
@@ -325,7 +302,6 @@ pub const Client = struct {
             self.free_server_ids.append(self.server.allocator, id - server_base) catch {};
         } else {
             self.objects.items[id] = null;
-            // The client reuses its id once told the object is gone.
             if (notify and id != 1) _ = (Resource{ .client = self, .id = 1 }).send(1, display_interface.events[1], null, .{id});
         }
     }
@@ -334,7 +310,6 @@ pub const Client = struct {
         if (self.closing) return;
         if (self.debug) std.log.warn("wayland server: error {d} on #{d}: {s}", .{ code, id, message });
         const display: Resource = .{ .client = self, .id = 1 };
-        // Send even for objects the server no longer knows, as libwayland does.
         var buffer: [max_message]u8 = undefined;
         var len: usize = 8;
         wire.put(&buffer, &len, id) catch {};
@@ -356,7 +331,6 @@ pub const Client = struct {
     fn marshal(self: *Client, resource: Resource, comptime opcode: u16, comptime message: Message, new_interface: ?*const Interface, args: anytype) Error!Resource {
         if (self.closing) return error.Disconnected;
         const target = self.object(resource.id) orelse return error.Protocol;
-        // Events newer than the bound version must not be sent; callers check `version`.
         if (message.since > target.version) return error.Protocol;
         const target_version = target.version;
         var buffer: [max_message]u8 = undefined;
@@ -388,17 +362,12 @@ pub const Client = struct {
         return .{ .client = self, .id = encode.created };
     }
 
-    /// Sends queued events without waiting; returns false when the socket is
-    /// full. The next chunk then goes to `writer`, and flushing resumes once
-    /// it is written.
     fn flush(self: *Client) bool {
         if (self.writable_wait) return false;
         while (self.out.items.len > 0) {
             const fd_count = @min(self.out_fds.items.len, max_fds);
-            // Keep at least one byte queued when more than max_fds descriptors are pending so remaining FDs can still be carried.
             const byte_len = if (self.out_fds.items.len > max_fds and self.out.items.len > 1) 1 else self.out.items.len;
             var iov = [_]std.posix.iovec_const{.{ .base = self.out.items.ptr, .len = byte_len }};
-            // Built in place, so a chunk handed to the loop keeps its control data.
             const control = &self.sending_control;
             @memset(control, 0);
             var header: linux.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = null, .controllen = 0, .flags = 0 };
@@ -435,8 +404,6 @@ pub const Client = struct {
         return true;
     }
 
-    /// Writes the chunk `flush` could not, waiting for the socket, and
-    /// reports to the loop what it wrote.
     fn writeBlocked(self: *Client, len: usize, control_len: usize) void {
         const loop = &self.server.loop;
         var data = [_][]const u8{self.sending[0..len]};
@@ -460,7 +427,6 @@ pub const Client = struct {
         return false;
     }
 
-    /// Stops reading and writing, before the connection closes.
     fn stop(self: *Client) void {
         const loop = &self.server.loop;
         if (self.source != 0) _ = loop.remove(self.source);
@@ -471,7 +437,6 @@ pub const Client = struct {
         self.written_source = 0;
     }
 
-    /// Drops `count` written bytes and the `fd_count` descriptors that went with them.
     fn consume(self: *Client, count: usize, fd_count: usize) void {
         for (self.out_fds.items[0..fd_count]) |fd| _ = linux.close(fd);
         self.out_fds.replaceRange(self.server.allocator, 0, fd_count, &.{}) catch {};
@@ -515,7 +480,6 @@ pub const Client = struct {
         const generation = target.generation;
         const interface = target.interface;
         const version = target.version;
-        // Validate the body and register new objects before any handler sees them.
         var fd_count: usize = 0;
         var at: usize = 0;
         var nullable = false;
@@ -551,7 +515,6 @@ pub const Client = struct {
                     if (at + 4 > body.len) return self.postError(id, DisplayError.invalid_method, "short message");
                     const created = std.mem.readInt(u32, body[at..][0..4], .little);
                     at += 4;
-                    // Untyped new ids (wl_registry.bind) are created by the registry itself.
                     if (message.new_id == null) {
                         if (created == 0 or created >= server_base or created > self.objects.items.len or (created < self.objects.items.len and self.objects.items[created] != null)) return self.postError(id, DisplayError.invalid_object, "invalid new id");
                         continue;
@@ -573,14 +536,12 @@ pub const Client = struct {
         var request: Request = .{ .client = self, .id = id, .opcode = opcode, .body = body, .fds = fds[0..fd_take] };
         const current = self.object(id).?;
         if (current.handler) |handler| handler(current.data, &request);
-        // Descriptors the handler did not take are closed.
         for (fds[request.taken..fd_take]) |fd| _ = linux.close(fd);
         if (message.destructor) {
             if (self.object(id)) |still| if (still.generation == generation) self.destroyObject(id, true);
         }
     }
 
-    /// Releases every object, as when the connection closes.
     fn teardown(self: *Client) void {
         const allocator = self.server.allocator;
         var id = self.objects.items.len;
@@ -606,7 +567,6 @@ pub const Client = struct {
         _ = linux.close(self.fd);
     }
 
-    /// Requests disconnection after pending events are sent.
     pub fn close(self: *Client) void {
         self.closing = true;
         self.server.dirty = true;
@@ -643,12 +603,9 @@ pub const Server = struct {
     lock_path: [113:0]u8 = @splat(0),
     socket_name: [32:0]u8 = @splat(0),
     listen_source: u32 = 0,
-    /// Set when events were queued; `flushClients` sends them.
     dirty: bool = false,
-    /// Set by the compositor to end its loop, as wl_display_terminate.
     quit: bool = false,
     debug: bool = false,
-    /// Called for every new client before it can send requests.
     on_client: ?*const fn (data: ?*anyopaque, client: *Client) void = null,
     on_client_data: ?*anyopaque = null,
 
@@ -662,7 +619,6 @@ pub const Server = struct {
         return self;
     }
 
-    /// Disconnects every client, running their resource destructors while compositor state is still live.
     pub fn disconnectAll(self: *Server) void {
         while (self.clients.items.len > 0) self.disconnect(self.clients.items[self.clients.items.len - 1]);
     }
@@ -673,7 +629,6 @@ pub const Server = struct {
         for (self.globals.items) |global| self.allocator.destroy(global);
         self.globals.deinit(self.allocator);
         const io = self.loop.io;
-        // Stop accepting before the socket closes under the listening task.
         if (self.listen_source != 0) _ = self.loop.remove(self.listen_source);
         self.listen_source = 0;
         if (self.listen_fd >= 0) {
@@ -710,7 +665,6 @@ pub const Server = struct {
         _ = registry.send(0, registry_interface.events[0], null, .{ global.name, global.interface.name, global.version });
     }
 
-    /// Listens on the first free wayland-N socket in XDG_RUNTIME_DIR, as wl_display_add_socket_auto.
     pub fn addSocketAuto(self: *Server) Error![:0]const u8 {
         const runtime = self.environ.get("XDG_RUNTIME_DIR") orelse return error.IoFailed;
         var index: u32 = 0;
@@ -728,7 +682,6 @@ pub const Server = struct {
         errdefer lock_file.close(io);
         if (!(lock_file.tryLock(io, .exclusive) catch return error.IoFailed)) return error.IoFailed;
         const path = std.fmt.bufPrintSentinel(&self.socket_path, "{s}/{s}", .{ runtime, name }, 0) catch return error.IoFailed;
-        // A stale socket from a crashed server is removed once its lock is held.
         std.Io.Dir.cwd().deleteFile(io, path) catch {};
         const address = std.Io.net.UnixAddress.init(path) catch return error.IoFailed;
         const net_server = address.listen(io, .{ .kernel_backlog = 128 }) catch return error.IoFailed;
@@ -746,14 +699,12 @@ pub const Server = struct {
         return true;
     }
 
-    /// Serves an already connected socket, as wl_client_create.
     fn addClient(self: *Server, fd: Fd) Error!*Client {
         const client = try self.allocator.create(Client);
         errdefer self.allocator.destroy(client);
         client.* = .{ .server = self, .fd = fd, .debug = self.debug };
         errdefer client.objects.deinit(self.allocator);
-        // Id 0 is null; id 1 is the display.
-        try client.objects.appendSlice(self.allocator, &.{ null, .{ .interface = &display_interface, .version = 1, .data = client, .handler = &displayRequest } });
+        try client.objects.appendSlice(self.allocator, &.{ null, .{ .interface = &display_interface, .version = 1, .data = client, .handler = mainloop.erase(displayRequest) } });
         var credentials: extern struct { pid: i32, uid: u32, gid: u32 } = undefined;
         var length: u32 = @sizeOf(@TypeOf(credentials));
         if (linux.getsockopt(fd, linux.SOL.SOCKET, linux.SO.PEERCRED, std.mem.asBytes(&credentials), &length) == 0) {
@@ -794,7 +745,6 @@ pub const Server = struct {
         self.allocator.destroy(client);
     }
 
-    /// Sends queued events and closes clients that failed or were told to close.
     fn flushClients(self: *Server) void {
         while (true) {
             self.dirty = false;
@@ -812,8 +762,6 @@ pub const Server = struct {
         }
     }
 
-    /// Runs one loop iteration, waiting up to `timeout_ms` (-1 forever), and
-    /// flushes events it produced.
     pub fn dispatch(self: *Server, timeout_ms: i32) void {
         const wake = if (timeout_ms >= 0) self.loop.timeout(@intCast(timeout_ms), {}, once) else 0;
         _ = self.loop.iteration(true);
@@ -825,15 +773,14 @@ pub const Server = struct {
         return false;
     }
 
-    fn displayRequest(data: ?*anyopaque, request: *Request) void {
-        const client: *Client = @ptrCast(@alignCast(data));
+    fn displayRequest(client: *Client, request: *Request) void {
         const created = std.mem.readInt(u32, request.body[0..4], .little);
         const callback: Resource = .{ .client = client, .id = created };
         switch (request.opcode) {
             0 => _ = callback.send(0, callback_interface.events[0], null, .{client.server.serial}),
             1 => {
                 const registry = callback;
-                registry.setHandler(client, &registryRequest, null);
+                registry.setHandler(client, mainloop.erase(registryRequest), null);
                 client.registries.append(client.server.allocator, registry) catch return client.fail(error.OutOfMemory);
                 for (client.server.globals.items) |global| {
                     if (!global.removed and global.visibleTo(client)) announce(registry, global);
@@ -843,8 +790,7 @@ pub const Server = struct {
         }
     }
 
-    fn registryRequest(data: ?*anyopaque, request: *Request) void {
-        const client: *Client = @ptrCast(@alignCast(data));
+    fn registryRequest(client: *Client, request: *Request) void {
         const payload = request.decode(struct { name: u32, interface: []const u8, version: u32, id: u32 }, "usuu") catch
             return client.postError(request.id, DisplayError.invalid_method, "invalid bind");
         const global = for (client.server.globals.items) |candidate| {
@@ -859,8 +805,6 @@ pub const Server = struct {
         global.bind(global.data, resource);
     }
 };
-
-// ------------------------------------------------------------------ Tests
 
 const test_thing: Interface = .{ .name = "t_thing", .version = 2, .requests = &.{
     .{ .name = "poke", .signature = "u?s" },
@@ -896,8 +840,7 @@ test "server runtime binds globals, dispatches typed requests and recycles destr
         made: u32 = 0,
         destroyed: u32 = 0,
         last_label: [16]u8 = @splat(0),
-        fn bind(data: ?*anyopaque, resource: Resource) void {
-            const self: *@This() = @ptrCast(@alignCast(data));
+        fn bind(self: *@This(), resource: Resource) void {
             resource.setHandler(self, &Dispatcher(Thing, @This(), handle).dispatch, &Finalizer(Thing, @This(), gone).destroy);
         }
         fn handle(self: *@This(), thing: Thing, request: Thing.Request) void {
@@ -919,14 +862,13 @@ test "server runtime binds globals, dispatches typed requests and recycles destr
         }
     };
     var state: State = .{};
-    _ = try server.createGlobal(&test_thing, 2, &state, &State.bind);
+    _ = try server.createGlobal(&test_thing, 2, &state, mainloop.erase(State.bind));
 
     var fds: [2]Fd = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));
     _ = try server.addClient(fds[0]);
     defer _ = linux.close(fds[1]);
 
-    // A raw client: get_registry(2), bind(name 1, "t_thing", 2, id 3), poke, make(4), destroy 4.
     var request: [256]u8 = undefined;
     var len: usize = 0;
     const Writer = struct {
@@ -950,7 +892,6 @@ test "server runtime binds globals, dispatches typed requests and recycles destr
         }
     };
     Writer.message(&request, &len, 1, 1, &.{2}, null);
-    // bind: name, interface string, version, id
     {
         const start = len;
         len += 8;
@@ -978,7 +919,6 @@ test "server runtime binds globals, dispatches typed requests and recycles destr
     try std.testing.expectEqual(@as(u32, 1), state.made);
     try std.testing.expectEqual(@as(u32, 1), state.destroyed);
 
-    // Events: global(1, "t_thing", 2), poked(42, "ok"), delete_id(4).
     var reply: [512]u8 = undefined;
     var reply_buffers = [_][]u8{&reply};
     const got = try peer.readStreaming(std.testing.io, &reply_buffers);
@@ -997,7 +937,6 @@ test "server runtime binds globals, dispatches typed requests and recycles destr
     try std.testing.expectEqual([2]u32{ 3, 0 }, seen[1]);
     try std.testing.expectEqual([2]u32{ 1, 1 }, seen[2]);
 
-    // A request on an unknown object is a protocol error that closes the client.
     len = 0;
     Writer.message(&request, &len, 9, 0, &.{1}, null);
     try peer.writeStreamingAll(std.testing.io, request[0..len]);
@@ -1018,7 +957,6 @@ test "a blocked client is written by the loop until it drains" {
     const client = try server.addClient(fds[0]);
     const display: Resource = .{ .client = client, .id = 1 };
 
-    // Fill the peer socket buffer until flush() hits EAGAIN and hands a chunk to the loop.
     var queued: usize = 0;
     while (!client.writable_wait and queued < 8192) : (queued += 1) {
         _ = display.send(1, display_interface.events[1], null, .{@as(u32, 999)});
@@ -1026,8 +964,6 @@ test "a blocked client is written by the loop until it drains" {
     }
     try std.testing.expect(client.writable_wait);
 
-    // Drain the peer socket; the next dispatch must flush remaining bytes and clear writable_wait.
-    // The peer is non-blocking, so reads stop with WouldBlock once it is empty.
     const peer = fdio.blockingFile(fds[1]);
     var sink: [4096]u8 = undefined;
     var sink_buffers = [_][]u8{&sink};
@@ -1037,7 +973,6 @@ test "a blocked client is written by the loop until it drains" {
     server.dispatch(100);
     try std.testing.expect(!client.writable_wait);
 
-    // With nothing left to write and no traffic, dispatch(20) must wait instead of returning at once.
     const io = std.testing.io;
     const t0 = std.Io.Clock.awake.now(io);
     server.dispatch(20);

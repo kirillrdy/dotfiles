@@ -8,11 +8,9 @@ const commands = @import("desktop-command.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const Desk = @import("desktop-compositor.zig").Desk;
 
-/// The panel's height and widgets, left to right within each group.
 const panel_height: u16 = 32;
 const left_widgets = [_]widgets.Options{.{ .kind = "activities" }};
 const center_widgets = [_]widgets.Options{.{ .kind = "clock" }};
-/// Usage, monitors and status together, in the macOS menu bar's order.
 const right_widgets = [_]widgets.Options{ .{ .source = "codex" }, .{ .source = "claude" }, .{ .source = "antigravity" }, .{ .kind = "monitors", .source = "monitors" }, .{ .source = "disk" }, .{ .source = "status" } };
 
 const Slot = struct {
@@ -40,7 +38,6 @@ const Panel = struct {
     fn appendGroup(self: *Panel, options: []const widgets.Options) usize {
         var count: usize = 0;
         for (options) |option| {
-            // Machines without the Codex CLI have no Codex usage to show.
             if (!self.app.codex and std.mem.eql(u8, option.source, "codex")) continue;
             count += 1;
             const module = widgets.init(self.app.allocator, self.app.io, self.app.environ, self.app.loop, self.app.resources, option, self.app.devices, mainloop.erase(onModuleRedraw), self);
@@ -298,12 +295,9 @@ const Panel = struct {
         };
         return false;
     }
-    fn hideUsage(self: *Panel) void {
-        for (self.slots.items) |slot| if (slot.module.usage_menu) |menu| menu.hide();
-    }
     fn toggleUsage(self: *Panel, m: *widgets.Module, global_x: i32, global_y: i32) !void {
         if (self.usageVisible()) {
-            self.hideUsage();
+            for (self.slots.items) |slot| if (slot.module.usage_menu) |menu| menu.hide();
             return;
         }
         self.hideTooltip();
@@ -317,7 +311,7 @@ const Panel = struct {
 
     fn destroy(self: *Panel) void {
         self.hideTooltip();
-        self.hideUsage();
+        for (self.slots.items) |slot| if (slot.module.usage_menu) |menu| menu.hide();
         if (self.tooltip_surface) |surface| surface.destroy();
         self.tooltip_label.deinit(self.app.allocator);
         for (self.slots.items) |slot| widgets.deinit(slot.module);
@@ -333,13 +327,10 @@ const App = struct {
     io: std.Io,
     environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
-    /// Passed to every usage widget so it can ask for a fresh reading.
     refresh: ?widgets.Refresh,
     resources: *Resources,
     devices: *@import("desktop-devices.zig").Service,
-    /// The session's notification history, for clock calendars.
     notices: ?*@import("desktop-notifications.zig").Service,
-    /// Whether the Codex CLI is installed.
     codex: bool,
     client: *wire.Client = undefined,
     listener: wire.Listener = undefined,
@@ -348,18 +339,13 @@ const App = struct {
     overview_active: bool = false,
     workspace_count: u8 = 2,
     workspace_active: u8 = 0,
-    /// The compositor in this process.
     desk: ?*Desk = null,
     desk_listener: Desk.Listener = undefined,
-
-    fn syncPanels(self: *App) void {
-        for (self.panels.items) |panel| panel.applyOverview(self.overview_active, self.workspace_count, self.workspace_active);
-    }
 
     fn connectOverview(self: *App) !void {
         const desk = self.loop.getShared(Desk, Desk.key) orelse return error.NoCompositorInProcess;
         self.desk = desk;
-        self.desk_listener = .{ .context = self, .changed = mainloop.erase(deskChanged) };
+        self.desk_listener = .{ .context = self, .changed = mainloop.erase(applyDesk) };
         desk.subscribe(&self.desk_listener);
         self.applyDesk(desk.current());
     }
@@ -369,15 +355,11 @@ const App = struct {
         self.desk = null;
     }
 
-    fn deskChanged(self: *App, state: Desk.State) void {
-        self.applyDesk(state);
-    }
-
     fn applyDesk(self: *App, state: Desk.State) void {
         self.overview_active = state.overview;
         self.workspace_count = Desk.workspaces;
         self.workspace_active = @intCast(@min(state.current, Desk.workspaces - 1));
-        self.syncPanels();
+        for (self.panels.items) |panel| panel.applyOverview(self.overview_active, self.workspace_count, self.workspace_active);
     }
 
     fn onOutputAdded(self: *App, output: *wire.Output) void {
@@ -401,7 +383,6 @@ const App = struct {
     }
 };
 
-/// Owns native Wayland panel surfaces; the session owns the MainLoop.
 pub const Service = struct {
     app: App,
 

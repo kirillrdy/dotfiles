@@ -35,9 +35,7 @@ fn read(io: std.Io, file_path: []const u8, buffer: []u8) ![]const u8 {
 fn write(io: std.Io, file_path: []const u8, value: []const u8) !void {
     var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .mode = .write_only, .follow_symlinks = false }) catch return error.WriteFailed;
     defer file.close(io);
-    // Truncate regular files (test fixtures) while ignoring errors on sysfs attributes.
     file.setLength(io, 0) catch {};
-    // sysfs attributes expect a single write containing the complete value.
     file.writeStreamingAll(io, value) catch return error.WriteFailed;
 }
 fn has(choices: []const u8, value: []const u8) bool {
@@ -79,7 +77,6 @@ const Plan = struct {
 };
 
 pub const Backend = struct {
-    // Fixed paths, never taken from arguments or the environment; fixtures substitute private trees.
     root: []const u8 = "/sys",
     state: []const u8 = "/var/lib/desktop-power",
 
@@ -123,8 +120,6 @@ pub const Backend = struct {
                 });
                 var driver_buffer: [128]u8 = undefined;
                 const driver = try read(io, try path(&name, "{s}/devices/system/cpu/cpufreq/{s}/scaling_driver", .{ self.root, policy }), &driver_buffer);
-                // Active pstate's "performance" governor forces EPP=performance.
-                // "powersave" permits all three EPP preferences, including performance.
                 if (std.mem.eql(u8, driver, "intel_pstate") or std.mem.eql(u8, driver, "amd-pstate-epp")) {
                     try result.add(io, try path(&name, "{s}/devices/system/cpu/cpufreq/{s}/scaling_governor", .{ self.root, policy }), "powersave");
                 }
@@ -153,7 +148,6 @@ pub const Backend = struct {
         defer changes.deinit();
         var failure: ?anyerror = null;
         for (changes.changes.items) |change| {
-            // A preceding platform/governor write can also change EPP implicitly.
             write(io, change.file, change.value) catch |err| {
                 failure = err;
                 break;
@@ -164,8 +158,6 @@ pub const Backend = struct {
         };
         if (failure) |err| {
             var restored = true;
-            // Restore the platform first, then governors and their EPP values.
-            // Include controls that may have changed implicitly before a failure.
             for (changes.changes.items) |change| write(io, change.file, change.previous) catch {
                 restored = false;
             };
@@ -193,11 +185,9 @@ pub const Backend = struct {
             error.FileNotFound => "balanced",
             else => return err,
         };
-        // tmpfiles creates the file empty; nothing chosen yet means balanced.
         try self.apply(allocator, io, try Profile.parse(if (value.len == 0) "balanced" else value));
     }
 
-    /// Serializes changes between the session and the boot/resume restore.
     fn lock(self: Backend, io: std.Io) !std.Io.File {
         var name: Path = undefined;
         const file = std.Io.Dir.cwd().createFile(io, try path(&name, "{s}/lock", .{self.state}), .{ .truncate = false, .permissions = .fromMode(0o664) }) catch return error.LockFailed;
@@ -206,7 +196,6 @@ pub const Backend = struct {
         return file;
     }
 
-    /// Applies and saves a profile chosen in the session.
     pub fn set(self: Backend, allocator: std.mem.Allocator, io: std.Io, profile: Profile) !void {
         const held = try self.lock(io);
         defer held.close(io);
@@ -214,7 +203,6 @@ pub const Backend = struct {
     }
 };
 
-/// `desktop-zig power restore`, run by the boot and resume units.
 pub fn runArgs(init: std.process.Init, args: []const []const u8) !void {
     if (args.len != 2 or !std.mem.eql(u8, args[1], "restore")) return error.InvalidArguments;
     const backend = Backend{};

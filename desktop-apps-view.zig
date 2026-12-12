@@ -27,7 +27,6 @@ pub const Grid = struct {
         const indicator_height: f64 = if (indicators) 40 else 0;
         const w: f64 = @floatFromInt(width);
         const h: f64 = @floatFromInt(height);
-        // GNOME chooses the closest aspect ratio, always keeping 24 slots.
         const available_w = @max(1, w * 0.8 - 36);
         const available_h = @max(1, h - indicator_height - 48);
         const modes = [_][2]usize{ .{ 3, 8 }, .{ 4, 6 }, .{ 6, 4 }, .{ 8, 3 } };
@@ -47,7 +46,6 @@ pub const Grid = struct {
         const rs: f64 = @floatFromInt(rows);
         var icon_size: u32 = 16;
         for ([_]u32{ 96, 64, 48, 32, 24, 16 }) |size| {
-            // Square tiles: 12px padding, 6px icon-label gap, 19px text.
             const tile_extent: f64 = @floatFromInt(size + 49);
             if (cols * tile_extent + (cols - 1) * 12 <= available_w and rs * tile_extent + (rs - 1) * 12 <= available_h) {
                 icon_size = size;
@@ -85,7 +83,6 @@ pub const SearchGrid = struct {
         const h: f64 = @floatFromInt(height);
         const tile_size: f64 = 145;
         const spacing: f64 = 30;
-        // GNOME SearchResultsView caps #searchResultsContent at max-width: 1044px.
         const max_w = if (w > 96) @min(w - 96, 1044) else w;
         const max_cols: usize = @max(1, @as(usize, @intFromFloat(@floor((max_w + spacing) / (tile_size + spacing)))));
         const shown = @min(count, max_cols);
@@ -115,12 +112,12 @@ fn drawMask(canvas: raster.Canvas, mask: text.Mask, x: f64, y: f64, rgb: u32) vo
 }
 pub const Tile = struct {
     mask: ?text.Mask = null,
-    image: ?decode.Image = null,
+    image: ?raster.Image = null,
     scale: u32 = 0,
     size: u32 = 0,
     pub fn deinit(self: *Tile, allocator: std.mem.Allocator) void {
         if (self.mask) |mask| mask.deinit(allocator);
-        if (self.image) |image| image.deinit(allocator);
+        if (self.image) |image| allocator.free(image.pixels);
         self.* = .{};
     }
     pub fn paint(self: *Tile, resources: *Resources, allocator: std.mem.Allocator, canvas: raster.Canvas, scale: u32, renderer: *text.Renderer, name: []const u8, icon: ?[]const u8, rect: Rect, size: u32, hover: bool, focused: bool, selected: bool, pressed: bool) !void {
@@ -131,14 +128,11 @@ pub const Tile = struct {
             self.scale = scale;
             self.size = size;
         }
-        // GNOME system base #222226; hover and press lighten by 7% / 9%.
         if (hover or focused or pressed) rounded(canvas, rect, 24, if (pressed) (if (hover) @as(u32, 0x484851) else @as(u32, 0x38383f)) else if (hover) 0x333339 else 0x292b34);
-        // GNOME :selected lightens the base by 8%, plus hover/active lightening.
         if (selected) rounded(canvas, rect, 24, if (pressed) @as(u32, 0x4b4b54) else if (hover) 0x46464e else 0x35353c);
         if (focused) canvas.draw(&.{.{ .rounded_stroke = .{ .rect = .{ .x = rect.x + 1, .y = rect.y + 1, .width = rect.width - 2, .height = rect.height - 2 }, .radius = 23, .width = 2 } }}, color(0x719ed2));
         const icon_size: f64 = @floatFromInt(size);
-        if (self.image) |image| {
-            const source = image.view();
+        if (self.image) |source| {
             const aspect = @as(f64, @floatFromInt(source.width)) / @as(f64, @floatFromInt(source.height));
             const iw = if (aspect > 1) icon_size else icon_size * aspect;
             const ih = if (aspect > 1) icon_size / aspect else icon_size;
@@ -148,12 +142,12 @@ pub const Tile = struct {
     }
 };
 pub const Search = struct {
-    find: ?decode.Image = null,
-    clear: ?decode.Image = null,
+    find: ?raster.Image = null,
+    clear: ?raster.Image = null,
     scale: u32 = 0,
     pub fn deinit(self: *Search, allocator: std.mem.Allocator) void {
-        if (self.find) |image| image.deinit(allocator);
-        if (self.clear) |image| image.deinit(allocator);
+        if (self.find) |image| allocator.free(image.pixels);
+        if (self.clear) |image| allocator.free(image.pixels);
         self.* = .{};
     }
     fn prepare(self: *Search, resources: *Resources, allocator: std.mem.Allocator, scale: u32) void {
@@ -163,13 +157,13 @@ pub const Search = struct {
         self.clear = symbol(resources, allocator, "edit-clear-symbolic", scale);
         self.scale = scale;
     }
-    fn symbol(resources: *Resources, allocator: std.mem.Allocator, name: []const u8, scale: u32) ?decode.Image {
+    fn symbol(resources: *Resources, allocator: std.mem.Allocator, name: []const u8, scale: u32) ?raster.Image {
         const tint: raster.Color = .{ .red = 0.98, .green = 0.98, .blue = 0.984, .alpha = 0.7 };
         return icons_theme.load(resources, allocator, name, 16, scale, tint);
     }
-    fn paintIcon(image: ?decode.Image, canvas: raster.Canvas, x: f64, y: f64) !void {
+    fn paintIcon(image: ?raster.Image, canvas: raster.Canvas, x: f64, y: f64) !void {
         const icon = image orelse return;
-        try raster.blit(canvas.target, icon.view(), .{ .x = x * canvas.scale, .y = y * canvas.scale, .width = 16 * canvas.scale, .height = 16 * canvas.scale }, null);
+        try raster.blit(canvas.target, icon, .{ .x = x * canvas.scale, .y = y * canvas.scale, .width = 16 * canvas.scale, .height = 16 * canvas.scale }, null);
     }
 };
 pub const PageArrow = enum(i32) { prev = -1, next = 1 };
@@ -222,8 +216,6 @@ pub fn centerText(allocator: std.mem.Allocator, target: raster.Buffer, scale: u3
     try drawCenteredText(allocator, target, scale, renderer, value, "Adwaita Sans", 14.6666666667, color(rgb), 0);
 }
 pub fn statusText(allocator: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, value: []const u8) !void {
-    // GNOME centers a 64px spinner, 24px spacing and label as one box.
-    // The stopped spinner keeps its allocation, placing the label 44px below center.
     try drawCenteredText(allocator, target, scale, renderer, value, "Adwaita Sans Extra-Bold", 26.6666666667, raster.Color.rgb(0xfafafb, 0.8), 44);
 }
 pub fn paintSearch(resources: *Resources, allocator: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, icons: *Search, entry: anytype, hover: bool, offset: *f64) !void {
@@ -242,7 +234,6 @@ pub fn paintSearch(resources: *Resources, allocator: std.mem.Allocator, target: 
     if (cursor - offset.* > available) offset.* = cursor - available;
     if (cursor < offset.*) offset.* = cursor;
     if (value.len == 0) offset.* = 0;
-    // Paint text into a clipped scratch strip, keeping long queries off icons.
     const strip_width: u32 = @intFromFloat(available * factor);
     const pixels = try allocator.alloc(u32, strip_width * target.height);
     defer allocator.free(pixels);

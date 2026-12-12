@@ -26,10 +26,7 @@ pub const Host = struct {
     close_idle: u32 = 0,
     anchor_x: i32 = 0,
     anchor_y: i32 = 0,
-    /// Opt in when the owner draws only through blit: the host then clears and
-    /// damages just the popup bounds instead of the whole output-sized surface.
     partial: bool = false,
-    /// Logical popup bounds and buffer scale of the last commit, for damage.
     committed: ?raster.Rect = null,
     committed_scale: u32 = 0,
 
@@ -79,7 +76,6 @@ pub const Host = struct {
             }, self.paint, self.context);
             self.committed = null;
             self.surface.?.input = self.input;
-            // Coalesce input-driven redraws (scroll bursts, motion) to one per compositor frame.
             self.surface.?.next_frame = &paced;
         }
         self.cancelHide();
@@ -94,7 +90,7 @@ pub const Host = struct {
     pub fn hide(self: *Host) void {
         self.cancelHide();
         self.visible = false;
-        self.committed = null; // A remapped surface starts with no previous frame.
+        self.committed = null;
         if (self.surface) |surface| surface.hide();
     }
     pub fn redraw(self: *Host) void {
@@ -132,16 +128,11 @@ pub const Host = struct {
         const height = self.view_height * factor;
         const destination: raster.Rect = .{ .x = self.rect.x * scale, .y = self.rect.y * scale, .width = self.rect.width * scale, .height = self.rect.height * scale };
         if (self.partial) {
-            // The rest of the output-sized buffer stays transparent: clear only
-            // where this buffer last drew and where the popup lands now.
             const now = outward(destination, target.width, target.height);
             raster.fill(target, enclose(surface.swapDrawn(now), now), 0, .source);
         }
-        if (self.partial and copyAligned(target, self.pixels.items, width, height, destination)) {
-            // Fast path done: an unscaled popup over cleared pixels is a plain copy.
-        } else try raster.blit(target, .{ .pixels = std.mem.sliceAsBytes(self.pixels.items), .width = width, .height = height, .stride = width * 4, .format = .argb }, destination, null);
+        if (self.partial and copyAligned(target, self.pixels.items, width, height, destination)) {} else try raster.blit(target, .{ .pixels = std.mem.sliceAsBytes(self.pixels.items), .width = width, .height = height, .stride = width * 4, .format = .argb }, destination, null);
         if (self.partial) {
-            // Damage what changed since the previous commit: old and new popup bounds.
             if (self.committed) |previous| if (self.committed_scale == factor) {
                 const logical = enclose(outward(previous, std.math.maxInt(u32), std.math.maxInt(u32)), outward(self.rect, std.math.maxInt(u32), std.math.maxInt(u32)));
                 surface.damage_hint = .{ .x = logical.x, .y = logical.y, .width = @intCast(logical.width), .height = @intCast(logical.height) };
@@ -155,7 +146,6 @@ pub const Host = struct {
         self.close_idle = 0;
     }
     pub fn requestHide(self: *Host) void {
-        // Dismissal may destroy the owner and client; leave Wayland dispatch first.
         if (self.close_idle == 0) self.close_idle = self.loop.idle(self, hideIdle);
     }
     fn hideIdle(self: *Host) bool {
@@ -164,17 +154,16 @@ pub const Host = struct {
         return false;
     }
     fn paced(_: ?*anyopaque, _: *wire.Surface, _: u32) bool {
-        return false; // Pace only; popups never animate on their own.
+        return false;
     }
     fn removed(self: *Host, output: *wire.Output) void {
         if (self.surface) |surface| if (surface.output == output) {
-            self.surface = null; // Client revokes the removed output's surfaces.
+            self.surface = null;
             if (self.visible) self.requestHide();
         };
     }
 };
 
-/// Pixel bounds covering `rect`, rounded outward and clamped to a width x height buffer.
 fn outward(rect: raster.Rect, width: u32, height: u32) raster.Region {
     const w: f64 = @floatFromInt(width);
     const h: f64 = @floatFromInt(height);
@@ -184,9 +173,6 @@ fn outward(rect: raster.Rect, width: u32, height: u32) raster.Region {
     const y1 = std.math.clamp(@ceil(rect.y + rect.height), y0, h);
     return .{ .x = @intFromFloat(x0), .y = @intFromFloat(y0), .width = @intFromFloat(x1 - x0), .height = @intFromFloat(y1 - y0) };
 }
-/// Copy rows when `destination` is pixel-aligned, unscaled and inside the target.
-/// Source-over onto cleared (transparent) pixels equals the source, so this
-/// matches raster.blit there. Returns false when the general blit is needed.
 fn copyAligned(target: wire.Pixels, source: []const u32, width: u32, height: u32, destination: raster.Rect) bool {
     const w: f64 = @floatFromInt(width);
     const h: f64 = @floatFromInt(height);
@@ -210,7 +196,6 @@ fn enclose(a: raster.Region, b: raster.Region) raster.Region {
     return .{ .x = x0, .y = y0, .width = @intCast(x1 - x0), .height = @intCast(y1 - y0) };
 }
 
-// Coordinates are output-local logical pixels, independent of buffer scale.
 pub fn placement(output_width: i32, output_height: i32, x: i32, y: i32, view_width: u32, view_height: u32) raster.Rect {
     const available_width: f64 = @floatFromInt(@max(1, output_width - 16));
     const available_height: f64 = @floatFromInt(@max(1, output_height - 16));
@@ -284,7 +269,6 @@ test "popup dismissal callback can destroy its owner" {
     const owner = try std.testing.allocator.create(Owner);
     owner.* = .{ .host = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .context = owner, .namespace = "test-popup", .paint = &Owner.paint, .input = .{}, .dismiss = mainloop.erase(Owner.dismiss) } };
     owner.host.requestHide();
-    // The callback frees owner; dispatch must never read its host afterward.
     _ = loop.iteration(false);
 }
 
