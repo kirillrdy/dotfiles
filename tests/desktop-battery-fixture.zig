@@ -16,8 +16,7 @@ const AlertContext = struct {
     environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
 };
-fn changed(data_ptr: ?*anyopaque, state: battery.State) void {
-    const context: *const AlertContext = @ptrCast(@alignCast(data_ptr));
+fn changed(context: *const AlertContext, state: battery.State) void {
     latest = state;
     if (alerts.update(state)) |level| battery.notifyWarning(context.allocator, context.io, context.environ, context.loop, level);
 }
@@ -27,11 +26,11 @@ fn runMonitor(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proc
     const guard = try critical.Guard.create(allocator, io, environ, loop, .{ .backend = options.backend, .action_delay_us = 750000 });
     defer guard.destroy();
     const Feed = struct {
-        fn changed(ptr: ?*anyopaque, state: battery.State) void {
-            @as(*critical.Guard, @ptrCast(@alignCast(ptr))).update(state);
+        fn changed(self: *critical.Guard, state: battery.State) void {
+            self.update(state);
         }
     };
-    const service = try battery.Service.create(allocator, io, loop, options, &Feed.changed, guard);
+    const service = try battery.Service.create(allocator, io, loop, options, mainloop.erase(Feed.changed), guard);
     defer {
         service.stop();
         while (service.pending) _ = loop.iteration(true);
@@ -92,7 +91,7 @@ pub fn main(ctx: fixture_util.Context) !void {
     defer resources.deinit();
     controls = quick.Controls.create(ctx.gpa, ctx.io, ctx.environ, ctx.loop, &resources);
     controls.?.monitorBattery(options);
-    const service = try battery.Service.create(ctx.gpa, ctx.io, ctx.loop, options, &changed, &alert_context);
+    const service = try battery.Service.create(ctx.gpa, ctx.io, ctx.loop, options, mainloop.erase(changed), &alert_context);
     if (std.mem.eql(u8, ctx.args[1], "--dispose")) {
         controls.?.deinit();
         service.destroy();

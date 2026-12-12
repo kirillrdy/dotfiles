@@ -97,13 +97,12 @@ pub const Job = struct {
     }
     fn call(self: *Job, object: []const u8, interface: []const u8, method: []const u8, args: anytype, timeout: u32) void {
         const connection = self.source.?.connection;
-        self.serial = connection.call(.{ .destination = name, .path = object, .interface = interface, .member = method }, args, timeout, &replied, self) catch |err| {
+        self.serial = connection.call(.{ .destination = name, .path = object, .interface = interface, .member = method }, args, timeout, mainloop.erase(replied), self) catch |err| {
             self.fail("Could not call {s}: {s}", .{ method, @errorName(err) });
             return;
         };
     }
-    fn replied(ptr: ?*anyopaque, reply: dbus.Reply) void {
-        const self: *Job = @ptrCast(@alignCast(ptr));
+    fn replied(self: *Job, reply: dbus.Reply) void {
         const message = switch (reply) {
             .ok => |value| value,
             .failed => |failure| return self.fail("{s}: {s}", .{ failure.name, failure.text }),

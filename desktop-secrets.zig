@@ -144,7 +144,7 @@ const Server = struct {
         const who = try self.allocator.dupe(u8, owner);
         errdefer self.allocator.free(who);
         o.* = .{ .server = self, .kind = kind, .id = id, .path = copy, .owner = who };
-        o.registration = self.bus.exportWritable(o.path, self.introspection.find(iface(kind)).?, &methodCall, &getProperty, &setProperty, o) catch 0;
+        o.registration = self.bus.exportWritable(o.path, self.introspection.find(iface(kind)).?, mainloop.erase(methodCall), mainloop.erase(getProperty), mainloop.erase(setProperty), o) catch 0;
         if (o.registration == 0) return error.RegistrationFailed;
         errdefer self.bus.unregister(o.registration);
         try self.objects.append(self.allocator, o);
@@ -373,8 +373,7 @@ const Server = struct {
             .confirmation = creating,
         });
         o.dialog = dialog;
-        dialog.responded = &promptResponse;
-        dialog.response_context = o;
+        dialog.onResponse(o, promptResponse);
         if (self.options.prompt_ready) |ready| ready(dialog);
     }
     fn method(self: *Server, o: *Object, owner: []const u8, verb: []const u8, message: *const dbus.Message, allocator: std.mem.Allocator) !void {
@@ -608,8 +607,7 @@ fn errorName(err: anyerror) []const u8 {
         else => "org.freedesktop.DBus.Error.Failed",
     };
 }
-fn methodCall(data: ?*anyopaque, message: *const dbus.Message) void {
-    const o: *Object = @ptrCast(@alignCast(data));
+fn methodCall(o: *Object, message: *const dbus.Message) void {
     const self = o.server;
     var arena = std.heap.ArenaAllocator.init(self.allocator);
     defer arena.deinit();
@@ -621,12 +619,10 @@ fn methodCall(data: ?*anyopaque, message: *const dbus.Message) void {
         self.bus.replyError(message, errorName(err), @errorName(err)) catch {};
     };
 }
-fn getProperty(data: ?*anyopaque, _: []const u8, _: []const u8, prop: []const u8, arena: std.mem.Allocator) ?dbus.Value {
-    const o: *Object = @ptrCast(@alignCast(data));
+fn getProperty(o: *Object, _: []const u8, _: []const u8, prop: []const u8, arena: std.mem.Allocator) ?dbus.Value {
     return o.server.property(o, prop, arena) catch null;
 }
-fn setProperty(data: ?*anyopaque, _: []const u8, _: []const u8, prop: []const u8, value: dbus.Value) ?dbus.Failure {
-    const o: *Object = @ptrCast(@alignCast(data));
+fn setProperty(o: *Object, _: []const u8, _: []const u8, prop: []const u8, value: dbus.Value) ?dbus.Failure {
     const self = o.server;
     setPropertyValue(o, prop, value) catch |failure| {
         return .{ .name = errorName(failure), .text = @errorName(failure) };
@@ -664,8 +660,7 @@ fn setPropertyValue(o: *Object, prop: []const u8, value: dbus.Value) !void {
     } else return error.InvalidArgs;
     try self.vault.set(index, &.{});
 }
-fn promptResponse(data: ?*anyopaque, accepted: bool) void {
-    const o: *Object = @ptrCast(@alignCast(data));
+fn promptResponse(o: *Object, accepted: bool) void {
     const self = o.server;
     if (!accepted or self.screen_locked or self.sleeping) {
         self.complete(o, true, .{ .string = "" });
@@ -705,10 +700,9 @@ fn promptResponse(data: ?*anyopaque, accepted: bool) void {
         self.complete(o, false, .{ .array = .{ .element = "o", .items = unlocked.items } });
     }
 }
-fn ownerChanged(data: ?*anyopaque, message: *const dbus.Message) void {
+fn ownerChanged(self: *Server, message: *const dbus.Message) void {
     const args = message.read(struct { []const u8, []const u8, []const u8 }) catch return;
     if (args[2].len != 0) return;
-    const self: *Server = @ptrCast(@alignCast(data));
     var i: usize = 0;
     while (i < self.objects.items.len) {
         const o = self.objects.items[i];
@@ -717,8 +711,7 @@ fn ownerChanged(data: ?*anyopaque, message: *const dbus.Message) void {
 }
 /// Sleep locks every collection. The screen lock arrives as SetScreenLocked: this
 /// user service runs outside the login session, so logind's session signals never name it.
-fn prepareForSleep(data: ?*anyopaque, message: *const dbus.Message) void {
-    const self: *Server = @ptrCast(@alignCast(data));
+fn prepareForSleep(self: *Server, message: *const dbus.Message) void {
     self.sleeping = (message.read(struct { bool }) catch return)[0];
     if (self.sleeping) self.lock();
 }
@@ -752,7 +745,7 @@ pub fn runAt(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proce
     // Activation releases queued client calls as soon as the name is owned.
     // Register the complete object tree first.
     if ((bus.requestName(name, 4) catch return error.NameUnavailable) != 1) return error.NameUnavailable;
-    const owners = try bus.subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", "/org/freedesktop/DBus", &ownerChanged, &server);
+    const owners = try bus.subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", "/org/freedesktop/DBus", mainloop.erase(ownerChanged), &server);
     defer bus.unsubscribe(owners);
     const system: ?*dbus_loop.Source = dbus_loop.acquire(allocator, io, environ, loop, .system) catch null;
     var sleep_subscription: u32 = 0;
@@ -760,7 +753,7 @@ pub fn runAt(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proce
         if (sleep_subscription != 0) held.connection.unsubscribe(sleep_subscription);
         dbus_loop.release(held);
     };
-    if (system) |held| sleep_subscription = try held.connection.subscribe("org.freedesktop.login1", "org.freedesktop.login1.Manager", "PrepareForSleep", "/org/freedesktop/login1", &prepareForSleep, &server);
+    if (system) |held| sleep_subscription = try held.connection.subscribe("org.freedesktop.login1", "org.freedesktop.login1.Manager", "PrepareForSleep", "/org/freedesktop/login1", mainloop.erase(prepareForSleep), &server);
     const term = loop.signal(mainloop.SIGTERM, &server, quit);
     const interrupt = loop.signal(mainloop.SIGINT, &server, quit);
     defer {

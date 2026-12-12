@@ -85,9 +85,9 @@ const Server = struct {
     fn start(self: *Server) !void {
         for (self.introspection.interfaces) |*item| {
             if (std.mem.eql(u8, item.name, public ++ "Request") or std.mem.eql(u8, item.name, public ++ "Session")) continue;
-            try self.registrations.append(self.allocator, try self.connection.exportObject(path, item, &methodCall, &getProperty, self));
+            try self.registrations.append(self.allocator, try self.connection.exportObject(path, item, mainloop.erase(methodCall), &getProperty, self));
         }
-        try self.subscriptions.append(self.allocator, try self.connection.subscribe(bus, bus, "NameOwnerChanged", bus_path, &ownerChanged, self));
+        try self.subscriptions.append(self.allocator, try self.connection.subscribe(bus, bus, "NameOwnerChanged", bus_path, mainloop.erase(ownerChanged), self));
     }
     fn deinit(self: *Server) void {
         self.quitting = true;
@@ -194,14 +194,13 @@ const Server = struct {
         item.owner = try alloc.dupe(u8, client_info.sender);
         item.handle = try std.fmt.allocPrint(alloc, "/org/freedesktop/portal/desktop/session/{s}/{s}", .{ client_info.component, suffix });
         if (self.session(item.handle, item.owner) != null) return error.DuplicateSession;
-        item.registration = self.connection.exportObject(item.handle, self.info(public ++ "Session"), &closeSessionCall, null, item) catch 0;
+        item.registration = self.connection.exportObject(item.handle, self.info(public ++ "Session"), mainloop.erase(closeSessionCall), null, item) catch 0;
         if (item.registration == 0) return error.SessionRegistrationFailed;
         errdefer self.connection.unregister(item.registration);
         try self.sessions.append(self.allocator, item);
         return item;
     }
-    fn ownerChanged(data: ?*anyopaque, message: *const dbus.Message) void {
-        const self: *Server = @ptrCast(@alignCast(data));
+    fn ownerChanged(self: *Server, message: *const dbus.Message) void {
         const args = message.read(struct { []const u8, []const u8, []const u8 }) catch return;
         const name = args[0];
         if (args[2].len != 0) return;
@@ -263,7 +262,7 @@ const Request = struct {
         if (!validToken(suffix)) return error.InvalidHandleToken;
         item.handle = try std.fmt.allocPrint(alloc, "/org/freedesktop/portal/desktop/request/{s}/{s}", .{ client_info.component, suffix });
         for (server.requests.items) |existing| if (std.mem.eql(u8, existing.handle, item.handle)) return error.DuplicateHandle;
-        item.registration = server.connection.exportObject(item.handle, server.info(public ++ "Request"), &closeRequest, null, item) catch 0;
+        item.registration = server.connection.exportObject(item.handle, server.info(public ++ "Request"), mainloop.erase(closeRequest), null, item) catch 0;
         if (item.registration == 0) return error.RequestRegistrationFailed;
         errdefer server.connection.unregister(item.registration);
         try server.requests.append(server.allocator, item);
@@ -335,13 +334,12 @@ const Request = struct {
         }
         return false;
     }
-    fn picked(data: ?*anyopaque, chosen: ?Capture.Picked, _: bool) void {
-        const self: *Request = @ptrCast(@alignCast(data));
+    fn picked(self: *Request, chosen: ?Capture.Picked, _: bool) void {
         const session_info = self.server.session(self.session_handle.?, self.owner) orelse return;
         if (chosen) |output| {
             session_info.width = output.width;
             session_info.height = output.height;
-            session_info.stream = Video.Stream.create(self.server.allocator, self.server.io, self.server.environ, self.server.loop, output.name, session_info.cursor, &streamReady, session_info) catch {
+            session_info.stream = Video.Stream.create(self.server.allocator, self.server.io, self.server.environ, self.server.loop, output.name, session_info.cursor, mainloop.erase(streamReady), session_info) catch {
                 streamReady(session_info, null);
                 return;
             };
@@ -351,8 +349,7 @@ const Request = struct {
             session_info.server.closeSession(session_info);
         }
     }
-    fn streamReady(data: ?*anyopaque, node: ?u32) void {
-        const session_info: *Session = @ptrCast(@alignCast(data));
+    fn streamReady(session_info: *Session, node: ?u32) void {
         const server = session_info.server;
         if (node) |id| {
             const request = session_info.pending orelse return;
@@ -382,13 +379,11 @@ const Request = struct {
             server.closeSession(session_info);
         }
     }
-    fn dialogFinished(data: ?*anyopaque, code: u32, results: Dict) void {
-        const self: *Request = @ptrCast(@alignCast(data));
+    fn dialogFinished(self: *Request, code: u32, results: Dict) void {
         self.respond(code, results);
         self.destroy();
     }
-    fn inhibitorFinished(data: ?*anyopaque, reply: dbus.Reply) void {
-        const self: *Request = @ptrCast(@alignCast(data));
+    fn inhibitorFinished(self: *Request, reply: dbus.Reply) void {
         self.dbus_request = null;
         if (!self.closed and !self.server.quitting) switch (reply) {
             .ok => |message| if (message.read(struct { dbus.Fd })) |args| {
@@ -404,15 +399,14 @@ const Request = struct {
         self.respond(2, portal_options.empty);
         self.destroy();
     }
-    fn uriFinished(data: ?*anyopaque, ok: bool) void {
-        const self: *Request = @ptrCast(@alignCast(data));
+    fn uriFinished(self: *Request, ok: bool) void {
         self.dbus_request = null;
         defer self.destroy();
         self.respond(if (ok) 0 else 2, portal_options.empty);
     }
     /// Opens `uri` with its default handler and answers the request when it has started.
     fn launchUri(self: *Request, uri: []const u8, activation_token: ?[]const u8) void {
-        appinfo.launchDefaultForUri(self.server.environ, self.server.allocator, self.server.resources, self.server.loop, uri, .{ .activation_token = activation_token, .request = &self.dbus_request }, &uriFinished, self) catch uriFinished(self, false);
+        appinfo.launchDefaultForUri(self.server.environ, self.server.allocator, self.server.resources, self.server.loop, uri, .{ .activation_token = activation_token, .request = &self.dbus_request }, mainloop.erase(uriFinished), self) catch uriFinished(self, false);
     }
 };
 
@@ -442,7 +436,7 @@ fn screencast(server: *Server, client_info: *Client, method: []const u8, args: [
     request.session_handle = try request.arena.allocator().dupe(u8, session_info.handle);
     session_info.pending = request;
     if (std.mem.eql(u8, method, "Start")) {
-        request.picker = try Capture.Picker.create(server.allocator, server.io, server.environ, server.loop, server.resources, client_info.app, try cstring(message, args[1]), "Share your screen", false, &Request.picked, request);
+        request.picker = try Capture.Picker.create(server.allocator, server.io, server.environ, server.loop, server.resources, client_info.app, try cstring(message, args[1]), "Share your screen", false, mainloop.erase(Request.picked), request);
         session_info.state = .starting;
     } else {
         session_info.state = if (std.mem.eql(u8, method, "CreateSession")) .creating else .selecting;
@@ -454,14 +448,14 @@ fn screenshot(server: *Server, client_info: *Client, method: []const u8, args: [
     const options = try dictionary(message.arena, args[1]);
     const request = try Request.create(server, client_info, "Screenshot", method, options, .dialog);
     errdefer request.destroy();
-    request.screenshot = try Capture.Operation.create(server.allocator, server.io, server.environ, server.loop, server.resources, client_info.app, try cstring(message, args[0]), method, options, &Request.dialogFinished, request);
+    request.screenshot = try Capture.Operation.create(server.allocator, server.io, server.environ, server.loop, server.resources, client_info.app, try cstring(message, args[0]), method, options, mainloop.erase(Request.dialogFinished), request);
     replyHandle(server, message, request.handle);
 }
 fn chooseFile(server: *Server, client_info: *Client, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
     const options = try dictionary(message.arena, args[2]);
     const request = try Request.create(server, client_info, "FileChooser", method, options, .dialog);
     errdefer request.destroy();
-    request.dialog = try FileChooser.create(server.allocator, server.io, server.environ, server.loop, server.resources, method, try cstring(message, args[0]), try cstring(message, args[1]), options, &Request.dialogFinished, request);
+    request.dialog = try FileChooser.create(server.allocator, server.io, server.environ, server.loop, server.resources, method, try cstring(message, args[0]), try cstring(message, args[1]), options, mainloop.erase(Request.dialogFinished), request);
     replyHandle(server, message, request.handle);
 }
 fn openRemote(environ: *const std.process.Environ.Map, server: *Server, client_info: *Client, args: []const dbus.Value, message: *const dbus.Message) !void {
@@ -537,13 +531,12 @@ fn inhibit(server: *Server, client_info: *Client, args: []const dbus.Value, mess
     request.inhibit_idle = flags & 8 != 0;
     replyHandle(server, message, request.handle);
     server.updateIdleInhibition();
-    request.dbus_request = dbus_loop.request(server.allocator, server.io, server.environ, server.loop, .system, .{ .destination = "org.freedesktop.login1", .path = "/org/freedesktop/login1", .interface = "org.freedesktop.login1.Manager", .member = "Inhibit" }, .{ buffer[0..used], @as([]const u8, request.app), why, "block" }, 10000, &Request.inhibitorFinished, request);
+    request.dbus_request = dbus_loop.request(server.allocator, server.io, server.environ, server.loop, .system, .{ .destination = "org.freedesktop.login1", .path = "/org/freedesktop/login1", .interface = "org.freedesktop.login1.Manager", .member = "Inhibit" }, .{ buffer[0..used], @as([]const u8, request.app), why, "block" }, 10000, mainloop.erase(Request.inhibitorFinished), request);
 }
 fn replyHandle(server: *Server, message: *const dbus.Message, handle: []const u8) void {
     server.connection.reply(message, .{dbus.ObjectPath{ .value = handle }}) catch {};
 }
-fn methodCall(data: ?*anyopaque, message: *const dbus.Message) void {
-    const server: *Server = @ptrCast(@alignCast(data));
+fn methodCall(server: *Server, message: *const dbus.Message) void {
     // Exported methods only receive arguments matching their introspected signature.
     const args = message.values() catch return server.connection.replyError(message, "org.freedesktop.portal.Error.InvalidArgument", "InvalidArguments") catch {};
     dispatch(server.environ, server, message.sender orelse "", message.interface orelse "", message.member orelse "", args, message) catch |err| {
@@ -583,15 +576,13 @@ fn getProperty(_: ?*anyopaque, _: []const u8, interface: []const u8, property: [
     if (std.mem.eql(u8, short, "ScreenCast")) return .{ .uint32 = if (std.mem.eql(u8, property, "AvailableSourceTypes")) 1 else 3 };
     return null;
 }
-fn closeRequest(data: ?*anyopaque, message: *const dbus.Message) void {
-    const request: *Request = @ptrCast(@alignCast(data));
+fn closeRequest(request: *Request, message: *const dbus.Message) void {
     const connection = request.server.connection;
     if (!std.mem.eql(u8, request.owner, message.sender orelse "")) return errorReply(connection, message, "Request belongs to another client");
     request.close();
     connection.reply(message, .{}) catch {};
 }
-fn closeSessionCall(data: ?*anyopaque, message: *const dbus.Message) void {
-    const session_info: *Session = @ptrCast(@alignCast(data));
+fn closeSessionCall(session_info: *Session, message: *const dbus.Message) void {
     const server = session_info.server;
     if (!std.mem.eql(u8, session_info.owner, message.sender orelse "")) return errorReply(server.connection, message, "Session belongs to another client");
     server.closeSession(session_info);
@@ -741,8 +732,7 @@ const Video = struct {
             self.allocator.free(self.name);
             self.allocator.destroy(self);
         }
-        fn captured(data: ?*anyopaque, image: ?Image) void {
-            const self: *Stream = @ptrCast(@alignCast(data));
+        fn captured(self: *Stream, image: ?Image) void {
             const value = image orelse {
                 self.failed = true;
                 return;
@@ -782,12 +772,12 @@ const Video = struct {
                 .{ "node.name", "desktop-screen" },
                 .{ "node.description", self.name },
                 .{ "node.driver", "true" },
-            }, .ports = &ports }, .{ .context = self, .format = &buffers, .process = &process });
+            }, .ports = &ports }, .{ .context = self, .format = mainloop.erase(buffers), .process = mainloop.erase(process) });
         }
         fn tick(self: *Stream) bool {
             self.ticks +%= 1;
             if (self.capture == null and self.ticks >= 15) {
-                self.capture = Capturer.create(self.allocator, self.io, self.environ, self.loop, self.name, self.cursor, &captured, self) catch null;
+                self.capture = Capturer.create(self.allocator, self.io, self.environ, self.loop, self.name, self.cursor, mainloop.erase(captured), self) catch null;
                 if (self.capture == null) self.failed = true;
             }
             const state: pipewire.State = if (self.node) |node| node.state.load(.acquire) else .connecting;
@@ -815,8 +805,7 @@ const Video = struct {
             }
             return true;
         }
-        fn buffers(context: *anyopaque, _: u32, _: []const u8, out: []align(8) u8) ?[]const u8 {
-            const self: *Stream = @ptrCast(@alignCast(context));
+        fn buffers(self: *Stream, _: u32, _: []const u8, out: []align(8) u8) ?[]const u8 {
             var builder = Pod.Builder.init(out, spa.SPA_TYPE_OBJECT_ParamBuffers, spa.SPA_PARAM_Buffers) catch return null;
             builder.integer(spa.SPA_PARAM_BUFFERS_buffers, 4) catch return null;
             builder.integer(spa.SPA_PARAM_BUFFERS_blocks, 1) catch return null;
@@ -826,8 +815,7 @@ const Video = struct {
             return builder.view().bytes;
         }
         /// Copies the latest frame into the cycle's buffer.
-        fn process(context: *anyopaque, cycle: *pipewire.Cycle) void {
-            const self: *Stream = @ptrCast(@alignCast(context));
+        fn process(self: *Stream, cycle: *pipewire.Cycle) void {
             const buffer = cycle.buffers[0] orelse return;
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);

@@ -13,8 +13,7 @@ const Completion = struct {
     success: bool = false,
     cancelled: bool = false,
     message: [1024]u8 = @splat(0),
-    fn done(ptr: ?*anyopaque, result: session.Result) void {
-        const self: *Completion = @ptrCast(@alignCast(ptr));
+    fn done(self: *Completion, result: session.Result) void {
         self.count += 1;
         self.success = result == .success;
         self.cancelled = result == .cancelled;
@@ -32,8 +31,7 @@ fn cancelLater(job: *session.Job) bool {
 const Profiles = struct {
     calls: usize = 0,
     index: usize = 0,
-    fn selected(ptr: ?*anyopaque, index: usize) void {
-        const self: *Profiles = @ptrCast(@alignCast(ptr));
+    fn selected(self: *Profiles, index: usize) void {
         self.calls += 1;
         self.index = index;
     }
@@ -46,7 +44,7 @@ fn click(dialog: anytype, target: @import("desktop").askpass_view.Target) void {
 fn checkPowerDialog(controls: *quick.Controls) !void {
     var profiles: Profiles = .{};
     controls.profile_context = &profiles;
-    controls.profile_selected = &Profiles.selected;
+    controls.profile_selected = mainloop.erase(Profiles.selected);
     defer {
         controls.profile_context = null;
         controls.profile_selected = null;
@@ -135,7 +133,7 @@ test "session: private logind actions and quick-settings lifecycle" {
     }
     const action = std.meta.stringToEnum(session.Action, env(environ, "SESSION_ACTION")) orelse return error.UnknownAction;
     var completion: Completion = .{};
-    const job = session.perform(environ, std.testing.allocator, loop, action, &Completion.done, &completion);
+    const job = session.perform(environ, std.testing.allocator, loop, action, mainloop.erase(Completion.done), &completion);
     if (job) |pending| {
         if (std.mem.eql(u8, scenario, "cancel-immediate")) pending.cancel();
         if (std.mem.startsWith(u8, scenario, "cancel-delayed")) _ = loop.timeout(100, pending, cancelLater);

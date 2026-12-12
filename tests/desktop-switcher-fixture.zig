@@ -11,15 +11,13 @@ const State = struct {
     frame: u32 = 0,
     closed: bool = false,
 
-    fn paint(ptr: ?*anyopaque, pixels: wire.Pixels) void {
-        const self: *State = @ptrCast(@alignCast(ptr));
+    fn paint(self: *State, pixels: wire.Pixels) void {
         @memset(pixels.pixels, 0xff245b98 +% self.frame);
     }
-    fn close(ptr: ?*anyopaque) void {
-        @as(*State, @ptrCast(@alignCast(ptr))).closed = true;
+    fn close(self: *State) void {
+        self.closed = true;
     }
-    fn focus(ptr: ?*anyopaque, _: *wire.Surface, active: bool) void {
-        const self: *State = @ptrCast(@alignCast(ptr));
+    fn focus(self: *State, _: *wire.Surface, active: bool) void {
         if (active) @import("fixture-util.zig").printOut(self.io, "{d} {s}\n", .{ std.Io.Clock.awake.now(self.io).toMicroseconds(), self.title });
     }
     fn animate(self: *State) bool {
@@ -35,10 +33,10 @@ pub fn main(ctx: fixture_util.Context) !void {
     const client = try wire.Client.createInteractive(ctx.gpa, ctx.io, ctx.environ, ctx.loop, .{}, &state);
     defer client.destroy();
     if (client.outputs.items.len == 0) return error.NoOutputs;
-    const surface = try wire.Surface.createPixels(client.outputs.items[0], .{ .namespace = ctx.args[1], .title = ctx.args[2], .role = .toplevel, .width = 640, .height = 420, .interactive = true, .cursor = .arrow }, &State.paint, &state);
+    const surface = try wire.Surface.createPixels(client.outputs.items[0], .{ .namespace = ctx.args[1], .title = ctx.args[2], .role = .toplevel, .width = 640, .height = 420, .interactive = true, .cursor = .arrow }, desktop.mainloop.erase(State.paint), &state);
     state.surface = surface;
-    surface.input = .{ .focus = &State.focus };
-    surface.close = &State.close;
+    surface.input = .{ .focus = desktop.mainloop.erase(State.focus) };
+    surface.close = desktop.mainloop.erase(State.close);
     const timer = if (ctx.environ.get("DESKTOP_FIXTURE_ANIMATE") != null) ctx.loop.timeout(100, &state, State.animate) else 0;
     defer if (timer != 0) {
         _ = ctx.loop.remove(timer);

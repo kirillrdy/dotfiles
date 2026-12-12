@@ -109,14 +109,14 @@ pub const Form = struct {
         errdefer allocator.destroy(self);
         const owned_title = try allocator.dupe(u8, title);
         errdefer allocator.free(owned_title);
-        const window = try host.Window.create(allocator, io, environ, loop, resources, owned_title, "desktop-form", 620, 700, &draw, self);
+        const window = try host.Window.create(allocator, io, environ, loop, resources, owned_title, "desktop-form", 620, 700, mainloop.erase(draw), self);
         self.* = .{ .allocator = allocator, .window = window, .renderer = .{ .resources = resources }, .title = owned_title, .context = context, .action = action, .changed = changed };
         window.context = self;
-        window.closed = &destroyed;
+        window.closed = mainloop.erase(destroyed);
         window.surface.?.options.min_width = 480;
         window.surface.?.options.min_height = 200;
-        window.surface.?.close = &closeRequested;
-        window.surface.?.input = .{ .button = &button, .motion = &motion, .leave = &leave, .scroll = &scrollEvent, .symbol = &key, .text = &commit, .focus = &focusChanged };
+        window.surface.?.close = mainloop.erase(closeRequested);
+        window.surface.?.input = .{ .button = mainloop.erase(button), .motion = mainloop.erase(motion), .leave = mainloop.erase(leave), .scroll = mainloop.erase(scrollEvent), .symbol = mainloop.erase(key), .text = mainloop.erase(commit), .focus = mainloop.erase(focusChanged) };
         return self;
     }
     fn destroyItem(self: *Form, item: *Item) void {
@@ -153,7 +153,7 @@ pub const Form = struct {
         errdefer self.allocator.free(owned_hint);
         item.* = .{ .owner = self, .id = self.items.items.len, .kind = kind, .title = owned_title, .hint = owned_hint };
         if (kind == .entry) {
-            item.entry = try input.Entry.create(self.allocator, self.window.io, self.window.loop, self.window.resources, &entryChanged, item);
+            item.entry = try input.Entry.create(self.allocator, self.window.io, self.window.loop, self.window.resources, mainloop.erase(entryChanged), item);
             item.entry.?.client = self.window.surface.?.client;
             if (!secret) item.entry.?.makePublic();
         }
@@ -263,8 +263,7 @@ pub const Form = struct {
         self.redraw();
         return field.selected != null;
     }
-    fn entryChanged(ptr: ?*anyopaque) void {
-        const field: *Item = @ptrCast(@alignCast(ptr));
+    fn entryChanged(field: *Item) void {
         const self = field.owner;
         if (self.closed) return;
         self.redraw();
@@ -483,22 +482,20 @@ pub const Form = struct {
         }
         return false;
     }
-    fn destroyed(ptr: ?*anyopaque) void {
-        const self: *Form = @ptrCast(@alignCast(ptr));
+    fn destroyed(self: *Form) void {
         self.closed = true;
         self.updateFocus();
         if (self.close_callback) |callback| callback(self.context);
     }
-    fn closeRequested(ptr: ?*anyopaque) void {
-        @as(*Form, @ptrCast(@alignCast(ptr))).close();
+    fn closeRequested(self: *Form) void {
+        self.close();
     }
     fn focusedEntry(self: *Form) ?*input.Entry {
         const id = self.focus orelse return null;
         return if (!self.closed and !self.window.closing and self.active(id)) self.get(id).entry else null;
     }
     fn syncInput(_: *Form) void {}
-    fn key(ptr: ?*anyopaque, _: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
-        const self: *Form = @ptrCast(@alignCast(ptr));
+    fn key(self: *Form, _: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
         self.input_modifiers = modifiers;
         if (!pressed or self.closed or self.window.blocked()) return true;
         self.dispatching = true;
@@ -516,12 +513,10 @@ pub const Form = struct {
         if (!self.closed and id < self.items.items.len) self.activate(id);
         return false;
     }
-    fn commit(ptr: ?*anyopaque, _: *wire.Surface, value: []const u8) void {
-        const self: *Form = @ptrCast(@alignCast(ptr));
+    fn commit(self: *Form, _: *wire.Surface, value: []const u8) void {
         if (!self.window.blocked()) if (self.focusedEntry()) |entry| entry.insert(value) catch {};
     }
-    fn focusChanged(ptr: ?*anyopaque, _: *wire.Surface, focused: bool) void {
-        const self: *Form = @ptrCast(@alignCast(ptr));
+    fn focusChanged(self: *Form, _: *wire.Surface, focused: bool) void {
         self.keyboard_focused = focused;
         self.pressed = null;
         self.updateFocus();
@@ -587,8 +582,7 @@ pub const Form = struct {
         }
     }
     // A button action may destroy its form or enter a nested dialog loop.
-    fn button(ptr: ?*anyopaque, surface: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
-        const self: *Form = @ptrCast(@alignCast(ptr));
+    fn button(self: *Form, surface: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
         if (code != 0x110 and self.pressed_hook == null) return;
         self.dispatching = true;
         defer self.dispatching = false;
@@ -602,21 +596,18 @@ pub const Form = struct {
         };
         if (code == 0x110) self.pointerButton(pressed, x, y);
     }
-    fn motion(ptr: ?*anyopaque, _: *wire.Surface, x: f64, y: f64) void {
-        const self: *Form = @ptrCast(@alignCast(ptr));
+    fn motion(self: *Form, _: *wire.Surface, x: f64, y: f64) void {
         const pos = self.coordinates(y);
         self.hover = self.hitSurface(x, pos.y, pos.footer);
         if (self.focusedEntry()) |entry| if (entry.dragging) entry.point(x, true);
         self.redraw();
     }
-    fn leave(ptr: ?*anyopaque, _: *wire.Surface) void {
-        const self: *Form = @ptrCast(@alignCast(ptr));
+    fn leave(self: *Form, _: *wire.Surface) void {
         self.hover = null;
         if (self.focusedEntry()) |entry| entry.dragging = false;
         self.redraw();
     }
-    fn scrollEvent(ptr: ?*anyopaque, _: *wire.Surface, axis: u32, delta: f64) void {
-        const self: *Form = @ptrCast(@alignCast(ptr));
+    fn scrollEvent(self: *Form, _: *wire.Surface, axis: u32, delta: f64) void {
         if (axis != 0) return;
         if (self.scrolled) |callback| callback(self.context, delta * 3) else {
             self.offset += delta * 3;
@@ -624,8 +615,7 @@ pub const Form = struct {
             self.redraw();
         }
     }
-    fn draw(ptr: ?*anyopaque, target: wire.Pixels) void {
-        const self: *Form = @ptrCast(@alignCast(ptr));
+    fn draw(self: *Form, target: wire.Pixels) void {
         self.paintWindow(target) catch return self.close();
         const surface = self.window.surface orelse return;
         surface.damage_hint = self.trackDamage(target, surface.output.scale);
@@ -822,17 +812,17 @@ test "integration: native forms preserve selections, isolate passwords and navig
     const Callbacks = struct {
         edits: usize = 0,
         actions: usize = 0,
-        fn changed(ptr: ?*anyopaque, _: usize) void {
-            @as(*@This(), @ptrCast(@alignCast(ptr))).edits += 1;
+        fn changed(self: *@This(), _: usize) void {
+            self.edits += 1;
         }
-        fn action(ptr: ?*anyopaque, _: usize) void {
-            @as(*@This(), @ptrCast(@alignCast(ptr))).actions += 1;
+        fn action(self: *@This(), _: usize) void {
+            self.actions += 1;
         }
     };
     var callbacks: Callbacks = .{};
     var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
-    const form = try Form.create(std.testing.allocator, std.testing.io, environ, loop, &resources, "Native form", &callbacks, &Callbacks.action, &Callbacks.changed);
+    const form = try Form.create(std.testing.allocator, std.testing.io, environ, loop, &resources, "Native form", &callbacks, mainloop.erase(Callbacks.action), mainloop.erase(Callbacks.changed));
     defer form.deinit();
     const name = try form.add(.entry, "Network name", "", false);
     const secret = try form.add(.entry, "Password", "", true);
@@ -929,8 +919,8 @@ test "integration: native form children share their parent connection and close 
         closes: usize = 0,
         fn action(_: ?*anyopaque, _: usize) void {}
         fn changed(_: ?*anyopaque, _: usize) void {}
-        fn closed(ptr: ?*anyopaque) void {
-            @as(*@This(), @ptrCast(@alignCast(ptr))).closes += 1;
+        fn closed(self: *@This()) void {
+            self.closes += 1;
         }
     };
     var owner: Owner = .{};
@@ -940,8 +930,8 @@ test "integration: native form children share their parent connection and close 
     defer parent.deinit();
     const child = try Form.create(std.testing.allocator, std.testing.io, environ, loop, &resources, "Child form", &owner, &Owner.action, &Owner.changed);
     defer child.deinit();
-    parent.close_callback = &Owner.closed;
-    child.close_callback = &Owner.closed;
+    parent.close_callback = mainloop.erase(Owner.closed);
+    child.close_callback = mainloop.erase(Owner.closed);
     child.window.parent = parent.window;
     parent.show();
     child.show();

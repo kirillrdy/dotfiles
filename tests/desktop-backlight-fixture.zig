@@ -79,8 +79,7 @@ fn run(self: *osd.Server, args: []const []const u8) ![]const u8 {
 const Instance = struct {
     server: *osd.Server,
     connection: *dbus.Connection,
-    fn command(data: ?*anyopaque, message: *const dbus.Message) void {
-        const self: *Instance = @ptrCast(@alignCast(data));
+    fn command(self: *Instance, message: *const dbus.Message) void {
         const args = message.read(struct { []const []const u8 }) catch return;
         const failure = run(self.server, args[0]) catch "failed";
         if (failure.len > 0) self.connection.replyError(message, osd_name ++ ".Error.Failed", failure) catch {} else self.connection.reply(message, .{}) catch {};
@@ -111,7 +110,7 @@ fn runOsd(ctx: fixture_util.Context, backend: backlight.Backend) !void {
     server.backlight_backend = backend;
     defer server.deinit();
     var instance: Instance = .{ .server = &server, .connection = bus.connection };
-    const exported = try bus.connection.exportObject(osd_path, &introspection.interfaces[0], &Instance.command, null, &instance);
+    const exported = try bus.connection.exportObject(osd_path, &introspection.interfaces[0], mainloop.erase(Instance.command), null, &instance);
     defer bus.connection.unregister(exported);
     const term = ctx.loop.signal(mainloop.SIGTERM, {}, quit);
     const interrupt = ctx.loop.signal(mainloop.SIGINT, {}, quit);

@@ -96,8 +96,7 @@ fn clearAssets(self: *Switcher, allocator: std.mem.Allocator) void {
     self.asset_scale = 0;
 }
 /// Output callbacks' context is the switcher.
-fn outputRemoved(context: ?*anyopaque, output: *native.Output) void {
-    const self: *Switcher = @ptrCast(@alignCast(context));
+fn outputRemoved(self: *Switcher, output: *native.Output) void {
     if (self.monitor != output) return;
     stopPreviews(self, output.client.allocator);
     if (self.window) |value| value.destroy();
@@ -106,8 +105,7 @@ fn outputRemoved(context: ?*anyopaque, output: *native.Output) void {
     self.preview_window = null;
     self.monitor = null;
 }
-fn outputChanged(context: ?*anyopaque, output: *native.Output) void {
-    const self: *Switcher = @ptrCast(@alignCast(context));
+fn outputChanged(self: *Switcher, output: *native.Output) void {
     if (self.monitor == output and self.latest.visible) present(self, &self.latest) catch |err| std.log.warn("switcher layout: {s}", .{@errorName(err)});
 }
 const Update = struct { allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, snapshot: Snapshot };
@@ -137,7 +135,7 @@ fn present(self: *Switcher, snapshot: *const Snapshot) !void {
     if (self.connection == null) {
         const value = try native.Client.acquire(allocator, self.io, self.environ, self.loop);
         errdefer value.release();
-        self.listener = .{ .callbacks = .{ .removed = &outputRemoved, .changed = &outputChanged }, .data = self };
+        self.listener = .{ .callbacks = .{ .removed = mainloop.erase(outputRemoved), .changed = mainloop.erase(outputChanged) }, .data = self };
         try value.subscribe(&self.listener);
         self.connection = value;
     }
@@ -182,7 +180,7 @@ fn present(self: *Switcher, snapshot: *const Snapshot) !void {
     self.latest = snapshot.*;
     const width: u32 = @intCast(@as(i32, @intCast(apps.len)) * (self.icon_size + 43) + 14);
     const height: u32 = @intCast(self.icon_size + 57);
-    if (self.window == null) self.window = try native.Surface.createPixels(target, .{ .namespace = "desktop-switcher", .layer = 3, .anchors = 0, .width = width, .height = height }, &draw, self);
+    if (self.window == null) self.window = try native.Surface.createPixels(target, .{ .namespace = "desktop-switcher", .layer = 3, .anchors = 0, .width = width, .height = height }, mainloop.erase(draw), self);
     self.window.?.setLayout(width, height, 0, 0);
     try self.window.?.show();
     if (changed_app or leaving_windows) {
@@ -261,8 +259,7 @@ fn arrow(canvas: raster.Canvas, x: f64, y: f64, item: Item, window_selection: bo
     const shade: f64 = if (item.selected) 1 else 0.8;
     canvas.draw(&.{.{ .polygon = &.{ .{ .x = x, .y = y }, .{ .x = x + 8, .y = y }, .{ .x = x + 4, .y = y + 4 } } }}, .{ .red = shade, .green = shade, .blue = shade });
 }
-fn draw(context: ?*anyopaque, buffer: native.Pixels) void {
-    const self: *Switcher = @ptrCast(@alignCast(context));
+fn draw(self: *Switcher, buffer: native.Pixels) void {
     const scale = if (self.window) |value| value.output.scale else 1;
     const canvas: raster.Canvas = .{ .target = buffer, .scale = @floatFromInt(scale) };
     panel(canvas);
@@ -317,14 +314,13 @@ fn showPreviews(self: *Switcher) !void {
     const panel_height = self.preview_height + 26 + 16 + 6 + 19;
     const app_width = @as(i32, @intCast(self.displayed.len)) * (self.icon_size + 43) + 14;
     const x = @divTrunc(screen_width - app_width, 2) + 13 + active_index * (self.icon_size + 43) + @divTrunc(self.icon_size + 31, 2) - @divTrunc(panel_width, 2);
-    if (self.preview_window == null) self.preview_window = try native.Surface.createPixels(output, .{ .namespace = "desktop-switcher-windows", .layer = 3, .anchors = native.top | native.left, .width = @intCast(panel_width), .height = @intCast(panel_height) }, &drawPreviews, self);
+    if (self.preview_window == null) self.preview_window = try native.Surface.createPixels(output, .{ .namespace = "desktop-switcher-windows", .layer = 3, .anchors = native.top | native.left, .width = @intCast(panel_width), .height = @intCast(panel_height) }, mainloop.erase(drawPreviews), self);
     self.preview_window.?.setLayout(@intCast(panel_width), @intCast(panel_height), @max(0, @min(panel_y, screen_height - panel_height)), @max(0, @min(x, screen_width - panel_width)));
     try self.preview_window.?.show();
 }
 /// Paints the panel with a transparent hole per window; the compositor draws
 /// each live window into its hole, beneath this surface.
-fn drawPreviews(context: ?*anyopaque, buffer: native.Pixels) void {
-    const self: *Switcher = @ptrCast(@alignCast(context));
+fn drawPreviews(self: *Switcher, buffer: native.Pixels) void {
     const surface = self.preview_window orelse return;
     const compositor = @import("desktop-compositor.zig");
     // The compositor in this process draws the previews with the buffer this paint commits.

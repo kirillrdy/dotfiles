@@ -76,16 +76,14 @@ const Server = struct {
     fn start(self: *Server) !void {
         const client = try native.Client.acquire(self.allocator, self.io, self.environ, self.loop);
         errdefer client.release();
-        self.output_listener = .{ .callbacks = .{ .added = &outputAdded, .removed = &outputRemoved, .changed = &outputChanged }, .data = self };
+        self.output_listener = .{ .callbacks = .{ .added = mainloop.erase(outputAdded), .removed = mainloop.erase(outputRemoved), .changed = mainloop.erase(outputChanged) }, .data = self };
         try client.subscribe(&self.output_listener);
         self.client = client;
     }
-    fn outputAdded(data: ?*anyopaque, _: *native.Output) void {
-        const self: *Server = @ptrCast(@alignCast(data));
+    fn outputAdded(self: *Server, _: *native.Output) void {
         if (self.active != null and self.surface == null) self.present() catch |err| std.log.err("notification output: {s}", .{@errorName(err)});
     }
-    fn outputRemoved(data: ?*anyopaque, output: *native.Output) void {
-        const self: *Server = @ptrCast(@alignCast(data));
+    fn outputRemoved(self: *Server, output: *native.Output) void {
         if (self.surface) |surface| if (surface.output == output) {
             surface.destroy();
             self.surface = null;
@@ -97,8 +95,7 @@ const Server = struct {
             };
         };
     }
-    fn outputChanged(data: ?*anyopaque, output: *native.Output) void {
-        const self: *Server = @ptrCast(@alignCast(data));
+    fn outputChanged(self: *Server, output: *native.Output) void {
         if (self.surface) |surface| if (surface.output == output) self.layout() catch |err| std.log.err("notification layout: {s}", .{@errorName(err)});
     }
     fn present(self: *Server) !void {
@@ -116,11 +113,11 @@ const Server = struct {
             .interactive = true,
             .cursor = .arrow,
             .exclusive_zone = 0,
-        }, &paint, self);
+        }, mainloop.erase(paint), self);
         errdefer surface.destroy();
         self.surface = surface;
         errdefer self.surface = null;
-        surface.input = .{ .motion = &motion, .leave = &left, .button = &button };
+        surface.input = .{ .motion = mainloop.erase(motion), .leave = mainloop.erase(left), .button = mainloop.erase(button) };
         try self.layout();
         try surface.show();
     }
@@ -136,12 +133,10 @@ const Server = struct {
         surface.setLayout(card.width, card.height, -4, 0);
         surface.redraw();
     }
-    fn paint(data: ?*anyopaque, buffer: native.Pixels) void {
-        const self: *Server = @ptrCast(@alignCast(data));
+    fn paint(self: *Server, buffer: native.Pixels) void {
         if (self.card) |*card| card.paint(buffer);
     }
-    fn motion(data: ?*anyopaque, surface: *native.Surface, x: f64, y: f64) void {
-        const self: *Server = @ptrCast(@alignCast(data));
+    fn motion(self: *Server, surface: *native.Surface, x: f64, y: f64) void {
         const card = if (self.card) |*card| card else return;
         const target = card.hit(x, y);
         if (card.hover != target) {
@@ -152,9 +147,8 @@ const Server = struct {
         if (self.timer != 0) _ = self.loop.remove(self.timer);
         self.timer = 0;
     }
-    fn button(data: ?*anyopaque, surface: *native.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
+    fn button(self: *Server, surface: *native.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
         if (code != 272) return;
-        const self: *Server = @ptrCast(@alignCast(data));
         const card = if (self.card) |*card| card else return;
         const target = card.hit(x, y);
         if (pressed) {
@@ -240,8 +234,7 @@ const Server = struct {
             return;
         };
     }
-    fn activate(data: ?*anyopaque, id: u32, key: []const u8) void {
-        const self: *Server = @ptrCast(@alignCast(data));
+    fn activate(self: *Server, id: u32, key: []const u8) void {
         const notice = self.find(id) orelse return;
         var exists = false;
         for (notice.actions) |action| if (std.mem.eql(u8, action.key, key)) {
@@ -261,8 +254,7 @@ const Server = struct {
         }
         return false;
     }
-    fn left(data: ?*anyopaque, surface: *native.Surface) void {
-        const self: *Server = @ptrCast(@alignCast(data));
+    fn left(self: *Server, surface: *native.Surface) void {
         // Another seat can still be pointing at this banner.
         for (surface.client.seats.items) |seat| if (seat.pointer_focus == surface) return;
         if (self.card) |*card| {
@@ -431,8 +423,7 @@ fn imageHint(allocator: std.mem.Allocator, io: std.Io, hints: Hints) ?decode.Ima
     if (std.fs.path.isAbsolute(file)) return @import("desktop-decode.zig").file(allocator, io, file, 48);
     return null;
 }
-fn method(data: ?*anyopaque, message: *const dbus.Message) void {
-    const self: *Server = @ptrCast(@alignCast(data));
+fn method(self: *Server, message: *const dbus.Message) void {
     const connection = self.connection.?;
     const member = message.member orelse "";
     const sender = message.sender orelse "";
@@ -481,8 +472,8 @@ pub const Service = struct {
         self.source = source;
         const connection = source.connection;
         self.server.connection = connection;
-        self.server.registration = try connection.exportObject(path, &self.introspection.interfaces[0], &method, null, &self.server);
-        self.lost_subscription = try connection.subscribeArg0("org.freedesktop.DBus", "org.freedesktop.DBus", "NameLost", "/org/freedesktop/DBus", name, &lost, self);
+        self.server.registration = try connection.exportObject(path, &self.introspection.interfaces[0], mainloop.erase(method), null, &self.server);
+        self.lost_subscription = try connection.subscribeArg0("org.freedesktop.DBus", "org.freedesktop.DBus", "NameLost", "/org/freedesktop/DBus", name, mainloop.erase(lost), self);
         // Like g_bus_own_name without flags: wait in the queue if another daemon owns the name.
         const code = connection.requestName(name, 0) catch 0;
         self.server.owned = code == 1;
@@ -551,8 +542,7 @@ pub const Service = struct {
         self.introspection.deinit();
         self.server.allocator.destroy(self);
     }
-    fn lost(data: ?*anyopaque, _: *const dbus.Message) void {
-        const self: *Service = @ptrCast(@alignCast(data));
+    fn lost(self: *Service, _: *const dbus.Message) void {
         self.server.owned = false;
         self.name_lost = true;
     }

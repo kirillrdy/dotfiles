@@ -151,8 +151,7 @@ pub const Controls = struct {
         self.redraw();
         return false;
     }
-    fn draw(ptr: ?*anyopaque, target: wire.Pixels) void {
-        const self: *Controls = @ptrCast(@alignCast(ptr));
+    fn draw(self: *Controls, target: wire.Pixels) void {
         if (self.dead) return;
         self.paint(target) catch |err| std.log.err("quick-settings render: {s}", .{@errorName(err)});
     }
@@ -179,9 +178,8 @@ pub const Controls = struct {
         }
         self.redraw();
     }
-    fn button(ptr: ?*anyopaque, _: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
+    fn button(self: *Controls, _: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
         if (code != 272) return;
-        const self: *Controls = @ptrCast(@alignCast(ptr));
         if (!self.popup.visible or self.popup.close_idle != 0) return;
         if (pressed and !self.popup.contains(x, y)) {
             self.requestHide();
@@ -200,8 +198,7 @@ pub const Controls = struct {
             self.redraw();
         }
     }
-    fn motion(ptr: ?*anyopaque, _: *wire.Surface, x: f64, y: f64) void {
-        const self: *Controls = @ptrCast(@alignCast(ptr));
+    fn motion(self: *Controls, _: *wire.Surface, x: f64, y: f64) void {
         if (!self.popup.visible or self.popup.close_idle != 0) return;
         const previous_hover = self.view.hover;
         const tooltip_was_visible = self.tooltip.visible;
@@ -233,14 +230,13 @@ pub const Controls = struct {
         self.tooltip.update(self.allocator, self.loop, x, y, tooltip, !native.View.slider(self.view.pressed), self, showTooltip);
         if (tooltip_was_visible and previous_hover == self.view.hover) self.redraw();
     }
-    fn leave(ptr: ?*anyopaque, _: *wire.Surface) void {
-        const self: *Controls = @ptrCast(@alignCast(ptr));
+    fn leave(self: *Controls, _: *wire.Surface) void {
         self.view.hover = .none;
         self.tooltip.hide(self.loop);
         self.redraw();
     }
-    fn key(ptr: ?*anyopaque, _: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
-        return !pressed or @as(*Controls, @ptrCast(@alignCast(ptr))).handleKey(symbol, modifiers);
+    fn key(self: *Controls, _: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
+        return !pressed or self.handleKey(symbol, modifiers);
     }
     pub fn handleKey(self: *Controls, symbol: u32, modifiers: u32) bool {
         if (self.dead or self.popup.close_idle != 0) return false;
@@ -270,8 +266,7 @@ pub const Controls = struct {
         self.redraw();
         return true;
     }
-    fn scroll(ptr: ?*anyopaque, _: *wire.Surface, axis: u32, amount: f64) void {
-        const self: *Controls = @ptrCast(@alignCast(ptr));
+    fn scroll(self: *Controls, _: *wire.Surface, axis: u32, amount: f64) void {
         if (!self.popup.visible or self.popup.close_idle != 0 or axis != 0 or !self.popup.contains(self.tooltip.x, self.tooltip.y)) return;
         const local = self.popup.point(self.tooltip.x, self.tooltip.y);
         const target = self.view.hit(local.x, local.y);
@@ -293,13 +288,13 @@ pub const Controls = struct {
             .loop = loop,
             .context = self,
             .namespace = "desktop-quick-settings",
-            .paint = &draw,
-            .input = .{ .motion = &motion, .button = &button, .leave = &leave, .symbol = &key, .scroll = &scroll },
-            .dismiss = &dismiss,
+            .paint = mainloop.erase(draw),
+            .input = .{ .motion = mainloop.erase(motion), .button = mainloop.erase(button), .leave = mainloop.erase(leave), .symbol = mainloop.erase(key), .scroll = mainloop.erase(scroll) },
+            .dismiss = mainloop.erase(dismiss),
         };
         self.syncPreferences();
         self.expireDnd();
-        self.subscription = .{ .context = self, .changed = &deviceChanged };
+        self.subscription = .{ .context = self, .changed = mainloop.erase(deviceChanged) };
         self.devices.subscribe(&self.subscription);
         self.timer = loop.timeoutSeconds(5, self, refreshTimer);
         self.redraw();
@@ -358,13 +353,11 @@ pub const Controls = struct {
         self.dialog = dialog;
         self.dialog_power = true;
         dialog.choice_context = self;
-        dialog.choice_selected = &dialogProfile;
+        dialog.choice_selected = mainloop.erase(dialogProfile);
         self.refs += 1;
-        dialog.responded = &powerSettingsClosed;
-        dialog.response_context = self;
+        dialog.onResponse(self, closeDialog);
     }
-    fn dialogProfile(ptr: ?*anyopaque, index: usize) void {
-        const self: *Controls = @ptrCast(@alignCast(ptr));
+    fn dialogProfile(self: *Controls, index: usize) void {
         self.selectProfile(index);
     }
     fn closeDialog(self: *Controls) void {
@@ -378,9 +371,6 @@ pub const Controls = struct {
         if (self.dialog_value) |value| self.allocator.free(value);
         self.dialog_value = null;
         self.release();
-    }
-    fn powerSettingsClosed(ptr: ?*anyopaque, _: bool) void {
-        @as(*Controls, @ptrCast(@alignCast(ptr))).closeDialog();
     }
 
     fn open(self: *Controls, action: @import("desktop-command.zig").Action) void {
@@ -412,8 +402,8 @@ pub const Controls = struct {
     fn requestHide(self: *Controls) void {
         self.popup.requestHide();
     }
-    fn dismiss(ptr: ?*anyopaque) void {
-        @as(*Controls, @ptrCast(@alignCast(ptr))).hide();
+    fn dismiss(self: *Controls) void {
+        self.hide();
     }
     fn refreshTimer(self: *Controls) bool {
         if (!self.dead) self.expireDnd();
@@ -465,10 +455,9 @@ pub const Controls = struct {
         self.view.model.session_busy = true;
         self.redraw();
         self.refs += 1;
-        self.session_job = session.perform(self.environ, self.allocator, self.loop, action, &sessionDone, self);
+        self.session_job = session.perform(self.environ, self.allocator, self.loop, action, mainloop.erase(sessionDone), self);
     }
-    fn sessionDone(ptr: ?*anyopaque, result: session.Result) void {
-        const self: *Controls = @ptrCast(@alignCast(ptr));
+    fn sessionDone(self: *Controls, result: session.Result) void {
         defer self.release();
         self.session_job = null;
         self.session_busy = false;
@@ -481,8 +470,7 @@ pub const Controls = struct {
             .cancelled => {},
         }
     }
-    fn deviceChanged(ptr: ?*anyopaque, service: *devices.Service, event: devices.Event) void {
-        const self: *Controls = @ptrCast(@alignCast(ptr));
+    fn deviceChanged(self: *Controls, service: *devices.Service, event: devices.Event) void {
         if (self.dead) return;
         switch (event) {
             .audio => if (service.audio_service) |backend| audioChanged(self, backend),
@@ -494,10 +482,9 @@ pub const Controls = struct {
         if (self.dead) return;
         const client = self.devices.network_client orelse return;
         self.refs += 1;
-        client.perform(action, &networkDone, self);
+        client.perform(action, mainloop.erase(networkDone), self);
     }
-    fn networkDone(ptr: ?*anyopaque, result: network_backend.Result) void {
-        const self: *Controls = @ptrCast(@alignCast(ptr));
+    fn networkDone(self: *Controls, result: network_backend.Result) void {
         defer self.release();
         if (self.dead) return;
         switch (result) {
@@ -543,8 +530,7 @@ pub const Controls = struct {
         }
         self.view.model.network_count = 0;
     }
-    fn audioChanged(ptr: ?*anyopaque, service: *audio.Service) void {
-        const self: *Controls = @ptrCast(@alignCast(ptr));
+    fn audioChanged(self: *Controls, service: *audio.Service) void {
         if (self.dead) return;
         if (service.state(.output)) |state| {
             if (self.volume_timer == 0 and self.view.pressed != .volume) self.view.model.volume = state.percent;
@@ -556,10 +542,9 @@ pub const Controls = struct {
         if (self.dead) return;
         const service = self.devices.audio_service orelse return;
         self.refs += 1;
-        service.apply(.output, change, &audioDone, self);
+        service.apply(.output, change, mainloop.erase(audioDone), self);
     }
-    fn audioDone(ptr: ?*anyopaque, result: audio.Result) void {
-        const self: *Controls = @ptrCast(@alignCast(ptr));
+    fn audioDone(self: *Controls, result: audio.Result) void {
         defer self.release();
         if (self.dead) return;
         switch (result) {
@@ -569,10 +554,9 @@ pub const Controls = struct {
     }
     pub fn monitorBattery(self: *Controls, options: battery_backend.Options) void {
         if (self.battery_service) |service| service.destroy();
-        self.battery_service = battery_backend.Service.create(self.allocator, self.io, self.loop, options, &batteryChanged, self) catch null;
+        self.battery_service = battery_backend.Service.create(self.allocator, self.io, self.loop, options, mainloop.erase(batteryChanged), self) catch null;
     }
-    fn batteryChanged(ptr: ?*anyopaque, state: battery_backend.State) void {
-        const self: *Controls = @ptrCast(@alignCast(ptr));
+    fn batteryChanged(self: *Controls, state: battery_backend.State) void {
         if (self.dead) return;
         if (state.visible()) {
             var buffer: [100]u8 = undefined;
@@ -605,11 +589,9 @@ pub const Controls = struct {
         self.dialog = dialog;
         self.dialog_value = self.allocator.dupe(u8, path) catch @panic("out of memory");
         self.refs += 1;
-        dialog.responded = &networkConfirmed;
-        dialog.response_context = self;
+        dialog.onResponse(self, networkConfirmed);
     }
-    fn networkConfirmed(ptr: ?*anyopaque, accepted: bool) void {
-        const self: *Controls = @ptrCast(@alignCast(ptr));
+    fn networkConfirmed(self: *Controls, accepted: bool) void {
         const dialog = self.dialog.?;
         const ssid = self.dialog_value.?;
         if (!self.dead and accepted) {
@@ -674,8 +656,7 @@ pub const Controls = struct {
         self.refs += 1;
         // GNOME focuses the action button so Enter confirms.
         dialog.focus(.accept);
-        dialog.responded = &confirmed;
-        dialog.response_context = self;
+        dialog.onResponse(self, confirmed);
     }
     fn endSessionTick(self: *Controls) bool {
         const dialog = self.dialog orelse {
@@ -692,8 +673,7 @@ pub const Controls = struct {
         dialog.setPrompt(endSessionDescription(&buffer, self.end_session.?, self.end_session_seconds)) catch {};
         return true;
     }
-    fn confirmed(ptr: ?*anyopaque, accepted: bool) void {
-        const self: *Controls = @ptrCast(@alignCast(ptr));
+    fn confirmed(self: *Controls, accepted: bool) void {
         if (accepted and !self.dead) if (self.end_session) |action| self.sessionAction(action);
         self.closeDialog();
     }

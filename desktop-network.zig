@@ -247,9 +247,9 @@ pub const Service = struct {
         errdefer self.destroy();
         if (dbus_loop.acquire(allocator, io, environ, loop, .system)) |bus| {
             self.bus = bus;
-            self.iwd = objects.Manager.create(allocator, bus.connection, iwd_name, iwd_root, &iwdEvent, self) catch null;
-            self.networkd_sub = bus.connection.subscribe(networkd_name, "org.freedesktop.DBus.Properties", "PropertiesChanged", null, &networkdPropsChanged, self) catch 0;
-            self.networkd_watcher = dbus.NameWatcher.create(bus.connection, networkd_name, &networkdAppeared, &networkdVanished, self) catch null;
+            self.iwd = objects.Manager.create(allocator, bus.connection, iwd_name, iwd_root, mainloop.erase(iwdEvent), self) catch null;
+            self.networkd_sub = bus.connection.subscribe(networkd_name, "org.freedesktop.DBus.Properties", "PropertiesChanged", null, mainloop.erase(networkdPropsChanged), self) catch 0;
+            self.networkd_watcher = dbus.NameWatcher.create(bus.connection, networkd_name, mainloop.erase(networkdAppeared), mainloop.erase(networkdVanished), self) catch null;
         } else |_| {}
         return self;
     }
@@ -331,8 +331,7 @@ pub const Service = struct {
         return null;
     }
 
-    fn iwdEvent(ptr: ?*anyopaque, event: objects.Event) void {
-        const self: *Service = @ptrCast(@alignCast(ptr));
+    fn iwdEvent(self: *Service, event: objects.Event) void {
         if (self.closing) return;
         if (event == .owner) self.clearOrdered();
         self.fetchOrderedNetworks();
@@ -351,11 +350,10 @@ pub const Service = struct {
             .path = station,
             .interface = iwd_station_iface,
             .member = "GetOrderedNetworks",
-        }, .{}, 10_000, &orderedReply, self) catch 0;
+        }, .{}, 10_000, mainloop.erase(orderedReply), self) catch 0;
     }
 
-    fn orderedReply(ptr: ?*anyopaque, reply: dbus.Reply) void {
-        const self: *Service = @ptrCast(@alignCast(ptr));
+    fn orderedReply(self: *Service, reply: dbus.Reply) void {
         self.ordered_serial = 0;
         if (self.closing) return;
         const message = switch (reply) {
@@ -374,16 +372,14 @@ pub const Service = struct {
         self.scheduleRebuild();
     }
 
-    fn networkdAppeared(ptr: ?*anyopaque, _: []const u8) void {
-        const self: *Service = @ptrCast(@alignCast(ptr));
+    fn networkdAppeared(self: *Service, _: []const u8) void {
         if (self.closing) return;
         self.networkd_owner = true;
         self.fetchLinks();
         self.scheduleRebuild();
     }
 
-    fn networkdVanished(ptr: ?*anyopaque) void {
-        const self: *Service = @ptrCast(@alignCast(ptr));
+    fn networkdVanished(self: *Service) void {
         if (self.closing) return;
         self.networkd_owner = false;
         self.link_epoch += 1;
@@ -392,8 +388,7 @@ pub const Service = struct {
         self.scheduleRebuild();
     }
 
-    fn networkdPropsChanged(ptr: ?*anyopaque, _: *const dbus.Message) void {
-        const self: *Service = @ptrCast(@alignCast(ptr));
+    fn networkdPropsChanged(self: *Service, _: *const dbus.Message) void {
         if (self.closing or !self.networkd_owner) return;
         self.fetchLinks();
     }
@@ -410,11 +405,10 @@ pub const Service = struct {
             .path = networkd_path,
             .interface = networkd_manager_iface,
             .member = "ListLinks",
-        }, .{}, 10_000, &linksReply, self) catch 0;
+        }, .{}, 10_000, mainloop.erase(linksReply), self) catch 0;
     }
 
-    fn linksReply(ptr: ?*anyopaque, reply: dbus.Reply) void {
-        const self: *Service = @ptrCast(@alignCast(ptr));
+    fn linksReply(self: *Service, reply: dbus.Reply) void {
         self.list_links_serial = 0;
         if (self.closing) return;
         const message = switch (reply) {
@@ -443,13 +437,12 @@ pub const Service = struct {
                 .path = fetch.path,
                 .interface = "org.freedesktop.DBus.Properties",
                 .member = "GetAll",
-            }, .{networkd_link_iface}, 10_000, &linkPropsReply, fetch) catch 0;
+            }, .{networkd_link_iface}, 10_000, mainloop.erase(linkPropsReply), fetch) catch 0;
         }
         self.scheduleRebuild();
     }
 
-    fn linkPropsReply(ptr: ?*anyopaque, reply: dbus.Reply) void {
-        const fetch: *LinkFetch = @ptrCast(@alignCast(ptr));
+    fn linkPropsReply(fetch: *LinkFetch, reply: dbus.Reply) void {
         const self = fetch.service;
         fetch.serial = 0;
         for (self.link_fetches.items, 0..) |item, i| if (item == fetch) {
@@ -643,18 +636,18 @@ const Operation = struct {
         switch (action) {
             .scan => {
                 const station = service.stationPath() orelse return op.finish(.{ .failure = "No Wi-Fi adapter" });
-                op.serial = conn.call(.{ .destination = iwd_name, .path = station, .interface = iwd_station_iface, .member = "Scan" }, .{}, 30_000, &simpleReply, op) catch return op.finish(.{ .failure = "Scan failed" });
+                op.serial = conn.call(.{ .destination = iwd_name, .path = station, .interface = iwd_station_iface, .member = "Scan" }, .{}, 30_000, mainloop.erase(simpleReply), op) catch return op.finish(.{ .failure = "Scan failed" });
             },
             .wifi => |enabled| {
                 const adapter = service.adapterPath() orelse return op.finish(.{ .failure = "No Wi-Fi adapter" });
-                op.serial = conn.call(.{ .destination = iwd_name, .path = adapter, .interface = "org.freedesktop.DBus.Properties", .member = "Set" }, .{ iwd_adapter_iface, "Powered", dbus.Value{ .boolean = enabled } }, 15_000, &simpleReply, op) catch return op.finish(.{ .failure = "Toggle Wi-Fi failed" });
+                op.serial = conn.call(.{ .destination = iwd_name, .path = adapter, .interface = "org.freedesktop.DBus.Properties", .member = "Set" }, .{ iwd_adapter_iface, "Powered", dbus.Value{ .boolean = enabled } }, 15_000, mainloop.erase(simpleReply), op) catch return op.finish(.{ .failure = "Toggle Wi-Fi failed" });
             },
             .disconnect => {
                 const station = service.stationPath() orelse return op.finish(.{ .failure = "No Wi-Fi adapter" });
-                op.serial = conn.call(.{ .destination = iwd_name, .path = station, .interface = iwd_station_iface, .member = "Disconnect" }, .{}, 15_000, &simpleReply, op) catch return op.finish(.{ .failure = "Disconnect failed" });
+                op.serial = conn.call(.{ .destination = iwd_name, .path = station, .interface = iwd_station_iface, .member = "Disconnect" }, .{}, 15_000, mainloop.erase(simpleReply), op) catch return op.finish(.{ .failure = "Disconnect failed" });
             },
             .forget => |path| {
-                op.serial = conn.call(.{ .destination = iwd_name, .path = path, .interface = iwd_known_iface, .member = "Forget" }, .{}, 15_000, &simpleReply, op) catch return op.finish(.{ .failure = "Forget failed" });
+                op.serial = conn.call(.{ .destination = iwd_name, .path = path, .interface = iwd_known_iface, .member = "Forget" }, .{}, 15_000, mainloop.erase(simpleReply), op) catch return op.finish(.{ .failure = "Forget failed" });
             },
             .connect => |req| {
                 if (req.hidden) {
@@ -667,8 +660,8 @@ const Operation = struct {
                 if (req.password.len > 0) {
                     op.passphrase = allocator.dupe(u8, req.password) catch return op.finish(.{ .failure = "Out of memory" });
                     op.introspection = dbus.Introspection.parse(allocator, agent_xml) catch return op.finish(.{ .failure = "Agent setup failed" });
-                    op.agent_reg = conn.exportObject(iwd_agent_path, &op.introspection.?.interfaces[0], &agentMethod, null, op) catch return op.finish(.{ .failure = "Agent export failed" });
-                    op.serial = conn.call(.{ .destination = iwd_name, .path = iwd_agent_manager_path, .interface = iwd_agent_manager_iface, .member = "RegisterAgent" }, .{dbus.ObjectPath{ .value = iwd_agent_path }}, 15_000, &agentRegistered, op) catch return op.finish(.{ .failure = "RegisterAgent failed" });
+                    op.agent_reg = conn.exportObject(iwd_agent_path, &op.introspection.?.interfaces[0], mainloop.erase(agentMethod), null, op) catch return op.finish(.{ .failure = "Agent export failed" });
+                    op.serial = conn.call(.{ .destination = iwd_name, .path = iwd_agent_manager_path, .interface = iwd_agent_manager_iface, .member = "RegisterAgent" }, .{dbus.ObjectPath{ .value = iwd_agent_path }}, 15_000, mainloop.erase(agentRegistered), op) catch return op.finish(.{ .failure = "RegisterAgent failed" });
                 } else {
                     op.sendConnect();
                 }
@@ -676,8 +669,7 @@ const Operation = struct {
         }
     }
 
-    fn agentRegistered(ptr: ?*anyopaque, reply: dbus.Reply) void {
-        const self: *Operation = @ptrCast(@alignCast(ptr));
+    fn agentRegistered(self: *Operation, reply: dbus.Reply) void {
         self.serial = 0;
         if (self.done) return;
         switch (reply) {
@@ -693,16 +685,15 @@ const Operation = struct {
         const conn = self.connection.?.connection;
         if (self.hidden_ssid) |ssid| {
             const station = self.service.stationPath() orelse return self.finish(.{ .failure = "No Wi-Fi adapter" });
-            self.serial = conn.call(.{ .destination = iwd_name, .path = station, .interface = iwd_station_iface, .member = "ConnectHiddenNetwork" }, .{@as([]const u8, ssid)}, 60_000, &simpleReply, self) catch return self.finish(.{ .failure = "Connect failed" });
+            self.serial = conn.call(.{ .destination = iwd_name, .path = station, .interface = iwd_station_iface, .member = "ConnectHiddenNetwork" }, .{@as([]const u8, ssid)}, 60_000, mainloop.erase(simpleReply), self) catch return self.finish(.{ .failure = "Connect failed" });
         } else if (self.target_path) |path| {
-            self.serial = conn.call(.{ .destination = iwd_name, .path = path, .interface = iwd_network_iface, .member = "Connect" }, .{}, 60_000, &simpleReply, self) catch return self.finish(.{ .failure = "Connect failed" });
+            self.serial = conn.call(.{ .destination = iwd_name, .path = path, .interface = iwd_network_iface, .member = "Connect" }, .{}, 60_000, mainloop.erase(simpleReply), self) catch return self.finish(.{ .failure = "Connect failed" });
         } else {
             self.finish(.{ .failure = "Network not found" });
         }
     }
 
-    fn agentMethod(ptr: ?*anyopaque, message: *const dbus.Message) void {
-        const self: *Operation = @ptrCast(@alignCast(ptr));
+    fn agentMethod(self: *Operation, message: *const dbus.Message) void {
         const conn = (self.connection orelse return).connection;
         const member = message.member orelse "";
         if (std.mem.eql(u8, member, "RequestPassphrase")) {
@@ -721,8 +712,7 @@ const Operation = struct {
         }
     }
 
-    fn simpleReply(ptr: ?*anyopaque, reply: dbus.Reply) void {
-        const self: *Operation = @ptrCast(@alignCast(ptr));
+    fn simpleReply(self: *Operation, reply: dbus.Reply) void {
         self.serial = 0;
         if (self.done) return;
         switch (reply) {
@@ -901,10 +891,10 @@ const objects = struct {
             self.name = try allocator.dupe(u8, name);
             self.root = try allocator.dupe(u8, root);
             const manager = "org.freedesktop.DBus.ObjectManager";
-            try self.subscriptions.append(allocator, try connection.subscribe(name, manager, "InterfacesAdded", root, &added, self));
-            try self.subscriptions.append(allocator, try connection.subscribe(name, manager, "InterfacesRemoved", root, &removed, self));
-            try self.subscriptions.append(allocator, try connection.subscribe(name, "org.freedesktop.DBus.Properties", "PropertiesChanged", null, &changed, self));
-            self.watcher = try dbus.NameWatcher.create(connection, name, &appeared, &vanished, self);
+            try self.subscriptions.append(allocator, try connection.subscribe(name, manager, "InterfacesAdded", root, mainloop.erase(added), self));
+            try self.subscriptions.append(allocator, try connection.subscribe(name, manager, "InterfacesRemoved", root, mainloop.erase(removed), self));
+            try self.subscriptions.append(allocator, try connection.subscribe(name, "org.freedesktop.DBus.Properties", "PropertiesChanged", null, mainloop.erase(changed), self));
+            self.watcher = try dbus.NameWatcher.create(connection, name, mainloop.erase(appeared), mainloop.erase(vanished), self);
             return self;
         }
         pub fn destroy(self: *Manager) void {
@@ -942,15 +932,13 @@ const objects = struct {
             self.allocator.free(entry.name);
         }
 
-        fn appeared(context: ?*anyopaque, owner: []const u8) void {
-            const self: *Manager = @ptrCast(@alignCast(context));
+        fn appeared(self: *Manager, owner: []const u8) void {
             self.reset();
             self.owner = self.allocator.dupe(u8, owner) catch null;
-            self.serial = self.connection.call(.{ .destination = self.name, .path = self.root, .interface = "org.freedesktop.DBus.ObjectManager", .member = "GetManagedObjects" }, .{}, 25000, &listed, self) catch 0;
+            self.serial = self.connection.call(.{ .destination = self.name, .path = self.root, .interface = "org.freedesktop.DBus.ObjectManager", .member = "GetManagedObjects" }, .{}, 25000, mainloop.erase(listed), self) catch 0;
             self.handler(self.context, .owner);
         }
-        fn vanished(context: ?*anyopaque) void {
-            const self: *Manager = @ptrCast(@alignCast(context));
+        fn vanished(self: *Manager) void {
             self.reset();
             self.handler(self.context, .owner);
         }
@@ -961,8 +949,7 @@ const objects = struct {
             if (self.owner) |owner| self.allocator.free(owner);
             self.owner = null;
         }
-        fn listed(context: ?*anyopaque, reply: dbus.Reply) void {
-            const self: *Manager = @ptrCast(@alignCast(context));
+        fn listed(self: *Manager, reply: dbus.Reply) void {
             self.serial = 0;
             const message = switch (reply) {
                 .ok => |message| message,
@@ -972,8 +959,7 @@ const objects = struct {
             for (managed.entries) |entry| self.add(entry.key.value, entry.value) catch {};
             self.handler(self.context, .objects);
         }
-        fn added(context: ?*anyopaque, message: *const dbus.Message) void {
-            const self: *Manager = @ptrCast(@alignCast(context));
+        fn added(self: *Manager, message: *const dbus.Message) void {
             if (self.owner == null) return;
             const args = message.read(struct { dbus.ObjectPath, Interfaces }) catch return;
             self.add(args[0].value, args[1]) catch {};
@@ -1005,8 +991,7 @@ const objects = struct {
             dbus.freeProperties(self.allocator, .{ .entries = entry.properties });
             entry.properties = properties.entries;
         }
-        fn removed(context: ?*anyopaque, message: *const dbus.Message) void {
-            const self: *Manager = @ptrCast(@alignCast(context));
+        fn removed(self: *Manager, message: *const dbus.Message) void {
             const args = message.read(struct { dbus.ObjectPath, []const []const u8 }) catch return;
             const item = self.object(args[0].value) orelse return;
             for (args[1]) |name| {
@@ -1025,8 +1010,7 @@ const objects = struct {
             }
             self.handler(self.context, .objects);
         }
-        fn changed(context: ?*anyopaque, message: *const dbus.Message) void {
-            const self: *Manager = @ptrCast(@alignCast(context));
+        fn changed(self: *Manager, message: *const dbus.Message) void {
             const args = message.read(struct { []const u8, Values, []const []const u8 }) catch return;
             const entry = self.interface(message.path orelse return, args[0]) orelse return;
             const old = Values{ .entries = entry.properties };

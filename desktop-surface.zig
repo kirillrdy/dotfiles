@@ -878,27 +878,25 @@ test "integration: frame callbacks coalesce redraws, finish animation and cancel
         paints: usize = 0,
         frames: usize = 0,
         sizes: u8 = 0,
-        fn paint(data: ?*anyopaque, pixels: Pixels) void {
-            const self: *@This() = @ptrCast(@alignCast(data));
+        fn paint(self: *@This(), pixels: Pixels) void {
             self.paints += 1;
             self.sizes |= if (pixels.width == 32) @as(u8, 1) else if (pixels.width == 64) @as(u8, 2) else 0;
             @memset(pixels.pixels, 0xff245b98);
         }
-        fn next(data: ?*anyopaque, _: *Surface, _: u32) bool {
-            const self: *@This() = @ptrCast(@alignCast(data));
+        fn next(self: *@This(), _: *Surface, _: u32) bool {
             self.frames += 1;
             return self.frames < 4;
         }
-        fn scale(data: ?*anyopaque, _: *Surface) u32 {
-            return if (@as(*@This(), @ptrCast(@alignCast(data))).frames < 2) 1 else 2;
+        fn scale(self: *@This(), _: *Surface) u32 {
+            return if (self.frames < 2) 1 else 2;
         }
     };
     var state: State = .{};
     const client = try Client.create(std.testing.allocator, std.testing.io, environ, loop, .{}, &state);
     defer client.destroy();
-    const surface = try Surface.createPixels(client.outputs.items[0], .{ .namespace = "frame-pacing-test", .layer = 3, .width = 32, .height = 32 }, &State.paint, &state);
-    surface.next_frame = &State.next;
-    surface.render_scale = &State.scale;
+    const surface = try Surface.createPixels(client.outputs.items[0], .{ .namespace = "frame-pacing-test", .layer = 3, .width = 32, .height = 32 }, mainloop.erase(State.paint), &state);
+    surface.next_frame = mainloop.erase(State.next);
+    surface.render_scale = mainloop.erase(State.scale);
     try client.start();
     try surface.show();
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 2_000_000;

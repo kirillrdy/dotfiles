@@ -181,7 +181,7 @@ pub const Service = struct {
     }
     fn connectDesk(self: *Service, desk: *Desk) void {
         self.desk = desk;
-        self.desk_listener = .{ .context = self, .changed = &deskChanged };
+        self.desk_listener = .{ .context = self, .changed = mainloop.erase(deskChanged) };
         desk.subscribe(&self.desk_listener);
         std.log.info("idle: locking after {d} ms without input", .{self.timeout_ms});
         self.watchIdle();
@@ -192,8 +192,7 @@ pub const Service = struct {
         desk.unsubscribe(&self.desk_listener);
         self.desk = null;
     }
-    fn deskChanged(context: *anyopaque, state: Desk.State) void {
-        const self: *Service = @ptrCast(@alignCast(context));
+    fn deskChanged(self: *Service, state: Desk.State) void {
         if (!self.watching or self.idle == state.idle) return;
         self.idle = state.idle;
         if (self.allIdle()) self.lockScreen();
@@ -240,7 +239,7 @@ pub const Service = struct {
             return;
         };
         self.bus = source;
-        self.login_watch = dbus.NameWatcher.create(source.connection, login_name, &appeared, &vanished, self) catch {
+        self.login_watch = dbus.NameWatcher.create(source.connection, login_name, mainloop.erase(appeared), mainloop.erase(vanished), self) catch {
             self.disconnectBus();
             return;
         };
@@ -265,24 +264,22 @@ pub const Service = struct {
         }
         self.bus = null;
     }
-    fn appeared(data: ?*anyopaque, owner: []const u8) void {
-        const self: *Service = @ptrCast(@alignCast(data));
+    fn appeared(self: *Service, owner: []const u8) void {
         self.resetOwner();
         self.owner = self.allocator.dupe(u8, owner) catch @panic("out of memory");
         const connection = self.bus.?.connection;
-        self.sleep_signal = connection.subscribe(self.owner.?, login_interface, "PrepareForSleep", login_path, &prepare, self) catch 0;
+        self.sleep_signal = connection.subscribe(self.owner.?, login_interface, "PrepareForSleep", login_path, mainloop.erase(prepare), self) catch 0;
         self.acquire();
-        _ = self.send(self.bus.?, .{ .destination = self.owner.?, .path = login_path, .interface = "org.freedesktop.DBus.Properties", .member = "Get" }, .{ login_interface, "PreparingForSleep" }, &preparingRead);
+        _ = self.send(self.bus.?, .{ .destination = self.owner.?, .path = login_path, .interface = "org.freedesktop.DBus.Properties", .member = "Get" }, .{ login_interface, "PreparingForSleep" }, mainloop.erase(preparingRead));
     }
-    fn vanished(data: ?*anyopaque) void {
-        @as(*Service, @ptrCast(@alignCast(data))).resetOwner();
+    fn vanished(self: *Service) void {
+        self.resetOwner();
     }
     fn acquire(self: *Service) void {
         if (self.stopped or self.owner == null or self.inhibitor >= 0 or self.inhibit_pending or self.sleeping) return;
-        self.inhibit_pending = self.send(self.bus.?, .{ .destination = self.owner.?, .path = login_path, .interface = login_interface, .member = "Inhibit" }, .{ "sleep", "desktop-zig", "Lock the session before sleep", "delay" }, &inhibited);
+        self.inhibit_pending = self.send(self.bus.?, .{ .destination = self.owner.?, .path = login_path, .interface = login_interface, .member = "Inhibit" }, .{ "sleep", "desktop-zig", "Lock the session before sleep", "delay" }, mainloop.erase(inhibited));
     }
-    fn inhibited(data: ?*anyopaque, reply: dbus.Reply) void {
-        const call: *Call = @ptrCast(@alignCast(data));
+    fn inhibited(call: *Call, reply: dbus.Reply) void {
         Service.answered(call);
         defer call.deinit();
         const self = call.service;
@@ -313,8 +310,7 @@ pub const Service = struct {
         if (self.inhibitor >= 0) _ = linux.close(self.inhibitor);
         self.inhibitor = -1;
     }
-    fn preparingRead(data: ?*anyopaque, reply: dbus.Reply) void {
-        const call: *Call = @ptrCast(@alignCast(data));
+    fn preparingRead(call: *Call, reply: dbus.Reply) void {
         Service.answered(call);
         defer call.deinit();
         const message = switch (reply) {
@@ -338,12 +334,12 @@ pub const Service = struct {
         const connection = source.connection;
         self.screensaver_introspection = dbus.Introspection.parse(self.allocator, screensaver_xml) catch @panic("invalid ScreenSaver XML");
         for (screensaver_paths, 0..) |object_path, i| {
-            self.screensaver_regs[i] = connection.exportObject(object_path, &self.screensaver_introspection.?.interfaces[0], &screensaverCall, null, self) catch 0;
+            self.screensaver_regs[i] = connection.exportObject(object_path, &self.screensaver_introspection.?.interfaces[0], mainloop.erase(screensaverCall), null, self) catch 0;
             if (self.screensaver_regs[i] == 0) std.log.warn("idle: failed to register ScreenSaver at {s}", .{object_path});
         }
         // Like g_bus_own_name without flags: queue behind any current owner.
         connection.send(.{ .destination = "org.freedesktop.DBus", .path = "/org/freedesktop/DBus", .interface = "org.freedesktop.DBus", .member = "RequestName" }, .{ screensaver_name, @as(u32, 0) }) catch {};
-        self.name_signal = connection.subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", "/org/freedesktop/DBus", &sessionOwnerChanged, self) catch 0;
+        self.name_signal = connection.subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", "/org/freedesktop/DBus", mainloop.erase(sessionOwnerChanged), self) catch 0;
     }
     fn disconnectSessionBus(self: *Service) void {
         const source = self.session_bus orelse {
@@ -417,13 +413,11 @@ pub const Service = struct {
         }
         if (changed) self.syncInhibition();
     }
-    fn sessionOwnerChanged(data: ?*anyopaque, message: *const dbus.Message) void {
-        const self: *Service = @ptrCast(@alignCast(data));
+    fn sessionOwnerChanged(self: *Service, message: *const dbus.Message) void {
         const args = message.read(struct { []const u8, []const u8, []const u8 }) catch return;
         if (args[2].len == 0 and std.mem.startsWith(u8, args[0], ":")) self.removeScreenSaverSender(args[0]);
     }
-    fn screensaverCall(data: ?*anyopaque, message: *const dbus.Message) void {
-        const self: *Service = @ptrCast(@alignCast(data));
+    fn screensaverCall(self: *Service, message: *const dbus.Message) void {
         const connection = self.session_bus.?.connection;
         const caller = message.sender orelse "";
         const method = message.member orelse "";
@@ -444,8 +438,7 @@ pub const Service = struct {
             connection.replyError(message, "org.freedesktop.DBus.Error.UnknownMethod", "Unknown method") catch {};
         }
     }
-    fn prepare(data: ?*anyopaque, message: *const dbus.Message) void {
-        const self: *Service = @ptrCast(@alignCast(data));
+    fn prepare(self: *Service, message: *const dbus.Message) void {
         self.sleep_serial +%= 1;
         self.setPreparing((message.read(struct { bool }) catch return)[0]);
     }
@@ -460,18 +453,16 @@ pub const Service = struct {
     pub fn lockScreen(self: *Service) void {
         if (self.stopped or self.locker != null) return;
         self.lock_ready = false;
-        self.locker = screen_lock.Locker.create(self.allocator, self.io, self.environ, self.loop, self.resources, .{ .wallpaper = self.wallpaper, .authenticator = self.authenticator }, .{ .context = self, .locked = &screenLocked, .finished = &lockFinished }) catch |err| {
+        self.locker = screen_lock.Locker.create(self.allocator, self.io, self.environ, self.loop, self.resources, .{ .wallpaper = self.wallpaper, .authenticator = self.authenticator }, .{ .context = self, .locked = mainloop.erase(screenLocked), .finished = mainloop.erase(lockFinished) }) catch |err| {
             std.log.warn("idle: could not lock the screen ({s}); retaining sleep inhibitor", .{@errorName(err)});
             return;
         };
     }
-    fn screenLocked(data: ?*anyopaque) void {
-        const self: *Service = @ptrCast(@alignCast(data));
+    fn screenLocked(self: *Service) void {
         self.lock_ready = true;
         if (self.sleeping) self.release();
     }
-    fn lockFinished(data: ?*anyopaque, unlocked: bool) void {
-        const self: *Service = @ptrCast(@alignCast(data));
+    fn lockFinished(self: *Service, unlocked: bool) void {
         const locker = self.locker orelse return;
         self.locker = null;
         self.lock_ready = false;

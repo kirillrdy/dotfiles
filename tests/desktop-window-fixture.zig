@@ -13,33 +13,30 @@ const State = struct {
     key_events: usize = 0,
     typed: [256]u8 = @splat(0),
     len: usize = 0,
-    fn paint(ptr: ?*anyopaque, pixels: wire.Pixels) void {
-        const self: *State = @ptrCast(@alignCast(ptr));
+    fn paint(self: *State, pixels: wire.Pixels) void {
         @memset(pixels.pixels, 0xff245b98);
         self.painted = true;
     }
-    fn close(ptr: ?*anyopaque) void {
-        @as(*State, @ptrCast(@alignCast(ptr))).closed = true;
+    fn close(self: *State) void {
+        self.closed = true;
     }
-    fn focus(ptr: ?*anyopaque, _: *wire.Surface, active: bool) void {
-        const self: *State = @ptrCast(@alignCast(ptr));
+    fn focus(self: *State, _: *wire.Surface, active: bool) void {
         self.focused = active;
         if (!active) return;
         // Mapped and focused: what the checks wait for before typing, in the shell's window log format.
         if (self.focus_events == 0) std.debug.print("window: shown “Native Wayland fixture”\n", .{});
         self.focus_events += 1;
     }
-    fn text(ptr: ?*anyopaque, _: *wire.Surface, value: []const u8) void {
-        const self: *State = @ptrCast(@alignCast(ptr));
+    fn text(self: *State, _: *wire.Surface, value: []const u8) void {
         const n = @min(value.len, self.typed.len - self.len);
         @memcpy(self.typed[self.len..][0..n], value[0..n]);
         self.len += n;
     }
-    fn symbol(ptr: ?*anyopaque, surface: *wire.Surface, sym: u32, _: u32, pressed: bool) bool {
-        @as(*State, @ptrCast(@alignCast(ptr))).key_events += 1;
+    fn symbol(self: *State, surface: *wire.Surface, sym: u32, _: u32, pressed: bool) bool {
+        self.key_events += 1;
         if (sym == 0xff1b and pressed) {
             surface.hide();
-            @as(*State, @ptrCast(@alignCast(ptr))).closed = true;
+            self.closed = true;
             return true;
         }
         return false;
@@ -54,9 +51,9 @@ pub fn main(ctx: fixture_util.Context) !void {
     const client = try wire.Client.createInteractive(ctx.gpa, ctx.io, ctx.environ, ctx.loop, .{}, &state);
     defer client.destroy();
     if (client.outputs.items.len == 0) return error.NoOutputs;
-    const surface = try wire.Surface.createPixels(client.outputs.items[0], .{ .namespace = "desktop-native-fixture", .title = "Native Wayland fixture", .role = .toplevel, .width = 480, .height = 320, .interactive = true, .cursor = .arrow }, &State.paint, &state);
-    surface.input = .{ .symbol = &State.symbol, .text = &State.text, .focus = &State.focus };
-    surface.close = &State.close;
+    const surface = try wire.Surface.createPixels(client.outputs.items[0], .{ .namespace = "desktop-native-fixture", .title = "Native Wayland fixture", .role = .toplevel, .width = 480, .height = 320, .interactive = true, .cursor = .arrow }, desktop.mainloop.erase(State.paint), &state);
+    surface.input = .{ .symbol = desktop.mainloop.erase(State.symbol), .text = desktop.mainloop.erase(State.text), .focus = desktop.mainloop.erase(State.focus) };
+    surface.close = desktop.mainloop.erase(State.close);
     try client.start();
     try surface.show();
     const deadline = std.Io.Clock.awake.now(ctx.io).toMicroseconds() + 8_000_000;
@@ -107,8 +104,8 @@ fn idle(ctx: fixture_util.Context) !void {
 fn consent(ctx: fixture_util.Context) !void {
     const Done = struct {
         accepted: ?bool = null,
-        fn completed(ptr: ?*anyopaque, accepted: bool) void {
-            @as(*@This(), @ptrCast(@alignCast(ptr))).accepted = accepted;
+        fn completed(self: *@This(), accepted: bool) void {
+            self.accepted = accepted;
         }
     };
     var done: Done = .{};
@@ -116,8 +113,9 @@ fn consent(ctx: fixture_util.Context) !void {
     defer if (allocator.deinit() == .leak) @panic("native consent allocation leak");
     var resources: desktop.Resources = .init(allocator.allocator(), ctx.io, ctx.environ);
     defer resources.deinit();
-    const dialog = try desktop.auth_dialog.Dialog.create(allocator.allocator(), ctx.io, ctx.environ, ctx.loop, &resources, .confirm, "An application requests your account information.\nName: 日本語", .{ .title = "Native consent fixture", .role = "desktop-consent", .accept = "Share", .cancel = "Cancel", .response_context = &done, .responded = &Done.completed });
+    const dialog = try desktop.auth_dialog.Dialog.create(allocator.allocator(), ctx.io, ctx.environ, ctx.loop, &resources, .confirm, "An application requests your account information.\nName: 日本語", .{ .title = "Native consent fixture", .role = "desktop-consent", .accept = "Share", .cancel = "Cancel" });
     defer dialog.destroy();
+    dialog.onResponse(&done, Done.completed);
     const deadline = std.Io.Clock.awake.now(ctx.io).toMicroseconds() + 8_000_000;
     while (done.accepted == null and std.Io.Clock.awake.now(ctx.io).toMicroseconds() < deadline) pump(ctx.io, ctx.loop);
     if (done.accepted == null) return error.ConsentNotExercised;

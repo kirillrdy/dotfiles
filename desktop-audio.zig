@@ -96,10 +96,10 @@ pub const Service = struct {
         return true;
     }
     fn connect(self: *Service) void {
-        self.registry = Registry.create(self.allocator, self.io, self.environ, self.loop, &changed, self) catch null;
+        self.registry = Registry.create(self.allocator, self.io, self.environ, self.loop, mainloop.erase(changed), self) catch null;
     }
-    fn changed(data: ?*anyopaque) void {
-        @as(*Service, @ptrCast(@alignCast(data))).schedule();
+    fn changed(self: *Service) void {
+        self.schedule();
     }
     fn schedule(self: *Service) void {
         if (!self.stopped and self.idle == 0) self.idle = self.loop.timeout(0, self, updated);
@@ -642,7 +642,7 @@ pub const Feedback = struct {
             },
             .ports = &ports,
             .format = stream_builder.view().bytes,
-        }, .{ .context = self, .format = &format_buffers, .process = &process }) catch null;
+        }, .{ .context = self, .format = &format_buffers, .process = mainloop.erase(process) }) catch null;
         if (self.node == null) self.deinit();
     }
 
@@ -662,8 +662,7 @@ pub const Feedback = struct {
     }
 
     /// Writes one quantum per channel, interpolating source frames linearly.
-    fn process(context: *anyopaque, cycle: *pipewire.Cycle) void {
-        const self: *Feedback = @ptrCast(@alignCast(context));
+    fn process(self: *Feedback, cycle: *pipewire.Cycle) void {
         if (cycle.rate == 0) return;
         const frames_total = self.wave.samples.len / (@as(usize, self.wave.channels) * 2);
         const step = @as(f64, @floatFromInt(self.wave.rate)) / @as(f64, @floatFromInt(cycle.rate));

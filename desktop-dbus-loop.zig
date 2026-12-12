@@ -25,8 +25,8 @@ pub const Source = struct {
         errdefer connection.close();
         const self = try allocator.create(Source);
         self.* = .{ .allocator = allocator, .loop = loop, .connection = connection };
-        connection.on_schedule = &scheduled;
-        connection.on_backlog = &backlogged;
+        connection.on_schedule = mainloop.erase(scheduled);
+        connection.on_backlog = mainloop.erase(backlogged);
         connection.schedule_context = self;
         self.watch = loop.watch(connection.getFd(), self, readable);
         return self;
@@ -61,8 +61,7 @@ pub const Source = struct {
         return self.leave() and keep;
     }
 
-    fn backlogged(data: ?*anyopaque) void {
-        const self: *Source = @ptrCast(@alignCast(data));
+    fn backlogged(self: *Source) void {
         if (self.backlog == 0 and !self.dying) self.backlog = self.loop.idle(self, drain);
     }
     fn drain(self: *Source) bool {
@@ -72,8 +71,7 @@ pub const Source = struct {
         _ = self.leave();
         return false;
     }
-    fn scheduled(data: ?*anyopaque) void {
-        const self: *Source = @ptrCast(@alignCast(data));
+    fn scheduled(self: *Source) void {
         if (!self.dying) self.arm();
     }
     /// Ends a dispatch: finalizes a source destroyed during it, else re-arms
@@ -153,7 +151,7 @@ pub fn request(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pro
         return self;
     };
     self.source = source;
-    self.serial = source.connection.call(target, args, timeout_ms, &Request.replied, self) catch {
+    self.serial = source.connection.call(target, args, timeout_ms, mainloop.erase(Request.replied), self) catch {
         self.later(.send_failed);
         return self;
     };
@@ -189,8 +187,7 @@ pub const Request = struct {
         } });
         return false;
     }
-    fn replied(data: ?*anyopaque, reply: dbus.Reply) void {
-        const self: *Request = @ptrCast(@alignCast(data));
+    fn replied(self: *Request, reply: dbus.Reply) void {
         self.serial = 0;
         if (self.idle != 0) return; // A cancellation already owns completion.
         self.finish(reply);

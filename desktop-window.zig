@@ -22,7 +22,7 @@ const Display = struct {
         const client = try wire.Client.acquire(allocator, io, environ, loop);
         errdefer client.release();
         self.* = .{ .allocator = allocator, .loop = loop, .client = client };
-        self.listener = .{ .callbacks = .{ .removed = &removed }, .data = self };
+        self.listener = .{ .callbacks = .{ .removed = mainloop.erase(removed) }, .data = self };
         try client.subscribe(&self.listener);
         errdefer client.unsubscribe(&self.listener);
         try loop.setShared(key, self);
@@ -37,8 +37,7 @@ const Display = struct {
         self.allocator.destroy(self);
     }
 
-    fn removed(context: ?*anyopaque, output: *wire.Output) void {
-        const self: *Display = @ptrCast(@alignCast(context));
+    fn removed(self: *Display, output: *wire.Output) void {
         for (self.windows.items) |window| if (window.surface) |surface| if (surface.output == output) {
             window.surface = null; // Client owns destruction after this callback.
             window.close();

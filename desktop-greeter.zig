@@ -82,14 +82,12 @@ const Screen = struct {
         self.surface.destroy();
         self.state.allocator.destroy(self);
     }
-    fn paint(data: ?*anyopaque, target: native.Pixels) void {
-        const self: *Screen = @ptrCast(@alignCast(data));
+    fn paint(self: *Screen, target: native.Pixels) void {
         if (self.state.isPrimary(self)) {
             self.state.view.paint(target, self.surface.buffer_scale, self.state.frame());
         } else view.View.paintSecondary(target);
     }
-    fn motion(data: ?*anyopaque, _: *native.Surface, x: f64, y: f64) void {
-        const self: *Screen = @ptrCast(@alignCast(data));
+    fn motion(self: *Screen, _: *native.Surface, x: f64, y: f64) void {
         const state = self.state;
         // The prompt follows the pointer to its output.
         if (state.primary != self) {
@@ -98,23 +96,19 @@ const Screen = struct {
         }
         state.updateHover(self, x, y);
     }
-    fn leave(data: ?*anyopaque, _: *native.Surface) void {
-        const self: *Screen = @ptrCast(@alignCast(data));
+    fn leave(self: *Screen, _: *native.Surface) void {
         const state = self.state;
         if (std.meta.eql(state.hover, view.Target.none)) return;
         state.hover = .none;
         state.render();
     }
-    fn button(data: ?*anyopaque, _: *native.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
-        const self: *Screen = @ptrCast(@alignCast(data));
+    fn button(self: *Screen, _: *native.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
         if (pressed and code == 0x110) self.state.click(self, x, y);
     }
-    fn symbol(data: ?*anyopaque, surface: *native.Surface, sym: u32, _: u32, pressed: bool) bool {
-        const self: *Screen = @ptrCast(@alignCast(data));
+    fn symbol(self: *Screen, surface: *native.Surface, sym: u32, _: u32, pressed: bool) bool {
         return self.state.key(surface, sym, pressed);
     }
-    fn text(data: ?*anyopaque, _: *native.Surface, value: []const u8) void {
-        const self: *Screen = @ptrCast(@alignCast(data));
+    fn text(self: *Screen, _: *native.Surface, value: []const u8) void {
         self.state.typed(value);
     }
     fn focus(_: ?*anyopaque, _: *native.Surface, focused: bool) void {
@@ -144,8 +138,7 @@ const State = struct {
 
     pub const retry_ms = 1000;
 
-    fn outputAdded(data: ?*anyopaque, output: *native.Output) void {
-        const self: *State = @ptrCast(@alignCast(data));
+    fn outputAdded(self: *State, output: *native.Output) void {
         const screen = self.allocator.create(Screen) catch return;
         screen.* = .{ .state = self, .surface = undefined };
         screen.surface = native.Surface.createPixels(output, .{
@@ -157,11 +150,11 @@ const State = struct {
             .cursor = .arrow,
             .clear_buffer = false,
             .fully_opaque = true,
-        }, &Screen.paint, screen) catch {
+        }, mainloop.erase(Screen.paint), screen) catch {
             self.allocator.destroy(screen);
             return;
         };
-        screen.surface.input = .{ .motion = &Screen.motion, .leave = &Screen.leave, .button = &Screen.button, .symbol = &Screen.symbol, .text = &Screen.text, .focus = &Screen.focus };
+        screen.surface.input = .{ .motion = mainloop.erase(Screen.motion), .leave = mainloop.erase(Screen.leave), .button = mainloop.erase(Screen.button), .symbol = mainloop.erase(Screen.symbol), .text = mainloop.erase(Screen.text), .focus = &Screen.focus };
         self.screens.append(self.allocator, screen) catch {
             screen.destroy();
             return;
@@ -170,8 +163,7 @@ const State = struct {
         screen.surface.show() catch |err| std.log.err("greeter surface: {s}", .{@errorName(err)});
     }
 
-    fn outputRemoved(data: ?*anyopaque, output: *native.Output) void {
-        const self: *State = @ptrCast(@alignCast(data));
+    fn outputRemoved(self: *State, output: *native.Output) void {
         for (self.screens.items, 0..) |screen, index| if (screen.surface.output == output) {
             _ = self.screens.orderedRemove(index);
             if (self.primary == screen) self.primary = null;
@@ -480,7 +472,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *std.process.Envir
         state.screens.deinit(allocator);
         state.custom_username.clear();
     }
-    state.listener = .{ .callbacks = .{ .added = &State.outputAdded, .removed = &State.outputRemoved }, .data = &state };
+    state.listener = .{ .callbacks = .{ .added = mainloop.erase(State.outputAdded), .removed = mainloop.erase(State.outputRemoved) }, .data = &state };
     try client.subscribe(&state.listener);
     client.roundtrip();
 

@@ -1608,7 +1608,7 @@ const Output = struct {
         self.name_len = (std.fmt.bufPrint(&self.name_buffer, "HEADLESS-{d}", .{index + 1}) catch unreachable).len;
         self.repaint = comp.server.loop.timer(self, repaintReady);
         errdefer _ = comp.server.loop.remove(self.repaint);
-        self.global = try comp.server.createGlobal(&ws.wl_output.interface, 4, self, &bind);
+        self.global = try comp.server.createGlobal(&ws.wl_output.interface, 4, self, mainloop.erase(bind));
         return self;
     }
 
@@ -1693,8 +1693,7 @@ const Output = struct {
         return x >= @as(f64, @floatFromInt(b.x)) and y >= @as(f64, @floatFromInt(b.y)) and x < @as(f64, @floatFromInt(b.x + b.width)) and y < @as(f64, @floatFromInt(b.y + b.height));
     }
 
-    fn bind(data: ?*anyopaque, resource: wire.Resource) void {
-        const self: *Output = @ptrCast(@alignCast(data));
+    fn bind(self: *Output, resource: wire.Resource) void {
         const output: ws.wl_output = .{ .resource = resource };
         output.setHandler(Output, self, handle, destroyed);
         self.resources.append(self.comp.allocator, output) catch {};
@@ -2300,8 +2299,7 @@ const Seat = struct {
         self.pointers.deinit(self.comp.allocator);
     }
 
-    fn bind(data: ?*anyopaque, resource: wire.Resource) void {
-        const self: *Seat = @ptrCast(@alignCast(data));
+    fn bind(self: *Seat, resource: wire.Resource) void {
         const seat: ws.wl_seat = .{ .resource = resource };
         seat.setHandler(Seat, self, handle, destroyed);
         self.seats.append(self.comp.allocator, seat) catch {};
@@ -3213,7 +3211,7 @@ pub const Desk = struct {
     pub const State = struct { overview: bool = false, current: u32 = 0, idle: bool = false };
     pub const Listener = struct {
         context: *anyopaque,
-        changed: *const fn (*anyopaque, State) void,
+        changed: *const fn (?*anyopaque, State) void,
     };
 
     allocator: std.mem.Allocator,
@@ -3814,17 +3812,17 @@ const Compositor = struct {
         const server = self.server;
         try self.expose(ws.wl_compositor, 6, compositorRequest);
         try self.expose(ws.wl_subcompositor, 1, subcompositorRequest);
-        _ = try server.createGlobal(&ws.wl_shm.interface, 2, self, &bindShm);
+        _ = try server.createGlobal(&ws.wl_shm.interface, 2, self, mainloop.erase(bindShm));
         try self.expose(ws.xdg_wm_base, 6, wmBaseRequest);
         try self.expose(ws.zxdg_output_manager_v1, 3, outputManagerRequest);
-        _ = try server.createGlobal(&ws.wl_seat.interface, 9, &self.seat, &Seat.bind);
+        _ = try server.createGlobal(&ws.wl_seat.interface, 9, &self.seat, mainloop.erase(Seat.bind));
         try self.expose(ws.wl_data_device_manager, 3, dataDeviceManagerRequest);
         try self.expose(ws.zwlr_data_control_manager_v1, 2, dataControlManagerRequest);
         try self.expose(ws.zwp_primary_selection_device_manager_v1, 1, primarySelectionRequest);
         try self.expose(ws.zwlr_layer_shell_v1, 4, layerShellRequest);
         try self.expose(ws.zwp_virtual_keyboard_manager_v1, 1, virtualKeyboardManagerRequest);
         try self.expose(ws.zwlr_virtual_pointer_manager_v1, 2, virtualPointerManagerRequest);
-        _ = try server.createGlobal(&ws.zwlr_output_manager_v1.interface, 4, self, &bindOutputManagement);
+        _ = try server.createGlobal(&ws.zwlr_output_manager_v1.interface, 4, self, mainloop.erase(bindOutputManagement));
         try self.expose(ws.zxdg_decoration_manager_v1, 1, decorationManagerRequest);
         try self.expose(ws.ext_image_copy_capture_manager_v1, 1, imageCopyRequest);
         try self.expose(ws.wp_viewporter, 1, viewporterRequest);
@@ -3841,12 +3839,11 @@ const Compositor = struct {
 
     fn expose(self: *Compositor, comptime T: type, version: u32, comptime handler: fn (*Compositor, T, T.Request) void) !void {
         const Bind = struct {
-            fn bind(data: ?*anyopaque, resource: wire.Resource) void {
-                const comp: *Compositor = @ptrCast(@alignCast(data));
+            fn bind(comp: *Compositor, resource: wire.Resource) void {
                 (T{ .resource = resource }).setHandler(Compositor, comp, handler, null);
             }
         };
-        _ = try self.server.createGlobal(&T.interface, version, self, &Bind.bind);
+        _ = try self.server.createGlobal(&T.interface, version, self, mainloop.erase(Bind.bind));
     }
 
     fn deinit(self: *Compositor) void {
@@ -4544,8 +4541,7 @@ const Compositor = struct {
         }
     }
 
-    fn bindShm(data: ?*anyopaque, resource: wire.Resource) void {
-        const self: *Compositor = @ptrCast(@alignCast(data));
+    fn bindShm(self: *Compositor, resource: wire.Resource) void {
         const shm: ws.wl_shm = .{ .resource = resource };
         shm.setHandler(Compositor, self, shmRequest, null);
         for (shm_formats) |format| shm.sendFormat(format);
@@ -5084,12 +5080,11 @@ const Compositor = struct {
         self.dmabuf_device = @bitCast(dev);
         self.dmabuf_formats = formats;
         self.dmabuf_table = fd;
-        _ = try self.server.createGlobal(&ws.zwp_linux_dmabuf_v1.interface, 4, self, &bindDmabuf);
+        _ = try self.server.createGlobal(&ws.zwp_linux_dmabuf_v1.interface, 4, self, mainloop.erase(bindDmabuf));
         std.log.info("compositor: sharing GPU buffers in {d} formats and layouts", .{formats.len});
     }
 
-    fn bindDmabuf(data: ?*anyopaque, resource: wire.Resource) void {
-        const self: *Compositor = @ptrCast(@alignCast(data));
+    fn bindDmabuf(self: *Compositor, resource: wire.Resource) void {
         const dmabuf: ws.zwp_linux_dmabuf_v1 = .{ .resource = resource };
         dmabuf.setHandler(Compositor, self, dmabufRequest, null);
         // Before feedback (version 4), formats are announced on bind.
@@ -5304,8 +5299,7 @@ const Compositor = struct {
         toplevel.decoration = null;
     }
 
-    fn bindOutputManagement(data: ?*anyopaque, resource: wire.Resource) void {
-        const self: *Compositor = @ptrCast(@alignCast(data));
+    fn bindOutputManagement(self: *Compositor, resource: wire.Resource) void {
         const manager = create(HeadManager, self, .{ .comp = self, .manager = .{ .resource = resource } }) orelse return;
         manager.manager.setHandler(HeadManager, manager, HeadManager.request, HeadManager.destroyed);
         self.head_managers.append(self.allocator, manager) catch {};
@@ -5345,7 +5339,7 @@ const Compositor = struct {
             self.arrange();
             return;
         }
-        output.global = self.server.createGlobal(&ws.wl_output.interface, 4, output, &Output.bind) catch null;
+        output.global = self.server.createGlobal(&ws.wl_output.interface, 4, output, mainloop.erase(Output.bind)) catch null;
         if (self.drm) |backend| backend.updateCursorHardware();
         self.seat.clampPointer();
         self.arrange();
@@ -5611,14 +5605,14 @@ const Drm = struct {
     /// A display rejecting GPU buffers is reported once for each kind of buffers.
     fb_warned: bool = false,
 
-    const interface: evdev.Interface = .{ .open_restricted = openRestricted, .close_restricted = closeRestricted, .event = handleInput, .frame = inputFrame };
+    const interface: evdev.Interface = .{ .open_restricted = openRestricted, .close_restricted = closeRestricted, .event = mainloop.erase(handleInput), .frame = mainloop.erase(inputFrame) };
 
     fn create(environ: *const std.process.Environ.Map, comp: *Compositor) !*Drm {
         const allocator = comp.allocator;
         const self = try allocator.create(Drm);
         errdefer allocator.destroy(self);
         self.* = .{ .comp = comp, .session = undefined, .card = undefined, .card_device = undefined };
-        self.session = logind.Session.open(allocator, comp.io, comp.environ, .{ .context = self, .pause = paused, .@"resume" = resumed, .active = activeChanged }) catch |err| {
+        self.session = logind.Session.open(allocator, comp.io, comp.environ, .{ .context = self, .pause = mainloop.erase(paused), .@"resume" = mainloop.erase(resumed), .active = mainloop.erase(setActive) }) catch |err| {
             std.log.err("compositor: no logind session to take control of: {s}", .{@errorName(err)});
             return err;
         };
@@ -5628,7 +5622,7 @@ const Drm = struct {
             self.card.deinit();
             self.session.releaseDevice(self.card_device);
         }
-        self.card.on_remove = unplugged;
+        self.card.on_remove = mainloop.erase(unplugged);
         self.card.remove_context = self;
         // DESKTOP_CURSOR=software draws the cursor into frames, as without a cursor plane.
         if (environ.get("DESKTOP_CURSOR")) |value| if (std.mem.eql(u8, value, "software")) {
@@ -5717,7 +5711,7 @@ const Drm = struct {
     /// Shows a display as an output: a returning one gets its old output back.
     fn addDisplay(self: *Drm, display: *kms.Display) !void {
         const comp = self.comp;
-        display.on_flip = flipped;
+        display.on_flip = mainloop.erase(flipped);
         for (comp.outputs.items) |output| if (output.display == null and std.mem.eql(u8, output.name(), display.name())) {
             output.display = display;
             display.context = output;
@@ -5757,8 +5751,7 @@ const Drm = struct {
         }
     }
 
-    fn unplugged(context: ?*anyopaque, display: *kms.Display) void {
-        const self: *Drm = @ptrCast(@alignCast(context));
+    fn unplugged(self: *Drm, display: *kms.Display) void {
         for (self.comp.outputs.items) |output| if (output.display == display) {
             self.detachTarget(output);
             output.display = null;
@@ -5767,8 +5760,7 @@ const Drm = struct {
         };
     }
 
-    fn flipped(context: ?*anyopaque, primary: bool) void {
-        const output: *Output = @ptrCast(@alignCast(context));
+    fn flipped(output: *Output, primary: bool) void {
         if (primary) {
             if (output.target) |target| target.flipped();
         }
@@ -5997,8 +5989,7 @@ const Drm = struct {
         if (self.session.backlog) self.session.dispatch();
     }
 
-    fn paused(context: ?*anyopaque, major: u32, minor: u32) void {
-        const self: *Drm = @ptrCast(@alignCast(context));
+    fn paused(self: *Drm, major: u32, minor: u32) void {
         std.log.info("compositor: session paused device {d}:{d}", .{ major, minor });
         if (major == self.card_device.major and minor == self.card_device.minor) {
             self.card.pause();
@@ -6009,8 +6000,7 @@ const Drm = struct {
         }
     }
 
-    fn resumed(context: ?*anyopaque, major: u32, minor: u32, fd: i32) void {
-        const self: *Drm = @ptrCast(@alignCast(context));
+    fn resumed(self: *Drm, major: u32, minor: u32, fd: i32) void {
         std.log.info("compositor: session resumed device {d}:{d}", .{ major, minor });
         // The card keeps its descriptor; logind made it master again.
         _ = linux.close(fd);
@@ -6022,10 +6012,6 @@ const Drm = struct {
             output.scheduleRepaint();
         };
         self.updateCursor();
-    }
-
-    fn activeChanged(context: ?*anyopaque, active: bool) void {
-        setActive(@ptrCast(@alignCast(context)), active);
     }
 
     /// Switching VTs: input devices close with the session and reopen on return.
@@ -6089,15 +6075,13 @@ const Drm = struct {
     }
 
     /// A device's batch of events is done: pointer motion ends with a frame.
-    fn inputFrame(data: ?*anyopaque) void {
-        const self: *Drm = @ptrCast(@alignCast(data));
+    fn inputFrame(self: *Drm) void {
         if (!self.pointer_moved) return;
         self.pointer_moved = false;
         self.comp.seat.frame();
     }
 
-    fn handleInput(data: ?*anyopaque, event: evdev.Event) void {
-        const self: *Drm = @ptrCast(@alignCast(data));
+    fn handleInput(self: *Drm, event: evdev.Event) void {
         const seat = &self.comp.seat;
         switch (event) {
             .key => |k| {
@@ -7268,14 +7252,13 @@ test "the desk places windows, switches workspaces and draws previews under the 
     const Seen = struct {
         state: Desk.State = .{},
         calls: u32 = 0,
-        fn changed(context: *anyopaque, state: Desk.State) void {
-            const self: *@This() = @ptrCast(@alignCast(context));
+        fn changed(self: *@This(), state: Desk.State) void {
             self.state = state;
             self.calls += 1;
         }
     };
     var seen: Seen = .{};
-    var listener: Desk.Listener = .{ .context = &seen, .changed = &Seen.changed };
+    var listener: Desk.Listener = .{ .context = &seen, .changed = mainloop.erase(Seen.changed) };
     desk.subscribe(&listener);
     defer desk.unsubscribe(&listener);
 

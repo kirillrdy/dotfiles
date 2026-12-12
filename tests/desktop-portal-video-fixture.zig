@@ -14,8 +14,7 @@ const Consumer = struct {
     blue: usize = 0,
     /// Set on the node thread, read once it has stopped.
     failed: bool = false,
-    fn buffers(context: *anyopaque, _: u32, _: []const u8, out: []align(8) u8) ?[]const u8 {
-        const self: *Consumer = @ptrCast(@alignCast(context));
+    fn buffers(self: *Consumer, _: u32, _: []const u8, out: []align(8) u8) ?[]const u8 {
         var builder = Pod.Builder.init(out, spa.SPA_TYPE_OBJECT_ParamBuffers, spa.SPA_PARAM_Buffers) catch return null;
         builder.integer(spa.SPA_PARAM_BUFFERS_buffers, 4) catch return null;
         builder.integer(spa.SPA_PARAM_BUFFERS_blocks, 1) catch return null;
@@ -24,8 +23,7 @@ const Consumer = struct {
         builder.flags(spa.SPA_PARAM_BUFFERS_dataType, 1 << spa.SPA_DATA_MemFd) catch return null;
         return builder.view().bytes;
     }
-    fn process(context: *anyopaque, cycle: *pipewire.Cycle) void {
-        const self: *Consumer = @ptrCast(@alignCast(context));
+    fn process(self: *Consumer, cycle: *pipewire.Cycle) void {
         const buffer = cycle.buffers[0] orelse return;
         const chunk = buffer.chunk.*;
         if (chunk.size == 0) return;
@@ -69,7 +67,7 @@ pub fn main(ctx: fixture_util.Context) !void {
         .{ "node.name", "desktop-portal-video-fixture" },
         .{ "node.autoconnect", "true" },
         .{ "target.object", ctx.args[1] },
-    }, .ports = &ports }, .{ .context = &consumer, .format = &Consumer.buffers, .process = &Consumer.process });
+    }, .ports = &ports }, .{ .context = &consumer, .format = desktop.mainloop.erase(Consumer.buffers), .process = desktop.mainloop.erase(Consumer.process) });
     defer node.destroy();
     const deadline = std.Io.Clock.awake.now(ctx.io).toMicroseconds() + 15 * std.time.us_per_s;
     while (std.Io.Clock.awake.now(ctx.io).toMicroseconds() < deadline) {

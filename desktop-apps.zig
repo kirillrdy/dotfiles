@@ -75,7 +75,7 @@ pub const Launcher = struct {
     }
     pub fn bind(self: *Launcher) void {
         if (self.search_input == null) {
-            self.search_input = input.Entry.create(self.allocator, self.io, self.loop, self.resources, &inputChanged, self) catch @panic("out of memory");
+            self.search_input = input.Entry.create(self.allocator, self.io, self.loop, self.resources, mainloop.erase(inputChanged), self) catch @panic("out of memory");
             self.search_input.?.makePublic();
         }
     }
@@ -261,8 +261,7 @@ pub const Launcher = struct {
         return true;
     }
 };
-fn inputChanged(data: ?*anyopaque) void {
-    const self: *Launcher = @ptrCast(@alignCast(data));
+fn inputChanged(self: *Launcher) void {
     const hash = std.hash.Wyhash.hash(0, self.searchText());
     if (self.search_hash != hash) {
         self.search_hash = hash;
@@ -605,7 +604,7 @@ pub const Host = struct {
         self.surface = try self.createSurface(client.outputs.items[0]);
         errdefer self.surface.?.destroy();
         if (launcher.search_input) |entry| entry.client = client;
-        self.listener = .{ .callbacks = .{ .added = &added, .removed = &removed }, .data = self };
+        self.listener = .{ .callbacks = .{ .added = mainloop.erase(added), .removed = mainloop.erase(removed) }, .data = self };
         try client.subscribe(&self.listener);
         return self;
     }
@@ -615,28 +614,25 @@ pub const Host = struct {
         self.client.release();
         self.launcher.allocator.destroy(self);
     }
-    fn added(data: ?*anyopaque, output: *wire.Output) void {
-        const self: *Host = @ptrCast(@alignCast(data));
+    fn added(self: *Host, output: *wire.Output) void {
         if (self.surface == null) self.surface = self.createSurface(output) catch null;
     }
     fn createSurface(self: *Host, output: *wire.Output) !*wire.Surface {
-        const surface = try wire.Surface.createPixels(output, .{ .namespace = "desktop-apps", .title = "Applications", .role = .toplevel, .width = 1040, .height = 720, .interactive = true, .cursor = .arrow, .maximized = true }, &draw, self);
-        surface.close = &closed;
-        surface.input = .{ .symbol = &symbol, .text = &text, .button = &button, .motion = &Host.motion, .leave = &leave, .focus = &focus, .scroll = &Host.scroll };
+        const surface = try wire.Surface.createPixels(output, .{ .namespace = "desktop-apps", .title = "Applications", .role = .toplevel, .width = 1040, .height = 720, .interactive = true, .cursor = .arrow, .maximized = true }, mainloop.erase(draw), self);
+        surface.close = mainloop.erase(closed);
+        surface.input = .{ .symbol = mainloop.erase(symbol), .text = mainloop.erase(text), .button = mainloop.erase(button), .motion = mainloop.erase(Host.motion), .leave = mainloop.erase(leave), .focus = mainloop.erase(focus), .scroll = mainloop.erase(Host.scroll) };
         return surface;
     }
-    fn removed(data: ?*anyopaque, output: *wire.Output) void {
-        const self: *Host = @ptrCast(@alignCast(data));
+    fn removed(self: *Host, output: *wire.Output) void {
         if (self.surface) |surface| if (surface.output == output) {
             self.launcher.hide();
             self.surface = null;
         };
     }
-    fn closed(data: ?*anyopaque) void {
-        @as(*Host, @ptrCast(@alignCast(data))).launcher.hide();
+    fn closed(self: *Host) void {
+        self.launcher.hide();
     }
-    pub fn draw(data: ?*anyopaque, target: wire.Pixels) void {
-        const self: *Host = @ptrCast(@alignCast(data));
+    pub fn draw(self: *Host, target: wire.Pixels) void {
         const scale = self.surface.?.output.scale;
         const width = target.width / scale;
         const height = target.height / scale;
@@ -652,42 +648,38 @@ pub const Host = struct {
         paintRegion(self.launcher.allocator, target, scale, self.grid, .{ self.launcher, Part.grid }, paintPart);
         if (self.launcher.status.len > 0) paintRegion(self.launcher.allocator, target, scale, self.message, .{ self.launcher, Part.message }, paintPart);
     }
-    fn symbol(data: ?*anyopaque, _: *wire.Surface, key: u32, modifiers: u32, pressed: bool) bool {
+    fn symbol(self: *Host, _: *wire.Surface, key: u32, modifiers: u32, pressed: bool) bool {
         if (!pressed) return false;
         var event: KeyEvent = .{ .state = modifiers, .keyval = key };
-        return keyPress(@as(*Host, @ptrCast(@alignCast(data))).launcher, &event);
+        return keyPress(self.launcher, &event);
     }
-    fn text(data: ?*anyopaque, _: *wire.Surface, value: []const u8) void {
-        @as(*Host, @ptrCast(@alignCast(data))).launcher.text(value);
+    fn text(self: *Host, _: *wire.Surface, value: []const u8) void {
+        self.launcher.text(value);
     }
     fn part(self: *Host, x: f64, y: f64) Part {
         return if (self.search.contains(x, y)) .search else .grid;
     }
-    fn button(data: ?*anyopaque, _: *wire.Surface, code: u32, down: bool, x: f64, y: f64) void {
+    fn button(self: *Host, _: *wire.Surface, code: u32, down: bool, x: f64, y: f64) void {
         if (code != 272) return;
-        const self: *Host = @ptrCast(@alignCast(data));
         const current = self.part(x, y);
         const rect = if (current == .search) self.search else self.grid;
         if (down) press(self.launcher, current, x - rect.x, y - rect.y, 0) else release(self.launcher, current, x - rect.x, y - rect.y);
     }
-    fn motion(data: ?*anyopaque, _: *wire.Surface, x: f64, y: f64) void {
-        const self: *Host = @ptrCast(@alignCast(data));
+    fn motion(self: *Host, _: *wire.Surface, x: f64, y: f64) void {
         const current = if (self.launcher.search_input.?.dragging) Part.search else self.part(x, y);
         const rect = if (current == .search) self.search else self.grid;
         @import("desktop-apps.zig").motion(self.launcher, current, x - rect.x, y - rect.y);
     }
-    fn leave(data: ?*anyopaque, _: *wire.Surface) void {
-        const self: *Host = @ptrCast(@alignCast(data));
+    fn leave(self: *Host, _: *wire.Surface) void {
         self.launcher.hover = null;
         self.launcher.search_hover = false;
         self.launcher.redraw();
     }
-    fn focus(data: ?*anyopaque, _: *wire.Surface, value: bool) void {
-        const self: *Host = @ptrCast(@alignCast(data));
+    fn focus(self: *Host, _: *wire.Surface, value: bool) void {
         self.launcher.search_input.?.focus(value and self.launcher.search_focus);
     }
-    fn scroll(data: ?*anyopaque, _: *wire.Surface, _: u32, amount: f64) void {
-        @import("desktop-apps.zig").scroll(@as(*Host, @ptrCast(@alignCast(data))).launcher, amount);
+    fn scroll(self: *Host, _: *wire.Surface, _: u32, amount: f64) void {
+        @import("desktop-apps.zig").scroll(self.launcher, amount);
     }
 };
 pub fn paintPart(context: struct { *Launcher, Part }, target: raster.Buffer, scale: u32) void {
@@ -751,11 +743,11 @@ test "launcher owners can defer hiding until an exit animation completes" {
     const State = struct {
         defer_hide: bool = true,
         hidden: bool = false,
-        fn requested(data: ?*anyopaque) bool {
-            return @as(*@This(), @ptrCast(@alignCast(data))).defer_hide;
+        fn requested(self: *@This()) bool {
+            return self.defer_hide;
         }
-        fn complete(data: ?*anyopaque) void {
-            @as(*@This(), @ptrCast(@alignCast(data))).hidden = true;
+        fn complete(self: *@This()) void {
+            self.hidden = true;
         }
     };
     var state: State = .{};
@@ -765,8 +757,8 @@ test "launcher owners can defer hiding until an exit animation completes" {
     defer launcher.deinit();
     launcher.bind();
     launcher.owner = &state;
-    launcher.hide_requested_fn = &State.requested;
-    launcher.hidden_fn = &State.complete;
+    launcher.hide_requested_fn = mainloop.erase(State.requested);
+    launcher.hidden_fn = mainloop.erase(State.complete);
     launcher.visible_window = true;
     launcher.hide();
     try std.testing.expect(launcher.visible_window and !state.hidden);

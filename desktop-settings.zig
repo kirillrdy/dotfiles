@@ -52,7 +52,7 @@ pub const Settings = struct {
     initial_page: bool = true,
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, shared: ?*devices.Service) *Settings {
         const self = allocator.create(Settings) catch @panic("out of memory");
-        const ui = native.Form.create(allocator, io, environ, loop, resources, "Settings", self, &action, &fieldChanged) catch @panic("out of memory");
+        const ui = native.Form.create(allocator, io, environ, loop, resources, "Settings", self, mainloop.erase(action), mainloop.erase(fieldChanged)) catch @panic("out of memory");
         self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .row_arena = .init(allocator), .window = ui.window, .ui = ui, .devices = shared, .message = undefined, .manual = undefined, .password = undefined };
         self.manual = self.add(.entry, "Wi-Fi network name", "Enter the hidden network’s name", false);
         self.password = self.add(.entry, "Password", "Leave empty for a saved or open network", true);
@@ -82,31 +82,30 @@ pub const Settings = struct {
         self.window.setSize(980, 700);
         ui.window.surface.?.options.min_width = 680;
         ui.window.surface.?.options.min_height = 400;
-        ui.scrolled = &scroll;
-        ui.shortcut = &shortcut;
-        ui.reveal = &reveal;
-        self.network_client = if (shared) |service| service.network_client else network.Client.create(allocator, io, environ, loop, &networkChanged, self) catch null;
-        ui.close_callback = &destroyed;
+        ui.scrolled = mainloop.erase(scroll);
+        ui.shortcut = mainloop.erase(shortcut);
+        ui.reveal = mainloop.erase(reveal);
+        self.network_client = if (shared) |service| service.network_client else network.Client.create(allocator, io, environ, loop, mainloop.erase(networkChanged), self) catch null;
+        ui.close_callback = mainloop.erase(destroyed);
         self.form_input = ui.window.surface.?.input;
         self.page = self.networkPage();
         const events = &ui.window.surface.?.input;
-        events.button = &button;
-        events.motion = &motion;
-        events.leave = &leave;
-        events.symbol = &symbolEvent;
-        events.focus = &focusChanged;
-        events.scroll = &scrolled;
+        events.button = mainloop.erase(button);
+        events.motion = mainloop.erase(motion);
+        events.leave = mainloop.erase(leave);
+        events.symbol = mainloop.erase(symbolEvent);
+        events.focus = mainloop.erase(focusChanged);
+        events.scroll = mainloop.erase(scrolled);
         self.selectMode(mode);
         ui.show();
         self.refresh();
         if (shared) |service| {
-            self.subscription = .{ .context = self, .changed = &deviceChanged };
+            self.subscription = .{ .context = self, .changed = mainloop.erase(deviceChanged) };
             service.subscribe(&self.subscription);
         }
         return self;
     }
-    fn deviceChanged(ptr: ?*anyopaque, _: *devices.Service, event: devices.Event) void {
-        const self: *Settings = @ptrCast(@alignCast(ptr));
+    fn deviceChanged(self: *Settings, _: *devices.Service, event: devices.Event) void {
         if (self.closed) return;
         switch (event) {
             .network => if (self.network_client) |client| self.renderNetwork(client.state()),
@@ -134,8 +133,8 @@ pub const Settings = struct {
     fn paintSound(ui: *native.Form, target: raster.Buffer, _: u32) !void {
         try @as(*Settings, @ptrCast(@alignCast(ui.context))).sound.?.paint(target);
     }
-    fn deactivateSound(ptr: ?*anyopaque) void {
-        @as(*Sound, @ptrCast(@alignCast(ptr))).deactivate();
+    fn deactivateSound(self: *Sound) void {
+        self.deactivate();
     }
     pub fn selectMode(self: *Settings, mode: Mode) void {
         if (self.closed) return;
@@ -150,13 +149,13 @@ pub const Settings = struct {
         self.page = switch (mode) {
             .network, .power => self.networkPage(),
             .sound => blk: {
-                if (self.sound == null) self.sound = Sound.create(self.allocator, self.window, self, &navigateSound, if (self.devices) |service| service.audio_service else null) catch @panic("out of memory");
+                if (self.sound == null) self.sound = Sound.create(self.allocator, self.window, self, mainloop.erase(navigateSound), if (self.devices) |service| service.audio_service else null) catch @panic("out of memory");
                 break :blk .{
                     .context = self.sound.?,
-                    .events = .{ .button = &Sound.button, .motion = &Sound.motion, .leave = &Sound.leave, .focus = &Sound.focusChanged, .scroll = &Sound.scrolled, .symbol = &Sound.key },
+                    .events = .{ .button = mainloop.erase(Sound.button), .motion = mainloop.erase(Sound.motion), .leave = mainloop.erase(Sound.leave), .focus = mainloop.erase(Sound.focusChanged), .scroll = mainloop.erase(Sound.scrolled), .symbol = mainloop.erase(Sound.key) },
                     .layout = &@import("desktop-preferences-view.zig").reset,
                     .paint = &paintSound,
-                    .deactivate = &deactivateSound,
+                    .deactivate = mainloop.erase(deactivateSound),
                 };
             },
         };
@@ -164,8 +163,7 @@ pub const Settings = struct {
         self.ui.painter = self.page.paint;
         self.ui.relayout();
     }
-    fn navigateSound(ptr: ?*anyopaque, control: SoundControl) void {
-        const self: *Settings = @ptrCast(@alignCast(ptr));
+    fn navigateSound(self: *Settings, control: SoundControl) void {
         switch (control) {
             .wifi_nav => self.showPage(.wifi),
             .network_nav => self.showPage(.network),
@@ -174,55 +172,51 @@ pub const Settings = struct {
             else => unreachable,
         }
     }
-    fn button(ptr: ?*anyopaque, surface: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
-        const self = owner(ptr);
+    fn button(form: *native.Form, surface: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
+        const self = owner(form);
         if (self.closed or self.window.blocked()) return;
         self.page.events.button.?(self.page.context, surface, code, pressed, x, y);
     }
-    fn motion(ptr: ?*anyopaque, surface: *wire.Surface, x: f64, y: f64) void {
-        const self = owner(ptr);
+    fn motion(form: *native.Form, surface: *wire.Surface, x: f64, y: f64) void {
+        const self = owner(form);
         if (self.closed or self.window.blocked()) return;
         self.page.events.motion.?(self.page.context, surface, x, y);
     }
-    fn leave(ptr: ?*anyopaque, surface: *wire.Surface) void {
-        const self = owner(ptr);
+    fn leave(form: *native.Form, surface: *wire.Surface) void {
+        const self = owner(form);
         if (self.closed or self.window.blocked()) return;
         self.page.events.leave.?(self.page.context, surface);
     }
-    fn focusChanged(ptr: ?*anyopaque, surface: *wire.Surface, focused: bool) void {
-        const self = owner(ptr);
+    fn focusChanged(form: *native.Form, surface: *wire.Surface, focused: bool) void {
+        const self = owner(form);
         if (self.closed or self.window.blocked()) return;
         self.page.events.focus.?(self.page.context, surface, focused);
     }
-    fn scrolled(ptr: ?*anyopaque, surface: *wire.Surface, axis: u32, delta: f64) void {
-        const self = owner(ptr);
+    fn scrolled(form: *native.Form, surface: *wire.Surface, axis: u32, delta: f64) void {
+        const self = owner(form);
         if (self.closed or self.window.blocked()) return;
         self.page.events.scroll.?(self.page.context, surface, axis, delta);
     }
-    fn symbolEvent(ptr: ?*anyopaque, surface: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
-        const self = owner(ptr);
+    fn symbolEvent(form: *native.Form, surface: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
+        const self = owner(form);
         if (self.closed or self.window.blocked()) return true;
         return self.page.events.symbol.?(self.page.context, surface, symbol, modifiers, pressed);
     }
-    fn owner(ptr: ?*anyopaque) *Settings {
-        const form: *native.Form = @ptrCast(@alignCast(ptr));
+    fn owner(form: *native.Form) *Settings {
         return @ptrCast(@alignCast(form.context));
     }
-    fn scroll(ptr: ?*anyopaque, delta: f64) void {
-        const self: *Settings = @ptrCast(@alignCast(ptr));
+    fn scroll(self: *Settings, delta: f64) void {
         self.view.offset = std.math.clamp(self.view.offset + delta, 0, self.view.maxOffset());
         self.ui.relayout();
     }
-    fn reveal(ptr: ?*anyopaque, id: usize) void {
-        const self: *Settings = @ptrCast(@alignCast(ptr));
+    fn reveal(self: *Settings, id: usize) void {
         const r = self.ui.get(id).bounds;
         if (r.x < self.view.frame.sidebar or r.y == 6 or id == self.view.close) return;
         if (r.y < 54) self.view.offset = @max(0, self.view.offset + r.y - 54);
         if (r.y + r.height > self.view.frame.height - 16) self.view.offset += r.y + r.height - self.view.frame.height + 16;
         self.ui.relayout();
     }
-    fn shortcut(ptr: ?*anyopaque, symbol: u32, modifiers: u32) bool {
-        const self: *Settings = @ptrCast(@alignCast(ptr));
+    fn shortcut(self: *Settings, symbol: u32, modifiers: u32) bool {
         if (symbol == 0xffc2) {
             self.refresh();
             return true;
@@ -290,8 +284,7 @@ pub const Settings = struct {
         self.row_arena.deinit();
         self.allocator.destroy(self);
     }
-    fn destroyed(ptr: ?*anyopaque) void {
-        const self: *Settings = @ptrCast(@alignCast(ptr));
+    fn destroyed(self: *Settings) void {
         self.closed = true;
         if (self.sound) |sound| sound.shutdown();
         if (self.network_client) |client| client.cancel(self);
@@ -309,8 +302,7 @@ pub const Settings = struct {
             self.sensitivity();
         }
     }
-    fn networkChanged(ptr: ?*anyopaque, client: *network.Client) void {
-        const self: *Settings = @ptrCast(@alignCast(ptr));
+    fn networkChanged(self: *Settings, client: *network.Client) void {
         if (!self.closed) self.renderNetwork(client.state());
     }
     fn networkAction(self: *Settings, command: network.Action) void {
@@ -322,10 +314,9 @@ pub const Settings = struct {
         self.network_operations += 1;
         self.setMessage("Working…");
         self.sensitivity();
-        client.perform(command, &networkDone, self);
+        client.perform(command, mainloop.erase(networkDone), self);
     }
-    fn networkDone(ptr: ?*anyopaque, result: network.Result) void {
-        const self: *Settings = @ptrCast(@alignCast(ptr));
+    fn networkDone(self: *Settings, result: network.Result) void {
         self.network_operations -= 1;
         if (self.closed) return;
         self.setMessage(if (result == .success) "" else result.failure);
@@ -412,8 +403,7 @@ pub const Settings = struct {
         if (left.strength != right.strength) return left.strength > right.strength;
         return std.ascii.lessThanIgnoreCase(self.ui.get(left.item).title, self.ui.get(right.item).title);
     }
-    fn fieldChanged(ptr: ?*anyopaque, id: usize) void {
-        const self: *Settings = @ptrCast(@alignCast(ptr));
+    fn fieldChanged(self: *Settings, id: usize) void {
         if (self.closed) return;
         if (id == self.view.wifi) {
             self.networkAction(.{ .wifi = self.ui.get(id).checked });
@@ -445,8 +435,7 @@ pub const Settings = struct {
         self.sensitivity();
         if (accepted) self.networkAction(.{ .forget = owned_key });
     }
-    fn action(ptr: ?*anyopaque, id: usize) void {
-        const self: *Settings = @ptrCast(@alignCast(ptr));
+    fn action(self: *Settings, id: usize) void {
         if (id == self.view.sound_nav) {
             self.selectMode(.sound);
             return;

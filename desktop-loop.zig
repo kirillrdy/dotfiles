@@ -125,6 +125,50 @@ fn plain(comptime Context: type, comptime callback: anytype) Thunk {
     }.call;
 }
 
+/// Adapts `callback(context: *T, args...)` to a `fn (?*anyopaque, args...)` callback field.
+pub fn erase(comptime callback: anytype) @TypeOf(&Erased(callback).call) {
+    return &Erased(callback).call;
+}
+fn Erased(comptime callback: anytype) type {
+    const info = @typeInfo(@TypeOf(callback)).@"fn";
+    const C = info.param_types[0].?;
+    const P = info.param_types[1..];
+    const R = info.return_type.?;
+    return switch (P.len) {
+        0 => struct {
+            fn call(d: ?*anyopaque) R {
+                return callback(fromData(C, d));
+            }
+        },
+        1 => struct {
+            fn call(d: ?*anyopaque, a: P[0].?) R {
+                return callback(fromData(C, d), a);
+            }
+        },
+        2 => struct {
+            fn call(d: ?*anyopaque, a: P[0].?, b: P[1].?) R {
+                return callback(fromData(C, d), a, b);
+            }
+        },
+        3 => struct {
+            fn call(d: ?*anyopaque, a: P[0].?, b: P[1].?, c: P[2].?) R {
+                return callback(fromData(C, d), a, b, c);
+            }
+        },
+        4 => struct {
+            fn call(d: ?*anyopaque, a: P[0].?, b: P[1].?, c: P[2].?, e: P[3].?) R {
+                return callback(fromData(C, d), a, b, c, e);
+            }
+        },
+        5 => struct {
+            fn call(d: ?*anyopaque, a: P[0].?, b: P[1].?, c: P[2].?, e: P[3].?, f: P[4].?) R {
+                return callback(fromData(C, d), a, b, c, e, f);
+            }
+        },
+        else => @compileError("erase: too many callback arguments"),
+    };
+}
+
 /// The write end of the signal pipe of the loop that watches signals, or -1.
 /// A signal handler gets no context argument, so this one descriptor is the
 /// only process-wide state: an atomic is all `caught` may touch while staying

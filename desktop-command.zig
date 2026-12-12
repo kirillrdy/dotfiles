@@ -55,7 +55,7 @@ pub const Action = union(enum) {
 /// while it serves, so the compositor and panels in the same process reach it directly.
 pub const Shell = struct {
     context: *anyopaque,
-    run: *const fn (*anyopaque, Action) anyerror!void,
+    run: *const fn (?*anyopaque, Action) anyerror!void,
     pub const key = "desktop-shell-commands";
 };
 

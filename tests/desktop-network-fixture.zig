@@ -14,8 +14,7 @@ const Wait = struct {
     message: []u8 = &.{},
     allocator: std.mem.Allocator,
 
-    fn finished(ptr: ?*anyopaque, result: network.Result) void {
-        const self: *@This() = @ptrCast(@alignCast(ptr));
+    fn finished(self: *@This(), result: network.Result) void {
         self.done = true;
         switch (result) {
             .success => self.ok = true,
@@ -72,8 +71,7 @@ const EventPrinter = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     count: usize = 0,
-    fn changed(ptr: ?*anyopaque, client: *network.Client) void {
-        const self: *@This() = @ptrCast(@alignCast(ptr));
+    fn changed(self: *@This(), client: *network.Client) void {
         self.count += 1;
         writeJsonState(self.allocator, self.io, client.state()) catch {};
     }
@@ -82,7 +80,7 @@ const EventPrinter = struct {
 fn runAction(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, client: *network.Client, action: network.Action) !void {
     var wait = Wait{ .allocator = allocator };
     defer if (wait.message.len > 0) allocator.free(wait.message);
-    client.perform(action, &Wait.finished, &wait);
+    client.perform(action, mainloop.erase(Wait.finished), &wait);
     const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 8_000_000;
     while (!wait.done and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) {
         _ = loop.iteration(false);
@@ -106,7 +104,7 @@ pub fn main(ctx: fixture_util.Context) !void {
 
     if (std.mem.eql(u8, cmd, "events")) {
         var printer = EventPrinter{ .allocator = allocator, .io = io };
-        const client = try network.Client.create(allocator, io, environ, loop, &EventPrinter.changed, &printer);
+        const client = try network.Client.create(allocator, io, environ, loop, mainloop.erase(EventPrinter.changed), &printer);
         defer client.destroy();
         const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 10_000_000;
         while (std.Io.Clock.awake.now(io).toMicroseconds() < deadline) {
@@ -139,7 +137,7 @@ pub fn main(ctx: fixture_util.Context) !void {
     } else if (std.mem.eql(u8, cmd, "cancel")) {
         var wait = Wait{ .allocator = allocator };
         defer if (wait.message.len > 0) allocator.free(wait.message);
-        client.perform(.scan, &Wait.finished, &wait);
+        client.perform(.scan, mainloop.erase(Wait.finished), &wait);
         client.cancel(&wait);
         const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 2_000_000;
         while (!wait.done and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) {

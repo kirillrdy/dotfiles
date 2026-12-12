@@ -255,10 +255,9 @@ pub const Entry = struct {
         const request = self.allocator.create(Paste) catch return;
         request.* = .{ .entry = self, .revision = self.revision };
         self.refs += 1;
-        device.paste(&pasted, request);
+        device.paste(mainloop.erase(pasted), request);
     }
-    fn pasted(data: ?*anyopaque, value_to_insert: ?[]const u8) void {
-        const request: *Paste = @ptrCast(@alignCast(data));
+    fn pasted(request: *Paste, value_to_insert: ?[]const u8) void {
         const self = request.entry;
         defer self.release();
         defer self.allocator.destroy(request);

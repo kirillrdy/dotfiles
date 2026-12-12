@@ -26,13 +26,13 @@ fn dump(service: *audio.Service) !void {
 }
 const Completion = struct {
     result: ?audio.Result = null,
-    fn done(ptr: ?*anyopaque, result: audio.Result) void {
-        @as(*Completion, @ptrCast(@alignCast(ptr))).result = result;
+    fn done(self: *Completion, result: audio.Result) void {
+        self.result = result;
     }
 };
 fn apply(io: std.Io, loop: *mainloop.MainLoop, service: *audio.Service, target: audio.Target, change: audio.Change) !audio.State {
     var completion = Completion{};
-    service.apply(target, change, &Completion.done, &completion);
+    service.apply(target, change, mainloop.erase(Completion.done), &completion);
     const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 6_000_000;
     while (completion.result == null and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) pump(loop);
     const result = completion.result orelse return error.AudioOperationHung;
@@ -221,7 +221,7 @@ pub fn main(ctx: fixture_util.Context) !void {
     }
     if (std.mem.eql(u8, args[1], "cancel")) {
         var completion = Completion{};
-        service.apply(.output, .{ .volume = 25 }, &Completion.done, &completion);
+        service.apply(.output, .{ .volume = 25 }, mainloop.erase(Completion.done), &completion);
         service.cancel(&completion);
         const deadline = std.Io.Clock.awake.now(ctx.io).toMicroseconds() + 6_000_000;
         while (completion.result == null and std.Io.Clock.awake.now(ctx.io).toMicroseconds() < deadline) pump(loop);

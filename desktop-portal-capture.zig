@@ -43,7 +43,7 @@ pub const Capture = struct {
         const target = for (self.client.outputs.items) |item| {
             if (std.mem.eql(u8, std.mem.sliceTo(&item.label, 0), name)) break item;
         } else return error.OutputUnavailable;
-        self.frame = .{ .shm = self.client.shm.?, .finished = &finished, .finished_context = self };
+        self.frame = .{ .shm = self.client.shm.?, .finished = mainloop.erase(finished), .finished_context = self };
         try self.frame.?.start(self.client, target.proxy, cursor);
         self.client.flush();
         if (self.client.failed) return error.CaptureFailed;
@@ -72,8 +72,7 @@ pub const Capture = struct {
         self.callback(self.data, null);
         return false;
     }
-    fn finished(context: ?*anyopaque) void {
-        const self: *Capture = @ptrCast(@alignCast(context));
+    fn finished(self: *Capture) void {
         if (self.complete_idle == 0) self.complete_idle = self.loop.idle(self, complete);
     }
     fn complete(self: *Capture) bool {
@@ -120,7 +119,7 @@ pub const Picker = struct {
         errdefer allocator.destroy(self);
         const owned_parent = try allocator.dupe(u8, parent);
         errdefer allocator.free(owned_parent);
-        const ui = try form.Form.create(allocator, io, environ, loop, resources, title, self, &action, &changed);
+        const ui = try form.Form.create(allocator, io, environ, loop, resources, title, self, mainloop.erase(action), &changed);
         errdefer ui.deinit();
         _ = try ui.add(.label, app, "", false);
         const output = try ui.add(.choice, "Screen", "", false);
@@ -142,8 +141,8 @@ pub const Picker = struct {
         ui.pair(cancel, share);
         self.* = .{ .allocator = allocator, .ui = ui, .parent = owned_parent, .output = output, .area = area, .cancel = cancel, .share = share, .callback = callback, .data = data };
         surface.options.parent = owned_parent;
-        ui.close_callback = &closed;
-        ui.shortcut = &shortcut;
+        ui.close_callback = mainloop.erase(closed);
+        ui.shortcut = mainloop.erase(shortcut);
         ui.focus = cancel; // Enter never grants consent by default.
         ui.window.setSize(560, ui.height);
         try ui.window.show();
@@ -156,16 +155,14 @@ pub const Picker = struct {
         self.allocator.destroy(self);
     }
     fn changed(_: ?*anyopaque, _: usize) void {}
-    fn closed(data: ?*anyopaque) void {
-        @as(*Picker, @ptrCast(@alignCast(data))).respond(false);
+    fn closed(self: *Picker) void {
+        self.respond(false);
     }
-    fn action(data: ?*anyopaque, id: usize) void {
-        const self: *Picker = @ptrCast(@alignCast(data));
+    fn action(self: *Picker, id: usize) void {
         self.respond(id == self.share);
     }
-    fn shortcut(data: ?*anyopaque, symbol: u32, modifiers: u32) bool {
+    fn shortcut(self: *Picker, symbol: u32, modifiers: u32) bool {
         if (modifiers & keyboard.alt == 0) return false;
-        const self: *Picker = @ptrCast(@alignCast(data));
         switch (symbol) {
             's', 'S' => self.ui.activate(self.share),
             'a', 'A' => if (self.area) |id| self.ui.activate(id),
@@ -218,7 +215,7 @@ pub const Operation = struct {
         const self = try allocator.create(Operation);
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .point = std.mem.eql(u8, method, "PickColor"), .callback = callback, .data = data };
-        self.picker = try Picker.create(allocator, io, environ, loop, resources, app, parent, if (self.point) "Pick a color" else "Share a screenshot", interactive and !self.point, &picked, self);
+        self.picker = try Picker.create(allocator, io, environ, loop, resources, app, parent, if (self.point) "Pick a color" else "Share a screenshot", interactive and !self.point, mainloop.erase(picked), self);
         return self;
     }
     pub fn destroy(self: *Operation) void {
@@ -229,8 +226,7 @@ pub const Operation = struct {
         if (self.name) |name| self.allocator.free(name);
         self.allocator.destroy(self);
     }
-    fn picked(data: ?*anyopaque, output: ?Picked, area: bool) void {
-        const self: *Operation = @ptrCast(@alignCast(data));
+    fn picked(self: *Operation, output: ?Picked, area: bool) void {
         const chosen = output orelse return self.finish(1, null);
         self.name = self.allocator.dupe(u8, chosen.name) catch return self.finish(2, null);
         self.width = chosen.width;
@@ -267,14 +263,13 @@ pub const Operation = struct {
     }
     fn startCapture(self: *Operation) bool {
         self.timer = 0;
-        self.capture = Capture.create(self.allocator, self.io, self.environ, self.loop, self.name.?, false, &captured, self) catch {
+        self.capture = Capture.create(self.allocator, self.io, self.environ, self.loop, self.name.?, false, mainloop.erase(captured), self) catch {
             self.finish(2, null);
             return false;
         };
         return false;
     }
-    fn captured(data: ?*anyopaque, source: ?Image) void {
-        const self: *Operation = @ptrCast(@alignCast(data));
+    fn captured(self: *Operation, source: ?Image) void {
         const surface = source orelse return self.finish(2, null);
         const allocator = self.allocator;
         defer surface.deinit(allocator);

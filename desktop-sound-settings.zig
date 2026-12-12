@@ -31,7 +31,7 @@ pub const Sound = struct {
         const self = try allocator.create(Sound);
         self.* = .{ .allocator = allocator, .feedback = .{ .allocator = allocator, .io = window.io, .environ = window.environ, .loop = window.loop }, .view = .{ .resources = window.resources, .renderer = .{ .resources = window.resources } }, .window = window, .navigation_context = context, .navigate = navigate, .owns_service = shared == null };
         self.view.test_enabled = @import("options").SOUND_FILE.len > 0;
-        self.service = shared orelse audio.Service.create(allocator, window.io, window.environ, window.loop, &changed, self) catch null;
+        self.service = shared orelse audio.Service.create(allocator, window.io, window.environ, window.loop, mainloop.erase(changed), self) catch null;
         self.refresh() catch self.renderFailure();
         return self;
     }
@@ -73,8 +73,8 @@ pub const Sound = struct {
         if (self.view.message_mask) |mask| mask.deinit(self.allocator);
         self.view.message_mask = null;
     }
-    fn changed(ptr: ?*anyopaque, _: *audio.Service) void {
-        @as(*Sound, @ptrCast(@alignCast(ptr))).audioChanged();
+    fn changed(self: *Sound, _: *audio.Service) void {
+        self.audioChanged();
     }
     pub fn audioChanged(self: *Sound) void {
         if (!self.closed) self.refresh() catch self.renderFailure();
@@ -225,10 +225,9 @@ pub const Sound = struct {
         const service = self.service orelse return;
         self.failed = false;
         self.operations += 1;
-        service.apply(target, change, &done, self);
+        service.apply(target, change, mainloop.erase(done), self);
     }
-    fn done(ptr: ?*anyopaque, result: audio.Result) void {
-        const self: *Sound = @ptrCast(@alignCast(ptr));
+    fn done(self: *Sound, result: audio.Result) void {
         self.operations -= 1;
         if (self.closed) return;
         switch (result) {
@@ -296,16 +295,15 @@ pub const Sound = struct {
         if (target) |t| if (t.control == .volume) self.setVolume(t.row, self.view.percent(t, x));
         self.window.redraw();
     }
-    pub fn button(ptr: ?*anyopaque, _: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
-        if (code == 272) @as(*Sound, @ptrCast(@alignCast(ptr))).pointerButton(pressed, x, y);
+    pub fn button(self: *Sound, _: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
+        if (code == 272) self.pointerButton(pressed, x, y);
     }
     fn showTooltip(self: *Sound) bool {
         self.tooltip.show();
         self.window.redraw();
         return false;
     }
-    pub fn motion(ptr: ?*anyopaque, _: *wire.Surface, x: f64, y: f64) void {
-        const self: *Sound = @ptrCast(@alignCast(ptr));
+    pub fn motion(self: *Sound, _: *wire.Surface, x: f64, y: f64) void {
         if (self.closed or self.window.closing) return;
         self.view.hover = self.view.hit(x, y);
         var value_buffer: [32]u8 = undefined;
@@ -327,14 +325,12 @@ pub const Sound = struct {
         if (self.view.pressed) |target| if (target.control == .volume) self.setVolume(target.row, self.view.percent(target, x));
         self.window.redraw();
     }
-    pub fn leave(ptr: ?*anyopaque, _: *wire.Surface) void {
-        const self: *Sound = @ptrCast(@alignCast(ptr));
+    pub fn leave(self: *Sound, _: *wire.Surface) void {
         self.view.hover = null;
         self.tooltip.hide(self.window.loop);
         self.window.redraw();
     }
-    pub fn focusChanged(ptr: ?*anyopaque, _: *wire.Surface, focused: bool) void {
-        const self: *Sound = @ptrCast(@alignCast(ptr));
+    pub fn focusChanged(self: *Sound, _: *wire.Surface, focused: bool) void {
         if (!focused) {
             self.view.pressed = null;
             self.view.keyboard_focus = false;
@@ -342,8 +338,8 @@ pub const Sound = struct {
             self.window.redraw();
         }
     }
-    pub fn key(ptr: ?*anyopaque, _: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
-        return !pressed or @as(*Sound, @ptrCast(@alignCast(ptr))).handleKey(symbol, modifiers);
+    pub fn key(self: *Sound, _: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
+        return !pressed or self.handleKey(symbol, modifiers);
     }
     pub fn handleKey(self: *Sound, symbol: u32, modifiers: keyboard.Modifiers) bool {
         if (self.closed or self.window.closing) return false;
@@ -390,8 +386,7 @@ pub const Sound = struct {
         }
         return true;
     }
-    pub fn scrolled(ptr: ?*anyopaque, _: *wire.Surface, axis: u32, amount: f64) void {
-        const self: *Sound = @ptrCast(@alignCast(ptr));
+    pub fn scrolled(self: *Sound, _: *wire.Surface, axis: u32, amount: f64) void {
         if (self.closed or self.window.closing or axis != 0) return;
         self.tooltip.hide(self.window.loop);
         const delta = amount * 4;

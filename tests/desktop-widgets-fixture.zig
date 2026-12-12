@@ -7,9 +7,8 @@ const icons = desktop.icons;
 const assert = std.debug.assert;
 const fixture_util = @import("fixture-util.zig");
 const eq = fixture_util.assertEq;
-fn refresh(context: *anyopaque, kind: []const u8) void {
+fn refresh(count: *usize, kind: []const u8) void {
     assert(std.mem.eql(u8, kind, "codex"));
-    const count: *usize = @ptrCast(@alignCast(context));
     count.* += 1;
 }
 fn clickControl(controls: *@import("desktop").quick.Controls, target: @import("desktop").quick.Target) void {
@@ -165,7 +164,7 @@ pub fn main(ctx: fixture_util.Context) !void {
 
     const usage = p.init(ctx.gpa, ctx.io, environ, loop, &resources, .{ .source = "codex" }, null, null, null);
     var refresh_count: usize = 0;
-    usage.refresh = .{ .context = &refresh_count, .call = &refresh };
+    usage.refresh = .{ .context = &refresh_count, .call = desktop.mainloop.erase(refresh) };
     const usage_menu = usage.usage_menu.?;
     assert(usage_menu.module == usage);
     p.update(usage, .{});

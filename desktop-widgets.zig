@@ -62,9 +62,9 @@ const UsagePopup = struct {
             .context = self,
             .namespace = "desktop-usage",
             .partial = true, // Draws only through blit.
-            .paint = &draw,
-            .input = .{ .button = &button, .motion = &motion, .leave = &leave, .symbol = &key },
-            .dismiss = &dismiss,
+            .paint = mainloop.erase(draw),
+            .input = .{ .button = mainloop.erase(button), .motion = mainloop.erase(motion), .leave = mainloop.erase(leave), .symbol = mainloop.erase(key) },
+            .dismiss = mainloop.erase(dismiss),
         };
         return self;
     }
@@ -90,11 +90,10 @@ const UsagePopup = struct {
     fn redraw(self: *UsagePopup) void {
         self.popup.redraw();
     }
-    fn dismiss(ptr: ?*anyopaque) void {
-        @as(*UsagePopup, @ptrCast(@alignCast(ptr))).hide();
+    fn dismiss(self: *UsagePopup) void {
+        self.hide();
     }
-    fn draw(ptr: ?*anyopaque, target: wire.Pixels) void {
-        const self: *UsagePopup = @ptrCast(@alignCast(ptr));
+    fn draw(self: *UsagePopup, target: wire.Pixels) void {
         self.paint(target) catch |err| {
             std.log.err("Usage paint: {s}", .{@errorName(err)});
             self.popup.requestHide();
@@ -110,8 +109,7 @@ const UsagePopup = struct {
         const local = self.popup.point(x, y);
         return self.module.usage.refreshRect().contains(local.x, local.y);
     }
-    fn button(ptr: ?*anyopaque, _: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
-        const self: *UsagePopup = @ptrCast(@alignCast(ptr));
+    fn button(self: *UsagePopup, _: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
         if (!self.popup.visible or self.popup.close_idle != 0 or code != 272) return;
         if (pressed and !self.popup.contains(x, y)) {
             self.popup.requestHide();
@@ -129,8 +127,7 @@ const UsagePopup = struct {
         }
         self.redraw();
     }
-    fn motion(ptr: ?*anyopaque, _: *wire.Surface, x: f64, y: f64) void {
-        const self: *UsagePopup = @ptrCast(@alignCast(ptr));
+    fn motion(self: *UsagePopup, _: *wire.Surface, x: f64, y: f64) void {
         if (!self.popup.visible or self.popup.close_idle != 0) return;
         const hovered = self.onRefresh(x, y);
         if (self.module.usage.hovered != hovered) {
@@ -138,13 +135,12 @@ const UsagePopup = struct {
             self.redraw();
         }
     }
-    fn leave(ptr: ?*anyopaque, _: *wire.Surface) void {
-        const self: *UsagePopup = @ptrCast(@alignCast(ptr));
+    fn leave(self: *UsagePopup, _: *wire.Surface) void {
         self.module.usage.hovered = false;
         self.redraw();
     }
-    fn key(ptr: ?*anyopaque, _: *wire.Surface, symbol: u32, _: u32, pressed: bool) bool {
-        return !pressed or @as(*UsagePopup, @ptrCast(@alignCast(ptr))).handleKey(symbol);
+    fn key(self: *UsagePopup, _: *wire.Surface, symbol: u32, _: u32, pressed: bool) bool {
+        return !pressed or self.handleKey(symbol);
     }
     pub fn handleKey(self: *UsagePopup, symbol: u32) bool {
         if (!self.popup.visible or self.popup.close_idle != 0) return true;
@@ -180,9 +176,9 @@ fn refresh_power(m: *Module) bool {
     update_power(m);
     return true;
 }
-fn native_profile_selected(data: ?*anyopaque, index: usize) void {
+fn native_profile_selected(self: *Module, index: usize) void {
     const profiles = comptime std.meta.tags(power_backend.Profile);
-    if (index < profiles.len) select_power(@as(*Module, @ptrCast(@alignCast(data))), profiles[index]);
+    if (index < profiles.len) select_power(self, profiles[index]);
 }
 /// The session has write access to the profile controls (see desktop.nix), so a
 /// change is a few direct sysfs writes rather than a privileged helper.
@@ -212,35 +208,30 @@ fn update_clock(m: *Module) bool {
 fn make_calendar(m: *Module) callconv(.c) void {
     m.date_controls = date_menu.Controls.create(m.allocator, m.io, m.environ, m.loop, m.resources, .{
         .context = m,
-        .clear = &history_clear,
-        .dismiss = &history_dismiss,
-        .activate = &history_activate,
-        .closed = &calendar_closed,
+        .clear = mainloop.erase(history_clear),
+        .dismiss = mainloop.erase(history_dismiss),
+        .activate = mainloop.erase(history_activate),
+        .closed = mainloop.erase(calendar_closed),
     }) catch @panic("cannot create date menu");
 }
 pub fn historyOpen(m: *Module, open: bool) void {
     if (open) history_reload(m);
     if (m.dead == 0) if (m.notices) |notices| notices.setCalendarOpen(open);
 }
-fn calendar_closed(data: ?*anyopaque) void {
-    const m: *Module = @ptrCast(@alignCast(data));
+fn calendar_closed(m: *Module) void {
     if (m.dead == 0) if (m.notices) |notices| notices.setCalendarOpen(false);
 }
-fn history_clear(data: ?*anyopaque) void {
-    const m: *Module = @ptrCast(@alignCast(data));
+fn history_clear(m: *Module) void {
     if (m.notices) |notices| notices.clear();
 }
-fn history_dismiss(data: ?*anyopaque, id: u32) void {
-    const m: *Module = @ptrCast(@alignCast(data));
+fn history_dismiss(m: *Module, id: u32) void {
     if (m.notices) |notices| notices.dismiss(id);
 }
-fn history_activate(data: ?*anyopaque, id: u32, key: []const u8) void {
-    const m: *Module = @ptrCast(@alignCast(data));
+fn history_activate(m: *Module, id: u32, key: []const u8) void {
     if (m.notices) |notices| notices.activate(id, key);
 }
 /// Reloads after the change finishes, as the change may come from this calendar's own click.
-fn history_changed(data: ?*anyopaque) void {
-    const m: *Module = @ptrCast(@alignCast(data));
+fn history_changed(m: *Module) void {
     if (m.dead == 0 and m.history_idle == 0) m.history_idle = m.loop.idle(m, history_pending);
 }
 fn history_pending(m: *Module) bool {
@@ -260,7 +251,7 @@ fn history_reload(m: *Module) void {
 pub fn attachNotifications(m: *Module, notices: *notifications.Service) void {
     if (m.date_controls == null) return;
     m.notices = notices;
-    m.history_listener = .{ .context = m, .changed = &history_changed };
+    m.history_listener = .{ .context = m, .changed = mainloop.erase(history_changed) };
     notices.subscribe(&m.history_listener);
 }
 pub fn usage_refresh(m: *Module) void {
@@ -372,15 +363,14 @@ test "monitor polling updates tooltips without repainting unchanged graph sample
     defer test_loop.deinit();
     const loop = &test_loop;
     const Counter = struct {
-        fn redraw(ptr: ?*anyopaque) void {
-            const count: *usize = @ptrCast(@alignCast(ptr.?));
+        fn redraw(count: *usize) void {
             count.* += 1;
         }
     };
     var redraws: usize = 0;
     var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
     defer resources.deinit();
-    var module: Module = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .resources = &resources, .monitors = 1, .usage = .{ .resources = &resources, .renderer = .{ .resources = &resources } }, .view = .{ .resources = &resources, .renderer = .{ .resources = &resources }, .monitors = true }, .on_redraw = &Counter.redraw, .redraw_context = &redraws };
+    var module: Module = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .resources = &resources, .monitors = 1, .usage = .{ .resources = &resources, .renderer = .{ .resources = &resources } }, .view = .{ .resources = &resources, .renderer = .{ .resources = &resources }, .monitors = true }, .on_redraw = mainloop.erase(Counter.redraw), .redraw_context = &redraws };
     defer module.view.deinit(std.testing.allocator);
     defer if (module.tooltip) |text| std.testing.allocator.free(text);
     var graph: panel_data.Graph = .{ .values = &.{10}, .sequence = 1, .maximum = 100, .tooltip = "first" };
@@ -408,7 +398,7 @@ fn initCommon(m: *Module, options: Options, devices: ?*@import("desktop-devices.
         m.quick = quick.Controls.createWithDevices(m.allocator, m.io, m.environ, m.loop, m.resources, devices);
         const controls = m.quick.?;
         controls.profile_context = m;
-        controls.profile_selected = &native_profile_selected;
+        controls.profile_selected = mainloop.erase(native_profile_selected);
         update_power(m);
         m.power_timer = m.loop.timeoutSeconds(2, m, refresh_power);
     } else if (std.mem.eql(u8, options.kind, "clock")) {
@@ -500,7 +490,7 @@ pub fn deinit(m: *Module) void {
 /// called on the main loop's thread.
 pub const Refresh = struct {
     context: *anyopaque,
-    call: *const fn (*anyopaque, []const u8) void,
+    call: *const fn (?*anyopaque, []const u8) void,
 };
 
 fn resize(m: *Module) void {
@@ -555,9 +545,9 @@ const date_menu = struct {
                 .context = self,
                 .namespace = "desktop-date-menu",
                 .partial = true, // Draws only through blit.
-                .paint = &draw,
-                .input = .{ .motion = &motion, .button = &button, .leave = &leave, .symbol = &key, .scroll = &scroll },
-                .dismiss = &dismiss,
+                .paint = mainloop.erase(draw),
+                .input = .{ .motion = mainloop.erase(motion), .button = mainloop.erase(button), .leave = mainloop.erase(leave), .symbol = mainloop.erase(key), .scroll = mainloop.erase(scroll) },
+                .dismiss = mainloop.erase(dismiss),
             };
             return self;
         }
@@ -582,8 +572,8 @@ const date_menu = struct {
         fn requestHide(self: *Controls) void {
             self.popup.requestHide();
         }
-        fn dismiss(ptr: ?*anyopaque) void {
-            @as(*Controls, @ptrCast(@alignCast(ptr))).hide();
+        fn dismiss(self: *Controls) void {
+            self.hide();
         }
         pub fn reset(self: *Controls) void {
             self.view.navigate(0);
@@ -645,8 +635,7 @@ const date_menu = struct {
             self.deliver(effect);
             return true;
         }
-        fn draw(ptr: ?*anyopaque, target: wire.Pixels) void {
-            const self: *Controls = @ptrCast(@alignCast(ptr));
+        fn draw(self: *Controls, target: wire.Pixels) void {
             self.paint(target) catch |err| self.failed(err);
         }
         fn paint(self: *Controls, target: wire.Pixels) !void {
@@ -659,9 +648,8 @@ const date_menu = struct {
             self.pointer_x = local.x;
             self.pointer_y = local.y;
         }
-        fn button(ptr: ?*anyopaque, _: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
+        fn button(self: *Controls, _: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
             if (code != 272) return;
-            const self: *Controls = @ptrCast(@alignCast(ptr));
             if (!self.popup.visible or self.popup.close_idle != 0) return;
             if (pressed and !self.popup.contains(x, y)) {
                 self.requestHide();
@@ -693,8 +681,7 @@ const date_menu = struct {
             }
             self.redraw();
         }
-        fn motion(ptr: ?*anyopaque, _: *wire.Surface, x: f64, y: f64) void {
-            const self: *Controls = @ptrCast(@alignCast(ptr));
+        fn motion(self: *Controls, _: *wire.Surface, x: f64, y: f64) void {
             if (!self.popup.visible or self.popup.close_idle != 0) return;
             self.point(x, y);
             const previous = self.view.hover;
@@ -703,16 +690,14 @@ const date_menu = struct {
             self.view.hover = self.view.hit(self.pointer_x, self.pointer_y);
             if (!std.meta.eql(previous, self.view.hover) or self.view.scroll != previous_scroll) self.redraw();
         }
-        fn leave(ptr: ?*anyopaque, _: *wire.Surface) void {
-            const self: *Controls = @ptrCast(@alignCast(ptr));
+        fn leave(self: *Controls, _: *wire.Surface) void {
             self.view.hover = .none;
             self.redraw();
         }
-        fn key(ptr: ?*anyopaque, _: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
-            return !pressed or @as(*Controls, @ptrCast(@alignCast(ptr))).handleKey(symbol, modifiers);
+        fn key(self: *Controls, _: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
+            return !pressed or self.handleKey(symbol, modifiers);
         }
-        fn scroll(ptr: ?*anyopaque, _: *wire.Surface, axis: u32, amount: f64) void {
-            const self: *Controls = @ptrCast(@alignCast(ptr));
+        fn scroll(self: *Controls, _: *wire.Surface, axis: u32, amount: f64) void {
             if (!self.popup.visible or self.popup.close_idle != 0 or axis != 0 or !self.view.historyRect().contains(self.pointer_x, self.pointer_y)) return;
             self.view.scrollBy(amount * 4);
             self.redraw();

@@ -29,14 +29,13 @@ fn checkEditing(ctx: fixture_util.Context) !void {
     const Receipt = struct {
         done: bool = false,
         matches: bool = false,
-        fn received(data: ?*anyopaque, value: ?[]const u8) void {
-            const self: *@This() = @ptrCast(@alignCast(data));
+        fn received(self: *@This(), value: ?[]const u8) void {
             self.done = true;
             self.matches = value != null and std.mem.eql(u8, value.?, "clipboard-guard");
         }
     };
     var receipt: Receipt = .{};
-    clipboard.paste(&Receipt.received, &receipt);
+    clipboard.paste(desktop.mainloop.erase(Receipt.received), &receipt);
     while (!receipt.done and std.Io.Clock.awake.now(ctx.io).toMicroseconds() < deadline) pump(ctx.io, ctx.loop);
     try std.testing.expect(receipt.matches);
     try std.testing.expectEqualStrings("replacement", entry.buffer.value());

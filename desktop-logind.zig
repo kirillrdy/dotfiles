@@ -2,6 +2,7 @@
 //! control of the session, opening DRM and input devices through TakeDevice,
 //! answering PauseDevice and ResumeDevice on VT switches, and switching VTs.
 const std = @import("std");
+const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
 const dbus = @import("dbus");
 
@@ -40,14 +41,14 @@ pub const Session = struct {
         const self = try allocator.create(Session);
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .environ = environ, .connection = connection, .listener = listener };
-        connection.on_backlog = &backlogged;
+        connection.on_backlog = mainloop.erase(backlogged);
         connection.schedule_context = self;
         try self.findSession();
         self.findSeat();
         const control = try connection.callBlocking(.{ .destination = login, .path = self.path(), .interface = "org.freedesktop.login1.Session", .member = "TakeControl" }, .{false}, 5000);
         control.deinit();
-        _ = try connection.subscribe(login, "org.freedesktop.login1.Session", null, self.path(), &signal, self);
-        _ = try connection.subscribe(login, "org.freedesktop.DBus.Properties", "PropertiesChanged", self.path(), &properties, self);
+        _ = try connection.subscribe(login, "org.freedesktop.login1.Session", null, self.path(), mainloop.erase(signal), self);
+        _ = try connection.subscribe(login, "org.freedesktop.DBus.Properties", "PropertiesChanged", self.path(), mainloop.erase(properties), self);
         return self;
     }
 
@@ -71,8 +72,7 @@ pub const Session = struct {
         self.connection.readAndDispatch() catch {};
     }
 
-    fn backlogged(context: ?*anyopaque) void {
-        const self: *Session = @ptrCast(@alignCast(context));
+    fn backlogged(self: *Session) void {
         self.backlog = true;
     }
 
@@ -153,8 +153,7 @@ pub const Session = struct {
         self.connection.send(.{ .destination = login, .path = self.seat_buffer[0..self.seat_len], .interface = "org.freedesktop.login1.Seat", .member = "SwitchTo" }, .{vt}) catch {};
     }
 
-    fn signal(context: ?*anyopaque, message: *const dbus.Message) void {
-        const self: *Session = @ptrCast(@alignCast(context));
+    fn signal(self: *Session, message: *const dbus.Message) void {
         const member = message.member orelse return;
         if (std.mem.eql(u8, member, "PauseDevice")) {
             const args = message.read(struct { u32, u32, []const u8 }) catch return;
@@ -172,8 +171,7 @@ pub const Session = struct {
         }
     }
 
-    fn properties(context: ?*anyopaque, message: *const dbus.Message) void {
-        const self: *Session = @ptrCast(@alignCast(context));
+    fn properties(self: *Session, message: *const dbus.Message) void {
         const args = message.read(struct { []const u8, dbus.Value, dbus.Value }) catch return;
         if (!std.mem.eql(u8, args[0], "org.freedesktop.login1.Session")) return;
         const changed = args[1].lookup("Active") orelse return;

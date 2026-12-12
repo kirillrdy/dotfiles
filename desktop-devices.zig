@@ -20,9 +20,9 @@ pub const Service = struct {
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !*Service {
         const self = try allocator.create(Service);
         self.* = .{ .allocator = allocator };
-        self.audio_service = audio.Service.create(allocator, io, environ, loop, &audioChanged, self) catch null;
-        self.battery_service = battery.Service.create(allocator, io, loop, .{}, &batteryChanged, self) catch null;
-        self.network_client = network.Client.create(allocator, io, environ, loop, &networkChanged, self) catch null;
+        self.audio_service = audio.Service.create(allocator, io, environ, loop, mainloop.erase(audioChanged), self) catch null;
+        self.battery_service = battery.Service.create(allocator, io, loop, .{}, mainloop.erase(batteryChanged), self) catch null;
+        self.network_client = network.Client.create(allocator, io, environ, loop, mainloop.erase(networkChanged), self) catch null;
         return self;
     }
     pub fn destroy(self: *Service) void {
@@ -51,17 +51,14 @@ pub const Service = struct {
             if (i < self.subscribers.items.len and self.subscribers.items[i] == subscriber) i += 1;
         }
     }
-    fn audioChanged(ptr: ?*anyopaque, _: *audio.Service) void {
-        const self: *Service = @ptrCast(@alignCast(ptr));
+    fn audioChanged(self: *Service, _: *audio.Service) void {
         self.notify(.audio);
     }
-    fn batteryChanged(ptr: ?*anyopaque, state: battery.State) void {
-        const self: *Service = @ptrCast(@alignCast(ptr));
+    fn batteryChanged(self: *Service, state: battery.State) void {
         self.battery_state = state;
         self.notify(.battery);
     }
-    fn networkChanged(ptr: ?*anyopaque, _: *network.Client) void {
-        const self: *Service = @ptrCast(@alignCast(ptr));
+    fn networkChanged(self: *Service, _: *network.Client) void {
         self.notify(.network);
     }
 };
@@ -72,8 +69,7 @@ test "device subscribers receive initial state and detach before destruction" {
         events: [3]usize = @splat(0),
         detach: bool = false,
         subscription: Subscriber = undefined,
-        fn changed(ptr: ?*anyopaque, service: *Service, event: Event) void {
-            const self: *@This() = @ptrCast(@alignCast(ptr));
+        fn changed(self: *@This(), service: *Service, event: Event) void {
             self.events[@backingInt(event)] += 1;
             if (self.detach) service.unsubscribe(&self.subscription);
         }
@@ -83,8 +79,8 @@ test "device subscribers receive initial state and detach before destruction" {
     defer service.destroy();
     var first: Observer = .{};
     var second: Observer = .{};
-    first.subscription = .{ .context = &first, .changed = &Observer.changed };
-    second.subscription = .{ .context = &second, .changed = &Observer.changed };
+    first.subscription = .{ .context = &first, .changed = mainloop.erase(Observer.changed) };
+    second.subscription = .{ .context = &second, .changed = mainloop.erase(Observer.changed) };
     service.subscribe(&first.subscription);
     service.subscribe(&second.subscription);
     try std.testing.expectEqual([3]usize{ 1, 1, 1 }, first.events);

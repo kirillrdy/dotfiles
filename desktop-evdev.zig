@@ -1479,11 +1479,10 @@ const Recorder = struct {
     frames: usize = 0,
 
     fn sink(self: *Recorder) Sink {
-        return .{ .handler = handle, .user_data = self };
+        return .{ .handler = mainloop.erase(handle), .user_data = self };
     }
 
-    fn handle(ptr: ?*anyopaque, ev: Event) void {
-        const self: *Recorder = @ptrCast(@alignCast(ptr));
+    fn handle(self: *Recorder, ev: Event) void {
         if (ev == .frame) {
             self.frames += 1;
             return;

@@ -51,11 +51,10 @@ const Overlay = struct {
             .width = osd_width,
             .height = osd_height,
             .bottom_margin = @divTrunc(output.height() * 6, 100),
-        }, &draw, self) };
+        }, mainloop.erase(draw), self) };
         return self;
     }
-    fn draw(data: ?*anyopaque, buffer: native.Pixels) void {
-        const self: *Overlay = @ptrCast(@alignCast(data));
+    fn draw(self: *Overlay, buffer: native.Pixels) void {
         paint(buffer, self.surface.output.scale, self.kind, self.state.percent, self.state.muted);
     }
     fn show(self: *Overlay, kind: Kind, state: State) void {
@@ -99,7 +98,7 @@ pub const Server = struct {
     pub fn start(self: *Server, shared: ?*audio.Service) !void {
         const client = try native.Client.acquire(self.allocator, self.feedback_player.io, self.feedback_player.environ, self.feedback_player.loop);
         self.client = client;
-        self.listener = .{ .callbacks = .{ .added = &added, .removed = &removed, .changed = &changed }, .data = self };
+        self.listener = .{ .callbacks = .{ .added = mainloop.erase(added), .removed = mainloop.erase(removed), .changed = mainloop.erase(changed) }, .data = self };
         errdefer {
             client.unsubscribe(&self.listener);
             for (self.overlays.items) |overlay| overlay.destroy();
@@ -113,8 +112,7 @@ pub const Server = struct {
         self.ready = true;
     }
 
-    fn added(data: ?*anyopaque, output: *native.Output) void {
-        const self: *Server = @ptrCast(@alignCast(data));
+    fn added(self: *Server, output: *native.Output) void {
         if (self.dead) return;
         const overlay = Overlay.create(output) catch |err| {
             std.log.err("desktop-osd: {s}", .{@errorName(err)});
@@ -123,14 +121,12 @@ pub const Server = struct {
         self.overlays.append(self.allocator, overlay) catch @panic("out of memory");
         if (self.hide_timer != 0) overlay.show(self.last_kind, self.last_state);
     }
-    fn changed(data: ?*anyopaque, output: *native.Output) void {
-        const self: *Server = @ptrCast(@alignCast(data));
+    fn changed(self: *Server, output: *native.Output) void {
         for (self.overlays.items) |overlay| if (overlay.surface.output == output) {
             overlay.surface.setBottomMargin(@divTrunc(output.height() * 6, 100));
         };
     }
-    fn removed(data: ?*anyopaque, output: *native.Output) void {
-        const self: *Server = @ptrCast(@alignCast(data));
+    fn removed(self: *Server, output: *native.Output) void {
         for (self.overlays.items, 0..) |overlay, i| if (overlay.surface.output == output) {
             _ = self.overlays.orderedRemove(i);
             overlay.destroy();
@@ -170,11 +166,10 @@ pub const Server = struct {
         };
         self.audio_busy = true;
         const work = self.active.?;
-        service.apply(if (work.kind == .microphone) .input else .output, if (work.delta == 0) .toggle else .{ .step = work.delta }, &audioDone, self);
+        service.apply(if (work.kind == .microphone) .input else .output, if (work.delta == 0) .toggle else .{ .step = work.delta }, mainloop.erase(audioDone), self);
     }
     fn audioChanged(_: ?*anyopaque, _: *audio.Service) void {}
-    fn audioDone(ptr: ?*anyopaque, result: audio.Result) void {
-        const self: *Server = @ptrCast(@alignCast(ptr));
+    fn audioDone(self: *Server, result: audio.Result) void {
         self.audio_busy = false;
         if (self.dead) return;
         switch (result) {

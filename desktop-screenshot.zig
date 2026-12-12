@@ -226,10 +226,10 @@ pub const SelectionOverlay = struct {
                 .anchors = native.top | native.bottom | native.left | native.right,
                 .interactive = true,
                 .keyboard = .exclusive,
-            }, &paint, self) };
+            }, mainloop.erase(paint), self) };
             errdefer self.surface.destroy();
-            self.surface.input = .{ .motion = &motion, .button = &button, .key = &key };
-            self.surface.close = &closed;
+            self.surface.input = .{ .motion = mainloop.erase(motion), .button = mainloop.erase(button), .key = mainloop.erase(key) };
+            self.surface.close = mainloop.erase(closed);
             try self.surface.show();
             return self;
         }
@@ -240,12 +240,11 @@ pub const SelectionOverlay = struct {
             self.surface.destroy();
             self.owner.allocator.destroy(self);
         }
-        fn paint(data: ?*anyopaque, buffer: native.Pixels) void {
-            const self: *Layer = @ptrCast(@alignCast(data));
+        fn paint(self: *Layer, buffer: native.Pixels) void {
             self.owner.draw(self, buffer);
         }
-        fn closed(data: ?*anyopaque) void {
-            const owner = @as(*Layer, @ptrCast(@alignCast(data))).owner;
+        fn closed(self: *Layer) void {
+            const owner = self.owner;
             owner.cancel();
         }
         fn updateLabel(self: *Layer, rect: Rect) void {
@@ -263,15 +262,13 @@ pub const SelectionOverlay = struct {
             self.label_size = size;
             self.label_scale = scale;
         }
-        fn motion(data: ?*anyopaque, _: *native.Surface, x: f64, y: f64) void {
-            const self: *Layer = @ptrCast(@alignCast(data));
+        fn motion(self: *Layer, _: *native.Surface, x: f64, y: f64) void {
             if (self.owner.done or !self.owner.dragging or self.owner.active != self) return;
             self.owner.current_x = x;
             self.owner.current_y = y;
             self.surface.redraw();
         }
-        fn button(data: ?*anyopaque, _: *native.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
-            const self: *Layer = @ptrCast(@alignCast(data));
+        fn button(self: *Layer, _: *native.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
             const owner = self.owner;
             if (owner.done) return;
             if (code != 272) { // BTN_LEFT, independent of keyboard layout.
@@ -307,9 +304,9 @@ pub const SelectionOverlay = struct {
                 owner.done = true;
             }
         }
-        fn key(data: ?*anyopaque, _: *native.Surface, code: u32, pressed: bool) void {
+        fn key(self: *Layer, _: *native.Surface, code: u32, pressed: bool) void {
             if (code != 1 or !pressed) return; // KEY_ESC.
-            @as(*Layer, @ptrCast(@alignCast(data))).owner.cancel();
+            self.owner.cancel();
         }
     };
     allocator: std.mem.Allocator = undefined,
@@ -331,7 +328,7 @@ pub const SelectionOverlay = struct {
         const self = try allocator.create(SelectionOverlay);
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .resources = resources, .options = options };
-        const client = try native.Client.createInteractive(allocator, io, environ, loop, .{ .added = &added, .removed = &removed }, self);
+        const client = try native.Client.createInteractive(allocator, io, environ, loop, .{ .added = mainloop.erase(added), .removed = mainloop.erase(removed) }, self);
         self.client = client;
         errdefer self.destroy();
         try client.start();
@@ -372,8 +369,7 @@ pub const SelectionOverlay = struct {
         for (self.layers.items) |layer| if (layer.surface.role != null) return true;
         return false;
     }
-    fn added(data: ?*anyopaque, output: *native.Output) void {
-        const self: *SelectionOverlay = @ptrCast(@alignCast(data));
+    fn added(self: *SelectionOverlay, output: *native.Output) void {
         if (self.done) return;
         if (self.options.requested) |name| if (!std.mem.eql(u8, name, std.mem.sliceTo(&output.label, 0))) return;
         const layer = Layer.create(self, output) catch |err| {
@@ -383,8 +379,7 @@ pub const SelectionOverlay = struct {
         };
         self.layers.append(self.allocator, layer) catch @panic("out of memory");
     }
-    fn removed(data: ?*anyopaque, output: *native.Output) void {
-        const self: *SelectionOverlay = @ptrCast(@alignCast(data));
+    fn removed(self: *SelectionOverlay, output: *native.Output) void {
         for (self.layers.items, 0..) |layer, i| if (layer.surface.output == output) {
             if (self.active == layer) {
                 self.active = null;
@@ -497,7 +492,7 @@ pub const Service = struct {
         self.selection = null;
         const chosen = result orelse return false;
         self.selected = chosen;
-        self.capture = Capture.create(self.allocator, self.io, self.environ, self.loop, std.mem.sliceTo(&chosen.output_name, 0), true, &captured, self) catch |err| {
+        self.capture = Capture.create(self.allocator, self.io, self.environ, self.loop, std.mem.sliceTo(&chosen.output_name, 0), true, mainloop.erase(captured), self) catch |err| {
             std.log.err("screenshot capture: {s}", .{@errorName(err)});
             self.selected = null;
             return false;
@@ -505,8 +500,7 @@ pub const Service = struct {
         return false;
     }
 
-    fn captured(data: ?*anyopaque, source: ?Image) void {
-        const self: *Service = @ptrCast(@alignCast(data));
+    fn captured(self: *Service, source: ?Image) void {
         if (self.capture) |cap| cap.destroy();
         self.capture = null;
         const chosen = self.selected orelse {

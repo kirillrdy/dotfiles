@@ -23,13 +23,13 @@ const State = struct {
 
     fn lockNow(self: *State) bool {
         if (self.locker != null) return true;
-        const locker = lock.Locker.create(self.allocator, self.io, self.environ, self.loop, self.resources, .{ .authenticator = authenticate }, .{ .context = self, .locked = &locked, .finished = &finished }) catch |err| {
+        const locker = lock.Locker.create(self.allocator, self.io, self.environ, self.loop, self.resources, .{ .authenticator = authenticate }, .{ .context = self, .locked = &locked, .finished = mainloop.erase(finished) }) catch |err| {
             std.debug.print("lock-create-failed: {s}\n", .{@errorName(err)});
             return true;
         };
         self.locker = locker;
         // A second lock while already locked must be refused.
-        if (lock.Locker.create(self.allocator, self.io, self.environ, self.loop, self.resources, .{ .authenticator = authenticate }, .{ .context = self, .locked = &locked, .finished = &finished })) |dup| {
+        if (lock.Locker.create(self.allocator, self.io, self.environ, self.loop, self.resources, .{ .authenticator = authenticate }, .{ .context = self, .locked = &locked, .finished = mainloop.erase(finished) })) |dup| {
             dup.destroy();
             std.debug.print("duplicate-lock: accepted\n", .{});
         } else |_| {
@@ -40,8 +40,7 @@ const State = struct {
 
     fn locked(_: ?*anyopaque) void {}
 
-    fn finished(data: ?*anyopaque, _: bool) void {
-        const self: *State = @ptrCast(@alignCast(data));
+    fn finished(self: *State, _: bool) void {
         const locker = self.locker orelse return;
         self.locker = null;
         locker.destroy();

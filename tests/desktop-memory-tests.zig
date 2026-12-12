@@ -26,8 +26,7 @@ fn ready(loop: *mainloop.MainLoop, service: *audio.Service) !void {
 }
 const Completion = struct {
     finished: bool = false,
-    fn done(ptr: ?*anyopaque, _: audio.Result) void {
-        const self: *Completion = @ptrCast(@alignCast(ptr));
+    fn done(self: *Completion, _: audio.Result) void {
         self.finished = true;
     }
 };
@@ -36,7 +35,7 @@ fn audioLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.MainLo
     if (settle) try ready(loop, service);
     if (settle) {
         var completion = Completion{};
-        service.apply(.output, .{ .volume = 43 }, &Completion.done, &completion);
+        service.apply(.output, .{ .volume = 43 }, mainloop.erase(Completion.done), &completion);
         service.cancel(&completion);
         service.destroy();
         while (loop.iteration(false)) {}
@@ -61,8 +60,7 @@ fn networkChanged(_: ?*anyopaque, _: *network.Client) void {}
 const NetworkCompletion = struct {
     finished: bool = false,
     succeeded: bool = false,
-    fn done(ptr: ?*anyopaque, result: network.Result) void {
-        const self: *NetworkCompletion = @ptrCast(@alignCast(ptr));
+    fn done(self: *NetworkCompletion, result: network.Result) void {
         self.finished = true;
         self.succeeded = result == .success;
     }
@@ -78,7 +76,7 @@ fn networkLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.Main
         try std.testing.expect(client.state().available and client.state().access_points.items.len != 0);
         var connected = NetworkCompletion{};
         const ap = client.state().access_points.items[0];
-        client.perform(.{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid, .password = "memory-secret" } }, &NetworkCompletion.done, &connected);
+        client.perform(.{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid, .password = "memory-secret" } }, mainloop.erase(NetworkCompletion.done), &connected);
         while (!connected.finished and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
         try std.testing.expect(connected.finished and connected.succeeded);
         var resources: @import("desktop").Resources = .init(std.testing.allocator, std.testing.io, environ);
@@ -90,7 +88,7 @@ fn networkLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.Main
         while (!ui.closed) _ = loop.iteration(true);
         while (ui.network_operations != 0) pump(loop);
         ui.destroy();
-        client.perform(.scan, &NetworkCompletion.done, &scan_done);
+        client.perform(.scan, mainloop.erase(NetworkCompletion.done), &scan_done);
         client.cancel(&scan_done);
         while (!scan_done.finished and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);
         try std.testing.expect(scan_done.finished);

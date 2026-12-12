@@ -50,7 +50,7 @@ pub const Host = struct {
         if (self.client == null) {
             const client = try wire.Client.acquire(self.allocator, self.io, self.environ, self.loop);
             errdefer client.release();
-            self.listener = .{ .callbacks = .{ .removed = &removed }, .data = self };
+            self.listener = .{ .callbacks = .{ .removed = mainloop.erase(removed) }, .data = self };
             try client.subscribe(&self.listener);
             self.client = client;
         }
@@ -166,8 +166,7 @@ pub const Host = struct {
     fn paced(_: ?*anyopaque, _: *wire.Surface, _: u32) bool {
         return false; // Pace only; popups never animate on their own.
     }
-    fn removed(ptr: ?*anyopaque, output: *wire.Output) void {
-        const self: *Host = @ptrCast(@alignCast(ptr));
+    fn removed(self: *Host, output: *wire.Output) void {
         if (self.surface) |surface| if (surface.output == output) {
             self.surface = null; // Client revokes the removed output's surfaces.
             if (self.visible) self.requestHide();
@@ -238,12 +237,12 @@ test "popup dismissal coalesces and hide or destruction cancels queued callbacks
     const Owner = struct {
         calls: usize = 0,
         fn paint(_: ?*anyopaque, _: wire.Pixels) void {}
-        fn dismiss(ptr: ?*anyopaque) void {
-            @as(*@This(), @ptrCast(@alignCast(ptr))).calls += 1;
+        fn dismiss(self: *@This()) void {
+            self.calls += 1;
         }
     };
     var owner: Owner = .{};
-    var host: Host = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .context = &owner, .namespace = "test-popup", .paint = &Owner.paint, .input = .{}, .dismiss = &Owner.dismiss };
+    var host: Host = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .context = &owner, .namespace = "test-popup", .paint = &Owner.paint, .input = .{}, .dismiss = mainloop.erase(Owner.dismiss) };
     defer host.deinit();
     host.visible = true;
     host.requestHide();
@@ -277,14 +276,13 @@ test "popup dismissal callback can destroy its owner" {
     const Owner = struct {
         host: Host,
         fn paint(_: ?*anyopaque, _: wire.Pixels) void {}
-        fn dismiss(ptr: ?*anyopaque) void {
-            const self: *@This() = @ptrCast(@alignCast(ptr));
+        fn dismiss(self: *@This()) void {
             self.host.deinit();
             std.testing.allocator.destroy(self);
         }
     };
     const owner = try std.testing.allocator.create(Owner);
-    owner.* = .{ .host = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .context = owner, .namespace = "test-popup", .paint = &Owner.paint, .input = .{}, .dismiss = &Owner.dismiss } };
+    owner.* = .{ .host = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .context = owner, .namespace = "test-popup", .paint = &Owner.paint, .input = .{}, .dismiss = mainloop.erase(Owner.dismiss) } };
     owner.host.requestHide();
     // The callback frees owner; dispatch must never read its host afterward.
     _ = loop.iteration(false);

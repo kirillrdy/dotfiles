@@ -271,8 +271,7 @@ const Completion = struct {
         return false;
     }
 
-    fn replied(data: ?*anyopaque, reply: @import("dbus").Reply) void {
-        const self: *Completion = @ptrCast(@alignCast(data));
+    fn replied(self: *Completion, reply: @import("dbus").Reply) void {
         const done = self.done;
         const context = self.context;
         self.allocator.destroy(self);
@@ -323,7 +322,7 @@ fn activate(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Envi
     if (done) |callback| {
         const completion = try gpa.create(Completion);
         completion.* = .{ .allocator = gpa, .done = callback, .context = context, .ok = false };
-        handler = &Completion.replied;
+        handler = mainloop.erase(Completion.replied);
         state = completion;
     }
     const dbus_loop = @import("desktop-dbus-loop.zig");

@@ -68,7 +68,7 @@ pub const Dialog = struct {
         const kind: @FieldType(Dialog, "method") = if (std.mem.eql(u8, method, "OpenFile")) .open else if (std.mem.eql(u8, method, "SaveFile")) .save else if (std.mem.eql(u8, method, "SaveFiles")) .save_files else return error.InvalidFileChooserMethod;
         const self = try allocator.create(Dialog);
         errdefer allocator.destroy(self);
-        const ui = try form.Form.create(allocator, io, environ, loop, resources, title, self, &action, &changed);
+        const ui = try form.Form.create(allocator, io, environ, loop, resources, title, self, mainloop.erase(action), mainloop.erase(changed));
         self.* = .{ .allocator = allocator, .arena = .init(allocator), .window = ui.window, .ui = ui, .options = portal_options.empty, .method = kind, .directory = kind == .save_files, .multiple = false, .callback = callback, .data = data };
         errdefer {
             ui.deinit();
@@ -138,8 +138,8 @@ pub const Dialog = struct {
         ui.window.surface.?.options.min_height = 348;
         ui.layout = &layout;
         ui.painter = &paint;
-        ui.scrolled = &scrolled;
-        ui.double_clicked = &activated;
+        ui.scrolled = mainloop.erase(scrolled);
+        ui.double_clicked = mainloop.erase(activated);
         const folder = try option(options, "current_folder", "ay");
         var initial: []const u8 = if (folder) |value| try self.bytes(value, false) else dirs.home;
         if (kind == .save) {
@@ -161,8 +161,8 @@ pub const Dialog = struct {
         }
         // Start asynchronous work only after all fallible option validation.
         try self.navigate(initial);
-        ui.close_callback = &closed;
-        ui.shortcut = &key;
+        ui.close_callback = mainloop.erase(closed);
+        ui.shortcut = mainloop.erase(key);
         ui.show();
         ui.focus = null;
         return self;
@@ -204,11 +204,10 @@ pub const Dialog = struct {
         self.view.offset = std.math.clamp(self.view.offset + delta, 0, self.view.maxOffset());
         self.renderRows() catch self.message("Unable to display files.");
     }
-    fn scrolled(ptr: ?*anyopaque, delta: f64) void {
-        @as(*Dialog, @ptrCast(@alignCast(ptr))).scrollBy(delta);
+    fn scrolled(self: *Dialog, delta: f64) void {
+        self.scrollBy(delta);
     }
-    fn activated(ptr: ?*anyopaque, id: usize) void {
-        const self: *Dialog = @ptrCast(@alignCast(ptr));
+    fn activated(self: *Dialog, id: usize) void {
         for (self.rows.items) |row| if (row.item == id) {
             self.openEntry(row.entry);
             return;
@@ -342,7 +341,7 @@ pub const Dialog = struct {
         try self.ui.setText(self.path_item, if (std.unicode.utf8ValidateSlice(copy)) copy else "");
         try self.ui.setText(self.view.query, "");
         if (!self.history_navigation) try self.history.ensureUnusedCapacity(self.arena.allocator(), 1);
-        const scan = try files.Scan.start(self.allocator, self.window.io, self.window.loop, self.window.resources, copy, self, &scanned);
+        const scan = try files.Scan.start(self.allocator, self.window.io, self.window.loop, self.window.resources, copy, self, mainloop.erase(scanned));
         if (self.pending) |previous| previous.cancel();
         self.pending = scan;
         self.pending_count += 1;
@@ -378,8 +377,7 @@ pub const Dialog = struct {
         self.ui.get(self.accept_item).enabled = false;
         self.message("Loading folder…");
     }
-    fn scanned(ptr: ?*anyopaque, scan: *files.Scan, failure: ?anyerror) void {
-        const self: *Dialog = @ptrCast(@alignCast(ptr));
+    fn scanned(self: *Dialog, scan: *files.Scan, failure: ?anyerror) void {
         self.pending_count -= 1;
         if (self.dead or self.pending != scan) {
             scan.destroy();
@@ -475,8 +473,7 @@ pub const Dialog = struct {
         };
         self.ui.get(self.accept_item).enabled = self.directory or (if (self.name_item) |id| self.ui.get(id).value().len > 0 else selected);
     }
-    fn action(ptr: ?*anyopaque, id: usize) void {
-        const self: *Dialog = @ptrCast(@alignCast(ptr));
+    fn action(self: *Dialog, id: usize) void {
         if (self.finished) return;
         if (id == self.cancel_item) return self.finish(1, null);
         if (id == self.accept_item) return self.accept();
@@ -525,8 +522,7 @@ pub const Dialog = struct {
             };
         }
     }
-    fn changed(ptr: ?*anyopaque, id: usize) void {
-        const self: *Dialog = @ptrCast(@alignCast(ptr));
+    fn changed(self: *Dialog, id: usize) void {
         if (self.finished) return;
         self.overwrite = null;
         if (id == self.path_item) {
@@ -656,8 +652,7 @@ pub const Dialog = struct {
     pub fn cancel(self: *Dialog) void {
         self.finish(1, null);
     }
-    fn key(ptr: ?*anyopaque, symbol: u32, modifiers: u32) bool {
-        const self: *Dialog = @ptrCast(@alignCast(ptr));
+    fn key(self: *Dialog, symbol: u32, modifiers: u32) bool {
         if (self.finished) return false;
         self.ui.input_modifiers = modifiers;
         if (symbol == 0xff1b and (self.view.menu_open or self.view.options_open or self.view.editing_location or self.view.searching)) {
@@ -775,8 +770,8 @@ pub const Dialog = struct {
         }
         return true;
     }
-    fn closed(ptr: ?*anyopaque) void {
-        @as(*Dialog, @ptrCast(@alignCast(ptr))).cancel();
+    fn closed(self: *Dialog) void {
+        self.cancel();
     }
     /// `result` lives in the dialog's arena, which outlasts the callback.
     fn finish(self: *Dialog, code: u32, result: ?portal_options.Dict) void {

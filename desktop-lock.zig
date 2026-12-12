@@ -63,8 +63,7 @@ const Screen = struct {
         self.locker.allocator.destroy(self);
     }
 
-    fn paint(data: ?*anyopaque, target: native.Pixels) void {
-        const self: *Screen = @ptrCast(@alignCast(data));
+    fn paint(self: *Screen, target: native.Pixels) void {
         const locker = self.locker;
         if (self.backdrop_width != target.width or self.backdrop_height != target.height) {
             locker.allocator.free(self.backdrop);
@@ -82,24 +81,20 @@ const Screen = struct {
         locker.view.paint(target, self.surface.buffer_scale, locker.frame());
     }
 
-    fn symbol(data: ?*anyopaque, surface: *native.Surface, sym: u32, _: u32, pressed: bool) bool {
-        const self: *Screen = @ptrCast(@alignCast(data));
+    fn symbol(self: *Screen, surface: *native.Surface, sym: u32, _: u32, pressed: bool) bool {
         return self.locker.key(surface, sym, pressed);
     }
 
-    fn text(data: ?*anyopaque, _: *native.Surface, value: []const u8) void {
-        const self: *Screen = @ptrCast(@alignCast(data));
+    fn text(self: *Screen, _: *native.Surface, value: []const u8) void {
         const locker = self.locker;
         if (locker.locked and locker.stage == .prompt) locker.prompt.insert(value);
     }
 
-    fn button(data: ?*anyopaque, _: *native.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
-        const self: *Screen = @ptrCast(@alignCast(data));
+    fn button(self: *Screen, _: *native.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
         if (pressed and code == 0x110) self.locker.click(self, x, y);
     }
 
-    fn focus(data: ?*anyopaque, _: *native.Surface, focused: bool) void {
-        const self: *Screen = @ptrCast(@alignCast(data));
+    fn focus(self: *Screen, _: *native.Surface, focused: bool) void {
         const locker = self.locker;
         // Leaving the keyboard forgets what was typed, unless it is being checked.
         if (focused or locker.prompt.busy) return;
@@ -161,7 +156,7 @@ pub const Locker = struct {
         if (!desk.setLocked(true)) return error.AlreadyLocked;
         self.locked = true;
         self.bus = dbus_loop.acquire(allocator, io, environ, loop, .session) catch null;
-        self.listener = .{ .callbacks = .{ .added = &outputAdded, .removed = &outputRemoved }, .data = self };
+        self.listener = .{ .callbacks = .{ .added = mainloop.erase(outputAdded), .removed = mainloop.erase(outputRemoved) }, .data = self };
         try client.subscribe(&self.listener);
         client.flush();
         self.clock = loop.timeoutSeconds(1, self, tick);
@@ -190,8 +185,7 @@ pub const Locker = struct {
         allocator.destroy(self);
     }
 
-    fn outputAdded(data: ?*anyopaque, output: *native.Output) void {
-        const self: *Locker = @ptrCast(@alignCast(data));
+    fn outputAdded(self: *Locker, output: *native.Output) void {
         if (!self.locked or self.unlocked) return;
         const screen = self.allocator.create(Screen) catch return;
         screen.* = .{ .locker = self, .surface = undefined };
@@ -205,11 +199,11 @@ pub const Locker = struct {
             .cursor = .arrow,
             .clear_buffer = false,
             .fully_opaque = true,
-        }, &Screen.paint, screen) catch {
+        }, mainloop.erase(Screen.paint), screen) catch {
             self.allocator.destroy(screen);
             return;
         };
-        screen.surface.input = .{ .symbol = &Screen.symbol, .text = &Screen.text, .button = &Screen.button, .focus = &Screen.focus };
+        screen.surface.input = .{ .symbol = mainloop.erase(Screen.symbol), .text = mainloop.erase(Screen.text), .button = mainloop.erase(Screen.button), .focus = mainloop.erase(Screen.focus) };
         self.screens.append(self.allocator, screen) catch {
             screen.destroy();
             return;
@@ -217,8 +211,7 @@ pub const Locker = struct {
         screen.surface.show() catch |err| std.log.err("lock surface: {s}", .{@errorName(err)});
     }
 
-    fn outputRemoved(data: ?*anyopaque, output: *native.Output) void {
-        const self: *Locker = @ptrCast(@alignCast(data));
+    fn outputRemoved(self: *Locker, output: *native.Output) void {
         for (self.screens.items, 0..) |screen, index| if (screen.surface.output == output) {
             _ = self.screens.orderedRemove(index);
             screen.destroy();

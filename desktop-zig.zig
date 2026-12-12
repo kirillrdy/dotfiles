@@ -57,7 +57,7 @@ const Session = struct {
         self.devices = try device_service.Service.create(self.allocator, self.io, self.environ, self.loop);
         self.dialogs.devices = self.devices;
         self.notices = try notifications.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources);
-        self.panels = try panel.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources, self.devices.?, self.notices, .{ .context = self, .call = refreshUsage });
+        self.panels = try panel.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources, self.devices.?, self.notices, .{ .context = self, .call = mainloop.erase(refreshUsage) });
         try self.media.start(self.devices.?.audio_service);
         self.inactivity = try idle.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources, .{ .session_inhibit = true, .wallpaper = self.image.? });
         self.desktop_portal = portal.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources, self.bus.connection, self.inactivity) catch |err| blk: {
@@ -71,7 +71,7 @@ const Session = struct {
             std.log.warn("critical battery: {s}; will retry", .{@errorName(err)});
             break :blk null;
         };
-        self.device_subscription = .{ .context = self, .changed = &devicesChanged };
+        self.device_subscription = .{ .context = self, .changed = mainloop.erase(devicesChanged) };
         self.devices.?.subscribe(&self.device_subscription);
         self.device_subscribed = true;
         devicesChanged(self, self.devices.?, .audio);
@@ -79,8 +79,7 @@ const Session = struct {
         self.timer = self.loop.timeoutSeconds(5, self, maintain);
     }
 
-    fn devicesChanged(ptr: ?*anyopaque, source: *device_service.Service, event: device_service.Event) void {
-        const self: *Session = @ptrCast(@alignCast(ptr));
+    fn devicesChanged(self: *Session, source: *device_service.Service, event: device_service.Event) void {
         if (event == .battery) if (self.critical) |guard| guard.update(source.battery_state);
         if (event != .audio) return;
         const inactivity = self.inactivity orelse return;
@@ -122,8 +121,7 @@ const Session = struct {
     }
 };
 /// Lets usage widgets ask the session's collectors for a fresh reading.
-fn refreshUsage(context: *anyopaque, kind: []const u8) void {
-    const session: *Session = @ptrCast(@alignCast(context));
+fn refreshUsage(session: *Session, kind: []const u8) void {
     if (session.serving and !session.stopping) session.data.refresh(kind);
 }
 /// Clears the main loop's `running` flag on SIGTERM/SIGINT.
@@ -132,15 +130,13 @@ fn quit(running: *bool) bool {
     return true;
 }
 /// Runs a command forwarded by another `desktop-zig` invocation.
-fn command(ptr: ?*anyopaque, message: *const dbus.Message) void {
-    const self: *Session = @ptrCast(@alignCast(ptr));
+fn command(self: *Session, message: *const dbus.Message) void {
     const connection = self.bus.connection;
     const args = message.read(struct { []const []const u8 }) catch return connection.replyError(message, "org.freedesktop.DBus.Error.InvalidArgs", "Expected (as)") catch {};
     dispatch(self, args[0]) catch |err| return connection.replyError(message, shell_name ++ ".Error.Failed", @errorName(err)) catch {};
     connection.reply(message, .{}) catch {};
 }
-fn runCommand(context: *anyopaque, action: commands.Action) anyerror!void {
-    const self: *Session = @ptrCast(@alignCast(context));
+fn runCommand(self: *Session, action: commands.Action) anyerror!void {
     if (self.stopping) return error.SessionStopping;
     if (!self.serving) return error.SessionNotRunning;
     return perform(self, action);
@@ -259,10 +255,10 @@ pub fn main(init: std.process.Init) !void {
     defer introspection.deinit();
     var session = Session{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = &resources, .bus = bus, .media = .init(allocator, io, environ, loop), .screenshots = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = &resources }, .dialogs = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = &resources } };
     defer session.deinit();
-    const exported = try bus.connection.exportObject(shell_path, &introspection.interfaces[0], &command, null, &session);
+    const exported = try bus.connection.exportObject(shell_path, &introspection.interfaces[0], mainloop.erase(command), null, &session);
     defer bus.connection.unregister(exported);
     // The compositor thread in this process hands its key bindings straight to the shell.
-    var shell_commands: commands.Shell = .{ .context = &session, .run = &runCommand };
+    var shell_commands: commands.Shell = .{ .context = &session, .run = mainloop.erase(runCommand) };
     try loop.setShared(commands.Shell.key, &shell_commands);
     defer loop.removeShared(commands.Shell.key);
     var running = true;
@@ -329,14 +325,13 @@ fn runOpen(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
     const State = struct {
         done: bool = false,
         ok: bool = false,
-        fn finished(data: ?*anyopaque, ok: bool) void {
-            const self: *@This() = @ptrCast(@alignCast(data));
+        fn finished(self: *@This(), ok: bool) void {
             self.ok = ok;
             self.done = true;
         }
     };
     var state: State = .{};
-    @import("desktop-appinfo.zig").launchDefaultForUri(environ, allocator, resources, loop, uri, .{}, &State.finished, &state) catch return 1;
+    @import("desktop-appinfo.zig").launchDefaultForUri(environ, allocator, resources, loop, uri, .{}, mainloop.erase(State.finished), &state) catch return 1;
     while (!state.done) _ = loop.iteration(true);
     return if (state.ok) 0 else 1;
 }
@@ -418,7 +413,7 @@ const collectors = struct {
         pub fn start(self: *Service) void {
             self.demo = std.mem.eql(u8, self.environ.get("WB_PANEL_DEMO") orelse "", "1");
             for (&self.sources, 0..) |*source, i| source.* = .{ .owner = self, .index = i };
-            self.subscription = .{ .context = self, .changed = &deviceChanged };
+            self.subscription = .{ .context = self, .changed = mainloop.erase(deviceChanged) };
             self.devices.subscribe(&self.subscription);
             _ = tick(self);
             self.timer = self.loop.timeout(500, self, tick);
@@ -444,8 +439,7 @@ const collectors = struct {
             return true;
         }
 
-        fn deviceChanged(ptr: ?*anyopaque, service: *devices.Service, event: devices.Event) void {
-            const self: *Service = @ptrCast(@alignCast(ptr));
+        fn deviceChanged(self: *Service, service: *devices.Service, event: devices.Event) void {
             if (self.dead) return;
             if (event == .battery) if (self.battery_alerts.update(service.battery_state)) |level| battery.notifyWarning(self.allocator, self.io, self.environ, self.loop, level);
             self.sources[1].publish("status");

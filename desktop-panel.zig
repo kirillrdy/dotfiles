@@ -43,7 +43,7 @@ const Panel = struct {
             // Machines without the Codex CLI have no Codex usage to show.
             if (!self.app.codex and std.mem.eql(u8, option.source, "codex")) continue;
             count += 1;
-            const module = widgets.init(self.app.allocator, self.app.io, self.app.environ, self.app.loop, self.app.resources, option, self.app.devices, &onModuleRedraw, self);
+            const module = widgets.init(self.app.allocator, self.app.io, self.app.environ, self.app.loop, self.app.resources, option, self.app.devices, mainloop.erase(onModuleRedraw), self);
             module.refresh = self.app.refresh;
             if (self.app.notices) |notices| widgets.attachNotifications(module, notices);
             self.slots.append(self.app.allocator, .{ .module = module }) catch @panic("out of memory");
@@ -66,9 +66,9 @@ const Panel = struct {
             .keyboard = .on_demand,
             .cursor = .arrow,
             .clear_buffer = false,
-        }, &draw, self);
+        }, mainloop.erase(draw), self);
         errdefer surface.destroy();
-        surface.input = .{ .motion = &motion, .leave = &leave, .button = &button };
+        surface.input = .{ .motion = mainloop.erase(motion), .leave = mainloop.erase(leave), .button = mainloop.erase(button) };
         self.surface = surface;
         self.left_count = self.appendGroup(&left_widgets);
         self.center_count = self.appendGroup(&center_widgets);
@@ -78,8 +78,7 @@ const Panel = struct {
         return self;
     }
 
-    fn onModuleRedraw(data: ?*anyopaque) void {
-        const self: *Panel = @ptrCast(@alignCast(data));
+    fn onModuleRedraw(self: *Panel) void {
         self.surface.redraw();
     }
 
@@ -112,8 +111,7 @@ const Panel = struct {
         }
     }
 
-    fn draw(data: ?*anyopaque, target: wire.Pixels) void {
-        const self: *Panel = @ptrCast(@alignCast(data));
+    fn draw(self: *Panel, target: wire.Pixels) void {
         const factor = self.surface.buffer_scale;
         @memset(target.pixels, if (self.app.overview_active) 0 else 0xff000000);
         self.layout(factor);
@@ -203,14 +201,13 @@ const Panel = struct {
                 .left_margin = x,
                 .interactive = false,
                 .keyboard = .none,
-            }, &drawTooltip, self);
+            }, mainloop.erase(drawTooltip), self);
         }
         self.tooltip_surface.?.setLayout(w, h, y, x);
         try self.tooltip_surface.?.show();
     }
 
-    fn drawTooltip(data: ?*anyopaque, target: wire.Pixels) void {
-        const self: *Panel = @ptrCast(@alignCast(data));
+    fn drawTooltip(self: *Panel, target: wire.Pixels) void {
         const factor = self.tooltip_surface.?.buffer_scale;
         self.tooltip_label.prepare(self.app.allocator, &self.slots.items[0].module.view.renderer, factor, 13.333, false, self.tooltip_label.limit, false) catch return;
         const canvas: raster.Canvas = .{ .target = target, .scale = @floatFromInt(factor) };
@@ -222,8 +219,7 @@ const Panel = struct {
         self.tooltip_label.paint(target, 8, 8, .{ .red = 1, .green = 1, .blue = 1 });
     }
 
-    fn motion(data: ?*anyopaque, _: *wire.Surface, x: f64, y: f64) void {
-        const self: *Panel = @ptrCast(@alignCast(data));
+    fn motion(self: *Panel, _: *wire.Surface, x: f64, y: f64) void {
         const hit = self.slotAt(x);
         if (self.hovered_index != hit) {
             if (self.hovered_index) |old| self.slots.items[old].module.view.hovered = false;
@@ -249,8 +245,7 @@ const Panel = struct {
         }
     }
 
-    fn leave(data: ?*anyopaque, _: *wire.Surface) void {
-        const self: *Panel = @ptrCast(@alignCast(data));
+    fn leave(self: *Panel, _: *wire.Surface) void {
         if (self.hovered_index) |old| {
             self.slots.items[old].module.view.hovered = false;
             self.hovered_index = null;
@@ -259,8 +254,7 @@ const Panel = struct {
         self.hideTooltip();
     }
 
-    fn button(data: ?*anyopaque, _: *wire.Surface, button_id: u32, pressed: bool, x: f64, y: f64) void {
-        const self: *Panel = @ptrCast(@alignCast(data));
+    fn button(self: *Panel, _: *wire.Surface, button_id: u32, pressed: bool, x: f64, y: f64) void {
         if (button_id != 272 or !pressed) return;
         self.hideTooltip();
         const idx = self.slotAt(x) orelse return;
@@ -365,7 +359,7 @@ const App = struct {
     fn connectOverview(self: *App) !void {
         const desk = self.loop.getShared(Desk, Desk.key) orelse return error.NoCompositorInProcess;
         self.desk = desk;
-        self.desk_listener = .{ .context = self, .changed = &deskChanged };
+        self.desk_listener = .{ .context = self, .changed = mainloop.erase(deskChanged) };
         desk.subscribe(&self.desk_listener);
         self.applyDesk(desk.current());
     }
@@ -375,8 +369,7 @@ const App = struct {
         self.desk = null;
     }
 
-    fn deskChanged(context: *anyopaque, state: Desk.State) void {
-        const self: *App = @ptrCast(@alignCast(context));
+    fn deskChanged(self: *App, state: Desk.State) void {
         self.applyDesk(state);
     }
 
@@ -387,8 +380,7 @@ const App = struct {
         self.syncPanels();
     }
 
-    fn onOutputAdded(data: ?*anyopaque, output: *wire.Output) void {
-        const self: *App = @ptrCast(@alignCast(data));
+    fn onOutputAdded(self: *App, output: *wire.Output) void {
         const panel = Panel.create(self, output) catch |err| {
             std.log.err("panel create: {s}", .{@errorName(err)});
             return;
@@ -397,8 +389,7 @@ const App = struct {
         self.revision +%= 1;
     }
 
-    fn onOutputRemoved(data: ?*anyopaque, output: *wire.Output) void {
-        const self: *App = @ptrCast(@alignCast(data));
+    fn onOutputRemoved(self: *App, output: *wire.Output) void {
         for (self.panels.items, 0..) |panel, i| {
             if (panel.output == output) {
                 _ = self.panels.orderedRemove(i);
@@ -428,7 +419,7 @@ pub const Service = struct {
         self.app.client = client;
         try self.app.connectOverview();
         errdefer self.app.deinitOverview();
-        self.app.listener = .{ .callbacks = .{ .added = &App.onOutputAdded, .removed = &App.onOutputRemoved }, .data = &self.app };
+        self.app.listener = .{ .callbacks = .{ .added = mainloop.erase(App.onOutputAdded), .removed = mainloop.erase(App.onOutputRemoved) }, .data = &self.app };
         try client.subscribe(&self.app.listener);
         return self;
     }

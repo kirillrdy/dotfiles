@@ -39,8 +39,6 @@ pub const Dialog = struct {
         cancel: ?[]const u8 = null,
         // Choices and their labels must outlive the dialog; flags may update in place.
         choices: []const native.Choice = &.{},
-        response_context: ?*anyopaque = null,
-        responded: ?*const fn (?*anyopaque, bool) void = null,
     };
     pub fn create(alloc: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, prompt_text: []const u8, options: Options) !*Dialog {
         if (options.choices.len > 3 or (options.choices.len != 0 and mode != .information)) return error.InvalidChoices;
@@ -59,18 +57,18 @@ pub const Dialog = struct {
         view.title = options.title;
         view.accept_label = options.accept;
         try view.prepare(alloc, prompt, 1);
-        const window = try host.Window.create(alloc, io, environ, loop, resources, options.title, options.role, view.width, view.height, &draw, self);
+        const window = try host.Window.create(alloc, io, environ, loop, resources, options.title, options.role, view.width, view.height, mainloop.erase(draw), self);
         errdefer window.destroy();
         if (parent) |value| if (window.surface) |surface| {
             surface.options.parent = value;
         };
-        self.* = .{ .allocator = alloc, .window = window, .prompt = prompt, .parent = parent, .response_context = options.response_context, .responded = options.responded, .mode = mode, .view = view };
-        window.closed = &closed;
-        window.surface.?.close = &closeRequested;
-        window.surface.?.input = .{ .button = &button, .motion = &motion, .leave = &leave, .scroll = &scroll, .symbol = &key, .text = &commit, .focus = &focusChanged };
-        if (mode == .password) self.entry = try password.Entry.create(alloc, io, loop, resources, &changed, self);
+        self.* = .{ .allocator = alloc, .window = window, .prompt = prompt, .parent = parent, .mode = mode, .view = view };
+        window.closed = mainloop.erase(closed);
+        window.surface.?.close = mainloop.erase(closeRequested);
+        window.surface.?.input = .{ .button = mainloop.erase(button), .motion = mainloop.erase(motion), .leave = mainloop.erase(leave), .scroll = mainloop.erase(scroll), .symbol = mainloop.erase(key), .text = mainloop.erase(commit), .focus = mainloop.erase(focusChanged) };
+        if (mode == .password) self.entry = try password.Entry.create(alloc, io, loop, resources, mainloop.erase(changed), self);
         errdefer if (self.entry) |entry| entry.destroy();
-        if (options.confirmation) self.confirmation = try password.Entry.create(alloc, io, loop, resources, &changed, self);
+        if (options.confirmation) self.confirmation = try password.Entry.create(alloc, io, loop, resources, mainloop.erase(changed), self);
         errdefer if (self.confirmation) |entry| entry.destroy();
         if (self.entry) |entry| entry.client = window.surface.?.client;
         if (self.confirmation) |entry| entry.client = window.surface.?.client;
@@ -154,8 +152,7 @@ pub const Dialog = struct {
         if (self.entry) |entry| entry.rect = self.view.entryRect();
         if (self.confirmation) |entry| entry.rect = self.view.confirmationRect();
     }
-    fn changed(ptr: ?*anyopaque) void {
-        const self: *Dialog = @ptrCast(@alignCast(ptr));
+    fn changed(self: *Dialog) void {
         self.window.redraw();
         self.syncInput();
     }
@@ -172,8 +169,7 @@ pub const Dialog = struct {
         self.clamp();
         changed(self);
     }
-    fn focusChanged(ptr: ?*anyopaque, _: *wire.Surface, focused: bool) void {
-        const self: *Dialog = @ptrCast(@alignCast(ptr));
+    fn focusChanged(self: *Dialog, _: *wire.Surface, focused: bool) void {
         if (self.entry) |entry| entry.focus(focused and self.enabled and self.view.focus == .entry);
         if (self.confirmation) |entry| entry.focus(focused and self.enabled and self.view.focus == .confirmation);
         if (!focused) self.view.pressed = .none;
@@ -182,8 +178,7 @@ pub const Dialog = struct {
         const surface = self.window.surface orelse return;
         self.offset = std.math.clamp(self.offset, 0, @as(f64, @floatFromInt(self.view.height -| surface.height)));
     }
-    fn draw(ptr: ?*anyopaque, target: wire.Pixels) void {
-        const self: *Dialog = @ptrCast(@alignCast(ptr));
+    fn draw(self: *Dialog, target: wire.Pixels) void {
         self.paint(target) catch {
             self.failed = true;
             self.respond(false);
@@ -239,45 +234,40 @@ pub const Dialog = struct {
         }
         changed(self);
     }
-    fn button(ptr: ?*anyopaque, _: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
-        if (code == 0x110) @as(*Dialog, @ptrCast(@alignCast(ptr))).pointerButton(pressed, x, y);
+    fn button(self: *Dialog, _: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
+        if (code == 0x110) self.pointerButton(pressed, x, y);
     }
-    fn motion(ptr: ?*anyopaque, _: *wire.Surface, x: f64, y: f64) void {
-        const self: *Dialog = @ptrCast(@alignCast(ptr));
+    fn motion(self: *Dialog, _: *wire.Surface, x: f64, y: f64) void {
         self.view.hover = self.view.hit(x, y + self.offset);
         if (self.entry) |entry| if (entry.dragging) entry.point(x, true);
         if (self.confirmation) |entry| if (entry.dragging) entry.point(x, true);
         changed(self);
     }
-    fn leave(ptr: ?*anyopaque, _: *wire.Surface) void {
-        const self: *Dialog = @ptrCast(@alignCast(ptr));
+    fn leave(self: *Dialog, _: *wire.Surface) void {
         self.view.hover = .none;
         changed(self);
     }
-    fn scroll(ptr: ?*anyopaque, _: *wire.Surface, axis: u32, delta: f64) void {
-        const self: *Dialog = @ptrCast(@alignCast(ptr));
+    fn scroll(self: *Dialog, _: *wire.Surface, axis: u32, delta: f64) void {
         if (axis != 0) return;
         self.offset += delta * 3;
         self.clamp();
         changed(self);
     }
-    fn key(ptr: ?*anyopaque, _: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
-        const self: *Dialog = @ptrCast(@alignCast(ptr));
+    fn key(self: *Dialog, _: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
         if (!pressed or self.response != null) return true;
         if (self.focusedEntry()) |entry| {
             if (symbol != 0xff09 and symbol != 0xfe20 and symbol != 0xff1b and symbol != 0xff0d and symbol != 0xff8d) return if (self.enabled) entry.key(symbol, modifiers) else true;
         }
         return self.handleKey(symbol, modifiers);
     }
-    fn commit(ptr: ?*anyopaque, _: *wire.Surface, value: []const u8) void {
-        const self: *Dialog = @ptrCast(@alignCast(ptr));
+    fn commit(self: *Dialog, _: *wire.Surface, value: []const u8) void {
         if (self.enabled and self.response == null) if (self.focusedEntry()) |entry| entry.insert(value) catch {};
     }
-    fn closed(ptr: ?*anyopaque) void {
-        @as(*Dialog, @ptrCast(@alignCast(ptr))).respond(false);
+    fn closed(self: *Dialog) void {
+        self.respond(false);
     }
-    fn closeRequested(ptr: ?*anyopaque) void {
-        @as(*Dialog, @ptrCast(@alignCast(ptr))).respond(false);
+    fn closeRequested(self: *Dialog) void {
+        self.respond(false);
     }
     pub fn handleKey(self: *Dialog, symbol: u32, modifiers: keyboard.Modifiers) bool {
         self.view.keyboard_focus = true;
@@ -336,6 +326,16 @@ pub const Dialog = struct {
         if (self.response_idle != 0) return;
         self.response_idle = self.window.loop.idle(self, deliverResponse);
     }
+    /// Calls `callback(context, accepted)`, or `callback(context)`, when the dialog is answered.
+    pub fn onResponse(self: *Dialog, context: anytype, comptime callback: anytype) void {
+        self.response_context = context;
+        self.responded = &struct {
+            fn call(data: ?*anyopaque, accepted: bool) void {
+                const value: @TypeOf(context) = @ptrCast(@alignCast(data.?));
+                if (@typeInfo(@TypeOf(callback)).@"fn".param_types.len == 1) callback(value) else callback(value, accepted);
+            }
+        }.call;
+    }
     fn deliverResponse(self: *Dialog) bool {
         self.response_idle = 0;
         self.accepted = self.response.? and !self.failed;
@@ -372,16 +372,15 @@ pub const Dialog = struct {
         const previous_callback = self.responded;
         const previous_context = self.response_context;
         var done = false;
-        self.responded = &runCompleted;
-        self.response_context = &done;
+        self.onResponse(&done, runCompleted);
         defer {
             self.responded = previous_callback;
             self.response_context = previous_context;
         }
         while (!done) _ = self.window.loop.iteration(true);
     }
-    fn runCompleted(ptr: ?*anyopaque, _: bool) void {
-        @as(*bool, @ptrCast(@alignCast(ptr))).* = true;
+    fn runCompleted(done: *bool, _: bool) void {
+        done.* = true;
     }
     pub fn writeAnswer(self: *Dialog, io: std.Io, output: std.Io.File) !u8 {
         defer self.clear();

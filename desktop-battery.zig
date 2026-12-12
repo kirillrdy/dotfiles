@@ -570,14 +570,14 @@ test "destroying a service with reads in flight reports nothing afterwards" {
     defer test_loop.deinit();
     const loop = &test_loop;
     const Callback = struct {
-        fn changed(data: ?*anyopaque, _: State) void {
-            @as(*bool, @ptrCast(@alignCast(data))).* = true;
+        fn changed(self: *bool, _: State) void {
+            self.* = true;
         }
     };
     var delivered = false;
     // Repeated, so stopping lands in the middle of a read some of the time.
     for (0..50) |_| {
-        const service = try Service.create(std.testing.allocator, std.testing.io, loop, .{ .backend = .{ .root = "/nonexistent/desktop-battery-test" }, .events = false }, &Callback.changed, &delivered);
+        const service = try Service.create(std.testing.allocator, std.testing.io, loop, .{ .backend = .{ .root = "/nonexistent/desktop-battery-test" }, .events = false }, mainloop.erase(Callback.changed), &delivered);
         service.refresh();
         service.refresh();
         // Stopping waits for the reads, and drops a delivery they queued.
@@ -597,12 +597,12 @@ test "a service reports its first reading, then only changes" {
     const loop = &test_loop;
     const Count = struct {
         reports: u32 = 0,
-        fn changed(data: ?*anyopaque, _: State) void {
-            @as(*@This(), @ptrCast(@alignCast(data))).reports += 1;
+        fn changed(self: *@This(), _: State) void {
+            self.reports += 1;
         }
     };
     var count: Count = .{};
-    const service = try Service.create(std.testing.allocator, std.testing.io, loop, .{ .backend = .{ .root = "/nonexistent/desktop-battery-test" }, .events = false, .poll_ms = 10 }, &Count.changed, &count);
+    const service = try Service.create(std.testing.allocator, std.testing.io, loop, .{ .backend = .{ .root = "/nonexistent/desktop-battery-test" }, .events = false, .poll_ms = 10 }, mainloop.erase(Count.changed), &count);
     defer service.destroy();
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 200000;
     while (std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
@@ -740,15 +740,14 @@ pub const critical = struct {
             guard.allocator.destroy(self);
         }
         fn call(self: *Job, member: []const u8, args: anytype, timeout: u32) void {
-            self.serial = self.guard.connection().call(.{ .destination = login, .path = login_path, .interface = login_iface, .member = member }, args, timeout, &completed, self) catch return self.finish(false);
+            self.serial = self.guard.connection().call(.{ .destination = login, .path = login_path, .interface = login_iface, .member = member }, args, timeout, mainloop.erase(completed), self) catch return self.finish(false);
         }
         fn next(self: *Job) void {
             if (!self.current() or self.index >= capabilities.len) return self.finish(false);
             self.stage = .capability;
             self.call(capabilities[self.index], .{}, 3000);
         }
-        fn completed(data: ?*anyopaque, reply: dbus.Reply) void {
-            const self: *Job = @ptrCast(@alignCast(data));
+        fn completed(self: *Job, reply: dbus.Reply) void {
             self.serial = 0;
             if (!self.current()) return self.finish(false);
             const message = switch (reply) {
