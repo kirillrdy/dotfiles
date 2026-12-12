@@ -23,6 +23,7 @@ pub const Action = union(enum) {
     overview,
     overview_corner,
     lock,
+    screenshot,
     settings: Page,
     media: Media,
 
@@ -40,6 +41,7 @@ pub const Action = union(enum) {
         if (args.len == 1 and std.mem.eql(u8, args[0], "overview")) return .overview;
         if (args.len == 1 and std.mem.eql(u8, args[0], "overview-corner")) return .overview_corner;
         if (args.len == 1 and std.mem.eql(u8, args[0], "lock")) return .lock;
+        if (args.len == 1 and std.mem.eql(u8, args[0], "screenshot")) return .screenshot;
         if (args.len >= 1 and args.len <= 2 and std.mem.eql(u8, args[0], "settings")) {
             if (args.len == 1) return .{ .settings = .network };
             return .{ .settings = std.meta.stringToEnum(Page, args[1]) orelse return null };
@@ -86,6 +88,7 @@ test "actions parse from their command-line words" {
     try std.testing.expectEqual(Action.overview, Action.parse(&.{"overview"}).?);
     try std.testing.expectEqual(Action.overview_corner, Action.parse(&.{"overview-corner"}).?);
     try std.testing.expectEqual(Action.lock, Action.parse(&.{"lock"}).?);
+    try std.testing.expectEqual(Action.screenshot, Action.parse(&.{"screenshot"}).?);
     try std.testing.expectEqual(Action{ .settings = .network }, Action.parse(&.{"settings"}).?);
     try std.testing.expectEqual(Action{ .settings = .power }, Action.parse(&.{ "settings", "power" }).?);
     try std.testing.expectEqualDeep(Action{ .media = .{ .kind = .volume, .delta = -5 } }, Action.parse(&.{ "volume", "down" }).?);

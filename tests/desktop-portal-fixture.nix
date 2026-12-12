@@ -404,7 +404,7 @@ import ./fixture.nix { inherit pkgs; } {
               while context.pending():
                   context.iteration(False)
               if time.monotonic() >= until:
-                  ui.run("desktop-zig", "screenshot", str(Path(os.environ.get("TMPDIR", root)) / "portal-ui-failure.png"), check=False)
+                  ui.run(str(Path(args.binary).parent / "desktop-screenshot-fixture"), str(Path(os.environ.get("TMPDIR", root)) / "portal-ui-failure.png"), check=False)
                   raise AssertionError(description + "\n" + (root / "broker.log").read_text())
               time.sleep(0.01)
 

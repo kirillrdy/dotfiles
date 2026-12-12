@@ -472,7 +472,7 @@ import ./fixture.nix { inherit pkgs; } {
 
       def capture(label):
           filename = root / (label + ".png")
-          sp.run([str(bin_dir / "desktop-zig"), "screenshot", "-o", "HEADLESS-1", str(filename)], check=True, timeout=10)
+          sp.run([str(bin_dir / "desktop-screenshot-fixture"), "-o", "HEADLESS-1", str(filename)], check=True, timeout=10)
           return read_png(filename)
 
 
@@ -618,7 +618,7 @@ import ./fixture.nix { inherit pkgs; } {
 
       def capture(label):
           filename = root / (label + ".png")
-          sp.run([str(bin_dir / "desktop-zig"), "screenshot", "-o", "HEADLESS-1", str(filename)], check=True, timeout=10)
+          sp.run([str(bin_dir / "desktop-screenshot-fixture"), "-o", "HEADLESS-1", str(filename)], check=True, timeout=10)
           return read_png(filename)
 
 
@@ -809,7 +809,7 @@ import ./fixture.nix { inherit pkgs; } {
 
       def capture():
           filename = root / "screen.png"
-          run(str(bin_dir / "desktop-zig"), "screenshot", "-o", "HEADLESS-1", str(filename))
+          run(str(bin_dir / "desktop-screenshot-fixture"), "-o", "HEADLESS-1", str(filename))
           return read_png(filename)
 
 

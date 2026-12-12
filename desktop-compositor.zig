@@ -4113,7 +4113,7 @@ const Compositor = struct {
             keysyms.XF86AudioMicMute => shellCommand(self, .microphone_mute),
             keysyms.XF86MonBrightnessUp => shellCommand(self, .brightness_up),
             keysyms.XF86MonBrightnessDown => shellCommand(self, .brightness_down),
-            keysyms.Print => launch(self, "screenshot", &.{ "/proc/self/exe", "screenshot" }),
+            keysyms.Print => shellCommand(self, .screenshot),
             else => return false,
         }
         return true;

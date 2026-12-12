@@ -37,6 +37,7 @@ const Session = struct {
     critical: ?*critical_battery.Guard = null,
     media: osd.Server,
     activities: overview.State = .{ .wallpaper = "" },
+    screenshots: screenshot.Service,
     dialogs: settings.Service,
     data: collectors.Service = undefined,
     data_started: bool = false,
@@ -110,6 +111,7 @@ const Session = struct {
         if (self.inactivity) |inactivity| inactivity.destroy();
         if (self.data_started) self.data.deinit();
         self.dialogs.deinit();
+        self.screenshots.deinit();
         overview.deinit(&self.activities);
         self.media.deinit();
         if (self.panels) |panels| panels.destroy();
@@ -161,6 +163,7 @@ fn perform(self: *Session, action: commands.Action) !void {
         .overview => overview.activate(self.allocator, self.io, self.environ, self.loop, self.resources, &self.activities),
         .overview_corner => overview.activateCorner(self.allocator, self.io, self.environ, self.loop, self.resources, &self.activities),
         .lock => (self.inactivity orelse return error.SessionNotRunning).lockScreen(),
+        .screenshot => self.screenshots.start(),
         .settings => |page| try self.dialogs.show(page),
         .media => |work| if (!self.media.enqueue(work)) return error.QueueFull,
     }
@@ -208,7 +211,7 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, name, "wl-copy")) return helperStatus(try @import("desktop-clipboard.zig").runCopy(allocator, io, environ, loop, args[1..]));
     if (std.mem.eql(u8, name, "wl-paste")) return helperStatus(try @import("desktop-clipboard.zig").runPaste(allocator, io, environ, loop, args[1..]));
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help")) {
-        std.debug.print("Usage: desktop-zig compositor WALLPAPER | compositor-only\n       desktop-zig dm | greeter [FD]\n       desktop-zig overview | overview-corner | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | ping\n       desktop-zig lock\n       desktop-zig secrets | secrets-login | audio-session\n       desktop-zig power|screenshot [ARGS...]\n", .{});
+        std.debug.print("Usage: desktop-zig compositor WALLPAPER | compositor-only\n       desktop-zig dm | greeter [FD]\n       desktop-zig overview | overview-corner | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | ping\n       desktop-zig lock | screenshot\n       desktop-zig secrets | secrets-login | audio-session\n       desktop-zig power [ARGS...]\n", .{});
         if (args.len < 2) return error.ExpectedCommand;
         return;
     }
@@ -247,7 +250,6 @@ pub fn main(init: std.process.Init) !void {
         return @import("desktop-audio-session.zig").run(allocator, io, environ);
     }
     if (std.mem.eql(u8, args[1], "power")) return @import("desktop-power.zig").runArgs(init, args[1..]);
-    if (std.mem.eql(u8, args[1], "screenshot")) return helperStatus(try @import("desktop-screenshot.zig").runArgs(init, environ, loop, &resources, args[1..]));
     // Every other command goes to the running shell.
     if (handle == null) return forward(allocator, io, environ, args[1..]);
     const bus = dbus_loop.acquire(allocator, io, environ, loop, .session) catch return error.NoSessionBus;
@@ -256,7 +258,7 @@ pub fn main(init: std.process.Init) !void {
     if ((bus.connection.requestName(shell_name, 4) catch return error.NoSessionBus) != 1) return error.AlreadyRunning;
     var introspection = try dbus.Introspection.parse(allocator, shell_xml);
     defer introspection.deinit();
-    var session = Session{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = &resources, .bus = bus, .media = .init(allocator, io, environ, loop), .dialogs = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = &resources } };
+    var session = Session{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = &resources, .bus = bus, .media = .init(allocator, io, environ, loop), .screenshots = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = &resources }, .dialogs = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = &resources } };
     defer session.deinit();
     const exported = try bus.connection.exportObject(shell_path, &introspection.interfaces[0], &command, null, &session);
     defer bus.connection.unregister(exported);

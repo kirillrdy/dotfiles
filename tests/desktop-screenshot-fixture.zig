@@ -1,68 +1,40 @@
-//! Screenshot parsing, PNG stream encoding and overlay tests.
+//! Screenshot PNG encoding, format normalization, and test output capture.
 const std = @import("std");
 const linux = std.os.linux;
-const screenshot = @import("desktop").screenshot;
+const desktop = @import("desktop");
+const screenshot = desktop.screenshot;
+const wire = desktop.window.wire;
 const wl_formats = screenshot.wl.wl_shm.Format;
-const assert = std.debug.assert;
 const fixture_util = @import("fixture-util.zig");
 
-fn testGeometryParsing() !void {
-    const r1 = screenshot.Rect.parse("350,280 1028x720").?;
-    try std.testing.expectEqual(@as(i32, 350), r1.x);
-    try std.testing.expectEqual(@as(i32, 280), r1.y);
-    try std.testing.expectEqual(@as(i32, 1028), r1.w);
-    try std.testing.expectEqual(@as(i32, 720), r1.h);
-
-    const r2 = screenshot.Rect.parse("0,0 1920x1080").?;
-    try std.testing.expectEqual(@as(i32, 0), r2.x);
-    try std.testing.expectEqual(@as(i32, 0), r2.y);
-    try std.testing.expectEqual(@as(i32, 1920), r2.w);
-    try std.testing.expectEqual(@as(i32, 1080), r2.h);
-
-    const r3 = screenshot.Rect.parse("  \"100,200 400x300\"  ").?;
-    try std.testing.expectEqual(@as(i32, 100), r3.x);
-    try std.testing.expectEqual(@as(i32, 200), r3.y);
-    try std.testing.expectEqual(@as(i32, 400), r3.w);
-    try std.testing.expectEqual(@as(i32, 300), r3.h);
-
-    try std.testing.expect(screenshot.Rect.parse("invalid") == null);
-    try std.testing.expect(screenshot.Rect.parse("100,200 -5x10") == null);
-}
-
-fn testOptionsParsing() !void {
-    const args1 = [_][]const u8{ "screenshot", "-o", "eDP-1", "-g", "10,20 300x400", "test.png" };
-    const opt1 = screenshot.Options.parse(&args1);
-    try std.testing.expectEqualStrings("eDP-1", opt1.output_name.?);
-    try std.testing.expectEqual(@as(i32, 10), opt1.geometry.?.x);
-    try std.testing.expectEqual(@as(i32, 20), opt1.geometry.?.y);
-    try std.testing.expectEqual(@as(i32, 300), opt1.geometry.?.w);
-    try std.testing.expectEqual(@as(i32, 400), opt1.geometry.?.h);
-    try std.testing.expectEqualStrings("test.png", opt1.file_path.?);
-    try std.testing.expect(!opt1.interactive);
-
-    const args2 = [_][]const u8{ "screenshot", "-c" };
-    const opt2 = screenshot.Options.parse(&args2);
-    try std.testing.expect(opt2.clipboard);
-    try std.testing.expect(opt2.interactive);
-    try std.testing.expect(!opt2.save_default);
-
-    const defaults = screenshot.Options.parse(&.{"screenshot"});
-    try std.testing.expect(defaults.interactive);
-    try std.testing.expect(defaults.clipboard);
-    try std.testing.expect(defaults.save_default);
-    const region = screenshot.Options.parse(&.{ "screenshot", "-g", "0,0 32x32" });
-    try std.testing.expect(region.save_default);
-    try std.testing.expect(!region.interactive);
-
-    const args4 = [_][]const u8{ "screenshot", "-s", "1", "-g", "0,0 1920x1080", "-t", "ppm", "--", "shot.png" };
-    const opt4 = screenshot.Options.parse(&args4);
-    try std.testing.expectEqualStrings("shot.png", opt4.file_path.?);
-    try std.testing.expect(!opt4.save_default);
-    try std.testing.expectEqual(@as(i32, 1920), opt4.geometry.?.w);
-    const stdout = screenshot.Options.parse(&.{ "screenshot", "-" });
-    try std.testing.expectEqualStrings("-", stdout.file_path.?);
-    try std.testing.expect(!stdout.interactive);
-    try std.testing.expect(!stdout.save_default);
+fn captureOutput(ctx: fixture_util.Context, output_name: ?[]const u8, file_path: []const u8) !void {
+    const client = try wire.Client.create(ctx.gpa, ctx.io, ctx.environ, ctx.loop, .{}, null);
+    defer client.destroy();
+    if (!client.hasCapture()) return error.NoScreencopy;
+    if (client.outputs.items.len == 0) return error.NoOutputs;
+    var target = client.outputs.items[0];
+    if (output_name) |name| for (client.outputs.items) |out| {
+        if (std.mem.eql(u8, std.mem.sliceTo(&out.label, 0), name)) {
+            target = out;
+            break;
+        }
+    };
+    var frame: screenshot.FrameCapture = .{ .shm = client.shm.? };
+    defer frame.deinit();
+    try frame.start(client, target.proxy, true);
+    while (!frame.done and !frame.failed) try client.connection.dispatch();
+    if (frame.failed or frame.memory == null) return error.CaptureFailed;
+    const encoded = try screenshot.png.encode(ctx.gpa, .{
+        .pixels = frame.memory.?[0..frame.length],
+        .width = frame.width,
+        .height = frame.height,
+        .stride = frame.stride,
+        .y_invert = frame.y_invert,
+    });
+    defer ctx.gpa.free(encoded);
+    var file = try std.Io.Dir.cwd().createFile(ctx.io, file_path, .{ .truncate = true });
+    defer file.close(ctx.io);
+    try file.writeStreamingAll(ctx.io, encoded);
 }
 
 fn roundTrip(allocator: std.mem.Allocator, io: std.Io, image: screenshot.png.Image) !void {
@@ -173,10 +145,22 @@ fn testCaptureFormats(allocator: std.mem.Allocator, io: std.Io) !void {
 }
 
 pub fn main(ctx: fixture_util.Context) !void {
-    try testGeometryParsing();
-    try testOptionsParsing();
+    if (ctx.args.len > 1) {
+        var output_name: ?[]const u8 = null;
+        var file_path: ?[]const u8 = null;
+        var i: usize = 1;
+        while (i < ctx.args.len) : (i += 1) {
+            if (std.mem.eql(u8, ctx.args[i], "-o") and i + 1 < ctx.args.len) {
+                i += 1;
+                output_name = ctx.args[i];
+            } else {
+                file_path = ctx.args[i];
+            }
+        }
+        return captureOutput(ctx, output_name, file_path orelse return error.MissingPath);
+    }
     try testPngEncoding(ctx.arena, ctx.io);
     try testCaptureFormats(ctx.arena, ctx.io);
 
-    std.debug.print("desktop-screenshot: geometry parsing, CLI options, Zig PNG encoding, independent RGB decoding, inverted rows, padding and crops passed\n", .{});
+    std.debug.print("desktop-screenshot: Zig PNG encoding, independent RGB decoding, inverted rows, padding and crops passed\n", .{});
 }

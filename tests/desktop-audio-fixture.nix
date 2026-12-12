@@ -18,7 +18,7 @@ import ./fixture.nix { inherit pkgs; } {
     }:
     ''
       ${dbusRun} python3 - --fixture ${desktop.tests}/bin/desktop-audio-fixture \
-        --desktop ${desktop}/bin/desktop-zig --pointer ${desktop.tests}/bin/desktop-pointer-fixture <<'PY'
+        --desktop ${desktop}/bin/desktop-zig --screenshot ${desktop.tests}/bin/desktop-screenshot-fixture --pointer ${desktop.tests}/bin/desktop-pointer-fixture <<'PY'
       import argparse
       import json
       import os
@@ -38,6 +38,7 @@ import ./fixture.nix { inherit pkgs; } {
       parser = argparse.ArgumentParser()
       parser.add_argument("--fixture", required=True)
       parser.add_argument("--desktop", required=True)
+      parser.add_argument("--screenshot", required=True)
       parser.add_argument("--pointer", required=True)
       args = parser.parse_args()
       root = Path(tempfile.mkdtemp(prefix="desktop-audio-check-", dir="/tmp"))
@@ -176,7 +177,7 @@ import ./fixture.nix { inherit pkgs; } {
                   wait(lambda: ui.window("Settings"), "native Sound window maps")
                   time.sleep(.2)
                   filename = root / f"sound-scale-{scale}.png"
-                  run([args.desktop, "screenshot", "-o", "HEADLESS-1", str(filename)])
+                  run([args.screenshot, "-o", "HEADLESS-1", str(filename)])
                   width, height, rows = read_png(filename)
                   assert any(row.count(bytes([50, 50, 54])) > 100 for row in rows), "Sound cards did not render"
                   logical_width = width / scale
@@ -202,7 +203,7 @@ import ./fixture.nix { inherit pkgs; } {
                       "native keyboard slider adjustment")
                   pointer.move((content_x + 146) * scale, 197 * scale)
                   time.sleep(.7)
-                  run([args.desktop, "screenshot", "-o", "HEADLESS-1", str(filename)])
+                  run([args.screenshot, "-o", "HEADLESS-1", str(filename)])
                   assert any(row.count(bytes([22, 22, 25])) > 30 for row in read_png(filename)[2]), "Native tooltip missing"
                   if scale == 1:
                       run(["wtype", "-k", "Escape"])

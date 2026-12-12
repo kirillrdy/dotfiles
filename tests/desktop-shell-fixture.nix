@@ -14,7 +14,8 @@ import ./fixture.nix { inherit pkgs; } {
     ''
       ${dbusRun} python3 - \
         --binary ${desktop}/bin/desktop-zig \
-        --windows ${desktop.tests}/bin/desktop-switcher-fixture <<'PY'
+        --windows ${desktop.tests}/bin/desktop-switcher-fixture \
+        --screenshot ${desktop.tests}/bin/desktop-screenshot-fixture <<'PY'
       import argparse
       import os
       from pathlib import Path
@@ -29,6 +30,7 @@ import ./fixture.nix { inherit pkgs; } {
       parser = argparse.ArgumentParser()
       parser.add_argument("--binary", required=True, type=Path)
       parser.add_argument("--windows", required=True)
+      parser.add_argument("--screenshot", required=True)
       args = parser.parse_args()
       binary = str(args.binary.resolve())
       root = Path(tempfile.mkdtemp(prefix="desktop-shell-check-", dir="/tmp"))
@@ -81,7 +83,7 @@ import ./fixture.nix { inherit pkgs; } {
 
       def screen_row(y):
           path = root / "screen.png"
-          run([binary, "screenshot", "-o", "HEADLESS-1", str(path)])
+          run([args.screenshot, "-o", "HEADLESS-1", str(path)])
           width, _, rows = read_png(path, max_rows=y + 1)
           bpp = len(rows[y]) // width
           return [bytes(rows[y][x * bpp:x * bpp + 3]) for x in range(width)]
@@ -158,7 +160,7 @@ import ./fixture.nix { inherit pkgs; } {
           wait_for(lambda: shell_log().count('"desktop-panel"') >= 2, "panel on both outputs")
           for output in ("HEADLESS-1", "HEADLESS-2"):
               shot = root / (output + ".png")
-              run([binary, "screenshot", "-o", output, str(shot)])
+              run([args.screenshot, "-o", output, str(shot)])
               from session_fixture import read_png_pixels
               w, h, pixel = read_png_pixels(shot)
               assert pixel(w // 2, h // 2) == (20, 40, 80), (output, pixel(w // 2, h // 2))

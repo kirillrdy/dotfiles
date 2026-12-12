@@ -625,7 +625,7 @@ pub const Controls = struct {
     }
 
     fn screenshot(self: *Controls) bool {
-        if (!self.dead) @import("desktop-command.zig").launch(self.allocator, self.io, self.environ, self.loop, "Screenshot", &.{ "/proc/self/exe", "screenshot" });
+        if (!self.dead) @import("desktop-command.zig").run(self.allocator, self.io, self.environ, self.loop, .screenshot);
         self.release();
         return false;
     }

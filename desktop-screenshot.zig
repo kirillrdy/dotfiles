@@ -1,7 +1,6 @@
-//! Wayland screenshot tool with region selection and clipboard support.
+//! Wayland screenshot selection, capture, and in-process shell service.
 const native = @import("desktop-surface.zig");
 const std = @import("std");
-const fdio = @import("desktop-fd");
 const linux = std.os.linux;
 pub const wl = @import("wayland-client");
 const helpers = @import("desktop-wayland-client.zig");
@@ -18,26 +17,6 @@ pub const Rect = struct {
     w: i32 = 0,
     h: i32 = 0,
 
-    pub fn parse(text: []const u8) ?Rect {
-        const trimmed = std.mem.trim(u8, text, " \"'");
-        const comma = std.mem.indexOfScalar(u8, trimmed, ',') orelse return null;
-        const space = std.mem.indexOfScalar(u8, trimmed[comma + 1 ..], ' ') orelse return null;
-        const x_str = trimmed[0..comma];
-        const y_str = trimmed[comma + 1 .. comma + 1 + space];
-        const size_str = std.mem.trim(u8, trimmed[comma + 1 + space + 1 ..], " ");
-
-        const cross = std.mem.indexOfAny(u8, size_str, "xX ") orelse return null;
-        const w_str = size_str[0..cross];
-        const h_str = size_str[cross + 1 ..];
-
-        const x = std.fmt.parseInt(i32, x_str, 10) catch return null;
-        const y = std.fmt.parseInt(i32, y_str, 10) catch return null;
-        const w = std.fmt.parseInt(i32, w_str, 10) catch return null;
-        const h = std.fmt.parseInt(i32, h_str, 10) catch return null;
-        if (w <= 0 or h <= 0) return null;
-        return .{ .x = x, .y = y, .w = w, .h = h };
-    }
-
     pub fn between(start_x: f64, start_y: f64, current_x: f64, current_y: f64, width: u32, height: u32) Rect {
         const max_x: f64 = @floatFromInt(@min(width, 16384));
         const max_y: f64 = @floatFromInt(@min(height, 16384));
@@ -46,61 +25,6 @@ pub const Rect = struct {
         const y1 = std.math.clamp(start_y, 0, max_y);
         const y2 = std.math.clamp(current_y, 0, max_y);
         return .{ .x = @intFromFloat(@min(x1, x2)), .y = @intFromFloat(@min(y1, y2)), .w = @intFromFloat(@abs(x2 - x1)), .h = @intFromFloat(@abs(y2 - y1)) };
-    }
-};
-
-pub const Options = struct {
-    output_name: ?[]const u8 = null,
-    geometry: ?Rect = null,
-    scale: f64 = 1.0,
-    clipboard: bool = false,
-    interactive: bool = false,
-    file_path: ?[]const u8 = null,
-    save_default: bool = false,
-
-    pub fn parse(args: []const []const u8) Options {
-        var opt = Options{};
-        var i: usize = 1;
-        while (i < args.len) : (i += 1) {
-            const arg = args[i];
-            if (std.mem.eql(u8, arg, "--")) {
-                if (i + 1 < args.len) {
-                    i += 1;
-                    opt.file_path = args[i];
-                }
-            } else if (std.mem.eql(u8, arg, "-o") and i + 1 < args.len) {
-                i += 1;
-                opt.output_name = args[i];
-            } else if (std.mem.eql(u8, arg, "-g") and i + 1 < args.len) {
-                i += 1;
-                opt.geometry = Rect.parse(args[i]);
-            } else if (std.mem.eql(u8, arg, "-s") and i + 1 < args.len) {
-                i += 1;
-                opt.scale = std.fmt.parseFloat(f64, args[i]) catch 1.0;
-            } else if (std.mem.eql(u8, arg, "-t") and i + 1 < args.len) {
-                i += 1;
-                // ignore format
-            } else if (std.mem.eql(u8, arg, "-c") or std.mem.eql(u8, arg, "--clipboard")) {
-                opt.clipboard = true;
-            } else if (std.mem.eql(u8, arg, "-i") or std.mem.eql(u8, arg, "--interactive") or std.mem.eql(u8, arg, "--select")) {
-                opt.interactive = true;
-            } else if (std.mem.eql(u8, arg, "-")) {
-                opt.file_path = arg;
-            } else if (std.mem.startsWith(u8, arg, "-")) {
-                // Ignore other flags like -p, -or
-                continue;
-            } else {
-                opt.file_path = arg;
-            }
-        }
-        if (opt.file_path == null) {
-            opt.save_default = !opt.clipboard;
-            if (opt.geometry == null) {
-                opt.interactive = true;
-                opt.clipboard = true;
-            }
-        }
-        return opt;
     }
 };
 
@@ -440,15 +364,6 @@ pub const SelectionOverlay = struct {
         }
         return !self.done;
     }
-    pub fn runForOutput(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, requested: ?[]const u8) ?Result {
-        const self = start(allocator, io, environ, loop, resources, .{ .requested = requested }) catch |err| {
-            std.log.err("screenshot selection: {s}", .{@errorName(err)});
-            return null;
-        };
-        defer self.destroy();
-        while (self.isActive()) _ = loop.iteration(true);
-        return self.selected;
-    }
     fn cancel(self: *SelectionOverlay) void {
         if (self.done) return;
         self.dragging = false;
@@ -536,103 +451,116 @@ fn paintSelection(buffer: raster.Buffer, scale: u32, selected: ?Rect, label: ?fo
     if (label) |value| raster.mask(buffer, .{ .x = label_x + 8 * factor + value.left, .y = label_y + 15 * factor + value.top, .width = value.width, .height = value.height }, value.pixels, .{ .red = 1, .green = 1, .blue = 1 });
 }
 
-pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources) !void {
-    const client = try native.Client.create(allocator, io, environ, loop, .{}, null);
-    defer client.destroy();
+/// Interactive screenshot service running on the shell's main loop:
+/// drags a selection, captures the chosen output, saves to ~/Pictures/Screenshots,
+/// and places the PNG on the clipboard.
+pub const Service = struct {
+    const Capture = @import("desktop-portal-capture.zig").Capture;
+    const Image = @import("desktop-image.zig").Image;
 
-    if (!client.hasCapture()) return error.NoScreencopy;
-    if (client.outputs.items.len == 0) return error.NoOutputs;
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    environ: *const std.process.Environ.Map,
+    loop: *mainloop.MainLoop,
+    resources: *Resources,
+    selection: ?*SelectionOverlay = null,
+    capture: ?*Capture = null,
+    selected: ?SelectionOverlay.Result = null,
+    timer: u32 = 0,
 
-    var target_output = client.outputs.items[0];
-    if (options.output_name) |name| for (client.outputs.items) |out| {
-        if (std.mem.eql(u8, std.mem.sliceTo(&out.label, 0), name)) {
-            target_output = out;
-            break;
-        }
-    };
-
-    var capture = FrameCapture{ .shm = client.shm.? };
-    defer capture.deinit();
-    try capture.start(client, target_output.proxy, true);
-
-    while (!capture.done and !capture.failed) client.connection.dispatch() catch return error.DispatchFailed;
-    if (capture.failed or capture.memory == null) return error.CaptureFailed;
-
-    var pixels = capture.memory.?[0..capture.length];
-    var width = capture.width;
-    var height = capture.height;
-    if (options.geometry) |geom| {
-        const logical_w: f64 = @floatFromInt(target_output.width());
-        const logical_h: f64 = @floatFromInt(target_output.height());
-        const sx = @as(f64, @floatFromInt(capture.width)) / @max(logical_w, 1);
-        const sy = @as(f64, @floatFromInt(capture.height)) / @max(logical_h, 1);
-        const rx: i32 = @intFromFloat(@floor(@as(f64, @floatFromInt(geom.x)) * sx));
-        const ry: i32 = @intFromFloat(@floor(@as(f64, @floatFromInt(geom.y)) * sy));
-        const rw: i32 = @intFromFloat(@ceil(@as(f64, @floatFromInt(geom.w)) * sx));
-        const rh: i32 = @intFromFloat(@ceil(@as(f64, @floatFromInt(geom.h)) * sy));
-        const x0: u32 = @intCast(std.math.clamp(rx, 0, @as(i32, @intCast(capture.width))));
-        const y0: u32 = @intCast(std.math.clamp(ry, 0, @as(i32, @intCast(capture.height))));
-        const x1: u32 = @intCast(std.math.clamp(rx +| rw, 0, @as(i32, @intCast(capture.width))));
-        const y1: u32 = @intCast(std.math.clamp(ry +| rh, 0, @as(i32, @intCast(capture.height))));
-        if (x1 <= x0 or y1 <= y0) return error.CaptureFailed;
-        width = x1 - x0;
-        height = y1 - y0;
-        const offset = @as(usize, y0) * capture.stride + @as(usize, x0) * 4;
-        pixels = pixels[offset..];
+    pub fn start(self: *Service) void {
+        if (self.selection != null or self.capture != null) return;
+        self.selection = SelectionOverlay.start(self.allocator, self.io, self.environ, self.loop, self.resources, .{}) catch |err| {
+            std.log.err("screenshot selection: {s}", .{@errorName(err)});
+            return;
+        };
+        self.timer = self.loop.timeout(16, self, pollSelection);
     }
 
-    const encoded = try png.encode(allocator, .{
-        .pixels = pixels,
-        .width = width,
-        .height = height,
-        .stride = capture.stride,
-        .y_invert = capture.y_invert,
-    });
-    defer allocator.free(encoded);
+    pub fn deinit(self: *Service) void {
+        if (self.timer != 0) _ = self.loop.remove(self.timer);
+        self.timer = 0;
+        if (self.selection) |overlay| overlay.destroy();
+        self.selection = null;
+        if (self.capture) |cap| cap.destroy();
+        self.capture = null;
+        self.selected = null;
+    }
 
-    if (options.file_path) |path| {
-        if (std.mem.eql(u8, path, "-")) {
-            if (!fdio.writeAll(io, std.Io.File.stdout().handle, encoded)) return error.WriteFailed;
-        } else {
-            try writeFile(io, path, encoded);
-        }
-    } else if (options.save_default) {
+    fn pollSelection(self: *Service) bool {
+        const overlay = self.selection orelse {
+            self.timer = 0;
+            return false;
+        };
+        if (overlay.isActive()) return true;
+        self.timer = 0;
+        const result = overlay.selected;
+        overlay.destroy();
+        self.selection = null;
+        const chosen = result orelse return false;
+        self.selected = chosen;
+        self.capture = Capture.create(self.allocator, self.io, self.environ, self.loop, std.mem.sliceTo(&chosen.output_name, 0), true, &captured, self) catch |err| {
+            std.log.err("screenshot capture: {s}", .{@errorName(err)});
+            self.selected = null;
+            return false;
+        };
+        return false;
+    }
+
+    fn captured(data: ?*anyopaque, source: ?Image) void {
+        const self: *Service = @ptrCast(@alignCast(data));
+        if (self.capture) |cap| cap.destroy();
+        self.capture = null;
+        const chosen = self.selected orelse {
+            if (source) |image| image.deinit(self.allocator);
+            return;
+        };
+        self.selected = null;
+        const image = source orelse {
+            std.log.err("screenshot capture: failed", .{});
+            return;
+        };
+        defer image.deinit(self.allocator);
+        self.saveAndCopy(image, chosen) catch |err| std.log.err("screenshot: {s}", .{@errorName(err)});
+    }
+
+    fn saveAndCopy(self: *Service, image: Image, chosen: SelectionOverlay.Result) !void {
+        const logical_w: f64 = @floatFromInt(@max(chosen.width, 1));
+        const logical_h: f64 = @floatFromInt(@max(chosen.height, 1));
+        const sx = @as(f64, @floatFromInt(image.width)) / logical_w;
+        const sy = @as(f64, @floatFromInt(image.height)) / logical_h;
+        const rx: i32 = @intFromFloat(@floor(@as(f64, @floatFromInt(chosen.rect.x)) * sx));
+        const ry: i32 = @intFromFloat(@floor(@as(f64, @floatFromInt(chosen.rect.y)) * sy));
+        const rw: i32 = @intFromFloat(@ceil(@as(f64, @floatFromInt(chosen.rect.w)) * sx));
+        const rh: i32 = @intFromFloat(@ceil(@as(f64, @floatFromInt(chosen.rect.h)) * sy));
+        const x0: u32 = @intCast(std.math.clamp(rx, 0, @as(i32, @intCast(image.width))));
+        const y0: u32 = @intCast(std.math.clamp(ry, 0, @as(i32, @intCast(image.height))));
+        const x1: u32 = @intCast(std.math.clamp(rx +| rw, 0, @as(i32, @intCast(image.width))));
+        const y1: u32 = @intCast(std.math.clamp(ry +| rh, 0, @as(i32, @intCast(image.height))));
+        if (x1 <= x0 or y1 <= y0) return error.CaptureFailed;
+        const offset = @as(usize, y0) * image.stride + @as(usize, x0) * 4;
+        const encoded = try png.encode(self.allocator, .{
+            .pixels = image.pixels[offset..],
+            .width = x1 - x0,
+            .height = y1 - y0,
+            .stride = image.stride,
+        });
+        defer self.allocator.free(encoded);
+
         const files = @import("desktop-paths.zig");
-        const dirs = resources.dirs();
-        const directory = try std.fmt.allocPrint(allocator, "{s}/Pictures/Screenshots", .{std.mem.trimEnd(u8, dirs.home, "/")});
-        defer allocator.free(directory);
-        try files.makeDirectories(io, directory, 0o755);
-        const now = try @import("desktop-datetime.zig").DateTime.now(io, resources.localZone());
+        const dirs = self.resources.dirs();
+        const directory = try std.fmt.allocPrint(self.allocator, "{s}/Pictures/Screenshots", .{std.mem.trimEnd(u8, dirs.home, "/")});
+        defer self.allocator.free(directory);
+        try files.makeDirectories(self.io, directory, 0o755);
+        const now = try @import("desktop-datetime.zig").DateTime.now(self.io, self.resources.localZone());
         var stamp: [64]u8 = undefined;
         const timestamp = try now.format(&stamp, "%Y-%m-%d_%H-%M-%S_%f");
-        const path = try std.fmt.allocPrint(allocator, "{s}/Screenshot_{s}.png", .{ directory, timestamp });
-        defer allocator.free(path);
-        try writeFile(io, path, encoded);
-        std.debug.print("Screenshot saved to {s}\n", .{path});
+        const path = try std.fmt.allocPrint(self.allocator, "{s}/Screenshot_{s}.png", .{ directory, timestamp });
+        defer self.allocator.free(path);
+        try writeFile(self.io, path, encoded);
+        try clipboard.copyBytes(self.allocator, self.io, self.environ, encoded, "image/png", false, false);
     }
-
-    if (options.clipboard) {
-        try clipboard.copyBytes(allocator, io, environ, encoded, "image/png", false, false);
-    }
-}
-
-pub fn runArgs(init: std.process.Init, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, args: []const []const u8) !u8 {
-    var opt = Options.parse(args);
-    var arena = std.heap.ArenaAllocator.init(init.gpa);
-    defer arena.deinit();
-
-    if (opt.interactive) {
-        const selection = SelectionOverlay.runForOutput(init.gpa, init.io, environ, loop, resources, opt.output_name) orelse return 0; // Cancelled.
-        opt.geometry = selection.rect;
-        opt.output_name = try arena.allocator().dupe(u8, std.mem.sliceTo(&selection.output_name, 0));
-    }
-
-    captureAndWrite(opt, arena.allocator(), init.io, environ, loop, resources) catch |err| {
-        std.debug.print("desktop-screenshot error: {s}\n", .{@errorName(err)});
-        return 1;
-    };
-    return 0;
-}
+};
 
 test "selection rectangles normalize reverse drags and clamp to one output" {
     var selection: SelectionOverlay = .{ .start_x = 400, .start_y = 270, .current_x = 100, .current_y = 90 };

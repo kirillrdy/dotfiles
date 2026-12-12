@@ -19,17 +19,18 @@ import ./fixture.nix { inherit pkgs; } {
       import subprocess as sp
       import tempfile
       import time
-      from session_fixture import VirtualPointer, png_size as dimensions, terminate_processes, wait_wayland
+      from session_fixture import VirtualPointer, png_size as dimensions, terminate_processes, wait_until, wait_wayland, write_wallpaper
 
       parser = argparse.ArgumentParser()
       parser.add_argument("--bin-dir", required=True, type=Path)
       parser.add_argument("--pointer-fixture", type=Path)
       args = parser.parse_args()
-      command = [str(args.bin_dir / "desktop-zig"), "screenshot"]
+      binary = str(args.bin_dir / "desktop-zig")
       root = Path(tempfile.mkdtemp(prefix="desktop-screenshot-check-"))
       print(f"Artifacts: {root}", flush=True)
       (root / "runtime").mkdir(mode=0o700)
       (root / "config").mkdir(parents=True)
+      write_wallpaper(root / "wallpaper.png")
       env = dict(os.environ)
       for key in ("DISPLAY", "WAYLAND_DISPLAY"):
           env.pop(key, None)
@@ -51,28 +52,20 @@ import ./fixture.nix { inherit pkgs; } {
           return process
 
 
-      def run(command):
-          return sp.run(command, env=env, capture_output=True, check=True, timeout=10)
+      def run(command, ok=True):
+          return sp.run(command, env=env, capture_output=True, check=ok, timeout=10)
 
 
       def saved():
-          return list((root / "Pictures/Screenshots").glob("*.png"))
+          return sorted((root / "Pictures/Screenshots").glob("*.png"), key=lambda path: path.stat().st_mtime_ns)
 
 
       try:
-          compositor = start(["desktop-zig", "compositor-only"], "compositor.log", stdout=sp.DEVNULL)
-          env["WAYLAND_DISPLAY"] = wait_wayland(root / "runtime", compositor, root / "compositor.log")
+          shell = start([binary, "compositor", str(root / "wallpaper.png")], "shell.log", stdout=sp.DEVNULL)
+          env["WAYLAND_DISPLAY"] = wait_wayland(root / "runtime", shell, root / "shell.log")
+          wait_until(lambda: run([binary, "ping"], ok=False).returncode == 0, "shell ready", timeout=10)
           run(["wlr-randr", "--output", "HEADLESS-1", "--pos", "0,0"])
           run(["wlr-randr", "--output", "HEADLESS-2", "--pos", "1280,0"])
-          explicit = root / "explicit.png"
-          run([*command, "-g", "10,20 64x48", str(explicit)])
-          assert dimensions(explicit) == (64, 48)
-          stdout = run([*command, "-g", "10,20 64x48", "-"]).stdout
-          assert stdout == explicit.read_bytes(), "stdout PNG differs from saved capture"
-          run([*command, "-g", "10,20 64x48"])
-          assert len(saved()) == 1 and dimensions(saved()[0]) == (64, 48)
-          run([*command, "-g", "10,20 64x48"])
-          assert len(saved()) == 2, "Successive captures overwrote a file"
 
           pointer = VirtualPointer(
               args.pointer_fixture or args.bin_dir / "desktop-pointer-fixture",
@@ -86,52 +79,49 @@ import ./fixture.nix { inherit pkgs; } {
           point("size 2560 720")
           start(["wtype", "-s", "55000"], "keyboard.log", stdout=sp.DEVNULL)
 
-          def choose(arguments, name, steps):
-              capture = start([*command, *arguments], name + ".log", stdout=sp.DEVNULL)
-              time.sleep(0.5)
+          def choose(steps):
+              run([binary, "screenshot"])
+              time.sleep(0.3)
               for instruction in steps:
                   point(instruction)
-              return capture.wait(timeout=10)
 
-          code = choose([], "interactive", ("move 100 90", "button 1", "move 400 270", "button 0"))
-          assert code == 0, (root / "interactive.log").read_text()
-          assert len(saved()) == 3
-          newest = max(saved(), key=lambda path: path.stat().st_mtime_ns)
-          assert dimensions(newest) == (300, 180)
+          choose(("move 100 90", "button 1", "move 400 270", "button 0"))
+          wait_until(lambda: len(saved()) == 1, "first screenshot saved", timeout=10)
+          assert dimensions(saved()[-1]) == (300, 180)
           clipboard = run(["wl-paste", "--type", "image/png"]).stdout
           assert clipboard.startswith(b"\x89PNG\r\n\x1a\n"), "Clipboard image missing"
-          print("PASS: region capture, default saving, native selection, and clipboard", flush=True)
+          print("PASS: in-process selection, default saving, and clipboard", flush=True)
 
-          reverse = root / "reverse.png"
-          code = choose(["-i", str(reverse)], "reverse", ("move 400 270", "button 1", "move 100 90", "button 0"))
-          assert code == 0 and dimensions(reverse) == (300, 180), (root / "reverse.log").read_text()
-          tiny = root / "tiny.png"
-          code = choose(["-i", str(tiny)], "tiny", ("move 100 90", "button 1", "move 103 93", "button 0"))
-          assert code == 0 and not tiny.exists(), "a tiny selection was captured"
+          choose(("move 400 270", "button 1", "move 100 90", "button 0"))
+          wait_until(lambda: len(saved()) == 2, "reverse drag screenshot saved", timeout=10)
+          assert dimensions(saved()[-1]) == (300, 180)
 
-          previous = len(saved())
-          cancelled = start(command, "cancelled.log", stdout=sp.DEVNULL)
-          time.sleep(0.5)
+          choose(("move 100 90", "button 1", "move 103 93", "button 0"))
+          time.sleep(0.4)
+          assert len(saved()) == 2, "a tiny selection was captured"
+
+          run([binary, "screenshot"])
+          time.sleep(0.3)
           point("move 100 90")
           point("button 1")
           point("move 400 270")
           run(["wtype", "-k", "Escape"])
           point("button 0")
-          assert cancelled.wait(timeout=10) == 0
-          assert len(saved()) == previous, "Escape saved a screenshot"
+          time.sleep(0.4)
+          assert len(saved()) == 2, "Escape saved a screenshot"
           print("PASS: reverse drags, tiny selection rejection, and Escape cancellation", flush=True)
 
-          second = root / "second.png"
-          code = choose(["-i", "-o", "HEADLESS-2", str(second)], "second", ("move 1380 90", "button 1", "move 1680 270", "button 0"))
-          assert code == 0 and dimensions(second) == (300, 180)
-          print("PASS: requested output", flush=True)
+          choose(("move 1380 90", "button 1", "move 1680 270", "button 0"))
+          wait_until(lambda: len(saved()) == 3, "second output screenshot saved", timeout=10)
+          assert dimensions(saved()[-1]) == (300, 180)
+          print("PASS: second output selection", flush=True)
 
           run(["wlr-randr", "--output", "HEADLESS-2", "--scale", "2"])
           time.sleep(0.2)
           point("size 1920 720")
-          scaled = root / "scaled.png"
-          code = choose(["-i", "-o", "HEADLESS-2", str(scaled)], "scaled", ("move 1440 90", "button 1", "move 1680 270", "button 0"))
-          assert code == 0 and dimensions(scaled) == (480, 360)
+          choose(("move 1440 90", "button 1", "move 1680 270", "button 0"))
+          wait_until(lambda: len(saved()) == 4, "scaled screenshot saved", timeout=10)
+          assert dimensions(saved()[-1]) == (480, 360)
           print("PASS: scaled selection uses logical input coordinates and physical capture pixels", flush=True)
 
       finally:
