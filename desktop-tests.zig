@@ -238,7 +238,6 @@ test {
     _ = @import("desktop-users.zig");
     _ = @import("desktop-appinfo.zig");
     _ = @import("desktop-mime.zig");
-    _ = @import("desktop-process.zig");
     _ = @import("desktop-watch.zig");
     _ = @import("desktop-unicode.zig");
     _ = @import("desktop-collectors.zig");

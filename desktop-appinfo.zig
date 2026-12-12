@@ -11,7 +11,6 @@ const std = @import("std");
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
 const paths = @import("desktop-paths.zig");
-const process = @import("desktop-process.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 
 pub const App = struct {
@@ -215,7 +214,7 @@ pub const App = struct {
         if (self.filename) |filename| try environment.append(allocator, try std.fmt.allocPrint(allocator, "GIO_LAUNCHED_DESKTOP_FILE={s}", .{filename}));
         var remaining = options.uris;
         while (true) {
-            try process.spawnDetached(io, environ, allocator, loop, try self.launchArgsFor(allocator, &remaining), .{
+            try spawnDetached(io, environ, allocator, loop, try self.launchArgsFor(allocator, &remaining), .{
                 .directory = directory,
                 .environment = environment.items,
             });
@@ -497,8 +496,142 @@ pub const KeyFile = struct {
     }
 };
 
-pub const shellParse = process.shellParse;
-pub const shellQuote = process.shellQuote;
+/// Splits a command line as g_shell_parse_argv: blanks separate words, single
+/// quotes are literal, double quotes allow \ before $ ` " \ and newline, a
+/// backslash outside quotes escapes the next byte, and # starts a comment at
+/// the beginning of a word. Nothing is expanded.
+pub fn shellParse(allocator: std.mem.Allocator, command: []const u8) ![][]u8 {
+    var words: std.ArrayList([]u8) = .empty;
+    var word: std.ArrayList(u8) = .empty;
+    var in_word = false;
+    var i: usize = 0;
+    while (i < command.len) : (i += 1) {
+        const byte = command[i];
+        switch (byte) {
+            ' ', '\t', '\n' => {
+                if (in_word) {
+                    try words.append(allocator, try word.toOwnedSlice(allocator));
+                    in_word = false;
+                }
+            },
+            '#' => if (in_word) try word.append(allocator, byte) else {
+                while (i < command.len and command[i] != '\n') i += 1;
+            },
+            '\\' => {
+                in_word = true;
+                if (i + 1 >= command.len) return error.InvalidCommand;
+                i += 1;
+                // A backslash-newline pair joins lines.
+                if (command[i] != '\n') try word.append(allocator, command[i]);
+            },
+            '\'' => {
+                in_word = true;
+                const close = std.mem.indexOfScalarPos(u8, command, i + 1, '\'') orelse return error.InvalidCommand;
+                try word.appendSlice(allocator, command[i + 1 .. close]);
+                i = close;
+            },
+            '"' => {
+                in_word = true;
+                i += 1;
+                while (true) : (i += 1) {
+                    if (i >= command.len) return error.InvalidCommand;
+                    switch (command[i]) {
+                        '"' => break,
+                        '\\' => if (i + 1 < command.len and std.mem.indexOfScalar(u8, "$`\"\\\n", command[i + 1]) != null) {
+                            i += 1;
+                            if (command[i] != '\n') try word.append(allocator, command[i]);
+                        } else try word.append(allocator, '\\'),
+                        else => |value| try word.append(allocator, value),
+                    }
+                }
+            },
+            else => {
+                in_word = true;
+                try word.append(allocator, byte);
+            },
+        }
+    }
+    if (in_word) try words.append(allocator, try word.toOwnedSlice(allocator));
+    if (words.items.len == 0) return error.EmptyCommand;
+    return words.toOwnedSlice(allocator);
+}
+
+/// Appends `value` single-quoted for a shell, as g_shell_quote.
+pub fn shellQuote(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: []const u8) !void {
+    try out.append(allocator, '\'');
+    for (value) |byte| if (byte == '\'') try out.appendSlice(allocator, "'\\''") else try out.append(allocator, byte);
+    try out.append(allocator, '\'');
+}
+
+const DetachedOptions = struct {
+    directory: ?[]const u8 = null,
+    environment: []const []const u8 = &.{},
+};
+
+const SpawnError = error{ FileNotFound, AccessDenied, SpawnFailed, EmptyCommand, OutOfMemory };
+
+fn reapDetached(ptr: *anyopaque) bool {
+    const pid: linux.pid_t = @intCast(@intFromPtr(ptr));
+    var status: i32 = 0;
+    const rc = linux.wait4(pid, &status, linux.W.NOHANG, null);
+    return (linux.errno(rc) == .SUCCESS and rc == 0) or linux.errno(rc) == .INTR;
+}
+
+/// Starts `args` in its own process group. When `loop` is given, a non-allocating
+/// timer reaps the child once it exits so long-running sessions leave no zombies.
+fn spawnDetached(io: std.Io, environ: *const std.process.Environ.Map, gpa: std.mem.Allocator, loop: ?*mainloop.MainLoop, args: []const []const u8, options: DetachedOptions) SpawnError!void {
+    if (args.len == 0) return error.EmptyCommand;
+    var extra_env: ?std.process.Environ.Map = null;
+    defer if (extra_env) |*m| m.deinit();
+    if (options.environment.len > 0) {
+        extra_env = try environ.clone(gpa);
+        for (options.environment) |entry| {
+            const eq = std.mem.indexOfScalar(u8, entry, '=') orelse return error.SpawnFailed;
+            try extra_env.?.put(entry[0..eq], entry[eq + 1 ..]);
+        }
+    }
+    const child = std.process.spawn(io, .{
+        .argv = args,
+        .environ_map = if (extra_env) |*m| m else environ,
+        .cwd = if (options.directory) |dir| .{ .path = dir } else .inherit,
+        .pgid = 0,
+    }) catch |err| return switch (err) {
+        error.FileNotFound, error.NotDir => error.FileNotFound,
+        error.AccessDenied, error.PermissionDenied => error.AccessDenied,
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.SpawnFailed,
+    };
+    if (loop) |l| if (child.id) |pid| {
+        _ = l.timeout(500, @as(*anyopaque, @ptrFromInt(@as(usize, @intCast(pid)))), reapDetached);
+    };
+}
+
+test "command lines split and quote like GLib" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const words = try shellParse(allocator, "env 'a b' \"c \\\"d\\\" \\x\" e\\ f #comment\n g");
+    const expected = [_][]const u8{ "env", "a b", "c \"d\" \\x", "e f", "g" };
+    try std.testing.expectEqual(expected.len, words.len);
+    for (expected, words) |want, got| try std.testing.expectEqualStrings(want, got);
+    try std.testing.expectError(error.InvalidCommand, shellParse(allocator, "'unterminated"));
+    try std.testing.expectError(error.EmptyCommand, shellParse(allocator, "  # only a comment"));
+    var quoted: std.ArrayList(u8) = .empty;
+    try shellQuote(allocator, &quoted, "it's");
+    try std.testing.expectEqualStrings("'it'\\''s'", quoted.items);
+}
+
+test "detached programs report exec failures" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
+    defer test_environment.deinit();
+    const environ = &test_environment;
+    const allocator = std.testing.allocator;
+    try spawnDetached(std.testing.io, environ, allocator, null, &.{ "true", "argument" }, .{});
+    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, environ, allocator, null, &.{"/nonexistent/desktop-process-test"}, .{}));
+    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, environ, allocator, null, &.{"desktop-process-test-missing-program"}, .{}));
+    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, environ, allocator, null, &.{"true"}, .{ .directory = "/nonexistent/directory" }));
+}
 
 /// The directories searched for desktop files, highest priority first.
 fn applicationDirectories(environ: *const std.process.Environ.Map, allocator: std.mem.Allocator, dirs: *const paths.Dirs) ![]const []const u8 {

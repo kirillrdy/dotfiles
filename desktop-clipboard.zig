@@ -233,18 +233,22 @@ const Request = struct {
 };
 
 const native = @import("desktop-surface.zig");
-const process = @import("desktop-process.zig");
 
 /// Hands `data` to a background `wl-copy` process that owns the
 /// selection until another client replaces it. Returns once the selection is set.
 pub fn copyBytes(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, data: []const u8, mime: ?[]const u8, primary: bool, paste_once: bool) !void {
+    _ = allocator;
     const created = linux.memfd_create("desktop-clipboard", linux.MFD.CLOEXEC);
     if (linux.errno(created) != .SUCCESS) return error.ClipboardFailed;
     const mem = fdio.blockingFile(@intCast(created));
     defer mem.close(io);
     mem.writeStreamingAll(io, data) catch return error.ClipboardFailed;
     if (linux.errno(linux.lseek(mem.handle, 0, linux.SEEK.SET)) != .SUCCESS) return error.ClipboardFailed;
-    var argv_buf: [10][]const u8 = undefined;
+    var fds: [2]linux.fd_t = undefined;
+    if (linux.errno(linux.pipe2(&fds, .{ .CLOEXEC = true })) != .SUCCESS) return error.ClipboardFailed;
+    defer _ = linux.close(fds[0]);
+    var number: [16]u8 = undefined;
+    var argv_buf: [11][]const u8 = undefined;
     var n: usize = 0;
     argv_buf[n] = "wl-copy";
     n += 1;
@@ -266,10 +270,30 @@ pub fn copyBytes(allocator: std.mem.Allocator, io: std.Io, environ: *const std.p
     }
     argv_buf[n] = "--ready-fd";
     n += 1;
-    process.spawnSelfReady(allocator, io, environ, argv_buf[0..n], .{ .stdin = .{ .file = mem }, .stdout = .ignore }) catch |err| return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.PipeFailed, error.SpawnFailed, error.NotReady => error.ClipboardFailed,
+    argv_buf[n] = std.fmt.bufPrint(&number, "{d}", .{fds[1]}) catch unreachable;
+    n += 1;
+    const report = fdio.blockingFile(fds[1]);
+    var child = std.process.spawn(io, .{
+        .exe = .{ .explicit = .{ .dir = .cwd(), .path = "/proc/self/exe" } },
+        .argv = argv_buf[0..n],
+        .environ_map = environ,
+        .stdin = .{ .file = mem },
+        .stdout = .ignore,
+        .inherit_files = &.{report},
+        .pgid = 0,
+    }) catch {
+        _ = linux.close(fds[1]);
+        return error.ClipboardFailed;
     };
+    _ = linux.close(fds[1]);
+    const ready = fdio.blockingFile(fds[0]);
+    var byte: [1]u8 = .{0};
+    var buffers = [_][]u8{&byte};
+    const got = ready.readStreaming(io, &buffers) catch 0;
+    if (got != 1 or byte[0] != '1') {
+        _ = child.wait(io) catch {};
+        return error.ClipboardFailed;
+    }
 }
 
 const CliSource = struct {
