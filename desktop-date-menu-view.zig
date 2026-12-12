@@ -7,7 +7,7 @@ const Resources = @import("desktop-resources.zig").Resources;
 pub const banner = @import("desktop-notification-banner.zig");
 const data = banner;
 pub const Rect = raster.Rect;
-pub const NoticeTarget = struct { id: u32, part: banner.Target };
+const NoticeTarget = struct { id: u32, part: banner.Target };
 pub const Target = union(enum) { none, today, previous, month, next, day: usize, clear, scrollbar, notice: NoticeTarget };
 pub const Effect = union(enum) { none, clear, dismiss: u32, activate: struct { id: u32, key: []const u8 } };
 const Card = struct {
@@ -294,7 +294,7 @@ pub const View = struct {
         self.keyboard_focus = true;
         self.ensureFocusVisible();
     }
-    pub fn ensureFocusVisible(self: *View) void {
+    fn ensureFocusVisible(self: *View) void {
         if (self.focus != .notice) return;
         const area = self.historyRect();
         const region = self.rect(self.focus);

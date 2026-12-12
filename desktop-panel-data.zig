@@ -146,7 +146,7 @@ pub fn shortNumber(allocator: std.mem.Allocator, value: f64) ![]const u8 {
     if (std.mem.indexOfScalar(u8, text, '.') == null) return text;
     return std.mem.trimEnd(u8, std.mem.trimEnd(u8, text, "0"), ".");
 }
-pub fn rateText(allocator: std.mem.Allocator, rate: f64) ![]const u8 {
+fn rateText(allocator: std.mem.Allocator, rate: f64) ![]const u8 {
     var value = @max(0, rate) / 1024;
     var unit: []const u8 = "KiB/s";
     if (value >= 1024) {

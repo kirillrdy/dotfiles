@@ -52,7 +52,7 @@ fn boolean(proxy: *const Proxy, key: []const u8) bool {
     };
 }
 
-pub fn rssiToStrength(rssi_dbm100: i16) u8 {
+fn rssiToStrength(rssi_dbm100: i16) u8 {
     const clamped: i32 = std.math.clamp(@as(i32, rssi_dbm100), -9000, -3000);
     return @intCast(@divTrunc(clamped + 9000, 60));
 }
@@ -61,7 +61,7 @@ pub fn wifiIcon(strength: u8) []const u8 {
     return if (strength >= 80) "network-wireless-signal-excellent-symbolic" else if (strength >= 55) "network-wireless-signal-good-symbolic" else if (strength >= 30) "network-wireless-signal-ok-symbolic" else "network-wireless-signal-weak-symbolic";
 }
 
-pub const Security = enum {
+const Security = enum {
     open,
     psk,
     enterprise,
@@ -73,7 +73,7 @@ pub const Security = enum {
     }
 };
 
-pub const AccessPoint = struct {
+const AccessPoint = struct {
     path: []u8,
     ssid: []u8,
     title: []u8,
@@ -102,7 +102,7 @@ pub const Profile = struct {
     active: bool,
 };
 
-pub const Indicator = struct {
+const Indicator = struct {
     icon: []const u8,
     title: []const u8,
     strength: ?u8 = null,

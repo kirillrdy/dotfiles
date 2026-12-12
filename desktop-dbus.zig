@@ -11,7 +11,7 @@ const linux = std.os.linux;
 
 pub const Bus = enum { session, system };
 pub const ObjectPath = struct { value: []const u8 };
-pub const Signature = struct { value: []const u8 };
+const Signature = struct { value: []const u8 };
 /// A byte array (`ay`); plain `[]const u8` is a string.
 pub const Bytes = struct { value: []const u8 };
 /// A Unix file descriptor (`h`). Sent descriptors are duplicated; received ones belong to the caller.
@@ -244,7 +244,7 @@ fn stringSlice(value: anytype) []const u8 {
 }
 
 /// The D-Bus signature for a Zig type, computed at compile time.
-pub fn signatureOf(comptime T: type) []const u8 {
+fn signatureOf(comptime T: type) []const u8 {
     return comptime computeSignature(T);
 }
 fn computeSignature(comptime T: type) []const u8 {
@@ -280,7 +280,7 @@ fn computeSignature(comptime T: type) []const u8 {
 }
 
 /// The signature of a message body: the concatenated signatures of a tuple's fields.
-pub fn bodySignature(comptime Args: type) []const u8 {
+fn bodySignature(comptime Args: type) []const u8 {
     return comptime blk: {
         var result: []const u8 = "";
         for (@typeInfo(Args).@"struct".field_types) |field| result = result ++ computeSignature(field);
@@ -597,7 +597,7 @@ pub const Reader = struct {
 };
 
 /// Whether `path` is a valid object path: `/` or `/`-separated non-empty [A-Za-z0-9_] elements.
-pub fn isObjectPath(path: []const u8) bool {
+fn isObjectPath(path: []const u8) bool {
     if (path.len == 0 or path[0] != '/') return false;
     if (path.len == 1) return true;
     if (path[path.len - 1] == '/') return false;
@@ -639,7 +639,7 @@ fn completeType(code: []const u8, start: usize) !usize {
 }
 
 pub const Kind = enum(u8) { method_call = 1, method_return = 2, @"error" = 3, signal = 4, _ };
-pub const no_reply_expected: u8 = 0x1;
+const no_reply_expected: u8 = 0x1;
 
 /// A decoded message; slices point into its arena and stay valid during dispatch.
 pub const Message = struct {
@@ -819,15 +819,15 @@ pub const Reply = union(enum) {
     failed: struct { name: []const u8, text: []const u8 },
 };
 pub const ReplyHandler = *const fn (context: ?*anyopaque, reply: Reply) void;
-pub const MessageHandler = *const fn (context: ?*anyopaque, message: *const Message) void;
+const MessageHandler = *const fn (context: ?*anyopaque, message: *const Message) void;
 
 const Pending = struct { serial: u32, deadline: i64, handler: ReplyHandler, context: ?*anyopaque };
 const Subscription = struct { id: u32, handler: MessageHandler, context: ?*anyopaque, sender: ?[]u8, interface: ?[]u8, member: ?[]u8, path: ?[]u8, arg0: ?[]u8 = null, rule: []u8 };
 
 /// Reads a property for `Properties.Get`/`GetAll`; values may use `arena`. Null means unavailable.
-pub const PropertyGetter = *const fn (context: ?*anyopaque, path: []const u8, interface: []const u8, property: []const u8, arena: std.mem.Allocator) ?Value;
+const PropertyGetter = *const fn (context: ?*anyopaque, path: []const u8, interface: []const u8, property: []const u8, arena: std.mem.Allocator) ?Value;
 /// Answers Properties.Set; returns null on success or the D-Bus error to reply with.
-pub const PropertySetter = *const fn (context: ?*anyopaque, path: []const u8, interface: []const u8, property: []const u8, value: Value) ?Failure;
+const PropertySetter = *const fn (context: ?*anyopaque, path: []const u8, interface: []const u8, property: []const u8, value: Value) ?Failure;
 pub const Failure = struct { name: []const u8, text: []const u8 };
 const Export = struct {
     id: u32,
@@ -926,7 +926,7 @@ pub const Connection = struct {
     }
 
     /// Connects and authenticates to `address` without registering on a bus.
-    pub fn openAddress(allocator: std.mem.Allocator, io: std.Io, address: []const u8) Error!*Connection {
+    fn openAddress(allocator: std.mem.Allocator, io: std.Io, address: []const u8) Error!*Connection {
         var entries = std.mem.splitScalar(u8, address, ';');
         while (entries.next()) |entry| {
             const fd = connectEntry(io, entry) catch continue;
@@ -1725,8 +1725,8 @@ pub const NameWatcher = struct {
     }
 };
 
-pub const MethodInfo = struct { name: []const u8, in: []const u8, out: []const u8 };
-pub const PropertyInfo = struct { name: []const u8, signature: []const u8, readable: bool, writable: bool };
+const MethodInfo = struct { name: []const u8, in: []const u8, out: []const u8 };
+const PropertyInfo = struct { name: []const u8, signature: []const u8, readable: bool, writable: bool };
 pub const InterfaceInfo = struct {
     name: []const u8,
     /// The interface's original element, served verbatim by Introspect.

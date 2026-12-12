@@ -47,10 +47,10 @@ pub const Target = enum {
     dnd3,
     dnd_forever,
 };
-pub const Submenu = enum { none, network, profiles, power, dnd };
+const Submenu = enum { none, network, profiles, power, dnd };
 /// Do Not Disturb durations offered by the tile's menu, in seconds.
 pub const dnd_durations = [_]i64{ 30 * 60, 60 * 60, 4 * 60 * 60, 8 * 60 * 60 };
-pub const dnd_duration_names = [_][]const u8{ "For 30 Minutes", "For 1 Hour", "For 4 Hours", "For 8 Hours" };
+const dnd_duration_names = [_][]const u8{ "For 30 Minutes", "For 1 Hour", "For 4 Hours", "For 8 Hours" };
 pub const Text = struct {
     bytes: [256]u8 = @splat(0),
     len: usize = 0,
@@ -65,7 +65,7 @@ pub const Text = struct {
     }
 };
 pub const Network = struct { title: Text = .{}, connected: bool = false, secure: bool = false, icon: []const u8 = "network-wireless-symbolic" };
-pub const Model = struct {
+const Model = struct {
     volume: ?f64 = null,
     muted: bool = false,
     brightness: ?f64 = null,
@@ -404,8 +404,8 @@ fn paintButton(canvas: raster.Canvas, rect: Rect, radius: f64, cap: Cap, color: 
     }
     canvas.draw(&.{.{ .polygon = &points }}, color);
 }
-pub const profile_names = [_][]const u8{ "Performance", "Balanced", "Power Saver" };
-pub const profile_icons = [_][]const u8{ "power-profile-performance-symbolic", "power-profile-balanced-symbolic", "power-profile-power-saver-symbolic" };
+const profile_names = [_][]const u8{ "Performance", "Balanced", "Power Saver" };
+const profile_icons = [_][]const u8{ "power-profile-performance-symbolic", "power-profile-balanced-symbolic", "power-profile-power-saver-symbolic" };
 const rgb = raster.Color.rgb;
 const paintMask = text.paintMask;
 

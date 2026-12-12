@@ -141,7 +141,7 @@ pub const Path = struct {
     }
 
     /// Appends an arc of an ellipse as cubic Béziers, continuing the current point.
-    pub fn ellipticalArc(self: *Path, allocator: std.mem.Allocator, center: Point, rx: f64, ry: f64, rotation: f64, start: f64, delta: f64) !void {
+    fn ellipticalArc(self: *Path, allocator: std.mem.Allocator, center: Point, rx: f64, ry: f64, rotation: f64, start: f64, delta: f64) !void {
         const segments: usize = @intFromFloat(@max(1, @ceil(@abs(delta) / (std.math.pi / 2.0) - 1e-9)));
         const step = delta / @as(f64, @floatFromInt(segments));
         const k = 4.0 / 3.0 * @tan(step / 4);
@@ -358,7 +358,7 @@ fn isRestart(out: *const Flat, c: Flat.Contour) bool {
 
 pub const Cap = enum { butt, round, square };
 pub const Join = enum { miter, round, bevel };
-pub const Stroke = struct {
+const Stroke = struct {
     width: f64 = 1,
     cap: Cap = .butt,
     join: Join = .miter,
@@ -550,7 +550,7 @@ fn strokePolyline(allocator: std.mem.Allocator, raw: []const Point, closed_input
 }
 
 /// Builds fill polygons covering `stroke` of the user-space polylines in `flat`.
-pub fn strokeOutline(allocator: std.mem.Allocator, flat: Flat, stroke: Stroke, tolerance: f64, out: *Flat) !void {
+fn strokeOutline(allocator: std.mem.Allocator, flat: Flat, stroke: Stroke, tolerance: f64, out: *Flat) !void {
     if (!(stroke.width > 0)) return;
     var dash_total: f64 = 0;
     for (stroke.dashes) |dash| dash_total += @max(dash, 0);
@@ -638,7 +638,7 @@ const default_tolerance = 0.03;
 
 /// Coverage as runs of constant alpha per row; pixels outside every run are 0.
 /// Interiors and empty areas cost one run each, so large shapes stay cheap.
-pub const Spans = struct {
+const Spans = struct {
     y: u32 = 0,
     height: u32 = 0,
     /// Bounds of all runs, for clipping regions.
@@ -701,11 +701,11 @@ pub const Builder = struct {
         self.x0 = @min(self.x0, x);
         self.x1 = @max(self.x1, x + len);
     }
-    pub fn endRow(self: *Builder) !void {
+    fn endRow(self: *Builder) !void {
         try self.rows.append(self.allocator, @intCast(self.runs.items.len));
     }
     /// Repeats the last finished row `count` more times.
-    pub fn repeatRow(self: *Builder, count: usize) !void {
+    fn repeatRow(self: *Builder, count: usize) !void {
         const rows = self.rows.items;
         const start = rows[rows.len - 2];
         const end = rows[rows.len - 1];
@@ -848,7 +848,7 @@ fn evenOddRow(allocator: std.mem.Allocator, accumulator: *Accumulator, crossings
 }
 
 /// Computes anti-aliased coverage of the closed device-space contours in `flat` as runs.
-pub fn rasterizeSpans(allocator: std.mem.Allocator, flat: Flat, rule: FillRule, width: u32, height: u32) !Spans {
+fn rasterizeSpans(allocator: std.mem.Allocator, flat: Flat, rule: FillRule, width: u32, height: u32) !Spans {
     var edges: std.ArrayList(Edge) = .empty;
     defer edges.deinit(allocator);
     var top: f64 = std.math.inf(f64);
@@ -1069,7 +1069,7 @@ pub fn over(destination: u32, source: u32) u32 {
 }
 
 /// A pixel source evaluated at device-space pixel centers.
-pub const Shader = struct {
+const Shader = struct {
     context: *const anyopaque,
     sample: *const fn (context: *const anyopaque, x: f64, y: f64) u32,
 };
@@ -1117,7 +1117,7 @@ pub fn strokePath(allocator: std.mem.Allocator, target: Target, path: Path, t: T
 }
 
 /// Composites `paint` over each coverage run; solid paint blends a whole run at once.
-pub fn fillRuns(target: Target, spans: Spans, paint: Paint, opacity: f32) void {
+fn fillRuns(target: Target, spans: Spans, paint: Paint, opacity: f32) void {
     const scale = std.math.clamp(opacity, 0, 1) * 255;
     for (0..spans.height) |r| {
         const y = spans.y + r;
@@ -1153,14 +1153,14 @@ pub fn strokeMask(allocator: std.mem.Allocator, path: Path, t: Transform, stroke
 }
 
 /// `tolerance` is the maximum chord deviation in device pixels.
-pub fn fillSpans(allocator: std.mem.Allocator, path: Path, t: Transform, rule: FillRule, width: u32, height: u32, tolerance: f64) !Spans {
+fn fillSpans(allocator: std.mem.Allocator, path: Path, t: Transform, rule: FillRule, width: u32, height: u32, tolerance: f64) !Spans {
     var flat: Flat = .{};
     defer flat.deinit(allocator);
     try flatten(allocator, path, t, tolerance, &flat);
     return rasterizeSpans(allocator, flat, rule, width, height);
 }
 
-pub fn strokeSpans(allocator: std.mem.Allocator, path: Path, t: Transform, stroke: Stroke, width: u32, height: u32, device_tolerance: f64) !Spans {
+fn strokeSpans(allocator: std.mem.Allocator, path: Path, t: Transform, stroke: Stroke, width: u32, height: u32, device_tolerance: f64) !Spans {
     const factor = @max(t.scaleFactor(), 1e-6);
     const tolerance = device_tolerance / factor;
     var user: Flat = .{};

@@ -27,8 +27,8 @@ pub const Error = wire.Error || error{Disconnected};
 
 /// wl_display error codes.
 pub const DisplayError = struct {
-    pub const invalid_object: u32 = 0;
-    pub const invalid_method: u32 = 1;
+    const invalid_object: u32 = 0;
+    const invalid_method: u32 = 1;
     pub const no_memory: u32 = 2;
 };
 
@@ -300,7 +300,7 @@ pub const Client = struct {
     }
 
     /// Creates a resource for a client-allocated new_id, as wl_resource_create.
-    pub fn createResource(self: *Client, interface: *const Interface, version: u32, id: u32) Error!Resource {
+    fn createResource(self: *Client, interface: *const Interface, version: u32, id: u32) Error!Resource {
         try self.insertClient(id, .{ .interface = interface, .version = version });
         return .{ .client = self, .id = id };
     }
@@ -747,7 +747,7 @@ pub const Server = struct {
     }
 
     /// Serves an already connected socket, as wl_client_create.
-    pub fn addClient(self: *Server, fd: Fd) Error!*Client {
+    fn addClient(self: *Server, fd: Fd) Error!*Client {
         const client = try self.allocator.create(Client);
         errdefer self.allocator.destroy(client);
         client.* = .{ .server = self, .fd = fd, .debug = self.debug };
@@ -795,7 +795,7 @@ pub const Server = struct {
     }
 
     /// Sends queued events and closes clients that failed or were told to close.
-    pub fn flushClients(self: *Server) void {
+    fn flushClients(self: *Server) void {
         while (true) {
             self.dirty = false;
             var index: usize = 0;

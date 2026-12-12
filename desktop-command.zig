@@ -123,7 +123,7 @@ fn report(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.
 }
 
 /// Escapes text for notification body markup, as g_markup_escape_text.
-pub fn escapeMarkup(allocator: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
+fn escapeMarkup(allocator: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
     for (text) |byte| switch (byte) {
         '&' => try out.appendSlice(allocator, "&amp;"),
         '<' => try out.appendSlice(allocator, "&lt;"),

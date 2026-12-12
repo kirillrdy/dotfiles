@@ -23,7 +23,7 @@ pub const WindowState = struct {
 
 pub const close_button_radius: f64 = 16;
 pub const icon_size: f64 = 64;
-pub const icon_overlap: f64 = 0.7;
+const icon_overlap: f64 = 0.7;
 const window_active_size_inc: f64 = 5;
 
 fn physRect(canvas: Canvas, r: Rect) Rect {

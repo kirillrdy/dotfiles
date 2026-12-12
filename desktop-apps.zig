@@ -210,7 +210,7 @@ pub const Launcher = struct {
         };
         surface.show() catch |err| std.log.err("applications window: {s}", .{@errorName(err)});
     }
-    pub fn focusSearch(self: *Launcher) void {
+    fn focusSearch(self: *Launcher) void {
         self.search_focus = true;
         self.search_input.?.focus(true);
         self.redraw();
@@ -219,7 +219,7 @@ pub const Launcher = struct {
         self.focusSearch();
         self.search_input.?.insert(value) catch {};
     }
-    pub fn searchMode(self: *const Launcher) bool {
+    fn searchMode(self: *const Launcher) bool {
         return self.overview_search and self.searchText().len != 0;
     }
     fn searchGrid(self: *const Launcher) view.SearchGrid {
@@ -229,7 +229,7 @@ pub const Launcher = struct {
         if (self.searchMode()) return 1;
         return @max(1, std.math.divCeil(usize, self.visible.items.len, self.geometry.capacity()) catch unreachable);
     }
-    pub fn changePage(self: *Launcher, direction: i32) void {
+    fn changePage(self: *Launcher, direction: i32) void {
         if (self.searchMode()) return;
         const target = @as(i64, @intCast(self.page)) + direction;
         if (target < 0 or target >= self.pageCount()) return;
@@ -540,7 +540,7 @@ pub fn paintRegionInPlace(allocator: std.mem.Allocator, target: raster.Buffer, s
     paintRegion(allocator, target, scale, region, context, painter);
 }
 
-pub fn paintRegion(allocator: std.mem.Allocator, target: raster.Buffer, scale: u32, region: Region, context: anytype, comptime painter: anytype) void {
+fn paintRegion(allocator: std.mem.Allocator, target: raster.Buffer, scale: u32, region: Region, context: anytype, comptime painter: anytype) void {
     paintRegionOpacity(allocator, target, scale, region, context, painter, 1);
 }
 

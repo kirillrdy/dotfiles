@@ -746,7 +746,6 @@ test "nested iteration dispatches another ready socket from the same batch" {
         loop: *MainLoop,
         got_a: bool = false,
         got_b: bool = false,
-        nested_saw_b: bool = false,
 
         fn onA(self: *@This(), fd: fdio.Fd, _: u32) bool {
             var byte: [1]u8 = undefined;
@@ -754,7 +753,6 @@ test "nested iteration dispatches another ready socket from the same batch" {
             self.got_a = true;
             // Enter a nested loop waiting for socket B, which was already ready in the same batch.
             while (!self.got_b) _ = self.loop.iteration(true);
-            self.nested_saw_b = true;
             return false;
         }
 

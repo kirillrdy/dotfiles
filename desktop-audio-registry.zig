@@ -8,8 +8,8 @@ const Pod = @import("desktop-audio-pod.zig");
 const defaults = @import("desktop-audio-defaults.zig");
 
 pub const Kind = enum { node, device, metadata };
-pub const Param = struct { index: u32, bytes: []u8 };
-pub const ParamInfo = struct { id: u32, flags: u32 };
+const Param = struct { index: u32, bytes: []u8 };
+const ParamInfo = struct { id: u32, flags: u32 };
 
 /// Global properties, updated from info events; a null value removes a key.
 pub const Properties = struct {

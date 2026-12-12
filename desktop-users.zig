@@ -105,7 +105,7 @@ pub const Iterator = struct {
     }
 };
 
-pub fn iterateFile(io: std.Io, path: []const u8) error{Unavailable}!Iterator {
+fn iterateFile(io: std.Io, path: []const u8) error{Unavailable}!Iterator {
     return .{ .lines = try Lines.open(io, path) };
 }
 
@@ -140,11 +140,11 @@ pub fn byId(io: std.Io, uid: linux.uid_t) ?User {
 }
 
 /// The most supplementary groups one user is given, bounding the stack buffer.
-pub const max_groups = 1024;
+const max_groups = 1024;
 
 /// `primary` followed by every group in the group file listing `user` as a
 /// member, like getgrouplist(3). Groups past `out.len` are left out.
-pub fn groupsIn(io: std.Io, path: []const u8, user: []const u8, primary: linux.gid_t, out: []linux.gid_t) []linux.gid_t {
+fn groupsIn(io: std.Io, path: []const u8, user: []const u8, primary: linux.gid_t, out: []linux.gid_t) []linux.gid_t {
     if (out.len == 0) return out;
     out[0] = primary;
     var count: usize = 1;
@@ -173,7 +173,7 @@ pub fn groupsIn(io: std.Io, path: []const u8, user: []const u8, primary: linux.g
 /// Sets the calling thread's supplementary groups for `user`, like
 /// initgroups(3). Linux applies credentials per thread, so call this in a
 /// single-threaded child, as with `setIdentity`.
-pub fn initGroups(io: std.Io, user: []const u8, primary: linux.gid_t) error{SetGroupsFailed}!void {
+fn initGroups(io: std.Io, user: []const u8, primary: linux.gid_t) error{SetGroupsFailed}!void {
     var buffer: [max_groups]linux.gid_t = undefined;
     const list = groupsIn(io, group_path, user, primary, &buffer);
     if (linux.errno(linux.setgroups(list.len, list.ptr)) != .SUCCESS) return error.SetGroupsFailed;

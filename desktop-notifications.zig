@@ -534,7 +534,7 @@ pub const Service = struct {
         self.server.banners_enabled = enabled;
     }
     /// Shows a notification raised by the shell itself, as if sent over D-Bus.
-    pub fn post(self: *Service, note: Note) void {
+    fn post(self: *Service, note: Note) void {
         const entries = [_]Hints.Entry{.{ .key = "urgency", .value = .{ .byte = note.urgency } }};
         _ = self.server.notify("", .{ note.app, 0, note.icon, note.summary, note.body, &.{}, .{ .entries = &entries }, -1 }) catch |err| std.log.err("notification: {s}", .{@errorName(err)});
     }
@@ -559,7 +559,7 @@ pub const Service = struct {
 };
 
 /// A notification this process raises itself.
-pub const Note = struct {
+const Note = struct {
     app: []const u8,
     icon: []const u8,
     summary: []const u8,

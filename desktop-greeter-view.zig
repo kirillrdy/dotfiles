@@ -48,7 +48,7 @@ pub const Frame = struct {
 };
 
 // GNOME Shell / GDM Adwaita dark palette.
-pub const background_pixel: u32 = 0xff222226;
+const background_pixel: u32 = 0xff222226;
 const popover_bg: u32 = 0x2e2e32;
 const warning = login.warning;
 const accent = login.accent;
@@ -161,7 +161,7 @@ pub const Layout = struct {
         };
     }
 
-    pub fn userRow(self: Layout, index: usize) raster.Rect {
+    fn userRow(self: Layout, index: usize) raster.Rect {
         return .{
             .x = self.list_x,
             .y = self.list_top + @as(f64, @floatFromInt(index)) * (user_row_height + user_row_gap),

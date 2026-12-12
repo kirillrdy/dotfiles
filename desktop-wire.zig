@@ -80,7 +80,7 @@ pub const Proxy = struct {
 };
 
 /// One received message while its handler runs; strings and arrays point into it.
-pub const Incoming = struct {
+const Incoming = struct {
     connection: *Connection,
     id: u32,
     opcode: u16,
@@ -518,7 +518,7 @@ fn objectId(value: anytype) u32 {
 }
 
 /// Reads the word of a message body at `at`, moving past it.
-pub fn readWord(body: []const u8, at: *usize) Error!u32 {
+fn readWord(body: []const u8, at: *usize) Error!u32 {
     if (at.* + 4 > body.len) return error.Protocol;
     defer at.* += 4;
     return std.mem.readInt(u32, body[at.*..][0..4], .little);
@@ -539,7 +539,7 @@ pub fn put(buffer: *[max_message]u8, len: *usize, value: u32) Error!void {
     len.* += 4;
 }
 
-pub fn putArray(buffer: *[max_message]u8, len: *usize, value: []const u8) Error!void {
+fn putArray(buffer: *[max_message]u8, len: *usize, value: []const u8) Error!void {
     const padded = std.mem.alignForward(usize, value.len, 4);
     if (len.* + 4 + padded > buffer.len) return error.Protocol;
     try put(buffer, len, @intCast(value.len));

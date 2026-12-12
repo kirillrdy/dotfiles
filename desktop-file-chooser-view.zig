@@ -50,18 +50,18 @@ pub const View = struct {
     icons: prefs.Icons = .{},
     icon_scale: u32 = 0,
 
-    pub const header_height = 46;
+    const header_height = 46;
     pub const footer_height = 64;
-    pub const cell_width = 168;
-    pub const cell_height = 138;
+    const cell_width = 168;
+    const cell_height = 138;
 
     pub fn deinit(self: *View, allocator: std.mem.Allocator) void {
         self.icons.deinit(allocator);
     }
-    pub fn rowHeight(self: *const View) f64 {
+    fn rowHeight(self: *const View) f64 {
         return if (self.grid) cell_height else 52;
     }
-    pub fn contentTop(self: *const View) f64 {
+    fn contentTop(self: *const View) f64 {
         return header_height + @as(f64, if (self.grid) 16 else 42);
     }
     pub fn first(self: *const View) usize {

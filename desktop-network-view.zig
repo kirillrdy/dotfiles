@@ -17,7 +17,7 @@ pub const Row = struct {
     strength: u8 = 0,
 };
 /// Label and value pairs for the Power page, formatted from one battery reading.
-pub const PowerRows = struct {
+const PowerRows = struct {
     const capacity = 8;
     labels: [capacity][]const u8 = undefined,
     values: [capacity][]const u8 = undefined,

@@ -6275,7 +6275,7 @@ pub const Handle = struct {
     }
 
     /// Starts with a fixed backend instead of the environment's choice.
-    pub fn startWith(allocator: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, backend: ?Backend) !*Handle {
+    fn startWith(allocator: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, backend: ?Backend) !*Handle {
         const self = try allocator.create(Handle);
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .mode = mode, .backend = backend };

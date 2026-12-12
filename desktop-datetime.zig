@@ -103,7 +103,7 @@ pub const DateTime = struct {
     }
 
     /// 1 to 366.
-    pub fn dayOfYear(self: DateTime) i32 {
+    fn dayOfYear(self: DateTime) i32 {
         return @intCast(self.days - daysFromCivil(self.year(), 1, 1) + 1);
     }
 
@@ -179,11 +179,11 @@ fn number(writer: *std.Io.Writer, value: anytype, fill: ?u8, width: usize) !void
     try writer.writeAll(text);
 }
 
-pub fn isLeapYear(year: i32) bool {
+fn isLeapYear(year: i32) bool {
     return @mod(year, 4) == 0 and (@mod(year, 100) != 0 or @mod(year, 400) == 0);
 }
 
-pub fn daysInMonth(year: i32, month: i32) i32 {
+fn daysInMonth(year: i32, month: i32) i32 {
     return switch (month) {
         2 => if (isLeapYear(year)) 29 else 28,
         4, 6, 9, 11 => 30,
@@ -191,10 +191,10 @@ pub fn daysInMonth(year: i32, month: i32) i32 {
     };
 }
 
-pub const Civil = struct { year: i32, month: i32, day: i32 };
+const Civil = struct { year: i32, month: i32, day: i32 };
 
 /// Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's algorithm).
-pub fn daysFromCivil(year: i32, month: i32, day: i32) i64 {
+fn daysFromCivil(year: i32, month: i32, day: i32) i64 {
     const y: i64 = @as(i64, year) - @intFromBool(month <= 2);
     const era = @divFloor(y, 400);
     const yoe = y - era * 400;
@@ -204,7 +204,7 @@ pub fn daysFromCivil(year: i32, month: i32, day: i32) i64 {
     return era * 146097 + doe - 719468;
 }
 
-pub fn civilFromDays(days: i64) Civil {
+fn civilFromDays(days: i64) Civil {
     const z = days + 719468;
     const era = @divFloor(z, 146097);
     const doe = z - era * 146097;
@@ -278,7 +278,7 @@ pub const Rule = struct {
         return .{ .std_offset = std_offset, .dst = .{ .offset = dst_offset, .start = start, .end = end } };
     }
 
-    pub fn offsetAt(self: Rule, t: i64) i32 {
+    fn offsetAt(self: Rule, t: i64) i32 {
         const dst = self.dst orelse return self.std_offset;
         const year = civilFromDays(@divFloor(t + self.std_offset, seconds_per_day)).year;
         const start = dst.start.instant(year, self.std_offset);
@@ -380,7 +380,7 @@ pub const Zone = struct {
     pub const utc: Zone = .{};
 
     /// Seconds east of UTC in effect at the instant `t`.
-    pub fn offsetAt(self: *const Zone, t: i64) i32 {
+    fn offsetAt(self: *const Zone, t: i64) i32 {
         const tz = self.tz orelse return if (self.rule) |rule| rule.offsetAt(t) else 0;
         const transitions = tz.transitions;
         if (transitions.len == 0 or t < transitions[0].ts) {

@@ -36,8 +36,6 @@ const Panel = struct {
     tooltip_owned: bool = false,
     tooltip_label: widgets.native.Label = .{},
     tooltip_x: i32 = 0,
-    tooltip_width: u32 = 0,
-    tooltip_height: u32 = 0,
 
     fn appendGroup(self: *Panel, options: []const widgets.Options) usize {
         var count: usize = 0;
@@ -192,8 +190,6 @@ const Panel = struct {
         if (self.tooltip_label.width() > 480) try self.tooltip_label.prepare(self.app.allocator, &self.slots.items[0].module.view.renderer, scale, 13.333, false, 480, false);
         const w: u32 = @max(1, @as(u32, @intFromFloat(@ceil(self.tooltip_label.width() + 16))));
         const h: u32 = @max(1, @as(u32, @intFromFloat(@ceil(self.tooltip_label.height() + 16))));
-        self.tooltip_width = w;
-        self.tooltip_height = h;
         const x = std.math.clamp(self.tooltip_x - @as(i32, @intCast(w / 2)), 4, @max(4, self.output.width() - @as(i32, @intCast(w)) - 4));
         const y: i32 = @as(i32, @intCast(panel_height)) + 4;
         if (self.tooltip_surface == null) {

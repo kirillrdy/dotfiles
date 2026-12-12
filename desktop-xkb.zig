@@ -9,10 +9,10 @@ const std = @import("std");
 const tables = @import("keysym-tables");
 const unicode = @import("desktop-unicode.zig");
 
-pub const NoSymbol: u32 = 0;
+const NoSymbol: u32 = 0;
 const max_mods = 32;
 const real_mods = [_][]const u8{ "Shift", "Lock", "Control", "Mod1", "Mod2", "Mod3", "Mod4", "Mod5" };
-pub const lock_mask: u32 = 1 << 1;
+const lock_mask: u32 = 1 << 1;
 
 // ---------------------------------------------------------------- Keysyms
 

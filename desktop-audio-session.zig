@@ -152,7 +152,6 @@ pub const Session = struct {
     rescan_timer: u32 = 0,
     card_timer: u32 = 0,
     inotify: i32 = -1,
-    inotify_source: u32 = 0,
     failed: bool = false,
 
     pub fn fail(self: *Session) void {
@@ -385,14 +384,11 @@ pub const Session = struct {
         self.inotify = @intCast(fd);
         _ = linux.inotify_add_watch(self.inotify, "/dev/snd", linux.IN.CREATE | linux.IN.DELETE | linux.IN.ATTRIB);
         _ = linux.inotify_add_watch(self.inotify, "/dev", linux.IN.CREATE | linux.IN.ONLYDIR);
-        self.inotify_source = self.loop.read(self.inotify, 4096, self, cardsChanged);
+        _ = self.loop.read(self.inotify, 4096, self, cardsChanged);
     }
     /// Any change rescans the cards; the events themselves are not needed.
     fn cardsChanged(self: *Session, _: []const u8, events: u32) bool {
-        if (events & mainloop.IN == 0) {
-            self.inotify_source = 0;
-            return false;
-        }
+        if (events & mainloop.IN == 0) return false;
         // /dev/snd may appear after start; watching it again is harmless.
         _ = linux.inotify_add_watch(self.inotify, "/dev/snd", linux.IN.CREATE | linux.IN.DELETE | linux.IN.ATTRIB);
         self.loop.arm(self.card_timer, 500);
@@ -1062,7 +1058,7 @@ const State = struct {
             }
         }
     }
-    pub fn serialize(self: *const State, writer: *std.Io.Writer) !void {
+    fn serialize(self: *const State, writer: *std.Io.Writer) !void {
         inline for (.{ Kind.sink, Kind.source }) |kind| {
             for (self.chosen(kind)) |name| try writer.print("{s}={s}\n", .{ kind.key(), name });
         }

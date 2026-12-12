@@ -73,7 +73,7 @@ test "battery presentation preserves levels, charging states, and exact estimate
     try std.testing.expectEqualStrings("", try (State{ .state = 4, .time_to_full = 9000 }).duration(&buffer));
 }
 
-pub const Warning = enum(u32) { none = 1, discharging = 2, low = 3, critical = 4, action = 5 };
+const Warning = enum(u32) { none = 1, discharging = 2, low = 3, critical = 4, action = 5 };
 pub const Alerts = struct {
     last: Warning = .none,
     /// Notify once per severity per discharge, with hysteresis when recovering.
@@ -228,7 +228,7 @@ pub const Backend = struct {
     }
 };
 
-pub const Aggregate = struct {
+const Aggregate = struct {
     count: usize = 0,
     valid: bool = true,
     energy_known: bool = true,
@@ -301,7 +301,7 @@ pub const Options = struct {
     events: bool = true,
 };
 
-pub fn powerSupplyEvent(payload: []const u8, sender_pid: u32) bool {
+fn powerSupplyEvent(payload: []const u8, sender_pid: u32) bool {
     if (sender_pid != 0 or payload.len == 0 or payload[payload.len - 1] != 0) return false;
     var fields = std.mem.splitScalar(u8, payload, 0);
     while (fields.next()) |field| if (std.mem.eql(u8, field, "SUBSYSTEM=power_supply")) return true;
@@ -622,7 +622,7 @@ pub const critical = struct {
     const login = "org.freedesktop.login1";
     const login_path = "/org/freedesktop/login1";
     const login_iface = login ++ ".Manager";
-    pub const Policy = struct {
+    const Policy = struct {
         since: ?i64 = null,
         done: bool = false,
         retry_at: i64 = 0,
@@ -639,7 +639,7 @@ pub const critical = struct {
             return !self.done and now >= self.retry_at and now - self.since.? >= delay;
         }
     };
-    pub const GuardOptions = struct {
+    const GuardOptions = struct {
         /// Re-read just before acting; tests supply their own tree.
         backend: Backend = .{},
         action_delay_us: i64 = 20 * 1000000,

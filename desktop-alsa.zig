@@ -7,30 +7,30 @@ const spa = @import("desktop-spa.zig");
 // ------------------------------------------------------------------ Linux ALSA UAPI ABI
 
 pub const abi = struct {
-    pub const SNDRV_PCM_STREAM_PLAYBACK: i32 = 0;
-    pub const SNDRV_PCM_STREAM_CAPTURE: i32 = 1;
+    const SNDRV_PCM_STREAM_PLAYBACK: i32 = 0;
+    const SNDRV_PCM_STREAM_CAPTURE: i32 = 1;
 
-    pub const SNDRV_CTL_ELEM_TYPE_BOOLEAN: i32 = 1;
-    pub const SNDRV_CTL_ELEM_TYPE_INTEGER: i32 = 2;
-    pub const SNDRV_CTL_ELEM_TYPE_BYTES: i32 = 4;
-    pub const SNDRV_CTL_ELEM_TYPE_INTEGER64: i32 = 6;
+    const SNDRV_CTL_ELEM_TYPE_BOOLEAN: i32 = 1;
+    const SNDRV_CTL_ELEM_TYPE_INTEGER: i32 = 2;
+    const SNDRV_CTL_ELEM_TYPE_BYTES: i32 = 4;
+    const SNDRV_CTL_ELEM_TYPE_INTEGER64: i32 = 6;
 
-    pub const SNDRV_CTL_ELEM_IFACE_CARD: i32 = 0;
-    pub const SNDRV_CTL_ELEM_IFACE_MIXER: i32 = 2;
-    pub const SNDRV_CTL_ELEM_IFACE_PCM: i32 = 3;
+    const SNDRV_CTL_ELEM_IFACE_CARD: i32 = 0;
+    const SNDRV_CTL_ELEM_IFACE_MIXER: i32 = 2;
+    const SNDRV_CTL_ELEM_IFACE_PCM: i32 = 3;
 
-    pub const SNDRV_CTL_ELEM_ACCESS_TLV_READ: u32 = 1 << 4;
+    const SNDRV_CTL_ELEM_ACCESS_TLV_READ: u32 = 1 << 4;
 
-    pub const SNDRV_CTL_TLVT_CONTAINER: u32 = 0;
-    pub const SNDRV_CTL_TLVT_DB_SCALE: u32 = 1;
-    pub const SNDRV_CTL_TLVT_DB_LINEAR: u32 = 2;
-    pub const SNDRV_CTL_TLVT_DB_RANGE: u32 = 3;
-    pub const SNDRV_CTL_TLVT_DB_MINMAX: u32 = 4;
-    pub const SNDRV_CTL_TLVT_DB_MINMAX_MUTE: u32 = 5;
-    pub const SNDRV_CTL_TLVD_DB_SCALE_MASK: u32 = 0xffff;
-    pub const SNDRV_CTL_TLVD_DB_SCALE_MUTE: u32 = 0x10000;
+    const SNDRV_CTL_TLVT_CONTAINER: u32 = 0;
+    const SNDRV_CTL_TLVT_DB_SCALE: u32 = 1;
+    const SNDRV_CTL_TLVT_DB_LINEAR: u32 = 2;
+    const SNDRV_CTL_TLVT_DB_RANGE: u32 = 3;
+    const SNDRV_CTL_TLVT_DB_MINMAX: u32 = 4;
+    const SNDRV_CTL_TLVT_DB_MINMAX_MUTE: u32 = 5;
+    const SNDRV_CTL_TLVD_DB_SCALE_MASK: u32 = 0xffff;
+    const SNDRV_CTL_TLVD_DB_SCALE_MUTE: u32 = 0x10000;
 
-    pub const snd_pcm_info = extern struct {
+    const snd_pcm_info = extern struct {
         device: u32 = 0,
         subdevice: u32 = 0,
         stream: i32 = 0,
@@ -46,7 +46,7 @@ pub const abi = struct {
         reserved: [64]u8 = @splat(0),
     };
 
-    pub const snd_ctl_card_info = extern struct {
+    const snd_ctl_card_info = extern struct {
         card: i32 = 0,
         pad: i32 = 0,
         id: [16]u8 = @splat(0),
@@ -58,7 +58,7 @@ pub const abi = struct {
         components: [128]u8 = @splat(0),
     };
 
-    pub const snd_ctl_elem_id = extern struct {
+    const snd_ctl_elem_id = extern struct {
         numid: u32 = 0,
         iface: i32 = 0,
         device: u32 = 0,
@@ -67,7 +67,7 @@ pub const abi = struct {
         index: u32 = 0,
     };
 
-    pub const snd_ctl_elem_list = extern struct {
+    const snd_ctl_elem_list = extern struct {
         offset: u32 = 0,
         space: u32 = 0,
         used: u32 = 0,
@@ -76,7 +76,7 @@ pub const abi = struct {
         reserved: [50]u8 = @splat(0),
     };
 
-    pub const snd_ctl_elem_info = extern struct {
+    const snd_ctl_elem_info = extern struct {
         id: snd_ctl_elem_id = .{},
         type: i32 = 0,
         access: u32 = 0,
@@ -90,7 +90,7 @@ pub const abi = struct {
         reserved: [64]u8 = @splat(0),
     };
 
-    pub const snd_ctl_elem_value = extern struct {
+    const snd_ctl_elem_value = extern struct {
         id: snd_ctl_elem_id = .{},
         indirect: u32 = 0,
         value: extern union {
@@ -102,7 +102,7 @@ pub const abi = struct {
         reserved: [128]u8 = @splat(0),
     };
 
-    pub const snd_ctl_tlv = extern struct {
+    const snd_ctl_tlv = extern struct {
         numid: u32 = 0,
         length: u32 = 0,
     };
@@ -117,18 +117,18 @@ pub const abi = struct {
             data8: [60]u8,
         } = .{ .data8 = @splat(0) },
     };
-    pub const SNDRV_CTL_EVENT_ELEM: i32 = 0;
-    pub const SNDRV_CTL_EVENT_MASK_VALUE: u32 = 1 << 0;
+    const SNDRV_CTL_EVENT_ELEM: i32 = 0;
+    const SNDRV_CTL_EVENT_MASK_VALUE: u32 = 1 << 0;
 
-    pub const SNDRV_CTL_IOCTL_CARD_INFO = linux.IOCTL.IOR('U', 0x01, snd_ctl_card_info);
-    pub const SNDRV_CTL_IOCTL_ELEM_LIST = linux.IOCTL.IOWR('U', 0x10, snd_ctl_elem_list);
-    pub const SNDRV_CTL_IOCTL_ELEM_INFO = linux.IOCTL.IOWR('U', 0x11, snd_ctl_elem_info);
-    pub const SNDRV_CTL_IOCTL_ELEM_READ = linux.IOCTL.IOWR('U', 0x12, snd_ctl_elem_value);
-    pub const SNDRV_CTL_IOCTL_ELEM_WRITE = linux.IOCTL.IOWR('U', 0x13, snd_ctl_elem_value);
-    pub const SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS = linux.IOCTL.IOWR('U', 0x16, i32);
-    pub const SNDRV_CTL_IOCTL_TLV_READ = linux.IOCTL.IOWR('U', 0x1a, snd_ctl_tlv);
-    pub const SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE = linux.IOCTL.IOR('U', 0x30, i32);
-    pub const SNDRV_CTL_IOCTL_PCM_INFO = linux.IOCTL.IOWR('U', 0x31, snd_pcm_info);
+    const SNDRV_CTL_IOCTL_CARD_INFO = linux.IOCTL.IOR('U', 0x01, snd_ctl_card_info);
+    const SNDRV_CTL_IOCTL_ELEM_LIST = linux.IOCTL.IOWR('U', 0x10, snd_ctl_elem_list);
+    const SNDRV_CTL_IOCTL_ELEM_INFO = linux.IOCTL.IOWR('U', 0x11, snd_ctl_elem_info);
+    const SNDRV_CTL_IOCTL_ELEM_READ = linux.IOCTL.IOWR('U', 0x12, snd_ctl_elem_value);
+    const SNDRV_CTL_IOCTL_ELEM_WRITE = linux.IOCTL.IOWR('U', 0x13, snd_ctl_elem_value);
+    const SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS = linux.IOCTL.IOWR('U', 0x16, i32);
+    const SNDRV_CTL_IOCTL_TLV_READ = linux.IOCTL.IOWR('U', 0x1a, snd_ctl_tlv);
+    const SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE = linux.IOCTL.IOR('U', 0x30, i32);
+    const SNDRV_CTL_IOCTL_PCM_INFO = linux.IOCTL.IOWR('U', 0x31, snd_pcm_info);
 };
 
 // ------------------------------------------------------------------ 0 dB step from TLV
@@ -136,7 +136,7 @@ pub const abi = struct {
 /// The raw step of an integer control nearest 0 dB, from its ALSA TLV dB
 /// description, or null when that has none. When the whole range is above or
 /// below 0 dB, the nearest end.
-pub fn unityStep(tlv: []const u32, raw_min: i64, raw_max: i64) ?i64 {
+fn unityStep(tlv: []const u32, raw_min: i64, raw_max: i64) ?i64 {
     if (tlv.len < 2 or 2 + tlv[1] / 4 > tlv.len) return null;
     const body = tlv[2 .. 2 + tlv[1] / 4];
     switch (tlv[0]) {
@@ -186,7 +186,7 @@ pub fn unityStep(tlv: []const u32, raw_min: i64, raw_max: i64) ?i64 {
 }
 
 /// Extracts the monitor product name from a raw HDMI/DP ELD byte block.
-pub fn parseEldMonitorName(eld: []const u8) ?[]const u8 {
+fn parseEldMonitorName(eld: []const u8) ?[]const u8 {
     if (eld.len < 20) return null;
     const mnl: usize = eld[4] & 0x1f;
     if (mnl == 0 or 20 + mnl > eld.len) return null;
@@ -196,14 +196,14 @@ pub fn parseEldMonitorName(eld: []const u8) ?[]const u8 {
 
 // ------------------------------------------------------------------ Control device handle
 
-pub const PcmInfo = struct {
+const PcmInfo = struct {
     device: u32,
     playback: bool,
     id: []const u8 = "",
     name: []const u8 = "",
 };
 
-pub const Element = struct {
+const Element = struct {
     numid: u32,
     iface: i32,
     device: u32 = 0,
@@ -249,7 +249,7 @@ pub const Control = struct {
     }
 
     /// The card's PCM streams, with their names allocated in `a`.
-    pub fn enumPcms(self: *const Control, allocator: std.mem.Allocator) ![]PcmInfo {
+    fn enumPcms(self: *const Control, allocator: std.mem.Allocator) ![]PcmInfo {
         var list: std.ArrayList(PcmInfo) = .empty;
         var dev: i32 = -1;
         while (true) {
@@ -270,7 +270,7 @@ pub const Control = struct {
     }
 
     /// The card's control elements, with their names allocated in `a`.
-    pub fn enumElements(self: *const Control, allocator: std.mem.Allocator) ![]Element {
+    fn enumElements(self: *const Control, allocator: std.mem.Allocator) ![]Element {
         var list_req: abi.snd_ctl_elem_list = .{};
         try self.ioctl(abi.SNDRV_CTL_IOCTL_ELEM_LIST, &list_req);
         const ids = try allocator.alloc(abi.snd_ctl_elem_id, list_req.count);
@@ -316,7 +316,7 @@ pub const Control = struct {
         return value;
     }
 
-    pub fn readBool(self: *const Control, numid: u32) !bool {
+    fn readBool(self: *const Control, numid: u32) !bool {
         return (try self.read(numid)).value.integer[0] != 0;
     }
 
@@ -341,7 +341,7 @@ pub const Control = struct {
 // ------------------------------------------------------------------ Card devices and routes
 
 /// A port's availability, valued as PipeWire's SPA_PARAM_AVAILABILITY_*.
-pub const Availability = enum(u32) {
+const Availability = enum(u32) {
     unknown = spa.SPA_PARAM_AVAILABILITY_unknown,
     no = spa.SPA_PARAM_AVAILABILITY_no,
     yes = spa.SPA_PARAM_AVAILABILITY_yes,
@@ -355,7 +355,7 @@ pub const Availability = enum(u32) {
     }
 };
 
-pub const MixerControls = struct {
+const MixerControls = struct {
     /// Master volume/switch shared by analog outputs (optional).
     master_vol: ?Element = null,
     master_sw: ?Element = null,

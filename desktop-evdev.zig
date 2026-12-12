@@ -8,24 +8,24 @@ const mainloop = @import("desktop-loop");
 
 // ------------------------------------------------------------------ Linux evdev ABI
 
-pub const InputEvent = extern struct {
+const InputEvent = extern struct {
     sec: isize = 0,
     usec: isize = 0,
     type: u16 = 0,
     code: u16 = 0,
     value: i32 = 0,
 
-    pub fn timeMs(self: InputEvent) u32 {
+    fn timeMs(self: InputEvent) u32 {
         const ms: i64 = @as(i64, self.sec) * 1000 + @divTrunc(@as(i64, self.usec), 1000);
         return @truncate(@as(u64, @bitCast(ms)));
     }
 
-    pub fn timeUs(self: InputEvent) i64 {
+    fn timeUs(self: InputEvent) i64 {
         return @as(i64, self.sec) * 1_000_000 + @as(i64, self.usec);
     }
 };
 
-pub const AbsInfo = extern struct {
+const AbsInfo = extern struct {
     value: i32 = 0,
     minimum: i32 = 0,
     maximum: i32 = 0,
@@ -34,78 +34,78 @@ pub const AbsInfo = extern struct {
     resolution: i32 = 0,
 };
 
-pub const EV_SYN: u16 = 0x00;
-pub const EV_KEY: u16 = 0x01;
-pub const EV_REL: u16 = 0x02;
-pub const EV_ABS: u16 = 0x03;
-pub const EV_LED: u16 = 0x11;
+const EV_SYN: u16 = 0x00;
+const EV_KEY: u16 = 0x01;
+const EV_REL: u16 = 0x02;
+const EV_ABS: u16 = 0x03;
+const EV_LED: u16 = 0x11;
 
-pub const SYN_REPORT: u16 = 0;
-pub const SYN_DROPPED: u16 = 3;
+const SYN_REPORT: u16 = 0;
+const SYN_DROPPED: u16 = 3;
 
-pub const REL_X: u16 = 0x00;
-pub const REL_Y: u16 = 0x01;
-pub const REL_HWHEEL: u16 = 0x06;
-pub const REL_WHEEL: u16 = 0x08;
-pub const REL_WHEEL_HI_RES: u16 = 0x0b;
-pub const REL_HWHEEL_HI_RES: u16 = 0x0c;
+const REL_X: u16 = 0x00;
+const REL_Y: u16 = 0x01;
+const REL_HWHEEL: u16 = 0x06;
+const REL_WHEEL: u16 = 0x08;
+const REL_WHEEL_HI_RES: u16 = 0x0b;
+const REL_HWHEEL_HI_RES: u16 = 0x0c;
 
-pub const ABS_X: u16 = 0x00;
-pub const ABS_Y: u16 = 0x01;
-pub const ABS_MT_SLOT: u16 = 0x2f;
-pub const ABS_MT_POSITION_X: u16 = 0x35;
-pub const ABS_MT_POSITION_Y: u16 = 0x36;
-pub const ABS_MT_TOOL_TYPE: u16 = 0x37;
-pub const ABS_MT_TRACKING_ID: u16 = 0x39;
-pub const ABS_MT_PRESSURE: u16 = 0x3a;
+const ABS_X: u16 = 0x00;
+const ABS_Y: u16 = 0x01;
+const ABS_MT_SLOT: u16 = 0x2f;
+const ABS_MT_POSITION_X: u16 = 0x35;
+const ABS_MT_POSITION_Y: u16 = 0x36;
+const ABS_MT_TOOL_TYPE: u16 = 0x37;
+const ABS_MT_TRACKING_ID: u16 = 0x39;
+const ABS_MT_PRESSURE: u16 = 0x3a;
 
-pub const MT_TOOL_FINGER: i32 = 0;
-pub const MT_TOOL_PALM: i32 = 2;
+const MT_TOOL_FINGER: i32 = 0;
+const MT_TOOL_PALM: i32 = 2;
 
 pub const KEY_ESC: u16 = 1;
-pub const KEY_TAB: u16 = 15;
-pub const KEY_LEFTCTRL: u16 = 29;
-pub const KEY_LEFTSHIFT: u16 = 42;
-pub const KEY_RIGHTSHIFT: u16 = 54;
-pub const KEY_KPASTERISK: u16 = 55;
-pub const KEY_LEFTALT: u16 = 56;
-pub const KEY_CAPSLOCK: u16 = 58;
-pub const KEY_F1: u16 = 59;
-pub const KEY_RIGHTCTRL: u16 = 97;
-pub const KEY_RIGHTALT: u16 = 100;
-pub const KEY_LEFTMETA: u16 = 125;
-pub const KEY_RIGHTMETA: u16 = 126;
+const KEY_TAB: u16 = 15;
+const KEY_LEFTCTRL: u16 = 29;
+const KEY_LEFTSHIFT: u16 = 42;
+const KEY_RIGHTSHIFT: u16 = 54;
+const KEY_KPASTERISK: u16 = 55;
+const KEY_LEFTALT: u16 = 56;
+const KEY_CAPSLOCK: u16 = 58;
+const KEY_F1: u16 = 59;
+const KEY_RIGHTCTRL: u16 = 97;
+const KEY_RIGHTALT: u16 = 100;
+const KEY_LEFTMETA: u16 = 125;
+const KEY_RIGHTMETA: u16 = 126;
 
-pub const BTN_MOUSE: u16 = 0x110;
+const BTN_MOUSE: u16 = 0x110;
 pub const BTN_LEFT: u16 = 0x110;
-pub const BTN_RIGHT: u16 = 0x111;
-pub const BTN_MIDDLE: u16 = 0x112;
-pub const BTN_TASK: u16 = 0x117;
-pub const BTN_TOOL_FINGER: u16 = 0x145;
-pub const BTN_TOUCH: u16 = 0x14a;
-pub const BTN_TOOL_DOUBLETAP: u16 = 0x14d;
-pub const BTN_TOOL_TRIPLETAP: u16 = 0x14e;
+const BTN_RIGHT: u16 = 0x111;
+const BTN_MIDDLE: u16 = 0x112;
+const BTN_TASK: u16 = 0x117;
+const BTN_TOOL_FINGER: u16 = 0x145;
+const BTN_TOUCH: u16 = 0x14a;
+const BTN_TOOL_DOUBLETAP: u16 = 0x14d;
+const BTN_TOOL_TRIPLETAP: u16 = 0x14e;
 
-pub const KEY_MAX: usize = 0x2ff;
-pub const REL_MAX: usize = 0x0f;
-pub const ABS_MAX: usize = 0x3f;
-pub const INPUT_PROP_MAX: usize = 0x1f;
+const KEY_MAX: usize = 0x2ff;
+const REL_MAX: usize = 0x0f;
+const ABS_MAX: usize = 0x3f;
+const INPUT_PROP_MAX: usize = 0x1f;
 
-pub const INPUT_PROP_DIRECT: u16 = 0x01;
-pub const INPUT_PROP_BUTTONPAD: u16 = 0x02;
-pub const INPUT_PROP_TOPBUTTONPAD: u16 = 0x04;
-pub const INPUT_PROP_POINTING_STICK: u16 = 0x05;
+const INPUT_PROP_DIRECT: u16 = 0x01;
+const INPUT_PROP_BUTTONPAD: u16 = 0x02;
+const INPUT_PROP_TOPBUTTONPAD: u16 = 0x04;
+const INPUT_PROP_POINTING_STICK: u16 = 0x05;
 
-pub const LED_NUML: u16 = 0x00;
-pub const LED_CAPSL: u16 = 0x01;
-pub const LED_SCROLLL: u16 = 0x02;
+const LED_NUML: u16 = 0x00;
+const LED_CAPSL: u16 = 0x01;
+const LED_SCROLLL: u16 = 0x02;
 
 pub const led_num_lock: u32 = 1 << 0;
 pub const led_caps_lock: u32 = 1 << 1;
-pub const led_scroll_lock: u32 = 1 << 2;
+const led_scroll_lock: u32 = 1 << 2;
 
-pub const axis_vertical: u32 = 0;
-pub const axis_horizontal: u32 = 1;
+const axis_vertical: u32 = 0;
+const axis_horizontal: u32 = 1;
 
 fn ioc(dir: u32, kind: u8, nr: u8, size: u32) u32 {
     return (dir << 30) | (size << 16) | (@as(u32, kind) << 8) | nr;
@@ -129,7 +129,7 @@ fn bitSet(bits: []const u8, bit: usize) bool {
 
 // ------------------------------------------------------------------ Netlink uevents
 
-pub const Uevent = struct {
+const Uevent = struct {
     action: []const u8 = "",
     subsystem: []const u8 = "",
     devname: []const u8 = "",
@@ -185,7 +185,7 @@ pub const UeventMonitor = struct {
 
 // ------------------------------------------------------------------ Emitted events
 
-pub const ScrollSource = enum { wheel, finger };
+const ScrollSource = enum { wheel, finger };
 
 pub const Event = union(enum) {
     key: struct { time: u32, code: u32, pressed: bool },
@@ -207,7 +207,7 @@ pub const Event = union(enum) {
     frame: struct { time: u32 },
 };
 
-pub const EventHandler = *const fn (user_data: ?*anyopaque, event: Event) void;
+const EventHandler = *const fn (user_data: ?*anyopaque, event: Event) void;
 
 /// Where decoded events go: the handler and the user data it is called with.
 pub const Sink = struct {
@@ -318,7 +318,7 @@ const ScrollLock = struct {
 };
 
 /// Libinput-style adaptive pointer acceleration (1000 DPI normalized baseline).
-pub const PointerAccel = struct {
+const PointerAccel = struct {
     pub const Profile = enum { mouse, touchpad };
 
     const history_len = 16;
@@ -333,7 +333,7 @@ pub const PointerAccel = struct {
     const incline: f64 = 1.1;
 
     // libinput 1.31 touchpad profile constants (filter-touchpad.c, speed = 0.0, 1000 DPI).
-    pub const dpi_per_mm: f64 = 1000.0 / 25.4;
+    const dpi_per_mm: f64 = 1000.0 / 25.4;
     const tp_magic_slowdown: f64 = 0.2968;
     const tp_baseline: f64 = 0.9;
     const tp_threshold_mm_s: f64 = 130.0; // mm/s
@@ -372,7 +372,7 @@ pub const PointerAccel = struct {
     /// Maps touchpad input velocity (units/ms at 1000 DPI) to a unitless acceleration factor,
     /// following libinput's touchpad_accel_profile_linear including TP_MAGIC_SLOWDOWN.
     /// GNOME's default speed (0.0) gives libinput's speed_factor of exactly 1.0.
-    pub fn touchpadProfile(speed_ms: f64) f64 {
+    fn touchpadProfile(speed_ms: f64) f64 {
         const speed_mm_s = speed_ms * 25.4;
         const factor = if (speed_mm_s < 7.0)
             @min(tp_baseline, 0.3 + speed_mm_s * 0.1)
@@ -476,7 +476,7 @@ pub const PointerAccel = struct {
     }
 };
 
-pub const PalmState = enum {
+const PalmState = enum {
     none,
     edge,
     typing,
@@ -489,9 +489,9 @@ pub const PalmState = enum {
 /// Mirrors libinput's tp_keyboard_event/tp_keyboard_timeout: the timer is armed
 /// on key press only (200ms for the first key, 500ms while already active) and
 /// keeps re-arming in 500ms steps while any typing key is held.
-pub const KeyboardDwt = struct {
-    pub const timeout_short_us: i64 = 200_000;
-    pub const timeout_long_us: i64 = 500_000;
+const KeyboardDwt = struct {
+    const timeout_short_us: i64 = 200_000;
+    const timeout_long_us: i64 = 500_000;
 
     mod_mask: u8 = 0,
     /// Held typing keys, by key code: shouldIgnoreKey leaves only codes below KEY_F1.
@@ -525,12 +525,12 @@ pub const KeyboardDwt = struct {
     /// Forgets held keys and modifiers whose releases may have been lost (SYN_DROPPED),
     /// so a missing release can't keep the touchpad disabled or DWT off. The timeout
     /// already running is kept.
-    pub fn releaseKeys(self: *KeyboardDwt) void {
+    fn releaseKeys(self: *KeyboardDwt) void {
         self.mod_mask = 0;
         self.typing_keys = 0;
     }
 
-    pub fn keysDown(self: *const KeyboardDwt) bool {
+    fn keysDown(self: *const KeyboardDwt) bool {
         return self.typing_keys != 0;
     }
 
@@ -539,7 +539,7 @@ pub const KeyboardDwt = struct {
     }
 
     /// Processes a keyboard EV_KEY event. Returns true if touchpad DWT state should be updated.
-    pub fn processKey(self: *KeyboardDwt, code: u16, value: i32, now_us: i64) bool {
+    fn processKey(self: *KeyboardDwt, code: u16, value: i32, now_us: i64) bool {
         if (value != 0 and value != 1) return false;
         const pressed = value == 1;
 
@@ -577,16 +577,16 @@ pub const KeyboardDwt = struct {
 /// Libinput-style pointing-stick activity tracker (tp_trackpoint_event/tp_trackpoint_timeout).
 /// Buttons are ignored (they're used together with the touchpad) and at least three motion
 /// frames within the activity timeout are needed before the touchpad is disabled.
-pub const TrackpointActivity = struct {
-    pub const timeout_us: i64 = 300_000;
-    pub const min_events: u32 = 3;
+const TrackpointActivity = struct {
+    const timeout_us: i64 = 300_000;
+    const min_events: u32 = 3;
 
     frame_motion: bool = false,
     event_count: u32 = 0,
     last_event_us: i64 = 0,
 
     /// Returns true when this event completes a motion frame that should disable the touchpad.
-    pub fn processEvent(self: *TrackpointActivity, ev: InputEvent) bool {
+    fn processEvent(self: *TrackpointActivity, ev: InputEvent) bool {
         if (ev.type == EV_REL and (ev.code == REL_X or ev.code == REL_Y) and ev.value != 0) {
             self.frame_motion = true;
             return false;
@@ -640,7 +640,7 @@ const TouchSlot = struct {
 };
 
 pub const Device = struct {
-    pub const palm_edge_timeout_us: i64 = 200_000;
+    const palm_edge_timeout_us: i64 = 200_000;
 
     fd: linux.fd_t,
     path_buf: [64]u8 = @splat(0),
@@ -779,11 +779,11 @@ pub const Device = struct {
         _ = linux.ioctl(self.fd, eviocgabs(y_code), @intFromPtr(&self.abs_y));
     }
 
-    pub fn useful(self: *const Device) bool {
+    fn useful(self: *const Device) bool {
         return self.is_keyboard or self.is_relative or self.is_absolute or self.is_touchpad;
     }
 
-    pub fn setLeds(self: *const Device, leds: u32) void {
+    fn setLeds(self: *const Device, leds: u32) void {
         if (!self.is_keyboard or !self.has_leds or self.fd < 0) return;
         const events = [_]InputEvent{
             .{ .type = EV_LED, .code = LED_NUML, .value = @intFromBool(leds & led_num_lock != 0) },
@@ -1054,7 +1054,7 @@ pub const Device = struct {
     }
 
     /// Feeds one raw evdev InputEvent into the device state machine.
-    pub fn processEvent(self: *Device, ev: InputEvent, sink: Sink) void {
+    fn processEvent(self: *Device, ev: InputEvent, sink: Sink) void {
         const time = ev.timeMs();
         switch (ev.type) {
             EV_KEY => {

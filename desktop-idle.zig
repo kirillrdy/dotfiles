@@ -152,7 +152,7 @@ pub const Service = struct {
         self.portal_inhibited = active;
         self.syncInhibition();
     }
-    pub fn idleInhibited(self: *const Service) bool {
+    fn idleInhibited(self: *const Service) bool {
         return self.audio_inhibited or self.portal_inhibited or self.screensaver_inhibitors.items.len > 0;
     }
     /// Watches for idleness through the compositor in this process, unless inhibited.

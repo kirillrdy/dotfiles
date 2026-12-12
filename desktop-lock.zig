@@ -157,7 +157,7 @@ pub const Locker = struct {
         if (client.shell == null) return error.SessionLockUnavailable;
         const self = try allocator.create(Locker);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .client = client, .desk = desk, .view = lock_view, .prompt = .{ .loop = loop, .io = io, .password = password }, .user = username, .authenticator = options.authenticator, .callbacks = callbacks };
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .client = client, .desk = desk, .view = lock_view, .prompt = .{ .loop = loop, .password = password }, .user = username, .authenticator = options.authenticator, .callbacks = callbacks };
         if (!desk.setLocked(true)) return error.AlreadyLocked;
         self.locked = true;
         self.bus = dbus_loop.acquire(allocator, io, environ, loop, .session) catch null;

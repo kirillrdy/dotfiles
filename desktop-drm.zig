@@ -43,7 +43,7 @@ pub const ModeInfo = extern struct {
     }
 };
 
-pub const CardResources = extern struct {
+const CardResources = extern struct {
     fb_id_ptr: u64 = 0,
     crtc_id_ptr: u64 = 0,
     connector_id_ptr: u64 = 0,
@@ -58,7 +58,7 @@ pub const CardResources = extern struct {
     max_height: u32 = 0,
 };
 
-pub const Crtc = extern struct {
+const Crtc = extern struct {
     set_connectors_ptr: u64 = 0,
     count_connectors: u32 = 0,
     crtc_id: u32 = 0,
@@ -78,7 +78,7 @@ pub const Encoder = extern struct {
     possible_clones: u32 = 0,
 };
 
-pub const Connector = extern struct {
+const Connector = extern struct {
     encoders_ptr: u64 = 0,
     modes_ptr: u64 = 0,
     props_ptr: u64 = 0,
@@ -97,7 +97,7 @@ pub const Connector = extern struct {
     pad: u32 = 0,
 };
 
-pub const FbCommand2 = extern struct {
+const FbCommand2 = extern struct {
     fb_id: u32 = 0,
     width: u32 = 0,
     height: u32 = 0,
@@ -109,7 +109,7 @@ pub const FbCommand2 = extern struct {
     modifier: [4]u64 = @splat(0),
 };
 
-pub const CreateDumb = extern struct {
+const CreateDumb = extern struct {
     height: u32 = 0,
     width: u32 = 0,
     bpp: u32 = 0,
@@ -119,13 +119,13 @@ pub const CreateDumb = extern struct {
     size: u64 = 0,
 };
 
-pub const MapDumb = extern struct {
+const MapDumb = extern struct {
     handle: u32 = 0,
     pad: u32 = 0,
     offset: u64 = 0,
 };
 
-pub const DestroyDumb = extern struct { handle: u32 = 0 };
+const DestroyDumb = extern struct { handle: u32 = 0 };
 
 /// struct drm_prime_handle and struct drm_gem_close.
 const PrimeHandle = extern struct { handle: u32 = 0, flags: u32 = 0, fd: i32 = -1 };
@@ -291,10 +291,10 @@ fn closeHandle(fd: i32, handle: u32) void {
     _ = call(fd, ioctl.gem_close, &request);
 }
 
-pub const GetCap = extern struct { capability: u64 = 0, value: u64 = 0 };
-pub const SetClientCap = extern struct { capability: u64 = 0, value: u64 = 0 };
+const GetCap = extern struct { capability: u64 = 0, value: u64 = 0 };
+const SetClientCap = extern struct { capability: u64 = 0, value: u64 = 0 };
 
-pub const PlaneResources = extern struct {
+const PlaneResources = extern struct {
     plane_id_ptr: u64 = 0,
     count_planes: u32 = 0,
 };
@@ -309,7 +309,7 @@ pub const Plane = extern struct {
     format_type_ptr: u64 = 0,
 };
 
-pub const Atomic = extern struct {
+const Atomic = extern struct {
     flags: u32 = 0,
     count_objs: u32 = 0,
     objs_ptr: u64 = 0,
@@ -320,7 +320,7 @@ pub const Atomic = extern struct {
     user_data: u64 = 0,
 };
 
-pub const ObjectProperties = extern struct {
+const ObjectProperties = extern struct {
     props_ptr: u64 = 0,
     prop_values_ptr: u64 = 0,
     count_props: u32 = 0,
@@ -338,14 +338,14 @@ pub const Property = extern struct {
     count_enum_blobs: u32 = 0,
 };
 
-pub const SetProperty = extern struct {
+const SetProperty = extern struct {
     value: u64 = 0,
     prop_id: u32 = 0,
     obj_id: u32 = 0,
     obj_type: u32 = 0,
 };
 
-pub const GetBlob = extern struct {
+const GetBlob = extern struct {
     blob_id: u32 = 0,
     length: u32 = 0,
     data: u64 = 0,
@@ -394,12 +394,12 @@ pub fn formatModifiers(blob: []const u8, format: u32, out: []u64) []u64 {
     return out[0..count];
 }
 
-pub const object_crtc: u32 = 0xcccccccc;
-pub const object_connector: u32 = 0xc0c0c0c0;
-pub const object_plane: u32 = 0xeeeeeeee;
+const object_crtc: u32 = 0xcccccccc;
+const object_connector: u32 = 0xc0c0c0c0;
+const object_plane: u32 = 0xeeeeeeee;
 
 /// struct drm_event_vblank, the payload of page flip completion events.
-pub const VblankEvent = extern struct {
+const VblankEvent = extern struct {
     type: u32,
     length: u32,
     user_data: u64,
@@ -411,36 +411,36 @@ pub const VblankEvent = extern struct {
 
 pub const ioctl = struct {
     pub const version = ioctlNumber(read_write, 0x00, Version);
-    pub const xe_device_query = ioctlNumber(read_write, 0x40, XeDeviceQuery);
-    pub const xe_gem_create = ioctlNumber(read_write, 0x41, XeGemCreate);
-    pub const gem_close = ioctlNumber(write_only, 0x09, GemClose);
-    pub const get_cap = ioctlNumber(read_write, 0x0c, GetCap);
-    pub const prime_handle_to_fd = ioctlNumber(read_write, 0x2d, PrimeHandle);
-    pub const prime_fd_to_handle = ioctlNumber(read_write, 0x2e, PrimeHandle);
-    pub const set_client_cap = ioctlNumber(write_only, 0x0d, SetClientCap);
-    pub const get_resources = ioctlNumber(read_write, 0xa0, CardResources);
-    pub const set_crtc = ioctlNumber(read_write, 0xa2, Crtc);
-    pub const get_encoder = ioctlNumber(read_write, 0xa6, Encoder);
-    pub const get_connector = ioctlNumber(read_write, 0xa7, Connector);
+    const xe_device_query = ioctlNumber(read_write, 0x40, XeDeviceQuery);
+    const xe_gem_create = ioctlNumber(read_write, 0x41, XeGemCreate);
+    const gem_close = ioctlNumber(write_only, 0x09, GemClose);
+    const get_cap = ioctlNumber(read_write, 0x0c, GetCap);
+    const prime_handle_to_fd = ioctlNumber(read_write, 0x2d, PrimeHandle);
+    const prime_fd_to_handle = ioctlNumber(read_write, 0x2e, PrimeHandle);
+    const set_client_cap = ioctlNumber(write_only, 0x0d, SetClientCap);
+    const get_resources = ioctlNumber(read_write, 0xa0, CardResources);
+    const set_crtc = ioctlNumber(read_write, 0xa2, Crtc);
+    const get_encoder = ioctlNumber(read_write, 0xa6, Encoder);
+    const get_connector = ioctlNumber(read_write, 0xa7, Connector);
     pub const remove_fb = ioctlNumber(read_write, 0xaf, u32);
-    pub const get_property = ioctlNumber(read_write, 0xaa, Property);
-    pub const get_blob = ioctlNumber(read_write, 0xac, GetBlob);
-    pub const get_plane_resources = ioctlNumber(read_write, 0xb5, PlaneResources);
-    pub const get_plane = ioctlNumber(read_write, 0xb6, Plane);
-    pub const object_properties = ioctlNumber(read_write, 0xb9, ObjectProperties);
-    pub const set_object_property = ioctlNumber(read_write, 0xba, SetProperty);
-    pub const add_fb2 = ioctlNumber(read_write, 0xb8, FbCommand2);
-    pub const create_dumb = ioctlNumber(read_write, 0xb2, CreateDumb);
-    pub const map_dumb = ioctlNumber(read_write, 0xb3, MapDumb);
-    pub const destroy_dumb = ioctlNumber(read_write, 0xb4, DestroyDumb);
+    const get_property = ioctlNumber(read_write, 0xaa, Property);
+    const get_blob = ioctlNumber(read_write, 0xac, GetBlob);
+    const get_plane_resources = ioctlNumber(read_write, 0xb5, PlaneResources);
+    const get_plane = ioctlNumber(read_write, 0xb6, Plane);
+    const object_properties = ioctlNumber(read_write, 0xb9, ObjectProperties);
+    const set_object_property = ioctlNumber(read_write, 0xba, SetProperty);
+    const add_fb2 = ioctlNumber(read_write, 0xb8, FbCommand2);
+    const create_dumb = ioctlNumber(read_write, 0xb2, CreateDumb);
+    const map_dumb = ioctlNumber(read_write, 0xb3, MapDumb);
+    const destroy_dumb = ioctlNumber(read_write, 0xb4, DestroyDumb);
     pub const atomic = ioctlNumber(read_write, 0xbc, Atomic);
-    pub const syncobj_create = ioctlNumber(read_write, 0xbf, syncobj.Create);
-    pub const syncobj_destroy = ioctlNumber(read_write, 0xc0, syncobj.Destroy);
-    pub const syncobj_handle_to_fd = ioctlNumber(read_write, 0xc1, syncobj.Handle);
-    pub const syncobj_fd_to_handle = ioctlNumber(read_write, 0xc2, syncobj.Handle);
-    pub const syncobj_timeline_wait = ioctlNumber(read_write, 0xca, syncobj.TimelineWait);
-    pub const syncobj_transfer = ioctlNumber(read_write, 0xcc, syncobj.Transfer);
-    pub const syncobj_timeline_signal = ioctlNumber(read_write, 0xcd, syncobj.TimelineArray);
+    const syncobj_create = ioctlNumber(read_write, 0xbf, syncobj.Create);
+    const syncobj_destroy = ioctlNumber(read_write, 0xc0, syncobj.Destroy);
+    const syncobj_handle_to_fd = ioctlNumber(read_write, 0xc1, syncobj.Handle);
+    const syncobj_fd_to_handle = ioctlNumber(read_write, 0xc2, syncobj.Handle);
+    const syncobj_timeline_wait = ioctlNumber(read_write, 0xca, syncobj.TimelineWait);
+    const syncobj_transfer = ioctlNumber(read_write, 0xcc, syncobj.Transfer);
+    const syncobj_timeline_signal = ioctlNumber(read_write, 0xcd, syncobj.TimelineArray);
 };
 
 const page_flip_event: u32 = 0x01;
@@ -471,14 +471,14 @@ pub fn call(fd: i32, request: u32, argument: anytype) bool {
 }
 
 /// The kernel's connector names, as wlroots and wlr-randr show them (e.g. eDP-1, HDMI-A-1).
-pub fn connectorName(buffer: []u8, kind: u32, index: u32) []const u8 {
+fn connectorName(buffer: []u8, kind: u32, index: u32) []const u8 {
     const names = [_][]const u8{ "Unknown", "VGA", "DVI-I", "DVI-D", "DVI-A", "Composite", "SVIDEO", "LVDS", "Component", "DIN", "DP", "HDMI-A", "HDMI-B", "TV", "eDP", "Virtual", "DSI", "DPI", "Writeback", "SPI", "USB" };
     const base = if (kind < names.len) names[kind] else "Unknown";
     return std.fmt.bufPrint(buffer, "{s}-{d}", .{ base, index }) catch base;
 }
 
 /// A scan-out buffer: CPU-mapped dumb memory registered as a framebuffer.
-pub const Dumb = struct {
+const Dumb = struct {
     handle: u32 = 0,
     fb: u32 = 0,
     pitch: u32 = 0,
@@ -1002,7 +1002,7 @@ pub const Card = struct {
     }
 
     /// A DRM object's property by name, with its current value.
-    pub fn findProperty(self: *Card, object: u32, kind: u32, name: []const u8) ?struct { id: u32, value: u64 } {
+    fn findProperty(self: *Card, object: u32, kind: u32, name: []const u8) ?struct { id: u32, value: u64 } {
         var ids: [64]u32 = undefined;
         var values: [64]u64 = undefined;
         var request: ObjectProperties = .{ .props_ptr = @intFromPtr(&ids), .prop_values_ptr = @intFromPtr(&values), .count_props = ids.len, .obj_id = object, .obj_type = kind };
@@ -1174,14 +1174,14 @@ pub const syncobj = struct {
     pub const Destroy = extern struct { handle: u32 = 0, pad: u32 = 0 };
     pub const Handle = extern struct { handle: u32 = 0, flags: u32 = 0, fd: i32 = -1, pad: u32 = 0, point: u64 = 0 };
     pub const Transfer = extern struct { src_handle: u32 = 0, dst_handle: u32 = 0, src_point: u64 = 0, dst_point: u64 = 0, flags: u32 = 0, pad: u32 = 0 };
-    pub const TimelineArray = extern struct { handles: u64 = 0, points: u64 = 0, count_handles: u32 = 0, flags: u32 = 0 };
-    pub const TimelineWait = extern struct { handles: u64 = 0, points: u64 = 0, timeout_nsec: i64 = 0, count_handles: u32 = 0, flags: u32 = 0, first_signaled: u32 = 0, pad: u32 = 0, deadline_nsec: u64 = 0 };
+    const TimelineArray = extern struct { handles: u64 = 0, points: u64 = 0, count_handles: u32 = 0, flags: u32 = 0 };
+    const TimelineWait = extern struct { handles: u64 = 0, points: u64 = 0, timeout_nsec: i64 = 0, count_handles: u32 = 0, flags: u32 = 0, first_signaled: u32 = 0, pad: u32 = 0, deadline_nsec: u64 = 0 };
 
     const export_sync_file: u32 = 1 << 0;
     const import_sync_file: u32 = 1 << 0;
     const wait_for_submit: u32 = 1 << 1;
     const wait_available: u32 = 1 << 2;
-    pub const cap_syncobj_timeline: u64 = 0x14;
+    const cap_syncobj_timeline: u64 = 0x14;
 
     /// Whether the device supports timeline syncobjs.
     pub fn supported(fd: i32) bool {

@@ -117,7 +117,7 @@ pub const View = struct {
         self.hover = null;
         self.pressed = null;
     }
-    pub fn invalidateTooltip(self: *View) void {
+    fn invalidateTooltip(self: *View) void {
         if (self.tooltip_mask) |mask| mask.deinit(self.allocator);
         self.tooltip_mask = null;
         self.tooltip_index = null;

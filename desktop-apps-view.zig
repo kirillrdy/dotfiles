@@ -173,7 +173,7 @@ pub const Search = struct {
     }
 };
 pub const PageArrow = enum(i32) { prev = -1, next = 1 };
-pub fn pageArrowRect(grid: Grid, arrow: PageArrow) Rect {
+fn pageArrowRect(grid: Grid, arrow: PageArrow) Rect {
     const cx = if (arrow == .next) grid.width * 0.95 else grid.width * 0.05;
     const cy = (grid.height - 40) / 2;
     return .{ .x = cx - 30, .y = cy - 30, .width = 60, .height = 60 };

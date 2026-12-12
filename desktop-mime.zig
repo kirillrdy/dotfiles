@@ -226,7 +226,7 @@ pub const Database = struct {
     }
 
     /// Types whose globs match a file name, best first, as xdgmime returns them.
-    pub fn fromName(self: *const Database, name: []const u8, out: *[10][]const u8) usize {
+    fn fromName(self: *const Database, name: []const u8, out: *[10][]const u8) usize {
         var lower_buffer: [std.fs.max_name_bytes]u8 = undefined;
         if (name.len > lower_buffer.len) return 0;
         const lower = std.ascii.lowerString(&lower_buffer, name);
@@ -415,7 +415,7 @@ fn looksLikeText(data: []const u8) bool {
 }
 
 /// fnmatch without flags beyond case folding: * ? and [...] classes.
-pub fn fnmatch(pattern: []const u8, name: []const u8, fold: bool) bool {
+fn fnmatch(pattern: []const u8, name: []const u8, fold: bool) bool {
     var p: usize = 0;
     var n: usize = 0;
     var star_p: ?usize = null;

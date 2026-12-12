@@ -125,7 +125,6 @@ const Screen = struct {
 const State = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    loop: *mainloop.MainLoop,
     client: *native.Client,
     listener: native.Listener = undefined,
     screens: std.ArrayList(*Screen) = .empty,
@@ -467,11 +466,10 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *std.process.Envir
     var state: State = .{
         .allocator = allocator,
         .io = io,
-        .loop = loop,
         .client = client,
         .view = &greeter_view,
         .users = users,
-        .prompt = .{ .loop = loop, .io = io, .password = password },
+        .prompt = .{ .loop = loop, .password = password },
         .dm_fd = dm_fd,
         .stage = if (users.len > 0) .user_list else .username,
     };

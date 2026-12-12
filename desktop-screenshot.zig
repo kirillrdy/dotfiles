@@ -418,7 +418,7 @@ pub const SelectionOverlay = struct {
     }
 };
 
-pub fn paintSelectionRegion(buffer: raster.Buffer, scale: u32, selected: ?Rect) void {
+fn paintSelectionRegion(buffer: raster.Buffer, scale: u32, selected: ?Rect) void {
     @memset(buffer.pixels, 0x59000000); // 35% black, including inactive outputs.
     const rect = selected orelse return;
     if (rect.w <= 1 or rect.h <= 1) return;

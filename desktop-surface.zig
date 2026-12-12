@@ -10,7 +10,7 @@ const wl = protocol;
 const input = @import("desktop-input.zig");
 const raster = @import("desktop-raster.zig");
 
-pub const ShmBuffer = struct {
+const ShmBuffer = struct {
     buffer: wl.wl_buffer,
     memory: [*]u8,
     size: usize,

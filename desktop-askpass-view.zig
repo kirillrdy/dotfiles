@@ -136,7 +136,7 @@ pub const View = struct {
     fn lastEntryRect(self: *const View) Rect {
         return if (self.confirmation) self.confirmationRect() else self.entryRect();
     }
-    pub fn choiceRect(self: *const View, index: usize) Rect {
+    fn choiceRect(self: *const View, index: usize) Rect {
         return .{ .x = margin, .y = self.entryRect().y + @as(f64, @floatFromInt(index * 50)), .width = @floatFromInt(self.width - 2 * margin), .height = 42 };
     }
     pub fn targetRect(self: *const View, target: Target) Rect {

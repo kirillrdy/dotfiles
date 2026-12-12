@@ -12,7 +12,7 @@ pub const ERR: u32 = 8;
 pub const HUP: u32 = 16;
 
 /// What a socket has when it stops blocking a peek.
-pub const SocketState = enum {
+const SocketState = enum {
     readable,
     hangup,
     failed,
@@ -116,7 +116,7 @@ pub fn receive(fd: Fd, buffer: []u8, allocator: std.mem.Allocator, fds: *std.Arr
 
 /// Extracts SCM_RIGHTS file descriptors from a recvmsg control buffer, closing
 /// any remaining descriptors on limit overflow or OOM.
-pub fn takeFds(allocator: std.mem.Allocator, list: *std.ArrayList(Fd), control: []const u8, limit: usize) error{ OutOfMemory, Protocol }!void {
+fn takeFds(allocator: std.mem.Allocator, list: *std.ArrayList(Fd), control: []const u8, limit: usize) error{ OutOfMemory, Protocol }!void {
     var offset: usize = 0;
     while (offset + 16 <= control.len) {
         const len = std.mem.readInt(usize, control[offset..][0..8], .little);

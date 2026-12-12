@@ -49,7 +49,7 @@ pub fn fetch(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proce
 }
 
 pub const Window = struct { used: f64, reset_at: ?i64 = null };
-pub const Report = struct {
+const Report = struct {
     name: []const u8,
     windows: [2]?Window = .{ null, null },
     /// Explains why usage cannot be shown; becomes the tooltip and popup error.
@@ -62,7 +62,7 @@ pub fn unavailable(name: []const u8, message: []const u8) Report {
 
 /// The report for a usage response other than HTTP 200, or null for 200.
 /// A rejected login (401 or 403) shows `relogin`.
-pub fn statusError(allocator: std.mem.Allocator, name: []const u8, status: std.http.Status, relogin: []const u8) !?Report {
+fn statusError(allocator: std.mem.Allocator, name: []const u8, status: std.http.Status, relogin: []const u8) !?Report {
     const code = @backingInt(status);
     if (code == 200) return null;
     if (code == 401 or code == 403) return unavailable(name, relogin);
@@ -70,7 +70,7 @@ pub fn statusError(allocator: std.mem.Allocator, name: []const u8, status: std.h
 }
 
 /// Validates a bearer token against header injection and formats an Authorization header.
-pub fn bearerHeader(allocator: std.mem.Allocator, token: []const u8) !std.http.Header {
+fn bearerHeader(allocator: std.mem.Allocator, token: []const u8) !std.http.Header {
     if (std.mem.indexOfAny(u8, token, "\r\n") != null) return error.InvalidToken;
     return .{ .name = "Authorization", .value = try std.fmt.allocPrint(allocator, "Bearer {s}", .{token}) };
 }
@@ -80,7 +80,7 @@ pub fn stamp(value: std.json.Value) ?i64 {
     const n = jsonNumber(value) orelse return null;
     return if (@abs(n) < 1e12) @intFromFloat(n) else null;
 }
-pub fn jsonNumber(v: std.json.Value) ?f64 {
+fn jsonNumber(v: std.json.Value) ?f64 {
     const n: f64 = switch (v) {
         .integer => |n| @floatFromInt(n),
         .float => |n| n,
@@ -88,16 +88,16 @@ pub fn jsonNumber(v: std.json.Value) ?f64 {
     };
     return if (std.math.isFinite(n)) n else null;
 }
-pub fn jsonGet(o: std.json.Value, key: []const u8) std.json.Value {
+fn jsonGet(o: std.json.Value, key: []const u8) std.json.Value {
     return if (o == .object) o.object.get(key) orelse .null else .null;
 }
-pub fn jsonString(v: std.json.Value) []const u8 {
+fn jsonString(v: std.json.Value) []const u8 {
     return if (v == .string) v.string else "";
 }
 pub fn parseJson(allocator: std.mem.Allocator, s: []const u8) !std.json.Value {
     return (try std.json.parseFromSlice(std.json.Value, allocator, s, .{ .allocate = .alloc_always })).value;
 }
-pub fn localTime(allocator: std.mem.Allocator, zone: *const Zone, unix_time: i64, comptime format: [:0]const u8) ![]const u8 {
+fn localTime(allocator: std.mem.Allocator, zone: *const Zone, unix_time: i64, comptime format: [:0]const u8) ![]const u8 {
     const value = @import("desktop-datetime.zig").DateTime.fromUnix(zone, unix_time) catch return error.InvalidTime;
     var buffer: [128]u8 = undefined;
     return allocator.dupe(u8, value.format(&buffer, format) catch return error.InvalidTime);

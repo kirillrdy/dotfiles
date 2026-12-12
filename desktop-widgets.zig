@@ -47,7 +47,7 @@ pub const Module = struct {
 };
 
 /// Native popup controller using the module's existing usage view.
-pub const UsagePopup = struct {
+const UsagePopup = struct {
     module: *Module,
     popup: popup.Host = undefined,
 
@@ -198,7 +198,7 @@ fn select_power(m: *Module, profile: power_backend.Profile) void {
     }
     update_power(m);
 }
-pub fn update_clock(m: *Module) bool {
+fn update_clock(m: *Module) bool {
     var buffer: [64]u8 = undefined;
     if (DateTime.now(m.io, m.resources.localZone())) |now| if (now.format(&buffer, "%b %-d\u{2002}%H:%M")) |label| {
         if (!std.mem.eql(u8, m.view.clock.value, label)) {
@@ -209,7 +209,7 @@ pub fn update_clock(m: *Module) bool {
     if (m.date_controls) |controls| controls.tick();
     return true;
 }
-pub fn make_calendar(m: *Module) callconv(.c) void {
+fn make_calendar(m: *Module) callconv(.c) void {
     m.date_controls = date_menu.Controls.create(m.allocator, m.io, m.environ, m.loop, m.resources, .{
         .context = m,
         .clear = &history_clear,
@@ -273,11 +273,11 @@ pub fn usage_refresh(m: *Module) void {
     if (m.on_redraw) |cb| cb(m.redraw_context);
     refresh.call(refresh.context, source);
 }
-pub fn make_usage_menu(m: *Module) callconv(.c) void {
+fn make_usage_menu(m: *Module) callconv(.c) void {
     m.usage_menu = UsagePopup.create(m) catch @panic("cannot create usage popup");
 }
 /// The remaining percent of a usage window, if it is a number.
-pub fn windowPercent(window: panel_data.Window) ?f64 {
+fn windowPercent(window: panel_data.Window) ?f64 {
     const percent = window.percent orelse return null;
     return if (std.math.isFinite(percent)) std.math.clamp(percent, 0, 100) else null;
 }
@@ -289,7 +289,7 @@ pub fn setWindows(view: *native.View, windows: []const panel_data.Window) void {
         view.window_pace[i] = if (view.window_percent[i] != null) window.pace else null;
     }
 }
-pub fn update_usage(m: *Module, content: panel_data.Update) void {
+fn update_usage(m: *Module, content: panel_data.Update) void {
     setWindows(&m.view, content.windows);
     setUsage(m.allocator, &m.usage, content);
     if (m.usage_menu) |menu| menu.redraw();

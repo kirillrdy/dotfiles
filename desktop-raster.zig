@@ -567,7 +567,7 @@ fn pixel(image: Image, x: usize, y: usize) [4]u32 {
 }
 
 pub const Filter = enum { good, bilinear };
-pub const Extend = enum { none, pad };
+const Extend = enum { none, pad };
 
 fn edgePixel(image: Image, x: i64, y: i64, extend: Extend) [4]u32 {
     if (extend == .none) {
@@ -660,7 +660,7 @@ pub fn blit(target: Buffer, image: Image, destination: Rect, clip: ?Region) !voi
     return blitWithOptions(target, image, destination, .{ .clip = clip });
 }
 
-pub const BlitOptions = struct {
+const BlitOptions = struct {
     clip: ?Region = null,
     /// Antialiased clipping shape in physical pixel coordinates.
     shape: ?Shape = null,

@@ -173,7 +173,7 @@ pub const PW_CLIENT_NODE_EVENT_PORT_SET_MIX_INFO = 11;
 // Shared memory: io areas, buffer chunks and the driver's clock and position.
 pub const spa_io_buffers = extern struct { status: i32, buffer_id: u32 };
 pub const spa_chunk = extern struct { offset: u32, size: u32, stride: i32, flags: i32 };
-pub const spa_fraction = extern struct { num: u32, denom: u32 };
+const spa_fraction = extern struct { num: u32, denom: u32 };
 pub const spa_io_clock = extern struct {
     flags: u32,
     id: u32,
@@ -201,7 +201,7 @@ pub const spa_io_position = extern struct {
 };
 // PipeWire's node activation record (src/pipewire/private.h), shared between
 // the server and each client. Its first word after `status` holds bitfields.
-pub const pw_node_activation_state = extern struct { status: i32, required: i32, pending: i32 };
+const pw_node_activation_state = extern struct { status: i32, required: i32, pending: i32 };
 pub const pw_node_activation = extern struct {
     status: u32,
     bits: u32,

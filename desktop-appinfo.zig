@@ -34,7 +34,6 @@ pub const App = struct {
     dbus_activatable: bool = false,
     only_show_in: ?[]const []const u8 = null,
     not_show_in: ?[]const []const u8 = null,
-    startup_wm_class: ?[]const u8 = null,
     /// The MimeType list, as written.
     mime_types: []const []const u8 = &.{},
 
@@ -95,7 +94,6 @@ pub const App = struct {
         self.dbus_activatable = file.boolean(group, "DBusActivatable");
         self.only_show_in = file.list(group, "OnlyShowIn");
         self.not_show_in = file.list(group, "NotShowIn");
-        self.startup_wm_class = file.string(group, "StartupWMClass");
         self.mime_types = file.list(group, "MimeType") orelse &.{};
         return self;
     }
@@ -125,7 +123,7 @@ pub const App = struct {
     }
 
     /// Whether the command accepts URIs (%u or %U) rather than only local files.
-    pub fn supportsUris(self: *const App) bool {
+    fn supportsUris(self: *const App) bool {
         const command = self.exec orelse return false;
         return std.mem.indexOf(u8, command, "%u") != null or std.mem.indexOf(u8, command, "%U") != null;
     }
@@ -140,7 +138,7 @@ pub const App = struct {
     /// expand_application_parameters: %u and %f take one, %U and %F take all,
     /// and a command without them gets one file appended. %f gives local paths
     /// and skips URIs without one.
-    pub fn argvFor(self: *const App, allocator: std.mem.Allocator, uris: *[]const []const u8) ![][]u8 {
+    fn argvFor(self: *const App, allocator: std.mem.Allocator, uris: *[]const []const u8) ![][]u8 {
         const command = self.exec orelse return error.MissingCommand;
         var expanded: std.ArrayList(u8) = .empty;
         defer expanded.deinit(allocator);
@@ -241,7 +239,7 @@ pub const App = struct {
     }
 };
 
-pub const LaunchOptions = struct {
+const LaunchOptions = struct {
     uris: []const []const u8 = &.{},
     /// An xdg-activation token for the started application.
     activation_token: ?[]const u8 = null,
@@ -348,7 +346,7 @@ fn iconName(value: []const u8) []const u8 {
 /// The languages to try for localized keys, as g_get_language_names: each
 /// locale from $LANGUAGE, $LC_ALL, $LC_MESSAGES or $LANG with its variants
 /// from most to least specific, then "C".
-pub fn languageNames(environ: *const std.process.Environ.Map, allocator: std.mem.Allocator) ![]const []const u8 {
+fn languageNames(environ: *const std.process.Environ.Map, allocator: std.mem.Allocator) ![]const []const u8 {
     var value: []const u8 = "C";
     for ([_][]const u8{ "LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG" }) |name| if (environ.get(name)) |found| if (found.len > 0) {
         value = found;
@@ -389,7 +387,7 @@ fn appendVariants(allocator: std.mem.Allocator, names: *std.ArrayList([]const u8
 
 /// The parts of GKeyFile the desktop entry specification needs. Values are
 /// decoded into the allocator given to `parse`, normally an arena.
-pub const KeyFile = struct {
+const KeyFile = struct {
     allocator: std.mem.Allocator,
     first_group: ?[]const u8 = null,
     entries: std.ArrayList(Entry) = .empty,
@@ -437,7 +435,7 @@ pub const KeyFile = struct {
     }
 
     /// The value for the first matching language, as g_key_file_get_locale_string.
-    pub fn localeString(self: *const KeyFile, group: []const u8, key: []const u8, languages: []const []const u8) ?[]const u8 {
+    fn localeString(self: *const KeyFile, group: []const u8, key: []const u8, languages: []const []const u8) ?[]const u8 {
         var name: [256]u8 = undefined;
         for (languages) |language| {
             const localized = std.fmt.bufPrint(&name, "{s}[{s}]", .{ key, language }) catch continue;
@@ -500,7 +498,7 @@ pub const KeyFile = struct {
 /// quotes are literal, double quotes allow \ before $ ` " \ and newline, a
 /// backslash outside quotes escapes the next byte, and # starts a comment at
 /// the beginning of a word. Nothing is expanded.
-pub fn shellParse(allocator: std.mem.Allocator, command: []const u8) ![][]u8 {
+fn shellParse(allocator: std.mem.Allocator, command: []const u8) ![][]u8 {
     var words: std.ArrayList([]u8) = .empty;
     var word: std.ArrayList(u8) = .empty;
     var in_word = false;
@@ -628,8 +626,8 @@ test "detached programs report exec failures" {
     const environ = &test_environment;
     const allocator = std.testing.allocator;
     try spawnDetached(std.testing.io, environ, allocator, null, &.{ "true", "argument" }, .{});
-    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, environ, allocator, null, &.{"/nonexistent/desktop-process-test"}, .{}));
-    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, environ, allocator, null, &.{"desktop-process-test-missing-program"}, .{}));
+    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, environ, allocator, null, &.{"/nonexistent/program"}, .{}));
+    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, environ, allocator, null, &.{"desktop-missing-program"}, .{}));
     try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, environ, allocator, null, &.{"true"}, .{ .directory = "/nonexistent/directory" }));
 }
 
@@ -815,7 +813,7 @@ fn declares(app: *const App, mime: []const u8, db: ?*const @import("desktop-mime
 /// The application GIO's g_app_info_get_default_for_type picks: for the type
 /// and then each ancestor, the defaults from every mimeapps.list, then added
 /// associations and each directory's mimeinfo.cache, skipping removed ones.
-pub fn defaultFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u8, must_support_uris: bool) ?*App {
+fn defaultFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u8, must_support_uris: bool) ?*App {
     const apps = allFor(gpa, resources, content_type) catch return null;
     defer {
         for (apps) |app| app.unref();
@@ -829,7 +827,7 @@ pub fn defaultFor(gpa: std.mem.Allocator, resources: *Resources, content_type: [
 /// for the type and then each ancestor, the defaults from every mimeapps.list,
 /// then added associations and each directory's mimeinfo.cache, skipping
 /// removed ones. The caller unrefs each application and frees the slice.
-pub fn allFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u8) ![]*App {
+fn allFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u8) ![]*App {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const allocator = arena.allocator();
@@ -892,7 +890,7 @@ pub fn defaultForScheme(gpa: std.mem.Allocator, resources: *Resources, scheme: [
 }
 
 /// A URI's scheme as RFC 3986 defines it, or null.
-pub fn uriScheme(uri: []const u8) ?[]const u8 {
+fn uriScheme(uri: []const u8) ?[]const u8 {
     if (uri.len == 0 or !std.ascii.isAlphabetic(uri[0])) return null;
     for (uri, 0..) |byte, i| {
         if (byte == ':') return if (i > 0) uri[0..i] else null;

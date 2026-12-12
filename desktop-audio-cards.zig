@@ -62,7 +62,7 @@ pub const Props = struct {
         writer.endStruct();
     }
     /// Writes the count and pairs of a dictionary inside an enclosing struct.
-    pub fn writeItems(self: *const Props, writer: *wire.Writer) void {
+    fn writeItems(self: *const Props, writer: *wire.Writer) void {
         writer.int(@intCast(self.items.items.len));
         for (self.items.items) |item| {
             writer.string(item.key);
@@ -72,7 +72,7 @@ pub const Props = struct {
 };
 
 /// Characters WirePlumber keeps in device and node names; others become '_'.
-pub fn sanitize(buffer: []u8, text: []const u8) []const u8 {
+fn sanitize(buffer: []u8, text: []const u8) []const u8 {
     const length = @min(buffer.len, text.len);
     for (text[0..length], buffer[0..length]) |char, *slot| {
         slot.* = if (std.ascii.isAlphanumeric(char) or char == '_' or char == '-' or char == '.') char else '_';
@@ -165,7 +165,7 @@ fn nonEmpty(value: ?[]const u8) ?[]const u8 {
 
 /// Completes the properties createDeviceNode sets for a PCM into those of a
 /// session node: name, description, nick, class and priority.
-pub fn nodeProperties(props: *Props, device: *const Props, factory: []const u8, device_global: u32) !void {
+fn nodeProperties(props: *Props, device: *const Props, factory: []const u8, device_global: u32) !void {
     try props.print("device.id", "{d}", .{device_global});
     try props.set("factory.name", factory);
     try props.set("node.pause-on-idle", "false");
@@ -231,7 +231,7 @@ fn savedRouteState(session: *Session, key: []const u8, playback: bool) RouteStat
 }
 
 /// A PCM node created in the daemon for one active device on this card.
-pub const CardNode = struct {
+const CardNode = struct {
     device_id: i32,
     proxy: u32,
     name: []u8,

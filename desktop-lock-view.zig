@@ -30,7 +30,7 @@ pub const Options = struct {
 
 // GNOME Shell unlockDialog.js dims the blurred wallpaper to BLUR_BRIGHTNESS.
 const brightness = 0.65;
-pub const fallback_background: u32 = 0xff1d1d20;
+const fallback_background: u32 = 0xff1d1d20;
 const warning = login.warning;
 
 const avatar_size = 128;

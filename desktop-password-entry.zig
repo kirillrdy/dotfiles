@@ -114,7 +114,7 @@ pub const Buffer = struct {
         };
         return result;
     }
-    pub fn byteOffset(self: *const Buffer, character: usize) usize {
+    fn byteOffset(self: *const Buffer, character: usize) usize {
         var result: usize = 0;
         for (0..character) |_| result = self.next(result);
         return result;

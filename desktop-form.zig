@@ -703,7 +703,7 @@ pub const Form = struct {
             self.relayout();
         }
     }
-    pub fn paintPixels(self: *Form, target: raster.Buffer, scale: u32, footer: bool) !void {
+    fn paintPixels(self: *Form, target: raster.Buffer, scale: u32, footer: bool) !void {
         const width = target.width / scale;
         self.prepareLayout(width, scale);
         if (self.painter) |painter| {

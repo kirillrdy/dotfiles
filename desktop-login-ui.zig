@@ -16,9 +16,9 @@ pub const entry_width: f64 = 280;
 pub const entry_height: f64 = 36;
 pub const button_size: f64 = 36;
 pub const row_spacing: f64 = 12;
-pub const dot_radius: f64 = 3.5;
-pub const dot_spacing: usize = 11;
-pub const max_dots: usize = (@as(usize, @intFromFloat(entry_width)) - 24) / dot_spacing;
+const dot_radius: f64 = 3.5;
+const dot_spacing: usize = 11;
+const max_dots: usize = (@as(usize, @intFromFloat(entry_width)) - 24) / dot_spacing;
 
 /// Monotonic spinner rotation in radians (800 ms period).
 pub fn spinPhase(io: std.Io) f64 {
@@ -123,7 +123,6 @@ pub fn Prompt(comptime App: type) type {
     return struct {
         const Self = @This();
         loop: *mainloop.MainLoop,
-        io: std.Io,
         password: *SecretBuffer,
         /// Characters shown as dots, tracked on the main thread so rendering never
         /// reads the password while the authentication thread may be clearing it.
@@ -146,7 +145,7 @@ pub fn Prompt(comptime App: type) type {
             return !self.busy and !self.done;
         }
         /// Recounts typed characters; returns whether the count changed.
-        pub fn recount(self: *Self) bool {
+        fn recount(self: *Self) bool {
             const count = self.password.charCount();
             if (count == self.typed) return false;
             self.typed = count;

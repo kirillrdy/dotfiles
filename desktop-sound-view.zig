@@ -75,17 +75,17 @@ pub const View = struct {
     pub fn sidebar(self: *const View) f64 {
         return @min(280, @as(f64, @floatFromInt(self.width)) * 0.3);
     }
-    pub fn contentWidth(self: *const View) f64 {
+    fn contentWidth(self: *const View) f64 {
         return @min(576, @as(f64, @floatFromInt(self.width)) - self.sidebar() - 48);
     }
-    pub fn contentX(self: *const View) f64 {
+    fn contentX(self: *const View) f64 {
         return self.sidebar() + (@as(f64, @floatFromInt(self.width)) - self.sidebar() - self.contentWidth()) / 2;
     }
     fn stream(self: *const View, index: usize) bool {
         const row = self.rows.items[index];
         return row.state != null and (row.class == .playback or row.class == .recording);
     }
-    pub fn rowY(self: *const View, index: usize) f64 {
+    fn rowY(self: *const View, index: usize) f64 {
         if (index < 2) return (if (index == 0) @as(f64, 165) else 347) - self.offset;
         var y: f64 = 70;
         for ([_]audio.Class{ .playback, .recording }) |class| {
@@ -135,7 +135,7 @@ pub const View = struct {
         }
         return null;
     }
-    pub fn menuRect(self: *const View) Rect {
+    fn menuRect(self: *const View) Rect {
         const master = self.expanded orelse return .{};
         const field = self.rect(.{ .row = master, .control = .device });
         const h = @as(f64, @floatFromInt(@min(self.deviceCount(master), self.menuCapacity()) * 44)) + 12;
