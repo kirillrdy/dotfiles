@@ -272,7 +272,7 @@ const Server = struct {
         if (!std.mem.eql(u8, o.owner, owner)) return error.NoSession;
         return o;
     }
-    fn decode(self: *Server, secret: Secret, owner: []const u8, allocator: std.mem.Allocator) !struct { value: []const u8, content_type: []const u8 } {
+    fn decode(self: *Server, secret: Secret, owner: []const u8, allocator: std.mem.Allocator) !struct { value: []u8, content_type: []const u8 } {
         const s = try self.session(secret[0].value, owner);
         const parameters = secret[1].value;
         const value = secret[2].value;
@@ -525,6 +525,7 @@ const Server = struct {
             if (label.len > 4096) return error.LimitsExceeded;
             const attrs = try attributeValue(allocator, lookup(args[0], prefix ++ "Item.Attributes") orelse return error.InvalidArgs);
             const decoded = try self.decode(args[1], owner, allocator);
+            defer std.crypto.secureZero(u8, decoded.value);
             var id: u64 = 0;
             if (args[2]) for (index.items) |item| {
                 if (item.collection == o.id and item.attributes.len == attrs.len and matches(item, attrs)) {
@@ -554,6 +555,7 @@ const Server = struct {
         }
         if (std.mem.eql(u8, verb, "SetSecret")) {
             const decoded = try self.decode((try read(message, struct { Secret }))[0], owner, allocator);
+            defer std.crypto.secureZero(u8, decoded.value);
             var index = self.vault.index();
             const item = try editEntry(Item, allocator, &index.items, o.id);
             item.modified = now(self.io);

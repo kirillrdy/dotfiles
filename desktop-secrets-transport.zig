@@ -47,7 +47,10 @@ pub fn encode(allocator: std.mem.Allocator, key: [16]u8, iv: [16]u8, plain: []co
 pub fn decode(allocator: std.mem.Allocator, key: [16]u8, iv: []const u8, cipher: []const u8) ![]u8 {
     if (iv.len != 16 or cipher.len == 0 or cipher.len % 16 != 0) return error.InvalidCiphertext;
     const out = try allocator.alloc(u8, cipher.len);
-    defer allocator.free(out);
+    defer {
+        std.crypto.secureZero(u8, out);
+        allocator.free(out);
+    }
     var previous = iv[0..16].*;
     const aes = std.crypto.core.aes.Aes128.initDec(key);
     var i: usize = 0;
