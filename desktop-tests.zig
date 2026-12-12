@@ -1,9 +1,9 @@
 const std = @import("std");
 const panel = @import("desktop-panel-data.zig");
-const antigravity = @import("desktop-antigravity.zig");
 const usage = @import("desktop-usage.zig");
 const codex = usage.codex;
 const claude = usage.claude;
+const antigravity = usage.antigravity;
 /// Usage tests format times in UTC.
 const utc = &@import("desktop-datetime.zig").Zone.utc;
 const expect = std.testing.expect;
@@ -169,7 +169,6 @@ test {
     _ = @import("desktop-xcursor.zig");
     _ = @import("desktop-switcher.zig");
     _ = @import("desktop-overview.zig");
-    _ = @import("desktop-overview-layout.zig");
     _ = @import("tests/desktop-overview-render.zig");
     _ = @import("desktop-surface.zig");
     _ = @import("desktop-screenshot.zig");

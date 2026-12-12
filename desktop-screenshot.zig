@@ -3,7 +3,6 @@ const native = @import("desktop-surface.zig");
 const std = @import("std");
 const linux = std.os.linux;
 pub const wl = @import("wayland-client");
-const clipboard = @import("desktop-clipboard.zig");
 const mainloop = @import("desktop-loop");
 pub const png = @import("desktop-png.zig");
 const raster = @import("desktop-raster.zig");
@@ -557,7 +556,11 @@ pub const Service = struct {
         const path = try std.fmt.allocPrint(self.allocator, "{s}/Screenshot_{s}.png", .{ directory, timestamp });
         defer self.allocator.free(path);
         try writeFile(self.io, path, encoded);
-        try clipboard.copyBytes(self.allocator, self.io, self.environ, encoded, "image/png", false, false);
+        const client = try native.Client.acquire(self.allocator, self.io, self.environ, self.loop);
+        defer client.release();
+        if (client.seats.items.len > 0) if (client.seats.items[0].clipboard) |device| {
+            device.copyBytes(encoded, &.{ "image/png", "image/x-png" });
+        };
     }
 };
 

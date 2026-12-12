@@ -6,7 +6,6 @@ const macos = @import("desktop-darwin.zig");
 const network = @import("desktop-network.zig");
 const audio = @import("desktop-audio.zig");
 const battery = @import("desktop-battery.zig");
-const antigravity = @import("desktop-antigravity.zig");
 const usage = @import("desktop-usage.zig");
 const Action = @import("desktop-command.zig").Action;
 pub const Item = struct {
@@ -307,6 +306,6 @@ pub fn sample(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proc
         return .{ .items = items };
     }
     const now = std.Io.Clock.real.now(io).toSeconds();
-    const report = if (demo) usage.demo(now) else if (std.mem.eql(u8, kind, "claude")) usage.claude.read(allocator, io, environ) else if (std.mem.eql(u8, kind, "antigravity")) antigravity.read(allocator, io, environ) else usage.codex.read(allocator, io, environ);
+    const report = if (demo) usage.demo(now) else if (std.mem.eql(u8, kind, "claude")) usage.claude.read(allocator, io, environ) else if (std.mem.eql(u8, kind, "antigravity")) usage.antigravity.read(allocator, io, environ) else usage.codex.read(allocator, io, environ);
     return usage.update(allocator, zone, report, usageIcon(kind), now);
 }

@@ -32,17 +32,23 @@ pub const Device = struct {
         self.seat.client.allocator.destroy(self);
     }
     pub fn copy(self: *Device, value: []const u8) void {
-        if (self.stopped or value.len > capacity) return;
+        if (value.len > capacity) return;
+        self.copyOffered(value, &.{ utf8, "text/plain" }, true);
+    }
+    pub fn copyBytes(self: *Device, value: []const u8, mimes: []const []const u8) void {
+        self.copyOffered(value, mimes, false);
+    }
+    fn copyOffered(self: *Device, value: []const u8, mimes: []const []const u8, is_text: bool) void {
+        if (self.stopped) return;
         const manager = self.seat.client.clipboard_manager orelse return;
         const source = self.seat.client.allocator.create(Source) catch return;
-        const text = self.seat.client.allocator.dupe(u8, value) catch {
+        const bytes = self.seat.client.allocator.dupe(u8, value) catch {
             self.seat.client.allocator.destroy(source);
             return;
         };
-        source.* = .{ .device = self, .proxy = manager.create_data_source(), .text = text };
+        source.* = .{ .device = self, .proxy = manager.create_data_source(), .bytes = bytes, .is_text = is_text };
         source.proxy.listen(Source, source, Source.sourceEvent);
-        source.proxy.offer(utf8);
-        source.proxy.offer("text/plain");
+        for (mimes) |mime| source.proxy.offer(mime);
         if (self.source) |previous| previous.destroy();
         self.source = source;
         self.proxy.set_selection(source.proxy);
@@ -53,10 +59,10 @@ pub const Device = struct {
             callback(context, null);
             return;
         }
-        if (self.source) |source| {
-            callback(context, source.text);
+        if (self.source) |source| if (source.is_text) {
+            callback(context, source.bytes);
             return;
-        }
+        };
         const offer = self.selection orelse {
             callback(context, null);
             return;
@@ -146,7 +152,8 @@ const Offer = struct {
 const Source = struct {
     device: *Device,
     proxy: wl.zwlr_data_control_source_v1,
-    text: []u8,
+    bytes: []u8,
+    is_text: bool = true,
     fn sourceEvent(self: *Source, _: wl.zwlr_data_control_source_v1, event: wl.zwlr_data_control_source_v1.Event) void {
         switch (event) {
             .send => |value| self.write(value.fd),
@@ -157,13 +164,42 @@ const Source = struct {
         }
     }
     fn write(self: *Source, fd: i32) void {
-        defer _ = linux.close(fd);
+        const client = self.device.seat.client;
         // Text is bounded to PIPE_BUF, so the empty transfer pipe cannot block.
-        fdio.blockingFile(fd).writeStreamingAll(self.device.seat.client.io, self.text) catch {};
+        if (self.bytes.len <= capacity) {
+            defer _ = linux.close(fd);
+            fdio.blockingFile(fd).writeStreamingAll(client.io, self.bytes) catch {};
+            return;
+        }
+        const Job = struct {
+            allocator: std.mem.Allocator,
+            io: std.Io,
+            fd: i32,
+            bytes: []u8,
+            fn run(job: *@This()) void {
+                defer _ = linux.close(job.fd);
+                fdio.blockingFile(job.fd).writeStreamingAll(job.io, job.bytes) catch {};
+            }
+            fn done(job: *@This()) void {
+                job.allocator.free(job.bytes);
+                job.allocator.destroy(job);
+            }
+        };
+        const job = client.allocator.create(Job) catch {
+            _ = linux.close(fd);
+            return;
+        };
+        const copy = client.allocator.dupe(u8, self.bytes) catch {
+            client.allocator.destroy(job);
+            _ = linux.close(fd);
+            return;
+        };
+        job.* = .{ .allocator = client.allocator, .io = client.io, .fd = fd, .bytes = copy };
+        client.loop.background(job, Job.run, Job.done);
     }
     fn destroy(self: *Source) void {
         self.proxy.destroy();
-        self.device.seat.client.allocator.free(self.text);
+        self.device.seat.client.allocator.free(self.bytes);
         self.device.seat.client.allocator.destroy(self);
     }
 };
@@ -236,7 +272,7 @@ const native = @import("desktop-surface.zig");
 
 /// Hands `data` to a background `wl-copy` process that owns the
 /// selection until another client replaces it. Returns once the selection is set.
-pub fn copyBytes(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, data: []const u8, mime: ?[]const u8, primary: bool, paste_once: bool) !void {
+fn copyBytes(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, data: []const u8, mime: ?[]const u8, primary: bool, paste_once: bool) !void {
     _ = allocator;
     const created = linux.memfd_create("desktop-clipboard", linux.MFD.CLOEXEC);
     if (linux.errno(created) != .SUCCESS) return error.ClipboardFailed;
