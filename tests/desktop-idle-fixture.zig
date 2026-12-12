@@ -34,7 +34,7 @@ pub fn main(ctx: fixture_util.Context) !void {
         .session_inhibit = session,
     });
     service_ptr = service;
-    const usr1 = ctx.loop.signal(@as(c_int, @intCast(@backingInt(std.posix.SIG.USR1))), {}, toggleAudio);
+    const usr1 = ctx.loop.signal(@intCast(@backingInt(std.posix.SIG.USR1)), {}, toggleAudio);
     defer _ = ctx.loop.remove(usr1);
     fixture_util.runUntilTerm(ctx.loop);
     service_ptr = null;

@@ -104,10 +104,6 @@ pub const Options = struct {
     }
 };
 
-/// Write complete PNGs to files, pipes and clipboard receivers, retrying EINTR.
-pub fn writeAll(io: std.Io, fd: c_int, bytes: []const u8) !void {
-    fdio.blockingFile(fd).writeStreamingAll(io, bytes) catch return error.WriteFailed;
-}
 fn writeFile(io: std.Io, path: []const u8, bytes: []const u8) !void {
     var file = std.Io.Dir.cwd().createFile(io, path, .{ .truncate = true }) catch return error.WriteFailed;
     defer file.close(io);
@@ -596,7 +592,7 @@ pub fn captureAndWrite(options: Options, allocator: std.mem.Allocator, io: std.I
 
     if (options.file_path) |path| {
         if (std.mem.eql(u8, path, "-")) {
-            try writeAll(io, std.Io.File.stdout().handle, encoded);
+            if (!fdio.writeAll(io, std.Io.File.stdout().handle, encoded)) return error.WriteFailed;
         } else {
             try writeFile(io, path, encoded);
         }

@@ -5,6 +5,7 @@
 //! under `systemd --user`.
 const std = @import("std");
 const linux = std.os.linux;
+const fdio = @import("desktop-fd");
 const users = @import("desktop-users.zig");
 const dbus = @import("dbus");
 const greeter = @import("desktop-greeter.zig");
@@ -29,7 +30,7 @@ fn forkProcess() ?linux.pid_t {
     return @intCast(rc);
 }
 
-fn activateVt(io: std.Io, vt: c_int) void {
+fn activateVt(io: std.Io, vt: i32) void {
     const tty = std.Io.Dir.cwd().openFile(io, "/dev/tty0", .{ .mode = .read_write }) catch return;
     defer tty.close(io);
     _ = linux.ioctl(tty.handle, VT_ACTIVATE, @intCast(vt));
@@ -192,7 +193,7 @@ fn unlockSecrets(allocator: std.mem.Allocator, io: std.Io, username: []const u8,
     const envp = env.createPosixBlock(allocator, .{}) catch return;
     defer envp.deinit(allocator);
 
-    var fds: [2]c_int = undefined;
+    var fds: [2]i32 = undefined;
     if (linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds) != 0) return;
     const child = forkProcess() orelse {
         _ = linux.close(fds[0]);
@@ -237,7 +238,7 @@ fn runGreeterRound(allocator: std.mem.Allocator, io: std.Io, environ: *const std
     const greeter_gid = greeter_pw.gid;
     const greeter_home: [*:0]const u8 = if (greeter_pw.home().len > 0) greeter_pw.home().ptr else "/var/lib/greeter";
 
-    var fds: [2]c_int = undefined;
+    var fds: [2]i32 = undefined;
     if (linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM, 0, &fds) != 0) return null;
 
     // Fork a dedicated session leader so logind never moves the DM daemon
@@ -279,7 +280,7 @@ fn runGreeterRound(allocator: std.mem.Allocator, io: std.Io, environ: *const std
             linux.exit_group(1);
         };
         if (child_pid == 0) {
-            const target_fd: c_int = 3;
+            const target_fd: i32 = 3;
             if (fds[1] != target_fd) {
                 if (linux.errno(linux.dup2(fds[1], target_fd)) != .SUCCESS) linux.exit_group(1);
                 _ = linux.close(fds[1]);
@@ -310,33 +311,33 @@ fn runGreeterRound(allocator: std.mem.Allocator, io: std.Io, environ: *const std
     var auth_result: ?AuthResult = null;
     while (dm_running.load(.acquire)) {
         var op_byte: [1]u8 = undefined;
-        if (!greeter.readAll(io, fds[0], &op_byte)) break;
+        if (!fdio.readAll(io, fds[0], &op_byte)) break;
         if (op_byte[0] == @backingInt(greeter.Op.power)) {
             var action_byte: [1]u8 = undefined;
-            if (!greeter.readAll(io, fds[0], &action_byte)) break;
+            if (!fdio.readAll(io, fds[0], &action_byte)) break;
             const ok = performPower(allocator, io, environ, action_byte[0]);
             const reply = [1]u8{if (ok) @backingInt(greeter.Reply.ok) else @backingInt(greeter.Reply.failed)};
-            _ = greeter.writeAll(io, fds[0], &reply);
+            _ = fdio.writeAll(io, fds[0], &reply);
         } else if (op_byte[0] == @backingInt(greeter.Op.auth)) {
             var lengths: [4]u8 = undefined;
-            if (!greeter.readAll(io, fds[0], &lengths)) break;
+            if (!fdio.readAll(io, fds[0], &lengths)) break;
             const user_len = std.mem.readInt(u16, lengths[0..2], .little);
             const pass_len = std.mem.readInt(u16, lengths[2..4], .little);
             if (user_len == 0 or user_len > 256 or pass_len == 0 or pass_len > 1024) {
                 const reply = [1]u8{@backingInt(greeter.Reply.failed)};
-                _ = greeter.writeAll(io, fds[0], &reply);
+                _ = fdio.writeAll(io, fds[0], &reply);
                 break;
             }
             var user_buf: [256:0]u8 = @splat(0);
             var pass_buf: [1024:0]u8 = @splat(0);
             defer std.crypto.secureZero(u8, &pass_buf);
-            if (!greeter.readAll(io, fds[0], user_buf[0..user_len]) or !greeter.readAll(io, fds[0], pass_buf[0..pass_len])) break;
+            if (!fdio.readAll(io, fds[0], user_buf[0..user_len]) or !fdio.readAll(io, fds[0], pass_buf[0..pass_len])) break;
             user_buf[user_len] = 0;
             pass_buf[pass_len] = 0;
 
             if (auth_check.authenticate(&user_buf, &pass_buf)) {
                 const reply = [1]u8{@backingInt(greeter.Reply.ok)};
-                _ = greeter.writeAll(io, fds[0], &reply);
+                _ = fdio.writeAll(io, fds[0], &reply);
                 var res: AuthResult = .{ .username_len = user_len, .password_len = pass_len };
                 @memcpy(res.username[0..user_len], user_buf[0..user_len]);
                 @memcpy(res.password[0..pass_len], pass_buf[0..pass_len]);
@@ -344,7 +345,7 @@ fn runGreeterRound(allocator: std.mem.Allocator, io: std.Io, environ: *const std
                 break;
             } else {
                 const reply = [1]u8{@backingInt(greeter.Reply.failed)};
-                if (!greeter.writeAll(io, fds[0], &reply)) break;
+                if (!fdio.writeAll(io, fds[0], &reply)) break;
             }
         } else break;
     }

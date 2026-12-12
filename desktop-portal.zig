@@ -239,7 +239,7 @@ const Request = struct {
     kind: Kind,
     closed: bool = false,
     inhibit_idle: bool = false,
-    inhibitor_fd: c_int = -1,
+    inhibitor_fd: i32 = -1,
     dialog: ?*FileChooser = null,
     screenshot: ?*Capture.Operation = null,
     picker: ?*Capture.Picker = null,

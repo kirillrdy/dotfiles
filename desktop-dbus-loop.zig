@@ -49,7 +49,7 @@ pub const Source = struct {
         self.allocator.destroy(self);
     }
 
-    fn readable(self: *Source, _: c_int, condition: u32) bool {
+    fn readable(self: *Source, _: i32, condition: u32) bool {
         self.busy += 1;
         // After a hangup, drain anything still buffered, then fail what can no longer be answered.
         var keep = condition & (mainloop.ERR | mainloop.HUP) == 0;
@@ -94,7 +94,7 @@ pub const Source = struct {
         if (self.timer != 0) _ = self.loop.remove(self.timer);
         self.timer = 0;
         const remaining = self.connection.nextTimeout() orelse return;
-        self.timer = self.loop.timeout(@intCast(@min(remaining + 1, std.math.maxInt(c_uint))), self, expired);
+        self.timer = self.loop.timeout(@intCast(@min(remaining + 1, std.math.maxInt(u32))), self, expired);
     }
     fn expired(self: *Source) bool {
         self.timer = 0;

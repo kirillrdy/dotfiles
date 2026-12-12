@@ -7,21 +7,21 @@ const xkb = @import("desktop-xkb.zig");
 
 /// X keysyms used by the native key handlers.
 pub const keys = struct {
-    pub const BackSpace: c_int = 0xff08;
-    pub const Return: c_int = 0xff0d;
-    pub const Escape: c_int = 0xff1b;
-    pub const Left: c_int = 0xff51;
-    pub const Up: c_int = 0xff52;
-    pub const Right: c_int = 0xff53;
-    pub const Down: c_int = 0xff54;
-    pub const Page_Up: c_int = 0xff55;
-    pub const Page_Down: c_int = 0xff56;
-    pub const KP_Enter: c_int = 0xff8d;
-    pub const Super_L: c_int = 0xffeb;
-    pub const Super_R: c_int = 0xffec;
+    pub const BackSpace: i32 = 0xff08;
+    pub const Return: i32 = 0xff0d;
+    pub const Escape: i32 = 0xff1b;
+    pub const Left: i32 = 0xff51;
+    pub const Up: i32 = 0xff52;
+    pub const Right: i32 = 0xff53;
+    pub const Down: i32 = 0xff54;
+    pub const Page_Up: i32 = 0xff55;
+    pub const Page_Down: i32 = 0xff56;
+    pub const KP_Enter: i32 = 0xff8d;
+    pub const Super_L: i32 = 0xffeb;
+    pub const Super_R: i32 = 0xffec;
 };
 /// Modifier bits, at the positions X and GDK use.
-pub const Modifiers = c_uint;
+pub const Modifiers = u32;
 pub const shift = 1;
 pub const control = 4;
 pub const alt = 8;
@@ -36,7 +36,7 @@ pub const Keyboard = struct {
         if (self.map) |map| map.deinit();
         self.* = .{};
     }
-    pub fn load(self: *Keyboard, allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, fd: c_int, format: u32, size: u32) void {
+    pub fn load(self: *Keyboard, allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, fd: i32, format: u32, size: u32) void {
         defer _ = linux.close(fd);
         self.deinit();
         if (format != 1 or size == 0 or size > 16 * 1024 * 1024) return;

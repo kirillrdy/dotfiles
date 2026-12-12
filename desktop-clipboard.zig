@@ -65,7 +65,7 @@ pub const Device = struct {
             callback(context, null);
             return;
         };
-        var fds: [2]c_int = undefined;
+        var fds: [2]i32 = undefined;
         if (linux.pipe2(&fds, .{ .CLOEXEC = true }) != 0) {
             callback(context, null);
             return;
@@ -156,7 +156,7 @@ const Source = struct {
             },
         }
     }
-    fn write(self: *Source, fd: c_int) void {
+    fn write(self: *Source, fd: i32) void {
         defer _ = linux.close(fd);
         // Text is bounded to PIPE_BUF, so the empty transfer pipe cannot block.
         fdio.blockingFile(fd).writeStreamingAll(self.device.seat.client.io, self.text) catch {};
@@ -169,7 +169,7 @@ const Source = struct {
 };
 const Request = struct {
     device: *Device,
-    fd: c_int,
+    fd: i32,
     callback: Callback,
     context: ?*anyopaque,
     bytes: [capacity + 1]u8 = @splat(0),
@@ -297,7 +297,7 @@ pub fn runCopy(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pro
     var trim_newline = false;
     var paste_once = false;
     var mime: ?[]const u8 = null;
-    var ready_fd: ?c_int = null;
+    var ready_fd: ?i32 = null;
     var text_args: std.ArrayList([]const u8) = .empty;
     defer text_args.deinit(allocator);
 
@@ -322,7 +322,7 @@ pub fn runCopy(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pro
             mime = args[i];
         } else if (!literal and std.mem.eql(u8, arg, "--ready-fd") and i + 1 < args.len) {
             i += 1;
-            ready_fd = std.fmt.parseInt(c_int, args[i], 10) catch return 1;
+            ready_fd = std.fmt.parseInt(i32, args[i], 10) catch return 1;
         } else if (!literal and std.mem.startsWith(u8, arg, "-")) {
             continue;
         } else {
@@ -523,7 +523,7 @@ pub fn runPaste(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pr
         break :blk offer.mimes.items[0];
     };
 
-    var fds: [2]c_int = undefined;
+    var fds: [2]i32 = undefined;
     if (linux.pipe2(&fds, .{ .CLOEXEC = true }) != 0) return 1;
     offer.proxy.receive(chosen, fds[1]);
     _ = linux.close(fds[1]);

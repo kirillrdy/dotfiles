@@ -94,7 +94,7 @@ pub const View = struct {
         self.selected = value;
         self.invalidate();
     }
-    pub fn navigate(self: *View, months: c_int) void {
+    pub fn navigate(self: *View, months: i32) void {
         const value = if (months == 0) DateTime.now(self.io, self.resources.localZone()) else self.selected.addMonths(months);
         if (value) |day| self.setDate(day) else |_| {}
     }
@@ -343,7 +343,7 @@ pub const View = struct {
             0xff50 => self.navigate(0),
             0xff51, 0xff53, 0xff52, 0xff54 => {
                 if (self.focus == .day) {
-                    const offset: c_int = switch (symbol) {
+                    const offset: i32 = switch (symbol) {
                         0xff51 => -1,
                         0xff53 => 1,
                         0xff52 => -7,
@@ -507,14 +507,14 @@ test "native calendar navigates leap days and years with keyboard focus at both 
         const march = view.rect(.{ .day = 33 });
         try std.testing.expect(std.meta.eql(Target{ .day = 33 }, view.hit(march.x + 10, march.y + 10)));
         _ = try view.activate(.{ .day = 33 });
-        try std.testing.expectEqual(@as(c_int, 3), view.selected.month());
-        try std.testing.expectEqual(@as(c_int, 1), view.selected.day());
+        try std.testing.expectEqual(@as(i32, 3), view.selected.month());
+        try std.testing.expectEqual(@as(i32, 1), view.selected.day());
         _ = try view.key(0xff51, false);
-        try std.testing.expectEqual(@as(c_int, 29), view.selected.day());
-        try std.testing.expectEqual(@as(c_int, 2), view.selected.month());
+        try std.testing.expectEqual(@as(i32, 29), view.selected.day());
+        try std.testing.expectEqual(@as(i32, 2), view.selected.month());
         try std.testing.expectEqual(scale, view.scale);
         _ = try view.key(0xff56, false);
-        try std.testing.expectEqual(@as(c_int, 3), view.selected.month());
+        try std.testing.expectEqual(@as(i32, 3), view.selected.month());
         try std.testing.expectEqual(view.selectedIndex(), view.focus.day);
         // An arrow moves from the cell reached by Tab, including adjacent months.
         view.focus = .{ .day = 0 };
@@ -524,12 +524,12 @@ test "native calendar navigates leap days and years with keyboard focus at both 
         view.setDate(try DateTime.local(2023, 12, 31, 12, 0, 0));
         try view.prepare(scale);
         _ = try view.activate(.next);
-        try std.testing.expectEqual(@as(c_int, 2024), view.selected.year());
-        try std.testing.expectEqual(@as(c_int, 31), view.selected.day());
+        try std.testing.expectEqual(@as(i32, 2024), view.selected.year());
+        try std.testing.expectEqual(@as(i32, 31), view.selected.day());
         _ = try view.activate(.next);
-        try std.testing.expectEqual(@as(c_int, 29), view.selected.day());
+        try std.testing.expectEqual(@as(i32, 29), view.selected.day());
         view.navigate(12);
-        try std.testing.expectEqual(@as(c_int, 28), view.selected.day());
+        try std.testing.expectEqual(@as(i32, 28), view.selected.day());
         try view.prepare(scale);
         _ = try view.key(0xff50, false);
         const now = try DateTime.now(std.testing.io, resources.localZone());

@@ -58,7 +58,7 @@ pub fn main(ctx: fixture_util.Context) !void {
     }
     std.debug.print("display: {s}\n", .{ctx.environ.get("WAYLAND_DISPLAY").?});
     var state: State = .{ .allocator = ctx.gpa, .io = ctx.io, .environ = ctx.environ, .loop = ctx.loop, .resources = &resources };
-    const usr1 = ctx.loop.signal(@as(c_int, @intCast(@backingInt(std.posix.SIG.USR1))), &state, State.lockNow);
+    const usr1 = ctx.loop.signal(@intCast(@backingInt(std.posix.SIG.USR1)), &state, State.lockNow);
     defer _ = ctx.loop.remove(usr1);
     fixture_util.runUntilTerm(ctx.loop);
     if (state.locker) |locker| locker.destroy();

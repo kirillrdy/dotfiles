@@ -71,7 +71,7 @@ const Mapping = struct {
     base: []align(std.heap.page_size_min) u8,
     bytes: []u8,
 
-    fn create(io: std.Io, fd: c_int, offset: u32, size: u32) !Mapping {
+    fn create(io: std.Io, fd: i32, offset: u32, size: u32) !Mapping {
         if (size == 0) return error.InvalidMemory;
         // Mapping past the end of the file would fault (SIGBUS) on access.
         const file = fdio.blockingFile(fd);
@@ -90,8 +90,8 @@ const Mapping = struct {
     }
 };
 
-const Memory = struct { id: u32, fd: c_int };
-const Target = struct { id: u32, fd: c_int, map: Mapping };
+const Memory = struct { id: u32, fd: i32 };
+const Target = struct { id: u32, fd: i32, map: Mapping };
 const Mix = struct { id: u32, map: ?Mapping = null };
 const PortBuffer = struct { meta: Mapping, data_map: ?Mapping, data: []u8, chunk: *spa.spa_chunk };
 const Port = struct {
@@ -115,7 +115,7 @@ pub const Node = struct {
     /// The node's task; destroy cancels it.
     task: ?std.Io.Future(void) = null,
     /// Read end blocking, write end nonblocking.
-    wake: [2]c_int = .{ -1, -1 },
+    wake: [2]i32 = .{ -1, -1 },
     /// Published to other tasks.
     global_id: std.atomic.Value(u32) = .init(invalid),
     state: std.atomic.Value(State) = .init(.connecting),
@@ -125,8 +125,8 @@ pub const Node = struct {
     // Owned by the node thread.
     memory: std.ArrayList(Memory) = .empty,
     activation: ?Mapping = null,
-    readfd: c_int = -1,
-    writefd: c_int = -1,
+    readfd: i32 = -1,
+    writefd: i32 = -1,
     position: ?Mapping = null,
     clock: ?Mapping = null,
     targets: std.ArrayList(Target) = .empty,
@@ -621,7 +621,7 @@ pub const Node = struct {
         self.running = false;
         if (self.activation) |map| map.destroy();
         self.activation = null;
-        for ([_]*c_int{ &self.readfd, &self.writefd }) |fd| if (fd.* >= 0) {
+        for ([_]*i32{ &self.readfd, &self.writefd }) |fd| if (fd.* >= 0) {
             _ = linux.close(fd.*);
             fd.* = -1;
         };

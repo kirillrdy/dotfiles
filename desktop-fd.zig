@@ -66,6 +66,20 @@ pub fn blockingFile(fd: Fd) std.Io.File {
     return .{ .handle = fd, .flags = .{ .nonblocking = false } };
 }
 
+pub fn writeAll(io: std.Io, fd: Fd, bytes: []const u8) bool {
+    blockingFile(fd).writeStreamingAll(io, bytes) catch return false;
+    return true;
+}
+
+pub fn readAll(io: std.Io, fd: Fd, bytes: []u8) bool {
+    var offset: usize = 0;
+    while (offset < bytes.len) {
+        var buffers = [_][]u8{bytes[offset..]};
+        offset += blockingFile(fd).readStreaming(io, &buffers) catch return false;
+    }
+    return true;
+}
+
 /// Converts a poll(2)-style millisecond timeout, negative meaning forever.
 pub fn timeoutMs(ms: i64) std.Io.Timeout {
     if (ms < 0) return .none;

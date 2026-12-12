@@ -75,7 +75,7 @@ fn roundTrip(allocator: std.mem.Allocator, io: std.Io, image: screenshot.png.Ima
     defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
     {
         defer _ = linux.close(created.fd);
-        try screenshot.writeAll(io, created.fd, encoded);
+        try std.Io.File.writeStreamingAll(.{ .handle = created.fd, .flags = .{ .nonblocking = false } }, io, encoded);
     }
     // Decode with the existing C library as an independent reference.
     const decode = @import("desktop").decode;

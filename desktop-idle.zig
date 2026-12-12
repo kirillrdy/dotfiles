@@ -79,7 +79,7 @@ pub const Service = struct {
     epoch: u64 = 0,
     sleep_serial: u64 = 0,
     sleeping: bool = false,
-    inhibitor: c_int = -1,
+    inhibitor: i32 = -1,
     inhibit_pending: bool = false,
     session_bus: ?*dbus_loop.Source = null,
     /// Calls awaiting replies; each holds a reference on the service.

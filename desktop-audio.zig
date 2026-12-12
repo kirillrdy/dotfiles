@@ -191,7 +191,7 @@ pub const Service = struct {
             callback(data, .{ .failure = error.AudioUnavailable });
             return;
         };
-        var ok: c_int = 0;
+        var ok: i32 = 0;
         var expected: ?State = null;
         if (change == .default) {
             switch (item.class) {

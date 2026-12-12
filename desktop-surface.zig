@@ -204,7 +204,7 @@ pub const Client = struct {
     pub fn hasCapture(self: *const Client) bool {
         return self.output_capture != null and self.copy_capture != null;
     }
-    fn dispatch(self: *Client, _: c_int, condition: u32) bool {
+    fn dispatch(self: *Client, _: i32, condition: u32) bool {
         if (condition & (mainloop.ERR | mainloop.HUP) != 0) {
             self.source = 0;
             self.fail();

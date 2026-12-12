@@ -15,11 +15,11 @@ const max_message = 1024 * 1024;
 /// Control data for one read: SCM_RIGHTS with up to 28 descriptors.
 pub const control_capacity = 16 + 28 * 4;
 
-pub const Message = struct { id: u32, opcode: u8, body: Reader, fds: []c_int };
+pub const Message = struct { id: u32, opcode: u8, body: Reader, fds: []i32 };
 
 pub const Connection = struct {
     allocator: std.mem.Allocator,
-    fd: c_int,
+    fd: i32,
     sequence: u32 = 0,
     /// Next id never used; freed ids are reused last-in first-out, as the
     /// server's id map requires.
@@ -29,10 +29,10 @@ pub const Connection = struct {
     /// Bytes of `in` belonging to the message last returned by `next`.
     consumed: usize = 0,
     /// Received descriptors not yet claimed by a message, in arrival order.
-    fds: std.ArrayList(c_int) = .empty,
+    fds: std.ArrayList(i32) = .empty,
     /// Descriptors of the message last returned by `next`; those not taken
     /// are closed when the next message is returned.
-    message_fds: std.ArrayList(c_int) = .empty,
+    message_fds: std.ArrayList(i32) = .empty,
     /// The server closed the socket.
     closed: bool = false,
     out: Writer,
@@ -72,7 +72,7 @@ pub const Connection = struct {
         return self;
     }
 
-    pub fn fromFd(allocator: std.mem.Allocator, fd: c_int) Error!*Connection {
+    pub fn fromFd(allocator: std.mem.Allocator, fd: i32) Error!*Connection {
         const self = try allocator.create(Connection);
         self.* = .{ .allocator = allocator, .fd = fd, .out = .{ .allocator = allocator } };
         return self;
@@ -144,7 +144,7 @@ pub const Connection = struct {
     }
 
     /// Claims descriptor `index` of the current message; the caller then owns it.
-    pub fn takeFd(self: *Connection, index: i64) Error!c_int {
+    pub fn takeFd(self: *Connection, index: i64) Error!i32 {
         if (index < 0 or index >= self.message_fds.items.len) return error.Protocol;
         const fd = self.message_fds.items[@intCast(index)];
         if (fd < 0) return error.Protocol;
@@ -223,7 +223,7 @@ pub const Connection = struct {
         const count = get(data[12..16]);
         if (count > self.fds.items.len) return error.Protocol;
         try self.message_fds.appendSlice(self.allocator, self.fds.items[0..count]);
-        std.mem.copyForwards(c_int, self.fds.items, self.fds.items[count..]);
+        std.mem.copyForwards(i32, self.fds.items, self.fds.items[count..]);
         self.fds.items.len -= count;
         self.consumed = 16 + size;
         // A footer POD may follow the body; only the first POD is the message.
@@ -458,7 +458,7 @@ fn podBytes(bytes: []const u8) Error![]const u8 {
 test "messages round-trip through the native framing and POD encoding" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    var fds: [2]c_int = undefined;
+    var fds: [2]i32 = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));
     const client = try Connection.fromFd(allocator, fds[0]);
     defer client.destroy();
@@ -537,7 +537,7 @@ test "freed ids are reused last-in first-out after the server releases them" {
 }
 
 /// Sends one message with `passed` descriptors attached, as the server does.
-fn sendWithFds(fd: c_int, id: u32, opcode: u8, body: []const u8, passed: []const c_int, claimed: usize) !void {
+fn sendWithFds(fd: i32, id: u32, opcode: u8, body: []const u8, passed: []const i32, claimed: usize) !void {
     var header: [16]u8 = undefined;
     put(header[0..4], id);
     put(header[4..8], (@as(u32, opcode) << 24) | @as(u32, @intCast(body.len)));
@@ -557,13 +557,13 @@ fn sendWithFds(fd: c_int, id: u32, opcode: u8, body: []const u8, passed: []const
 test "descriptors belong to the message that carries them and are closed unless taken" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    var fds: [2]c_int = undefined;
+    var fds: [2]i32 = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));
     const client = try Connection.fromFd(allocator, fds[0]);
     defer client.destroy();
     var writer: Writer = .{ .allocator = allocator };
     defer writer.bytes.deinit(allocator);
-    var pipe: [2]c_int = undefined;
+    var pipe: [2]i32 = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.pipe(&pipe));
     defer for (pipe) |end| {
         _ = linux.close(end);
@@ -607,7 +607,7 @@ test "descriptors belong to the message that carries them and are closed unless 
 test "messages sent just before the server closes are still delivered" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    var fds: [2]c_int = undefined;
+    var fds: [2]i32 = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));
     const client = try Connection.fromFd(allocator, fds[0]);
     defer client.destroy();

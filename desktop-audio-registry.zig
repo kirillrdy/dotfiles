@@ -200,7 +200,7 @@ pub const Registry = struct {
     connection: ?*wire.Connection = null,
     proxy: u32 = 0,
     objects: std.ArrayList(*Object) = .empty,
-    barriers: std.ArrayList(struct { sequence: c_int, ticket: u64 }) = .empty,
+    barriers: std.ArrayList(struct { sequence: i32, ticket: u64 }) = .empty,
     next_ticket: u64 = 0,
     completed: u64 = 0,
     initial: u64 = 0,
@@ -273,7 +273,7 @@ pub const Registry = struct {
     pub fn sync(self: *Registry) ?u64 {
         const connection = self.connection orelse return null;
         // libpipewire marks sync sequences as asynchronous results.
-        const sequence: c_int = @bitCast(0x40000000 | (connection.sequence & 0x3fffffff));
+        const sequence: i32 = @bitCast(0x40000000 | (connection.sequence & 0x3fffffff));
         const message = connection.begin();
         message.int(spa.PW_ID_CORE);
         message.int(sequence);
@@ -285,7 +285,7 @@ pub const Registry = struct {
         self.barriers.append(self.allocator, .{ .sequence = sequence, .ticket = self.next_ticket }) catch return null;
         return self.next_ticket;
     }
-    fn dispatch(self: *Registry, _: c_int, condition: u32) bool {
+    fn dispatch(self: *Registry, _: i32, condition: u32) bool {
         self.receive(condition) catch {
             self.failed = true;
         };
@@ -349,7 +349,7 @@ pub const Registry = struct {
             else => {},
         }
     }
-    fn done(self: *Registry, id: u32, sequence: c_int) void {
+    fn done(self: *Registry, id: u32, sequence: i32) void {
         if (id != spa.PW_ID_CORE) return;
         for (self.barriers.items) |barrier| if (barrier.sequence == sequence) {
             self.completed = @max(self.completed, barrier.ticket);

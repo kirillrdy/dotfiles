@@ -219,7 +219,7 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, args[1], "greeter")) {
         // The display manager passes the descriptor of its control socket.
         if (args.len > 3) return error.InvalidGreeterArguments;
-        const dm_fd: c_int = if (args.len == 3) std.fmt.parseInt(c_int, args[2], 10) catch return error.InvalidGreeterArguments else -1;
+        const dm_fd: i32 = if (args.len == 3) std.fmt.parseInt(i32, args[2], 10) catch return error.InvalidGreeterArguments else -1;
         return @import("desktop-greeter.zig").run(allocator, io, environ, loop, &resources, dm_fd);
     }
     if (std.mem.eql(u8, args[1], "secrets")) {

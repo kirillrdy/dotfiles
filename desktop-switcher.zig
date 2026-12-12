@@ -16,7 +16,7 @@ pub const Item = struct {
     width: u32 = 0,
     height: u32 = 0,
 };
-pub const Snapshot = struct { items: [64]Item = @splat(.{}), len: usize = 0, visible: bool = false, window_selection: bool = false, output_x: c_int = 0, output_y: c_int = 0 };
+pub const Snapshot = struct { items: [64]Item = @splat(.{}), len: usize = 0, visible: bool = false, window_selection: bool = false, output_x: i32 = 0, output_y: i32 = 0 };
 /// The switcher's surfaces, assets and preview state for one loop, which
 /// keeps it under `key` from the compositor's first publish.
 const Switcher = struct {

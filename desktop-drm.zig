@@ -230,9 +230,9 @@ fn xePlacement(fd: i32) ?u32 {
 
 /// struct drm_version, for the driver's name.
 const Version = extern struct {
-    major: c_int = 0,
-    minor: c_int = 0,
-    patch: c_int = 0,
+    major: i32 = 0,
+    minor: i32 = 0,
+    patch: i32 = 0,
     name_len: usize = 0,
     name: u64 = 0,
     date_len: usize = 0,

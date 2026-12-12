@@ -42,7 +42,7 @@ pub const Service = struct {
         self.* = .{ .allocator = allocator, .io = io, .loop = loop, .connection = connection };
         errdefer self.destroy();
         // Font changes invalidate fontconfig caches in clients.
-        if (@import("desktop-watch.zig").Watcher.create(allocator, io, loop, &fontsChanged, self)) |watcher| {
+        if (@import("desktop-watch.zig").Watcher.create(allocator, loop, &fontsChanged, self)) |watcher| {
             self.fonts = watcher;
             try watcher.watch("/etc/fonts");
             for ([_][]const u8{ dirs.home, dirs.data }, [_][]const u8{ ".fonts", "fonts" }) |base, child| {

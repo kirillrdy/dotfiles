@@ -7,17 +7,17 @@ const spa = @import("desktop-spa.zig");
 // ------------------------------------------------------------------ Linux ALSA UAPI ABI
 
 pub const abi = struct {
-    pub const SNDRV_PCM_STREAM_PLAYBACK: c_int = 0;
-    pub const SNDRV_PCM_STREAM_CAPTURE: c_int = 1;
+    pub const SNDRV_PCM_STREAM_PLAYBACK: i32 = 0;
+    pub const SNDRV_PCM_STREAM_CAPTURE: i32 = 1;
 
-    pub const SNDRV_CTL_ELEM_TYPE_BOOLEAN: c_int = 1;
-    pub const SNDRV_CTL_ELEM_TYPE_INTEGER: c_int = 2;
-    pub const SNDRV_CTL_ELEM_TYPE_BYTES: c_int = 4;
-    pub const SNDRV_CTL_ELEM_TYPE_INTEGER64: c_int = 6;
+    pub const SNDRV_CTL_ELEM_TYPE_BOOLEAN: i32 = 1;
+    pub const SNDRV_CTL_ELEM_TYPE_INTEGER: i32 = 2;
+    pub const SNDRV_CTL_ELEM_TYPE_BYTES: i32 = 4;
+    pub const SNDRV_CTL_ELEM_TYPE_INTEGER64: i32 = 6;
 
-    pub const SNDRV_CTL_ELEM_IFACE_CARD: c_int = 0;
-    pub const SNDRV_CTL_ELEM_IFACE_MIXER: c_int = 2;
-    pub const SNDRV_CTL_ELEM_IFACE_PCM: c_int = 3;
+    pub const SNDRV_CTL_ELEM_IFACE_CARD: i32 = 0;
+    pub const SNDRV_CTL_ELEM_IFACE_MIXER: i32 = 2;
+    pub const SNDRV_CTL_ELEM_IFACE_PCM: i32 = 3;
 
     pub const SNDRV_CTL_ELEM_ACCESS_TLV_READ: u32 = 1 << 4;
 
@@ -33,13 +33,13 @@ pub const abi = struct {
     pub const snd_pcm_info = extern struct {
         device: u32 = 0,
         subdevice: u32 = 0,
-        stream: c_int = 0,
-        card: c_int = 0,
+        stream: i32 = 0,
+        card: i32 = 0,
         id: [64]u8 = @splat(0),
         name: [80]u8 = @splat(0),
         subname: [32]u8 = @splat(0),
-        dev_class: c_int = 0,
-        dev_subclass: c_int = 0,
+        dev_class: i32 = 0,
+        dev_subclass: i32 = 0,
         subdevices_count: u32 = 0,
         subdevices_avail: u32 = 0,
         pad1: [16]u8 = @splat(0),
@@ -47,8 +47,8 @@ pub const abi = struct {
     };
 
     pub const snd_ctl_card_info = extern struct {
-        card: c_int = 0,
-        pad: c_int = 0,
+        card: i32 = 0,
+        pad: i32 = 0,
         id: [16]u8 = @splat(0),
         driver: [16]u8 = @splat(0),
         name: [32]u8 = @splat(0),
@@ -60,7 +60,7 @@ pub const abi = struct {
 
     pub const snd_ctl_elem_id = extern struct {
         numid: u32 = 0,
-        iface: c_int = 0,
+        iface: i32 = 0,
         device: u32 = 0,
         subdevice: u32 = 0,
         name: [44]u8 = @splat(0),
@@ -78,7 +78,7 @@ pub const abi = struct {
 
     pub const snd_ctl_elem_info = extern struct {
         id: snd_ctl_elem_id = .{},
-        type: c_int = 0,
+        type: i32 = 0,
         access: u32 = 0,
         count: u32 = 0,
         owner: i32 = 0,
@@ -108,7 +108,7 @@ pub const abi = struct {
     };
 
     pub const snd_ctl_event = extern struct {
-        type: c_int = 0,
+        type: i32 = 0,
         data: extern union {
             elem: extern struct {
                 mask: u32,
@@ -117,7 +117,7 @@ pub const abi = struct {
             data8: [60]u8,
         } = .{ .data8 = @splat(0) },
     };
-    pub const SNDRV_CTL_EVENT_ELEM: c_int = 0;
+    pub const SNDRV_CTL_EVENT_ELEM: i32 = 0;
     pub const SNDRV_CTL_EVENT_MASK_VALUE: u32 = 1 << 0;
 
     pub const SNDRV_CTL_IOCTL_CARD_INFO = linux.IOCTL.IOR('U', 0x01, snd_ctl_card_info);
@@ -125,9 +125,9 @@ pub const abi = struct {
     pub const SNDRV_CTL_IOCTL_ELEM_INFO = linux.IOCTL.IOWR('U', 0x11, snd_ctl_elem_info);
     pub const SNDRV_CTL_IOCTL_ELEM_READ = linux.IOCTL.IOWR('U', 0x12, snd_ctl_elem_value);
     pub const SNDRV_CTL_IOCTL_ELEM_WRITE = linux.IOCTL.IOWR('U', 0x13, snd_ctl_elem_value);
-    pub const SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS = linux.IOCTL.IOWR('U', 0x16, c_int);
+    pub const SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS = linux.IOCTL.IOWR('U', 0x16, i32);
     pub const SNDRV_CTL_IOCTL_TLV_READ = linux.IOCTL.IOWR('U', 0x1a, snd_ctl_tlv);
-    pub const SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE = linux.IOCTL.IOR('U', 0x30, c_int);
+    pub const SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE = linux.IOCTL.IOR('U', 0x30, i32);
     pub const SNDRV_CTL_IOCTL_PCM_INFO = linux.IOCTL.IOWR('U', 0x31, snd_pcm_info);
 };
 
@@ -205,9 +205,9 @@ pub const PcmInfo = struct {
 
 pub const Element = struct {
     numid: u32,
-    iface: c_int,
+    iface: i32,
     device: u32 = 0,
-    kind: c_int,
+    kind: i32,
     count: u32,
     /// For an integer control, its raw step at 0 dB, else its top step.
     unity: i64 = 0,
@@ -244,18 +244,18 @@ pub const Control = struct {
     }
 
     pub fn subscribeEvents(self: *const Control) !void {
-        var enable: c_int = 1;
+        var enable: i32 = 1;
         try self.ioctl(abi.SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS, &enable);
     }
 
     /// The card's PCM streams, with their names allocated in `a`.
     pub fn enumPcms(self: *const Control, allocator: std.mem.Allocator) ![]PcmInfo {
         var list: std.ArrayList(PcmInfo) = .empty;
-        var dev: c_int = -1;
+        var dev: i32 = -1;
         while (true) {
             self.ioctl(abi.SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE, &dev) catch break;
             if (dev < 0) break;
-            for ([_]c_int{ abi.SNDRV_PCM_STREAM_PLAYBACK, abi.SNDRV_PCM_STREAM_CAPTURE }) |stream| {
+            for ([_]i32{ abi.SNDRV_PCM_STREAM_PLAYBACK, abi.SNDRV_PCM_STREAM_CAPTURE }) |stream| {
                 var info: abi.snd_pcm_info = .{ .device = @intCast(dev), .stream = stream };
                 self.ioctl(abi.SNDRV_CTL_IOCTL_PCM_INFO, &info) catch continue;
                 try list.append(allocator, .{
@@ -654,7 +654,7 @@ const Builder = struct {
     routes: std.ArrayList(RouteSpec) = .empty,
 
     /// The first of `names`, in order, that the card has on `iface`.
-    fn find(self: *const Builder, iface: c_int, names: []const []const u8) ?Element {
+    fn find(self: *const Builder, iface: i32, names: []const []const u8) ?Element {
         for (names) |name| for (self.elements) |e| {
             if (e.iface == iface and std.mem.eql(u8, e.name, name)) return e;
         };
@@ -663,7 +663,7 @@ const Builder = struct {
 
     /// The first element of `kind` on `iface` whose name ends in `suffix`,
     /// other than those in `skip`.
-    fn findSuffix(self: *const Builder, iface: c_int, kind: c_int, suffix: []const u8, skip: []const ?Element) ?Element {
+    fn findSuffix(self: *const Builder, iface: i32, kind: i32, suffix: []const u8, skip: []const ?Element) ?Element {
         next: for (self.elements) |e| {
             if (e.iface != iface or e.kind != kind or !std.mem.endsWith(u8, e.name, suffix)) continue;
             for (skip) |other| if (elemId(other) == e.numid) continue :next;
@@ -674,7 +674,7 @@ const Builder = struct {
 
     /// The numid of the element of `kind` named `name`, on PCM device
     /// `pcm_device` when one is given.
-    fn findNumid(self: *const Builder, kind: c_int, name: []const u8, pcm_device: ?u32) ?u32 {
+    fn findNumid(self: *const Builder, kind: i32, name: []const u8, pcm_device: ?u32) ?u32 {
         for (self.elements) |e| {
             if (e.kind != kind or !std.mem.eql(u8, e.name, name)) continue;
             if (pcm_device) |wanted| if (e.iface != abi.SNDRV_CTL_ELEM_IFACE_PCM or e.device != wanted) continue;
@@ -731,7 +731,7 @@ const card_iface = abi.SNDRV_CTL_ELEM_IFACE_CARD;
 const switch_kind = abi.SNDRV_CTL_ELEM_TYPE_BOOLEAN;
 const volume_kind = abi.SNDRV_CTL_ELEM_TYPE_INTEGER;
 
-fn el(id: u32, iface: c_int, kind: c_int, name: []const u8) Element {
+fn el(id: u32, iface: i32, kind: i32, name: []const u8) Element {
     return .{ .numid = id, .iface = iface, .kind = kind, .count = 2, .unity = 64, .name = name };
 }
 

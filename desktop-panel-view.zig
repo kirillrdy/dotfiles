@@ -147,7 +147,7 @@ pub const Graph = struct {
     series: u32 = 0,
     sequence: i64 = -1,
     maximum: f64 = 100,
-    autoscale: c_int = 0,
+    autoscale: i32 = 0,
     tooltip: Label = .{},
     name: Label = .{},
     pub fn deinit(self: *Graph, allocator: std.mem.Allocator) void {

@@ -26,9 +26,9 @@ pub const Module = struct {
     /// Set by the panel when the session can refresh usage readings.
     refresh: ?Refresh = null,
     resources: *Resources,
-    dead: c_int = 0,
-    monitors: c_int = 0,
-    status: c_int = 0,
+    dead: i32 = 0,
+    monitors: i32 = 0,
+    status: i32 = 0,
     date_controls: ?*date_menu.Controls = null,
     /// The session's notification history, for a clock's calendar.
     notices: ?*notifications.Service = null,

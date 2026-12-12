@@ -134,7 +134,7 @@ const State = struct {
     users: []const DiscoveredUser,
     custom_username: SecretBuffer = .{},
     prompt: login.Prompt(State),
-    dm_fd: c_int,
+    dm_fd: i32,
     stage: view.Stage = .user_list,
     selected: usize = 0,
     active_user: ?usize = null,
@@ -383,9 +383,9 @@ const State = struct {
     fn sendPower(self: *State, action: view.PowerAction) void {
         if (self.dm_fd < 0) return;
         const payload = [2]u8{ @backingInt(Op.power), @backingInt(action) };
-        _ = writeAll(self.io, self.dm_fd, &payload);
+        _ = fdio.writeAll(self.io, self.dm_fd, &payload);
         var reply: [1]u8 = .{1};
-        _ = readAll(self.io, self.dm_fd, &reply);
+        _ = fdio.readAll(self.io, self.dm_fd, &reply);
     }
 
     fn submitPassword(self: *State) void {
@@ -401,36 +401,22 @@ const State = struct {
     }
 };
 
-pub fn writeAll(io: std.Io, fd: c_int, bytes: []const u8) bool {
-    fdio.blockingFile(fd).writeStreamingAll(io, bytes) catch return false;
-    return true;
-}
-
-pub fn readAll(io: std.Io, fd: c_int, bytes: []u8) bool {
-    var offset: usize = 0;
-    while (offset < bytes.len) {
-        var buffers = [_][]u8{bytes[offset..]};
-        offset += fdio.blockingFile(fd).readStreaming(io, &buffers) catch return false;
-    }
-    return true;
-}
-
 fn readable(io: std.Io, file_path: []const u8) bool {
     std.Io.Dir.cwd().access(io, file_path, .{ .read = true }) catch return false;
     return true;
 }
 
-fn sendAuth(io: std.Io, fd: c_int, username: []const u8, password: []const u8) bool {
+fn sendAuth(io: std.Io, fd: fdio.Fd, username: []const u8, password: []const u8) bool {
     if (fd < 0 or username.len == 0 or username.len > 256 or password.len == 0 or password.len > 1024) return false;
     var header: [5]u8 = undefined;
     header[0] = @backingInt(Op.auth);
     std.mem.writeInt(u16, header[1..3], @intCast(username.len), .little);
     std.mem.writeInt(u16, header[3..5], @intCast(password.len), .little);
-    if (!writeAll(io, fd, &header)) return false;
-    if (!writeAll(io, fd, username)) return false;
-    if (!writeAll(io, fd, password)) return false;
+    if (!fdio.writeAll(io, fd, &header)) return false;
+    if (!fdio.writeAll(io, fd, username)) return false;
+    if (!fdio.writeAll(io, fd, password)) return false;
     var reply: [1]u8 = .{@backingInt(Reply.failed)};
-    if (!readAll(io, fd, &reply)) return false;
+    if (!fdio.readAll(io, fd, &reply)) return false;
     return reply[0] == @backingInt(Reply.ok);
 }
 
@@ -440,7 +426,7 @@ fn onSignal(self: *State) bool {
 }
 
 /// `dm_fd` is the display manager control socket, or -1 when run standalone.
-pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, dm_fd: c_int) !void {
+pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, dm_fd: i32) !void {
     if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
     const own_compositor = environ.get("WAYLAND_DISPLAY") == null;
     var compositor: ?*@import("desktop-compositor.zig").Handle = null;

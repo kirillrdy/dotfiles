@@ -23,7 +23,7 @@ pub fn authenticateWith(helper: [*:0]const u8, user: [*:0]const u8, password: [*
 }
 
 fn runHelper(helper: [*:0]const u8, user: [*:0]const u8, mode: [*:0]const u8, input: ?[]const u8) bool {
-    var fds: [2]c_int = .{ -1, -1 };
+    var fds: [2]i32 = .{ -1, -1 };
     if (input != null) {
         if (linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds) != 0) return false;
     }

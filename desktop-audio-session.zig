@@ -153,7 +153,7 @@ pub const Session = struct {
     published: [2]?[]u8 = .{ null, null },
     rescan_timer: u32 = 0,
     card_timer: u32 = 0,
-    inotify: c_int = -1,
+    inotify: i32 = -1,
     inotify_source: u32 = 0,
     failed: bool = false,
 
