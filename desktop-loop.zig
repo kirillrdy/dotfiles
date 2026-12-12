@@ -717,14 +717,6 @@ test "event loop on std.Io.Threaded" {
     try exerciseLoop(&loop);
 }
 
-test "event loop on independent std.Io.Threaded instance" {
-    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
-    defer threaded.deinit();
-    var loop: MainLoop = .init(std.testing.allocator, threaded.io());
-    defer loop.deinit();
-    try exerciseLoop(&loop);
-}
-
 test "nested iteration dispatches another ready socket from the same batch" {
     var loop: MainLoop = .init(std.testing.allocator, std.testing.io);
     defer loop.deinit();

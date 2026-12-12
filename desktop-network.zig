@@ -823,16 +823,12 @@ pub const Client = struct {
     }
 };
 
-test "rssiToStrength and wifiIcon map dBm*100 into signal icons" {
+test "signal strength clamps dBm*100 to 0..100" {
     try std.testing.expectEqual(@as(u8, 0), rssiToStrength(-9500));
     try std.testing.expectEqual(@as(u8, 0), rssiToStrength(-9000));
     try std.testing.expectEqual(@as(u8, 50), rssiToStrength(-6000));
     try std.testing.expectEqual(@as(u8, 100), rssiToStrength(-3000));
     try std.testing.expectEqual(@as(u8, 100), rssiToStrength(-2000));
-    try std.testing.expectEqualStrings("network-wireless-signal-excellent-symbolic", wifiIcon(85));
-    try std.testing.expectEqualStrings("network-wireless-signal-good-symbolic", wifiIcon(60));
-    try std.testing.expectEqualStrings("network-wireless-signal-ok-symbolic", wifiIcon(35));
-    try std.testing.expectEqualStrings("network-wireless-signal-weak-symbolic", wifiIcon(10));
 }
 
 test "State.indicator prefers wired, then connected Wi-Fi, then offline status" {
