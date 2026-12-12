@@ -308,11 +308,6 @@ const Call = struct {
     }
 };
 
-/// Drive callbacks for the legacy standalone JSON stream.
-pub fn dispatch(loop: *mainloop.MainLoop) void {
-    while (loop.iteration(false)) {}
-}
-
 pub const Feedback = @import("desktop-feedback.zig").Feedback;
 comptime {
     // Include parser tests even when only control APIs are used.

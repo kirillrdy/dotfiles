@@ -3,7 +3,7 @@ const std = @import("std");
 const mainloop = @import("desktop-loop");
 const process = @import("desktop-process.zig");
 
-pub fn launch(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, name: []const u8, argv: []const [:0]const u8) void {
+pub fn launch(a: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, name: []const u8, argv: []const []const u8) void {
     const pending = a.create(Pending) catch @panic("command allocation");
     pending.* = .{ .allocator = a, .io = io, .environ = environ, .loop = loop, .name = a.dupe(u8, name) catch @panic("command allocation") };
     process.Process.spawn(a, io, environ, loop, argv, &exited, pending) catch |err| {

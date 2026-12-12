@@ -6659,7 +6659,7 @@ fn shellCommand(self: *Compositor, action: @import("desktop-command.zig").Action
     @import("desktop-command.zig").run(self.a, self.io, self.environ, self.loop, action);
 }
 
-fn launch(self: *Compositor, name: []const u8, argv: []const [:0]const u8) void {
+fn launch(self: *Compositor, name: []const u8, argv: []const []const u8) void {
     @import("desktop-command.zig").launch(self.a, self.io, self.environ, self.loop, name, argv);
 }
 

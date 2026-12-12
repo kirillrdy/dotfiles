@@ -233,14 +233,6 @@ pub fn readFile(a: std.mem.Allocator, io: std.Io, path: []const u8, limit: usize
     return data.toOwnedSlice(a);
 }
 
-/// The target of a symbolic link, such as /proc/self/exe.
-pub fn readLink(a: std.mem.Allocator, io: std.Io, path: []const u8) ![]u8 {
-    var target: [std.fs.max_path_bytes]u8 = undefined;
-    const got = std.Io.Dir.cwd().readLink(io, path, &target) catch return error.ReadLinkFailed;
-    if (got >= target.len) return error.ReadLinkFailed;
-    return a.dupe(u8, target[0..got]);
-}
-
 fn fillRandomSuffix(io: std.Io, tail: []u8) void {
     const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     var random: [6]u8 = undefined;
@@ -444,9 +436,6 @@ test "files, links, directories and temporary files" {
     defer a.free(contents);
     try std.testing.expectEqualStrings("hello", contents);
     try std.testing.expectError(error.FileTooBig, readFile(a, io, temporary.path, 2));
-    const exe = try readLink(a, io, "/proc/self/exe");
-    defer a.free(exe);
-    try std.testing.expect(exe[0] == '/');
     const stat = try readFile(a, io, "/proc/self/stat", 1 << 20);
     defer a.free(stat);
     try std.testing.expect(stat.len > 0);

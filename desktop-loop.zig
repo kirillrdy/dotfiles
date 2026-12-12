@@ -30,13 +30,13 @@ const Thunk = *const fn (data: ?*anyopaque, source: *Source, conditions: u32) bo
 const FdWatcher = struct {
     id: u32,
     loop: *MainLoop,
-    fd: c_int,
+    fd: fdio.Fd,
     /// Sockets are peeked, so their owners read them; readers are read here
     /// into `buffer`; listeners accept into `accepted`.
     mode: enum { socket, reader, listener },
     buffer: []align(8) u8 = &.{},
     len: usize = 0,
-    accepted: c_int = -1,
+    accepted: fdio.Fd = -1,
     resume_event: std.Io.Event = .unset,
     future: ?std.Io.Future(void) = null,
 
@@ -90,7 +90,7 @@ const Source = struct {
         /// One-shot timers have no interval, and no deadline until armed.
         timeout: struct { interval: ?std.Io.Duration, deadline: ?std.Io.Timestamp },
         idle,
-        fd: struct { fd: c_int, watcher: *FdWatcher },
+        fd: struct { fd: fdio.Fd, watcher: *FdWatcher },
         signal: u6,
     },
     callback: Thunk,
@@ -273,7 +273,7 @@ pub const MainLoop = struct {
     /// Calls `callback(context, fd, conditions)` when socket `fd` becomes
     /// readable, or reports an error or hangup, until it returns false. `fd`
     /// is switched to blocking mode, so its owner reads it with MSG_DONTWAIT.
-    pub fn watch(self: *MainLoop, fd: c_int, context: anytype, comptime callback: anytype) u32 {
+    pub fn watch(self: *MainLoop, fd: fdio.Fd, context: anytype, comptime callback: anytype) u32 {
         const thunk = &struct {
             fn call(data: ?*anyopaque, source: *Source, conditions: u32) bool {
                 return callback(fromData(@TypeOf(context), data), source.kind.fd.fd, conditions);
@@ -286,7 +286,7 @@ pub const MainLoop = struct {
     /// `callback(context, bytes, IN)` with each read of up to `capacity`
     /// bytes, or `callback(context, &.{}, HUP or ERR)` once reading ends or
     /// fails, until it returns false. Nothing else may read `fd`.
-    pub fn read(self: *MainLoop, fd: c_int, capacity: usize, context: anytype, comptime callback: anytype) u32 {
+    pub fn read(self: *MainLoop, fd: fdio.Fd, capacity: usize, context: anytype, comptime callback: anytype) u32 {
         const thunk = &struct {
             fn call(data: ?*anyopaque, source: *Source, conditions: u32) bool {
                 const w = source.kind.fd.watcher;
@@ -299,7 +299,7 @@ pub const MainLoop = struct {
     /// Accepts connections on listening socket `fd` and calls
     /// `callback(context, connection)`, which takes ownership of each, until
     /// it returns false.
-    pub fn accept(self: *MainLoop, fd: c_int, context: anytype, comptime callback: anytype) u32 {
+    pub fn accept(self: *MainLoop, fd: fdio.Fd, context: anytype, comptime callback: anytype) u32 {
         const thunk = &struct {
             fn call(data: ?*anyopaque, source: *Source, conditions: u32) bool {
                 if (conditions & IN == 0) return true;
@@ -643,7 +643,7 @@ fn exerciseLoop(loop: *MainLoop) !void {
             }
             return false;
         }
-        fn readable(self: *@This(), fd: c_int, conditions: u32) bool {
+        fn readable(self: *@This(), fd: fdio.Fd, conditions: u32) bool {
             var byte: [8]u8 = undefined;
             _ = linux.recvfrom(fd, &byte, byte.len, linux.MSG.DONTWAIT, null, null);
             std.debug.assert(conditions & IN != 0);
@@ -750,7 +750,7 @@ test "nested iteration dispatches another ready socket from the same batch" {
         got_b: bool = false,
         nested_saw_b: bool = false,
 
-        fn onA(self: *@This(), fd: c_int, _: u32) bool {
+        fn onA(self: *@This(), fd: fdio.Fd, _: u32) bool {
             var byte: [1]u8 = undefined;
             _ = linux.recvfrom(fd, &byte, 1, 0, null, null);
             self.got_a = true;
@@ -760,7 +760,7 @@ test "nested iteration dispatches another ready socket from the same batch" {
             return false;
         }
 
-        fn onB(self: *@This(), fd: c_int, _: u32) bool {
+        fn onB(self: *@This(), fd: fdio.Fd, _: u32) bool {
             var byte: [1]u8 = undefined;
             _ = linux.recvfrom(fd, &byte, 1, 0, null, null);
             self.got_b = true;
@@ -818,7 +818,7 @@ test "readers get each read and listeners hand over connections" {
         got: [8]u8 = undefined,
         len: usize = 0,
         ended: bool = false,
-        connection: c_int = -1,
+        connection: fdio.Fd = -1,
         fn readable(self: *@This(), bytes: []const u8, conditions: u32) bool {
             if (conditions & IN == 0) {
                 self.ended = true;
@@ -828,7 +828,7 @@ test "readers get each read and listeners hand over connections" {
             self.len += bytes.len;
             return true;
         }
-        fn accepted(self: *@This(), fd: c_int) bool {
+        fn accepted(self: *@This(), fd: fdio.Fd) bool {
             self.connection = fd;
             return false;
         }

@@ -132,7 +132,7 @@ pub const App = struct {
     }
 
     /// The command with field codes expanded and no files, split into arguments.
-    pub fn argv(self: *const App, a: std.mem.Allocator) ![][:0]u8 {
+    pub fn argv(self: *const App, a: std.mem.Allocator) ![][]u8 {
         var none: []const []const u8 = &.{};
         return self.argvFor(a, &none);
     }
@@ -141,7 +141,7 @@ pub const App = struct {
     /// expand_application_parameters: %u and %f take one, %U and %F take all,
     /// and a command without them gets one file appended. %f gives local paths
     /// and skips URIs without one.
-    pub fn argvFor(self: *const App, a: std.mem.Allocator, uris: *[]const []const u8) ![][:0]u8 {
+    pub fn argvFor(self: *const App, a: std.mem.Allocator, uris: *[]const []const u8) ![][]u8 {
         const command = self.exec orelse return error.MissingCommand;
         var expanded: std.ArrayList(u8) = .empty;
         defer expanded.deinit(a);
@@ -207,18 +207,17 @@ pub const App = struct {
         const a = arena.allocator();
         if (self.dbus_activatable) if (busName(self.id)) |name| return activate(gpa, io, environ, loop, name, options, done, context);
         const directory = if (self.path) |value| (if (value.len > 0) value else null) else null;
-        var environment: std.ArrayList([:0]const u8) = .empty;
+        var environment: std.ArrayList([]const u8) = .empty;
         if (options.activation_token) |token| {
-            try environment.append(a, try std.fmt.allocPrintSentinel(a, "XDG_ACTIVATION_TOKEN={s}", .{token}, 0));
-            try environment.append(a, try std.fmt.allocPrintSentinel(a, "DESKTOP_STARTUP_ID={s}", .{token}, 0));
+            try environment.append(a, try std.fmt.allocPrint(a, "XDG_ACTIVATION_TOKEN={s}", .{token}));
+            try environment.append(a, try std.fmt.allocPrint(a, "DESKTOP_STARTUP_ID={s}", .{token}));
         }
-        if (self.filename) |filename| try environment.append(a, try std.fmt.allocPrintSentinel(a, "GIO_LAUNCHED_DESKTOP_FILE={s}", .{filename}, 0));
+        if (self.filename) |filename| try environment.append(a, try std.fmt.allocPrint(a, "GIO_LAUNCHED_DESKTOP_FILE={s}", .{filename}));
         var remaining = options.uris;
         while (true) {
-            try process.spawnDetached(environ, a, try self.launchArgsFor(a, &remaining), .{
+            try process.spawnDetached(io, environ, a, loop, try self.launchArgsFor(a, &remaining), .{
                 .directory = directory,
                 .environment = environment.items,
-                .pid_variable = if (self.filename != null) "GIO_LAUNCHED_DESKTOP_FILE_PID" else null,
             });
             if (remaining.len == 0) break;
         }
@@ -226,18 +225,18 @@ pub const App = struct {
     }
 
     /// The arguments `launch` executes without URIs.
-    pub fn launchArgs(self: *const App, a: std.mem.Allocator) ![][:0]u8 {
+    pub fn launchArgs(self: *const App, a: std.mem.Allocator) ![][]u8 {
         var none: []const []const u8 = &.{};
         return self.launchArgsFor(a, &none);
     }
 
-    fn launchArgsFor(self: *const App, a: std.mem.Allocator, uris: *[]const []const u8) ![][:0]u8 {
+    fn launchArgsFor(self: *const App, a: std.mem.Allocator, uris: *[]const []const u8) ![][]u8 {
         const args = try self.argvFor(a, uris);
         if (!self.terminal) return args;
         // GIO's terminal list does not consistently include Ghostty.
-        const wrapped = try a.alloc([:0]u8, args.len + 2);
-        wrapped[0] = try a.dupeSentinel(u8, "ghostty", 0);
-        wrapped[1] = try a.dupeSentinel(u8, "-e", 0);
+        const wrapped = try a.alloc([]u8, args.len + 2);
+        wrapped[0] = try a.dupe(u8, "ghostty");
+        wrapped[1] = try a.dupe(u8, "-e");
         @memcpy(wrapped[2..], args);
         return wrapped;
     }

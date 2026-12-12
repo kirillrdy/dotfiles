@@ -511,7 +511,9 @@ fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []co
         const proc_path = try std.fmt.allocPrint(request.arena.allocator(), "/proc/self/fd/{d}", .{fd});
         const files = @import("desktop-paths.zig");
         const arena = request.arena.allocator();
-        const target = files.readLink(arena, server.io, proc_path) catch return error.InvalidFileDescriptor;
+        var target_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const target_len = std.Io.Dir.cwd().readLink(server.io, proc_path, &target_buf) catch return error.InvalidFileDescriptor;
+        const target = target_buf[0..target_len];
         if (!std.mem.startsWith(u8, target, "/")) return error.InvalidFileDescriptor;
         var filename: []const u8 = target;
         if (std.mem.eql(u8, method, "OpenDirectory") and !files.isDirectory(server.io, filename)) filename = std.fs.path.dirname(filename) orelse "/";

@@ -10,8 +10,7 @@ const fixture_util = @import("fixture-util.zig");
 const assert = std.debug.assert;
 var watch = false;
 fn pump(loop: *mainloop.MainLoop) void {
-    audio.dispatch(loop);
-    loop.io.sleep(.fromMilliseconds(1), .awake) catch {};
+    fixture_util.pump(loop.io, loop);
 }
 fn changed(_: ?*anyopaque, service: *audio.Service) void {
     if (watch) dump(service) catch @panic("dump failed");
@@ -175,7 +174,7 @@ pub fn main(ctx: fixture_util.Context) !void {
     const service = try audio.Service.create(ctx.gpa, ctx.io, environ, loop, &changed, null);
     defer {
         service.destroy();
-        audio.dispatch(loop);
+        while (loop.iteration(false)) {}
     }
     if (watch) {
         try dump(service);
