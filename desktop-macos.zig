@@ -384,7 +384,7 @@ const App = struct {
     fn fetchUsage(self: *App) void {
         while (true) {
             for (usage_kinds, 0..) |kind, i| {
-                var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
+                var arena: std.heap.ArenaAllocator = .init(self.a);
                 const update = data.sample(arena.allocator(), self.io, self.environ, &self.zone, @tagName(kind), false) catch |err| {
                     std.log.warn("{t} usage: {s}", .{ kind, @errorName(err) });
                     arena.deinit();
