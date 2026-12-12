@@ -23,9 +23,9 @@ fn captureOutput(ctx: fixture_util.Context, output_name: ?[]const u8, file_path:
     defer frame.deinit();
     try frame.start(client, target.proxy, true);
     while (!frame.done and !frame.failed) try client.connection.dispatch();
-    if (frame.failed or frame.memory == null) return error.CaptureFailed;
+    if (frame.failed or frame.mapped == null) return error.CaptureFailed;
     const encoded = try screenshot.png.encode(ctx.gpa, .{
-        .pixels = @alignCast(frame.memory.?[0..frame.length]),
+        .pixels = @alignCast(frame.mapped.?.memory[0..frame.mapped.?.size]),
         .width = frame.width,
         .height = frame.height,
         .stride = frame.stride,
@@ -98,8 +98,7 @@ fn testCaptureFormats(allocator: std.mem.Allocator, io: std.Io) !void {
             .width = 2,
             .height = 2,
             .stride = stride,
-            .memory = &pixels,
-            .length = pixels.len,
+            .mapped = .{ .buffer = undefined, .memory = &pixels, .size = pixels.len },
             .y_invert = true,
         };
         frame.onReady();
@@ -125,8 +124,7 @@ fn testCaptureFormats(allocator: std.mem.Allocator, io: std.Io) !void {
             .width = 2,
             .height = 2,
             .stride = 12,
-            .memory = &pixels,
-            .length = pixels.len,
+            .mapped = .{ .buffer = undefined, .memory = &pixels, .size = pixels.len },
             .y_invert = true,
         };
         frame.onReady();

@@ -1,7 +1,6 @@
 //! Wayland screenshot selection, capture, and in-process shell service.
 const native = @import("desktop-surface.zig");
 const std = @import("std");
-const linux = std.os.linux;
 pub const wl = @import("wayland-client");
 const mainloop = @import("desktop-loop");
 pub const png = @import("desktop-png.zig");
@@ -42,9 +41,7 @@ pub const FrameCapture = struct {
     width: u32 = 0,
     height: u32 = 0,
     stride: u32 = 0,
-    buffer: ?wl.wl_buffer = null,
-    memory: ?[*]u8 = null,
-    length: usize = 0,
+    mapped: ?native.ShmBuffer = null,
     done: bool = false,
     failed: bool = false,
     y_invert: bool = false,
@@ -67,13 +64,14 @@ pub const FrameCapture = struct {
         if (self.frame) |frame| frame.destroy();
         if (self.session) |session| session.destroy();
         if (self.source) |source| source.destroy();
-        if (self.buffer) |buffer| buffer.destroy();
-        if (self.memory) |memory| _ = linux.munmap(@ptrCast(memory), self.length);
+        if (self.mapped) |mapped| {
+            mapped.buffer.destroy();
+            mapped.unmap();
+        }
         self.frame = null;
         self.session = null;
         self.source = null;
-        self.buffer = null;
-        self.memory = null;
+        self.mapped = null;
     }
 
     fn formatRank(format: u32) u8 {
@@ -121,13 +119,11 @@ pub const FrameCapture = struct {
                     return;
                 }
                 self.stride = stride;
-                self.length = @as(usize, @max(stride, self.width * 4)) * self.height;
-                const shm = native.shmBufferLayout(self.shm, "desktop-screenshot", self.length, self.width, self.height, stride, self.format) catch {
+                const shm = native.shmBufferLayout(self.shm, "desktop-screenshot", @as(usize, @max(stride, self.width * 4)) * self.height, self.width, self.height, stride, self.format) catch {
                     self.failed = true;
                     return;
                 };
-                self.memory = shm.memory;
-                self.buffer = shm.buffer;
+                self.mapped = shm;
                 const frame = session.create_frame();
                 self.frame = frame;
                 frame.listen(FrameCapture, self, frameEvent);
@@ -153,7 +149,8 @@ pub const FrameCapture = struct {
 
     pub fn onReady(self: *FrameCapture) void {
         const formats = wl.wl_shm.Format;
-        if (self.memory) |memory| {
+        if (self.mapped) |mapped| {
+            const memory = mapped.memory;
             if (self.format == formats.bgr888) {
                 const stride = @max(self.stride, self.width * 4);
                 var y: usize = self.height;

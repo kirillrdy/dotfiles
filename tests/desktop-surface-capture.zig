@@ -23,8 +23,8 @@ pub fn capture(environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop
     defer frame.deinit();
     try frame.start(client, client.outputs.items[0].proxy, false);
     while (!frame.done and !frame.failed) try client.connection.dispatch();
-    try std.testing.expect(!frame.failed and frame.memory != null);
-    return .{ .bytes = try std.testing.allocator.dupe(u8, frame.memory.?[0..frame.length]), .width = frame.width, .height = frame.height, .stride = frame.stride };
+    try std.testing.expect(!frame.failed and frame.mapped != null);
+    return .{ .bytes = try std.testing.allocator.dupe(u8, frame.mapped.?.memory[0..frame.mapped.?.size]), .width = frame.width, .height = frame.height, .stride = frame.stride };
 }
 pub fn pump(loop: *mainloop.MainLoop) void {
     for (0..20) |_| {
