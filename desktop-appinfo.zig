@@ -91,17 +91,6 @@ pub const App = struct {
         return self;
     }
 
-    pub fn fromCommandLine(gpa: std.mem.Allocator, command: []const u8, name: []const u8) !*App {
-        var arena = std.heap.ArenaAllocator.init(gpa);
-        errdefer arena.deinit();
-        const allocator = arena.allocator();
-        const self = try allocator.create(App);
-        self.* = .{ .arena = undefined, .exec = try allocator.dupe(u8, command), .name = try allocator.dupe(u8, name) };
-        self.display_name = self.name;
-        self.arena = arena;
-        return self;
-    }
-
     pub fn shouldShow(self: *const App, environ: *const std.process.Environ.Map) bool {
         if (self.no_display) return false;
         var desktops = std.mem.splitScalar(u8, environ.get("XDG_CURRENT_DESKTOP") orelse "", ':');
@@ -198,12 +187,7 @@ pub const App = struct {
         if (done) |callback| Completion.later(gpa, loop, callback, context, true);
     }
 
-    pub fn launchArgs(self: *const App, allocator: std.mem.Allocator) ![][]u8 {
-        var none: []const []const u8 = &.{};
-        return self.launchArgsFor(allocator, &none);
-    }
-
-    fn launchArgsFor(self: *const App, allocator: std.mem.Allocator, uris: *[]const []const u8) ![][]u8 {
+    pub fn launchArgsFor(self: *const App, allocator: std.mem.Allocator, uris: *[]const []const u8) ![][]u8 {
         const args = try self.argvFor(allocator, uris);
         if (!self.terminal) return args;
         const wrapped = try allocator.alloc([]u8, args.len + 2);
@@ -905,8 +889,7 @@ test "URIs expand into field codes like GIO" {
         .{ .exec = "plain", .uris = &.{"file:///tmp/x"}, .expected = &.{&.{ "plain", "/tmp/x" }} },
     };
     for (cases) |case| {
-        const app = try App.fromCommandLine(std.testing.allocator, case.exec, "Case");
-        defer app.unref();
+        const app: App = .{ .arena = undefined, .exec = case.exec, .name = "Case" };
         var remaining = case.uris;
         for (case.expected) |expected| {
             const args = try app.argvFor(allocator, &remaining);

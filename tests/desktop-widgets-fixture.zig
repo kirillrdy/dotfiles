@@ -17,7 +17,7 @@ fn clickControl(controls: *@import("desktop").quick.Controls, target: @import("d
     controls.pointerButton(false, rect.x + rect.width / 2, rect.y + rect.height / 2);
 }
 fn powerTree(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !@import("desktop").power.Backend {
-    const root = try @import("desktop").paths.createTemporaryDirectory(allocator, io, environ, "desktop-widgets-power-");
+    const root = try @import("temp-dir.zig").create(allocator, io, environ, "desktop-widgets-power-");
     const files = [_][2][]const u8{
         .{ "firmware/acpi/platform_profile_choices", "low-power balanced performance\n" },
         .{ "firmware/acpi/platform_profile", "balanced\n" },

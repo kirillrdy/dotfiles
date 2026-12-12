@@ -5977,15 +5977,22 @@ const TestClient = struct {
         return pool.create_buffer(0, @intCast(width), @intCast(height), @intCast(width * 4), 0);
     }
 
+    fn pump(self: *TestClient) !void {
+        try self.conn.flush();
+        while (try self.conn.read()) {}
+        try self.conn.dispatchPending();
+        std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
+    }
+
     fn waitFor(self: *TestClient, value: anytype) !void {
         const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
-        while (!isSet(value.*) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) _ = try self.conn.dispatchTimeout(20);
+        while (!isSet(value.*) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) try self.pump();
         try std.testing.expect(isSet(value.*));
     }
 
     fn waitPixel(self: *TestClient, env: *TestEnv, x: u32, y: u32, color: u32) !void {
         const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
-        while (env.handle.pixel(x, y).value != color and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) _ = try self.conn.dispatchTimeout(20);
+        while (env.handle.pixel(x, y).value != color and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) try self.pump();
         try std.testing.expectEqual(color, env.handle.pixel(x, y).value);
     }
 
@@ -6752,7 +6759,7 @@ test "the desk places windows, switches workspaces and draws previews under the 
     try std.testing.expect(env.handle.pixel(150, 150).value != 0xffff0000);
     desk.clearPreviews(.overview);
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
-    while (env.handle.pixel(50, 50).value == 0xffff0000 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) _ = try client.conn.dispatchTimeout(20);
+    while (env.handle.pixel(50, 50).value == 0xffff0000 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) try client.pump();
     try std.testing.expect(env.handle.pixel(50, 50).value != 0xffff0000);
 
     buffer.destroy();

@@ -452,17 +452,6 @@ pub const Connection = struct {
         };
     }
 
-    pub fn dispatchTimeout(self: *Connection, timeout_ms: i32) Error!bool {
-        try self.flush();
-        try self.dispatchPending();
-        if (!try self.read()) {
-            if (!try self.awaitReadable(fdio.timeoutMs(timeout_ms)) or !try self.read()) return false;
-        }
-        while (try self.read()) {}
-        try self.dispatchPending();
-        return true;
-    }
-
     pub fn roundtrip(self: *Connection) Error!void {
         var done = false;
         const callback = try self.marshal(self.display(), 0, display_interface.requests[0], &callback_interface, null, .{new_id});

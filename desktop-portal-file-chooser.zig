@@ -553,26 +553,6 @@ pub const Dialog = struct {
         };
         self.syncAccept();
     }
-    pub fn selectPath(self: *Dialog, path: []const u8) !void {
-        if (self.pending != null) return error.DirectoryLoading;
-        const listing = self.listing orelse return error.DirectoryUnavailable;
-        if (!std.mem.eql(u8, std.fs.path.dirname(path) orelse "/", self.folder)) return error.InvalidFileName;
-        for (listing.entries.items) |*entry| if (std.mem.eql(u8, entry.name, std.fs.path.basename(path)) and self.visible(entry.*)) {
-            if (entry.directory and !(self.directory and self.multiple)) return self.navigate(path);
-            if (!self.multiple) for (listing.entries.items) |*other| {
-                other.selected = false;
-            };
-            entry.selected = true;
-            for (self.visible_entries.items, 0..) |index, ordinal| if (&listing.entries.items[index] == entry) {
-                self.view.reveal(ordinal);
-                break;
-            };
-            if (self.name_item) |id| try self.ui.setText(id, entry.label);
-            try self.renderRows();
-            return;
-        };
-        return error.NoSelection;
-    }
     fn selectedPaths(self: *Dialog) !std.ArrayList([]const u8) {
         var selected: std.ArrayList([]const u8) = .empty;
         errdefer {

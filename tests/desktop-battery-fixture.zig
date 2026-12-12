@@ -3,11 +3,9 @@ const std = @import("std");
 const desktop = @import("desktop");
 const mainloop = desktop.mainloop;
 const battery = desktop.battery;
-const quick = desktop.quick;
 const data = desktop.panel_data;
 const fixture_util = @import("fixture-util.zig");
 var latest: battery.State = .{};
-var controls: ?*quick.Controls = null;
 var last: ?[]u8 = null;
 var alerts = battery.Alerts{};
 const AlertContext = struct {
@@ -44,8 +42,8 @@ fn report(context: *const AlertContext) bool {
     const alloc = arena.allocator();
     const info = data.batteryInfo(alloc, latest) catch unreachable;
     const json = std.json.Stringify.valueAlloc(alloc, .{
-        .visible = if (controls) |ui| ui.view.model.battery.len > 0 else latest.visible(),
-        .text = if (controls) |ui| ui.view.model.battery.slice() else "",
+        .visible = latest.visible(),
+        .text = if (latest.visible()) std.fmt.allocPrint(alloc, "{d:.0}%", .{latest.percent}) catch unreachable else "",
         .present = latest.present,
         .percent = if (latest.visible()) @as(?f64, latest.percent) else null,
         .state = latest.state,
@@ -86,13 +84,8 @@ pub fn main(ctx: fixture_util.Context) !void {
         try runMonitor(checked.allocator(), ctx.io, ctx.environ, ctx.loop, options);
         return;
     }
-    var resources: desktop.Resources = .init(ctx.gpa, ctx.io, ctx.environ);
-    defer resources.deinit();
-    controls = quick.Controls.create(ctx.gpa, ctx.io, ctx.environ, ctx.loop, &resources);
-    controls.?.monitorBattery(options);
     const service = try battery.Service.create(ctx.gpa, ctx.io, ctx.loop, options, mainloop.erase(changed), &alert_context);
     if (std.mem.eql(u8, ctx.args[1], "--dispose")) {
-        controls.?.deinit();
         service.destroy();
         fixture_util.pumpFor(ctx.io, ctx.loop, 500_000);
         return;
@@ -103,6 +96,5 @@ pub fn main(ctx: fixture_util.Context) !void {
     service.stop();
     while (service.pending) _ = ctx.loop.iteration(true);
     service.destroy();
-    controls.?.deinit();
     fixture_util.pumpFor(ctx.io, ctx.loop, 250_000);
 }

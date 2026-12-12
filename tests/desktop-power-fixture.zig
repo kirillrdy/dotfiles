@@ -30,7 +30,7 @@ test "integration: power profiles apply, persist, restore and roll back in priva
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
-    const root = try @import("../desktop-paths.zig").createTemporaryDirectory(allocator, std.testing.io, environ, "desktop-power-");
+    const root = try @import("temp-dir.zig").create(allocator, std.testing.io, environ, "desktop-power-");
     defer std.Io.Dir.cwd().deleteTree(std.testing.io, root) catch {};
     const f = Fixture{ .io = std.testing.io, .root = root, .allocator = allocator };
     const state = try f.file("state");

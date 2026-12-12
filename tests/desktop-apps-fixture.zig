@@ -26,7 +26,7 @@ pub fn main(ctx: fixture_util.Context) !void {
         return;
     }
     if (environ.get("DESKTOP_APPS_FIXTURE_ROOT") == null) {
-        const root = try desktop.paths.createTemporaryDirectory(allocator, ctx.io, environ, "desktop-apps-");
+        const root = try @import("temp-dir.zig").create(allocator, ctx.io, environ, "desktop-apps-");
         defer std.Io.Dir.cwd().deleteTree(ctx.io, root) catch {};
         var env = try environ.clone(allocator);
         for ([_][]const u8{ "DESKTOP_APPS_FIXTURE_ROOT", "XDG_DATA_HOME", "XDG_DATA_DIRS", "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_CACHE_HOME" }) |key| try env.put(key, root);
@@ -142,12 +142,16 @@ pub fn main(ctx: fixture_util.Context) !void {
     const data = "[Desktop Entry]\nType=Application\nName=Terminal Fixture\nIcon=utilities-terminal\nTerminal=true\nExec=/proc/self/exe \"two words\" %c %i %% %F %u\n";
     const terminal = (try apps.App.parse(ctx.gpa, ctx.io, environ, data, "terminal-fixture.desktop", null)).?;
     defer terminal.unref();
-    const argv = try terminal.launchArgs(allocator);
+    var no_uris: []const []const u8 = &.{};
+    const argv = try terminal.launchArgsFor(allocator, &no_uris);
     const expected = [_][]const u8{ "ghostty", "-e", "/proc/self/exe", "two words", "Terminal Fixture", "--icon", "utilities-terminal", "%" };
     assert(argv.len == expected.len);
     for (argv, expected) |actual, want| eq(actual, want);
 
-    const failing = try apps.App.fromCommandLine(ctx.gpa, "/nonexistent-desktop-apps-fixture", "Broken");
+    const removed = try std.fmt.allocPrint(allocator, "{s}/removed-program", .{base});
+    (try std.Io.Dir.cwd().createFile(ctx.io, removed, .{ .permissions = .fromMode(0o755) })).close(ctx.io);
+    const failing = try commandApp(ctx, environ, removed, "Broken");
+    try std.Io.Dir.cwd().deleteFile(ctx.io, removed);
     defer failing.unref();
     assert(!launcher.launch(failing));
     assert(launcher.visible_window);
@@ -175,7 +179,7 @@ pub fn main(ctx: fixture_util.Context) !void {
     try apps.appinfo.shellQuote(allocator, &command, args[0]);
     try command.appendSlice(allocator, " --record ");
     try apps.appinfo.shellQuote(allocator, &command, marker);
-    const success = try apps.App.fromCommandLine(ctx.gpa, command.items, "Launch fixture");
+    const success = try commandApp(ctx, environ, command.items, "Launch fixture");
     defer success.unref();
     assert(launcher.launch(success));
     assert(!launcher.visible_window);
@@ -206,4 +210,10 @@ pub fn main(ctx: fixture_util.Context) !void {
         try std.Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = path, .data = encoded });
     }
     std.debug.print("desktop-apps: discovery, Unicode search, IME, paging, keyboard selection, terminal argv and launch lifecycle passed\n", .{});
+}
+
+fn commandApp(ctx: fixture_util.Context, environ: *const std.process.Environ.Map, exec: []const u8, name: []const u8) !*apps.App {
+    const data = try std.fmt.allocPrint(ctx.gpa, "[Desktop Entry]\nType=Application\nName={s}\nExec={s}\n", .{ name, exec });
+    defer ctx.gpa.free(data);
+    return (try apps.App.parse(ctx.gpa, ctx.io, environ, data, "fixture.desktop", null)).?;
 }

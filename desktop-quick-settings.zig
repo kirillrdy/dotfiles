@@ -37,7 +37,6 @@ pub const Controls = struct {
     network_paths: [8]?[]u8 = @splat(null),
     profile_context: ?*anyopaque = null,
     profile_selected: ?*const fn (?*anyopaque, usize) void = null,
-    battery_service: ?*battery_backend.Service = null,
     devices: *devices.Service,
     owns_devices: bool = false,
     subscription: devices.Subscriber = undefined,
@@ -460,7 +459,7 @@ pub const Controls = struct {
         switch (event) {
             .audio => if (service.audio_service) |backend| audioChanged(self, backend),
             .network => if (service.network_client) |client| self.renderNetwork(client.state()),
-            .battery => if (self.battery_service == null) batteryChanged(self, service.battery_state),
+            .battery => batteryChanged(self, service.battery_state),
         }
     }
     fn networkAction(self: *Controls, action: network_backend.Action) void {
@@ -535,10 +534,6 @@ pub const Controls = struct {
             .value => if (self.devices.audio_service) |service| audioChanged(self, service),
             .failure => |err| self.setMessage(@errorName(err)),
         }
-    }
-    pub fn monitorBattery(self: *Controls, options: battery_backend.Options) void {
-        if (self.battery_service) |service| service.destroy();
-        self.battery_service = battery_backend.Service.create(self.allocator, self.io, self.loop, options, mainloop.erase(batteryChanged), self) catch null;
     }
     fn batteryChanged(self: *Controls, state: battery_backend.State) void {
         if (self.dead) return;
@@ -662,7 +657,6 @@ pub const Controls = struct {
         self.dead = true;
         self.popup.deinit();
         self.tooltip.hide(self.loop);
-        if (self.battery_service) |service| service.destroy();
         if (self.devices.network_client) |client| client.cancel(self);
         if (self.devices.audio_service) |service| service.cancel(self);
         if (self.session_job) |job| {

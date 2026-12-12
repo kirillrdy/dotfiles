@@ -103,7 +103,7 @@ fn check(ctx: fixture_util.Context, root: []const u8, mode: Mode, accepted: bool
 pub fn main(ctx: fixture_util.Context) !void {
     defer desktop.window.deinit(ctx.loop);
     try checkEditing(ctx);
-    const root = try desktop.paths.createTemporaryDirectory(ctx.arena, ctx.io, ctx.environ, "desktop-askpass-");
+    const root = try @import("temp-dir.zig").create(ctx.arena, ctx.io, ctx.environ, "desktop-askpass-");
     defer std.Io.Dir.cwd().deleteTree(ctx.io, root) catch {};
     try std.testing.expectEqual(Mode.confirm, Mode.fromHint("confirm"));
     try std.testing.expectEqual(Mode.information, Mode.fromHint("none"));

@@ -71,11 +71,6 @@ pub fn readAll(io: std.Io, fd: Fd, bytes: []u8) bool {
     return true;
 }
 
-pub fn timeoutMs(ms: i64) std.Io.Timeout {
-    if (ms < 0) return .none;
-    return .{ .duration = .{ .raw = .fromMilliseconds(ms), .clock = .awake } };
-}
-
 pub const Received = struct {
     len: usize,
     truncated: bool,

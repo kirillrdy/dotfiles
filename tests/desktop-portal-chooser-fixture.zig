@@ -81,7 +81,16 @@ fn loaded(dialog: *Dialog) !void {
 }
 fn select(dialog: *Dialog, paths: []const []const u8) !void {
     try loaded(dialog);
-    for (paths) |path| try dialog.selectPath(path);
+    for (paths) |path| try pick(dialog, path);
+}
+fn pick(dialog: *Dialog, path: []const u8) !void {
+    for (dialog.rows.items) |row| if (std.mem.eql(u8, dialog.listing.?.entries.items[row.entry].name, std.fs.path.basename(path))) {
+        dialog.ui.input_modifiers = if (dialog.multiple) keyboard.control else 0;
+        dialog.ui.setChecked(row.item, true);
+        dialog.ui.changed(dialog, row.item);
+        return;
+    };
+    return error.NoSelection;
 }
 fn uris(result: Dict) []const dbus.Value {
     return lookup(result, "uris").?.array.items;
@@ -221,8 +230,8 @@ pub fn main(ctx: fixture_util.Context) !void {
         const dialog = try Dialog.create(allocator, io, environ, loop, &resources, "OpenFile", "", "Multiple folders fixture", b.dict(), mainloop.erase(Done.completed), &done);
         defer dialog.destroy();
         try loaded(dialog);
-        try dialog.selectPath(left);
-        try dialog.selectPath(right);
+        try pick(dialog, left);
+        try pick(dialog, right);
         try done.accept(dialog);
         try expectEqual(@as(usize, 2), uris(done.result).len);
         try checkUri(allocator, done.result, left);
@@ -270,11 +279,11 @@ pub fn main(ctx: fixture_util.Context) !void {
         try expectEqual(@as(usize, 1), dialog.view.count);
         try expect(dialog.ui.shortcut.?(dialog, 0xff1b, 0));
         try expect(dialog.view.count > 600);
-        try std.testing.expectError(error.NoSelection, dialog.selectPath(hidden));
+        try std.testing.expectError(error.NoSelection, pick(dialog, hidden));
         _ = dialog.ui.shortcut.?(dialog, 'h', keyboard.control);
         try expectEqual(@as(f64, 0), dialog.view.offset);
-        try dialog.selectPath(first);
-        try dialog.selectPath(hidden);
+        try pick(dialog, first);
+        try pick(dialog, hidden);
         try done.accept(dialog);
         try expectEqual(@as(usize, 1), uris(done.result).len);
         try checkUri(allocator, done.result, hidden);

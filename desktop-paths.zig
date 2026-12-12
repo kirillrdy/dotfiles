@@ -201,21 +201,6 @@ pub fn createTemporary(allocator: std.mem.Allocator, io: std.Io, prefix: []const
     return error.CreateFileFailed;
 }
 
-pub fn createTemporaryDirectory(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, prefix: []const u8) ![]u8 {
-    const base = environ.get("TMPDIR") orelse "/tmp";
-    const path = try std.fmt.allocPrint(allocator, "{s}/{s}XXXXXX", .{ std.mem.trimEnd(u8, if (base.len > 0) base else "/tmp", "/"), prefix });
-    errdefer allocator.free(path);
-    for (0..100) |_| {
-        fillRandomSuffix(io, path[path.len - 6 ..]);
-        std.Io.Dir.cwd().createDir(io, path, .fromMode(0o700)) catch |err| switch (err) {
-            error.PathAlreadyExists => continue,
-            else => return error.CreateDirectoryFailed,
-        };
-        return path;
-    }
-    return error.CreateDirectoryFailed;
-}
-
 fn canonicalize(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
     if (path.len == 0 or path[0] != '/') return error.RelativePath;
     var out: std.ArrayList(u8) = .empty;
