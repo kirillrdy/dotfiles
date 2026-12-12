@@ -720,7 +720,7 @@ test "event loop on std.Io.Threaded" {
 }
 
 test "event loop on independent std.Io.Threaded instance" {
-    var threaded: std.Io.Threaded = .init(std.heap.smp_allocator, .{});
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
     defer threaded.deinit();
     var loop: MainLoop = .init(std.testing.allocator, threaded.io());
     defer loop.deinit();
