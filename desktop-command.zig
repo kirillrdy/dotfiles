@@ -3,17 +3,18 @@ const std = @import("std");
 const mainloop = @import("desktop-loop");
 
 pub fn launch(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, name: []const u8, argv: []const []const u8) void {
-    const pending = allocator.create(Pending) catch @panic("command allocation");
-    pending.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .name = allocator.dupe(u8, name) catch @panic("command allocation") };
-    Process.spawn(allocator, io, environ, loop, argv, &exited, pending) catch |err| {
-        pending.destroy();
+    if (argv.len == 0) return report(allocator, io, environ, loop, name, "Failed to execute child process (EmptyCommand)");
+    const child = std.process.spawn(io, .{ .argv = argv, .environ_map = environ }) catch |err| {
         var buffer: [512]u8 = undefined;
         return report(allocator, io, environ, loop, name, std.fmt.bufPrint(&buffer, "Failed to execute child process “{s}” ({s})", .{ argv[0], switch (err) {
-            error.FileNotFound => "No such file or directory",
-            error.AccessDenied => "Permission denied",
+            error.FileNotFound, error.NotDir => "No such file or directory",
+            error.AccessDenied, error.PermissionDenied => "Permission denied",
             else => @errorName(err),
         } }) catch "Failed to execute child process");
     };
+    const pending = allocator.create(Pending) catch @panic("command allocation");
+    pending.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .name = allocator.dupe(u8, name) catch @panic("command allocation"), .child = child };
+    loop.background(pending, Pending.wait, Pending.finish);
 }
 
 /// Something the running shell does on request: from a key binding, a panel
@@ -98,20 +99,27 @@ const Pending = struct {
     environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     name: []u8,
+    child: std.process.Child,
 
-    fn destroy(self: *Pending) void {
-        self.allocator.free(self.name);
-        self.allocator.destroy(self);
+    fn wait(self: *Pending) std.process.Child.Term {
+        return self.child.wait(self.io) catch .{ .unknown = 0 };
+    }
+
+    fn finish(self: *Pending, term: std.process.Child.Term) void {
+        defer {
+            self.allocator.free(self.name);
+            self.allocator.destroy(self);
+        }
+        var buffer: [128]u8 = undefined;
+        const reason = switch (term) {
+            .exited => |code| if (code == 0) return else std.fmt.bufPrint(&buffer, "Child process exited with code {d}", .{code}),
+            .signal => |sig| std.fmt.bufPrint(&buffer, "Child process killed by signal {d}", .{@backingInt(sig)}),
+            .stopped => |sig| std.fmt.bufPrint(&buffer, "Child process killed by signal {d}", .{@backingInt(sig)}),
+            .unknown => |val| std.fmt.bufPrint(&buffer, "Child process killed by signal {d}", .{val}),
+        } catch "Child process failed";
+        report(self.allocator, self.io, self.environ, self.loop, self.name, reason);
     }
 };
-
-fn exited(data: ?*anyopaque, result: *const Result) void {
-    const pending: *Pending = @ptrCast(@alignCast(data.?));
-    defer pending.destroy();
-    if (result.successful()) return;
-    var buffer: [128]u8 = undefined;
-    report(pending.allocator, pending.io, pending.environ, pending.loop, pending.name, result.describe(&buffer));
-}
 
 fn report(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, name: []const u8, reason: []const u8) void {
     std.log.err("{s}: {s}", .{ name, reason });
@@ -148,117 +156,4 @@ test "markup escaping encodes XML entities" {
         try escapeMarkup(allocator, &out, case[0]);
         try std.testing.expectEqualStrings(case[1], out.items);
     }
-}
-
-const SpawnError = error{ FileNotFound, AccessDenied, SpawnFailed, EmptyCommand, OutOfMemory };
-
-const Result = struct {
-    code: ?u8,
-    signal: ?u32 = null,
-
-    fn successful(self: Result) bool {
-        return self.code == 0;
-    }
-
-    fn describe(self: Result, buffer: []u8) []const u8 {
-        if (self.code) |code| return std.fmt.bufPrint(buffer, "Child process exited with code {d}", .{code}) catch "Child process failed";
-        return std.fmt.bufPrint(buffer, "Child process killed by signal {d}", .{self.signal orelse 0}) catch "Child process failed";
-    }
-};
-
-const Done = *const fn (?*anyopaque, *const Result) void;
-
-/// A child watched on the event loop via `MainLoop.background`. `done` runs
-/// once on the main loop's thread after the process exits; may be started from any thread.
-const Process = struct {
-    allocator: std.mem.Allocator,
-    io: std.Io,
-    child: std.process.Child,
-    done: Done,
-    context: ?*anyopaque,
-
-    fn spawn(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, args: []const []const u8, done: Done, context: ?*anyopaque) SpawnError!void {
-        if (args.len == 0) return error.EmptyCommand;
-        var child = std.process.spawn(io, .{
-            .argv = args,
-            .environ_map = environ,
-        }) catch |err| return switch (err) {
-            error.FileNotFound, error.NotDir => error.FileNotFound,
-            error.AccessDenied, error.PermissionDenied => error.AccessDenied,
-            error.OutOfMemory => error.OutOfMemory,
-            else => error.SpawnFailed,
-        };
-        const self = gpa.create(Process) catch |err| {
-            _ = child.wait(io) catch {};
-            return err;
-        };
-        self.* = .{ .allocator = gpa, .io = io, .child = child, .done = done, .context = context };
-        loop.background(self, waitWork, waitDone);
-    }
-
-    fn waitWork(self: *Process) Result {
-        const term = self.child.wait(self.io) catch std.process.Child.Term{ .unknown = 0 };
-        return switch (term) {
-            .exited => |code| .{ .code = code },
-            .signal => |sig| .{ .code = null, .signal = @intCast(@backingInt(sig)) },
-            .stopped => |sig| .{ .code = null, .signal = @intCast(@backingInt(sig)) },
-            .unknown => |val| .{ .code = null, .signal = val },
-        };
-    }
-
-    fn waitDone(self: *Process, result: Result) void {
-        self.done(self.context, &result);
-        self.allocator.destroy(self);
-    }
-};
-
-test "watched processes report status and work across threads" {
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
-    const allocator = std.testing.allocator;
-    const Outcome = struct {
-        result: ?Result = null,
-        fn done(data: ?*anyopaque, result: *const Result) void {
-            const self: *@This() = @ptrCast(@alignCast(data));
-            self.result = result.*;
-        }
-        fn wait(self: *@This(), event_loop: *mainloop.MainLoop) Result {
-            while (self.result == null) _ = event_loop.iteration(true);
-            return self.result.?;
-        }
-    };
-    var failing: Outcome = .{};
-    try Process.spawn(allocator, std.testing.io, environ, loop, &.{ "sh", "-c", "exit 3" }, &Outcome.done, &failing);
-    const failed = failing.wait(loop);
-    try std.testing.expectEqual(@as(?u8, 3), failed.code);
-    try std.testing.expect(!failed.successful());
-
-    // Spawning fast children from a worker thread while the main loop pumps must not race on wait_future.
-    const WorkerSpawn = struct {
-        gpa: std.mem.Allocator,
-        io: std.Io,
-        environ: *const std.process.Environ.Map,
-        loop: *mainloop.MainLoop,
-        count: std.atomic.Value(u32) = .init(0),
-        fn done(data: ?*anyopaque, _: *const Result) void {
-            const self: *@This() = @ptrCast(@alignCast(data));
-            _ = self.count.fetchAdd(1, .acq_rel);
-        }
-        fn run(self: *@This()) void {
-            for (0..8) |_| {
-                Process.spawn(self.gpa, self.io, self.environ, self.loop, &.{"true"}, &done, self) catch unreachable;
-            }
-        }
-    };
-    var worker_spawn: WorkerSpawn = .{ .gpa = allocator, .io = std.testing.io, .environ = environ, .loop = loop };
-    var spawner = try std.testing.io.concurrent(WorkerSpawn.run, .{&worker_spawn});
-    while (worker_spawn.count.load(.acquire) < 8) _ = loop.iteration(true);
-    spawner.await(std.testing.io);
-
-    try std.testing.expectError(error.FileNotFound, Process.spawn(allocator, std.testing.io, environ, loop, &.{"desktop-process-test-missing-program"}, &Outcome.done, &failing));
 }
