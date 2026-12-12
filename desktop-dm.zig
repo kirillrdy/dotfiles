@@ -49,7 +49,6 @@ fn attachControllingTty(tty_path: [*:0]const u8) void {
 }
 
 const LogindSession = struct {
-    conn: *dbus.Connection,
     id: [128:0]u8 = @splat(0),
     id_len: usize = 0,
     runtime_dir: [128:0]u8 = @splat(0),
@@ -58,7 +57,7 @@ const LogindSession = struct {
 
     fn open(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, uid: u32, service: []const u8, class: []const u8, vtnr: u32, tty: []const u8) ?LogindSession {
         const conn = dbus.Connection.open(allocator, io, environ, .system) catch return null;
-        errdefer conn.close();
+        defer conn.close();
         const Prop = struct { []const u8, dbus.Value };
         const empty_props: []const Prop = &.{};
         const reply = conn.callBlocking(.{
@@ -95,7 +94,7 @@ const LogindSession = struct {
             bool,
         };
         const parsed = reply.value.read(Reply) catch return null;
-        var session: LogindSession = .{ .conn = conn };
+        var session: LogindSession = .{};
         const id_len = @min(parsed[0].len, session.id.len);
         @memcpy(session.id[0..id_len], parsed[0][0..id_len]);
         session.id[id_len] = 0;
@@ -105,24 +104,9 @@ const LogindSession = struct {
         session.runtime_dir[rt_len] = 0;
         session.runtime_len = rt_len;
         const duped = linux.fcntl(parsed[3].value, linux.F.DUPFD_CLOEXEC, 3);
-        if (linux.errno(duped) == .SUCCESS) session.fifo_fd = @intCast(duped);
+        if (linux.errno(duped) != .SUCCESS) return null;
+        session.fifo_fd = @intCast(duped);
         return session;
-    }
-
-    fn close(self: *LogindSession) void {
-        if (self.fifo_fd >= 0) {
-            _ = linux.close(self.fifo_fd);
-            self.fifo_fd = -1;
-        }
-        if (self.id_len > 0) {
-            if (self.conn.callBlocking(.{
-                .destination = "org.freedesktop.login1",
-                .path = "/org/freedesktop/login1",
-                .interface = "org.freedesktop.login1.Manager",
-                .member = "ReleaseSession",
-            }, .{self.id[0..self.id_len]}, 10000)) |reply| reply.deinit() else |_| {}
-        }
-        self.conn.close();
     }
 };
 
@@ -156,6 +140,17 @@ const AuthResult = struct {
         self.password_len = 0;
     }
 };
+
+fn placeFds(sources: []const linux.fd_t) void {
+    var high: [2]linux.fd_t = undefined;
+    for (sources, 0..) |fd, i| {
+        const rc = linux.fcntl(fd, linux.F.DUPFD_CLOEXEC, 100);
+        if (linux.errno(rc) != .SUCCESS) linux.exit_group(1);
+        high[i] = @intCast(rc);
+    }
+    for (high[0..sources.len], 0..) |fd, i| if (linux.errno(linux.dup2(fd, @intCast(3 + i))) != .SUCCESS) linux.exit_group(1);
+    _ = linux.close_range(@intCast(3 + sources.len), -1, .{ .UNSHARE = false, .CLOEXEC = false });
+}
 
 fn waitPid(pid: linux.pid_t) void {
     var status: i32 = 0;
@@ -270,32 +265,15 @@ fn runGreeterRound(allocator: std.mem.Allocator, io: std.Io, environ: *const std
         const envp = env.createPosixBlock(allocator, .{}) catch linux.exit_group(1);
         defer envp.deinit(allocator);
 
-        const child_pid = forkProcess() orelse {
-            session.close();
-            linux.exit_group(1);
-        };
-        if (child_pid == 0) {
-            const target_fd: i32 = 3;
-            if (fds[1] != target_fd) {
-                if (linux.errno(linux.dup2(fds[1], target_fd)) != .SUCCESS) linux.exit_group(1);
-                _ = linux.close(fds[1]);
-            }
-            _ = linux.fcntl(target_fd, linux.F.SETFD, 0);
-            _ = linux.close_range(4, -1, .{ .UNSHARE = false, .CLOEXEC = false });
+        placeFds(&.{ fds[1], session.fifo_fd });
 
-            const saved_home = copyZ(256, greeter_home);
-            users.setIdentity(io, "greeter", greeter_uid, greeter_gid) catch linux.exit_group(1);
-            _ = linux.chdir(&saved_home);
+        const saved_home = copyZ(256, greeter_home);
+        users.setIdentity(io, "greeter", greeter_uid, greeter_gid) catch linux.exit_group(1);
+        _ = linux.chdir(&saved_home);
 
-            const argv = [_:null]?[*:0]const u8{ "/proc/self/exe", "greeter", "3" };
-            _ = linux.execve("/proc/self/exe", &argv, envp.slice.ptr);
-            linux.exit_group(127);
-        }
-
-        _ = linux.close(fds[1]);
-        waitChild(child_pid);
-        session.close();
-        linux.exit_group(0);
+        const argv = [_:null]?[*:0]const u8{ "/proc/self/exe", "greeter", "3" };
+        _ = linux.execve("/proc/self/exe", &argv, envp.slice.ptr);
+        linux.exit_group(127);
     }
 
     _ = linux.close(fds[1]);
@@ -362,7 +340,6 @@ fn runUserSession(allocator: std.mem.Allocator, io: std.Io, environ: *const std.
         attachControllingTty(tty_path);
         var session = LogindSession.open(allocator, io, environ, uid, "desktop-login", "user", vt_num, "tty1") orelse {
             std.log.err("dm: logind CreateSession(desktop-login) failed for {s}", .{auth.username[0..auth.username_len]});
-            auth.clearPassword();
             linux.exit_group(1);
         };
 
@@ -392,35 +369,25 @@ fn runUserSession(allocator: std.mem.Allocator, io: std.Io, environ: *const std.
         const envp = env.createPosixBlock(allocator, .{}) catch linux.exit_group(1);
         defer envp.deinit(allocator);
 
-        const child_pid = forkProcess() orelse {
-            session.close();
-            linux.exit_group(1);
-        };
-        if (child_pid == 0) {
-            _ = linux.close_range(3, -1, .{ .UNSHARE = false, .CLOEXEC = false });
+        placeFds(&.{session.fifo_fd});
 
-            const saved_home = copyZ(256, home);
-            users.setIdentity(io, std.mem.span(username), uid, gid) catch linux.exit_group(1);
-            _ = linux.chdir(&saved_home);
+        const saved_home = copyZ(256, home);
+        users.setIdentity(io, std.mem.span(username), uid, gid) catch linux.exit_group(1);
+        _ = linux.chdir(&saved_home);
 
-            const script =
-                \\set -e
-                \\systemctl --user import-environment XDG_SESSION_ID XDG_SEAT XDG_VTNR
-                \\trap 'systemctl --user stop desktop-zig.service 2>/dev/null || true' TERM INT HUP
-                \\# Traps run only between commands, and `wait` is the one a signal interrupts:
-                \\# a foreground `start --wait` would hold off the trap until the session ends.
-                \\systemctl --user start --wait desktop-zig.service &
-                \\starter=$!
-                \\while kill -0 "$starter" 2>/dev/null; do wait "$starter" || true; done
-            ;
-            const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", script };
-            _ = linux.execve("/bin/sh", &argv, envp.slice.ptr);
-            linux.exit_group(127);
-        }
-
-        waitChild(child_pid);
-        session.close();
-        linux.exit_group(0);
+        const script =
+            \\set -e
+            \\systemctl --user import-environment XDG_SESSION_ID XDG_SEAT XDG_VTNR
+            \\trap 'systemctl --user stop desktop-zig.service 2>/dev/null || true' TERM INT HUP
+            \\# Traps run only between commands, and `wait` is the one a signal interrupts:
+            \\# a foreground `start --wait` would hold off the trap until the session ends.
+            \\systemctl --user start --wait desktop-zig.service &
+            \\starter=$!
+            \\while kill -0 "$starter" 2>/dev/null; do wait "$starter" || true; done
+        ;
+        const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", script };
+        _ = linux.execve("/bin/sh", &argv, envp.slice.ptr);
+        linux.exit_group(127);
     }
 
     auth.clearPassword();
