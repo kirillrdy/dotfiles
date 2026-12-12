@@ -3,7 +3,8 @@
 //! `update` renders it as remaining budget for the panel and popup.
 const std = @import("std");
 const panel = @import("desktop-panel-data.zig");
-const Zone = @import("desktop-datetime.zig").Zone;
+const datetime = @import("desktop-datetime.zig");
+const Zone = datetime.Zone;
 
 const FetchResponse = struct { status: std.http.Status, body: []u8 };
 const FetchOptions = struct {
@@ -157,6 +158,112 @@ pub fn demo(now: i64) Report {
         .{ .used = 7, .reset_at = now + 4 * 86400 + 8 * 3600 },
     } };
 }
+
+/// Codex allowance data using the existing login. Credentials stay in memory.
+pub const codex = struct {
+    /// Reads `rate_limit.{primary,secondary}_window` from the usage response.
+    pub fn parseUsage(data: std.json.Value) [2]?Window {
+        const limits = jsonGet(data, "rate_limit");
+        var windows: [2]?Window = .{ null, null };
+        for (&windows, [_][]const u8{ "primary_window", "secondary_window" }) |*window, key| {
+            const source = jsonGet(limits, key);
+            const used = jsonNumber(jsonGet(source, "used_percent")) orelse continue;
+            window.* = .{ .used = used, .reset_at = stamp(jsonGet(source, "reset_at")) };
+        }
+        return windows;
+    }
+
+    pub fn read(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Report {
+        return fetchCodex(allocator, io, environ) catch unavailable("Codex", "Codex usage is unavailable; check login and network");
+    }
+
+    fn fetchCodex(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !Report {
+        const dir = environ.get("CODEX_HOME") orelse try std.fmt.allocPrint(allocator, "{s}/.codex", .{environ.get("HOME") orelse return error.NoHome});
+        const auth = try parseJson(allocator, try std.Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(allocator, "{s}/auth.json", .{dir}), allocator, .limited(4 * 1024 * 1024)));
+        const nested = jsonGet(auth, "tokens");
+        const tokens = if (nested == .object) nested else auth;
+        const token = jsonString(jsonGet(tokens, "access_token"));
+        if (token.len == 0) return unavailable("Codex", "Sign in with codex login to see account usage");
+        const account = jsonString(jsonGet(tokens, "account_id"));
+        if (std.mem.indexOfAny(u8, account, "\r\n") != null) return error.InvalidAccount;
+        const headers = [_]std.http.Header{
+            try bearerHeader(allocator, token),
+            .{ .name = "ChatGPT-Account-Id", .value = account },
+        };
+        const response = try fetch(allocator, io, environ, .{
+            .url = "https://chatgpt.com/backend-api/wham/usage",
+            .headers = headers[0..if (account.len > 0) 2 else 1],
+        });
+        defer allocator.free(response.body);
+        if (try statusError(allocator, "Codex", response.status, "Codex login needs refreshing; run codex login")) |report| return report;
+        return .{ .name = "Codex", .windows = parseUsage(try parseJson(allocator, response.body)) };
+    }
+};
+
+/// Claude allowance data using Claude Code's existing OAuth login. The token is
+/// only read; Claude Code itself owns refreshing and rotating it.
+pub const claude = struct {
+    /// Reads the OAuth usage response. A null window means no usage has started it
+    /// yet; at least one window object is required so an unexpected response is
+    /// not shown as a full budget.
+    pub fn parseUsage(data: std.json.Value) [2]?Window {
+        const keys = [_][]const u8{ "five_hour", "seven_day" };
+        var windows: [2]?Window = .{ null, null };
+        if (jsonGet(data, keys[0]) != .object and jsonGet(data, keys[1]) != .object) return windows;
+        for (&windows, keys) |*window, key| {
+            const source = jsonGet(data, key);
+            const utilization = jsonGet(source, "utilization");
+            const used = if (source == .null or (source == .object and utilization == .null)) 0 else jsonNumber(utilization) orelse continue;
+            window.* = .{ .used = used, .reset_at = datetime.parseTimestamp(jsonString(jsonGet(source, "resets_at"))) };
+        }
+        return windows;
+    }
+
+    pub fn read(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Report {
+        return fetchClaude(allocator, io, environ) catch unavailable("Claude", "Claude usage is unavailable; check login and network");
+    }
+
+    fn fetchClaude(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !Report {
+        const now = std.Io.Clock.real.now(io).toSeconds();
+        const dir = environ.get("CLAUDE_CONFIG_DIR") orelse try std.fmt.allocPrint(allocator, "{s}/.claude", .{environ.get("HOME") orelse return error.NoHome});
+        const path = try std.fmt.allocPrint(allocator, "{s}/.credentials.json", .{dir});
+        const raw = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(4 * 1024 * 1024)) catch
+            (if (@import("builtin").os.tag.isDarwin()) keychain(allocator, io) else null) orelse return unavailable("Claude", "Sign in with claude to see account usage");
+        const oauth = jsonGet(try parseJson(allocator, raw), "claudeAiOauth");
+        const token = jsonString(jsonGet(oauth, "accessToken"));
+        if (token.len == 0) return unavailable("Claude", "Sign in with claude to see account usage");
+        if (jsonNumber(jsonGet(oauth, "expiresAt"))) |expires| {
+            if (expires / 1000 < @as(f64, @floatFromInt(now))) return unavailable("Claude", "Claude login expired; run claude to refresh it");
+        }
+        const headers = [_]std.http.Header{
+            try bearerHeader(allocator, token),
+            .{ .name = "anthropic-beta", .value = "oauth-2025-04-20" },
+        };
+        const response = try fetch(allocator, io, environ, .{
+            .url = "https://api.anthropic.com/api/oauth/usage",
+            .headers = &headers,
+            .user_agent = "claude-code",
+        });
+        defer allocator.free(response.body);
+        if (try statusError(allocator, "Claude", response.status, "Claude login needs refreshing; run claude")) |report| return report;
+        return .{ .name = "Claude", .windows = parseUsage(try parseJson(allocator, response.body)) };
+    }
+
+    /// On macOS Claude Code keeps the same JSON in the login keychain instead of a file.
+    fn keychain(allocator: std.mem.Allocator, io: std.Io) ?[]const u8 {
+        const result = std.process.run(allocator, io, .{
+            .argv = &.{ "/usr/bin/security", "find-generic-password", "-s", "Claude Code-credentials", "-w" },
+            .stdout_limit = .limited(4 * 1024 * 1024),
+            .stderr_limit = .limited(64 * 1024),
+        }) catch return null;
+        allocator.free(result.stderr);
+        if (!result.term.success()) {
+            allocator.free(result.stdout);
+            return null;
+        }
+        return result.stdout;
+    }
+};
 
 test "pace marks the remaining share expected from even usage until the reset" {
     const now: i64 = 1_000_000;

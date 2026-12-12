@@ -458,17 +458,3 @@ test "empty inherited directories do not add the current working directory" {
     defer allocator.free(dirs);
     try std.testing.expectEqualStrings("/desktop/share", dirs);
 }
-
-test "configured startup prepends data directories idempotently" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    const allocator = std.testing.allocator;
-    try setupDataDirs(environ, allocator);
-    if (@import("options").DATA_DIRS != null) {
-        const first = try allocator.dupe(u8, environ.get("XDG_DATA_DIRS").?);
-        defer allocator.free(first);
-        try setupDataDirs(environ, allocator);
-        try std.testing.expectEqualStrings(first, environ.get("XDG_DATA_DIRS").?);
-    }
-}

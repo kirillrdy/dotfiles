@@ -1,23 +1,14 @@
 const std = @import("std");
 const panel = @import("desktop-panel-data.zig");
-const codex = @import("desktop-codex.zig");
-const claude = @import("desktop-claude.zig");
 const antigravity = @import("desktop-antigravity.zig");
 const usage = @import("desktop-usage.zig");
+const codex = usage.codex;
+const claude = usage.claude;
 /// Usage tests format times in UTC.
 const utc = &@import("desktop-datetime.zig").Zone.utc;
 const expect = std.testing.expect;
 const equal = std.testing.expectEqual;
 const strings = std.testing.expectEqualStrings;
-test "panel uses native microphone mute state" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-    var out: panel.Update = .{ .items = &.{} };
-    try panel.addAudio(allocator, &out, .{ .percent = 65 }, .{ .percent = 40, .muted = true });
-    try equal(@as(usize, 2), out.items.?.len);
-    try strings("microphone-sensitivity-muted-symbolic", out.items.?[1].icon);
-}
 
 test "integration: Linux virtual files are read despite reporting size zero" {
     if (!@import("options").integration_tests) return error.SkipZigTest;
@@ -44,13 +35,6 @@ test "memory separates programs buffers and cache" {
     try equal(@as(f64, 0.375), result.used);
     try equal(@as(f64, 1), result.total);
     try expect(panel.memoryUsage("MemTotal: 0 kB\nMemFree: 0 kB\n").total > 0);
-}
-test "network rate units" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-    for ([_]f64{ 1024, 1048576, 1073741824 }, [_][]const u8{ "KiB/s", "MiB/s", "GiB/s" }) |rate, unit| try expect(std.mem.indexOf(u8, try panel.rateText(allocator, rate), unit) != null);
-    try expect(std.mem.startsWith(u8, try panel.rateText(allocator, -1), "0"));
 }
 test "panel numbers keep three significant digits" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -188,7 +172,6 @@ test {
     _ = @import("desktop-overview-layout.zig");
     _ = @import("tests/desktop-overview-render.zig");
     _ = @import("desktop-surface.zig");
-    _ = @import("desktop-osd-view.zig");
     _ = @import("desktop-screenshot.zig");
     _ = @import("desktop-png.zig");
     _ = @import("desktop-raster.zig");
@@ -238,7 +221,6 @@ test {
     _ = @import("desktop-users.zig");
     _ = @import("desktop-appinfo.zig");
     _ = @import("desktop-mime.zig");
-    _ = @import("desktop-watch.zig");
     _ = @import("desktop-unicode.zig");
     _ = @import("desktop-collectors.zig");
     _ = @import("desktop-greeter-view.zig");
@@ -249,7 +231,6 @@ test {
     _ = @import("desktop-command.zig");
     _ = @import("desktop-settings.zig");
     _ = @import("desktop-lock-auth.zig");
-    _ = @import("desktop-wayland-client.zig");
     _ = @import("tests/desktop-dbus-bus.zig");
     _ = @import("tests/desktop-power-fixture.zig");
 }

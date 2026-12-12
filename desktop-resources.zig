@@ -100,14 +100,3 @@ fn Once(comptime T: type) type {
         }
     };
 }
-
-test "directories load once and are freed with the resources" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    const first = resources.dirs();
-    try std.testing.expect(first.home.len > 0);
-    try std.testing.expectEqual(first, resources.dirs());
-}

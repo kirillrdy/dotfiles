@@ -9,7 +9,7 @@ const path = "/org/freedesktop/portal/desktop";
 const public = "org.freedesktop.portal.";
 const FileChooser = @import("desktop-portal-file-chooser.zig").Dialog;
 const Resources = @import("desktop-resources.zig").Resources;
-const Settings = @import("desktop-portal-settings.zig").Service;
+const portal_settings = @import("desktop-portal-settings.zig");
 const Capture = @import("desktop-portal-capture.zig");
 const Video = @import("desktop-portal-screencast.zig");
 const idle = @import("desktop-idle.zig");
@@ -74,7 +74,6 @@ const Server = struct {
     clients: std.ArrayList(*Client) = .empty,
     requests: std.ArrayList(*Request) = .empty,
     sessions: std.ArrayList(*Session) = .empty,
-    settings: ?*Settings = null,
     /// The shell's idle service; the portal fixture runs without one.
     inactivity: ?*idle.Service = null,
     /// Whether a request or a started screencast should keep the session awake.
@@ -91,11 +90,9 @@ const Server = struct {
             try self.registrations.append(self.allocator, try self.connection.exportObject(path, item, &methodCall, &getProperty, self));
         }
         try self.subscriptions.append(self.allocator, try self.connection.subscribe(bus, bus, "NameOwnerChanged", bus_path, &ownerChanged, self));
-        self.settings = try Settings.create(self.allocator, self.io, self.loop, self.resources.dirs(), self.connection);
     }
     fn deinit(self: *Server) void {
         self.quitting = true;
-        if (self.settings) |settings| settings.destroy();
         for (self.subscriptions.items) |id| self.connection.unsubscribe(id);
         self.cancelRequests(null);
         while (self.requests.items.len > 0) _ = self.loop.iteration(true);
@@ -570,7 +567,7 @@ fn dispatch(environ: *const std.process.Environ.Map, server: *Server, sender: []
     if (!std.mem.startsWith(u8, interface, public)) return error.NotSupported;
     const short = interface[public.len..];
     if (std.mem.eql(u8, short, "FileChooser")) return chooseFile(server, client_info, method, args, message);
-    if (std.mem.eql(u8, short, "Settings")) return server.settings.?.call(method, message);
+    if (std.mem.eql(u8, short, "Settings")) return portal_settings.call(server.allocator, server.connection, method, message);
     if (std.mem.eql(u8, short, "Inhibit")) return inhibit(server, client_info, args, message);
     if (std.mem.eql(u8, short, "OpenURI")) return openUri(server, client_info, method, args, message);
     if (std.mem.eql(u8, short, "ScreenCast") and std.mem.eql(u8, method, "OpenPipeWireRemote")) return openRemote(environ, server, client_info, args, message);

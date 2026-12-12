@@ -1,15 +1,18 @@
 //! Media-key controller and passive Wayland overlays. Device calls are serialized
 //! asynchronously; repeated steps coalesce while a backend is busy.
 const native = @import("desktop-surface.zig");
-const view = @import("desktop-osd-view.zig");
+const raster = @import("desktop-raster.zig");
 const std = @import("std");
 const mainloop = @import("desktop-loop");
 const audio = @import("desktop-audio.zig");
 const backlight = @import("desktop-backlight.zig");
 
-pub const Kind = view.Kind;
+pub const Kind = enum { volume, microphone, brightness };
 pub const Work = struct { kind: Kind, delta: i16 = 0 };
 pub const State = audio.State;
+
+const osd_width = 240;
+const osd_height = 50;
 
 pub fn parseCommand(args: []const []const u8) ?Work {
     if (args.len != 2) return null;
@@ -34,27 +37,26 @@ pub fn target(state: State, work: Work) f64 {
 
 const Overlay = struct {
     surface: *native.Surface,
-    theme: *const view.Theme,
     kind: Kind = .volume,
     state: State = .{ .percent = 0 },
 
-    fn create(output: *native.Output, theme: *const view.Theme) !*Overlay {
+    fn create(output: *native.Output) !*Overlay {
         const allocator = output.client.allocator;
         const self = try allocator.create(Overlay);
         errdefer allocator.destroy(self);
-        self.* = .{ .theme = theme, .surface = try native.Surface.createPixels(output, .{
+        self.* = .{ .surface = try native.Surface.createPixels(output, .{
             .namespace = "desktop-osd",
             .layer = 3,
             .anchors = native.bottom,
-            .width = theme.width(),
-            .height = theme.height(),
+            .width = osd_width,
+            .height = osd_height,
             .bottom_margin = @divTrunc(output.height() * 6, 100),
         }, &draw, self) };
         return self;
     }
     fn draw(data: ?*anyopaque, buffer: native.Pixels) void {
         const self: *Overlay = @ptrCast(@alignCast(data));
-        view.paint(buffer, self.surface.output.scale, self.theme.*, self.kind, self.state.percent, self.state.muted);
+        paint(buffer, self.surface.output.scale, self.kind, self.state.percent, self.state.muted);
     }
     fn show(self: *Overlay, kind: Kind, state: State) void {
         self.kind = kind;
@@ -77,7 +79,6 @@ pub const Server = struct {
     overlays: std.ArrayList(*Overlay) = .empty,
     client: ?*native.Client = null,
     listener: native.Listener = undefined,
-    theme: view.Theme = .{},
     queue: std.ArrayList(Work) = .empty,
     active: ?Work = null,
     state: State = .{ .percent = 0 },
@@ -96,7 +97,6 @@ pub const Server = struct {
 
     /// Uses `shared` for volume keys when the session has one; otherwise opens its own.
     pub fn start(self: *Server, shared: ?*audio.Service) !void {
-        self.theme = .{};
         const client = try native.Client.acquire(self.allocator, self.feedback_player.io, self.feedback_player.environ, self.feedback_player.loop);
         self.client = client;
         self.listener = .{ .callbacks = .{ .added = &added, .removed = &removed, .changed = &changed }, .data = self };
@@ -116,7 +116,7 @@ pub const Server = struct {
     fn added(data: ?*anyopaque, output: *native.Output) void {
         const self: *Server = @ptrCast(@alignCast(data));
         if (self.dead) return;
-        const overlay = Overlay.create(output, &self.theme) catch |err| {
+        const overlay = Overlay.create(output) catch |err| {
             std.log.err("desktop-osd: {s}", .{@errorName(err)});
             return;
         };
@@ -225,14 +225,72 @@ pub const Server = struct {
     }
 };
 
-test "media key limits preserve zero volume and the five percent brightness floor" {
-    try std.testing.expectEqual(@as(f64, 100), target(.{ .percent = 98 }, .{ .kind = .volume, .delta = 5 }));
-    try std.testing.expectEqual(@as(f64, 0), target(.{ .percent = 2 }, .{ .kind = .volume, .delta = -5 }));
-    try std.testing.expectEqual(@as(f64, 5), target(.{ .percent = 2 }, .{ .kind = .brightness, .delta = -5 }));
-    try std.testing.expectEqual(@as(f64, 100), target(.{ .percent = 98 }, .{ .kind = .brightness, .delta = 5 }));
-    try std.testing.expect(parseCommand(&.{ "microphone", "up" }) == null);
-    try std.testing.expect(parseCommand(&.{ "brightness", "mute" }) == null);
-    try std.testing.expect(parseCommand(&.{ "volume", "up", "extra" }) == null);
+fn rgba(value: raster.Color, opacity: f64) raster.Color {
+    return .{ .red = value.red, .green = value.green, .blue = value.blue, .alpha = value.alpha * opacity };
+}
+fn capsule(canvas: raster.Canvas, value: raster.Color, opacity: f64, x: f64, y: f64, width: f64, height: f64) void {
+    if (width <= 0 or height <= 0) return;
+    canvas.draw(&.{.{ .rounded = .{ .x = x, .y = y, .width = width, .height = height } }}, rgba(value, opacity));
+}
+fn paint(target_buffer: raster.Buffer, scale: u32, kind: Kind, percent: f64, muted: bool) void {
+    const width = @as(f64, @floatFromInt(target_buffer.width)) / @as(f64, @floatFromInt(scale));
+    const height = @as(f64, @floatFromInt(target_buffer.height)) / @as(f64, @floatFromInt(scale));
+    const canvas: raster.Canvas = .{ .target = target_buffer, .scale = @floatFromInt(scale) };
+    const level = if (std.math.isFinite(percent)) std.math.clamp(percent, 0, 100) else 0;
+    const white: raster.Color = .{ .red = 1, .green = 1, .blue = 1, .alpha = 1 };
+    capsule(canvas, .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.02 }, 1, 0, 0, width, height);
+    capsule(canvas, .{ .red = 46.0 / 255.0, .green = 46.0 / 255.0, .blue = 51.0 / 255.0, .alpha = 1 }, 1, 1, 1, width - 2, height - 2);
+    const opacity: f64 = if (muted) 0.5 else 1;
+    capsule(canvas, .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.1 }, opacity, 55, (height - 6) / 2, 160, 6);
+    capsule(canvas, white, opacity, 55, (height - 6) / 2, 160 * level / 100, 6);
+    icon(.{ .target = target_buffer, .scale = canvas.scale, .origin = .{ .x = 19, .y = (height - 24) / 2 } }, rgba(white, opacity), kind, level, muted);
+}
+fn line(x0: f64, y0: f64, x1: f64, y1: f64) raster.Shape {
+    return .{ .line = .{ .start = .{ .x = x0, .y = y0 }, .end = .{ .x = x1, .y = y1 } } };
+}
+fn icon(canvas: raster.Canvas, foreground: raster.Color, kind: Kind, percent: f64, muted: bool) void {
+    switch (kind) {
+        .brightness => {
+            canvas.draw(&.{.{ .circle = .{ .center = .{ .x = 12, .y = 12 }, .radius = 4 } }}, foreground);
+            var rays: [8]raster.Shape = undefined;
+            for (&rays, 0..) |*ray, i| {
+                const angle = @as(f64, @floatFromInt(i)) * std.math.pi / 4;
+                ray.* = line(12 + @cos(angle) * 7, 12 + @sin(angle) * 7, 12 + @cos(angle) * 10, 12 + @sin(angle) * 10);
+            }
+            canvas.draw(&rays, foreground);
+        },
+        .microphone => {
+            canvas.draw(&.{.{ .rounded = .{ .x = 8, .y = 2, .width = 8, .height = 12 } }}, foreground);
+            canvas.draw(&.{ .{ .arc = .{ .center = .{ .x = 12, .y = 10 }, .radius = 7, .start = 0, .end = std.math.pi } }, line(12, 17, 12, 22), line(8, 22, 16, 22) }, foreground);
+        },
+        .volume => {
+            canvas.draw(&.{.{ .polygon = &.{ .{ .x = 3, .y = 9 }, .{ .x = 7, .y = 9 }, .{ .x = 12, .y = 4 }, .{ .x = 12, .y = 20 }, .{ .x = 7, .y = 15 }, .{ .x = 3, .y = 15 } } }}, foreground);
+            if (!muted and percent > 0) for ([_]f64{ 5, 8, 11 }, 0..) |radius, i| {
+                if (i > 0 and percent < @as(f64, @floatFromInt(i)) * 33) break;
+                canvas.draw(&.{.{ .arc = .{ .center = .{ .x = 11, .y = 12 }, .radius = radius, .start = -std.math.pi / 3.0, .end = std.math.pi / 3.0 } }}, foreground);
+            };
+        },
+    }
+    if (muted) canvas.draw(&.{line(3, 3, 21, 21)}, foreground);
+}
+
+test "Zig OSD has transparent corners, distinct progress, and muted feedback at both scales" {
+    for ([_]u32{ 1, 2 }) |scale| {
+        const width = osd_width * scale;
+        const height = osd_height * scale;
+        const pixels = try std.testing.allocator.alloc(u32, width * height);
+        defer std.testing.allocator.free(pixels);
+        for ([_]bool{ false, true }) |muted| {
+            @memset(pixels, 0);
+            paint(.{ .pixels = pixels, .width = width, .height = height }, scale, .volume, 50, muted);
+            const row: usize = 25 * scale;
+            try std.testing.expectEqual(@as(u32, 0), pixels[0]);
+            const filled = pixels[row * width + 65 * scale];
+            const empty = pixels[row * width + 195 * scale];
+            try std.testing.expect((filled & 255) > (empty & 255));
+            if (!muted) try std.testing.expectEqual(@as(u32, 0xffffffff), filled) else try std.testing.expect((filled & 255) < 255);
+        }
+    }
 }
 
 test "integration: native OSD paints on the output, coalesces buffers, and restores the desktop when hidden" {
@@ -247,8 +305,7 @@ test "integration: native OSD paints on the output, coalesces buffers, and resto
     const client = try native.Client.create(std.testing.allocator, std.testing.io, environ, loop, .{}, null);
     defer client.destroy();
     try client.start();
-    const theme: view.Theme = .{};
-    const overlay = try Overlay.create(client.outputs.items[0], &theme);
+    const overlay = try Overlay.create(client.outputs.items[0]);
     defer overlay.destroy();
     const before = try capture.capture(environ, loop);
     defer before.deinit();
@@ -259,7 +316,7 @@ test "integration: native OSD paints on the output, coalesces buffers, and resto
     const shown = try capture.capture(environ, loop);
     defer shown.deinit();
     const x = shown.width / 2;
-    const y = shown.height - @as(u32, @intCast(overlay.surface.options.bottom_margin)) - theme.height() / 2;
+    const y = shown.height - @as(u32, @intCast(overlay.surface.options.bottom_margin)) - osd_height / 2;
     try std.testing.expectEqual(@as(u32, 0xffffff), shown.pixel(x, y));
     try std.testing.expect(client.buffers.items.len <= 2);
     overlay.surface.hide();

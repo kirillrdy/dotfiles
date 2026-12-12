@@ -277,10 +277,8 @@ import ./fixture.nix { inherit pkgs; } {
           rejected(lambda: call(client, PUB + "Settings", "ReadOne", GLib.Variant("(ss)", ("org.gnome.desktop.interface", "does-not-exist"))), "unknown setting accepted")
           reply, _ = call(client, PUB + "Settings", "ReadOne", GLib.Variant("(ss)", ("org.gnome.desktop.interface", "cursor-size")))
           assert reply.get_child_value(0).get_variant().get_int32() == 24
-          (root / "data/fonts/fixture-change").write_text("font directory changed")
-          wait(lambda: any(event[0] == "org.gnome.fontconfig" for event in settings_changed), "font serial invalidated")
           assert not any(entry[0] == IMP + "Settings" for entry in log), "settings still used GTK backend"
-          print("PASS native settings reads, namespace filters, fixed GNOME values and font invalidation", flush=True)
+          print("PASS native settings reads, namespace filters, and fixed GNOME values", flush=True)
           rejected(lambda: request("Screenshot", "Screenshot", "(sa{sv})", ("", {"handle_token": GLib.Variant("s", "bad/path")})), "invalid token accepted")
           rejected(lambda: request("Screenshot", "Screenshot", "(sa{sv})", ("", {"interactive": GLib.Variant("s", "yes")})), "invalid interactive option accepted")
           _, implicit = request("ScreenCast", "CreateSession", "(a{sv})", ({},))

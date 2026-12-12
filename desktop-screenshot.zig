@@ -3,7 +3,6 @@ const native = @import("desktop-surface.zig");
 const std = @import("std");
 const linux = std.os.linux;
 pub const wl = @import("wayland-client");
-const helpers = @import("desktop-wayland-client.zig");
 const clipboard = @import("desktop-clipboard.zig");
 const mainloop = @import("desktop-loop");
 pub const png = @import("desktop-png.zig");
@@ -127,7 +126,7 @@ pub const FrameCapture = struct {
                 }
                 self.stride = stride;
                 self.length = @as(usize, @max(stride, self.width * 4)) * self.height;
-                const shm = helpers.shmBufferLayout(self.shm, "desktop-screenshot", self.length, self.width, self.height, stride, self.format) catch {
+                const shm = native.shmBufferLayout(self.shm, "desktop-screenshot", self.length, self.width, self.height, stride, self.format) catch {
                     self.failed = true;
                     return;
                 };

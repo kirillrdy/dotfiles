@@ -2,12 +2,48 @@
 //! The shell's modules share one connection per MainLoop through `Client.acquire`;
 //! helpers and tests may open private ones. Both use the Zig wire runtime.
 const std = @import("std");
+const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
-const client_helpers = @import("desktop-wayland-client.zig");
-const wl = @import("wayland-client");
-const wire = @import("wayland-wire");
+pub const wire = @import("wayland-wire");
+pub const protocol = @import("wayland-client");
+const wl = protocol;
 const input = @import("desktop-input.zig");
 const raster = @import("desktop-raster.zig");
+
+pub const ShmBuffer = struct {
+    buffer: wl.wl_buffer,
+    memory: [*]u8,
+    size: usize,
+
+    /// Unmaps the pixels; the caller destroys `buffer` when the compositor is done with it.
+    pub fn unmap(self: ShmBuffer) void {
+        _ = linux.munmap(@ptrCast(self.memory), self.size);
+    }
+};
+
+/// A memfd-backed buffer of `width` x `height` 32-bit pixels in `format`.
+pub fn shmBuffer(shm: wl.wl_shm, name: [*:0]const u8, width: u32, height: u32, format: u32) !ShmBuffer {
+    return shmBufferLayout(shm, name, @as(usize, width) * height * 4, width, height, width * 4, format);
+}
+
+/// Like `shmBuffer` with an explicit row stride and a mapping of at least `size` bytes.
+pub fn shmBufferLayout(shm: wl.wl_shm, name: [*:0]const u8, size: usize, width: u32, height: u32, stride: u32, format: u32) !ShmBuffer {
+    if (width == 0 or height == 0 or width > 16384 or height > 16384) return error.SharedMemory;
+    if (size < @as(usize, stride) * height or size > std.math.maxInt(i32)) return error.SharedMemory;
+    const fd_rc = linux.memfd_create(name, linux.MFD.CLOEXEC);
+    if (linux.errno(fd_rc) != .SUCCESS) return error.SharedMemory;
+    const fd: linux.fd_t = @intCast(fd_rc);
+    defer _ = linux.close(fd);
+    if (linux.ftruncate(fd, @intCast(size)) != 0) return error.SharedMemory;
+    const memory_rc = linux.mmap(null, size, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, 0);
+    if (linux.errno(memory_rc) != .SUCCESS) return error.SharedMemory;
+    const memory: [*]u8 = @ptrFromInt(memory_rc);
+    // The pool only lives long enough to carve out one buffer; the buffer keeps the memory.
+    const pool = shm.create_pool(fd, @intCast(size));
+    defer pool.destroy();
+    const buffer = pool.create_buffer(0, @intCast(width), @intCast(height), @intCast(stride), format);
+    return .{ .buffer = buffer, .memory = memory, .size = size };
+}
 
 pub const top = 1;
 pub const bottom = 2;
@@ -385,7 +421,7 @@ pub const Output = struct {
 const Buffer = struct {
     client: *Client,
     owner: ?*Surface,
-    shm: client_helpers.ShmBuffer,
+    shm: ShmBuffer,
     width: u32,
     height: u32,
     busy: bool = false,
@@ -396,7 +432,7 @@ const Buffer = struct {
     fn create(owner: *Surface, width: u32, height: u32) !*Buffer {
         const allocator = owner.client.allocator;
         _ = try bufferSize(width, height);
-        const shm = try client_helpers.shmBuffer(owner.client.shm.?, "desktop-surface", width, height, wl.wl_shm.Format.argb8888);
+        const shm = try shmBuffer(owner.client.shm.?, "desktop-surface", width, height, wl.wl_shm.Format.argb8888);
         errdefer {
             shm.buffer.destroy();
             shm.unmap();
