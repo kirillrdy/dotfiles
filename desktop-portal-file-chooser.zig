@@ -75,7 +75,7 @@ pub const Dialog = struct {
             self.freeResources();
         }
         // The message's options are borrowed; filters and names outlive it.
-        self.options = try portal_options.clone(self.arena.allocator(), options);
+        self.options = try dbus.cloneProperties(allocator, options);
         self.directory = kind == .save_files or (kind == .open and try boolean(options, "directory", false));
         self.multiple = kind == .open and try boolean(options, "multiple", false);
         _ = try boolean(options, "modal", true);
@@ -168,6 +168,7 @@ pub const Dialog = struct {
         self.view.deinit(self.allocator);
         self.visible_entries.deinit(self.allocator);
         if (self.listing) |listing| listing.destroy();
+        dbus.freeProperties(self.allocator, self.options);
         self.arena.deinit();
     }
     fn addPlace(self: *Dialog, label: []const u8, path: []const u8, icon: []const u8) !void {

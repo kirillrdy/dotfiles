@@ -15,8 +15,7 @@ pub const Handler = *const fn (context: ?*anyopaque, event: Event) void;
 
 pub const Interface = struct {
     name: []u8,
-    /// Holds the property values; replaced whole when properties change.
-    arena: *std.heap.ArenaAllocator,
+    /// Deep copies owned by the manager; replaced whole when properties change.
     properties: []const Values.Entry = &.{},
 
     pub fn property(self: *const Interface, key: []const u8) ?dbus.Value {
@@ -34,7 +33,7 @@ pub const Object = struct {
     }
 };
 
-const Values = dbus.Dict([]const u8, dbus.Value);
+const Values = dbus.Properties;
 const Interfaces = dbus.Dict([]const u8, Values);
 const Managed = dbus.Dict(dbus.ObjectPath, Interfaces);
 
@@ -96,8 +95,7 @@ pub const Manager = struct {
         self.allocator.destroy(item);
     }
     fn freeInterface(self: *Manager, entry: Interface) void {
-        entry.arena.deinit();
-        self.allocator.destroy(entry.arena);
+        dbus.freeProperties(self.allocator, .{ .entries = entry.properties });
         self.allocator.free(entry.name);
     }
 
@@ -148,38 +146,21 @@ pub const Manager = struct {
             break :blk created;
         };
         for (interfaces.entries) |entry| {
-            const fresh = try self.copy(entry.value.entries);
+            // Message storage is short-lived, so properties are deep-copied.
+            const fresh = try dbus.cloneProperties(self.allocator, entry.value);
+            errdefer dbus.freeProperties(self.allocator, fresh);
             if (item.interface(entry.key)) |existing| {
-                existing.arena.deinit();
-                self.allocator.destroy(existing.arena);
-                existing.arena = fresh.arena;
-                existing.properties = fresh.properties;
+                self.replace(existing, fresh);
                 continue;
             }
-            const name = self.allocator.dupe(u8, entry.key) catch {
-                fresh.arena.deinit();
-                self.allocator.destroy(fresh.arena);
-                return error.OutOfMemory;
-            };
-            item.interfaces.append(self.allocator, .{ .name = name, .arena = fresh.arena, .properties = fresh.properties }) catch {
-                self.allocator.free(name);
-                fresh.arena.deinit();
-                self.allocator.destroy(fresh.arena);
-                return error.OutOfMemory;
-            };
+            const name = try self.allocator.dupe(u8, entry.key);
+            errdefer self.allocator.free(name);
+            try item.interfaces.append(self.allocator, .{ .name = name, .properties = fresh.entries });
         }
     }
-    /// Deep-copies properties into a new arena, as message storage is short-lived.
-    fn copy(self: *Manager, entries: []const Values.Entry) !struct { arena: *std.heap.ArenaAllocator, properties: []const Values.Entry } {
-        const arena = try self.allocator.create(std.heap.ArenaAllocator);
-        arena.* = .init(self.allocator);
-        errdefer {
-            arena.deinit();
-            self.allocator.destroy(arena);
-        }
-        const properties = try arena.allocator().alloc(Values.Entry, entries.len);
-        for (properties, entries) |*out, entry| out.* = .{ .key = try arena.allocator().dupe(u8, entry.key), .value = try entry.value.clone(arena.allocator()) };
-        return .{ .arena = arena, .properties = properties };
+    fn replace(self: *Manager, entry: *Interface, properties: Values) void {
+        dbus.freeProperties(self.allocator, .{ .entries = entry.properties });
+        entry.properties = properties.entries;
     }
     fn removed(context: ?*anyopaque, message: *const dbus.Message) void {
         const self: *Manager = @ptrCast(@alignCast(context));
@@ -205,24 +186,21 @@ pub const Manager = struct {
         const self: *Manager = @ptrCast(@alignCast(context));
         const args = message.read(struct { []const u8, Values, []const []const u8 }) catch return;
         const entry = self.interface(message.path orelse return, args[0]) orelse return;
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
-        defer arena.deinit();
         const old = Values{ .entries = entry.properties };
+        // Borrows from the old properties and the message until copied below.
         var merged: std.ArrayList(Values.Entry) = .empty;
+        defer merged.deinit(self.allocator);
         for (old.entries) |value| {
             const replaced = for (args[1].entries) |update| {
                 if (std.mem.eql(u8, update.key, value.key)) break true;
             } else for (args[2]) |key| {
                 if (std.mem.eql(u8, key, value.key)) break true;
             } else false;
-            if (!replaced) merged.append(arena.allocator(), value) catch return;
+            if (!replaced) merged.append(self.allocator, value) catch return;
         }
-        merged.appendSlice(arena.allocator(), args[1].entries) catch return;
-        const fresh = self.copy(merged.items) catch return;
-        entry.arena.deinit();
-        self.allocator.destroy(entry.arena);
-        entry.arena = fresh.arena;
-        entry.properties = fresh.properties;
+        merged.appendSlice(self.allocator, args[1].entries) catch return;
+        const fresh = dbus.cloneProperties(self.allocator, .{ .entries = merged.items }) catch return;
+        self.replace(entry, fresh);
         self.handler(self.context, .properties);
     }
 };

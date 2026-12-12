@@ -22,20 +22,23 @@ const chosen: dbus.Value = .{ .array = .{ .element = "(ss)", .items = &.{
     .{ .structure = &.{ .{ .string = "encoding" }, .{ .string = "utf8" } } },
     .{ .structure = &.{ .{ .string = "remember" }, .{ .string = "false" } } },
 } } };
-/// Options holding one entry.
-fn single(data_allocator: std.mem.Allocator, key: []const u8, value: dbus.Value) Dict {
-    const entries = data_allocator.dupe(Dict.Entry, &.{.{ .key = key, .value = value }}) catch @panic("out of memory");
-    return .{ .entries = entries };
+/// Options holding one constant entry, in static memory.
+fn oneOption(comptime key: []const u8, comptime value: dbus.Value) Dict {
+    return .{ .entries = &.{.{ .key = key, .value = value }} };
 }
 /// Options with `current_folder` set to `root` as a nul-terminated byte string.
 const Builder = struct {
     allocator: std.mem.Allocator,
+    folder: []const u8,
     entries: std.ArrayList(Dict.Entry) = .empty,
-    fn init(data_allocator: std.mem.Allocator, root: []const u8) Builder {
-        var self: Builder = .{ .allocator = data_allocator };
-        const nul = std.fmt.allocPrint(data_allocator, "{s}\x00", .{root}) catch @panic("out of memory");
-        self.put("current_folder", .{ .bytes = nul });
+    fn init(allocator: std.mem.Allocator, root: []const u8) Builder {
+        var self: Builder = .{ .allocator = allocator, .folder = std.fmt.allocPrint(allocator, "{s}\x00", .{root}) catch @panic("out of memory") };
+        self.put("current_folder", .{ .bytes = self.folder });
         return self;
+    }
+    fn deinit(self: *Builder) void {
+        self.entries.deinit(self.allocator);
+        self.allocator.free(self.folder);
     }
     fn put(self: *Builder, key: []const u8, value: dbus.Value) void {
         self.entries.append(self.allocator, .{ .key = key, .value = value }) catch @panic("out of memory");
@@ -56,10 +59,12 @@ const Done = struct {
         const self: *Done = @ptrCast(@alignCast(data));
         self.code = code;
         // Results are only borrowed for the call.
-        const allocator = self.allocator;
-        const entries = allocator.alloc(Dict.Entry, result.entries.len) catch @panic("out of memory");
-        for (entries, result.entries) |*entry, item| entry.* = .{ .key = allocator.dupe(u8, item.key) catch @panic("out of memory"), .value = item.value.clone(allocator) catch @panic("out of memory") };
-        self.result = .{ .entries = entries };
+        const copy = dbus.cloneProperties(self.allocator, result) catch @panic("out of memory");
+        dbus.freeProperties(self.allocator, self.result);
+        self.result = copy;
+    }
+    fn deinit(self: *Done) void {
+        dbus.freeProperties(self.allocator, self.result);
     }
     fn accept(self: *Done, dialog: *Dialog) !void {
         const io = dialog.window.io;
@@ -84,9 +89,9 @@ fn select(dialog: *Dialog, paths: []const []const u8) !void {
 fn uris(result: Dict) []const dbus.Value {
     return lookup(result, "uris").?.array.items;
 }
-fn checkUri(data_allocator: std.mem.Allocator, result: Dict, expected: []const u8) !void {
-    const uri = try @import("desktop").paths.fileUri(data_allocator, expected);
-    defer data_allocator.free(uri);
+fn checkUri(allocator: std.mem.Allocator, result: Dict, expected: []const u8) !void {
+    const uri = try @import("desktop").paths.fileUri(allocator, expected);
+    defer allocator.free(uri);
     var found = false;
     for (uris(result)) |item| {
         if (std.mem.eql(u8, uri, item.string)) found = true;
@@ -101,9 +106,6 @@ pub fn main(ctx: fixture_util.Context) !void {
     var debug_allocator: std.heap.DebugAllocator(.{}) = .init;
     defer if (debug_allocator.deinit() == .leak) @panic("file chooser allocation leak");
     const allocator = debug_allocator.allocator();
-    var fixture_data = std.heap.ArenaAllocator.init(allocator);
-    defer fixture_data.deinit();
-    const data_allocator = fixture_data.allocator();
     defer @import("desktop").window.deinit(loop);
     var resources: @import("desktop").Resources = .init(allocator, std.heap.page_allocator, io, environ);
     defer resources.deinit();
@@ -116,12 +118,14 @@ pub fn main(ctx: fixture_util.Context) !void {
     const unicode = try std.fmt.allocPrint(allocator, "{s}/日本語.txt", .{root});
     defer allocator.free(unicode);
     {
-        var b = Builder.init(data_allocator, root);
+        var b = Builder.init(allocator, root);
+        defer b.deinit();
         b.put("multiple", .{ .boolean = true });
         b.put("filters", .{ .array = .{ .element = "(sa(us))", .items = &.{ text_filter, image_filter } } });
         b.put("current_filter", text_filter);
         b.put("choices", choices);
-        var done: Done = .{ .allocator = data_allocator };
+        var done: Done = .{ .allocator = allocator };
+        defer done.deinit();
         const dialog = try Dialog.create(allocator, io, environ, loop, &resources, "OpenFile", "", "Open fixture", b.dict(), &Done.completed, &done);
         defer dialog.destroy();
         try expect(dialog.multiple);
@@ -135,29 +139,33 @@ pub fn main(ctx: fixture_util.Context) !void {
         try select(dialog, &.{ first, unicode, report });
         try done.accept(dialog);
         try expectEqual(@as(usize, 3), uris(done.result).len);
-        try checkUri(data_allocator, done.result, first);
-        try checkUri(data_allocator, done.result, unicode);
+        try checkUri(allocator, done.result, first);
+        try checkUri(allocator, done.result, unicode);
         // Values are compared structurally, as g_variant_equal compared them.
         try std.testing.expectEqualDeep(text_filter, lookup(done.result, "current_filter").?);
         try expect(!lookup(done.result, "writable").?.boolean);
         try std.testing.expectEqualDeep(chosen, lookup(done.result, "choices").?);
     }
     {
-        var b = Builder.init(data_allocator, root);
+        var b = Builder.init(allocator, root);
+        defer b.deinit();
         b.put("current_name", .{ .string = "native-save.txt" });
-        var done: Done = .{ .allocator = data_allocator };
+        var done: Done = .{ .allocator = allocator };
+        defer done.deinit();
         const dialog = try Dialog.create(allocator, io, environ, loop, &resources, "SaveFile", "", "Save fixture", b.dict(), &Done.completed, &done);
         defer dialog.destroy();
         try expect(dialog.method == .save);
         try done.accept(dialog);
         const target = try std.fmt.allocPrint(allocator, "{s}/native-save.txt", .{root});
         defer allocator.free(target);
-        try checkUri(data_allocator, done.result, target);
+        try checkUri(allocator, done.result, target);
     }
     {
-        var b = Builder.init(data_allocator, root);
+        var b = Builder.init(allocator, root);
+        defer b.deinit();
         b.put("files", .{ .array = .{ .element = "ay", .items = &.{ .{ .bytes = "report.txt\x00" }, .{ .bytes = "report.txt\x00" } } } });
-        var done: Done = .{ .allocator = data_allocator };
+        var done: Done = .{ .allocator = allocator };
+        defer done.deinit();
         const dialog = try Dialog.create(allocator, io, environ, loop, &resources, "SaveFiles", "", "Save files fixture", b.dict(), &Done.completed, &done);
         defer dialog.destroy();
         try expect(dialog.directory);
@@ -167,12 +175,13 @@ pub fn main(ctx: fixture_util.Context) !void {
         defer allocator.free(one);
         const two = try std.fmt.allocPrint(allocator, "{s}/report(2).txt", .{root});
         defer allocator.free(two);
-        try checkUri(data_allocator, done.result, one);
-        try checkUri(data_allocator, done.result, two);
+        try checkUri(allocator, done.result, one);
+        try checkUri(allocator, done.result, two);
     }
     {
-        var done: Done = .{ .allocator = data_allocator };
-        const dialog = try Dialog.create(allocator, io, environ, loop, &resources, "OpenFile", "", "Cancel fixture", single(data_allocator, "directory", .{ .boolean = true }), &Done.completed, &done);
+        var done: Done = .{ .allocator = allocator };
+        defer done.deinit();
+        const dialog = try Dialog.create(allocator, io, environ, loop, &resources, "OpenFile", "", "Cancel fixture", oneOption("directory", .{ .boolean = true }), &Done.completed, &done);
         defer dialog.destroy();
         try expect(dialog.directory);
         dialog.cancel();
@@ -181,9 +190,11 @@ pub fn main(ctx: fixture_util.Context) !void {
     {
         // An existing output requires a second, explicit acceptance. Editing
         // the name after the warning must not retain overwrite consent.
-        var b = Builder.init(data_allocator, root);
+        var b = Builder.init(allocator, root);
+        defer b.deinit();
         b.put("current_name", .{ .string = "report.txt" });
-        var done: Done = .{ .allocator = data_allocator };
+        var done: Done = .{ .allocator = allocator };
+        defer done.deinit();
         const dialog = try Dialog.create(allocator, io, environ, loop, &resources, "SaveFile", "", "Overwrite fixture", b.dict(), &Done.completed, &done);
         defer dialog.destroy();
         try loaded(dialog);
@@ -198,7 +209,7 @@ pub fn main(ctx: fixture_util.Context) !void {
         dialog.accept();
         try expect(done.code == null);
         try done.accept(dialog);
-        try checkUri(data_allocator, done.result, report);
+        try checkUri(allocator, done.result, report);
     }
     {
         const left = try std.fmt.allocPrint(allocator, "{s}/folder-a", .{root});
@@ -207,10 +218,12 @@ pub fn main(ctx: fixture_util.Context) !void {
         defer allocator.free(right);
         try std.Io.Dir.cwd().createDirPath(io, left);
         try std.Io.Dir.cwd().createDirPath(io, right);
-        var b = Builder.init(data_allocator, root);
+        var b = Builder.init(allocator, root);
+        defer b.deinit();
         b.put("directory", .{ .boolean = true });
         b.put("multiple", .{ .boolean = true });
-        var done: Done = .{ .allocator = data_allocator };
+        var done: Done = .{ .allocator = allocator };
+        defer done.deinit();
         const dialog = try Dialog.create(allocator, io, environ, loop, &resources, "OpenFile", "", "Multiple folders fixture", b.dict(), &Done.completed, &done);
         defer dialog.destroy();
         try loaded(dialog);
@@ -218,8 +231,8 @@ pub fn main(ctx: fixture_util.Context) !void {
         try dialog.selectPath(right);
         try done.accept(dialog);
         try expectEqual(@as(usize, 2), uris(done.result).len);
-        try checkUri(data_allocator, done.result, left);
-        try checkUri(data_allocator, done.result, right);
+        try checkUri(allocator, done.result, left);
+        try checkUri(allocator, done.result, right);
     }
     {
         const hidden = try std.fmt.allocPrint(allocator, "{s}/.hidden.txt", .{root});
@@ -230,8 +243,10 @@ pub fn main(ctx: fixture_util.Context) !void {
             defer allocator.free(path);
             try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "page" });
         }
-        const b = Builder.init(data_allocator, root);
-        var done: Done = .{ .allocator = data_allocator };
+        var b = Builder.init(allocator, root);
+        defer b.deinit();
+        var done: Done = .{ .allocator = allocator };
+        defer done.deinit();
         const dialog = try Dialog.create(allocator, io, environ, loop, &resources, "OpenFile", "", "Scrolling fixture", b.dict(), &Done.completed, &done);
         defer dialog.destroy();
         try loaded(dialog);
@@ -268,11 +283,13 @@ pub fn main(ctx: fixture_util.Context) !void {
         try dialog.selectPath(hidden);
         try done.accept(dialog);
         try expectEqual(@as(usize, 1), uris(done.result).len);
-        try checkUri(data_allocator, done.result, hidden);
+        try checkUri(allocator, done.result, hidden);
     }
     {
-        const b = Builder.init(data_allocator, root);
-        var done: Done = .{ .allocator = data_allocator };
+        var b = Builder.init(allocator, root);
+        defer b.deinit();
+        var done: Done = .{ .allocator = allocator };
+        defer done.deinit();
         // Both scans may finish after the dialog has been destroyed. Neither
         // may touch its controls or deliver a portal response.
         const dialog = try Dialog.create(allocator, io, environ, loop, &resources, "OpenFile", "", "Cancelled scan fixture", b.dict(), &Done.completed, &done);
@@ -282,10 +299,11 @@ pub fn main(ctx: fixture_util.Context) !void {
         try expect(done.code == null);
     }
     {
-        var done: Done = .{ .allocator = data_allocator };
-        try std.testing.expectError(error.InvalidFileName, Dialog.create(allocator, io, environ, loop, &resources, "OpenFile", "", "Invalid", single(data_allocator, "current_folder", .{ .bytes = "/tmp" }), &Done.completed, &done));
-        try std.testing.expectError(error.InvalidFileFilter, Dialog.create(allocator, io, environ, loop, &resources, "OpenFile", "", "Invalid", single(data_allocator, "filters", .{ .array = .{ .element = "(sa(us))", .items = &.{.{ .structure = &.{ .{ .string = "Invalid" }, .{ .array = .{ .element = "(us)", .items = &.{.{ .structure = &.{ .{ .uint32 = 2 }, .{ .string = "*" } } }} } } } }} } }), &Done.completed, &done));
-        try std.testing.expectError(error.InvalidFileChoice, Dialog.create(allocator, io, environ, loop, &resources, "OpenFile", "", "Invalid", single(data_allocator, "choices", .{ .array = .{ .element = "(ssa(ss)s)", .items = &.{ .{ .structure = &.{ .{ .string = "same" }, .{ .string = "First" }, .{ .array = .{ .element = "(ss)", .items = &.{} } }, .{ .string = "true" } } }, .{ .structure = &.{ .{ .string = "same" }, .{ .string = "Second" }, .{ .array = .{ .element = "(ss)", .items = &.{} } }, .{ .string = "false" } } } } } }), &Done.completed, &done));
+        var done: Done = .{ .allocator = allocator };
+        defer done.deinit();
+        try std.testing.expectError(error.InvalidFileName, Dialog.create(allocator, io, environ, loop, &resources, "OpenFile", "", "Invalid", oneOption("current_folder", .{ .bytes = "/tmp" }), &Done.completed, &done));
+        try std.testing.expectError(error.InvalidFileFilter, Dialog.create(allocator, io, environ, loop, &resources, "OpenFile", "", "Invalid", oneOption("filters", .{ .array = .{ .element = "(sa(us))", .items = &.{.{ .structure = &.{ .{ .string = "Invalid" }, .{ .array = .{ .element = "(us)", .items = &.{.{ .structure = &.{ .{ .uint32 = 2 }, .{ .string = "*" } } }} } } } }} } }), &Done.completed, &done));
+        try std.testing.expectError(error.InvalidFileChoice, Dialog.create(allocator, io, environ, loop, &resources, "OpenFile", "", "Invalid", oneOption("choices", .{ .array = .{ .element = "(ssa(ss)s)", .items = &.{ .{ .structure = &.{ .{ .string = "same" }, .{ .string = "First" }, .{ .array = .{ .element = "(ss)", .items = &.{} } }, .{ .string = "true" } } }, .{ .structure = &.{ .{ .string = "same" }, .{ .string = "Second" }, .{ .array = .{ .element = "(ss)", .items = &.{} } }, .{ .string = "false" } } } } } }), &Done.completed, &done));
     }
     // Drain cancelled asynchronous enumeration before the leak assertion.
     for (0..30) |_| pump(io, loop);

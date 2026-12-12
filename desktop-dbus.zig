@@ -26,6 +26,38 @@ pub fn Dict(comptime K: type, comptime V: type) type {
     };
 }
 
+/// String-keyed values, such as `a{sv}` options and properties.
+pub const Properties = Dict([]const u8, Value);
+
+/// A deep copy of `properties` owned by the caller, freed with freeProperties.
+pub fn cloneProperties(allocator: std.mem.Allocator, properties: Properties) error{OutOfMemory}!Properties {
+    const entries = try allocator.alloc(Properties.Entry, properties.entries.len);
+    var done: usize = 0;
+    errdefer {
+        for (entries[0..done]) |entry| {
+            allocator.free(entry.key);
+            entry.value.deinit(allocator);
+        }
+        allocator.free(entries);
+    }
+    for (entries, properties.entries) |*out, entry| {
+        const key = try allocator.dupe(u8, entry.key);
+        errdefer allocator.free(key);
+        out.* = .{ .key = key, .value = try entry.value.clone(allocator) };
+        done += 1;
+    }
+    return .{ .entries = entries };
+}
+
+/// Frees properties returned by cloneProperties with the same allocator.
+pub fn freeProperties(allocator: std.mem.Allocator, properties: Properties) void {
+    for (properties.entries) |entry| {
+        allocator.free(entry.key);
+        entry.value.deinit(allocator);
+    }
+    allocator.free(properties.entries);
+}
+
 /// A dynamically typed value, used for variants (`v`) and anything decoded without a static type.
 pub const Value = union(enum) {
     byte: u8,
@@ -90,7 +122,7 @@ pub const Value = union(enum) {
         }
     }
 
-    /// A deep copy whose storage comes from `allocator` (an arena is the intended use).
+    /// A deep copy owned by the caller, freed with deinit.
     pub fn clone(self: Value, allocator: std.mem.Allocator) error{OutOfMemory}!Value {
         return switch (self) {
             .string => |v| .{ .string = try allocator.dupe(u8, v) },
@@ -98,27 +130,67 @@ pub const Value = union(enum) {
             .signature => |v| .{ .signature = try allocator.dupe(u8, v) },
             .bytes => |v| .{ .bytes = try allocator.dupe(u8, v) },
             .array => |array| blk: {
-                const items = try allocator.alloc(Value, array.items.len);
-                for (items, array.items) |*out, item| out.* = try item.clone(allocator);
-                break :blk .{ .array = .{ .element = try allocator.dupe(u8, array.element), .items = items } };
+                const element = try allocator.dupe(u8, array.element);
+                errdefer allocator.free(element);
+                break :blk .{ .array = .{ .element = element, .items = try cloneList(allocator, array.items) } };
             },
-            .structure => |fields| blk: {
-                const items = try allocator.alloc(Value, fields.len);
-                for (items, fields) |*out, item| out.* = try item.clone(allocator);
-                break :blk .{ .structure = items };
-            },
+            .structure => |fields| .{ .structure = try cloneList(allocator, fields) },
             .dict_entry => |entry| blk: {
                 const copy = try allocator.create([2]Value);
-                copy.* = .{ try entry[0].clone(allocator), try entry[1].clone(allocator) };
+                errdefer allocator.destroy(copy);
+                const key = try entry[0].clone(allocator);
+                errdefer key.deinit(allocator);
+                copy.* = .{ key, try entry[1].clone(allocator) };
                 break :blk .{ .dict_entry = copy };
             },
             .variant => |inner| blk: {
                 const copy = try allocator.create(Value);
+                errdefer allocator.destroy(copy);
                 copy.* = try inner.clone(allocator);
                 break :blk .{ .variant = copy };
             },
             else => self,
         };
+    }
+
+    fn cloneList(allocator: std.mem.Allocator, values: []const Value) error{OutOfMemory}![]const Value {
+        const items = try allocator.alloc(Value, values.len);
+        var done: usize = 0;
+        errdefer {
+            for (items[0..done]) |item| item.deinit(allocator);
+            allocator.free(items);
+        }
+        for (items, values) |*out, item| {
+            out.* = try item.clone(allocator);
+            done += 1;
+        }
+        return items;
+    }
+
+    /// Frees a value returned by clone with the same allocator.
+    pub fn deinit(self: Value, allocator: std.mem.Allocator) void {
+        switch (self) {
+            .string, .object_path, .signature, .bytes => |v| allocator.free(v),
+            .array => |array| {
+                for (array.items) |item| item.deinit(allocator);
+                allocator.free(array.items);
+                allocator.free(array.element);
+            },
+            .structure => |fields| {
+                for (fields) |item| item.deinit(allocator);
+                allocator.free(fields);
+            },
+            .dict_entry => |entry| {
+                entry[0].deinit(allocator);
+                entry[1].deinit(allocator);
+                allocator.destroy(entry);
+            },
+            .variant => |inner| {
+                inner.deinit(allocator);
+                allocator.destroy(inner);
+            },
+            else => {},
+        }
     }
 
     /// Looks up `key` in an `a{sv}`-style dictionary, unwrapping the variant.
@@ -1932,4 +2004,27 @@ test "introspection parse frees everything when an allocation fails" {
             parsed.deinit();
         }
     }.parse, .{xml});
+}
+
+test "cloned properties own every value and free everything when an allocation fails" {
+    const inner: Value = .{ .string = "inner" };
+    const entry = [2]Value{ .{ .string = "key" }, .{ .variant = &inner } };
+    const source: Properties = .{ .entries = &.{
+        .{ .key = "path", .value = .{ .object_path = "/org/example" } },
+        .{ .key = "bytes", .value = .{ .bytes = "a\x00" } },
+        .{ .key = "list", .value = .{ .array = .{ .element = "(su)", .items = &.{ .{ .structure = &.{ .{ .string = "one" }, .{ .uint32 = 1 } } }, .{ .structure = &.{ .{ .string = "two" }, .{ .uint32 = 2 } } } } } } },
+        .{ .key = "dict", .value = .{ .array = .{ .element = "{sv}", .items = &.{.{ .dict_entry = &entry }} } } },
+        .{ .key = "number", .value = .{ .int64 = -3 } },
+    } };
+    const copy = try cloneProperties(std.testing.allocator, source);
+    defer freeProperties(std.testing.allocator, copy);
+    try std.testing.expectEqualDeep(source, copy);
+    try std.testing.expect(copy.entries[0].key.ptr != source.entries[0].key.ptr);
+    try std.testing.expectEqualStrings("inner", copy.entries[3].value.lookup("key").?.string);
+
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
+        fn run(allocator: std.mem.Allocator, properties: Properties) !void {
+            freeProperties(allocator, try cloneProperties(allocator, properties));
+        }
+    }.run, .{source});
 }

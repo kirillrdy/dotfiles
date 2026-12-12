@@ -2,7 +2,7 @@
 const std = @import("std");
 const dbus = @import("dbus");
 
-pub const Dict = dbus.Dict([]const u8, dbus.Value);
+pub const Dict = dbus.Properties;
 /// Reports a portal response code and its results; the results are borrowed for the call.
 pub const Completion = *const fn (?*anyopaque, u32, Dict) void;
 pub const empty: Dict = .{ .entries = &.{} };
@@ -46,13 +46,6 @@ pub fn Options(comptime invalid: anyerror) type {
     };
 }
 
-/// A deep copy of `options` for holders that outlive the message.
-pub fn clone(arena: std.mem.Allocator, options: Dict) !Dict {
-    const entries = try arena.alloc(Dict.Entry, options.entries.len);
-    for (entries, options.entries) |*out, entry| out.* = .{ .key = try arena.dupe(u8, entry.key), .value = try entry.value.clone(arena) };
-    return .{ .entries = entries };
-}
-
 /// Collects response results.
 pub const Results = struct {
     arena: std.mem.Allocator,
@@ -82,9 +75,4 @@ test "portal options distinguish missing values from invalid types" {
     try std.testing.expectError(error.InvalidTestOption, Check.boolean(options, "title", false));
     try std.testing.expectError(error.InvalidEmailOption, Options(error.InvalidEmailOption).get(options, "enabled", "s"));
     try std.testing.expectEqualStrings("Print", (try Check.string(options, "title")).?);
-
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const copy = try clone(arena.allocator(), options);
-    try std.testing.expectEqualStrings("Print", (try Check.string(copy, "title")).?);
 }
