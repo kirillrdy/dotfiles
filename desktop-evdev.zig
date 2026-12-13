@@ -5,6 +5,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
+const Drm = @import("desktop-compositor.zig").Drm;
 
 const InputEvent = extern struct {
     sec: isize = 0,
@@ -209,13 +210,6 @@ pub const Sink = struct {
     fn emitScroll(self: Sink, time: u32, axis: u32, value: f64, value120: ?i32, source: ScrollSource, stop: bool) void {
         self.emit(.{ .scroll = .{ .time = time, .axis = axis, .value = value, .value120 = value120, .source = source, .inverted = source == .finger, .stop = stop } });
     }
-};
-
-pub const Interface = struct {
-    open_restricted: *const fn (path: [*:0]const u8, user_data: ?*anyopaque) ?linux.fd_t,
-    close_restricted: *const fn (fd: linux.fd_t, user_data: ?*anyopaque) void,
-    event: EventHandler,
-    frame: *const fn (user_data: ?*anyopaque) void,
 };
 
 const max_slots = 10;
@@ -1158,8 +1152,7 @@ pub const Device = struct {
 pub const Context = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    interface: Interface,
-    user_data: ?*anyopaque,
+    drm: *Drm,
     loop: *mainloop.MainLoop,
     uevent: ?UeventMonitor = null,
     uevent_source: u32 = 0,
@@ -1168,14 +1161,13 @@ pub const Context = struct {
     suspended: bool = false,
     activity: Activity = .{},
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, interface: Interface, user_data: ?*anyopaque) !*Context {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, drm: *Drm) !*Context {
         const self = try allocator.create(Context);
         errdefer allocator.destroy(self);
         self.* = .{
             .allocator = allocator,
             .io = io,
-            .interface = interface,
-            .user_data = user_data,
+            .drm = drm,
             .loop = loop,
         };
         if (UeventMonitor.open()) |mon| {
@@ -1187,7 +1179,7 @@ pub const Context = struct {
     }
 
     fn sink(self: *const Context) Sink {
-        return .{ .handler = self.interface.event, .user_data = self.user_data };
+        return .{ .handler = mainloop.erase(Drm.handleInput), .user_data = self.drm };
     }
 
     fn ueventReady(self: *Context, _: linux.fd_t, _: u32) bool {
@@ -1207,7 +1199,7 @@ pub const Context = struct {
             dev.processEvent(ev, self.sink());
             self.notifyPalmArbitration(dev, ev);
         }
-        self.interface.frame(self.user_data);
+        self.drm.inputFrame();
         return true;
     }
 
@@ -1244,7 +1236,7 @@ pub const Context = struct {
 
     fn closeDevice(self: *Context, dev: *Device) void {
         if (dev.source != 0) _ = self.loop.remove(dev.source);
-        self.interface.close_restricted(dev.fd, self.user_data);
+        self.drm.closeRestricted(dev.fd);
         self.allocator.destroy(dev);
     }
 
@@ -1269,8 +1261,8 @@ pub const Context = struct {
 
     fn addDevice(self: *Context, path: [:0]const u8) void {
         if (self.suspended or self.indexOfPath(path) != null) return;
-        const fd = self.interface.open_restricted(path.ptr, self.user_data) orelse return;
-        self.addOpenedDevice(fd, path) catch self.interface.close_restricted(fd, self.user_data);
+        const fd = self.drm.openRestricted(path) orelse return;
+        self.addOpenedDevice(fd, path) catch self.drm.closeRestricted(fd);
     }
 
     fn addOpenedDevice(self: *Context, fd: linux.fd_t, path: [:0]const u8) !void {

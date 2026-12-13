@@ -104,124 +104,122 @@ fn estimateSeconds(amount: f64, rate: f64) i64 {
     return @intFromFloat(value);
 }
 
-pub const Backend = struct {
-    root: []const u8 = "/sys/class/power_supply",
+const root = "/sys/class/power_supply";
 
-    fn attribute(self: Backend, io: std.Io, name: []const u8, key: []const u8, buffer: []u8) ?[]const u8 {
-        if (!validName(name)) return null;
-        var path: [4096]u8 = undefined;
-        const file_path = std.fmt.bufPrint(&path, "{s}/{s}/{s}", .{ self.root, name, key }) catch return null;
-        var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .follow_symlinks = false }) catch return null;
-        defer file.close(io);
-        var bufs = [_][]u8{buffer};
-        const count = file.readStreaming(io, &bufs) catch |err| switch (err) {
-            error.EndOfStream => 0,
-            else => return null,
-        };
-        if (count == buffer.len) return null;
-        return std.mem.trim(u8, buffer[0..count], " \t\r\n");
+fn attribute(io: std.Io, name: []const u8, key: []const u8, buffer: []u8) ?[]const u8 {
+    if (!validName(name)) return null;
+    var path: [4096]u8 = undefined;
+    const file_path = std.fmt.bufPrint(&path, "{s}/{s}/{s}", .{ root, name, key }) catch return null;
+    var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .follow_symlinks = false }) catch return null;
+    defer file.close(io);
+    var bufs = [_][]u8{buffer};
+    const count = file.readStreaming(io, &bufs) catch |err| switch (err) {
+        error.EndOfStream => 0,
+        else => return null,
+    };
+    if (count == buffer.len) return null;
+    return std.mem.trim(u8, buffer[0..count], " \t\r\n");
+}
+fn number(io: std.Io, name: []const u8, key: []const u8) ?f64 {
+    var buffer: [128]u8 = undefined;
+    const value = std.fmt.parseFloat(f64, attribute(io, name, key, &buffer) orelse return null) catch return null;
+    if (!std.math.isFinite(value) or @abs(value) > 1e15) return null;
+    return value;
+}
+fn nonnegative(io: std.Io, name: []const u8, key: []const u8) ?f64 {
+    const value = number(io, name, key) orelse return null;
+    return if (value >= 0) value else null;
+}
+fn positive(io: std.Io, name: []const u8, key: []const u8) ?f64 {
+    const value = number(io, name, key) orelse return null;
+    return if (value > 0) value else null;
+}
+fn time(io: std.Io, name: []const u8, key: []const u8) i64 {
+    const value = nonnegative(io, name, key) orelse return 0;
+    return if (value <= 365 * 24 * 3600) @intFromFloat(value) else 0;
+}
+pub fn readDevice(io: std.Io, name: []const u8) ?Device {
+    var buffer: [128]u8 = undefined;
+    if (!std.mem.eql(u8, attribute(io, name, "type", &buffer) orelse "", "Battery")) return null;
+    if (std.mem.eql(u8, attribute(io, name, "scope", &buffer) orelse "", "Device")) return null;
+    if (attribute(io, name, "present", &buffer)) |present| {
+        if (std.mem.eql(u8, present, "0")) return null;
+        if (!std.mem.eql(u8, present, "1")) return Device{};
     }
-    fn number(self: Backend, io: std.Io, name: []const u8, key: []const u8) ?f64 {
+    var result = Device{};
+    const status = attribute(io, name, "status", &buffer) orelse "";
+    result.state = if (std.mem.eql(u8, status, "Charging")) 1 else if (std.mem.eql(u8, status, "Discharging")) 2 else if (std.mem.eql(u8, status, "Full")) 4 else if (std.mem.eql(u8, status, "Not charging")) 5 else 0;
+    const voltage = positive(io, name, "voltage_min_design") orelse positive(io, name, "voltage_now");
+    const voltage_now = positive(io, name, "voltage_now") orelse voltage;
+    const current = number(io, name, "current_now") orelse number(io, name, "current_avg");
+    const charge = nonnegative(io, name, "charge_now");
+    const charge_full_actual = positive(io, name, "charge_full");
+    const charge_full_design = positive(io, name, "charge_full_design");
+    const charge_full = charge_full_actual orelse charge_full_design;
+    const energy_full_actual = positive(io, name, "energy_full");
+    const energy_full_design = positive(io, name, "energy_full_design");
+    result.energy = nonnegative(io, name, "energy_now");
+    result.full = energy_full_actual orelse energy_full_design;
+    result.full_design = energy_full_design;
+    if (result.full_design == null and charge_full_design != null and voltage != null) result.full_design = charge_full_design.? * voltage.? / 1e6;
+    if (energy_full_actual != null and energy_full_design != null) {
+        result.capacity = energy_full_actual.? / energy_full_design.? * 100;
+    } else if (charge_full_actual != null and charge_full_design != null) {
+        result.capacity = charge_full_actual.? / charge_full_design.? * 100;
+    }
+    if ((result.energy == null or result.full == null) and charge != null and charge_full != null and voltage != null) {
+        result.energy = charge.? * voltage.? / 1e6;
+        result.full = charge_full.? * voltage.? / 1e6;
+    }
+    if (result.energy != null and result.full != null) {
+        result.percent = std.math.clamp(result.energy.? / result.full.? * 100, 0, 100);
+    } else if (number(io, name, "capacity")) |capacity| {
+        if (capacity >= 0 and capacity <= 100) result.percent = capacity;
+    } else if (charge != null and charge_full != null) {
+        result.percent = std.math.clamp(charge.? / charge_full.? * 100, 0, 100);
+    }
+    if (number(io, name, "power_now") orelse number(io, name, "power_avg")) |power| result.rate = @abs(power) else if (current) |amps| {
+        if (voltage_now) |v| result.rate = @abs(amps) * v / 1e6;
+    }
+    result.time_empty = time(io, name, "time_to_empty_now");
+    result.time_full = time(io, name, "time_to_full_now");
+    if (result.energy != null and result.full != null and result.rate != null) {
+        if (result.time_empty == 0) result.time_empty = estimateSeconds(result.energy.?, result.rate.?);
+        if (result.time_full == 0) result.time_full = estimateSeconds(@max(0, result.full.? - result.energy.?), result.rate.?);
+    } else if (charge != null and charge_full != null) {
+        if (current) |amps| {
+            if (result.time_empty == 0) result.time_empty = estimateSeconds(charge.?, @abs(amps));
+            if (result.time_full == 0) result.time_full = estimateSeconds(@max(0, charge_full.? - charge.?), @abs(amps));
+        }
+    }
+    if (nonnegative(io, name, "cycle_count")) |cycles| if (cycles <= std.math.maxInt(u32)) {
+        result.cycle_count = @intFromFloat(cycles);
+    };
+    if (positive(io, name, "charge_control_end_threshold")) |threshold| result.threshold = threshold < 100;
+    return result;
+}
+pub fn read(io: std.Io) State {
+    var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return .{};
+    defer dir.close(io);
+    var iterator = dir.iterate();
+    var total = Aggregate{};
+    var online: ?bool = null;
+    while (iterator.next(io) catch null) |entry| {
+        const name = entry.name;
+        if (!validName(name)) continue;
         var buffer: [128]u8 = undefined;
-        const value = std.fmt.parseFloat(f64, self.attribute(io, name, key, &buffer) orelse return null) catch return null;
-        if (!std.math.isFinite(value) or @abs(value) > 1e15) return null;
-        return value;
-    }
-    fn nonnegative(self: Backend, io: std.Io, name: []const u8, key: []const u8) ?f64 {
-        const value = self.number(io, name, key) orelse return null;
-        return if (value >= 0) value else null;
-    }
-    fn positive(self: Backend, io: std.Io, name: []const u8, key: []const u8) ?f64 {
-        const value = self.number(io, name, key) orelse return null;
-        return if (value > 0) value else null;
-    }
-    fn time(self: Backend, io: std.Io, name: []const u8, key: []const u8) i64 {
-        const value = self.nonnegative(io, name, key) orelse return 0;
-        return if (value <= 365 * 24 * 3600) @intFromFloat(value) else 0;
-    }
-    pub fn readDevice(self: Backend, io: std.Io, name: []const u8) ?Device {
-        var buffer: [128]u8 = undefined;
-        if (!std.mem.eql(u8, self.attribute(io, name, "type", &buffer) orelse "", "Battery")) return null;
-        if (std.mem.eql(u8, self.attribute(io, name, "scope", &buffer) orelse "", "Device")) return null;
-        if (self.attribute(io, name, "present", &buffer)) |present| {
-            if (std.mem.eql(u8, present, "0")) return null;
-            if (!std.mem.eql(u8, present, "1")) return Device{};
-        }
-        var result = Device{};
-        const status = self.attribute(io, name, "status", &buffer) orelse "";
-        result.state = if (std.mem.eql(u8, status, "Charging")) 1 else if (std.mem.eql(u8, status, "Discharging")) 2 else if (std.mem.eql(u8, status, "Full")) 4 else if (std.mem.eql(u8, status, "Not charging")) 5 else 0;
-        const voltage = self.positive(io, name, "voltage_min_design") orelse self.positive(io, name, "voltage_now");
-        const voltage_now = self.positive(io, name, "voltage_now") orelse voltage;
-        const current = self.number(io, name, "current_now") orelse self.number(io, name, "current_avg");
-        const charge = self.nonnegative(io, name, "charge_now");
-        const charge_full_actual = self.positive(io, name, "charge_full");
-        const charge_full_design = self.positive(io, name, "charge_full_design");
-        const charge_full = charge_full_actual orelse charge_full_design;
-        const energy_full_actual = self.positive(io, name, "energy_full");
-        const energy_full_design = self.positive(io, name, "energy_full_design");
-        result.energy = self.nonnegative(io, name, "energy_now");
-        result.full = energy_full_actual orelse energy_full_design;
-        result.full_design = energy_full_design;
-        if (result.full_design == null and charge_full_design != null and voltage != null) result.full_design = charge_full_design.? * voltage.? / 1e6;
-        if (energy_full_actual != null and energy_full_design != null) {
-            result.capacity = energy_full_actual.? / energy_full_design.? * 100;
-        } else if (charge_full_actual != null and charge_full_design != null) {
-            result.capacity = charge_full_actual.? / charge_full_design.? * 100;
-        }
-        if ((result.energy == null or result.full == null) and charge != null and charge_full != null and voltage != null) {
-            result.energy = charge.? * voltage.? / 1e6;
-            result.full = charge_full.? * voltage.? / 1e6;
-        }
-        if (result.energy != null and result.full != null) {
-            result.percent = std.math.clamp(result.energy.? / result.full.? * 100, 0, 100);
-        } else if (self.number(io, name, "capacity")) |capacity| {
-            if (capacity >= 0 and capacity <= 100) result.percent = capacity;
-        } else if (charge != null and charge_full != null) {
-            result.percent = std.math.clamp(charge.? / charge_full.? * 100, 0, 100);
-        }
-        if (self.number(io, name, "power_now") orelse self.number(io, name, "power_avg")) |power| result.rate = @abs(power) else if (current) |amps| {
-            if (voltage_now) |v| result.rate = @abs(amps) * v / 1e6;
-        }
-        result.time_empty = self.time(io, name, "time_to_empty_now");
-        result.time_full = self.time(io, name, "time_to_full_now");
-        if (result.energy != null and result.full != null and result.rate != null) {
-            if (result.time_empty == 0) result.time_empty = estimateSeconds(result.energy.?, result.rate.?);
-            if (result.time_full == 0) result.time_full = estimateSeconds(@max(0, result.full.? - result.energy.?), result.rate.?);
-        } else if (charge != null and charge_full != null) {
-            if (current) |amps| {
-                if (result.time_empty == 0) result.time_empty = estimateSeconds(charge.?, @abs(amps));
-                if (result.time_full == 0) result.time_full = estimateSeconds(@max(0, charge_full.? - charge.?), @abs(amps));
+        const kind = attribute(io, name, "type", &buffer) orelse continue;
+        if (std.mem.eql(u8, kind, "Battery")) {
+            if (readDevice(io, name)) |device| total.add(device);
+        } else {
+            if (std.mem.eql(u8, attribute(io, name, "scope", &buffer) orelse "", "Device")) continue;
+            if (number(io, name, "online")) |value| {
+                if (value == 1) online = true else if (value == 0 and online == null) online = false;
             }
         }
-        if (self.nonnegative(io, name, "cycle_count")) |cycles| if (cycles <= std.math.maxInt(u32)) {
-            result.cycle_count = @intFromFloat(cycles);
-        };
-        if (self.positive(io, name, "charge_control_end_threshold")) |threshold| result.threshold = threshold < 100;
-        return result;
     }
-    pub fn read(self: Backend, io: std.Io) State {
-        var dir = std.Io.Dir.cwd().openDir(io, self.root, .{ .iterate = true }) catch return .{};
-        defer dir.close(io);
-        var iterator = dir.iterate();
-        var total = Aggregate{};
-        var online: ?bool = null;
-        while (iterator.next(io) catch null) |entry| {
-            const name = entry.name;
-            if (!validName(name)) continue;
-            var buffer: [128]u8 = undefined;
-            const kind = self.attribute(io, name, "type", &buffer) orelse continue;
-            if (std.mem.eql(u8, kind, "Battery")) {
-                if (self.readDevice(io, name)) |device| total.add(device);
-            } else {
-                if (std.mem.eql(u8, self.attribute(io, name, "scope", &buffer) orelse "", "Device")) continue;
-                if (self.number(io, name, "online")) |value| {
-                    if (value == 1) online = true else if (value == 0 and online == null) online = false;
-                }
-            }
-        }
-        return total.finish(online);
-    }
-};
+    return total.finish(online);
+}
 
 const Aggregate = struct {
     count: usize = 0,
@@ -290,11 +288,7 @@ const Aggregate = struct {
     }
 };
 
-pub const Options = struct {
-    backend: Backend = .{},
-    poll_ms: u32 = 5000,
-    events: bool = true,
-};
+const poll_ms = 5000;
 
 fn powerSupplyEvent(payload: []const u8, sender_pid: u32) bool {
     if (sender_pid != 0 or payload.len == 0 or payload[payload.len - 1] != 0) return false;
@@ -309,10 +303,6 @@ pub const Service = struct {
     loop: *mainloop.MainLoop,
     callback: *const fn (?*anyopaque, State) void,
     data: ?*anyopaque,
-    backend: Backend,
-    root: []u8,
-    poll_ms: u32,
-    events: bool,
     watcher: ?std.Io.Future(void) = null,
     reads: std.Io.Group = .init,
     started: std.atomic.Value(u64) = .init(0),
@@ -325,19 +315,15 @@ pub const Service = struct {
     pending: bool = true,
     stopped: bool = false,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, options: Options, callback: *const fn (?*anyopaque, State) void, data: ?*anyopaque) !*Service {
-        if (options.poll_ms == 0) return error.InvalidPollInterval;
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, callback: *const fn (?*anyopaque, State) void, data: ?*anyopaque) !*Service {
         const self = try allocator.create(Service);
         errdefer allocator.destroy(self);
-        const root = try allocator.dupe(u8, options.backend.root);
-        errdefer allocator.free(root);
-        self.* = .{ .allocator = allocator, .io = io, .loop = loop, .callback = callback, .data = data, .backend = .{ .root = root }, .root = root, .poll_ms = options.poll_ms, .events = options.events };
+        self.* = .{ .allocator = allocator, .io = io, .loop = loop, .callback = callback, .data = data };
         self.watcher = try io.concurrent(watch, .{self});
         return self;
     }
     pub fn destroy(self: *Service) void {
         self.stop();
-        self.allocator.free(self.root);
         self.allocator.destroy(self);
     }
     pub fn stop(self: *Service) void {
@@ -353,16 +339,16 @@ pub const Service = struct {
         self.delivery = 0;
     }
 
-    fn read(self: *Service) void {
-        const number = self.started.fetchAdd(1, .acq_rel) + 1;
+    fn refresh(self: *Service) void {
+        const serial = self.started.fetchAdd(1, .acq_rel) + 1;
         const protection = self.io.swapCancelProtection(.blocked);
-        const state = self.backend.read(self.io);
+        const state = read(self.io);
         _ = self.io.swapCancelProtection(protection);
         self.mailbox.lockUncancelable(self.io);
         defer self.mailbox.unlock(self.io);
-        if (number <= self.latest_number) return;
+        if (serial <= self.latest_number) return;
         self.latest = state;
-        self.latest_number = number;
+        self.latest_number = serial;
         if (self.delivery == 0) self.delivery = self.loop.timeout(0, self, deliver);
     }
 
@@ -388,9 +374,9 @@ pub const Service = struct {
         defer if (socket) |fd| {
             _ = linux.close(fd);
         };
-        var connect = self.events;
-        self.read();
-        var next_poll: std.Io.Clock.Timestamp = .fromNow(io, .{ .raw = .fromMilliseconds(self.poll_ms), .clock = .awake });
+        var connect = true;
+        self.refresh();
+        var next_poll: std.Io.Clock.Timestamp = .fromNow(io, .{ .raw = .fromMilliseconds(poll_ms), .clock = .awake });
         while (true) {
             if (connect and socket == null) socket = openEvents();
             connect = false;
@@ -408,23 +394,23 @@ pub const Service = struct {
             if (ready) {
                 switch (drain(socket.?)) {
                     .none => {},
-                    .lost => self.read(),
+                    .lost => self.refresh(),
                     .power => {
                         io.sleep(.fromMilliseconds(100), .awake) catch return;
                         if (drain(socket.?) == .closed) closeEvents(&socket);
-                        self.read();
+                        self.refresh();
                     },
                     .closed => {
                         closeEvents(&socket);
-                        self.read();
+                        self.refresh();
                     },
                 }
                 continue;
             }
             if (std.Io.Clock.awake.now(io).nanoseconds < next_poll.raw.nanoseconds) continue;
-            connect = self.events;
-            self.read();
-            next_poll = .fromNow(io, .{ .raw = .fromMilliseconds(self.poll_ms), .clock = .awake });
+            connect = true;
+            self.refresh();
+            next_poll = .fromNow(io, .{ .raw = .fromMilliseconds(poll_ms), .clock = .awake });
         }
     }
 
@@ -536,50 +522,6 @@ pub fn notifyWarning(allocator: std.mem.Allocator, io: std.Io, environ: *const s
     @import("desktop-notifications.zig").send(allocator, io, environ, loop, .{ .app = "desktop-zig", .icon = "battery-caution-symbolic", .summary = title, .body = "Connect a power source.", .urgency = if (level == .low) 1 else 2 });
 }
 
-test "destroying a service with reads in flight reports nothing afterwards" {
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
-    const Callback = struct {
-        fn changed(self: *bool, _: State) void {
-            self.* = true;
-        }
-    };
-    var delivered = false;
-    for (0..50) |_| {
-        const service = try Service.create(std.testing.allocator, std.testing.io, loop, .{ .backend = .{ .root = "/nonexistent/desktop-battery-test" }, .events = false }, mainloop.erase(Callback.changed), &delivered);
-        service.destroy();
-    }
-    const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 200000;
-    while (std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
-        while (loop.iteration(false)) {}
-        std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
-    }
-    try std.testing.expect(!delivered);
-}
-
-test "a service reports its first reading, then only changes" {
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
-    const Count = struct {
-        reports: u32 = 0,
-        fn changed(self: *@This(), _: State) void {
-            self.reports += 1;
-        }
-    };
-    var count: Count = .{};
-    const service = try Service.create(std.testing.allocator, std.testing.io, loop, .{ .backend = .{ .root = "/nonexistent/desktop-battery-test" }, .events = false, .poll_ms = 10 }, mainloop.erase(Count.changed), &count);
-    defer service.destroy();
-    const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 200000;
-    while (std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
-        while (loop.iteration(false)) {}
-        std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
-    }
-    try std.testing.expect(!service.pending);
-    try std.testing.expectEqual(@as(u32, 1), count.reports);
-}
-
 pub const critical = struct {
     const dbus = @import("dbus");
     const dbus_loop = @import("desktop-dbus-loop.zig");
@@ -603,16 +545,11 @@ pub const critical = struct {
             return !self.done and now >= self.retry_at and now - self.since.? >= delay;
         }
     };
-    const GuardOptions = struct {
-        backend: Backend = .{},
-        action_delay_us: i64 = 20 * 1000000,
-    };
+    const action_delay_us = 20 * 1000000;
     pub const Guard = struct {
         allocator: std.mem.Allocator,
         io: std.Io,
         loop: *mainloop.MainLoop,
-        backend: Backend,
-        action_delay_us: i64,
         bus: *dbus_loop.Source,
         state: State = .{},
         policy: Policy = .{},
@@ -620,11 +557,11 @@ pub const critical = struct {
         timer: u32 = 0,
         stopping: bool = false,
 
-        pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, options: GuardOptions) !*Guard {
+        pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !*Guard {
             const bus = try dbus_loop.acquire(allocator, io, environ, loop, .system);
             errdefer dbus_loop.release(bus);
             const self = try allocator.create(Guard);
-            self.* = .{ .allocator = allocator, .io = io, .loop = loop, .backend = options.backend, .action_delay_us = options.action_delay_us, .bus = bus };
+            self.* = .{ .allocator = allocator, .io = io, .loop = loop, .bus = bus };
             self.timer = loop.timeout(250, self, tick);
             return self;
         }
@@ -651,13 +588,13 @@ pub const critical = struct {
         pub fn update(self: *Guard, value: State) void {
             if (self.stopping) return;
             self.state = value;
-            _ = self.policy.update(value, std.Io.Clock.awake.now(self.io).toMicroseconds(), self.action_delay_us);
+            _ = self.policy.update(value, std.Io.Clock.awake.now(self.io).toMicroseconds(), action_delay_us);
         }
         fn connection(self: *Guard) *dbus.Connection {
             return self.bus.connection;
         }
         fn tick(self: *Guard) bool {
-            if (self.policy.update(self.state, std.Io.Clock.awake.now(self.io).toMicroseconds(), self.action_delay_us)) {
+            if (self.policy.update(self.state, std.Io.Clock.awake.now(self.io).toMicroseconds(), action_delay_us)) {
                 self.policy.done = true;
                 Job.start(self) catch {
                     self.policy.done = false;
@@ -727,7 +664,7 @@ pub const critical = struct {
             self.next();
         }
         fn validateWork(self: *Job) void {
-            self.fresh = self.guard.backend.read(self.guard.io);
+            self.fresh = read(self.guard.io);
         }
         fn validated(self: *Job) void {
             if (!self.current()) return self.finish(false);

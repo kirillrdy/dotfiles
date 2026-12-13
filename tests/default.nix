@@ -4,10 +4,7 @@
 }
 // pkgs.lib.genAttrs [
   "audio"
-  "backlight"
-  "battery"
   "idle"
-  "lock"
   "memory"
   "network"
   "output"

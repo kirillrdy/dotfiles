@@ -14,7 +14,6 @@ const notifications = @import("desktop-notifications.zig");
 pub const Options = struct {
     kind: []const u8 = "indicator",
     source: []const u8 = "",
-    power: power_backend.Backend = .{},
 };
 pub const Module = struct {
     allocator: std.mem.Allocator,
@@ -34,7 +33,6 @@ pub const Module = struct {
     clock_timer: u32 = 0,
     power_timer: u32 = 0,
     quick: ?*quick.Controls = null,
-    power: power_backend.Backend = .{},
     usage_menu: ?*UsagePopup = null,
     view: native.View,
     usage: native.Usage,
@@ -162,7 +160,7 @@ pub fn apply_power_state(m: *Module, state: power_backend.State) void {
     }
 }
 pub fn update_power(m: *Module) void {
-    apply_power_state(m, m.power.inspect(m.allocator, m.io));
+    apply_power_state(m, power_backend.inspect(m.allocator, m.io));
 }
 fn refresh_power(m: *Module) bool {
     if (m.dead != 0) return false;
@@ -176,7 +174,7 @@ fn native_profile_selected(self: *Module, index: usize) void {
 fn select_power(m: *Module, profile: power_backend.Profile) void {
     if (m.dead != 0) return;
     const controls = m.quick orelse return;
-    if (m.power.set(m.allocator, m.io, profile)) {
+    if (power_backend.set(m.allocator, m.io, profile)) {
         controls.setMessage("");
     } else |err| {
         std.log.err("power profile {s}: {s}", .{ @tagName(profile), @errorName(err) });
@@ -396,7 +394,6 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proces
         .environ = environ,
         .loop = loop,
         .resources = resources,
-        .power = options.power,
         .monitors = @intFromBool(std.mem.eql(u8, options.kind, "monitors")),
         .status = @intFromBool(std.mem.eql(u8, options.source, "status")),
         .usage = .{ .resources = resources, .renderer = .{ .resources = resources } },

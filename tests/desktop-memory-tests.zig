@@ -46,7 +46,7 @@ fn audioLifetime(environ: *const std.process.Environ.Map, loop: *mainloop.MainLo
     }
 }
 fn batteryLifetime(loop: *mainloop.MainLoop, settle: bool) !void {
-    const service = try battery.Service.create(std.testing.allocator, std.testing.io, loop, .{}, &batteryChanged, null);
+    const service = try battery.Service.create(std.testing.allocator, std.testing.io, loop, &batteryChanged, null);
     if (settle) {
         const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 15_000_000;
         while (service.pending and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) pump(loop);

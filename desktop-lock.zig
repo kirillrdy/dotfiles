@@ -8,23 +8,11 @@ const dbus = @import("dbus");
 const dbus_loop = @import("desktop-dbus-loop.zig");
 const native = @import("desktop-surface.zig");
 const Desk = @import("desktop-compositor.zig").Desk;
-const auth = @import("desktop-lock-auth.zig");
 const view = @import("desktop-lock-view.zig");
-const Resources = @import("desktop-resources.zig").Resources;
 const login = @import("desktop-login-ui.zig");
+const Idle = @import("desktop-idle.zig").Service;
 
 pub const Authenticator = *const fn ([*:0]const u8, [*:0]const u8) bool;
-
-pub const Options = struct {
-    wallpaper: ?[]const u8 = null,
-    authenticator: Authenticator = auth.authenticate,
-};
-
-pub const Callbacks = struct {
-    context: ?*anyopaque,
-    locked: *const fn (?*anyopaque) void,
-    finished: *const fn (?*anyopaque, bool) void,
-};
 
 const prompt_timeout_us = 120 * std.time.us_per_s;
 
@@ -104,8 +92,7 @@ pub const Locker = struct {
     stage: view.Stage = .clock,
     last_activity: i64 = 0,
     user: [:0]u8,
-    authenticator: Authenticator,
-    callbacks: Callbacks,
+    idle: *Idle,
     clock: u32 = 0,
     report: u32 = 0,
     locked: bool = false,
@@ -114,7 +101,11 @@ pub const Locker = struct {
 
     pub const retry_ms = 1500;
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, options: Options, callbacks: Callbacks) !*Locker {
+    pub fn create(idle: *Idle) !*Locker {
+        const allocator = idle.allocator;
+        const io = idle.io;
+        const environ = idle.environ;
+        const loop = idle.loop;
         const account = @import("desktop-users.zig").byId(io, linux.getuid()) orelse return error.UnknownUser;
         const username = try allocator.dupeSentinel(u8, account.name(), 0);
         errdefer allocator.free(username);
@@ -123,8 +114,8 @@ pub const Locker = struct {
         const avatar = try std.fmt.allocPrint(allocator, "/var/lib/AccountsService/icons/{s}", .{username});
         defer allocator.free(avatar);
         const gecos = account.fullName();
-        var lock_view = try view.View.init(allocator, resources, .{
-            .wallpaper = options.wallpaper,
+        var lock_view = try view.View.init(allocator, idle.resources, .{
+            .wallpaper = idle.wallpaper,
             .avatar = avatar,
             .name = if (gecos.len > 0 and std.unicode.utf8ValidateSlice(gecos)) gecos else username,
         });
@@ -135,7 +126,7 @@ pub const Locker = struct {
         if (client.shell == null) return error.SessionLockUnavailable;
         const self = try allocator.create(Locker);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .client = client, .desk = desk, .view = lock_view, .prompt = .{ .loop = loop, .password = password }, .user = username, .authenticator = options.authenticator, .callbacks = callbacks };
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .client = client, .desk = desk, .view = lock_view, .prompt = .{ .loop = loop, .password = password }, .user = username, .idle = idle };
         if (!desk.setLocked(true)) return error.AlreadyLocked;
         self.locked = true;
         self.bus = dbus_loop.acquire(allocator, io, environ, loop, .session) catch null;
@@ -145,7 +136,7 @@ pub const Locker = struct {
         self.clock = loop.timeoutSeconds(1, self, tick);
         std.log.info("lock: locked", .{});
         self.screenLocked(true);
-        self.callbacks.locked(self.callbacks.context);
+        self.idle.screenLocked();
         return self;
     }
 
@@ -208,7 +199,7 @@ pub const Locker = struct {
 
     fn deliverEnd(self: *Locker) bool {
         self.report = 0;
-        self.callbacks.finished(self.callbacks.context, self.unlocked);
+        self.idle.lockFinished(self.unlocked);
         return false;
     }
 
@@ -223,7 +214,7 @@ pub const Locker = struct {
 
     pub fn verify(self: *Locker) bool {
         const password = self.prompt.password;
-        const success = self.authenticator(self.user.ptr, password.valueZ().ptr);
+        const success = self.idle.authenticator(self.user.ptr, password.valueZ().ptr);
         if (success) unlockSecrets(self.allocator, self.io, self.environ, password.value());
         return success;
     }

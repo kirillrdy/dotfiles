@@ -32,20 +32,19 @@ fn z(allocator: std.mem.Allocator, value: []const u8) []u8 {
     return allocator.dupe(u8, value) catch @panic("out of memory");
 }
 
-const Proxy = objects.Interface;
-fn text(allocator: std.mem.Allocator, proxy: *const Proxy, key: []const u8) []u8 {
+fn text(allocator: std.mem.Allocator, proxy: *const objects.Interface, key: []const u8) []u8 {
     return z(allocator, switch (proxy.property(key) orelse return z(allocator, "")) {
         .string, .object_path => |value| value,
         else => "",
     });
 }
-fn textSlice(proxy: *const Proxy, key: []const u8) []const u8 {
+fn textSlice(proxy: *const objects.Interface, key: []const u8) []const u8 {
     return switch (proxy.property(key) orelse return "") {
         .string, .object_path => |value| value,
         else => "",
     };
 }
-fn boolean(proxy: *const Proxy, key: []const u8) bool {
+fn boolean(proxy: *const objects.Interface, key: []const u8) bool {
     return switch (proxy.property(key) orelse return false) {
         .boolean => |value| value,
         else => false,
@@ -245,7 +244,7 @@ pub const Service = struct {
         errdefer self.destroy();
         if (dbus_loop.acquire(allocator, io, environ, loop, .system)) |bus| {
             self.bus = bus;
-            self.iwd = objects.Manager.create(allocator, bus.connection, iwd_name, iwd_root, mainloop.erase(iwdEvent), self) catch null;
+            self.iwd = objects.Manager.create(allocator, bus.connection, self) catch null;
             self.networkd_sub = bus.connection.subscribe(networkd_name, "org.freedesktop.DBus.Properties", "PropertiesChanged", null, mainloop.erase(networkdPropsChanged), self) catch 0;
             self.networkd_watcher = dbus.NameWatcher.create(bus.connection, networkd_name, mainloop.erase(networkdAppeared), mainloop.erase(networkdVanished), self) catch null;
         } else |_| {}
@@ -329,9 +328,9 @@ pub const Service = struct {
         return null;
     }
 
-    fn iwdEvent(self: *Service, event: objects.Event) void {
+    fn iwdEvent(self: *Service, owner_changed: bool) void {
         if (self.closing) return;
-        if (event == .owner) self.clearOrdered();
+        if (owner_changed) self.clearOrdered();
         self.fetchOrderedNetworks();
         self.scheduleRebuild();
     }
@@ -829,13 +828,6 @@ test "State.indicator prefers wired, then connected Wi-Fi, then offline status" 
 }
 
 const objects = struct {
-    pub const Event = enum {
-        owner,
-        objects,
-        properties,
-    };
-    pub const Handler = *const fn (context: ?*anyopaque, event: Event) void;
-
     pub const Interface = struct {
         name: []u8,
         properties: []const Values.Entry = &.{},
@@ -862,27 +854,22 @@ const objects = struct {
     pub const Manager = struct {
         allocator: std.mem.Allocator,
         connection: *dbus.Connection,
-        name: []u8,
-        root: []u8,
-        handler: Handler,
-        context: ?*anyopaque,
+        service: *Service,
         watcher: ?*dbus.NameWatcher = null,
         owner: ?[]u8 = null,
         objects: std.ArrayList(*Object) = .empty,
         subscriptions: std.ArrayList(u32) = .empty,
         serial: u32 = 0,
 
-        pub fn create(allocator: std.mem.Allocator, connection: *dbus.Connection, name: []const u8, root: []const u8, handler: Handler, context: ?*anyopaque) !*Manager {
+        pub fn create(allocator: std.mem.Allocator, connection: *dbus.Connection, service: *Service) !*Manager {
             const self = try allocator.create(Manager);
-            self.* = .{ .allocator = allocator, .connection = connection, .name = &.{}, .root = &.{}, .handler = handler, .context = context };
+            self.* = .{ .allocator = allocator, .connection = connection, .service = service };
             errdefer self.destroy();
-            self.name = try allocator.dupe(u8, name);
-            self.root = try allocator.dupe(u8, root);
             const manager = "org.freedesktop.DBus.ObjectManager";
-            try self.subscriptions.append(allocator, try connection.subscribe(name, manager, "InterfacesAdded", root, mainloop.erase(added), self));
-            try self.subscriptions.append(allocator, try connection.subscribe(name, manager, "InterfacesRemoved", root, mainloop.erase(removed), self));
-            try self.subscriptions.append(allocator, try connection.subscribe(name, "org.freedesktop.DBus.Properties", "PropertiesChanged", null, mainloop.erase(changed), self));
-            self.watcher = try dbus.NameWatcher.create(connection, name, mainloop.erase(appeared), mainloop.erase(vanished), self);
+            try self.subscriptions.append(allocator, try connection.subscribe(iwd_name, manager, "InterfacesAdded", iwd_root, mainloop.erase(added), self));
+            try self.subscriptions.append(allocator, try connection.subscribe(iwd_name, manager, "InterfacesRemoved", iwd_root, mainloop.erase(removed), self));
+            try self.subscriptions.append(allocator, try connection.subscribe(iwd_name, "org.freedesktop.DBus.Properties", "PropertiesChanged", null, mainloop.erase(changed), self));
+            self.watcher = try dbus.NameWatcher.create(connection, iwd_name, mainloop.erase(appeared), mainloop.erase(vanished), self);
             return self;
         }
         pub fn destroy(self: *Manager) void {
@@ -893,8 +880,6 @@ const objects = struct {
             self.clear();
             self.objects.deinit(self.allocator);
             if (self.owner) |owner| self.allocator.free(owner);
-            self.allocator.free(self.root);
-            self.allocator.free(self.name);
             self.allocator.destroy(self);
         }
         pub fn object(self: *Manager, path: []const u8) ?*Object {
@@ -923,12 +908,12 @@ const objects = struct {
         fn appeared(self: *Manager, owner: []const u8) void {
             self.reset();
             self.owner = self.allocator.dupe(u8, owner) catch null;
-            self.serial = self.connection.call(.{ .destination = self.name, .path = self.root, .interface = "org.freedesktop.DBus.ObjectManager", .member = "GetManagedObjects" }, .{}, 25000, mainloop.erase(listed), self) catch 0;
-            self.handler(self.context, .owner);
+            self.serial = self.connection.call(.{ .destination = iwd_name, .path = iwd_root, .interface = "org.freedesktop.DBus.ObjectManager", .member = "GetManagedObjects" }, .{}, 25000, mainloop.erase(listed), self) catch 0;
+            self.service.iwdEvent(true);
         }
         fn vanished(self: *Manager) void {
             self.reset();
-            self.handler(self.context, .owner);
+            self.service.iwdEvent(true);
         }
         fn reset(self: *Manager) void {
             if (self.serial != 0) self.connection.cancel(self.serial);
@@ -941,17 +926,17 @@ const objects = struct {
             self.serial = 0;
             const message = switch (reply) {
                 .ok => |message| message,
-                .failed => |failure| return std.log.warn("objects: {s} GetManagedObjects failed: {s}", .{ self.name, failure.text }),
+                .failed => |failure| return std.log.warn("objects: {s} GetManagedObjects failed: {s}", .{ iwd_name, failure.text }),
             };
             const managed = (message.read(struct { Managed }) catch return)[0];
             for (managed.entries) |entry| self.add(entry.key.value, entry.value) catch {};
-            self.handler(self.context, .objects);
+            self.service.iwdEvent(false);
         }
         fn added(self: *Manager, message: *const dbus.Message) void {
             if (self.owner == null) return;
             const args = message.read(struct { dbus.ObjectPath, Interfaces }) catch return;
             self.add(args[0].value, args[1]) catch {};
-            self.handler(self.context, .objects);
+            self.service.iwdEvent(false);
         }
         fn add(self: *Manager, path: []const u8, interfaces: Interfaces) !void {
             const item = self.object(path) orelse blk: {
@@ -995,7 +980,7 @@ const objects = struct {
                 };
                 self.freeObject(item);
             }
-            self.handler(self.context, .objects);
+            self.service.iwdEvent(false);
         }
         fn changed(self: *Manager, message: *const dbus.Message) void {
             const args = message.read(struct { []const u8, Values, []const []const u8 }) catch return;
@@ -1014,7 +999,7 @@ const objects = struct {
             merged.appendSlice(self.allocator, args[1].entries) catch return;
             const fresh = dbus.cloneProperties(self.allocator, .{ .entries = merged.items }) catch return;
             self.replace(entry, fresh);
-            self.handler(self.context, .properties);
+            self.service.iwdEvent(false);
         }
     };
 };

@@ -64,7 +64,7 @@ const Session = struct {
         self.data = .{ .allocator = self.allocator, .io = self.io, .environ = self.environ, .loop = self.loop, .resources = self.resources, .devices = self.devices.?, .panel = self.panels.? };
         self.data.start();
         self.data_started = true;
-        self.critical = battery.critical.Guard.create(self.allocator, self.io, self.environ, self.loop, .{}) catch |err| blk: {
+        self.critical = battery.critical.Guard.create(self.allocator, self.io, self.environ, self.loop) catch |err| blk: {
             std.log.warn("critical battery: {s}; will retry", .{@errorName(err)});
             break :blk null;
         };
@@ -89,7 +89,7 @@ const Session = struct {
 
     fn maintain(self: *Session) bool {
         self.dialogs.reap();
-        if (self.critical == null) if (battery.critical.Guard.create(self.allocator, self.io, self.environ, self.loop, .{})) |guard| {
+        if (self.critical == null) if (battery.critical.Guard.create(self.allocator, self.io, self.environ, self.loop)) |guard| {
             self.critical = guard;
             guard.update(self.devices.?.battery_state);
         } else |_| {};

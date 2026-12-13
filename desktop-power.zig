@@ -76,139 +76,136 @@ const Plan = struct {
     }
 };
 
-pub const Backend = struct {
-    root: []const u8 = "/sys",
-    state: []const u8 = "/var/lib/desktop-power",
+const sys = "/sys";
+const state_dir = "/var/lib/desktop-power";
 
-    fn plan(self: Backend, allocator: std.mem.Allocator, io: std.Io, profile: Profile) !Plan {
-        var result = Plan{ .allocator = allocator };
-        errdefer result.deinit();
-        var name: Path = undefined;
-        var buffer: [1024]u8 = undefined;
-        const platform_choices = read(io, try path(&name, "{s}/firmware/acpi/platform_profile_choices", .{self.root}), &buffer) catch |err| switch (err) {
-            error.FileNotFound => "",
-            else => return err,
-        };
-        if (platform_choices.len > 0) {
-            const value = try choose(platform_choices, switch (profile) {
+fn plan(allocator: std.mem.Allocator, io: std.Io, profile: Profile) !Plan {
+    var result = Plan{ .allocator = allocator };
+    errdefer result.deinit();
+    var name: Path = undefined;
+    var buffer: [1024]u8 = undefined;
+    const platform_choices = read(io, try path(&name, "{s}/firmware/acpi/platform_profile_choices", .{sys}), &buffer) catch |err| switch (err) {
+        error.FileNotFound => "",
+        else => return err,
+    };
+    if (platform_choices.len > 0) {
+        const value = try choose(platform_choices, switch (profile) {
+            .performance => &.{"performance"},
+            .balanced => &.{"balanced"},
+            .@"power-saver" => &.{ "low-power", "quiet", "cool" },
+        });
+        try result.add(io, try path(&name, "{s}/firmware/acpi/platform_profile", .{sys}), value);
+    }
+    const directory = std.Io.Dir.cwd().openDir(io, try path(&name, "{s}/devices/system/cpu/cpufreq", .{sys}), .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => null,
+        else => return error.ReadFailed,
+    };
+    if (directory) |opened| {
+        var dir = opened;
+        defer dir.close(io);
+        var iterator = dir.iterate();
+        while (iterator.next(io) catch null) |entry| {
+            const policy = entry.name;
+            if (!std.mem.startsWith(u8, policy, "policy") or policy.len == 6) continue;
+            for (policy[6..]) |byte| if (!std.ascii.isDigit(byte)) return error.InvalidPolicy;
+            const choices = read(io, try path(&name, "{s}/devices/system/cpu/cpufreq/{s}/energy_performance_available_preferences", .{ sys, policy }), &buffer) catch |err| switch (err) {
+                error.FileNotFound => continue,
+                else => return err,
+            };
+            const value = try choose(choices, switch (profile) {
                 .performance => &.{"performance"},
-                .balanced => &.{"balanced"},
-                .@"power-saver" => &.{ "low-power", "quiet", "cool" },
+                .balanced => &.{ "balance_performance", "balance_power" },
+                .@"power-saver" => &.{ "power", "balance_power" },
             });
-            try result.add(io, try path(&name, "{s}/firmware/acpi/platform_profile", .{self.root}), value);
-        }
-        const directory = std.Io.Dir.cwd().openDir(io, try path(&name, "{s}/devices/system/cpu/cpufreq", .{self.root}), .{ .iterate = true }) catch |err| switch (err) {
-            error.FileNotFound => null,
-            else => return error.ReadFailed,
-        };
-        if (directory) |opened| {
-            var dir = opened;
-            defer dir.close(io);
-            var iterator = dir.iterate();
-            while (iterator.next(io) catch null) |entry| {
-                const policy = entry.name;
-                if (!std.mem.startsWith(u8, policy, "policy") or policy.len == 6) continue;
-                for (policy[6..]) |byte| if (!std.ascii.isDigit(byte)) return error.InvalidPolicy;
-                const choices = read(io, try path(&name, "{s}/devices/system/cpu/cpufreq/{s}/energy_performance_available_preferences", .{ self.root, policy }), &buffer) catch |err| switch (err) {
-                    error.FileNotFound => continue,
-                    else => return err,
-                };
-                const value = try choose(choices, switch (profile) {
-                    .performance => &.{"performance"},
-                    .balanced => &.{ "balance_performance", "balance_power" },
-                    .@"power-saver" => &.{ "power", "balance_power" },
-                });
-                var driver_buffer: [128]u8 = undefined;
-                const driver = try read(io, try path(&name, "{s}/devices/system/cpu/cpufreq/{s}/scaling_driver", .{ self.root, policy }), &driver_buffer);
-                if (std.mem.eql(u8, driver, "intel_pstate") or std.mem.eql(u8, driver, "amd-pstate-epp")) {
-                    try result.add(io, try path(&name, "{s}/devices/system/cpu/cpufreq/{s}/scaling_governor", .{ self.root, policy }), "powersave");
-                }
-                try result.add(io, try path(&name, "{s}/devices/system/cpu/cpufreq/{s}/energy_performance_preference", .{ self.root, policy }), value);
+            var driver_buffer: [128]u8 = undefined;
+            const driver = try read(io, try path(&name, "{s}/devices/system/cpu/cpufreq/{s}/scaling_driver", .{ sys, policy }), &driver_buffer);
+            if (std.mem.eql(u8, driver, "intel_pstate") or std.mem.eql(u8, driver, "amd-pstate-epp")) {
+                try result.add(io, try path(&name, "{s}/devices/system/cpu/cpufreq/{s}/scaling_governor", .{ sys, policy }), "powersave");
             }
+            try result.add(io, try path(&name, "{s}/devices/system/cpu/cpufreq/{s}/energy_performance_preference", .{ sys, policy }), value);
         }
-        if (result.changes.items.len == 0) return error.NoSupportedControls;
-        return result;
     }
+    if (result.changes.items.len == 0) return error.NoSupportedControls;
+    return result;
+}
 
-    pub fn inspect(self: Backend, allocator: std.mem.Allocator, io: std.Io) State {
-        var state = State{};
-        inline for (std.meta.tags(Profile), 0..) |profile, i| {
-            if (self.plan(allocator, io, profile)) |value| {
-                var candidate = value;
-                defer candidate.deinit();
-                state.available[i] = true;
-                if (candidate.matches()) state.active = profile;
-            } else |_| {}
-        }
-        return state;
+pub fn inspect(allocator: std.mem.Allocator, io: std.Io) State {
+    var state = State{};
+    inline for (std.meta.tags(Profile), 0..) |profile, i| {
+        if (plan(allocator, io, profile)) |value| {
+            var candidate = value;
+            defer candidate.deinit();
+            state.available[i] = true;
+            if (candidate.matches()) state.active = profile;
+        } else |_| {}
     }
+    return state;
+}
 
-    pub fn apply(self: Backend, allocator: std.mem.Allocator, io: std.Io, profile: Profile) !void {
-        var changes = try self.plan(allocator, io, profile);
-        defer changes.deinit();
-        var failure: ?anyerror = null;
-        for (changes.changes.items) |change| {
-            write(io, change.file, change.value) catch |err| {
-                failure = err;
-                break;
-            };
-        }
-        if (failure == null) self.save(io, profile) catch |err| {
+pub fn apply(allocator: std.mem.Allocator, io: std.Io, profile: Profile) !void {
+    var changes = try plan(allocator, io, profile);
+    defer changes.deinit();
+    var failure: ?anyerror = null;
+    for (changes.changes.items) |change| {
+        write(io, change.file, change.value) catch |err| {
             failure = err;
+            break;
         };
-        if (failure) |err| {
-            var restored = true;
-            for (changes.changes.items) |change| write(io, change.file, change.previous) catch {
-                restored = false;
-            };
-            return if (restored) err else error.RollbackFailed;
-        }
     }
-
-    fn save(self: Backend, io: std.Io, profile: Profile) !void {
-        var name: Path = undefined;
-        var temporary: Path = undefined;
-        const destination = try path(&name, "{s}/profile", .{self.state});
-        const staging = try path(&temporary, "{s}/profile.tmp", .{self.state});
-        var file = std.Io.Dir.cwd().createFile(io, staging, .{ .truncate = true, .permissions = .fromMode(0o644) }) catch return error.SaveFailed;
-        defer file.close(io);
-        errdefer std.Io.Dir.cwd().deleteFile(io, staging) catch {};
-        file.writeStreamingAll(io, @tagName(profile)) catch return error.SaveFailed;
-        file.sync(io) catch return error.SaveFailed;
-        std.Io.Dir.rename(std.Io.Dir.cwd(), staging, std.Io.Dir.cwd(), destination, io) catch return error.SaveFailed;
-    }
-
-    pub fn restore(self: Backend, allocator: std.mem.Allocator, io: std.Io) !void {
-        var name: Path = undefined;
-        var buffer: [64]u8 = undefined;
-        const value = read(io, try path(&name, "{s}/profile", .{self.state}), &buffer) catch |err| switch (err) {
-            error.FileNotFound => "balanced",
-            else => return err,
+    if (failure == null) save(io, profile) catch |err| {
+        failure = err;
+    };
+    if (failure) |err| {
+        var restored = true;
+        for (changes.changes.items) |change| write(io, change.file, change.previous) catch {
+            restored = false;
         };
-        try self.apply(allocator, io, try Profile.parse(if (value.len == 0) "balanced" else value));
+        return if (restored) err else error.RollbackFailed;
     }
+}
 
-    fn lock(self: Backend, io: std.Io) !std.Io.File {
-        var name: Path = undefined;
-        const file = std.Io.Dir.cwd().createFile(io, try path(&name, "{s}/lock", .{self.state}), .{ .truncate = false, .permissions = .fromMode(0o664) }) catch return error.LockFailed;
-        errdefer file.close(io);
-        file.lock(io, .exclusive) catch return error.LockFailed;
-        return file;
-    }
+fn save(io: std.Io, profile: Profile) !void {
+    var name: Path = undefined;
+    var temporary: Path = undefined;
+    const destination = try path(&name, "{s}/profile", .{state_dir});
+    const staging = try path(&temporary, "{s}/profile.tmp", .{state_dir});
+    var file = std.Io.Dir.cwd().createFile(io, staging, .{ .truncate = true, .permissions = .fromMode(0o644) }) catch return error.SaveFailed;
+    defer file.close(io);
+    errdefer std.Io.Dir.cwd().deleteFile(io, staging) catch {};
+    file.writeStreamingAll(io, @tagName(profile)) catch return error.SaveFailed;
+    file.sync(io) catch return error.SaveFailed;
+    std.Io.Dir.rename(std.Io.Dir.cwd(), staging, std.Io.Dir.cwd(), destination, io) catch return error.SaveFailed;
+}
 
-    pub fn set(self: Backend, allocator: std.mem.Allocator, io: std.Io, profile: Profile) !void {
-        const held = try self.lock(io);
-        defer held.close(io);
-        try self.apply(allocator, io, profile);
-    }
-};
+pub fn restore(allocator: std.mem.Allocator, io: std.Io) !void {
+    var name: Path = undefined;
+    var buffer: [64]u8 = undefined;
+    const value = read(io, try path(&name, "{s}/profile", .{state_dir}), &buffer) catch |err| switch (err) {
+        error.FileNotFound => "balanced",
+        else => return err,
+    };
+    try apply(allocator, io, try Profile.parse(if (value.len == 0) "balanced" else value));
+}
+
+fn lock(io: std.Io) !std.Io.File {
+    var name: Path = undefined;
+    const file = std.Io.Dir.cwd().createFile(io, try path(&name, "{s}/lock", .{state_dir}), .{ .truncate = false, .permissions = .fromMode(0o664) }) catch return error.LockFailed;
+    errdefer file.close(io);
+    file.lock(io, .exclusive) catch return error.LockFailed;
+    return file;
+}
+
+pub fn set(allocator: std.mem.Allocator, io: std.Io, profile: Profile) !void {
+    const held = try lock(io);
+    defer held.close(io);
+    try apply(allocator, io, profile);
+}
 
 pub fn runArgs(init: std.process.Init, args: []const []const u8) !void {
     if (args.len != 2 or !std.mem.eql(u8, args[1], "restore")) return error.InvalidArguments;
-    const backend = Backend{};
-    const held = try backend.lock(init.io);
+    const held = try lock(init.io);
     defer held.close(init.io);
-    backend.restore(init.gpa, init.io) catch |err| switch (err) {
+    restore(init.gpa, init.io) catch |err| switch (err) {
         error.NoSupportedControls => {},
         else => return err,
     };

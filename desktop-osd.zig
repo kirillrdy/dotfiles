@@ -72,7 +72,6 @@ const Overlay = struct {
 
 pub const Server = struct {
     allocator: std.mem.Allocator,
-    backlight_backend: backlight.Backend = .{},
     ready: bool = false,
     dead: bool = false,
     overlays: std.ArrayList(*Overlay) = .empty,
@@ -150,7 +149,7 @@ pub const Server = struct {
         if (self.dead or self.active != null or self.queue.items.len == 0) return;
         self.active = self.queue.orderedRemove(0);
         if (self.active.?.kind == .brightness) {
-            if (self.backlight_backend.step(self.feedback_player.io, self.active.?.delta)) |device| {
+            if (backlight.step(self.feedback_player.io, self.active.?.delta)) |device| {
                 self.present(.brightness, .{ .percent = device.percent() });
             } else |err| {
                 std.log.warn("desktop-osd: brightness: {s}", .{@errorName(err)});

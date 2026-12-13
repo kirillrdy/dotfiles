@@ -433,16 +433,16 @@ pub const Service = struct {
     pub fn lockScreen(self: *Service) void {
         if (self.stopped or self.locker != null) return;
         self.lock_ready = false;
-        self.locker = screen_lock.Locker.create(self.allocator, self.io, self.environ, self.loop, self.resources, .{ .wallpaper = self.wallpaper, .authenticator = self.authenticator }, .{ .context = self, .locked = mainloop.erase(screenLocked), .finished = mainloop.erase(lockFinished) }) catch |err| {
+        self.locker = screen_lock.Locker.create(self) catch |err| {
             std.log.warn("idle: could not lock the screen ({s}); retaining sleep inhibitor", .{@errorName(err)});
             return;
         };
     }
-    fn screenLocked(self: *Service) void {
+    pub fn screenLocked(self: *Service) void {
         self.lock_ready = true;
         if (self.sleeping) self.release();
     }
-    fn lockFinished(self: *Service, unlocked: bool) void {
+    pub fn lockFinished(self: *Service, unlocked: bool) void {
         const locker = self.locker orelse return;
         self.locker = null;
         self.lock_ready = false;

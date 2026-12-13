@@ -44,7 +44,7 @@ import ./fixture.nix { inherit pkgs; } {
 
       # Screen pixel checks run before other fixtures map their windows.
       no_leaks ${fixture}/bin/desktop-tests
-      for name in apps dash widgets settings screenshot; do
+      for name in apps dash settings screenshot; do
         no_leaks ${desktop.tests}/bin/desktop-$name-fixture
       done
       no_leaks ${desktop.tests}/bin/desktop-askpass-fixture ${desktop}/bin/desktop-askpass

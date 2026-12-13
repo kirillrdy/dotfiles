@@ -253,11 +253,11 @@ pub const Settings = struct {
         self.view.offset = 0;
         self.password.entry.?.clear();
         self.ui.focus = null;
-        if (page == .power) self.view.battery = if (self.devices) |service| service.battery_state else (battery.Backend{}).read(self.io);
+        if (page == .power) self.view.battery = if (self.devices) |service| service.battery_state else battery.read(self.io);
         if (self.network_client) |client| self.renderNetwork(client.state()) else self.ui.relayout();
     }
     fn updateBattery(self: *Settings) void {
-        self.view.battery = if (self.devices) |service| service.battery_state else (battery.Backend{}).read(self.io);
+        self.view.battery = if (self.devices) |service| service.battery_state else battery.read(self.io);
         self.ui.relayout();
     }
     fn sensitivity(self: *Settings) void {

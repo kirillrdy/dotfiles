@@ -44,7 +44,6 @@ pub const Controls = struct {
     timer: u32 = 0,
     volume_timer: u32 = 0,
     brightness_timer: u32 = 0,
-    backlight_backend: backlight.Backend = .{},
     dead: bool = false,
     refs: usize = 1,
     session_busy: bool = false,
@@ -406,7 +405,7 @@ pub const Controls = struct {
     fn writeBrightness(self: *Controls) bool {
         self.brightness_timer = 0;
         const wanted = @max(1, self.view.model.brightness orelse return false);
-        if (self.backlight_backend.set(self.io, wanted)) |device| {
+        if (backlight.set(self.io, wanted)) |device| {
             self.setMessage("");
             if (self.view.pressed != .brightness) self.view.model.brightness = device.percent();
         } else |err| {
@@ -414,7 +413,7 @@ pub const Controls = struct {
                 self.view.model.brightness = null;
             } else {
                 self.setMessage("Brightness change failed");
-                if (self.backlight_backend.read(self.io)) |device| self.view.model.brightness = device.percent() else |_| {}
+                if (backlight.read(self.io)) |device| self.view.model.brightness = device.percent() else |_| {}
             }
         }
         self.redraw();
@@ -422,7 +421,7 @@ pub const Controls = struct {
     }
     fn refreshBrightness(self: *Controls) void {
         if (self.dead) return;
-        if (self.backlight_backend.read(self.io)) |device| {
+        if (backlight.read(self.io)) |device| {
             if (self.brightness_timer == 0 and self.view.pressed != .brightness) self.view.model.brightness = device.percent();
             if (self.view.model.brightness == null) self.view.model.brightness = device.percent();
         } else |err| {

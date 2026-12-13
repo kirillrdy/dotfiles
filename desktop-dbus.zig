@@ -660,24 +660,11 @@ pub const Message = struct {
     }
 };
 
-pub const Body = struct { values: []const Value };
 pub fn encode(allocator: std.mem.Allocator, header: Message, args: anytype) !Writer {
     var body: Writer = .{ .allocator = allocator };
     defer body.deinit();
-    const dynamic = @TypeOf(args) == Body;
-    var signature_buffer: [256]u8 = undefined;
-    var signature: []const u8 = undefined;
-    if (dynamic) {
-        var writer: std.Io.Writer = .fixed(&signature_buffer);
-        for (args.values) |value| {
-            value.writeSignature(&writer) catch return error.InvalidMessage;
-            try body.putValue(value);
-        }
-        signature = writer.buffered();
-    } else {
-        inline for (@typeInfo(@TypeOf(args)).@"struct".field_names) |name| try body.put(@field(args, name));
-        signature = comptime bodySignature(@TypeOf(args));
-    }
+    inline for (@typeInfo(@TypeOf(args)).@"struct".field_names) |name| try body.put(@field(args, name));
+    const signature = comptime bodySignature(@TypeOf(args));
     var message: Writer = .{ .allocator = allocator };
     errdefer message.deinit();
     try message.bytes.appendSlice(allocator, &.{ 'l', @backingInt(header.kind), header.flags, 1 });

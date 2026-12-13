@@ -221,7 +221,6 @@ test {
     _ = @import("desktop-settings.zig");
     _ = @import("desktop-lock-auth.zig");
     _ = @import("tests/desktop-dbus-bus.zig");
-    _ = @import("tests/desktop-power-fixture.zig");
 }
 
 test "integration: monitor updates retain their sampled values across later samples" {

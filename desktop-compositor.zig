@@ -5139,7 +5139,7 @@ const DmabufParams = struct {
     }
 };
 
-const Drm = struct {
+pub const Drm = struct {
     const kms = @import("desktop-drm.zig");
     const logind = @import("desktop-logind.zig");
     const evdev = @import("desktop-evdev.zig");
@@ -5160,14 +5160,12 @@ const Drm = struct {
     software_cursor: []u32 = &.{},
     fb_warned: bool = false,
 
-    const interface: evdev.Interface = .{ .open_restricted = openRestricted, .close_restricted = closeRestricted, .event = mainloop.erase(handleInput), .frame = mainloop.erase(inputFrame) };
-
     fn create(environ: *const std.process.Environ.Map, comp: *Compositor) !*Drm {
         const allocator = comp.allocator;
         const self = try allocator.create(Drm);
         errdefer allocator.destroy(self);
         self.* = .{ .comp = comp, .session = undefined, .card = undefined, .card_device = undefined };
-        self.session = logind.Session.open(allocator, comp.io, comp.environ, .{ .context = self, .pause = mainloop.erase(paused), .@"resume" = mainloop.erase(resumed), .active = mainloop.erase(setActive) }) catch |err| {
+        self.session = logind.Session.open(allocator, comp.io, comp.environ, self) catch |err| {
             std.log.err("compositor: no logind session to take control of: {s}", .{@errorName(err)});
             return err;
         };
@@ -5211,7 +5209,7 @@ const Drm = struct {
             self.drm_monitor = monitor;
             try self.watch(monitor.fd, hotplug);
         } else |_| {}
-        if (evdev.Context.create(allocator, comp.io, &comp.server.loop, interface, self)) |input| {
+        if (evdev.Context.create(allocator, comp.io, &comp.server.loop, self)) |input| {
             self.input = input;
         } else |_| {}
         if (self.input == null) std.log.warn("compositor: no input devices (evdev)", .{});
@@ -5511,7 +5509,7 @@ const Drm = struct {
         if (self.session.backlog) self.session.dispatch();
     }
 
-    fn paused(self: *Drm, major: u32, minor: u32) void {
+    pub fn paused(self: *Drm, major: u32, minor: u32) void {
         std.log.info("compositor: session paused device {d}:{d}", .{ major, minor });
         if (major == self.card_device.major and minor == self.card_device.minor) {
             self.card.pause();
@@ -5520,9 +5518,8 @@ const Drm = struct {
         }
     }
 
-    fn resumed(self: *Drm, major: u32, minor: u32, fd: i32) void {
+    pub fn resumed(self: *Drm, major: u32, minor: u32) void {
         std.log.info("compositor: session resumed device {d}:{d}", .{ major, minor });
-        _ = linux.close(fd);
         if (major != self.card_device.major or minor != self.card_device.minor) return;
         self.card.resumeWith(self.card.fd);
         setActive(self, true);
@@ -5533,7 +5530,7 @@ const Drm = struct {
         self.updateCursor();
     }
 
-    fn setActive(self: *Drm, active: bool) void {
+    pub fn setActive(self: *Drm, active: bool) void {
         if (self.active == active) return;
         self.active = active;
         std.log.info("compositor: session {s}", .{if (active) "active" else "inactive"});
@@ -5568,16 +5565,14 @@ const Drm = struct {
         self.updateCursor();
     }
 
-    fn openRestricted(path: [*:0]const u8, user_data: ?*anyopaque) ?linux.fd_t {
-        const self: *Drm = @ptrCast(@alignCast(user_data));
+    pub fn openRestricted(self: *Drm, path: [*:0]const u8) ?linux.fd_t {
         const device = self.session.takeDevice(path) catch return null;
         fdio.setNonblocking(device.fd, true) catch {};
         self.devices.append(self.comp.allocator, device) catch {};
         return device.fd;
     }
 
-    fn closeRestricted(fd: linux.fd_t, user_data: ?*anyopaque) void {
-        const self: *Drm = @ptrCast(@alignCast(user_data));
+    pub fn closeRestricted(self: *Drm, fd: linux.fd_t) void {
         for (self.devices.items, 0..) |device, index| if (device.fd == fd) {
             _ = self.devices.swapRemove(index);
             self.session.releaseDevice(device);
@@ -5586,13 +5581,13 @@ const Drm = struct {
         _ = linux.close(fd);
     }
 
-    fn inputFrame(self: *Drm) void {
+    pub fn inputFrame(self: *Drm) void {
         if (!self.pointer_moved) return;
         self.pointer_moved = false;
         self.comp.seat.frame();
     }
 
-    fn handleInput(self: *Drm, event: evdev.Event) void {
+    pub fn handleInput(self: *Drm, event: evdev.Event) void {
         const seat = &self.comp.seat;
         switch (event) {
             .key => |k| {

@@ -21,7 +21,7 @@ pub const Service = struct {
         const self = try allocator.create(Service);
         self.* = .{ .allocator = allocator };
         self.audio_service = audio.Service.create(allocator, io, environ, loop, mainloop.erase(audioChanged), self) catch null;
-        self.battery_service = battery.Service.create(allocator, io, loop, .{}, mainloop.erase(batteryChanged), self) catch null;
+        self.battery_service = battery.Service.create(allocator, io, loop, mainloop.erase(batteryChanged), self) catch null;
         self.network_client = network.Client.create(allocator, io, environ, loop, mainloop.erase(networkChanged), self) catch null;
         return self;
     }

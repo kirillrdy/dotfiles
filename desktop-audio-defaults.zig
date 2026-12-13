@@ -7,9 +7,7 @@ fn decode(allocator: std.mem.Allocator, bytes: []const u8) !std.json.Parsed(Devi
     return std.json.parseFromSlice(Device, allocator, bytes, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
 }
 pub fn encode(allocator: std.mem.Allocator, name: []const u8) ![]u8 {
-    const json = try std.json.Stringify.valueAlloc(allocator, Device{ .name = name }, .{});
-    defer allocator.free(json);
-    return allocator.dupe(u8, json);
+    return std.json.Stringify.valueAlloc(allocator, Device{ .name = name }, .{});
 }
 
 pub const Defaults = struct {

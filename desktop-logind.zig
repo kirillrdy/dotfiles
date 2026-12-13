@@ -5,16 +5,10 @@ const std = @import("std");
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
 const dbus = @import("dbus");
+const Drm = @import("desktop-compositor.zig").Drm;
 
 const login = "org.freedesktop.login1";
 const manager_path = "/org/freedesktop/login1";
-
-pub const Listener = struct {
-    context: ?*anyopaque = null,
-    pause: ?*const fn (?*anyopaque, major: u32, minor: u32) void = null,
-    @"resume": ?*const fn (?*anyopaque, major: u32, minor: u32, fd: i32) void = null,
-    active: ?*const fn (?*anyopaque, bool) void = null,
-};
 
 pub const Device = struct { fd: i32, major: u32, minor: u32 };
 
@@ -22,20 +16,19 @@ pub const Session = struct {
     allocator: std.mem.Allocator,
     environ: *const std.process.Environ.Map,
     connection: *dbus.Connection,
-    listener: Listener,
+    drm: *Drm,
     path_buffer: [256]u8 = undefined,
     path_len: usize = 0,
     seat_buffer: [256]u8 = undefined,
     seat_len: usize = 0,
-    active: bool = true,
     backlog: bool = false,
 
-    pub fn open(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, listener: Listener) !*Session {
+    pub fn open(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, drm: *Drm) !*Session {
         const connection = try dbus.Connection.open(allocator, io, environ, .system);
         errdefer connection.close();
         const self = try allocator.create(Session);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .environ = environ, .connection = connection, .listener = listener };
+        self.* = .{ .allocator = allocator, .environ = environ, .connection = connection, .drm = drm };
         connection.on_backlog = mainloop.erase(backlogged);
         connection.schedule_context = self;
         try self.findSession();
@@ -145,16 +138,13 @@ pub const Session = struct {
         const member = message.member orelse return;
         if (std.mem.eql(u8, member, "PauseDevice")) {
             const args = message.read(struct { u32, u32, []const u8 }) catch return;
-            if (self.listener.pause) |callback| callback(self.listener.context, args[0], args[1]);
+            self.drm.paused(args[0], args[1]);
             if (std.mem.eql(u8, args[2], "pause")) {
                 self.connection.send(.{ .destination = login, .path = self.path(), .interface = "org.freedesktop.login1.Session", .member = "PauseDeviceComplete" }, .{ args[0], args[1] }) catch {};
             }
         } else if (std.mem.eql(u8, member, "ResumeDevice")) {
             const args = message.read(struct { u32, u32, dbus.Fd }) catch return;
-            const fd_rc = linux.fcntl(args[2].value, linux.F.DUPFD_CLOEXEC, 0);
-            if (linux.errno(fd_rc) != .SUCCESS) return;
-            const fd: linux.fd_t = @intCast(fd_rc);
-            if (self.listener.@"resume") |callback| callback(self.listener.context, args[0], args[1], fd) else _ = linux.close(fd);
+            self.drm.resumed(args[0], args[1]);
         }
     }
 
@@ -162,12 +152,6 @@ pub const Session = struct {
         const args = message.read(struct { []const u8, dbus.Value, dbus.Value }) catch return;
         if (!std.mem.eql(u8, args[0], "org.freedesktop.login1.Session")) return;
         const changed = args[1].lookup("Active") orelse return;
-        const active = switch (changed) {
-            .boolean => |value| value,
-            else => return,
-        };
-        if (active == self.active) return;
-        self.active = active;
-        if (self.listener.active) |callback| callback(self.listener.context, active);
+        if (changed == .boolean) self.drm.setActive(changed.boolean);
     }
 };
