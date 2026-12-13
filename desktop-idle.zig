@@ -63,7 +63,6 @@ pub const Service = struct {
     stopped: bool = false,
     timer: u32 = 0,
     desk: ?*Desk = null,
-    desk_listener: Desk.Listener = undefined,
     watching: bool = false,
     idle: bool = false,
     bus: ?*dbus_loop.Source = null,
@@ -168,18 +167,17 @@ pub const Service = struct {
     }
     fn connectDesk(self: *Service, desk: *Desk) void {
         self.desk = desk;
-        self.desk_listener = .{ .context = self, .changed = mainloop.erase(deskChanged) };
-        desk.subscribe(&self.desk_listener);
+        desk.inactivity = self;
         std.log.info("idle: locking after {d} ms without input", .{self.timeout_ms});
         self.watchIdle();
     }
     fn disconnectDesk(self: *Service) void {
         const desk = self.desk orelse return;
         self.unwatchIdle();
-        desk.unsubscribe(&self.desk_listener);
+        desk.inactivity = null;
         self.desk = null;
     }
-    fn deskChanged(self: *Service, state: Desk.State) void {
+    pub fn deskChanged(self: *Service, state: Desk.State) void {
         if (!self.watching or self.idle == state.idle) return;
         self.idle = state.idle;
         if (!self.idleInhibited() and self.watching and self.idle) self.lockScreen();

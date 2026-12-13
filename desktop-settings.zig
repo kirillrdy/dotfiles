@@ -18,13 +18,6 @@ fn z(allocator: std.mem.Allocator, value: []const u8) []u8 {
     return allocator.dupe(u8, value) catch @panic("out of memory");
 }
 pub const Mode = enum { sound, network, power };
-const Page = struct {
-    context: ?*anyopaque,
-    events: input.Events,
-    layout: *const fn (*native.Form) void,
-    paint: *const fn (*native.Form, raster.Buffer, u32) anyerror!void,
-    deactivate: ?*const fn (?*anyopaque) void = null,
-};
 pub const Settings = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -33,7 +26,6 @@ pub const Settings = struct {
     mode: Mode = .network,
     sound: ?*Sound = null,
     form_input: input.Events = .{},
-    page: Page = undefined,
     window: *native.host.Window,
     ui: *native.Form,
     message: *native.Item,
@@ -87,7 +79,6 @@ pub const Settings = struct {
         self.network_client = if (shared) |service| service.network_client else network.Client.create(allocator, io, environ, loop, mainloop.erase(networkChanged), self) catch null;
         ui.close_callback = mainloop.erase(destroyed);
         self.form_input = ui.window.surface.?.input;
-        self.page = self.networkPage();
         const events = &ui.window.surface.?.input;
         events.button = mainloop.erase(button);
         events.motion = mainloop.erase(motion);
@@ -118,9 +109,6 @@ pub const Settings = struct {
     pub fn setMessage(self: *Settings, message: []const u8) void {
         self.ui.setText(self.message.id, message) catch {};
     }
-    fn networkPage(self: *Settings) Page {
-        return .{ .context = self.ui, .events = self.form_input, .layout = &layoutNetwork, .paint = &paintNetwork };
-    }
     fn layoutNetwork(ui: *native.Form) void {
         const self: *Settings = @ptrCast(@alignCast(ui.context));
         self.view.layout(ui);
@@ -132,33 +120,23 @@ pub const Settings = struct {
     fn paintSound(ui: *native.Form, target: raster.Buffer, _: u32) !void {
         try @as(*Settings, @ptrCast(@alignCast(ui.context))).sound.?.paint(target);
     }
-    fn deactivateSound(self: *Sound) void {
-        self.deactivate();
-    }
     pub fn selectMode(self: *Settings, mode: Mode) void {
         if (self.closed) return;
         if (mode == .power) return self.showPage(.power);
-        if (self.page.deactivate) |callback| callback(self.page.context);
+        if (self.mode == .sound) self.sound.?.deactivate();
         self.ui.focus = null;
         self.ui.hover = null;
         self.ui.pressed = null;
         self.ui.expanded = null;
         self.mode = mode;
-        self.page = switch (mode) {
-            .network, .power => self.networkPage(),
-            .sound => blk: {
-                if (self.sound == null) self.sound = Sound.create(self.allocator, self.window, self, mainloop.erase(navigateSound), if (self.devices) |service| service.audio_service else null) catch @panic("out of memory");
-                break :blk .{
-                    .context = self.sound.?,
-                    .events = .{ .button = mainloop.erase(Sound.button), .motion = mainloop.erase(Sound.motion), .leave = mainloop.erase(Sound.leave), .focus = mainloop.erase(Sound.focusChanged), .scroll = mainloop.erase(Sound.scrolled), .symbol = mainloop.erase(Sound.key) },
-                    .layout = &@import("desktop-preferences-view.zig").reset,
-                    .paint = &paintSound,
-                    .deactivate = mainloop.erase(deactivateSound),
-                };
-            },
-        };
-        self.ui.layout = self.page.layout;
-        self.ui.painter = self.page.paint;
+        if (mode == .sound) {
+            if (self.sound == null) self.sound = Sound.create(self.allocator, self.window, self, mainloop.erase(navigateSound), if (self.devices) |service| service.audio_service else null) catch @panic("out of memory");
+            self.ui.layout = &@import("desktop-preferences-view.zig").reset;
+            self.ui.painter = &paintSound;
+        } else {
+            self.ui.layout = &layoutNetwork;
+            self.ui.painter = &paintNetwork;
+        }
         self.ui.relayout();
     }
     fn navigateSound(self: *Settings, control: SoundControl) void {
@@ -173,32 +151,32 @@ pub const Settings = struct {
     fn button(form: *native.Form, surface: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
         const self = owner(form);
         if (self.closed or self.window.blocked()) return;
-        self.page.events.button.?(self.page.context, surface, code, pressed, x, y);
+        if (self.mode == .sound) self.sound.?.button(surface, code, pressed, x, y) else self.form_input.button.?(self.ui, surface, code, pressed, x, y);
     }
     fn motion(form: *native.Form, surface: *wire.Surface, x: f64, y: f64) void {
         const self = owner(form);
         if (self.closed or self.window.blocked()) return;
-        self.page.events.motion.?(self.page.context, surface, x, y);
+        if (self.mode == .sound) self.sound.?.motion(surface, x, y) else self.form_input.motion.?(self.ui, surface, x, y);
     }
     fn leave(form: *native.Form, surface: *wire.Surface) void {
         const self = owner(form);
         if (self.closed or self.window.blocked()) return;
-        self.page.events.leave.?(self.page.context, surface);
+        if (self.mode == .sound) self.sound.?.leave(surface) else self.form_input.leave.?(self.ui, surface);
     }
     fn focusChanged(form: *native.Form, surface: *wire.Surface, focused: bool) void {
         const self = owner(form);
         if (self.closed or self.window.blocked()) return;
-        self.page.events.focus.?(self.page.context, surface, focused);
+        if (self.mode == .sound) self.sound.?.focusChanged(surface, focused) else self.form_input.focus.?(self.ui, surface, focused);
     }
     fn scrolled(form: *native.Form, surface: *wire.Surface, axis: u32, delta: f64) void {
         const self = owner(form);
         if (self.closed or self.window.blocked()) return;
-        self.page.events.scroll.?(self.page.context, surface, axis, delta);
+        if (self.mode == .sound) self.sound.?.scrolled(surface, axis, delta) else self.form_input.scroll.?(self.ui, surface, axis, delta);
     }
     fn symbolEvent(form: *native.Form, surface: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
         const self = owner(form);
         if (self.closed or self.window.blocked()) return true;
-        return self.page.events.symbol.?(self.page.context, surface, symbol, modifiers, pressed);
+        return if (self.mode == .sound) self.sound.?.key(surface, symbol, modifiers, pressed) else self.form_input.symbol.?(self.ui, surface, symbol, modifiers, pressed);
     }
     fn owner(form: *native.Form) *Settings {
         return @ptrCast(@alignCast(form.context));

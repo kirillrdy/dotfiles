@@ -4,6 +4,7 @@
 //! dumb buffers only hold the cursor.
 const std = @import("std");
 const linux = std.os.linux;
+const compositor = @import("desktop-compositor.zig");
 
 pub const Error = error{ DrmFailed, NoDisplays, OutOfMemory };
 
@@ -521,8 +522,7 @@ pub const Display = struct {
     vrr_capable: bool = false,
     vrr_enabled: bool = false,
     modeset: bool = false,
-    on_flip: ?*const fn (?*anyopaque, bool) void = null,
-    context: ?*anyopaque = null,
+    output: ?*compositor.Output = null,
 
     pub fn name(self: *const Display) []const u8 {
         return self.name_buffer[0..self.name_len];
@@ -702,7 +702,7 @@ pub const Display = struct {
         self.flipping = false;
         const primary = !self.cursor_commit;
         self.cursor_commit = false;
-        if (self.on_flip) |callback| callback(self.context, primary);
+        if (self.output) |output| compositor.Drm.flipped(output, primary);
         if (self.cursor_dirty and !self.flipping) self.commitCursor();
     }
 
@@ -739,8 +739,7 @@ pub const Card = struct {
     cursor_visible: bool = false,
     modifiers: bool = false,
     cursor_hardware: bool = true,
-    on_remove: ?*const fn (?*anyopaque, *Display) void = null,
-    remove_context: ?*anyopaque = null,
+    drm: ?*compositor.Drm = null,
 
     pub fn cursorBuffer(self: *const Card) *const Dumb {
         return &self.cursors[self.cursor_front];
@@ -926,7 +925,7 @@ pub const Card = struct {
     }
 
     pub fn remove(self: *Card, display: *Display) void {
-        if (self.on_remove) |callback| callback(self.remove_context, display);
+        if (self.drm) |drm| drm.unplugged(display);
         for (self.displays.items, 0..) |candidate, index| if (candidate == display) {
             _ = self.displays.orderedRemove(index);
             break;

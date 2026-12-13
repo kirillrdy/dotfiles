@@ -1431,7 +1431,7 @@ const Layer = struct {
     }
 };
 
-const Output = struct {
+pub const Output = struct {
     comp: *Compositor,
     name_buffer: [16]u8 = undefined,
     name_len: usize = 0,
@@ -2939,10 +2939,6 @@ pub const Desk = struct {
         }
     };
     pub const State = struct { overview: bool = false, current: u32 = 0, idle: bool = false };
-    pub const Listener = struct {
-        context: *anyopaque,
-        changed: *const fn (?*anyopaque, State) void,
-    };
 
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -2954,7 +2950,8 @@ pub const Desk = struct {
     state: State = .{},
     notify: u32 = 0,
     slots: [2]Slot = .{ .{}, .{} },
-    listeners: std.ArrayList(*Listener) = .empty,
+    inactivity: ?*@import("desktop-idle.zig").Service = null,
+    panel: ?*@import("desktop-panel.zig").App = null,
 
     const Slot = struct { previews: std.ArrayList(Preview) = .empty, serial: u64 = 0 };
     const Op = union(enum) {
@@ -3034,7 +3031,6 @@ pub const Desk = struct {
         if (self.notify != 0) _ = self.shell_loop.remove(self.notify);
         for (&self.slots) |*slot| slot.previews.deinit(self.allocator);
         self.calls.deinit(self.allocator);
-        self.listeners.deinit(self.allocator);
         self.allocator.destroy(self);
     }
 
@@ -3113,16 +3109,6 @@ pub const Desk = struct {
         return self.state;
     }
 
-    pub fn subscribe(self: *Desk, listener: *Listener) void {
-        self.listeners.append(self.allocator, listener) catch @panic("out of memory");
-    }
-    pub fn unsubscribe(self: *Desk, listener: *Listener) void {
-        for (self.listeners.items, 0..) |entry, index| if (entry == listener) {
-            _ = self.listeners.orderedRemove(index);
-            return;
-        };
-    }
-
     fn publish(self: *Desk, state: State) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
@@ -3136,7 +3122,8 @@ pub const Desk = struct {
         self.notify = 0;
         const state = self.state;
         self.mutex.unlock(self.io);
-        for (self.listeners.items) |listener| listener.changed(listener.context, state);
+        if (self.inactivity) |service| service.deskChanged(state);
+        if (self.panel) |panel| panel.applyDesk(state);
         return false;
     }
 
@@ -5175,8 +5162,7 @@ pub const Drm = struct {
             self.card.deinit();
             self.session.releaseDevice(self.card_device);
         }
-        self.card.on_remove = mainloop.erase(unplugged);
-        self.card.remove_context = self;
+        self.card.drm = self;
         if (environ.get("DESKTOP_CURSOR")) |value| if (std.mem.eql(u8, value, "software")) {
             self.cursor_force_software = true;
             self.card.cursor_hardware = false;
@@ -5257,10 +5243,9 @@ pub const Drm = struct {
 
     fn addDisplay(self: *Drm, display: *kms.Display) !void {
         const comp = self.comp;
-        display.on_flip = mainloop.erase(flipped);
         for (comp.outputs.items) |output| if (output.display == null and std.mem.eql(u8, output.name(), display.name())) {
             output.display = display;
-            display.context = output;
+            display.output = output;
             const upright: [2]u32 = if (output.transform & 1 != 0) .{ display.height(), display.width() } else .{ display.width(), display.height() };
             output.configure(output.scale, upright, null);
             _ = self.attachTarget(output);
@@ -5271,7 +5256,7 @@ pub const Drm = struct {
         const output = try Output.create(comp, comp.outputs.items.len, display.width(), display.height());
         errdefer output.destroy();
         output.display = display;
-        display.context = output;
+        display.output = output;
         _ = self.attachTarget(output);
         output.setName(display.name());
         output.make = "Display";
@@ -5294,7 +5279,7 @@ pub const Drm = struct {
         }
     }
 
-    fn unplugged(self: *Drm, display: *kms.Display) void {
+    pub fn unplugged(self: *Drm, display: *kms.Display) void {
         for (self.comp.outputs.items) |output| if (output.display == display) {
             self.detachTarget(output);
             output.display = null;
@@ -5303,7 +5288,7 @@ pub const Drm = struct {
         };
     }
 
-    fn flipped(output: *Output, primary: bool) void {
+    pub fn flipped(output: *Output, primary: bool) void {
         if (primary) {
             if (output.target) |target| target.flipped();
         }
@@ -6695,37 +6680,23 @@ test "the desk places windows, switches workspaces and draws previews under the 
     const id = first_id[0..snapshot.windows.items[0].id_len];
     @memcpy(id, snapshot.windows.items[0].identifier());
 
-    const Seen = struct {
-        state: Desk.State = .{},
-        calls: u32 = 0,
-        fn changed(self: *@This(), state: Desk.State) void {
-            self.state = state;
-            self.calls += 1;
-        }
-    };
-    var seen: Seen = .{};
-    var listener: Desk.Listener = .{ .context = &seen, .changed = mainloop.erase(Seen.changed) };
-    desk.subscribe(&listener);
-    defer desk.unsubscribe(&listener);
-
     desk.move(id, 1);
     try std.testing.expect(desk.snapshot(allocator, &snapshot));
     try std.testing.expectEqual(@as(u32, 1), snapshot.windows.items[0].workspace);
     desk.switchWorkspace(1);
     while (env.loop.iteration(false)) {}
-    try std.testing.expectEqual(@as(u32, 1), seen.state.current);
     try std.testing.expectEqual(@as(u32, 1), desk.current().current);
     desk.switchWorkspace(0);
     while (env.loop.iteration(false)) {}
-    try std.testing.expectEqual(@as(u32, 0), seen.state.current);
+    try std.testing.expectEqual(@as(u32, 0), desk.current().current);
 
     desk.setIdleTimeout(20);
     const idle_deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 2_000_000;
-    while (!seen.state.idle and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < idle_deadline) _ = env.loop.iteration(true);
-    try std.testing.expect(seen.state.idle);
+    while (!desk.current().idle and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < idle_deadline) _ = env.loop.iteration(true);
+    try std.testing.expect(desk.current().idle);
     desk.setIdleTimeout(null);
     while (env.loop.iteration(false)) {}
-    try std.testing.expect(!seen.state.idle);
+    try std.testing.expect(!desk.current().idle);
 
     const State = struct {
         serial: u32 = 0,

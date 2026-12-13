@@ -322,7 +322,7 @@ const Panel = struct {
     }
 };
 
-const App = struct {
+pub const App = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     environ: *const std.process.Environ.Map,
@@ -340,22 +340,20 @@ const App = struct {
     workspace_count: u8 = 2,
     workspace_active: u8 = 0,
     desk: ?*Desk = null,
-    desk_listener: Desk.Listener = undefined,
 
     fn connectOverview(self: *App) !void {
         const desk = self.loop.getShared(Desk, Desk.key) orelse return error.NoCompositorInProcess;
         self.desk = desk;
-        self.desk_listener = .{ .context = self, .changed = mainloop.erase(applyDesk) };
-        desk.subscribe(&self.desk_listener);
+        desk.panel = self;
         self.applyDesk(desk.current());
     }
 
     fn deinitOverview(self: *App) void {
-        if (self.desk) |desk| desk.unsubscribe(&self.desk_listener);
+        if (self.desk) |desk| desk.panel = null;
         self.desk = null;
     }
 
-    fn applyDesk(self: *App, state: Desk.State) void {
+    pub fn applyDesk(self: *App, state: Desk.State) void {
         self.overview_active = state.overview;
         self.workspace_count = Desk.workspaces;
         self.workspace_active = @intCast(@min(state.current, Desk.workspaces - 1));
