@@ -133,7 +133,7 @@ pub const Scan = struct {
                 .hidden = item.name[0] == '.' or listed(hidden_list, item.name),
                 .size = stat.size,
                 .modified = @intCast(@max(0, stat.mtime.toSeconds())),
-                .sort_key = try @import("desktop-unicode.zig").collateKeyForFilename(allocator, label),
+                .sort_key = try collateKeyForFilename(allocator, label),
             });
         }
     }
@@ -144,6 +144,68 @@ pub const Scan = struct {
         return std.ascii.lessThanIgnoreCase(left.name, right.name);
     }
 };
+
+/// GLib's g_utf8_collate_key_for_filename on bytes: dots sort first and digit
+/// runs compare by value, so "file9" comes before "file10".
+fn collateKeyForFilename(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
+    const sentinel = "\x01\x01\x01";
+    var result: std.ArrayList(u8) = .empty;
+    defer result.deinit(allocator);
+    var append: std.ArrayList(u8) = .empty;
+    defer append.deinit(allocator);
+    var prev: usize = 0;
+    var p: usize = 0;
+    while (p < text.len) : (p += 1) {
+        switch (text[p]) {
+            '.' => {
+                try result.appendSlice(allocator, text[prev..p]);
+                try result.appendSlice(allocator, sentinel ++ "\x01");
+                prev = p + 1;
+            },
+            '0'...'9' => {
+                try result.appendSlice(allocator, text[prev..p]);
+                try result.appendSlice(allocator, sentinel ++ "\x02");
+                prev = p;
+                var leading_zeros: usize = undefined;
+                var digits: usize = undefined;
+                if (text[p] == '0') {
+                    leading_zeros = 1;
+                    digits = 0;
+                } else {
+                    leading_zeros = 0;
+                    digits = 1;
+                }
+                while (true) {
+                    p += 1;
+                    if (p >= text.len) break;
+                    if (text[p] == '0' and digits == 0) {
+                        leading_zeros += 1;
+                    } else if (std.ascii.isDigit(text[p])) {
+                        digits += 1;
+                    } else {
+                        if (digits == 0) {
+                            digits += 1;
+                            leading_zeros -= 1;
+                        }
+                        break;
+                    }
+                }
+                while (digits > 1) : (digits -= 1) try result.append(allocator, ':');
+                if (leading_zeros > 0) {
+                    try append.append(allocator, @truncate(leading_zeros));
+                    prev += leading_zeros;
+                }
+                try result.appendSlice(allocator, text[prev..p]);
+                prev = p;
+                p -= 1;
+            },
+            else => {},
+        }
+    }
+    try result.appendSlice(allocator, text[prev..p]);
+    try result.appendSlice(allocator, append.items);
+    return result.toOwnedSlice(allocator);
+}
 
 fn listed(list: []const u8, name: []const u8) bool {
     var lines = std.mem.splitScalar(u8, list, '\n');
@@ -166,6 +228,15 @@ fn displayName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
         }
     }
     return out.toOwnedSlice(allocator);
+}
+
+test "filename keys sort digit runs by value" {
+    const allocator = std.testing.allocator;
+    const key9 = try collateKeyForFilename(allocator, "file9.txt");
+    defer allocator.free(key9);
+    const key10 = try collateKeyForFilename(allocator, "file10.txt");
+    defer allocator.free(key10);
+    try std.testing.expect(std.mem.order(u8, key9, key10) == .lt);
 }
 
 test "file filters preserve directories and combine glob and MIME rules" {

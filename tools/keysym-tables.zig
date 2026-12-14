@@ -5,7 +5,7 @@
 const std = @import("std");
 
 const Name = struct { name: []const u8, keysym: u32 };
-const Pair = struct { keysym: u32, cp: u32, deprecated: bool };
+const Pair = struct { keysym: u32, cp: u32 };
 
 fn lessName(_: void, x: Name, y: Name) bool {
     return std.mem.lessThan(u8, x.name, y.name);
@@ -42,19 +42,18 @@ pub fn main(init: std.process.Init) !void {
         if (keysym == 0xabc) cp = 0x27e8;
         if (keysym == 0xabe) cp = 0x27e9;
         if ((keysym >= 0x20 and keysym <= 0x7e) or (keysym >= 0xa0 and keysym <= 0xff) or keysym >= 0x01000000) continue;
-        const deprecated = marker > 0 and line[marker - 1] == '(';
-        if (!(try mapped.getOrPut(allocator, keysym)).found_existing) try unicode.append(allocator, .{ .keysym = keysym, .cp = cp, .deprecated = deprecated });
+        if (!(try mapped.getOrPut(allocator, keysym)).found_existing) try unicode.append(allocator, .{ .keysym = keysym, .cp = cp });
     }
     std.mem.sort(Name, names.items, {}, lessName);
     std.mem.sort(Pair, unicode.items, {}, lessPair);
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(allocator, "// Generated from xkbcommon-keysyms.h by tools/keysym-tables.zig. Do not edit.\n");
     try out.appendSlice(allocator, "pub const Name = struct { name: []const u8, keysym: u32 };\n");
-    try out.appendSlice(allocator, "pub const Pair = struct { keysym: u32, cp: u21, deprecated: bool = false };\n");
+    try out.appendSlice(allocator, "pub const Pair = struct { keysym: u32, cp: u21 };\n");
     try out.appendSlice(allocator, "/// Sorted by name.\npub const names = [_]Name{\n");
     for (names.items) |entry| try out.print(allocator, "    .{{ .name = \"{s}\", .keysym = 0x{x} }},\n", .{ entry.name, entry.keysym });
     try out.appendSlice(allocator, "};\n/// Legacy keysyms and their characters, sorted by keysym.\npub const unicode = [_]Pair{\n");
-    for (unicode.items) |entry| try out.print(allocator, "    .{{ .keysym = 0x{x}, .cp = 0x{x}{s} }},\n", .{ entry.keysym, entry.cp, if (entry.deprecated) ", .deprecated = true" else "" });
+    for (unicode.items) |entry| try out.print(allocator, "    .{{ .keysym = 0x{x}, .cp = 0x{x} }},\n", .{ entry.keysym, entry.cp });
     try out.appendSlice(allocator, "};\n");
     try cwd.writeFile(io, .{ .sub_path = args[1], .data = out.items });
 }

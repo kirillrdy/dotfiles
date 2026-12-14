@@ -63,12 +63,6 @@ pub fn build(b: *std.Build) void {
     const default_keymap_files = b.addWriteFiles();
     _ = default_keymap_files.addCopyFile(default_keymap.captureStdOut(.{}), "us.xkb");
     desktop.addImport("default-keymap", b.createModule(.{ .root_source_file = default_keymap_files.add("default-keymap.zig", "pub const text = @embedFile(\"us.xkb\");\n") }));
-    const ucd = requiredPath(b, "UNICODE_DATA_DIR");
-    const unicode_generator = b.addExecutable(.{ .name = "unicode-tables", .root_module = b.createModule(.{ .root_source_file = b.path("tools/unicode-tables.zig"), .target = b.graph.host, .optimize = optimize }) });
-    const unicode_command = b.addRunArtifact(unicode_generator);
-    for ([_][]const u8{ "UnicodeData.txt", "CaseFolding.txt", "DerivedNormalizationProps.txt", "Scripts.txt", "PropertyValueAliases.txt", "DerivedCoreProperties.txt", "BidiMirroring.txt" }) |name| unicode_command.addFileArg(.{ .cwd_relative = b.fmt("{s}/{s}", .{ ucd, name }) });
-    const unicode_tables = b.createModule(.{ .root_source_file = unicode_command.addOutputFileArg("unicode-tables.zig"), .target = target, .optimize = optimize });
-    desktop.addImport("unicode-tables", unicode_tables);
     const keysym_header = requiredPath(b, "XKB_KEYSYMS_HEADER");
     const keysym_generator = b.addExecutable(.{ .name = "keysym-tables", .root_module = b.createModule(.{ .root_source_file = b.path("tools/keysym-tables.zig"), .target = b.graph.host, .optimize = optimize }) });
     const keysym_command = b.addRunArtifact(keysym_generator);

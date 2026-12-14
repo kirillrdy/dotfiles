@@ -114,7 +114,6 @@
                 WAYLAND_PROTOCOLS_DIR
                 WLR_PROTOCOLS_DIR
                 WAYLAND_XML
-                UNICODE_DATA_DIR
                 XKB_KEYSYMS_HEADER
                 VULKAN_INCLUDE_DIR
                 DESKTOP_RUNTIME_SOUND_FILE

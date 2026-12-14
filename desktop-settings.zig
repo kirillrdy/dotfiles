@@ -347,12 +347,12 @@ pub const Settings = struct {
             for (state.access_points.items) |ap| {
                 if (ap.ssid.len == 0 or seen.contains(ap.ssid)) continue;
                 seen.put(ap.ssid, {}) catch @panic("out of memory");
-                if (!matches(self.allocator, ap.title, query)) continue;
+                if (std.ascii.findIgnoreCase(ap.title, query) == null) continue;
                 self.addNetworkRow(ap.title, .{ .item = 0, .key = ap.path, .kind = .access_point, .icon = network.wifiIcon(ap.strength), .subtitle = if (ap.connected) "Connected" else "", .connected = ap.connected, .secure = ap.passwordRequired(), .strength = ap.strength });
             }
         } else if (self.view.page == .saved) {
             for (state.profiles.items) |profile| {
-                if (!matches(self.allocator, profile.title, query)) continue;
+                if (std.ascii.findIgnoreCase(profile.title, query) == null) continue;
                 self.addNetworkRow(profile.title, .{ .item = 0, .key = profile.path, .kind = .profile, .icon = "network-wireless-symbolic", .subtitle = if (profile.active) "Connected" else "", .connected = profile.active });
             }
         } else if (self.view.page == .network) {
@@ -362,9 +362,6 @@ pub const Settings = struct {
             }
         }
         if (self.view.page == .wifi or self.view.page == .saved) std.mem.sort(network_view.Row, self.rows.items, self, lessRow);
-    }
-    fn matches(allocator: std.mem.Allocator, title: []const u8, query: []const u8) bool {
-        return @import("desktop-unicode.zig").containsCaseless(allocator, title, query);
     }
     fn lessRow(self: *Settings, left: network_view.Row, right: network_view.Row) bool {
         if (left.connected != right.connected) return left.connected;

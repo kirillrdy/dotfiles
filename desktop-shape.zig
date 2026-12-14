@@ -1,14 +1,11 @@
-//! OpenType text shaping in Zig, following HarfBuzz's default OpenType shaper
-//! for Latin, Greek, Cyrillic, Hebrew, CJK and other scripts without
-//! reordering or joining. Characters map through cmap with normalization
-//! fallbacks, GSUB substitutes, hmtx/HVAR and GPOS position, with GDEF
-//! classes, variable-font feature variations and MVAR metrics. Joining
-//! scripts (Arabic, Syriac, ...) get no positional forms, and Indic, Khmer,
-//! Myanmar and Universal Shaping Engine reordering is not implemented: those
-//! scripts shape with the default shaper.
+//! OpenType text shaping in Zig for the desktop's own English text, following
+//! HarfBuzz's default OpenType shaper with the Latin script. Characters map
+//! through cmap, GSUB substitutes, hmtx/HVAR and GPOS position, with GDEF
+//! classes, variable-font feature variations and MVAR metrics. There is no
+//! Unicode normalization, script detection or mark handling beyond what the
+//! font's GDEF says.
 const std = @import("std");
 const opentype = @import("desktop-opentype.zig");
-const unicode = @import("desktop-unicode.zig");
 
 const Bytes = opentype.Bytes;
 const Error = opentype.Error;
@@ -151,12 +148,12 @@ pub const Face = struct {
         return std.math.clamp(value, 0, 65535);
     }
 
-    fn planFor(self: *Face, script: u32, direction: Direction, coords: []const f32) !*Plan {
+    fn planFor(self: *Face, direction: Direction, coords: []const f32) !*Plan {
         for (self.plans.items) |existing| {
-            if (existing.script == script and existing.direction == direction and std.mem.eql(f32, existing.coords[0..existing.coord_count], coords)) return existing;
+            if (existing.direction == direction and std.mem.eql(f32, existing.coords[0..existing.coord_count], coords)) return existing;
         }
         if (self.plans.items.len >= max_plans) self.plans.orderedRemove(0).destroy(self.allocator);
-        const value = try Plan.create(self, script, direction, coords);
+        const value = try Plan.create(self, direction, coords);
         errdefer value.destroy(self.allocator);
         try self.plans.append(self.allocator, value);
         return value;
@@ -448,7 +445,6 @@ const rtlm_mask: u32 = 1 << 8;
 const LookupRef = struct { index: u16, mask: u32, stage: u8 };
 
 const Plan = struct {
-    script: u32,
     direction: Direction,
     coords: [opentype.max_axes]f32 = undefined,
     coord_count: usize = 0,
@@ -457,13 +453,13 @@ const Plan = struct {
 
     const Spec = struct { tag: u32, mask: u32 = global_mask, stage: u8 };
 
-    fn create(face: *Face, script: u32, direction: Direction, coords: []const f32) !*Plan {
+    fn create(face: *Face, direction: Direction, coords: []const f32) !*Plan {
         const allocator = face.allocator;
         const self = try allocator.create(Plan);
         errdefer allocator.destroy(self);
-        self.* = .{ .script = script, .direction = direction, .coord_count = @min(coords.len, opentype.max_axes) };
+        self.* = .{ .direction = direction, .coord_count = @min(coords.len, opentype.max_axes) };
         @memcpy(self.coords[0..self.coord_count], coords[0..self.coord_count]);
-        const tags = scriptTags(script);
+        const tags = [_]u32{ tag("latn"), tag("DFLT"), tag("dflt") };
 
         const common = [_]*const [4]u8{ "abvm", "blwm", "ccmp", "locl", "mark", "mkmk", "rlig", "calt", "clig", "curs", "dist", "kern", "liga", "rclt" };
         var specs: [3 + common.len]Spec = undefined;
@@ -533,49 +529,6 @@ const Plan = struct {
         }
     }
 };
-
-fn iso(code: *const [4]u8) u32 {
-    return std.mem.readInt(u32, code, .big);
-}
-
-fn scriptTags(script: u32) [4]u32 {
-    var out: [4]u32 = .{ tag("DFLT"), tag("dflt"), tag("latn"), tag("DFLT") };
-    const new: ?*const [4]u8 = switch (script) {
-        iso("Beng") => "bng2",
-        iso("Deva") => "dev2",
-        iso("Gujr") => "gjr2",
-        iso("Guru") => "gur2",
-        iso("Knda") => "knd2",
-        iso("Mlym") => "mlm2",
-        iso("Orya") => "ory2",
-        iso("Taml") => "tml2",
-        iso("Telu") => "tel2",
-        iso("Mymr") => "mym2",
-        else => null,
-    };
-    const old: u32 = switch (script) {
-        iso("Zyyy"), iso("Zinh"), iso("Zzzz") => return out,
-        iso("Hira") => tag("kana"),
-        iso("Laoo") => tag("lao "),
-        iso("Yiii") => tag("yi  "),
-        iso("Nkoo") => tag("nko "),
-        iso("Vaii") => tag("vai "),
-        else => script | 0x20202020,
-    };
-    if (new) |name| {
-        out = .{ tag(name), old, tag("DFLT"), tag("dflt") };
-    } else {
-        out = .{ old, tag("DFLT"), tag("dflt"), tag("latn") };
-    }
-    return out;
-}
-
-fn isRtlScript(script: u32) bool {
-    return switch (script) {
-        iso("Arab"), iso("Hebr"), iso("Syrc"), iso("Thaa"), iso("Cprt"), iso("Khar"), iso("Phnx"), iso("Nkoo"), iso("Lydi"), iso("Avst"), iso("Armi"), iso("Phli"), iso("Prti"), iso("Sarb"), iso("Orkh"), iso("Samr"), iso("Mand"), iso("Merc"), iso("Mero"), iso("Mani"), iso("Mend"), iso("Nbat"), iso("Narb"), iso("Palm"), iso("Phlp"), iso("Hatr"), iso("Oldu"), iso("Adlm"), iso("Rohg"), iso("Sogo"), iso("Sogd"), iso("Elym"), iso("Chrs"), iso("Yezi"), iso("Ougr") => true,
-        else => false,
-    };
-}
 
 const Space = enum(u8) { none, em, em_2, em_3, em_4, em_5, em_6, em_16, em_4_18, figure, punctuation, narrow, space };
 
@@ -1375,25 +1328,7 @@ const Shaper = struct {
         return self.nominal(cp) != 0;
     }
 
-    fn decompose(self: *Shaper, out: *std.ArrayList(Info), item: Info, depth: u8) !bool {
-        if (depth > 8) return false;
-        const parts = unicode.decomposeCanonical(item.cp) orelse return false;
-        for (parts) |part| {
-            if (self.hasGlyph(part)) continue;
-            if (unicode.decomposeCanonical(part) == null) return false;
-        }
-        for (parts, 0..) |part, k| {
-            var piece = item;
-            piece.cp = part;
-            if (k > 0) piece.continuation = true;
-            if (self.hasGlyph(part)) {
-                try out.append(self.allocator, piece);
-            } else if (!try self.decompose(out, piece, depth + 1)) return false;
-        }
-        return true;
-    }
-
-    fn normalize(self: *Shaper) !void {
+    fn mapCharacters(self: *Shaper) !void {
         var out: std.ArrayList(Info) = .empty;
         defer out.deinit(self.allocator);
         try out.ensureTotalCapacity(self.allocator, self.buffer.items.len);
@@ -1413,9 +1348,6 @@ const Shaper = struct {
                 try out.append(self.allocator, item);
                 continue;
             }
-            const mark = out.items.len;
-            if (try self.decompose(&out, item, 0)) continue;
-            out.shrinkRetainingCapacity(mark);
             var fallback = item;
             const space = spaceType(item.cp);
             if (space != .none and self.hasGlyph(' ')) {
@@ -1425,37 +1357,7 @@ const Shaper = struct {
             }
             try out.append(self.allocator, fallback);
         }
-        const items = out.items;
-        var i: usize = 0;
-        while (i < items.len) {
-            if (unicode.combiningClass(items[i].cp) == 0) {
-                i += 1;
-                continue;
-            }
-            var end = i;
-            while (end < items.len and unicode.combiningClass(items[end].cp) != 0) end += 1;
-            if (end - i <= 32) std.sort.insertion(Info, items[i..end], {}, struct {
-                fn less(_: void, x: Info, y: Info) bool {
-                    return unicode.combiningClass(x.cp) < unicode.combiningClass(y.cp);
-                }
-            }.less);
-            i = end;
-        }
-        self.buffer.clearRetainingCapacity();
-        var starter: ?usize = null;
-        for (items) |item| {
-            const class = unicode.combiningClass(item.cp);
-            if (starter) |s| if (unicode.isMark(item.cp) and item.space == .none) {
-                const last = self.buffer.items[self.buffer.items.len - 1];
-                const blocked = self.buffer.items.len - 1 != s and unicode.combiningClass(last.cp) >= class;
-                if (!blocked) if (unicode.composePair(self.buffer.items[s].cp, item.cp)) |composed| if (self.hasGlyph(composed)) {
-                    self.buffer.items[s].cp = composed;
-                    continue;
-                };
-            };
-            try self.buffer.append(self.allocator, item);
-            if (class == 0) starter = self.buffer.items.len - 1;
-        }
+        std.mem.swap(std.ArrayList(Info), &self.buffer, &out);
     }
 };
 
@@ -1475,6 +1377,15 @@ const Sequence = struct {
         };
     }
 };
+
+/// Default_Ignorable_Code_Point characters a desktop string can carry: soft
+/// hyphen, zero-width and bidi controls, variation selectors and tags.
+fn isDefaultIgnorable(cp: u21) bool {
+    return switch (cp) {
+        0x00AD, 0x034F, 0x061C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B...0x180F, 0x200B...0x200F, 0x202A...0x202E, 0x2060...0x206F, 0x3164, 0xFE00...0xFE0F, 0xFEFF, 0xFFA0, 0xFFF0...0xFFF8, 0x1BCA0...0x1BCA3, 0x1D173...0x1D17A, 0xE0000...0xE0FFF => true,
+        else => false,
+    };
+}
 
 fn isExtendedPictographic(cp: u21) bool {
     return (cp >= 0x1F000 and cp <= 0x1FAFF) or (cp >= 0x2600 and cp <= 0x27BF) or cp == 0x2B50 or cp == 0x2B55 or cp == 0x00A9 or cp == 0x00AE or cp == 0x203C or cp == 0x2049 or cp == 0x2122;
@@ -1497,7 +1408,6 @@ pub fn shape(allocator: std.mem.Allocator, face: *Face, coords: []const f32, siz
     };
     defer s.buffer.deinit(allocator);
 
-    var script: ?u32 = null;
     var view = std.unicode.Utf8View.initUnchecked(text[start..end]).iterator();
     var offset: usize = start;
     var after_zwj = false;
@@ -1505,38 +1415,29 @@ pub fn shape(allocator: std.mem.Allocator, face: *Face, coords: []const f32, siz
         const cp = std.unicode.utf8Decode(slice) catch 0xFFFD;
         var item: Info = .{ .cp = cp, .cluster = @intCast(offset) };
         offset += slice.len;
-        item.ignorable = unicode.isDefaultIgnorable(cp);
+        item.ignorable = isDefaultIgnorable(cp);
         item.zwj = cp == 0x200D;
         item.zwnj = cp == 0x200C;
-        item.continuation = unicode.isMark(cp) or item.zwj or (cp >= 0x1F3FB and cp <= 0x1F3FF) or (cp >= 0xE0020 and cp <= 0xE007F) or (cp >= 0xFF9E and cp <= 0xFF9F) or (after_zwj and isExtendedPictographic(cp));
+        item.continuation = item.zwj or (cp >= 0x1F3FB and cp <= 0x1F3FF) or (cp >= 0xE0020 and cp <= 0xE007F) or (cp >= 0xFF9E and cp <= 0xFF9F) or (after_zwj and isExtendedPictographic(cp));
         after_zwj = item.zwj;
         if (s.buffer.items.len > 0 and item.continuation) item.cluster = s.buffer.items[s.buffer.items.len - 1].cluster;
-        if (script == null) {
-            const value = unicode.script(cp);
-            if (value != iso("Zyyy") and value != iso("Zinh") and value != iso("Zzzz")) script = value;
-        }
         try s.buffer.append(allocator, item);
     }
     s.max_len = @min(@max(64 * s.buffer.items.len, 16384), 1 << 20);
-    const resolved_script = script orelse iso("Zzzz");
-    if (script) |value| if ((direction == .rtl) != isRtlScript(value)) {
+    if (direction == .rtl) {
         std.mem.reverse(Info, s.buffer.items);
-        s.direction = if (direction == .rtl) .ltr else .rtl;
-    };
-    try s.normalize();
+        s.direction = .ltr;
+    }
+    try s.mapCharacters();
     if (direction == .rtl) for (s.buffer.items) |*item| {
-        const mirrored = unicode.mirror(item.cp) orelse {
-            item.mask |= rtlm_mask;
-            continue;
-        };
-        if (s.hasGlyph(mirrored)) item.cp = mirrored else item.mask |= rtlm_mask;
+        item.mask |= rtlm_mask;
     };
-    const plan = try face.planFor(resolved_script, direction, coords);
+    const plan = try face.planFor(direction, coords);
 
     const space_glyph = s.nominal(' ');
     for (s.buffer.items) |*item| {
         item.glyph = if (item.preset != 0) item.preset else if (item.space != .none) space_glyph else s.nominal(item.cp);
-        item.props = if (face.gdef.classes != null) face.gdef.props(item.glyph) else if (unicode.category(item.cp) == .nonspacing_mark and !item.ignorable) mark_glyph else base_glyph;
+        item.props = if (face.gdef.classes != null) face.gdef.props(item.glyph) else base_glyph;
     }
     if (face.gsub) |layout| s.applyPlan(layout, plan.gsub, false);
 
@@ -1626,23 +1527,4 @@ test "coverage and class definitions in both formats" {
     const classes2 = [_]u8{ 0, 2, 0, 1, 0, 10, 0, 20, 0, 3 };
     try std.testing.expectEqual(@as(u16, 3), classOf(.{ .data = &classes2 }, 20));
     try std.testing.expectEqual(@as(u16, 0), classOf(.{ .data = &classes2 }, 21));
-}
-
-test "script tags prefer new Indic tags and fall back to the default script" {
-    try std.testing.expectEqual(tag("latn"), scriptTags(iso("Latn"))[0]);
-    try std.testing.expectEqual(tag("dev2"), scriptTags(iso("Deva"))[0]);
-    try std.testing.expectEqual(tag("deva"), scriptTags(iso("Deva"))[1]);
-    try std.testing.expectEqual(tag("kana"), scriptTags(iso("Hira"))[0]);
-    try std.testing.expectEqual(tag("DFLT"), scriptTags(iso("Zyyy"))[0]);
-}
-
-test "Unicode properties used for shaping" {
-    try std.testing.expectEqual(iso("Arab"), unicode.script(0x0646));
-    try std.testing.expectEqual(iso("Latn"), unicode.script('a'));
-    try std.testing.expectEqual(iso("Zyyy"), unicode.script(' '));
-    try std.testing.expectEqual(@as(?u21, ')'), unicode.mirror('('));
-    try std.testing.expect(unicode.isDefaultIgnorable(0x200D));
-    try std.testing.expect(!unicode.isDefaultIgnorable('a'));
-    try std.testing.expectEqual(unicode.Category.nonspacing_mark, unicode.category(0x0301));
-    try std.testing.expectEqual(unicode.Category.space, unicode.category(0x2009));
 }

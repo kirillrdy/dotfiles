@@ -7,7 +7,6 @@
 //! state comes from the compositor, so key actions are not interpreted.
 const std = @import("std");
 const tables = @import("keysym-tables");
-const unicode = @import("desktop-unicode.zig");
 
 const NoSymbol: u32 = 0;
 const max_mods = 32;
@@ -48,28 +47,19 @@ pub fn toUnicode(keysym: u32) u21 {
     return tables.unicode[index].cp;
 }
 
-fn fromUnicode(cp: u21) u32 {
-    if ((cp >= 0x20 and cp <= 0x7e) or (cp >= 0xa0 and cp <= 0xff)) return cp;
-    for (tables.unicode) |entry| if (entry.cp == cp and !entry.deprecated) return entry.keysym;
-    return 0x01000000 + @as(u32, cp);
-}
+/// Letter case for ASCII and Latin-1 keysyms, whose values are their code
+/// points; other scripts have no case here since Caps Lock is never used.
 fn isLower(keysym: u32) bool {
-    const cp = toUnicode(keysym);
-    return cp != 0 and unicode.toUpper(cp) != cp;
+    return (keysym >= 'a' and keysym <= 'z') or (keysym >= 0xe0 and keysym <= 0xfe and keysym != 0xf7);
 }
 fn isUpper(keysym: u32) bool {
-    const cp = toUnicode(keysym);
-    return cp != 0 and unicode.toLower(cp) != cp;
+    return (keysym >= 'A' and keysym <= 'Z') or (keysym >= 0xc0 and keysym <= 0xde and keysym != 0xd7);
 }
 fn isKeypad(keysym: u32) bool {
     return keysym >= 0xff80 and keysym <= 0xffbd;
 }
 fn toUpperKeysym(keysym: u32) u32 {
-    const cp = toUnicode(keysym);
-    if (cp == 0) return keysym;
-    if (cp == 0xdf) return 0x1001e9e;
-    const upper = unicode.toUpper(cp);
-    return if (upper == cp) keysym else fromUnicode(upper);
+    return if (isLower(keysym)) keysym - 0x20 else keysym;
 }
 fn isModifier(keysym: u32) bool {
     return (keysym >= 0xffe1 and keysym <= 0xffee) or (keysym >= 0xfe01 and keysym <= 0xfe13) or keysym == 0xff7e or keysym == 0xff7f;

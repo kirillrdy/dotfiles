@@ -211,7 +211,6 @@ test {
     _ = @import("desktop-users.zig");
     _ = @import("desktop-appinfo.zig");
     _ = @import("desktop-mime.zig");
-    _ = @import("desktop-unicode.zig");
     _ = @import("desktop-greeter-view.zig");
     _ = @import("desktop-greeter.zig");
     _ = @import("desktop-dm.zig");

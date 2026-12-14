@@ -9,12 +9,9 @@ const input = @import("desktop-password-entry.zig");
 const view = @import("desktop-apps-view.zig");
 pub const appinfo = @import("desktop-appinfo.zig");
 pub const App = appinfo.App;
-const unicode = @import("desktop-unicode.zig");
 const Resources = @import("desktop-resources.zig").Resources;
-pub fn fold(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
-    const lower = try unicode.casefold(allocator, text);
-    defer allocator.free(lower);
-    return unicode.normalize(allocator, lower);
+fn fold(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
+    return std.ascii.allocLowerString(allocator, text);
 }
 pub fn rank(n: []const u8, q: []const u8) u8 {
     return if (std.mem.startsWith(u8, n, q)) 0 else if (std.mem.indexOf(u8, n, q) != null) 1 else 2;
@@ -23,7 +20,6 @@ pub const Entry = struct {
     info: *App,
     name: []const u8,
     folded: []u8,
-    collation: []u8,
     tile: view.Tile = .{},
 };
 
@@ -104,7 +100,6 @@ pub const Launcher = struct {
             item.tile.deinit(self.allocator);
             item.info.unref();
             self.allocator.free(item.folded);
-            self.allocator.free(item.collation);
             self.allocator.destroy(item);
         }
         self.entries.clearRetainingCapacity();
@@ -119,9 +114,7 @@ pub const Launcher = struct {
         errdefer self.allocator.destroy(item);
         const folded = try fold(self.allocator, info.display_name);
         errdefer self.allocator.free(folded);
-        const collation = try unicode.normalize(self.allocator, info.display_name);
-        errdefer self.allocator.free(collation);
-        item.* = .{ .info = info.ref(), .name = info.display_name, .folded = folded, .collation = collation };
+        item.* = .{ .info = info.ref(), .name = info.display_name, .folded = folded };
         errdefer item.info.unref();
         try self.entries.append(item);
     }
@@ -162,7 +155,7 @@ pub const Launcher = struct {
             fn less(query: []u8, left: *Entry, right: *Entry) bool {
                 const l = rank(left.folded, query);
                 const r = rank(right.folded, query);
-                return if (l != r) l < r else std.mem.order(u8, left.collation, right.collation) == .lt;
+                return if (l != r) l < r else std.mem.order(u8, left.name, right.name) == .lt;
             }
         }.less);
         self.page = 0;

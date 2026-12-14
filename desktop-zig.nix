@@ -99,8 +99,6 @@ pkgs.stdenv.mkDerivation {
     pkgs.wlr-protocols.overrideAttrs { meta.platforms = pkgs.lib.platforms.all; }
   }/share/wlr-protocols";
   WAYLAND_XML = "${pkgs.wayland-scanner}/share/wayland/wayland.xml";
-  # Case folding and normalization tables are generated from the UCD at build time.
-  UNICODE_DATA_DIR = "${pkgs.unicode-character-database}/share/unicode";
   # Keysym names and characters are generated from xkbcommon's keysym header.
   XKB_KEYSYMS_HEADER = "${pkgs.libxkbcommon.dev}/include/xkbcommon/xkbcommon-keysyms.h";
   # The only C libraries linked; text, Wayland, D-Bus, PipeWire and input are native.
