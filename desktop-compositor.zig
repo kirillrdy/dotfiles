@@ -7,7 +7,6 @@
 //! may reuse them immediately.
 const std = @import("std");
 const Image = @import("desktop-raster.zig").Image;
-const fdio = @import("desktop-fd");
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
 const wire = @import("wayland-server-wire");
@@ -117,7 +116,7 @@ const Buffer = struct {
         const size = self.stride * self.height;
         const pool = self.pool orelse return null;
         if (self.offset + size > pool.map.len) return null;
-        const file = fdio.blockingFile(pool.fd);
+        const file = std.Io.File{ .handle = pool.fd, .flags = .{ .nonblocking = false } };
         const end = file.length(pool.comp.io) catch return null;
         if (end < self.offset + size) return null;
         return pool.map[self.offset..][0..size];
@@ -1909,7 +1908,7 @@ fn keymapFile(allocator: std.mem.Allocator, io: std.Io, text: []const u8) ?Keyma
     if (linux.errno(fd_rc) != .SUCCESS) return null;
     const fd: linux.fd_t = @intCast(fd_rc);
     const size = text.len + 1;
-    const file = fdio.blockingFile(fd);
+    const file = std.Io.File{ .handle = fd, .flags = .{ .nonblocking = false } };
     file.setLength(io, size) catch {
         _ = linux.close(fd);
         return null;
@@ -4650,7 +4649,7 @@ const Compositor = struct {
         const fd: linux.fd_t = @intCast(fd_rc);
         errdefer _ = linux.close(fd);
         const bytes = std.mem.sliceAsBytes(formats);
-        const file = fdio.blockingFile(fd);
+        const file = std.Io.File{ .handle = fd, .flags = .{ .nonblocking = false } };
         file.writeStreamingAll(self.io, bytes) catch return error.NoMemory;
         _ = linux.fcntl(fd, linux.F.ADD_SEALS, linux.F.SEAL_SHRINK | linux.F.SEAL_GROW | linux.F.SEAL_WRITE);
         const dev: u64 = (minor & 0xff) | ((@as(u64, major) & 0xfff) << 8) | ((@as(u64, minor) & ~@as(u64, 0xff)) << 12) | ((@as(u64, major) & ~@as(u64, 0xfff)) << 32);
@@ -5552,7 +5551,8 @@ pub const Drm = struct {
 
     pub fn openRestricted(self: *Drm, path: [*:0]const u8) ?linux.fd_t {
         const device = self.session.takeDevice(path) catch return null;
-        fdio.setNonblocking(device.fd, true) catch {};
+        const flags = linux.fcntl(device.fd, linux.F.GETFL, 0);
+        if (linux.errno(flags) == .SUCCESS) _ = linux.fcntl(device.fd, linux.F.SETFL, flags | @as(u32, @bitCast(linux.O{ .NONBLOCK = true })));
         self.devices.append(self.comp.allocator, device) catch {};
         return device.fd;
     }
@@ -5959,7 +5959,7 @@ const TestClient = struct {
 
     fn pump(self: *TestClient) !void {
         try self.conn.flush();
-        while (try self.conn.read()) {}
+        while (try self.conn.read(client_wire.immediately)) {}
         try self.conn.dispatchPending();
         std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }

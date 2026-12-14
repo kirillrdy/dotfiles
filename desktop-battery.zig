@@ -2,7 +2,6 @@
 const std = @import("std");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
-const fdio = @import("desktop-fd");
 
 pub const State = struct {
     present: bool = false,
@@ -380,13 +379,24 @@ pub const Service = struct {
         while (true) {
             if (connect and socket == null) socket = openEvents();
             connect = false;
-            const ready = if (socket) |fd| fdio.waitReadable(io, fd, .{ .deadline = next_poll }) catch |err| switch (err) {
-                error.Canceled => return,
-                error.IoFailed => blk: {
-                    _ = linux.close(fd);
-                    socket = null;
-                    break :blk false;
-                },
+            const ready = if (socket) |fd| ready: {
+                var message = [_]std.Io.net.IncomingMessage{.init};
+                var byte: [1]u8 = undefined;
+                _ = io.operateTimeout(.{ .net_receive = .{
+                    .socket_handle = fd,
+                    .message_buffer = &message,
+                    .data_buffer = &byte,
+                    .flags = .{ .peek = true },
+                } }, .{ .deadline = next_poll }) catch |err| switch (err) {
+                    error.Canceled => return,
+                    error.Timeout => break :ready false,
+                    error.ConcurrencyUnavailable => {
+                        _ = linux.close(fd);
+                        socket = null;
+                        break :ready false;
+                    },
+                };
+                break :ready true;
             } else blk: {
                 std.Io.Timeout.sleep(.{ .deadline = next_poll }, io) catch return;
                 break :blk false;

@@ -1,6 +1,5 @@
 //! Bounded asynchronous text clipboard for the desktop's data-control protocol.
 const std = @import("std");
-const fdio = @import("desktop-fd");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
 const wl = @import("wayland-client");
@@ -166,7 +165,7 @@ const Source = struct {
         const client = self.device.seat.client;
         if (self.bytes.len <= capacity) {
             defer _ = linux.close(fd);
-            fdio.blockingFile(fd).writeStreamingAll(client.io, self.bytes) catch {};
+            std.Io.File.writeStreamingAll(.{ .handle = fd, .flags = .{ .nonblocking = false } }, client.io, self.bytes) catch {};
             return;
         }
         const Job = struct {
@@ -176,7 +175,7 @@ const Source = struct {
             bytes: []u8,
             fn run(job: *@This()) void {
                 defer _ = linux.close(job.fd);
-                fdio.blockingFile(job.fd).writeStreamingAll(job.io, job.bytes) catch {};
+                std.Io.File.writeStreamingAll(.{ .handle = job.fd, .flags = .{ .nonblocking = false } }, job.io, job.bytes) catch {};
             }
             fn done(job: *@This()) void {
                 job.allocator.free(job.bytes);
@@ -215,7 +214,7 @@ const Request = struct {
 
     fn readWork(self: *Request) void {
         const io = self.device.seat.client.io;
-        const file = fdio.blockingFile(self.fd);
+        const file = std.Io.File{ .handle = self.fd, .flags = .{ .nonblocking = false } };
         while (true) {
             var bufs = [_][]u8{self.bytes[self.len..]};
             const op = io.operate(.{ .file_read_streaming = .{ .file = file, .data = &bufs } }) catch |err| switch (err) {
@@ -272,7 +271,7 @@ fn copyBytes(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proce
     _ = allocator;
     const created = linux.memfd_create("desktop-clipboard", linux.MFD.CLOEXEC);
     if (linux.errno(created) != .SUCCESS) return error.ClipboardFailed;
-    const mem = fdio.blockingFile(@intCast(created));
+    const mem = std.Io.File{ .handle = @intCast(created), .flags = .{ .nonblocking = false } };
     defer mem.close(io);
     mem.writeStreamingAll(io, data) catch return error.ClipboardFailed;
     if (linux.errno(linux.lseek(mem.handle, 0, linux.SEEK.SET)) != .SUCCESS) return error.ClipboardFailed;
@@ -304,7 +303,7 @@ fn copyBytes(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proce
     n += 1;
     argv_buf[n] = std.fmt.bufPrint(&number, "{d}", .{fds[1]}) catch unreachable;
     n += 1;
-    const report = fdio.blockingFile(fds[1]);
+    const report = std.Io.File{ .handle = fds[1], .flags = .{ .nonblocking = false } };
     var child = std.process.spawn(io, .{
         .exe = .{ .explicit = .{ .dir = .cwd(), .path = "/proc/self/exe" } },
         .argv = argv_buf[0..n],
@@ -318,7 +317,7 @@ fn copyBytes(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proce
         return error.ClipboardFailed;
     };
     _ = linux.close(fds[1]);
-    const ready = fdio.blockingFile(fds[0]);
+    const ready = std.Io.File{ .handle = fds[0], .flags = .{ .nonblocking = false } };
     var byte: [1]u8 = .{0};
     var buffers = [_][]u8{&byte};
     const got = ready.readStreaming(io, &buffers) catch 0;
@@ -338,7 +337,7 @@ const CliSource = struct {
         switch (event) {
             .send => |value| {
                 defer _ = linux.close(value.fd);
-                fdio.blockingFile(value.fd).writeStreamingAll(self.io, self.data) catch {};
+                std.Io.File.writeStreamingAll(.{ .handle = value.fd, .flags = .{ .nonblocking = false } }, self.io, self.data) catch {};
                 if (self.paste_once) self.done = true;
             },
             .cancelled => self.done = true,
@@ -448,7 +447,7 @@ pub fn runCopy(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pro
     if (primary) device.set_primary_selection(source) else device.set_selection(source);
     client.connection.roundtrip() catch return 1;
     if (ready_fd) |fd| {
-        fdio.blockingFile(fd).writeStreamingAll(io, "1") catch {};
+        std.Io.File.writeStreamingAll(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io, "1") catch {};
         _ = linux.close(fd);
     }
 
@@ -585,7 +584,7 @@ pub fn runPaste(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pr
     _ = linux.close(fds[1]);
     client.flush();
 
-    const read_file = fdio.blockingFile(fds[0]);
+    const read_file = std.Io.File{ .handle = fds[0], .flags = .{ .nonblocking = false } };
     defer read_file.close(io);
     var buf: [64 * 1024]u8 = undefined;
     var last_byte: ?u8 = null;

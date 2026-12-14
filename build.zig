@@ -10,10 +10,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
-    const fd = b.createModule(.{ .root_source_file = b.path("desktop-fd.zig"), .target = target, .optimize = optimize });
-    desktop.addImport("desktop-fd", fd);
     const loop = b.createModule(.{ .root_source_file = b.path("desktop-loop.zig"), .target = target, .optimize = optimize });
-    loop.addImport("desktop-fd", fd);
     desktop.addImport("desktop-loop", loop);
     const protocol_dir = requiredPath(b, "WAYLAND_PROTOCOLS_DIR");
     const wlr_protocols = requiredPath(b, "WLR_PROTOCOLS_DIR");
@@ -40,10 +37,8 @@ pub fn build(b: *std.Build) void {
         .{ .cwd_relative = b.fmt("{s}/unstable/wlr-output-management-unstable-v1.xml", .{wlr_protocols}) },
     };
     const wire = b.createModule(.{ .root_source_file = b.path("desktop-wire.zig"), .target = target, .optimize = optimize });
-    wire.addImport("desktop-fd", fd);
     wire.addImport("desktop-loop", loop);
     const wire_server = b.createModule(.{ .root_source_file = b.path("desktop-wire-server.zig"), .target = target, .optimize = optimize });
-    wire_server.addImport("desktop-fd", fd);
     wire_server.addImport("desktop-loop", loop);
     wire_server.addImport("wayland-wire", wire);
     const wayland_generator = b.addExecutable(.{ .name = "wayland-zig", .root_module = b.createModule(.{ .root_source_file = b.path("tools/wayland-zig.zig"), .target = b.graph.host, .optimize = optimize }) });
@@ -81,7 +76,6 @@ pub fn build(b: *std.Build) void {
     keysym_command.addFileArg(.{ .cwd_relative = keysym_header });
     desktop.addImport("keysym-tables", keysym_tables);
     const dbus = b.createModule(.{ .root_source_file = b.path("desktop-dbus.zig"), .target = target, .optimize = optimize });
-    dbus.addImport("desktop-fd", fd);
     dbus.addImport("desktop-loop", loop);
     desktop.addImport("dbus", dbus);
     const integration_tests = b.option(bool, "integration-tests", "Include system and Wayland integration tests") orelse false;
@@ -140,7 +134,6 @@ pub fn build(b: *std.Build) void {
     if (target.result.os.tag == .linux) {
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-wire-tests", .root_module = wire })).step);
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-wire-server-tests", .root_module = wire_server })).step);
-        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-fd-tests", .root_module = fd })).step);
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "desktop-loop-tests", .root_module = loop })).step);
     }
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "wayland-zig-tests", .root_module = wayland_generator.root_module })).step);

@@ -3,7 +3,6 @@
 //! descriptor count) followed by a SPA Struct POD. Descriptors sent with a
 //! message arrive as ancillary data and are referenced by index from its body.
 const std = @import("std");
-const fdio = @import("desktop-fd");
 const linux = std.os.linux;
 const spa = @import("desktop-spa.zig");
 const Pod = @import("desktop-audio-pod.zig");
@@ -549,7 +548,7 @@ test "descriptors belong to the message that carries them and are closed unless 
     const untaken = first.fds[0];
     try std.testing.expectError(error.Protocol, client.takeFd(1));
     try std.testing.expectError(error.Protocol, client.takeFd(2));
-    try fdio.blockingFile(taken).writeStreamingAll(std.testing.io, "x");
+    try std.Io.File.writeStreamingAll(.{ .handle = taken, .flags = .{ .nonblocking = false } }, std.testing.io, "x");
 
     var second = (try client.next()).?;
     try std.testing.expectEqual(@as(usize, 0), second.fds.len);

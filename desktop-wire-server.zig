@@ -7,7 +7,6 @@
 //! As with libwayland, descriptors passed in events are duplicated, so callers
 //! keep theirs; descriptors received in requests belong to the handler.
 const std = @import("std");
-const fdio = @import("desktop-fd");
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
 const wire = @import("wayland-wire");
@@ -226,7 +225,7 @@ pub const Client = struct {
     writable_wait: bool = false,
     sending_fds: usize = 0,
     sending: [4096]u8 = undefined,
-    sending_control: [fdio.cmsgSpace(max_fds)]u8 align(8) = undefined,
+    sending_control: [std.Io.net.cmsg.space(max_fds * @sizeOf(Fd))]u8 align(std.Io.net.cmsg_align) = undefined,
     writer: ?std.Io.Future(void) = null,
     written: usize = 0,
     written_source: u32 = 0,
@@ -367,24 +366,15 @@ pub const Client = struct {
         while (self.out.items.len > 0) {
             const fd_count = @min(self.out_fds.items.len, max_fds);
             const byte_len = if (self.out_fds.items.len > max_fds and self.out.items.len > 1) 1 else self.out.items.len;
-            var iov = [_]std.posix.iovec_const{.{ .base = self.out.items.ptr, .len = byte_len }};
-            const control = &self.sending_control;
-            @memset(control, 0);
-            var header: linux.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = null, .controllen = 0, .flags = 0 };
-            if (fd_count > 0) {
-                fdio.writeCmsg(control, self.out_fds.items[0..fd_count]);
-                header.control = control;
-                header.controllen = @intCast(fdio.cmsgSpace(fd_count));
-            }
-            const sent_now = linux.sendmsg(self.fd, &header, linux.MSG.NOSIGNAL | linux.MSG.DONTWAIT);
-            switch (linux.errno(sent_now)) {
-                .SUCCESS => {},
-                .INTR => continue,
-                .AGAIN => {
+            @memset(&self.sending_control, 0);
+            const control_len = if (fd_count == 0) 0 else wire.writeFds(&self.sending_control, self.out_fds.items[0..fd_count]);
+            var data = [_][]const u8{self.out.items[0..byte_len]};
+            const operation = self.server.loop.io.operateTimeout(.{ .net_write = .{ .socket_handle = self.fd, .data = &data, .control = self.sending_control[0..control_len] } }, wire.immediately) catch |err| switch (err) {
+                error.Timeout => {
                     if (self.source == 0) return false;
                     const len = @min(byte_len, self.sending.len);
                     @memcpy(self.sending[0..len], self.out.items[0..len]);
-                    self.writer = self.server.loop.io.concurrent(writeBlocked, .{ self, len, header.controllen }) catch {
+                    self.writer = self.server.loop.io.concurrent(writeBlocked, .{ self, len, control_len }) catch {
                         self.fail(error.IoFailed);
                         self.out.clearRetainingCapacity();
                         return true;
@@ -393,13 +383,18 @@ pub const Client = struct {
                     self.sending_fds = fd_count;
                     return false;
                 },
-                else => {
+                error.Canceled, error.ConcurrencyUnavailable => {
                     self.fail(error.IoFailed);
                     self.out.clearRetainingCapacity();
                     return true;
                 },
-            }
-            self.consume(@intCast(sent_now), fd_count);
+            };
+            const sent_now = operation.net_write catch {
+                self.fail(error.IoFailed);
+                self.out.clearRetainingCapacity();
+                return true;
+            };
+            self.consume(sent_now, fd_count);
         }
         return true;
     }
@@ -445,10 +440,19 @@ pub const Client = struct {
 
     fn read(self: *Client) Error!bool {
         if (self.in_len == self.in.len) return error.Protocol;
-        const received = try fdio.receive(self.fd, self.in[self.in_len..], self.server.allocator, &self.in_fds, 1024, max_fds) orelse return false;
-        if (received.truncated) return error.Protocol;
-        if (received.len == 0) return error.Disconnected;
-        self.in_len += received.len;
+        try self.in_fds.ensureUnusedCapacity(self.server.allocator, max_fds);
+        var data = [_][]u8{self.in[self.in_len..]};
+        var control: [std.Io.net.cmsg.space(max_fds * @sizeOf(Fd))]u8 align(std.Io.net.cmsg_align) = undefined;
+        const operation = self.server.loop.io.operateTimeout(.{ .net_read = .{ .socket_handle = self.fd, .data = &data, .control = &control } }, wire.immediately) catch |err| return switch (err) {
+            error.Timeout => false,
+            error.Canceled => error.Canceled,
+            error.ConcurrencyUnavailable => error.IoFailed,
+        };
+        const received = operation.net_read catch return error.IoFailed;
+        wire.takeFds(&self.in_fds, control[0..received.control_len]);
+        if (received.control_truncated or self.in_fds.items.len > 1024) return error.Protocol;
+        if (received.data_len == 0) return error.Disconnected;
+        self.in_len += received.data_len;
         return true;
     }
 
@@ -911,7 +915,7 @@ test "server runtime binds globals, dispatches typed requests and recycles destr
     Writer.message(&request, &len, 3, 0, &.{21}, "hi");
     Writer.message(&request, &len, 3, 1, &.{4}, null);
     Writer.message(&request, &len, 4, 2, &.{}, null);
-    const peer = fdio.blockingFile(fds[1]);
+    const peer = std.Io.File{ .handle = fds[1], .flags = .{ .nonblocking = false } };
     try peer.writeStreamingAll(std.testing.io, request[0..len]);
     server.dispatch(100);
     try std.testing.expectEqual(@as(u32, 21), state.pokes);
@@ -964,7 +968,7 @@ test "a blocked client is written by the loop until it drains" {
     }
     try std.testing.expect(client.writable_wait);
 
-    const peer = fdio.blockingFile(fds[1]);
+    const peer = std.Io.File{ .handle = fds[1], .flags = .{ .nonblocking = false } };
     var sink: [4096]u8 = undefined;
     var sink_buffers = [_][]u8{&sink};
     while (true) _ = peer.readStreaming(std.testing.io, &sink_buffers) catch break;

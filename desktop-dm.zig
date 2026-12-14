@@ -5,7 +5,6 @@
 //! under `systemd --user`.
 const std = @import("std");
 const linux = std.os.linux;
-const fdio = @import("desktop-fd");
 const users = @import("desktop-users.zig");
 const dbus = @import("dbus");
 const greeter = @import("desktop-greeter.zig");
@@ -280,36 +279,39 @@ fn runGreeterRound(allocator: std.mem.Allocator, io: std.Io, environ: *const std
     active_child.store(session_pid, .release);
     defer active_child.store(0, .release);
     if (!dm_running.load(.acquire)) _ = linux.kill(session_pid, .TERM);
+    const greeter_socket: std.Io.File = .{ .handle = fds[0], .flags = .{ .nonblocking = false } };
+    var greeter_reader = greeter_socket.readerStreaming(io, &.{});
     var auth_result: ?AuthResult = null;
     while (dm_running.load(.acquire)) {
         var op_byte: [1]u8 = undefined;
-        if (!fdio.readAll(io, fds[0], &op_byte)) break;
+        greeter_reader.interface.readSliceAll(&op_byte) catch break;
         if (op_byte[0] == @backingInt(greeter.Op.power)) {
             var action_byte: [1]u8 = undefined;
-            if (!fdio.readAll(io, fds[0], &action_byte)) break;
+            greeter_reader.interface.readSliceAll(&action_byte) catch break;
             const ok = performPower(allocator, io, environ, action_byte[0]);
             const reply = [1]u8{if (ok) @backingInt(greeter.Reply.ok) else @backingInt(greeter.Reply.failed)};
-            _ = fdio.writeAll(io, fds[0], &reply);
+            greeter_socket.writeStreamingAll(io, &reply) catch {};
         } else if (op_byte[0] == @backingInt(greeter.Op.auth)) {
             var lengths: [4]u8 = undefined;
-            if (!fdio.readAll(io, fds[0], &lengths)) break;
+            greeter_reader.interface.readSliceAll(&lengths) catch break;
             const user_len = std.mem.readInt(u16, lengths[0..2], .little);
             const pass_len = std.mem.readInt(u16, lengths[2..4], .little);
             if (user_len == 0 or user_len > 256 or pass_len == 0 or pass_len > 1024) {
                 const reply = [1]u8{@backingInt(greeter.Reply.failed)};
-                _ = fdio.writeAll(io, fds[0], &reply);
+                greeter_socket.writeStreamingAll(io, &reply) catch {};
                 break;
             }
             var user_buf: [256:0]u8 = @splat(0);
             var pass_buf: [1024:0]u8 = @splat(0);
             defer std.crypto.secureZero(u8, &pass_buf);
-            if (!fdio.readAll(io, fds[0], user_buf[0..user_len]) or !fdio.readAll(io, fds[0], pass_buf[0..pass_len])) break;
+            greeter_reader.interface.readSliceAll(user_buf[0..user_len]) catch break;
+            greeter_reader.interface.readSliceAll(pass_buf[0..pass_len]) catch break;
             user_buf[user_len] = 0;
             pass_buf[pass_len] = 0;
 
             if (auth_check.authenticate(&user_buf, &pass_buf)) {
                 const reply = [1]u8{@backingInt(greeter.Reply.ok)};
-                _ = fdio.writeAll(io, fds[0], &reply);
+                greeter_socket.writeStreamingAll(io, &reply) catch {};
                 var res: AuthResult = .{ .username_len = user_len, .password_len = pass_len };
                 @memcpy(res.username[0..user_len], user_buf[0..user_len]);
                 @memcpy(res.password[0..pass_len], pass_buf[0..pass_len]);
@@ -317,7 +319,7 @@ fn runGreeterRound(allocator: std.mem.Allocator, io: std.Io, environ: *const std
                 break;
             } else {
                 const reply = [1]u8{@backingInt(greeter.Reply.failed)};
-                if (!fdio.writeAll(io, fds[0], &reply)) break;
+                greeter_socket.writeStreamingAll(io, &reply) catch break;
             }
         } else break;
     }

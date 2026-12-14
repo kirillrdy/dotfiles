@@ -3,7 +3,6 @@ const native = @import("desktop-surface.zig");
 const form = @import("desktop-form.zig");
 const std = @import("std");
 const Image = @import("desktop-raster.zig").Image;
-const fdio = @import("desktop-fd");
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop");
 const Resources = @import("desktop-resources.zig").Resources;
@@ -318,7 +317,7 @@ pub const Operation = struct {
             const filename = created.path;
             defer allocator.free(filename);
             const io = self.io;
-            const file = fdio.blockingFile(created.fd);
+            const file = std.Io.File{ .handle = created.fd, .flags = .{ .nonblocking = false } };
             defer file.close(io);
             file.writeStreamingAll(io, encoded) catch {
                 std.Io.Dir.cwd().deleteFile(io, filename) catch {};

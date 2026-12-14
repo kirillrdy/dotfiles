@@ -1,7 +1,6 @@
 //! User directories, file queries and file URIs in Zig: XDG base directories,
 //! lexical path canonicalization and RFC 8089 file URIs.
 const std = @import("std");
-const fdio = @import("desktop-fd");
 const linux = std.os.linux;
 const darwin = @import("builtin").os.tag.isDarwin();
 
@@ -343,7 +342,7 @@ test "files, links, directories and temporary files" {
     const temporary = try createTemporary(allocator, io, prefix);
     defer allocator.free(temporary.path);
     {
-        const file = fdio.blockingFile(temporary.fd);
+        const file = std.Io.File{ .handle = temporary.fd, .flags = .{ .nonblocking = false } };
         defer file.close(io);
         try file.writeStreamingAll(io, "hello");
     }

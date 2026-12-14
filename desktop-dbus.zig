@@ -7,8 +7,10 @@
 //! event loop through `getFd`, `readAndDispatch` and `expire`.
 const std = @import("std");
 const mainloop = @import("desktop-loop");
-const fdio = @import("desktop-fd");
 const linux = std.os.linux;
+const cmsg = std.Io.net.cmsg;
+const cmsg_align = std.Io.net.cmsg_align;
+const max_fds = 64;
 
 pub const Bus = enum { session, system };
 pub const ObjectPath = struct { value: []const u8 };
@@ -924,14 +926,14 @@ pub const Connection = struct {
         try self.writeRaw("BEGIN\r\n");
     }
     fn writeRaw(self: *Connection, bytes: []const u8) Error!void {
-        fdio.blockingFile(self.fd).writeStreamingAll(self.io, bytes) catch return error.IoFailed;
+        std.Io.File.writeStreamingAll(.{ .handle = self.fd, .flags = .{ .nonblocking = false } }, self.io, bytes) catch return error.IoFailed;
     }
     fn readLine(self: *Connection, buffer: []u8) Error![]const u8 {
         const io = self.io;
         var len: usize = 0;
         while (len < buffer.len) {
             var buffers = [_][]u8{buffer[len..][0..1]};
-            len += fdio.blockingFile(self.fd).readStreaming(io, &buffers) catch return error.ConnectionClosed;
+            len += std.Io.File.readStreaming(.{ .handle = self.fd, .flags = .{ .nonblocking = false } }, io, &buffers) catch return error.ConnectionClosed;
             if (len >= 2 and buffer[len - 2] == '\r' and buffer[len - 1] == '\n') return buffer[0 .. len - 2];
         }
         return error.AuthenticationFailed;
@@ -1153,25 +1155,19 @@ pub const Connection = struct {
 
     pub fn flush(self: *Connection) Error!void {
         while (self.out.items.len > 0) {
-            var iov = [_]std.posix.iovec_const{.{ .base = self.out.items.ptr, .len = self.out.items.len }};
-            var control: [16 + 4 * 64]u8 align(8) = @splat(0);
-            var header: linux.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = null, .controllen = 0, .flags = 0 };
-            const fd_count = @min(self.out_fds.items.len, 64);
+            var control: [cmsg.space(max_fds * @sizeOf(i32))]u8 align(cmsg_align) = @splat(0);
+            const fd_count = @min(self.out_fds.items.len, max_fds);
+            const control_len = if (fd_count == 0) 0 else cmsg.space(fd_count * @sizeOf(i32));
             if (fd_count > 0) {
-                std.mem.writeInt(usize, control[0..8], 16 + fd_count * 4, .little);
-                std.mem.writeInt(i32, control[8..12], 1, .little);
-                std.mem.writeInt(i32, control[12..16], 1, .little);
-                for (self.out_fds.items[0..fd_count], 0..) |fd, i| std.mem.writeInt(i32, control[16 + i * 4 ..][0..4], fd, .little);
-                header.control = &control;
-                header.controllen = std.mem.alignForward(usize, 16 + fd_count * 4, 8);
+                const header: *align(cmsg_align) std.posix.cmsghdr = @ptrCast(&control);
+                header.* = .{ .len = cmsg.len(fd_count * @sizeOf(i32)), .level = linux.SOL.SOCKET, .type = linux.SCM.RIGHTS };
+                @memcpy(std.mem.bytesAsSlice(i32, cmsg.data(header)), self.out_fds.items[0..fd_count]);
             }
-            const sent = linux.sendmsg(self.fd, &header, linux.MSG.NOSIGNAL);
-            const syscall_error = linux.errno(sent);
-            if (syscall_error != .SUCCESS) {
-                if (syscall_error == .INTR) continue;
+            var data = [_][]const u8{self.out.items};
+            const sent = (try self.io.operate(.{ .net_write = .{ .socket_handle = self.fd, .data = &data, .control = control[0..control_len] } })).net_write catch {
                 self.closed = true;
                 return error.IoFailed;
-            }
+            };
             for (self.out_fds.items[0..fd_count]) |fd| _ = linux.close(fd);
             std.mem.copyForwards(i32, self.out_fds.items[0 .. self.out_fds.items.len - fd_count], self.out_fds.items[fd_count..]);
             self.out_fds.items.len -= fd_count;
@@ -1181,21 +1177,30 @@ pub const Connection = struct {
         }
     }
 
-    fn read(self: *Connection) Error!bool {
+    fn read(self: *Connection, timeout: std.Io.Timeout) Error!bool {
         if (self.closed) return error.ConnectionClosed;
         try self.in.ensureUnusedCapacity(self.allocator, 64 * 1024);
-        const received = fdio.receive(self.fd, self.in.unusedCapacitySlice(), self.allocator, &self.in_fds, std.math.maxInt(usize), 64) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.IoFailed, error.Protocol => {
-                self.closed = true;
-                return error.IoFailed;
-            },
-        } orelse return false;
-        if (received.len == 0) {
+        try self.in_fds.ensureUnusedCapacity(self.allocator, max_fds);
+        var data = [_][]u8{self.in.unusedCapacitySlice()};
+        var control: [cmsg.space(max_fds * @sizeOf(i32))]u8 align(cmsg_align) = undefined;
+        const operation = self.io.operateTimeout(.{ .net_read = .{ .socket_handle = self.fd, .data = &data, .control = &control } }, timeout) catch |err| switch (err) {
+            error.Timeout => return false,
+            error.Canceled => return error.Canceled,
+            error.ConcurrencyUnavailable => return error.IoFailed,
+        };
+        const received = operation.net_read catch {
+            self.closed = true;
+            return error.IoFailed;
+        };
+        var messages: cmsg.Iterator = .{ .control = control[0..received.control_len] };
+        while (messages.next()) |message| if (message.header.level == linux.SOL.SOCKET and message.header.type == linux.SCM.RIGHTS) {
+            self.in_fds.appendSliceAssumeCapacity(std.mem.bytesAsSlice(i32, message.data));
+        };
+        if (received.data_len == 0) {
             self.closed = true;
             return error.ConnectionClosed;
         }
-        self.in.items.len += received.len;
+        self.in.items.len += received.data_len;
         return true;
     }
 
@@ -1261,13 +1266,12 @@ pub const Connection = struct {
                 scanned += length;
             }
             if (std.Io.Clock.awake.now(self.io).nanoseconds >= deadline.raw.nanoseconds) return error.Timeout;
-            if (!try fdio.waitReadable(self.io, self.fd, .{ .deadline = deadline })) continue;
-            _ = try self.read();
+            _ = try self.read(.{ .deadline = deadline });
         }
     }
 
     pub fn readAndDispatch(self: *Connection) Error!void {
-        while (try self.read()) {}
+        while (try self.read(.{ .duration = .{ .raw = .zero, .clock = .awake } })) {}
         try self.dispatchPending();
     }
     pub fn dispatchPending(self: *Connection) Error!void {

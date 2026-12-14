@@ -7,8 +7,9 @@
 //! to the handler.
 const std = @import("std");
 const mainloop = @import("desktop-loop");
-const fdio = @import("desktop-fd");
 const linux = std.os.linux;
+const cmsg = std.Io.net.cmsg;
+const cmsg_align = std.Io.net.cmsg_align;
 
 pub const Fd = i32;
 
@@ -172,7 +173,9 @@ pub const Connection = struct {
     }
 
     pub fn fromFd(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, fd: Fd) Error!*Connection {
-        fdio.setNonblocking(fd, false) catch return error.ConnectionFailed;
+        const flags = linux.fcntl(fd, linux.F.GETFL, 0);
+        if (linux.errno(flags) != .SUCCESS) return error.ConnectionFailed;
+        if (linux.errno(linux.fcntl(fd, linux.F.SETFL, flags & ~@as(usize, @as(u32, @bitCast(linux.O{ .NONBLOCK = true }))))) != .SUCCESS) return error.ConnectionFailed;
         const self = try allocator.create(Connection);
         errdefer allocator.destroy(self);
         const debug = if (environ.get("WAYLAND_DEBUG")) |text| blk: {
@@ -276,21 +279,10 @@ pub const Connection = struct {
     pub fn flush(self: *Connection) Error!void {
         if (self.failure) |err| return err;
         while (self.out_len > 0) {
-            var iov = [_]std.posix.iovec_const{.{ .base = &self.out, .len = self.out_len }};
-            var control: [fdio.cmsgSpace(max_fds)]u8 align(8) = @splat(0);
-            var header: linux.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = null, .controllen = 0, .flags = 0 };
-            if (self.out_fd_count > 0) {
-                const fds = self.out_fds[0..self.out_fd_count];
-                fdio.writeCmsg(&control, fds);
-                header.control = &control;
-                header.controllen = fdio.cmsgSpace(fds.len);
-            }
-            const sent = linux.sendmsg(self.fd, &header, linux.MSG.NOSIGNAL);
-            const syscall_error = linux.errno(sent);
-            if (syscall_error != .SUCCESS) {
-                if (syscall_error == .INTR) continue;
-                return self.broken(error.IoFailed);
-            }
+            var control: [cmsg.space(max_fds * @sizeOf(Fd))]u8 align(cmsg_align) = @splat(0);
+            const control_len = if (self.out_fd_count == 0) 0 else writeFds(&control, self.out_fds[0..self.out_fd_count]);
+            var data = [_][]const u8{self.out[0..self.out_len]};
+            const sent = (try self.io.operate(.{ .net_write = .{ .socket_handle = self.fd, .data = &data, .control = control[0..control_len] } })).net_write catch return self.broken(error.IoFailed);
             for (self.out_fds[0..self.out_fd_count]) |fd| _ = linux.close(fd);
             self.out_fd_count = 0;
             const count: usize = @intCast(sent);
@@ -304,13 +296,23 @@ pub const Connection = struct {
         return err;
     }
 
-    pub fn read(self: *Connection) Error!bool {
+    /// Receives what the socket holds within `timeout`; false when nothing came.
+    pub fn read(self: *Connection, timeout: std.Io.Timeout) Error!bool {
         if (self.failure) |err| return err;
         if (self.in_len == self.in.len) return self.broken(error.Protocol);
-        const received = (fdio.receive(self.fd, self.in[self.in_len..], self.allocator, &self.in_fds, std.math.maxInt(usize), max_fds) catch |err| return self.broken(err)) orelse return false;
-        if (received.truncated) return self.broken(error.Protocol);
-        if (received.len == 0) return self.broken(error.ConnectionClosed);
-        self.in_len += received.len;
+        self.in_fds.ensureUnusedCapacity(self.allocator, max_fds) catch |err| return self.broken(err);
+        var data = [_][]u8{self.in[self.in_len..]};
+        var control: [cmsg.space(max_fds * @sizeOf(Fd))]u8 align(cmsg_align) = undefined;
+        const operation = self.io.operateTimeout(.{ .net_read = .{ .socket_handle = self.fd, .data = &data, .control = &control } }, timeout) catch |err| return switch (err) {
+            error.Timeout => false,
+            error.Canceled => error.Canceled,
+            error.ConcurrencyUnavailable => self.broken(error.IoFailed),
+        };
+        const received = operation.net_read catch return self.broken(error.IoFailed);
+        takeFds(&self.in_fds, control[0..received.control_len]);
+        if (received.control_truncated) return self.broken(error.Protocol);
+        if (received.data_len == 0) return self.broken(error.ConnectionClosed);
+        self.in_len += received.data_len;
         return true;
     }
 
@@ -433,7 +435,7 @@ pub const Connection = struct {
     }
 
     pub fn readAndDispatch(self: *Connection) Error!void {
-        while (try self.read()) {}
+        while (try self.read(immediately)) {}
         try self.dispatchPending();
         try self.flush();
     }
@@ -441,15 +443,8 @@ pub const Connection = struct {
     pub fn dispatch(self: *Connection) Error!void {
         try self.flush();
         try self.dispatchPending();
-        while (!try self.read()) _ = try self.awaitReadable(.none);
+        _ = try self.read(.none);
         try self.dispatchPending();
-    }
-
-    fn awaitReadable(self: *Connection, timeout: std.Io.Timeout) Error!bool {
-        return fdio.waitReadable(self.io, self.fd, timeout) catch |err| switch (err) {
-            error.Canceled => error.Canceled,
-            error.IoFailed => self.broken(error.IoFailed),
-        };
     }
 
     pub fn roundtrip(self: *Connection) Error!void {
@@ -465,6 +460,26 @@ pub const Connection = struct {
         while (!done) try self.dispatch();
     }
 };
+
+/// A timeout that only takes what is already waiting.
+pub const immediately: std.Io.Timeout = .{ .duration = .{ .raw = .zero, .clock = .awake } };
+
+/// Writes one SCM_RIGHTS message carrying `fds` into `control`, returning its length.
+pub fn writeFds(control: []align(cmsg_align) u8, fds: []const Fd) usize {
+    const header: *align(cmsg_align) std.posix.cmsghdr = @ptrCast(control.ptr);
+    header.* = .{ .len = cmsg.len(fds.len * @sizeOf(Fd)), .level = linux.SOL.SOCKET, .type = linux.SCM.RIGHTS };
+    @memcpy(std.mem.bytesAsSlice(Fd, cmsg.data(header)), fds);
+    return cmsg.space(fds.len * @sizeOf(Fd));
+}
+
+/// Appends the descriptors of every SCM_RIGHTS message in `control`; `fds`
+/// must have room for as many as the control buffer can hold.
+pub fn takeFds(fds: *std.ArrayList(Fd), control: []align(cmsg_align) u8) void {
+    var messages: cmsg.Iterator = .{ .control = control };
+    while (messages.next()) |message| if (message.header.level == linux.SOL.SOCKET and message.header.type == linux.SCM.RIGHTS) {
+        fds.appendSliceAssumeCapacity(std.mem.bytesAsSlice(Fd, message.data));
+    };
+}
 
 fn objectId(value: anytype) u32 {
     const T = @TypeOf(value);
@@ -638,7 +653,7 @@ fn pair() ![2]Fd {
 }
 
 fn readAll(fd: Fd, buffer: []u8) !usize {
-    const file = fdio.blockingFile(fd);
+    const file = std.Io.File{ .handle = fd, .flags = .{ .nonblocking = false } };
     var buffers = [_][]u8{buffer};
     return file.readStreaming(std.testing.io, &buffers) catch return error.IoFailed;
 }
@@ -723,15 +738,14 @@ test "events decode into typed payloads with descriptors and server objects" {
         12 << 16 | 1, 3,
     };
     const bytes = std.mem.asBytes(&messages);
-    var control: [fdio.cmsgSpace(1)]u8 align(8) = @splat(0);
+    var control: [cmsg.space(@sizeOf(Fd))]u8 align(cmsg_align) = @splat(0);
     const dup_result = linux.dup(0);
     try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(dup_result));
     const passed: linux.fd_t = @intCast(dup_result);
     defer _ = linux.close(passed);
-    fdio.writeCmsg(&control, &.{passed});
-    var iov = [_]std.posix.iovec_const{.{ .base = bytes, .len = bytes.len }};
-    const header: linux.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &control, .controllen = control.len, .flags = 0 };
-    try std.testing.expect(linux.sendmsg(fds[1], &header, 0) == bytes.len);
+    _ = writeFds(&control, &.{passed});
+    var data = [_][]const u8{bytes};
+    try std.testing.expectEqual(bytes.len, try (try std.testing.io.operate(.{ .net_write = .{ .socket_handle = fds[1], .data = &data, .control = &control } })).net_write);
     try connection.readAndDispatch();
     try std.testing.expectEqual(@as(u32, 9 * 4 + 400), seen.globals);
     try std.testing.expectEqualStrings("wl_seat", seen.name[0..7]);
@@ -758,7 +772,7 @@ test "protocol errors from the server stop the connection" {
     defer connection.deinit();
     const message = [_]u32{ 1, 28 << 16 | 0, 1, 3, 8, std.mem.readInt(u32, "bad ", .little), std.mem.readInt(u32, "id!\x00", .little) };
     const bytes = std.mem.sliceAsBytes(&message);
-    try fdio.blockingFile(fds[1]).writeStreamingAll(std.testing.io, bytes);
+    try std.Io.File.writeStreamingAll(.{ .handle = fds[1], .flags = .{ .nonblocking = false } }, std.testing.io, bytes);
     std.testing.log_level = .err;
     try std.testing.expectError(error.Protocol, connection.readAndDispatch());
     try std.testing.expectError(error.Protocol, connection.flush());

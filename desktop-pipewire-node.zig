@@ -12,7 +12,6 @@
 //! threads only read its published state and ask it to start a cycle.
 const std = @import("std");
 const linux = std.os.linux;
-const fdio = @import("desktop-fd");
 const spa = @import("desktop-spa.zig");
 const wire = @import("desktop-pipewire.zig");
 const Pod = @import("desktop-audio-pod.zig");
@@ -59,7 +58,7 @@ const Mapping = struct {
 
     fn create(io: std.Io, fd: i32, offset: u32, size: u32) !Mapping {
         if (size == 0) return error.InvalidMemory;
-        const file = fdio.blockingFile(fd);
+        const file = std.Io.File{ .handle = fd, .flags = .{ .nonblocking = false } };
         const file_size = file.length(io) catch return error.InvalidMemory;
         if (@as(u64, offset) + size > file_size) return error.InvalidMemory;
         const page = std.heap.pageSize();
@@ -136,7 +135,7 @@ pub const Node = struct {
         errdefer for (self.wake) |fd| {
             _ = linux.close(fd);
         };
-        fdio.setNonblocking(self.wake[1], true) catch {};
+        _ = linux.fcntl(self.wake[1], linux.F.SETFL, @as(u32, @bitCast(linux.O{ .NONBLOCK = true })));
         self.connection = wire.Connection.connect(allocator, io, environ, &.{ .{ "application.name", "desktop-zig" }, .{ "client.api", "native" } }) catch return error.PipeWireUnavailable;
         errdefer self.connection.destroy();
         self.proxy = self.connection.newId();
@@ -274,9 +273,9 @@ pub const Node = struct {
             var control: [wire.control_capacity]u8 align(8) = undefined;
             var storage: [3]std.Io.Operation.Storage = undefined;
             var batch: std.Io.Batch = .init(&storage);
-            batch.addAt(@backingInt(Wait.wake), .{ .file_read_streaming = .{ .file = fdio.blockingFile(self.wake[0]), .data = &wake_data } });
+            batch.addAt(@backingInt(Wait.wake), .{ .file_read_streaming = .{ .file = std.Io.File{ .handle = self.wake[0], .flags = .{ .nonblocking = false } }, .data = &wake_data } });
             batch.addAt(@backingInt(Wait.connection), .{ .net_read = .{ .socket_handle = self.connection.fd, .data = &socket_data, .control = &control } });
-            if (self.running) batch.addAt(@backingInt(Wait.cycle), .{ .file_read_streaming = .{ .file = fdio.blockingFile(self.readfd), .data = &cycle_data } });
+            if (self.running) batch.addAt(@backingInt(Wait.cycle), .{ .file_read_streaming = .{ .file = std.Io.File{ .handle = self.readfd, .flags = .{ .nonblocking = false } }, .data = &cycle_data } });
             batch.awaitConcurrent(self.io, .none) catch |err| {
                 batch.cancel(self.io);
                 while (batch.next()) |completion| if (completion.index == @backingInt(Wait.connection)) {
@@ -364,7 +363,8 @@ pub const Node = struct {
                     return err;
                 };
                 self.closeTransport();
-                fdio.setNonblocking(readfd, false) catch {};
+                const flags = linux.fcntl(readfd, linux.F.GETFL, 0);
+                if (linux.errno(flags) == .SUCCESS) _ = linux.fcntl(readfd, linux.F.SETFL, flags & ~@as(usize, @as(u32, @bitCast(linux.O{ .NONBLOCK = true }))));
                 self.readfd = readfd;
                 self.writefd = writefd;
                 const map = try self.mapMemory(try body.uint(), try body.uint(), try body.uint(), @sizeOf(Activation), 8);
@@ -622,7 +622,7 @@ pub const Node = struct {
         defer _ = self.io.swapCancelProtection(protection);
         var count: u64 = 0;
         var data = [_][]u8{std.mem.asBytes(&count)};
-        _ = self.io.operateTimeout(.{ .file_read_streaming = .{ .file = fdio.blockingFile(self.readfd), .data = &data } }, .{ .duration = .{ .raw = .zero, .clock = .awake } }) catch {};
+        _ = self.io.operateTimeout(.{ .file_read_streaming = .{ .file = std.Io.File{ .handle = self.readfd, .flags = .{ .nonblocking = false } }, .data = &data } }, .{ .duration = .{ .raw = .zero, .clock = .awake } }) catch {};
         @atomicStore(u32, &self.own().status, finished_status, .seq_cst);
         self.running = true;
         self.state.store(.streaming, .release);

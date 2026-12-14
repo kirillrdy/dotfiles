@@ -12,12 +12,11 @@
 //! `Operation.NetReceive`) so any `std.Io` backend (`Threaded`, `Evented`/
 //! `Uring`, or a custom event loop) can be plugged in.
 const std = @import("std");
-const fdio = @import("desktop-fd");
 const linux = std.os.linux;
 
-pub const IN = fdio.IN;
-pub const ERR = fdio.ERR;
-pub const HUP = fdio.HUP;
+pub const IN: u32 = 1;
+pub const ERR: u32 = 8;
+pub const HUP: u32 = 16;
 pub const SIGINT: u6 = 2;
 pub const SIGTERM: u6 = 15;
 
@@ -26,11 +25,11 @@ const Thunk = *const fn (data: ?*anyopaque, source: *Source, conditions: u32) bo
 const FdWatcher = struct {
     id: u32,
     loop: *MainLoop,
-    fd: fdio.Fd,
+    fd: linux.fd_t,
     mode: enum { socket, reader, listener },
     buffer: []align(8) u8 = &.{},
     len: usize = 0,
-    accepted: fdio.Fd = -1,
+    accepted: linux.fd_t = -1,
     resume_event: std.Io.Event = .unset,
     future: ?std.Io.Future(void) = null,
 
@@ -47,10 +46,21 @@ const FdWatcher = struct {
     fn wait(w: *FdWatcher) ?u32 {
         const io = w.loop.io;
         switch (w.mode) {
-            .socket => return (fdio.peekSocket(io, w.fd, .none) catch return null).?.events(),
+            .socket => {
+                var message = [_]std.Io.net.IncomingMessage{.init};
+                var byte: [1]u8 = undefined;
+                const result = io.operate(.{ .net_receive = .{
+                    .socket_handle = w.fd,
+                    .message_buffer = &message,
+                    .data_buffer = &byte,
+                    .flags = .{ .peek = true },
+                } }) catch return null;
+                const failure, const count = result.net_receive;
+                return if (failure != null) ERR | HUP else if (count == 0 or message[0].data.len == 0) HUP else IN;
+            },
             .reader => {
                 var data = [_][]u8{w.buffer};
-                const result = io.operate(.{ .file_read_streaming = .{ .file = fdio.blockingFile(w.fd), .data = &data } }) catch return null;
+                const result = io.operate(.{ .file_read_streaming = .{ .file = std.Io.File{ .handle = w.fd, .flags = .{ .nonblocking = false } }, .data = &data } }) catch return null;
                 w.len = result.file_read_streaming catch |err| return switch (err) {
                     error.EndOfStream => HUP,
                     else => ERR,
@@ -82,7 +92,7 @@ const Source = struct {
     kind: union(enum) {
         timeout: struct { interval: ?std.Io.Duration, deadline: ?std.Io.Timestamp },
         idle,
-        fd: struct { fd: fdio.Fd, watcher: *FdWatcher },
+        fd: struct { fd: linux.fd_t, watcher: *FdWatcher },
         signal: u6,
     },
     callback: Thunk,
@@ -285,7 +295,7 @@ pub const MainLoop = struct {
         return self.add(.{ .id = 0, .kind = .idle, .callback = plain(@TypeOf(context), callback), .data = toData(context) });
     }
 
-    pub fn watch(self: *MainLoop, fd: fdio.Fd, context: anytype, comptime callback: anytype) u32 {
+    pub fn watch(self: *MainLoop, fd: linux.fd_t, context: anytype, comptime callback: anytype) u32 {
         const thunk = &struct {
             fn call(data: ?*anyopaque, source: *Source, conditions: u32) bool {
                 return callback(fromData(@TypeOf(context), data), source.kind.fd.fd, conditions);
@@ -294,7 +304,7 @@ pub const MainLoop = struct {
         return self.addWatcher(.{ .id = 0, .loop = self, .fd = fd, .mode = .socket }, 0, thunk, toData(context));
     }
 
-    pub fn read(self: *MainLoop, fd: fdio.Fd, capacity: usize, context: anytype, comptime callback: anytype) u32 {
+    pub fn read(self: *MainLoop, fd: linux.fd_t, capacity: usize, context: anytype, comptime callback: anytype) u32 {
         const thunk = &struct {
             fn call(data: ?*anyopaque, source: *Source, conditions: u32) bool {
                 const w = source.kind.fd.watcher;
@@ -304,7 +314,7 @@ pub const MainLoop = struct {
         return self.addWatcher(.{ .id = 0, .loop = self, .fd = fd, .mode = .reader }, capacity, thunk, toData(context));
     }
 
-    pub fn accept(self: *MainLoop, fd: fdio.Fd, context: anytype, comptime callback: anytype) u32 {
+    pub fn accept(self: *MainLoop, fd: linux.fd_t, context: anytype, comptime callback: anytype) u32 {
         const thunk = &struct {
             fn call(data: ?*anyopaque, source: *Source, conditions: u32) bool {
                 if (conditions & IN == 0) return true;
@@ -317,7 +327,8 @@ pub const MainLoop = struct {
     }
 
     fn addWatcher(self: *MainLoop, template: FdWatcher, capacity: usize, thunk: Thunk, data: ?*anyopaque) u32 {
-        fdio.setNonblocking(template.fd, false) catch {};
+        const flags = linux.fcntl(template.fd, linux.F.GETFL, 0);
+        if (linux.errno(flags) == .SUCCESS) _ = linux.fcntl(template.fd, linux.F.SETFL, flags & ~@as(usize, @as(u32, @bitCast(linux.O{ .NONBLOCK = true }))));
         const watcher = self.allocator.create(FdWatcher) catch @panic("out of memory");
         watcher.* = template;
         watcher.buffer = self.allocator.alignedAlloc(u8, .@"8", capacity) catch @panic("out of memory");
@@ -335,7 +346,7 @@ pub const MainLoop = struct {
 
     fn signalReader(self: *MainLoop, read_fd: linux.fd_t) void {
         const io = self.io;
-        const file = fdio.blockingFile(read_fd);
+        const file = std.Io.File{ .handle = read_fd, .flags = .{ .nonblocking = false } };
         var buf: [16]u8 = undefined;
         while (true) {
             var bufs = [_][]u8{&buf};
@@ -362,7 +373,7 @@ pub const MainLoop = struct {
         if (start_reader) {
             var pipe: [2]linux.fd_t = undefined;
             if (linux.errno(linux.pipe2(&pipe, .{ .CLOEXEC = true })) == .SUCCESS) {
-                fdio.setNonblocking(pipe[1], true) catch {};
+                _ = linux.fcntl(pipe[1], linux.F.SETFL, @as(u32, @bitCast(linux.O{ .NONBLOCK = true })));
                 self.signal_pipe = pipe;
                 if (signal_write_fd.cmpxchgStrong(-1, pipe[1], .acq_rel, .acquire) != null) @panic("another loop already watches signals");
                 self.signal_future = self.io.concurrent(signalReader, .{ self, pipe[0] }) catch null;
@@ -628,7 +639,7 @@ fn exerciseLoop(loop: *MainLoop) !void {
             }
             return false;
         }
-        fn readable(self: *@This(), fd: fdio.Fd, conditions: u32) bool {
+        fn readable(self: *@This(), fd: linux.fd_t, conditions: u32) bool {
             var byte: [8]u8 = undefined;
             _ = linux.recvfrom(fd, &byte, byte.len, linux.MSG.DONTWAIT, null, null);
             std.debug.assert(conditions & IN != 0);
@@ -725,7 +736,7 @@ test "nested iteration dispatches another ready socket from the same batch" {
         got_a: bool = false,
         got_b: bool = false,
 
-        fn onA(self: *@This(), fd: fdio.Fd, _: u32) bool {
+        fn onA(self: *@This(), fd: linux.fd_t, _: u32) bool {
             var byte: [1]u8 = undefined;
             _ = linux.recvfrom(fd, &byte, 1, 0, null, null);
             self.got_a = true;
@@ -733,7 +744,7 @@ test "nested iteration dispatches another ready socket from the same batch" {
             return false;
         }
 
-        fn onB(self: *@This(), fd: fdio.Fd, _: u32) bool {
+        fn onB(self: *@This(), fd: linux.fd_t, _: u32) bool {
             var byte: [1]u8 = undefined;
             _ = linux.recvfrom(fd, &byte, 1, 0, null, null);
             self.got_b = true;
@@ -788,7 +799,7 @@ test "readers get each read and listeners hand over connections" {
         got: [8]u8 = undefined,
         len: usize = 0,
         ended: bool = false,
-        connection: fdio.Fd = -1,
+        connection: linux.fd_t = -1,
         fn readable(self: *@This(), bytes: []const u8, conditions: u32) bool {
             if (conditions & IN == 0) {
                 self.ended = true;
@@ -798,7 +809,7 @@ test "readers get each read and listeners hand over connections" {
             self.len += bytes.len;
             return true;
         }
-        fn accepted(self: *@This(), fd: fdio.Fd) bool {
+        fn accepted(self: *@This(), fd: linux.fd_t) bool {
             self.connection = fd;
             return false;
         }

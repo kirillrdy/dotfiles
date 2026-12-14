@@ -1,7 +1,6 @@
 //! The GDM-like greeter: layer surfaces on every output over the shared Wayland client.
 //! Runs unprivileged inside an embedded compositor; sends auth/power requests to desktop-dm.
 const std = @import("std");
-const fdio = @import("desktop-fd");
 const user_db = @import("desktop-users.zig");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
@@ -370,9 +369,11 @@ const State = struct {
     fn sendPower(self: *State, action: view.PowerAction) void {
         if (self.dm_fd < 0) return;
         const payload = [2]u8{ @backingInt(Op.power), @backingInt(action) };
-        _ = fdio.writeAll(self.io, self.dm_fd, &payload);
-        var reply: [1]u8 = .{1};
-        _ = fdio.readAll(self.io, self.dm_fd, &reply);
+        const dm: std.Io.File = .{ .handle = self.dm_fd, .flags = .{ .nonblocking = false } };
+        dm.writeStreamingAll(self.io, &payload) catch return;
+        var reply: [1]u8 = undefined;
+        var reader = dm.readerStreaming(self.io, &.{});
+        reader.interface.readSliceAll(&reply) catch {};
     }
 
     fn submitPassword(self: *State) void {
@@ -393,17 +394,19 @@ fn readable(io: std.Io, file_path: []const u8) bool {
     return true;
 }
 
-fn sendAuth(io: std.Io, fd: fdio.Fd, username: []const u8, password: []const u8) bool {
+fn sendAuth(io: std.Io, fd: linux.fd_t, username: []const u8, password: []const u8) bool {
     if (fd < 0 or username.len == 0 or username.len > 256 or password.len == 0 or password.len > 1024) return false;
     var header: [5]u8 = undefined;
     header[0] = @backingInt(Op.auth);
     std.mem.writeInt(u16, header[1..3], @intCast(username.len), .little);
     std.mem.writeInt(u16, header[3..5], @intCast(password.len), .little);
-    if (!fdio.writeAll(io, fd, &header)) return false;
-    if (!fdio.writeAll(io, fd, username)) return false;
-    if (!fdio.writeAll(io, fd, password)) return false;
-    var reply: [1]u8 = .{@backingInt(Reply.failed)};
-    if (!fdio.readAll(io, fd, &reply)) return false;
+    const dm: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+    dm.writeStreamingAll(io, &header) catch return false;
+    dm.writeStreamingAll(io, username) catch return false;
+    dm.writeStreamingAll(io, password) catch return false;
+    var reply: [1]u8 = undefined;
+    var reader = dm.readerStreaming(io, &.{});
+    reader.interface.readSliceAll(&reply) catch return false;
     return reply[0] == @backingInt(Reply.ok);
 }
 
