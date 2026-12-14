@@ -103,7 +103,13 @@
         {
           default = pkgs.mkShell (
             {
-              inputsFrom = [ desktop ];
+              packages = [
+                pkgs.zig_0_17
+                pkgs.pkg-config
+                pkgs.libxkbcommon
+                pkgs.glslang
+              ]
+              ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.vulkan-loader ];
               inherit (desktop)
                 WAYLAND_PROTOCOLS_DIR
                 WLR_PROTOCOLS_DIR
