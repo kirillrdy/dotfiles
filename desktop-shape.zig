@@ -1,9 +1,10 @@
-//! OpenType text shaping in Zig for the desktop's own English text, following
-//! HarfBuzz's default OpenType shaper with the Latin script. Characters map
-//! through cmap, GSUB substitutes, hmtx/HVAR and GPOS position, with GDEF
-//! classes, variable-font feature variations and MVAR metrics. There is no
-//! Unicode normalization, script detection or mark handling beyond what the
-//! font's GDEF says.
+//! OpenType shaping for the desktop's own English text, left to right with the
+//! Latin script. Characters map through cmap; GSUB applies the ligature and
+//! contextual alternate features (rlig, liga, clig, calt) with single,
+//! ligature and contextual lookups; glyphs advance by hmtx with HVAR deltas;
+//! GPOS pair kerning (kern) adjusts them, including variation-store deltas
+//! for variable fonts; MVAR adjusts line metrics. Marks, cursive attachment,
+//! feature variations and right-to-left text are not handled.
 const std = @import("std");
 const opentype = @import("desktop-opentype.zig");
 
@@ -11,13 +12,10 @@ const Bytes = opentype.Bytes;
 const Error = opentype.Error;
 const tag = opentype.tag;
 
-pub const Direction = enum { ltr, rtl };
-
 pub const Glyph = struct {
     id: u32,
     cluster: u32,
     x_advance: i32 = 0,
-    y_advance: i32 = 0,
     x_offset: i32 = 0,
     y_offset: i32 = 0,
 };
@@ -31,11 +29,11 @@ pub const Face = struct {
     os2: ?Bytes = null,
     hvar: ?Bytes = null,
     mvar: ?Bytes = null,
-    gdef: Gdef = .{},
+    /// GDEF's item variation store, which GPOS device offsets index into.
+    variations: ?Bytes = null,
     gsub: ?Layout = null,
     gpos: ?Layout = null,
-    sequences: ?Bytes = null,
-    plans: std.ArrayList(*Plan) = .empty,
+    plan: ?Plan = null,
 
     pub fn init(allocator: std.mem.Allocator, font: *const opentype.Font) Face {
         var self: Face = .{ .allocator = allocator, .font = font };
@@ -45,16 +43,17 @@ pub const Face = struct {
         self.os2 = font.findTable(tag("OS/2"));
         self.hvar = font.findTable(tag("HVAR"));
         self.mvar = font.findTable(tag("MVAR"));
-        self.gdef = Gdef.init(font.findTable(tag("GDEF")));
+        if (font.findTable(tag("GDEF"))) |gdef| if ((gdef.u16At(2) catch 0) >= 3) {
+            const store = gdef.u32At(14) catch 0;
+            if (store != 0) self.variations = gdef.from(store) catch null;
+        };
         self.gsub = Layout.init(font.findTable(tag("GSUB")));
         self.gpos = Layout.init(font.findTable(tag("GPOS")));
-        if (font.findTable(tag("cmap"))) |cmap| self.sequences = sequenceTable(cmap);
         return self;
     }
 
     pub fn deinit(self: *Face) void {
-        for (self.plans.items) |plan| plan.destroy(self.allocator);
-        self.plans.deinit(self.allocator);
+        if (self.plan) |plan| plan.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -93,50 +92,6 @@ pub const Face = struct {
         return 0;
     }
 
-    fn variationGlyph(self: *const Face, cp: u21, selector: u21) ?u32 {
-        const table = self.sequences orelse return null;
-        const count = table.u32At(6) catch return null;
-        var low: usize = 0;
-        var high: usize = count;
-        while (low < high) {
-            const mid = low + (high - low) / 2;
-            const at = 10 + 11 * mid;
-            const value = table.u24At(at) catch return null;
-            if (value < selector) {
-                low = mid + 1;
-                continue;
-            }
-            if (value > selector) {
-                high = mid;
-                continue;
-            }
-            const defaults = table.u32At(at + 3) catch return null;
-            if (defaults != 0) if (table.from(defaults) catch null) |ranges| {
-                const ranges_count = ranges.u32At(0) catch return null;
-                for (0..ranges_count) |k| {
-                    const start = ranges.u24At(4 + 4 * k) catch return null;
-                    const extra = ranges.u8At(7 + 4 * k) catch return null;
-                    if (cp >= start and cp <= start + extra) {
-                        const glyph = self.font.glyphIndex(cp);
-                        return if (glyph != 0) glyph else null;
-                    }
-                }
-            };
-            const specific = table.u32At(at + 7) catch return null;
-            if (specific == 0) return null;
-            const mappings = table.from(specific) catch return null;
-            var a: usize = 0;
-            var b: usize = mappings.u32At(0) catch return null;
-            while (a < b) {
-                const m = a + (b - a) / 2;
-                const value_cp = mappings.u24At(4 + 5 * m) catch return null;
-                if (value_cp < cp) a = m + 1 else if (value_cp > cp) b = m else return mappings.u16At(7 + 5 * m) catch null;
-            }
-            return null;
-        }
-        return null;
-    }
-
     fn advance(self: *const Face, glyph: u32, coords: []const f32) f32 {
         const hmtx = self.hmtx orelse return 0;
         if (self.metrics_count == 0) return 0;
@@ -148,31 +103,11 @@ pub const Face = struct {
         return std.math.clamp(value, 0, 65535);
     }
 
-    fn planFor(self: *Face, direction: Direction, coords: []const f32) !*Plan {
-        for (self.plans.items) |existing| {
-            if (existing.direction == direction and std.mem.eql(f32, existing.coords[0..existing.coord_count], coords)) return existing;
-        }
-        if (self.plans.items.len >= max_plans) self.plans.orderedRemove(0).destroy(self.allocator);
-        const value = try Plan.create(self, direction, coords);
-        errdefer value.destroy(self.allocator);
-        try self.plans.append(self.allocator, value);
-        return value;
+    fn planned(self: *Face) !*const Plan {
+        if (self.plan == null) self.plan = try Plan.init(self);
+        return &self.plan.?;
     }
 };
-
-fn sequenceTable(cmap: Bytes) ?Bytes {
-    const count = cmap.u16At(2) catch return null;
-    for (0..count) |i| {
-        if ((cmap.u16At(4 + 8 * i) catch return null) != 0 or (cmap.u16At(6 + 8 * i) catch return null) != 5) continue;
-        const sub = cmap.from(cmap.u32At(8 + 8 * i) catch return null) catch return null;
-        if ((sub.u16At(0) catch return null) == 14) return sub;
-    }
-    return null;
-}
-
-fn isVariationSelector(cp: u21) bool {
-    return (cp >= 0xFE00 and cp <= 0xFE0F) or (cp >= 0xE0100 and cp <= 0xE01EF) or (cp >= 0x180B and cp <= 0x180D) or cp == 0x180F;
-}
 
 fn nonzero(coords: []const f32) bool {
     for (coords) |c| if (c != 0) return true;
@@ -317,71 +252,26 @@ fn offset16(table: Bytes, at: usize) ?Bytes {
     return table.from(value) catch null;
 }
 
-const base_glyph: u32 = 0x02;
-const ligature_glyph: u32 = 0x04;
-const mark_glyph: u32 = 0x08;
-const ignore_flags: u32 = 0x0e;
-
-const Gdef = struct {
-    classes: ?Bytes = null,
-    mark_classes: ?Bytes = null,
-    mark_sets: ?Bytes = null,
-    store: ?Bytes = null,
-
-    fn init(table: ?Bytes) Gdef {
-        const t = table orelse return .{};
-        var self: Gdef = .{ .classes = offset16(t, 4), .mark_classes = offset16(t, 10) };
-        const minor = t.u16At(2) catch 0;
-        if (minor >= 2) self.mark_sets = offset16(t, 12);
-        if (minor >= 3) {
-            const store = t.u32At(14) catch 0;
-            if (store != 0) self.store = t.from(store) catch null;
-        }
-        return self;
-    }
-
-    fn props(self: Gdef, glyph: u32) u32 {
-        const classes = self.classes orelse return 0;
-        return switch (classOf(classes, glyph)) {
-            1 => base_glyph,
-            2 => ligature_glyph,
-            3 => mark_glyph | (@as(u32, if (self.mark_classes) |m| classOf(m, glyph) else 0) << 8),
-            else => 0,
-        };
-    }
-
-    fn markSetCovers(self: Gdef, set: u32, glyph: u32) bool {
-        const sets = self.mark_sets orelse return false;
-        if (set >= (sets.u16At(2) catch return false)) return false;
-        const at = sets.u32At(4 + 4 * @as(usize, set)) catch return false;
-        return coverage(sets.from(at) catch return false, glyph) != null;
-    }
-};
-
 const Layout = struct {
     scripts: Bytes,
     features: Bytes,
     lookups: Bytes,
-    variations: ?Bytes = null,
 
     fn init(table: ?Bytes) ?Layout {
         const t = table orelse return null;
         if ((t.u16At(0) catch return null) != 1) return null;
-        var self: Layout = .{
+        return .{
             .scripts = offset16(t, 4) orelse return null,
             .features = offset16(t, 6) orelse return null,
             .lookups = offset16(t, 8) orelse return null,
         };
-        if ((t.u16At(2) catch 0) >= 1) {
-            const at = t.u32At(10) catch 0;
-            if (at != 0) self.variations = t.from(at) catch null;
-        }
-        return self;
     }
 
-    fn langSys(self: Layout, candidates: []const u32) ?Bytes {
+    /// The default language system of the Latin script, or of the font's
+    /// default script.
+    fn langSys(self: Layout) ?Bytes {
         const count = self.scripts.u16At(0) catch return null;
-        for (candidates) |candidate| {
+        for ([_]u32{ tag("latn"), tag("DFLT"), tag("dflt") }) |candidate| {
             for (0..count) |i| {
                 if ((self.scripts.u32At(2 + 6 * i) catch return null) != candidate) continue;
                 const script = offset16(self.scripts, 2 + 6 * i + 4) orelse return null;
@@ -395,40 +285,7 @@ const Layout = struct {
         return self.features.u32At(2 + 6 * @as(usize, index)) catch 0;
     }
 
-    fn variationRecord(self: Layout, coords: []const f32) ?u32 {
-        const table = self.variations orelse return null;
-        const count = table.u32At(4) catch return null;
-        var record: u32 = 0;
-        while (record < count) : (record += 1) {
-            const set_offset = table.u32At(8 + 8 * @as(usize, record)) catch return null;
-            if (set_offset == 0) return record;
-            const set = table.from(set_offset) catch return null;
-            const conditions = set.u16At(0) catch return null;
-            const matches = for (0..conditions) |k| {
-                const condition = set.from(set.u32At(2 + 4 * k) catch break false) catch break false;
-                if ((condition.u16At(0) catch break false) != 1) break false;
-                const axis = condition.u16At(2) catch break false;
-                const min = condition.f2dot14(4) catch break false;
-                const max = condition.f2dot14(6) catch break false;
-                const c = if (axis < coords.len) coords[axis] else 0;
-                if (c < min or c > max) break false;
-            } else true;
-            if (matches) return record;
-        }
-        return null;
-    }
-
-    fn feature(self: Layout, index: u16, record: ?u32) ?Bytes {
-        if (record) |r| if (self.variations) |table| {
-            const at = table.u32At(8 + 8 * @as(usize, r) + 4) catch 0;
-            if (at != 0) if (table.from(at) catch null) |substitution| {
-                const count = substitution.u16At(4) catch 0;
-                for (0..count) |k| {
-                    if ((substitution.u16At(6 + 6 * k) catch break) != index) continue;
-                    return substitution.from(substitution.u32At(6 + 6 * k + 2) catch break) catch null;
-                }
-            };
-        };
+    fn feature(self: Layout, index: u16) ?Bytes {
         if (index >= (self.features.u16At(0) catch return null)) return null;
         return offset16(self.features, 2 + 6 * @as(usize, index) + 4);
     }
@@ -437,129 +294,69 @@ const Layout = struct {
         if (index >= (self.lookups.u16At(0) catch return null)) return null;
         return offset16(self.lookups, 2 + 2 * @as(usize, index));
     }
+
+    /// The lookups of the required feature and of `features`, in lookup order.
+    fn collect(self: Layout, allocator: std.mem.Allocator, features: []const *const [4]u8) ![]u16 {
+        var indices: std.ArrayList(u16) = .empty;
+        defer indices.deinit(allocator);
+        const lang = self.langSys() orelse return allocator.alloc(u16, 0);
+        const required = lang.u16At(2) catch 0xffff;
+        if (required != 0xffff) try self.appendFeature(allocator, &indices, required);
+        const count = lang.u16At(4) catch 0;
+        for (0..count) |i| {
+            const index = lang.u16At(6 + 2 * i) catch break;
+            for (features) |name| if (self.featureTag(index) == tag(name)) {
+                try self.appendFeature(allocator, &indices, index);
+                break;
+            };
+        }
+        std.mem.sort(u16, indices.items, {}, std.sort.asc(u16));
+        var unique: usize = 0;
+        for (indices.items) |index| {
+            if (unique > 0 and indices.items[unique - 1] == index) continue;
+            indices.items[unique] = index;
+            unique += 1;
+        }
+        return allocator.dupe(u16, indices.items[0..unique]);
+    }
+
+    fn appendFeature(self: Layout, allocator: std.mem.Allocator, indices: *std.ArrayList(u16), index: u16) !void {
+        const table = self.feature(index) orelse return;
+        const count = table.u16At(2) catch return;
+        for (0..count) |k| try indices.append(allocator, table.u16At(4 + 2 * k) catch return);
+    }
 };
 
-const global_mask: u32 = 1;
-const rtlm_mask: u32 = 1 << 8;
-
-const LookupRef = struct { index: u16, mask: u32, stage: u8 };
-
 const Plan = struct {
-    direction: Direction,
-    coords: [opentype.max_axes]f32 = undefined,
-    coord_count: usize = 0,
-    gsub: []LookupRef = &.{},
-    gpos: []LookupRef = &.{},
+    gsub: []u16 = &.{},
+    gpos: []u16 = &.{},
 
-    const Spec = struct { tag: u32, mask: u32 = global_mask, stage: u8 };
-
-    fn create(face: *Face, direction: Direction, coords: []const f32) !*Plan {
-        const allocator = face.allocator;
-        const self = try allocator.create(Plan);
-        errdefer allocator.destroy(self);
-        self.* = .{ .direction = direction, .coord_count = @min(coords.len, opentype.max_axes) };
-        @memcpy(self.coords[0..self.coord_count], coords[0..self.coord_count]);
-        const tags = [_]u32{ tag("latn"), tag("DFLT"), tag("dflt") };
-
-        const common = [_]*const [4]u8{ "abvm", "blwm", "ccmp", "locl", "mark", "mkmk", "rlig", "calt", "clig", "curs", "dist", "kern", "liga", "rclt" };
-        var specs: [3 + common.len]Spec = undefined;
-        specs[0] = .{ .tag = tag("rvrn"), .stage = 0 };
-        specs[1..3].* = if (direction == .ltr)
-            .{ .{ .tag = tag("ltra"), .stage = 1 }, .{ .tag = tag("ltrm"), .stage = 1 } }
-        else
-            .{ .{ .tag = tag("rtla"), .stage = 1 }, .{ .tag = tag("rtlm"), .mask = rtlm_mask, .stage = 1 } };
-        for (common, specs[3..]) |name, *spec| spec.* = .{ .tag = tag(name), .stage = 1 };
-
-        if (face.gsub) |layout| self.gsub = try collect(allocator, layout, &tags, &specs, coords, false);
-        errdefer allocator.free(self.gsub);
-        if (face.gpos) |layout| self.gpos = try collect(allocator, layout, &tags, &specs, coords, true);
+    fn init(face: *const Face) !Plan {
+        var self: Plan = .{};
+        if (face.gsub) |layout| self.gsub = try layout.collect(face.allocator, &.{ "rlig", "liga", "clig", "calt" });
+        errdefer face.allocator.free(self.gsub);
+        if (face.gpos) |layout| self.gpos = try layout.collect(face.allocator, &.{"kern"});
         return self;
     }
 
-    fn destroy(self: *Plan, allocator: std.mem.Allocator) void {
+    fn deinit(self: Plan, allocator: std.mem.Allocator) void {
         allocator.free(self.gsub);
         allocator.free(self.gpos);
-        allocator.destroy(self);
-    }
-
-    fn collect(allocator: std.mem.Allocator, layout: Layout, tags: []const u32, specs: []const Spec, coords: []const f32, single_stage: bool) ![]LookupRef {
-        var refs: std.ArrayList(LookupRef) = .empty;
-        defer refs.deinit(allocator);
-        const lang = layout.langSys(tags) orelse return allocator.alloc(LookupRef, 0);
-        const record = layout.variationRecord(coords);
-        const required = lang.u16At(2) catch 0xffff;
-        if (required != 0xffff) try appendFeature(allocator, &refs, layout, required, record, .{ .tag = 0, .stage = 0 });
-        const count = lang.u16At(4) catch 0;
-        for (specs) |spec| {
-            for (0..count) |i| {
-                const index = lang.u16At(6 + 2 * i) catch break;
-                if (layout.featureTag(index) != spec.tag) continue;
-                var resolved = spec;
-                if (single_stage) resolved.stage = 0;
-                try appendFeature(allocator, &refs, layout, index, record, resolved);
-                break;
-            }
-        }
-        std.mem.sort(LookupRef, refs.items, {}, struct {
-            fn less(_: void, x: LookupRef, y: LookupRef) bool {
-                return if (x.stage != y.stage) x.stage < y.stage else x.index < y.index;
-            }
-        }.less);
-        var merged: std.ArrayList(LookupRef) = .empty;
-        errdefer merged.deinit(allocator);
-        for (refs.items) |item| {
-            if (merged.items.len > 0) {
-                const last = &merged.items[merged.items.len - 1];
-                if (last.stage == item.stage and last.index == item.index) {
-                    last.mask |= item.mask;
-                    continue;
-                }
-            }
-            try merged.append(allocator, item);
-        }
-        return merged.toOwnedSlice(allocator);
-    }
-
-    fn appendFeature(allocator: std.mem.Allocator, refs: *std.ArrayList(LookupRef), layout: Layout, index: u16, record: ?u32, spec: Spec) !void {
-        const table = layout.feature(index, record) orelse return;
-        const count = table.u16At(2) catch return;
-        for (0..count) |k| {
-            const lookup = table.u16At(4 + 2 * k) catch return;
-            try refs.append(allocator, .{ .index = lookup, .mask = spec.mask, .stage = spec.stage });
-        }
     }
 };
 
 const Space = enum(u8) { none, em, em_2, em_3, em_4, em_5, em_6, em_16, em_4_18, figure, punctuation, narrow, space };
 
-const Attach = enum(u8) { none, mark, cursive };
-
 const Info = struct {
     glyph: u32 = 0,
     cp: u21 = 0,
     cluster: u32 = 0,
-    mask: u32 = global_mask,
-    props: u32 = 0,
-    lig_id: u8 = 0,
-    lig_comp: u8 = 0,
     ignorable: bool = false,
-    zwj: bool = false,
-    zwnj: bool = false,
-    continuation: bool = false,
-    preset: u32 = 0,
     substituted: bool = false,
-    multiplied: bool = false,
     space: Space = .none,
     x_advance: i32 = 0,
-    y_advance: i32 = 0,
     x_offset: i32 = 0,
     y_offset: i32 = 0,
-    chain: i32 = 0,
-    attach: Attach = .none,
-
-    fn isMark(self: Info) bool {
-        return self.props & mark_glyph != 0;
-    }
 
     fn ignored(self: Info) bool {
         return self.ignorable and !self.substituted;
@@ -568,73 +365,34 @@ const Info = struct {
 
 const max_context = 64;
 const max_nesting = 6;
-const max_plans = 16;
 
 const Shaper = struct {
     allocator: std.mem.Allocator,
     face: *const Face,
     coords: []const f32,
-    scale: i32,
-    ppem: u32,
     mult: i64,
     multf: f32,
     buffer: std.ArrayList(Info) = .empty,
-    direction: Direction,
-    next_lig_id: u8 = 0,
-    gpos: bool = false,
     layout: Layout = undefined,
-    props: u32 = 0,
-    mask: u32 = global_mask,
     nesting: u8 = 0,
-    max_len: usize = 0,
 
     fn em(self: *const Shaper, value: i32) i32 {
         return @intCast((@as(i64, value) * self.mult + 32768) >> 16);
-    }
-
-    fn emFloat(self: *const Shaper, value: f32) f32 {
-        return value * self.multf;
-    }
-
-    fn emRound(self: *const Shaper, value: f32) i32 {
-        return @intFromFloat(std.math.clamp(@round(self.emFloat(value)), -1e9, 1e9));
     }
 
     fn nominal(self: *const Shaper, cp: u21) u32 {
         return self.face.font.glyphIndex(cp);
     }
 
-    fn checkProps(self: *const Shaper, item: Info, props: u32) bool {
-        if (item.props & props & ignore_flags != 0) return false;
-        if (item.props & mark_glyph != 0) {
-            if (props & 0x10 != 0) return self.face.gdef.markSetCovers(props >> 16, item.glyph);
-            if (props & 0xff00 != 0) return (props & 0xff00) == (item.props & 0xff00);
-        }
-        return true;
-    }
-
-    fn skippable(self: *const Shaper, item: Info, context: bool) bool {
-        if (!self.checkProps(item, self.props)) return true;
-        const ignore_zwnj = self.gpos or context;
-        return item.ignored() and (ignore_zwnj or !item.zwnj);
-    }
-
-    fn next(self: *Shaper, from: usize, context: bool) ?usize {
+    /// The next glyph after `from` that lookups see: ignorable characters
+    /// are skipped.
+    fn next(self: *Shaper, from: usize) ?usize {
         var j = from + 1;
-        while (j < self.buffer.items.len) : (j += 1) if (!self.skippable(self.buffer.items[j], context)) return j;
+        while (j < self.buffer.items.len) : (j += 1) if (!self.buffer.items[j].ignored()) return j;
         return null;
     }
 
-    fn prev(self: *Shaper, from: usize, context: bool) ?usize {
-        var j = from;
-        while (j > 0) {
-            j -= 1;
-            if (!self.skippable(self.buffer.items[j], context)) return j;
-        }
-        return null;
-    }
-
-    fn step(self: *Shaper, from: usize, forward: bool, context: bool, seq: Sequence, k: usize) ?usize {
+    fn step(self: *Shaper, from: usize, forward: bool, seq: Sequence, k: usize) ?usize {
         var j = from;
         while (true) {
             if (forward) {
@@ -645,10 +403,8 @@ const Shaper = struct {
                 j -= 1;
             }
             const item = self.buffer.items[j];
-            if (!self.checkProps(item, self.props)) continue;
-            const matched = (context or item.mask & self.mask != 0) and seq.matches(k, item.glyph);
-            if (matched) return j;
-            if (!self.skippable(item, context)) return null;
+            if (seq.matches(k, item.glyph)) return j;
+            if (!item.ignored()) return null;
         }
     }
 
@@ -657,7 +413,7 @@ const Shaper = struct {
         positions[0] = i;
         var p = i;
         for (1..count) |k| {
-            p = self.step(p, true, false, rest, k - 1) orelse return false;
+            p = self.step(p, true, rest, k - 1) orelse return false;
             positions[k] = p;
         }
         return true;
@@ -665,79 +421,40 @@ const Shaper = struct {
 
     fn matchBacktrack(self: *Shaper, i: usize, seq: Sequence, count: usize) bool {
         var p = i;
-        for (0..count) |k| p = self.step(p, false, true, seq, k) orelse return false;
+        for (0..count) |k| p = self.step(p, false, seq, k) orelse return false;
         return true;
     }
 
     fn matchLookahead(self: *Shaper, last: usize, seq: Sequence, count: usize) bool {
         var p = last;
-        for (0..count) |k| p = self.step(p, true, true, seq, k) orelse return false;
+        for (0..count) |k| p = self.step(p, true, seq, k) orelse return false;
         return true;
     }
 
-    fn applyPlan(self: *Shaper, layout: Layout, refs: []const LookupRef, gpos: bool) void {
-        self.gpos = gpos;
+    fn applyLookups(self: *Shaper, layout: Layout, indices: []const u16, gpos: bool) void {
         self.layout = layout;
-        for (refs) |ref| {
-            const lookup = layout.lookup(ref.index) orelse continue;
-            self.mask = ref.mask;
-            self.applyLookup(lookup);
-        }
-    }
-
-    fn lookupProps(lookup: Bytes) u32 {
-        const flag: u32 = lookup.u16At(2) catch 0;
-        var props = flag;
-        if (flag & 0x10 != 0) {
-            const count = lookup.u16At(4) catch 0;
-            props |= @as(u32, lookup.u16At(6 + 2 * @as(usize, count)) catch 0) << 16;
-        }
-        return props;
-    }
-
-    fn lookupType(lookup: Bytes) u16 {
-        const kind = lookup.u16At(0) catch return 0;
-        if (kind == 7 or kind == 9) {
-            const first = offset16(lookup, 6) orelse return kind;
-            if ((first.u16At(0) catch 0) == 1) return first.u16At(2) catch kind;
-        }
-        return kind;
-    }
-
-    fn applyLookup(self: *Shaper, lookup: Bytes) void {
-        self.props = lookupProps(lookup);
-        const reverse = !self.gpos and lookupType(lookup) == 8;
-        if (reverse) {
-            var i = self.buffer.items.len;
-            while (i > 0) {
-                i -= 1;
-                const item = self.buffer.items[i];
-                if (item.mask & self.mask != 0 and self.checkProps(item, self.props)) _ = self.applyAt(lookup, i);
-            }
-            return;
-        }
-        var budget = 64 * self.buffer.items.len + 1024;
-        var i: usize = 0;
-        while (i < self.buffer.items.len) {
-            const item = self.buffer.items[i];
-            if (item.mask & self.mask != 0 and self.checkProps(item, self.props)) {
-                if (self.applyAt(lookup, i)) |resume_at| {
+        for (indices) |index| {
+            const lookup = layout.lookup(index) orelse continue;
+            var budget = 64 * self.buffer.items.len + 1024;
+            var i: usize = 0;
+            while (i < self.buffer.items.len) {
+                if (self.applyAt(lookup, i, gpos)) |resume_at| {
                     budget -|= 1;
-                    if (budget == 0) return;
+                    if (budget == 0) break;
                     i = resume_at;
                     continue;
                 }
+                i += 1;
             }
-            i += 1;
         }
     }
 
-    fn applyAt(self: *Shaper, lookup: Bytes, i: usize) ?usize {
+    fn applyAt(self: *Shaper, lookup: Bytes, i: usize, gpos: bool) ?usize {
         const kind = lookup.u16At(0) catch return null;
         const count = lookup.u16At(4) catch return null;
         for (0..count) |k| {
             const sub = offset16(lookup, 6 + 2 * k) orelse continue;
-            const result = (if (self.gpos) self.position(kind, sub, i) else self.substitute(kind, sub, i)) catch null;
+            const result = (if (gpos) self.position(kind, sub, i) else self.substitute(kind, sub, i)) catch null;
             if (result) |value| return value;
         }
         return null;
@@ -746,24 +463,14 @@ const Shaper = struct {
     fn applyNested(self: *Shaper, index: u16, i: usize) bool {
         if (self.nesting >= max_nesting) return false;
         const lookup = self.layout.lookup(index) orelse return false;
-        const saved = self.props;
-        self.props = lookupProps(lookup);
         self.nesting += 1;
-        defer {
-            self.nesting -= 1;
-            self.props = saved;
-        }
-        return self.applyAt(lookup, i) != null;
+        defer self.nesting -= 1;
+        return self.applyAt(lookup, i, false) != null;
     }
 
-    fn setGlyph(self: *Shaper, item: *Info, glyph: u32, class_guess: u32) void {
+    fn setGlyph(item: *Info, glyph: u32) void {
         item.glyph = glyph;
         item.substituted = true;
-        if (self.face.gdef.classes != null) {
-            item.props = self.face.gdef.props(glyph);
-        } else if (class_guess != 0) {
-            item.props = class_guess;
-        }
     }
 
     fn substitute(self: *Shaper, kind: u16, sub: Bytes, i: usize) Error!?usize {
@@ -779,45 +486,7 @@ const Shaper = struct {
                     },
                     else => return null,
                 };
-                self.setGlyph(&self.buffer.items[i], replacement, 0);
-                return i + 1;
-            },
-            2 => {
-                if (try sub.u16At(0) != 1) return null;
-                const index = coverage(offset16(sub, 2) orelse return null, glyph) orelse return null;
-                if (index >= try sub.u16At(4)) return null;
-                const sequence = offset16(sub, 6 + 2 * @as(usize, index)) orelse return null;
-                const count = try sequence.u16At(0);
-                if (count == 1) {
-                    self.setGlyph(&self.buffer.items[i], try sequence.u16At(2), 0);
-                    return i + 1;
-                }
-                if (count == 0) {
-                    _ = self.buffer.orderedRemove(i);
-                    return i;
-                }
-                if (self.buffer.items.len + count > self.max_len) return null;
-                const original = self.buffer.items[i];
-                const guess: u32 = if (original.props & ligature_glyph != 0) base_glyph else 0;
-                const parts = try self.allocator.alloc(Info, count);
-                defer self.allocator.free(parts);
-                for (parts, 0..) |*part, k| {
-                    part.* = original;
-                    self.setGlyph(part, try sequence.u16At(2 + 2 * k), guess);
-                    part.multiplied = true;
-                    part.lig_id = 0;
-                    part.lig_comp = @intCast(@min(k, 255));
-                }
-                try self.buffer.replaceRange(self.allocator, i, 1, parts);
-                return i + count;
-            },
-            3 => {
-                if (try sub.u16At(0) != 1) return null;
-                const index = coverage(offset16(sub, 2) orelse return null, glyph) orelse return null;
-                if (index >= try sub.u16At(4)) return null;
-                const set = offset16(sub, 6 + 2 * @as(usize, index)) orelse return null;
-                if (try set.u16At(0) == 0) return null;
-                self.setGlyph(&self.buffer.items[i], try set.u16At(2), 0);
+                setGlyph(&self.buffer.items[i], replacement);
                 return i + 1;
             },
             4 => {
@@ -845,51 +514,15 @@ const Shaper = struct {
                 if (inner == 7) return null;
                 return self.substitute(inner, try sub.from(try sub.u32At(4)), i);
             },
-            8 => {
-                if (self.nesting != 0 or try sub.u16At(0) != 1) return null;
-                const index = coverage(offset16(sub, 2) orelse return null, glyph) orelse return null;
-                const backtrack = try sub.u16At(4);
-                const lookahead_at = 6 + 2 * @as(usize, backtrack);
-                const lookahead = try sub.u16At(lookahead_at);
-                const substitutes_at = lookahead_at + 2 + 2 * @as(usize, lookahead);
-                if (index >= try sub.u16At(substitutes_at)) return null;
-                if (!self.matchBacktrack(i, .{ .kind = .coverages, .data = try sub.from(6), .base = sub }, backtrack)) return null;
-                if (!self.matchLookahead(i, .{ .kind = .coverages, .data = try sub.from(lookahead_at + 2), .base = sub }, lookahead)) return null;
-                self.setGlyph(&self.buffer.items[i], try sub.u16At(substitutes_at + 2 + 2 * @as(usize, index)), 0);
-                return i + 1;
-            },
             else => return null,
         }
-    }
-
-    fn allocateLigId(self: *Shaper) u8 {
-        self.next_lig_id +%= 1;
-        if (self.next_lig_id == 0) self.next_lig_id = 1;
-        return self.next_lig_id;
     }
 
     fn ligate(self: *Shaper, positions: []const usize, glyph: u32) void {
         const items = self.buffer.items;
         const first = positions[0];
-        if (positions.len == 1) {
-            self.setGlyph(&items[first], glyph, 0);
-            return;
-        }
-        var mark_ligature = true;
-        for (positions) |p| mark_ligature = mark_ligature and items[p].isMark();
-        const lig_id: u8 = if (mark_ligature) 0 else self.allocateLigId();
-        self.mergeClusters(first, positions[positions.len - 1] + 1);
-        self.setGlyph(&items[first], glyph, if (mark_ligature) 0 else ligature_glyph);
-        items[first].lig_id = lig_id;
-        items[first].lig_comp = 0;
-        items[first].multiplied = false;
-        for (positions[1..], 1..) |p, component| {
-            if (mark_ligature) break;
-            for (positions[component - 1] + 1..p) |k| {
-                items[k].lig_id = lig_id;
-                items[k].lig_comp = @intCast(@min(component, 255));
-            }
-        }
+        if (positions.len > 1) self.mergeClusters(first, positions[positions.len - 1] + 1);
+        setGlyph(&items[first], glyph);
         var k = positions.len;
         while (k > 1) {
             k -= 1;
@@ -899,7 +532,6 @@ const Shaper = struct {
 
     fn mergeClusters(self: *Shaper, start_in: usize, end_in: usize) void {
         const items = self.buffer.items;
-        if (end_in - start_in < 2) return;
         var start = start_in;
         var end = end_in;
         var cluster = items[start].cluster;
@@ -998,6 +630,8 @@ const Shaper = struct {
         }
     }
 
+    /// Applies a contextual rule's nested lookups at their input positions,
+    /// keeping the positions in step when a ligature shortens the buffer.
     fn applyRecords(self: *Shaper, positions: *[max_context]usize, matched: usize, records: Bytes, record_count: usize) Error!?usize {
         var count: isize = @intCast(matched);
         var end: isize = @intCast(positions[matched - 1] + 1);
@@ -1043,30 +677,16 @@ const Shaper = struct {
         return @intCast(@max(end, 0));
     }
 
+    /// A device offset's variation delta from GDEF's store; hinting device
+    /// tables for specific sizes are ignored.
     fn deviceDelta(self: *const Shaper, table: Bytes, offset: u16) i32 {
         if (offset == 0) return 0;
         const device = table.from(offset) catch return 0;
-        const format = device.u16At(4) catch return 0;
-        if (format == 0x8000) {
-            const store = self.face.gdef.store orelse return 0;
-            if (!nonzero(self.coords)) return 0;
-            const delta = varDelta(store, device.u16At(0) catch return 0, device.u16At(2) catch return 0, self.coords);
-            return self.emRound(delta);
-        }
-        if (format < 1 or format > 3 or self.ppem == 0) return 0;
-        const start = device.u16At(0) catch return 0;
-        const end = device.u16At(2) catch return 0;
-        if (self.ppem < start or self.ppem > end) return 0;
-        const s = self.ppem - start;
-        const f: u5 = @intCast(format);
-        const word = device.u16At(6 + 2 * @as(usize, s >> (4 - f))) catch return 0;
-        const shift: u5 = @intCast(16 - (((s & ((@as(u32, 1) << (4 - f)) - 1)) + 1) << f));
-        const bits: u32 = @as(u32, word) >> shift;
-        const mask: u32 = @as(u32, 0xffff) >> @intCast(16 - (@as(u32, 1) << f));
-        var delta: i32 = @intCast(bits & mask);
-        if (delta >= @as(i32, @intCast((mask + 1) >> 1))) delta -= @intCast(mask + 1);
-        if (delta == 0) return 0;
-        return @intCast(@divTrunc(@as(i64, delta) * self.scale, self.ppem));
+        if ((device.u16At(4) catch return 0) != 0x8000) return 0;
+        const store = self.face.variations orelse return 0;
+        if (!nonzero(self.coords)) return 0;
+        const delta = varDelta(store, device.u16At(0) catch return 0, device.u16At(2) catch return 0, self.coords);
+        return @intFromFloat(std.math.clamp(@round(delta * self.multf), -1e9, 1e9));
     }
 
     fn valueSize(format: u16) usize {
@@ -1099,40 +719,15 @@ const Shaper = struct {
         if (format & 0x40 != 0) item.x_advance +|= self.deviceDelta(base, try record.u16At(at));
     }
 
-    fn anchor(self: *const Shaper, table: Bytes) Error![2]f32 {
-        const format = try table.u16At(0);
-        var x = self.emFloat(@floatFromInt(try table.i16At(2)));
-        var y = self.emFloat(@floatFromInt(try table.i16At(4)));
-        if (format == 3) {
-            x += @floatFromInt(self.deviceDelta(table, try table.u16At(6)));
-            y += @floatFromInt(self.deviceDelta(table, try table.u16At(8)));
-        }
-        return .{ x, y };
-    }
-
     fn position(self: *Shaper, kind: u16, sub: Bytes, i: usize) Error!?usize {
         const items = self.buffer.items;
         const glyph = items[i].glyph;
         switch (kind) {
-            1 => {
-                const index = coverage(offset16(sub, 2) orelse return null, glyph) orelse return null;
-                const format = try sub.u16At(4);
-                switch (try sub.u16At(0)) {
-                    1 => try self.applyValue(sub, format, try sub.from(6), &items[i]),
-                    2 => {
-                        if (index >= try sub.u16At(6)) return null;
-                        try self.applyValue(sub, format, try sub.from(8 + valueSize(format) * index), &items[i]);
-                    },
-                    else => return null,
-                }
-                return i + 1;
-            },
             2 => {
                 const index = coverage(offset16(sub, 2) orelse return null, glyph) orelse return null;
                 const format1 = try sub.u16At(4);
                 const format2 = try sub.u16At(6);
-                const j = self.next(i, false) orelse return null;
-                if (items[j].mask & self.mask == 0) return null;
+                const j = self.next(i) orelse return null;
                 const second = items[j].glyph;
                 const size1 = valueSize(format1);
                 const size2 = valueSize(format2);
@@ -1173,106 +768,6 @@ const Shaper = struct {
                     else => return null,
                 }
             },
-            3 => {
-                if (try sub.u16At(0) != 1) return null;
-                const cover = offset16(sub, 2) orelse return null;
-                const count = try sub.u16At(4);
-                const this_index = coverage(cover, glyph) orelse return null;
-                if (this_index >= count) return null;
-                const entry = offset16(sub, 6 + 4 * @as(usize, this_index)) orelse return null;
-                const p = self.prev(i, false) orelse return null;
-                const prev_index = coverage(cover, items[p].glyph) orelse return null;
-                if (prev_index >= count) return null;
-                const exit = offset16(sub, 6 + 4 * @as(usize, prev_index) + 2) orelse return null;
-                const exit_point = try self.anchor(exit);
-                const entry_point = try self.anchor(entry);
-                const exit_x: i32 = @intFromFloat(@round(exit_point[0]));
-                const entry_x: i32 = @intFromFloat(@round(entry_point[0]));
-                switch (self.direction) {
-                    .ltr => {
-                        items[p].x_advance = exit_x +| items[p].x_offset;
-                        const d = entry_x +| items[i].x_offset;
-                        items[i].x_advance -|= d;
-                        items[i].x_offset -|= d;
-                    },
-                    .rtl => {
-                        const d = exit_x +| items[p].x_offset;
-                        items[p].x_advance -|= d;
-                        items[p].x_offset -|= d;
-                        items[i].x_advance = entry_x +| items[i].x_offset;
-                    },
-                }
-                var child = p;
-                var parent = i;
-                var y_offset: i32 = @intFromFloat(@round(entry_point[1] - exit_point[1]));
-                if (self.props & 0x01 == 0) {
-                    child = i;
-                    parent = p;
-                    y_offset = -y_offset;
-                }
-                items[child].attach = .cursive;
-                items[child].chain = @intCast(@as(isize, @intCast(parent)) - @as(isize, @intCast(child)));
-                items[child].y_offset = y_offset;
-                if (items[parent].chain == -items[child].chain) {
-                    items[parent].chain = 0;
-                    items[parent].y_offset = 0;
-                }
-                return i + 1;
-            },
-            4, 5, 6 => {
-                if (try sub.u16At(0) != 1) return null;
-                const mark_index = coverage(offset16(sub, 2) orelse return null, glyph) orelse return null;
-                const class_count = try sub.u16At(6);
-                const marks = offset16(sub, 8) orelse return null;
-                const attached = offset16(sub, 10) orelse return null;
-                if (mark_index >= try marks.u16At(0)) return null;
-                const class = try marks.u16At(2 + 4 * @as(usize, mark_index));
-                if (class >= class_count) return null;
-                const mark_anchor = offset16(marks, 2 + 4 * @as(usize, mark_index) + 2) orelse return null;
-                const saved = self.props;
-                defer self.props = saved;
-                self.props = if (kind == 6) saved & ~ignore_flags else 0x08;
-                var j = self.prev(i, false) orelse return null;
-                while (kind == 4 and items[j].multiplied and items[j].lig_comp != 0 and j > 0) {
-                    const before = items[j - 1];
-                    if (before.isMark() or !before.multiplied or before.lig_id != items[j].lig_id or @as(u16, before.lig_comp) + 1 != items[j].lig_comp) break;
-                    j = self.prev(j, false) orelse return null;
-                }
-                self.props = saved;
-                const target = coverage(offset16(sub, 4) orelse return null, items[j].glyph) orelse return null;
-                if (target >= try attached.u16At(0)) return null;
-                var anchor_table: Bytes = undefined;
-                switch (kind) {
-                    4 => anchor_table = offset16(attached, 2 + 2 * (@as(usize, target) * class_count + class)) orelse return null,
-                    5 => {
-                        const ligature = offset16(attached, 2 + 2 * @as(usize, target)) orelse return null;
-                        const components = try ligature.u16At(0);
-                        if (components == 0) return null;
-                        const mark = items[i];
-                        const lig = items[j];
-                        const component: usize = if (lig.lig_id != 0 and lig.lig_id == mark.lig_id and mark.lig_comp > 0) @min(components, mark.lig_comp) - 1 else components - 1;
-                        anchor_table = offset16(ligature, 2 + 2 * (component * class_count + class)) orelse return null;
-                    },
-                    else => {
-                        if (!items[j].isMark()) return null;
-                        const id1 = items[i].lig_id;
-                        const id2 = items[j].lig_id;
-                        const comp1 = items[i].lig_comp;
-                        const comp2 = items[j].lig_comp;
-                        const good = if (id1 == id2) (id1 == 0 or comp1 == comp2) else ((id1 > 0 and comp1 == 0) or (id2 > 0 and comp2 == 0));
-                        if (!good) return null;
-                        anchor_table = offset16(attached, 2 + 2 * (@as(usize, target) * class_count + class)) orelse return null;
-                    },
-                }
-                const mark_point = try self.anchor(mark_anchor);
-                const base_point = try self.anchor(anchor_table);
-                items[i].x_offset = @intFromFloat(@round(base_point[0] - mark_point[0]));
-                items[i].y_offset = @intFromFloat(@round(base_point[1] - mark_point[1]));
-                items[i].attach = .mark;
-                items[i].chain = @intCast(@as(isize, @intCast(j)) - @as(isize, @intCast(i)));
-                return i + 1;
-            },
-            7, 8 => return self.contextual(kind == 8, sub, i),
             9 => {
                 if (try sub.u16At(0) != 1) return null;
                 const inner = try sub.u16At(2);
@@ -1280,29 +775,6 @@ const Shaper = struct {
                 return self.position(inner, try sub.from(try sub.u32At(4)), i);
             },
             else => return null,
-        }
-    }
-
-    fn propagate(self: *Shaper, i: usize, depth: u8) void {
-        const items = self.buffer.items;
-        const chain = items[i].chain;
-        if (chain == 0 or depth > 32) return;
-        items[i].chain = 0;
-        const target = @as(isize, @intCast(i)) + chain;
-        if (target < 0 or target >= items.len) return;
-        const j: usize = @intCast(target);
-        self.propagate(j, depth + 1);
-        if (items[i].attach == .cursive) {
-            items[i].y_offset +|= items[j].y_offset;
-            return;
-        }
-        items[i].x_offset +|= items[j].x_offset;
-        items[i].y_offset += items[j].y_offset;
-        if (j >= i) return;
-        if (self.direction == .ltr) {
-            for (items[j..i]) |item| items[i].x_offset -|= item.x_advance;
-        } else {
-            for (items[j + 1 .. i + 1]) |item| items[i].x_offset +|= item.x_advance;
         }
     }
 
@@ -1324,40 +796,20 @@ const Shaper = struct {
         };
     }
 
-    fn hasGlyph(self: *const Shaper, cp: u21) bool {
-        return self.nominal(cp) != 0;
-    }
-
-    fn mapCharacters(self: *Shaper) !void {
-        var out: std.ArrayList(Info) = .empty;
-        defer out.deinit(self.allocator);
-        try out.ensureTotalCapacity(self.allocator, self.buffer.items.len);
-        for (self.buffer.items) |item| {
-            if (isVariationSelector(item.cp)) {
-                if (out.items.len > 0) {
-                    const base = &out.items[out.items.len - 1];
-                    if (!isVariationSelector(base.cp) and base.preset == 0) if (self.face.variationGlyph(base.cp, item.cp)) |glyph| {
-                        base.preset = glyph;
-                        continue;
-                    };
-                }
-                try out.append(self.allocator, item);
-                continue;
-            }
-            if (self.hasGlyph(item.cp)) {
-                try out.append(self.allocator, item);
-                continue;
-            }
-            var fallback = item;
+    /// Characters the font lacks fall back like HarfBuzz: Unicode spaces
+    /// become the space glyph at their own width, and a non-breaking hyphen
+    /// becomes a hyphen.
+    fn mapCharacters(self: *Shaper) void {
+        const has_space = self.nominal(' ') != 0;
+        for (self.buffer.items) |*item| {
+            if (self.nominal(item.cp) != 0) continue;
             const space = spaceType(item.cp);
-            if (space != .none and self.hasGlyph(' ')) {
-                fallback.space = space;
-            } else if (item.cp == 0x2011 and self.hasGlyph(0x2010)) {
-                fallback.cp = 0x2010;
+            if (space != .none and has_space) {
+                item.space = space;
+            } else if (item.cp == 0x2011 and self.nominal(0x2010) != 0) {
+                item.cp = 0x2010;
             }
-            try out.append(self.allocator, fallback);
         }
-        std.mem.swap(std.ArrayList(Info), &self.buffer, &out);
     }
 };
 
@@ -1387,11 +839,7 @@ fn isDefaultIgnorable(cp: u21) bool {
     };
 }
 
-fn isExtendedPictographic(cp: u21) bool {
-    return (cp >= 0x1F000 and cp <= 0x1FAFF) or (cp >= 0x2600 and cp <= 0x27BF) or cp == 0x2B50 or cp == 0x2B55 or cp == 0x00A9 or cp == 0x00AE or cp == 0x203C or cp == 0x2049 or cp == 0x2122;
-}
-
-pub fn shape(allocator: std.mem.Allocator, face: *Face, coords: []const f32, size: f64, text: []const u8, start: usize, end: usize, direction: Direction) ![]Glyph {
+pub fn shape(allocator: std.mem.Allocator, face: *Face, coords: []const f32, size: f64, text: []const u8, start: usize, end: usize) ![]Glyph {
     if (!std.math.isFinite(size) or size <= 0 or size > 16384 or end > text.len) return error.InvalidText;
     if (start >= end) return allocator.alloc(Glyph, 0);
     const scale: i32 = @intFromFloat(@round(size * 64));
@@ -1400,46 +848,24 @@ pub fn shape(allocator: std.mem.Allocator, face: *Face, coords: []const f32, siz
         .allocator = allocator,
         .face = face,
         .coords = coords,
-        .scale = scale,
-        .ppem = @intFromFloat(@round(size)),
         .mult = @divTrunc(@as(i64, scale) << 16, upem),
         .multf = @as(f32, @floatFromInt(scale)) / @as(f32, @floatFromInt(upem)),
-        .direction = direction,
     };
     defer s.buffer.deinit(allocator);
 
     var view = std.unicode.Utf8View.initUnchecked(text[start..end]).iterator();
     var offset: usize = start;
-    var after_zwj = false;
     while (view.nextCodepointSlice()) |slice| {
         const cp = std.unicode.utf8Decode(slice) catch 0xFFFD;
-        var item: Info = .{ .cp = cp, .cluster = @intCast(offset) };
+        try s.buffer.append(allocator, .{ .cp = cp, .cluster = @intCast(offset), .ignorable = isDefaultIgnorable(cp) });
         offset += slice.len;
-        item.ignorable = isDefaultIgnorable(cp);
-        item.zwj = cp == 0x200D;
-        item.zwnj = cp == 0x200C;
-        item.continuation = item.zwj or (cp >= 0x1F3FB and cp <= 0x1F3FF) or (cp >= 0xE0020 and cp <= 0xE007F) or (cp >= 0xFF9E and cp <= 0xFF9F) or (after_zwj and isExtendedPictographic(cp));
-        after_zwj = item.zwj;
-        if (s.buffer.items.len > 0 and item.continuation) item.cluster = s.buffer.items[s.buffer.items.len - 1].cluster;
-        try s.buffer.append(allocator, item);
     }
-    s.max_len = @min(@max(64 * s.buffer.items.len, 16384), 1 << 20);
-    if (direction == .rtl) {
-        std.mem.reverse(Info, s.buffer.items);
-        s.direction = .ltr;
-    }
-    try s.mapCharacters();
-    if (direction == .rtl) for (s.buffer.items) |*item| {
-        item.mask |= rtlm_mask;
-    };
-    const plan = try face.planFor(direction, coords);
+    s.mapCharacters();
+    const plan = try face.planned();
 
     const space_glyph = s.nominal(' ');
-    for (s.buffer.items) |*item| {
-        item.glyph = if (item.preset != 0) item.preset else if (item.space != .none) space_glyph else s.nominal(item.cp);
-        item.props = if (face.gdef.classes != null) face.gdef.props(item.glyph) else base_glyph;
-    }
-    if (face.gsub) |layout| s.applyPlan(layout, plan.gsub, false);
+    for (s.buffer.items) |*item| item.glyph = if (item.space != .none) space_glyph else s.nominal(item.cp);
+    if (face.gsub) |layout| s.applyLookups(layout, plan.gsub, false);
 
     var i: usize = 0;
     while (i < s.buffer.items.len) {
@@ -1485,31 +911,13 @@ pub fn shape(allocator: std.mem.Allocator, face: *Face, coords: []const f32, siz
             .narrow => item.x_advance = @divTrunc(item.x_advance, 2),
         }
     }
-    if (face.gpos) |layout| s.applyPlan(layout, plan.gpos, true);
-    for (s.buffer.items) |*item| {
-        if (item.isMark()) {
-            item.x_advance = 0;
-            item.y_advance = 0;
-        }
-        if (item.ignored()) {
-            item.x_advance = 0;
-            item.y_advance = 0;
-            item.x_offset = 0;
-            item.y_offset = 0;
-        }
-    }
-    for (0..s.buffer.items.len) |k| s.propagate(k, 0);
-    if (s.direction == .rtl) std.mem.reverse(Info, s.buffer.items);
+    if (face.gpos) |layout| s.applyLookups(layout, plan.gpos, true);
 
     const glyphs = try allocator.alloc(Glyph, s.buffer.items.len);
-    for (s.buffer.items, glyphs) |item, *glyph| glyph.* = .{
-        .id = item.glyph,
-        .cluster = item.cluster,
-        .x_advance = item.x_advance,
-        .y_advance = item.y_advance,
-        .x_offset = item.x_offset,
-        .y_offset = item.y_offset,
-    };
+    for (s.buffer.items, glyphs) |item, *glyph| glyph.* = if (item.ignored())
+        .{ .id = item.glyph, .cluster = item.cluster }
+    else
+        .{ .id = item.glyph, .cluster = item.cluster, .x_advance = item.x_advance, .x_offset = item.x_offset, .y_offset = item.y_offset };
     return glyphs;
 }
 

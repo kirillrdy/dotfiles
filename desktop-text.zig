@@ -1,6 +1,6 @@
 //! Text layout into grayscale glyph masks. desktop-fonts.zig selects fonts and
 //! fallbacks, desktop-shape.zig shapes, desktop-opentype.zig reads outlines and
-//! desktop-path.zig rasterizes them; markup, bidi ordering, line breaking,
+//! desktop-path.zig rasterizes them; markup, line breaking,
 //! ellipsis and alignment are handled here, without Pango.
 const std = @import("std");
 const fonts = @import("desktop-fonts.zig");
@@ -76,8 +76,8 @@ const Face = struct {
         return .{ @as(f64, @floatFromInt(value[0])) / 1024, @as(f64, @floatFromInt(-value[1])) / 1024 };
     }
 
-    fn shape(self: *Face, allocator: std.mem.Allocator, text: []const u8, start: usize, end: usize, rtl: bool) ![]shaper.Glyph {
-        return shaper.shape(allocator, &self.shaping, self.coords[0..self.font.axis_count], self.size, text, start, end, if (rtl) .rtl else .ltr);
+    fn shape(self: *Face, allocator: std.mem.Allocator, text: []const u8, start: usize, end: usize) ![]shaper.Glyph {
+        return shaper.shape(allocator, &self.shaping, self.coords[0..self.font.axis_count], self.size, text, start, end);
     }
 
     fn destroy(self: *Face) void {
@@ -380,53 +380,13 @@ fn spanAttributes(text: []const u8, style: *Style) !void {
     }
 }
 
-const Class = enum { l, r, en, an, neutral, mark };
-
-fn classify(c: u21) Class {
+/// Punctuation, symbols, spaces and combining marks: characters that keep the
+/// previous character's font and never start a word.
+fn isNeutral(c: u21) bool {
     return switch (c) {
-        '0'...'9', 0x06F0...0x06F9 => .en,
-        0x0660...0x0669, 0x066B, 0x066C => .an,
-        0x0300...0x036F, 0x0483...0x0489, 0x0591...0x05BD, 0x05BF, 0x05C1, 0x05C2, 0x05C4, 0x05C5, 0x05C7, 0x0610...0x061A, 0x064B...0x065F, 0x0670, 0x06D6...0x06DC, 0x06DF...0x06E4, 0x06E7, 0x06E8, 0x06EA...0x06ED, 0x200C, 0x200D, 0xFE00...0xFE0F, 0x20D0...0x20FF => .mark,
-        0x200E => .l,
-        0x200F => .r,
-        0...0x2F, 0x3A...0x40, 0x5B...0x60, 0x7B...0xBF, 0xD7, 0xF7, 0x2000...0x200B, 0x2010...0x206F, 0x2070...0x20CF, 0x2100...0x2BFF, 0x3000...0x303F, 0xFE30...0xFE4F, 0xFF00...0xFF20, 0x1F000...0x1FAFF => .neutral,
-        else => if ((c >= 0x0590 and c <= 0x08FF) or (c >= 0xFB1D and c <= 0xFDFF) or (c >= 0xFE70 and c <= 0xFEFF) or (c >= 0x10800 and c <= 0x10FFF) or (c >= 0x1E800 and c <= 0x1EFFF)) .r else .l,
+        0...0x2F, 0x3A...0x40, 0x5B...0x60, 0x7B...0xBF, 0xD7, 0xF7, 0x0300...0x036F, 0x2000...0x206F, 0x2070...0x20CF, 0x20D0...0x20FF, 0x2100...0x2BFF, 0x3000...0x303F, 0xFE00...0xFE0F, 0xFE30...0xFE4F, 0xFF00...0xFF20, 0x1F000...0x1FAFF => true,
+        else => false,
     };
-}
-
-fn resolveLevels(classes: []const Class, levels: []u8, base: u8) void {
-    var last_strong: Class = if (base == 1) .r else .l;
-    for (classes, levels) |class, *level| {
-        level.* = switch (class) {
-            .l => if (base == 1) 2 else 0,
-            .r => 1,
-            .an => 2,
-            .en => if (base == 1 or last_strong == .r) 2 else 0,
-            .neutral, .mark => 255,
-        };
-        if (class == .l or class == .r) last_strong = class;
-    }
-    var i: usize = 0;
-    while (i < classes.len) {
-        if (levels[i] != 255) {
-            i += 1;
-            continue;
-        }
-        var j = i;
-        while (j < classes.len and levels[j] == 255) j += 1;
-        const before: ?u8 = if (i > 0) levels[i - 1] else null;
-        const after: ?u8 = if (j < classes.len) levels[j] else null;
-        const rtl = struct {
-            fn f(level: ?u8) ?bool {
-                return if (level) |l| l % 2 == 1 or l == 2 else null;
-            }
-        }.f;
-        const left = rtl(before);
-        const right = rtl(after);
-        const resolved: u8 = if (left != null and right != null and left.? == right.?) (if (left.?) @max(1, base) else base) else base;
-        for (i..j) |k| levels[k] = if (classes[k] == .mark and k > 0 and levels[k - 1] != 255) levels[k - 1] else resolved;
-        i = j;
-    }
 }
 
 const Item = struct {
@@ -435,7 +395,6 @@ const Item = struct {
     face: *Face,
     size: f64,
     weight: f64,
-    level: u8,
     style: Style,
 };
 
@@ -464,8 +423,6 @@ const Layout = struct {
     base: Description,
     items: std.ArrayList(Item) = .empty,
     advances: []f64 = &.{},
-    levels: []u8 = &.{},
-    paragraph_rtl: []bool = &.{},
     glyphs: std.ArrayList(Glyph) = .empty,
     decorations: std.ArrayList(Decoration) = .empty,
     logical_width: f64 = 0,
@@ -477,8 +434,6 @@ const Layout = struct {
     fn deinit(self: *Layout) void {
         self.items.deinit(self.allocator);
         self.allocator.free(self.advances);
-        self.allocator.free(self.levels);
-        self.allocator.free(self.paragraph_rtl);
         self.glyphs.deinit(self.allocator);
         self.decorations.deinit(self.allocator);
     }
@@ -518,59 +473,26 @@ const Layout = struct {
             try codepoints.append(self.allocator, .{ .offset = offset, .value = std.unicode.utf8Decode(slice) catch 0xFFFD });
             offset += slice.len;
         }
-        self.levels = try self.allocator.alloc(u8, text.len);
-        self.paragraph_rtl = try self.allocator.alloc(bool, text.len);
-        var start: usize = 0;
-        while (start < codepoints.items.len) {
-            var stop = start;
-            while (stop < codepoints.items.len and codepoints.items[stop].value != '\n') stop += 1;
-            const classes = try self.allocator.alloc(Class, stop - start);
-            defer self.allocator.free(classes);
-            var base: u8 = 0;
-            var found = false;
-            for (codepoints.items[start..stop], classes) |cp, *class| {
-                class.* = classify(cp.value);
-                if (!found and (class.* == .l or class.* == .r)) {
-                    base = if (class.* == .r) 1 else 0;
-                    found = true;
-                }
-            }
-            const levels = try self.allocator.alloc(u8, stop - start);
-            defer self.allocator.free(levels);
-            resolveLevels(classes, levels, base);
-            for (codepoints.items[start..stop], levels) |cp, level| {
-                const next = if (cp.offset < text.len) std.unicode.utf8ByteSequenceLength(text[cp.offset]) catch 1 else 1;
-                @memset(self.levels[cp.offset..][0..next], level);
-                @memset(self.paragraph_rtl[cp.offset..][0..next], base == 1);
-            }
-            if (stop < codepoints.items.len) {
-                self.levels[codepoints.items[stop].offset] = base;
-                self.paragraph_rtl[codepoints.items[stop].offset] = base == 1;
-            }
-            start = stop + 1;
-        }
         var current: ?Item = null;
         var previous_face: ?*Face = null;
         for (codepoints.items, 0..) |cp, index| {
             const style = self.styleAt(cp.offset);
             const owner = try self.renderer.family(self.descriptionFor(style));
-            const class = classify(cp.value);
             var chosen: ?*Face = null;
-            if ((class == .neutral or class == .mark) and previous_face != null and previous_face.?.has(cp.value)) chosen = previous_face;
+            if (isNeutral(cp.value) and previous_face != null and previous_face.?.has(cp.value)) chosen = previous_face;
             if (chosen == null) chosen = self.renderer.pick(owner, if (cp.value == '\n') ' ' else cp.value);
             const face = chosen orelse continue;
             previous_face = face;
             const size = self.options.size * style.scale;
-            const level = self.levels[cp.offset];
             const end = if (index + 1 < codepoints.items.len) codepoints.items[index + 1].offset else text.len;
             if (current) |*item| {
-                if (item.face == face and item.size == size and item.level == level and std.meta.eql(item.style, style) and cp.value != '\n') {
+                if (item.face == face and item.size == size and std.meta.eql(item.style, style) and cp.value != '\n') {
                     item.end = end;
                     continue;
                 }
                 try self.items.append(self.allocator, item.*);
             }
-            current = .{ .start = cp.offset, .end = end, .face = face, .size = size, .weight = self.descriptionFor(style).weight, .level = level, .style = style };
+            current = .{ .start = cp.offset, .end = end, .face = face, .size = size, .weight = self.descriptionFor(style).weight, .style = style };
             if (cp.value == '\n') {
                 try self.items.append(self.allocator, current.?);
                 current = null;
@@ -581,7 +503,7 @@ const Layout = struct {
 
     fn shape(self: *Layout, item: Item, start: usize, end: usize) ![]shaper.Glyph {
         item.face.configure(item.size, self.points(item.size), item.weight);
-        return item.face.shape(self.allocator, self.text, start, end, item.level % 2 == 1);
+        return item.face.shape(self.allocator, self.text, start, end);
     }
 
     fn measure(self: *Layout) !void {
@@ -618,7 +540,7 @@ const Layout = struct {
         const prev, const next = self.around(offset) orelse return false;
         if (next == ' ' or next == '\t') return false;
         if (prev == ' ' or prev == '\t' or prev == '-' or prev == 0x2010 or prev == 0x2013 or prev == 0x2014 or prev == '/') return true;
-        if (isWide(prev) or isWide(next)) return !(classify(next) == .neutral and !isWide(next)) or isWide(next);
+        if (isWide(prev) or isWide(next)) return !(isNeutral(next) and !isWide(next)) or isWide(next);
         return false;
     }
 
@@ -716,7 +638,7 @@ const Layout = struct {
         const prev, const next = self.around(offset) orelse return false;
         const letter = struct {
             fn f(c: u21) bool {
-                return if (c < 0x80) std.ascii.isAlphabetic(@intCast(c)) else (classify(c) == .l or classify(c) == .r) and !isWide(c);
+                return if (c < 0x80) std.ascii.isAlphabetic(@intCast(c)) else !isNeutral(c) and !isWide(c);
             }
         }.f;
         return letter(prev) and letter(next);
@@ -739,7 +661,7 @@ const Layout = struct {
             item.face = self.renderer.pick(owner, codepoint) orelse item.face;
         }
         item.face.configure(item.size, self.points(item.size), item.weight);
-        const glyphs = try item.face.shape(self.allocator, symbol, 0, symbol.len, item.level % 2 == 1);
+        const glyphs = try item.face.shape(self.allocator, symbol, 0, symbol.len);
         var total: f64 = 0;
         for (glyphs) |p| total += snap(p.x_advance);
         return .{ .glyphs = glyphs, .item = item, .width = total };
@@ -762,7 +684,7 @@ const Layout = struct {
         defer self.allocator.free(lines);
         const limit: ?f64 = if (self.options.width) |w| @floatFromInt(w) else null;
         var y: f64 = 0;
-        const Placed = struct { runs: []Run, width: f64, ascent: f64, descent: f64, ellipsis: ?Item, ellipsis_width: f64, rtl: bool, hyphen: ?Item };
+        const Placed = struct { runs: []Run, width: f64, ascent: f64, descent: f64, ellipsis: ?Item, ellipsis_width: f64, hyphen: ?Item };
         var placed: std.ArrayList(Placed) = .empty;
         defer {
             for (placed.items) |line| self.allocator.free(line.runs);
@@ -808,30 +730,6 @@ const Layout = struct {
                 ascent = m[0];
                 descent = m[1];
             }
-            var max_level: u8 = 0;
-            var min_odd: u8 = 255;
-            for (runs.items) |r| {
-                max_level = @max(max_level, r.item.level);
-                if (r.item.level % 2 == 1) min_odd = @min(min_odd, r.item.level);
-            }
-            if (ellipsis_item) |*item| {
-                if (runs.items.len > 0) item.level = runs.items[runs.items.len - 1].item.level;
-            }
-            var level = max_level;
-            while (level >= min_odd and level > 0) : (level -= 1) {
-                var i: usize = 0;
-                while (i < runs.items.len) {
-                    if (runs.items[i].item.level < level) {
-                        i += 1;
-                        continue;
-                    }
-                    var j = i;
-                    while (j < runs.items.len and runs.items[j].item.level >= level) j += 1;
-                    std.mem.reverse(Run, runs.items[i..j]);
-                    i = j;
-                }
-            }
-            const rtl = self.paragraph_rtl[line.start];
             var hyphen_item: ?Item = null;
             var hyphen_width: f64 = 0;
             if (line.hyphen and end > line.start) {
@@ -844,7 +742,7 @@ const Layout = struct {
             const line_width = if (ellipsis_item != null and limit != null) limit.? else self.width(line.start, end) + ellipsis_width + hyphen_width;
             widest = @max(widest, line_width);
             try placed.ensureUnusedCapacity(self.allocator, 1);
-            placed.appendAssumeCapacity(.{ .runs = try runs.toOwnedSlice(self.allocator), .width = line_width, .ascent = ascent, .descent = descent, .ellipsis = ellipsis_item, .ellipsis_width = ellipsis_width, .rtl = rtl, .hyphen = hyphen_item });
+            placed.appendAssumeCapacity(.{ .runs = try runs.toOwnedSlice(self.allocator), .width = line_width, .ascent = ascent, .descent = descent, .ellipsis = ellipsis_item, .ellipsis_width = ellipsis_width, .hyphen = hyphen_item });
         }
         const box = limit orelse widest;
         for (placed.items, 0..) |line, index| {
@@ -853,21 +751,13 @@ const Layout = struct {
             const extra = height - natural;
             const baseline = @round(y + extra / 2 + line.ascent);
             if (index == 0) self.baseline = @trunc(y + extra / 2 + line.ascent);
-            var alignment = self.options.alignment;
-            if (line.rtl) alignment = switch (alignment) {
-                .left => .right,
-                .right => .left,
-                .center => .center,
-            };
-            var x: f64 = switch (alignment) {
+            var x: f64 = switch (self.options.alignment) {
                 .left => 0,
                 .center => @floor((box - line.width) / 2 + 0.5),
                 .right => box - line.width,
             };
             self.logical_left = @min(self.logical_left, x);
             self.logical_width = @max(self.logical_width, x + line.width);
-            const ellipsis_first = line.ellipsis != null and line.ellipsis.?.level % 2 == 1;
-            if (ellipsis_first) x = try self.placeEllipsis(line.ellipsis.?, x, baseline);
             for (line.runs) |r| {
                 const shaped = try self.shape(r.item, r.start, r.end);
                 defer self.allocator.free(shaped);
@@ -890,7 +780,7 @@ const Layout = struct {
                     if (r.item.style.strike) try self.decorations.append(self.allocator, .{ .x = start_x, .width = x - start_x, .y = baseline - @round(r.item.size * 0.3), .thickness = thickness });
                 }
             }
-            if (line.ellipsis != null and !ellipsis_first) x = try self.placeEllipsis(line.ellipsis.?, x, baseline);
+            if (line.ellipsis) |ellipsis| x = try self.placeEllipsis(ellipsis, x, baseline);
             if (line.hyphen) |near| x = try self.placeSymbol(near, hyphen_symbol, x, baseline);
             y += height;
         }
@@ -1081,7 +971,7 @@ test "wrapped text masks preserve markup and fall back to literal invalid markup
     try std.testing.expectEqualSlices(u8, literal.pixels, invalid.pixels);
 }
 
-test "font descriptions, markup spans and bidi levels" {
+test "font descriptions and markup spans" {
     const bold = parseDescription("Adwaita Sans Bold Italic 11");
     try std.testing.expectEqualStrings("Adwaita Sans", bold.family);
     try std.testing.expectEqual(@as(f64, 700), bold.weight);
@@ -1095,10 +985,6 @@ test "font descriptions, markup spans and bidi levels" {
     try std.testing.expectEqual(@as(?f64, 700), parsed.spans[0].style.weight);
     try std.testing.expectError(error.InvalidMarkup, parseMarkup(arena.allocator(), "<b>open"));
     try std.testing.expectError(error.InvalidMarkup, parseMarkup(arena.allocator(), "<blink>x</blink>"));
-    const classes = [_]Class{ .l, .neutral, .r, .neutral, .r, .neutral, .en };
-    var levels: [classes.len]u8 = undefined;
-    resolveLevels(&classes, &levels, 0);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 1, 1, 1, 1, 2 }, &levels);
 }
 
 test "markup weights outside the CSS range fall back to normal" {
