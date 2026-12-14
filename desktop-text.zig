@@ -44,7 +44,6 @@ const Face = struct {
     file: opentype.Mapped,
     font: opentype.Font,
     shaping: shaper.Face,
-    embolden: bool,
     design: [opentype.max_axes]f32 = @splat(0),
     coords: [opentype.max_axes]f32 = @splat(0),
     size: f64 = 0,
@@ -87,19 +86,15 @@ const Face = struct {
 };
 
 const Family = struct {
-    matches: []const fonts.Match,
-    faces: []?*Face,
-    failed: []bool,
-    weight: f64,
+    matches: [2]fonts.Match,
+    faces: [2]?*Face = @splat(null),
+    failed: [2]bool = @splat(false),
 
     fn destroy(self: *Family, allocator: std.mem.Allocator) void {
         for (self.faces) |entry| if (entry) |loaded| {
             loaded.destroy();
             allocator.destroy(loaded);
         };
-        allocator.free(self.faces);
-        allocator.free(self.failed);
-        allocator.free(self.matches);
         allocator.destroy(self);
     }
 };
@@ -151,17 +146,8 @@ pub const Renderer = struct {
         try self.families.ensureUnusedCapacity(allocator, 1);
         const key = try allocator.dupe(u8, lookup);
         errdefer allocator.free(key);
-        const matches = try fonts.sort(allocator, self.resources.fontCatalog(), description.family, description.weight, description.italic);
-        errdefer allocator.free(matches);
-        if (matches.len == 0) return error.FontMap;
-        const faces = try allocator.alloc(?*Face, matches.len);
-        errdefer allocator.free(faces);
-        const failed = try allocator.alloc(bool, matches.len);
-        errdefer allocator.free(failed);
         const value = try allocator.create(Family);
-        @memset(faces, null);
-        @memset(failed, false);
-        value.* = .{ .matches = matches, .faces = faces, .failed = failed, .weight = description.weight };
+        value.* = .{ .matches = fonts.select(description.family, description.weight, description.italic) };
         self.families.putAssumeCapacity(key, value);
         return value;
     }
@@ -171,8 +157,10 @@ pub const Renderer = struct {
         if (owner.failed[index]) return null;
         owner.failed[index] = true;
         const match = owner.matches[index];
-        const file = opentype.Mapped.open(self.resources.io, match.font.path) orelse return null;
-        const font = opentype.Font.init(file.bytes, @intCast(match.font.index)) catch {
+        var path: [std.fs.max_path_bytes]u8 = undefined;
+        const file_path = std.fmt.bufPrint(&path, "{s}/{s}", .{ fonts.directory, match.file }) catch return null;
+        const file = opentype.Mapped.open(self.resources.io, file_path) orelse return null;
+        const font = opentype.Font.init(file.bytes, 0) catch {
             file.close();
             return null;
         };
@@ -180,7 +168,7 @@ pub const Renderer = struct {
             file.close();
             return null;
         };
-        value.* = .{ .file = file, .font = font, .shaping = undefined, .embolden = match.embolden };
+        value.* = .{ .file = file, .font = font, .shaping = undefined };
         value.shaping = shaper.Face.init(self.resources.allocator, &value.font);
         owner.faces[index] = value;
         return value;
@@ -200,7 +188,7 @@ pub const Renderer = struct {
         const key: GlyphKey = .{ .face = owner, .glyph = id, .size = @intFromFloat(owner.size * 64), .points = @intFromFloat(owner.points * 64), .weight = @intFromFloat(owner.weight) };
         if (self.glyphs.get(key)) |cached| return cached;
         const allocator = self.resources.allocator;
-        const rendered = opentype.render(allocator, &owner.font, id, owner.coords[0..owner.font.axis_count], owner.size, owner.embolden) catch return null;
+        const rendered = opentype.render(allocator, &owner.font, id, owner.coords[0..owner.font.axis_count], owner.size) catch return null;
         self.glyphs.put(allocator, key, rendered) catch {
             allocator.free(rendered.pixels);
             return null;
@@ -528,20 +516,11 @@ const Layout = struct {
         return c == ' ' or c == '\t';
     }
 
-    fn isWide(codepoint: u21) bool {
-        return switch (codepoint) {
-            0x1100...0x115F, 0x2E80...0x303E, 0x3041...0x33FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xA000...0xA4CF, 0xAC00...0xD7A3, 0xF900...0xFAFF, 0xFE30...0xFE4F, 0xFF00...0xFF60, 0xFFE0...0xFFE6, 0x20000...0x3FFFD => true,
-            else => false,
-        };
-    }
-
     fn breakAllowed(self: *const Layout, offset: usize) bool {
         if (offset == 0 or offset >= self.text.len) return false;
         const prev, const next = self.around(offset) orelse return false;
         if (next == ' ' or next == '\t') return false;
-        if (prev == ' ' or prev == '\t' or prev == '-' or prev == 0x2010 or prev == 0x2013 or prev == 0x2014 or prev == '/') return true;
-        if (isWide(prev) or isWide(next)) return !(isNeutral(next) and !isWide(next)) or isWide(next);
-        return false;
+        return prev == ' ' or prev == '\t' or prev == '-' or prev == 0x2010 or prev == 0x2013 or prev == 0x2014 or prev == '/';
     }
 
     fn breakLines(self: *Layout) ![]Line {
@@ -638,7 +617,7 @@ const Layout = struct {
         const prev, const next = self.around(offset) orelse return false;
         const letter = struct {
             fn f(c: u21) bool {
-                return if (c < 0x80) std.ascii.isAlphabetic(@intCast(c)) else !isNeutral(c) and !isWide(c);
+                return if (c < 0x80) std.ascii.isAlphabetic(@intCast(c)) else !isNeutral(c);
             }
         }.f;
         return letter(prev) and letter(next);
@@ -1021,7 +1000,6 @@ test "the renderer caches free everything whichever allocation fails" {
     defer test_environment.deinit();
     var resources: Resources = .init(std.testing.allocator, std.testing.io, &test_environment);
     defer resources.deinit();
-    _ = resources.fontCatalog();
     const text = "<b>Bold</b> \u{645}\u{631}\u{62D}\u{628}\u{627} text";
     const options: Renderer.Options = .{ .size = 14, .markup = true };
     var index: usize = 0;

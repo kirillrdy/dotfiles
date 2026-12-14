@@ -1,7 +1,7 @@
 //! OpenType font reading without FreeType: the sfnt container and collections,
-//! character mapping, metadata, TrueType (glyf) outlines and font variations
-//! (fvar, avar and gvar). CFF-flavored fonts have no outlines here, so font
-//! discovery skips them. Outlines come out in font units with y pointing up.
+//! character mapping, TrueType (glyf) outlines and font variations (fvar, avar
+//! and gvar). CFF-flavored fonts have no outlines here. Outlines come out in
+//! font units with y pointing up.
 const std = @import("std");
 const linux = std.os.linux;
 const darwin = @import("builtin").os.tag.isDarwin();
@@ -28,12 +28,6 @@ pub const Mapped = struct {
     pub fn close(self: Mapped) void {
         if (darwin) return @import("desktop-darwin.zig").unmap(self.bytes);
         _ = linux.munmap(self.bytes.ptr, self.bytes.len);
-    }
-
-    pub fn faces(self: Mapped) u32 {
-        const file: Bytes = .{ .data = self.bytes };
-        if ((file.u32At(0) catch return 0) != tag("ttcf")) return 1;
-        return @min(file.u32At(8) catch 0, 256);
     }
 };
 
@@ -89,11 +83,8 @@ pub const Font = struct {
     glyf: ?Bytes = null,
     loca: ?Bytes = null,
     gvar: ?Bytes = null,
-    name: ?Bytes = null,
-    os2: ?Bytes = null,
     head: Bytes = .{ .data = &.{} },
     avar: ?Bytes = null,
-    color: bool = false,
     axes: [max_axes]Axis = undefined,
     axis_count: usize = 0,
     directory: usize = 0,
@@ -121,11 +112,8 @@ pub const Font = struct {
                 tag("glyf") => self.glyf = table,
                 tag("loca") => self.loca = table,
                 tag("gvar") => self.gvar = table,
-                tag("name") => self.name = table,
-                tag("OS/2") => self.os2 = table,
                 tag("fvar") => fvar = table,
                 tag("avar") => self.avar = table,
-                tag("CBDT"), tag("sbix"), tag("COLR") => self.color = true,
                 else => {},
             }
         }
@@ -147,10 +135,6 @@ pub const Font = struct {
             return .{ .data = self.data.slice(start, length) catch return null };
         }
         return null;
-    }
-
-    pub fn scalable(self: *const Font) bool {
-        return self.glyf != null and self.loca != null;
     }
 
     fn selectCmap(self: *Font, table: Bytes) Error!void {
@@ -668,110 +652,17 @@ pub const Font = struct {
             }
         }
     }
-
-    pub const Names = struct {
-        typographic: ?[]const u8 = null,
-        legacy: ?[]const u8 = null,
-
-        pub fn deinit(self: Names, allocator: std.mem.Allocator) void {
-            if (self.typographic) |name| allocator.free(name);
-            if (self.legacy) |name| allocator.free(name);
-        }
-    };
-
-    pub fn familyNames(self: *const Font, allocator: std.mem.Allocator) Error!Names {
-        const table = self.name orelse return .{};
-        var names: Names = .{};
-        errdefer names.deinit(allocator);
-        var other: Names = .{};
-        defer other.deinit(allocator);
-        const count = try table.u16At(2);
-        const strings = try table.u16At(4);
-        for (0..count) |i| {
-            const record = 6 + 12 * i;
-            const platform = try table.u16At(record);
-            const language = try table.u16At(record + 4);
-            const id = try table.u16At(record + 6);
-            const slot = switch (id) {
-                16 => &names.typographic,
-                1 => &names.legacy,
-                else => continue,
-            };
-            const windows = platform == 3 and language == 0x409;
-            const mac = platform == 1 and language == 0;
-            const at = @as(usize, strings) + try table.u16At(record + 10);
-            const length = try table.u16At(record + 8);
-            if (!windows and !(mac and slot.* == null)) {
-                const fallback = if (id == 16) &other.typographic else &other.legacy;
-                if ((platform == 0 or platform == 3) and fallback.* == null) {
-                    const raw = table.slice(at, length) catch continue;
-                    fallback.* = try utf16be(allocator, raw);
-                }
-                continue;
-            }
-            const raw = try table.slice(at, length);
-            const value = if (windows) try utf16be(allocator, raw) else try std.ascii.allocLowerString(allocator, raw);
-            if (slot.*) |old| allocator.free(old);
-            slot.* = value;
-        }
-        if (names.typographic == null) std.mem.swap(?[]const u8, &names.typographic, &other.typographic);
-        if (names.legacy == null) std.mem.swap(?[]const u8, &names.legacy, &other.legacy);
-        return names;
-    }
-
-    fn utf16be(allocator: std.mem.Allocator, raw: []const u8) Error![]const u8 {
-        var out: std.ArrayList(u8) = .empty;
-        errdefer out.deinit(allocator);
-        var i: usize = 0;
-        while (i + 1 < raw.len) : (i += 2) {
-            var cp: u21 = std.mem.readInt(u16, raw[i..][0..2], .big);
-            if (cp >= 0xd800 and cp <= 0xdbff and i + 3 < raw.len) {
-                const low = std.mem.readInt(u16, raw[i + 2 ..][0..2], .big);
-                if (low >= 0xdc00 and low <= 0xdfff) {
-                    cp = 0x10000 + ((cp - 0xd800) << 10) + (low - 0xdc00);
-                    i += 2;
-                }
-            }
-            var buffer: [4]u8 = undefined;
-            const length = std.unicode.utf8Encode(cp, &buffer) catch continue;
-            for (buffer[0..length]) |byte| try out.append(allocator, std.ascii.toLower(byte));
-        }
-        return out.toOwnedSlice(allocator);
-    }
-
-    pub const Style = struct { weight: f32, width: u16, italic: bool, bold: bool };
-
-    pub fn style(self: *const Font) Style {
-        const mac = self.head.u16At(44) catch 0;
-        var result: Style = .{ .weight = if (mac & 1 != 0) 700 else 400, .width = 5, .italic = mac & 2 != 0, .bold = mac & 1 != 0 };
-        if (self.os2) |os2| {
-            const weight = os2.u16At(4) catch 0;
-            const width = os2.u16At(6) catch 0;
-            const selection = os2.u16At(62) catch 0;
-            if (weight >= 1 and weight <= 1000) result.weight = @floatFromInt(weight);
-            if (width >= 1 and width <= 9) result.width = width;
-            result.italic = result.italic or selection & 1 != 0;
-            result.bold = result.bold or selection & 0x20 != 0;
-        }
-        return result;
-    }
-
-    pub fn findAxis(self: *const Font, axis_tag: *const [4]u8) ?Axis {
-        for (self.axes[0..self.axis_count]) |entry| if (entry.tag == tag(axis_tag)) return entry;
-        return null;
-    }
 };
 
 pub const Bitmap = struct { left: i32, top: i32, width: u32, height: u32, pixels: []u8 };
 
-pub fn render(allocator: std.mem.Allocator, font: *const Font, glyph: u32, coords: []const f32, size: f64, embolden: bool) Error!Bitmap {
+pub fn render(allocator: std.mem.Allocator, font: *const Font, glyph: u32, coords: []const f32, size: f64) Error!Bitmap {
     var outline: path.Path = .{};
     defer outline.deinit(allocator);
     try font.outline(allocator, glyph, coords, &outline);
     const bounds = outline.bounds() orelse return .{ .left = 0, .top = 0, .width = 0, .height = 0, .pixels = &.{} };
     const scale = size / @as(f64, @floatFromInt(font.units_per_em));
-    const grow: f64 = if (embolden) size / 24 / 2 else 0;
-    const edges = [4]f64{ @floor(bounds[0] * scale - grow), @ceil(bounds[2] * scale + grow), @floor(bounds[1] * scale - grow), @ceil(bounds[3] * scale + grow) };
+    const edges = [4]f64{ @floor(bounds[0] * scale), @ceil(bounds[2] * scale), @floor(bounds[1] * scale), @ceil(bounds[3] * scale) };
     for (edges) |edge| if (!(@abs(edge) <= 1 << 24)) return .{ .left = 0, .top = 0, .width = 0, .height = 0, .pixels = &.{} };
     const left: i32 = @intFromFloat(edges[0]);
     const right: i32 = @intFromFloat(edges[1]);
@@ -783,13 +674,9 @@ pub fn render(allocator: std.mem.Allocator, font: *const Font, glyph: u32, coord
     const transform: path.Transform = .{ .a = scale, .b = 0, .c = 0, .d = -scale, .e = -@as(f64, @floatFromInt(left)), .f = @floatFromInt(top) };
     const mask = path.fillMask(allocator, outline, transform, .nonzero, width, height) catch return error.OutOfMemory;
     defer mask.deinit(allocator);
-    var stroke_mask: ?path.Mask = null;
-    defer if (stroke_mask) |m| m.deinit(allocator);
-    if (embolden) stroke_mask = path.strokeMask(allocator, outline, transform, .{ .width = 2 * grow, .join = .round }, width, height) catch return error.OutOfMemory;
     const pixels = try allocator.alloc(u8, @as(usize, width) * height);
     for (0..height) |y| for (0..width) |x| {
-        var coverage = mask.at(@intCast(x), @intCast(y));
-        if (stroke_mask) |m| coverage = @max(coverage, m.at(@intCast(x), @intCast(y)));
+        const coverage = mask.at(@intCast(x), @intCast(y));
         pixels[y * width + x] = @intFromFloat(@round(std.math.clamp(coverage, 0, 1) * 255));
     };
     return .{ .left = left, .top = top, .width = width, .height = height, .pixels = pixels };

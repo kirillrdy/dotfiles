@@ -26,13 +26,6 @@ let
       ''
         sox ${pkgs.sound-theme-freedesktop}/share/sounds/freedesktop/stereo/audio-volume-change.oga -t wav -e signed-integer -b 16 "$out"
       '';
-  # The fonts the checks render with.
-  fontsConf = pkgs.makeFontsConf {
-    fontDirectories = [
-      pkgs.adwaita-fonts
-      pkgs.dejavu_fonts
-    ];
-  };
   # Pre-build Zig's compiler_rt, build_runner and maker once per toolchain.
   zigGlobalCache =
     pkgs.runCommand "zig-0.17-global-cache"
@@ -91,7 +84,7 @@ pkgs.stdenv.mkDerivation {
     pkgs.glslang
   ];
   passthru = {
-    inherit zigGlobalCache fontsConf;
+    inherit zigGlobalCache;
   };
   WAYLAND_PROTOCOLS_DIR = "${pkgs.wayland-protocols}/share/wayland-protocols";
   # Only protocol XML; nixpkgs lists it for Linux alone.
@@ -112,6 +105,8 @@ pkgs.stdenv.mkDerivation {
   DESKTOP_RUNTIME_SOUND_FILE = "${feedbackSound}";
   DESKTOP_RUNTIME_CODEX_ICON = "${codexIcon}";
   DESKTOP_RUNTIME_XLOCALE_DIR = "${composeData}/share/X11/locale";
+  # Adwaita Sans and Adwaita Mono, the only fonts the desktop draws with.
+  DESKTOP_RUNTIME_FONT_DIR = "${pkgs.adwaita-fonts}/share/fonts/Adwaita";
   DESKTOP_RUNTIME_DATA_DIRS = "${placeholder "out"}/share:${pkgs.adwaita-icon-theme}/share";
   buildPhase = ''
     cp -r ${zigGlobalCache} "$TMPDIR/zig-cache"
@@ -132,7 +127,6 @@ pkgs.stdenv.mkDerivation {
       export VK_DRIVER_FILES=${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json
     ''
     + ''
-      export FONTCONFIG_FILE=${fontsConf}
       export XDG_CACHE_HOME="$TMPDIR/cache"
       mkdir -p "$XDG_CACHE_HOME"
       # Unit and ABI checks run without a display or a D-Bus session.
