@@ -101,7 +101,8 @@ pkgs.stdenv.mkDerivation {
   DESKTOP_RUNTIME_SOUND_FILE = "${feedbackSound}";
   DESKTOP_RUNTIME_CODEX_ICON = "${codexIcon}";
   DESKTOP_RUNTIME_XLOCALE_DIR = "${composeData}/share/X11/locale";
-  # Adwaita Sans and Adwaita Mono, the only fonts the desktop draws with.
+  # The desktop draws with Adwaita Sans and Adwaita Mono, and emoji with Noto.
+  DESKTOP_RUNTIME_EMOJI_FONT = "${pkgs.noto-fonts-color-emoji}/share/fonts/noto/NotoColorEmoji.ttf";
   DESKTOP_RUNTIME_FONT_DIR = "${pkgs.adwaita-fonts}/share/fonts/Adwaita";
   DESKTOP_RUNTIME_DATA_DIRS = "${placeholder "out"}/share:${pkgs.adwaita-icon-theme}/share";
   buildPhase = ''

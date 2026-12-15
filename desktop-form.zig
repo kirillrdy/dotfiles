@@ -657,7 +657,7 @@ pub const Form = struct {
     }
     fn makeMask(self: *Form, value: []const u8, width: u32, bold: bool) !text.Mask {
         const scale: f64 = @floatFromInt(self.scale);
-        return self.renderer.renderLayout(self.allocator, value, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = if (bold) @as(f64, 15) else 14, .scale = scale, .width = width * self.scale, .lines = 2, .ellipsize = true, .origin = .top });
+        return self.renderer.renderLayout(self.allocator, value, .{ .weight = if (bold) 700 else 400, .size = if (bold) 15 else 14, .scale = scale, .width = width * self.scale, .lines = 2, .ellipsize = true });
     }
     fn prepareLayout(self: *Form, width: u32, scale: u32) void {
         if (self.scale != scale or self.width != width) {
@@ -678,7 +678,7 @@ pub const Form = struct {
         }
         @memset(target.pixels, 0xff242428);
         const canvas: raster.Canvas = .{ .target = target, .scale = @floatFromInt(scale) };
-        if (self.title_mask == null) self.title_mask = try self.renderer.renderLayout(self.allocator, self.title, .{ .font = "Adwaita Sans Bold", .size = 22, .scale = @floatFromInt(scale), .width = (width - 48) * scale, .ellipsize = true, .origin = .top });
+        if (self.title_mask == null) self.title_mask = try self.renderer.renderLayout(self.allocator, self.title, .{ .weight = 700, .size = 22, .scale = @floatFromInt(scale), .width = (width - 48) * scale, .ellipsize = true });
         if (!footer) drawText(canvas, self.title_mask.?, 24, 24, 0xffffff);
         for (self.items.items) |field| {
             if (field.pinned != footer) continue;

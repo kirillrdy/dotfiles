@@ -141,13 +141,13 @@ pub const View = struct {
                 .caps => "Caps lock is on.",
             };
             if (value.len == 0) continue;
-            const font: []const u8, const size: f64 = switch (label) {
-                .time => .{ "Adwaita Sans Light", 85.333 },
-                .date => .{ "Adwaita Sans", 21.333 },
-                .name => .{ "Adwaita Sans Extra-Bold", 20 },
-                else => .{ "Adwaita Sans", 14.667 },
+            const weight: f64, const size: f64 = switch (label) {
+                .time => .{ 300, 85.333 },
+                .date => .{ 400, 21.333 },
+                .name => .{ 800, 20 },
+                else => .{ 400, 14.667 },
             };
-            slot.* = login.label(self.allocator, &self.renderer, value, font, size, scale);
+            slot.* = login.label(self.allocator, &self.renderer, value, weight, size, scale);
         }
     }
 

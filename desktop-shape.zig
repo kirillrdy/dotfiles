@@ -1,10 +1,11 @@
 //! OpenType shaping for the desktop's own English text, left to right with the
 //! Latin script. Characters map through cmap; GSUB applies the ligature and
-//! contextual alternate features (rlig, liga, clig, calt) with single,
-//! ligature and contextual lookups; glyphs advance by hmtx with HVAR deltas;
-//! GPOS pair kerning (kern) adjusts them, including variation-store deltas
-//! for variable fonts; MVAR adjusts line metrics. Marks, cursive attachment,
-//! feature variations and right-to-left text are not handled.
+//! contextual alternate features (rlig, liga, clig, calt) with the lookups
+//! Adwaita Sans has, and for emoji fonts ccmp, which joins sequences: single, ligature and coverage-based chained context.
+//! Glyphs advance by hmtx with HVAR deltas; GPOS pair kerning (kern) adjusts
+//! them, including variation-store deltas for variable fonts; MVAR adjusts
+//! line metrics. Marks, cursive attachment, feature variations and
+//! right-to-left text are not handled.
 const std = @import("std");
 const opentype = @import("desktop-opentype.zig");
 
@@ -333,7 +334,7 @@ const Plan = struct {
 
     fn init(face: *const Face) !Plan {
         var self: Plan = .{};
-        if (face.gsub) |layout| self.gsub = try layout.collect(face.allocator, &.{ "rlig", "liga", "clig", "calt" });
+        if (face.gsub) |layout| self.gsub = try layout.collect(face.allocator, if (face.font.cblc != null) &.{"ccmp"} else &.{ "rlig", "liga", "clig", "calt" });
         errdefer face.allocator.free(self.gsub);
         if (face.gpos) |layout| self.gpos = try layout.collect(face.allocator, &.{"kern"});
         return self;
@@ -345,15 +346,11 @@ const Plan = struct {
     }
 };
 
-const Space = enum(u8) { none, em, em_2, em_3, em_4, em_5, em_6, em_16, em_4_18, figure, punctuation, narrow, space };
-
 const Info = struct {
     glyph: u32 = 0,
-    cp: u21 = 0,
     cluster: u32 = 0,
     ignorable: bool = false,
     substituted: bool = false,
-    space: Space = .none,
     x_advance: i32 = 0,
     x_offset: i32 = 0,
     y_offset: i32 = 0,
@@ -494,14 +491,14 @@ const Shaper = struct {
                     const components = try ligature.u16At(2);
                     if (components == 0) continue;
                     var positions: [max_context]usize = undefined;
-                    const rest: Sequence = .{ .kind = .glyphs, .data = try ligature.from(4) };
+                    const rest: Sequence = .{ .data = try ligature.from(4) };
                     if (!self.matchInput(i, rest, components, &positions)) continue;
                     self.ligate(positions[0..components], try ligature.u16At(0));
                     return i + 1;
                 }
                 return null;
             },
-            5, 6 => return self.contextual(kind == 6, sub, i),
+            6 => return self.chainedContext(sub, i),
             7 => {
                 if (try sub.u16At(0) != 1) return null;
                 const inner = try sub.u16At(2);
@@ -535,93 +532,21 @@ const Shaper = struct {
         for (items[start..end]) |*item| item.cluster = cluster;
     }
 
-    fn contextual(self: *Shaper, chained: bool, sub: Bytes, i: usize) Error!?usize {
-        const glyph = self.buffer.items[i].glyph;
-        const format = try sub.u16At(0);
+    fn chainedContext(self: *Shaper, sub: Bytes, i: usize) Error!?usize {
+        if (try sub.u16At(0) != 3) return null;
+        const backtrack = try sub.u16At(2);
+        const input_at = 4 + 2 * @as(usize, backtrack);
+        const input = try sub.u16At(input_at);
+        if (input == 0) return null;
+        const lookahead_at = input_at + 2 + 2 * @as(usize, input);
+        const lookahead = try sub.u16At(lookahead_at);
+        const records_at = lookahead_at + 2 + 2 * @as(usize, lookahead);
+        if (coverage(offset16(sub, input_at + 2) orelse return null, self.buffer.items[i].glyph) == null) return null;
         var positions: [max_context]usize = undefined;
-        switch (format) {
-            1, 2 => {
-                const index = coverage(offset16(sub, 2) orelse return null, glyph) orelse return null;
-                var backtrack_classes: ?Bytes = null;
-                var input_classes: ?Bytes = null;
-                var lookahead_classes: ?Bytes = null;
-                var set_index: usize = index;
-                var sets_at: usize = 4;
-                if (format == 2) {
-                    if (chained) {
-                        backtrack_classes = offset16(sub, 4);
-                        input_classes = offset16(sub, 6);
-                        lookahead_classes = offset16(sub, 8);
-                        sets_at = 10;
-                    } else {
-                        input_classes = offset16(sub, 4);
-                        sets_at = 6;
-                    }
-                    set_index = classOf(input_classes orelse return null, glyph);
-                }
-                if (set_index >= try sub.u16At(sets_at)) return null;
-                const set = offset16(sub, sets_at + 2 + 2 * set_index) orelse return null;
-                const kind: Sequence.Kind = if (format == 2) .classes else .glyphs;
-                const rules = try set.u16At(0);
-                for (0..rules) |r| {
-                    const rule = offset16(set, 2 + 2 * r) orelse continue;
-                    var at: usize = 0;
-                    var backtrack: usize = 0;
-                    var backtrack_data: Bytes = rule;
-                    if (chained) {
-                        backtrack = try rule.u16At(0);
-                        backtrack_data = try rule.from(2);
-                        at = 2 + 2 * backtrack;
-                    }
-                    const input = try rule.u16At(at);
-                    if (input == 0) continue;
-                    var lookahead: usize = 0;
-                    var lookahead_data: Bytes = rule;
-                    var records_count: usize = undefined;
-                    var records: Bytes = undefined;
-                    if (chained) {
-                        const lookahead_at = at + 2 + 2 * (@as(usize, input) - 1);
-                        lookahead = try rule.u16At(lookahead_at);
-                        lookahead_data = try rule.from(lookahead_at + 2);
-                        const records_at = lookahead_at + 2 + 2 * lookahead;
-                        records_count = try rule.u16At(records_at);
-                        records = try rule.from(records_at + 2);
-                    } else {
-                        records_count = try rule.u16At(at + 2);
-                        records = try rule.from(at + 4 + 2 * (@as(usize, input) - 1));
-                    }
-                    const input_data = try rule.from(at + if (chained) @as(usize, 2) else 4);
-                    if (!self.matchInput(i, .{ .kind = kind, .data = input_data, .classes = input_classes }, input, &positions)) continue;
-                    if (!self.matchContext(i, false, .{ .kind = kind, .data = backtrack_data, .classes = backtrack_classes }, backtrack)) continue;
-                    if (!self.matchContext(positions[input - 1], true, .{ .kind = kind, .data = lookahead_data, .classes = lookahead_classes }, lookahead)) continue;
-                    return self.applyRecords(&positions, input, records, records_count);
-                }
-                return null;
-            },
-            3 => {
-                if (!chained) {
-                    const input = try sub.u16At(2);
-                    const records_count = try sub.u16At(4);
-                    if (input == 0) return null;
-                    if (coverage(offset16(sub, 6) orelse return null, glyph) == null) return null;
-                    if (!self.matchInput(i, .{ .kind = .coverages, .data = try sub.from(8), .base = sub }, input, &positions)) return null;
-                    return self.applyRecords(&positions, input, try sub.from(6 + 2 * @as(usize, input)), records_count);
-                }
-                const backtrack = try sub.u16At(2);
-                const input_at = 4 + 2 * @as(usize, backtrack);
-                const input = try sub.u16At(input_at);
-                if (input == 0) return null;
-                const lookahead_at = input_at + 2 + 2 * @as(usize, input);
-                const lookahead = try sub.u16At(lookahead_at);
-                const records_at = lookahead_at + 2 + 2 * @as(usize, lookahead);
-                if (coverage(offset16(sub, input_at + 2) orelse return null, glyph) == null) return null;
-                if (!self.matchInput(i, .{ .kind = .coverages, .data = try sub.from(input_at + 4), .base = sub }, input, &positions)) return null;
-                if (!self.matchContext(i, false, .{ .kind = .coverages, .data = try sub.from(4), .base = sub }, backtrack)) return null;
-                if (!self.matchContext(positions[input - 1], true, .{ .kind = .coverages, .data = try sub.from(lookahead_at + 2), .base = sub }, lookahead)) return null;
-                return self.applyRecords(&positions, input, try sub.from(records_at + 2), try sub.u16At(records_at));
-            },
-            else => return null,
-        }
+        if (!self.matchInput(i, .{ .data = try sub.from(input_at + 4), .coverages = sub }, input, &positions)) return null;
+        if (!self.matchContext(i, false, .{ .data = try sub.from(4), .coverages = sub }, backtrack)) return null;
+        if (!self.matchContext(positions[input - 1], true, .{ .data = try sub.from(lookahead_at + 2), .coverages = sub }, lookahead)) return null;
+        return self.applyRecords(&positions, input, try sub.from(records_at + 2), try sub.u16At(records_at));
     }
 
     /// Applies a contextual rule's nested lookups at their input positions,
@@ -771,56 +696,17 @@ const Shaper = struct {
             else => return null,
         }
     }
-
-    fn spaceType(cp: u21) Space {
-        return switch (cp) {
-            0x00A0, 0x1680 => .space,
-            0x2000, 0x2002 => .em_2,
-            0x2001, 0x2003, 0x3000 => .em,
-            0x2004 => .em_3,
-            0x2005 => .em_4,
-            0x2006 => .em_6,
-            0x2007 => .figure,
-            0x2008 => .punctuation,
-            0x2009 => .em_5,
-            0x200A => .em_16,
-            0x202F => .narrow,
-            0x205F => .em_4_18,
-            else => .none,
-        };
-    }
-
-    /// Characters the font lacks fall back like HarfBuzz: Unicode spaces
-    /// become the space glyph at their own width, and a non-breaking hyphen
-    /// becomes a hyphen.
-    fn mapCharacters(self: *Shaper) void {
-        const has_space = self.nominal(' ') != 0;
-        for (self.buffer.items) |*item| {
-            if (self.nominal(item.cp) != 0) continue;
-            const space = spaceType(item.cp);
-            if (space != .none and has_space) {
-                item.space = space;
-            } else if (item.cp == 0x2011 and self.nominal(0x2010) != 0) {
-                item.cp = 0x2010;
-            }
-        }
-    }
 };
 
+/// Glyph ids to match, or offsets of coverage tables within `coverages`.
 const Sequence = struct {
-    const Kind = enum { glyphs, classes, coverages };
-    kind: Kind,
     data: Bytes,
-    classes: ?Bytes = null,
-    base: Bytes = .{ .data = &.{} },
+    coverages: ?Bytes = null,
 
     fn matches(self: Sequence, k: usize, glyph: u32) bool {
         const value = self.data.u16At(2 * k) catch return false;
-        return switch (self.kind) {
-            .glyphs => glyph == value,
-            .classes => if (self.classes) |table| classOf(table, glyph) == value else value == 0,
-            .coverages => coverage(self.base.from(value) catch return false, glyph) != null,
-        };
+        const base = self.coverages orelse return glyph == value;
+        return coverage(base.from(value) catch return false, glyph) != null;
     }
 };
 
@@ -851,14 +737,12 @@ pub fn shape(allocator: std.mem.Allocator, face: *Face, coords: []const f32, siz
     var offset: usize = start;
     while (view.nextCodepointSlice()) |slice| {
         const cp = std.unicode.utf8Decode(slice) catch 0xFFFD;
-        try s.buffer.append(allocator, .{ .cp = cp, .cluster = @intCast(offset), .ignorable = isDefaultIgnorable(cp) });
+        try s.buffer.append(allocator, .{ .glyph = s.nominal(cp), .cluster = @intCast(offset), .ignorable = isDefaultIgnorable(cp) });
         offset += slice.len;
     }
-    s.mapCharacters();
     const plan = try face.planned();
 
     const space_glyph = s.nominal(' ');
-    for (s.buffer.items) |*item| item.glyph = if (item.space != .none) space_glyph else s.nominal(item.cp);
     if (face.gsub) |layout| s.applyLookups(layout, plan.gsub, false);
 
     var i: usize = 0;
@@ -874,37 +758,7 @@ pub fn shape(allocator: std.mem.Allocator, face: *Face, coords: []const f32, siz
         i += 1;
     }
 
-    for (s.buffer.items) |*item| {
-        item.x_advance = s.em(@intFromFloat(face.advance(item.glyph, coords)));
-        switch (item.space) {
-            .none, .space => {},
-            .em, .em_2, .em_3, .em_4, .em_5, .em_6, .em_16 => {
-                const n: i32 = switch (item.space) {
-                    .em => 1,
-                    .em_2 => 2,
-                    .em_3 => 3,
-                    .em_4 => 4,
-                    .em_5 => 5,
-                    .em_6 => 6,
-                    else => 16,
-                };
-                item.x_advance = @divTrunc(scale + @divTrunc(n, 2), n);
-            },
-            .em_4_18 => item.x_advance = @intCast(@divTrunc(@as(i64, scale) * 4, 18)),
-            .figure => for ('0'..'9' + 1) |digit| {
-                const g = s.nominal(@intCast(digit));
-                if (g != 0) {
-                    item.x_advance = s.em(@intFromFloat(face.advance(g, coords)));
-                    break;
-                }
-            },
-            .punctuation => {
-                const g = if (s.nominal('.') != 0) s.nominal('.') else s.nominal(',');
-                if (g != 0) item.x_advance = s.em(@intFromFloat(face.advance(g, coords)));
-            },
-            .narrow => item.x_advance = @divTrunc(item.x_advance, 2),
-        }
-    }
+    for (s.buffer.items) |*item| item.x_advance = s.em(@intFromFloat(face.advance(item.glyph, coords)));
     if (face.gpos) |layout| s.applyLookups(layout, plan.gpos, true);
 
     const glyphs = try allocator.alloc(Glyph, s.buffer.items.len);

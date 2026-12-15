@@ -283,8 +283,8 @@ pub const View = struct {
         for (self.users) |*user| {
             const name = user.display_name orelse continue;
             if (name.len == 0) continue;
-            user.list_mask = login.label(self.allocator, &self.renderer, name, "Adwaita Sans Bold", 16, scale);
-            user.prompt_mask = login.label(self.allocator, &self.renderer, name, "Adwaita Sans Extra-Bold", 20, scale);
+            user.list_mask = login.label(self.allocator, &self.renderer, name, 700, 16, scale);
+            user.prompt_mask = login.label(self.allocator, &self.renderer, name, 800, 20, scale);
         }
         self.power_icon = icons.load(self.resources, self.allocator, "system-shutdown-symbolic", 16, scale, icons.white);
     }
@@ -306,14 +306,14 @@ pub const View = struct {
                 .power_off => "Power Off…",
             };
             if (value.len == 0) continue;
-            const font: []const u8, const size: f64 = switch (label) {
-                .clock => .{ "Adwaita Sans Bold", 14.667 },
-                .username_title => .{ "Adwaita Sans Extra-Bold", 20 },
-                .not_listed => .{ "Adwaita Sans", 13.333 },
-                .@"suspend", .restart, .power_off => .{ "Adwaita Sans", 14 },
-                else => .{ "Adwaita Sans", 14.667 },
+            const weight: f64, const size: f64 = switch (label) {
+                .clock => .{ 700, 14.667 },
+                .username_title => .{ 800, 20 },
+                .not_listed => .{ 400, 13.333 },
+                .@"suspend", .restart, .power_off => .{ 400, 14 },
+                else => .{ 400, 14.667 },
             };
-            slot.* = login.label(self.allocator, &self.renderer, value, font, size, scale);
+            slot.* = login.label(self.allocator, &self.renderer, value, weight, size, scale);
         }
     }
 
@@ -329,8 +329,8 @@ pub const View = struct {
         self.custom_text_len = clamped.len;
         if (clamped.len == 0 or self.scale == 0) return;
         const slice: []const u8 = self.custom_text_buf[0..clamped.len];
-        self.custom_entry_mask = login.label(self.allocator, &self.renderer, slice, "Adwaita Sans", 14.667, self.scale);
-        self.custom_title_mask = login.label(self.allocator, &self.renderer, slice, "Adwaita Sans Extra-Bold", 20, self.scale);
+        self.custom_entry_mask = login.label(self.allocator, &self.renderer, slice, 400, 14.667, self.scale);
+        self.custom_title_mask = login.label(self.allocator, &self.renderer, slice, 800, 20, self.scale);
     }
 
     fn maskExtent(self: *const View, mask: ?text.Mask) [2]f64 {

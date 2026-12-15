@@ -1,4 +1,4 @@
-//! Text layout into grayscale glyph masks. desktop-fonts.zig selects fonts and
+//! Text layout into grayscale glyph masks, with emoji in color. desktop-fonts.zig selects fonts and
 //! fallbacks, desktop-shape.zig shapes, desktop-opentype.zig reads outlines and
 //! desktop-path.zig rasterizes them; markup, line breaking,
 //! ellipsis and alignment are handled here, without Pango.
@@ -11,6 +11,8 @@ const Resources = @import("desktop-resources.zig").Resources;
 
 pub const Mask = struct {
     pixels: []u8,
+    /// Emoji as premultiplied ARGB, one per pixel; empty without any.
+    colors: []const u32 = &.{},
     width: u32,
     height: u32,
     left: i32,
@@ -21,14 +23,14 @@ pub const Mask = struct {
 
     pub fn deinit(self: Mask, allocator: std.mem.Allocator) void {
         allocator.free(self.pixels);
+        allocator.free(self.colors);
     }
     pub fn paint(self: Mask, canvas: @import("desktop-raster.zig").Canvas, x: f64, y: f64, color: @import("desktop-raster.zig").Color) void {
-        @import("desktop-raster.zig").mask(canvas.target, .{
-            .x = @as(i32, @intFromFloat((x + canvas.origin.x) * canvas.scale)) + self.left,
-            .y = @as(i32, @intFromFloat((y + canvas.origin.y) * canvas.scale)) + self.top,
-            .width = self.width,
-            .height = self.height,
-        }, self.pixels, color);
+        self.paintAt(canvas.target, @as(i32, @intFromFloat((x + canvas.origin.x) * canvas.scale)) + self.left, @as(i32, @intFromFloat((y + canvas.origin.y) * canvas.scale)) + self.top, color);
+    }
+    /// Paints with the mask's corner, not the text's origin, at a target pixel.
+    pub fn paintAt(self: Mask, target: @import("desktop-raster.zig").Buffer, x: i32, y: i32, color: @import("desktop-raster.zig").Color) void {
+        @import("desktop-raster.zig").maskColors(target, .{ .x = x, .y = y, .width = self.width, .height = self.height }, self.pixels, self.colors, color);
     }
     pub fn paintCentered(self: Mask, canvas: @import("desktop-raster.zig").Canvas, bounds: @import("desktop-raster.zig").Rect, centered: bool, color: @import("desktop-raster.zig").Color) void {
         const w: f64 = @as(f64, @floatFromInt(self.logical_width)) / canvas.scale;
@@ -105,25 +107,22 @@ pub const Renderer = struct {
             allocator.destroy(loaded);
         };
         var glyphs = self.glyphs.valueIterator();
-        while (glyphs.next()) |bitmap| allocator.free(bitmap.pixels);
+        while (glyphs.next()) |bitmap| bitmap.deinit(allocator);
         self.glyphs.deinit(allocator);
         self.* = .{ .resources = self.resources };
     }
 
-    pub fn render(self: *Renderer, allocator: std.mem.Allocator, font: []const u8, size: u32, value: []const u8) !Mask {
-        return self.renderLayout(allocator, value, .{ .font = font, .size = @floatFromInt(size) });
-    }
-
     pub const Options = struct {
-        font: []const u8 = "Adwaita Sans",
-        /// In logical pixels; `scale` device pixels each.
+        mono: bool = false,
+        weight: f64 = 400,
+        /// In logical pixels; `line_height` and `width` are in device pixels.
         size: f64,
         scale: f64 = 1,
         line_height: ?u32 = null,
         width: ?u32 = null,
         alignment: enum(u32) { left, center, right } = .left,
         ellipsize: bool = false,
-        origin: enum { baseline, top } = .baseline,
+        origin: enum { baseline, top } = .top,
         lines: ?u32 = null,
         markup: bool = false,
     };
@@ -134,7 +133,7 @@ pub const Renderer = struct {
         if (self.failed[index]) return null;
         self.failed[index] = true;
         var path: [std.fs.max_path_bytes]u8 = undefined;
-        const file_path = std.fmt.bufPrint(&path, "{s}/{s}", .{ fonts.directory, @tagName(which) }) catch return null;
+        const file_path = if (which == .emoji) fonts.emoji_file else std.fmt.bufPrint(&path, "{s}/{s}", .{ fonts.directory, @tagName(which) }) catch return null;
         const file = opentype.Mapped.open(self.resources.io, file_path) orelse return null;
         const font = opentype.Font.init(file.bytes) catch {
             file.close();
@@ -150,8 +149,8 @@ pub const Renderer = struct {
         return value;
     }
 
-    fn pick(self: *Renderer, description: Description, codepoint: u21) ?*Face {
-        const files = fonts.select(description.family, description.weight, description.italic);
+    fn pick(self: *Renderer, options: Options, style: Style, codepoint: u21) ?*Face {
+        const files = fonts.select(style.mono orelse options.mono, (style.weight orelse options.weight) > 550, style.italic orelse false);
         for (files) |file| if (self.face(file)) |candidate| if (candidate.has(codepoint)) return candidate;
         return self.face(files[0]) orelse self.face(files[1]);
     }
@@ -162,7 +161,7 @@ pub const Renderer = struct {
         const allocator = self.resources.allocator;
         const rendered = opentype.render(allocator, &owner.font, id, owner.coords[0..owner.font.axis_count], owner.size) catch return null;
         self.glyphs.put(allocator, key, rendered) catch {
-            allocator.free(rendered.pixels);
+            rendered.deinit(allocator);
             return null;
         };
         return rendered;
@@ -185,7 +184,6 @@ pub const Renderer = struct {
             .text = if (parsed) |markup| markup.text else value,
             .spans = if (parsed) |markup| markup.spans else &.{},
             .options = options,
-            .base = parseDescription(options.font),
         };
         defer layout.deinit();
         try layout.run();
@@ -193,45 +191,13 @@ pub const Renderer = struct {
     }
 };
 
-const Description = struct { family: []const u8, weight: f64 = 400, italic: bool = false };
-
-fn parseDescription(text: []const u8) Description {
-    var result: Description = .{ .family = std.mem.trim(u8, text, " ") };
-    const styles = [_]struct { word: []const u8, weight: ?f64 = null, italic: bool = false }{
-        .{ .word = "Thin", .weight = 100 },      .{ .word = "Ultra-Light", .weight = 200 }, .{ .word = "Extra-Light", .weight = 200 },
-        .{ .word = "Light", .weight = 300 },     .{ .word = "Semi-Light", .weight = 350 },  .{ .word = "Book", .weight = 380 },
-        .{ .word = "Regular", .weight = 400 },   .{ .word = "Normal", .weight = 400 },      .{ .word = "Medium", .weight = 500 },
-        .{ .word = "Semi-Bold", .weight = 600 }, .{ .word = "Semibold", .weight = 600 },    .{ .word = "Demi-Bold", .weight = 600 },
-        .{ .word = "Bold", .weight = 700 },      .{ .word = "Ultra-Bold", .weight = 800 },  .{ .word = "Extra-Bold", .weight = 800 },
-        .{ .word = "Heavy", .weight = 900 },     .{ .word = "Black", .weight = 900 },       .{ .word = "Italic", .italic = true },
-        .{ .word = "Oblique", .italic = true },
-    };
-    while (true) {
-        const space = std.mem.lastIndexOfScalar(u8, result.family, ' ') orelse break;
-        const word = result.family[space + 1 ..];
-        var matched = false;
-        if (std.fmt.parseFloat(f64, word)) |_| {
-            matched = true;
-        } else |_| for (styles) |style| if (std.ascii.eqlIgnoreCase(word, style.word)) {
-            if (style.weight) |weight| result.weight = weight;
-            if (style.italic) result.italic = true;
-            matched = true;
-            break;
-        };
-        if (!matched) break;
-        result.family = std.mem.trimEnd(u8, result.family[0..space], " ,");
-    }
-    if (result.family.len == 0) result.family = "Sans";
-    return result;
-}
-
 const Style = struct {
     weight: ?f64 = null,
     italic: ?bool = null,
     scale: f64 = 1,
     underline: bool = false,
     strike: bool = false,
-    family: ?[]const u8 = null,
+    mono: ?bool = null,
 };
 const Span = struct { start: usize, end: usize, style: Style };
 const Markup = struct {
@@ -297,7 +263,7 @@ fn parseMarkup(allocator: std.mem.Allocator, value: []const u8) !Markup {
         } else if (eql(u8, name, "s")) {
             style.strike = true;
         } else if (eql(u8, name, "tt")) {
-            style.family = "monospace";
+            style.mono = true;
         } else if (eql(u8, name, "big")) {
             style.scale = 1.2;
         } else if (eql(u8, name, "small") or eql(u8, name, "sub") or eql(u8, name, "sup")) {
@@ -336,7 +302,7 @@ fn spanAttributes(text: []const u8, style: *Style) !void {
         } else if (eql(u8, name, "size") or eql(u8, name, "font_size")) {
             style.scale = if (eql(u8, value, "larger")) 1.2 else if (eql(u8, value, "smaller")) 1.0 / 1.2 else if (eql(u8, value, "large")) 1.2 else if (eql(u8, value, "small")) 1.0 / 1.2 else if (eql(u8, value, "x-large")) 1.44 else if (eql(u8, value, "x-small")) 1.0 / 1.44 else 1;
         } else if (eql(u8, name, "face") or eql(u8, name, "font_family")) {
-            style.family = value;
+            style.mono = fonts.isMonospace(value);
         } else if (eql(u8, name, "foreground") or eql(u8, name, "fgcolor") or eql(u8, name, "color") or eql(u8, name, "background") or eql(u8, name, "bgcolor") or eql(u8, name, "alpha") or eql(u8, name, "fgalpha") or eql(u8, name, "lang") or eql(u8, name, "font") or eql(u8, name, "font_desc") or eql(u8, name, "rise") or eql(u8, name, "letter_spacing") or eql(u8, name, "stretch") or eql(u8, name, "variant")) {} else return error.InvalidMarkup;
     }
 }
@@ -382,7 +348,6 @@ const Layout = struct {
     text: []const u8,
     spans: []const Span,
     options: Renderer.Options,
-    base: Description,
     items: std.ArrayList(Item) = .empty,
     advances: []f64 = &.{},
     glyphs: std.ArrayList(Glyph) = .empty,
@@ -408,17 +373,9 @@ const Layout = struct {
             style.scale = std.math.clamp(style.scale * span.style.scale, 1.0 / 64.0, 64);
             style.underline = style.underline or span.style.underline;
             style.strike = style.strike or span.style.strike;
-            if (span.style.family) |f| style.family = f;
+            if (span.style.mono) |v| style.mono = v;
         };
         return style;
-    }
-
-    fn descriptionFor(self: *const Layout, style: Style) Description {
-        return .{
-            .family = style.family orelse self.base.family,
-            .weight = style.weight orelse self.base.weight,
-            .italic = style.italic orelse self.base.italic,
-        };
     }
 
     fn points(self: *const Layout, size: f64) f64 {
@@ -429,14 +386,29 @@ const Layout = struct {
         var view = std.unicode.Utf8View.initUnchecked(self.text).iterator();
         var current: ?Item = null;
         var previous_face: ?*Face = null;
+        var previous_value: u21 = 0;
         while (view.nextCodepointSlice()) |slice| {
             const end = view.i;
             const offset = end - slice.len;
             const value = std.unicode.utf8Decode(slice) catch 0xFFFD;
             const style = self.styleAt(offset);
             var chosen: ?*Face = null;
-            if (isNeutral(value) and previous_face != null and previous_face.?.has(value)) chosen = previous_face;
-            if (chosen == null) chosen = self.renderer.pick(self.descriptionFor(style), if (value == '\n') ' ' else value);
+            if (previous_face) |previous| {
+                const stays = if (previous.font.cblc == null) isNeutral(value) and previous.has(value) else switch (value) {
+                    // Joiners, variation selectors, keycaps and flag tags.
+                    0x200D, 0x20E3, 0xFE0E, 0xFE0F, 0xE0020...0xE007F => true,
+                    else => previous_value == 0x200D and previous.has(value),
+                };
+                if (stays) chosen = previous;
+            }
+            previous_value = value;
+            const next = view.peek(1);
+            if (std.mem.eql(u8, next, "\u{FE0F}") or (fonts.isEmoji(value) and !std.mem.eql(u8, next, "\u{FE0E}"))) {
+                if (self.renderer.face(.emoji)) |emoji| if (emoji.has(value)) {
+                    chosen = emoji;
+                };
+            }
+            if (chosen == null) chosen = self.renderer.pick(self.options, style, if (value == '\n') ' ' else value);
             const face = chosen orelse continue;
             previous_face = face;
             const size = self.options.size * self.options.scale * style.scale;
@@ -447,7 +419,7 @@ const Layout = struct {
                 }
                 try self.items.append(self.allocator, item.*);
             }
-            current = .{ .start = offset, .end = end, .face = face, .size = size, .weight = self.descriptionFor(style).weight, .style = style };
+            current = .{ .start = offset, .end = end, .face = face, .size = size, .weight = style.weight orelse self.options.weight, .style = style };
             if (value == '\n') {
                 try self.items.append(self.allocator, current.?);
                 current = null;
@@ -602,7 +574,7 @@ const Layout = struct {
         var item = near;
         const codepoint = std.unicode.utf8Decode(symbol) catch '-';
         if (!item.face.has(codepoint)) {
-            item.face = self.renderer.pick(self.descriptionFor(item.style), codepoint) orelse item.face;
+            item.face = self.renderer.pick(self.options, item.style, codepoint) orelse item.face;
         }
         item.face.configure(item.size, self.points(item.size), item.weight);
         const glyphs = try item.face.shape(self.allocator, symbol, 0, symbol.len);
@@ -613,9 +585,9 @@ const Layout = struct {
 
     fn run(self: *Layout) !void {
         if (self.text.len == 0) {
-            const face = self.renderer.pick(self.base, ' ') orelse return error.FontMap;
+            const face = self.renderer.pick(self.options, .{}, ' ') orelse return error.FontMap;
             const size = self.options.size * self.options.scale;
-            face.configure(size, self.points(size), self.base.weight);
+            face.configure(size, self.points(size), self.options.weight);
             const metrics = face.extents();
             self.logical_height = metrics[0] + metrics[1];
             self.baseline = @trunc(metrics[0]);
@@ -798,11 +770,21 @@ const Layout = struct {
         const h: u32 = @intCast(bottom - top);
         if (w > 32768 or h > 4096 or @as(u64, w) * h > 16 * 1024 * 1024) return error.TextTooLarge;
         const pixels = try allocator.alloc(u8, @as(usize, w) * h);
+        errdefer allocator.free(pixels);
         @memset(pixels, 0);
+        const has_colors = for (placed.items) |p| {
+            if (p.bitmap.colors.len > 0) break true;
+        } else false;
+        const colors = try allocator.alloc(u32, if (has_colors) pixels.len else 0);
+        @memset(colors, 0);
         for (placed.items) |p| {
             const bx: usize = @intCast(p.x - left);
             const by: usize = @intCast(p.y - top);
             for (0..p.bitmap.height) |row| {
+                if (p.bitmap.colors.len > 0) {
+                    @import("desktop-path.zig").overSpan(colors[(by + row) * w + bx ..][0..p.bitmap.width], p.bitmap.colors[row * p.bitmap.width ..][0..p.bitmap.width], 255);
+                    continue;
+                }
                 const out = pixels[(by + row) * w + bx ..][0..p.bitmap.width];
                 for (out, p.bitmap.pixels[row * p.bitmap.width ..][0..p.bitmap.width]) |*dst, src| dst.* = @intCast(@min(255, @as(u16, dst.*) + src));
             }
@@ -815,6 +797,7 @@ const Layout = struct {
         }
         var result = result_base;
         result.pixels = pixels;
+        result.colors = colors;
         result.width = w;
         result.height = h;
         result.left = left;
@@ -829,9 +812,9 @@ test "variable font weight changes native glyph coverage" {
     defer env.deinit();
     var renderer: Renderer = .{ .resources = &env.resources };
     defer renderer.deinit();
-    const regular = try renderer.renderLayout(std.testing.allocator, "Build complete", .{ .size = 14.666, .origin = .top });
+    const regular = try renderer.renderLayout(std.testing.allocator, "Build complete", .{ .size = 14.666 });
     defer regular.deinit(std.testing.allocator);
-    const bold = try renderer.renderLayout(std.testing.allocator, "Build complete", .{ .font = "Adwaita Sans Bold", .size = 14.666, .origin = .top });
+    const bold = try renderer.renderLayout(std.testing.allocator, "Build complete", .{ .weight = 700, .size = 14.666 });
     defer bold.deinit(std.testing.allocator);
     var regular_coverage: u64 = 0;
     for (regular.pixels) |value| regular_coverage += value;
@@ -847,18 +830,18 @@ test "text masks preserve Unicode, physical scale, baseline and empty strings" {
     var renderer: Renderer = .{ .resources = &env.resources };
     defer renderer.deinit();
     const allocator = std.testing.allocator;
-    const small = try renderer.render(allocator, "Adwaita Sans Bold", 11, "300 × 180 東京");
+    const small = try renderer.renderLayout(allocator, "300 × 180 東京", .{ .weight = 700, .size = 11, .origin = .baseline });
     defer small.deinit(allocator);
-    const large = try renderer.render(allocator, "Adwaita Sans Bold", 22, "300 × 180 東京");
+    const large = try renderer.renderLayout(allocator, "300 × 180 東京", .{ .weight = 700, .size = 22, .origin = .baseline });
     defer large.deinit(allocator);
     try std.testing.expect(small.width > 0 and small.height > 0 and small.top < 0);
     try std.testing.expect(std.mem.indexOfNone(u8, small.pixels, &.{0}) != null);
     try std.testing.expect(large.width > small.width and large.height > small.height);
-    const empty = try renderer.render(allocator, "Adwaita Sans Bold", 11, "");
+    const empty = try renderer.renderLayout(allocator, "", .{ .weight = 700, .size = 11, .origin = .baseline });
     defer empty.deinit(allocator);
     try std.testing.expectEqual(@as(usize, 0), empty.pixels.len);
-    try std.testing.expectError(error.InvalidText, renderer.render(allocator, "Adwaita Sans", 0, "text"));
-    try std.testing.expectError(error.InvalidText, renderer.render(allocator, "Adwaita Sans", 11, "\xff"));
+    try std.testing.expectError(error.InvalidText, renderer.renderLayout(allocator, "text", .{ .weight = 700, .size = 0, .origin = .baseline }));
+    try std.testing.expectError(error.InvalidText, renderer.renderLayout(allocator, "\xff", .{ .weight = 700, .size = 11, .origin = .baseline }));
 }
 
 test "bounded text masks center short labels and ellipsize Unicode at both scales" {
@@ -869,12 +852,12 @@ test "bounded text masks center short labels and ellipsize Unicode at both scale
     defer renderer.deinit();
     const allocator = std.testing.allocator;
     for ([_]u32{ 1, 2 }) |scale| {
-        const short = try renderer.renderLayout(allocator, "X", .{ .size = 14.6666666667 * @as(f64, @floatFromInt(scale)), .width = 200 * scale, .alignment = .center, .ellipsize = true, .origin = .top });
+        const short = try renderer.renderLayout(allocator, "X", .{ .size = 14.6666666667 * @as(f64, @floatFromInt(scale)), .width = 200 * scale, .alignment = .center, .ellipsize = true });
         defer short.deinit(allocator);
         try std.testing.expect(short.left > @as(i32, @intCast(80 * scale)));
         try std.testing.expect(short.width < 40 * scale);
         try std.testing.expect(short.top >= 0);
-        const long = try renderer.renderLayout(allocator, "A long window title — 東京 نافذة 🌍", .{ .size = 14.6666666667 * @as(f64, @floatFromInt(scale)), .width = 80 * scale, .alignment = .center, .ellipsize = true, .origin = .top });
+        const long = try renderer.renderLayout(allocator, "A long window title — 東京 نافذة 🌍", .{ .size = 14.6666666667 * @as(f64, @floatFromInt(scale)), .width = 80 * scale, .alignment = .center, .ellipsize = true });
         defer long.deinit(allocator);
         try std.testing.expect(long.width > 0 and long.width <= 82 * scale);
         try std.testing.expect(long.height > 0);
@@ -889,7 +872,7 @@ test "wrapped text masks preserve markup and fall back to literal invalid markup
     var renderer: Renderer = .{ .resources = &env.resources };
     defer renderer.deinit();
     const allocator = std.testing.allocator;
-    const options: Renderer.Options = .{ .size = 15, .width = 100, .lines = 3, .ellipsize = true, .markup = true, .origin = .top };
+    const options: Renderer.Options = .{ .size = 15, .width = 100, .lines = 3, .ellipsize = true, .markup = true };
     const wrapped = try renderer.renderLayout(allocator, "<b>Hello 東京</b> world. More text wraps onto several lines, with an ellipsis after the third line and no visible markup delimiters.", options);
     defer wrapped.deinit(allocator);
     try std.testing.expect(wrapped.ellipsized);
@@ -903,12 +886,7 @@ test "wrapped text masks preserve markup and fall back to literal invalid markup
     try std.testing.expectEqualSlices(u8, literal.pixels, invalid.pixels);
 }
 
-test "font descriptions and markup spans" {
-    const bold = parseDescription("Adwaita Sans Bold Italic 11");
-    try std.testing.expectEqualStrings("Adwaita Sans", bold.family);
-    try std.testing.expectEqual(@as(f64, 700), bold.weight);
-    try std.testing.expect(bold.italic);
-    try std.testing.expectEqualStrings("monospace", parseDescription("monospace").family);
+test "markup spans" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const parsed = try parseMarkup(arena.allocator(), "a <b>b&amp;</b><span weight='light' size='larger'>c</span>&#x41;");
@@ -964,4 +942,28 @@ test "the renderer caches free everything whichever allocation fails" {
         if (!failing.has_induced_failure) break;
     }
     try std.testing.expect(index > 10);
+}
+
+test "emoji are drawn in color, joined into one glyph per sequence" {
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
+    var renderer: Renderer = .{ .resources = &env.resources };
+    defer renderer.deinit();
+    const allocator = std.testing.allocator;
+    const options: Renderer.Options = .{ .size = 15 };
+    const single = try renderer.renderLayout(allocator, "\u{1F600}", options);
+    defer single.deinit(allocator);
+    try std.testing.expect(std.mem.indexOfNone(u32, single.colors, &.{0}) != null);
+    try std.testing.expect(std.mem.indexOfNone(u8, single.pixels, &.{0}) == null);
+    // A skin tone, a family, a flag, a heart, a rainbow flag, a keycap and a tag flag.
+    for ([_][]const u8{ "\u{1F44D}\u{1F3FD}", "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", "\u{1F1E6}\u{1F1FA}", "\u{2764}\u{FE0F}", "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}", "1\u{FE0F}\u{20E3}", "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}", "\u{2705}" }) |sequence| {
+        const joined = try renderer.renderLayout(allocator, sequence, options);
+        defer joined.deinit(allocator);
+        try std.testing.expect(joined.colors.len > 0);
+        try std.testing.expectEqual(single.logical_width, joined.logical_width);
+    }
+    const plain = try renderer.renderLayout(allocator, "Build 123 #4 \u{2014} done", options);
+    defer plain.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 0), plain.colors.len);
 }

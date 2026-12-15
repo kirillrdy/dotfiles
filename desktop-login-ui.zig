@@ -39,8 +39,8 @@ pub fn spinPhase(io: std.Io) f64 {
     return phase / period * 2 * std.math.pi;
 }
 
-pub fn label(allocator: std.mem.Allocator, renderer: *text.Renderer, value: []const u8, font: []const u8, size: f64, scale: u32) ?text.Mask {
-    return renderer.renderLayout(allocator, value, .{ .font = font, .size = size, .scale = @floatFromInt(scale), .origin = .top }) catch |err| {
+pub fn label(allocator: std.mem.Allocator, renderer: *text.Renderer, value: []const u8, weight: f64, size: f64, scale: u32) ?text.Mask {
+    return renderer.renderLayout(allocator, value, .{ .weight = weight, .size = size, .scale = @floatFromInt(scale) }) catch |err| {
         std.log.warn("login label: {s}", .{@errorName(err)});
         return null;
     };

@@ -104,7 +104,7 @@ pub const SearchGrid = struct {
     }
 };
 fn drawMaskColor(canvas: raster.Canvas, mask: text.Mask, x: f64, y: f64, tint: raster.Color) void {
-    raster.mask(canvas.target, .{ .x = @as(i32, @intFromFloat(@round(x * canvas.scale))) + mask.left, .y = @as(i32, @intFromFloat(@round(y * canvas.scale))) + mask.top, .width = mask.width, .height = mask.height }, mask.pixels, tint);
+    mask.paintAt(canvas.target, @as(i32, @intFromFloat(@round(x * canvas.scale))) + mask.left, @as(i32, @intFromFloat(@round(y * canvas.scale))) + mask.top, tint);
 }
 fn drawMask(canvas: raster.Canvas, mask: text.Mask, x: f64, y: f64, rgb: u32) void {
     drawMaskColor(canvas, mask, x, y, color(rgb));
@@ -122,7 +122,7 @@ pub const Tile = struct {
     pub fn paint(self: *Tile, resources: *Resources, allocator: std.mem.Allocator, canvas: raster.Canvas, scale: u32, renderer: *text.Renderer, name: []const u8, icon: ?[]const u8, rect: Rect, size: u32, hover: bool, focused: bool, selected: bool, pressed: bool) !void {
         if (self.scale != scale or self.size != size) {
             self.deinit(allocator);
-            self.mask = try renderer.renderLayout(allocator, name, .{ .size = 14.6666666667, .scale = canvas.scale, .width = @intFromFloat((rect.width - 24) * canvas.scale), .alignment = .center, .ellipsize = true, .origin = .top });
+            self.mask = try renderer.renderLayout(allocator, name, .{ .size = 14.6666666667, .scale = canvas.scale, .width = @intFromFloat((rect.width - 24) * canvas.scale), .alignment = .center, .ellipsize = true });
             self.image = icons_theme.loadApp(resources, allocator, icon, size * scale, null, "application-x-executable");
             self.scale = scale;
             self.size = size;
@@ -205,17 +205,17 @@ pub fn measure(allocator: std.mem.Allocator, renderer: *text.Renderer, value: []
     defer mask.deinit(allocator);
     return @as(f64, @floatFromInt(mask.logical_width)) / factor;
 }
-fn drawCenteredText(allocator: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, value: []const u8, font: []const u8, size: f64, tint: raster.Color, offset_y: f64) !void {
+fn drawCenteredText(allocator: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, value: []const u8, weight: f64, size: f64, tint: raster.Color, offset_y: f64) !void {
     const factor: f64 = @floatFromInt(scale);
-    const mask = try renderer.renderLayout(allocator, value, .{ .font = font, .size = size, .scale = factor, .width = @max(1, target.width - @min(target.width - 1, 48 * scale)), .alignment = .center, .lines = 2, .ellipsize = true, .origin = .top });
+    const mask = try renderer.renderLayout(allocator, value, .{ .weight = weight, .size = size, .scale = factor, .width = @max(1, target.width - @min(target.width - 1, 48 * scale)), .alignment = .center, .lines = 2, .ellipsize = true });
     defer mask.deinit(allocator);
     drawMaskColor(.{ .target = target, .scale = factor }, mask, 24, (@as(f64, @floatFromInt(target.height)) - @as(f64, @floatFromInt(mask.logical_height))) / (2 * factor) + offset_y, tint);
 }
 pub fn centerText(allocator: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, value: []const u8, rgb: u32) !void {
-    try drawCenteredText(allocator, target, scale, renderer, value, "Adwaita Sans", 14.6666666667, color(rgb), 0);
+    try drawCenteredText(allocator, target, scale, renderer, value, 400, 14.6666666667, color(rgb), 0);
 }
 pub fn statusText(allocator: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, value: []const u8) !void {
-    try drawCenteredText(allocator, target, scale, renderer, value, "Adwaita Sans Extra-Bold", 26.6666666667, raster.Color.rgb(0xfafafb, 0.8), 44);
+    try drawCenteredText(allocator, target, scale, renderer, value, 800, 26.6666666667, raster.Color.rgb(0xfafafb, 0.8), 44);
 }
 pub fn paintSearch(resources: *Resources, allocator: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, icons: *Search, entry: anytype, hover: bool, offset: *f64) !void {
     const factor: f64 = @floatFromInt(scale);
@@ -239,7 +239,7 @@ pub fn paintSearch(resources: *Resources, allocator: std.mem.Allocator, target: 
     @memset(pixels, 0);
     const strip: raster.Buffer = .{ .pixels = pixels, .width = strip_width, .height = target.height };
     const sc: raster.Canvas = .{ .target = strip, .scale = factor };
-    const mask = try renderer.renderLayout(allocator, if (value.len == 0) "Type to search" else value, .{ .size = 14.6666666667, .scale = factor, .origin = .top });
+    const mask = try renderer.renderLayout(allocator, if (value.len == 0) "Type to search" else value, .{ .size = 14.6666666667, .scale = factor });
     defer mask.deinit(allocator);
     const y = (h - @as(f64, @floatFromInt(mask.logical_height)) / factor) / 2;
     if (entry.buffer.selected() and entry.focused) rounded(sc, .{ .x = @min(cursor, anchor) - offset.*, .y = y, .width = @abs(cursor - anchor), .height = @as(f64, @floatFromInt(mask.logical_height)) / factor }, 0, 0x36577d);

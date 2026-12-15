@@ -134,13 +134,12 @@ pub const View = struct {
     }
     fn label(self: *View, value: []const u8, width: u32, bold: bool, body: bool, scale: u32) !text.Mask {
         return self.renderer.renderLayout(self.allocator, value, .{
-            .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans",
+            .weight = if (bold) 700 else 400,
             .size = 14.666,
             .scale = @floatFromInt(scale),
             .line_height = 19 * scale,
             .width = @max(1, width) * scale,
             .ellipsize = true,
-            .origin = .top,
             .lines = if (body and self.expanded) 6 else 1,
             .markup = body,
         });
@@ -155,7 +154,7 @@ pub const View = struct {
         const age = @max(0, @divTrunc(std.Io.Clock.real.now(self.io).toMicroseconds(), 1000000) - self.notice.created);
         var buffer: [64]u8 = undefined;
         const age_text: []const u8 = if (age < 60) "Just now" else if (age < 3600) std.fmt.bufPrint(&buffer, "{d}m ago", .{@divTrunc(age, 60)}) catch unreachable else std.fmt.bufPrint(&buffer, "{d}h ago", .{@divTrunc(age, 3600)}) catch unreachable;
-        self.masks[6] = try self.renderer.renderLayout(self.allocator, age_text, .{ .size = 12, .scale = @floatFromInt(scale), .width = 65 * scale, .ellipsize = true, .origin = .top });
+        self.masks[6] = try self.renderer.renderLayout(self.allocator, age_text, .{ .size = 12, .scale = @floatFromInt(scale), .width = 65 * scale, .ellipsize = true });
         self.expandable = self.expanded or self.masks[2].?.ellipsized or self.action_count > 0;
         const age_width = std.math.divCeil(u32, self.masks[6].?.logical_width, scale) catch unreachable;
         const header_end: u32 = @intFromFloat((if (self.expandable) self.expandRect() else self.closeRect()).x - 9);

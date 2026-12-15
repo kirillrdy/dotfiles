@@ -264,12 +264,12 @@ pub const View = struct {
         const factor: f64 = @floatFromInt(scale);
         for (captions, &self.labels, 0..) |label_text, *mask, i| {
             const bold = i <= 3 or i == 8 or i == 10 or i == 11 or i == 12 or i == 15 or i == 17;
-            if (mask.* == null) mask.* = try self.renderer.renderLayout(allocator, label_text, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = if (i == 12) @as(f64, 24) else 14.666, .scale = factor, .origin = .top });
+            if (mask.* == null) mask.* = try self.renderer.renderLayout(allocator, label_text, .{ .weight = if (bold) 700 else 400, .size = if (i == 12) 24 else 14.666, .scale = factor });
         }
-        if (self.message.len != 0 and self.message_mask == null) self.message_mask = try self.renderer.renderLayout(allocator, self.message, .{ .font = "Adwaita Sans", .size = 13, .scale = factor, .width = @intFromFloat((self.contentWidth() - 32) * factor), .lines = 3, .ellipsize = true, .origin = .top });
+        if (self.message.len != 0 and self.message_mask == null) self.message_mask = try self.renderer.renderLayout(allocator, self.message, .{ .size = 13, .scale = factor, .width = @intFromFloat((self.contentWidth() - 32) * factor), .lines = 3, .ellipsize = true });
         for (self.rows.items) |*row| {
-            if (row.title_mask == null) row.title_mask = try self.renderer.renderLayout(allocator, row.title, .{ .font = "Adwaita Sans", .size = 14.666, .scale = factor, .width = @intFromFloat((self.contentWidth() - 72) * factor), .ellipsize = true, .lines = 1, .origin = .top });
-            if (row.summary_mask == null) row.summary_mask = try self.renderer.renderLayout(allocator, row.title, .{ .font = "Adwaita Sans", .size = 14.666, .scale = factor, .width = @intFromFloat((if (row.device) self.contentWidth() * 0.58 - 36 else @as(f64, 126)) * factor), .ellipsize = true, .lines = 1, .origin = .top });
+            if (row.title_mask == null) row.title_mask = try self.renderer.renderLayout(allocator, row.title, .{ .size = 14.666, .scale = factor, .width = @intFromFloat((self.contentWidth() - 72) * factor), .ellipsize = true, .lines = 1 });
+            if (row.summary_mask == null) row.summary_mask = try self.renderer.renderLayout(allocator, row.title, .{ .size = 14.666, .scale = factor, .width = @intFromFloat((if (row.device) self.contentWidth() * 0.58 - 36 else @as(f64, 126)) * factor), .ellipsize = true, .lines = 1 });
         }
     }
     fn caption(self: *const View, canvas: raster.Canvas, label: Label, bounds: Rect, centered: bool, tint: u32) void {

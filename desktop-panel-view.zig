@@ -36,7 +36,7 @@ pub const Label = struct {
         if (self.mask) |mask| mask.deinit(allocator);
         self.mask = null;
         self.scale = 0;
-        self.mask = try renderer.renderLayout(allocator, self.value, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = size, .scale = @floatFromInt(scale), .origin = .top, .width = if (limit) |w| w * scale else null, .lines = if (limit != null or std.mem.indexOfScalar(u8, self.value, '\n') != null) 8 else null, .markup = markup });
+        self.mask = try renderer.renderLayout(allocator, self.value, .{ .weight = if (bold) 700 else 400, .size = size, .scale = @floatFromInt(scale), .width = if (limit) |w| w * scale else null, .lines = if (limit != null or std.mem.indexOfScalar(u8, self.value, '\n') != null) 8 else null, .markup = markup });
         self.scale = scale;
         self.size = size;
         self.limit = limit;
@@ -50,7 +50,7 @@ pub const Label = struct {
         return if (self.mask) |m| @as(f64, @floatFromInt(m.logical_height)) / @as(f64, @floatFromInt(self.scale)) else 0;
     }
     pub fn paint(self: *const Label, buffer: raster.Buffer, x: f64, y: f64, color: raster.Color) void {
-        if (self.mask) |m| raster.mask(buffer, .{ .x = @as(i32, @intFromFloat(@round(x * @as(f64, @floatFromInt(self.scale))))) + m.left, .y = @as(i32, @intFromFloat(@round(y * @as(f64, @floatFromInt(self.scale))))) + m.top, .width = m.width, .height = m.height }, m.pixels, color);
+        if (self.mask) |m| m.paintAt(buffer, @as(i32, @intFromFloat(@round(x * @as(f64, @floatFromInt(self.scale))))) + m.left, @as(i32, @intFromFloat(@round(y * @as(f64, @floatFromInt(self.scale))))) + m.top, color);
     }
 };
 pub const Tooltip = struct {

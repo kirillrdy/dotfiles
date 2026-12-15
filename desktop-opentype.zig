@@ -1,6 +1,6 @@
 //! OpenType font reading without FreeType: the sfnt container, character
 //! mapping, TrueType (glyf) outlines and font variations (fvar, avar
-//! and gvar). CFF-flavored fonts have no outlines here. Outlines come out in
+//! and gvar), and color bitmaps (CBLC and CBDT). CFF-flavored fonts have no outlines here. Outlines come out in
 //! font units with y pointing up.
 const std = @import("std");
 const linux = std.os.linux;
@@ -82,6 +82,8 @@ pub const Font = struct {
     gvar: ?Bytes = null,
     head: Bytes = .{ .data = &.{} },
     avar: ?Bytes = null,
+    cblc: ?Bytes = null,
+    cbdt: ?Bytes = null,
     axes: [max_axes]Axis = undefined,
     axis_count: usize = 0,
 
@@ -105,6 +107,8 @@ pub const Font = struct {
                 tag("gvar") => self.gvar = table,
                 tag("fvar") => fvar = table,
                 tag("avar") => self.avar = table,
+                tag("CBLC") => self.cblc = table,
+                tag("CBDT") => self.cbdt = table,
                 else => {},
             }
         }
@@ -644,9 +648,55 @@ pub const Font = struct {
     }
 };
 
-pub const Bitmap = struct { left: i32, top: i32, width: u32, height: u32, pixels: []u8 };
+/// A glyph's coverage in `pixels`, or a premultiplied ARGB picture in `colors`.
+pub const Bitmap = struct {
+    left: i32,
+    top: i32,
+    width: u32,
+    height: u32,
+    pixels: []u8 = &.{},
+    colors: []const u32 = &.{},
 
-pub fn render(allocator: std.mem.Allocator, font: *const Font, glyph: u32, coords: []const f32, size: f64) Error!Bitmap {
+    pub fn deinit(self: Bitmap, allocator: std.mem.Allocator) void {
+        allocator.free(self.pixels);
+        allocator.free(self.colors);
+    }
+};
+
+/// Scales a glyph's PNG from the first strike, in the only layout Noto Color
+/// Emoji has: index format 1 and image format 17.
+fn renderColor(allocator: std.mem.Allocator, cblc: Bytes, cbdt: Bytes, glyph: u32, size: f64) !Bitmap {
+    const array = try cblc.from(try cblc.u32At(8));
+    const scale = size / @as(f64, @floatFromInt(@max(1, try cblc.u8At(8 + 45))));
+    for (0..try cblc.u32At(8 + 8)) |i| {
+        const first = try array.u16At(8 * i);
+        if (glyph < first or glyph > try array.u16At(8 * i + 2)) continue;
+        const index = try array.from(try array.u32At(8 * i + 4));
+        if (try index.u16At(0) != 1 or try index.u16At(2) != 17) return error.Unsupported;
+        const start = try index.u32At(8 + 4 * @as(usize, glyph - first));
+        if (try index.u32At(12 + 4 * @as(usize, glyph - first)) == start) break;
+        const data = try cbdt.from(@as(usize, try index.u32At(4)) + start);
+        const source = try @import("desktop-png.zig").decode(allocator, try data.slice(9, try data.u32At(5)));
+        defer allocator.free(source.pixels);
+        const width: u32 = @intFromFloat(@max(1, @round(@as(f64, @floatFromInt(source.width)) * scale)));
+        const height: u32 = @intFromFloat(@max(1, @round(@as(f64, @floatFromInt(source.height)) * scale)));
+        if (width > 4096 or height > 4096) return error.Unsupported;
+        const image = try @import("desktop-image.zig").resample(allocator, source, width, height);
+        const left: i8 = @bitCast(try data.u8At(2));
+        const top: i8 = @bitCast(try data.u8At(3));
+        return .{
+            .left = @intFromFloat(@round(@as(f64, @floatFromInt(left)) * scale)),
+            .top = @intFromFloat(@round(@as(f64, @floatFromInt(top)) * scale)),
+            .width = width,
+            .height = height,
+            .colors = std.mem.bytesAsSlice(u32, image.pixels),
+        };
+    }
+    return .{ .left = 0, .top = 0, .width = 0, .height = 0 };
+}
+
+pub fn render(allocator: std.mem.Allocator, font: *const Font, glyph: u32, coords: []const f32, size: f64) !Bitmap {
+    if (font.cblc) |cblc| return renderColor(allocator, cblc, font.cbdt orelse return error.InvalidFont, glyph, size);
     var outline: path.Path = .{};
     defer outline.deinit(allocator);
     try font.outline(allocator, glyph, coords, &outline);

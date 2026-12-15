@@ -242,7 +242,7 @@ pub const SelectionOverlay = struct {
             if (std.mem.eql(i32, &self.label_size, &size) and self.label_scale == scale) return;
             var buffer: [64]u8 = undefined;
             const value = std.fmt.bufPrint(&buffer, "{d} × {d}", .{ rect.w, rect.h }) catch return;
-            const next = self.renderer.render(self.owner.allocator, "Adwaita Sans Bold", 11 * scale, value) catch |err| {
+            const next = self.renderer.renderLayout(self.owner.allocator, value, .{ .weight = 700, .size = @floatFromInt(11 * scale), .origin = .baseline }) catch |err| {
                 std.log.warn("selection label: {s}", .{@errorName(err)});
                 return;
             };
@@ -387,7 +387,7 @@ pub const SelectionOverlay = struct {
             const scale = layer.surface.buffer_scale;
             paintSelectionRegion(buffer, scale, selected);
             if (layer.hint == null or layer.hint_scale != scale) {
-                const mask = layer.renderer.render(self.allocator, "Adwaita Sans Bold", 16 * scale, text) catch return;
+                const mask = layer.renderer.renderLayout(self.allocator, text, .{ .weight = 700, .size = @floatFromInt(16 * scale), .origin = .baseline }) catch return;
                 if (layer.hint) |old| old.deinit(self.allocator);
                 layer.hint = mask;
                 layer.hint_scale = scale;
@@ -575,7 +575,7 @@ test "native selection composites a cached text mask at the requested baseline" 
     const allocator = std.testing.allocator;
     var renderer: fonts.Renderer = .{ .resources = &env.resources };
     defer renderer.deinit();
-    const label = try renderer.render(allocator, "Adwaita Sans Bold", 11, "70 × 40");
+    const label = try renderer.renderLayout(allocator, "70 × 40", .{ .weight = 700, .size = 11, .origin = .baseline });
     defer label.deinit(allocator);
     var pixels: [140 * 100]u32 = undefined;
     const target: raster.Buffer = .{ .pixels = &pixels, .width = 140, .height = 100 };

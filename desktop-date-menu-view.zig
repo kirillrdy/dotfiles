@@ -225,7 +225,7 @@ pub const View = struct {
         try self.label(index, value, size, true, width, scale);
     }
     fn label(self: *View, index: usize, value: []const u8, size: f64, bold: bool, width: u32, scale: u32) !void {
-        self.masks[index] = try self.renderer.renderLayout(self.allocator, value, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = size, .scale = @floatFromInt(scale), .width = width * scale, .ellipsize = true, .origin = .top });
+        self.masks[index] = try self.renderer.renderLayout(self.allocator, value, .{ .weight = if (bold) 700 else 400, .size = size, .scale = @floatFromInt(scale), .width = width * scale, .ellipsize = true });
     }
     fn layout(self: *View) !void {
         var y: f64 = 0;

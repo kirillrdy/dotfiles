@@ -166,7 +166,7 @@ pub const View = struct {
             const icon_size: u32 = if (self.grid) 96 else 32;
             try self.icon(ui, canvas, row.icon, r.x + (if (self.grid) (r.width - 96) / 2 else 14), r.y + (if (self.grid) @as(f64, 8) else 10), icon_size);
             const text_rect = Rect{ .x = r.x + (if (self.grid) @as(f64, 12) else 52), .y = r.y + (if (self.grid) @as(f64, 104) else 0), .width = if (self.grid) r.width - 24 else @max(1, r.width - 270), .height = if (self.grid) 30 else 52 };
-            if (field.title_mask == null) field.title_mask = try ui.renderer.renderLayout(ui.allocator, field.title, .{ .font = "Adwaita Sans", .size = 14.666, .scale = canvas.scale, .width = @intFromFloat(text_rect.width * canvas.scale), .ellipsize = true, .lines = 1, .alignment = if (self.grid) .center else .left, .origin = .top });
+            if (field.title_mask == null) field.title_mask = try ui.renderer.renderLayout(ui.allocator, field.title, .{ .size = 14.666, .scale = canvas.scale, .width = @intFromFloat(text_rect.width * canvas.scale), .ellipsize = true, .lines = 1, .alignment = if (self.grid) .center else .left });
             const mask = field.title_mask.?;
             mask.paint(canvas, text_rect.x, text_rect.y + (text_rect.height - @as(f64, @floatFromInt(mask.logical_height)) / canvas.scale) / 2, raster.Color.rgb(0xffffff, 1));
             if (!self.grid) {
@@ -231,7 +231,7 @@ pub const View = struct {
                 x += 20;
                 const segment = try ui.allocator.dupe(u8, part);
                 defer ui.allocator.free(segment);
-                const mask = try ui.renderer.renderLayout(ui.allocator, segment, .{ .font = "Adwaita Sans Bold", .size = 14.666, .scale = canvas.scale, .width = @intFromFloat(@max(1, r.x + r.width - 24 - x) * canvas.scale), .ellipsize = true, .origin = .top });
+                const mask = try ui.renderer.renderLayout(ui.allocator, segment, .{ .weight = 700, .size = 14.666, .scale = canvas.scale, .width = @intFromFloat(@max(1, r.x + r.width - 24 - x) * canvas.scale), .ellipsize = true });
                 defer mask.deinit(ui.allocator);
                 mask.paint(canvas, x, r.y + (r.height - @as(f64, @floatFromInt(mask.logical_height)) / canvas.scale) / 2, raster.Color.rgb(if (path.index >= self.folder.len) @as(u32, 0xffffff) else 0xb4b4b7, 1));
                 x += @as(f64, @floatFromInt(mask.logical_width)) / canvas.scale + 20;
@@ -260,7 +260,7 @@ pub const View = struct {
             else
                 try std.fmt.allocPrint(ui.allocator, "{d} items selected ({d} bytes)", .{ self.selected_count, self.selected_size });
             defer ui.allocator.free(value);
-            const mask = try ui.renderer.renderLayout(ui.allocator, value, .{ .font = "Adwaita Sans", .size = 14.666, .scale = canvas.scale, .width = @intFromFloat(@max(1, self.width - self.sidebar - 48) * canvas.scale), .ellipsize = true, .lines = 1, .origin = .top });
+            const mask = try ui.renderer.renderLayout(ui.allocator, value, .{ .size = 14.666, .scale = canvas.scale, .width = @intFromFloat(@max(1, self.width - self.sidebar - 48) * canvas.scale), .ellipsize = true, .lines = 1 });
             defer mask.deinit(ui.allocator);
             const width = @min(self.width - self.sidebar - 24, @as(f64, @floatFromInt(mask.logical_width)) / canvas.scale + 20);
             const rect = Rect{ .x = self.width - width - 4, .y = self.height - footer_height - 36, .width = width, .height = 28 };

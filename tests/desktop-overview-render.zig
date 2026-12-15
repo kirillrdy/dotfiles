@@ -101,7 +101,7 @@ test "hovered window expands without white border and paints close states, capti
     defer resources.deinit();
     var renderer: text.Renderer = .{ .resources = &resources };
     defer renderer.deinit();
-    const mask = try renderer.renderLayout(allocator, "Test Caption", .{ .font = "Adwaita Sans Bold", .size = 14.6666666667, .line_height = 19, .origin = .top });
+    const mask = try renderer.renderLayout(allocator, "Test Caption", .{ .weight = 700, .size = 14.6666666667, .line_height = 19 });
     defer mask.deinit(allocator);
 
     const win: raster.Rect = .{ .x = 60, .y = 40, .width = 160, .height = 100 };

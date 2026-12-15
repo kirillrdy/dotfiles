@@ -61,18 +61,28 @@ pub fn fill(target: Buffer, rect: Region, pixel_value: u32, operation: enum { so
 }
 
 pub fn mask(target: Buffer, rect: Region, coverage: []const u8, color: Color) void {
+    maskColors(target, rect, coverage, &.{}, color);
+}
+
+/// Paints `coverage` in `color`, except where `colors` (empty, or one
+/// premultiplied pixel each) has its own, which only takes the color's alpha.
+pub fn maskColors(target: Buffer, rect: Region, coverage: []const u8, colors: []const u32, color: Color) void {
+    const opacity: u32 = @intFromFloat(@round(std.math.clamp(color.alpha, 0, 1) * 255));
     std.debug.assert(coverage.len == @as(usize, rect.width) * rect.height);
     const x0: usize = @intCast(std.math.clamp(-@as(i64, rect.x), 0, rect.width));
     const y0: usize = @intCast(std.math.clamp(-@as(i64, rect.y), 0, rect.height));
     const x1: usize = @intCast(std.math.clamp(@as(i64, target.width) - rect.x, 0, rect.width));
     const y1: usize = @intCast(std.math.clamp(@as(i64, target.height) - rect.y, 0, rect.height));
     for (y0..y1) |y| for (x0..x1) |x| {
-        const alpha = coverage[y * rect.width + x];
-        if (alpha == 0) continue;
+        const index = y * rect.width + x;
+        const alpha = coverage[index];
+        const own = if (colors.len > 0) colors[index] else 0;
+        if (alpha == 0 and own == 0) continue;
         const dest_x: usize = @intCast(@as(i64, rect.x) + @as(i64, @intCast(x)));
         const dest_y: usize = @intCast(@as(i64, rect.y) + @as(i64, @intCast(y)));
         const dest = &target.pixels[dest_y * target.width + dest_x];
-        dest.* = over(dest.*, colorPixel(color, @as(f64, @floatFromInt(alpha)) / 255));
+        if (alpha != 0) dest.* = over(dest.*, colorPixel(color, @as(f64, @floatFromInt(alpha)) / 255));
+        if (own != 0) dest.* = over(dest.*, vec.fade(own, opacity));
     };
 }
 

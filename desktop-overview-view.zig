@@ -285,7 +285,7 @@ pub fn paintPillMask(canvas: Canvas, rect: Rect, mask: text.Mask, color: raster.
     pill(canvas, rect);
     const px = @as(i32, @intFromFloat(@round((canvas.origin.x + rect.x + 13) * canvas.scale))) + mask.left;
     const py = @as(i32, @intFromFloat(@round((canvas.origin.y + rect.y + 7) * canvas.scale))) + mask.top;
-    raster.mask(canvas.target, .{ .x = px, .y = py, .width = mask.width, .height = mask.height }, mask.pixels, color);
+    mask.paintAt(canvas.target, px, py, color);
 }
 
 pub fn previewRect(r: Rect, hovered: bool, ease: f64) Rect {

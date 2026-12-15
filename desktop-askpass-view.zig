@@ -79,9 +79,9 @@ pub const View = struct {
             .information => "Close",
         } }, 0..) |value, i| {
             self.masks[i] = if (i == 0)
-                try self.renderer.renderLayout(allocator, value, .{ .font = "Adwaita Sans Extra-Bold", .size = 20, .scale = @floatFromInt(scale), .width = (self.width - 2 * margin) * scale, .line_height = 26 * scale, .lines = 4, .alignment = .center, .origin = .top })
+                try self.renderer.renderLayout(allocator, value, .{ .weight = 800, .size = 20, .scale = @floatFromInt(scale), .width = (self.width - 2 * margin) * scale, .line_height = 26 * scale, .lines = 4, .alignment = .center })
             else
-                try self.renderer.renderLayout(allocator, value, .{ .font = "Adwaita Sans Bold", .size = 14.666, .scale = @floatFromInt(scale), .origin = .top });
+                try self.renderer.renderLayout(allocator, value, .{ .weight = 700, .size = 14.666, .scale = @floatFromInt(scale) });
         }
         self.title_height = @max(26, std.math.divCeil(u32, self.masks[0].?.logical_height, scale) catch unreachable);
         var paragraphs = std.mem.splitScalar(u8, prompt, '\n');
@@ -92,7 +92,7 @@ pub const View = struct {
                 while (size < remaining.len and remaining[size] & 0xc0 == 0x80) size -= 1;
                 const value = try allocator.dupe(u8, remaining[0..size]);
                 defer allocator.free(value);
-                const mask = try self.renderer.renderLayout(allocator, value, .{ .size = 14.666, .scale = @floatFromInt(scale), .width = (self.width - 2 * margin) * scale, .line_height = 20 * scale, .lines = 64, .alignment = .center, .origin = .top });
+                const mask = try self.renderer.renderLayout(allocator, value, .{ .size = 14.666, .scale = @floatFromInt(scale), .width = (self.width - 2 * margin) * scale, .line_height = 20 * scale, .lines = 64, .alignment = .center });
                 self.parts.append(allocator, .{ .mask = mask, .y = self.prompt_height }) catch |err| {
                     mask.deinit(allocator);
                     return err;
@@ -105,14 +105,14 @@ pub const View = struct {
         }
         if (self.confirmation) {
             for ([_][]const u8{ "Password", "Confirm password" }, 4..) |value, i| {
-                self.masks[i] = try self.renderer.renderLayout(allocator, value, .{ .size = 14.666, .scale = @floatFromInt(scale), .origin = .top });
+                self.masks[i] = try self.renderer.renderLayout(allocator, value, .{ .size = 14.666, .scale = @floatFromInt(scale) });
             }
         }
         for (self.choices, 6..) |choice, i| {
-            self.masks[i] = try self.renderer.renderLayout(allocator, choice.label, .{ .size = 14.666, .scale = @floatFromInt(scale), .origin = .top });
+            self.masks[i] = try self.renderer.renderLayout(allocator, choice.label, .{ .size = 14.666, .scale = @floatFromInt(scale) });
         }
         if (self.status) |value| {
-            self.masks[3] = try self.renderer.renderLayout(allocator, value, .{ .size = 14.666, .scale = @floatFromInt(scale), .width = (self.width - 2 * margin) * scale, .line_height = 20 * scale, .lines = 64, .alignment = .center, .origin = .top });
+            self.masks[3] = try self.renderer.renderLayout(allocator, value, .{ .size = 14.666, .scale = @floatFromInt(scale), .width = (self.width - 2 * margin) * scale, .line_height = 20 * scale, .lines = 64, .alignment = .center });
             self.status_height = 12 + (std.math.divCeil(u32, self.masks[3].?.logical_height, scale) catch unreachable);
         }
         self.height = @intFromFloat(self.barY() + bar_height);

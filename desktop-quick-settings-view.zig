@@ -112,7 +112,7 @@ const Cached = struct {
             self.clear(allocator);
             errdefer self.clear(allocator);
             self.value = try allocator.dupe(u8, value);
-            self.mask = try renderer.renderLayout(allocator, value, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = size, .scale = @floatFromInt(scale), .width = width * scale, .ellipsize = true, .origin = .top });
+            self.mask = try renderer.renderLayout(allocator, value, .{ .weight = if (bold) 700 else 400, .size = size, .scale = @floatFromInt(scale), .width = width * scale, .ellipsize = true });
             self.width = width;
             self.scale = scale;
             self.size = size;

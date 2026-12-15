@@ -141,7 +141,7 @@ const Overview = struct {
         self.clearCaption();
         const copy = self.allocator.dupe(u8, value) catch return null;
         const factor: f64 = @floatFromInt(@max(1, scale));
-        var options: text.Renderer.Options = .{ .font = "Adwaita Sans Bold", .size = 14.6666666667, .scale = factor, .line_height = 19 * scale, .origin = .top };
+        var options: text.Renderer.Options = .{ .weight = 700, .size = 14.6666666667, .scale = factor, .line_height = 19 * scale };
         var mask = self.launcher.renderer.renderLayout(self.allocator, copy, options) catch {
             self.allocator.free(copy);
             return null;

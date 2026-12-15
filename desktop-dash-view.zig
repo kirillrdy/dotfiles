@@ -126,11 +126,11 @@ pub const View = struct {
         if (self.tooltip_index == index and self.tooltip_scale == scale) return;
         self.invalidateTooltip();
         const factor: f64 = @floatFromInt(scale);
-        self.tooltip_mask = try self.renderer.renderLayout(self.allocator, self.items.items[index].title, .{ .size = 14.6666666667, .scale = factor, .line_height = 19 * scale, .origin = .top });
+        self.tooltip_mask = try self.renderer.renderLayout(self.allocator, self.items.items[index].title, .{ .size = 14.6666666667, .scale = factor, .line_height = 19 * scale });
         if (self.tooltip_mask.?.logical_width > 360 * scale) {
             self.tooltip_mask.?.deinit(self.allocator);
             self.tooltip_mask = null;
-            self.tooltip_mask = try self.renderer.renderLayout(self.allocator, self.items.items[index].title, .{ .size = 14.6666666667, .scale = factor, .line_height = 19 * scale, .width = 360 * scale, .lines = 1, .ellipsize = true, .origin = .top });
+            self.tooltip_mask = try self.renderer.renderLayout(self.allocator, self.items.items[index].title, .{ .size = 14.6666666667, .scale = factor, .line_height = 19 * scale, .width = 360 * scale, .lines = 1, .ellipsize = true });
         }
         self.tooltip_index = index;
         self.tooltip_scale = scale;

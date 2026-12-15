@@ -201,7 +201,6 @@ fn makeLabel(self: *Switcher, allocator: std.mem.Allocator, value: []const u8, w
         .width = @as(u32, @intCast(@max(1, width))) * scale,
         .alignment = .center,
         .ellipsize = true,
-        .origin = .top,
     });
 }
 fn clearPreviewLabels(self: *Switcher, allocator: std.mem.Allocator) void {
