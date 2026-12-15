@@ -368,9 +368,14 @@ pub const Client = struct {
             const byte_len = if (self.out_fds.items.len > max_fds and self.out.items.len > 1) 1 else self.out.items.len;
             @memset(&self.sending_control, 0);
             const control_len = if (fd_count == 0) 0 else wire.writeFds(&self.sending_control, self.out_fds.items[0..fd_count]);
-            var data = [_][]const u8{self.out.items[0..byte_len]};
-            const operation = self.server.loop.io.operateTimeout(.{ .net_write = .{ .socket_handle = self.fd, .data = &data, .control = self.sending_control[0..control_len] } }, wire.immediately) catch |err| switch (err) {
-                error.Timeout => {
+            const iov = [_]std.posix.iovec_const{.{ .base = self.out.items.ptr, .len = byte_len }};
+            const header: linux.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = if (control_len == 0) null else &self.sending_control, .controllen = @intCast(control_len), .flags = 0 };
+            // std.Io has no nonblocking stream write: a zero timeout only bounds its poll.
+            const sent_now = linux.sendmsg(self.fd, &header, linux.MSG.NOSIGNAL | linux.MSG.DONTWAIT);
+            switch (linux.errno(sent_now)) {
+                .SUCCESS => {},
+                .INTR => continue,
+                .AGAIN => {
                     if (self.source == 0) return false;
                     const len = @min(byte_len, self.sending.len);
                     @memcpy(self.sending[0..len], self.out.items[0..len]);
@@ -383,17 +388,12 @@ pub const Client = struct {
                     self.sending_fds = fd_count;
                     return false;
                 },
-                error.Canceled, error.ConcurrencyUnavailable => {
+                else => {
                     self.fail(error.IoFailed);
                     self.out.clearRetainingCapacity();
                     return true;
                 },
-            };
-            const sent_now = operation.net_write catch {
-                self.fail(error.IoFailed);
-                self.out.clearRetainingCapacity();
-                return true;
-            };
+            }
             self.consume(sent_now, fd_count);
         }
         return true;
@@ -982,4 +982,37 @@ test "a blocked client is written by the loop until it drains" {
     server.dispatch(20);
     const elapsed_ms = t0.durationTo(std.Io.Clock.awake.now(io)).toMilliseconds();
     try std.testing.expect(elapsed_ms >= 15);
+}
+
+test "a client that drains once and stalls does not block the loop" {
+    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
+    defer test_environment.deinit();
+    const io = std.testing.io;
+    const server = try Server.create(std.testing.allocator, io, &test_environment);
+    defer server.destroy();
+    var fds: [2]Fd = undefined;
+    try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));
+    const client = try server.addClient(fds[0]);
+    const display: Resource = .{ .client = client, .id = 1 };
+    for (0..60000) |_| {
+        _ = display.send(1, display_interface.events[1], null, .{@as(u32, 999)});
+        server.flushClients();
+    }
+    try std.testing.expect(client.writable_wait);
+
+    const Peer = struct {
+        fn run(peer_io: std.Io, fd: Fd) void {
+            var sink: [65536]u8 = undefined;
+            while (linux.errno(linux.recvfrom(fd, &sink, sink.len, linux.MSG.DONTWAIT, null, null)) == .SUCCESS) {}
+            peer_io.sleep(.fromMilliseconds(1000), .awake) catch {};
+            _ = linux.close(fd);
+        }
+    };
+    var peer = try io.concurrent(Peer.run, .{ io, fds[1] });
+    defer peer.await(io);
+    for (0..10) |_| {
+        const start = std.Io.Clock.awake.now(io);
+        server.dispatch(20);
+        try std.testing.expect(start.durationTo(std.Io.Clock.awake.now(io)).toMilliseconds() < 500);
+    }
 }
