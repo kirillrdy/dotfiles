@@ -26,6 +26,25 @@ let
       ''
         sox ${pkgs.sound-theme-freedesktop}/share/sounds/freedesktop/stereo/audio-volume-change.oga -t wav -e signed-integer -b 16 "$out"
       '';
+  # Names, search keywords and pictures for the emoji picker.
+  emojiData =
+    pkgs.runCommand "desktop-emoji-data"
+      {
+        nativeBuildInputs = [
+          (pkgs.python3.withPackages (python: [
+            python.fonttools
+            python.pillow
+            python.uharfbuzz
+          ]))
+        ];
+      }
+      ''
+        annotations=${pkgs.cldr-annotations}/share/unicode/cldr/common
+        python3 ${./tools/emoji-data.py} \
+          ${pkgs.unicode-emoji}/share/unicode/emoji/emoji-test.txt \
+          ${pkgs.noto-fonts-color-emoji}/share/fonts/noto/NotoColorEmoji.ttf "$out" \
+          $annotations/annotations/en.xml $annotations/annotationsDerived/en.xml
+      '';
   # Pre-build Zig's compiler_rt, build_runner and maker once per toolchain.
   zigGlobalCache =
     pkgs.runCommand "zig-0.17-global-cache"
@@ -80,7 +99,7 @@ pkgs.stdenv.mkDerivation {
     pkgs.glslang
   ];
   passthru = {
-    inherit zigGlobalCache;
+    inherit emojiData zigGlobalCache;
   };
   WAYLAND_PROTOCOLS_DIR = "${pkgs.wayland-protocols}/share/wayland-protocols";
   # Only protocol XML; nixpkgs lists it for Linux alone.
@@ -104,6 +123,8 @@ pkgs.stdenv.mkDerivation {
   # The desktop draws with Adwaita Sans and Adwaita Mono, and emoji with Noto.
   DESKTOP_RUNTIME_EMOJI_FONT = "${pkgs.noto-fonts-color-emoji}/share/fonts/noto/NotoColorEmoji.ttf";
   DESKTOP_RUNTIME_FONT_DIR = "${pkgs.adwaita-fonts}/share/fonts/Adwaita";
+  # The emoji picker's list and pictures.
+  DESKTOP_RUNTIME_EMOJI_DIR = "${emojiData}";
   DESKTOP_RUNTIME_DATA_DIRS = "${placeholder "out"}/share:${pkgs.adwaita-icon-theme}/share";
   buildPhase = ''
     cp -r ${zigGlobalCache} "$TMPDIR/zig-cache"

@@ -34,6 +34,7 @@ const Session = struct {
     activities: overview.State = .{ .wallpaper = "" },
     screenshots: screenshot.Service,
     dialogs: settings.Service,
+    emoji_picker: ?*emoji.Picker = null,
     data: collectors.Service = undefined,
     data_started: bool = false,
     image: ?[]u8 = null,
@@ -103,6 +104,7 @@ const Session = struct {
         if (self.data_started) self.data.deinit();
         self.dialogs.deinit();
         self.screenshots.deinit();
+        if (self.emoji_picker) |picker| picker.destroy();
         overview.deinit(&self.activities);
         self.media.deinit();
         if (self.panels) |panels| panels.destroy();
@@ -147,6 +149,10 @@ fn perform(self: *Session, action: commands.Action) !void {
         .overview_corner => overview.activateCorner(self.allocator, self.io, self.environ, self.loop, self.resources, &self.activities),
         .lock => (self.inactivity orelse return error.SessionNotRunning).lockScreen(),
         .screenshot => self.screenshots.start(),
+        .emoji => {
+            if (self.emoji_picker == null) self.emoji_picker = try emoji.Picker.create(self.allocator, self.io, self.environ, self.loop, self.resources);
+            try self.emoji_picker.?.toggle();
+        },
         .settings => |page| try self.dialogs.show(page),
         .media => |work| if (!self.media.enqueue(work)) return error.QueueFull,
     }
@@ -185,7 +191,7 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, name, "wl-copy")) return helperStatus(try @import("desktop-clipboard.zig").runCopy(allocator, io, environ, loop, args[1..]));
     if (std.mem.eql(u8, name, "wl-paste")) return helperStatus(try @import("desktop-clipboard.zig").runPaste(allocator, io, environ, loop, args[1..]));
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help")) {
-        std.debug.print("Usage: desktop-zig compositor WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig overview | overview-corner | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | ping\n       desktop-zig lock | screenshot\n       desktop-zig secrets | secrets-login | audio-session\n       desktop-zig power [ARGS...]\n", .{});
+        std.debug.print("Usage: desktop-zig compositor WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig overview | overview-corner | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | ping\n       desktop-zig lock | screenshot | emoji\n       desktop-zig secrets | secrets-login | audio-session\n       desktop-zig power [ARGS...]\n", .{});
         if (args.len < 2) return error.ExpectedCommand;
         return;
     }
@@ -320,6 +326,7 @@ const audio = @import("desktop-audio.zig");
 const battery = @import("desktop-battery.zig");
 const askpass_view = @import("desktop-askpass-view.zig");
 const screenshot = @import("desktop-screenshot.zig");
+const emoji = @import("desktop-emoji.zig");
 const lock = @import("desktop-lock.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const auth_dialog = @import("desktop-auth-dialog.zig");

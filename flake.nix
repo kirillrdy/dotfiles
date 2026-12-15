@@ -120,6 +120,7 @@
               DESKTOP_RUNTIME_XLOCALE_DIR
               DESKTOP_RUNTIME_EMOJI_FONT
               DESKTOP_RUNTIME_FONT_DIR
+              DESKTOP_RUNTIME_EMOJI_DIR
               ;
             # Development builds install into the checkout's zig-out.
             shellHook = ''

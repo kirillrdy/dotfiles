@@ -349,6 +349,30 @@ pkgs.testers.runNixOSTest {
         typed("echo $window", "one")
         machine.screenshot("desktop-windows")
 
+    with subtest("Super+. picks an emoji and types it into the focused window"):
+        machine.succeed("rm -f /home/alice/typed")
+        machine.send_chars("echo ")
+        machine.send_key("meta_l-dot")
+        machine.sleep(1)
+        machine.screenshot("desktop-emoji")
+        machine.send_chars("heart fire")
+        pause(0.5)
+        machine.screenshot("desktop-emoji-search")
+        machine.send_key("ret")
+        machine.sleep(1)
+        machine.send_chars(" > ~/typed\n")
+        machine.wait_until_succeeds("grep -x '❤️‍🔥' /home/alice/typed", timeout=timedelta(seconds=10))
+        # Escape, or the shortcut again, leaves the window as it was.
+        machine.send_key("meta_l-dot")
+        machine.sleep(1)
+        machine.send_key("meta_l-dot")
+        machine.sleep(1)
+        machine.send_key("meta_l-dot")
+        machine.sleep(1)
+        machine.send_key("esc")
+        pause(0.5)
+        typed("echo $window", "one")
+
     with subtest("the mouse selects a region to save and copy"):
         machine.send_key("print")
         machine.sleep(1)

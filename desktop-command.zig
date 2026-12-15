@@ -22,6 +22,7 @@ pub const Action = union(enum) {
     overview_corner,
     lock,
     screenshot,
+    emoji,
     settings: Page,
     media: Media,
 
@@ -39,6 +40,7 @@ pub const Action = union(enum) {
         if (args.len == 1 and std.mem.eql(u8, args[0], "overview-corner")) return .overview_corner;
         if (args.len == 1 and std.mem.eql(u8, args[0], "lock")) return .lock;
         if (args.len == 1 and std.mem.eql(u8, args[0], "screenshot")) return .screenshot;
+        if (args.len == 1 and std.mem.eql(u8, args[0], "emoji")) return .emoji;
         if (args.len >= 1 and args.len <= 2 and std.mem.eql(u8, args[0], "settings")) {
             if (args.len == 1) return .{ .settings = .network };
             return .{ .settings = std.meta.stringToEnum(Page, args[1]) orelse return null };

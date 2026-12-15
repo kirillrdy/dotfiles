@@ -1935,6 +1935,28 @@ fn keymapFile(allocator: std.mem.Allocator, io: std.Io, text: []const u8) ?Keyma
     return .{ .fd = fd, .size = @intCast(size), .map = xkb.Keymap.parse(allocator, text) catch null };
 }
 
+/// The letter keys: clients that also look at key codes see ordinary typing,
+/// not Escape or a function key.
+const text_keys = [_]u32{ 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 35, 36, 37, 38, 44, 45, 46, 47, 48, 49, 50 };
+
+/// A keymap whose `text_keys` type the characters of `text` in order.
+fn textKeymap(allocator: std.mem.Allocator, io: std.Io, text: []const u8) !Keymap {
+    const count = try std.unicode.utf8CountCodepoints(text);
+    if (count > text_keys.len) return error.TextTooLong;
+    var source: std.ArrayList(u8) = .empty;
+    defer source.deinit(allocator);
+    try source.appendSlice(allocator, "xkb_keymap {\nxkb_keycodes \"text\" {\nminimum = 8;\nmaximum = 255;\n");
+    for (text_keys[0..count], 0..) |code, index| try source.print(allocator, "<T{d}> = {d};\n", .{ index, code + 8 });
+    try source.appendSlice(allocator, "};\nxkb_types \"text\" { include \"complete\" };\nxkb_compatibility \"text\" { include \"complete\" };\nxkb_symbols \"text\" {\n");
+    var characters = (try std.unicode.Utf8View.init(text)).iterator();
+    var index: usize = 0;
+    while (characters.nextCodepoint()) |character| : (index += 1) try source.print(allocator, "key <T{d}> {{[U{X:0>4}]}};\n", .{ index, character });
+    try source.appendSlice(allocator, "};\n};\n");
+    const completed = try completeKeymap(allocator, source.items) orelse return error.Keymap;
+    defer allocator.free(completed);
+    return keymapFile(allocator, io, completed) orelse error.Keymap;
+}
+
 fn clientKeymap(allocator: std.mem.Allocator, io: std.Io, fd: wire.Fd, size: u32) Keymap {
     var original: Keymap = .{ .fd = fd, .size = size };
     if (size == 0 or size > 1 << 20) return original;
@@ -2238,6 +2260,26 @@ const Seat = struct {
             if (keyboard.client() == surface.resource.client()) keyboard.sendKey(self.comp.server.nextSerial(), time, code, state);
         };
         if (keymap.map) |map| self.trackModifiers(keymap, map, code, pressed);
+    }
+
+    /// Types `text` into the focused window with a keymap made for it, as a
+    /// virtual keyboard would, whatever the layout and modifiers in use.
+    fn typeText(self: *Seat, text: []const u8) !void {
+        const surface = self.keyboard_focus orelse return error.NoFocus;
+        const keymap = try textKeymap(self.comp.allocator, self.comp.io, text);
+        defer keymap.deinit();
+        const previous = self.active_keymap;
+        const modifiers = self.modifiers;
+        self.modifiers = @splat(0);
+        self.useKeymap(keymap);
+        const time: u32 = @truncate(@as(u64, @intCast(std.Io.Clock.awake.now(self.comp.io).toMilliseconds())));
+        for (0..try std.unicode.utf8CountCodepoints(text)) |index| for ([_]u32{ ws.wl_keyboard.KeyState.pressed, ws.wl_keyboard.KeyState.released }) |state| {
+            for (self.keyboards.items) |keyboard| {
+                if (keyboard.client() == surface.resource.client()) keyboard.sendKey(self.comp.server.nextSerial(), time, text_keys[index], state);
+            }
+        };
+        self.modifiers = modifiers;
+        self.useKeymap(previous);
     }
 
     fn trackModifiers(self: *Seat, keymap: Keymap, map: *const xkb.Keymap, code: u32, pressed: bool) void {
@@ -2968,6 +3010,8 @@ pub const Desk = struct {
         idle_timeout: ?u32,
         set_locked: bool,
         set_wallpaper: []const u8,
+        focused_center: *[2]i32,
+        type_text: []const u8,
     };
     const Call = struct {
         desk: *Desk,
@@ -3020,6 +3064,14 @@ pub const Desk = struct {
                 .idle_timeout => |timeout| comp.setIdleTimeout(timeout),
                 .set_locked => |locked| return comp.setLocked(locked),
                 .set_wallpaper => |path| return comp.setWallpaper(path),
+                .focused_center => |out| {
+                    const box = (comp.focusedOutput() orelse return false).box();
+                    out.* = .{ box.x + @divTrunc(box.width, 2), box.y + @divTrunc(box.height, 2) };
+                },
+                .type_text => |text| {
+                    if (comp.locked) return false;
+                    comp.seat.typeText(text) catch return false;
+                },
             }
             return true;
         }
@@ -3091,6 +3143,17 @@ pub const Desk = struct {
 
     pub fn setWallpaper(self: *Desk, path: []const u8) bool {
         return self.call(.{ .set_wallpaper = path });
+    }
+
+    /// The middle of the output with the pointer.
+    pub fn focusedCenter(self: *Desk) ?[2]i32 {
+        var center: [2]i32 = undefined;
+        return if (self.call(.{ .focused_center = &center })) center else null;
+    }
+
+    /// Types into the window with the keyboard; false when there is none.
+    pub fn typeText(self: *Desk, text: []const u8) bool {
+        return self.call(.{ .type_text = text });
     }
 
     pub fn setPreviews(self: *Desk, target: Target, previews: []const Preview) void {
@@ -3730,6 +3793,7 @@ const Compositor = struct {
                 keysyms.Return => launch(self, "Terminal", &.{"ghostty"}),
                 keysyms.d, keysyms.a => shellCommand(self, .overview),
                 keysyms.l => shellCommand(self, .lock),
+                keysyms.period => shellCommand(self, .emoji),
                 keysyms.e, keysyms.E => {
                     if (!mods.shift) return false;
                     if (self.show_ui) _ = linux.kill(linux.getpid(), .TERM) else self.server.quit = true;
@@ -6094,6 +6158,7 @@ fn launch(self: *Compositor, name: []const u8, argv: []const []const u8) void {
 const keysyms = struct {
     const Tab: u32 = 0xff09;
     const ISO_Left_Tab: u32 = 0xfe20;
+    const period: u32 = 0x2e;
     const grave: u32 = 0x60;
     const asciitilde: u32 = 0x7e;
     const Escape: u32 = 0xff1b;
@@ -6631,6 +6696,55 @@ test "native compositor handles out-of-order surface destruction" {
     try client.conn.roundtrip();
     vp.destroy();
     fs.destroy();
+    try client.conn.roundtrip();
+}
+
+test "the desk types text into the focused window and restores the layout" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const wl = @import("wayland-client");
+    const allocator = std.testing.allocator;
+    var env: TestEnv = .{};
+    try env.start(allocator, "type");
+    defer env.stop();
+    var client: TestClient = undefined;
+    try client.connect(allocator, &env.environment);
+    defer client.deinit();
+    const desk = env.loop.getShared(Desk, Desk.key).?;
+    try std.testing.expect(!desk.typeText("x"));
+
+    const Typed = struct {
+        environ: *const std.process.Environ.Map,
+        keyboard: @import("desktop-keyboard.zig").Keyboard = .{},
+        bytes: std.ArrayList(u8) = .empty,
+        fn event(self: *@This(), _: wl.wl_keyboard, value: wl.wl_keyboard.Event) void {
+            switch (value) {
+                .keymap => |args| self.keyboard.load(std.testing.allocator, std.testing.io, self.environ, args.fd, args.format, args.size),
+                .modifiers => |args| self.keyboard.update(args.mods_depressed, args.mods_latched, args.mods_locked, args.group),
+                .key => |args| if (args.state == 1) {
+                    var buffer: [128]u8 = undefined;
+                    self.bytes.appendSlice(std.testing.allocator, self.keyboard.text(args.key, &buffer)) catch {};
+                },
+                else => {},
+            }
+        }
+    };
+    var typed: Typed = .{ .environ = &env.environment };
+    defer typed.keyboard.deinit();
+    defer typed.bytes.deinit(allocator);
+    const keyboard = client.seat.?.get_keyboard();
+    keyboard.listen(Typed, &typed, Typed.event);
+    var window: TestWindow = undefined;
+    try window.open(&client, .{});
+    try window.map(&client, 0xffff0000);
+    for ([_][]const u8{ "👍", "❤️‍🔥", "🏴󠁧󠁢󠁥󠁮󠁧󠁿" }) |text| {
+        typed.bytes.clearRetainingCapacity();
+        try std.testing.expect(desk.typeText(text));
+        try client.conn.roundtrip();
+        try std.testing.expectEqualStrings(text, typed.bytes.items);
+    }
+    try std.testing.expectEqual(@as(u32, 'q'), typed.keyboard.symbol(16));
+    try std.testing.expect(!desk.typeText("abcdefghijklmnopqrstuvwxyz1"));
+    window.close();
     try client.conn.roundtrip();
 }
 
