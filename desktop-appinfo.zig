@@ -1,5 +1,5 @@
 //! Installed applications from XDG desktop entries, in Zig, with the semantics
-//! the desktop previously took from GIO's GDesktopAppInfo: the application
+//! of GIO's GDesktopAppInfo: the application
 //! directories and desktop file IDs, GKeyFile parsing with localized keys,
 //! visibility rules, Exec field codes and command-line parsing, and launching
 //! either by executing the command or by D-Bus activation.
@@ -102,11 +102,6 @@ pub const App = struct {
         return self.only_show_in == null;
     }
 
-    fn supportsUris(self: *const App) bool {
-        const command = self.exec orelse return false;
-        return std.mem.indexOf(u8, command, "%u") != null or std.mem.indexOf(u8, command, "%U") != null;
-    }
-
     fn argvFor(self: *const App, allocator: std.mem.Allocator, uris: *[]const []const u8) ![][]u8 {
         const command = self.exec orelse return error.MissingCommand;
         var expanded: std.ArrayList(u8) = .empty;
@@ -166,10 +161,6 @@ pub const App = struct {
         if (self.dbus_activatable) if (busName(self.id)) |name| return activate(gpa, io, environ, loop, name, options, done, context);
         const directory = if (self.path) |value| (if (value.len > 0) value else null) else null;
         var environment: std.ArrayList([]const u8) = .empty;
-        if (options.activation_token) |token| {
-            try environment.append(allocator, try std.fmt.allocPrint(allocator, "XDG_ACTIVATION_TOKEN={s}", .{token}));
-            try environment.append(allocator, try std.fmt.allocPrint(allocator, "DESKTOP_STARTUP_ID={s}", .{token}));
-        }
         if (self.filename) |filename| try environment.append(allocator, try std.fmt.allocPrint(allocator, "GIO_LAUNCHED_DESKTOP_FILE={s}", .{filename}));
         var remaining = options.uris;
         while (true) {
@@ -195,7 +186,6 @@ pub const App = struct {
 
 const LaunchOptions = struct {
     uris: []const []const u8 = &.{},
-    activation_token: ?[]const u8 = null,
     request: ?*?*@import("desktop-dbus-loop.zig").Request = null,
 };
 
@@ -258,12 +248,7 @@ fn activate(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Envi
         '-' => '_',
         else => byte,
     };
-    var entries: std.ArrayList(dbus.Dict([]const u8, dbus.Value).Entry) = .empty;
-    if (options.activation_token) |token| {
-        try entries.append(allocator, .{ .key = "activation-token", .value = .{ .string = token } });
-        try entries.append(allocator, .{ .key = "desktop-startup-id", .value = .{ .string = token } });
-    }
-    const platform_data: dbus.Dict([]const u8, dbus.Value) = .{ .entries = entries.items };
+    const platform_data: dbus.Properties = .{ .entries = &.{} };
     const target: dbus.Connection.Call = .{ .destination = name, .path = object, .interface = "org.freedesktop.Application", .member = if (options.uris.len > 0) "Open" else "Activate" };
     var handler: dbus.ReplyHandler = &Completion.ignored;
     var state: ?*anyopaque = null;
@@ -549,24 +534,18 @@ test "command lines split and quote like GLib" {
 
 test "detached programs report exec failures" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var environ = try std.testing.environ.createMap(std.testing.allocator);
+    defer environ.deinit();
     const allocator = std.testing.allocator;
-    try spawnDetached(std.testing.io, environ, allocator, null, &.{ "true", "argument" }, .{});
-    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, environ, allocator, null, &.{"/nonexistent/program"}, .{}));
-    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, environ, allocator, null, &.{"desktop-missing-program"}, .{}));
-    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, environ, allocator, null, &.{"true"}, .{ .directory = "/nonexistent/directory" }));
+    try spawnDetached(std.testing.io, &environ, allocator, null, &.{ "true", "argument" }, .{});
+    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, &environ, allocator, null, &.{"/nonexistent/program"}, .{}));
+    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, &environ, allocator, null, &.{"desktop-missing-program"}, .{}));
+    try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, &environ, allocator, null, &.{"true"}, .{ .directory = "/nonexistent/directory" }));
 }
 
 fn applicationDirectories(environ: *const std.process.Environ.Map, allocator: std.mem.Allocator, dirs: *const paths.Dirs) ![]const []const u8 {
     var directories: std.ArrayList([]const u8) = .empty;
-    try directories.append(allocator, try std.fmt.allocPrint(allocator, "{s}/applications", .{dirs.data}));
-    const system = environ.get("XDG_DATA_DIRS") orelse "";
-    var system_dirs = std.mem.splitScalar(u8, if (system.len > 0) system else "/usr/local/share/:/usr/share/", ':');
-    while (system_dirs.next()) |dir| if (dir.len > 0) {
-        try directories.append(allocator, try std.fmt.allocPrint(allocator, "{s}/applications", .{std.mem.trimEnd(u8, dir, "/")}));
-    };
+    try paths.appendDataDirs(allocator, &directories, environ, dirs, "applications");
     try directories.append(allocator, "/nix/var/nix/profiles/system/sw/share/applications");
     const state = environ.get("XDG_STATE_HOME") orelse "";
     if (state.len > 0)
@@ -723,14 +702,13 @@ fn declares(app: *const App, mime: []const u8, db: ?*const @import("desktop-mime
     return false;
 }
 
-fn defaultFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u8, must_support_uris: bool) ?*App {
+fn defaultFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u8) ?*App {
     const apps = allFor(gpa, resources, content_type) catch return null;
     defer {
         for (apps) |app| app.unref();
         gpa.free(apps);
     }
-    for (apps) |app| if (!must_support_uris or app.supportsUris()) return app.ref();
-    return null;
+    return if (apps.len > 0) apps[0].ref() else null;
 }
 
 fn allFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u8) ![]*App {
@@ -789,7 +767,7 @@ pub fn defaultForScheme(gpa: std.mem.Allocator, resources: *Resources, scheme: [
     const mime = std.fmt.allocPrint(gpa, prefix ++ "{s}", .{scheme}) catch return null;
     defer gpa.free(mime);
     for (mime[prefix.len..]) |*byte| byte.* = std.ascii.toLower(byte.*);
-    return defaultFor(gpa, resources, mime, false);
+    return defaultFor(gpa, resources, mime);
 }
 
 fn uriScheme(uri: []const u8) ?[]const u8 {
@@ -809,7 +787,7 @@ pub fn launchDefaultForUri(environ: *const std.process.Environ.Map, gpa: std.mem
         const path = paths.pathFromUri(gpa, uri) orelse return error.InvalidUri;
         defer gpa.free(path);
         const db = resources.mimeDatabase() orelse return error.NoHandler;
-        break :blk defaultFor(gpa, resources, db.forFile(io, path), false) orelse return error.NoHandler;
+        break :blk defaultFor(gpa, resources, db.forFile(io, path)) orelse return error.NoHandler;
     };
     defer app.unref();
     var launch_options = options;
@@ -851,10 +829,9 @@ test "key files and locales" {
 }
 
 test "Exec field codes expand like GIO" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    const app = (try App.parse(std.testing.allocator, std.testing.io, environ,
+    var environ = try std.testing.environ.createMap(std.testing.allocator);
+    defer environ.deinit();
+    const app = (try App.parse(std.testing.allocator, std.testing.io, &environ,
         \\[Desktop Entry]
         \\Type=Application
         \\Name=It's Mine

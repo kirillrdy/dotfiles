@@ -63,14 +63,15 @@ pub const Dialog = struct {
         };
         self.* = .{ .allocator = alloc, .window = window, .prompt = prompt, .parent = parent, .mode = mode, .view = view };
         window.closed = mainloop.erase(closed);
-        window.surface.?.close = mainloop.erase(closeRequested);
+        window.surface.?.close = mainloop.erase(closed);
         window.surface.?.input = .{ .button = mainloop.erase(button), .motion = mainloop.erase(motion), .leave = mainloop.erase(leave), .scroll = mainloop.erase(scroll), .symbol = mainloop.erase(key), .text = mainloop.erase(commit), .focus = mainloop.erase(focusChanged) };
         if (mode == .password) self.entry = try password.Entry.create(alloc, io, loop, resources, mainloop.erase(changed), self);
         errdefer if (self.entry) |entry| entry.destroy();
         if (options.confirmation) self.confirmation = try password.Entry.create(alloc, io, loop, resources, mainloop.erase(changed), self);
         errdefer if (self.confirmation) |entry| entry.destroy();
-        if (self.entry) |entry| entry.client = window.surface.?.client;
-        if (self.confirmation) |entry| entry.client = window.surface.?.client;
+        for (self.entries()) |slot| if (slot) |entry| {
+            entry.client = window.surface.?.client;
+        };
         self.size();
         try window.show();
         self.focus(self.view.focus);
@@ -87,12 +88,11 @@ pub const Dialog = struct {
         self.size();
         changed(self);
     }
-    pub fn setStatus(self: *Dialog, value: []const u8, is_error: bool) !void {
+    pub fn setStatus(self: *Dialog, value: []const u8) !void {
         const status = try self.allocator.dupe(u8, value);
         if (self.status) |old| self.allocator.free(old);
         self.status = status;
         self.view.status = status;
-        self.view.status_error = is_error;
         const scale = @max(1, self.view.scale);
         self.view.invalidate(self.allocator);
         try self.view.prepare(self.allocator, self.prompt, scale);
@@ -104,11 +104,17 @@ pub const Dialog = struct {
         const problem: ?[]const u8 = if (value.len == 0) "Enter a password." else if (self.confirmation != null and !std.mem.eql(u8, value, self.confirmation.?.buffer.value())) "Passwords do not match. Please try again." else null;
         if (problem) |message| {
             self.clear();
-            try self.setStatus(message, true);
+            try self.setStatus(message);
             self.focus(.entry);
             return false;
         }
         return true;
+    }
+    fn entries(self: *Dialog) [2]?*password.Entry {
+        return .{ self.entry, self.confirmation };
+    }
+    fn focusEntries(self: *Dialog, focused: bool) void {
+        for (self.entries(), [_]native.Target{ .entry, .confirmation }) |slot, target| if (slot) |entry| entry.focus(focused and self.enabled and self.view.focus == target);
     }
     fn focusedEntry(self: *Dialog) ?*password.Entry {
         return switch (self.view.focus) {
@@ -121,20 +127,15 @@ pub const Dialog = struct {
         self.enabled = enabled;
         self.view.enabled = enabled;
         self.view.pressed = .none;
-        if (self.entry) |entry| {
+        for (self.entries()) |slot| if (slot) |entry| {
             entry.revision += 1;
-            entry.focus(enabled and self.view.focus == .entry);
-        }
-        if (self.confirmation) |entry| {
-            entry.revision += 1;
-            entry.focus(enabled and self.view.focus == .confirmation);
-        }
+        };
+        self.focusEntries(true);
         changed(self);
     }
     pub fn destroy(self: *Dialog) void {
-        if (self.confirmation) |entry| entry.destroy();
-        if (self.entry) |entry| entry.destroy();
-        if (self.response_idle != 0) _ = self.window.loop.remove(self.response_idle);
+        for (self.entries()) |slot| if (slot) |entry| entry.destroy();
+        self.window.loop.cancel(&self.response_idle);
         self.window.destroy();
         self.allocator.free(self.image);
         self.view.deinit(self.allocator);
@@ -153,13 +154,10 @@ pub const Dialog = struct {
     }
     fn changed(self: *Dialog) void {
         self.window.redraw();
-        self.syncInput();
     }
-    fn syncInput(_: *Dialog) void {}
     pub fn focus(self: *Dialog, target: native.Target) void {
         self.view.focus = target;
-        if (self.entry) |entry| entry.focus(self.enabled and target == .entry);
-        if (self.confirmation) |entry| entry.focus(self.enabled and target == .confirmation);
+        self.focusEntries(true);
         if (self.window.surface) |surface| {
             const rect = self.view.targetRect(target);
             if (rect.y < self.offset) self.offset = rect.y;
@@ -169,8 +167,7 @@ pub const Dialog = struct {
         changed(self);
     }
     fn focusChanged(self: *Dialog, _: *wire.Surface, focused: bool) void {
-        if (self.entry) |entry| entry.focus(focused and self.enabled and self.view.focus == .entry);
-        if (self.confirmation) |entry| entry.focus(focused and self.enabled and self.view.focus == .confirmation);
+        self.focusEntries(focused);
         if (!focused) self.view.pressed = .none;
     }
     fn clamp(self: *Dialog) void {
@@ -204,8 +201,7 @@ pub const Dialog = struct {
         }
         const image: wire.Pixels = .{ .pixels = self.image, .width = target.width, .height = height };
         self.view.paint(image);
-        if (self.entry) |entry| try entry.paint(image, scale);
-        if (self.confirmation) |entry| try entry.paint(image, scale);
+        for (self.entries()) |slot| if (slot) |entry| try entry.paint(image, scale);
         const start: usize = @intFromFloat(self.offset * @as(f64, @floatFromInt(scale)));
         for (0..target.height) |row| @memcpy(target.pixels[row * target.width ..][0..target.width], self.image[(start + row) * target.width ..][0..target.width]);
     }
@@ -225,8 +221,9 @@ pub const Dialog = struct {
         } else {
             const previous = self.view.pressed;
             self.view.pressed = .none;
-            if (self.entry) |entry| entry.dragging = false;
-            if (self.confirmation) |entry| entry.dragging = false;
+            for (self.entries()) |slot| if (slot) |entry| {
+                entry.dragging = false;
+            };
             changed(self);
             if (previous != .none and previous == target) self.activate(target);
             return;
@@ -238,8 +235,7 @@ pub const Dialog = struct {
     }
     fn motion(self: *Dialog, _: *wire.Surface, x: f64, y: f64) void {
         self.view.hover = self.view.hit(x, y + self.offset);
-        if (self.entry) |entry| if (entry.dragging) entry.point(x, true);
-        if (self.confirmation) |entry| if (entry.dragging) entry.point(x, true);
+        for (self.entries()) |slot| if (slot) |entry| if (entry.dragging) entry.point(x, true);
         changed(self);
     }
     fn leave(self: *Dialog, _: *wire.Surface) void {
@@ -263,9 +259,6 @@ pub const Dialog = struct {
         if (self.enabled and self.response == null) if (self.focusedEntry()) |entry| entry.insert(value) catch {};
     }
     fn closed(self: *Dialog) void {
-        self.respond(false);
-    }
-    fn closeRequested(self: *Dialog) void {
         self.respond(false);
     }
     pub fn handleKey(self: *Dialog, symbol: u32, modifiers: keyboard.Modifiers) bool {
@@ -323,7 +316,7 @@ pub const Dialog = struct {
         if (self.response != null and accepted) return;
         self.response = accepted;
         if (self.response_idle != 0) return;
-        self.response_idle = self.window.loop.idle(self, deliverResponse);
+        self.window.loop.later(&self.response_idle, self, deliverResponse);
     }
     pub fn onResponse(self: *Dialog, context: anytype, comptime callback: anytype) void {
         self.response_context = context;
@@ -334,19 +327,16 @@ pub const Dialog = struct {
             }
         }.call;
     }
-    fn deliverResponse(self: *Dialog) bool {
-        self.response_idle = 0;
+    fn deliverResponse(self: *Dialog) void {
         self.accepted = self.response.? and !self.failed;
         self.response = null;
         if (self.responded) |callback| {
             if (self.mode == .confirm) self.window.hide();
             callback(self.response_context, self.accepted);
         }
-        return false;
     }
     pub fn clear(self: *Dialog) void {
-        if (self.entry) |entry| entry.clear();
-        if (self.confirmation) |entry| entry.clear();
+        for (self.entries()) |slot| if (slot) |entry| entry.clear();
     }
     fn cancel(self: *Dialog) bool {
         self.respond(false);

@@ -161,31 +161,30 @@ pub const Monitor = struct {
     memory: Memory = .{ .values = .{ 0, 0, 0 }, .used = 0, .total = 0 },
     down: f64 = 0,
     up: f64 = 0,
-    tick: f64 = 0,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io) !Monitor {
         return .{ .previous_cpu = try readCpu(allocator, io), .previous_net = try networkCounters(allocator, io), .started = std.Io.Clock.awake.now(io) };
     }
 
-    pub fn sample(self: *Monitor, allocator: std.mem.Allocator, io: std.Io, demo: bool) !Update {
+    pub fn sample(self: *Monitor, allocator: std.mem.Allocator, io: std.Io) !Update {
         const now = @as(f64, @floatFromInt(self.started.untilNow(io, .awake).toNanoseconds())) / std.time.ns_per_s;
-        if (demo or now - self.last[0] >= 1.5) {
+        if (now - self.last[0] >= 1.5) {
             const current = try readCpu(allocator, io);
-            self.cpu = if (demo) .{ 12 + 8 * @sin(self.tick / 9), 5, 0, 1, 0 } else cpuUsage(self.previous_cpu, current);
+            self.cpu = cpuUsage(self.previous_cpu, current);
             self.previous_cpu = current;
             self.last[0] = now;
             self.sequences[0] += 1;
         }
-        if (demo or now - self.last[1] >= 5) {
-            self.memory = if (demo) .{ .values = .{ 24 + 2 * @sin(self.tick / 18), 1, 32 }, .used = 7.65, .total = 31 } else try readMemory(allocator, io);
+        if (now - self.last[1] >= 5) {
+            self.memory = try readMemory(allocator, io);
             self.last[1] = now;
             self.sequences[1] += 1;
         }
-        if (demo or now - self.last[2] >= 1) {
+        if (now - self.last[2] >= 1) {
             const current = try networkCounters(allocator, io);
             const elapsed = @max(0.001, now - @max(0, self.last[2]));
-            self.down = if (demo) 12000 + 8000 * @sin(self.tick / 8) else @as(f64, @floatFromInt(current[0] -| self.previous_net[0])) / elapsed;
-            self.up = if (demo) 3000 + 1500 * @sin(self.tick / 5) else @as(f64, @floatFromInt(current[1] -| self.previous_net[1])) / elapsed;
+            self.down = @as(f64, @floatFromInt(current[0] -| self.previous_net[0])) / elapsed;
+            self.up = @as(f64, @floatFromInt(current[1] -| self.previous_net[1])) / elapsed;
             self.previous_net = current;
             self.last[2] = now;
             self.sequences[2] += 1;
@@ -195,7 +194,6 @@ pub const Monitor = struct {
         graphs[0] = .{ .values = try allocator.dupe(f64, &self.cpu), .colors = &cpu_colors, .sequence = @intCast(self.sequences[0]), .markup = try std.fmt.allocPrint(allocator, "{d:.0}<span size=\"62.5%\" alpha=\"65%\">%</span>", .{percent}), .tooltip = try std.fmt.allocPrint(allocator, "CPU: {d:.0}%", .{percent}), .maximum = 100 };
         graphs[1] = .{ .values = try allocator.dupe(f64, &self.memory.values), .colors = &memory_colors, .sequence = @intCast(self.sequences[1]), .markup = try std.fmt.allocPrint(allocator, "{s} / {s}<span size=\"62.5%\" alpha=\"65%\"> GiB</span>", .{ try shortNumber(allocator, self.memory.used), try shortNumber(allocator, self.memory.total) }), .tooltip = try std.fmt.allocPrint(allocator, "Memory: {d:.0}% programs, {d:.0}% buffers, {d:.0}% cache", .{ self.memory.values[0], self.memory.values[1], self.memory.values[2] }), .maximum = 100 };
         graphs[2] = .{ .values = try allocator.dupe(f64, &.{ self.down, 0, self.up, 0, 0 }), .colors = &network_colors, .sequence = @intCast(self.sequences[2]), .markup = try std.fmt.allocPrint(allocator, "{s}\n{s}", .{ try rateText(allocator, self.down), try rateText(allocator, self.up) }), .tooltip = try std.fmt.allocPrint(allocator, "Download: {d:.1} KiB/s\nUpload: {d:.1} KiB/s", .{ self.down / 1024, self.up / 1024 }) };
-        self.tick += 1;
         return .{ .monitors = graphs };
     }
 };
@@ -274,12 +272,8 @@ pub fn usageIcon(kind: []const u8) []const u8 {
     return @import("options").CODEX_ICON orelse "";
 }
 
-pub fn sample(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, zone: *const @import("desktop-datetime.zig").Zone, kind: []const u8, demo: bool) !Update {
-    if (std.mem.eql(u8, kind, "status")) return .{ .items = if (demo) &.{
-        .{ .icon = "network-wireless-signal-excellent-symbolic", .tooltip = "Wi-Fi" },
-        .{ .icon = "audio-volume-high-symbolic", .tooltip = "Volume" },
-        .{ .icon = "battery-level-80-symbolic", .text = "5∶42", .tooltip = "Battery" },
-    } else &.{} };
+pub fn sample(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, zone: *const @import("desktop-datetime.zig").Zone, kind: []const u8) !Update {
+    if (std.mem.eql(u8, kind, "status")) return .{ .items = &.{} };
     if (std.mem.eql(u8, kind, "disk")) {
         const items = try allocator.alloc(Item, 1);
         var stats: Statfs = undefined;
@@ -292,6 +286,6 @@ pub fn sample(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proc
         return .{ .items = items };
     }
     const now = std.Io.Clock.real.now(io).toSeconds();
-    const report = if (demo) usage.demo(now) else if (std.mem.eql(u8, kind, "claude")) usage.claude.read(allocator, io, environ) else if (std.mem.eql(u8, kind, "antigravity")) usage.antigravity.read(allocator, io, environ) else usage.codex.read(allocator, io, environ);
+    const report = if (std.mem.eql(u8, kind, "claude")) usage.claude.read(allocator, io, environ) else if (std.mem.eql(u8, kind, "antigravity")) usage.antigravity.read(allocator, io, environ) else usage.codex.read(allocator, io, environ);
     return usage.update(allocator, zone, report, usageIcon(kind), now);
 }

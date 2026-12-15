@@ -2,16 +2,15 @@
 const std = @import("std");
 const linux = std.os.linux;
 const panel = @import("desktop-panel.zig");
-pub const notifications = @import("desktop-notifications.zig");
-pub const osd = @import("desktop-osd.zig");
+const notifications = @import("desktop-notifications.zig");
+const osd = @import("desktop-osd.zig");
 const overview = @import("desktop-overview.zig");
-pub const settings = @import("desktop-settings.zig");
-pub const window = @import("desktop-window.zig");
-pub const compositor = @import("desktop-compositor.zig");
-pub const widgets = @import("desktop-widgets.zig");
-pub const idle = @import("desktop-idle.zig");
+const settings = @import("desktop-settings.zig");
+const window = @import("desktop-window.zig");
+const compositor = @import("desktop-compositor.zig");
+const idle = @import("desktop-idle.zig");
 const device_service = @import("desktop-devices.zig");
-pub const dbus = @import("dbus");
+const dbus = @import("dbus");
 const shell_name = "org.dotfiles.Desktop";
 const shell_path = "/org/dotfiles/Desktop";
 const shell_xml = dbus_loop.commandXml(shell_name);
@@ -56,7 +55,7 @@ const Session = struct {
         self.notices = try notifications.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources);
         self.panels = try panel.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources, self.devices.?, self.notices, .{ .context = self, .call = mainloop.erase(refreshUsage) });
         try self.media.start(self.devices.?.audio_service);
-        self.inactivity = try idle.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources, .{ .session_inhibit = true, .wallpaper = self.image.? });
+        self.inactivity = try idle.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources, self.image.?);
         self.desktop_portal = portal.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources, self.bus.connection, self.inactivity) catch |err| blk: {
             std.log.warn("portal: {s}", .{@errorName(err)});
             break :blk null;
@@ -80,10 +79,7 @@ const Session = struct {
         if (event == .battery) if (self.critical) |guard| guard.update(source.battery_state);
         if (event != .audio) return;
         const inactivity = self.inactivity orelse return;
-        const audio_service = source.audio_service orelse {
-            inactivity.setAudioInhibited(false);
-            return;
-        };
+        const audio_service = source.audio_service orelse return inactivity.setAudioInhibited(false);
         inactivity.setAudioInhibited(audio_service.activeRecording());
     }
 
@@ -98,7 +94,7 @@ const Session = struct {
 
     fn deinit(self: *Session) void {
         self.stopping = true;
-        if (self.timer != 0) _ = self.loop.remove(self.timer);
+        self.loop.cancel(&self.timer);
         if (self.device_subscribed) self.devices.?.unsubscribe(&self.device_subscription);
         self.device_subscribed = false;
         if (self.critical) |guard| guard.destroy();
@@ -135,7 +131,7 @@ fn runCommand(self: *Session, action: commands.Action) anyerror!void {
     return perform(self, action);
 }
 fn forward(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, args: []const []const u8) !void {
-    return dbus_loop.forwardCommand(allocator, io, environ, "desktop-zig", shell_name, shell_path, args);
+    return dbus_loop.forwardCommand(allocator, io, environ, shell_name, shell_path, args);
 }
 fn dispatch(self: *Session, args: []const []const u8) !void {
     if (self.stopping) return error.SessionStopping;
@@ -182,21 +178,14 @@ pub fn main(init: std.process.Init) !void {
         _ = environ.swapRemove("NOTIFY_SOCKET");
         break :blk copy;
     } else null;
-    if (std.mem.eql(u8, verb, "compositor") or std.mem.eql(u8, verb, "compositor-only")) {
-        handle = try compositor.Handle.start(allocator, io, environ, loop, &resources, if (std.mem.eql(u8, verb, "compositor-only")) .headless else .session);
-        if (std.mem.eql(u8, verb, "compositor-only")) {
-            handle.?.wait();
-            handle = null;
-            return;
-        }
-    }
+    if (std.mem.eql(u8, verb, "compositor")) handle = try compositor.Handle.start(allocator, io, environ, loop, &resources, .session);
     const name = std.fs.path.basename(args[0]);
     if (std.mem.eql(u8, name, "desktop-askpass")) return helperStatus(try runAskpass(init, environ, loop, &resources, args));
     if (std.mem.eql(u8, name, "xdg-open")) return helperStatus(try runOpen(allocator, io, environ, loop, &resources, args[1..]));
     if (std.mem.eql(u8, name, "wl-copy")) return helperStatus(try @import("desktop-clipboard.zig").runCopy(allocator, io, environ, loop, args[1..]));
     if (std.mem.eql(u8, name, "wl-paste")) return helperStatus(try @import("desktop-clipboard.zig").runPaste(allocator, io, environ, loop, args[1..]));
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help")) {
-        std.debug.print("Usage: desktop-zig compositor WALLPAPER | compositor-only\n       desktop-zig dm | greeter [FD]\n       desktop-zig overview | overview-corner | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | ping\n       desktop-zig lock | screenshot\n       desktop-zig secrets | secrets-login | audio-session\n       desktop-zig power [ARGS...]\n", .{});
+        std.debug.print("Usage: desktop-zig compositor WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig overview | overview-corner | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | ping\n       desktop-zig lock | screenshot\n       desktop-zig secrets | secrets-login | audio-session\n       desktop-zig power [ARGS...]\n", .{});
         if (args.len < 2) return error.ExpectedCommand;
         return;
     }
@@ -324,40 +313,18 @@ fn helperStatus(status: u8) void {
     if (status != 0) std.process.exit(status);
 }
 
-pub const mainloop = @import("desktop-loop");
-pub const keyboard = @import("desktop-keyboard.zig");
-pub const paths = @import("desktop-paths.zig");
-pub const appinfo = @import("desktop-appinfo.zig");
-pub const decode = @import("desktop-decode.zig");
-pub const png = @import("desktop-png.zig");
-pub const raster = @import("desktop-raster.zig");
-pub const power = @import("desktop-power.zig");
-pub const secrets = @import("desktop-secrets.zig");
-pub const portal = @import("desktop-portal.zig");
-pub const network = @import("desktop-network.zig");
-pub const audio = @import("desktop-audio.zig");
-pub const audio_pod = @import("desktop-audio-pod.zig");
-pub const pipewire_node = @import("desktop-pipewire-node.zig");
-pub const spa = @import("desktop-spa.zig");
-pub const battery = @import("desktop-battery.zig");
-pub const backlight = @import("desktop-backlight.zig");
-pub const wayland = @import("desktop-surface.zig");
-pub const quick = @import("desktop-quick-settings.zig");
-pub const panel_data = @import("desktop-panel-data.zig");
-pub const askpass_view = @import("desktop-askpass-view.zig");
-pub const password_entry = @import("desktop-password-entry.zig");
-pub const screenshot = @import("desktop-screenshot.zig");
-pub const lock = @import("desktop-lock.zig");
-pub const apps = @import("desktop-apps.zig");
-pub const dash_view = @import("desktop-dash-view.zig");
-pub const chooser = @import("desktop-portal-file-chooser.zig");
-pub const icons = @import("desktop-icons.zig");
-pub const Resources = @import("desktop-resources.zig").Resources;
-pub const form = @import("desktop-form.zig");
-pub const auth_dialog = @import("desktop-auth-dialog.zig");
-pub const session_actions = @import("desktop-session.zig");
-pub const commands = @import("desktop-command.zig");
-pub const dbus_loop = @import("desktop-dbus-loop.zig");
+const mainloop = @import("desktop-loop");
+const paths = @import("desktop-paths.zig");
+const portal = @import("desktop-portal.zig");
+const audio = @import("desktop-audio.zig");
+const battery = @import("desktop-battery.zig");
+const askpass_view = @import("desktop-askpass-view.zig");
+const screenshot = @import("desktop-screenshot.zig");
+const lock = @import("desktop-lock.zig");
+const Resources = @import("desktop-resources.zig").Resources;
+const auth_dialog = @import("desktop-auth-dialog.zig");
+const commands = @import("desktop-command.zig");
+const dbus_loop = @import("desktop-dbus-loop.zig");
 
 const collectors = struct {
     const data = @import("desktop-panel-data.zig");
@@ -379,10 +346,8 @@ const collectors = struct {
         devices: *devices.Service,
         subscription: devices.Subscriber = undefined,
         battery_alerts: battery.Alerts = .{},
-        demo: bool = false,
 
         pub fn start(self: *Service) void {
-            self.demo = std.mem.eql(u8, self.environ.get("WB_PANEL_DEMO") orelse "", "1");
             for (&self.sources, 0..) |*source, i| source.* = .{ .owner = self, .index = i };
             self.subscription = .{ .context = self, .changed = mainloop.erase(deviceChanged) };
             self.devices.subscribe(&self.subscription);
@@ -417,7 +382,7 @@ const collectors = struct {
         pub fn deinit(self: *Service) void {
             self.dead = true;
             self.devices.unsubscribe(&self.subscription);
-            if (self.timer != 0) _ = self.loop.remove(self.timer);
+            self.loop.cancel(&self.timer);
             for (&self.sources) |*source| {
                 while (source.busy) _ = self.loop.iteration(true);
                 if (source.cached) |output| output.destroy();
@@ -443,7 +408,7 @@ const collectors = struct {
             var arena = std.heap.ArenaAllocator.init(self.owner.allocator);
             defer arena.deinit();
             const alloc = arena.allocator();
-            if (self.index == 1 and !self.owner.demo) {
+            if (self.index == 1) {
                 if (self.owner.devices.network_client) |client| data.addNetwork(alloc, &update, client.state()) catch return;
                 data.addAudio(alloc, &update, if (self.owner.devices.audio_service) |service| service.state(.output) else null, if (self.owner.devices.audio_service) |service| service.state(.input) else null) catch return;
                 data.addBattery(alloc, &update, self.owner.devices.battery_state) catch return;
@@ -463,9 +428,9 @@ const collectors = struct {
             const result = blk: {
                 if (self.index == 0) {
                     if (self.monitor == null) self.monitor = data.Monitor.init(alloc, self.owner.io) catch break :blk null;
-                    break :blk self.monitor.?.sample(alloc, self.owner.io, self.owner.demo) catch null;
+                    break :blk self.monitor.?.sample(alloc, self.owner.io) catch null;
                 }
-                break :blk data.sample(alloc, self.owner.io, self.owner.environ, self.owner.resources.localZone(), kinds[self.index], self.owner.demo) catch null;
+                break :blk data.sample(alloc, self.owner.io, self.owner.environ, self.owner.resources.localZone(), kinds[self.index]) catch null;
             };
             if (result) |value| {
                 output.value = value;

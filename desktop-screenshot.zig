@@ -1,6 +1,7 @@
 //! Wayland screenshot selection, capture, and in-process shell service.
 const native = @import("desktop-surface.zig");
 const std = @import("std");
+const testing = @import("desktop-testing.zig");
 pub const wl = @import("wayland-client");
 const mainloop = @import("desktop-loop");
 pub const png = @import("desktop-png.zig");
@@ -454,8 +455,7 @@ pub const Service = struct {
     }
 
     pub fn deinit(self: *Service) void {
-        if (self.timer != 0) _ = self.loop.remove(self.timer);
-        self.timer = 0;
+        self.loop.cancel(&self.timer);
         if (self.selection) |overlay| overlay.destroy();
         self.selection = null;
         if (self.capture) |cap| cap.destroy();
@@ -553,14 +553,12 @@ test "selection rectangles normalize reverse drags and clamp to one output" {
 }
 
 test "Escape during a drag ignores queued pointer events" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     var selection: SelectionOverlay = .{ .dragging = true };
     var surface: native.Surface = undefined;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var layer: SelectionOverlay.Layer = .{ .owner = &selection, .renderer = .{ .resources = &resources }, .surface = &surface };
+    var layer: SelectionOverlay.Layer = .{ .owner = &selection, .renderer = .{ .resources = &env.resources }, .surface = &surface };
     selection.active = &layer;
     SelectionOverlay.Layer.key(&layer, &surface, 1, true);
     SelectionOverlay.Layer.motion(&layer, &surface, 400, 270);
@@ -571,13 +569,11 @@ test "Escape during a drag ignores queued pointer events" {
 }
 
 test "native selection composites a cached text mask at the requested baseline" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var renderer: fonts.Renderer = .{ .resources = &resources };
+    var renderer: fonts.Renderer = .{ .resources = &env.resources };
     defer renderer.deinit();
     const label = try renderer.render(allocator, "Adwaita Sans Bold", 11, "70 × 40");
     defer label.deinit(allocator);

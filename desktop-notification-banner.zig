@@ -1,6 +1,5 @@
 //! Native notification cards shared by Wayland banners and date-menu history.
 const std = @import("std");
-const decode = @import("desktop-decode.zig");
 const imaging = @import("desktop-image.zig");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
@@ -136,8 +135,8 @@ pub const View = struct {
     fn label(self: *View, value: []const u8, width: u32, bold: bool, body: bool, scale: u32) !text.Mask {
         return self.renderer.renderLayout(self.allocator, value, .{
             .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans",
-            .size = 14.666 * @as(f64, @floatFromInt(scale)),
-            .dpi = 96 * @as(f64, @floatFromInt(scale)),
+            .size = 14.666,
+            .scale = @floatFromInt(scale),
             .line_height = 19 * scale,
             .width = @max(1, width) * scale,
             .ellipsize = true,
@@ -156,7 +155,7 @@ pub const View = struct {
         const age = @max(0, @divTrunc(std.Io.Clock.real.now(self.io).toMicroseconds(), 1000000) - self.notice.created);
         var buffer: [64]u8 = undefined;
         const age_text: []const u8 = if (age < 60) "Just now" else if (age < 3600) std.fmt.bufPrint(&buffer, "{d}m ago", .{@divTrunc(age, 60)}) catch unreachable else std.fmt.bufPrint(&buffer, "{d}h ago", .{@divTrunc(age, 3600)}) catch unreachable;
-        self.masks[6] = try self.renderer.renderLayout(self.allocator, age_text, .{ .size = 12 * @as(f64, @floatFromInt(scale)), .dpi = 96 * @as(f64, @floatFromInt(scale)), .width = 65 * scale, .ellipsize = true, .origin = .top });
+        self.masks[6] = try self.renderer.renderLayout(self.allocator, age_text, .{ .size = 12, .scale = @floatFromInt(scale), .width = 65 * scale, .ellipsize = true, .origin = .top });
         self.expandable = self.expanded or self.masks[2].?.ellipsized or self.action_count > 0;
         const age_width = std.math.divCeil(u32, self.masks[6].?.logical_width, scale) catch unreachable;
         const header_end: u32 = @intFromFloat((if (self.expandable) self.expandRect() else self.closeRect()).x - 9);
@@ -268,13 +267,12 @@ fn shadowMask(allocator: std.mem.Allocator, width: u32, height: u32, scale: u32)
     return result;
 }
 test "integration: native notification expansion wraps markup and keeps action hit regions inside the card at both scales" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var environ = try std.testing.environ.createMap(std.testing.allocator);
+    defer environ.deinit();
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const actions = [_]data.Action{ .{ .key = "default", .label = "Open" }, .{ .key = "reply", .label = "Reply" }, .{ .key = "archive", .label = "Archive" } };
     for ([_]u32{ 1, 2 }) |scale| {
-        var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
+        var resources: Resources = .init(std.testing.allocator, std.testing.io, &environ);
         defer resources.deinit();
         var card = View.init(std.testing.allocator, std.testing.io, &resources, .{ .id = 1, .app = "Messages", .title = "東京 — مرحبا", .body = "<b>A long notification</b> with wrapping text. This message includes enough words to occupy several lines when expanded. It should wrap naturally and preserve bold markup, while the collapsed card displays just one line. More text ensures the action row moves down with the expanded body.", .created = 0, .actions = &actions }, .{}, 529);
         defer card.deinit();
@@ -312,12 +310,11 @@ test "integration: native notification expansion wraps markup and keeps action h
 }
 
 test "integration: GNOME header keeps the age beside the source and reserves button space" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var environ = try std.testing.environ.createMap(std.testing.allocator);
+    defer environ.deinit();
     if (!@import("options").integration_tests) return error.SkipZigTest;
     for ([_]u32{ 1, 2 }) |scale| {
-        var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
+        var resources: Resources = .init(std.testing.allocator, std.testing.io, &environ);
         defer resources.deinit();
         var card = View.init(std.testing.allocator, std.testing.io, &resources, .{ .id = 1, .app = "Terminal", .title = "Build complete", .body = "All checks passed. Your desktop is ready.", .created = @divTrunc(std.Io.Clock.real.now(std.testing.io).toMicroseconds(), 1000000) }, .{}, 529);
         defer card.deinit();

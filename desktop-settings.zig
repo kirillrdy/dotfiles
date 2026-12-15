@@ -149,37 +149,33 @@ pub const Settings = struct {
         }
     }
     fn button(form: *native.Form, surface: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
-        const self = owner(form);
-        if (self.closed or self.window.blocked()) return;
+        const self = active(form) orelse return;
         if (self.mode == .sound) self.sound.?.button(surface, code, pressed, x, y) else self.form_input.button.?(self.ui, surface, code, pressed, x, y);
     }
     fn motion(form: *native.Form, surface: *wire.Surface, x: f64, y: f64) void {
-        const self = owner(form);
-        if (self.closed or self.window.blocked()) return;
+        const self = active(form) orelse return;
         if (self.mode == .sound) self.sound.?.motion(surface, x, y) else self.form_input.motion.?(self.ui, surface, x, y);
     }
     fn leave(form: *native.Form, surface: *wire.Surface) void {
-        const self = owner(form);
-        if (self.closed or self.window.blocked()) return;
+        const self = active(form) orelse return;
         if (self.mode == .sound) self.sound.?.leave(surface) else self.form_input.leave.?(self.ui, surface);
     }
     fn focusChanged(form: *native.Form, surface: *wire.Surface, focused: bool) void {
-        const self = owner(form);
-        if (self.closed or self.window.blocked()) return;
+        const self = active(form) orelse return;
         if (self.mode == .sound) self.sound.?.focusChanged(surface, focused) else self.form_input.focus.?(self.ui, surface, focused);
     }
     fn scrolled(form: *native.Form, surface: *wire.Surface, axis: u32, delta: f64) void {
-        const self = owner(form);
-        if (self.closed or self.window.blocked()) return;
+        const self = active(form) orelse return;
         if (self.mode == .sound) self.sound.?.scrolled(surface, axis, delta) else self.form_input.scroll.?(self.ui, surface, axis, delta);
     }
     fn symbolEvent(form: *native.Form, surface: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
-        const self = owner(form);
-        if (self.closed or self.window.blocked()) return true;
+        const self = active(form) orelse return true;
         return if (self.mode == .sound) self.sound.?.key(surface, symbol, modifiers, pressed) else self.form_input.symbol.?(self.ui, surface, symbol, modifiers, pressed);
     }
-    fn owner(form: *native.Form) *Settings {
-        return @ptrCast(@alignCast(form.context));
+    /// The settings behind a form, unless closed or blocked by a dialog.
+    fn active(form: *native.Form) ?*Settings {
+        const self: *Settings = @ptrCast(@alignCast(form.context));
+        return if (self.closed or self.window.blocked()) null else self;
     }
     fn scroll(self: *Settings, delta: f64) void {
         self.view.offset = std.math.clamp(self.view.offset + delta, 0, self.view.maxOffset());
@@ -276,10 +272,7 @@ pub const Settings = struct {
     }
     fn networkAction(self: *Settings, command: network.Action) void {
         if (self.closed or self.network_operations != 0) return;
-        const client = self.network_client orelse {
-            self.setMessage("Network unavailable");
-            return;
-        };
+        const client = self.network_client orelse return self.setMessage("Network unavailable");
         self.network_operations += 1;
         self.setMessage("Working…");
         self.sensitivity();
@@ -370,10 +363,7 @@ pub const Settings = struct {
     }
     fn fieldChanged(self: *Settings, id: usize) void {
         if (self.closed) return;
-        if (id == self.view.wifi) {
-            self.networkAction(.{ .wifi = self.ui.get(id).checked });
-            return;
-        }
+        if (id == self.view.wifi) return self.networkAction(.{ .wifi = self.ui.get(id).checked });
         if (id == self.view.query) {
             self.view.offset = 0;
             if (self.network_client) |client| self.renderNetwork(client.state()) else self.ui.relayout();
@@ -400,47 +390,17 @@ pub const Settings = struct {
         if (accepted) self.networkAction(.{ .forget = owned_key });
     }
     fn action(self: *Settings, id: usize) void {
-        if (id == self.view.sound_nav) {
-            self.selectMode(.sound);
-            return;
-        }
-        if (id == self.view.close) {
-            self.ui.close();
-            return;
-        }
-        if (id == self.view.wifi_nav or id == self.view.back) {
-            self.showPage(.wifi);
-            return;
-        }
-        if (id == self.view.network_nav) {
-            self.showPage(.network);
-            return;
-        }
-        if (id == self.view.power_nav) {
-            self.showPage(.power);
-            return;
-        }
-        if (id == self.view.saved) {
-            self.showPage(.saved);
-            return;
-        }
-        if (id == self.view.hidden) {
-            self.showPage(.hidden);
-            return;
-        }
-        if (id == self.view.search) {
-            self.showSearch();
-            return;
-        }
-        if (id == self.view.connect) {
-            self.connectHidden();
-            return;
-        }
+        if (id == self.view.sound_nav) return self.selectMode(.sound);
+        if (id == self.view.close) return self.ui.close();
+        if (id == self.view.wifi_nav or id == self.view.back) return self.showPage(.wifi);
+        if (id == self.view.network_nav) return self.showPage(.network);
+        if (id == self.view.power_nav) return self.showPage(.power);
+        if (id == self.view.saved) return self.showPage(.saved);
+        if (id == self.view.hidden) return self.showPage(.hidden);
+        if (id == self.view.search) return self.showSearch();
+        if (id == self.view.connect) return self.connectHidden();
         for (self.rows.items) |row| {
-            if (row.remove == id) {
-                self.forget(row.key);
-                return;
-            }
+            if (row.remove == id) return self.forget(row.key);
             if (id != row.item) continue;
             switch (row.kind) {
                 .access_point => if (row.connected) self.networkAction(.disconnect) else self.connectAccessPoint(row.key),
@@ -454,10 +414,7 @@ pub const Settings = struct {
     fn connectAccessPoint(self: *Settings, path: []const u8) void {
         const client = self.network_client orelse return;
         const ap = client.state().ap(path) orelse return;
-        if (!ap.passwordRequired()) {
-            self.networkAction(.{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid } });
-            return;
-        }
+        if (!ap.passwordRequired()) return self.networkAction(.{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid } });
         const owned_path = z(self.allocator, path);
         defer self.allocator.free(owned_path);
         const dialog = auth.Dialog.create(self.allocator, self.io, self.environ, self.loop, self.window.resources, .password, ap.title, .{ .title = "Authentication Required", .role = "desktop-network-auth", .accept = "Connect", .cancel = "Cancel" }) catch return;

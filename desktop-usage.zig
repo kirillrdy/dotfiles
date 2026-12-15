@@ -142,13 +142,6 @@ pub fn update(allocator: std.mem.Allocator, zone: *const Zone, report: Report, i
     return .{ .items = items, .tooltip = try tooltip.toOwnedSlice(), .windows = windows, .checked = checked };
 }
 
-pub fn demo(now: i64) Report {
-    return .{ .name = "Codex", .windows = .{
-        .{ .used = 46, .reset_at = now + 2 * 3600 + 15 * 60 },
-        .{ .used = 7, .reset_at = now + 4 * 86400 + 8 * 3600 },
-    } };
-}
-
 pub const codex = struct {
     pub fn parseUsage(data: std.json.Value) [2]?Window {
         const limits = jsonGet(data, "rate_limit");
@@ -439,7 +432,10 @@ test "pace marks the remaining share expected from even usage until the reset" {
     try std.testing.expectEqual(@as(f64, 100), pace(now + 8 * 86400, now, periods[1]).?);
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const result = try update(arena.allocator(), &Zone.utc, demo(now), "icon", now);
+    const result = try update(arena.allocator(), &Zone.utc, .{ .name = "Codex", .windows = .{
+        .{ .used = 46, .reset_at = now + 2 * 3600 + 15 * 60 },
+        .{ .used = 7, .reset_at = now + 4 * 86400 + 8 * 3600 },
+    } }, "icon", now);
     try std.testing.expectApproxEqAbs(@as(f64, 45), result.windows[0].pace.?, 1e-9);
     try std.testing.expect(std.mem.indexOf(u8, result.tooltip, "9 points ahead of pace") != null);
 }

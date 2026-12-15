@@ -44,6 +44,11 @@ fn removeItem(comptime T: type, list: *std.ArrayList(T), value: T) void {
     };
 }
 
+/// Swaps width and height for the quarter-turn transforms.
+fn oriented(transform: u32, size: [2]u32) [2]u32 {
+    return if (transform & 1 != 0) .{ size[1], size[0] } else size;
+}
+
 fn nowMs(io: std.Io) u32 {
     return @truncate(@as(u64, @intCast(@divTrunc(std.Io.Clock.awake.now(io).toMicroseconds(), 1000))));
 }
@@ -362,7 +367,7 @@ const Surface = struct {
     }
 
     fn transformedSize(self: *const Surface) [2]u32 {
-        return if (self.transform & 1 != 0) .{ self.height, self.width } else .{ self.width, self.height };
+        return oriented(self.transform, .{ self.width, self.height });
     }
 
     fn uvMap(self: *const Surface) Gpu.UvMap {
@@ -534,10 +539,7 @@ const Surface = struct {
             self.opaque_format = (buffer.solid >> 24) == 0xff;
             return;
         }
-        const source = buffer.bytes() orelse {
-            self.resource.postError(ws.wl_shm.Error.invalid_fd, "buffer storage shrank", .{});
-            return;
-        };
+        const source = buffer.bytes() orelse return self.resource.postError(ws.wl_shm.Error.invalid_fd, "buffer storage shrank", .{});
         if (!self.ensurePixels(@as(usize, buffer.width) * buffer.height)) return;
         self.width = buffer.width;
         self.height = buffer.height;
@@ -657,10 +659,13 @@ const Subsurface = struct {
     fn parentCommitted(self: *Subsurface) void {
         self.x = self.pending_x;
         self.y = self.pending_y;
-        if (self.has_cache) {
-            self.has_cache = false;
-            if (self.surface) |surface| surface.apply();
-        }
+        self.applyCache();
+    }
+
+    fn applyCache(self: *Subsurface) void {
+        if (!self.has_cache) return;
+        self.has_cache = false;
+        if (self.surface) |surface| surface.apply();
     }
 
     fn handle(self: *Subsurface, _: ws.wl_subsurface, request: ws.wl_subsurface.Request) void {
@@ -675,10 +680,7 @@ const Subsurface = struct {
             .set_sync => self.sync = true,
             .set_desync => {
                 self.sync = false;
-                if (!self.synchronized() and self.has_cache) {
-                    self.has_cache = false;
-                    if (self.surface) |surface| surface.apply();
-                }
+                if (!self.synchronized()) self.applyCache();
             },
         }
     }
@@ -1267,13 +1269,15 @@ const Layer = struct {
     fn committed(self: *Layer) void {
         const surface = self.surface orelse return;
         if (self.closed) return;
-        if (self.preview_target) |target| if (self.comp.desk) |desk| desk.latch(self.comp.allocator, target, &self.previews, &self.preview_serial);
+        if (self.preview_target) |target| if (self.comp.desk) |desk| {
+            if (desk.latch(self.comp.allocator, target, &self.previews, &self.preview_serial)) self.comp.scheduleRepaint();
+        };
         const cfg = self.pending;
         const horizontal = cfg.anchor & (A.left | A.right) == A.left | A.right;
         const vertical = cfg.anchor & (A.top | A.bottom) == A.top | A.bottom;
         if ((cfg.width == 0 and !horizontal) or (cfg.height == 0 and !vertical))
             return self.resource.postError(ws.zwlr_layer_surface_v1.Error.invalid_size, "zero size needs opposite anchors", .{});
-        const old_interactivity = self.current.interactivity;
+        const old = self.current;
         self.current = cfg;
         if (!self.initial_sent) {
             if (surface.mapped()) return self.resource.postError(ws.zwlr_layer_shell_v1.Error.already_constructed, "buffer attached before the first configure", .{});
@@ -1284,16 +1288,16 @@ const Layer = struct {
         const mapped = surface.mapped() and self.acked;
         const changed = mapped != self.mapped;
         self.mapped = mapped;
-        self.comp.arrange();
+        if (changed or !std.meta.eql(old, cfg)) self.comp.arrange();
         if (changed) {
             if (std.mem.eql(u8, self.namespace, "desktop-overview")) self.comp.publishDesk();
             if (mapped) self.output.enter(surface);
             if (mapped and !self.comp.locked and self.current.interactivity != 0) self.comp.focused_layer = self;
             if (!mapped and self.comp.focused_layer == self) self.comp.focused_layer = null;
             self.comp.updateKeyboardFocus();
-        } else if (mapped and old_interactivity != self.current.interactivity) {
-            if (self.current.interactivity == 0 and self.comp.focused_layer == self) self.comp.focused_layer = null;
-            if (self.current.interactivity != 0 and old_interactivity == 0 and !self.comp.locked) self.comp.focused_layer = self;
+        } else if (mapped and old.interactivity != cfg.interactivity) {
+            if (cfg.interactivity == 0 and self.comp.focused_layer == self) self.comp.focused_layer = null;
+            if (cfg.interactivity != 0 and old.interactivity == 0 and !self.comp.locked) self.comp.focused_layer = self;
             self.comp.updateKeyboardFocus();
         }
     }
@@ -1517,9 +1521,14 @@ pub const Output = struct {
         return self.name_buffer[0..self.name_len];
     }
 
+    /// The size before its transform, as modes describe it.
+    fn modeSize(self: *const Output) [2]u32 {
+        return oriented(self.transform, .{ self.width, self.height });
+    }
+
     fn modeList(self: *const Output, buffer: []OutputMode) []OutputMode {
         const display = self.display orelse {
-            buffer[0] = .{ .size = if (self.transform & 1 != 0) .{ self.height, self.width } else .{ self.width, self.height }, .refresh = @intCast(self.refresh), .preferred = true };
+            buffer[0] = .{ .size = self.modeSize(), .refresh = @intCast(self.refresh), .preferred = true };
             return buffer[0..1];
         };
         var count: usize = 0;
@@ -1559,7 +1568,7 @@ pub const Output = struct {
     }
 
     fn describe(self: *Output, output: ws.wl_output) void {
-        const size = if (self.transform & 1 != 0) .{ self.height, self.width } else .{ self.width, self.height };
+        const size = self.modeSize();
         output.sendGeometry(self.x, self.y, self.physical[0], self.physical[1], ws.wl_output.Subpixel.unknown, self.make, self.model, @intCast(self.transform));
         output.sendMode(ws.wl_output.Mode.current | ws.wl_output.Mode.preferred, @intCast(size[0]), @intCast(size[1]), self.refresh);
         if (output.version() >= 2) output.sendScale(self.bufferScale());
@@ -1598,9 +1607,14 @@ pub const Output = struct {
         };
     }
 
-    fn configure(self: *Output, scale: f64, size: ?[2]u32, position: ?[2]i32) void {
+    fn configure(self: *Output, scale: f64, transform: u32, size: ?[2]u32, position: ?[2]i32) void {
         var changed = scale != self.scale;
         self.scale = scale;
+        if (transform != self.transform) {
+            self.transform = transform;
+            if (self.comp.drm) |backend| backend.updateCursorHardware();
+            changed = true;
+        }
         if (size) |dimensions| if (dimensions[0] != self.width or dimensions[1] != self.height) {
             const pixels = self.comp.allocator.alloc(u32, @as(usize, dimensions[0]) * dimensions[1]) catch return;
             self.comp.allocator.free(self.pixels);
@@ -2190,13 +2204,18 @@ const Seat = struct {
         if (keymap.fd == self.active_keymap.fd) return;
         self.active_keymap = keymap;
         for (self.keyboards.items) |keyboard| keyboard.sendKeymap(ws.wl_keyboard.KeymapFormat.xkb_v1, keymap.fd, keymap.size);
+        self.sendModifiers();
+    }
+
+    fn sendModifiers(self: *Seat) void {
         const surface = self.keyboard_focus orelse return;
+        const m = self.modifiers;
         for (self.keyboards.items) |keyboard| {
-            if (keyboard.client() == surface.resource.client()) keyboard.sendModifiers(self.comp.server.nextSerial(), self.modifiers[0], self.modifiers[1], self.modifiers[2], self.modifiers[3]);
+            if (keyboard.client() == surface.resource.client()) keyboard.sendModifiers(self.comp.server.nextSerial(), m[0], m[1], m[2], m[3]);
         }
     }
 
-    fn key(self: *Seat, keymap: Keymap, time: u32, code: u32, state: u32, _: ?*wire.Client) void {
+    fn key(self: *Seat, keymap: Keymap, time: u32, code: u32, state: u32) void {
         self.comp.activity();
         self.useKeymap(keymap);
         const pressed = state == ws.wl_keyboard.KeyState.pressed;
@@ -2262,10 +2281,17 @@ const Seat = struct {
             const xkb_state = keyState(map, values);
             if (!xkb_state.active("Mod1") and !xkb_state.active("Mod4")) self.comp.finishCycle(false);
         };
-        const surface = self.keyboard_focus orelse return;
-        for (self.keyboards.items) |keyboard| {
-            if (keyboard.client() == surface.resource.client()) keyboard.sendModifiers(self.comp.server.nextSerial(), values[0], values[1], values[2], values[3]);
+        self.sendModifiers();
+    }
+
+    fn leavePointer(self: *Seat) void {
+        const old = self.pointer_focus orelse return;
+        for (self.pointers.items) |pointer| {
+            if (pointer.client() != old.resource.client()) continue;
+            pointer.sendLeave(self.comp.server.nextSerial(), old.resource);
+            if (pointer.version() >= 5) pointer.sendFrame();
         }
+        self.pointer_focus = null;
     }
 
     fn updatePointerFocus(self: *Seat) void {
@@ -2278,11 +2304,7 @@ const Seat = struct {
         self.cursor_mode = .default;
         self.cursor_shape = 1;
         self.comp.cursorChanged();
-        if (self.pointer_focus) |old| for (self.pointers.items) |pointer| {
-            if (pointer.client() != old.resource.client()) continue;
-            pointer.sendLeave(server.nextSerial(), old.resource);
-            if (pointer.version() >= 5) pointer.sendFrame();
-        };
+        self.leavePointer();
         self.pointer_focus = target;
         if (target) |new| for (self.pointers.items) |pointer| {
             if (pointer.client() != new.resource.client()) continue;
@@ -2411,7 +2433,7 @@ const VirtualKeyboard = struct {
             },
             .key => |args| {
                 const keymap = self.keymap orelse return resource.postError(ws.zwp_virtual_keyboard_v1.Error.no_keymap, "no keymap set", .{});
-                seat.key(keymap, args.time, args.key, args.state, resource.client());
+                seat.key(keymap, args.time, args.key, args.state);
             },
             .modifiers => |args| {
                 const keymap = self.keymap orelse return resource.postError(ws.zwp_virtual_keyboard_v1.Error.no_keymap, "no keymap set", .{});
@@ -2558,7 +2580,7 @@ const HeadManager = struct {
             head.sendEnabled(@intFromBool(output.enabled));
             if (!output.enabled) return;
             self.announceModes();
-            const physical = if (output.transform & 1 != 0) .{ output.height, output.width } else .{ output.width, output.height };
+            const physical = output.modeSize();
             for (self.modes.items) |mode| if (!mode.finished and mode.size[0] == physical[0] and mode.size[1] == physical[1] and mode.refresh == @as(u32, @intCast(output.refresh))) {
                 head.sendCurrentMode(mode.resource);
                 break;
@@ -2689,24 +2711,10 @@ const OutputConfig = struct {
                 const transform = head.transform orelse head.output.transform;
                 var size = if (mode_ok) head.size else null;
                 if (transform != head.output.transform or size != null) {
-                    const base = size orelse if (head.output.display) |display| [2]u32{ display.width(), display.height() } else if (head.output.transform & 1 != 0) [2]u32{ head.output.height, head.output.width } else [2]u32{ head.output.width, head.output.height };
-                    size = if (transform & 1 != 0) .{ base[1], base[0] } else base;
+                    const base = size orelse if (head.output.display) |display| [2]u32{ display.width(), display.height() } else head.output.modeSize();
+                    size = oriented(transform, base);
                 }
-                const transform_changed = transform != head.output.transform;
-                if (transform_changed) {
-                    head.output.transform = transform;
-                    if (comp.drm) |backend| backend.updateCursorHardware();
-                }
-                const prev_scale = head.output.scale;
-                const prev_w = head.output.width;
-                const prev_h = head.output.height;
-                const prev_x = head.output.x;
-                const prev_y = head.output.y;
-                head.output.configure(head.scale orelse head.output.scale, size, head.position);
-                if (transform_changed and head.output.scale == prev_scale and head.output.width == prev_w and head.output.height == prev_h and head.output.x == prev_x and head.output.y == prev_y) {
-                    head.output.announce();
-                    head.output.scheduleRepaint();
-                }
+                head.output.configure(head.scale orelse head.output.scale, transform, size, head.position);
             }
             comp.outputChanged();
             if (!ok) return resource.sendFailed();
@@ -2806,10 +2814,7 @@ const CaptureSession = struct {
         switch (request) {
             .create_frame => |args| {
                 const frame = create(CopyFrame, self.comp, .{ .comp = self.comp, .session = self }) orelse return;
-                self.comp.copy_frames.append(self.comp.allocator, frame) catch {
-                    self.comp.allocator.destroy(frame);
-                    return;
-                };
+                self.comp.copy_frames.append(self.comp.allocator, frame) catch return self.comp.allocator.destroy(frame);
                 args.frame.setHandler(CopyFrame, frame, CopyFrame.handle, CopyFrame.destroyed);
             },
             .destroy => {},
@@ -3027,7 +3032,7 @@ pub const Desk = struct {
     }
 
     fn destroy(self: *Desk) void {
-        if (self.notify != 0) _ = self.shell_loop.remove(self.notify);
+        self.shell_loop.cancel(&self.notify);
         for (&self.slots) |*slot| slot.previews.deinit(self.allocator);
         self.calls.deinit(self.allocator);
         self.allocator.destroy(self);
@@ -3126,14 +3131,15 @@ pub const Desk = struct {
         return false;
     }
 
-    fn latch(self: *Desk, allocator: std.mem.Allocator, target: Target, into: *std.ArrayList(Preview), serial: *u64) void {
+    fn latch(self: *Desk, allocator: std.mem.Allocator, target: Target, into: *std.ArrayList(Preview), serial: *u64) bool {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         const slot = &self.slots[@backingInt(target)];
-        if (slot.serial == serial.*) return;
+        if (slot.serial == serial.*) return false;
         serial.* = slot.serial;
         into.clearRetainingCapacity();
         into.appendSlice(allocator, slot.previews.items) catch {};
+        return true;
     }
 };
 
@@ -3813,14 +3819,18 @@ const Compositor = struct {
 
     fn finishCycle(self: *Compositor, cancel: bool) void {
         const selected = if (cancel) self.cycle_origin else self.cycle_selected;
-        self.cycling = false;
-        self.cycle_origin = null;
-        self.cycle_selected = null;
-        if (self.show_ui) @import("desktop-switcher.zig").publish(self.allocator, self.io, self.environ, self.loop, self.resources, .{});
+        self.endCycle();
         if (selected) |toplevel| if (toplevel.mapped) {
             self.focused_layer = null;
             self.focus(toplevel);
         };
+    }
+
+    fn endCycle(self: *Compositor) void {
+        self.cycling = false;
+        self.cycle_origin = null;
+        self.cycle_selected = null;
+        if (self.show_ui) @import("desktop-switcher.zig").publish(self.allocator, self.io, self.environ, self.loop, self.resources, .{});
     }
 
     fn updateKeyboardFocus(self: *Compositor) void {
@@ -4077,10 +4087,7 @@ const Compositor = struct {
             const sub = candidate.subsurface orelse break;
             root = sub.parent;
         }
-        const target = root orelse {
-            self.dismissPopups();
-            return;
-        };
+        const target = root orelse return self.dismissPopups();
         if (target.xdg) |xdg| {
             if (xdg.popup == null) self.dismissPopups();
             if (xdg.toplevel) |toplevel| {
@@ -4262,10 +4269,7 @@ const Compositor = struct {
                     args.id.setHandler(Compositor, self, null, null);
                     return args.id.sendClosed();
                 };
-                const layer = create(Layer, self, .{ .comp = self, .resource = args.id, .surface = surface, .output = output, .namespace = namespace, .pending = config, .current = config }) orelse {
-                    self.allocator.free(namespace);
-                    return;
-                };
+                const layer = create(Layer, self, .{ .comp = self, .resource = args.id, .surface = surface, .output = output, .namespace = namespace, .pending = config, .current = config }) orelse return self.allocator.free(namespace);
                 if (resource.client().pid == linux.getpid()) layer.preview_target = Desk.Target.of(namespace);
                 surface.role = .layer;
                 surface.layer = layer;
@@ -4303,9 +4307,7 @@ const Compositor = struct {
             self.locked = true;
             self.armBlank();
             self.updateInhibition();
-            self.cycling = false;
-            self.cycle_origin = null;
-            self.cycle_selected = null;
+            self.endCycle();
             self.super_alone = false;
             self.grab = null;
             if (self.drag) |drag| {
@@ -4314,7 +4316,6 @@ const Compositor = struct {
                 self.endDrag();
             }
             self.dismissPopups();
-            if (self.show_ui) @import("desktop-switcher.zig").publish(self.allocator, self.io, self.environ, self.loop, self.resources, .{});
             self.seat.focusSurface(null);
             self.seat.updatePointerFocus();
             self.scheduleRepaint();
@@ -4472,12 +4473,7 @@ const Compositor = struct {
             icon = surface;
         };
         self.drag = .{ .source = source, .origin = origin, .icon = icon };
-        if (self.seat.pointer_focus) |old| for (self.seat.pointers.items) |pointer| {
-            if (pointer.client() != old.resource.client()) continue;
-            pointer.sendLeave(self.server.nextSerial(), old.resource);
-            if (pointer.version() >= 5) pointer.sendFrame();
-        };
-        self.seat.pointer_focus = null;
+        self.seat.leavePointer();
         self.dragMotion(nowMs(self.io));
     }
 
@@ -5172,7 +5168,7 @@ pub const Drm = struct {
         };
         comp.renderer = renderer;
         errdefer {
-            for (comp.outputs.items) |output| self.detachTarget(output);
+            for (comp.outputs.items) |output| detachTarget(output);
             renderer.deinit();
             comp.renderer = null;
         }
@@ -5245,8 +5241,7 @@ pub const Drm = struct {
         for (comp.outputs.items) |output| if (output.display == null and std.mem.eql(u8, output.name(), display.name())) {
             output.display = display;
             display.output = output;
-            const upright: [2]u32 = if (output.transform & 1 != 0) .{ display.height(), display.width() } else .{ display.width(), display.height() };
-            output.configure(output.scale, upright, null);
+            output.configure(output.scale, output.transform, oriented(output.transform, .{ display.width(), display.height() }), null);
             _ = self.attachTarget(output);
             comp.setOutputEnabled(output, true);
             comp.outputChanged();
@@ -5280,7 +5275,7 @@ pub const Drm = struct {
 
     pub fn unplugged(self: *Drm, display: *kms.Display) void {
         for (self.comp.outputs.items) |output| if (output.display == display) {
-            self.detachTarget(output);
+            detachTarget(output);
             output.display = null;
             self.comp.setOutputEnabled(output, false);
             self.comp.outputChanged();
@@ -5301,7 +5296,7 @@ pub const Drm = struct {
         if (std.meta.eql(mode, display.mode)) return true;
         const previous_mode = display.mode;
         const previous_refresh = output.refresh;
-        self.detachTarget(output);
+        detachTarget(output);
         display.setMode(mode);
         output.refresh = @intCast(mode.refreshMilli());
         if (!self.attachTarget(output)) {
@@ -5327,8 +5322,7 @@ pub const Drm = struct {
         return true;
     }
 
-    fn detachTarget(self: *Drm, output: *Output) void {
-        _ = self;
+    fn detachTarget(output: *Output) void {
         if (output.target) |target| target.destroy();
         output.target = null;
     }
@@ -5376,7 +5370,7 @@ pub const Drm = struct {
             .card => return false,
         }
         self.fb_warned = false;
-        self.detachTarget(output);
+        detachTarget(output);
         if (!self.attachTarget(output)) return false;
         output.damage_full = true;
         output.scheduleRepaint();
@@ -5468,7 +5462,7 @@ pub const Drm = struct {
         const y = (seat.pointer_y - @as(f64, @floatFromInt(output.y))) * output.scale - @as(f64, @floatFromInt(self.card.cursor_hotspot[1]));
         const width = self.card.cursor_size[0];
         const height = self.card.cursor_size[1];
-        renderer.drawPixels(self.software_cursor, width, height, .{ .x = @floor(x), .y = @floor(y), .width = @floatFromInt(width), .height = @floatFromInt(height) }, null, 1);
+        renderer.drawPixels(self.software_cursor, width, height, .{ .x = @floor(x), .y = @floor(y), .width = @floatFromInt(width), .height = @floatFromInt(height) });
     }
 
     fn moveCursor(self: *Drm) void {
@@ -5577,7 +5571,7 @@ pub const Drm = struct {
         switch (event) {
             .key => |k| {
                 if (k.pressed and self.switchVt(k.code)) return;
-                seat.key(seat.default_keymap, k.time, k.code, @intFromBool(k.pressed), null);
+                seat.key(seat.default_keymap, k.time, k.code, @intFromBool(k.pressed));
             },
             .motion => |m| {
                 seat.moveBy(m.dx, m.dy, m.time);
@@ -5639,7 +5633,7 @@ pub const Drm = struct {
         self.devices.deinit(allocator);
         if (self.drm_monitor) |*mon| mon.close();
         for (self.comp.outputs.items) |output| {
-            self.detachTarget(output);
+            detachTarget(output);
             output.display = null;
         }
         if (self.comp.renderer) |renderer| renderer.deinit();
@@ -5696,13 +5690,6 @@ pub const Mode = enum { session, headless, greeter };
 
 pub const Backend = enum { headless, drm };
 
-fn selectBackend(environ: *const std.process.Environ.Map) Backend {
-    if (environ.get("WLR_BACKENDS")) |text| {
-        if (std.mem.indexOf(u8, text, "headless") != null) return .headless;
-    }
-    return .drm;
-}
-
 pub const Handle = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -5711,7 +5698,7 @@ pub const Handle = struct {
     resources: *Resources,
     mode: Mode = .headless,
     stopping: std.atomic.Value(bool) = .init(false),
-    backend: ?Backend = null,
+    backend: Backend,
     task: std.Io.Future(void) = undefined,
     stop_fd: wire.Fd = -1,
     ready: std.Io.Event = .unset,
@@ -5726,10 +5713,10 @@ pub const Handle = struct {
     desk: *Desk = undefined,
 
     pub fn start(allocator: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode) !*Handle {
-        return startWith(allocator, io, environ, loop, resources, mode, null);
+        return startWith(allocator, io, environ, loop, resources, mode, .drm);
     }
 
-    fn startWith(allocator: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, backend: ?Backend) !*Handle {
+    fn startWith(allocator: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, backend: Backend) !*Handle {
         const self = try allocator.create(Handle);
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .mode = mode, .backend = backend };
@@ -5800,8 +5787,8 @@ pub const Handle = struct {
         comp.seat = .{ .comp = &comp };
         defer comp.deinit();
         defer self.desk.shutdown();
-        const backend = self.backend orelse selectBackend(self.environ);
-        comp.init(backend, self.width, self.height, if (backend == .headless) headlessOutputs(self.environ) else 1) catch |err| {
+        const backend = self.backend;
+        comp.init(backend, self.width, self.height, 1) catch |err| {
             std.log.err("compositor: {s} backend: {s}", .{ @tagName(backend), @errorName(err) });
             self.failed = true;
             self.signal();
@@ -5828,11 +5815,6 @@ pub const Handle = struct {
             if (comp.drm) |display_backend| display_backend.idle();
         }
         if (self.mode == .session and !self.stopping.load(.acquire)) _ = linux.kill(linux.getpid(), .TERM);
-    }
-
-    fn headlessOutputs(environ: *const std.process.Environ.Map) usize {
-        const value = environ.get("WLR_HEADLESS_OUTPUTS") orelse return 1;
-        return std.math.clamp(std.fmt.parseInt(usize, value, 10) catch 1, 1, 8);
     }
 
     fn publish(self: *Handle, output: *Output) void {

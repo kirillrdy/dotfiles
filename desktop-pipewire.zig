@@ -126,6 +126,16 @@ pub const Connection = struct {
         }
     }
 
+    /// Answers a core ping event, whose body is an id and a sequence number.
+    pub fn pong(self: *Connection, body: *Reader) Error!void {
+        const ping_id = try body.int();
+        const sequence = try body.int();
+        const message = self.begin();
+        message.int(ping_id);
+        message.int(sequence);
+        _ = try self.end(spa.PW_ID_CORE, spa.PW_CORE_METHOD_PONG);
+    }
+
     pub fn takeFd(self: *Connection, index: i64) Error!i32 {
         if (index < 0 or index >= self.message_fds.items.len) return error.Protocol;
         const fd = self.message_fds.items[@intCast(index)];

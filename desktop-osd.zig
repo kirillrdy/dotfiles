@@ -3,6 +3,7 @@
 const native = @import("desktop-surface.zig");
 const raster = @import("desktop-raster.zig");
 const std = @import("std");
+const testing = @import("desktop-testing.zig");
 const mainloop = @import("desktop-loop");
 const audio = @import("desktop-audio.zig");
 const backlight = @import("desktop-backlight.zig");
@@ -157,10 +158,7 @@ pub const Server = struct {
             self.finish();
             return;
         }
-        const service = self.audio_service orelse {
-            self.finish();
-            return;
-        };
+        const service = self.audio_service orelse return self.finish();
         self.audio_busy = true;
         const work = self.active.?;
         service.apply(if (work.kind == .microphone) .input else .output, if (work.delta == 0) .toggle else .{ .step = work.delta }, mainloop.erase(audioDone), self);
@@ -180,8 +178,7 @@ pub const Server = struct {
         self.last_kind = kind;
         self.last_state = state;
         for (self.overlays.items) |overlay| overlay.show(kind, state);
-        if (self.hide_timer != 0) _ = self.feedback_player.loop.remove(self.hide_timer);
-        self.hide_timer = self.feedback_player.loop.timeout(1500, self, hide);
+        self.feedback_player.loop.after(&self.hide_timer, 1500, self, hide);
         if (kind == .volume and self.active.?.delta != 0 and !state.muted and state.percent > 0) self.feedback();
     }
 
@@ -190,10 +187,8 @@ pub const Server = struct {
         self.next();
     }
 
-    fn hide(self: *Server) bool {
-        self.hide_timer = 0;
+    fn hide(self: *Server) void {
         for (self.overlays.items) |overlay| overlay.surface.hide();
-        return false;
     }
 
     fn feedback(self: *Server) void {
@@ -202,7 +197,7 @@ pub const Server = struct {
 
     pub fn deinit(self: *Server) void {
         self.dead = true;
-        if (self.hide_timer != 0) _ = self.feedback_player.loop.remove(self.hide_timer);
+        self.feedback_player.loop.cancel(&self.hide_timer);
         if (self.audio_service) |service| service.cancel(self);
         if (self.owns_audio) if (self.audio_service) |service| service.destroy();
         self.feedback_player.deinit();
@@ -286,34 +281,31 @@ test "Zig OSD has transparent corners, distinct progress, and muted feedback at 
 }
 
 test "integration: native OSD paints on the output, coalesces buffers, and restores the desktop when hidden" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const capture = @import("tests/desktop-surface-capture.zig");
-    const client = try native.Client.create(std.testing.allocator, std.testing.io, environ, loop, .{}, null, false);
+    const client = try native.Client.create(std.testing.allocator, std.testing.io, &env.map, &env.loop, .{}, null, false);
     defer client.destroy();
     try client.start();
     const overlay = try Overlay.create(client.outputs.items[0]);
     defer overlay.destroy();
-    const before = try capture.capture(environ, loop);
+    const before = try capture.capture(&env.map, &env.loop);
     defer before.deinit();
     for (0..30) |_| overlay.show(.volume, .{ .percent = 75 });
-    capture.pump(loop);
+    capture.pump(&env.loop);
     try std.testing.expect(overlay.surface.configured);
     try std.testing.expect(overlay.surface.buffers[0] != null);
-    const shown = try capture.capture(environ, loop);
+    const shown = try capture.capture(&env.map, &env.loop);
     defer shown.deinit();
     const x = shown.width / 2;
     const y = shown.height - @as(u32, @intCast(overlay.surface.options.bottom_margin)) - osd_height / 2;
     try std.testing.expectEqual(@as(u32, 0xffffff), shown.pixel(x, y));
     try std.testing.expect(client.buffers.items.len <= 2);
     overlay.surface.hide();
-    capture.pump(loop);
-    const hidden = try capture.capture(environ, loop);
+    capture.pump(&env.loop);
+    const hidden = try capture.capture(&env.map, &env.loop);
     defer hidden.deinit();
     try std.testing.expectEqual(before.pixel(x, y), hidden.pixel(x, y));
     try std.testing.expectEqual(@as(usize, 0), client.buffers.items.len);

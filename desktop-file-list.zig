@@ -2,6 +2,7 @@
 //! Directories are read in a std.Io task with the file information GIO's
 //! local file enumerator reported, and results are delivered on the main loop.
 const std = @import("std");
+const testing = @import("desktop-testing.zig");
 const mainloop = @import("desktop-loop");
 const paths = @import("desktop-paths.zig");
 const mime = @import("desktop-mime.zig");
@@ -240,13 +241,11 @@ test "filename keys sort digit runs by value" {
 }
 
 test "file filters preserve directories and combine glob and MIME rules" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     const expect = std.testing.expect;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    const db = resources.mimeDatabase();
+    const db = env.resources.mimeDatabase();
     const entry: Entry = .{ .name = "日本語.txt", .label = "日本語.txt", .content_type = "text/plain", .directory = false, .hidden = false };
     try expect(matches(entry, &.{}, db));
     try expect(matches(entry, &.{.{ .mime = false, .pattern = "*.txt" }}, db));

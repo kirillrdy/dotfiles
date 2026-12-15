@@ -518,7 +518,6 @@ pub const Display = struct {
     cursor_shown: bool = false,
     cursor_dirty: bool = false,
     flip_time: [2]u32 = .{ 0, 0 },
-    flip_sequence: u32 = 0,
     vrr_capable: bool = false,
     vrr_enabled: bool = false,
     modeset: bool = false,
@@ -698,7 +697,6 @@ pub const Display = struct {
     fn flipped(self: *Display, event: *const VblankEvent) void {
         if (!self.flipping) return;
         self.flip_time = .{ event.tv_sec, event.tv_usec };
-        self.flip_sequence = event.sequence;
         self.flipping = false;
         const primary = !self.cursor_commit;
         self.cursor_commit = false;

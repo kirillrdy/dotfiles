@@ -1,8 +1,8 @@
 //! Cached native panel content and Codex/Claude usage controls.
 const std = @import("std");
+const testing = @import("desktop-testing.zig");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
-const decode = @import("desktop-decode.zig");
 const imaging = @import("desktop-image.zig");
 const mainloop = @import("desktop-loop");
 const Resources = @import("desktop-resources.zig").Resources;
@@ -36,7 +36,7 @@ pub const Label = struct {
         if (self.mask) |mask| mask.deinit(allocator);
         self.mask = null;
         self.scale = 0;
-        self.mask = try renderer.renderLayout(allocator, self.value, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = size * @as(f64, @floatFromInt(scale)), .dpi = 96 * @as(f64, @floatFromInt(scale)), .origin = .top, .width = if (limit) |w| w * scale else null, .lines = if (limit != null or std.mem.indexOfScalar(u8, self.value, '\n') != null) 8 else null, .markup = markup });
+        self.mask = try renderer.renderLayout(allocator, self.value, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = size, .scale = @floatFromInt(scale), .origin = .top, .width = if (limit) |w| w * scale else null, .lines = if (limit != null or std.mem.indexOfScalar(u8, self.value, '\n') != null) 8 else null, .markup = markup });
         self.scale = scale;
         self.size = size;
         self.limit = limit;
@@ -65,8 +65,7 @@ pub const Tooltip = struct {
         self.label.deinit(allocator);
     }
     pub fn hide(self: *Tooltip, loop: *mainloop.MainLoop) void {
-        if (self.timer != 0) _ = loop.remove(self.timer);
-        self.timer = 0;
+        loop.cancel(&self.timer);
         self.visible = false;
     }
     pub fn update(self: *Tooltip, allocator: std.mem.Allocator, loop: *mainloop.MainLoop, x: f64, y: f64, value: ?[]const u8, active: bool, context: anytype, comptime callback: anytype) void {
@@ -484,13 +483,11 @@ pub fn usageColor(value: f64) raster.Color {
 }
 
 test "panel labels retain masks across hover, refresh at output scale, and drop hidden hit targets" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
+    var view: View = .{ .resources = &env.resources, .renderer = .{ .resources = &env.resources } };
     defer view.deinit(allocator);
     view.items[0].visible = true;
     view.items[0].label.set(allocator, "54%");
@@ -518,14 +515,12 @@ test "panel labels retain masks across hover, refresh at output scale, and drop 
 }
 
 test "integration: Usage wraps errors, scales pixels, and retains remaining-budget colors" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     const allocator = std.testing.allocator;
     if (!@import("options").integration_tests) return error.SkipZigTest;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var view: Usage = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
+    var view: Usage = .{ .resources = &env.resources, .renderer = .{ .resources = &env.resources } };
     defer view.deinit(allocator);
     try view.prepare(allocator, 1);
     const height = view.height;
@@ -543,13 +538,11 @@ test "integration: Usage wraps errors, scales pixels, and retains remaining-budg
 }
 
 test "native tooltips preserve explicit line breaks without forcing a fixed width" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var renderer: text.Renderer = .{ .resources = &resources };
+    var renderer: text.Renderer = .{ .resources = &env.resources };
     defer renderer.deinit();
     var label: Label = .{};
     defer label.deinit(allocator);
@@ -563,13 +556,11 @@ test "native tooltips preserve explicit line breaks without forcing a fixed widt
 }
 
 test "usage panel view paints icon then 5-hour and weekly pace bars instead of the percent label" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources }, .usage = true };
+    var view: View = .{ .resources = &env.resources, .renderer = .{ .resources = &env.resources }, .usage = true };
     defer view.deinit(allocator);
     view.items[0].visible = true;
     view.items[0].setIcon(allocator, "test-usage-symbolic");

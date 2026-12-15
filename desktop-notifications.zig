@@ -5,7 +5,6 @@ const Resources = @import("desktop-resources.zig").Resources;
 const std = @import("std");
 const Image = @import("desktop-raster.zig").Image;
 const view = banner;
-const decode = @import("desktop-decode.zig");
 const mainloop = @import("desktop-loop");
 const dbus = @import("dbus");
 const dbus_loop = @import("desktop-dbus-loop.zig");
@@ -141,8 +140,7 @@ const Server = struct {
             surface.redraw();
         }
         self.hovered = true;
-        if (self.timer != 0) _ = self.loop.remove(self.timer);
-        self.timer = 0;
+        self.loop.cancel(&self.timer);
     }
     fn button(self: *Server, surface: *native.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
         if (code != 272) return;
@@ -196,8 +194,7 @@ const Server = struct {
         }
     }
     fn hide(self: *Server) void {
-        if (self.timer != 0) _ = self.loop.remove(self.timer);
-        self.timer = 0;
+        self.loop.cancel(&self.timer);
         self.active = null;
         if (self.surface) |surface| surface.destroy();
         self.surface = null;
@@ -217,7 +214,7 @@ const Server = struct {
         notice.pending = false;
         self.active = notice;
         self.present() catch |err| std.log.err("notification banner: {s}", .{@errorName(err)});
-        if (!notice.critical) self.timer = self.loop.timeout(4000, self, expired);
+        if (!notice.critical) self.loop.after(&self.timer, 4000, self, expired);
     }
     fn close(self: *Server, id: u32, reason: u32) void {
         for (self.notices.items, 0..) |notice, i| if (notice.id == id) {
@@ -240,15 +237,13 @@ const Server = struct {
         if (exists and notice.sender.len > 0) if (self.connection) |connection| connection.emitTo(notice.sender, path, name, "ActionInvoked", .{ id, @as([]const u8, key) }) catch {};
         if (!notice.resident) self.close(id, 2);
     }
-    fn expired(self: *Server) bool {
-        self.timer = 0;
-        if (self.hovered) return false;
-        const notice = self.active orelse return false;
+    fn expired(self: *Server) void {
+        if (self.hovered) return;
+        const notice = self.active orelse return;
         if (notice.transient) self.close(notice.id, 1) else {
             self.hide();
             self.showNext();
         }
-        return false;
     }
     fn left(self: *Server, surface: *native.Surface) void {
         for (surface.client.seats.items) |seat| if (seat.pointer_focus == surface) return;
@@ -262,8 +257,7 @@ const Server = struct {
     fn resetHover(self: *Server) void {
         self.hovered = false;
         if (self.active) |notice| if (!notice.critical) {
-            if (self.timer != 0) _ = self.loop.remove(self.timer);
-            self.timer = self.loop.timeout(200, self, expired);
+            self.loop.after(&self.timer, 200, self, expired);
         };
     }
     fn deinit(self: *Server) void {

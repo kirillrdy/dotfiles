@@ -1,5 +1,6 @@
 //! Application discovery, search and selection for the launcher.
 const std = @import("std");
+const testing = @import("desktop-testing.zig");
 const mainloop = @import("desktop-loop");
 const keyboard = @import("desktop-keyboard.zig");
 pub const KeyEvent = struct { state: u32 = 0, keyval: u32 };
@@ -582,12 +583,9 @@ test "in-place layout painting preserves the backdrop and adjacent rows" {
 
 test "launcher owners can defer hiding until an exit animation completes" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     const State = struct {
         defer_hide: bool = true,
         hidden: bool = false,
@@ -599,9 +597,7 @@ test "launcher owners can defer hiding until an exit animation completes" {
         }
     };
     var state: State = .{};
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var launcher = Launcher.init(std.testing.allocator, std.testing.io, environ, loop, &resources);
+    var launcher = Launcher.init(std.testing.allocator, std.testing.io, &env.map, &env.loop, &env.resources);
     defer launcher.deinit();
     launcher.bind();
     launcher.owner = &state;
@@ -617,22 +613,17 @@ test "launcher owners can defer hiding until an exit animation completes" {
 
 test "overview search navigates results from the end of the query" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var launcher = Launcher.init(std.testing.allocator, std.testing.io, environ, loop, &resources);
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
+    var launcher = Launcher.init(std.testing.allocator, std.testing.io, &env.map, &env.loop, &env.resources);
     defer launcher.deinit();
     launcher.bind();
     launcher.overview_search = true;
     for (0..3) |index| {
         var buffer: [128]u8 = undefined;
         const source = try std.fmt.bufPrint(&buffer, "[Desktop Entry]\nType=Application\nName=Editor {d}\nExec=true\n", .{index});
-        const info = (try App.parse(std.testing.allocator, std.testing.io, environ, source, "", null)) orelse return error.AppInfoCreationFailed;
+        const info = (try App.parse(std.testing.allocator, std.testing.io, &env.map, source, "", null)) orelse return error.AppInfoCreationFailed;
         defer info.unref();
         try launcher.add(info);
     }

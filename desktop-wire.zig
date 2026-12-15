@@ -106,10 +106,7 @@ fn Dispatcher(comptime T: type, comptime Data: type, comptime handler: fn (*Data
             const info = @typeInfo(T.Event).@"union";
             inline for (info.field_names, info.field_types, 0..) |name, Payload, opcode| {
                 if (incoming.opcode == opcode) {
-                    const payload = incoming.decode(Payload, T.interface.events[opcode].signature) catch |err| {
-                        incoming.connection.fail(err);
-                        return;
-                    };
+                    const payload = incoming.decode(Payload, T.interface.events[opcode].signature) catch |err| return incoming.connection.fail(err);
                     const self: T = .{ .proxy = .{ .connection = incoming.connection, .id = incoming.id } };
                     handler(@ptrCast(@alignCast(data)), self, @unionInit(T.Event, name, payload));
                     return;
@@ -219,7 +216,7 @@ pub const Connection = struct {
         return if (self.client.items[id]) |*value| value else null;
     }
 
-    fn allocate(self: *Connection, value: Object) Error!u32 {
+    pub fn insertNew(self: *Connection, value: Object) Error!u32 {
         if (self.free.pop()) |id| {
             self.client.items[id] = value;
             return id;
@@ -248,21 +245,7 @@ pub const Connection = struct {
         errdefer for (fds[0..fd_count]) |fd| {
             _ = linux.close(fd);
         };
-        const Encode = struct {
-            conn: *Connection,
-            new_interface: ?*const Interface,
-            version: u32,
-            created: u32 = 0,
-            pub fn id(_: *@This(), value: anytype) u32 {
-                return objectId(value);
-            }
-            pub fn newId(ctx: *@This(), comptime msg: Message) Error!u32 {
-                const interface = ctx.new_interface orelse (msg.new_id orelse return error.Protocol)();
-                ctx.created = try ctx.conn.allocate(.{ .interface = interface, .version = ctx.version });
-                return ctx.created;
-            }
-        };
-        var encode: Encode = .{ .conn = self, .new_interface = new_interface, .version = bind_version orelse target_version };
+        var encode: Encoder(Connection) = .{ .owner = self, .new_interface = new_interface, .version = bind_version orelse target_version };
         const len = try encodeBody(message, &buffer, &fds, &fd_count, args, &encode);
         std.mem.writeInt(u32, buffer[0..4], proxy.id, .little);
         std.mem.writeInt(u32, buffer[4..8], @as(u32, @intCast(len)) << 16 | opcode, .little);
@@ -481,14 +464,30 @@ pub fn takeFds(fds: *std.ArrayList(Fd), control: []align(cmsg_align) u8) void {
     };
 }
 
+/// Encodes the object arguments of one message; `Owner.insertNew` makes the ids of new ones.
+pub fn Encoder(comptime Owner: type) type {
+    return struct {
+        owner: *Owner,
+        new_interface: ?*const Interface,
+        version: u32,
+        created: u32 = 0,
+        pub fn id(_: *@This(), value: anytype) u32 {
+            return objectId(value);
+        }
+        pub fn newId(self: *@This(), comptime msg: Message) Error!u32 {
+            const interface = self.new_interface orelse (msg.new_id orelse return error.Protocol)();
+            self.created = try self.owner.insertNew(.{ .interface = interface, .version = self.version });
+            return self.created;
+        }
+    };
+}
+
 fn objectId(value: anytype) u32 {
     const T = @TypeOf(value);
-    if (T == Proxy) return value.id;
     if (T == @TypeOf(null)) return 0;
-    return switch (@typeInfo(T)) {
-        .optional => if (value) |inner| objectId(inner) else 0,
-        else => value.proxy.id,
-    };
+    if (@typeInfo(T) == .optional) return if (value) |inner| objectId(inner) else 0;
+    if (@hasField(T, "id")) return value.id;
+    return if (@hasField(T, "proxy")) value.proxy.id else value.resource.id;
 }
 
 fn readWord(body: []const u8, at: *usize) Error!u32 {
@@ -659,12 +658,11 @@ fn readAll(fd: Fd, buffer: []u8) !usize {
 }
 
 test "requests encode ids, strings, arrays, fixed values and descriptors" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var environ = try std.testing.environ.createMap(std.testing.allocator);
+    defer environ.deinit();
     const fds = try pair();
     defer _ = linux.close(fds[1]);
-    const connection = try Connection.fromFd(std.testing.allocator, std.testing.io, environ, fds[0]);
+    const connection = try Connection.fromFd(std.testing.allocator, std.testing.io, &environ, fds[0]);
     defer connection.deinit();
     const registry = connection.display().send(1, display_interface.requests[1], &test_registry, null, .{new_id});
     try std.testing.expectEqual(@as(u32, 2), registry.id);
@@ -688,12 +686,11 @@ test "requests encode ids, strings, arrays, fixed values and descriptors" {
 }
 
 test "events decode into typed payloads with descriptors and server objects" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var environ = try std.testing.environ.createMap(std.testing.allocator);
+    defer environ.deinit();
     const fds = try pair();
     defer _ = linux.close(fds[1]);
-    const connection = try Connection.fromFd(std.testing.allocator, std.testing.io, environ, fds[0]);
+    const connection = try Connection.fromFd(std.testing.allocator, std.testing.io, &environ, fds[0]);
     defer connection.deinit();
     const registry: Registry = .{ .proxy = connection.display().send(1, display_interface.requests[1], &test_registry, null, .{new_id}) };
     const thing: Thing = .{ .proxy = registry.proxy.send(0, test_registry.requests[0], &test_thing, 2, .{ 1, "test_thing", 2, new_id }) };
@@ -763,12 +760,11 @@ test "events decode into typed payloads with descriptors and server objects" {
 }
 
 test "protocol errors from the server stop the connection" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var environ = try std.testing.environ.createMap(std.testing.allocator);
+    defer environ.deinit();
     const fds = try pair();
     defer _ = linux.close(fds[1]);
-    const connection = try Connection.fromFd(std.testing.allocator, std.testing.io, environ, fds[0]);
+    const connection = try Connection.fromFd(std.testing.allocator, std.testing.io, &environ, fds[0]);
     defer connection.deinit();
     const message = [_]u32{ 1, 28 << 16 | 0, 1, 3, 8, std.mem.readInt(u32, "bad ", .little), std.mem.readInt(u32, "id!\x00", .little) };
     const bytes = std.mem.sliceAsBytes(&message);
@@ -779,11 +775,10 @@ test "protocol errors from the server stop the connection" {
 }
 
 test "a closed socket is reported" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var environ = try std.testing.environ.createMap(std.testing.allocator);
+    defer environ.deinit();
     const fds = try pair();
-    const connection = try Connection.fromFd(std.testing.allocator, std.testing.io, environ, fds[0]);
+    const connection = try Connection.fromFd(std.testing.allocator, std.testing.io, &environ, fds[0]);
     defer connection.deinit();
     _ = linux.close(fds[1]);
     try std.testing.expectError(error.ConnectionClosed, connection.readAndDispatch());

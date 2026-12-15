@@ -1,5 +1,6 @@
 //! Native idle locking and logind suspend coordination. All callbacks run on the MainLoop.
 const std = @import("std");
+const testing = @import("desktop-testing.zig");
 const linux = std.os.linux;
 const Desk = @import("desktop-compositor.zig").Desk;
 const mainloop = @import("desktop-loop");
@@ -19,12 +20,7 @@ const screensaver_xml =
 const screen_lock = @import("desktop-lock.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 
-pub const Options = struct {
-    timeout_ms: u32 = 10 * 60 * 1000,
-    authenticator: screen_lock.Authenticator = @import("desktop-lock-auth.zig").authenticate,
-    session_inhibit: bool = false,
-    wallpaper: ?[]const u8 = null,
-};
+const timeout_ms = 10 * 60 * 1000;
 const ScreenSaverInhibitor = struct {
     cookie: u32,
     sender: []u8,
@@ -54,11 +50,8 @@ const Call = struct {
 
 pub const Service = struct {
     allocator: std.mem.Allocator,
-    timeout_ms: u32,
     resources: *Resources,
-    authenticator: screen_lock.Authenticator,
-    wallpaper: ?[]u8 = null,
-    session_inhibit: bool = false,
+    wallpaper: []u8,
     refs: usize = 1,
     stopped: bool = false,
     timer: u32 = 0,
@@ -90,12 +83,12 @@ pub const Service = struct {
     locker: ?*screen_lock.Locker = null,
     lock_ready: bool = false,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, options: Options) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, image: []const u8) !*Service {
         const desk = loop.getShared(Desk, Desk.key) orelse return error.NoCompositorInProcess;
-        const wallpaper = if (options.wallpaper) |value| try allocator.dupe(u8, value) else null;
-        errdefer if (wallpaper) |value| allocator.free(value);
+        const wallpaper = try allocator.dupe(u8, image);
+        errdefer allocator.free(wallpaper);
         const self = try allocator.create(Service);
-        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .timeout_ms = options.timeout_ms, .resources = resources, .authenticator = options.authenticator, .wallpaper = wallpaper, .session_inhibit = options.session_inhibit };
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .wallpaper = wallpaper };
         self.connectDesk(desk);
         self.connectBus();
         self.connectSessionBus();
@@ -104,7 +97,7 @@ pub const Service = struct {
     }
     pub fn destroy(self: *Service) void {
         self.stopped = true;
-        if (self.timer != 0) _ = self.loop.remove(self.timer);
+        self.loop.cancel(&self.timer);
         self.disconnectDesk();
         self.disconnectBus();
         self.disconnectSessionBus();
@@ -117,17 +110,15 @@ pub const Service = struct {
         if (self.refs == 0) {
             self.screensaver_inhibitors.deinit(self.allocator);
             self.calls.deinit(self.allocator);
-            if (self.wallpaper) |value| self.allocator.free(value);
+            self.allocator.free(self.wallpaper);
             self.allocator.destroy(self);
         }
     }
     fn maintain(self: *Service) bool {
         if (self.bus) |bus| if (bus.connection.closed) self.disconnectBus();
         if (self.bus == null) self.connectBus();
-        if (self.session_inhibit) {
-            if (self.session_bus) |bus| if (bus.connection.closed) self.disconnectSessionBus();
-            if (self.session_bus == null) self.connectSessionBus();
-        }
+        if (self.session_bus) |bus| if (bus.connection.closed) self.disconnectSessionBus();
+        if (self.session_bus == null) self.connectSessionBus();
         self.acquire();
         if (self.sleeping or (!self.idleInhibited() and self.watching and self.idle)) self.lockScreen();
         return true;
@@ -150,7 +141,7 @@ pub const Service = struct {
         if (self.stopped or self.idleInhibited()) return;
         self.watching = true;
         self.idle = false;
-        desk.setIdleTimeout(self.timeout_ms);
+        desk.setIdleTimeout(timeout_ms);
     }
     fn unwatchIdle(self: *Service) void {
         const desk = self.desk orelse return;
@@ -168,7 +159,7 @@ pub const Service = struct {
     fn connectDesk(self: *Service, desk: *Desk) void {
         self.desk = desk;
         desk.inactivity = self;
-        std.log.info("idle: locking after {d} ms without input", .{self.timeout_ms});
+        std.log.info("idle: locking after {d} ms without input", .{timeout_ms});
         self.watchIdle();
     }
     fn disconnectDesk(self: *Service) void {
@@ -223,10 +214,7 @@ pub const Service = struct {
             return;
         };
         self.bus = source;
-        self.login_watch = dbus.NameWatcher.create(source.connection, login_name, mainloop.erase(appeared), mainloop.erase(resetOwner), self) catch {
-            self.disconnectBus();
-            return;
-        };
+        self.login_watch = dbus.NameWatcher.create(source.connection, login_name, mainloop.erase(appeared), mainloop.erase(resetOwner), self) catch return self.disconnectBus();
     }
     fn resetOwner(self: *Service) void {
         self.epoch +%= 1;
@@ -305,7 +293,7 @@ pub const Service = struct {
         }
     }
     fn connectSessionBus(self: *Service) void {
-        if (!self.session_inhibit or self.stopped) return;
+        if (self.stopped) return;
         const source = dbus_loop.acquire(self.allocator, self.io, self.environ, self.loop, .session) catch {
             std.log.warn("idle: session bus unavailable; will retry", .{});
             return;
@@ -321,10 +309,7 @@ pub const Service = struct {
         self.name_signal = connection.subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", "/org/freedesktop/DBus", mainloop.erase(sessionOwnerChanged), self) catch 0;
     }
     fn disconnectSessionBus(self: *Service) void {
-        const source = self.session_bus orelse {
-            self.clearScreenSaverInhibitors();
-            return;
-        };
+        const source = self.session_bus orelse return self.clearScreenSaverInhibitors();
         const connection = source.connection;
         if (self.name_signal != 0) connection.unsubscribe(self.name_signal);
         self.name_signal = 0;
@@ -451,14 +436,11 @@ pub const Service = struct {
 };
 
 test "ScreenSaver inhibitors track senders and enforce ownership" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     const allocator = std.testing.allocator;
-    var service = Service{ .allocator = allocator, .io = std.testing.io, .environ = environ, .loop = loop, .timeout_ms = 600_000, .resources = undefined, .authenticator = undefined, .session_inhibit = true };
+    var service = Service{ .allocator = allocator, .io = std.testing.io, .environ = &env.map, .loop = &env.loop, .resources = undefined, .wallpaper = undefined };
     defer {
         service.stopped = true;
         service.clearScreenSaverInhibitors();

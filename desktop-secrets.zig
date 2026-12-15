@@ -4,14 +4,11 @@ const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
 const dbus = @import("dbus");
 const dbus_loop = @import("desktop-dbus-loop.zig");
-pub const Dialog = @import("desktop-auth-dialog.zig").Dialog;
+const Dialog = @import("desktop-auth-dialog.zig").Dialog;
 const Resources = @import("desktop-resources.zig").Resources;
 const root = "/org/freedesktop/secrets";
 const name = "org.freedesktop.secrets";
 const prefix = "org.freedesktop.Secret.";
-pub const Options = struct {
-    prompt_ready: ?*const fn (*Dialog) void = null,
-};
 const Kind = enum { service, collection, item, session, prompt, login };
 const Target = struct { kind: Kind, id: u64 };
 fn iface(kind: Kind) []const u8 {
@@ -100,7 +97,6 @@ const Object = struct {
 };
 const Server = struct {
     allocator: std.mem.Allocator,
-    options: Options = .{},
     io: std.Io,
     environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
@@ -367,7 +363,6 @@ const Server = struct {
         });
         o.dialog = dialog;
         dialog.onResponse(o, promptResponse);
-        if (self.options.prompt_ready) |ready| ready(dialog);
     }
     fn method(self: *Server, o: *Object, owner: []const u8, verb: []const u8, message: *const dbus.Message, allocator: std.mem.Allocator) !void {
         const bus = self.bus;
@@ -654,10 +649,7 @@ fn setPropertyValue(o: *Object, prop: []const u8, value: dbus.Value) !void {
 }
 fn promptResponse(o: *Object, accepted: bool) void {
     const self = o.server;
-    if (!accepted or self.screen_locked or self.sleeping) {
-        self.complete(o, true, .{ .string = "" });
-        return;
-    }
+    if (!accepted or self.screen_locked or self.sleeping) return self.complete(o, true, .{ .string = "" });
     const dialog = o.dialog.?;
     if (!(dialog.validatePassword() catch {
         self.complete(o, true, .{ .string = "" });
@@ -665,10 +657,7 @@ fn promptResponse(o: *Object, accepted: bool) void {
     })) return;
     self.vault.unlock(dialog.entry.?.buffer.value()) catch {
         dialog.clear();
-        dialog.setStatus("Could not unlock passwords. Please try again.", true) catch {
-            self.complete(o, true, .{ .string = "" });
-            return;
-        };
+        dialog.setStatus("Could not unlock passwords. Please try again.") catch return self.complete(o, true, .{ .string = "" });
         dialog.focus(.entry);
         return;
     };
@@ -677,10 +666,7 @@ fn promptResponse(o: *Object, accepted: bool) void {
     defer arena.deinit();
     const allocator = arena.allocator();
     if (o.create) {
-        const id = self.createCollection(allocator, o.label, o.alias) catch {
-            self.complete(o, true, .{ .string = "" });
-            return;
-        };
+        const id = self.createCollection(allocator, o.label, o.alias) catch return self.complete(o, true, .{ .string = "" });
         self.complete(o, false, .{ .object_path = self.objectPath(.collection, id) });
     } else {
         var unlocked: std.ArrayList(dbus.Value) = .empty;
@@ -714,16 +700,13 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
     @import("desktop-paths.zig").makeDirectories(io, base, 0o700) catch return error.CreateDirectory;
     const directory = try std.fmt.allocPrint(allocator, "{s}/desktop-secrets", .{base});
     defer allocator.free(directory);
-    return runAt(allocator, io, environ, loop, resources, directory, .{});
-}
-pub fn runAt(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, directory: []const u8, options: Options) !void {
     if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
     const source = dbus_loop.acquire(allocator, io, environ, loop, .session) catch return error.NoSessionBus;
     defer dbus_loop.release(source);
     const bus = source.connection;
     var introspection = try dbus.Introspection.parse(allocator, @embedFile("desktop-secrets.xml"));
     defer introspection.deinit();
-    var server = Server{ .allocator = allocator, .options = options, .io = io, .environ = environ, .loop = loop, .resources = resources, .vault = try Vault.init(allocator, io, directory), .bus = bus, .introspection = introspection };
+    var server = Server{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .vault = try Vault.init(allocator, io, directory), .bus = bus, .introspection = introspection };
     defer {
         while (server.objects.items.len != 0) server.remove(server.objects.items[server.objects.items.len - 1]);
         server.objects.deinit(allocator);

@@ -6,6 +6,7 @@
 //! (variants). The runtime has no GLib dependency; callers drive it from any
 //! event loop through `getFd`, `readAndDispatch` and `expire`.
 const std = @import("std");
+const xml_scan = @import("xml");
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
 const cmsg = std.Io.net.cmsg;
@@ -1132,8 +1133,7 @@ pub const Connection = struct {
         }
         return null;
     }
-    fn collectProperties(self: *Connection, item: *const Export, arena: std.mem.Allocator) Error!Dict([]const u8, Value) {
-        _ = self;
+    fn collectProperties(item: *const Export, arena: std.mem.Allocator) Error!Properties {
         const info = item.info orelse return .{ .entries = &.{} };
         const get = item.get orelse return .{ .entries = &.{} };
         var entries: std.ArrayList(Dict([]const u8, Value).Entry) = .empty;
@@ -1368,7 +1368,7 @@ pub const Connection = struct {
         if (std.mem.eql(u8, member, "GetAll")) {
             const args = message.read(struct { []const u8 }) catch return self.replyError(message, invalid, "Expected (s)");
             const item = self.findExport(path, args[0]) orelse return self.replyErrorFormat(message, invalid, "No such interface “{s}”", .{args[0]});
-            return self.reply(message, .{try self.collectProperties(item, message.arena)});
+            return self.reply(message, .{try collectProperties(item, message.arena)});
         }
         if (std.mem.eql(u8, member, "Get")) {
             const args = message.read(struct { []const u8, []const u8 }) catch return self.replyError(message, invalid, "Expected (ss)");
@@ -1440,15 +1440,17 @@ pub const Connection = struct {
             item.handler(item.context, .{ .failed = .{ .name = "org.freedesktop.DBus.Error.Timeout", .text = "Timeout was reached" } });
             index = 0;
         }
-        var earliest: ?i64 = null;
-        for (self.pending.items) |item| earliest = if (earliest) |value| @min(value, item.deadline) else item.deadline;
-        return if (earliest) |value| @max(0, value - now) else null;
+        return self.timeoutFrom(now);
     }
 
     pub fn nextTimeout(self: *const Connection) ?i64 {
+        return self.timeoutFrom(monotonicMs(self.io));
+    }
+
+    fn timeoutFrom(self: *const Connection, now: i64) ?i64 {
         var earliest: ?i64 = null;
         for (self.pending.items) |item| earliest = if (earliest) |value| @min(value, item.deadline) else item.deadline;
-        return if (earliest) |value| @max(0, value - monotonicMs(self.io)) else null;
+        return if (earliest) |value| @max(0, value - now) else null;
     }
 
     pub fn disconnect(self: *Connection) void {
@@ -1650,46 +1652,32 @@ pub const Introspection = struct {
         var interface_name: ?[]const u8 = null;
         var interface_start: usize = 0;
         var method_name: ?[]const u8 = null;
-        var position: usize = 0;
-        while (std.mem.indexOfScalarPos(u8, xml, position, '<')) |start| {
-            if (std.mem.startsWith(u8, xml[start..], "<!--")) {
-                position = (std.mem.indexOfPos(u8, xml, start, "-->") orelse return error.InvalidXml) + 3;
-                continue;
-            }
-            const end = std.mem.indexOfScalarPos(u8, xml, start, '>') orelse return error.InvalidXml;
-            position = end + 1;
-            if (xml[start + 1] == '?' or xml[start + 1] == '!') continue;
-            const closing = xml[start + 1] == '/';
-            var tag = std.mem.trim(u8, xml[start + 1 + @intFromBool(closing) .. end], " \t\r\n");
-            const self_closing = tag.len > 0 and tag[tag.len - 1] == '/';
-            if (self_closing) tag = std.mem.trimEnd(u8, tag[0 .. tag.len - 1], " \t\r\n");
-            const name_end = std.mem.indexOfAny(u8, tag, " \t\r\n") orelse tag.len;
-            const element = tag[0..name_end];
-            const attributes = tag[name_end..];
-            if (std.mem.eql(u8, element, "interface")) {
-                if (closing) {
+        var scanner: xml_scan.Scanner = .{ .xml = xml };
+        while (try scanner.next()) |tag| {
+            if (std.mem.eql(u8, tag.name, "interface")) {
+                if (tag.closing) {
                     const name = interface_name orelse return error.InvalidXml;
                     try interfaces.ensureUnusedCapacity(allocator, 1);
                     const owned_properties = try properties.toOwnedSlice(allocator);
                     errdefer allocator.free(owned_properties);
                     const owned_methods = try methods.toOwnedSlice(allocator);
-                    interfaces.appendAssumeCapacity(.{ .name = name, .xml = xml[interface_start..position], .methods = owned_methods, .properties = owned_properties });
+                    interfaces.appendAssumeCapacity(.{ .name = name, .xml = xml[interface_start..scanner.position], .methods = owned_methods, .properties = owned_properties });
                     interface_name = null;
                 } else {
-                    interface_name = attribute(attributes, "name") orelse return error.InvalidXml;
-                    interface_start = start;
-                    if (self_closing) {
-                        try interfaces.append(allocator, .{ .name = interface_name.?, .xml = xml[start..position], .methods = &.{}, .properties = &.{} });
+                    interface_name = tag.attribute("name") orelse return error.InvalidXml;
+                    interface_start = tag.start;
+                    if (tag.self_closing) {
+                        try interfaces.append(allocator, .{ .name = interface_name.?, .xml = xml[tag.start..scanner.position], .methods = &.{}, .properties = &.{} });
                         interface_name = null;
                     }
                 }
-            } else if (std.mem.eql(u8, element, "method") and interface_name != null) {
-                if (!closing) {
-                    method_name = attribute(attributes, "name") orelse return error.InvalidXml;
+            } else if (std.mem.eql(u8, tag.name, "method") and interface_name != null) {
+                if (!tag.closing) {
+                    method_name = tag.attribute("name") orelse return error.InvalidXml;
                     in.clearRetainingCapacity();
                     out.clearRetainingCapacity();
                 }
-                if (closing or self_closing) {
+                if (tag.closing or tag.self_closing) {
                     const name = method_name orelse return error.InvalidXml;
                     const in_signature = try allocator.dupe(u8, in.items);
                     errdefer allocator.free(in_signature);
@@ -1698,15 +1686,15 @@ pub const Introspection = struct {
                     try methods.append(allocator, .{ .name = name, .in = in_signature, .out = out_signature });
                     method_name = null;
                 }
-            } else if (std.mem.eql(u8, element, "arg") and method_name != null and !closing) {
-                const signature = attribute(attributes, "type") orelse return error.InvalidXml;
-                const direction = attribute(attributes, "direction") orelse "in";
+            } else if (std.mem.eql(u8, tag.name, "arg") and method_name != null and !tag.closing) {
+                const signature = tag.attribute("type") orelse return error.InvalidXml;
+                const direction = tag.attribute("direction") orelse "in";
                 try (if (std.mem.eql(u8, direction, "out")) &out else &in).appendSlice(allocator, signature);
-            } else if (std.mem.eql(u8, element, "property") and interface_name != null and !closing) {
-                const access = attribute(attributes, "access") orelse "read";
+            } else if (std.mem.eql(u8, tag.name, "property") and interface_name != null and !tag.closing) {
+                const access = tag.attribute("access") orelse "read";
                 try properties.append(allocator, .{
-                    .name = attribute(attributes, "name") orelse return error.InvalidXml,
-                    .signature = attribute(attributes, "type") orelse return error.InvalidXml,
+                    .name = tag.attribute("name") orelse return error.InvalidXml,
+                    .signature = tag.attribute("type") orelse return error.InvalidXml,
                     .readable = std.mem.indexOf(u8, access, "read") != null,
                     .writable = std.mem.indexOf(u8, access, "write") != null,
                 });
@@ -1733,22 +1721,6 @@ pub const Introspection = struct {
         return null;
     }
 };
-
-fn attribute(attributes: []const u8, key: []const u8) ?[]const u8 {
-    var rest = attributes;
-    while (true) {
-        rest = std.mem.trimStart(u8, rest, " \t\r\n");
-        const eq = std.mem.indexOfScalar(u8, rest, '=') orelse return null;
-        const name = std.mem.trim(u8, rest[0..eq], " \t\r\n");
-        var after = std.mem.trimStart(u8, rest[eq + 1 ..], " \t\r\n");
-        if (after.len == 0 or (after[0] != '"' and after[0] != '\'')) return null;
-        const quote = after[0];
-        const close = std.mem.indexOfScalarPos(u8, after, 1, quote) orelse return null;
-        if (std.mem.eql(u8, name, key)) return after[1..close];
-        after = after[close + 1 ..];
-        rest = after;
-    }
-}
 
 test "signatures follow D-Bus type codes for Zig types" {
     try std.testing.expectEqualStrings("s", signatureOf([]const u8));

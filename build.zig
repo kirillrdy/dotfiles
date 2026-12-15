@@ -2,8 +2,6 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    const test_bin = b.option([]const u8, "test-bin", "Fixture installation directory relative to the prefix") orelse "bin";
-    const fixture_install: std.Build.Step.InstallArtifact.Options = .{ .dest_dir = .{ .override = .{ .custom = test_bin } } };
     const desktop = b.createModule(.{
         .root_source_file = b.path("desktop-zig.zig"),
         .target = target,
@@ -42,6 +40,8 @@ pub fn build(b: *std.Build) void {
     wire_server.addImport("desktop-loop", loop);
     wire_server.addImport("wayland-wire", wire);
     const wayland_generator = b.addExecutable(.{ .name = "wayland-zig", .root_module = b.createModule(.{ .root_source_file = b.path("tools/wayland-zig.zig"), .target = b.graph.host, .optimize = optimize }) });
+    const xml_module = b.createModule(.{ .root_source_file = b.path("desktop-xml.zig") });
+    wayland_generator.root_module.addImport("xml", xml_module);
     const client_command = b.addRunArtifact(wayland_generator);
     const client_source = client_command.addOutputFileArg("wayland-client.zig");
     client_command.addFileArg(.{ .cwd_relative = wayland_xml });
@@ -71,6 +71,7 @@ pub fn build(b: *std.Build) void {
     desktop.addImport("keysym-tables", keysym_tables);
     const dbus = b.createModule(.{ .root_source_file = b.path("desktop-dbus.zig"), .target = target, .optimize = optimize });
     dbus.addImport("desktop-loop", loop);
+    dbus.addImport("xml", xml_module);
     desktop.addImport("dbus", dbus);
     const integration_tests = b.option(bool, "integration-tests", "Include system and Wayland integration tests") orelse false;
     const options = b.addOptions();
@@ -120,7 +121,7 @@ pub fn build(b: *std.Build) void {
     test_module.link_objects.appendSlice(b.graph.arena, desktop.link_objects.items) catch @panic("OOM");
     const tests = b.addTest(.{ .name = "desktop-tests", .root_module = test_module, .filters = if (integration_tests) &.{"integration:"} else &.{} });
     if (target.result.os.tag != .linux) tests.linker_allow_shlib_undefined = true;
-    b.step("test-binary", "Build tests for execution in a NixOS VM").dependOn(&b.addInstallArtifact(tests, fixture_install).step);
+    b.step("test-binary", "Build tests for execution in a NixOS VM").dependOn(&b.addInstallArtifact(tests, .{}).step);
     const test_step = b.step("test", "Run unit and protocol checks");
     const unit_run = b.addRunArtifact(tests);
     test_step.dependOn(&unit_run.step);
@@ -137,22 +138,6 @@ pub fn build(b: *std.Build) void {
     const layouts = b.addSystemCommand(&.{ "xkbcli", "compile-keymap", "--layout", "us,ru", "--options", "grp:alt_shift_toggle" });
     _ = keymap_files.addCopyFile(layouts.captureStdOut(.{}), "us-ru.xkb");
     test_module.addImport("xkb-reference", b.createModule(.{ .root_source_file = keymap_files.add("xkb-reference.zig", "pub const us_intl = @embedFile(\"us-intl.xkb\");\npub const us_ru = @embedFile(\"us-ru.xkb\");\n") }));
-
-    const fixtures_module = b.createModule(.{ .root_source_file = b.path("tests/desktop-fixtures.zig"), .target = target, .optimize = optimize });
-    fixtures_module.addImport("desktop", desktop);
-    const desktop_fixture = b.addExecutable(.{ .name = "desktop-fixture", .root_module = fixtures_module });
-    const install_fixture = b.addInstallArtifact(desktop_fixture, fixture_install);
-    b.getInstallStep().dependOn(&install_fixture.step);
-    b.step("fixtures", "Build multi-call test fixture binary").dependOn(&install_fixture.step);
-    for ([_]struct { name: []const u8, source: []const u8, step: []const u8, filters: []const []const u8 }{
-        .{ .name = "desktop-session-fixture", .source = "tests/desktop-session-fixture.zig", .step = "session-fixture", .filters = &.{"session:"} },
-        .{ .name = "desktop-memory-tests", .source = "tests/desktop-memory-tests.zig", .step = "memory-tests", .filters = &.{"memory:"} },
-    }) |target_spec| {
-        const module = b.createModule(.{ .root_source_file = b.path(target_spec.source), .target = target, .optimize = optimize });
-        module.addImport("desktop", desktop);
-        const artifact = b.addTest(.{ .name = target_spec.name, .root_module = module, .filters = target_spec.filters });
-        b.step(target_spec.step, "Build isolated test client").dependOn(&b.addInstallArtifact(artifact, fixture_install).step);
-    }
 }
 
 fn requiredPath(b: *std.Build, name: []const u8) []const u8 {

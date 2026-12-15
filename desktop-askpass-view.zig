@@ -1,5 +1,6 @@
 //! Public authentication labels and native geometry. Passwords are drawn by the entry.
 const std = @import("std");
+const testing = @import("desktop-testing.zig");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
 const Resources = @import("desktop-resources.zig").Resources;
@@ -29,7 +30,6 @@ pub const View = struct {
     cancel_label: ?[]const u8 = null,
     choices: []const Choice = &.{},
     status: ?[]const u8 = null,
-    status_error: bool = false,
     status_height: u32 = 0,
     width: u32 = 460,
     height: u32 = 0,
@@ -79,9 +79,9 @@ pub const View = struct {
             .information => "Close",
         } }, 0..) |value, i| {
             self.masks[i] = if (i == 0)
-                try self.renderer.renderLayout(allocator, value, .{ .font = "Adwaita Sans Extra-Bold", .size = 20 * @as(f64, @floatFromInt(scale)), .dpi = 96 * @as(f64, @floatFromInt(scale)), .width = (self.width - 2 * margin) * scale, .line_height = 26 * scale, .lines = 4, .alignment = .center, .origin = .top })
+                try self.renderer.renderLayout(allocator, value, .{ .font = "Adwaita Sans Extra-Bold", .size = 20, .scale = @floatFromInt(scale), .width = (self.width - 2 * margin) * scale, .line_height = 26 * scale, .lines = 4, .alignment = .center, .origin = .top })
             else
-                try self.renderer.renderLayout(allocator, value, .{ .font = "Adwaita Sans Bold", .size = 14.666 * @as(f64, @floatFromInt(scale)), .dpi = 96 * @as(f64, @floatFromInt(scale)), .origin = .top });
+                try self.renderer.renderLayout(allocator, value, .{ .font = "Adwaita Sans Bold", .size = 14.666, .scale = @floatFromInt(scale), .origin = .top });
         }
         self.title_height = @max(26, std.math.divCeil(u32, self.masks[0].?.logical_height, scale) catch unreachable);
         var paragraphs = std.mem.splitScalar(u8, prompt, '\n');
@@ -92,7 +92,7 @@ pub const View = struct {
                 while (size < remaining.len and remaining[size] & 0xc0 == 0x80) size -= 1;
                 const value = try allocator.dupe(u8, remaining[0..size]);
                 defer allocator.free(value);
-                const mask = try self.renderer.renderLayout(allocator, value, .{ .size = 14.666 * @as(f64, @floatFromInt(scale)), .dpi = 96 * @as(f64, @floatFromInt(scale)), .width = (self.width - 2 * margin) * scale, .line_height = 20 * scale, .lines = 64, .alignment = .center, .origin = .top });
+                const mask = try self.renderer.renderLayout(allocator, value, .{ .size = 14.666, .scale = @floatFromInt(scale), .width = (self.width - 2 * margin) * scale, .line_height = 20 * scale, .lines = 64, .alignment = .center, .origin = .top });
                 self.parts.append(allocator, .{ .mask = mask, .y = self.prompt_height }) catch |err| {
                     mask.deinit(allocator);
                     return err;
@@ -105,14 +105,14 @@ pub const View = struct {
         }
         if (self.confirmation) {
             for ([_][]const u8{ "Password", "Confirm password" }, 4..) |value, i| {
-                self.masks[i] = try self.renderer.renderLayout(allocator, value, .{ .size = 14.666 * @as(f64, @floatFromInt(scale)), .dpi = 96 * @as(f64, @floatFromInt(scale)), .origin = .top });
+                self.masks[i] = try self.renderer.renderLayout(allocator, value, .{ .size = 14.666, .scale = @floatFromInt(scale), .origin = .top });
             }
         }
         for (self.choices, 6..) |choice, i| {
-            self.masks[i] = try self.renderer.renderLayout(allocator, choice.label, .{ .size = 14.666 * @as(f64, @floatFromInt(scale)), .dpi = 96 * @as(f64, @floatFromInt(scale)), .origin = .top });
+            self.masks[i] = try self.renderer.renderLayout(allocator, choice.label, .{ .size = 14.666, .scale = @floatFromInt(scale), .origin = .top });
         }
         if (self.status) |value| {
-            self.masks[3] = try self.renderer.renderLayout(allocator, value, .{ .size = 14.666 * @as(f64, @floatFromInt(scale)), .dpi = 96 * @as(f64, @floatFromInt(scale)), .width = (self.width - 2 * margin) * scale, .line_height = 20 * scale, .lines = 64, .alignment = .center, .origin = .top });
+            self.masks[3] = try self.renderer.renderLayout(allocator, value, .{ .size = 14.666, .scale = @floatFromInt(scale), .width = (self.width - 2 * margin) * scale, .line_height = 20 * scale, .lines = 64, .alignment = .center, .origin = .top });
             self.status_height = 12 + (std.math.divCeil(u32, self.masks[3].?.logical_height, scale) catch unreachable);
         }
         self.height = @intFromFloat(self.barY() + bar_height);
@@ -196,7 +196,7 @@ pub const View = struct {
             paintMask(canvas, self.masks[5].?, margin, self.confirmationRect().y - 24);
         }
         if (self.masks[3]) |mask| {
-            mask.paint(canvas, margin, (if (self.confirmation) self.confirmationRect() else self.entryRect()).y + 54, color(if (self.status_error) 0xff7b83 else 0xffffff));
+            mask.paint(canvas, margin, (if (self.confirmation) self.confirmationRect() else self.entryRect()).y + 54, color(0xff7b83));
         }
         for (self.choices, 0..) |choice, i| {
             const rect = self.choiceRect(i);
@@ -250,14 +250,12 @@ fn expectPaintInBounds(allocator: std.mem.Allocator, view: *const View, scale: u
 }
 
 test "askpass geometry scales, wraps public text and defaults confirmation to denial" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
     for ([_]Mode{ .password, .confirm, .information }) |mode| {
-        var view = View.init(mode, &resources);
+        var view = View.init(mode, &env.resources);
         defer view.deinit(allocator);
         for ([_]u32{ 1, 2 }) |scale| {
             try view.prepare(allocator, "Enter passphrase for <test-key> at 100%: 東京\nA second public line.", scale);
@@ -268,7 +266,7 @@ test "askpass geometry scales, wraps public text and defaults confirmation to de
             try expectPaintInBounds(allocator, &view, scale);
         }
     }
-    var long_view = View.init(.confirm, &resources);
+    var long_view = View.init(.confirm, &env.resources);
     defer long_view.deinit(allocator);
     const long_prompt = try allocator.dupeSentinel(u8, &@as([6000]u8, @splat('x')), 0);
     defer allocator.free(long_prompt);
@@ -280,19 +278,16 @@ test "askpass geometry scales, wraps public text and defaults confirmation to de
 }
 
 test "password confirmation fields, status and actions stay distinct at both scales" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var view = View.init(.password, &resources);
+    var view = View.init(.password, &env.resources);
     defer view.deinit(allocator);
     view.confirmation = true;
     view.title = "Create Password Vault";
     view.accept_label = "Create";
     view.status = "Passwords do not match. Please try again.";
-    view.status_error = true;
     for ([_]u32{ 1, 2 }) |scale| {
         try view.prepare(allocator, "Choose a password for your new password vault. 東京", scale);
         const first = view.entryRect();
@@ -311,13 +306,11 @@ test "password confirmation fields, status and actions stay distinct at both sca
 }
 
 test "native dialog choices skip unavailable modes and keep actions below rows" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var view = View.init(.information, &resources);
+    var view = View.init(.information, &env.resources);
     defer view.deinit(allocator);
     const choices = [_]Choice{
         .{ .label = "Performance", .enabled = false },

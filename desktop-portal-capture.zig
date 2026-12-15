@@ -42,41 +42,34 @@ pub const Capture = struct {
         try self.frame.?.start(self.client, target.proxy, cursor);
         self.client.flush();
         if (self.client.failed) return error.CaptureFailed;
-        self.timeout = self.loop.timeoutSeconds(10, self, expired);
+        self.loop.after(&self.timeout, 10 * 1000, self, expired);
     }
     pub fn busy(self: *const Capture) bool {
         return self.timeout != 0 or self.complete_idle != 0;
     }
     fn clearFrame(self: *Capture) void {
-        if (self.complete_idle != 0) _ = self.loop.remove(self.complete_idle);
-        self.complete_idle = 0;
+        self.loop.cancel(&self.complete_idle);
         if (self.frame) |*frame| frame.deinit();
         self.frame = null;
     }
     pub fn destroy(self: *Capture) void {
-        if (self.timeout != 0) _ = self.loop.remove(self.timeout);
+        self.loop.cancel(&self.timeout);
         self.clearFrame();
         self.client.release();
         self.allocator.destroy(self);
     }
-    fn expired(self: *Capture) bool {
-        self.timeout = 0;
-        if (self.complete_idle != 0) _ = self.loop.remove(self.complete_idle);
-        self.complete_idle = 0;
+    fn expired(self: *Capture) void {
+        self.loop.cancel(&self.complete_idle);
         self.callback(self.data, null);
-        return false;
     }
     fn finished(self: *Capture) void {
-        if (self.complete_idle == 0) self.complete_idle = self.loop.idle(self, complete);
+        self.loop.later(&self.complete_idle, self, complete);
     }
-    fn complete(self: *Capture) bool {
-        self.complete_idle = 0;
-        if (self.timeout != 0) _ = self.loop.remove(self.timeout);
-        self.timeout = 0;
+    fn complete(self: *Capture) void {
+        self.loop.cancel(&self.timeout);
         const frame = &self.frame.?;
         const result = if (frame.done and !frame.failed) image(self.allocator, frame) catch null else null;
         self.callback(self.data, result);
-        return false;
     }
 };
 
@@ -132,7 +125,7 @@ pub const Picker = struct {
             if (name.len != 0) try choices.append(allocator, .{ .id = name, .label = name });
         }
         if (choices.items.len == 0) return error.CaptureUnavailable;
-        try ui.setOptions(output, choices.items, true);
+        try ui.setOptions(output, choices.items);
         const area = if (interactive) try ui.add(.toggle, "Select an area", "", false) else null;
         const cancel = try ui.add(.button, "Cancel", "", false);
         const share = try ui.add(.button, "Share", "", false);
@@ -217,7 +210,7 @@ pub const Operation = struct {
         return self;
     }
     pub fn destroy(self: *Operation) void {
-        if (self.timer != 0) _ = self.loop.remove(self.timer);
+        self.loop.cancel(&self.timer);
         if (self.capture) |capture| capture.destroy();
         if (self.picker) |picker| picker.destroy();
         if (self.selection) |selection| selection.destroy();
@@ -255,15 +248,10 @@ pub const Operation = struct {
         return false;
     }
     fn schedule(self: *Operation) void {
-        self.timer = self.loop.timeout(150, self, startCapture);
+        self.loop.after(&self.timer, 150, self, startCapture);
     }
-    fn startCapture(self: *Operation) bool {
-        self.timer = 0;
-        self.capture = Capture.create(self.allocator, self.io, self.environ, self.loop, self.name.?, false, mainloop.erase(captured), self) catch {
-            self.finish(2, null);
-            return false;
-        };
-        return false;
+    fn startCapture(self: *Operation) void {
+        self.capture = Capture.create(self.allocator, self.io, self.environ, self.loop, self.name.?, false, mainloop.erase(captured), self) catch return self.finish(2, null);
     }
     fn captured(self: *Operation, source: ?Image) void {
         const surface = source orelse return self.finish(2, null);

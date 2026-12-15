@@ -114,8 +114,8 @@ const Widget = struct {
     fn apply(self: *Widget, allocator: std.mem.Allocator, update: data.Update) void {
         if (update.monitors) |graphs| {
             for (graphs[0..@min(3, graphs.len)], &self.view.graphs) |graph, *shown| _ = widgets.update_graph(allocator, shown, graph);
-        } else if (update.items) |items| widgets.setItems(allocator, &self.view, items);
-        if (self.view.usage) widgets.setWindows(&self.view, update.windows);
+        } else if (update.items) |items| _ = widgets.setItems(allocator, &self.view, items);
+        if (self.view.usage) _ = widgets.setWindows(&self.view, update.windows);
         if (self.popup) |*popup| widgets.setUsage(allocator, &popup.view, update);
         self.clearLines(allocator);
         if (update.monitors) |graphs| {
@@ -175,11 +175,11 @@ const App = struct {
         self.followAppearance();
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
-        if (self.monitor.sample(arena.allocator(), self.io, false)) |update| {
+        if (self.monitor.sample(arena.allocator(), self.io)) |update| {
             self.widget(.monitors).apply(self.allocator, update);
         } else |err| std.log.warn("monitors: {s}", .{@errorName(err)});
         if (self.disk_ticks == 0) {
-            if (data.sample(arena.allocator(), self.io, self.environ, &self.zone, "disk", false)) |update| {
+            if (data.sample(arena.allocator(), self.io, self.environ, &self.zone, "disk")) |update| {
                 self.widget(.disk).apply(self.allocator, update);
             } else |_| {}
         }
@@ -361,7 +361,7 @@ const App = struct {
         while (true) {
             for (usage_kinds, 0..) |kind, i| {
                 var arena: std.heap.ArenaAllocator = .init(self.allocator);
-                const update = data.sample(arena.allocator(), self.io, self.environ, &self.zone, @tagName(kind), false) catch |err| {
+                const update = data.sample(arena.allocator(), self.io, self.environ, &self.zone, @tagName(kind)) catch |err| {
                     std.log.warn("{t} usage: {s}", .{ kind, @errorName(err) });
                     arena.deinit();
                     continue;
@@ -520,7 +520,7 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     for (usage_kinds) |kind| {
-        widgets.setItems(allocator, &state.widget(kind).view, &.{.{ .icon = data.usageIcon(@tagName(kind)), .text = "…" }});
+        _ = widgets.setItems(allocator, &state.widget(kind).view, &.{.{ .icon = data.usageIcon(@tagName(kind)), .text = "…" }});
     }
 
     var fetcher = try io.concurrent(App.fetchUsage, .{&state});

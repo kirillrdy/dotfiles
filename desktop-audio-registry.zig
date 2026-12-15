@@ -159,10 +159,7 @@ pub const Object = struct {
             self.registry.changed();
             return;
         };
-        if (self.params.items.len >= 256) {
-            self.allocator.free(copy);
-            return;
-        }
+        if (self.params.items.len >= 256) return self.allocator.free(copy);
         self.params.append(self.allocator, .{ .index = index, .bytes = copy }) catch {
             self.allocator.free(copy);
             return error.OutOfMemory;
@@ -221,7 +218,7 @@ pub const Registry = struct {
         return self;
     }
     pub fn destroy(self: *Registry) void {
-        if (self.source != 0) _ = self.loop.remove(self.source);
+        self.loop.cancel(&self.source);
         for (self.objects.items) |object| object.destroy();
         self.objects.deinit(self.allocator);
         self.barriers.deinit(self.allocator);
@@ -388,10 +385,7 @@ pub const Registry = struct {
             object.destroy();
             return if (err == error.OutOfMemory) error.OutOfMemory else error.Protocol;
         };
-        if (kind == .metadata and !std.mem.eql(u8, object.properties.get("metadata.name") orelse "", "default")) {
-            object.destroy();
-            return;
-        }
+        if (kind == .metadata and !std.mem.eql(u8, object.properties.get("metadata.name") orelse "", "default")) return object.destroy();
         self.objects.append(self.allocator, object) catch {
             object.destroy();
             return error.OutOfMemory;

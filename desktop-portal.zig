@@ -281,10 +281,7 @@ const Request = struct {
             session_info.pending = null;
             self.server.closeSession(session_info);
         };
-        if (self.kind == .dialog) {
-            self.destroy();
-            return;
-        }
+        if (self.kind == .dialog) return self.destroy();
         if (self.kind == .inhibit) {
             self.inhibit_idle = false;
             self.server.updateIdleInhibition();
@@ -299,7 +296,7 @@ const Request = struct {
         const server = self.server;
         const had_idle = self.inhibit_idle;
         self.inhibit_idle = false;
-        if (self.idle != 0) _ = self.server.loop.remove(self.idle);
+        self.server.loop.cancel(&self.idle);
         if (self.picker) |picker| picker.destroy();
         if (self.session_handle) |handle| if (self.server.session(handle, self.owner)) |session_info| {
             if (session_info.pending == self) session_info.pending = null;
@@ -318,10 +315,9 @@ const Request = struct {
     fn respond(self: *Request, code: u32, results: Dict) void {
         if (!self.closed and !self.server.quitting) self.server.connection.emitTo(self.owner, self.handle, public ++ "Request", "Response", .{ code, results }) catch {};
     }
-    fn nativeFinished(self: *Request) bool {
-        self.idle = 0;
+    fn nativeFinished(self: *Request) void {
         defer self.destroy();
-        const session_info = self.server.session(self.session_handle.?, self.owner) orelse return false;
+        const session_info = self.server.session(self.session_handle.?, self.owner) orelse return;
         const handle = [_]Dict.Entry{.{ .key = "session_handle", .value = .{ .string = session_info.handle } }};
         if (std.mem.eql(u8, self.method, "CreateSession")) {
             session_info.state = .created;
@@ -330,17 +326,13 @@ const Request = struct {
             session_info.state = .selected;
             self.respond(0, portal_options.empty);
         }
-        return false;
     }
     fn picked(self: *Request, chosen: ?Capture.Picked, _: bool) void {
         const session_info = self.server.session(self.session_handle.?, self.owner) orelse return;
         if (chosen) |output| {
             session_info.width = output.width;
             session_info.height = output.height;
-            session_info.stream = Video.Stream.create(self.server.allocator, self.server.io, self.server.environ, self.server.loop, output.name, session_info.cursor, mainloop.erase(streamReady), session_info) catch {
-                streamReady(session_info, null);
-                return;
-            };
+            session_info.stream = Video.Stream.create(self.server.allocator, self.server.io, self.server.environ, self.server.loop, output.name, session_info.cursor, mainloop.erase(streamReady), session_info) catch return streamReady(session_info, null);
         } else {
             self.respond(1, portal_options.empty);
             self.destroy();
@@ -399,8 +391,8 @@ const Request = struct {
         defer self.destroy();
         self.respond(if (ok) 0 else 2, portal_options.empty);
     }
-    fn launchUri(self: *Request, uri: []const u8, activation_token: ?[]const u8) void {
-        appinfo.launchDefaultForUri(self.server.environ, self.server.allocator, self.server.resources, self.server.loop, uri, .{ .activation_token = activation_token, .request = &self.dbus_request }, mainloop.erase(uriFinished), self) catch uriFinished(self, false);
+    fn launchUri(self: *Request, uri: []const u8) void {
+        appinfo.launchDefaultForUri(self.server.environ, self.server.allocator, self.server.resources, self.server.loop, uri, .{ .request = &self.dbus_request }, mainloop.erase(uriFinished), self) catch uriFinished(self, false);
     }
 };
 
@@ -433,7 +425,7 @@ fn screencast(server: *Server, client_info: *Client, method: []const u8, args: [
         session_info.state = .starting;
     } else {
         session_info.state = if (std.mem.eql(u8, method, "CreateSession")) .creating else .selecting;
-        request.idle = request.server.loop.idle(request, Request.nativeFinished);
+        request.server.loop.later(&request.idle, request, Request.nativeFinished);
     }
     replyHandle(server, message, request.handle);
 }
@@ -499,7 +491,7 @@ fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []co
         uri = try files.fileUri(arena, filename);
     }
     replyHandle(server, message, request.handle);
-    request.launchUri(uri, null);
+    request.launchUri(uri);
 }
 fn inhibit(server: *Server, client_info: *Client, args: []const dbus.Value, message: *const dbus.Message) !void {
     const flags = args[1].uint32;
@@ -705,7 +697,7 @@ const Video = struct {
             return self;
         }
         pub fn destroy(self: *Stream) void {
-            if (self.timer != 0) _ = self.loop.remove(self.timer);
+            self.loop.cancel(&self.timer);
             if (self.capture) |capture| capture.destroy();
             if (self.node) |node| node.destroy();
             if (self.image) |image| self.allocator.free(image.pixels);
@@ -800,10 +792,7 @@ const Video = struct {
             const image = self.image orelse return;
             const row = self.width * 4;
             const size = row * self.height;
-            if (buffer.data.len < size or image.width != self.width or image.height != self.height) {
-                self.broken.store(true, .release);
-                return;
-            }
+            if (buffer.data.len < size or image.width != self.width or image.height != self.height) return self.broken.store(true, .release);
             for (0..self.height) |y| @memcpy(buffer.data[y * row ..][0..row], image.pixels[y * image.stride ..][0..row]);
             buffer.chunk.* = .{ .offset = 0, .size = size, .stride = @intCast(row), .flags = 0 };
         }

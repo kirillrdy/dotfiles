@@ -1,7 +1,6 @@
 //! GNOME 50 app-grid geometry and native pixels. Theme references:
 //! gnome-shell-sass/widgets/{_app-grid,_search-entry}.scss and js/ui/iconGrid.js.
 const std = @import("std");
-const decode = @import("desktop-decode.zig");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
 const icons_theme = @import("desktop-icons.zig");
@@ -123,7 +122,7 @@ pub const Tile = struct {
     pub fn paint(self: *Tile, resources: *Resources, allocator: std.mem.Allocator, canvas: raster.Canvas, scale: u32, renderer: *text.Renderer, name: []const u8, icon: ?[]const u8, rect: Rect, size: u32, hover: bool, focused: bool, selected: bool, pressed: bool) !void {
         if (self.scale != scale or self.size != size) {
             self.deinit(allocator);
-            self.mask = try renderer.renderLayout(allocator, name, .{ .size = 14.6666666667 * canvas.scale, .dpi = 96 * canvas.scale, .width = @intFromFloat((rect.width - 24) * canvas.scale), .alignment = .center, .ellipsize = true, .origin = .top });
+            self.mask = try renderer.renderLayout(allocator, name, .{ .size = 14.6666666667, .scale = canvas.scale, .width = @intFromFloat((rect.width - 24) * canvas.scale), .alignment = .center, .ellipsize = true, .origin = .top });
             self.image = icons_theme.loadApp(resources, allocator, icon, size * scale, null, "application-x-executable");
             self.scale = scale;
             self.size = size;
@@ -202,13 +201,13 @@ pub fn paintPages(canvas: raster.Canvas, grid: Grid, page: usize, count: usize, 
 }
 pub fn measure(allocator: std.mem.Allocator, renderer: *text.Renderer, value: []const u8, scale: u32) !f64 {
     const factor: f64 = @floatFromInt(scale);
-    const mask = try renderer.renderLayout(allocator, value, .{ .size = 14.6666666667 * factor, .dpi = 96 * factor });
+    const mask = try renderer.renderLayout(allocator, value, .{ .size = 14.6666666667, .scale = factor });
     defer mask.deinit(allocator);
     return @as(f64, @floatFromInt(mask.logical_width)) / factor;
 }
 fn drawCenteredText(allocator: std.mem.Allocator, target: raster.Buffer, scale: u32, renderer: *text.Renderer, value: []const u8, font: []const u8, size: f64, tint: raster.Color, offset_y: f64) !void {
     const factor: f64 = @floatFromInt(scale);
-    const mask = try renderer.renderLayout(allocator, value, .{ .font = font, .size = size * factor, .dpi = 96 * factor, .width = @max(1, target.width - @min(target.width - 1, 48 * scale)), .alignment = .center, .lines = 2, .ellipsize = true, .origin = .top });
+    const mask = try renderer.renderLayout(allocator, value, .{ .font = font, .size = size, .scale = factor, .width = @max(1, target.width - @min(target.width - 1, 48 * scale)), .alignment = .center, .lines = 2, .ellipsize = true, .origin = .top });
     defer mask.deinit(allocator);
     drawMaskColor(.{ .target = target, .scale = factor }, mask, 24, (@as(f64, @floatFromInt(target.height)) - @as(f64, @floatFromInt(mask.logical_height))) / (2 * factor) + offset_y, tint);
 }
@@ -240,7 +239,7 @@ pub fn paintSearch(resources: *Resources, allocator: std.mem.Allocator, target: 
     @memset(pixels, 0);
     const strip: raster.Buffer = .{ .pixels = pixels, .width = strip_width, .height = target.height };
     const sc: raster.Canvas = .{ .target = strip, .scale = factor };
-    const mask = try renderer.renderLayout(allocator, if (value.len == 0) "Type to search" else value, .{ .size = 14.6666666667 * factor, .dpi = 96 * factor, .origin = .top });
+    const mask = try renderer.renderLayout(allocator, if (value.len == 0) "Type to search" else value, .{ .size = 14.6666666667, .scale = factor, .origin = .top });
     defer mask.deinit(allocator);
     const y = (h - @as(f64, @floatFromInt(mask.logical_height)) / factor) / 2;
     if (entry.buffer.selected() and entry.focused) rounded(sc, .{ .x = @min(cursor, anchor) - offset.*, .y = y, .width = @abs(cursor - anchor), .height = @as(f64, @floatFromInt(mask.logical_height)) / factor }, 0, 0x36577d);

@@ -419,15 +419,9 @@ const Shaper = struct {
         return true;
     }
 
-    fn matchBacktrack(self: *Shaper, i: usize, seq: Sequence, count: usize) bool {
-        var p = i;
-        for (0..count) |k| p = self.step(p, false, seq, k) orelse return false;
-        return true;
-    }
-
-    fn matchLookahead(self: *Shaper, last: usize, seq: Sequence, count: usize) bool {
-        var p = last;
-        for (0..count) |k| p = self.step(p, true, seq, k) orelse return false;
+    fn matchContext(self: *Shaper, from: usize, forward: bool, seq: Sequence, count: usize) bool {
+        var p = from;
+        for (0..count) |k| p = self.step(p, forward, seq, k) orelse return false;
         return true;
     }
 
@@ -598,8 +592,8 @@ const Shaper = struct {
                     }
                     const input_data = try rule.from(at + if (chained) @as(usize, 2) else 4);
                     if (!self.matchInput(i, .{ .kind = kind, .data = input_data, .classes = input_classes }, input, &positions)) continue;
-                    if (!self.matchBacktrack(i, .{ .kind = kind, .data = backtrack_data, .classes = backtrack_classes }, backtrack)) continue;
-                    if (!self.matchLookahead(positions[input - 1], .{ .kind = kind, .data = lookahead_data, .classes = lookahead_classes }, lookahead)) continue;
+                    if (!self.matchContext(i, false, .{ .kind = kind, .data = backtrack_data, .classes = backtrack_classes }, backtrack)) continue;
+                    if (!self.matchContext(positions[input - 1], true, .{ .kind = kind, .data = lookahead_data, .classes = lookahead_classes }, lookahead)) continue;
                     return self.applyRecords(&positions, input, records, records_count);
                 }
                 return null;
@@ -622,8 +616,8 @@ const Shaper = struct {
                 const records_at = lookahead_at + 2 + 2 * @as(usize, lookahead);
                 if (coverage(offset16(sub, input_at + 2) orelse return null, glyph) == null) return null;
                 if (!self.matchInput(i, .{ .kind = .coverages, .data = try sub.from(input_at + 4), .base = sub }, input, &positions)) return null;
-                if (!self.matchBacktrack(i, .{ .kind = .coverages, .data = try sub.from(4), .base = sub }, backtrack)) return null;
-                if (!self.matchLookahead(positions[input - 1], .{ .kind = .coverages, .data = try sub.from(lookahead_at + 2), .base = sub }, lookahead)) return null;
+                if (!self.matchContext(i, false, .{ .kind = .coverages, .data = try sub.from(4), .base = sub }, backtrack)) return null;
+                if (!self.matchContext(positions[input - 1], true, .{ .kind = .coverages, .data = try sub.from(lookahead_at + 2), .base = sub }, lookahead)) return null;
                 return self.applyRecords(&positions, input, try sub.from(records_at + 2), try sub.u16At(records_at));
             },
             else => return null,

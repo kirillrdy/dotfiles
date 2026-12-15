@@ -3,6 +3,7 @@
 //! desktop-path.zig rasterizes them; markup, line breaking,
 //! ellipsis and alignment are handled here, without Pango.
 const std = @import("std");
+const testing = @import("desktop-testing.zig");
 const fonts = @import("desktop-fonts.zig");
 const opentype = @import("desktop-opentype.zig");
 const shaper = @import("desktop-shape.zig");
@@ -85,36 +86,24 @@ const Face = struct {
     }
 };
 
-const Family = struct {
-    matches: [2]fonts.Match,
-    faces: [2]?*Face = @splat(null),
-    failed: [2]bool = @splat(false),
-
-    fn destroy(self: *Family, allocator: std.mem.Allocator) void {
-        for (self.faces) |entry| if (entry) |loaded| {
-            loaded.destroy();
-            allocator.destroy(loaded);
-        };
-        allocator.destroy(self);
-    }
-};
-
 const Bitmap = opentype.Bitmap;
 const GlyphKey = struct { face: *Face, glyph: u32, size: u32, points: u32, weight: u32 };
 
+const file_count = @typeInfo(fonts.File).@"enum".field_names.len;
+
 pub const Renderer = struct {
     resources: *Resources,
-    families: std.StringHashMapUnmanaged(*Family) = .empty,
+    /// Indexed by `fonts.File`; each is opened once, on first use.
+    faces: [file_count]?*Face = @splat(null),
+    failed: [file_count]bool = @splat(false),
     glyphs: std.AutoHashMapUnmanaged(GlyphKey, Bitmap) = .empty,
 
     pub fn deinit(self: *Renderer) void {
         const allocator = self.resources.allocator;
-        var families = self.families.iterator();
-        while (families.next()) |entry| {
-            entry.value_ptr.*.destroy(allocator);
-            allocator.free(entry.key_ptr.*);
-        }
-        self.families.deinit(allocator);
+        for (self.faces) |entry| if (entry) |loaded| {
+            loaded.destroy();
+            allocator.destroy(loaded);
+        };
         var glyphs = self.glyphs.valueIterator();
         while (glyphs.next()) |bitmap| allocator.free(bitmap.pixels);
         self.glyphs.deinit(allocator);
@@ -127,8 +116,9 @@ pub const Renderer = struct {
 
     pub const Options = struct {
         font: []const u8 = "Adwaita Sans",
+        /// In logical pixels; `scale` device pixels each.
         size: f64,
-        dpi: f64 = 96,
+        scale: f64 = 1,
         line_height: ?u32 = null,
         width: ?u32 = null,
         alignment: enum(u32) { left, center, right } = .left,
@@ -138,29 +128,15 @@ pub const Renderer = struct {
         markup: bool = false,
     };
 
-    fn family(self: *Renderer, description: Description) !*Family {
-        const allocator = self.resources.allocator;
-        var buffer: [512]u8 = undefined;
-        const lookup = std.fmt.bufPrint(&buffer, "{s}|{d}|{}", .{ description.family, description.weight, description.italic }) catch return error.FontMap;
-        if (self.families.get(lookup)) |existing| return existing;
-        try self.families.ensureUnusedCapacity(allocator, 1);
-        const key = try allocator.dupe(u8, lookup);
-        errdefer allocator.free(key);
-        const value = try allocator.create(Family);
-        value.* = .{ .matches = fonts.select(description.family, description.weight, description.italic) };
-        self.families.putAssumeCapacity(key, value);
-        return value;
-    }
-
-    fn face(self: *Renderer, owner: *Family, index: usize) ?*Face {
-        if (owner.faces[index]) |existing| return existing;
-        if (owner.failed[index]) return null;
-        owner.failed[index] = true;
-        const match = owner.matches[index];
+    fn face(self: *Renderer, which: fonts.File) ?*Face {
+        const index = @backingInt(which);
+        if (self.faces[index]) |existing| return existing;
+        if (self.failed[index]) return null;
+        self.failed[index] = true;
         var path: [std.fs.max_path_bytes]u8 = undefined;
-        const file_path = std.fmt.bufPrint(&path, "{s}/{s}", .{ fonts.directory, match.file }) catch return null;
+        const file_path = std.fmt.bufPrint(&path, "{s}/{s}", .{ fonts.directory, @tagName(which) }) catch return null;
         const file = opentype.Mapped.open(self.resources.io, file_path) orelse return null;
-        const font = opentype.Font.init(file.bytes, 0) catch {
+        const font = opentype.Font.init(file.bytes) catch {
             file.close();
             return null;
         };
@@ -170,18 +146,14 @@ pub const Renderer = struct {
         };
         value.* = .{ .file = file, .font = font, .shaping = undefined };
         value.shaping = shaper.Face.init(self.resources.allocator, &value.font);
-        owner.faces[index] = value;
+        self.faces[index] = value;
         return value;
     }
 
-    fn pick(self: *Renderer, owner: *Family, codepoint: u21) ?*Face {
-        for (0..owner.faces.len) |i| {
-            const candidate = self.face(owner, i) orelse continue;
-            if (candidate.has(codepoint)) return candidate;
-        }
-        return self.face(owner, 0) orelse for (0..owner.faces.len) |i| {
-            if (self.face(owner, i)) |candidate| break candidate;
-        } else null;
+    fn pick(self: *Renderer, description: Description, codepoint: u21) ?*Face {
+        const files = fonts.select(description.family, description.weight, description.italic);
+        for (files) |file| if (self.face(file)) |candidate| if (candidate.has(codepoint)) return candidate;
+        return self.face(files[0]) orelse self.face(files[1]);
     }
 
     fn glyph(self: *Renderer, owner: *Face, id: u32) ?Bitmap {
@@ -197,7 +169,8 @@ pub const Renderer = struct {
     }
 
     pub fn renderLayout(self: *Renderer, allocator: std.mem.Allocator, value: []const u8, options: Options) !Mask {
-        if (!std.math.isFinite(options.size) or options.size <= 0 or options.size > 1024 or !std.math.isFinite(options.dpi) or options.dpi <= 0 or options.dpi > 1536 or value.len > 4096 or !std.unicode.utf8ValidateSlice(value)) return error.InvalidText;
+        const size = options.size * options.scale;
+        if (!std.math.isFinite(size) or size <= 0 or size > 1024 or options.scale <= 0 or options.scale > 16 or value.len > 4096 or !std.unicode.utf8ValidateSlice(value)) return error.InvalidText;
         if (options.width) |limit| if (limit == 0 or limit > 32768) return error.InvalidText;
         if (options.lines) |lines| if (lines == 0 or lines > 64) return error.InvalidText;
         if (options.line_height) |height| if (height == 0 or height > 4096) return error.InvalidText;
@@ -394,6 +367,7 @@ const Glyph = struct { face: *Face, id: u32, x: f64, y: f64, size: f64, weight: 
 const Decoration = struct { x: f64, width: f64, y: f64, thickness: f64 };
 
 const hyphen_symbol = "\u{2010}";
+const ellipsis_symbol = "\u{2026}";
 
 const Line = struct {
     start: usize,
@@ -448,40 +422,33 @@ const Layout = struct {
     }
 
     fn points(self: *const Layout, size: f64) f64 {
-        return size * 72 / self.options.dpi;
+        return size * 72 / (96 * self.options.scale);
     }
 
     fn itemize(self: *Layout) !void {
-        const text = self.text;
-        var codepoints: std.ArrayList(struct { offset: usize, value: u21 }) = .empty;
-        defer codepoints.deinit(self.allocator);
-        var view = std.unicode.Utf8View.initUnchecked(text).iterator();
-        var offset: usize = 0;
-        while (view.nextCodepointSlice()) |slice| {
-            try codepoints.append(self.allocator, .{ .offset = offset, .value = std.unicode.utf8Decode(slice) catch 0xFFFD });
-            offset += slice.len;
-        }
+        var view = std.unicode.Utf8View.initUnchecked(self.text).iterator();
         var current: ?Item = null;
         var previous_face: ?*Face = null;
-        for (codepoints.items, 0..) |cp, index| {
-            const style = self.styleAt(cp.offset);
-            const owner = try self.renderer.family(self.descriptionFor(style));
+        while (view.nextCodepointSlice()) |slice| {
+            const end = view.i;
+            const offset = end - slice.len;
+            const value = std.unicode.utf8Decode(slice) catch 0xFFFD;
+            const style = self.styleAt(offset);
             var chosen: ?*Face = null;
-            if (isNeutral(cp.value) and previous_face != null and previous_face.?.has(cp.value)) chosen = previous_face;
-            if (chosen == null) chosen = self.renderer.pick(owner, if (cp.value == '\n') ' ' else cp.value);
+            if (isNeutral(value) and previous_face != null and previous_face.?.has(value)) chosen = previous_face;
+            if (chosen == null) chosen = self.renderer.pick(self.descriptionFor(style), if (value == '\n') ' ' else value);
             const face = chosen orelse continue;
             previous_face = face;
-            const size = self.options.size * style.scale;
-            const end = if (index + 1 < codepoints.items.len) codepoints.items[index + 1].offset else text.len;
+            const size = self.options.size * self.options.scale * style.scale;
             if (current) |*item| {
-                if (item.face == face and item.size == size and std.meta.eql(item.style, style) and cp.value != '\n') {
+                if (item.face == face and item.size == size and std.meta.eql(item.style, style) and value != '\n') {
                     item.end = end;
                     continue;
                 }
                 try self.items.append(self.allocator, item.*);
             }
-            current = .{ .start = cp.offset, .end = end, .face = face, .size = size, .weight = self.descriptionFor(style).weight, .style = style };
-            if (cp.value == '\n') {
+            current = .{ .start = offset, .end = end, .face = face, .size = size, .weight = self.descriptionFor(style).weight, .style = style };
+            if (value == '\n') {
                 try self.items.append(self.allocator, current.?);
                 current = null;
             }
@@ -529,7 +496,6 @@ const Layout = struct {
         const limit: ?f64 = if (self.options.width) |w| @floatFromInt(w) else null;
         const multiline = self.options.lines != null;
         const max_lines: ?usize = if (self.options.ellipsize) (self.options.lines orelse 1) else null;
-        const char_wrap = multiline;
         var start: usize = 0;
         const text = self.text;
         while (start <= text.len) {
@@ -552,7 +518,7 @@ const Layout = struct {
                         }
                     }
                     var hyphen = false;
-                    if (best == null and char_wrap) {
+                    if (best == null and multiline) {
                         const hyphen_width = try self.symbolWidth(start, hyphen_symbol);
                         offset = start + 1;
                         while (offset < stop) : (offset += 1) {
@@ -636,8 +602,7 @@ const Layout = struct {
         var item = near;
         const codepoint = std.unicode.utf8Decode(symbol) catch '-';
         if (!item.face.has(codepoint)) {
-            const owner = try self.renderer.family(self.descriptionFor(item.style));
-            item.face = self.renderer.pick(owner, codepoint) orelse item.face;
+            item.face = self.renderer.pick(self.descriptionFor(item.style), codepoint) orelse item.face;
         }
         item.face.configure(item.size, self.points(item.size), item.weight);
         const glyphs = try item.face.shape(self.allocator, symbol, 0, symbol.len);
@@ -648,9 +613,9 @@ const Layout = struct {
 
     fn run(self: *Layout) !void {
         if (self.text.len == 0) {
-            const owner = try self.renderer.family(self.base);
-            const face = self.renderer.pick(owner, ' ') orelse return error.FontMap;
-            face.configure(self.options.size, self.points(self.options.size), self.base.weight);
+            const face = self.renderer.pick(self.base, ' ') orelse return error.FontMap;
+            const size = self.options.size * self.options.scale;
+            face.configure(size, self.points(size), self.base.weight);
             const metrics = face.extents();
             self.logical_height = metrics[0] + metrics[1];
             self.baseline = @trunc(metrics[0]);
@@ -663,7 +628,7 @@ const Layout = struct {
         defer self.allocator.free(lines);
         const limit: ?f64 = if (self.options.width) |w| @floatFromInt(w) else null;
         var y: f64 = 0;
-        const Placed = struct { runs: []Run, width: f64, ascent: f64, descent: f64, ellipsis: ?Item, ellipsis_width: f64, hyphen: ?Item };
+        const Placed = struct { runs: []Run, width: f64, ascent: f64, descent: f64, ellipsis: ?Item, hyphen: ?Item };
         var placed: std.ArrayList(Placed) = .empty;
         defer {
             for (placed.items) |line| self.allocator.free(line.runs);
@@ -677,7 +642,7 @@ const Layout = struct {
             var ellipsis_width: f64 = 0;
             if (line.ellipsis) {
                 const near = self.itemAt(if (end > line.start) previousStart(self.text, end) else line.start) orelse self.items.items[0];
-                const info = try self.symbolItem(near, "\u{2026}");
+                const info = try self.symbolItem(near, ellipsis_symbol);
                 self.allocator.free(info.glyphs);
                 ellipsis_item = info.item;
                 ellipsis_width = info.width;
@@ -721,7 +686,7 @@ const Layout = struct {
             const line_width = if (ellipsis_item != null and limit != null) limit.? else self.width(line.start, end) + ellipsis_width + hyphen_width;
             widest = @max(widest, line_width);
             try placed.ensureUnusedCapacity(self.allocator, 1);
-            placed.appendAssumeCapacity(.{ .runs = try runs.toOwnedSlice(self.allocator), .width = line_width, .ascent = ascent, .descent = descent, .ellipsis = ellipsis_item, .ellipsis_width = ellipsis_width, .hyphen = hyphen_item });
+            placed.appendAssumeCapacity(.{ .runs = try runs.toOwnedSlice(self.allocator), .width = line_width, .ascent = ascent, .descent = descent, .ellipsis = ellipsis_item, .hyphen = hyphen_item });
         }
         const box = limit orelse widest;
         for (placed.items, 0..) |line, index| {
@@ -759,16 +724,12 @@ const Layout = struct {
                     if (r.item.style.strike) try self.decorations.append(self.allocator, .{ .x = start_x, .width = x - start_x, .y = baseline - @round(r.item.size * 0.3), .thickness = thickness });
                 }
             }
-            if (line.ellipsis) |ellipsis| x = try self.placeEllipsis(ellipsis, x, baseline);
+            if (line.ellipsis) |ellipsis| x = try self.placeSymbol(ellipsis, ellipsis_symbol, x, baseline);
             if (line.hyphen) |near| x = try self.placeSymbol(near, hyphen_symbol, x, baseline);
             y += height;
         }
         self.logical_height = y;
         if (self.logical_left == std.math.inf(f64)) self.logical_left = 0;
-    }
-
-    fn placeEllipsis(self: *Layout, near: Item, start: f64, baseline: f64) !f64 {
-        return self.placeSymbol(near, "\u{2026}", start, baseline);
     }
 
     fn placeSymbol(self: *Layout, near: Item, symbol: []const u8, start: f64, baseline: f64) !f64 {
@@ -863,12 +824,10 @@ const Layout = struct {
 };
 
 test "variable font weight changes native glyph coverage" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var renderer: Renderer = .{ .resources = &resources };
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
+    var renderer: Renderer = .{ .resources = &env.resources };
     defer renderer.deinit();
     const regular = try renderer.renderLayout(std.testing.allocator, "Build complete", .{ .size = 14.666, .origin = .top });
     defer regular.deinit(std.testing.allocator);
@@ -882,12 +841,10 @@ test "variable font weight changes native glyph coverage" {
 }
 
 test "text masks preserve Unicode, physical scale, baseline and empty strings" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var renderer: Renderer = .{ .resources = &resources };
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
+    var renderer: Renderer = .{ .resources = &env.resources };
     defer renderer.deinit();
     const allocator = std.testing.allocator;
     const small = try renderer.render(allocator, "Adwaita Sans Bold", 11, "300 × 180 東京");
@@ -905,12 +862,10 @@ test "text masks preserve Unicode, physical scale, baseline and empty strings" {
 }
 
 test "bounded text masks center short labels and ellipsize Unicode at both scales" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var renderer: Renderer = .{ .resources = &resources };
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
+    var renderer: Renderer = .{ .resources = &env.resources };
     defer renderer.deinit();
     const allocator = std.testing.allocator;
     for ([_]u32{ 1, 2 }) |scale| {
@@ -928,12 +883,10 @@ test "bounded text masks center short labels and ellipsize Unicode at both scale
 }
 
 test "wrapped text masks preserve markup and fall back to literal invalid markup" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var renderer: Renderer = .{ .resources = &resources };
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
+    var renderer: Renderer = .{ .resources = &env.resources };
     defer renderer.deinit();
     const allocator = std.testing.allocator;
     const options: Renderer.Options = .{ .size = 15, .width = 100, .lines = 3, .ellipsize = true, .markup = true, .origin = .top };
@@ -977,11 +930,10 @@ test "markup weights outside the CSS range fall back to normal" {
 }
 
 test "renderLayout frees everything when an allocation fails" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, &test_environment);
-    defer resources.deinit();
-    var renderer: Renderer = .{ .resources = &resources };
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
+    var renderer: Renderer = .{ .resources = &env.resources };
     defer renderer.deinit();
     const text = "<b>Bold</b> <u>underlined</u> <s>struck</s> \u{645}\u{631}\u{62D}\u{628}\u{627} unbreakablewordthatmustsplit\nsecond line\nthird";
     const options: Renderer.Options = .{ .size = 14, .markup = true, .width = 90, .lines = 3, .ellipsize = true };
@@ -996,18 +948,17 @@ test "renderLayout frees everything when an allocation fails" {
 }
 
 test "the renderer caches free everything whichever allocation fails" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, &test_environment);
-    defer resources.deinit();
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     const text = "<b>Bold</b> \u{645}\u{631}\u{62D}\u{628}\u{627} text";
     const options: Renderer.Options = .{ .size = 14, .markup = true };
     var index: usize = 0;
     while (true) : (index += 1) {
         var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .fail_index = index });
-        resources.allocator = failing.allocator();
-        defer resources.allocator = std.testing.allocator;
-        var renderer: Renderer = .{ .resources = &resources };
+        env.resources.allocator = failing.allocator();
+        defer env.resources.allocator = std.testing.allocator;
+        var renderer: Renderer = .{ .resources = &env.resources };
         defer renderer.deinit();
         if (renderer.renderLayout(failing.allocator(), text, options)) |result| result.deinit(failing.allocator()) else |_| {}
         if (!failing.has_induced_failure) break;

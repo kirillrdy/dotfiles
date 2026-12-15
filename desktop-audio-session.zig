@@ -282,10 +282,7 @@ pub const Session = struct {
     fn scanCards(self: *Session) void {
         const paths = @import("desktop-paths.zig");
         const entries = paths.list(self.allocator, self.io, "/sys/class/sound") catch &.{};
-        defer {
-            for (entries) |entry| self.allocator.free(entry.name);
-            self.allocator.free(entries);
-        }
+        defer paths.freeList(self.allocator, entries);
         var present: std.ArrayList(u32) = .empty;
         defer present.deinit(self.allocator);
         var retry = false;
@@ -398,14 +395,7 @@ pub const Session = struct {
     }
     fn coreEvent(self: *Session, opcode: u8, body: *wire.Reader) !void {
         switch (opcode) {
-            spa.PW_CORE_EVENT_PING => {
-                const id = try body.int();
-                const sequence = try body.int();
-                const message = self.connection.begin();
-                message.int(id);
-                message.int(sequence);
-                _ = try self.connection.end(spa.PW_ID_CORE, spa.PW_CORE_METHOD_PONG);
-            },
+            spa.PW_CORE_EVENT_PING => try self.connection.pong(body),
             spa.PW_CORE_EVENT_ERROR => {
                 const id = try body.uint();
                 _ = try body.int();
@@ -469,7 +459,7 @@ pub const Session = struct {
                 const id = try body.uint();
                 const entry = self.globals.fetchSwapRemove(id) orelse return;
                 const global = entry.value;
-                if (global.suspend_timer != 0) _ = self.loop.remove(global.suspend_timer);
+                self.loop.cancel(&global.suspend_timer);
                 if (global.kind == .node) {
                     if (self.targets.fetchRemove(id)) |target| self.allocator.free(target.value);
                 }
@@ -587,10 +577,15 @@ pub const Session = struct {
     }
     fn pickDefault(self: *Session, kind: Kind, plugged_only: bool) ?*Global {
         for (self.state.chosen(kind)) |name| if (self.findNode(name)) |global| if (isDevice(global, kind) and (!plugged_only or self.available(global))) return global;
+        return self.highestPriority(kind, plugged_only);
+    }
+    /// The device node of `kind` (null means a camera) that PipeWire ranks highest.
+    fn highestPriority(self: *Session, kind: ?Kind, plugged_only: bool) ?*Global {
         var best: ?*Global = null;
         var best_priority: i64 = std.math.minInt(i64);
         for (self.globals.values()) |global| {
-            if (global.kind != .node or !isDevice(global, kind)) continue;
+            if (global.kind != .node) continue;
+            if (!(if (kind) |wanted| isDevice(global, wanted) else std.mem.eql(u8, global.class(), "Video/Source"))) continue;
             if (plugged_only and !self.available(global)) continue;
             const priority = std.fmt.parseInt(i64, global.props.get("priority.session") orelse "0", 10) catch 0;
             if (priority > best_priority) {
@@ -653,19 +648,7 @@ pub const Session = struct {
             if (self.findNode(reference)) |target| if (target.id != stream.id) return target;
             if (stream.props.flag("node.dont-fallback")) return null;
         };
-        if (video) {
-            var best: ?*Global = null;
-            var best_priority: i64 = std.math.minInt(i64);
-            for (self.globals.values()) |global| {
-                if (global.kind != .node or !std.mem.eql(u8, global.class(), "Video/Source")) continue;
-                const priority = std.fmt.parseInt(i64, global.props.get("priority.session") orelse "0", 10) catch 0;
-                if (priority > best_priority) {
-                    best = global;
-                    best_priority = priority;
-                }
-            }
-            return best;
-        }
+        if (video) return self.highestPriority(null, false);
         if (playback or stream.props.flag("stream.capture.sink")) return self.chooseDefault(.sink);
         return self.chooseDefault(.source);
     }

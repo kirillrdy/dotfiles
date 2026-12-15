@@ -3,8 +3,8 @@
 const std = @import("std");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
-const decode = @import("desktop-decode.zig");
 const mainloop = @import("desktop-loop");
+const native = @import("desktop-surface.zig");
 pub const SecretBuffer = @import("desktop-password-entry.zig").Buffer;
 
 pub const Status = enum { ready, authenticating, failed };
@@ -20,10 +20,30 @@ const dot_radius: f64 = 3.5;
 const dot_spacing: usize = 11;
 const max_dots: usize = (@as(usize, @intFromFloat(entry_width)) - 24) / dot_spacing;
 
+pub fn surfaceOptions(namespace: []const u8) native.Options {
+    return .{
+        .namespace = namespace,
+        .layer = 3,
+        .anchors = native.top | native.bottom | native.left | native.right,
+        .interactive = true,
+        .keyboard = .exclusive,
+        .cursor = .arrow,
+        .clear_buffer = false,
+        .fully_opaque = true,
+    };
+}
+
 pub fn spinPhase(io: std.Io) f64 {
     const period = 800 * std.time.us_per_ms;
     const phase: f64 = @floatFromInt(@mod(std.Io.Clock.awake.now(io).toMicroseconds(), period));
     return phase / period * 2 * std.math.pi;
+}
+
+pub fn label(allocator: std.mem.Allocator, renderer: *text.Renderer, value: []const u8, font: []const u8, size: f64, scale: u32) ?text.Mask {
+    return renderer.renderLayout(allocator, value, .{ .font = font, .size = size, .scale = @floatFromInt(scale), .origin = .top }) catch |err| {
+        std.log.warn("login label: {s}", .{@errorName(err)});
+        return null;
+    };
 }
 
 pub fn maskExtent(mask: ?text.Mask, scale: u32) [2]f64 {
@@ -162,8 +182,8 @@ pub fn Prompt(comptime App: type) type {
         }
         pub fn deinit(self: *Self) void {
             while (self.busy and self.retry_timer == 0) _ = self.loop.iteration(true);
-            if (self.retry_timer != 0) _ = self.loop.remove(self.retry_timer);
-            if (self.spinner != 0) _ = self.loop.remove(self.spinner);
+            self.loop.cancel(&self.retry_timer);
+            self.loop.cancel(&self.spinner);
             self.retry_timer = 0;
             self.spinner = 0;
             self.reset();
@@ -183,16 +203,14 @@ pub fn Prompt(comptime App: type) type {
                 self.failed = true;
                 if (!self.done) {
                     self.busy = true;
-                    self.retry_timer = self.loop.timeout(App.retry_ms, self, retry);
+                    self.loop.after(&self.retry_timer, App.retry_ms, self, retry);
                     App.render(self.app());
                 }
             }
         }
-        fn retry(self: *Self) bool {
-            self.retry_timer = 0;
+        fn retry(self: *Self) void {
             self.busy = false;
             App.render(self.app());
-            return false;
         }
         fn spin(self: *Self) bool {
             if (!self.busy or self.failed or self.done) {

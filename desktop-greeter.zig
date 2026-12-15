@@ -138,24 +138,9 @@ const State = struct {
     fn outputAdded(self: *State, output: *native.Output) void {
         const screen = self.allocator.create(Screen) catch return;
         screen.* = .{ .state = self, .surface = undefined };
-        screen.surface = native.Surface.createPixels(output, .{
-            .namespace = "desktop-greeter",
-            .layer = 3,
-            .anchors = native.top | native.bottom | native.left | native.right,
-            .interactive = true,
-            .keyboard = .exclusive,
-            .cursor = .arrow,
-            .clear_buffer = false,
-            .fully_opaque = true,
-        }, mainloop.erase(Screen.paint), screen) catch {
-            self.allocator.destroy(screen);
-            return;
-        };
+        screen.surface = native.Surface.createPixels(output, login.surfaceOptions("desktop-greeter"), mainloop.erase(Screen.paint), screen) catch return self.allocator.destroy(screen);
         screen.surface.input = .{ .motion = mainloop.erase(Screen.motion), .leave = mainloop.erase(Screen.leave), .button = mainloop.erase(Screen.button), .symbol = mainloop.erase(Screen.symbol), .text = mainloop.erase(Screen.text), .focus = &Screen.focus };
-        self.screens.append(self.allocator, screen) catch {
-            screen.destroy();
-            return;
-        };
+        self.screens.append(self.allocator, screen) catch return screen.destroy();
         if (self.primary == null) self.primary = screen;
         screen.surface.show() catch |err| std.log.err("greeter surface: {s}", .{@errorName(err)});
     }

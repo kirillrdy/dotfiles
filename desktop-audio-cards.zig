@@ -281,7 +281,7 @@ pub const Card = struct {
 
     pub fn destroy(self: *Card) void {
         const session = self.session;
-        if (self.control_source != 0) _ = session.loop.remove(self.control_source);
+        session.loop.cancel(&self.control_source);
         self.clearNodes();
         self.nodes.deinit(session.allocator);
         session.destroyProxy(self.proxy);
@@ -315,7 +315,7 @@ pub const Card = struct {
         switch (opcode) {
             1 => {
                 const seq = try body.int();
-                self.emitResult(seq, 0, 0, null);
+                self.emitResult(seq, 0, null);
             },
             2 => {
                 const seq = try body.int();
@@ -512,7 +512,7 @@ pub const Card = struct {
                     break,
                 else => break,
             } orelse continue;
-            self.emitResult(seq, 0, spa.SPA_RESULT_TYPE_DEVICE_PARAMS, .{ .id = id, .index = idx, .next = idx + 1, .bytes = pod.bytes });
+            self.emitResult(seq, spa.SPA_RESULT_TYPE_DEVICE_PARAMS, .{ .id = id, .index = idx, .next = idx + 1, .bytes = pod.bytes });
             emitted += 1;
         }
     }
@@ -571,11 +571,11 @@ pub const Card = struct {
     }
 
     const ParamResult = struct { id: u32, index: u32, next: u32, bytes: []const u8 };
-    fn emitResult(self: *Card, seq: i32, res: i32, kind: u32, param: ?ParamResult) void {
+    fn emitResult(self: *Card, seq: i32, kind: u32, param: ?ParamResult) void {
         const connection = self.session.connection;
         const message = connection.begin();
         message.int(seq);
-        message.int(res);
+        message.int(0);
         message.id(kind);
         if (param) |p| {
             message.id(p.id);

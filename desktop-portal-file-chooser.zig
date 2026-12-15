@@ -202,10 +202,7 @@ pub const Dialog = struct {
         self.renderRows() catch self.message("Unable to display files.");
     }
     fn activated(self: *Dialog, id: usize) void {
-        for (self.rows.items) |row| if (row.item == id) {
-            self.openEntry(row.entry);
-            return;
-        };
+        for (self.rows.items) |row| if (row.item == id) return self.openEntry(row.entry);
     }
     fn openEntry(self: *Dialog, index: usize) void {
         const entry = &self.listing.?.entries.items[index];
@@ -221,7 +218,7 @@ pub const Dialog = struct {
     pub fn destroy(self: *Dialog) void {
         if (self.dead) return;
         self.dead = true;
-        if (self.finish_idle != 0) _ = self.window.loop.remove(self.finish_idle);
+        self.window.loop.cancel(&self.finish_idle);
         if (self.pending) |pending| pending.cancel();
         self.ui.deinit();
         if (self.pending_count == 0) self.release();
@@ -283,7 +280,7 @@ pub const Dialog = struct {
             self.filter_item = id;
             var options: std.ArrayList(form.Option) = .empty;
             for (self.filters.items) |filter| try options.append(self.arena.allocator(), .{ .id = filter.id, .label = filter.name });
-            try self.ui.setOptions(id, options.items, true);
+            try self.ui.setOptions(id, options.items);
             _ = self.ui.select(id, self.filters.items[selected].id);
         }
     }
@@ -316,7 +313,7 @@ pub const Dialog = struct {
                         for (options.items) |previous| if (std.mem.eql(u8, previous.id, owned_id)) return error.InvalidFileChoice;
                         try options.append(self.arena.allocator(), .{ .id = owned_id, .label = try self.arena.allocator().dupe(u8, option_label) });
                     }
-                    try self.ui.setOptions(item, options.items, true);
+                    try self.ui.setOptions(item, options.items);
                     if (selected.len != 0 and !self.ui.select(item, selected)) return error.InvalidFileChoice;
                 }
                 try self.choices.append(self.arena.allocator(), .{ .id = try self.arena.allocator().dupe(u8, id), .item = item, .boolean = is_boolean });
@@ -504,10 +501,7 @@ pub const Dialog = struct {
             if (id == self.view.menu) self.view.menu_open = !self.view.menu_open else self.view.options_open = !self.view.options_open;
             self.ui.relayout();
         } else {
-            for (self.places.items) |place| if (place.item == id) {
-                self.navigate(place.path) catch self.message("Unable to open folder.");
-                return;
-            };
+            for (self.places.items) |place| if (place.item == id) return self.navigate(place.path) catch self.message("Unable to open folder.");
             for (self.rows.items) |row| if (row.item == id) {
                 self.openEntry(row.entry);
                 break;
@@ -594,10 +588,7 @@ pub const Dialog = struct {
             if (!files_selected) if (folder) |index| return self.openEntry(index);
         }
         if (self.method == .save) {
-            const paths = self.selectedPaths() catch {
-                self.message("Enter a file name without slashes.");
-                return;
-            };
+            const paths = self.selectedPaths() catch return self.message("Enter a file name without slashes.");
             defer {
                 for (paths.items) |path| self.allocator.free(path);
                 var owned = paths;
@@ -615,10 +606,7 @@ pub const Dialog = struct {
                 return;
             }
         }
-        const result = self.results() catch |err| {
-            self.message(if (err == error.NoSelection) "Select a file before opening." else "Unable to select these files.");
-            return;
-        };
+        const result = self.results() catch |err| return self.message(if (err == error.NoSelection) "Select a file before opening." else "Unable to select these files.");
         self.finish(0, result);
     }
     pub fn cancel(self: *Dialog) void {
@@ -749,13 +737,11 @@ pub const Dialog = struct {
         if (self.ui.dispatching) {
             self.finish_code = code;
             self.finish_result = result orelse portal_options.empty;
-            self.finish_idle = self.window.loop.idle(self, deliverFinish);
+            self.window.loop.later(&self.finish_idle, self, deliverFinish);
         } else self.callback(self.data, code, result orelse portal_options.empty);
     }
-    fn deliverFinish(self: *Dialog) bool {
-        self.finish_idle = 0;
+    fn deliverFinish(self: *Dialog) void {
         self.callback(self.data, self.finish_code, self.finish_result);
-        return false;
     }
     fn results(self: *Dialog) !portal_options.Dict {
         const allocator = self.arena.allocator();

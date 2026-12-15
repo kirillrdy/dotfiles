@@ -1,5 +1,6 @@
 //! Raster form controls hosted directly in native Wayland windows.
 const std = @import("std");
+const testing = @import("desktop-testing.zig");
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop");
 const raster = @import("desktop-raster.zig");
@@ -128,7 +129,7 @@ pub const Form = struct {
     }
     pub fn deinit(self: *Form) void {
         self.closed = true;
-        if (self.action_idle != 0) _ = self.window.loop.remove(self.action_idle);
+        self.window.loop.cancel(&self.action_idle);
         self.actions.deinit(self.allocator);
         for (self.items.items) |item| self.destroyItem(item);
         self.items.deinit(self.allocator);
@@ -177,8 +178,7 @@ pub const Form = struct {
     pub fn truncate(self: *Form, count: usize) void {
         std.debug.assert(count <= self.items.items.len);
         self.actions.clearRetainingCapacity();
-        if (self.action_idle != 0) _ = self.window.loop.remove(self.action_idle);
-        self.action_idle = 0;
+        self.window.loop.cancel(&self.action_idle);
         for ([_]*?usize{ &self.focus, &self.hover, &self.pressed, &self.expanded }) |slot| {
             if (slot.*) |id| if (id >= count) {
                 slot.* = null;
@@ -215,7 +215,7 @@ pub const Form = struct {
         self.updateFocus();
         self.relayout();
     }
-    pub fn setOptions(self: *Form, id: usize, options: []const Option, default_first: bool) !void {
+    pub fn setOptions(self: *Form, id: usize, options: []const Option) !void {
         const field = self.get(id);
         var next: std.ArrayList(Option) = .empty;
         errdefer {
@@ -240,7 +240,7 @@ pub const Form = struct {
         field.clearOptions();
         field.options.deinit(self.allocator);
         field.options = next;
-        field.selected = selected orelse if (default_first and options.len != 0) @as(?usize, 0) else null;
+        field.selected = selected orelse if (options.len != 0) @as(?usize, 0) else null;
         if (self.expanded == id) self.option_cursor = @min(self.option_cursor, options.len -| 1);
         self.relayout();
     }
@@ -355,9 +355,6 @@ pub const Form = struct {
         const index: usize = @intFromFloat((y - top) / 36);
         return if (index < field.options.items.len) index else null;
     }
-    pub fn hit(self: *const Form, x: f64, y: f64) ?usize {
-        return self.hitSurface(x, y, false);
-    }
     fn hitSurface(self: *const Form, x: f64, y: f64, footer: bool) ?usize {
         for (self.items.items) |field| if (field.pinned == footer and self.active(field.id) and field.bounds.contains(x, y)) {
             if (field.clip) |clip| if (!clip.contains(x, y)) continue;
@@ -376,11 +373,8 @@ pub const Form = struct {
         switch (field.kind) {
             .button => {
                 if (self.dispatching) {
-                    self.actions.append(self.allocator, id) catch {
-                        self.close();
-                        return;
-                    };
-                    if (self.action_idle == 0) self.action_idle = self.window.loop.idle(self, deliverAction);
+                    self.actions.append(self.allocator, id) catch return self.close();
+                    self.window.loop.later(&self.action_idle, self, deliverAction);
                 } else self.action(self.context, id);
             },
             .toggle => {
@@ -494,12 +488,10 @@ pub const Form = struct {
         }
         return self.handleKey(symbol, modifiers);
     }
-    fn deliverAction(self: *Form) bool {
-        self.action_idle = 0;
+    fn deliverAction(self: *Form) void {
         const id = self.actions.orderedRemove(0);
-        if (self.actions.items.len != 0) self.action_idle = self.window.loop.idle(self, deliverAction);
+        if (self.actions.items.len != 0) self.window.loop.later(&self.action_idle, self, deliverAction);
         if (!self.closed and id < self.items.items.len) self.activate(id);
-        return false;
     }
     fn commit(self: *Form, _: *wire.Surface, value: []const u8) void {
         if (!self.window.blocked()) if (self.focusedEntry()) |entry| entry.insert(value) catch {};
@@ -665,7 +657,7 @@ pub const Form = struct {
     }
     fn makeMask(self: *Form, value: []const u8, width: u32, bold: bool) !text.Mask {
         const scale: f64 = @floatFromInt(self.scale);
-        return self.renderer.renderLayout(self.allocator, value, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = (if (bold) @as(f64, 15) else 14) * scale, .dpi = 96 * scale, .width = width * self.scale, .lines = 2, .ellipsize = true, .origin = .top });
+        return self.renderer.renderLayout(self.allocator, value, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = if (bold) @as(f64, 15) else 14, .scale = scale, .width = width * self.scale, .lines = 2, .ellipsize = true, .origin = .top });
     }
     fn prepareLayout(self: *Form, width: u32, scale: u32) void {
         if (self.scale != scale or self.width != width) {
@@ -686,7 +678,7 @@ pub const Form = struct {
         }
         @memset(target.pixels, 0xff242428);
         const canvas: raster.Canvas = .{ .target = target, .scale = @floatFromInt(scale) };
-        if (self.title_mask == null) self.title_mask = try self.renderer.renderLayout(self.allocator, self.title, .{ .font = "Adwaita Sans Bold", .size = 22 * @as(f64, @floatFromInt(scale)), .dpi = 96 * @as(f64, @floatFromInt(scale)), .width = (width - 48) * scale, .ellipsize = true, .origin = .top });
+        if (self.title_mask == null) self.title_mask = try self.renderer.renderLayout(self.allocator, self.title, .{ .font = "Adwaita Sans Bold", .size = 22, .scale = @floatFromInt(scale), .width = (width - 48) * scale, .ellipsize = true, .origin = .top });
         if (!footer) drawText(canvas, self.title_mask.?, 24, 24, 0xffffff);
         for (self.items.items) |field| {
             if (field.pinned != footer) continue;
@@ -783,14 +775,11 @@ fn drawText(canvas: raster.Canvas, mask_value: text.Mask, x: f64, y: f64, tint: 
 }
 
 test "integration: native forms preserve selections, isolate passwords and navigate controls" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     if (!@import("options").integration_tests) return error.SkipZigTest;
-    defer host.deinit(loop);
+    defer host.deinit(&env.loop);
     const Callbacks = struct {
         edits: usize = 0,
         actions: usize = 0,
@@ -802,9 +791,7 @@ test "integration: native forms preserve selections, isolate passwords and navig
         }
     };
     var callbacks: Callbacks = .{};
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    const form = try Form.create(std.testing.allocator, std.testing.io, environ, loop, &resources, "Native form", &callbacks, mainloop.erase(Callbacks.action), mainloop.erase(Callbacks.changed));
+    const form = try Form.create(std.testing.allocator, std.testing.io, &env.map, &env.loop, &env.resources, "Native form", &callbacks, mainloop.erase(Callbacks.action), mainloop.erase(Callbacks.changed));
     defer form.deinit();
     const name = try form.add(.entry, "Network name", "", false);
     const secret = try form.add(.entry, "Password", "", true);
@@ -813,9 +800,9 @@ test "integration: native forms preserve selections, isolate passwords and navig
     const button = try form.add(.button, "Connect", "", false);
     try form.setText(name, "Cafe 東京");
     try form.setText(secret, "private-secret");
-    try form.setOptions(choice, &.{ .{ .id = "/one", .label = "First" }, .{ .id = "/two", .label = "Second" } }, true);
+    try form.setOptions(choice, &.{ .{ .id = "/one", .label = "First" }, .{ .id = "/two", .label = "Second" } });
     try std.testing.expect(form.select(choice, "/two"));
-    try form.setOptions(choice, &.{ .{ .id = "/two", .label = "Renamed" }, .{ .id = "/one", .label = "First" } }, true);
+    try form.setOptions(choice, &.{ .{ .id = "/two", .label = "Renamed" }, .{ .id = "/one", .label = "First" } });
     try std.testing.expectEqualStrings("/two", form.get(choice).selectedId().?);
     try std.testing.expectEqualStrings("Cafe 東京", form.get(name).value());
     form.show();
@@ -831,7 +818,7 @@ test "integration: native forms preserve selections, isolate passwords and navig
     try std.testing.expect(form.handleKey('v', keyboard.control));
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 2_000_000;
     while (form.get(name).value().len == 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
-        _ = loop.iteration(false);
+        _ = env.loop.iteration(false);
         std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expectEqualStrings("Cafe 東京", form.get(name).value());
@@ -883,19 +870,16 @@ test "integration: native forms preserve selections, isolate passwords and navig
     const previous_actions = callbacks.actions;
     form.activate(button);
     try std.testing.expectEqual(previous_actions, callbacks.actions);
-    while (!form.closed) _ = loop.iteration(true);
+    while (!form.closed) _ = env.loop.iteration(true);
     try std.testing.expect(form.closed);
 }
 
 test "integration: native form children share their parent connection and close before parent teardown" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     if (!@import("options").integration_tests) return error.SkipZigTest;
-    defer host.deinit(loop);
+    defer host.deinit(&env.loop);
     const Owner = struct {
         closes: usize = 0,
         fn action(_: ?*anyopaque, _: usize) void {}
@@ -905,11 +889,9 @@ test "integration: native form children share their parent connection and close 
         }
     };
     var owner: Owner = .{};
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    const parent = try Form.create(std.testing.allocator, std.testing.io, environ, loop, &resources, "Parent form", &owner, &Owner.action, &Owner.changed);
+    const parent = try Form.create(std.testing.allocator, std.testing.io, &env.map, &env.loop, &env.resources, "Parent form", &owner, &Owner.action, &Owner.changed);
     defer parent.deinit();
-    const child = try Form.create(std.testing.allocator, std.testing.io, environ, loop, &resources, "Child form", &owner, &Owner.action, &Owner.changed);
+    const child = try Form.create(std.testing.allocator, std.testing.io, &env.map, &env.loop, &env.resources, "Child form", &owner, &Owner.action, &Owner.changed);
     defer child.deinit();
     parent.close_callback = mainloop.erase(Owner.closed);
     child.close_callback = mainloop.erase(Owner.closed);
@@ -921,7 +903,7 @@ test "integration: native form children share their parent connection and close 
     parent.close();
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 2_000_000;
     while (owner.closes != 2 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
-        _ = loop.iteration(false);
+        _ = env.loop.iteration(false);
         std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expectEqual(@as(usize, 2), owner.closes);

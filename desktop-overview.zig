@@ -1,6 +1,7 @@
 //! Activities: live window previews, workspace navigation, search and app grid.
 const wire = @import("desktop-surface.zig");
 const std = @import("std");
+const testing = @import("desktop-testing.zig");
 const decode = @import("desktop-decode.zig");
 const Image = raster.Image;
 const apps = @import("desktop-apps.zig");
@@ -55,7 +56,6 @@ const Overview = struct {
     tooltip_timer: u32 = 0,
     wallpaper: ?Image,
     timer: u32 = 0,
-    tick_count: u32 = 0,
     apps_mode: bool = false,
     selected: usize = 0,
     window_paints: std.ArrayList(WindowPaint) = .empty,
@@ -107,10 +107,8 @@ const Overview = struct {
         return self;
     }
     fn destroy(self: *Overview) void {
-        if (self.repaint_source != 0) _ = self.native.loop.remove(self.repaint_source);
-        self.repaint_source = 0;
-        if (self.timer != 0) _ = self.native.loop.remove(self.timer);
-        self.timer = 0;
+        self.native.loop.cancel(&self.repaint_source);
+        self.native.loop.cancel(&self.timer);
         if (self.client) |client| client.destroy();
         self.client = null;
         self.hideTooltip();
@@ -143,28 +141,17 @@ const Overview = struct {
         self.clearCaption();
         const copy = self.allocator.dupe(u8, value) catch return null;
         const factor: f64 = @floatFromInt(@max(1, scale));
-        var mask = self.launcher.renderer.renderLayout(self.allocator, copy, .{
-            .font = "Adwaita Sans Bold",
-            .size = 14.6666666667 * factor,
-            .dpi = 96 * factor,
-            .line_height = 19 * scale,
-            .origin = .top,
-        }) catch {
+        var options: text.Renderer.Options = .{ .font = "Adwaita Sans Bold", .size = 14.6666666667, .scale = factor, .line_height = 19 * scale, .origin = .top };
+        var mask = self.launcher.renderer.renderLayout(self.allocator, copy, options) catch {
             self.allocator.free(copy);
             return null;
         };
         if (mask.logical_width > max_width * scale) {
             mask.deinit(self.allocator);
-            mask = self.launcher.renderer.renderLayout(self.allocator, copy, .{
-                .font = "Adwaita Sans Bold",
-                .size = 14.6666666667 * factor,
-                .dpi = 96 * factor,
-                .line_height = 19 * scale,
-                .width = max_width * scale,
-                .lines = 1,
-                .ellipsize = true,
-                .origin = .top,
-            }) catch {
+            options.width = max_width * scale;
+            options.lines = 1;
+            options.ellipsize = true;
+            mask = self.launcher.renderer.renderLayout(self.allocator, copy, options) catch {
                 self.allocator.free(copy);
                 return null;
             };
@@ -185,7 +172,7 @@ const Overview = struct {
             }
             return;
         }
-        if (self.timer == 0) self.timer = self.native.loop.timeout(33, self, tick);
+        if (self.timer == 0) self.timer = self.native.loop.timeout(264, self, tick);
         const output = self.surface.?.output;
         self.monitor = .{ .x = output.x, .y = output.y, .width = output.width(), .height = output.height() };
         self.apps_mode = false;
@@ -245,16 +232,14 @@ const Overview = struct {
         self.dash_view.add(title, app, window.id, window.icon) catch @panic("out of memory");
     }
     fn hideTooltip(self: *Overview) void {
-        if (self.tooltip_timer != 0) _ = self.native.loop.remove(self.tooltip_timer);
-        self.tooltip_timer = 0;
+        self.native.loop.cancel(&self.tooltip_timer);
         self.tooltip_visible = false;
     }
-    fn showTooltip(self: *Overview) bool {
-        self.tooltip_timer = 0;
-        const index = self.dash_view.hover orelse if (self.dash_view.keyboard_focus) self.dash_view.focus else return false;
-        if (index >= self.dash_view.items.items.len) return false;
+    fn showTooltip(self: *Overview) void {
+        const index = self.dash_view.hover orelse if (self.dash_view.keyboard_focus) self.dash_view.focus else return;
+        if (index >= self.dash_view.items.items.len) return;
         const scale = self.surface.?.output.scale;
-        self.dash_view.prepareTooltip(index, scale) catch return false;
+        self.dash_view.prepareTooltip(index, scale) catch return;
         const mask = self.dash_view.tooltip_mask.?;
         const width = @divTrunc(mask.logical_width, scale) + 26;
         const height = @divTrunc(mask.logical_height, scale) + 14;
@@ -264,7 +249,6 @@ const Overview = struct {
         self.tooltip = .{ .x = std.math.clamp(left, 8, @max(8, stage_width - @as(f64, @floatFromInt(width)) - 8)), .y = @as(f64, @floatFromInt(self.surface.?.height)) - @as(f64, @floatFromInt(self.dash_view.layout.height + 8 + height)), .width = width, .height = height };
         self.tooltip_visible = true;
         self.redrawSelf();
-        return false;
     }
     fn dashPress(self: *Overview, event: Pointer) void {
         if (event.button != 1) return;
@@ -287,14 +271,14 @@ const Overview = struct {
         if (index != self.dash_view.hover) {
             self.hideTooltip();
             self.dash_view.hover = index;
-            if (index != null) self.tooltip_timer = self.native.loop.timeout(300, self, showTooltip);
+            if (index != null) self.native.loop.after(&self.tooltip_timer, 300, self, showTooltip);
             self.redrawSelf();
         }
     }
     fn dashLeave(self: *Overview) void {
         self.hideTooltip();
         self.dash_view.hover = null;
-        if (self.dash_view.keyboard_focus) self.tooltip_timer = self.native.loop.timeout(300, self, showTooltip);
+        if (self.dash_view.keyboard_focus) self.native.loop.after(&self.tooltip_timer, 300, self, showTooltip);
         self.redrawSelf();
     }
 
@@ -339,8 +323,7 @@ const Overview = struct {
     fn tick(self: *Overview) bool {
         if (!self.launcher.visible_window) return true;
         if (self.previewsPaused(std.Io.Clock.awake.now(self.native.io).toMicroseconds())) return true;
-        self.tick_count +%= 1;
-        if (self.tick_count % 8 == 0) if (self.client) |client| client.refresh();
+        if (self.client) |client| client.refresh();
         return true;
     }
     fn previewsPaused(self: *Overview, now: i64) bool {
@@ -369,10 +352,8 @@ const Overview = struct {
         self.dash_view.hover = null;
         self.dash_view.pressed = null;
         self.dash_view.keyboard_focus = false;
-        if (self.timer != 0) _ = self.native.loop.remove(self.timer);
-        self.timer = 0;
-        if (self.repaint_source != 0) _ = self.native.loop.remove(self.repaint_source);
-        self.repaint_source = 0;
+        self.native.loop.cancel(&self.timer);
+        self.native.loop.cancel(&self.repaint_source);
         self.desk.clearPreviews(.overview);
         if (self.surface) |surface| surface.hide();
         if (self.background) |background| background.hide();
@@ -406,10 +387,7 @@ const Overview = struct {
         if (index >= self.dash_view.items.items.len) return;
         self.hideTooltip();
         const item = self.dash_view.items.items[index];
-        if (item.show_apps) {
-            self.toggleApps();
-            return;
-        }
+        if (item.show_apps) return self.toggleApps();
         if (item.window_id) |id| if (self.client) |client| for (client.windows.items) |window| if (std.mem.eql(u8, window.id, id)) {
             client.activate(window);
             self.launcher.hide();
@@ -436,7 +414,7 @@ const Overview = struct {
             } else self.focusPart(.search);
             if (self.focus_part == .dash) {
                 self.hideTooltip();
-                self.tooltip_timer = self.native.loop.timeout(300, self, showTooltip);
+                self.native.loop.after(&self.tooltip_timer, 300, self, showTooltip);
             }
             self.redrawSelf();
             return true;
@@ -460,7 +438,7 @@ const Overview = struct {
             }
             self.hideTooltip();
             if (self.dash_view.keyboard_focus and self.focus_part == .dash)
-                self.tooltip_timer = self.native.loop.timeout(300, self, showTooltip);
+                self.native.loop.after(&self.tooltip_timer, 300, self, showTooltip);
             self.redrawSelf();
             return true;
         }
@@ -559,8 +537,8 @@ const Overview = struct {
     fn workspaceClick(self: *Overview, event: Pointer) void {
         if (self.workspaceAt(event.x)) |index| if (self.client) |client| client.switchWorkspace(index);
     }
-    fn closeHit(target: Rect, expanded: bool, x: f64, y: f64) bool {
-        const preview = view.previewRect(.{ .x = target.x, .y = target.y, .width = target.w, .height = target.h }, expanded, 1);
+    fn closeHit(target: Rect, x: f64, y: f64) bool {
+        const preview = view.previewRect(.{ .x = target.x, .y = target.y, .width = target.w, .height = target.h }, true, 1);
         const close_r = view.closeButtonRect(preview);
         const cx = close_r.x + view.close_button_radius;
         const cy = close_r.y + view.close_button_radius;
@@ -575,7 +553,7 @@ const Overview = struct {
             const w = client.windows.items[current];
             if (w.workspace == client.current) {
                 const preview = view.previewRect(.{ .x = w.target.x, .y = w.target.y, .width = w.target.w, .height = w.target.h }, true, 1);
-                if (closeHit(w.target, true, x, y) or preview.contains(x, y)) return current;
+                if (closeHit(w.target, x, y) or preview.contains(x, y)) return current;
             }
         };
         var best: ?usize = null;
@@ -590,14 +568,14 @@ const Overview = struct {
     }
     fn motion(self: *Overview, event: Pointer) void {
         self.hover = self.hit(event.x, event.y);
-        self.close_hover = if (self.hover) |i| closeHit(self.client.?.windows.items[i].target, true, event.x, event.y) else false;
+        self.close_hover = if (self.hover) |i| closeHit(self.client.?.windows.items[i].target, event.x, event.y) else false;
         if (self.drag != null and !self.close_pressed and (@abs(event.x - self.drag_x) > 8 or @abs(event.y - self.drag_y) > 8)) self.dragging = true;
         self.redrawSelf();
     }
 
     fn press(self: *Overview, event: Pointer) void {
         self.hover = self.hit(event.x, event.y);
-        self.close_hover = if (self.hover) |i| closeHit(self.client.?.windows.items[i].target, true, event.x, event.y) else false;
+        self.close_hover = if (self.hover) |i| closeHit(self.client.?.windows.items[i].target, event.x, event.y) else false;
         self.drag = if (self.hover) |i| self.client.?.windows.items[i] else null;
         self.close_pressed = event.button == 1 and self.close_hover;
         self.drag_x = event.x;
@@ -629,14 +607,14 @@ const Overview = struct {
         if (self.drag) |window| {
             const r = window.target;
             if (was_close_pressed) {
-                if (closeHit(r, true, event.x, event.y)) {
+                if (closeHit(r, event.x, event.y)) {
                     self.hover = null;
                     self.close_hover = false;
                     client.close(window);
                 }
             } else if (self.dragging) {
                 if (event.y < 0 and self.strip.height > 0) if (self.workspaceAt(self.stage.x + event.x)) |index| client.move(window, index);
-            } else if (event.button == 2 or closeHit(r, true, event.x, event.y)) {
+            } else if (event.button == 2 or closeHit(r, event.x, event.y)) {
                 self.hover = null;
                 self.close_hover = false;
                 client.close(window);
@@ -706,12 +684,10 @@ const Overview = struct {
         self.launcher.hide();
     }
     fn redrawSelf(self: *Overview) void {
-        if (!self.painting and self.launcher.visible_window and self.repaint_source == 0) self.repaint_source = self.native.loop.idle(self, repaint);
+        if (!self.painting and self.launcher.visible_window) self.native.loop.later(&self.repaint_source, self, repaint);
     }
-    fn repaint(self: *Overview) bool {
-        self.repaint_source = 0;
+    fn repaint(self: *Overview) void {
         if (self.launcher.visible_window) if (self.surface) |surface| surface.redraw();
-        return false;
     }
     fn focusPart(self: *Overview, part: Part) void {
         self.focus_part = part;
@@ -1215,14 +1191,8 @@ const Windows = struct {
             const window = known orelse created: {
                 const window = self.allocator.create(Window) catch return;
                 window.* = .{ .windows = self };
-                window.id = dupeString(self.allocator, placed.identifier()) catch {
-                    self.allocator.destroy(window);
-                    return;
-                };
-                self.windows.append(self.allocator, window) catch {
-                    window.destroy();
-                    return;
-                };
+                window.id = dupeString(self.allocator, placed.identifier()) catch return self.allocator.destroy(window);
+                self.windows.append(self.allocator, window) catch return window.destroy();
                 dirty = true;
                 break :created window;
             };
@@ -1267,9 +1237,9 @@ fn setString(allocator: std.mem.Allocator, slot: *[]const u8, value: []const u8)
 }
 
 test "overview snapshots add, rename and remove windows and track stacking without changing picker order" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     const Changes = struct {
         changes: usize = 0,
         fn change(self: *@This()) void {
@@ -1277,9 +1247,7 @@ test "overview snapshots add, rename and remove windows and track stacking witho
         }
     };
     var state: Changes = .{};
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var client: Windows = .{ .allocator = std.testing.allocator, .environ = environ, .desk = undefined, .resources = &resources, .context = &state, .changed = mainloop.erase(Changes.change) };
+    var client: Windows = .{ .allocator = std.testing.allocator, .environ = &env.map, .desk = undefined, .resources = &env.resources, .context = &state, .changed = mainloop.erase(Changes.change) };
     defer {
         for (client.windows.items) |window| window.destroy();
         client.windows.deinit(std.testing.allocator);
@@ -1386,7 +1354,6 @@ test "overview transition reversals preserve position and repeated requests do n
 
 const picker = struct {
     const Geometry = struct {
-        strip_y: f64,
         strip_height: f64,
         thumbnail_width: f64,
         thumbnail_height: f64,
@@ -1398,7 +1365,7 @@ const picker = struct {
             const thumbnail_height = @max(1, @round(strip_height - 12));
             const strip_y = 55 + @round(spacing * 0.6);
             const stage_y = strip_y + strip_height + @round(spacing * 0.4);
-            return .{ .strip_y = strip_y, .strip_height = strip_height, .thumbnail_width = @round(thumbnail_height * width / @max(1, height)), .thumbnail_height = thumbnail_height, .stage_y = stage_y, .stage_height = @max(1, @round(height - footer - spacing - stage_y)) };
+            return .{ .strip_height = strip_height, .thumbnail_width = @round(thumbnail_height * width / @max(1, height)), .thumbnail_height = thumbnail_height, .stage_y = stage_y, .stage_height = @max(1, @round(height - footer - spacing - stage_y)) };
         }
     };
 
@@ -1520,7 +1487,7 @@ test "small windows never enlarge past GNOME's preview cap" {
 test "overview geometry remains finite for an unconfigured or tiny output" {
     for ([_][2]f64{ .{ 0, 0 }, .{ 1, 1 }, .{ 12, 20 } }) |size| {
         const geometry = picker.Geometry.init(size[0], size[1], 112, 4);
-        for ([_]f64{ geometry.strip_y, geometry.strip_height, geometry.thumbnail_width, geometry.thumbnail_height, geometry.stage_y, geometry.stage_height }) |value| try std.testing.expect(std.math.isFinite(value));
+        for ([_]f64{ geometry.strip_height, geometry.thumbnail_width, geometry.thumbnail_height, geometry.stage_y, geometry.stage_height }) |value| try std.testing.expect(std.math.isFinite(value));
         try std.testing.expect(geometry.strip_height >= 0);
         try std.testing.expect(geometry.stage_height >= 1);
     }

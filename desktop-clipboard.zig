@@ -41,10 +41,7 @@ pub const Device = struct {
         if (self.stopped) return;
         const manager = self.seat.client.clipboard_manager orelse return;
         const source = self.seat.client.allocator.create(Source) catch return;
-        const bytes = self.seat.client.allocator.dupe(u8, value) catch {
-            self.seat.client.allocator.destroy(source);
-            return;
-        };
+        const bytes = self.seat.client.allocator.dupe(u8, value) catch return self.seat.client.allocator.destroy(source);
         source.* = .{ .device = self, .proxy = manager.create_data_source(), .bytes = bytes, .is_text = is_text };
         source.proxy.listen(Source, source, Source.sourceEvent);
         for (mimes) |mime| source.proxy.offer(mime);
@@ -54,27 +51,12 @@ pub const Device = struct {
         self.seat.client.flush();
     }
     pub fn paste(self: *Device, callback: Callback, context: ?*anyopaque) void {
-        if (self.stopped) {
-            callback(context, null);
-            return;
-        }
-        if (self.source) |source| if (source.is_text) {
-            callback(context, source.bytes);
-            return;
-        };
-        const offer = self.selection orelse {
-            callback(context, null);
-            return;
-        };
-        const mime = offer.mime orelse {
-            callback(context, null);
-            return;
-        };
+        if (self.stopped) return callback(context, null);
+        if (self.source) |source| if (source.is_text) return callback(context, source.bytes);
+        const offer = self.selection orelse return callback(context, null);
+        const mime = offer.mime orelse return callback(context, null);
         var fds: [2]i32 = undefined;
-        if (linux.pipe2(&fds, .{ .CLOEXEC = true }) != 0) {
-            callback(context, null);
-            return;
-        }
+        if (linux.pipe2(&fds, .{ .CLOEXEC = true }) != 0) return callback(context, null);
         const request = self.seat.client.allocator.create(Request) catch {
             _ = linux.close(fds[0]);
             _ = linux.close(fds[1]);
@@ -91,11 +73,8 @@ pub const Device = struct {
         };
         offer.proxy.receive(mime, fds[1]);
         _ = linux.close(fds[1]);
-        request.reader = self.seat.client.io.concurrent(Request.readWork, .{request}) catch {
-            request.finish(null);
-            return;
-        };
-        request.timer = self.seat.client.loop.timeout(5000, request, Request.timeout);
+        request.reader = self.seat.client.io.concurrent(Request.readWork, .{request}) catch return request.finish(null);
+        self.seat.client.loop.after(&request.timer, 5000, request, Request.timeout);
         self.seat.client.flush();
     }
     fn deviceEvent(self: *Device, _: wl.zwlr_data_control_device_v1, event: wl.zwlr_data_control_device_v1.Event) void {
@@ -241,10 +220,8 @@ const Request = struct {
         self.finish(if (self.ok) self.bytes[0..self.len] else null);
         return false;
     }
-    fn timeout(self: *Request) bool {
-        self.timer = 0;
+    fn timeout(self: *Request) void {
         self.finish(null);
-        return false;
     }
     fn finish(self: *Request, value: ?[]const u8) void {
         const io = self.device.seat.client.io;
@@ -253,7 +230,7 @@ const Request = struct {
         self.reader = null;
         const pending = self.deliver_source.swap(0, .acq_rel);
         if (pending != 0) _ = self.device.seat.client.loop.remove(pending);
-        if (self.timer != 0) _ = self.device.seat.client.loop.remove(self.timer);
+        self.device.seat.client.loop.cancel(&self.timer);
         _ = linux.close(self.fd);
         for (self.device.requests.items, 0..) |request, index| if (request == self) {
             _ = self.device.requests.orderedRemove(index);
@@ -267,8 +244,7 @@ const Request = struct {
 
 const native = @import("desktop-surface.zig");
 
-fn copyBytes(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, data: []const u8, mime: ?[]const u8, primary: bool, paste_once: bool) !void {
-    _ = allocator;
+fn copyBytes(io: std.Io, environ: *const std.process.Environ.Map, data: []const u8, mime: ?[]const u8, primary: bool, paste_once: bool) !void {
     const created = linux.memfd_create("desktop-clipboard", linux.MFD.CLOEXEC);
     if (linux.errno(created) != .SUCCESS) return error.ClipboardFailed;
     const mem = std.Io.File{ .handle = @intCast(created), .flags = .{ .nonblocking = false } };
@@ -417,7 +393,7 @@ pub fn runCopy(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pro
     }
 
     if (!foreground) {
-        copyBytes(allocator, io, environ, data, if (mime) |m| m else null, primary, paste_once) catch return 1;
+        copyBytes(io, environ, data, if (mime) |m| m else null, primary, paste_once) catch return 1;
         return 0;
     }
 
@@ -485,10 +461,7 @@ const PasteDevice = struct {
             .data_offer => |value| {
                 const offer = self.allocator.create(PasteOffer) catch return;
                 offer.* = .{ .allocator = self.allocator, .proxy = value.id };
-                self.offers.append(self.allocator, offer) catch {
-                    self.allocator.destroy(offer);
-                    return;
-                };
+                self.offers.append(self.allocator, offer) catch return self.allocator.destroy(offer);
                 value.id.listen(PasteOffer, offer, PasteOffer.offerEvent);
             },
             .selection => |value| {

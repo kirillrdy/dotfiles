@@ -1,6 +1,7 @@
 //! Pixel-perfect GDM login screen renderer, layout, and hit testing.
 //! No password bytes enter this view; it only receives a character count.
 const std = @import("std");
+const testing = @import("desktop-testing.zig");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
 const decode = @import("desktop-decode.zig");
@@ -279,28 +280,16 @@ pub const View = struct {
         self.releaseMasks();
         self.scale = scale;
         self.renderStaticLabels(scale);
-        const factor: f64 = @floatFromInt(scale);
         for (self.users) |*user| {
             const name = user.display_name orelse continue;
             if (name.len == 0) continue;
-            user.list_mask = self.renderer.renderLayout(self.allocator, name, .{
-                .font = "Adwaita Sans Bold",
-                .size = 16 * factor,
-                .dpi = 96 * factor,
-                .origin = .top,
-            }) catch null;
-            user.prompt_mask = self.renderer.renderLayout(self.allocator, name, .{
-                .font = "Adwaita Sans Extra-Bold",
-                .size = 20 * factor,
-                .dpi = 96 * factor,
-                .origin = .top,
-            }) catch null;
+            user.list_mask = login.label(self.allocator, &self.renderer, name, "Adwaita Sans Bold", 16, scale);
+            user.prompt_mask = login.label(self.allocator, &self.renderer, name, "Adwaita Sans Extra-Bold", 20, scale);
         }
         self.power_icon = icons.load(self.resources, self.allocator, "system-shutdown-symbolic", 16, scale, icons.white);
     }
 
     fn renderStaticLabels(self: *View, scale: u32) void {
-        const factor: f64 = @floatFromInt(scale);
         for (&self.masks, 0..) |*slot, i| {
             if (slot.* != null) continue;
             const label: StaticLabel = @fromBackingInt(@intCast(i));
@@ -324,12 +313,7 @@ pub const View = struct {
                 .@"suspend", .restart, .power_off => .{ "Adwaita Sans", 14 },
                 else => .{ "Adwaita Sans", 14.667 },
             };
-            slot.* = self.renderer.renderLayout(self.allocator, value, .{
-                .font = font,
-                .size = size * factor,
-                .dpi = 96 * factor,
-                .origin = .top,
-            }) catch null;
+            slot.* = login.label(self.allocator, &self.renderer, value, font, size, scale);
         }
     }
 
@@ -344,20 +328,9 @@ pub const View = struct {
         @memcpy(self.custom_text_buf[0..clamped.len], clamped);
         self.custom_text_len = clamped.len;
         if (clamped.len == 0 or self.scale == 0) return;
-        const factor: f64 = @floatFromInt(self.scale);
         const slice: []const u8 = self.custom_text_buf[0..clamped.len];
-        self.custom_entry_mask = self.renderer.renderLayout(self.allocator, slice, .{
-            .font = "Adwaita Sans",
-            .size = 14.667 * factor,
-            .dpi = 96 * factor,
-            .origin = .top,
-        }) catch null;
-        self.custom_title_mask = self.renderer.renderLayout(self.allocator, slice, .{
-            .font = "Adwaita Sans Extra-Bold",
-            .size = 20 * factor,
-            .dpi = 96 * factor,
-            .origin = .top,
-        }) catch null;
+        self.custom_entry_mask = login.label(self.allocator, &self.renderer, slice, "Adwaita Sans", 14.667, self.scale);
+        self.custom_title_mask = login.label(self.allocator, &self.renderer, slice, "Adwaita Sans Extra-Bold", 20, self.scale);
     }
 
     fn maskExtent(self: *const View, mask: ?text.Mask) [2]f64 {
@@ -539,13 +512,11 @@ pub const View = struct {
 };
 
 test "greeter view renders every stage, status, scale, and power menu safely" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var view = try View.init(allocator, &resources, &.{
+    var view = try View.init(allocator, &env.resources, &.{
         .{ .username = "alice", .display_name = "Alice Example" },
         .{ .username = "bob", .display_name = "Bob Example" },
     });

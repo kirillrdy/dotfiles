@@ -37,9 +37,9 @@ pub const Source = struct {
         self.finalize();
     }
     fn finalize(self: *Source) void {
-        if (self.watch != 0) _ = self.loop.remove(self.watch);
-        if (self.timer != 0) _ = self.loop.remove(self.timer);
-        if (self.backlog != 0) _ = self.loop.remove(self.backlog);
+        self.loop.cancel(&self.watch);
+        self.loop.cancel(&self.timer);
+        self.loop.cancel(&self.backlog);
         self.connection.close();
         self.allocator.destroy(self);
     }
@@ -58,14 +58,12 @@ pub const Source = struct {
     }
 
     fn backlogged(self: *Source) void {
-        if (self.backlog == 0 and !self.dying) self.backlog = self.loop.idle(self, drain);
+        if (self.backlog == 0 and !self.dying) self.loop.later(&self.backlog, self, drain);
     }
-    fn drain(self: *Source) bool {
-        self.backlog = 0;
+    fn drain(self: *Source) void {
         self.busy += 1;
         self.connection.dispatchPending() catch self.connection.disconnect();
         _ = self.leave();
-        return false;
     }
     fn scheduled(self: *Source) void {
         if (!self.dying) self.arm();
@@ -80,17 +78,14 @@ pub const Source = struct {
         return true;
     }
     fn arm(self: *Source) void {
-        if (self.timer != 0) _ = self.loop.remove(self.timer);
-        self.timer = 0;
+        self.loop.cancel(&self.timer);
         const remaining = self.connection.nextTimeout() orelse return;
-        self.timer = self.loop.timeout(@intCast(@min(remaining + 1, std.math.maxInt(u32))), self, expired);
+        self.loop.after(&self.timer, @intCast(@min(remaining + 1, std.math.maxInt(u32))), self, expired);
     }
-    fn expired(self: *Source) bool {
-        self.timer = 0;
+    fn expired(self: *Source) void {
         self.busy += 1;
         _ = self.connection.expire();
         _ = self.leave();
-        return false;
     }
 };
 
@@ -152,23 +147,20 @@ pub const Request = struct {
     outcome: enum { cancelled, unreachable_bus, send_failed } = .cancelled,
 
     pub fn cancel(self: *Request) void {
-        if (self.idle != 0) _ = self.loop.remove(self.idle);
-        self.idle = 0;
+        self.loop.cancel(&self.idle);
         self.later(.cancelled);
     }
 
     fn later(self: *Request, outcome: @TypeOf(self.outcome)) void {
         self.outcome = outcome;
-        if (self.idle == 0) self.idle = self.loop.idle(self, deferred);
+        self.loop.later(&self.idle, self, deferred);
     }
-    fn deferred(self: *Request) bool {
-        self.idle = 0;
+    fn deferred(self: *Request) void {
         self.finish(.{ .failed = switch (self.outcome) {
             .cancelled => .{ .name = "Cancelled", .text = "The request was cancelled" },
             .unreachable_bus => .{ .name = "org.freedesktop.DBus.Error.NoServer", .text = "Could not connect to the message bus" },
             .send_failed => .{ .name = "org.freedesktop.DBus.Error.Disconnected", .text = "Could not send the request" },
         } });
-        return false;
     }
     fn replied(self: *Request, reply: dbus.Reply) void {
         self.serial = 0;
@@ -176,7 +168,7 @@ pub const Request = struct {
         self.finish(reply);
     }
     fn finish(self: *Request, reply: dbus.Reply) void {
-        if (self.idle != 0) _ = self.loop.remove(self.idle);
+        self.loop.cancel(&self.idle);
         if (self.source) |source| {
             if (self.serial != 0) source.connection.cancel(self.serial);
             source.destroy();
@@ -198,7 +190,7 @@ pub fn notify(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proc
 pub fn commandXml(comptime name: []const u8) []const u8 {
     return "<node><interface name='" ++ name ++ "'><method name='Command'><arg type='as' direction='in'/></method></interface></node>";
 }
-pub fn forwardCommand(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, program: []const u8, name: []const u8, path: []const u8, args: []const []const u8) error{ NoSessionBus, SessionNotRunning }!void {
+pub fn forwardCommand(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, name: []const u8, path: []const u8, args: []const []const u8) error{ NoSessionBus, SessionNotRunning }!void {
     const connection = dbus.Connection.open(allocator, io, environ, .session) catch return error.NoSessionBus;
     defer connection.close();
     const result = connection.callBlockingRaw(.{ .destination = name, .path = path, .interface = name, .member = "Command", .no_auto_start = true }, .{args}, 120000) catch return error.NoSessionBus;
@@ -207,6 +199,6 @@ pub fn forwardCommand(allocator: std.mem.Allocator, io: std.Io, environ: *const 
     if (reply.kind != .@"error") return;
     const error_name = reply.error_name orelse "";
     if (std.mem.eql(u8, error_name, "org.freedesktop.DBus.Error.ServiceUnknown") or std.mem.eql(u8, error_name, "org.freedesktop.DBus.Error.NameHasNoOwner")) return error.SessionNotRunning;
-    std.debug.print("{s}: {s}\n", .{ program, reply.errorText() });
+    std.debug.print("desktop-zig: {s}\n", .{reply.errorText()});
     std.process.exit(1);
 }

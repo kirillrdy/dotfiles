@@ -182,7 +182,7 @@ pub const Seat = struct {
             self.stopRepeat();
             if (self.repeat_rate > 0 and self.xkb.repeats(code)) {
                 self.repeat_code = code;
-                self.repeat_source = self.client.loop.timeout(self.repeat_delay, self, repeatBegin);
+                self.client.loop.after(&self.repeat_source, self.repeat_delay, self, repeatBegin);
             }
         } else if (self.repeat_code == code) self.stopRepeat();
         self.dispatchKey(code, pressed);
@@ -190,10 +190,7 @@ pub const Seat = struct {
     fn dispatchKey(self: *Seat, code: u32, pressed: bool) void {
         const surface = self.keyboard_focus orelse return;
         if (surface.input.symbol) |callback| {
-            if (callback(surface.data, surface, self.xkb.symbol(code), self.xkb.modifiers(), pressed)) {
-                self.xkb.reset();
-                return;
-            }
+            if (callback(surface.data, surface, self.xkb.symbol(code), self.xkb.modifiers(), pressed)) return self.xkb.reset();
         }
         if (pressed) if (surface.input.text) |callback| {
             var buffer: [128]u8 = @splat(0);
@@ -204,16 +201,13 @@ pub const Seat = struct {
         if (surface.input.key) |callback| callback(surface.data, surface, code, pressed);
     }
     fn stopRepeat(self: *Seat) void {
-        if (self.repeat_source != 0) _ = self.client.loop.remove(self.repeat_source);
-        self.repeat_source = 0;
+        self.client.loop.cancel(&self.repeat_source);
         self.repeat_code = null;
     }
-    fn repeatBegin(self: *Seat) bool {
-        self.repeat_source = 0;
-        const code = self.repeat_code orelse return false;
+    fn repeatBegin(self: *Seat) void {
+        const code = self.repeat_code orelse return;
         self.repeat_source = self.client.loop.timeout(@max(1, 1000 / self.repeat_rate), self, repeatTick);
         self.dispatchKey(code, true);
-        return false;
     }
     fn repeatTick(self: *Seat) bool {
         const code = self.repeat_code orelse return false;

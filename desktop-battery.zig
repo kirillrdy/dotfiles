@@ -109,15 +109,7 @@ fn attribute(io: std.Io, name: []const u8, key: []const u8, buffer: []u8) ?[]con
     if (!validName(name)) return null;
     var path: [4096]u8 = undefined;
     const file_path = std.fmt.bufPrint(&path, "{s}/{s}/{s}", .{ root, name, key }) catch return null;
-    var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .follow_symlinks = false }) catch return null;
-    defer file.close(io);
-    var bufs = [_][]u8{buffer};
-    const count = file.readStreaming(io, &bufs) catch |err| switch (err) {
-        error.EndOfStream => 0,
-        else => return null,
-    };
-    if (count == buffer.len) return null;
-    return std.mem.trim(u8, buffer[0..count], " \t\r\n");
+    return @import("desktop-paths.zig").readAttribute(io, file_path, buffer) catch null;
 }
 fn number(io: std.Io, name: []const u8, key: []const u8) ?f64 {
     var buffer: [128]u8 = undefined;
@@ -334,8 +326,7 @@ pub const Service = struct {
         self.reads.cancel(self.io);
         self.mailbox.lockUncancelable(self.io);
         defer self.mailbox.unlock(self.io);
-        if (self.delivery != 0) _ = self.loop.remove(self.delivery);
-        self.delivery = 0;
+        self.loop.cancel(&self.delivery);
     }
 
     fn refresh(self: *Service) void {
@@ -572,12 +563,11 @@ pub const critical = struct {
             errdefer dbus_loop.release(bus);
             const self = try allocator.create(Guard);
             self.* = .{ .allocator = allocator, .io = io, .loop = loop, .bus = bus };
-            self.timer = loop.timeout(250, self, tick);
             return self;
         }
         pub fn destroy(self: *Guard) void {
             self.stopping = true;
-            _ = self.loop.remove(self.timer);
+            self.loop.cancel(&self.timer);
             var index: usize = 0;
             while (index < self.jobs.items.len) {
                 const job = self.jobs.items[index];
@@ -599,11 +589,16 @@ pub const critical = struct {
             if (self.stopping) return;
             self.state = value;
             _ = self.policy.update(value, std.Io.Clock.awake.now(self.io).toMicroseconds(), action_delay_us);
+            if (value.warning() == .action and self.timer == 0) self.timer = self.loop.timeout(250, self, tick);
         }
         fn connection(self: *Guard) *dbus.Connection {
             return self.bus.connection;
         }
         fn tick(self: *Guard) bool {
+            if (self.state.warning() != .action) {
+                self.timer = 0;
+                return false;
+            }
             if (self.policy.update(self.state, std.Io.Clock.awake.now(self.io).toMicroseconds(), action_delay_us)) {
                 self.policy.done = true;
                 Job.start(self) catch {
@@ -666,10 +661,7 @@ pub const critical = struct {
             };
             if (self.stage == .action) return self.finish(true);
             const status = message.read(struct { []const u8 }) catch .{""};
-            if (std.mem.eql(u8, status[0], "yes")) {
-                self.guard.loop.background(self, validateWork, validated);
-                return;
-            }
+            if (std.mem.eql(u8, status[0], "yes")) return self.guard.loop.background(self, validateWork, validated);
             self.index += 1;
             self.next();
         }

@@ -1000,9 +1000,8 @@ test "keysym names and characters follow the X11 keysym headers" {
 }
 
 test "compose sequences complete, cancel, ignore modifiers and override prefixes" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var environ = try std.testing.environ.createMap(std.testing.allocator);
+    defer environ.deinit();
     const table = try ComposeTable.init(std.testing.allocator);
     defer table.deinit();
     try table.parse(
@@ -1014,7 +1013,7 @@ test "compose sequences complete, cancel, ignore modifiers and override prefixes
         \\<Multi_key> <U0063> <slash> : cent
         \\<dead_acute> <dead_acute> : "´"
         \\<dead_acute> <dead_acute> : "''"
-    , .{ .io = std.testing.io, .environ = environ, .locale_dir = "/nonexistent", .locale = "C" }, 0);
+    , .{ .io = std.testing.io, .environ = &environ, .locale_dir = "/nonexistent", .locale = "C" }, 0);
     var compose: Compose = .{ .table = table };
     var buffer: [16]u8 = undefined;
     try std.testing.expectEqual(Status.nothing, compose.feed('x'));
@@ -1063,9 +1062,8 @@ test "malformed keymaps fail instead of panicking" {
 }
 
 test "locale aliases allow spaces around the colon" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var environ = try std.testing.environ.createMap(std.testing.allocator);
+    defer environ.deinit();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "locale.alias", .data = "# comment\nen_US.utf8 : en_US.UTF-8\nde_DE.utf8:\tde_DE.UTF-8\n" });
@@ -1073,7 +1071,7 @@ test "locale aliases allow spaces around the colon" {
     defer std.testing.allocator.free(dir);
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    const context: ComposeTable.Context = .{ .io = std.testing.io, .environ = environ, .locale_dir = dir, .locale = "C" };
+    const context: ComposeTable.Context = .{ .io = std.testing.io, .environ = &environ, .locale_dir = dir, .locale = "C" };
     try std.testing.expectEqualStrings("en_US.UTF-8", context.lookup(arena.allocator(), "locale.alias", "en_US.utf8", false).?);
     try std.testing.expectEqualStrings("de_DE.UTF-8", context.lookup(arena.allocator(), "locale.alias", "de_DE.utf8", false).?);
 }

@@ -130,13 +130,11 @@ pub const Controls = struct {
         switch (target) {
             .volume => {
                 self.view.model.volume = percent;
-                if (self.volume_timer != 0) _ = self.loop.remove(self.volume_timer);
-                self.volume_timer = self.loop.timeout(75, self, writeVolume);
+                self.loop.after(&self.volume_timer, 75, self, writeVolume);
             },
             .brightness => {
                 self.view.model.brightness = percent;
-                if (self.brightness_timer != 0) _ = self.loop.remove(self.brightness_timer);
-                self.brightness_timer = self.loop.timeout(75, self, writeBrightness);
+                self.loop.after(&self.brightness_timer, 75, self, writeBrightness);
             },
             else => return,
         }
@@ -175,12 +173,7 @@ pub const Controls = struct {
         self.redraw();
     }
     fn button(self: *Controls, _: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
-        if (code != 272) return;
-        if (!self.popup.visible or self.popup.close_idle != 0) return;
-        if (pressed and !self.popup.contains(x, y)) {
-            self.requestHide();
-            return;
-        }
+        if (!self.popup.acceptButton(code, pressed, x, y)) return;
         const local = self.popup.point(x, y);
         self.pointerButton(pressed, local.x, local.y);
     }
@@ -195,7 +188,7 @@ pub const Controls = struct {
         }
     }
     fn motion(self: *Controls, _: *wire.Surface, x: f64, y: f64) void {
-        if (!self.popup.visible or self.popup.close_idle != 0) return;
+        if (!self.popup.active()) return;
         const previous_hover = self.view.hover;
         const tooltip_was_visible = self.tooltip.visible;
         self.tooltip.hide(self.loop);
@@ -262,7 +255,7 @@ pub const Controls = struct {
         return true;
     }
     fn scroll(self: *Controls, _: *wire.Surface, axis: u32, amount: f64) void {
-        if (!self.popup.visible or self.popup.close_idle != 0 or axis != 0 or !self.popup.contains(self.tooltip.x, self.tooltip.y)) return;
+        if (!self.popup.active() or axis != 0 or !self.popup.contains(self.tooltip.x, self.tooltip.y)) return;
         const local = self.popup.point(self.tooltip.x, self.tooltip.y);
         const target = self.view.hit(local.x, local.y);
         if (!native.View.slider(target)) return;
@@ -332,10 +325,7 @@ pub const Controls = struct {
             .title = "Power Mode",
             .role = "desktop-power-settings",
             .choices = &self.power_choices,
-        }) catch |err| {
-            self.dialogError(err);
-            return;
-        };
+        }) catch |err| return self.dialogError(err);
         self.dialog = dialog;
         self.dialog_power = true;
         dialog.choice_context = self;
@@ -348,8 +338,7 @@ pub const Controls = struct {
         self.dialog = null;
         self.dialog_power = false;
         self.end_session = null;
-        if (self.end_session_timer != 0) _ = self.loop.remove(self.end_session_timer);
-        self.end_session_timer = 0;
+        self.loop.cancel(&self.end_session_timer);
         dialog.destroy();
         if (self.dialog_value) |value| self.allocator.free(value);
         self.dialog_value = null;
@@ -397,14 +386,11 @@ pub const Controls = struct {
         if (self.devices.network_client) |client| self.renderNetwork(client.state());
     }
 
-    fn writeVolume(self: *Controls) bool {
-        self.volume_timer = 0;
+    fn writeVolume(self: *Controls) void {
         if (self.view.model.volume) |value| self.audioAction(.{ .volume = value });
-        return false;
     }
-    fn writeBrightness(self: *Controls) bool {
-        self.brightness_timer = 0;
-        const wanted = @max(1, self.view.model.brightness orelse return false);
+    fn writeBrightness(self: *Controls) void {
+        const wanted = @max(1, self.view.model.brightness orelse return);
         if (backlight.set(self.io, wanted)) |device| {
             self.setMessage("");
             if (self.view.pressed != .brightness) self.view.model.brightness = device.percent();
@@ -417,7 +403,6 @@ pub const Controls = struct {
             }
         }
         self.redraw();
-        return false;
     }
     fn refreshBrightness(self: *Controls) void {
         if (self.dead) return;
@@ -544,10 +529,7 @@ pub const Controls = struct {
         const path = self.network_paths[index] orelse return;
         const client = self.devices.network_client orelse return;
         const ap = client.state().ap(path) orelse return;
-        if (!ap.passwordRequired()) {
-            self.networkAction(.{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid } });
-            return;
-        }
+        if (!ap.passwordRequired()) return self.networkAction(.{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid } });
         if (self.dialog) |dialog| {
             dialog.window.show() catch {};
             return;
@@ -557,10 +539,7 @@ pub const Controls = struct {
             .title = "Authentication Required",
             .role = "desktop-network-auth",
             .accept = "Connect",
-        }) catch |err| {
-            self.dialogError(err);
-            return;
-        };
+        }) catch |err| return self.dialogError(err);
         self.dialog = dialog;
         self.dialog_value = self.allocator.dupe(u8, path) catch @panic("out of memory");
         self.refs += 1;
@@ -618,10 +597,7 @@ pub const Controls = struct {
             .role = "desktop-session-confirm",
             .accept = title,
             .cancel = "Cancel",
-        }) catch |err| {
-            self.dialogError(err);
-            return;
-        };
+        }) catch |err| return self.dialogError(err);
         self.dialog = dialog;
         self.end_session = action;
         self.end_session_seconds = end_session_timeout;
@@ -663,8 +639,8 @@ pub const Controls = struct {
         if (self.owns_devices) self.devices.destroy();
         if (self.dialog) |dialog| dialog.respond(false);
         _ = self.loop.remove(self.timer);
-        if (self.volume_timer != 0) _ = self.loop.remove(self.volume_timer);
-        if (self.brightness_timer != 0) _ = self.loop.remove(self.brightness_timer);
+        self.loop.cancel(&self.volume_timer);
+        self.loop.cancel(&self.brightness_timer);
         self.release();
     }
     fn release(self: *Controls) void {
@@ -679,12 +655,11 @@ pub const Controls = struct {
 };
 
 test "timed Do Not Disturb subtitles name the weekday only past today" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var environ = try std.testing.environ.createMap(std.testing.allocator);
+    defer environ.deinit();
     const DateTime = @import("desktop-datetime.zig").DateTime;
     var buffer: [64]u8 = undefined;
-    var zone: @import("desktop-datetime.zig").Zone = .load(std.testing.allocator, std.testing.io, environ);
+    var zone: @import("desktop-datetime.zig").Zone = .load(std.testing.allocator, std.testing.io, &environ);
     defer zone.deinit();
     const noon = try DateTime.now(std.testing.io, &zone);
     const start = unixNow(std.testing.io) - @as(i64, noon.second) + 12 * 3600;

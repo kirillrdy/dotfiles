@@ -127,10 +127,7 @@ pub fn Dispatcher(comptime T: type, comptime Data: type, comptime handler: fn (*
             const info = @typeInfo(T.Request).@"union";
             inline for (info.field_names, info.field_types, 0..) |name, Payload, opcode| {
                 if (request.opcode == opcode) {
-                    const payload = request.decode(Payload, T.interface.requests[opcode].signature) catch {
-                        request.client.postError(request.id, DisplayError.invalid_method, "invalid arguments");
-                        return;
-                    };
+                    const payload = request.decode(Payload, T.interface.requests[opcode].signature) catch return request.client.postError(request.id, DisplayError.invalid_method, "invalid arguments");
                     const self: T = .{ .resource = .{ .client = request.client, .id = request.id } };
                     handler(@ptrCast(@alignCast(data)), self, @unionInit(T.Request, name, payload));
                     return;
@@ -264,7 +261,7 @@ pub const Client = struct {
         }
     }
 
-    fn insertServer(self: *Client, value: Object) wire.Error!u32 {
+    pub fn insertNew(self: *Client, value: Object) wire.Error!u32 {
         self.generation +%= 1;
         var stored = value;
         stored.generation = self.generation;
@@ -338,21 +335,7 @@ pub const Client = struct {
         errdefer for (fds[0..fd_count]) |fd| {
             _ = linux.close(fd);
         };
-        const Encode = struct {
-            client: *Client,
-            new_interface: ?*const Interface,
-            version: u32,
-            created: u32 = 0,
-            pub fn id(_: *@This(), value: anytype) u32 {
-                return resourceId(value);
-            }
-            pub fn newId(ctx: *@This(), comptime msg: Message) wire.Error!u32 {
-                const interface = ctx.new_interface orelse (msg.new_id orelse return error.Protocol)();
-                ctx.created = try ctx.client.insertServer(.{ .interface = interface, .version = ctx.version });
-                return ctx.created;
-            }
-        };
-        var encode: Encode = .{ .client = self, .new_interface = new_interface, .version = target_version };
+        var encode: wire.Encoder(Client) = .{ .owner = self, .new_interface = new_interface, .version = target_version };
         const len = try wire.encodeBody(message, &buffer, &fds, &fd_count, args, &encode);
         if (self.debug) trace(self.server.loop.io, "server -> ", target.interface.name, resource.id, message, buffer[8..len]);
         try self.queue(resource.id, opcode, buffer[0..len], fds[0..fd_count]);
@@ -424,12 +407,10 @@ pub const Client = struct {
 
     fn stop(self: *Client) void {
         const loop = &self.server.loop;
-        if (self.source != 0) _ = loop.remove(self.source);
-        self.source = 0;
+        loop.cancel(&self.source);
         if (self.writer) |*writer| writer.cancel(loop.io);
         self.writer = null;
-        if (self.written_source != 0) _ = loop.remove(self.written_source);
-        self.written_source = 0;
+        loop.cancel(&self.written_source);
     }
 
     fn consume(self: *Client, count: usize, fd_count: usize) void {
@@ -577,16 +558,6 @@ pub const Client = struct {
     }
 };
 
-fn resourceId(value: anytype) u32 {
-    const T = @TypeOf(value);
-    if (T == Resource) return value.id;
-    if (T == @TypeOf(null)) return 0;
-    return switch (@typeInfo(T)) {
-        .optional => if (value) |inner| resourceId(inner) else 0,
-        else => value.resource.id,
-    };
-}
-
 fn trace(io: std.Io, prefix: []const u8, interface: []const u8, id: u32, message: Message, body: []const u8) void {
     var line: [1024]u8 = undefined;
     const text = std.fmt.bufPrint(&line, "{s}{s}#{d}.{s} ({d} bytes)\n", .{ prefix, interface, id, message.name, body.len }) catch return;
@@ -610,8 +581,6 @@ pub const Server = struct {
     dirty: bool = false,
     quit: bool = false,
     debug: bool = false,
-    on_client: ?*const fn (data: ?*anyopaque, client: *Client) void = null,
-    on_client_data: ?*anyopaque = null,
 
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Error!*Server {
         const self = try allocator.create(Server);
@@ -633,8 +602,7 @@ pub const Server = struct {
         for (self.globals.items) |global| self.allocator.destroy(global);
         self.globals.deinit(self.allocator);
         const io = self.loop.io;
-        if (self.listen_source != 0) _ = self.loop.remove(self.listen_source);
-        self.listen_source = 0;
+        self.loop.cancel(&self.listen_source);
         if (self.listen_fd >= 0) {
             _ = linux.close(self.listen_fd);
             std.Io.Dir.cwd().deleteFile(io, std.mem.sliceTo(&self.socket_path, 0)) catch {};
@@ -718,7 +686,6 @@ pub const Server = struct {
         client.source = self.loop.watch(fd, client, clientReady);
         errdefer client.stop();
         try self.clients.append(self.allocator, client);
-        if (self.on_client) |callback| callback(self.on_client_data, client);
         return client;
     }
 
@@ -833,11 +800,10 @@ const Thing = struct {
 };
 
 test "server runtime binds globals, dispatches typed requests and recycles destroyed ids" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var environ = try std.testing.environ.createMap(std.testing.allocator);
+    defer environ.deinit();
     const allocator = std.testing.allocator;
-    const server = try Server.create(allocator, std.testing.io, environ);
+    const server = try Server.create(allocator, std.testing.io, &environ);
     defer server.destroy();
     const State = struct {
         pokes: u32 = 0,
@@ -949,11 +915,10 @@ test "server runtime binds globals, dispatches typed requests and recycles destr
 }
 
 test "a blocked client is written by the loop until it drains" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var environ = try std.testing.environ.createMap(std.testing.allocator);
+    defer environ.deinit();
     const allocator = std.testing.allocator;
-    const server = try Server.create(allocator, std.testing.io, environ);
+    const server = try Server.create(allocator, std.testing.io, &environ);
     defer server.destroy();
     var fds: [2]Fd = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0, &fds));
@@ -985,10 +950,10 @@ test "a blocked client is written by the loop until it drains" {
 }
 
 test "a client that drains once and stalls does not block the loop" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
+    var environ = try std.testing.environ.createMap(std.testing.allocator);
+    defer environ.deinit();
     const io = std.testing.io;
-    const server = try Server.create(std.testing.allocator, io, &test_environment);
+    const server = try Server.create(std.testing.allocator, io, &environ);
     defer server.destroy();
     var fds: [2]Fd = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));

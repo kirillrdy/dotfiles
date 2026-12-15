@@ -21,15 +21,10 @@ const root = "/sys/class/backlight";
 fn attribute(io: std.Io, name: []const u8, field: []const u8, buffer: []u8) ![]const u8 {
     var path: [4096]u8 = undefined;
     const file_path = try std.fmt.bufPrint(&path, "{s}/{s}/{s}", .{ root, name, field });
-    var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .follow_symlinks = false }) catch return error.BacklightUnavailable;
-    defer file.close(io);
-    var bufs = [_][]u8{buffer};
-    const size = file.readStreaming(io, &bufs) catch |err| switch (err) {
-        error.EndOfStream => 0,
-        else => return error.InvalidBacklight,
+    return @import("desktop-paths.zig").readAttribute(io, file_path, buffer) catch |err| switch (err) {
+        error.FileNotFound, error.OpenFailed => error.BacklightUnavailable,
+        error.ReadFailed, error.ValueTooLong => error.InvalidBacklight,
     };
-    if (size == buffer.len) return error.InvalidBacklight;
-    return std.mem.trim(u8, buffer[0..size], " \t\r\n");
 }
 
 fn readDevice(io: std.Io, name: []const u8) !Device {

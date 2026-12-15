@@ -26,7 +26,7 @@ pub fn perform(environ: *const std.process.Environ.Map, allocator: std.mem.Alloc
             };
         }
     }
-    job.idle = loop.idle(job, Job.start);
+    loop.later(&job.idle, job, Job.start);
     return job;
 }
 
@@ -48,11 +48,11 @@ pub const Job = struct {
     pub fn cancel(self: *Job) void {
         if (self.cancelled) return;
         self.cancelled = true;
-        if (self.idle != 0) _ = self.loop.remove(self.idle);
-        self.idle = self.loop.idle(self, finishCancelled);
+        self.loop.cancel(&self.idle);
+        self.loop.later(&self.idle, self, finishCancelled);
     }
     fn finish(self: *Job, result: Result) void {
-        if (self.idle != 0) _ = self.loop.remove(self.idle);
+        self.loop.cancel(&self.idle);
         if (self.source) |source| {
             source.connection.cancel(self.serial);
             dbus_loop.release(source);
@@ -65,17 +65,11 @@ pub const Job = struct {
         const text = std.fmt.bufPrint(&self.message, format, args) catch "Session action failed";
         self.finish(.{ .failure = text });
     }
-    fn finishCancelled(self: *Job) bool {
-        self.idle = 0;
+    fn finishCancelled(self: *Job) void {
         self.finish(.cancelled);
-        return false;
     }
-    fn start(self: *Job) bool {
-        self.idle = 0;
-        self.source = dbus_loop.acquire(self.allocator, self.loop.io, self.environ, self.loop, .system) catch |err| {
-            self.fail("Could not connect to the system bus: {s}", .{@errorName(err)});
-            return false;
-        };
+    fn start(self: *Job) void {
+        self.source = dbus_loop.acquire(self.allocator, self.loop.io, self.environ, self.loop, .system) catch |err| return self.fail("Could not connect to the system bus: {s}", .{@errorName(err)});
         if (self.action == .logout) {
             if (self.session_id) |id| {
                 self.stage = .action;
@@ -92,14 +86,10 @@ pub const Job = struct {
                 .logout => unreachable,
             }, .{}, 5000);
         }
-        return false;
     }
     fn call(self: *Job, object: []const u8, interface: []const u8, method: []const u8, args: anytype, timeout: u32) void {
         const connection = self.source.?.connection;
-        self.serial = connection.call(.{ .destination = name, .path = object, .interface = interface, .member = method }, args, timeout, mainloop.erase(replied), self) catch |err| {
-            self.fail("Could not call {s}: {s}", .{ method, @errorName(err) });
-            return;
-        };
+        self.serial = connection.call(.{ .destination = name, .path = object, .interface = interface, .member = method }, args, timeout, mainloop.erase(replied), self) catch |err| return self.fail("Could not call {s}: {s}", .{ method, @errorName(err) });
     }
     fn replied(self: *Job, reply: dbus.Reply) void {
         const message = switch (reply) {

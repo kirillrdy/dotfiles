@@ -101,7 +101,7 @@ const LogindSession = struct {
         const rt_len = @min(parsed[2].len, session.runtime_dir.len);
         @memcpy(session.runtime_dir[0..rt_len], parsed[2][0..rt_len]);
         session.runtime_dir[rt_len] = 0;
-        session.runtime_len = rt_len;
+        session.runtime_len = if (rt_len > 0) rt_len else (std.fmt.bufPrint(&session.runtime_dir, "/run/user/{d}", .{uid}) catch return null).len;
         const duped = linux.fcntl(parsed[3].value, linux.F.DUPFD_CLOEXEC, 3);
         if (linux.errno(duped) != .SUCCESS) return null;
         session.fifo_fd = @intCast(duped);
@@ -220,6 +220,20 @@ fn unlockSecrets(allocator: std.mem.Allocator, io: std.Io, username: []const u8,
     waitPid(child);
 }
 
+fn sessionEnvironment(allocator: std.mem.Allocator, session: *const LogindSession, home: []const u8, username: []const u8, vt: []const u8) !std.process.Environ.Map {
+    var env = std.process.Environ.Map.init(allocator);
+    errdefer env.deinit();
+    try env.put("HOME", home);
+    try env.put("USER", username);
+    try env.put("LOGNAME", username);
+    try env.put("XDG_RUNTIME_DIR", session.runtime_dir[0..session.runtime_len]);
+    if (session.id_len > 0) try env.put("XDG_SESSION_ID", session.id[0..session.id_len]);
+    try env.put("XDG_SEAT", "seat0");
+    try env.put("XDG_VTNR", vt);
+    try env.put("XDG_SESSION_TYPE", "wayland");
+    return env;
+}
+
 fn runGreeterRound(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, tty_path: [*:0]const u8, vt_num: u32, vt_str: []const u8) ?AuthResult {
     const greeter_pw = users.byName(io, "greeter") orelse {
         std.log.err("dm: user 'greeter' does not exist", .{});
@@ -246,19 +260,8 @@ fn runGreeterRound(allocator: std.mem.Allocator, io: std.Io, environ: *const std
             linux.exit_group(1);
         };
 
-        var runtime_buf: [64]u8 = undefined;
-        const runtime_fallback = std.fmt.bufPrint(&runtime_buf, "/run/user/{d}", .{greeter_uid}) catch "/tmp";
-        const runtime_dir = if (session.runtime_len > 0) session.runtime_dir[0..session.runtime_len] else runtime_fallback;
-        var env = std.process.Environ.Map.init(allocator);
+        var env = sessionEnvironment(allocator, &session, std.mem.span(greeter_home), "greeter", vt_str) catch linux.exit_group(1);
         defer env.deinit();
-        env.put("HOME", std.mem.span(greeter_home)) catch linux.exit_group(1);
-        env.put("USER", "greeter") catch linux.exit_group(1);
-        env.put("LOGNAME", "greeter") catch linux.exit_group(1);
-        env.put("XDG_RUNTIME_DIR", runtime_dir) catch linux.exit_group(1);
-        if (session.id_len > 0) env.put("XDG_SESSION_ID", session.id[0..session.id_len]) catch linux.exit_group(1);
-        env.put("XDG_SEAT", "seat0") catch linux.exit_group(1);
-        env.put("XDG_VTNR", vt_str) catch linux.exit_group(1);
-        env.put("XDG_SESSION_TYPE", "wayland") catch linux.exit_group(1);
         env.put("XCURSOR_THEME", "Adwaita") catch linux.exit_group(1);
         env.put("XCURSOR_SIZE", "24") catch linux.exit_group(1);
         const envp = env.createPosixBlock(allocator, .{}) catch linux.exit_group(1);
@@ -345,23 +348,13 @@ fn runUserSession(allocator: std.mem.Allocator, io: std.Io, environ: *const std.
             linux.exit_group(1);
         };
 
-        var runtime_buf: [64]u8 = undefined;
-        const runtime_fallback = std.fmt.bufPrint(&runtime_buf, "/run/user/{d}", .{uid}) catch "/tmp";
-        const runtime_dir = if (session.runtime_len > 0) session.runtime_dir[0..session.runtime_len] else runtime_fallback;
+        const runtime_dir = session.runtime_dir[0..session.runtime_len];
         unlockSecrets(allocator, io, auth.username[0..auth.username_len], uid, gid, std.mem.span(home), runtime_dir, session.id[0..session.id_len], auth.password[0..auth.password_len]);
         auth.clearPassword();
 
-        var env = std.process.Environ.Map.init(allocator);
+        var env = sessionEnvironment(allocator, &session, std.mem.span(home), std.mem.span(username), vt_str) catch linux.exit_group(1);
         defer env.deinit();
-        env.put("HOME", std.mem.span(home)) catch linux.exit_group(1);
-        env.put("USER", std.mem.span(username)) catch linux.exit_group(1);
-        env.put("LOGNAME", std.mem.span(username)) catch linux.exit_group(1);
         env.put("SHELL", std.mem.span(shell)) catch linux.exit_group(1);
-        env.put("XDG_RUNTIME_DIR", runtime_dir) catch linux.exit_group(1);
-        if (session.id_len > 0) env.put("XDG_SESSION_ID", session.id[0..session.id_len]) catch linux.exit_group(1);
-        env.put("XDG_SEAT", "seat0") catch linux.exit_group(1);
-        env.put("XDG_VTNR", vt_str) catch linux.exit_group(1);
-        env.put("XDG_SESSION_TYPE", "wayland") catch linux.exit_group(1);
         env.put("XDG_SESSION_CLASS", "user") catch linux.exit_group(1);
         env.put("XDG_SESSION_DESKTOP", "desktop") catch linux.exit_group(1);
         env.put("XDG_CURRENT_DESKTOP", "desktop:wlroots") catch linux.exit_group(1);

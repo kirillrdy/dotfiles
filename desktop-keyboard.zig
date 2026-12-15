@@ -109,9 +109,8 @@ pub const Keyboard = struct {
 
 test "native XKB input follows modifiers, composes accents and suppresses control text" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var environ = try std.testing.environ.createMap(std.testing.allocator);
+    defer environ.deinit();
     const keymap = @import("xkb-reference").us_intl;
     const fd_rc = linux.memfd_create("native-keyboard-test", linux.MFD.CLOEXEC);
     try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(fd_rc));
@@ -119,7 +118,7 @@ test "native XKB input follows modifiers, composes accents and suppresses contro
     try std.Io.File.writeStreamingAll(.{ .handle = fd, .flags = .{ .nonblocking = false } }, std.testing.io, keymap.ptr[0 .. keymap.len + 1]);
     var keyboard: Keyboard = .{};
     defer keyboard.deinit();
-    keyboard.load(std.testing.allocator, std.testing.io, environ, fd, 1, @intCast(keymap.len + 1));
+    keyboard.load(std.testing.allocator, std.testing.io, &environ, fd, 1, @intCast(keymap.len + 1));
     try std.testing.expect(keyboard.state != null);
     try std.testing.expect(keyboard.compose != null);
     var buffer: [128]u8 = @splat(0);

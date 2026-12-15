@@ -314,14 +314,7 @@ pub const Node = struct {
 
     fn core(self: *Node, opcode: u8, body: *wire.Reader) !void {
         switch (opcode) {
-            spa.PW_CORE_EVENT_PING => {
-                const id = try body.int();
-                const sequence = try body.int();
-                const message = self.connection.begin();
-                message.int(id);
-                message.int(sequence);
-                _ = try self.connection.end(spa.PW_ID_CORE, spa.PW_CORE_METHOD_PONG);
-            },
+            spa.PW_CORE_EVENT_PING => try self.connection.pong(body),
             spa.PW_CORE_EVENT_ERROR => {
                 const id = try body.uint();
                 if (id == spa.PW_ID_CORE or id == self.proxy) return error.ServerError;

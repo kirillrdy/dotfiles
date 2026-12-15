@@ -173,7 +173,7 @@ fn drawShadowRect(canvas: Canvas, r: Rect, corner_radius: f64, offset_y: f64, sp
     }
 }
 
-fn drawIconShadow(canvas: Canvas, icon: Image, x: f64, y: f64, size: f64, offset_y: f64, alpha: f64) void {
+fn drawIconShadow(canvas: Canvas, icon: Image, x: f64, y: f64, size: f64, alpha: f64) void {
     if (alpha <= 0) return;
     const iw = icon.width;
     const ih = icon.height;
@@ -256,7 +256,7 @@ fn drawIconShadow(canvas: Canvas, icon: Image, x: f64, y: f64, size: f64, offset
     const icon_scale = size / @as(f64, @floatFromInt(grid));
     const dest = physRect(canvas, .{
         .x = x - @as(f64, @floatFromInt(pad)) * icon_scale,
-        .y = y + offset_y - @as(f64, @floatFromInt(pad)) * icon_scale,
+        .y = y + 2 - @as(f64, @floatFromInt(pad)) * icon_scale,
         .width = @as(f64, @floatFromInt(dim)) * icon_scale,
         .height = @as(f64, @floatFromInt(dim)) * icon_scale,
     });
@@ -342,7 +342,7 @@ pub fn window(canvas: Canvas, r: Rect, icon_image: ?Image, state: WindowState) v
     if (icon_image) |icon| {
         const icon_x = preview.x + preview.width / 2 - icon_size / 2;
         const icon_y = preview.y + preview.height - icon_size * icon_overlap;
-        drawIconShadow(canvas, icon, icon_x, icon_y, icon_size, 2, 0.4 * state.ease);
+        drawIconShadow(canvas, icon, icon_x, icon_y, icon_size, 0.4 * state.ease);
         const icon_rect: Rect = .{ .x = icon_x, .y = icon_y, .width = icon_size, .height = icon_size };
         drawImage(canvas, icon, icon_rect, icon_rect, 0, state.ease, false);
     }

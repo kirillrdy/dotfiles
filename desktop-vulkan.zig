@@ -102,9 +102,9 @@ fn mergeFences(a: i32, b: i32) i32 {
     return request.fence;
 }
 
-fn pollFence(fd: i32, timeout_ms: i32) void {
+fn pollFence(fd: i32) void {
     var poll = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
-    _ = linux.poll(&poll, 1, timeout_ms);
+    _ = linux.poll(&poll, 1, 50);
 }
 
 fn sameFile(a: i32, b: i32) bool {
@@ -776,7 +776,7 @@ pub const Renderer = struct {
             if (self.functions.import_semaphore_fd.?(self.device, &import) == vk.VK_SUCCESS) {
                 has_wait = true;
             } else {
-                pollFence(frame.wait_fd, 50);
+                pollFence(frame.wait_fd);
                 _ = linux.close(frame.wait_fd);
             }
             frame.wait_fd = -1;
@@ -958,11 +958,11 @@ pub const Renderer = struct {
         return .{ .buffer = buffer.buffer, .memory = buffer.mapped[0..buffer.size], .offset = 0 };
     }
 
-    pub fn drawPixels(self: *Renderer, pixels: []const u32, width: u32, height: u32, rect: Rect, clip: ?Clip, opacity: f32) void {
+    pub fn drawPixels(self: *Renderer, pixels: []const u32, width: u32, height: u32, rect: Rect) void {
         const texture = self.createTexture() orelse return;
         defer self.release(texture);
         self.upload(texture, pixels, width, height);
-        self.draw(texture, rect, clip, opacity, false);
+        self.drawMapped(texture, rect, UvMap.identity, null, 1, false);
     }
 
     const ModifierInfo = struct { modifier: u64, planes: u32 };
@@ -1152,7 +1152,7 @@ pub const Renderer = struct {
             return false;
         };
         if (!self.sync_files or frame.wait == null) {
-            pollFence(fd, 50);
+            pollFence(fd);
             _ = linux.close(fd);
             return true;
         }
@@ -1167,7 +1167,7 @@ pub const Renderer = struct {
             frame.wait_fd = merged;
             return true;
         }
-        pollFence(fd, 50);
+        pollFence(fd);
         _ = linux.close(fd);
         return true;
     }
@@ -1260,10 +1260,6 @@ pub const Renderer = struct {
         const viewport: vk.VkViewport = .{ .width = self.target_size[0], .height = self.target_size[1], .maxDepth = 1 };
         vk.vkCmdSetViewport(command, 0, 1, &viewport);
         self.pipeline = null;
-    }
-
-    pub fn draw(self: *Renderer, texture: *Texture, rect: Rect, clip: ?Clip, opacity: f32, opaque_alpha: bool) void {
-        self.drawMapped(texture, rect, UvMap.identity, clip, opacity, opaque_alpha);
     }
 
     pub fn drawMapped(self: *Renderer, texture: *Texture, rect: Rect, uv: UvMap, clip: ?Clip, opacity: f32, opaque_alpha: bool) void {
@@ -1608,7 +1604,7 @@ test "offscreen targets draw and read back without a GPU" {
     defer target.destroy();
     try std.testing.expect(renderer.begin(target, 0xff336699, null, 0));
     const red: [4]u32 = @splat(0xffff0000);
-    renderer.drawPixels(&red, 2, 2, .{ .x = 0, .y = 0, .width = 16, .height = 8 }, null, 1);
+    renderer.drawPixels(&red, 2, 2, .{ .x = 0, .y = 0, .width = 16, .height = 8 });
     var pixels: [64 * 32]u32 = undefined;
     try std.testing.expect(renderer.readFrame(64, 32, &pixels));
     try std.testing.expectEqual(@as(u32, 0xffff0000), pixels[0]);
@@ -1644,12 +1640,14 @@ test "integration: Vulkan draws into scanout buffers on every GPU" {
             continue;
         };
         defer renderer.deinit();
+        // Displays do not scan out a software renderer's memory; the compositor copies it.
+        if (std.mem.startsWith(u8, renderer.name(), "llvmpipe")) continue;
         const target = try renderer.createTarget(256, 128, &.{}, false);
         defer target.destroy();
         try std.testing.expectEqual(@as(u32, 0), renderer.bufferAge(target));
         try std.testing.expect(renderer.begin(target, 0xff336699, null, 0));
         const pixels: [4]u32 = @splat(0xffff0000);
-        renderer.drawPixels(&pixels, 2, 2, .{ .x = 10, .y = 10, .width = 50, .height = 50 }, null, 1);
+        renderer.drawPixels(&pixels, 2, 2, .{ .x = 10, .y = 10, .width = 50, .height = 50 });
         var frame: [256 * 128]u32 = undefined;
         try std.testing.expect(renderer.readFrame(256, 128, &frame));
         try std.testing.expectEqual(@as(u32, 0xff336699), frame[0]);
@@ -1692,6 +1690,8 @@ test "integration: displays take the scanout buffers Vulkan allocates" {
             continue;
         };
         defer renderer.deinit();
+        // Displays do not scan out a software renderer's memory; the compositor copies it.
+        if (std.mem.startsWith(u8, renderer.name(), "llvmpipe")) continue;
         const layouts = [_]?u64{ null, 0x0100000000000010, 0x0100000000000011, 0x0100000000000009, 0x0100000000000001 };
         for (layouts) |layout| {
             const modifiers: []const u64 = if (layout) |*modifier| modifier[0..1] else &.{};

@@ -1206,7 +1206,7 @@ pub const Context = struct {
     pub fn destroy(self: *Context) void {
         self.closeAllDevices();
         self.devices.deinit(self.allocator);
-        if (self.uevent_source != 0) _ = self.loop.remove(self.uevent_source);
+        self.loop.cancel(&self.uevent_source);
         if (self.uevent) |*mon| mon.close();
         self.allocator.destroy(self);
     }
@@ -1235,7 +1235,7 @@ pub const Context = struct {
     }
 
     fn closeDevice(self: *Context, dev: *Device) void {
-        if (dev.source != 0) _ = self.loop.remove(dev.source);
+        self.loop.cancel(&dev.source);
         self.drm.closeRestricted(dev.fd);
         self.allocator.destroy(dev);
     }

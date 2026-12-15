@@ -67,11 +67,6 @@ pub const Path = struct {
         self.verbs.deinit(allocator);
         self.points.deinit(allocator);
     }
-    pub fn clear(self: *Path) void {
-        self.verbs.clearRetainingCapacity();
-        self.points.clearRetainingCapacity();
-        self.current = null;
-    }
     pub fn moveTo(self: *Path, allocator: std.mem.Allocator, p: Point) !void {
         try self.verbs.append(allocator, .move);
         try self.points.append(allocator, p);
@@ -1072,12 +1067,6 @@ pub fn fillMask(allocator: std.mem.Allocator, path: Path, t: Transform, rule: Fi
     return expand(allocator, spans);
 }
 
-pub fn strokeMask(allocator: std.mem.Allocator, path: Path, t: Transform, stroke: Stroke, width: u32, height: u32) !Mask {
-    const spans = try strokeSpans(allocator, path, t, stroke, width, height, default_tolerance);
-    defer spans.deinit(allocator);
-    return expand(allocator, spans);
-}
-
 fn fillSpans(allocator: std.mem.Allocator, path: Path, t: Transform, rule: FillRule, width: u32, height: u32, tolerance: f64) !Spans {
     var flat: Flat = .{};
     defer flat.deinit(allocator);
@@ -1101,23 +1090,29 @@ fn strokeSpans(allocator: std.mem.Allocator, path: Path, t: Transform, stroke: S
 pub fn composite(target: Target, layer: Target, opacity: f32, mask: ?[]const f32) void {
     const scale = std.math.clamp(opacity, 0, 1) * 255;
     const width = @min(target.width, layer.width);
-    if (mask == null) {
+    const values = mask orelse {
         const factor: u32 = @intFromFloat(scale + 0.5);
         if (factor == 0) return;
         for (0..@min(target.height, layer.height)) |y| overSpan(target.pixels[y * target.stride ..][0..width], layer.pixels[y * layer.stride ..][0..width], factor);
         return;
-    }
+    };
     for (0..@min(target.height, layer.height)) |y| {
         for (0..width) |x| {
             const source = layer.pixels[y * layer.stride + x];
             if (source == 0) continue;
-            const m: f32 = if (mask) |values| values[y * layer.width + x] else 1;
+            const m = values[y * layer.width + x];
             const factor: u32 = @intFromFloat(@min(m, 1) * scale + 0.5);
             if (factor == 0) continue;
             const pixel = &target.pixels[y * target.stride + x];
             pixel.* = over(pixel.*, if (factor >= 255) source else fade(source, factor));
         }
     }
+}
+
+fn strokeMask(allocator: std.mem.Allocator, path: Path, t: Transform, stroke: Stroke, width: u32, height: u32) !Mask {
+    const spans = try strokeSpans(allocator, path, t, stroke, width, height, default_tolerance);
+    defer spans.deinit(allocator);
+    return expand(allocator, spans);
 }
 
 test "filled rectangles have exact interior and fractional edge coverage" {

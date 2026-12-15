@@ -253,7 +253,7 @@ pub const Service = struct {
 
     fn destroy(self: *Service) void {
         self.closing = true;
-        if (self.rebuild_idle != 0) _ = self.loop.remove(self.rebuild_idle);
+        self.loop.cancel(&self.rebuild_idle);
         self.cancelLinkFetches();
         if (self.bus) |bus| {
             if (self.list_links_serial != 0) bus.connection.cancel(self.list_links_serial);
@@ -480,13 +480,11 @@ pub const Service = struct {
 
     fn scheduleRebuild(self: *Service) void {
         if (self.closing or self.rebuild_idle != 0) return;
-        self.rebuild_idle = self.loop.idle(self, runRebuild);
+        self.loop.later(&self.rebuild_idle, self, runRebuild);
     }
 
-    fn runRebuild(self: *Service) bool {
-        self.rebuild_idle = 0;
+    fn runRebuild(self: *Service) void {
         if (!self.closing) self.rebuild();
-        return false;
     }
 
     fn strengthFor(self: *const Service, path: []const u8) u8 {
@@ -622,10 +620,7 @@ const Operation = struct {
             if (callback) |cb| cb(data, .{ .failure = "Out of memory" });
             return;
         };
-        op.connection = dbus_loop.acquire(allocator, service.io, service.environ, service.loop, .system) catch {
-            op.finish(.{ .failure = "System bus unavailable" });
-            return;
-        };
+        op.connection = dbus_loop.acquire(allocator, service.io, service.environ, service.loop, .system) catch return op.finish(.{ .failure = "System bus unavailable" });
         const conn = op.connection.?.connection;
         switch (action) {
             .scan => {
@@ -717,10 +712,7 @@ const Operation = struct {
 
     fn fail(self: *Operation, text_msg: []const u8) void {
         const allocator = self.allocator;
-        const copy = allocator.dupe(u8, text_msg) catch {
-            self.finish(.{ .failure = "Operation failed" });
-            return;
-        };
+        const copy = allocator.dupe(u8, text_msg) catch return self.finish(.{ .failure = "Operation failed" });
         defer allocator.free(copy);
         self.finish(.{ .failure = copy });
     }

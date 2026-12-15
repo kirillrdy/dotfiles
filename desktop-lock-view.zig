@@ -2,6 +2,7 @@
 //! dimmed wallpaper with a clock, then an avatar and password prompt.
 //! No credentials enter this view; it only sees a character count.
 const std = @import("std");
+const testing = @import("desktop-testing.zig");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
 const decode = @import("desktop-decode.zig");
@@ -127,7 +128,6 @@ pub const View = struct {
     }
 
     fn renderLabels(self: *View, scale: u32) void {
-        const factor: f64 = @floatFromInt(scale);
         for (&self.masks, 0..) |*slot, i| {
             if (slot.* != null) continue;
             const label: Label = @fromBackingInt(@intCast(i));
@@ -147,10 +147,7 @@ pub const View = struct {
                 .name => .{ "Adwaita Sans Extra-Bold", 20 },
                 else => .{ "Adwaita Sans", 14.667 },
             };
-            slot.* = self.renderer.renderLayout(self.allocator, value, .{ .font = font, .size = size * factor, .dpi = 96 * factor, .origin = .top }) catch |err| blk: {
-                std.log.warn("lock: label: {s}", .{@errorName(err)});
-                break :blk null;
-            };
+            slot.* = login.label(self.allocator, &self.renderer, value, font, size, scale);
         }
     }
 
@@ -284,13 +281,11 @@ test "blur spreads a bright point without overflowing channels" {
 }
 
 test "lock rendering is opaque in every stage and clips on small outputs" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var view = try View.init(allocator, &resources, .{ .name = "Test User" });
+    var view = try View.init(allocator, &env.resources, .{ .name = "Test User" });
     defer view.deinit();
     for ([_][2]u32{ .{ 1280, 800 }, .{ 17, 13 } }) |size| for ([_]u32{ 1, 2 }) |scale| {
         const count = size[0] * size[1] * scale * scale;

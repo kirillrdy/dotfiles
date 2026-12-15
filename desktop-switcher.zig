@@ -1,6 +1,6 @@
 //! Native, input-transparent Wayland presentation for the application switcher.
 const std = @import("std");
-const decode = @import("desktop-decode.zig");
+const testing = @import("desktop-testing.zig");
 const mainloop = @import("desktop-loop");
 const native = @import("desktop-surface.zig");
 const raster = @import("desktop-raster.zig");
@@ -59,13 +59,16 @@ pub fn deinit(loop: *mainloop.MainLoop) void {
     release(self);
     self.allocator.destroy(self);
 }
-fn release(self: *Switcher) void {
-    const allocator = self.allocator;
-    stopPreviews(self, allocator);
+fn dropWindows(self: *Switcher) void {
+    stopPreviews(self, self.allocator);
     if (self.window) |value| value.destroy();
     if (self.preview_window) |value| value.destroy();
     self.window = null;
     self.preview_window = null;
+}
+fn release(self: *Switcher) void {
+    const allocator = self.allocator;
+    dropWindows(self);
     if (self.connection) |value| {
         value.unsubscribe(&self.listener);
         value.release();
@@ -92,11 +95,7 @@ fn clearAssets(self: *Switcher, allocator: std.mem.Allocator) void {
 }
 fn outputRemoved(self: *Switcher, output: *native.Output) void {
     if (self.monitor != output) return;
-    stopPreviews(self, output.client.allocator);
-    if (self.window) |value| value.destroy();
-    if (self.preview_window) |value| value.destroy();
-    self.window = null;
-    self.preview_window = null;
+    dropWindows(self);
     self.monitor = null;
 }
 fn outputChanged(self: *Switcher, output: *native.Output) void {
@@ -144,11 +143,7 @@ fn present(self: *Switcher, snapshot: *const Snapshot) !void {
     const target = output orelse return error.NoOutputs;
     const moved = self.monitor != target;
     if (moved) {
-        stopPreviews(self, allocator);
-        if (self.window) |value| value.destroy();
-        if (self.preview_window) |value| value.destroy();
-        self.window = null;
-        self.preview_window = null;
+        dropWindows(self);
         self.monitor = target;
     }
     const apps = applications(snapshot);
@@ -179,7 +174,7 @@ fn present(self: *Switcher, snapshot: *const Snapshot) !void {
     try self.window.?.show();
     if (changed_app or leaving_windows) {
         stopPreviews(self, allocator);
-        if (changed_app) self.delay = self.loop.timeout(500, self, reveal);
+        if (changed_app) self.loop.after(&self.delay, 500, self, reveal);
     }
     if (snapshot.window_selection) self.showing_previews = true;
     if (self.showing_previews) try showPreviews(self);
@@ -269,26 +264,20 @@ fn draw(self: *Switcher, buffer: native.Pixels) void {
 }
 fn stopPreviews(self: *Switcher, allocator: std.mem.Allocator) void {
     clearPreviewLabels(self, allocator);
-    if (self.delay != 0) _ = self.loop.remove(self.delay);
-    self.delay = 0;
+    self.loop.cancel(&self.delay);
     self.showing_previews = false;
     if (self.preview_window) |value| value.hide();
 }
-fn reveal(self: *Switcher) bool {
-    self.delay = 0;
+fn reveal(self: *Switcher) void {
     if (self.latest.visible) {
         self.showing_previews = true;
         showPreviews(self) catch |err| std.log.warn("switcher previews: {s}", .{@errorName(err)});
     }
-    return false;
 }
 fn showPreviews(self: *Switcher) !void {
     const allocator = if (self.connection) |value| value.allocator else return;
     const items = previewItems(&self.latest);
-    if (items.len == 0 or (items.len == 1 and !self.latest.window_selection)) {
-        stopPreviews(self, allocator);
-        return;
-    }
+    if (items.len == 0 or (items.len == 1 and !self.latest.window_selection)) return stopPreviews(self, allocator);
     const output = self.monitor orelse return;
     const count: i32 = @intCast(items.len);
     const screen_width = output.width();
@@ -392,17 +381,12 @@ test "application grouping counts windows without merging missing app IDs" {
 }
 
 test "integration: native switcher preserves its role and icons across selection changes" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const probe = @import("tests/desktop-surface-capture.zig");
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var switcher: Switcher = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .resources = &resources };
+    var switcher: Switcher = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = &env.map, .loop = &env.loop, .resources = &env.resources };
     defer release(&switcher);
     var snapshot: Snapshot = .{ .len = 3, .visible = true };
     @memcpy(snapshot.items[0].title[0..5], "First");
@@ -411,7 +395,7 @@ test "integration: native switcher preserves its role and icons across selection
     @memcpy(snapshot.items[2].app_id[0..7], "Browser");
     snapshot.items[0].selected = true;
     try present(&switcher, &snapshot);
-    probe.pump(loop);
+    probe.pump(&env.loop);
     const original_window = switcher.window.?;
     const original_role = original_window.role;
     const original_proxy = original_window.proxy;
@@ -425,7 +409,7 @@ test "integration: native switcher preserves its role and icons across selection
     snapshot.items[0].selected = false;
     snapshot.items[1].selected = true;
     try present(&switcher, &snapshot);
-    probe.pump(loop);
+    probe.pump(&env.loop);
     try std.testing.expectEqual(original_window, switcher.window.?);
     try std.testing.expectEqual(original_role, switcher.window.?.role);
     try std.testing.expectEqual(original_proxy, switcher.window.?.proxy);
@@ -433,7 +417,7 @@ test "integration: native switcher preserves its role and icons across selection
     try std.testing.expectEqual(original_label, switcher.labels[0].?.ptr);
     try std.testing.expectEqual(original_mask, switcher.label_masks[0].?.pixels.ptr);
     try std.testing.expect(!switcher.displayed.items[0].selected and switcher.displayed.items[1].selected);
-    const frame = try probe.capture(environ, loop);
+    const frame = try probe.capture(&env.map, &env.loop);
     defer frame.deinit();
     const x = (frame.width - switcher.window.?.width) / 2;
     const y = (frame.height - switcher.window.?.height) / 2;
@@ -441,14 +425,14 @@ test "integration: native switcher preserves its role and icons across selection
 
     snapshot.window_selection = true;
     try present(&switcher, &snapshot);
-    probe.pump(loop);
+    probe.pump(&env.loop);
     try std.testing.expect(switcher.showing_previews and switcher.preview_window.?.configured);
     try std.testing.expectEqual(@as(usize, 2), switcher.previews.len);
     const preview_role = switcher.preview_window.?.role;
     snapshot.items[1].selected = false;
     snapshot.items[2].selected = true;
     try present(&switcher, &snapshot);
-    probe.pump(loop);
+    probe.pump(&env.loop);
     try std.testing.expectEqual(preview_role, switcher.preview_window.?.role);
     try std.testing.expect(!switcher.previews.items[0].selected and switcher.previews.items[1].selected);
     try std.testing.expectEqual(original_proxy, switcher.window.?.proxy);
@@ -461,18 +445,18 @@ test "integration: native switcher preserves its role and icons across selection
     }.set;
     defer scale(output_name, "1") catch {};
     try scale(output_name, "2");
-    probe.pump(loop);
+    probe.pump(&env.loop);
     try std.testing.expectEqual(@as(u32, 2), switcher.asset_scale);
     try std.testing.expectEqual(original_proxy, switcher.window.?.proxy);
     try std.testing.expect(switcher.window.?.buffers[0].?.width == switcher.window.?.width * 2 or (switcher.window.?.buffers[1] != null and switcher.window.?.buffers[1].?.width == switcher.window.?.width * 2));
     try scale(output_name, "1");
-    probe.pump(loop);
+    probe.pump(&env.loop);
     try std.testing.expectEqual(@as(u32, 1), switcher.asset_scale);
     const restored_icon = if (switcher.icons[0]) |icon| icon.pixels.ptr else null;
     try present(&switcher, &.{});
     try std.testing.expect(switcher.window.?.role == null and switcher.preview_window.?.role == null);
     try present(&switcher, &snapshot);
-    probe.pump(loop);
+    probe.pump(&env.loop);
     try std.testing.expectEqual(original_window, switcher.window.?);
     try std.testing.expectEqual(restored_icon, if (switcher.icons[0]) |icon| icon.pixels.ptr else null);
 }

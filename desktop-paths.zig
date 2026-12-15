@@ -120,6 +120,27 @@ pub fn list(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ![]Liste
     return entries.toOwnedSlice(allocator);
 }
 
+/// Reads a whole sysfs attribute, trimmed, without following symlinks.
+pub fn readAttribute(io: std.Io, path: []const u8, buffer: []u8) error{ FileNotFound, OpenFailed, ReadFailed, ValueTooLong }![]const u8 {
+    var file = std.Io.Dir.cwd().openFile(io, path, .{ .follow_symlinks = false }) catch |err| return if (err == error.FileNotFound) error.FileNotFound else error.OpenFailed;
+    defer file.close(io);
+    var buffers = [_][]u8{buffer};
+    const size = file.readStreaming(io, &buffers) catch |err| switch (err) {
+        error.EndOfStream => 0,
+        else => return error.ReadFailed,
+    };
+    if (size == buffer.len) return error.ValueTooLong;
+    return std.mem.trim(u8, buffer[0..size], " \t\r\n");
+}
+
+/// Appends `child` in the user's data directory, then in each of XDG_DATA_DIRS.
+pub fn appendDataDirs(allocator: std.mem.Allocator, out: *std.ArrayList([]const u8), environ: *const std.process.Environ.Map, dirs: *const Dirs, child: []const u8) !void {
+    try out.append(allocator, try std.fmt.allocPrint(allocator, "{s}/{s}", .{ dirs.data, child }));
+    const system = environ.get("XDG_DATA_DIRS") orelse "";
+    var system_dirs = std.mem.splitScalar(u8, if (system.len > 0) system else "/usr/local/share/:/usr/share/", ':');
+    while (system_dirs.next()) |dir| if (dir.len > 0) try out.append(allocator, try std.fmt.allocPrint(allocator, "{s}/{s}", .{ std.mem.trimEnd(u8, dir, "/"), child }));
+}
+
 pub fn freeList(allocator: std.mem.Allocator, entries: []const Listed) void {
     for (entries) |entry| allocator.free(entry.name);
     allocator.free(entries);
@@ -323,12 +344,11 @@ test "user directories load from the environment and free everything when an all
 
 test "files, links, directories and temporary files" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var environ = try std.testing.environ.createMap(std.testing.allocator);
+    defer environ.deinit();
     const allocator = std.testing.allocator;
     const io = std.testing.io;
-    var dirs: Dirs = try .load(allocator, io, environ);
+    var dirs: Dirs = try .load(allocator, io, &environ);
     defer dirs.deinit();
     const base = try std.fmt.allocPrint(allocator, "{s}/desktop-paths-test-{d}", .{ dirs.runtime, linux.getpid() });
     defer allocator.free(base);

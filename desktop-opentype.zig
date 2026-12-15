@@ -1,5 +1,5 @@
-//! OpenType font reading without FreeType: the sfnt container and collections,
-//! character mapping, TrueType (glyf) outlines and font variations (fvar, avar
+//! OpenType font reading without FreeType: the sfnt container, character
+//! mapping, TrueType (glyf) outlines and font variations (fvar, avar
 //! and gvar). CFF-flavored fonts have no outlines here. Outlines come out in
 //! font units with y pointing up.
 const std = @import("std");
@@ -57,9 +57,6 @@ pub const Bytes = struct {
     pub fn i16At(self: Bytes, offset: usize) Error!i16 {
         return @bitCast(try self.u16At(offset));
     }
-    pub fn u24At(self: Bytes, offset: usize) Error!u32 {
-        return std.mem.readInt(u24, (try self.slice(offset, 3))[0..3], .big);
-    }
     pub fn u32At(self: Bytes, offset: usize) Error!u32 {
         return std.mem.readInt(u32, (try self.slice(offset, 4))[0..4], .big);
     }
@@ -87,22 +84,16 @@ pub const Font = struct {
     avar: ?Bytes = null,
     axes: [max_axes]Axis = undefined,
     axis_count: usize = 0,
-    directory: usize = 0,
 
-    pub fn init(data: []const u8, index: u32) Error!Font {
+    pub fn init(data: []const u8) Error!Font {
         const file: Bytes = .{ .data = data };
-        var offset: usize = 0;
-        if (try file.u32At(0) == tag("ttcf")) {
-            if (index >= try file.u32At(8)) return error.InvalidFont;
-            offset = try file.u32At(12 + 4 * @as(usize, index));
-        } else if (index != 0) return error.InvalidFont;
-        const version = try file.u32At(offset);
+        const version = try file.u32At(0);
         if (version != 0x00010000 and version != tag("OTTO") and version != tag("true")) return error.Unsupported;
-        var self: Font = .{ .data = file, .directory = offset };
-        const count = try file.u16At(offset + 4);
+        var self: Font = .{ .data = file };
+        const count = try file.u16At(4);
         var fvar: ?Bytes = null;
         for (0..count) |i| {
-            const record = offset + 12 + 16 * i;
+            const record = 12 + 16 * i;
             const table_tag = try file.u32At(record);
             const table: Bytes = .{ .data = try file.slice(try file.u32At(record + 8), try file.u32At(record + 12)) };
             switch (table_tag) {
@@ -126,9 +117,9 @@ pub const Font = struct {
     }
 
     pub fn findTable(self: *const Font, table_tag: u32) ?Bytes {
-        const count = self.data.u16At(self.directory + 4) catch return null;
+        const count = self.data.u16At(4) catch return null;
         for (0..count) |i| {
-            const record = self.directory + 12 + 16 * i;
+            const record = 12 + 16 * i;
             if ((self.data.u32At(record) catch return null) != table_tag) continue;
             const start = self.data.u32At(record + 8) catch return null;
             const length = self.data.u32At(record + 12) catch return null;
@@ -288,7 +279,7 @@ pub const Font = struct {
             var simple_ends: std.ArrayList(u16) = .empty;
             defer simple_ends.deinit(allocator);
             try parseSimple(allocator, data, @intCast(contours), &simple, &simple_ends);
-            try self.vary(allocator, glyph, coords, simple.items, simple_ends.items, null);
+            try self.vary(allocator, glyph, coords, simple.items, simple_ends.items);
             try points.appendSlice(allocator, simple.items);
             for (simple_ends.items) |end| try ends.append(allocator, std.math.cast(u16, base + end) orelse return error.InvalidFont);
             return;
@@ -335,7 +326,7 @@ pub const Font = struct {
         const offsets = try allocator.alloc(Point, components.items.len);
         defer allocator.free(offsets);
         for (components.items, offsets) |component, *point| point.* = .{ .x = @floatFromInt(component.arg1), .y = @floatFromInt(component.arg2), .on = true };
-        try self.vary(allocator, glyph, coords, offsets, &.{}, components.items);
+        try self.vary(allocator, glyph, coords, offsets, &.{});
         for (components.items, offsets) |component, point| {
             const start = points.items.len;
             try self.glyphPoints(allocator, component.glyph, coords, points, ends, depth + 1);
@@ -434,8 +425,7 @@ pub const Font = struct {
         }
     }
 
-    fn vary(self: *const Font, allocator: std.mem.Allocator, glyph: u32, coords: []const f32, points: []Point, ends: []const u16, components: ?[]const Component) Error!void {
-        _ = components;
+    fn vary(self: *const Font, allocator: std.mem.Allocator, glyph: u32, coords: []const f32, points: []Point, ends: []const u16) Error!void {
         const gvar = self.gvar orelse return;
         if (coords.len == 0) return;
         var nonzero = false;

@@ -1,6 +1,6 @@
 //! Quick-settings layout, hit testing, and pixels. Services live in the controller.
 const std = @import("std");
-const decode = @import("desktop-decode.zig");
+const testing = @import("desktop-testing.zig");
 const imaging = @import("desktop-image.zig");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
@@ -112,7 +112,7 @@ const Cached = struct {
             self.clear(allocator);
             errdefer self.clear(allocator);
             self.value = try allocator.dupe(u8, value);
-            self.mask = try renderer.renderLayout(allocator, value, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = size * @as(f64, @floatFromInt(scale)), .dpi = 96 * @as(f64, @floatFromInt(scale)), .width = width * scale, .ellipsize = true, .origin = .top });
+            self.mask = try renderer.renderLayout(allocator, value, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = size, .scale = @floatFromInt(scale), .width = width * scale, .ellipsize = true, .origin = .top });
             self.width = width;
             self.scale = scale;
             self.size = size;
@@ -385,10 +385,7 @@ pub const View = struct {
 };
 const Cap = enum { both, left, right };
 fn paintButton(canvas: raster.Canvas, rect: Rect, radius: f64, cap: Cap, color: raster.Color) void {
-    if (cap == .both) {
-        canvas.draw(&.{rect.shape(radius)}, color);
-        return;
-    }
+    if (cap == .both) return canvas.draw(&.{rect.shape(radius)}, color);
     var points: [27]raster.Point = undefined;
     const edge = if (cap == .left) rect.x + rect.width else rect.x;
     points[0] = .{ .x = edge, .y = rect.y };
@@ -406,12 +403,10 @@ const rgb = raster.Color.rgb;
 const paintMask = text.paintMask;
 
 test "quick-settings layout keeps hit regions separate and omits unavailable devices" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
+    var view: View = .{ .resources = &env.resources, .renderer = .{ .resources = &env.resources } };
     defer view.deinit(std.testing.allocator);
     view.layout();
     try std.testing.expect(view.item(.volume) == null and view.item(.brightness) == null and view.item(.battery) == null);
@@ -452,14 +447,12 @@ test "quick-settings layout keeps hit regions separate and omits unavailable dev
 }
 
 test "integration: quick-settings pixels support Unicode, menu states, scaling and clipped buffers" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
+    var view: View = .{ .resources = &env.resources, .renderer = .{ .resources = &env.resources } };
     defer view.deinit(allocator);
     view.model.volume = 63;
     view.model.brightness = 38;

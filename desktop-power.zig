@@ -19,18 +19,10 @@ fn path(buffer: *Path, comptime format: []const u8, args: anytype) ![]const u8 {
     return std.fmt.bufPrint(buffer, format, args);
 }
 fn read(io: std.Io, file_path: []const u8, buffer: []u8) ![]const u8 {
-    var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .follow_symlinks = false }) catch |err| switch (err) {
-        error.FileNotFound => return error.FileNotFound,
-        else => return error.ReadFailed,
+    return @import("desktop-paths.zig").readAttribute(io, file_path, buffer) catch |err| switch (err) {
+        error.OpenFailed => error.ReadFailed,
+        else => |other| other,
     };
-    defer file.close(io);
-    var bufs = [_][]u8{buffer};
-    const n = file.readStreaming(io, &bufs) catch |err| switch (err) {
-        error.EndOfStream => 0,
-        else => return error.ReadFailed,
-    };
-    if (n == buffer.len) return error.ValueTooLong;
-    return std.mem.trim(u8, buffer[0..n], " \t\r\n");
 }
 fn write(io: std.Io, file_path: []const u8, value: []const u8) !void {
     var file = std.Io.Dir.cwd().openFile(io, file_path, .{ .mode = .write_only, .follow_symlinks = false }) catch return error.WriteFailed;

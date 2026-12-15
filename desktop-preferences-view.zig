@@ -51,7 +51,7 @@ pub fn text(ui: *form.Form, canvas: Canvas, value: []const u8, rect: Rect, size:
 }
 pub fn textAligned(ui: *form.Form, canvas: Canvas, value: []const u8, rect: Rect, size: f64, bold: bool, alignment: enum { left, center, right }, tint: u32) !void {
     if (value.len == 0) return;
-    const mask = try ui.renderer.renderLayout(ui.allocator, value, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = size * canvas.scale, .dpi = 96 * canvas.scale, .width = @intFromFloat(@max(1, rect.width) * canvas.scale), .ellipsize = true, .lines = 1, .alignment = switch (alignment) {
+    const mask = try ui.renderer.renderLayout(ui.allocator, value, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = size, .scale = canvas.scale, .width = @intFromFloat(@max(1, rect.width) * canvas.scale), .ellipsize = true, .lines = 1, .alignment = switch (alignment) {
         .left => .left,
         .center => .center,
         .right => .right,
@@ -61,7 +61,7 @@ pub fn textAligned(ui: *form.Form, canvas: Canvas, value: []const u8, rect: Rect
 }
 pub fn title(ui: *form.Form, canvas: Canvas, id: usize, rect: Rect, bold: bool, tint: u32) !void {
     const item = ui.get(id);
-    if (item.title_mask == null) item.title_mask = try ui.renderer.renderLayout(ui.allocator, item.title, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = 14.666 * canvas.scale, .dpi = 96 * canvas.scale, .width = @intFromFloat(@max(1, rect.width) * canvas.scale), .ellipsize = true, .lines = 1, .origin = .top });
+    if (item.title_mask == null) item.title_mask = try ui.renderer.renderLayout(ui.allocator, item.title, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = 14.666, .scale = canvas.scale, .width = @intFromFloat(@max(1, rect.width) * canvas.scale), .ellipsize = true, .lines = 1, .origin = .top });
     item.title_mask.?.paintCentered(canvas, rect, false, raster.Color.rgb(tint, 1));
 }
 pub fn button(ui: *form.Form, canvas: Canvas, id: usize, suggested: bool, destructive: bool) !void {

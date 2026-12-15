@@ -6,29 +6,20 @@ checks. It needs the development dependencies from `nix develop`, but no running
 compositor or D-Bus session. The desktop package runs these checks during its
 build. Tests marked `integration:` are skipped in this suite.
 
-Integration tests use `pkgs.testers.runNixOSTest` and are exposed as
-`checks.x86_64-linux` in the flake. For example:
+One NixOS VM covers everything else, with no mock services:
 
 ```sh
-nix build .#checks.x86_64-linux.ui
-nix build .#checks.x86_64-linux.portal
-nix build .#checks.x86_64-linux.desktop
+nix build -L .#checks.x86_64-linux.desktop
 ```
 
-The `ui` VM runs the inline `integration:` tests and the GUI fixtures formerly
-run by the package check phase. The remaining feature VMs cover
-audio, idle, memory, network, output, portals,
-screenshots, secrets, session and shell behavior. These contract tests run as an
-unprivileged user with private compositors and mock services. `desktop` tests
-the production NixOS module, login session, systemd services, D-Bus activation
-and real password authentication.
-
-`tests/fixture.nix` compiles test clients and packages the check scripts during
-the build, then executes their assertions after the VM boots. Add a feature to
-`tests/default.nix` to expose it as a flake check.
+`tests/desktop-vm.nix` boots the production module, logs in at the greeter and
+uses the desktop as a person would, with a keyboard, a mouse and real programs,
+until a critical battery powers the machine off. Its battery, sound card and
+Wi-Fi access point are simulated below the kernel interfaces the desktop uses.
+`tests/portal-client.py` is the application that asks the portal for files and
+the screen. The result holds a screenshot of most steps.
 
 Tests that inspect private implementation state stay beside the implementation.
 Prefix their names with `integration:` and guard them with
-`options.integration_tests`. The UI VM builds their executable with
-`zig build test-binary -Dintegration-tests=true`; its filter selects only those
-tests, so the unit suite is not repeated in the VM.
+`options.integration_tests` if they need a compositor or D-Bus; the VM runs those
+inside its desktop session.

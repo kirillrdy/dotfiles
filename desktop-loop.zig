@@ -97,6 +97,8 @@ const Source = struct {
     },
     callback: Thunk,
     data: ?*anyopaque,
+    /// Where the owner of a one-shot source keeps its id; zeroed as it fires.
+    slot: ?*u32 = null,
     removed: bool = false,
     in_call: bool = false,
     last_iter: u64 = 0,
@@ -121,6 +123,16 @@ fn plain(comptime Context: type, comptime callback: anytype) Thunk {
     return &struct {
         fn call(data: ?*anyopaque, _: *Source, _: u32) bool {
             return callback(fromData(Context, data));
+        }
+    }.call;
+}
+
+fn once(comptime Context: type, comptime callback: anytype) Thunk {
+    return &struct {
+        fn call(data: ?*anyopaque, source: *Source, _: u32) bool {
+            source.slot.?.* = 0;
+            callback(fromData(Context, data));
+            return false;
         }
     }.call;
 }
@@ -255,6 +267,18 @@ pub const MainLoop = struct {
         const interval = std.Io.Duration.fromMilliseconds(@intCast(ms));
         const deadline = std.Io.Clock.awake.now(self.io).addDuration(interval);
         return self.add(.{ .id = 0, .kind = .{ .timeout = .{ .interval = interval, .deadline = deadline } }, .callback = plain(@TypeOf(context), callback), .data = toData(context) });
+    }
+
+    /// Calls `callback` once after `ms`, replacing what `id` held.
+    pub fn after(self: *MainLoop, id: *u32, ms: u32, context: anytype, comptime callback: anytype) void {
+        self.cancel(id);
+        const deadline = std.Io.Clock.awake.now(self.io).addDuration(.fromMilliseconds(@intCast(ms)));
+        id.* = self.add(.{ .id = 0, .kind = .{ .timeout = .{ .interval = null, .deadline = deadline } }, .callback = once(@TypeOf(context), callback), .data = toData(context), .slot = id });
+    }
+
+    /// Calls `callback` once when the loop is idle, unless `id` is already pending.
+    pub fn later(self: *MainLoop, id: *u32, context: anytype, comptime callback: anytype) void {
+        if (id.* == 0) id.* = self.add(.{ .id = 0, .kind = .idle, .callback = once(@TypeOf(context), callback), .data = toData(context), .slot = id });
     }
 
     pub fn timeoutSeconds(self: *MainLoop, seconds: u32, context: anytype, comptime callback: anytype) u32 {
@@ -413,6 +437,12 @@ pub const MainLoop = struct {
         self.mutex.unlock(self.io);
         detached.finish(self);
         return true;
+    }
+
+    /// Removes the source an owner keeps in `id`, if any, and forgets it.
+    pub fn cancel(self: *MainLoop, id: *u32) void {
+        if (id.* != 0) _ = self.remove(id.*);
+        id.* = 0;
     }
 
     fn detachLocked(self: *MainLoop, source: *Source) Detached {

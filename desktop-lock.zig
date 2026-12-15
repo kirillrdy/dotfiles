@@ -12,8 +12,6 @@ const view = @import("desktop-lock-view.zig");
 const login = @import("desktop-login-ui.zig");
 const Idle = @import("desktop-idle.zig").Service;
 
-pub const Authenticator = *const fn ([*:0]const u8, [*:0]const u8) bool;
-
 const prompt_timeout_us = 120 * std.time.us_per_s;
 
 fn unlockSecrets(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, password: []const u8) void {
@@ -142,8 +140,8 @@ pub const Locker = struct {
 
     pub fn destroy(self: *Locker) void {
         const allocator = self.allocator;
-        if (self.clock != 0) _ = self.loop.remove(self.clock);
-        if (self.report != 0) _ = self.loop.remove(self.report);
+        self.loop.cancel(&self.clock);
+        self.loop.cancel(&self.report);
         self.prompt.deinit();
         self.client.unsubscribe(&self.listener);
         for (self.screens.items) |screen| screen.destroy();
@@ -161,25 +159,9 @@ pub const Locker = struct {
         if (!self.locked or self.unlocked) return;
         const screen = self.allocator.create(Screen) catch return;
         screen.* = .{ .locker = self, .surface = undefined };
-        screen.surface = native.Surface.createPixels(output, .{
-            .namespace = "desktop-lock",
-            .layer = 3,
-            .anchors = native.top | native.bottom | native.left | native.right,
-            .exclusive_zone = -1,
-            .interactive = true,
-            .keyboard = .exclusive,
-            .cursor = .arrow,
-            .clear_buffer = false,
-            .fully_opaque = true,
-        }, mainloop.erase(Screen.paint), screen) catch {
-            self.allocator.destroy(screen);
-            return;
-        };
+        screen.surface = native.Surface.createPixels(output, login.surfaceOptions("desktop-lock"), mainloop.erase(Screen.paint), screen) catch return self.allocator.destroy(screen);
         screen.surface.input = .{ .symbol = mainloop.erase(Screen.symbol), .text = mainloop.erase(Screen.text), .button = mainloop.erase(Screen.button), .focus = mainloop.erase(Screen.focus) };
-        self.screens.append(self.allocator, screen) catch {
-            screen.destroy();
-            return;
-        };
+        self.screens.append(self.allocator, screen) catch return screen.destroy();
         screen.surface.show() catch |err| std.log.err("lock surface: {s}", .{@errorName(err)});
     }
 
@@ -194,13 +176,11 @@ pub const Locker = struct {
     fn end(self: *Locker) void {
         if (self.ended) return;
         self.ended = true;
-        self.report = self.loop.idle(self, deliverEnd);
+        self.loop.later(&self.report, self, deliverEnd);
     }
 
-    fn deliverEnd(self: *Locker) bool {
-        self.report = 0;
+    fn deliverEnd(self: *Locker) void {
         self.idle.lockFinished(self.unlocked);
-        return false;
     }
 
     fn screenLocked(self: *Locker, locked: bool) void {
@@ -214,7 +194,7 @@ pub const Locker = struct {
 
     pub fn verify(self: *Locker) bool {
         const password = self.prompt.password;
-        const success = self.idle.authenticator(self.user.ptr, password.valueZ().ptr);
+        const success = @import("desktop-lock-auth.zig").authenticate(self.user.ptr, password.valueZ().ptr);
         if (success) unlockSecrets(self.allocator, self.io, self.environ, password.value());
         return success;
     }

@@ -68,10 +68,6 @@ pkgs.stdenv.mkDerivation {
   version = "0.1.0";
   # Keep build-tool libraries out of Zig's host linker search paths and RPATH.
   strictDeps = true;
-  outputs = [
-    "out"
-    "tests"
-  ];
   meta.mainProgram = "desktop-zig";
   src = ./.;
   nativeBuildInputs = [
@@ -101,7 +97,7 @@ pkgs.stdenv.mkDerivation {
   ];
   # The Vulkan API, translated from its C header on every platform.
   VULKAN_INCLUDE_DIR = "${pkgs.vulkan-headers}/include";
-  # Compile the former launcher's environment setup into the Zig executable.
+  # Runtime asset paths, compiled into the executable.
   DESKTOP_RUNTIME_SOUND_FILE = "${feedbackSound}";
   DESKTOP_RUNTIME_CODEX_ICON = "${codexIcon}";
   DESKTOP_RUNTIME_XLOCALE_DIR = "${composeData}/share/X11/locale";
@@ -114,7 +110,7 @@ pkgs.stdenv.mkDerivation {
     export ZIG_GLOBAL_CACHE_DIR=$TMPDIR/zig-cache
     # pkg-config supplies the declared libraries. Zig also turns every -L in
     # NIX_LDFLAGS into an RPATH, including unused propagated dependencies.
-    NIX_LDFLAGS= zig build install --prefix "$out" -Dtest-bin=libexec/desktop-tests --release=safe
+    NIX_LDFLAGS= zig build install --prefix "$out" --release=safe
     # Executable interfaces required by SSH, xdg-open and clipboard clients.
     for name in desktop-askpass wl-copy wl-paste xdg-open; do
       ln -s desktop-zig "$out/bin/$name"
@@ -134,7 +130,7 @@ pkgs.stdenv.mkDerivation {
     '';
   # Keep debug information without retaining the compiler through source paths.
   postFixup = ''
-    find "$out" ''${tests:+"$tests"} -type f -exec remove-references-to -t ${pkgs.zig_0_17} {} +
+    find "$out" -type f -exec remove-references-to -t ${pkgs.zig_0_17} {} +
   '';
   installPhase = ''
     mkdir -p "$out/share/applications"
@@ -149,13 +145,6 @@ pkgs.stdenv.mkDerivation {
     StartupWMClass=org.dotfiles.Settings
     Terminal=false
     EOF_SETTINGS
-    # Keep test programs outside the desktop output.
-    mkdir -p "$tests"
-    mv "$out/libexec/desktop-tests" "$tests/bin"
-    rmdir "$out/libexec"
-    for name in $("$tests/bin/desktop-fixture" --list); do
-      ln -sf desktop-fixture "$tests/bin/$name"
-    done
     mkdir -p "$out/share/dbus-1/services"
     cat > "$out/share/dbus-1/services/org.freedesktop.secrets.service" <<EOF_SECRETS_SERVICE
     [D-BUS Service]

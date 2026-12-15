@@ -56,8 +56,7 @@ pub const Sound = struct {
         self.closed = true;
         self.tooltip.hide(self.window.loop);
         if (self.service) |service| service.cancel(self);
-        if (self.timer != 0) _ = self.window.loop.remove(self.timer);
-        self.timer = 0;
+        self.window.loop.cancel(&self.timer);
         self.feedback.deinit();
         if (self.owns_service) if (self.service) |service| service.destroy();
         self.service = null;
@@ -139,18 +138,14 @@ pub const Sound = struct {
         const node = service.node(self.view.rows.items[index].target) orelse return;
         self.view.rows.items[index].pending_target = .{ .id = node.id };
         self.view.rows.items[index].pending = @round(std.math.clamp(value, 0, 100));
-        if (self.timer != 0) _ = self.window.loop.remove(self.timer);
-        self.timer = self.window.loop.timeout(150, self, volumeTimeout);
+        self.window.loop.after(&self.timer, 150, self, volumeTimeout);
         self.window.redraw();
     }
-    fn volumeTimeout(self: *Sound) bool {
-        self.timer = 0;
+    fn volumeTimeout(self: *Sound) void {
         self.flushVolumes();
-        return false;
     }
     fn flushVolumes(self: *Sound) void {
-        if (self.timer != 0) _ = self.window.loop.remove(self.timer);
-        self.timer = 0;
+        self.window.loop.cancel(&self.timer);
         self.flushing = true;
         defer self.flushing = false;
         for (self.view.rows.items) |*row| if (row.pending) |value| {
@@ -163,22 +158,10 @@ pub const Sound = struct {
     pub fn activate(self: *Sound, target: native.Target) void {
         if (self.closed or !self.view.active(target)) return;
         switch (target.control) {
-            .wifi_nav, .network_nav, .sound_nav, .power_nav => {
-                self.navigate(self.navigation_context, target.control);
-                return;
-            },
-            .close => {
-                self.close();
-                return;
-            },
-            .levels => {
-                self.showPage(.levels);
-                return;
-            },
-            .back => {
-                self.showPage(.sound);
-                return;
-            },
+            .wifi_nav, .network_nav, .sound_nav, .power_nav => return self.navigate(self.navigation_context, target.control),
+            .close => return self.close(),
+            .levels => return self.showPage(.levels),
+            .back => return self.showPage(.sound),
             .device => {
                 self.view.expanded = if (self.view.expanded == target.row) null else target.row;
                 self.view.option_cursor = 0;
@@ -189,10 +172,7 @@ pub const Sound = struct {
                 self.window.redraw();
                 return;
             },
-            .test_sound => {
-                self.feedback.play(@import("options").SOUND_FILE);
-                return;
-            },
+            .test_sound => return self.feedback.play(@import("options").SOUND_FILE),
             else => {},
         }
         const row = self.view.rows.items[target.row];

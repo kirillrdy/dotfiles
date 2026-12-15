@@ -2,6 +2,7 @@
 //! The shell's modules share one connection per MainLoop through `Client.acquire`;
 //! helpers and tests may open private ones. Both use the Zig wire runtime.
 const std = @import("std");
+const testing = @import("desktop-testing.zig");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
 pub const wire = @import("wayland-wire");
@@ -175,7 +176,7 @@ pub const Client = struct {
     fn clear(self: *Client) void {
         self.running = false;
         self.failed = true;
-        if (self.source != 0) _ = self.loop.remove(self.source);
+        self.loop.cancel(&self.source);
         while (self.surfaces.items.len > 0) self.surfaces.items[0].destroy();
         for (self.seats.items) |seat| seat.destroy();
         self.seats.deinit(self.allocator);
@@ -526,10 +527,7 @@ pub const Surface = struct {
     pub fn show(self: *Surface) !void {
         if (self.client.failed) return error.WaylandDispatch;
         if (self.options.interactive and !self.client.input_enabled) return error.InputNotEnabled;
-        if (self.role != null) {
-            self.redraw();
-            return;
-        }
+        if (self.role != null) return self.redraw();
         const compositor = self.client.compositor.?;
         const surface = compositor.create_surface();
         self.proxy = surface;
@@ -790,17 +788,14 @@ test "native buffer bounds reject empty images and oversized allocations" {
 }
 
 test "integration: passive clients do not bind input seats or accept interactive surfaces" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const Noop = struct {
         fn paint(_: ?*anyopaque, _: Pixels) void {}
     };
-    const client = try Client.create(std.testing.allocator, std.testing.io, environ, loop, .{}, null, false);
+    const client = try Client.create(std.testing.allocator, std.testing.io, &env.map, &env.loop, .{}, null, false);
     defer client.destroy();
     try std.testing.expectEqual(@as(usize, 0), client.seats.items.len);
     try std.testing.expect(!client.hasInput());
@@ -811,12 +806,9 @@ test "integration: passive clients do not bind input seats or accept interactive
 }
 
 test "integration: frame callbacks coalesce redraws, finish animation and cancel on hide" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const State = struct {
         paints: usize = 0,
@@ -836,7 +828,7 @@ test "integration: frame callbacks coalesce redraws, finish animation and cancel
         }
     };
     var state: State = .{};
-    const client = try Client.create(std.testing.allocator, std.testing.io, environ, loop, .{}, &state, false);
+    const client = try Client.create(std.testing.allocator, std.testing.io, &env.map, &env.loop, .{}, &state, false);
     defer client.destroy();
     const surface = try Surface.createPixels(client.outputs.items[0], .{ .namespace = "frame-pacing-test", .layer = 3, .width = 32, .height = 32 }, mainloop.erase(State.paint), &state);
     surface.next_frame = mainloop.erase(State.next);
@@ -845,7 +837,7 @@ test "integration: frame callbacks coalesce redraws, finish animation and cancel
     try surface.show();
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 2_000_000;
     while (state.paints == 0 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
-        while (loop.iteration(false)) {}
+        while (env.loop.iteration(false)) {}
         std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expect(surface.frame_callback != null);
@@ -854,7 +846,7 @@ test "integration: frame callbacks coalesce redraws, finish animation and cancel
     try std.testing.expectEqual(paints, state.paints);
     try std.testing.expect(surface.pending);
     while ((state.frames < 4 or surface.frame_callback != null or surface.pending) and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) {
-        while (loop.iteration(false)) {}
+        while (env.loop.iteration(false)) {}
         std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expectEqual(@as(usize, 4), state.frames);
@@ -867,10 +859,10 @@ test "integration: frame callbacks coalesce redraws, finish animation and cancel
     surface.hide();
     try std.testing.expect(surface.frame_callback == null and !surface.pending);
     const hidden_paints = state.paints;
-    @import("tests/desktop-surface-capture.zig").pump(loop);
+    @import("tests/desktop-surface-capture.zig").pump(&env.loop);
     try std.testing.expectEqual(hidden_paints, state.paints);
     try surface.show();
-    @import("tests/desktop-surface-capture.zig").pump(loop);
+    @import("tests/desktop-surface-capture.zig").pump(&env.loop);
     try std.testing.expect(state.paints > hidden_paints);
 }
 

@@ -149,8 +149,7 @@ const Panel = struct {
     }
 
     fn hideTooltip(self: *Panel) void {
-        if (self.tooltip_timer != 0) _ = self.app.loop.remove(self.tooltip_timer);
-        self.tooltip_timer = 0;
+        self.app.loop.cancel(&self.tooltip_timer);
         if (self.tooltip_surface) |surface| surface.hide();
         self.clearTooltipText();
     }
@@ -171,10 +170,8 @@ const Panel = struct {
         return m.tooltip orelse "";
     }
 
-    fn onTooltipTimer(self: *Panel) bool {
-        self.tooltip_timer = 0;
+    fn onTooltipTimer(self: *Panel) void {
         self.showTooltip() catch {};
-        return false;
     }
 
     fn showTooltip(self: *Panel) !void {
@@ -233,7 +230,7 @@ const Panel = struct {
                 self.tooltip_text = self.app.allocator.dupe(u8, text) catch return;
                 self.tooltip_owned = true;
                 self.tooltip_x = @intFromFloat(@round(x));
-                self.tooltip_timer = self.app.loop.timeout(500, self, onTooltipTimer);
+                self.app.loop.after(&self.tooltip_timer, 500, self, onTooltipTimer);
             } else {
                 self.tooltip_x = @intFromFloat(@round(x));
             }
@@ -259,15 +256,13 @@ const Panel = struct {
         const m = slot.module;
         const global_x = self.output.x + @as(i32, @intFromFloat(@round(slot.x + slot.width / 2)));
         const global_y = self.output.y + @as(i32, @intCast(panel_height));
-        if (m.view.activities) {
-            commands.run(self.app.allocator, self.app.io, self.app.environ, self.app.loop, .overview);
-            return;
-        }
+        if (m.view.activities) return commands.run(self.app.allocator, self.app.io, self.app.environ, self.app.loop, .overview);
         if (m.status != 0) {
             const controls = m.quick orelse return;
             if (controls.popup.visible) {
                 controls.hide();
             } else {
+                widgets.update_power(m);
                 controls.show(global_x, global_y) catch |err| std.log.err("quick settings popup: {s}", .{@errorName(err)});
             }
             return;
@@ -276,16 +271,13 @@ const Panel = struct {
             if (controls.popup.visible) {
                 controls.hide();
             } else {
-                widgets.historyOpen(m, true);
+                widgets.historyOpen(m);
                 controls.reset();
                 controls.show(global_x, global_y) catch |err| std.log.err("date popup: {s}", .{@errorName(err)});
             }
             return;
         }
-        if (m.view.usage) {
-            self.toggleUsage(m, global_x, global_y) catch |err| std.log.err("usage popup: {s}", .{@errorName(err)});
-            return;
-        }
+        if (m.view.usage) return self.toggleUsage(m, global_x, global_y) catch |err| std.log.err("usage popup: {s}", .{@errorName(err)});
         if (m.view.hit(x - slot.x, y)) |item_idx| if (m.view.items[item_idx].action) |action| commands.run(self.app.allocator, self.app.io, self.app.environ, self.app.loop, action);
     }
 

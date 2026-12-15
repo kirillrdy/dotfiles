@@ -1,5 +1,6 @@
 //! Locked native entry. Masked responses never enter text layouts; PAM can opt into echo.
 const std = @import("std");
+const testing = @import("desktop-testing.zig");
 const linux = std.os.linux;
 const keyboard = @import("desktop-keyboard.zig");
 const mainloop = @import("desktop-loop");
@@ -163,8 +164,7 @@ pub const Entry = struct {
             self.blink = self.loop.timeout(500, self, tick);
         } else {
             self.dragging = false;
-            if (self.blink != 0) _ = self.loop.remove(self.blink);
-            self.blink = 0;
+            self.loop.cancel(&self.blink);
         }
         self.notify();
     }
@@ -287,7 +287,7 @@ pub const Entry = struct {
             if (self.bullet) |mask| mask.deinit(self.allocator);
             self.bullet = null;
             self.scale = 0;
-            self.bullet = try self.renderer.renderLayout(self.allocator, "●", .{ .size = 12 * @as(f64, @floatFromInt(scale)), .dpi = 96 * @as(f64, @floatFromInt(scale)), .origin = .top });
+            self.bullet = try self.renderer.renderLayout(self.allocator, "●", .{ .size = 12, .scale = @floatFromInt(scale), .origin = .top });
             self.scale = scale;
             self.advance = @as(f64, @floatFromInt(self.bullet.?.logical_width)) / @as(f64, @floatFromInt(scale)) + 2;
         }
@@ -307,7 +307,7 @@ pub const Entry = struct {
             if (self.echo) {
                 const start = self.buffer.byteOffset(index);
                 const end = self.buffer.byteOffset(index + 1);
-                glyph = try self.renderer.renderLayout(self.allocator, self.buffer.bytes[start..end], .{ .font = "monospace", .size = 14.666 * canvas.scale, .dpi = 96 * canvas.scale, .width = @intFromFloat(self.advance * canvas.scale), .lines = 1, .origin = .top });
+                glyph = try self.renderer.renderLayout(self.allocator, self.buffer.bytes[start..end], .{ .font = "monospace", .size = 14.666, .scale = canvas.scale, .width = @intFromFloat(self.advance * canvas.scale), .lines = 1, .origin = .top });
             }
             const mask = glyph orelse self.bullet.?;
             mask.paint(canvas, x, rect.y + (rect.height - @as(f64, @floatFromInt(mask.logical_height)) / canvas.scale) / 2, color(0xffffff));
@@ -322,7 +322,7 @@ pub const Entry = struct {
     }
     fn publicAdvance(self: *Entry, offset: usize, scale: u32) !f64 {
         const factor: f64 = @floatFromInt(scale);
-        const mask = try self.renderer.renderLayout(self.allocator, self.buffer.bytes[0..offset], .{ .font = "Adwaita Sans", .size = 14.6666666667 * factor, .dpi = 96 * factor, .origin = .top });
+        const mask = try self.renderer.renderLayout(self.allocator, self.buffer.bytes[0..offset], .{ .font = "Adwaita Sans", .size = 14.6666666667, .scale = factor, .origin = .top });
         defer mask.deinit(self.allocator);
         return @as(f64, @floatFromInt(mask.logical_width)) / factor;
     }
@@ -336,7 +336,7 @@ pub const Entry = struct {
         if (cursor - self.text_offset > available - 1) self.text_offset = @max(0, cursor - available + 1);
         if (cursor < self.text_offset) self.text_offset = cursor;
         if (self.buffer.len == 0) self.text_offset = 0;
-        const mask = try self.renderer.renderLayout(self.allocator, self.buffer.valueZ(), .{ .font = "Adwaita Sans", .size = 14.6666666667 * factor, .dpi = 96 * factor, .origin = .top });
+        const mask = try self.renderer.renderLayout(self.allocator, self.buffer.valueZ(), .{ .font = "Adwaita Sans", .size = 14.6666666667, .scale = factor, .origin = .top });
         defer mask.deinit(self.allocator);
         const width: u32 = @intFromFloat(available * factor);
         const height: u32 = @intFromFloat(@max(1, rect.height) * factor);
@@ -354,7 +354,7 @@ pub const Entry = struct {
     pub fn destroy(self: *Entry) void {
         self.dead = true;
         self.clear();
-        if (self.blink != 0) _ = self.loop.remove(self.blink);
+        self.loop.cancel(&self.blink);
         self.release();
     }
     fn release(self: *Entry) void {
@@ -399,18 +399,13 @@ test "password buffer edits Unicode selections, rejects invalid input atomically
 
 test "native password pixels depend on character count rather than plaintext" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     const Callback = struct {
         fn changed(_: ?*anyopaque) void {}
     };
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    const entry = try Entry.create(std.testing.allocator, std.testing.io, loop, &resources, &Callback.changed, null);
+    const entry = try Entry.create(std.testing.allocator, std.testing.io, &env.loop, &env.resources, &Callback.changed, null);
     defer entry.destroy();
     entry.focus(true);
     for ([_]u32{ 1, 2 }) |scale| {
@@ -449,23 +444,18 @@ test "native password pixels depend on character count rather than plaintext" {
 
 test "public entries shape Adwaita text and place the caret using proportional advances" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     const allocator = std.testing.allocator;
     const Callback = struct {
         fn changed(_: ?*anyopaque) void {}
     };
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    const entry = try Entry.create(std.testing.allocator, std.testing.io, loop, &resources, &Callback.changed, null);
+    const entry = try Entry.create(std.testing.allocator, std.testing.io, &env.loop, &env.resources, &Callback.changed, null);
     defer entry.destroy();
     entry.makePublic();
     entry.rect = .{ .x = 20, .y = 10, .width = 360, .height = 42 };
-    var renderer: text.Renderer = .{ .resources = &resources };
+    var renderer: text.Renderer = .{ .resources = &env.resources };
     defer renderer.deinit();
     for ([_]u32{ 1, 2 }) |scale| {
         const factor: f64 = @floatFromInt(scale);
@@ -479,7 +469,7 @@ test "public entries shape Adwaita text and place the caret using proportional a
         @memset(expected, 0xff242427);
         const target: raster.Buffer = .{ .pixels = actual, .width = 400 * scale, .height = 64 * scale };
         try entry.paint(target, scale);
-        const reference = try renderer.renderLayout(allocator, entry.buffer.valueZ(), .{ .font = "Adwaita Sans", .size = 14.6666666667 * factor, .dpi = 96 * factor, .origin = .top });
+        const reference = try renderer.renderLayout(allocator, entry.buffer.valueZ(), .{ .font = "Adwaita Sans", .size = 14.6666666667, .scale = factor, .origin = .top });
         defer reference.deinit(allocator);
         reference.paint(.{ .target = .{ .pixels = expected, .width = target.width, .height = target.height }, .scale = factor }, 32, 10 + (42 - @as(f64, @floatFromInt(reference.logical_height)) / factor) / 2, color(0xffffff));
         for (16 * scale..46 * scale) |y| {
@@ -487,7 +477,7 @@ test "public entries shape Adwaita text and place the caret using proportional a
         }
         for ([_]usize{ 1, 7, 11, 15 }) |character| {
             const offset = entry.buffer.byteOffset(character);
-            const mask = try renderer.renderLayout(allocator, entry.buffer.value()[0..offset], .{ .font = "Adwaita Sans", .size = 14.6666666667 * factor, .dpi = 96 * factor, .origin = .top });
+            const mask = try renderer.renderLayout(allocator, entry.buffer.value()[0..offset], .{ .font = "Adwaita Sans", .size = 14.6666666667, .scale = factor, .origin = .top });
             defer mask.deinit(allocator);
             entry.point(32 + @as(f64, @floatFromInt(mask.logical_width)) / factor + 0.1, false);
             try std.testing.expectEqual(offset, entry.buffer.cursor);

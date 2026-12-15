@@ -28,10 +28,7 @@ pub const Database = struct {
         errdefer self.deinit();
         const allocator = self.arena.allocator();
         var directories: std.ArrayList([]const u8) = .empty;
-        try directories.append(allocator, try std.fmt.allocPrint(allocator, "{s}/mime", .{dirs.data}));
-        const system = environ.get("XDG_DATA_DIRS") orelse "";
-        var system_dirs = std.mem.splitScalar(u8, if (system.len > 0) system else "/usr/local/share/:/usr/share/", ':');
-        while (system_dirs.next()) |dir| if (dir.len > 0) try directories.append(allocator, try std.fmt.allocPrint(allocator, "{s}/mime", .{std.mem.trimEnd(u8, dir, "/")}));
+        try paths.appendDataDirs(allocator, &directories, environ, dirs, "mime");
         for (directories.items) |directory| {
             if (read(allocator, io, directory, "globs2")) |data| try self.addGlobs(allocator, data);
             if (read(allocator, io, directory, "aliases")) |data| try self.addAliases(allocator, data);

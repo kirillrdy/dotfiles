@@ -1,5 +1,6 @@
 //! Direct PipeWire audio control and event-driven discovery on the main context.
 const std = @import("std");
+const testing = @import("desktop-testing.zig");
 const mainloop = @import("desktop-loop");
 const Registry = @import("desktop-audio-registry.zig").Registry;
 pub const Class = enum { output, input, playback, recording };
@@ -76,8 +77,7 @@ pub const Service = struct {
     fn reset(self: *Service) void {
         self.epoch +%= 1;
         self.ready = false;
-        if (self.idle != 0) _ = self.loop.remove(self.idle);
-        self.idle = 0;
+        self.loop.cancel(&self.idle);
         if (self.registry) |registry| registry.destroy();
         self.registry = null;
         self.nodes.clearRetainingCapacity();
@@ -91,21 +91,19 @@ pub const Service = struct {
         self.registry = Registry.create(self.allocator, self.io, self.environ, self.loop, mainloop.erase(schedule), self) catch null;
     }
     fn schedule(self: *Service) void {
-        if (!self.stopped and self.idle == 0) self.idle = self.loop.timeout(0, self, updated);
+        if (!self.stopped and self.idle == 0) self.loop.after(&self.idle, 0, self, updated);
     }
-    fn updated(self: *Service) bool {
-        self.idle = 0;
+    fn updated(self: *Service) void {
         if (self.registry) |registry| {
             if (registry.failed) {
                 self.reset();
                 self.notify();
-                return false;
+                return;
             }
             self.ready = registry.ready;
         }
         self.rebuild();
         self.notify();
-        return false;
     }
     fn notify(self: *Service) void {
         if (!self.stopped) self.callback(self.data, self);
@@ -175,26 +173,17 @@ pub const Service = struct {
         };
     }
     pub fn apply(self: *Service, wanted: Target, change: Change, callback: Completion, data: ?*anyopaque) void {
-        const item = self.node(wanted) orelse {
-            callback(data, .{ .failure = error.AudioUnavailable });
-            return;
-        };
+        const item = self.node(wanted) orelse return callback(data, .{ .failure = error.AudioUnavailable });
         var ok: i32 = 0;
         var expected: ?State = null;
         if (change == .default) {
             switch (item.class) {
                 .output, .input => {},
-                else => {
-                    callback(data, .{ .failure = error.InvalidDefaultDevice });
-                    return;
-                },
+                else => return callback(data, .{ .failure = error.InvalidDefaultDevice }),
             }
             ok = @intFromBool(self.registry.?.setDefault(item.class == .output, std.mem.sliceTo(&item.name, 0)));
         } else {
-            const current = self.state(wanted) orelse {
-                callback(data, .{ .failure = error.AudioUnavailable });
-                return;
-            };
+            const current = self.state(wanted) orelse return callback(data, .{ .failure = error.AudioUnavailable });
             expected = current;
             switch (change) {
                 .volume => |percent| expected.?.percent = std.math.clamp(percent, 0, 100),
@@ -206,24 +195,12 @@ pub const Service = struct {
                 .toggle => expected.?.muted = !current.muted,
                 .default => unreachable,
             }
-            if (change == .volume and !std.math.isFinite(change.volume)) {
-                callback(data, .{ .failure = error.InvalidVolume });
-                return;
-            }
-            var control = Mixer.read(self.registry.?, item.id) orelse {
-                callback(data, .{ .failure = error.AudioUnavailable });
-                return;
-            };
+            if (change == .volume and !std.math.isFinite(change.volume)) return callback(data, .{ .failure = error.InvalidVolume });
+            var control = Mixer.read(self.registry.?, item.id) orelse return callback(data, .{ .failure = error.AudioUnavailable });
             ok = @intFromBool(control.write(if (change == .volume or change == .step) expected.?.percent else null, if (change == .volume) null else expected.?.muted));
         }
-        if (ok == 0) {
-            callback(data, .{ .failure = error.AudioWriteRejected });
-            return;
-        }
-        const ticket = self.registry.?.sync() orelse {
-            callback(data, .{ .failure = error.AudioWriteRejected });
-            return;
-        };
+        if (ok == 0) return callback(data, .{ .failure = error.AudioWriteRejected });
+        const ticket = self.registry.?.sync() orelse return callback(data, .{ .failure = error.AudioWriteRejected });
         const call = self.allocator.create(Call) catch @panic("out of memory");
         call.* = .{ .service = self, .epoch = self.epoch, .target = .{ .id = item.id }, .ticket = ticket, .expected = expected, .default_class = if (change == .default) item.class else null, .callback = callback, .data = data, .deadline = std.Io.Clock.awake.now(self.io).toMicroseconds() + 4_000_000 };
         self.refs += 1;
@@ -244,45 +221,28 @@ const Call = struct {
     source: u32 = 0,
     deadline: i64,
     fn wake(self: *Call) void {
-        if (self.source != 0) _ = self.service.loop.remove(self.source);
-        self.source = self.service.loop.idle(self, poll);
+        self.service.loop.cancel(&self.source);
+        self.service.loop.later(&self.source, self, poll);
     }
     fn again(self: *Call) void {
-        self.source = self.service.loop.timeout(5, self, poll);
+        self.service.loop.after(&self.source, 5, self, poll);
     }
-    fn poll(self: *Call) bool {
-        self.source = 0;
-        if (self.cancelled) {
-            self.finish(.{ .failure = error.Cancelled });
-            return false;
-        }
+    fn poll(self: *Call) void {
+        if (self.cancelled) return self.finish(.{ .failure = error.Cancelled });
         if (self.service.stopped or self.epoch != self.service.epoch or self.service.registry == null or self.service.registry.?.failed) {
             self.finish(.{ .failure = error.AudioDisconnected });
-            return false;
+            return;
         }
-        if (std.Io.Clock.awake.now(self.service.io).toMicroseconds() >= self.deadline) {
-            self.finish(.{ .failure = error.AudioTimedOut });
-            return false;
-        }
+        if (std.Io.Clock.awake.now(self.service.io).toMicroseconds() >= self.deadline) return self.finish(.{ .failure = error.AudioTimedOut });
         const registry = self.service.registry.?;
-        if (registry.find(self.target.id) == null) {
-            self.finish(.{ .failure = error.AudioUnavailable });
-            return false;
-        }
-        if (registry.completed < self.ticket) {
-            self.again();
-            return false;
-        }
-        const actual = self.service.state(self.target) orelse {
-            self.again();
-            return false;
-        };
+        if (registry.find(self.target.id) == null) return self.finish(.{ .failure = error.AudioUnavailable });
+        if (registry.completed < self.ticket) return self.again();
+        const actual = self.service.state(self.target) orelse return self.again();
         const confirmed = if (self.expected) |expected|
             @abs(actual.percent - expected.percent) < 0.01 and actual.muted == expected.muted
         else
             self.service.defaultId(if (self.default_class.? == .output) "Audio/Sink" else "Audio/Source") == self.target.id;
         if (confirmed) self.finish(.{ .value = actual }) else self.again();
-        return false;
     }
     fn finish(self: *Call, answer: Result) void {
         const service = self.service;
@@ -576,10 +536,7 @@ pub const Feedback = struct {
         if (self.playing()) return;
         self.deinit();
         const bytes = std.Io.Dir.cwd().readFileAlloc(self.io, path, self.allocator, .limited(4 * 1024 * 1024)) catch return;
-        self.wave = Wave.parse(bytes) catch {
-            self.allocator.free(bytes);
-            return;
-        };
+        self.wave = Wave.parse(bytes) catch return self.allocator.free(bytes);
         self.bytes = bytes;
         self.position = 0;
         var format: [256]u8 align(8) = undefined;
@@ -690,15 +647,12 @@ test "PCM WAV validates chunks, format, and complete frames" {
 }
 
 test "feedback resamples to the graph rate and finishes after a silent quantum" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     var samples: [8]u8 = undefined;
     for (0..4) |index| std.mem.writeInt(i16, samples[index * 2 ..][0..2], @intCast(index * 8192), .little);
-    var player = Feedback{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .wave = .{ .samples = &samples, .rate = 24000, .channels = 1 } };
+    var player = Feedback{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = &env.map, .loop = &env.loop, .wave = .{ .samples = &samples, .rate = 24000, .channels = 1 } };
     var left: [8]f32 = undefined;
     var right: [8]f32 = undefined;
     var chunks: [2]spa.spa_chunk = undefined;

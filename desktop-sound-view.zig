@@ -1,5 +1,6 @@
 //! GNOME Sound cards, device selectors and application volume controls.
 const std = @import("std");
+const testing = @import("desktop-testing.zig");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
 const audio = @import("desktop-audio.zig");
@@ -263,12 +264,12 @@ pub const View = struct {
         const factor: f64 = @floatFromInt(scale);
         for (captions, &self.labels, 0..) |label_text, *mask, i| {
             const bold = i <= 3 or i == 8 or i == 10 or i == 11 or i == 12 or i == 15 or i == 17;
-            if (mask.* == null) mask.* = try self.renderer.renderLayout(allocator, label_text, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = (if (i == 12) @as(f64, 24) else 14.666) * factor, .dpi = 96 * factor, .origin = .top });
+            if (mask.* == null) mask.* = try self.renderer.renderLayout(allocator, label_text, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = if (i == 12) @as(f64, 24) else 14.666, .scale = factor, .origin = .top });
         }
-        if (self.message.len != 0 and self.message_mask == null) self.message_mask = try self.renderer.renderLayout(allocator, self.message, .{ .font = "Adwaita Sans", .size = 13 * factor, .dpi = 96 * factor, .width = @intFromFloat((self.contentWidth() - 32) * factor), .lines = 3, .ellipsize = true, .origin = .top });
+        if (self.message.len != 0 and self.message_mask == null) self.message_mask = try self.renderer.renderLayout(allocator, self.message, .{ .font = "Adwaita Sans", .size = 13, .scale = factor, .width = @intFromFloat((self.contentWidth() - 32) * factor), .lines = 3, .ellipsize = true, .origin = .top });
         for (self.rows.items) |*row| {
-            if (row.title_mask == null) row.title_mask = try self.renderer.renderLayout(allocator, row.title, .{ .font = "Adwaita Sans", .size = 14.666 * factor, .dpi = 96 * factor, .width = @intFromFloat((self.contentWidth() - 72) * factor), .ellipsize = true, .lines = 1, .origin = .top });
-            if (row.summary_mask == null) row.summary_mask = try self.renderer.renderLayout(allocator, row.title, .{ .font = "Adwaita Sans", .size = 14.666 * factor, .dpi = 96 * factor, .width = @intFromFloat((if (row.device) self.contentWidth() * 0.58 - 36 else @as(f64, 126)) * factor), .ellipsize = true, .lines = 1, .origin = .top });
+            if (row.title_mask == null) row.title_mask = try self.renderer.renderLayout(allocator, row.title, .{ .font = "Adwaita Sans", .size = 14.666, .scale = factor, .width = @intFromFloat((self.contentWidth() - 72) * factor), .ellipsize = true, .lines = 1, .origin = .top });
+            if (row.summary_mask == null) row.summary_mask = try self.renderer.renderLayout(allocator, row.title, .{ .font = "Adwaita Sans", .size = 14.666, .scale = factor, .width = @intFromFloat((if (row.device) self.contentWidth() * 0.58 - 36 else @as(f64, 126)) * factor), .ellipsize = true, .lines = 1, .origin = .top });
         }
     }
     fn caption(self: *const View, canvas: raster.Canvas, label: Label, bounds: Rect, centered: bool, tint: u32) void {
@@ -421,13 +422,11 @@ pub const View = struct {
 const color = raster.hex;
 
 test "sound cards clamp sliders and device menu hit testing blocks controls behind it" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
+    var view: View = .{ .resources = &env.resources, .renderer = .{ .resources = &env.resources } };
     defer view.deinit(allocator);
     try view.rows.append(allocator, .{ .target = .output, .title = try allocator.dupe(u8, "Output Volume"), .state = .{ .percent = 50 } });
     try view.rows.append(allocator, .{ .target = .input, .title = try allocator.dupe(u8, "Input Volume") });
@@ -463,14 +462,12 @@ test "sound cards clamp sliders and device menu hit testing blocks controls behi
 }
 
 test "integration: sound view renders long labels and empty stream page at both scales" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var view: View = .{ .resources = &resources, .renderer = .{ .resources = &resources } };
+    var view: View = .{ .resources = &env.resources, .renderer = .{ .resources = &env.resources } };
     defer view.deinit(allocator);
     view.message = "Audio service unavailable";
     try view.rows.append(allocator, .{ .target = .output, .title = try allocator.dupe(u8, "A long device title that should not cover adjacent controls"), .state = .{ .percent = 135, .muted = true } });

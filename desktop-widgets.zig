@@ -1,5 +1,6 @@
 //! Panel data and actions, with shared native popup controllers.
 const std = @import("std");
+const testing = @import("desktop-testing.zig");
 const panel_data = @import("desktop-panel-data.zig");
 const power_backend = @import("desktop-power.zig");
 const raster = @import("desktop-raster.zig");
@@ -101,11 +102,7 @@ const UsagePopup = struct {
         return self.module.usage.refreshRect().contains(local.x, local.y);
     }
     fn button(self: *UsagePopup, _: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
-        if (!self.popup.visible or self.popup.close_idle != 0 or code != 272) return;
-        if (pressed and !self.popup.contains(x, y)) {
-            self.popup.requestHide();
-            return;
-        }
+        if (!self.popup.acceptButton(code, pressed, x, y)) return;
         const view = &self.module.usage;
         const hit = self.onRefresh(x, y);
         if (pressed) {
@@ -119,7 +116,7 @@ const UsagePopup = struct {
         self.redraw();
     }
     fn motion(self: *UsagePopup, _: *wire.Surface, x: f64, y: f64) void {
-        if (!self.popup.visible or self.popup.close_idle != 0) return;
+        if (!self.popup.active()) return;
         const hovered = self.onRefresh(x, y);
         if (self.module.usage.hovered != hovered) {
             self.module.usage.hovered = hovered;
@@ -134,7 +131,7 @@ const UsagePopup = struct {
         return !pressed or self.handleKey(symbol);
     }
     pub fn handleKey(self: *UsagePopup, symbol: u32) bool {
-        if (!self.popup.visible or self.popup.close_idle != 0) return true;
+        if (!self.popup.active()) return true;
         switch (symbol) {
             0xff1b => self.popup.requestHide(),
             0xff09, 0xfe20 => self.module.usage.keyboard_focus = true,
@@ -164,7 +161,7 @@ pub fn update_power(m: *Module) void {
 }
 fn refresh_power(m: *Module) bool {
     if (m.dead != 0) return false;
-    update_power(m);
+    if (m.quick) |controls| if (controls.popup.visible or controls.dialog_power) update_power(m);
     return true;
 }
 fn native_profile_selected(self: *Module, index: usize) void {
@@ -203,9 +200,9 @@ fn make_calendar(m: *Module) callconv(.c) void {
         .closed = mainloop.erase(calendar_closed),
     }) catch @panic("cannot create date menu");
 }
-pub fn historyOpen(m: *Module, open: bool) void {
-    if (open) history_reload(m);
-    if (m.dead == 0) if (m.notices) |notices| notices.setCalendarOpen(open);
+pub fn historyOpen(m: *Module) void {
+    history_reload(m);
+    if (m.dead == 0) if (m.notices) |notices| notices.setCalendarOpen(true);
 }
 fn calendar_closed(m: *Module) void {
     if (m.dead == 0) if (m.notices) |notices| notices.setCalendarOpen(false);
@@ -220,12 +217,10 @@ fn history_activate(m: *Module, id: u32, key: []const u8) void {
     if (m.notices) |notices| notices.activate(id, key);
 }
 fn history_changed(m: *Module) void {
-    if (m.dead == 0 and m.history_idle == 0) m.history_idle = m.loop.idle(m, history_pending);
+    if (m.dead == 0) m.loop.later(&m.history_idle, m, history_pending);
 }
-fn history_pending(m: *Module) bool {
-    m.history_idle = 0;
+fn history_pending(m: *Module) void {
     history_reload(m);
-    return false;
 }
 fn history_reload(m: *Module) void {
     if (m.dead != 0) return;
@@ -255,17 +250,22 @@ fn windowPercent(window: panel_data.Window) ?f64 {
     const percent = window.percent orelse return null;
     return if (std.math.isFinite(percent)) std.math.clamp(percent, 0, 100) else null;
 }
-pub fn setWindows(view: *native.View, windows: []const panel_data.Window) void {
+/// Returns whether anything visible changed.
+pub fn setWindows(view: *native.View, windows: []const panel_data.Window) bool {
+    const percent = view.window_percent;
+    const pace = view.window_pace;
     for (0..2) |i| {
         const window: panel_data.Window = if (i < windows.len) windows[i] else .{};
         view.window_percent[i] = windowPercent(window);
         view.window_pace[i] = if (view.window_percent[i] != null) window.pace else null;
     }
+    return !std.meta.eql(percent, view.window_percent) or !std.meta.eql(pace, view.window_pace);
 }
-fn update_usage(m: *Module, content: panel_data.Update) void {
-    setWindows(&m.view, content.windows);
+fn update_usage(m: *Module, content: panel_data.Update) bool {
+    const changed = setWindows(&m.view, content.windows);
     setUsage(m.allocator, &m.usage, content);
     if (m.usage_menu) |menu| menu.redraw();
+    return changed;
 }
 pub fn setUsage(allocator: std.mem.Allocator, usage: *native.Usage, content: panel_data.Update) void {
     for (0..2) |i| {
@@ -282,16 +282,21 @@ pub fn setUsage(allocator: std.mem.Allocator, usage: *native.Usage, content: pan
     usage.error_label.set(allocator, content.@"error");
     usage.enabled = true;
 }
-pub fn setItems(allocator: std.mem.Allocator, view: *native.View, items: []const panel_data.Item) void {
+/// Returns whether anything visible changed, which tooltips and actions are not.
+pub fn setItems(allocator: std.mem.Allocator, view: *native.View, items: []const panel_data.Item) bool {
+    var changed = false;
     for (&view.items, 0..) |*item, i| {
+        if (item.visible != (i < items.len)) changed = true;
         item.visible = i < items.len;
         if (!item.visible) continue;
         const value = items[i];
+        if (!std.mem.eql(u8, item.icon.value, value.icon) or !std.mem.eql(u8, item.label.value, value.text)) changed = true;
         item.setIcon(allocator, value.icon);
         item.label.set(allocator, value.text);
         item.tooltip.set(allocator, value.tooltip);
         item.action = value.action;
     }
+    return changed;
 }
 
 pub fn update_graph(allocator: std.mem.Allocator, g: *native.Graph, graph: panel_data.Graph) bool {
@@ -320,34 +325,29 @@ pub fn update_graph(allocator: std.mem.Allocator, g: *native.Graph, graph: panel
 }
 
 pub fn update(m: *Module, value: panel_data.Update) void {
-    var changed = m.monitors == 0;
+    var changed = false;
     if (m.monitors != 0) {
         if (value.monitors) |graphs| for (graphs[0..@min(3, graphs.len)], 0..) |graph, i| {
             if (update_graph(m.allocator, &m.view.graphs[i], graph)) changed = true;
         };
-    } else if (value.items) |items| setItems(m.allocator, &m.view, items);
+    } else if (value.items) |items| changed = setItems(m.allocator, &m.view, items);
     if (m.tooltip) |text| m.allocator.free(text);
     m.tooltip = m.allocator.dupe(u8, value.tooltip) catch null;
-    if (m.view.usage) update_usage(m, value);
+    if (m.view.usage and update_usage(m, value)) changed = true;
     if (changed) resize(m);
 }
 
 test "monitor polling updates tooltips without repainting unchanged graph samples" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     const Counter = struct {
         fn redraw(count: *usize) void {
             count.* += 1;
         }
     };
     var redraws: usize = 0;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var module: Module = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .resources = &resources, .monitors = 1, .usage = .{ .resources = &resources, .renderer = .{ .resources = &resources } }, .view = .{ .resources = &resources, .renderer = .{ .resources = &resources }, .monitors = true }, .on_redraw = mainloop.erase(Counter.redraw), .redraw_context = &redraws };
+    var module: Module = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = &env.map, .loop = &env.loop, .resources = &env.resources, .monitors = 1, .usage = .{ .resources = &env.resources, .renderer = .{ .resources = &env.resources } }, .view = .{ .resources = &env.resources, .renderer = .{ .resources = &env.resources }, .monitors = true }, .on_redraw = mainloop.erase(Counter.redraw), .redraw_context = &redraws };
     defer module.view.deinit(std.testing.allocator);
     defer if (module.tooltip) |text| std.testing.allocator.free(text);
     var graph: panel_data.Graph = .{ .values = &.{10}, .sequence = 1, .maximum = 100, .tooltip = "first" };
@@ -362,12 +362,34 @@ test "monitor polling updates tooltips without repainting unchanged graph sample
     try std.testing.expectEqual(@as(usize, 2), redraws);
     try std.testing.expectEqual(@as(u32, 2), module.view.graphs[0].count);
 }
+
+test "indicator updates repaint only when an icon or text changes" {
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
+    const Counter = struct {
+        fn redraw(count: *usize) void {
+            count.* += 1;
+        }
+    };
+    var redraws: usize = 0;
+    const disk = init(std.testing.allocator, std.testing.io, &env.map, &env.loop, &env.resources, .{ .source = "disk" }, null, mainloop.erase(Counter.redraw), &redraws);
+    defer deinit(disk);
+    redraws = 0;
+    update(disk, .{ .items = &.{.{ .text = "1/2", .tooltip = "old" }} });
+    try std.testing.expectEqual(@as(usize, 1), redraws);
+    update(disk, .{ .items = &.{.{ .text = "1/2", .tooltip = "new" }} });
+    try std.testing.expectEqual(@as(usize, 1), redraws);
+    try std.testing.expectEqualStrings("new", disk.view.items[0].tooltip.value);
+    update(disk, .{ .items = &.{} });
+    try std.testing.expectEqual(@as(usize, 2), redraws);
+}
 fn initCommon(m: *Module, options: Options, devices: ?*@import("desktop-devices.zig").Service) void {
     if (m.monitors != 0) {
         resize(m);
     } else if (m.view.usage) {
         const icon = panel_data.usageIcon(options.source);
-        setItems(m.allocator, &m.view, &.{.{ .icon = icon, .text = if (icon.len == 0) "Codex…" else "…" }});
+        _ = setItems(m.allocator, &m.view, &.{.{ .icon = icon, .text = if (icon.len == 0) "Codex…" else "…" }});
         m.tooltip = std.fmt.allocPrint(m.allocator, "Loading {s} usage…", .{panel_data.usageName(options.source)}) catch null;
         m.usage.checked.set(m.allocator, "Loading…");
         m.usage_menu = UsagePopup.create(m) catch @panic("cannot create usage popup");
@@ -406,17 +428,12 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proces
 }
 
 test "usage indicators are visible before either collector returns" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    const codex = init(std.testing.allocator, std.testing.io, environ, loop, &resources, .{ .source = "codex" }, null, null, null);
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
+    const codex = init(std.testing.allocator, std.testing.io, &env.map, &env.loop, &env.resources, .{ .source = "codex" }, null, null, null);
     defer deinit(codex);
-    const claude = init(std.testing.allocator, std.testing.io, environ, loop, &resources, .{ .source = "claude" }, null, null, null);
+    const claude = init(std.testing.allocator, std.testing.io, &env.map, &env.loop, &env.resources, .{ .source = "claude" }, null, null, null);
     defer deinit(claude);
 
     update(claude, .{ .items = &.{.{ .text = "72%" }} });
@@ -447,17 +464,14 @@ pub fn deinit(m: *Module) void {
         m.notices = null;
     }
     m.dead = 1;
-    if (m.history_idle != 0) _ = m.loop.remove(m.history_idle);
-    m.history_idle = 0;
-    if (m.clock_timer != 0) {
-        _ = m.loop.remove(m.clock_timer);
-    }
+    m.loop.cancel(&m.history_idle);
+    m.loop.cancel(&m.clock_timer);
     if (m.date_controls) |controls| controls.destroy();
     m.date_controls = null;
     if (m.usage_menu) |menu| menu.destroy();
     m.usage_menu = null;
     if (m.quick) |controls| controls.deinit();
-    if (m.power_timer != 0) _ = m.loop.remove(m.power_timer);
+    m.loop.cancel(&m.power_timer);
     destroy(m);
 }
 
@@ -557,10 +571,7 @@ const date_menu = struct {
         }
         pub fn tick(self: *Controls) void {
             if (!self.popup.visible) return;
-            if (self.popup.client.?.failed or self.popup.surface == null or self.popup.surface.?.role == null) {
-                self.requestHide();
-                return;
-            }
+            if (self.popup.client.?.failed or self.popup.surface == null or self.popup.surface.?.role == null) return self.requestHide();
             if (self.view.minute != @divTrunc(std.Io.Clock.real.now(self.io).toMicroseconds(), 60_000_000)) self.redraw();
         }
         fn redraw(self: *Controls) void {
@@ -618,12 +629,7 @@ const date_menu = struct {
             self.pointer_y = local.y;
         }
         fn button(self: *Controls, _: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
-            if (code != 272) return;
-            if (!self.popup.visible or self.popup.close_idle != 0) return;
-            if (pressed and !self.popup.contains(x, y)) {
-                self.requestHide();
-                return;
-            }
+            if (!self.popup.acceptButton(code, pressed, x, y)) return;
             self.point(x, y);
             if (pressed) {
                 self.view.keyboard_focus = false;
@@ -651,7 +657,7 @@ const date_menu = struct {
             self.redraw();
         }
         fn motion(self: *Controls, _: *wire.Surface, x: f64, y: f64) void {
-            if (!self.popup.visible or self.popup.close_idle != 0) return;
+            if (!self.popup.active()) return;
             self.point(x, y);
             const previous = self.view.hover;
             const previous_scroll = self.view.scroll;
@@ -667,7 +673,7 @@ const date_menu = struct {
             return !pressed or self.handleKey(symbol, modifiers);
         }
         fn scroll(self: *Controls, _: *wire.Surface, axis: u32, amount: f64) void {
-            if (!self.popup.visible or self.popup.close_idle != 0 or axis != 0 or !self.view.historyRect().contains(self.pointer_x, self.pointer_y)) return;
+            if (!self.popup.active() or axis != 0 or !self.view.historyRect().contains(self.pointer_x, self.pointer_y)) return;
             self.view.scrollBy(amount * 4);
             self.redraw();
         }

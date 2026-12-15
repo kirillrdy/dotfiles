@@ -133,13 +133,12 @@ test "only the C library bindings call into libc" {
 }
 
 test "integration: disk panel queries the root filesystem without commands" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var environ = try std.testing.environ.createMap(std.testing.allocator);
+    defer environ.deinit();
     if (!@import("options").integration_tests) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const result = try panel.sample(arena.allocator(), std.testing.io, environ, utc, "disk", false);
+    const result = try panel.sample(arena.allocator(), std.testing.io, &environ, utc, "disk");
     const entry = result.items.?[0];
     const label = entry.text;
     try expect(!std.mem.eql(u8, label, "—/—"));
@@ -228,11 +227,12 @@ test "integration: monitor updates retain their sampled values across later samp
     defer arena.deinit();
     const alloc = arena.allocator();
     var monitor = try panel.Monitor.init(alloc, std.testing.io);
-    const first = try monitor.sample(alloc, std.testing.io, true);
+    const first = try monitor.sample(alloc, std.testing.io);
     const original = first.monitors.?[0].values[0];
-    const second = try monitor.sample(alloc, std.testing.io, true);
+    monitor.cpu[0] = original + 1;
+    const second = try monitor.sample(alloc, std.testing.io);
     try equal(original, first.monitors.?[0].values[0]);
-    try expect(second.monitors.?[0].values[0] != original);
+    try equal(original + 1, second.monitors.?[0].values[0]);
 }
 test "Claude maps five-hour and weekly utilization onto the shared windows" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

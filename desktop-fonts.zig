@@ -7,16 +7,21 @@ const std = @import("std");
 
 pub const directory: []const u8 = @import("options").FONT_DIR orelse "/usr/share/fonts/Adwaita";
 
-/// A font file in `directory`.
-pub const Match = struct { file: []const u8 };
+pub const File = enum {
+    @"AdwaitaSans-Regular.ttf",
+    @"AdwaitaSans-Italic.ttf",
+    @"AdwaitaMono-Regular.ttf",
+    @"AdwaitaMono-Italic.ttf",
+    @"AdwaitaMono-Bold.ttf",
+    @"AdwaitaMono-BoldItalic.ttf",
+};
 
 /// The face for `family` at `weight` and `italic`, then its fallback.
-pub fn select(family: []const u8, weight: f64, italic: bool) [2]Match {
-    const sans: Match = .{ .file = if (italic) "AdwaitaSans-Italic.ttf" else "AdwaitaSans-Regular.ttf" };
-    const bold = weight > 550;
-    const mono: Match = .{ .file = if (bold)
-        (if (italic) "AdwaitaMono-BoldItalic.ttf" else "AdwaitaMono-Bold.ttf")
-    else if (italic) "AdwaitaMono-Italic.ttf" else "AdwaitaMono-Regular.ttf" };
+pub fn select(family: []const u8, weight: f64, italic: bool) [2]File {
+    const sans: File = if (italic) .@"AdwaitaSans-Italic.ttf" else .@"AdwaitaSans-Regular.ttf";
+    const mono: File = if (weight > 550)
+        (if (italic) .@"AdwaitaMono-BoldItalic.ttf" else .@"AdwaitaMono-Bold.ttf")
+    else if (italic) .@"AdwaitaMono-Italic.ttf" else .@"AdwaitaMono-Regular.ttf";
     return if (isMonospace(family)) .{ mono, sans } else .{ sans, mono };
 }
 
@@ -27,10 +32,10 @@ fn isMonospace(family: []const u8) bool {
 }
 
 test "families map to Adwaita Sans or Adwaita Mono files" {
-    try std.testing.expectEqualStrings("AdwaitaSans-Regular.ttf", select("Adwaita Sans", 700, false)[0].file);
-    try std.testing.expectEqualStrings("AdwaitaSans-Italic.ttf", select("Sans", 400, true)[0].file);
-    try std.testing.expectEqualStrings("AdwaitaMono-Regular.ttf", select("Adwaita Sans", 400, false)[1].file);
-    try std.testing.expectEqualStrings("AdwaitaMono-Bold.ttf", select("monospace", 700, false)[0].file);
-    try std.testing.expectEqualStrings("AdwaitaMono-Italic.ttf", select("Adwaita Mono", 400, true)[0].file);
-    try std.testing.expectEqualStrings("AdwaitaSans-Regular.ttf", select("monospace", 400, false)[1].file);
+    try std.testing.expectEqual(File.@"AdwaitaSans-Regular.ttf", select("Adwaita Sans", 700, false)[0]);
+    try std.testing.expectEqual(File.@"AdwaitaSans-Italic.ttf", select("Sans", 400, true)[0]);
+    try std.testing.expectEqual(File.@"AdwaitaMono-Regular.ttf", select("Adwaita Sans", 400, false)[1]);
+    try std.testing.expectEqual(File.@"AdwaitaMono-Bold.ttf", select("monospace", 700, false)[0]);
+    try std.testing.expectEqual(File.@"AdwaitaMono-Italic.ttf", select("Adwaita Mono", 400, true)[0]);
+    try std.testing.expectEqual(File.@"AdwaitaSans-Regular.ttf", select("monospace", 400, false)[1]);
 }

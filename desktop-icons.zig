@@ -1,5 +1,6 @@
 //! Icon theme lookup in Zig. Images decode through desktop-decode.zig.
 const std = @import("std");
+const testing = @import("desktop-testing.zig");
 const Image = @import("desktop-raster.zig").Image;
 const decode = @import("desktop-decode.zig");
 const files = @import("desktop-paths.zig");
@@ -234,7 +235,6 @@ pub fn userTheme(allocator: std.mem.Allocator, io: std.Io, environ: *const std.p
     defer arena.deinit();
     const alloc = arena.allocator();
     var roots: std.ArrayList([]const u8) = .empty;
-    if (environ.get("DESKTOP_PANEL_ICON_PATH")) |path| try roots.append(alloc, path);
     try roots.append(alloc, try std.fmt.allocPrint(alloc, "{s}/.icons", .{dirs.home}));
     try roots.append(alloc, try std.fmt.allocPrint(alloc, "{s}/icons", .{dirs.data}));
     const system = environ.get("XDG_DATA_DIRS") orelse "/usr/local/share:/usr/share";
@@ -438,9 +438,9 @@ test "symbolic SVG icons use the GTK palette, opacity and scale" {
 }
 
 test "symbolic PNG palettes and icon files decode to premultiplied images" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     var fixture = try Fixture.init();
     defer fixture.deinit();
     const palette = [_]u32{ 0xff000000, 0xffff0000, 0xff00ff00, 0x80000080 };
@@ -449,27 +449,23 @@ test "symbolic PNG palettes and icon files decode to premultiplied images" {
     try fixture.put("palette-symbolic.symbolic.png", data);
     const path = try std.fmt.allocPrint(std.testing.allocator, "{s}/palette-symbolic.symbolic.png", .{fixture.root});
     defer std.testing.allocator.free(path);
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    const tinted = load(&resources, std.testing.allocator, path, 4, 1, .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.5 }) orelse return error.IconDecode;
+    const tinted = load(&env.resources, std.testing.allocator, path, 4, 1, .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.5 }) orelse return error.IconDecode;
     defer std.testing.allocator.free(tinted.pixels);
     try std.testing.expectEqualSlices(u32, &.{ premultiplied(0xffffff, 127), premultiplied(0x4d9905, 127), premultiplied(0xf4783d, 127), premultiplied(0xcb0000, 63) }, std.mem.bytesAsSlice(u32, tinted.pixels));
-    const loaded = loadApp(&resources, std.testing.allocator, path, 8, null, null) orelse return error.IconDecode;
+    const loaded = loadApp(&env.resources, std.testing.allocator, path, 8, null, null) orelse return error.IconDecode;
     defer std.testing.allocator.free(loaded.pixels);
     try std.testing.expectEqual(@as(u32, 8), loaded.width);
     try std.testing.expectEqual(@as(u32, 2), loaded.height);
 }
 
 test "native icon lookup renders installed Adwaita symbols at both output scales" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    try @import("desktop-paths.zig").setupDataDirs(environ, std.testing.allocator);
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
+    try @import("desktop-paths.zig").setupDataDirs(&env.map, std.testing.allocator);
     for ([_][]const u8{ "view-app-grid-symbolic", "view-refresh-symbolic", "audio-volume-high-symbolic", "battery-level-50-symbolic" }) |name| {
         for ([_]u32{ 1, 2 }) |scale| {
-            const image = load(&resources, std.testing.allocator, name, 16, scale, white) orelse return error.InstalledIconMissing;
+            const image = load(&env.resources, std.testing.allocator, name, 16, scale, white) orelse return error.InstalledIconMissing;
             defer std.testing.allocator.free(image.pixels);
             try std.testing.expectEqual(16 * scale, image.width);
             var visible = false;

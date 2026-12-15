@@ -208,10 +208,28 @@ fn segmentDistance(p: Point, start: Point, end: Point) f64 {
     return length(p.x - start.x - t * dx, p.y - start.y - t * dy);
 }
 
+const Rounded = struct { rect: Rect, radius: f64 };
+
+fn blend(dest: *u32, color: Color, solid: u32, coverage: f64) void {
+    if (coverage > 0) dest.* = over(dest.*, if (coverage >= 1) solid else colorPixel(color, coverage));
+}
+
 pub const Canvas = struct {
     target: Buffer,
     scale: f64,
     origin: Point = .{ .x = 0, .y = 0 },
+
+    /// The pixels that `bounds` can touch, as left, top, right and bottom.
+    fn clip(self: Canvas, bounds: Rect) [4]usize {
+        const width: f64 = @floatFromInt(self.target.width);
+        const height: f64 = @floatFromInt(self.target.height);
+        return .{
+            @intFromFloat(std.math.clamp(@floor((bounds.x + self.origin.x) * self.scale - 1), 0, width)),
+            @intFromFloat(std.math.clamp(@floor((bounds.y + self.origin.y) * self.scale - 1), 0, height)),
+            @intFromFloat(std.math.clamp(@ceil((bounds.x + bounds.width + self.origin.x) * self.scale + 1), 0, width)),
+            @intFromFloat(std.math.clamp(@ceil((bounds.y + bounds.height + self.origin.y) * self.scale + 1), 0, height)),
+        };
+    }
 
     pub fn draw(self: Canvas, shapes: []const Shape, color: Color) void {
         if (shapes.len == 0 or color.alpha <= 0) return;
@@ -226,33 +244,16 @@ pub const Canvas = struct {
             const y = @min(bounds.y, next.y);
             bounds = .{ .x = x, .y = y, .width = right - x, .height = bottom - y };
         }
-        const width: f64 = @floatFromInt(self.target.width);
-        const height: f64 = @floatFromInt(self.target.height);
-        const x0: usize = @intFromFloat(std.math.clamp(@floor((bounds.x + self.origin.x) * self.scale - 1), 0, width));
-        const y0: usize = @intFromFloat(std.math.clamp(@floor((bounds.y + self.origin.y) * self.scale - 1), 0, height));
-        const x1: usize = @intFromFloat(std.math.clamp(@ceil((bounds.x + bounds.width + self.origin.x) * self.scale + 1), 0, width));
-        const y1: usize = @intFromFloat(std.math.clamp(@ceil((bounds.y + bounds.height + self.origin.y) * self.scale + 1), 0, height));
+        const x0, const y0, const x1, const y1 = self.clip(bounds);
         if (shapes.len == 1) switch (shapes[0]) {
-            .polygon => |pts| if (pts.len <= 256) {
-                self.drawPolygon(pts, color, solid, x0, y0, x1, y1);
-                return;
-            },
-            .rounded => |r| {
-                self.drawRoundedRect(r, @min(r.width, r.height) / 2, color, solid, x0, y0, x1, y1, null);
-                return;
-            },
-            .rounded_rect => |v| {
-                self.drawRoundedRect(v.rect, v.radius, color, solid, x0, y0, x1, y1, null);
-                return;
-            },
+            .polygon => |pts| if (pts.len <= 256) return self.drawPolygon(pts, color, solid, x0, y0, x1, y1),
+            .rounded => |r| return self.drawRoundedRect(r, @min(r.width, r.height) / 2, color, solid, x0, y0, x1, y1, null),
+            .rounded_rect => |v| return self.drawRoundedRect(v.rect, v.radius, color, solid, x0, y0, x1, y1, null),
             .circle => |v| {
                 self.drawRoundedRect(.{ .x = v.center.x - v.radius, .y = v.center.y - v.radius, .width = 2 * v.radius, .height = 2 * v.radius }, v.radius, color, solid, x0, y0, x1, y1, null);
                 return;
             },
-            .rounded_stroke => |v| {
-                self.drawRoundedStroke(v.rect, v.radius, v.width, color, solid, x0, y0, x1, y1);
-                return;
-            },
+            .rounded_stroke => |v| return self.drawRoundedStroke(v.rect, v.radius, v.width, color, solid, x0, y0, x1, y1),
             else => {},
         };
         for (y0..y1) |y| for (x0..x1) |x| {
@@ -260,26 +261,19 @@ pub const Canvas = struct {
             var distance = std.math.inf(f64);
             for (shapes) |shape| distance = @min(distance, shape.distance(p));
             const coverage = std.math.clamp(0.5 - distance * self.scale, 0, 1);
-            if (coverage == 0) continue;
-            const dest = &self.target.pixels[y * self.target.width + x];
-            dest.* = if (coverage >= 1) (if (solid >> 24 == 255) solid else over(dest.*, solid)) else over(dest.*, colorPixel(color, coverage));
+            blend(&self.target.pixels[y * self.target.width + x], color, solid, coverage);
         };
     }
 
-    pub fn drawRoundedExcluded(self: Canvas, rect: Rect, requested_radius: f64, color: Color, occlude: struct { rect: Rect, radius: f64 }) void {
+    pub fn drawRoundedExcluded(self: Canvas, rect: Rect, requested_radius: f64, color: Color, occlude: Rounded) void {
         if (color.alpha <= 0 or rect.width <= 0 or rect.height <= 0) return;
         const solid = colorPixel(color, 1);
         if (solid == 0) return;
-        const width: f64 = @floatFromInt(self.target.width);
-        const height: f64 = @floatFromInt(self.target.height);
-        const x0: usize = @intFromFloat(std.math.clamp(@floor((rect.x + self.origin.x) * self.scale - 1), 0, width));
-        const y0: usize = @intFromFloat(std.math.clamp(@floor((rect.y + self.origin.y) * self.scale - 1), 0, height));
-        const x1: usize = @intFromFloat(std.math.clamp(@ceil((rect.x + rect.width + self.origin.x) * self.scale + 1), 0, width));
-        const y1: usize = @intFromFloat(std.math.clamp(@ceil((rect.y + rect.height + self.origin.y) * self.scale + 1), 0, height));
-        self.drawRoundedRect(rect, requested_radius, color, solid, x0, y0, x1, y1, .{ .rect = occlude.rect, .radius = occlude.radius });
+        const x0, const y0, const x1, const y1 = self.clip(rect);
+        self.drawRoundedRect(rect, requested_radius, color, solid, x0, y0, x1, y1, occlude);
     }
 
-    fn drawRoundedRect(self: Canvas, rect: Rect, requested_radius: f64, color: Color, solid: u32, x0: usize, y0: usize, x1: usize, y1: usize, occlude: ?struct { rect: Rect, radius: f64 }) void {
+    fn drawRoundedRect(self: Canvas, rect: Rect, requested_radius: f64, color: Color, solid: u32, x0: usize, y0: usize, x1: usize, y1: usize, occlude: ?Rounded) void {
         const rad = @max(0, @min(requested_radius, @min(rect.width, rect.height) / 2));
         const margin = 0.5 / self.scale;
         const cx = rect.x + rect.width / 2;
@@ -291,32 +285,19 @@ pub const Canvas = struct {
             const py = (@as(f64, @floatFromInt(y)) + 0.5) / self.scale - self.origin.y;
             const span = roundedScanlineSpan(cx, cy, half_w, half_h, rad, margin, py, self.origin.x, self.scale, x0, x1) orelse continue;
             const row = self.target.pixels[y * self.target.width ..];
-            for (span.outer_x0..span.inner_x0) |x| {
+            var hole_x0 = span.inner_x1;
+            var hole_x1 = span.inner_x1;
+            if (occlude) |o| if (roundedScanlineSpan(o.rect.x + o.rect.width / 2, o.rect.y + o.rect.height / 2, o.rect.width / 2, o.rect.height / 2, occ_rad, margin, py, self.origin.x, self.scale, span.inner_x0, span.inner_x1)) |hole| if (hole.inner_x1 > hole.inner_x0) {
+                hole_x0 = hole.inner_x0;
+                hole_x1 = hole.inner_x1;
+            };
+            vec.overSolid(row[span.inner_x0..hole_x0], solid);
+            vec.overSolid(row[hole_x1..span.inner_x1], solid);
+            for ([_][2]usize{ .{ span.outer_x0, span.inner_x0 }, .{ span.inner_x1, span.outer_x1 } }) |edge| for (edge[0]..edge[1]) |x| {
                 const px = (@as(f64, @floatFromInt(x)) + 0.5) / self.scale - self.origin.x;
                 const cov = std.math.clamp(0.5 - roundedDistance(rect, rad, .{ .x = px, .y = py }) * self.scale, 0, 1);
-                if (cov > 0) row[x] = if (cov >= 1) (if (solid >> 24 == 255) solid else over(row[x], solid)) else over(row[x], colorPixel(color, cov));
-            }
-            if (span.inner_x1 > span.inner_x0) {
-                if (occlude) |o| {
-                    if (roundedScanlineSpan(o.rect.x + o.rect.width / 2, o.rect.y + o.rect.height / 2, o.rect.width / 2, o.rect.height / 2, occ_rad, margin, py, self.origin.x, self.scale, span.inner_x0, span.inner_x1)) |hole| {
-                        if (hole.inner_x1 > hole.inner_x0) {
-                            if (hole.inner_x0 > span.inner_x0) vec.overSolid(row[span.inner_x0..hole.inner_x0], solid);
-                            if (span.inner_x1 > hole.inner_x1) vec.overSolid(row[hole.inner_x1..span.inner_x1], solid);
-                        } else {
-                            vec.overSolid(row[span.inner_x0..span.inner_x1], solid);
-                        }
-                    } else {
-                        vec.overSolid(row[span.inner_x0..span.inner_x1], solid);
-                    }
-                } else {
-                    vec.overSolid(row[span.inner_x0..span.inner_x1], solid);
-                }
-            }
-            for (span.inner_x1..span.outer_x1) |x| {
-                const px = (@as(f64, @floatFromInt(x)) + 0.5) / self.scale - self.origin.x;
-                const cov = std.math.clamp(0.5 - roundedDistance(rect, rad, .{ .x = px, .y = py }) * self.scale, 0, 1);
-                if (cov > 0) row[x] = if (cov >= 1) (if (solid >> 24 == 255) solid else over(row[x], solid)) else over(row[x], colorPixel(color, cov));
-            }
+                blend(&row[x], color, solid, cov);
+            };
         }
     }
 
@@ -354,7 +335,7 @@ pub const Canvas = struct {
                 const px = (@as(f64, @floatFromInt(x)) + 0.5) / self.scale - self.origin.x;
                 const dist = @abs(roundedDistance(rect, rad, .{ .x = px, .y = py })) - half_stroke;
                 const cov = std.math.clamp(0.5 - dist * self.scale, 0, 1);
-                if (cov > 0) row[x] = if (cov >= 1) (if (solid >> 24 == 255) solid else over(row[x], solid)) else over(row[x], colorPixel(color, cov));
+                blend(&row[x], color, solid, cov);
             };
         }
     }
@@ -398,9 +379,7 @@ pub const Canvas = struct {
                     const inside = (count - crossing) % 2 != 0;
                     const distance = distances[x - start] * self.scale;
                     const coverage = std.math.clamp(0.5 + (if (inside) distance else -distance), 0, 1);
-                    if (coverage == 0) continue;
-                    const dest = &self.target.pixels[y * self.target.width + x];
-                    dest.* = if (coverage >= 1) (if (solid >> 24 == 255) solid else over(dest.*, solid)) else over(dest.*, colorPixel(color, coverage));
+                    blend(&self.target.pixels[y * self.target.width + x], color, solid, coverage);
                 }
                 start = end;
             }
@@ -691,14 +670,8 @@ pub fn blitWithOptions(target: Buffer, image: Image, destination: Rect, options:
             return;
         }
         const use_bilinear = options.filter == .bilinear or (step_x <= 4.0 / 3.0 and step_y <= 4.0 / 3.0);
-        if (use_bilinear) {
-            blitArgbBilinear(target, image, destination, x0, y0, x1, y1, step_x, step_y, options);
-            return;
-        }
-        if (step_x <= 32 and step_y <= 32) {
-            blitArgbArea(target, image, destination, x0, y0, x1, y1, step_x, step_y, options);
-            return;
-        }
+        if (use_bilinear) return blitArgbBilinear(target, image, destination, x0, y0, x1, y1, step_x, step_y, options);
+        if (step_x <= 32 and step_y <= 32) return blitArgbArea(target, image, destination, x0, y0, x1, y1, step_x, step_y, options);
     }
     for (y0..y1) |y| for (x0..x1) |x| {
         const sx = (@as(f64, @floatFromInt(x)) + 0.5 - destination.x) * step_x - 0.5;
@@ -809,39 +782,23 @@ fn shapeRoundedRect(shape: Shape) ?struct { rect: Rect, rad: f64 } {
 }
 
 fn compositeBlitRow(dest_row: []u32, out_row: []const u32, tx0: usize, tx1: usize, y: usize, options: BlitOptions, opacity_255: u32) void {
-    const shape = options.shape orelse {
-        vec.overSpan(dest_row[tx0..tx1], out_row[0 .. tx1 - tx0], opacity_255);
-        return;
-    };
+    const shape = options.shape orelse return vec.overSpan(dest_row[tx0..tx1], out_row[0 .. tx1 - tx0], opacity_255);
     const py = @as(f64, @floatFromInt(y)) + 0.5;
     if (shapeRoundedRect(shape)) |rr| {
         const span = roundedScanlineSpan(rr.rect.x + rr.rect.width / 2, rr.rect.y + rr.rect.height / 2, rr.rect.width / 2, rr.rect.height / 2, rr.rad, 0.5, py, 0, 1, tx0, tx1) orelse return;
-        for (span.outer_x0..span.inner_x0) |x| {
-            const cov = options.opacity * std.math.clamp(0.5 - roundedDistance(rr.rect, rr.rad, .{ .x = @as(f64, @floatFromInt(x)) + 0.5, .y = py }), 0, 1);
-            if (cov > 0) {
-                const f: u32 = @intFromFloat(@round(cov * 255));
-                if (f > 0) dest_row[x] = vec.over(dest_row[x], if (f == 255) out_row[x - tx0] else vec.fade(out_row[x - tx0], f));
-            }
-        }
         if (span.inner_x1 > span.inner_x0) {
             vec.overSpan(dest_row[span.inner_x0..span.inner_x1], out_row[span.inner_x0 - tx0 .. span.inner_x1 - tx0], opacity_255);
         }
-        for (span.inner_x1..span.outer_x1) |x| {
-            const cov = options.opacity * std.math.clamp(0.5 - roundedDistance(rr.rect, rr.rad, .{ .x = @as(f64, @floatFromInt(x)) + 0.5, .y = py }), 0, 1);
-            if (cov > 0) {
-                const f: u32 = @intFromFloat(@round(cov * 255));
-                if (f > 0) dest_row[x] = vec.over(dest_row[x], if (f == 255) out_row[x - tx0] else vec.fade(out_row[x - tx0], f));
-            }
-        }
+        for ([_][2]usize{ .{ span.outer_x0, span.inner_x0 }, .{ span.inner_x1, span.outer_x1 } }) |edge| for (edge[0]..edge[1]) |x|
+            fadeOver(&dest_row[x], out_row[x - tx0], options.opacity * std.math.clamp(0.5 - roundedDistance(rr.rect, rr.rad, .{ .x = @as(f64, @floatFromInt(x)) + 0.5, .y = py }), 0, 1));
         return;
     }
-    for (tx0..tx1) |x| {
-        const cov = options.opacity * std.math.clamp(0.5 - shape.distance(.{ .x = @as(f64, @floatFromInt(x)) + 0.5, .y = py }), 0, 1);
-        if (cov > 0) {
-            const f: u32 = @intFromFloat(@round(cov * 255));
-            if (f > 0) dest_row[x] = vec.over(dest_row[x], if (f == 255) out_row[x - tx0] else vec.fade(out_row[x - tx0], f));
-        }
-    }
+    for (tx0..tx1) |x| fadeOver(&dest_row[x], out_row[x - tx0], options.opacity * std.math.clamp(0.5 - shape.distance(.{ .x = @as(f64, @floatFromInt(x)) + 0.5, .y = py }), 0, 1));
+}
+
+fn fadeOver(dest: *u32, source: u32, coverage: f64) void {
+    const f: u32 = @intFromFloat(@round(coverage * 255));
+    if (f > 0) dest.* = vec.over(dest.*, if (f == 255) source else vec.fade(source, f));
 }
 
 fn blitArgbAligned(target: Buffer, image: Image, destination: Rect, x0: usize, y0: usize, x1: usize, y1: usize, options: BlitOptions) void {

@@ -1,5 +1,6 @@
 //! Calendar geometry and native notification history, sharing banner rendering.
 const std = @import("std");
+const testing = @import("desktop-testing.zig");
 const DateTime = @import("desktop-datetime.zig").DateTime;
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
@@ -194,15 +195,15 @@ pub const View = struct {
             self.invalidate();
             errdefer self.invalidate();
             const now = try DateTime.now(self.io, self.resources.localZone());
-            try self.dateLabel(0, now, "%A", 14.666, true, 260, scale);
-            try self.dateLabel(1, now, "%B %-d %Y", 20, true, 260, scale);
-            try self.dateLabel(2, self.selected, if (now.year() == self.selected.year()) "%B" else "%B %Y", 14.666, true, 192, scale);
+            try self.dateLabel(0, now, "%A", 14.666, 260, scale);
+            try self.dateLabel(1, now, "%B %-d %Y", 20, 260, scale);
+            try self.dateLabel(2, self.selected, if (now.year() == self.selected.year()) "%B" else "%B %Y", 14.666, 192, scale);
             const first = try self.selected.addDays(1 - self.selected.day());
             const start = try first.addDays(-@mod(first.dayOfWeek(), 7));
             for (&self.days, 0..) |*slot, i| {
                 const day = try start.addDays(@intCast(i));
                 slot.* = day;
-                try self.dateLabel(10 + i, day, "%d", 12, true, 36, scale);
+                try self.dateLabel(10 + i, day, "%d", 12, 36, scale);
                 if (i < 7) {
                     var buffer: [64]u8 = undefined;
                     const name = day.format(&buffer, "%a") catch return error.DateUnavailable;
@@ -218,13 +219,13 @@ pub const View = struct {
         for (self.snapshot.cards.items) |*card| try card.view.prepare(scale);
         try self.layout();
     }
-    fn dateLabel(self: *View, index: usize, day: DateTime, format: []const u8, size: f64, bold: bool, width: u32, scale: u32) !void {
+    fn dateLabel(self: *View, index: usize, day: DateTime, format: []const u8, size: f64, width: u32, scale: u32) !void {
         var buffer: [128]u8 = undefined;
         const value = day.format(&buffer, format) catch return error.DateUnavailable;
-        try self.label(index, value, size, bold, width, scale);
+        try self.label(index, value, size, true, width, scale);
     }
     fn label(self: *View, index: usize, value: []const u8, size: f64, bold: bool, width: u32, scale: u32) !void {
-        self.masks[index] = try self.renderer.renderLayout(self.allocator, value, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = size * @as(f64, @floatFromInt(scale)), .dpi = 96 * @as(f64, @floatFromInt(scale)), .width = width * scale, .ellipsize = true, .origin = .top });
+        self.masks[index] = try self.renderer.renderLayout(self.allocator, value, .{ .font = if (bold) "Adwaita Sans Bold" else "Adwaita Sans", .size = size, .scale = @floatFromInt(scale), .width = width * scale, .ellipsize = true, .origin = .top });
     }
     fn layout(self: *View) !void {
         var y: f64 = 0;
@@ -480,12 +481,10 @@ fn sameDate(first: ?DateTime, second: ?DateTime) bool {
 const color = raster.hex;
 
 test "native calendar navigates leap days and years with keyboard focus at both scales" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var view = try View.init(std.testing.allocator, std.testing.io, &resources);
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
+    var view = try View.init(std.testing.allocator, std.testing.io, &env.resources);
     defer view.deinit();
     for ([_]u32{ 1, 2 }) |scale| {
         view.setDate(try DateTime.local(2024, 2, 29, 12, 0, 0));
@@ -518,24 +517,22 @@ test "native calendar navigates leap days and years with keyboard focus at both 
         try std.testing.expectEqual(@as(i32, 28), view.selected.day());
         try view.prepare(scale);
         _ = try view.key(0xff50, false);
-        const now = try DateTime.now(std.testing.io, resources.localZone());
+        const now = try DateTime.now(std.testing.io, env.resources.localZone());
         try std.testing.expect(sameDate(now, view.selected));
         try std.testing.expectEqual(scale, view.scale);
     }
 }
 test "integration: native history preserves expansion and focus across snapshots and clips scrolling" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const test_history = [_]data.Data{
         .{ .id = 1, .created = 1, .app = "First", .title = "Older", .body = "One", .icon = "" },
         .{ .id = 2, .created = 2, .app = "Second", .title = "Middle", .body = "Two", .icon = "" },
         .{ .id = 3, .created = 3, .app = "Messages 東京", .title = "مرحبا <&>", .body = "<b>Long body</b> &amp; 東京 long long long long long long long long long long long long long long long long long long long long long long long long long long", .icon = "", .actions = &.{ .{ .key = "default", .label = "Open" }, .{ .key = "reply", .label = "Reply" }, .{ .key = "archive", .label = "Archive" } } },
     };
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var view = try View.init(std.testing.allocator, std.testing.io, &resources);
+    var view = try View.init(std.testing.allocator, std.testing.io, &env.resources);
     defer view.deinit();
     try view.prepare(1);
     try view.load(&test_history, 1);
@@ -583,12 +580,10 @@ test "integration: native history preserves expansion and focus across snapshots
     try std.testing.expect(view.focus == .month);
 }
 test "cached calendar chrome and cards paint the same pixels as a full repaint while scrolling, hovering and expanding" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var resources: Resources = .init(std.testing.allocator, std.testing.io, environ);
-    defer resources.deinit();
-    var view = try View.init(std.testing.allocator, std.testing.io, &resources);
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
+    var view = try View.init(std.testing.allocator, std.testing.io, &env.resources);
     defer view.deinit();
     try view.prepare(1);
     try view.load(&.{

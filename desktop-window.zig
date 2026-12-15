@@ -121,16 +121,14 @@ pub const Window = struct {
         self.closing = true;
         for (self.display.windows.items) |child| if (child.parent == self) child.close();
         if (self.surface) |surface| if (!surface.rendering) surface.hide();
-        self.idle = self.loop.idle(self, deliverClose);
+        self.loop.later(&self.idle, self, deliverClose);
     }
-    fn deliverClose(self: *Window) bool {
-        self.idle = 0;
+    fn deliverClose(self: *Window) void {
         self.hide();
         if (self.closed) |callback| callback(self.context);
-        return false;
     }
     pub fn destroy(self: *Window) void {
-        if (self.idle != 0) _ = self.loop.remove(self.idle);
+        self.loop.cancel(&self.idle);
         for (self.display.windows.items) |child| if (child.parent == self) {
             child.parent = null;
             child.close();

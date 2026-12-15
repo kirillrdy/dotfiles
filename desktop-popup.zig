@@ -1,5 +1,6 @@
 //! Shared native popup surface, output selection, and deferred dismissal.
 const std = @import("std");
+const testing = @import("desktop-testing.zig");
 const mainloop = @import("desktop-loop");
 const wire = @import("desktop-surface.zig");
 const raster = @import("desktop-raster.zig");
@@ -93,8 +94,19 @@ pub const Host = struct {
         self.committed = null;
         if (self.surface) |surface| surface.hide();
     }
+    /// Shown and not already on its way out, so it takes input.
+    pub fn active(self: *const Host) bool {
+        return self.visible and self.close_idle == 0;
+    }
+    /// Whether a button event is for the popup's content; a press outside hides it.
+    pub fn acceptButton(self: *Host, code: u32, pressed: bool, x: f64, y: f64) bool {
+        if (!self.active() or code != 272) return false;
+        if (!pressed or self.contains(x, y)) return true;
+        self.requestHide();
+        return false;
+    }
     pub fn redraw(self: *Host) void {
-        if (self.visible and self.close_idle == 0) if (self.surface) |surface| surface.redraw();
+        if (self.active()) if (self.surface) |surface| surface.redraw();
     }
     pub fn bounds(self: *const Host, width: u32, height: u32) raster.Rect {
         const output = (self.surface orelse return .{}).output;
@@ -142,16 +154,13 @@ pub const Host = struct {
         }
     }
     fn cancelHide(self: *Host) void {
-        if (self.close_idle != 0) _ = self.loop.remove(self.close_idle);
-        self.close_idle = 0;
+        self.loop.cancel(&self.close_idle);
     }
     pub fn requestHide(self: *Host) void {
-        if (self.close_idle == 0) self.close_idle = self.loop.idle(self, hideIdle);
+        self.loop.later(&self.close_idle, self, hideIdle);
     }
-    fn hideIdle(self: *Host) bool {
-        self.close_idle = 0;
+    fn hideIdle(self: *Host) void {
         self.dismiss(self.context);
-        return false;
     }
     fn paced(_: ?*anyopaque, _: *wire.Surface, _: u32) bool {
         return false;
@@ -213,12 +222,9 @@ pub fn placement(output_width: i32, output_height: i32, x: i32, y: i32, view_wid
 }
 
 test "popup dismissal coalesces and hide or destruction cancels queued callbacks" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     const Owner = struct {
         calls: usize = 0,
         fn paint(_: ?*anyopaque, _: wire.Pixels) void {}
@@ -227,7 +233,7 @@ test "popup dismissal coalesces and hide or destruction cancels queued callbacks
         }
     };
     var owner: Owner = .{};
-    var host: Host = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .context = &owner, .namespace = "test-popup", .paint = &Owner.paint, .input = .{}, .dismiss = mainloop.erase(Owner.dismiss) };
+    var host: Host = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = &env.map, .loop = &env.loop, .context = &owner, .namespace = "test-popup", .paint = &Owner.paint, .input = .{}, .dismiss = mainloop.erase(Owner.dismiss) };
     defer host.deinit();
     host.visible = true;
     host.requestHide();
@@ -236,28 +242,25 @@ test "popup dismissal coalesces and hide or destruction cancels queued callbacks
     try std.testing.expect(pending != 0);
     try std.testing.expectEqual(pending, host.close_idle);
     try std.testing.expectEqual(@as(usize, 0), owner.calls);
-    while (host.close_idle != 0) _ = loop.iteration(false);
+    while (host.close_idle != 0) _ = env.loop.iteration(false);
     try std.testing.expectEqual(@as(usize, 1), owner.calls);
 
     host.requestHide();
     host.hide();
     try std.testing.expect(!host.visible and host.close_idle == 0);
-    while (loop.iteration(false)) {}
+    while (env.loop.iteration(false)) {}
     try std.testing.expectEqual(@as(usize, 1), owner.calls);
 
     host.requestHide();
     host.deinit();
-    while (loop.iteration(false)) {}
+    while (env.loop.iteration(false)) {}
     try std.testing.expectEqual(@as(usize, 1), owner.calls);
 }
 
 test "popup dismissal callback can destroy its owner" {
-    var test_environment = try std.testing.environ.createMap(std.testing.allocator);
-    defer test_environment.deinit();
-    const environ = &test_environment;
-    var test_loop: mainloop.MainLoop = .init(std.testing.allocator, std.testing.io);
-    defer test_loop.deinit();
-    const loop = &test_loop;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
     const Owner = struct {
         host: Host,
         fn paint(_: ?*anyopaque, _: wire.Pixels) void {}
@@ -267,9 +270,9 @@ test "popup dismissal callback can destroy its owner" {
         }
     };
     const owner = try std.testing.allocator.create(Owner);
-    owner.* = .{ .host = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = environ, .loop = loop, .context = owner, .namespace = "test-popup", .paint = &Owner.paint, .input = .{}, .dismiss = mainloop.erase(Owner.dismiss) } };
+    owner.* = .{ .host = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = &env.map, .loop = &env.loop, .context = owner, .namespace = "test-popup", .paint = &Owner.paint, .input = .{}, .dismiss = mainloop.erase(Owner.dismiss) } };
     owner.host.requestHide();
-    _ = loop.iteration(false);
+    _ = env.loop.iteration(false);
 }
 
 test "popup placement fits output edges and small screens in logical coordinates" {
