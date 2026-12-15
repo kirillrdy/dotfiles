@@ -1,4 +1,4 @@
-{ pkgs, ... }:
+{ pkgs, lib, ... }:
 {
   imports = [ ./common.nix ];
 
@@ -10,6 +10,15 @@
 
   nix.settings = {
     sandbox = "relaxed";
+  };
+
+  # The panel's indicators in the menu bar, started at login.
+  launchd.user.agents.desktop-macos.serviceConfig = {
+    ProgramArguments = [ (lib.getExe (import ./desktop-macos.nix { inherit pkgs; })) ];
+    RunAtLoad = true;
+    KeepAlive = true;
+    ProcessType = "Interactive";
+    StandardErrorPath = "/tmp/desktop-macos.log";
   };
 
   environment.variables.GIT_CONFIG_SYSTEM = "/etc/gitconfig";
