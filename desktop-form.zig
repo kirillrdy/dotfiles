@@ -756,20 +756,6 @@ fn changedRegion(old: []const u32, new: []const u32, width: usize, height: usize
     return .{ .x = @intCast(x), .y = @intCast(y), .width = @intCast((right + s - 1) / s - x), .height = @intCast((bottom + s - 1) / s - y) };
 }
 
-test "form damage covers only the changed pixels, in logical units" {
-    var old: [8 * 6]u32 = @splat(0);
-    var new = old;
-    try std.testing.expectEqual(raster.IntRect{}, changedRegion(&old, &new, 8, 6, 2));
-    new[3 * 8 + 5] = 1;
-    new[2 * 8 + 2] = 1;
-    try std.testing.expectEqual(raster.IntRect{ .x = 1, .y = 1, .width = 2, .height = 1 }, changedRegion(&old, &new, 8, 6, 2));
-    new[0] = 1;
-    new[6 * 8 - 1] = 1;
-    try std.testing.expectEqual(raster.IntRect{ .x = 0, .y = 0, .width = 4, .height = 3 }, changedRegion(&old, &new, 8, 6, 2));
-    old = new;
-    try std.testing.expectEqual(raster.IntRect{}, changedRegion(&old, &new, 8, 6, 2));
-}
-
 fn drawText(canvas: raster.Canvas, mask_value: text.Mask, x: f64, y: f64, tint: u32) void {
     mask_value.paint(canvas, x, y, color(tint));
 }

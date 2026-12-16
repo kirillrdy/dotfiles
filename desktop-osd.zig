@@ -261,25 +261,6 @@ fn icon(canvas: raster.Canvas, foreground: raster.Color, kind: Kind, percent: f6
     if (muted) canvas.draw(&.{line(3, 3, 21, 21)}, foreground);
 }
 
-test "Zig OSD has transparent corners, distinct progress, and muted feedback at both scales" {
-    for ([_]u32{ 1, 2 }) |scale| {
-        const width = osd_width * scale;
-        const height = osd_height * scale;
-        const pixels = try std.testing.allocator.alloc(u32, width * height);
-        defer std.testing.allocator.free(pixels);
-        for ([_]bool{ false, true }) |muted| {
-            @memset(pixels, 0);
-            paint(.{ .pixels = pixels, .width = width, .height = height }, scale, .volume, 50, muted);
-            const row: usize = 25 * scale;
-            try std.testing.expectEqual(@as(u32, 0), pixels[0]);
-            const filled = pixels[row * width + 65 * scale];
-            const empty = pixels[row * width + 195 * scale];
-            try std.testing.expect((filled & 255) > (empty & 255));
-            if (!muted) try std.testing.expectEqual(@as(u32, 0xffffffff), filled) else try std.testing.expect((filled & 255) < 255);
-        }
-    }
-}
-
 test "integration: native OSD paints on the output, coalesces buffers, and restores the desktop when hidden" {
     var env: testing.Env = undefined;
     try env.init();

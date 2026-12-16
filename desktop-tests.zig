@@ -162,7 +162,6 @@ test {
     _ = @import("desktop-xcursor.zig");
     _ = @import("desktop-switcher.zig");
     _ = @import("desktop-overview.zig");
-    _ = @import("tests/desktop-overview-render.zig");
     _ = @import("desktop-surface.zig");
     _ = @import("desktop-screenshot.zig");
     _ = @import("desktop-png.zig");

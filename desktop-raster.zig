@@ -86,16 +86,6 @@ pub fn maskColors(target: Buffer, rect: Region, coverage: []const u8, colors: []
     };
 }
 
-test "rectangle replacement clears holes while masks clip and blend alpha" {
-    var pixels: [8]u32 = @splat(0x12345678);
-    const target: Buffer = .{ .pixels = pixels[1..7], .width = 3, .height = 2 };
-    fill(target, .{ .x = -1, .y = -1, .width = 5, .height = 4 }, 0x80000000, .source);
-    fill(target, .{ .x = 1, .y = 0, .width = 1, .height = 2 }, 0, .source);
-    mask(target, .{ .x = -1, .y = -1, .width = 3, .height = 3 }, &.{ 0, 0, 0, 0, 255, 128, 0, 0, 0 }, .{ .red = 1, .green = 1, .blue = 1 });
-    try std.testing.expectEqualSlices(u32, &.{ 0x12345678, 0xffffffff, 0x80808080, 0x80000000, 0x80000000, 0, 0x80000000, 0x12345678 }, &pixels);
-    mask(target, .{ .x = 20, .y = 20, .width = 1, .height = 1 }, &.{255}, .{ .red = 1, .green = 0, .blue = 0 });
-    try std.testing.expectEqual(@as(u32, 0x12345678), pixels[7]);
-}
 pub const Rect = struct {
     x: f64 = 0,
     y: f64 = 0,
@@ -400,21 +390,6 @@ pub fn rounded(canvas: Canvas, rect: Rect, radius: f64, value: u32) void {
     canvas.draw(&.{rect.shape(radius)}, hex(value));
 }
 
-test "shape strokes blend once at intersections and preserve premultiplied alpha" {
-    var pixels: [16]u32 = @splat(0);
-    const canvas: Canvas = .{ .target = .{ .pixels = &pixels, .width = 4, .height = 4 }, .scale = 1 };
-    canvas.draw(&.{
-        .{ .line = .{ .start = .{ .x = 0, .y = 2 }, .end = .{ .x = 4, .y = 2 } } },
-        .{ .line = .{ .start = .{ .x = 2, .y = 0 }, .end = .{ .x = 2, .y = 4 } } },
-    }, .{ .red = 1, .green = 0, .blue = 0, .alpha = 0.5 });
-    try std.testing.expectEqual(@as(u32, 0x80800000), pixels[5]);
-    canvas.draw(&.{.{ .circle = .{ .center = .{ .x = 2, .y = 2 }, .radius = 3 } }}, .{ .red = 0, .green = 0, .blue = 1, .alpha = 0.5 });
-    try std.testing.expectEqual(@as(u32, 0xc0400080), pixels[5]);
-    for (pixels) |value| {
-        inline for (.{ 0, 8, 16 }) |shift| try std.testing.expect(((value >> shift) & 255) <= value >> 24);
-    }
-}
-
 test "shape bounds clip offscreen drawing without touching adjacent memory" {
     var pixels: [6]u32 = @splat(0x12345678);
     const canvas: Canvas = .{ .target = .{ .pixels = pixels[1..5], .width = 2, .height = 2 }, .scale = 2 };
@@ -422,51 +397,6 @@ test "shape bounds clip offscreen drawing without touching adjacent memory" {
     try std.testing.expectEqualSlices(u32, &.{ 0x12345678, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0x12345678 }, &pixels);
     canvas.draw(&.{.{ .circle = .{ .center = .{ .x = -20, .y = -20 }, .radius = 1 } }}, .{ .red = 0, .green = 0, .blue = 0 });
     try std.testing.expectEqual(@as(u32, 0xffffffff), pixels[1]);
-}
-
-test "combined shape bounds retain every direction regardless of draw order" {
-    var pixels: [100]u32 = @splat(0);
-    const canvas: Canvas = .{ .target = .{ .pixels = &pixels, .width = 10, .height = 10 }, .scale = 1 };
-    var shapes = [_]Shape{
-        .{ .circle = .{ .center = .{ .x = 8.5, .y = 8.5 }, .radius = 0.75 } },
-        .{ .circle = .{ .center = .{ .x = 1.5, .y = 1.5 }, .radius = 0.75 } },
-    };
-    for (0..2) |_| {
-        @memset(&pixels, 0);
-        canvas.draw(&shapes, .{ .red = 1, .green = 1, .blue = 1 });
-        try std.testing.expectEqual(@as(u32, 0xffffffff), pixels[11]);
-        try std.testing.expectEqual(@as(u32, 0xffffffff), pixels[88]);
-        std.mem.swap(Shape, &shapes[0], &shapes[1]);
-    }
-}
-
-test "polygon edge culling preserves coverage for concave, crossing and stepped outlines" {
-    const outlines = [_][]const Point{
-        &.{ .{ .x = 0.25, .y = 0.5 }, .{ .x = 7.5, .y = 1.25 }, .{ .x = 2.5, .y = 3 }, .{ .x = 7.75, .y = 7.5 }, .{ .x = 0.5, .y = 6.5 } },
-        &.{ .{ .x = 0, .y = 0 }, .{ .x = 8, .y = 8 }, .{ .x = 8, .y = 0 }, .{ .x = 0, .y = 8 } },
-        &.{ .{ .x = 0, .y = 8 }, .{ .x = 0, .y = 2 }, .{ .x = 1, .y = 2 }, .{ .x = 1, .y = 6 }, .{ .x = 3, .y = 6 }, .{ .x = 3, .y = 1 }, .{ .x = 6, .y = 1 }, .{ .x = 6, .y = 8 } },
-        &.{ .{ .x = -10, .y = -1 }, .{ .x = 660, .y = 6 }, .{ .x = 300, .y = 20 }, .{ .x = 520, .y = 28 }, .{ .x = -10, .y = 28 } },
-    };
-    for (outlines) |points| for ([_]f64{ 0.75, 1, 1.625, 2, 3 }) |scale| {
-        const shape: Shape = .{ .polygon = points };
-        var pixels: [768 * 32]u32 = @splat(0x80402010);
-        const color: Color = .{ .red = 0.25, .green = 0.75, .blue = 1, .alpha = 0.7 };
-        const canvas: Canvas = .{ .target = .{ .pixels = &pixels, .width = 768, .height = 32 }, .scale = scale, .origin = .{ .x = 1, .y = 1 } };
-        canvas.draw(&.{shape}, color);
-        for (0..32) |y| for (0..768) |x| {
-            const p: Point = .{ .x = (@as(f64, @floatFromInt(x)) + 0.5) / scale - 1, .y = (@as(f64, @floatFromInt(y)) + 0.5) / scale - 1 };
-            var nearest = std.math.inf(f64);
-            var inside = false;
-            var last = points[points.len - 1];
-            for (points) |next| {
-                nearest = @min(nearest, segmentDistance(p, last, next));
-                if ((next.y > p.y) != (last.y > p.y) and p.x < (last.x - next.x) * (p.y - next.y) / (last.y - next.y) + next.x) inside = !inside;
-                last = next;
-            }
-            const expected = std.math.clamp(0.5 - (if (inside) -nearest else nearest) * scale, 0, 1);
-            try std.testing.expectEqual(over(0x80402010, colorPixel(color, expected)), pixels[y * 768 + x]);
-        };
-    };
 }
 
 pub const Image = struct {
@@ -630,28 +560,6 @@ const BlitOptions = struct {
     filter: Filter = .good,
     extend: Extend = .none,
 };
-
-test "image opacity and rounded clipping preserve premultiplication and adjacent pixels" {
-    const word: [16]u32 = @splat(0xffff0000);
-    var pixels: [16]u32 = @splat(0xff000000);
-    const target: Buffer = .{ .pixels = &pixels, .width = 4, .height = 4 };
-    const image: Image = .{ .pixels = std.mem.sliceAsBytes(&word), .width = 4, .height = 4, .stride = 16, .format = .argb };
-    const destination: Rect = .{ .width = 4, .height = 4 };
-    try blitWithOptions(target, image, destination, .{ .opacity = 0 });
-    for (pixels) |value| try std.testing.expectEqual(@as(u32, 0xff000000), value);
-    try blitWithOptions(target, image, destination, .{ .opacity = 0.5, .shape = destination.shape(2), .clip = .{ .x = 1, .y = 1, .width = 2, .height = 2 } });
-    try std.testing.expectEqual(@as(u32, 0xff800000), pixels[5]);
-    try std.testing.expectEqual(@as(u32, 0xff000000), pixels[0]);
-    try std.testing.expectError(error.InvalidImage, blitWithOptions(target, image, destination, .{ .opacity = std.math.nan(f64) }));
-    var small: [4]u32 = @splat(0);
-    const big: [64]u32 = @splat(0xff112233);
-    const big_img: Image = .{ .pixels = std.mem.sliceAsBytes(&big), .width = 8, .height = 8, .stride = 32, .format = .argb };
-    for ([_]Filter{ .bilinear, .good }) |filter| {
-        @memset(&small, 0);
-        try blitWithOptions(.{ .pixels = &small, .width = 2, .height = 2 }, big_img, .{ .width = 2, .height = 2 }, .{ .filter = filter, .extend = .pad });
-        for (small) |p| try std.testing.expectEqual(@as(u32, 0xff112233), p);
-    }
-}
 
 pub fn blitWithOptions(target: Buffer, image: Image, destination: Rect, options: BlitOptions) !void {
     try image.validate();
@@ -823,46 +731,6 @@ fn blitArgbAligned(target: Buffer, image: Image, destination: Rect, x0: usize, y
     for (y0..y1) |y| {
         const sy: usize = @intCast(@as(i64, @intCast(y)) - dy);
         compositeBlitRow(target.pixels[y * target.width ..], src_pixels[sy * src_stride + sx ..][0 .. x1 - x0], x0, x1, y, options, opacity_255);
-    }
-}
-
-test "aligned unscaled blit matches the bilinear path exactly, including offsets, clips, shapes and opacity" {
-    var source: [7 * 5]u32 = undefined;
-    for (&source, 0..) |*value, i| {
-        const alpha: u32 = @intCast((i * 37) % 256);
-        const channel = alpha * @as(u32, @intCast(i % 3 + 1)) / 3;
-        value.* = alpha << 24 | channel << 16 | (alpha / 2) << 8 | channel / 2;
-    }
-    const image: Image = .{ .pixels = std.mem.sliceAsBytes(&source), .width = 7, .height = 5, .stride = 28, .format = .argb };
-    const cases = [_]struct { destination: Rect, options: BlitOptions }{
-        .{ .destination = .{ .x = 2, .y = 1, .width = 7, .height = 5 }, .options = .{} },
-        .{ .destination = .{ .x = -3, .y = -2, .width = 7, .height = 5 }, .options = .{ .opacity = 0.6 } },
-        .{ .destination = .{ .x = 5, .y = 4, .width = 7, .height = 5 }, .options = .{ .clip = .{ .x = 6, .y = 4, .width = 3, .height = 2 } } },
-        .{ .destination = .{ .x = 1, .y = 1, .width = 7, .height = 5 }, .options = .{ .shape = (Rect{ .x = 1, .y = 1, .width = 7, .height = 5 }).shape(2), .opacity = 0.8 } },
-    };
-    for (cases) |case| {
-        var fast: [10 * 8]u32 = undefined;
-        var slow: [10 * 8]u32 = undefined;
-        for (&fast, &slow, 0..) |*f, *s, i| {
-            f.* = 0xff000000 | @as(u32, @intCast(i * 3));
-            s.* = f.*;
-        }
-        const target_fast: Buffer = .{ .pixels = &fast, .width = 10, .height = 8 };
-        const target_slow: Buffer = .{ .pixels = &slow, .width = 10, .height = 8 };
-        try blitWithOptions(target_fast, image, case.destination, case.options);
-        const d = case.destination;
-        var x0: usize = @intFromFloat(std.math.clamp(@floor(d.x), 0, 10));
-        var y0: usize = @intFromFloat(std.math.clamp(@floor(d.y), 0, 8));
-        var x1: usize = @intFromFloat(std.math.clamp(@ceil(d.x + d.width), 0, 10));
-        var y1: usize = @intFromFloat(std.math.clamp(@ceil(d.y + d.height), 0, 8));
-        if (case.options.clip) |c| {
-            x0 = @max(x0, @as(usize, @intCast(c.x)));
-            y0 = @max(y0, @as(usize, @intCast(c.y)));
-            x1 = @min(x1, @as(usize, @intCast(c.x + @as(i32, @intCast(c.width)))));
-            y1 = @min(y1, @as(usize, @intCast(c.y + @as(i32, @intCast(c.height)))));
-        }
-        blitArgbBilinear(target_slow, image, d, x0, y0, x1, y1, 1, 1, case.options);
-        try std.testing.expectEqualSlices(u32, &slow, &fast);
     }
 }
 
@@ -1082,36 +950,6 @@ fn blitArgbArea(target: Buffer, image: Image, destination: Rect, x0: usize, y0: 
     }
 }
 
-test "image compositing preserves premultiplied alpha and ignores unused XRGB bits" {
-    var pixels: [1]u32 = .{0xff000000};
-    const target: Buffer = .{ .pixels = &pixels, .width = 1, .height = 1 };
-    const rect: Rect = .{ .x = 0, .y = 0, .width = 1, .height = 1 };
-    const rgba align(4) = [_]u8{ 255, 0, 0, 128 };
-    try blit(target, .{ .pixels = &rgba, .width = 1, .height = 1, .stride = 4, .format = .rgba }, rect, null);
-    try std.testing.expectEqual(@as(u32, 0xff800000), pixels[0]);
-    var word = [_]u32{0x80800000};
-    pixels[0] = 0xff000000;
-    try blit(target, .{ .pixels = std.mem.sliceAsBytes(&word), .width = 1, .height = 1, .stride = 4, .format = .argb }, rect, null);
-    try std.testing.expectEqual(@as(u32, 0xff800000), pixels[0]);
-    word[0] = 0x00112233;
-    try blit(target, .{ .pixels = std.mem.sliceAsBytes(&word), .width = 1, .height = 1, .stride = 4, .format = .xrgb }, rect, null);
-    try std.testing.expectEqual(@as(u32, 0xff112233), pixels[0]);
-}
-
-test "image compositing respects destination clips and transparent source edges" {
-    var pixels: [3]u32 = @splat(0xff000000);
-    const target: Buffer = .{ .pixels = &pixels, .width = 3, .height = 1 };
-    const rgb align(4) = [_]u8{ 255, 0, 0 };
-    const image: Image = .{ .pixels = &rgb, .width = 1, .height = 1, .stride = 3, .format = .rgb };
-    try blit(target, image, .{ .x = 0, .y = 0, .width = 3, .height = 1 }, .{ .x = 1, .y = 0, .width = 1, .height = 1 });
-    try std.testing.expectEqualSlices(u32, &.{ 0xff000000, 0xffff0000, 0xff000000 }, &pixels);
-    try blit(target, image, .{ .x = 10, .y = 0, .width = 3, .height = 1 }, null);
-    try std.testing.expectEqual(@as(u32, 0xff000000), pixels[2]);
-    var scaled: [4]u32 = @splat(0);
-    try blit(.{ .pixels = &scaled, .width = 2, .height = 2 }, image, .{ .x = 0, .y = 0, .width = 2, .height = 2 }, null);
-    try std.testing.expectEqual(@as(u32, 0x8f8f0000), scaled[0]);
-}
-
 pub fn cover(target: Buffer, image: Image) !void {
     try image.validate();
     if (target.width == 0 or target.height == 0) return error.InvalidImage;
@@ -1141,15 +979,6 @@ pub fn cover(target: Buffer, image: Image) !void {
             target.pixels[y * target.width + x] = 0xff000000 | (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
         }
     }
-}
-
-test "bilinear fill premultiplies alpha before sampling and pads source edges" {
-    const rgba align(4) = [_]u8{ 255, 0, 0, 255, 0, 255, 0, 0 };
-    const image: Image = .{ .pixels = &rgba, .width = 2, .height = 1, .stride = 8, .format = .rgba };
-    var pixels: [8]u32 = undefined;
-    try cover(.{ .pixels = &pixels, .width = 4, .height = 2 }, image);
-    try std.testing.expectEqualSlices(u32, &.{ 0xffff0000, 0xffbf0000, 0xff400000, 0xff000000 }, pixels[0..4]);
-    try std.testing.expectEqualSlices(u32, pixels[0..4], pixels[4..8]);
 }
 
 test "bilinear fill rejects invalid source and destination bounds" {

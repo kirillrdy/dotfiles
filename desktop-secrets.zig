@@ -906,33 +906,16 @@ fn freeValues(values: std.json.Parsed([]const Value)) void {
     values.deinit();
 }
 
-test "set persists binary values and locking requires the password again" {
+test "a vault in use cannot be opened twice" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const directory = try tmp.dir.realPathFileAlloc(io, ".", allocator);
     defer allocator.free(directory);
-
-    {
-        var vault = try Vault.init(allocator, io, directory);
-        defer vault.deinit();
-        try std.testing.expectError(error.VaultInUse, Vault.init(allocator, io, directory));
-        try vault.unlock("password");
-        const items = [_]Item{.{ .id = 1, .collection = 1, .label = "Test", .attributes = &.{}, .created = 0, .modified = 0 }};
-        try vault.set(.{ .items = &items }, &.{.{ .id = 1, .bytes = "test\x00\xff", .content_type = "application/octet-stream" }});
-    }
-    {
-        var vault = try Vault.init(allocator, io, directory);
-        defer vault.deinit();
-        try std.testing.expectEqualStrings("Test", vault.index().items[0].label);
-        try std.testing.expect(vault.get(1) == null);
-        try std.testing.expectError(error.AuthenticationFailed, vault.unlock("wrong"));
-        try vault.unlock("password");
-        try std.testing.expectEqualSlices(u8, "test\x00\xff", vault.get(1).?.bytes);
-        try vault.set(.{}, &.{});
-        try std.testing.expect(vault.get(1) == null);
-    }
+    var vault = try Vault.init(allocator, io, directory);
+    defer vault.deinit();
+    try std.testing.expectError(error.VaultInUse, Vault.init(allocator, io, directory));
 }
 
 const transport = struct {

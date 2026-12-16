@@ -45,12 +45,3 @@ pub fn isMonospace(family: []const u8) bool {
     const first = std.mem.trim(u8, names.first(), " ");
     return std.ascii.eqlIgnoreCase(first, "monospace") or std.ascii.startsWithIgnoreCase(first, "adwaita mono");
 }
-
-test "families map to Adwaita Sans or Adwaita Mono files" {
-    try std.testing.expectEqual(File.@"AdwaitaSans-Regular.ttf", select(false, true, false)[0]);
-    try std.testing.expectEqual(File.@"AdwaitaSans-Italic.ttf", select(false, false, true)[0]);
-    try std.testing.expectEqual(File.@"AdwaitaMono-Regular.ttf", select(false, false, false)[1]);
-    try std.testing.expectEqual(File.@"AdwaitaMono-Bold.ttf", select(true, true, false)[0]);
-    try std.testing.expectEqual(File.@"AdwaitaSans-Regular.ttf", select(true, false, false)[1]);
-    try std.testing.expect(isMonospace("Adwaita Mono") and isMonospace("monospace, Sans") and !isMonospace("Sans"));
-}

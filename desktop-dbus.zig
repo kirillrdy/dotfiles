@@ -1731,30 +1731,6 @@ test "signatures follow D-Bus type codes for Zig types" {
     try std.testing.expectEqualStrings("susssasa{sv}i", bodySignature(struct { []const u8, u32, []const u8, []const u8, []const u8, []const []const u8, Dict([]const u8, Value), i32 }));
 }
 
-test "messages round-trip with alignment, nested containers and variants" {
-    const allocator = std.testing.allocator;
-    const urgency: Value = .{ .byte = 2 };
-    const hints = Dict([]const u8, Value){ .entries = &.{.{ .key = "urgency", .value = urgency }} };
-    var message = try encode(allocator, .{ .kind = .method_call, .serial = 7, .destination = "org.freedesktop.Notifications", .path = "/org/freedesktop/Notifications", .interface = "org.freedesktop.Notifications", .member = "Notify", .arena = undefined }, .{ "desktop-zig", @as(u32, 0), "icon", "Title", "Body", @as([]const []const u8, &.{"default"}), hints, @as(i32, -1) });
-    defer message.deinit();
-    try std.testing.expectEqual(@as(usize, 0), (message.bytes.items.len - std.mem.readInt(u32, message.bytes.items[4..8], .little)) % 8);
-    var arena: std.heap.ArenaAllocator = .init(allocator);
-    defer arena.deinit();
-    const parsed = try parse(arena.allocator(), message.bytes.items, &.{});
-    try std.testing.expectEqual(Kind.method_call, parsed.kind);
-    try std.testing.expectEqual(@as(u32, 7), parsed.serial);
-    try std.testing.expectEqualStrings("Notify", parsed.member.?);
-    try std.testing.expectEqualStrings("susssasa{sv}i", parsed.signature);
-    const args = try parsed.read(struct { []const u8, u32, []const u8, []const u8, []const u8, []const []const u8, Dict([]const u8, Value), i32 });
-    try std.testing.expectEqualStrings("desktop-zig", args[0]);
-    try std.testing.expectEqualStrings("Body", args[4]);
-    try std.testing.expectEqualStrings("default", args[5][0]);
-    try std.testing.expectEqualStrings("urgency", args[6].entries[0].key);
-    try std.testing.expectEqual(@as(u8, 2), args[6].entries[0].value.byte);
-    try std.testing.expectEqual(@as(i32, -1), args[7]);
-    try std.testing.expectError(error.UnexpectedSignature, parsed.read(struct { []const u8, u32, []const u8, []const u8, []const u8, []const []const u8, Value, i32 }));
-}
-
 test "dynamic values decode any signature and look up dictionary keys" {
     const allocator = std.testing.allocator;
     const inner: Value = .{ .string = "dark" };

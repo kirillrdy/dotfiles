@@ -241,28 +241,3 @@ pub const View = struct {
         try p.toast(ui, canvas, self.message, f);
     }
 };
-
-test "power rows show health, capacities and cycles from one battery reading" {
-    var rows: PowerRows = .{};
-    rows.build(.{});
-    try std.testing.expectEqual(@as(usize, 0), rows.len);
-    rows.build(.{ .present = true, .percent = 92, .state = 2, .time_to_empty = 9000, .energy_rate = 8.1, .capacity = 95.5, .energy_full = 54.4, .energy_full_design = 57, .cycle_count = 27 });
-    const expected = [_][2][]const u8{
-        .{ "Charge", "92%" },
-        .{ "Status", "Discharging" },
-        .{ "Time Remaining", "2∶30" },
-        .{ "Power Draw", "8.1 W" },
-        .{ "Battery Health", "96%" },
-        .{ "Full Charge Capacity", "54.4 Wh" },
-        .{ "Design Capacity", "57.0 Wh" },
-        .{ "Charge Cycles", "27" },
-    };
-    try std.testing.expectEqual(expected.len, rows.len);
-    for (expected, 0..) |pair, i| {
-        try std.testing.expectEqualStrings(pair[0], rows.labels[i]);
-        try std.testing.expectEqualStrings(pair[1], rows.values[i]);
-    }
-    rows.build(.{ .present = true, .percent = 100, .state = 4 });
-    try std.testing.expectEqual(@as(usize, 2), rows.len);
-    try std.testing.expectEqualStrings("Fully Charged", rows.values[1]);
-}

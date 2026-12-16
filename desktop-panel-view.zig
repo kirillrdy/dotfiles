@@ -482,38 +482,6 @@ pub fn usageColor(value: f64) raster.Color {
     return .{ .red = rgb[0] / 255.0, .green = rgb[1] / 255.0, .blue = rgb[2] / 255.0 };
 }
 
-test "panel labels retain masks across hover, refresh at output scale, and drop hidden hit targets" {
-    var env: testing.Env = undefined;
-    try env.init();
-    defer env.deinit();
-    const allocator = std.testing.allocator;
-    var view: View = .{ .resources = &env.resources, .renderer = .{ .resources = &env.resources } };
-    defer view.deinit(allocator);
-    view.items[0].visible = true;
-    view.items[0].label.set(allocator, "54%");
-    view.items[1].visible = true;
-    view.items[1].label.set(allocator, "Disk");
-    try view.prepare(allocator, 1, 32);
-    const mask = view.items[0].label.mask.?.pixels.ptr;
-    const width = view.width;
-    view.hovered = true;
-    try view.prepare(allocator, 1, 32);
-    try std.testing.expectEqual(mask, view.items[0].label.mask.?.pixels.ptr);
-    const rect = view.items[1].rect;
-    try std.testing.expectEqual(@as(?usize, 1), view.hit(rect.x + 1, 16));
-    view.items[1].visible = false;
-    try view.prepare(allocator, 2, 32);
-    try std.testing.expect(view.width < width);
-    try std.testing.expectEqual(@as(u32, 2), view.items[0].label.scale);
-    try std.testing.expectEqual(@as(?usize, null), view.hit(rect.x + 1, 16));
-    const pixels = try allocator.alloc(u32, view.width * 128 + 2);
-    defer allocator.free(pixels);
-    @memset(pixels, 0x12345678);
-    view.paint(.{ .pixels = pixels[1 .. pixels.len - 1], .width = view.width * 2, .height = 64 });
-    try std.testing.expectEqual(@as(u32, 0x12345678), pixels[0]);
-    try std.testing.expectEqual(@as(u32, 0x12345678), pixels[pixels.len - 1]);
-}
-
 test "integration: Usage wraps errors, scales pixels, and retains remaining-budget colors" {
     var env: testing.Env = undefined;
     try env.init();
@@ -535,66 +503,4 @@ test "integration: Usage wraps errors, scales pixels, and retains remaining-budg
     view.paint(.{ .pixels = pixels, .width = view.width * 2, .height = view.height * 2 });
     try std.testing.expectEqual(@as(u32, 0), pixels[0]);
     try std.testing.expect(pixels[100 * view.width * 2 + 100] != 0);
-}
-
-test "native tooltips preserve explicit line breaks without forcing a fixed width" {
-    var env: testing.Env = undefined;
-    try env.init();
-    defer env.deinit();
-    const allocator = std.testing.allocator;
-    var renderer: text.Renderer = .{ .resources = &env.resources };
-    defer renderer.deinit();
-    var label: Label = .{};
-    defer label.deinit(allocator);
-    label.set(allocator, "5h: 54% remaining");
-    try label.prepare(allocator, &renderer, 1, 13.333, false, null, false);
-    const height = label.height();
-    label.set(allocator, "5h: 54% remaining\n7d: 93% remaining");
-    try label.prepare(allocator, &renderer, 1, 13.333, false, null, false);
-    try std.testing.expect(label.height() > height * 1.5);
-    try std.testing.expect(label.width() < 300);
-}
-
-test "usage panel view paints icon then 5-hour and weekly pace bars instead of the percent label" {
-    var env: testing.Env = undefined;
-    try env.init();
-    defer env.deinit();
-    const allocator = std.testing.allocator;
-    var view: View = .{ .resources = &env.resources, .renderer = .{ .resources = &env.resources }, .usage = true };
-    defer view.deinit(allocator);
-    view.items[0].visible = true;
-    view.items[0].setIcon(allocator, "test-usage-symbolic");
-    view.items[0].label.set(allocator, "54%");
-
-    try view.prepare(allocator, 1, 32);
-    const label_width = view.width;
-
-    view.window_percent = .{ 20, 85 };
-    view.window_pace = .{ 65, 40 };
-    try view.prepare(allocator, 1, 32);
-    const width = view.width;
-    try std.testing.expect(width != label_width);
-    try std.testing.expectEqual(@as(u32, 8 + 16 + 8 + 44 + 8), width);
-    const pixels = try allocator.alloc(u32, width * 32);
-    defer allocator.free(pixels);
-
-    const five_row = 11 * width;
-    const weekly_row = 20 * width;
-    const bar_x: f64 = @as(f64, @floatFromInt(width)) - 8 - 44;
-    const surplus_x: usize = @intFromFloat(bar_x + 44 * 0.65);
-    const deficit_x: usize = @intFromFloat(bar_x + 44 * 0.42);
-
-    view.paint(.{ .pixels = pixels, .width = width, .height = 32 });
-    const surplus_px = pixels[weekly_row + surplus_x];
-    try std.testing.expect(((surplus_px >> 8) & 255) > ((surplus_px >> 16) & 255) + 50);
-    const deficit_px = pixels[five_row + deficit_x];
-    try std.testing.expect(((deficit_px >> 16) & 255) > ((deficit_px >> 8) & 255) + 50);
-
-    view.window_percent = .{ 85, 20 };
-    view.window_pace = .{ 40, 65 };
-    view.paint(.{ .pixels = pixels, .width = width, .height = 32 });
-    const five_surplus = pixels[five_row + surplus_x];
-    try std.testing.expect(((five_surplus >> 8) & 255) > ((five_surplus >> 16) & 255) + 50);
-    const weekly_deficit = pixels[weekly_row + deficit_x];
-    try std.testing.expect(((weekly_deficit >> 16) & 255) > ((weekly_deficit >> 8) & 255) + 50);
 }

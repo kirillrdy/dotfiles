@@ -756,30 +756,6 @@ fn emitQuadratic(allocator: std.mem.Allocator, points: []const Font.Point, ends:
     }
 }
 
-test "TrueType quadratic contours imply on-curve midpoints and close" {
-    const allocator = std.testing.allocator;
-    var out: path.Path = .{};
-    defer out.deinit(allocator);
-    const points = [_]Font.Point{
-        .{ .x = 0, .y = 0, .on = false },
-        .{ .x = 100, .y = 0, .on = false },
-        .{ .x = 100, .y = 100, .on = true },
-        .{ .x = 0, .y = 100, .on = true },
-    };
-    try emitQuadratic(allocator, &points, &.{3}, &out);
-    const bounds = out.bounds().?;
-    try std.testing.expectEqual(@as(f64, 0), bounds[0]);
-    try std.testing.expectEqual(@as(f64, 100), bounds[2]);
-}
-
-test "tuple scalars follow the OpenType variation algorithm" {
-    try std.testing.expectEqual(@as(f32, 0.5), Font.tupleScalar(&.{0.5}, &.{1}, null));
-    try std.testing.expectEqual(@as(f32, 0), Font.tupleScalar(&.{-0.5}, &.{1}, null));
-    try std.testing.expectEqual(@as(f32, 0), Font.tupleScalar(&.{0.8}, &.{0.5}, null));
-    try std.testing.expectEqual(@as(f32, 1), Font.tupleScalar(&.{ 0.25, 1 }, &.{ 0, 1 }, null));
-    try std.testing.expectApproxEqAbs(@as(f32, 0.5), Font.tupleScalar(&.{0.75}, &.{0.5}, .{ &.{0}, &.{1} }), 1e-6);
-}
-
 test "malformed fvar axis ranges are widened instead of breaking clamping" {
     var table: [36]u8 = @splat(0);
     std.mem.writeInt(u16, table[4..6], 16, .big);

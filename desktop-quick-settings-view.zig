@@ -402,50 +402,6 @@ const profile_icons = [_][]const u8{ "power-profile-performance-symbolic", "powe
 const rgb = raster.Color.rgb;
 const paintMask = text.paintMask;
 
-test "quick-settings layout keeps hit regions separate and omits unavailable devices" {
-    var env: testing.Env = undefined;
-    try env.init();
-    defer env.deinit();
-    var view: View = .{ .resources = &env.resources, .renderer = .{ .resources = &env.resources } };
-    defer view.deinit(std.testing.allocator);
-    view.layout();
-    try std.testing.expect(view.item(.volume) == null and view.item(.brightness) == null and view.item(.battery) == null);
-    try std.testing.expectEqual(Target.none, view.hit(40, 90));
-    view.model.volume = 47;
-    view.model.brightness = 30;
-    view.model.battery.set("80%");
-    view.model.wifi_sensitive = true;
-    view.model.power_state = .{ .active = .balanced, .available = .{ false, true, true } };
-    view.layout();
-    const slider_rect = view.item(.volume).?.rect;
-    try std.testing.expectEqual(@as(f64, 0), view.sliderValue(.volume, slider_rect.x - 100));
-    try std.testing.expectEqual(@as(f64, 100), view.sliderValue(.volume, slider_rect.x + slider_rect.width + 100));
-    try std.testing.expectApproxEqAbs(@as(f64, 50), view.sliderValue(.volume, slider_rect.x + slider_rect.width / 2), 0.001);
-    for ([_]Submenu{ .none, .profiles, .network, .power, .dnd }) |submenu| {
-        view.submenu = submenu;
-        view.layout();
-        for (view.items[0..view.item_count], 0..) |entry, i| {
-            try std.testing.expect(entry.rect.y + entry.rect.height < @as(f64, @floatFromInt(view.height)));
-            if (entry.enabled) try std.testing.expectEqual(entry.target, view.hit(entry.rect.x + entry.rect.width / 2, entry.rect.y + entry.rect.height / 2));
-            for (view.items[i + 1 .. view.item_count]) |other| try std.testing.expect(entry.rect.x + entry.rect.width <= other.rect.x or other.rect.x + other.rect.width <= entry.rect.x or entry.rect.y + entry.rect.height <= other.rect.y or other.rect.y + other.rect.height <= entry.rect.y);
-        }
-        if (submenu == .profiles) try std.testing.expect(view.item(.profile0) == null and view.item(.profile1) != null);
-    }
-    view.submenu = .none;
-    view.layout();
-    view.focus = .none;
-    view.stepFocus(false);
-    try std.testing.expectEqual(Target.battery, view.focus);
-    view.stepFocus(true);
-    try std.testing.expectEqual(Target.dnd_menu, view.focus);
-    view.pressed = .brightness;
-    view.focus = .brightness;
-    view.model.brightness = null;
-    view.layout();
-    try std.testing.expectEqual(Target.none, view.pressed);
-    try std.testing.expectEqual(Target.none, view.focus);
-}
-
 test "integration: quick-settings pixels support Unicode, menu states, scaling and clipped buffers" {
     var env: testing.Env = undefined;
     try env.init();

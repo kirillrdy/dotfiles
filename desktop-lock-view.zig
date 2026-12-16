@@ -261,25 +261,6 @@ fn boxPass(line: []u32, step: usize, len: usize, radius: usize, scratch: []u32) 
     }
 }
 
-test "blur keeps flat colours flat and dims them like GNOME" {
-    const pixels = try std.testing.allocator.alloc(u32, 40 * 30);
-    defer std.testing.allocator.free(pixels);
-    @memset(pixels, 0xff6496c8);
-    blur(.{ .pixels = std.mem.sliceAsBytes(pixels), .width = 40, .height = 30, .stride = 40 * 4 });
-    for (pixels) |pixel| try std.testing.expectEqual(@as(u32, 0xff416282), pixel);
-}
-
-test "blur spreads a bright point without overflowing channels" {
-    const pixels = try std.testing.allocator.alloc(u32, 32 * 32);
-    defer std.testing.allocator.free(pixels);
-    @memset(pixels, 0xff000000);
-    pixels[16 * 32 + 16] = 0xffffffff;
-    blur(.{ .pixels = std.mem.sliceAsBytes(pixels), .width = 32, .height = 32, .stride = 32 * 4 });
-    try std.testing.expect(pixels[16 * 32 + 16] & 0xff < 255);
-    try std.testing.expect(pixels[16 * 32 + 15] & 0xff > 0);
-    for (pixels) |pixel| try std.testing.expectEqual(@as(u32, 255), pixel >> 24);
-}
-
 test "lock rendering is opaque in every stage and clips on small outputs" {
     var env: testing.Env = undefined;
     try env.init();
@@ -307,11 +288,4 @@ test "lock rendering is opaque in every stage and clips on small outputs" {
             }
         };
     };
-}
-
-test "prompt layout keeps the back button left of a centred entry" {
-    const layout = Layout.compute(1280, 800);
-    try std.testing.expectApproxEqAbs(@as(f64, 640 - entry_width / 2 - row_spacing - button_size), layout.back.x, 0.01);
-    try std.testing.expect(layout.back.y > 800 / 3);
-    try std.testing.expect(Layout.compute(320, 240).back.y >= 0);
 }

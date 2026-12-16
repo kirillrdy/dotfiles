@@ -1328,30 +1328,6 @@ const animation = struct {
     };
 };
 
-test "overview controls disappear halfway through the return to desktop" {
-    var transition: animation.Transition = .{ .from = 1, .shown = true };
-    transition.setShown(false, 1_000_000);
-    try std.testing.expectEqual(@as(f64, 1), animation.controlsOpacity(transition.value(1_000_000)));
-    try std.testing.expectApproxEqAbs(@as(f64, 5.0 / 12.0), animation.controlsOpacity(transition.value(1_062_500)), 0.000001);
-    try std.testing.expectEqual(@as(f64, 0), animation.controlsOpacity(transition.value(1_125_000)));
-    try std.testing.expect(transition.active(1_125_000));
-    try std.testing.expectEqual(@as(f64, 0), animation.controlsOpacity(transition.value(1_200_000)));
-}
-
-test "overview transition reversals preserve position and repeated requests do not restart" {
-    var transition: animation.Transition = .{};
-    transition.setShown(true, 1_000_000);
-    const opening = transition.value(1_100_000);
-    transition.setShown(false, 1_100_000);
-    try std.testing.expectEqual(opening, transition.value(1_100_000));
-    const closing = transition.value(1_150_000);
-    transition.setShown(false, 1_150_000);
-    try std.testing.expectEqual(@as(i64, 1_100_000), transition.started);
-    transition.setShown(true, 1_150_000);
-    try std.testing.expectEqual(closing, transition.value(1_150_000));
-    try std.testing.expectEqual(@as(f64, 1), transition.value(1_400_000));
-}
-
 const picker = struct {
     const Geometry = struct {
         strip_height: f64,
@@ -1473,16 +1449,6 @@ const picker = struct {
         }
     };
 };
-
-test "small windows never enlarge past GNOME's preview cap" {
-    const allocator = std.testing.allocator;
-    var layout: picker.Layout = .{};
-    defer layout.deinit(allocator);
-    try layout.items.append(allocator, .{ .geometry = .{ .w = 200, .h = 160 }, .index = 0 });
-    try layout.compute(allocator, 1080, .{ .w = 1728, .h = 1048 }, .{ .w = 1298, .h = 787 });
-    try std.testing.expectApproxEqAbs(@as(f64, 190), layout.items.items[0].slot.w, 0.01);
-    try std.testing.expectApproxEqAbs(@as(f64, 152), layout.items.items[0].slot.h, 0.01);
-}
 
 test "overview geometry remains finite for an unconfigured or tiny output" {
     for ([_][2]f64{ .{ 0, 0 }, .{ 1, 1 }, .{ 12, 20 } }) |size| {

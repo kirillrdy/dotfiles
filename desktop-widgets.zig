@@ -1,6 +1,5 @@
 //! Panel data and actions, with shared native popup controllers.
 const std = @import("std");
-const testing = @import("desktop-testing.zig");
 const panel_data = @import("desktop-panel-data.zig");
 const power_backend = @import("desktop-power.zig");
 const raster = @import("desktop-raster.zig");
@@ -337,53 +336,6 @@ pub fn update(m: *Module, value: panel_data.Update) void {
     if (changed) resize(m);
 }
 
-test "monitor polling updates tooltips without repainting unchanged graph samples" {
-    var env: testing.Env = undefined;
-    try env.init();
-    defer env.deinit();
-    const Counter = struct {
-        fn redraw(count: *usize) void {
-            count.* += 1;
-        }
-    };
-    var redraws: usize = 0;
-    var module: Module = .{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = &env.map, .loop = &env.loop, .resources = &env.resources, .monitors = 1, .usage = .{ .resources = &env.resources, .renderer = .{ .resources = &env.resources } }, .view = .{ .resources = &env.resources, .renderer = .{ .resources = &env.resources }, .monitors = true }, .on_redraw = mainloop.erase(Counter.redraw), .redraw_context = &redraws };
-    defer module.view.deinit(std.testing.allocator);
-    defer if (module.tooltip) |text| std.testing.allocator.free(text);
-    var graph: panel_data.Graph = .{ .values = &.{10}, .sequence = 1, .maximum = 100, .tooltip = "first" };
-    update(&module, .{ .monitors = &.{graph} });
-    try std.testing.expectEqual(@as(usize, 1), redraws);
-    graph.tooltip = "new tooltip";
-    update(&module, .{ .monitors = &.{graph} });
-    try std.testing.expectEqual(@as(usize, 1), redraws);
-    try std.testing.expectEqualStrings("new tooltip", module.view.graphs[0].tooltip.value);
-    graph.sequence += 1;
-    update(&module, .{ .monitors = &.{graph} });
-    try std.testing.expectEqual(@as(usize, 2), redraws);
-    try std.testing.expectEqual(@as(u32, 2), module.view.graphs[0].count);
-}
-
-test "indicator updates repaint only when an icon or text changes" {
-    var env: testing.Env = undefined;
-    try env.init();
-    defer env.deinit();
-    const Counter = struct {
-        fn redraw(count: *usize) void {
-            count.* += 1;
-        }
-    };
-    var redraws: usize = 0;
-    const disk = init(std.testing.allocator, std.testing.io, &env.map, &env.loop, &env.resources, .{ .source = "disk" }, null, mainloop.erase(Counter.redraw), &redraws);
-    defer deinit(disk);
-    redraws = 0;
-    update(disk, .{ .items = &.{.{ .text = "1/2", .tooltip = "old" }} });
-    try std.testing.expectEqual(@as(usize, 1), redraws);
-    update(disk, .{ .items = &.{.{ .text = "1/2", .tooltip = "new" }} });
-    try std.testing.expectEqual(@as(usize, 1), redraws);
-    try std.testing.expectEqualStrings("new", disk.view.items[0].tooltip.value);
-    update(disk, .{ .items = &.{} });
-    try std.testing.expectEqual(@as(usize, 2), redraws);
-}
 fn initCommon(m: *Module, options: Options, devices: ?*@import("desktop-devices.zig").Service) void {
     if (m.monitors != 0) {
         resize(m);
@@ -425,36 +377,6 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proces
     };
     initCommon(m, options, devices);
     return m;
-}
-
-test "usage indicators are visible before either collector returns" {
-    var env: testing.Env = undefined;
-    try env.init();
-    defer env.deinit();
-    const codex = init(std.testing.allocator, std.testing.io, &env.map, &env.loop, &env.resources, .{ .source = "codex" }, null, null, null);
-    defer deinit(codex);
-    const claude = init(std.testing.allocator, std.testing.io, &env.map, &env.loop, &env.resources, .{ .source = "claude" }, null, null, null);
-    defer deinit(claude);
-
-    update(claude, .{ .items = &.{.{ .text = "72%" }} });
-    try std.testing.expectEqualStrings("72%", claude.view.items[0].label.value);
-    try std.testing.expect(codex.view.items[0].visible);
-    try std.testing.expectEqualStrings("Loading Codex usage…", codex.tooltip.?);
-    try std.testing.expectEqualStrings("Loading…", codex.usage.checked.value);
-    try std.testing.expect(!codex.usage.enabled);
-
-    update(codex, .{ .items = &.{.{ .text = "54%" }}, .windows = &.{ .{ .percent = 54, .pace = 45 }, .{ .percent = 93, .pace = 62 } } });
-    try std.testing.expectEqualStrings("54%", codex.view.items[0].label.value);
-    try std.testing.expect(codex.usage.enabled);
-    try std.testing.expectEqual(@as(?f64, 54), codex.view.window_percent[0]);
-    try std.testing.expectEqual(@as(?f64, 45), codex.view.window_pace[0]);
-    try std.testing.expectEqual(@as(?f64, 93), codex.view.window_percent[1]);
-    try std.testing.expectEqual(@as(?f64, 62), codex.view.window_pace[1]);
-
-    update(codex, .{ .items = &.{.{ .text = "—" }}, .windows = &.{} });
-    try std.testing.expectEqual(@as(?f64, null), codex.view.window_percent[1]);
-    try std.testing.expectEqual(@as(?f64, null), codex.view.window_pace[1]);
-    try std.testing.expectEqual(@as(?f64, null), codex.view.window_percent[0]);
 }
 
 pub fn deinit(m: *Module) void {

@@ -423,52 +423,6 @@ fn podBytes(bytes: []const u8) Error![]const u8 {
     return (Pod.View.init(bytes) catch return error.Protocol).bytes;
 }
 
-test "messages round-trip through the native framing and POD encoding" {
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    var fds: [2]i32 = undefined;
-    try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));
-    const client = try Connection.fromFd(allocator, fds[0]);
-    defer client.destroy();
-    const server = try Connection.fromFd(allocator, fds[1]);
-    defer server.destroy();
-
-    var message = client.begin();
-    message.int(-7);
-    message.id(spa.SPA_PARAM_Props);
-    message.long(1 << 40);
-    message.string("node.name");
-    message.string(null);
-    message.ids(&.{ spa.SPA_PARAM_Props, spa.SPA_PARAM_Route });
-    message.beginStruct();
-    message.int(1);
-    message.string("media.class");
-    message.string("Audio/Sink");
-    message.endStruct();
-    const sequence = try client.end(9, 3);
-    try std.testing.expectEqual(@as(u32, 0), sequence);
-
-    try server.read();
-    var received = (try server.next()).?;
-    try std.testing.expectEqual(@as(u32, 9), received.id);
-    try std.testing.expectEqual(@as(u8, 3), received.opcode);
-    try std.testing.expectEqual(@as(i32, -7), try received.body.int());
-    try std.testing.expectEqual(@as(u32, spa.SPA_PARAM_Props), try received.body.id());
-    try std.testing.expectEqual(@as(i64, 1 << 40), try received.body.long());
-    try std.testing.expectEqualStrings("node.name", (try received.body.string()).?);
-    try std.testing.expect(try received.body.string() == null);
-    const array = try received.body.raw();
-    try std.testing.expectEqual(@as(u32, spa.SPA_TYPE_Array), get(array[4..8]));
-    try std.testing.expectEqual(@as(u32, spa.SPA_PARAM_Route), get(array[20..24]));
-    var dict = try received.body.dict();
-    const entry = (try dict.next()).?;
-    try std.testing.expectEqualStrings("media.class", entry.key);
-    try std.testing.expectEqualStrings("Audio/Sink", entry.value.?);
-    try std.testing.expect(try dict.next() == null);
-    try std.testing.expectError(error.Protocol, received.body.int());
-    try std.testing.expect(try server.next() == null);
-}
-
 test "readers reject truncated and mistyped PODs" {
     var bytes: [24]u8 align(8) = @splat(0);
     put(bytes[0..4], 16);

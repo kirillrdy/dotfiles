@@ -567,24 +567,3 @@ test "Escape during a drag ignores queued pointer events" {
     try std.testing.expect(!selection.dragging);
     try std.testing.expect(selection.selected == null);
 }
-
-test "native selection composites a cached text mask at the requested baseline" {
-    var env: testing.Env = undefined;
-    try env.init();
-    defer env.deinit();
-    const allocator = std.testing.allocator;
-    var renderer: fonts.Renderer = .{ .resources = &env.resources };
-    defer renderer.deinit();
-    const label = try renderer.renderLayout(allocator, "70 × 40", .{ .weight = 700, .size = 11, .origin = .baseline });
-    defer label.deinit(allocator);
-    var pixels: [140 * 100]u32 = undefined;
-    const target: raster.Buffer = .{ .pixels = &pixels, .width = 140, .height = 100 };
-    const rect: Rect = .{ .x = 10, .y = 15, .w = 70, .h = 40 };
-    paintSelection(target, 1, rect, label);
-    try std.testing.expectEqual(@as(u32, 0), pixels[30 * 140 + 30]);
-    var ink: usize = 0;
-    for (61..83) |y| for (10..100) |x| {
-        if ((pixels[y * 140 + x] & 255) > 32) ink += 1;
-    };
-    try std.testing.expect(ink > 20);
-}

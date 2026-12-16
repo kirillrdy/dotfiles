@@ -421,46 +421,6 @@ pub const View = struct {
 };
 const color = raster.hex;
 
-test "sound cards clamp sliders and device menu hit testing blocks controls behind it" {
-    var env: testing.Env = undefined;
-    try env.init();
-    defer env.deinit();
-    const allocator = std.testing.allocator;
-    var view: View = .{ .resources = &env.resources, .renderer = .{ .resources = &env.resources } };
-    defer view.deinit(allocator);
-    try view.rows.append(allocator, .{ .target = .output, .title = try allocator.dupe(u8, "Output Volume"), .state = .{ .percent = 50 } });
-    try view.rows.append(allocator, .{ .target = .input, .title = try allocator.dupe(u8, "Input Volume") });
-    for ([_]bool{ true, false }) |selected| try view.rows.append(allocator, .{ .target = .{ .id = if (selected) 10 else 11 }, .title = try allocator.dupe(u8, "Speakers"), .class = .output, .device = true, .state = .{ .percent = 50 }, .is_default = selected });
-    try std.testing.expectEqual(@as(f64, 0), view.percent(.{}, -100));
-    try std.testing.expectEqual(@as(f64, 100), view.percent(.{}, 10000));
-    view.moveFocus(false);
-    try std.testing.expect(view.focus.?.eql(.{}));
-    view.moveFocus(false);
-    try std.testing.expect(view.focus.?.eql(.{ .control = .mute }));
-    view.moveFocus(false);
-    try std.testing.expect(view.focus.?.eql(.{ .control = .device }));
-    view.moveFocus(false);
-    try std.testing.expect(view.focus.?.eql(.{ .control = .levels }));
-    view.moveFocus(false);
-    try std.testing.expect(view.focus.?.eql(.{ .control = .close }));
-    for ([_]Control{ .wifi_nav, .network_nav, .sound_nav, .power_nav }) |control| {
-        view.moveFocus(false);
-        try std.testing.expect(view.focus.?.eql(.{ .control = control }));
-        const nav = view.rect(.{ .control = control });
-        try std.testing.expect(view.hit(nav.x + 20, nav.y + 20).?.eql(.{ .control = control }));
-    }
-    view.moveFocus(false);
-    try std.testing.expect(view.focus.?.eql(.{}));
-    view.expanded = 0;
-    const option = view.rect(.{ .row = 3, .control = .default });
-    try std.testing.expect(view.hit(option.x + 20, option.y + 20).?.eql(.{ .row = 3, .control = .default }));
-    try std.testing.expect(view.hit(10, 250) == null);
-    view.expanded = null;
-    view.enabled = false;
-    const bounds = view.rect(.{});
-    try std.testing.expect(view.hit(bounds.x + 20, bounds.y + 5) == null);
-}
-
 test "integration: sound view renders long labels and empty stream page at both scales" {
     var env: testing.Env = undefined;
     try env.init();

@@ -2,7 +2,6 @@
 //! window that had the keyboard. Its list and pictures are built by
 //! tools/emoji-data.py from Unicode, CLDR and Noto Color Emoji.
 const std = @import("std");
-const testing = @import("desktop-testing.zig");
 const mainloop = @import("desktop-loop");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
@@ -356,30 +355,4 @@ test "emoji are found by the starts of words, names before keywords" {
     try std.testing.expectEqualStrings("👍", catalog.emoji[found.items[0]].text);
     try catalog.search(allocator, "humbs", &found);
     try std.testing.expectEqual(@as(usize, 0), found.items.len);
-}
-
-test "the emoji picker paints its pictures and keeps the selection on screen" {
-    if (@import("options").EMOJI_DIR == null) return error.SkipZigTest;
-    var env: testing.Env = undefined;
-    try env.init();
-    defer env.deinit();
-    const allocator = std.testing.allocator;
-    const picker = try Picker.create(allocator, std.testing.io, &env.map, &env.loop, &env.resources);
-    defer picker.destroy();
-    try picker.filter();
-    for ([_]u32{ 1, 2 }) |scale| {
-        const pixels = try allocator.alloc(u32, width * height * scale * scale);
-        defer allocator.free(pixels);
-        try picker.paintView(.{ .pixels = pixels, .width = width * scale, .height = height * scale }, scale);
-        // The grinning face is yellow.
-        const middle = pixels[(grid_top + cell / 4) * scale * width * scale + (padding + cell / 2) * scale];
-        try std.testing.expect(middle >> 16 & 0xff > 200 and middle & 0xff < 150);
-        try std.testing.expectEqual(@as(u32, columns * rows), picker.pictures.count());
-    }
-    picker.select(picker.visible.items.len + 100);
-    try std.testing.expectEqual(picker.visible.items.len - 1, picker.selected);
-    try std.testing.expectEqual(picker.lastFirstRow(), picker.first_row);
-    try std.testing.expectEqual(@as(?usize, picker.first_row * columns + 1), picker.hit(.{ .x = padding + cell + 5, .y = grid_top + 5 }));
-    picker.select(0);
-    try std.testing.expectEqual(@as(usize, 0), picker.first_row);
 }

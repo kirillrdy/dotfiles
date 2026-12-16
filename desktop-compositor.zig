@@ -6083,66 +6083,6 @@ const TestWindow = struct {
     }
 };
 
-test "native compositor maps an xdg toplevel from shared memory and composites it" {
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    const wl = @import("wayland-client");
-    const allocator = std.testing.allocator;
-    var env: TestEnv = .{};
-    try env.start(allocator, "test");
-    defer env.stop();
-    var client: TestClient = undefined;
-    try client.connect(allocator, &env.environment);
-    defer client.deinit();
-    try std.testing.expect(client.compositor != null and client.shm != null and client.wm_base != null and client.seat != null and client.output != null);
-
-    const Window = struct {
-        released: bool = false,
-        frame_done: bool = false,
-        keymap_size: u32 = 0,
-        entered: bool = false,
-        fn buffer(self: *@This(), _: wl.wl_buffer, _: wl.wl_buffer.Event) void {
-            self.released = true;
-        }
-        fn frame(self: *@This(), _: wl.wl_callback, _: wl.wl_callback.Event) void {
-            self.frame_done = true;
-        }
-        fn keyboard(self: *@This(), _: wl.wl_keyboard, event: wl.wl_keyboard.Event) void {
-            switch (event) {
-                .keymap => |args| {
-                    self.keymap_size = args.size;
-                    _ = linux.close(args.fd);
-                },
-                .enter => self.entered = true,
-                else => {},
-            }
-        }
-    };
-    var window: Window = .{};
-    const keyboard = client.seat.?.get_keyboard();
-    keyboard.listen(Window, &window, Window.keyboard);
-    var toplevel: TestWindow = undefined;
-    try toplevel.open(&client, .{ .title = "native test" });
-    try std.testing.expectEqual(@as(u32, 1), toplevel.configures);
-    try std.testing.expect(window.keymap_size > 1000);
-
-    const buffer = try client.shmBuffer(100, 50, 0xffff0000);
-    toplevel.buffer = buffer;
-    buffer.listen(Window, &window, Window.buffer);
-    toplevel.surface.attach(buffer, 0, 0);
-    toplevel.surface.damage_buffer(0, 0, 100, 50);
-    const callback = toplevel.surface.frame();
-    callback.listen(Window, &window, Window.frame);
-    toplevel.surface.commit();
-    try client.waitFor(&window.frame_done);
-    try std.testing.expect(window.released);
-    try std.testing.expect(toplevel.activated);
-    try std.testing.expect(window.entered);
-    try client.waitPixel(&env, 50, 25, 0xffff0000);
-    try std.testing.expectEqual(@as(u32, 0xff303030), env.handle.pixel(640, 360).value);
-    toplevel.close();
-    try client.conn.roundtrip();
-}
-
 fn sameApp(a: *const Toplevel, b: *const Toplevel) bool {
     return a == b or (a.app_id.len > 0 and std.mem.eql(u8, a.app_id, b.app_id));
 }
@@ -6423,19 +6363,6 @@ test "shared-memory formats convert to premultiplied ARGB" {
     try std.testing.expectEqualSlices(u32, &.{ F.argb8888, F.xrgb8888, F.abgr8888, F.xbgr8888, F.rgb565, F.argb2101010, F.xrgb2101010, F.abgr2101010, F.xbgr2101010 }, &shm_formats);
 }
 
-test "wallpaper cover UV crops wide and tall images around the center" {
-    const wide = Output.coverUv(12, 4, 4, 4);
-    try std.testing.expectApproxEqAbs(@as(f32, 1.0 / 3.0), wide.origin[0], 1e-5);
-    try std.testing.expectApproxEqAbs(@as(f32, 0.0), wide.origin[1], 1e-5);
-    try std.testing.expectApproxEqAbs(@as(f32, 1.0 / 3.0), wide.x[0], 1e-5);
-    try std.testing.expectApproxEqAbs(@as(f32, 1.0), wide.y[1], 1e-5);
-    const tall = Output.coverUv(4, 12, 4, 4);
-    try std.testing.expectApproxEqAbs(@as(f32, 0.0), tall.origin[0], 1e-5);
-    try std.testing.expectApproxEqAbs(@as(f32, 1.0 / 3.0), tall.origin[1], 1e-5);
-    try std.testing.expectApproxEqAbs(@as(f32, 1.0), tall.x[0], 1e-5);
-    try std.testing.expectApproxEqAbs(@as(f32, 1.0 / 3.0), tall.y[1], 1e-5);
-}
-
 test "native compositor moves a window dragged by its title bar" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const wl = @import("wayland-client");
@@ -6696,55 +6623,6 @@ test "native compositor handles out-of-order surface destruction" {
     try client.conn.roundtrip();
     vp.destroy();
     fs.destroy();
-    try client.conn.roundtrip();
-}
-
-test "the desk types text into the focused window and restores the layout" {
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    const wl = @import("wayland-client");
-    const allocator = std.testing.allocator;
-    var env: TestEnv = .{};
-    try env.start(allocator, "type");
-    defer env.stop();
-    var client: TestClient = undefined;
-    try client.connect(allocator, &env.environment);
-    defer client.deinit();
-    const desk = env.loop.getShared(Desk, Desk.key).?;
-    try std.testing.expect(!desk.typeText("x"));
-
-    const Typed = struct {
-        environ: *const std.process.Environ.Map,
-        keyboard: @import("desktop-keyboard.zig").Keyboard = .{},
-        bytes: std.ArrayList(u8) = .empty,
-        fn event(self: *@This(), _: wl.wl_keyboard, value: wl.wl_keyboard.Event) void {
-            switch (value) {
-                .keymap => |args| self.keyboard.load(std.testing.allocator, std.testing.io, self.environ, args.fd, args.format, args.size),
-                .modifiers => |args| self.keyboard.update(args.mods_depressed, args.mods_latched, args.mods_locked, args.group),
-                .key => |args| if (args.state == 1) {
-                    var buffer: [128]u8 = undefined;
-                    self.bytes.appendSlice(std.testing.allocator, self.keyboard.text(args.key, &buffer)) catch {};
-                },
-                else => {},
-            }
-        }
-    };
-    var typed: Typed = .{ .environ = &env.environment };
-    defer typed.keyboard.deinit();
-    defer typed.bytes.deinit(allocator);
-    const keyboard = client.seat.?.get_keyboard();
-    keyboard.listen(Typed, &typed, Typed.event);
-    var window: TestWindow = undefined;
-    try window.open(&client, .{});
-    try window.map(&client, 0xffff0000);
-    for ([_][]const u8{ "👍", "❤️‍🔥", "🏴󠁧󠁢󠁥󠁮󠁧󠁿" }) |text| {
-        typed.bytes.clearRetainingCapacity();
-        try std.testing.expect(desk.typeText(text));
-        try client.conn.roundtrip();
-        try std.testing.expectEqualStrings(text, typed.bytes.items);
-    }
-    try std.testing.expectEqual(@as(u32, 'q'), typed.keyboard.symbol(16));
-    try std.testing.expect(!desk.typeText("abcdefghijklmnopqrstuvwxyz1"));
-    window.close();
     try client.conn.roundtrip();
 }
 

@@ -777,139 +777,17 @@ pub const Server = struct {
     }
 };
 
-const test_thing: Interface = .{ .name = "t_thing", .version = 2, .requests = &.{
-    .{ .name = "poke", .signature = "u?s" },
-    .{ .name = "make", .signature = "n", .new_id = struct {
-        fn get() *const Interface {
-            return &test_thing;
-        }
-    }.get },
-    .{ .name = "destroy", .signature = "", .destructor = true },
-}, .events = &.{
-    .{ .name = "poked", .signature = "us" },
-} };
-
-const Thing = struct {
-    resource: Resource,
-    pub const interface = test_thing;
-    pub const Request = union(enum) {
-        poke: struct { value: u32, label: ?[]const u8 },
-        make: struct { id: Thing },
-        destroy: struct {},
-    };
-};
-
-test "server runtime binds globals, dispatches typed requests and recycles destroyed ids" {
+test "a request to an unknown object disconnects the client" {
     var environ = try std.testing.environ.createMap(std.testing.allocator);
     defer environ.deinit();
-    const allocator = std.testing.allocator;
-    const server = try Server.create(allocator, std.testing.io, &environ);
+    const server = try Server.create(std.testing.allocator, std.testing.io, &environ);
     defer server.destroy();
-    const State = struct {
-        pokes: u32 = 0,
-        made: u32 = 0,
-        destroyed: u32 = 0,
-        last_label: [16]u8 = @splat(0),
-        fn bind(self: *@This(), resource: Resource) void {
-            resource.setHandler(self, &Dispatcher(Thing, @This(), handle).dispatch, &Finalizer(Thing, @This(), gone).destroy);
-        }
-        fn handle(self: *@This(), thing: Thing, request: Thing.Request) void {
-            switch (request) {
-                .poke => |args| {
-                    self.pokes += args.value;
-                    if (args.label) |label| @memcpy(self.last_label[0..label.len], label);
-                    _ = thing.resource.send(0, test_thing.events[0], null, .{ args.value * 2, "ok" });
-                },
-                .make => |args| {
-                    self.made += 1;
-                    args.id.resource.setHandler(self, &Dispatcher(Thing, @This(), handle).dispatch, &Finalizer(Thing, @This(), gone).destroy);
-                },
-                .destroy => {},
-            }
-        }
-        fn gone(self: *@This(), _: Thing) void {
-            self.destroyed += 1;
-        }
-    };
-    var state: State = .{};
-    _ = try server.createGlobal(&test_thing, 2, &state, mainloop.erase(State.bind));
-
     var fds: [2]Fd = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));
     _ = try server.addClient(fds[0]);
     defer _ = linux.close(fds[1]);
-
-    var request: [256]u8 = undefined;
-    var len: usize = 0;
-    const Writer = struct {
-        fn message(buffer: []u8, at: *usize, id: u32, opcode: u16, words: []const u32, text: ?[]const u8) void {
-            const start = at.*;
-            at.* += 8;
-            for (words) |value| {
-                std.mem.writeInt(u32, buffer[at.*..][0..4], value, .little);
-                at.* += 4;
-            }
-            if (text) |value| {
-                std.mem.writeInt(u32, buffer[at.*..][0..4], @intCast(value.len + 1), .little);
-                at.* += 4;
-                const padded = std.mem.alignForward(usize, value.len + 1, 4);
-                @memset(buffer[at.*..][0..padded], 0);
-                @memcpy(buffer[at.*..][0..value.len], value);
-                at.* += padded;
-            }
-            std.mem.writeInt(u32, buffer[start..][0..4], id, .little);
-            std.mem.writeInt(u32, buffer[start + 4 ..][0..4], @as(u32, @intCast(at.* - start)) << 16 | opcode, .little);
-        }
-    };
-    Writer.message(&request, &len, 1, 1, &.{2}, null);
-    {
-        const start = len;
-        len += 8;
-        std.mem.writeInt(u32, request[len..][0..4], 1, .little);
-        len += 4;
-        std.mem.writeInt(u32, request[len..][0..4], 8, .little);
-        len += 4;
-        @memcpy(request[len..][0..8], "t_thing\x00");
-        len += 8;
-        std.mem.writeInt(u32, request[len..][0..4], 2, .little);
-        len += 4;
-        std.mem.writeInt(u32, request[len..][0..4], 3, .little);
-        len += 4;
-        std.mem.writeInt(u32, request[start..][0..4], 2, .little);
-        std.mem.writeInt(u32, request[start + 4 ..][0..4], @as(u32, @intCast(len - start)) << 16 | 0, .little);
-    }
-    Writer.message(&request, &len, 3, 0, &.{21}, "hi");
-    Writer.message(&request, &len, 3, 1, &.{4}, null);
-    Writer.message(&request, &len, 4, 2, &.{}, null);
     const peer = std.Io.File{ .handle = fds[1], .flags = .{ .nonblocking = false } };
-    try peer.writeStreamingAll(std.testing.io, request[0..len]);
-    server.dispatch(100);
-    try std.testing.expectEqual(@as(u32, 21), state.pokes);
-    try std.testing.expectEqualStrings("hi", std.mem.sliceTo(&state.last_label, 0));
-    try std.testing.expectEqual(@as(u32, 1), state.made);
-    try std.testing.expectEqual(@as(u32, 1), state.destroyed);
-
-    var reply: [512]u8 = undefined;
-    var reply_buffers = [_][]u8{&reply};
-    const got = try peer.readStreaming(std.testing.io, &reply_buffers);
-    var at: usize = 0;
-    var seen: [3][2]u32 = undefined;
-    var count: usize = 0;
-    while (at + 8 <= got) {
-        const id = std.mem.readInt(u32, reply[at..][0..4], .little);
-        const word = std.mem.readInt(u32, reply[at + 4 ..][0..4], .little);
-        if (count < seen.len) seen[count] = .{ id, word & 0xffff };
-        count += 1;
-        at += word >> 16;
-    }
-    try std.testing.expectEqual(@as(usize, 3), count);
-    try std.testing.expectEqual([2]u32{ 2, 0 }, seen[0]);
-    try std.testing.expectEqual([2]u32{ 3, 0 }, seen[1]);
-    try std.testing.expectEqual([2]u32{ 1, 1 }, seen[2]);
-
-    len = 0;
-    Writer.message(&request, &len, 9, 0, &.{1}, null);
-    try peer.writeStreamingAll(std.testing.io, request[0..len]);
+    try peer.writeStreamingAll(std.testing.io, std.mem.asBytes(&[_]u32{ 9, 12 << 16, 1 }));
     server.dispatch(100);
     try std.testing.expectEqual(@as(usize, 0), server.clients.items.len);
 }

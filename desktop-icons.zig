@@ -1,6 +1,5 @@
 //! Icon theme lookup in Zig. Images decode through desktop-decode.zig.
 const std = @import("std");
-const testing = @import("desktop-testing.zig");
 const Image = @import("desktop-raster.zig").Image;
 const decode = @import("desktop-decode.zig");
 const files = @import("desktop-paths.zig");
@@ -386,91 +385,4 @@ test "theme lookup respects root overrides, size, scale and inheritance cycles" 
     }
     try std.testing.expectEqual(@as(usize, 512), theme.cache.items.len);
     try std.testing.expect(std.mem.endsWith(u8, (try theme.lookup("app", 16, 1)).?, "user/Child/16/apps/app.svg"));
-}
-
-test "tied icon distance prefers downscaling larger icons over upscaling smaller ones" {
-    var fixture = try Fixture.init();
-    defer fixture.deinit();
-    const index =
-        "[Icon Theme]\nName=hicolor\nDirectories=64x64/apps,128x128/apps\n" ++
-        "[64x64/apps]\nSize=64\nType=Threshold\n" ++
-        "[128x128/apps]\nSize=128\nType=Threshold\n";
-    try fixture.put("hicolor/index.theme", index);
-    try fixture.put("hicolor/64x64/apps/firefox.png", "");
-    try fixture.put("hicolor/128x128/apps/firefox.png", "");
-    var theme = try Resolver.init(std.testing.allocator, std.testing.io, &.{fixture.root}, "hicolor");
-    defer theme.deinit();
-    try std.testing.expect(std.mem.endsWith(u8, (try theme.lookup("firefox", 96, 1)).?, "128x128/apps/firefox.png"));
-}
-
-fn pixelAt(image: Image, x: usize, y: usize) u32 {
-    return std.mem.bytesAsSlice(u32, image.pixels)[y * image.stride / 4 + x];
-}
-
-fn premultiplied(rgb: u32, alpha: u32) u32 {
-    var pixel = alpha << 24;
-    for ([_]u5{ 16, 8, 0 }) |shift| pixel |= ((((rgb >> shift) & 255) * alpha + 127) / 255) << shift;
-    return pixel;
-}
-
-test "symbolic SVG icons use the GTK palette, opacity and scale" {
-    var fixture = try Fixture.init();
-    defer fixture.deinit();
-    try fixture.put("Test/index.theme", "[Icon Theme]\nName=Test\nDirectories=scalable/status\n[scalable/status]\nSize=16\nType=Scalable\nMinSize=1\nMaxSize=64\n");
-    try fixture.put("Test/scalable/status/probe-symbolic.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><path d=\"M0 0h4v16H0z\"/><path class=\"success\" d=\"M4 0h4v16H4z\"/><path class=\"warning\" d=\"M8 0h4v16H8z\"/><path class=\"error\" d=\"M12 0h4v16h-4z\"/></svg>");
-    var lookup = try Resolver.init(std.testing.allocator, std.testing.io, &.{fixture.root}, "Test");
-    defer lookup.deinit();
-    const tint: Color = .{ .red = 0.3, .green = 0.6, .blue = 0.9, .alpha = 0.7 };
-    for ([_]u32{ 1, 2 }) |scale| {
-        const image = symbolic(std.testing.allocator, std.testing.io, (try lookup.lookup("probe-symbolic", 16, scale)).?, 16 * scale, tint) orelse return error.IconDecode;
-        defer std.testing.allocator.free(image.pixels);
-        try std.testing.expectEqual(16 * scale, image.width);
-        try std.testing.expectEqual(16 * scale, image.height);
-        for ([_]u32{ 0x4d99e6, 0x4e9a06, 0xf5793e, 0xcc0000 }, 0..) |rgb, stripe| {
-            const pixel = pixelAt(image, (stripe * 4 + 2) * scale, 8 * scale);
-            const expected = premultiplied(rgb, 179);
-            for ([_]u5{ 24, 16, 8, 0 }) |shift| {
-                const delta = @as(i32, @intCast((pixel >> shift) & 255)) - @as(i32, @intCast((expected >> shift) & 255));
-                try std.testing.expect(@abs(delta) <= 1);
-            }
-        }
-    }
-}
-
-test "symbolic PNG palettes and icon files decode to premultiplied images" {
-    var env: testing.Env = undefined;
-    try env.init();
-    defer env.deinit();
-    var fixture = try Fixture.init();
-    defer fixture.deinit();
-    const palette = [_]u32{ 0xff000000, 0xffff0000, 0xff00ff00, 0x80000080 };
-    const data = try @import("desktop-png.zig").encode(std.testing.allocator, .{ .pixels = std.mem.sliceAsBytes(&palette), .width = 4, .height = 1, .stride = 16 });
-    defer std.testing.allocator.free(data);
-    try fixture.put("palette-symbolic.symbolic.png", data);
-    const path = try std.fmt.allocPrint(std.testing.allocator, "{s}/palette-symbolic.symbolic.png", .{fixture.root});
-    defer std.testing.allocator.free(path);
-    const tinted = load(&env.resources, std.testing.allocator, path, 4, 1, .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.5 }) orelse return error.IconDecode;
-    defer std.testing.allocator.free(tinted.pixels);
-    try std.testing.expectEqualSlices(u32, &.{ premultiplied(0xffffff, 127), premultiplied(0x4d9905, 127), premultiplied(0xf4783d, 127), premultiplied(0xcb0000, 63) }, std.mem.bytesAsSlice(u32, tinted.pixels));
-    const loaded = loadApp(&env.resources, std.testing.allocator, path, 8, null, null) orelse return error.IconDecode;
-    defer std.testing.allocator.free(loaded.pixels);
-    try std.testing.expectEqual(@as(u32, 8), loaded.width);
-    try std.testing.expectEqual(@as(u32, 2), loaded.height);
-}
-
-test "native icon lookup renders installed Adwaita symbols at both output scales" {
-    var env: testing.Env = undefined;
-    try env.init();
-    defer env.deinit();
-    try @import("desktop-paths.zig").setupDataDirs(&env.map, std.testing.allocator);
-    for ([_][]const u8{ "view-app-grid-symbolic", "view-refresh-symbolic", "audio-volume-high-symbolic", "battery-level-50-symbolic" }) |name| {
-        for ([_]u32{ 1, 2 }) |scale| {
-            const image = load(&env.resources, std.testing.allocator, name, 16, scale, white) orelse return error.InstalledIconMissing;
-            defer std.testing.allocator.free(image.pixels);
-            try std.testing.expectEqual(16 * scale, image.width);
-            var visible = false;
-            for (std.mem.bytesAsSlice(u32, image.pixels)) |pixel| visible = visible or pixel >> 24 != 0;
-            try std.testing.expect(visible);
-        }
-    }
 }

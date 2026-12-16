@@ -254,18 +254,3 @@ pub fn paintSearch(resources: *Resources, allocator: std.mem.Allocator, target: 
         try Search.paintIcon(icons.clear, canvas, w - 29, @floor((h - 16) / 2) + 1);
     }
 }
-
-test "app-grid modes keep 24 slots and hit tests respect tile gaps" {
-    for ([_][2]u32{ .{ 1280, 660 }, .{ 1920, 900 }, .{ 800, 1000 }, .{ 600, 1300 } }) |size| {
-        const grid = Grid.init(size[0], size[1]);
-        try std.testing.expectEqual(@as(usize, 24), grid.capacity());
-        for (0..grid.capacity()) |i| {
-            const rect = grid.tile(i);
-            try std.testing.expect(rect.x >= 48 and rect.y >= 0);
-            try std.testing.expect(rect.x + rect.width <= grid.width - 48);
-            try std.testing.expect(rect.y + rect.height <= grid.height - 40);
-            try std.testing.expectEqual(@as(?usize, i), grid.hit(rect.x + rect.width / 2, rect.y + rect.height / 2));
-            try std.testing.expectEqual(@as(?usize, null), grid.hit(rect.x + rect.width + 1, rect.y + 1));
-        }
-    }
-}

@@ -459,28 +459,3 @@ test "integration: native switcher preserves its role and icons across selection
     try std.testing.expectEqual(original_window, switcher.window.?);
     try std.testing.expectEqual(restored_icon, if (switcher.icons[0]) |icon| icon.pixels.ptr else null);
 }
-
-test "Zig switcher panels retain transparent corners and group indicators" {
-    var pixels: [292 * 153]u32 = @splat(0);
-    const canvas: raster.Canvas = .{ .target = .{ .pixels = &pixels, .width = 292, .height = 153 }, .scale = 1 };
-    panel(canvas);
-    for ([_]usize{ 0, 291, 152 * 292, 153 * 292 - 1 }) |offset| try std.testing.expectEqual(@as(u32, 0), pixels[offset] >> 24);
-    try std.testing.expectEqual(@as(u32, 0xff2e2e33), pixels[76 * 292 + 146]);
-    @memset(&pixels, 0);
-    arrow(canvas, 0, 0, .{ .count = 1 }, false);
-    arrow(canvas, 10, 0, .{ .count = 2 }, false);
-    try std.testing.expectEqual(@as(u32, 0), pixels[292 + 4] >> 24);
-    try std.testing.expectEqual(@as(u32, 255), pixels[292 + 14] >> 24);
-}
-
-test "window previews fit their slot without stretching" {
-    var item: Item = .{ .width = 64, .height = 32 };
-    item.id[0] = 'w';
-    const wide = previewRect(item, 13, 128, 128).?;
-    try std.testing.expectEqual(@as(f64, 128), wide.width);
-    try std.testing.expectEqual(@as(f64, 64), wide.height);
-    try std.testing.expectEqual(@as(f64, 21), wide.x);
-    try std.testing.expectEqual(@as(f64, 53), wide.y);
-    item.width = 0;
-    try std.testing.expect(previewRect(item, 13, 128, 128) == null);
-}

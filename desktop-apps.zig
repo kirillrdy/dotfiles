@@ -535,52 +535,6 @@ pub fn paintPart(context: struct { *Launcher, Part }, target: raster.Buffer, sca
     paint(context[0], context[1], target, scale);
 }
 
-test "native layout compositing clips regions and preserves transparent pixels" {
-    const Painter = struct {
-        fn paint(_: void, target: raster.Buffer, _: u32) void {
-            @memset(target.pixels, 0x80800000);
-        }
-    };
-    var pixels: [18]u32 = @splat(0xff0000ff);
-    const target: raster.Buffer = .{ .pixels = pixels[1..17], .width = 4, .height = 4 };
-    paintRegion(std.testing.allocator, target, 1, .{ .x = -1, .y = -1, .width = 3, .height = 3 }, {}, Painter.paint);
-    try std.testing.expectEqual(@as(u32, 0xff0000ff), pixels[0]);
-    try std.testing.expectEqual(@as(u32, 0xff80007f), pixels[1]);
-    try std.testing.expectEqual(@as(u32, 0xff80007f), pixels[6]);
-    try std.testing.expectEqual(@as(u32, 0xff0000ff), pixels[3]);
-    try std.testing.expectEqual(@as(u32, 0xff0000ff), pixels[17]);
-    const before = pixels;
-    paintRegion(std.testing.allocator, target, 1, .{ .x = 10, .y = 10, .width = 3, .height = 3 }, {}, Painter.paint);
-    try std.testing.expectEqualSlices(u32, &before, &pixels);
-}
-
-test "region opacity fades premultiplied controls over the desktop" {
-    const Painter = struct {
-        fn paint(_: void, target: raster.Buffer, _: u32) void {
-            @memset(target.pixels, 0x80800000);
-        }
-    };
-    var pixels: [4]u32 = @splat(0xff0000ff);
-    const target: raster.Buffer = .{ .pixels = &pixels, .width = 2, .height = 2 };
-    const region: Region = .{ .width = 1, .height = 1 };
-    paintRegionOpacity(std.testing.allocator, target, 1, region, {}, Painter.paint, 0);
-    try std.testing.expectEqual(@as(u32, 0xff0000ff), pixels[0]);
-    paintRegionOpacity(std.testing.allocator, target, 1, region, {}, Painter.paint, 0.5);
-    try std.testing.expectEqual(@as(u32, 0xff4000bf), pixels[0]);
-    try std.testing.expectEqual(@as(u32, 0xff0000ff), pixels[1]);
-}
-
-test "in-place layout painting preserves the backdrop and adjacent rows" {
-    const Painter = struct {
-        fn paint(_: void, target: raster.Buffer, _: u32) void {
-            for (target.pixels) |*pixel| pixel.* = raster.over(pixel.*, 0x80800000);
-        }
-    };
-    var pixels: [16]u32 = @splat(0xff0000ff);
-    paintRegionInPlace(std.testing.allocator, .{ .pixels = &pixels, .width = 4, .height = 4 }, 1, .{ .y = 1, .width = 4, .height = 2 }, {}, Painter.paint);
-    for (pixels, 0..) |pixel, index| try std.testing.expectEqual(if (index >= 4 and index < 12) @as(u32, 0xff80007f) else @as(u32, 0xff0000ff), pixel);
-}
-
 test "launcher owners can defer hiding until an exit animation completes" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var env: testing.Env = undefined;

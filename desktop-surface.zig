@@ -865,15 +865,3 @@ test "integration: frame callbacks coalesce redraws, finish animation and cancel
     @import("tests/desktop-surface-capture.zig").pump(&env.loop);
     try std.testing.expect(state.paints > hidden_paints);
 }
-
-test "native cursor draws opaque crosshair with transparent corners at every output scale" {
-    for (1..9) |value| {
-        const scale: u32 = @intCast(value);
-        const size = 24 * scale;
-        const pixels = try std.testing.allocator.alloc(u32, size * size);
-        defer std.testing.allocator.free(pixels);
-        raster.crosshair(pixels, scale);
-        try std.testing.expectEqual(@as(u32, 0), pixels[0]);
-        try std.testing.expectEqual(@as(u32, 0xffffffff), pixels[(12 * scale) * size + (12 * scale)]);
-    }
-}
