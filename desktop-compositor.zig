@@ -3511,24 +3511,21 @@ const Compositor = struct {
     wallpaper: ?Image = null,
     wallpaper_texture: ?*Gpu.Texture = null,
 
-    fn init(self: *Compositor, backend: Backend, width: u32, height: u32, count: usize) !void {
+    fn init(self: *Compositor, mode: Mode) !void {
         self.seat = .{ .comp = self };
-        switch (backend) {
-            .drm => self.drm = try Drm.create(self.environ, self),
+        switch (mode) {
+            .session, .greeter => self.drm = try Drm.create(self.environ, self),
             .headless => {
                 self.renderer = Gpu.Renderer.init(self.allocator, null) catch |err| {
                     std.log.err("compositor: no offscreen Vulkan renderer ({s})", .{@errorName(err)});
                     return err;
                 };
                 std.log.info("compositor: rendering headless with Vulkan on {s}", .{self.renderer.?.name()});
+                const output = try Output.create(self, 0, headless_size[0], headless_size[1]);
+                errdefer output.destroy();
+                output.usable = output.box();
+                try self.outputs.append(self.allocator, output);
             },
-        }
-        for (0..if (backend == .drm) 0 else count) |index| {
-            const output = try Output.create(self, index, width, height);
-            errdefer output.destroy();
-            output.x = @intCast(index * width);
-            output.usable = output.box();
-            try self.outputs.append(self.allocator, output);
         }
         try self.seat.init();
         self.blank_timer = self.server.loop.timer(self, blankTimeout);
@@ -4978,9 +4975,13 @@ const Compositor = struct {
     }
 
     fn bindDataDevice(self: *Compositor, resource: anytype, kind: Clip, comptime handler: anytype) void {
-        const device = self.dataDevice(resource.resource, kind) orelse return;
+        const device = create(DataDevice, self, .{ .comp = self, .resource = resource.resource, .kind = kind }) orelse return;
+        self.data_devices.append(self.allocator, device) catch return self.allocator.destroy(device);
         resource.setHandler(DataDevice, device, handler, goneAs(DataDevice, @TypeOf(resource)));
-        self.offerToNewDevice(device);
+        const focused = if (self.seat.keyboard_focus) |surface| surface.resource.client() == device.resource.client else false;
+        if (kind != .control and !focused) return;
+        if (device.carries(false)) device.offer(self.selection, false);
+        if (device.carries(true)) device.offer(self.primary_selection, true);
     }
 
     fn dataDeviceManagerRequest(self: *Compositor, _: ws.wl_data_device_manager, request: ws.wl_data_device_manager.Request) void {
@@ -5005,22 +5006,6 @@ const Compositor = struct {
             .get_data_device => |args| self.bindDataDevice(args.id, .control, DataDevice.controlRequest),
             .destroy => {},
         }
-    }
-
-    fn dataDevice(self: *Compositor, resource: wire.Resource, kind: Clip) ?*DataDevice {
-        const device = create(DataDevice, self, .{ .comp = self, .resource = resource, .kind = kind }) orelse return null;
-        self.data_devices.append(self.allocator, device) catch {
-            self.allocator.destroy(device);
-            return null;
-        };
-        return device;
-    }
-
-    fn offerToNewDevice(self: *Compositor, device: *DataDevice) void {
-        const focused = if (self.seat.keyboard_focus) |surface| surface.resource.client() == device.resource.client else false;
-        if (device.kind != .control and !focused) return;
-        if (device.carries(false)) device.offer(self.selection, false);
-        if (device.carries(true)) device.offer(self.primary_selection, true);
     }
 
     fn setSelection(self: *Compositor, source: ?*DataSource, is_primary: bool) void {
@@ -5750,9 +5735,9 @@ const default_cursor = blk: {
     };
 };
 
+/// Unit tests render headless, without a display.
 pub const Mode = enum { session, headless, greeter };
-
-pub const Backend = enum { headless, drm };
+const headless_size = [2]u32{ 1280, 720 };
 
 pub const Handle = struct {
     allocator: std.mem.Allocator,
@@ -5760,30 +5745,22 @@ pub const Handle = struct {
     environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     resources: *Resources,
-    mode: Mode = .headless,
+    mode: Mode,
     stopping: std.atomic.Value(bool) = .init(false),
-    backend: Backend,
     task: std.Io.Future(void) = undefined,
     stop_fd: wire.Fd = -1,
     ready: std.Io.Event = .unset,
     env_ready: std.Io.Event = .unset,
     failed: bool = false,
     socket: [32:0]u8 = @splat(0),
-    width: u32 = 1280,
-    height: u32 = 720,
     snapshot_lock: std.Io.Mutex = .init,
     snapshot: []u32 = &.{},
-    snapshot_frames: u64 = 0,
     desk: *Desk = undefined,
 
     pub fn start(allocator: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode) !*Handle {
-        return startWith(allocator, io, environ, loop, resources, mode, .drm);
-    }
-
-    fn startWith(allocator: std.mem.Allocator, io: std.Io, environ: *std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, backend: Backend) !*Handle {
         const self = try allocator.create(Handle);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .mode = mode, .backend = backend };
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .mode = mode };
         self.desk = try Desk.create(allocator, io, loop);
         errdefer self.desk.destroy();
         const opened = std.os.linux.eventfd(0, std.os.linux.EFD.CLOEXEC | std.os.linux.EFD.NONBLOCK);
@@ -5829,47 +5806,38 @@ pub const Handle = struct {
         self.allocator.destroy(self);
     }
 
-    fn signal(self: *Handle) void {
-        self.ready.set(self.io);
-    }
-
     fn stopReady(running: *bool, _: []const u8, _: u32) bool {
         running.* = false;
         return false;
     }
 
     fn worker(self: *Handle) void {
-        const allocator = self.allocator;
-        const server = wire.Server.create(allocator, self.io, self.environ) catch {
+        self.serve() catch |err| {
+            std.log.err("compositor: {s}: {s}", .{ @tagName(self.mode), @errorName(err) });
             self.failed = true;
-            self.signal();
-            return;
+            self.ready.set(self.io);
         };
+    }
+
+    /// Fails only before `ready` is set.
+    fn serve(self: *Handle) !void {
+        const allocator = self.allocator;
+        const server = try wire.Server.create(allocator, self.io, self.environ);
         defer server.destroy();
         var comp: Compositor = .{ .allocator = allocator, .io = self.io, .environ = self.environ, .loop = self.loop, .resources = self.resources, .server = server, .show_ui = self.mode == .session, .greeter = self.mode == .greeter };
         comp.desk = self.desk;
         comp.seat = .{ .comp = &comp };
         defer comp.deinit();
         defer self.desk.shutdown();
-        const backend = self.backend;
-        comp.init(backend, self.width, self.height, 1) catch |err| {
-            std.log.err("compositor: {s} backend: {s}", .{ @tagName(backend), @errorName(err) });
-            self.failed = true;
-            self.signal();
-            return;
-        };
-        const name = server.addSocketAuto() catch {
-            self.failed = true;
-            self.signal();
-            return;
-        };
+        try comp.init(self.mode);
+        const name = try server.addSocketAuto();
         @memcpy(self.socket[0..name.len], name);
         self.desk.mutex.lockUncancelable(self.io);
         self.desk.comp = &comp;
         self.desk.mutex.unlock(self.io);
         var running = true;
         _ = server.loop.read(self.stop_fd, 8, &running, stopReady);
-        self.signal();
+        self.ready.set(self.io);
         self.env_ready.waitUncancelable(self.io);
         while (running and !server.quit) {
             const output = comp.outputs.items[0];
@@ -5889,14 +5857,13 @@ pub const Handle = struct {
             self.snapshot = self.allocator.alloc(u32, output.pixels.len) catch &.{};
         }
         if (self.snapshot.len == output.pixels.len) @memcpy(self.snapshot, output.pixels);
-        self.snapshot_frames = output.frames;
     }
 
-    pub fn pixel(self: *Handle, x: u32, y: u32) struct { value: u32, frames: u64 } {
+    pub fn pixel(self: *Handle, x: u32, y: u32) u32 {
         self.snapshot_lock.lockUncancelable(self.io);
         defer self.snapshot_lock.unlock(self.io);
-        if (self.snapshot.len == 0) return .{ .value = 0, .frames = 0 };
-        return .{ .value = self.snapshot[@as(usize, y) * self.width + x], .frames = self.snapshot_frames };
+        if (self.snapshot.len == 0) return 0;
+        return self.snapshot[@as(usize, y) * headless_size[0] + x];
     }
 };
 
@@ -5917,7 +5884,7 @@ const TestEnv = struct {
         try self.environment.put("XDG_RUNTIME_DIR", dir);
         self.resources = .init(allocator, std.testing.io, &self.environment);
         self.loop = .init(allocator, std.testing.io);
-        self.handle = try Handle.startWith(allocator, std.testing.io, &self.environment, &self.loop, &self.resources, .headless, .headless);
+        self.handle = try Handle.start(allocator, std.testing.io, &self.environment, &self.loop, &self.resources, .headless);
     }
 
     fn stop(self: *TestEnv) void {
@@ -6018,8 +5985,8 @@ const TestClient = struct {
 
     fn waitPixel(self: *TestClient, env: *TestEnv, x: u32, y: u32, color: u32) !void {
         const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
-        while (env.handle.pixel(x, y).value != color and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) try self.pump();
-        try std.testing.expectEqual(color, env.handle.pixel(x, y).value);
+        while (env.handle.pixel(x, y) != color and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) try self.pump();
+        try std.testing.expectEqual(color, env.handle.pixel(x, y));
     }
 
     fn isSet(value: anytype) bool {
@@ -6696,11 +6663,11 @@ test "the desk places windows, switches workspaces and draws previews under the 
     surface.attach(buffer, 0, 0);
     surface.commit();
     try client.waitPixel(&env, 50, 50, 0xffff0000);
-    try std.testing.expect(env.handle.pixel(150, 150).value != 0xffff0000);
+    try std.testing.expect(env.handle.pixel(150, 150) != 0xffff0000);
     desk.clearPreviews(.overview);
     const deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 3_000_000;
-    while (env.handle.pixel(50, 50).value == 0xffff0000 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) try client.pump();
-    try std.testing.expect(env.handle.pixel(50, 50).value != 0xffff0000);
+    while (env.handle.pixel(50, 50) == 0xffff0000 and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < deadline) try client.pump();
+    try std.testing.expect(env.handle.pixel(50, 50) != 0xffff0000);
 
     buffer.destroy();
     layer.destroy();

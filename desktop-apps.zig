@@ -482,10 +482,6 @@ pub fn paintRegionInPlace(allocator: std.mem.Allocator, target: raster.Buffer, s
         painter(context, .{ .pixels = target.pixels[first * target.width .. (first + height) * target.width], .width = width, .height = height }, scale);
         return;
     }
-    paintRegion(allocator, target, scale, region, context, painter);
-}
-
-fn paintRegion(allocator: std.mem.Allocator, target: raster.Buffer, scale: u32, region: Region, context: anytype, comptime painter: anytype) void {
     paintRegionOpacity(allocator, target, scale, region, context, painter, 1);
 }
 

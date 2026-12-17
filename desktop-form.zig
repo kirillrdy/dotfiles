@@ -311,7 +311,6 @@ pub const Form = struct {
     }
     pub fn redraw(self: *Form) void {
         if (!self.closed) self.window.redraw();
-        self.syncInput();
     }
     pub fn show(self: *Form) void {
         self.relayout();
@@ -476,7 +475,6 @@ pub const Form = struct {
         const id = self.focus orelse return null;
         return if (!self.closed and !self.window.closing and self.active(id)) self.get(id).entry else null;
     }
-    fn syncInput(_: *Form) void {}
     fn key(self: *Form, _: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
         self.input_modifiers = modifiers;
         if (!pressed or self.closed or self.window.blocked()) return true;

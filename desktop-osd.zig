@@ -73,18 +73,15 @@ const Overlay = struct {
 
 pub const Server = struct {
     allocator: std.mem.Allocator,
-    ready: bool = false,
     dead: bool = false,
     overlays: std.ArrayList(*Overlay) = .empty,
     client: ?*native.Client = null,
     listener: native.Listener = undefined,
     queue: std.ArrayList(Work) = .empty,
     active: ?Work = null,
-    state: State = .{ .percent = 0 },
     last_kind: Kind = .volume,
     last_state: State = .{ .percent = 0 },
     audio_service: ?*audio.Service = null,
-    owns_audio: bool = false,
     audio_busy: bool = false,
     hide_timer: u32 = 0,
     feedback_player: audio.Feedback,
@@ -93,7 +90,7 @@ pub const Server = struct {
         return .{ .allocator = allocator, .feedback_player = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop } };
     }
 
-    pub fn start(self: *Server, shared: ?*audio.Service) !void {
+    pub fn start(self: *Server, audio_service: ?*audio.Service) !void {
         const client = try native.Client.acquire(self.allocator, self.feedback_player.io, self.feedback_player.environ, self.feedback_player.loop);
         self.client = client;
         self.listener = .{ .callbacks = .{ .added = mainloop.erase(added), .removed = mainloop.erase(removed), .changed = mainloop.erase(changed) }, .data = self };
@@ -105,9 +102,7 @@ pub const Server = struct {
             self.client = null;
         }
         try client.subscribe(&self.listener);
-        self.audio_service = shared orelse try audio.Service.create(self.allocator, self.feedback_player.io, self.feedback_player.environ, self.feedback_player.loop, &audioChanged, self);
-        self.owns_audio = shared == null;
-        self.ready = true;
+        self.audio_service = audio_service;
     }
 
     fn added(self: *Server, output: *native.Output) void {
@@ -163,7 +158,6 @@ pub const Server = struct {
         const work = self.active.?;
         service.apply(if (work.kind == .microphone) .input else .output, if (work.delta == 0) .toggle else .{ .step = work.delta }, mainloop.erase(audioDone), self);
     }
-    fn audioChanged(_: ?*anyopaque, _: *audio.Service) void {}
     fn audioDone(self: *Server, result: audio.Result) void {
         self.audio_busy = false;
         if (self.dead) return;
@@ -199,7 +193,6 @@ pub const Server = struct {
         self.dead = true;
         self.feedback_player.loop.cancel(&self.hide_timer);
         if (self.audio_service) |service| service.cancel(self);
-        if (self.owns_audio) if (self.audio_service) |service| service.destroy();
         self.feedback_player.deinit();
         while (self.audio_busy) _ = self.feedback_player.loop.iteration(true);
         self.audio_service = null;

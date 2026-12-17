@@ -110,7 +110,6 @@ const Indicator = struct {
 pub const State = struct {
     available: bool = false,
     iwd_available: bool = false,
-    networkd_available: bool = false,
     has_wifi: bool = false,
     wifi_enabled: bool = false,
     hardware_enabled: bool = true,
@@ -140,7 +139,6 @@ pub const State = struct {
         self.profiles.clearRetainingCapacity();
         self.available = false;
         self.iwd_available = false;
-        self.networkd_available = false;
         self.has_wifi = false;
         self.wifi_enabled = false;
         self.hardware_enabled = true;
@@ -508,7 +506,6 @@ pub const Service = struct {
         self.state.clear(allocator);
         const iwd_up = if (self.iwd) |mgr| mgr.owner != null else false;
         self.state.iwd_available = iwd_up;
-        self.state.networkd_available = self.networkd_owner;
         self.state.available = iwd_up or self.networkd_owner;
 
         var connected_known: []const u8 = "";

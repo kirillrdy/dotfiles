@@ -71,7 +71,6 @@ pub const View = struct {
     has_wifi: bool = false,
     radio: bool = false,
     hardware: bool = true,
-    busy: bool = false,
     searching: bool = false,
     rows: []const Row = &.{},
     battery: battery.State = .{},

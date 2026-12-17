@@ -14,7 +14,6 @@ pub const View = struct {
     location: usize = 0,
     back: usize = 0,
     forward: usize = 0,
-    up: usize = 0,
     search: usize = 0,
     query: usize = 0,
     folder_search: usize = 0,

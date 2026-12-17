@@ -303,7 +303,6 @@ pub const Service = struct {
     delivery: u32 = 0,
     value: State = .{},
     sent: bool = false,
-    pending: bool = true,
     stopped: bool = false,
 
     pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, callback: *const fn (?*anyopaque, State) void, data: ?*anyopaque) !*Service {
@@ -320,7 +319,6 @@ pub const Service = struct {
     pub fn stop(self: *Service) void {
         if (self.stopped) return;
         self.stopped = true;
-        self.pending = false;
         if (self.watcher) |*watcher| watcher.cancel(self.io);
         self.watcher = null;
         self.reads.cancel(self.io);
@@ -349,7 +347,6 @@ pub const Service = struct {
         self.delivery = 0;
         self.mailbox.unlock(self.io);
         const state = latest orelse return false;
-        self.pending = false;
         if (!self.sent or !std.meta.eql(self.value, state)) {
             self.value = state;
             self.sent = true;

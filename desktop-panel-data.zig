@@ -18,7 +18,6 @@ pub const Graph = struct {
     values: []const f64,
     colors: []const u32 = &.{},
     sequence: i64,
-    markup: []const u8 = "",
     tooltip: []const u8 = "",
     maximum: f64 = 0,
 };
@@ -55,7 +54,6 @@ pub fn cpuUsage(previous: [8]u64, current: [8]u64) [5]f64 {
     for (values, &result) |value, *out| out.* = @as(f64, @floatFromInt(value)) * 100 / total;
     return result;
 }
-pub const Memory = struct { values: [3]f64, used: f64, total: f64 };
 
 fn field(contents: []const u8, key: []const u8) []const u8 {
     var lines = std.mem.splitScalar(u8, contents, '\n');
@@ -69,25 +67,21 @@ fn integerField(contents: []const u8, key: []const u8) u64 {
     var words = std.mem.tokenizeAny(u8, field(contents, key), " \t");
     return std.fmt.parseInt(u64, words.next() orelse "0", 10) catch 0;
 }
-pub fn memoryUsage(contents: []const u8) Memory {
+pub fn memoryUsage(contents: []const u8) [3]f64 {
     const total = @max(1, integerField(contents, "MemTotal"));
     const cache = (integerField(contents, "Cached") + integerField(contents, "SReclaimable")) -| integerField(contents, "Shmem");
     const buffers = integerField(contents, "Buffers");
     const used = total -| (integerField(contents, "MemFree") + buffers + cache);
-    return memoryShares(total, .{ used, buffers, cache }, 1024 * 1024);
+    return memoryShares(total, .{ used, buffers, cache });
 }
-fn memoryShares(total: u64, parts: [3]u64, per_gib: f64) Memory {
+fn memoryShares(total: u64, parts: [3]u64) [3]f64 {
     const whole: f64 = @floatFromInt(@max(1, total));
     var values: [3]f64 = undefined;
     for (parts, &values) |value, *out| out.* = @as(f64, @floatFromInt(value)) * 100 / whole;
-    return .{ .values = values, .used = @as(f64, @floatFromInt(parts[0])) / per_gib, .total = whole / per_gib };
+    return values;
 }
 test "macOS memory counts cache apart from programs" {
-    const gib = 1024 * 1024 * 1024;
-    const result = memoryShares(16 * gib, .{ 4 * gib, 0, 8 * gib }, gib);
-    try std.testing.expectEqual([3]f64{ 25, 0, 50 }, result.values);
-    try std.testing.expectEqual(@as(f64, 4), result.used);
-    try std.testing.expectEqual(@as(f64, 16), result.total);
+    try std.testing.expectEqual([3]f64{ 25, 0, 50 }, memoryShares(16, .{ 4, 0, 8 }));
 }
 fn readCpu(allocator: std.mem.Allocator, io: std.Io) ![8]u64 {
     if (darwin) {
@@ -96,10 +90,10 @@ fn readCpu(allocator: std.mem.Allocator, io: std.Io) ![8]u64 {
     }
     return cpuCounters(try read(allocator, io, "/proc/stat"));
 }
-fn readMemory(allocator: std.mem.Allocator, io: std.Io) !Memory {
+fn readMemory(allocator: std.mem.Allocator, io: std.Io) ![3]f64 {
     if (darwin) {
         const bytes = macos.memory() orelse return error.MemoryUnavailable;
-        return memoryShares(bytes.total, .{ bytes.used, 0, bytes.cache }, 1024 * 1024 * 1024);
+        return memoryShares(bytes.total, .{ bytes.used, 0, bytes.cache });
     }
     return memoryUsage(try read(allocator, io, "/proc/meminfo"));
 }
@@ -127,30 +121,6 @@ fn networkCounters(allocator: std.mem.Allocator, io: std.Io) ![2]u64 {
     }
     return result;
 }
-pub fn shortNumber(allocator: std.mem.Allocator, value: f64) ![]const u8 {
-    if (!std.math.isFinite(value)) return error.InvalidNumber;
-    if (value == 0) return allocator.dupe(u8, "0");
-    const digits = 3;
-    var exponent: i32 = @intFromFloat(@floor(@log10(@abs(value))));
-    if (@round(@abs(value) * std.math.pow(f64, 10, @floatFromInt(digits - 1 - exponent))) >= std.math.pow(f64, 10, digits)) exponent += 1;
-    const decimals: usize = @intCast(@max(0, digits - 1 - exponent));
-    const text = try std.fmt.allocPrint(allocator, "{d:.[1]}", .{ value, decimals });
-    if (std.mem.indexOfScalar(u8, text, '.') == null) return text;
-    return std.mem.trimEnd(u8, std.mem.trimEnd(u8, text, "0"), ".");
-}
-fn rateText(allocator: std.mem.Allocator, rate: f64) ![]const u8 {
-    var value = @max(0, rate) / 1024;
-    var unit: []const u8 = "KiB/s";
-    if (value >= 1024) {
-        value /= 1024;
-        unit = "MiB/s";
-    }
-    if (value >= 1024) {
-        value /= 1024;
-        unit = "GiB/s";
-    }
-    return std.fmt.allocPrint(allocator, "{s}<span size=\"62.5%\" alpha=\"65%\"> {s}</span>", .{ try shortNumber(allocator, value), unit });
-}
 pub const Monitor = struct {
     previous_cpu: [8]u64,
     previous_net: [2]u64,
@@ -158,7 +128,7 @@ pub const Monitor = struct {
     last: [3]f64 = @splat(-10),
     sequences: [3]u64 = @splat(0),
     cpu: [5]f64 = @splat(0),
-    memory: Memory = .{ .values = .{ 0, 0, 0 }, .used = 0, .total = 0 },
+    memory: [3]f64 = @splat(0),
     down: f64 = 0,
     up: f64 = 0,
 
@@ -191,9 +161,9 @@ pub const Monitor = struct {
         }
         const percent = @round(self.cpu[0] + self.cpu[1] + self.cpu[2] + self.cpu[3] + self.cpu[4]);
         const graphs = try allocator.alloc(Graph, 3);
-        graphs[0] = .{ .values = try allocator.dupe(f64, &self.cpu), .colors = &cpu_colors, .sequence = @intCast(self.sequences[0]), .markup = try std.fmt.allocPrint(allocator, "{d:.0}<span size=\"62.5%\" alpha=\"65%\">%</span>", .{percent}), .tooltip = try std.fmt.allocPrint(allocator, "CPU: {d:.0}%", .{percent}), .maximum = 100 };
-        graphs[1] = .{ .values = try allocator.dupe(f64, &self.memory.values), .colors = &memory_colors, .sequence = @intCast(self.sequences[1]), .markup = try std.fmt.allocPrint(allocator, "{s} / {s}<span size=\"62.5%\" alpha=\"65%\"> GiB</span>", .{ try shortNumber(allocator, self.memory.used), try shortNumber(allocator, self.memory.total) }), .tooltip = try std.fmt.allocPrint(allocator, "Memory: {d:.0}% programs, {d:.0}% buffers, {d:.0}% cache", .{ self.memory.values[0], self.memory.values[1], self.memory.values[2] }), .maximum = 100 };
-        graphs[2] = .{ .values = try allocator.dupe(f64, &.{ self.down, 0, self.up, 0, 0 }), .colors = &network_colors, .sequence = @intCast(self.sequences[2]), .markup = try std.fmt.allocPrint(allocator, "{s}\n{s}", .{ try rateText(allocator, self.down), try rateText(allocator, self.up) }), .tooltip = try std.fmt.allocPrint(allocator, "Download: {d:.1} KiB/s\nUpload: {d:.1} KiB/s", .{ self.down / 1024, self.up / 1024 }) };
+        graphs[0] = .{ .values = try allocator.dupe(f64, &self.cpu), .colors = &cpu_colors, .sequence = @intCast(self.sequences[0]), .tooltip = try std.fmt.allocPrint(allocator, "CPU: {d:.0}%", .{percent}), .maximum = 100 };
+        graphs[1] = .{ .values = try allocator.dupe(f64, &self.memory), .colors = &memory_colors, .sequence = @intCast(self.sequences[1]), .tooltip = try std.fmt.allocPrint(allocator, "Memory: {d:.0}% programs, {d:.0}% buffers, {d:.0}% cache", .{ self.memory[0], self.memory[1], self.memory[2] }), .maximum = 100 };
+        graphs[2] = .{ .values = try allocator.dupe(f64, &.{ self.down, 0, self.up, 0, 0 }), .colors = &network_colors, .sequence = @intCast(self.sequences[2]), .tooltip = try std.fmt.allocPrint(allocator, "Download: {d:.1} KiB/s\nUpload: {d:.1} KiB/s", .{ self.down / 1024, self.up / 1024 }) };
         return .{ .monitors = graphs };
     }
 };

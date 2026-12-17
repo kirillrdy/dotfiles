@@ -237,7 +237,6 @@ pub const Settings = struct {
     fn sensitivity(self: *Settings) void {
         const idle = self.network_operations == 0;
         self.ui.get(self.view.refresh).enabled = idle;
-        self.view.busy = !idle;
         self.ui.setEnabled(idle and self.network_client != null and self.network_client.?.state().available);
     }
     pub fn destroy(self: *Settings) void {

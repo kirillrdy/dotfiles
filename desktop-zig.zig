@@ -322,12 +322,10 @@ fn helperStatus(status: u8) void {
 const mainloop = @import("desktop-loop");
 const paths = @import("desktop-paths.zig");
 const portal = @import("desktop-portal.zig");
-const audio = @import("desktop-audio.zig");
 const battery = @import("desktop-battery.zig");
 const askpass_view = @import("desktop-askpass-view.zig");
 const screenshot = @import("desktop-screenshot.zig");
 const emoji = @import("desktop-emoji.zig");
-const lock = @import("desktop-lock.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const auth_dialog = @import("desktop-auth-dialog.zig");
 const commands = @import("desktop-command.zig");

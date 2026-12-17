@@ -20,7 +20,7 @@ test "integration: Linux virtual files are read despite reporting size zero" {
     try expect(counters[0] + counters[2] + counters[3] > 0);
     const meminfo = try panel.read(allocator, std.testing.io, "/proc/meminfo");
     defer allocator.free(meminfo);
-    try expect(panel.memoryUsage(meminfo).total > 0.001);
+    try expect(panel.memoryUsage(meminfo)[0] > 0);
 }
 test "CPU categories share one total; idle and counter resets stay zero" {
     try equal([5]f64{ 20, 10, 5, 5, 10 }, panel.cpuUsage(@as([8]u64, @splat(0)), .{ 20, 5, 10, 50, 5, 3, 4, 3 }));
@@ -30,22 +30,8 @@ test "CPU categories share one total; idle and counter resets stay zero" {
 }
 test "memory separates programs buffers and cache" {
     const result = panel.memoryUsage("MemTotal: 1048576 kB\nMemFree: 262144 kB\nBuffers: 131072 kB\nCached: 262144 kB\nSReclaimable: 131072 kB\nShmem: 131072 kB\n");
-    try equal([3]f64{ 37.5, 12.5, 25 }, result.values);
-    try equal(@as(f64, 0.375), result.used);
-    try equal(@as(f64, 1), result.total);
-    try expect(panel.memoryUsage("MemTotal: 0 kB\nMemFree: 0 kB\n").total > 0);
-}
-test "panel numbers keep three significant digits" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-    const cases = [_]struct { f64, []const u8 }{
-        .{ 0, "0" },       .{ 0.375, "0.375" }, .{ 0.001234, "0.00123" }, .{ 1, "1" },
-        .{ 1.5, "1.5" },   .{ 9.996, "10" },    .{ 15.64, "15.6" },       .{ 62.5, "62.5" },
-        .{ 99.96, "100" }, .{ 123.4, "123" },   .{ 1023.6, "1024" },      .{ -2.5, "-2.5" },
-    };
-    for (cases) |case| try strings(case[1], try panel.shortNumber(allocator, case[0]));
-    try std.testing.expectError(error.InvalidNumber, panel.shortNumber(allocator, std.math.nan(f64)));
+    try equal([3]f64{ 37.5, 12.5, 25 }, result);
+    try equal([3]f64{ 100, 0, 0 }, panel.memoryUsage("MemTotal: 0 kB\nMemFree: 0 kB\n"));
 }
 test "panel appends native battery state and omits absent batteries" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

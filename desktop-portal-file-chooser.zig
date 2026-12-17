@@ -94,7 +94,6 @@ pub const Dialog = struct {
         self.accept_item = try ui.addPinned(.button, if (accept_label) |label| label else if (kind == .open) "Open" else "Save");
         self.view = .{
             .path = self.path_item,
-            .up = self.up_item,
             .location = self.go_item,
             .hidden = self.hidden_item,
             .name = self.name_item,
