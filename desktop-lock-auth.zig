@@ -1,76 +1,55 @@
 //! Password verification via the setuid unix_chkpwd helper, without libpam.
-//! Runs off the Wayland thread; credentials are sent over a private socketpair
-//! and never appear in arguments or environment variables.
+//! Runs off the Wayland thread; the password goes to the helper's stdin and
+//! never appears in arguments or environment variables.
 const std = @import("std");
 const linux = std.os.linux;
 
-const default_helper: [*:0]const u8 = "/run/wrappers/bin/unix_chkpwd";
+const default_helper = "/run/wrappers/bin/unix_chkpwd";
 
-pub fn authenticate(user: [*:0]const u8, password: [*:0]const u8) bool {
-    const ok = authenticateWith(default_helper, user, password);
-    if (!ok) std.log.warn("auth: authentication failure for {s}", .{std.mem.span(user)});
+pub fn authenticate(allocator: std.mem.Allocator, io: std.Io, user: []const u8, password: []const u8) bool {
+    const ok = authenticateWith(allocator, io, default_helper, user, password);
+    if (!ok) std.log.warn("auth: authentication failure for {s}", .{user});
     return ok;
 }
 
-fn authenticateWith(helper: [*:0]const u8, user: [*:0]const u8, password: [*:0]const u8) bool {
-    const pass = std.mem.span(password);
-    if (pass.len == 0 or pass.len > 4096) return false;
-    if (!runHelper(helper, user, "nonull", pass.ptr[0 .. pass.len + 1])) return false;
-    return runHelper(helper, user, "chkexpiry", null);
+fn authenticateWith(allocator: std.mem.Allocator, io: std.Io, helper: []const u8, user: []const u8, password: []const u8) bool {
+    if (password.len == 0 or password.len > 4096) return false;
+    if (!runHelper(allocator, io, helper, user, "nonull", password)) return false;
+    return runHelper(allocator, io, helper, user, "chkexpiry", null);
 }
 
-fn runHelper(helper: [*:0]const u8, user: [*:0]const u8, mode: [*:0]const u8, input: ?[]const u8) bool {
-    var fds: [2]i32 = .{ -1, -1 };
-    if (input != null) {
-        if (linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds) != 0) return false;
+/// Runs the helper with an empty environment; `password`, when given, is
+/// written NUL-terminated to its stdin, which is then closed. Stdin is a
+/// socket rather than a pipe so a helper that exits early cannot kill us
+/// with SIGPIPE.
+fn runHelper(allocator: std.mem.Allocator, io: std.Io, helper: []const u8, user: []const u8, mode: []const u8, password: ?[]const u8) bool {
+    var fds: [2]i32 = undefined;
+    if (password != null and linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds) != 0) return false;
+    const input: ?std.Io.net.Stream = if (password != null) .{ .socket = .{ .handle = fds[1], .address = undefined } } else null;
+    var environ: std.process.Environ.Map = .init(allocator);
+    defer environ.deinit();
+    const spawned = spawned: {
+        const stdin_file: std.Io.File = .{ .handle = fds[0], .flags = .{ .nonblocking = false } };
+        defer if (password != null) stdin_file.close(io);
+        break :spawned std.process.spawn(io, .{
+            .argv = &.{ helper, user, mode },
+            .environ_map = &environ,
+            .stdin = if (password != null) .{ .file = stdin_file } else .ignore,
+            .stdout = .ignore,
+            .stderr = .ignore,
+        });
+    };
+    if (input) |stream| {
+        if (spawned) |_| {
+            var writer = stream.writer(io, &.{});
+            writer.interface.writeAll(password.?) catch {};
+            writer.interface.writeAll(&.{0}) catch {};
+        } else |_| {}
+        stream.close(io);
     }
-    const forked = linux.fork();
-    if (linux.errno(forked) != .SUCCESS) {
-        if (fds[0] >= 0) _ = linux.close(fds[0]);
-        if (fds[1] >= 0) _ = linux.close(fds[1]);
-        return false;
-    }
-    const child: linux.pid_t = @intCast(forked);
-    if (child == 0) {
-        if (fds[1] >= 0) _ = linux.close(fds[1]);
-        const opened = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
-        if (linux.errno(opened) != .SUCCESS) linux.exit_group(127);
-        const nullfd: linux.fd_t = @intCast(opened);
-        if (fds[0] >= 0) {
-            if (linux.errno(linux.dup2(fds[0], 0)) != .SUCCESS or linux.errno(linux.fcntl(0, linux.F.SETFD, 0)) != .SUCCESS) linux.exit_group(127);
-            if (fds[0] != 0) _ = linux.close(fds[0]);
-        } else {
-            if (linux.errno(linux.dup2(nullfd, 0)) != .SUCCESS) linux.exit_group(127);
-        }
-        if (linux.errno(linux.dup2(nullfd, 1)) != .SUCCESS or linux.errno(linux.dup2(nullfd, 2)) != .SUCCESS) linux.exit_group(127);
-        if (nullfd > 2) _ = linux.close(nullfd);
-        _ = linux.close_range(3, -1, .{ .UNSHARE = false, .CLOEXEC = false });
-        const argv = [_:null]?[*:0]const u8{ helper, user, mode };
-        const envp = [_:null]?[*:0]const u8{};
-        _ = linux.execve(helper, &argv, &envp);
-        linux.exit_group(127);
-    }
-    if (fds[0] >= 0) _ = linux.close(fds[0]);
-    if (input) |bytes| {
-        var offset: usize = 0;
-        while (offset < bytes.len) {
-            const n = linux.sendto(fds[1], bytes[offset..].ptr, bytes.len - offset, linux.MSG.NOSIGNAL, null, 0);
-            const err = linux.errno(n);
-            if (err == .INTR) continue;
-            if (err != .SUCCESS or n == 0) break;
-            offset += @intCast(n);
-        }
-        _ = linux.close(fds[1]);
-    }
-    var status: i32 = 0;
-    while (true) {
-        const rc = linux.waitpid(child, &status, 0);
-        if (linux.errno(rc) == .INTR) continue;
-        if (linux.errno(rc) != .SUCCESS) return false;
-        break;
-    }
-    const raw: u32 = @bitCast(status);
-    return linux.W.IFEXITED(raw) and linux.W.EXITSTATUS(raw) == 0;
+    var child = spawned catch return false;
+    const term = child.wait(io) catch return false;
+    return term == .exited and term.exited == 0;
 }
 
 test "unix_chkpwd authentication checks password on stdin and account expiry" {
@@ -82,6 +61,7 @@ test "unix_chkpwd authentication checks password on stdin and account expiry" {
         \\#!/bin/sh
         \\if [ "$2" = "nonull" ]; then
         \\  IFS= read -r -d '' pass
+        \\  while IFS= read -r -d '' _; do :; done
         \\  [ "$1" = "fixture-user" ] && [ "$pass" = "fixture-password" ]
         \\  exit $?
         \\fi
@@ -94,12 +74,11 @@ test "unix_chkpwd authentication checks password on stdin and account expiry" {
     ;
     try tmp.dir.writeFile(io, .{ .sub_path = "chkpwd", .data = script, .flags = .{ .permissions = .fromMode(0o755) } });
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const len = try tmp.dir.realPathFile(io, "chkpwd", &path_buf);
-    path_buf[len] = 0;
-    const helper: [*:0]const u8 = @ptrCast(path_buf[0..len :0]);
+    const helper = path_buf[0..try tmp.dir.realPathFile(io, "chkpwd", &path_buf)];
+    const allocator = std.testing.allocator;
 
-    try std.testing.expect(authenticateWith(helper, "fixture-user", "fixture-password"));
-    try std.testing.expect(!authenticateWith(helper, "fixture-user", "wrong-password"));
-    try std.testing.expect(!authenticateWith(helper, "other-user", "fixture-password"));
-    try std.testing.expect(!authenticateWith(helper, "fixture-user", ""));
+    try std.testing.expect(authenticateWith(allocator, io, helper, "fixture-user", "fixture-password"));
+    try std.testing.expect(!authenticateWith(allocator, io, helper, "fixture-user", "wrong-password"));
+    try std.testing.expect(!authenticateWith(allocator, io, helper, "other-user", "fixture-password"));
+    try std.testing.expect(!authenticateWith(allocator, io, helper, "fixture-user", ""));
 }

@@ -58,21 +58,21 @@ pub const Device = struct {
         var fds: [2]i32 = undefined;
         if (linux.pipe2(&fds, .{ .CLOEXEC = true }) != 0) return callback(context, null);
         const request = self.seat.client.allocator.create(Request) catch {
-            _ = linux.close(fds[0]);
-            _ = linux.close(fds[1]);
+            std.Io.File.close(.{ .handle = fds[0], .flags = .{ .nonblocking = false } }, self.seat.client.io);
+            std.Io.File.close(.{ .handle = fds[1], .flags = .{ .nonblocking = false } }, self.seat.client.io);
             callback(context, null);
             return;
         };
         request.* = .{ .device = self, .fd = fds[0], .callback = callback, .context = context };
         self.requests.append(self.seat.client.allocator, request) catch {
-            _ = linux.close(fds[0]);
-            _ = linux.close(fds[1]);
+            std.Io.File.close(.{ .handle = fds[0], .flags = .{ .nonblocking = false } }, self.seat.client.io);
+            std.Io.File.close(.{ .handle = fds[1], .flags = .{ .nonblocking = false } }, self.seat.client.io);
             self.seat.client.allocator.destroy(request);
             callback(context, null);
             return;
         };
         offer.proxy.receive(mime, fds[1]);
-        _ = linux.close(fds[1]);
+        std.Io.File.close(.{ .handle = fds[1], .flags = .{ .nonblocking = false } }, self.seat.client.io);
         request.reader = self.seat.client.io.concurrent(Request.readWork, .{request}) catch return request.finish(null);
         self.seat.client.loop.after(&request.timer, 5000, request, Request.timeout);
         self.seat.client.flush();
@@ -143,7 +143,7 @@ const Source = struct {
     fn write(self: *Source, fd: i32) void {
         const client = self.device.seat.client;
         if (self.bytes.len <= capacity) {
-            defer _ = linux.close(fd);
+            defer std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, client.io);
             std.Io.File.writeStreamingAll(.{ .handle = fd, .flags = .{ .nonblocking = false } }, client.io, self.bytes) catch {};
             return;
         }
@@ -153,7 +153,7 @@ const Source = struct {
             fd: i32,
             bytes: []u8,
             fn run(job: *@This()) void {
-                defer _ = linux.close(job.fd);
+                defer std.Io.File.close(.{ .handle = job.fd, .flags = .{ .nonblocking = false } }, job.io);
                 std.Io.File.writeStreamingAll(.{ .handle = job.fd, .flags = .{ .nonblocking = false } }, job.io, job.bytes) catch {};
             }
             fn done(job: *@This()) void {
@@ -162,12 +162,12 @@ const Source = struct {
             }
         };
         const job = client.allocator.create(Job) catch {
-            _ = linux.close(fd);
+            std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, client.io);
             return;
         };
         const copy = client.allocator.dupe(u8, self.bytes) catch {
             client.allocator.destroy(job);
-            _ = linux.close(fd);
+            std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, client.io);
             return;
         };
         job.* = .{ .allocator = client.allocator, .io = client.io, .fd = fd, .bytes = copy };
@@ -231,7 +231,7 @@ const Request = struct {
         const pending = self.deliver_source.swap(0, .acq_rel);
         if (pending != 0) _ = self.device.seat.client.loop.remove(pending);
         self.device.seat.client.loop.cancel(&self.timer);
-        _ = linux.close(self.fd);
+        std.Io.File.close(.{ .handle = self.fd, .flags = .{ .nonblocking = false } }, io);
         for (self.device.requests.items, 0..) |request, index| if (request == self) {
             _ = self.device.requests.orderedRemove(index);
             break;
@@ -249,11 +249,10 @@ fn copyBytes(io: std.Io, environ: *const std.process.Environ.Map, data: []const 
     if (linux.errno(created) != .SUCCESS) return error.ClipboardFailed;
     const mem = std.Io.File{ .handle = @intCast(created), .flags = .{ .nonblocking = false } };
     defer mem.close(io);
-    mem.writeStreamingAll(io, data) catch return error.ClipboardFailed;
-    if (linux.errno(linux.lseek(mem.handle, 0, linux.SEEK.SET)) != .SUCCESS) return error.ClipboardFailed;
+    mem.writePositionalAll(io, data, 0) catch return error.ClipboardFailed;
     var fds: [2]linux.fd_t = undefined;
     if (linux.errno(linux.pipe2(&fds, .{ .CLOEXEC = true })) != .SUCCESS) return error.ClipboardFailed;
-    defer _ = linux.close(fds[0]);
+    defer std.Io.File.close(.{ .handle = fds[0], .flags = .{ .nonblocking = false } }, io);
     var number: [16]u8 = undefined;
     var argv_buf: [11][]const u8 = undefined;
     var n: usize = 0;
@@ -289,10 +288,10 @@ fn copyBytes(io: std.Io, environ: *const std.process.Environ.Map, data: []const 
         .inherit_files = &.{report},
         .pgid = 0,
     }) catch {
-        _ = linux.close(fds[1]);
+        std.Io.File.close(.{ .handle = fds[1], .flags = .{ .nonblocking = false } }, io);
         return error.ClipboardFailed;
     };
-    _ = linux.close(fds[1]);
+    std.Io.File.close(.{ .handle = fds[1], .flags = .{ .nonblocking = false } }, io);
     const ready = std.Io.File{ .handle = fds[0], .flags = .{ .nonblocking = false } };
     var byte: [1]u8 = .{0};
     var buffers = [_][]u8{&byte};
@@ -312,7 +311,7 @@ const CliSource = struct {
     fn sourceEvent(self: *CliSource, _: wl.zwlr_data_control_source_v1, event: wl.zwlr_data_control_source_v1.Event) void {
         switch (event) {
             .send => |value| {
-                defer _ = linux.close(value.fd);
+                defer std.Io.File.close(.{ .handle = value.fd, .flags = .{ .nonblocking = false } }, self.io);
                 std.Io.File.writeStreamingAll(.{ .handle = value.fd, .flags = .{ .nonblocking = false } }, self.io, self.data) catch {};
                 if (self.paste_once) self.done = true;
             },
@@ -424,7 +423,7 @@ pub fn runCopy(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pro
     client.connection.roundtrip() catch return 1;
     if (ready_fd) |fd| {
         std.Io.File.writeStreamingAll(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io, "1") catch {};
-        _ = linux.close(fd);
+        std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
     }
 
     while (!offer.done) client.connection.dispatch() catch break;
@@ -554,7 +553,7 @@ pub fn runPaste(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pr
     var fds: [2]i32 = undefined;
     if (linux.pipe2(&fds, .{ .CLOEXEC = true }) != 0) return 1;
     offer.proxy.receive(chosen, fds[1]);
-    _ = linux.close(fds[1]);
+    std.Io.File.close(.{ .handle = fds[1], .flags = .{ .nonblocking = false } }, io);
     client.flush();
 
     const read_file = std.Io.File{ .handle = fds[0], .flags = .{ .nonblocking = false } };

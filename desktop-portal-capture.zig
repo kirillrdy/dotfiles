@@ -38,7 +38,7 @@ pub const Capture = struct {
         const target = for (self.client.outputs.items) |item| {
             if (std.mem.eql(u8, std.mem.sliceTo(&item.label, 0), name)) break item;
         } else return error.OutputUnavailable;
-        self.frame = .{ .shm = self.client.shm.?, .finished = mainloop.erase(finished), .finished_context = self };
+        self.frame = .{ .io = self.client.io, .shm = self.client.shm.?, .finished = mainloop.erase(finished), .finished_context = self };
         try self.frame.?.start(self.client, target.proxy, cursor);
         self.client.flush();
         if (self.client.failed) return error.CaptureFailed;
@@ -329,6 +329,7 @@ pub const Operation = struct {
 test "capture images normalize inverted rows and preserve padding and RGB channels" {
     var pixels = [_]u32{ 0x00ff0000, 0x0000ff00, 0xdeadbeef, 0x000000ff, 0x00ffffff, 0xdeadbeef };
     const frame = sc.FrameCapture{
+        .io = std.testing.io,
         .shm = undefined,
         .frame = undefined,
         .format = sc.wl.wl_shm.Format.xrgb8888,

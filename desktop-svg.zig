@@ -1349,10 +1349,10 @@ fn extend(box: ?[4]f64, p: vec.Point) [4]f64 {
     return .{ @min(b[0], p.x), @min(b[1], p.y), @max(b[2], p.x), @max(b[3], p.y) };
 }
 
+const renderable = std.StaticStringMap(void).initComptime(.{ .{ "g" }, .{ "svg" }, .{ "path" }, .{ "rect" }, .{ "circle" }, .{ "ellipse" }, .{ "line" }, .{ "polyline" }, .{ "polygon" }, .{ "use" }, .{ "image" }, .{ "switch" }, .{ "a" } });
+
 fn isRenderable(name: []const u8) bool {
-    const kinds = [_][]const u8{ "g", "svg", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "use", "image", "switch", "a" };
-    for (kinds) |kind| if (std.mem.eql(u8, name, kind)) return true;
-    return false;
+    return renderable.has(name);
 }
 
 const ImageShader = struct {

@@ -33,6 +33,7 @@ fn writeFile(io: std.Io, path: []const u8, bytes: []const u8) !void {
 }
 
 pub const FrameCapture = struct {
+    io: std.Io,
     shm: wl.wl_shm,
     source: ?wl.ext_image_capture_source_v1 = null,
     session: ?wl.ext_image_copy_capture_session_v1 = null,
@@ -120,7 +121,7 @@ pub const FrameCapture = struct {
                     return;
                 }
                 self.stride = stride;
-                const shm = native.shmBufferLayout(self.shm, "desktop-screenshot", @as(usize, @max(stride, self.width * 4)) * self.height, self.width, self.height, stride, self.format) catch {
+                const shm = native.shmBufferLayout(self.io, self.shm, "desktop-screenshot", @as(usize, @max(stride, self.width * 4)) * self.height, self.width, self.height, stride, self.format) catch {
                     self.failed = true;
                     return;
                 };

@@ -17,6 +17,7 @@ pub const Message = struct { id: u32, opcode: u8, body: Reader, fds: []i32 };
 
 pub const Connection = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
     fd: i32,
     sequence: u32 = 0,
     next_id: u32 = 2,
@@ -40,8 +41,8 @@ pub const Connection = struct {
         const address = std.Io.net.UnixAddress.init(socket_path) catch return error.ConnectionFailed;
         const stream = address.connect(io) catch return error.ConnectionFailed;
         const fd = stream.socket.handle;
-        const self = fromFd(allocator, fd) catch |err| {
-            _ = linux.close(fd);
+        const self = fromFd(allocator, io, fd) catch |err| {
+            std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
             return err;
         };
         errdefer self.destroy();
@@ -60,16 +61,16 @@ pub const Connection = struct {
         return self;
     }
 
-    pub fn fromFd(allocator: std.mem.Allocator, fd: i32) Error!*Connection {
+    pub fn fromFd(allocator: std.mem.Allocator, io: std.Io, fd: i32) Error!*Connection {
         const self = try allocator.create(Connection);
-        self.* = .{ .allocator = allocator, .fd = fd, .out = .{ .allocator = allocator } };
+        self.* = .{ .allocator = allocator, .io = io, .fd = fd, .out = .{ .allocator = allocator } };
         return self;
     }
 
     pub fn destroy(self: *Connection) void {
-        _ = linux.close(self.fd);
+        if (self.fd >= 0) std.Io.File.close(.{ .handle = self.fd, .flags = .{ .nonblocking = false } }, self.io);
         self.closeMessageFds();
-        for (self.fds.items) |fd| _ = linux.close(fd);
+        for (self.fds.items) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
         self.fds.deinit(self.allocator);
         self.message_fds.deinit(self.allocator);
         self.free_ids.deinit(self.allocator);
@@ -86,7 +87,7 @@ pub const Connection = struct {
 
     pub fn releaseId(self: *Connection, id: u32) void {
         if (id < 2 or id >= self.next_id) return;
-        for (self.free_ids.items) |free| if (free == id) return;
+        if (std.mem.indexOfScalar(u32, self.free_ids.items, id) != null) return;
         self.free_ids.append(self.allocator, id) catch {};
     }
 
@@ -146,7 +147,7 @@ pub const Connection = struct {
 
     fn closeMessageFds(self: *Connection) void {
         for (self.message_fds.items) |fd| {
-            if (fd >= 0) _ = linux.close(fd);
+            if (fd >= 0) std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
         }
         self.message_fds.clearRetainingCapacity();
     }
@@ -222,10 +223,10 @@ pub const Connection = struct {
                     const fd = std.mem.readInt(i32, control[at..][0..4], endian);
                     if (failed or self.fds.items.len >= 256) {
                         failed = true;
-                        _ = linux.close(fd);
+                        std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
                     } else self.fds.append(self.allocator, fd) catch {
                         failed = true;
-                        _ = linux.close(fd);
+                        std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
                     };
                 }
             }
@@ -442,7 +443,7 @@ test "readers reject truncated and mistyped PODs" {
 test "freed ids are reused last-in first-out after the server releases them" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    const connection = try Connection.fromFd(allocator, -1);
+    const connection = try Connection.fromFd(allocator, std.testing.io, -1);
     defer {
         connection.fd = -1;
         connection.destroy();
@@ -480,14 +481,14 @@ test "descriptors belong to the message that carries them and are closed unless 
     const allocator = std.testing.allocator;
     var fds: [2]i32 = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));
-    const client = try Connection.fromFd(allocator, fds[0]);
+    const client = try Connection.fromFd(allocator, std.testing.io, fds[0]);
     defer client.destroy();
     var writer: Writer = .{ .allocator = allocator };
     defer writer.bytes.deinit(allocator);
     var pipe: [2]i32 = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.pipe(&pipe));
     defer for (pipe) |end| {
-        _ = linux.close(end);
+        std.Io.File.close(.{ .handle = end, .flags = .{ .nonblocking = false } }, std.testing.io);
     };
     writer.beginStruct();
     writer.uint(7);
@@ -508,7 +509,7 @@ test "descriptors belong to the message that carries them and are closed unless 
     try std.testing.expectEqual(@as(usize, 2), first.fds.len);
     try std.testing.expectEqual(@as(u32, 7), try first.body.uint());
     const taken = try client.takeFd(try first.body.fd());
-    defer _ = linux.close(taken);
+    defer std.Io.File.close(.{ .handle = taken, .flags = .{ .nonblocking = false } }, std.testing.io);
     const untaken = first.fds[0];
     try std.testing.expectError(error.Protocol, client.takeFd(1));
     try std.testing.expectError(error.Protocol, client.takeFd(2));
@@ -519,7 +520,7 @@ test "descriptors belong to the message that carries them and are closed unless 
     try std.testing.expectEqual(@as(u32, 8), try second.body.uint());
     try std.testing.expectEqual(linux.E.BADF, linux.errno(linux.fcntl(untaken, linux.F.GETFD, 0)));
     try std.testing.expectError(error.Protocol, client.next());
-    _ = linux.close(fds[1]);
+    std.Io.File.close(.{ .handle = fds[1], .flags = .{ .nonblocking = false } }, std.testing.io);
 }
 
 test "messages sent just before the server closes are still delivered" {
@@ -527,9 +528,9 @@ test "messages sent just before the server closes are still delivered" {
     const allocator = std.testing.allocator;
     var fds: [2]i32 = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));
-    const client = try Connection.fromFd(allocator, fds[0]);
+    const client = try Connection.fromFd(allocator, std.testing.io, fds[0]);
     defer client.destroy();
-    const server = try Connection.fromFd(allocator, fds[1]);
+    const server = try Connection.fromFd(allocator, std.testing.io, fds[1]);
     var message = server.begin();
     message.int(-32);
     _ = try server.end(spa.PW_ID_CORE, spa.PW_CORE_EVENT_ERROR);

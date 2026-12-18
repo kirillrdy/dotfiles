@@ -333,7 +333,7 @@ pub const Client = struct {
         var fds: [max_fds]Fd = undefined;
         var fd_count: usize = 0;
         errdefer for (fds[0..fd_count]) |fd| {
-            _ = linux.close(fd);
+            std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.server.loop.io);
         };
         var encode: wire.Encoder(Client) = .{ .owner = self, .new_interface = new_interface, .version = target_version };
         const len = try wire.encodeBody(message, &buffer, &fds, &fd_count, args, &encode);
@@ -414,7 +414,7 @@ pub const Client = struct {
     }
 
     fn consume(self: *Client, count: usize, fd_count: usize) void {
-        for (self.out_fds.items[0..fd_count]) |fd| _ = linux.close(fd);
+        for (self.out_fds.items[0..fd_count]) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.server.loop.io);
         self.out_fds.replaceRange(self.server.allocator, 0, fd_count, &.{}) catch {};
         self.out.replaceRange(self.server.allocator, 0, count, &.{}) catch {};
     }
@@ -521,7 +521,7 @@ pub const Client = struct {
         var request: Request = .{ .client = self, .id = id, .opcode = opcode, .body = body, .fds = fds[0..fd_take] };
         const current = self.object(id).?;
         if (current.handler) |handler| handler(current.data, &request);
-        for (fds[request.taken..fd_take]) |fd| _ = linux.close(fd);
+        for (fds[request.taken..fd_take]) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.server.loop.io);
         if (message.destructor) {
             if (self.object(id)) |still| if (still.generation == generation) self.destroyObject(id, true);
         }
@@ -540,8 +540,8 @@ pub const Client = struct {
             self.destroyObject(server_base + @as(u32, @intCast(index)), false);
         }
         if (self.on_destroy) |callback| callback(self.data, self);
-        for (self.in_fds.items) |fd| _ = linux.close(fd);
-        for (self.out_fds.items) |fd| _ = linux.close(fd);
+        for (self.in_fds.items) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.server.loop.io);
+        for (self.out_fds.items) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.server.loop.io);
         self.in_fds.deinit(allocator);
         self.out_fds.deinit(allocator);
         self.out.deinit(allocator);
@@ -549,7 +549,7 @@ pub const Client = struct {
         self.server_objects.deinit(allocator);
         self.free_server_ids.deinit(allocator);
         self.registries.deinit(allocator);
-        _ = linux.close(self.fd);
+        std.Io.File.close(.{ .handle = self.fd, .flags = .{ .nonblocking = false } }, self.server.loop.io);
     }
 
     pub fn close(self: *Client) void {
@@ -604,12 +604,12 @@ pub const Server = struct {
         const io = self.loop.io;
         self.loop.cancel(&self.listen_source);
         if (self.listen_fd >= 0) {
-            _ = linux.close(self.listen_fd);
+            std.Io.File.close(.{ .handle = self.listen_fd, .flags = .{ .nonblocking = false } }, io);
             std.Io.Dir.cwd().deleteFile(io, std.mem.sliceTo(&self.socket_path, 0)) catch {};
         }
         if (self.lock_fd >= 0) {
             std.Io.Dir.cwd().deleteFile(io, std.mem.sliceTo(&self.lock_path, 0)) catch {};
-            _ = linux.close(self.lock_fd);
+            std.Io.File.close(.{ .handle = self.lock_fd, .flags = .{ .nonblocking = false } }, io);
         }
         self.loop.deinit();
         self.allocator.destroy(self);
@@ -658,7 +658,7 @@ pub const Server = struct {
         const address = std.Io.net.UnixAddress.init(path) catch return error.IoFailed;
         const net_server = address.listen(io, .{ .kernel_backlog = 128 }) catch return error.IoFailed;
         const fd = net_server.socket.handle;
-        errdefer _ = linux.close(fd);
+        errdefer std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.loop.io);
         self.listen_source = self.loop.accept(fd, self, acceptReady);
         self.listen_fd = fd;
         self.lock_fd = lock_file.handle;
@@ -666,7 +666,7 @@ pub const Server = struct {
 
     fn acceptReady(self: *Server, fd: Fd) bool {
         _ = self.addClient(fd) catch {
-            _ = linux.close(fd);
+            std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.loop.io);
         };
         return true;
     }
@@ -785,7 +785,7 @@ test "a request to an unknown object disconnects the client" {
     var fds: [2]Fd = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));
     _ = try server.addClient(fds[0]);
-    defer _ = linux.close(fds[1]);
+    defer std.Io.File.close(.{ .handle = fds[1], .flags = .{ .nonblocking = false } }, std.testing.io);
     const peer = std.Io.File{ .handle = fds[1], .flags = .{ .nonblocking = false } };
     try peer.writeStreamingAll(std.testing.io, std.mem.asBytes(&[_]u32{ 9, 12 << 16, 1 }));
     server.dispatch(100);
@@ -800,7 +800,7 @@ test "a blocked client is written by the loop until it drains" {
     defer server.destroy();
     var fds: [2]Fd = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0, &fds));
-    defer _ = linux.close(fds[1]);
+    defer std.Io.File.close(.{ .handle = fds[1], .flags = .{ .nonblocking = false } }, std.testing.io);
     const client = try server.addClient(fds[0]);
     const display: Resource = .{ .client = client, .id = 1 };
 
@@ -848,7 +848,7 @@ test "a client that drains once and stalls does not block the loop" {
             var sink: [65536]u8 = undefined;
             while (linux.errno(linux.recvfrom(fd, &sink, sink.len, linux.MSG.DONTWAIT, null, null)) == .SUCCESS) {}
             peer_io.sleep(.fromMilliseconds(1000), .awake) catch {};
-            _ = linux.close(fd);
+            std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, peer_io);
         }
     };
     var peer = try io.concurrent(Peer.run, .{ io, fds[1] });

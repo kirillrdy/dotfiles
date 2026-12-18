@@ -141,18 +141,18 @@ const Uevent = struct {
 pub const UeventMonitor = struct {
     fd: linux.fd_t,
 
-    pub fn open() !UeventMonitor {
+    pub fn open(io: std.Io) !UeventMonitor {
         const rc = linux.socket(linux.AF.NETLINK, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK, linux.NETLINK.KOBJECT_UEVENT);
         if (linux.errno(rc) != .SUCCESS) return error.NetlinkFailed;
         const fd: linux.fd_t = @intCast(rc);
-        errdefer _ = linux.close(fd);
+        errdefer std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
         var address = linux.sockaddr.nl{ .pid = 0, .groups = 1 };
         if (linux.errno(linux.bind(fd, @ptrCast(&address), @sizeOf(@TypeOf(address)))) != .SUCCESS) return error.NetlinkBindFailed;
         return .{ .fd = fd };
     }
 
-    pub fn close(self: *UeventMonitor) void {
-        if (self.fd >= 0) _ = linux.close(self.fd);
+    pub fn close(self: *UeventMonitor, io: std.Io) void {
+        if (self.fd >= 0) std.Io.File.close(.{ .handle = self.fd, .flags = .{ .nonblocking = false } }, io);
         self.fd = -1;
     }
 
@@ -1165,7 +1165,7 @@ pub const Context = struct {
             .drm = drm,
             .loop = loop,
         };
-        if (UeventMonitor.open()) |mon| {
+        if (UeventMonitor.open(io)) |mon| {
             self.uevent = mon;
             self.uevent_source = loop.watch(mon.fd, self, ueventReady);
         } else |_| {}
@@ -1202,7 +1202,7 @@ pub const Context = struct {
         self.closeAllDevices();
         self.devices.deinit(self.allocator);
         self.loop.cancel(&self.uevent_source);
-        if (self.uevent) |*mon| mon.close();
+        if (self.uevent) |*mon| mon.close(self.io);
         self.allocator.destroy(self);
     }
 

@@ -2,16 +2,6 @@
 //! so this binding module is where code outside Linux reaches the C library.
 const std = @import("std");
 
-pub fn mapReadOnly(fd: std.posix.fd_t, length: usize) ?[]const u8 {
-    const mapping = std.c.mmap(null, length, .{ .READ = true }, .{ .TYPE = .SHARED }, fd, 0);
-    if (mapping == std.c.MAP_FAILED) return null;
-    return @as([*]const u8, @ptrCast(mapping))[0..length];
-}
-
-pub fn unmap(bytes: []const u8) void {
-    _ = std.c.munmap(@ptrCast(@alignCast(bytes.ptr)), bytes.len);
-}
-
 pub fn getuid() std.posix.uid_t {
     return std.c.getuid();
 }

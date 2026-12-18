@@ -835,7 +835,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
         for (session.published) |value| if (value) |name| allocator.free(name);
         if (session.state_path) |path| allocator.free(path);
         session.state.deinit();
-        if (session.inotify >= 0) _ = linux.close(session.inotify);
+        if (session.inotify >= 0) std.Io.File.close(.{ .handle = session.inotify, .flags = .{ .nonblocking = false } }, io);
         connection.destroy();
     }
     session.card_timer = loop.timer(&session, Session.scanCards);

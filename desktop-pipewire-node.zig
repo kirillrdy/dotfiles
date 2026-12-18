@@ -133,7 +133,7 @@ pub const Node = struct {
         }
         if (linux.pipe2(&self.wake, .{ .CLOEXEC = true }) != 0) return error.PipeWireUnavailable;
         errdefer for (self.wake) |fd| {
-            _ = linux.close(fd);
+            std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
         };
         _ = linux.fcntl(self.wake[1], linux.F.SETFL, @as(u32, @bitCast(linux.O{ .NONBLOCK = true })));
         self.connection = wire.Connection.connect(allocator, io, environ, &.{ .{ "application.name", "desktop-zig" }, .{ "client.api", "native" } }) catch return error.PipeWireUnavailable;
@@ -148,7 +148,7 @@ pub const Node = struct {
         if (self.task) |*task| task.cancel(self.io);
         self.release();
         self.connection.destroy();
-        for (self.wake) |fd| _ = linux.close(fd);
+        for (self.wake) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
         self.arena.deinit();
         self.allocator.destroy(self);
     }
@@ -338,7 +338,7 @@ pub const Node = struct {
                 const fd = try self.connection.takeFd(try body.fd());
                 self.removeMemory(id);
                 self.memory.append(self.allocator, .{ .id = id, .fd = fd }) catch {
-                    _ = linux.close(fd);
+                    std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
                     return error.OutOfMemory;
                 };
             },
@@ -352,7 +352,7 @@ pub const Node = struct {
             spa.PW_CLIENT_NODE_EVENT_TRANSPORT => {
                 const readfd = try self.connection.takeFd(try body.fd());
                 const writefd = self.connection.takeFd(try body.fd()) catch |err| {
-                    _ = linux.close(readfd);
+                    std.Io.File.close(.{ .handle = readfd, .flags = .{ .nonblocking = false } }, self.io);
                     return err;
                 };
                 self.closeTransport();
@@ -431,12 +431,12 @@ pub const Node = struct {
                 if (memory == invalid) return;
                 const fd = try self.connection.takeFd(index);
                 const map = self.mapMemory(memory, offset, size, @sizeOf(Activation), 8) catch |err| {
-                    _ = linux.close(fd);
+                    std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
                     return err;
                 };
                 self.targets.append(self.allocator, .{ .id = id, .fd = fd, .map = map }) catch {
                     map.destroy();
-                    _ = linux.close(fd);
+                    std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
                     return error.OutOfMemory;
                 };
             },
@@ -546,7 +546,7 @@ pub const Node = struct {
 
     fn removeMemory(self: *Node, id: u32) void {
         for (self.memory.items, 0..) |entry, index| if (entry.id == id) {
-            _ = linux.close(entry.fd);
+            std.Io.File.close(.{ .handle = entry.fd, .flags = .{ .nonblocking = false } }, self.io);
             _ = self.memory.swapRemove(index);
             return;
         };
@@ -555,7 +555,7 @@ pub const Node = struct {
     fn removeTarget(self: *Node, id: u32) void {
         for (self.targets.items, 0..) |target, index| if (target.id == id) {
             target.map.destroy();
-            _ = linux.close(target.fd);
+            std.Io.File.close(.{ .handle = target.fd, .flags = .{ .nonblocking = false } }, self.io);
             _ = self.targets.swapRemove(index);
             return;
         };
@@ -566,7 +566,7 @@ pub const Node = struct {
         if (self.activation) |map| map.destroy();
         self.activation = null;
         for ([_]*i32{ &self.readfd, &self.writefd }) |fd| if (fd.* >= 0) {
-            _ = linux.close(fd.*);
+            std.Io.File.close(.{ .handle = fd.*, .flags = .{ .nonblocking = false } }, self.io);
             fd.* = -1;
         };
     }
@@ -585,7 +585,7 @@ pub const Node = struct {
             slot.* = null;
         };
         self.closeTransport();
-        for (self.memory.items) |entry| _ = linux.close(entry.fd);
+        for (self.memory.items) |entry| std.Io.File.close(.{ .handle = entry.fd, .flags = .{ .nonblocking = false } }, self.io);
         self.memory.deinit(self.allocator);
     }
 

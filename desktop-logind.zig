@@ -124,7 +124,7 @@ pub const Session = struct {
     }
 
     pub fn releaseDevice(self: *Session, device: Device) void {
-        _ = linux.close(device.fd);
+        std.Io.File.close(.{ .handle = device.fd, .flags = .{ .nonblocking = false } }, self.connection.io);
         const reply = self.connection.callBlocking(.{ .destination = login, .path = self.path(), .interface = "org.freedesktop.login1.Session", .member = "ReleaseDevice" }, .{ device.major, device.minor }, 2000) catch return;
         reply.deinit();
     }

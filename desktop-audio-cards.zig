@@ -241,7 +241,7 @@ pub const Card = struct {
         const allocator = session.allocator;
         var props = initial_props;
         var control = try alsa.Control.open(number);
-        errdefer control.close();
+        errdefer control.close(session.io);
         const card_info = try control.cardInfo();
         const card_id = std.mem.sliceTo(&card_info.id, 0);
         try props.print("alsa.card", "{d}", .{number});
@@ -286,7 +286,7 @@ pub const Card = struct {
         self.clearNodes();
         self.nodes.deinit(session.allocator);
         session.destroyProxy(self.proxy);
-        self.control.close();
+        self.control.close(session.io);
         self.topo.deinit();
         self.props.deinit();
         session.allocator.destroy(self);

@@ -36,14 +36,14 @@ fn activateVt(io: std.Io, vt: i32) void {
     _ = linux.ioctl(tty.handle, VT_WAITACTIVE, @intCast(vt));
 }
 
-fn attachControllingTty(tty_path: [*:0]const u8) void {
+fn attachControllingTty(io: std.Io, tty_path: [*:0]const u8) void {
     _ = linux.setsid();
     const opened = linux.open(tty_path, .{ .ACCMODE = .RDWR }, 0);
     if (linux.errno(opened) == .SUCCESS) {
         const fd: linux.fd_t = @intCast(opened);
         _ = linux.ioctl(fd, TIOCSCTTY, 0);
         _ = linux.dup2(fd, 0);
-        if (fd > 2) _ = linux.close(fd);
+        if (fd > 2) std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
     }
 }
 
@@ -187,19 +187,19 @@ fn unlockSecrets(allocator: std.mem.Allocator, io: std.Io, username: []const u8,
     var fds: [2]i32 = undefined;
     if (linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds) != 0) return;
     const child = forkProcess() orelse {
-        _ = linux.close(fds[0]);
-        _ = linux.close(fds[1]);
+        std.Io.File.close(.{ .handle = fds[0], .flags = .{ .nonblocking = false } }, io);
+        std.Io.File.close(.{ .handle = fds[1], .flags = .{ .nonblocking = false } }, io);
         return;
     };
     if (child == 0) {
-        _ = linux.close(fds[1]);
+        std.Io.File.close(.{ .handle = fds[1], .flags = .{ .nonblocking = false } }, io);
         if (linux.errno(linux.dup2(fds[0], 0)) != .SUCCESS or linux.errno(linux.fcntl(0, linux.F.SETFD, 0)) != .SUCCESS) linux.exit_group(1);
-        if (fds[0] != 0) _ = linux.close(fds[0]);
+        if (fds[0] != 0) std.Io.File.close(.{ .handle = fds[0], .flags = .{ .nonblocking = false } }, io);
         const opened = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
         if (linux.errno(opened) != .SUCCESS) linux.exit_group(1);
         const nullfd: linux.fd_t = @intCast(opened);
         if (linux.errno(linux.dup2(nullfd, 1)) != .SUCCESS or linux.errno(linux.dup2(nullfd, 2)) != .SUCCESS) linux.exit_group(1);
-        if (nullfd > 2) _ = linux.close(nullfd);
+        if (nullfd > 2) std.Io.File.close(.{ .handle = nullfd, .flags = .{ .nonblocking = false } }, io);
         _ = linux.close_range(3, -1, .{ .UNSHARE = false, .CLOEXEC = false });
 
         users.setIdentity(io, username, uid, gid) catch linux.exit_group(1);
@@ -207,7 +207,7 @@ fn unlockSecrets(allocator: std.mem.Allocator, io: std.Io, username: []const u8,
         _ = linux.execve("/proc/self/exe", &argv, envp.slice.ptr);
         linux.exit_group(1);
     }
-    _ = linux.close(fds[0]);
+    std.Io.File.close(.{ .handle = fds[0], .flags = .{ .nonblocking = false } }, io);
     var offset: usize = 0;
     while (offset < password.len) {
         const n = linux.sendto(fds[1], password[offset..].ptr, password.len - offset, linux.MSG.NOSIGNAL, null, 0);
@@ -216,7 +216,7 @@ fn unlockSecrets(allocator: std.mem.Allocator, io: std.Io, username: []const u8,
         if (send_error != .SUCCESS or n == 0) break;
         offset += @intCast(n);
     }
-    _ = linux.close(fds[1]);
+    std.Io.File.close(.{ .handle = fds[1], .flags = .{ .nonblocking = false } }, io);
     waitPid(child);
 }
 
@@ -247,13 +247,13 @@ fn runGreeterRound(allocator: std.mem.Allocator, io: std.Io, environ: *const std
     if (linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM, 0, &fds) != 0) return null;
 
     const session_pid = forkProcess() orelse {
-        _ = linux.close(fds[0]);
-        _ = linux.close(fds[1]);
+        std.Io.File.close(.{ .handle = fds[0], .flags = .{ .nonblocking = false } }, io);
+        std.Io.File.close(.{ .handle = fds[1], .flags = .{ .nonblocking = false } }, io);
         return null;
     };
     if (session_pid == 0) {
-        _ = linux.close(fds[0]);
-        attachControllingTty(tty_path);
+        std.Io.File.close(.{ .handle = fds[0], .flags = .{ .nonblocking = false } }, io);
+        attachControllingTty(io, tty_path);
 
         var session = LogindSession.open(allocator, io, environ, greeter_uid, "desktop-greeter", "greeter", vt_num, "tty1") orelse {
             std.log.err("dm: logind CreateSession(desktop-greeter) failed", .{});
@@ -278,7 +278,7 @@ fn runGreeterRound(allocator: std.mem.Allocator, io: std.Io, environ: *const std
         linux.exit_group(127);
     }
 
-    _ = linux.close(fds[1]);
+    std.Io.File.close(.{ .handle = fds[1], .flags = .{ .nonblocking = false } }, io);
     active_child.store(session_pid, .release);
     defer active_child.store(0, .release);
     if (!dm_running.load(.acquire)) _ = linux.kill(session_pid, .TERM);
@@ -312,7 +312,7 @@ fn runGreeterRound(allocator: std.mem.Allocator, io: std.Io, environ: *const std
             user_buf[user_len] = 0;
             pass_buf[pass_len] = 0;
 
-            if (auth_check.authenticate(&user_buf, &pass_buf)) {
+            if (auth_check.authenticate(allocator, io, user_buf[0..user_len], pass_buf[0..pass_len])) {
                 const reply = [1]u8{@backingInt(greeter.Reply.ok)};
                 greeter_socket.writeStreamingAll(io, &reply) catch {};
                 var res: AuthResult = .{ .username_len = user_len, .password_len = pass_len };
@@ -326,7 +326,7 @@ fn runGreeterRound(allocator: std.mem.Allocator, io: std.Io, environ: *const std
             }
         } else break;
     }
-    _ = linux.close(fds[0]);
+    std.Io.File.close(.{ .handle = fds[0], .flags = .{ .nonblocking = false } }, io);
     waitPid(session_pid);
     return auth_result;
 }
@@ -342,7 +342,7 @@ fn runUserSession(allocator: std.mem.Allocator, io: std.Io, environ: *const std.
 
     const session_pid = forkProcess() orelse return;
     if (session_pid == 0) {
-        attachControllingTty(tty_path);
+        attachControllingTty(io, tty_path);
         var session = LogindSession.open(allocator, io, environ, uid, "desktop-login", "user", vt_num, "tty1") orelse {
             std.log.err("dm: logind CreateSession(desktop-login) failed for {s}", .{auth.username[0..auth.username_len]});
             linux.exit_group(1);

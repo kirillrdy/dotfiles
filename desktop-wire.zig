@@ -165,7 +165,7 @@ pub const Connection = struct {
         const address = std.Io.net.UnixAddress.init(socket_path) catch return error.ConnectionFailed;
         const stream = address.connect(io) catch return error.ConnectionFailed;
         const fd = stream.socket.handle;
-        errdefer _ = linux.close(fd);
+        errdefer std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
         return fromFd(allocator, io, environ, fd);
     }
 
@@ -184,13 +184,13 @@ pub const Connection = struct {
     }
 
     pub fn deinit(self: *Connection) void {
-        for (self.in_fds.items) |fd| _ = linux.close(fd);
-        for (self.out_fds[0..self.out_fd_count]) |fd| _ = linux.close(fd);
+        for (self.in_fds.items) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
+        for (self.out_fds[0..self.out_fd_count]) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
         self.in_fds.deinit(self.allocator);
         self.client.deinit(self.allocator);
         self.server.deinit(self.allocator);
         self.free.deinit(self.allocator);
-        _ = linux.close(self.fd);
+        std.Io.File.close(.{ .handle = self.fd, .flags = .{ .nonblocking = false } }, self.io);
         self.allocator.destroy(self);
     }
 
@@ -243,7 +243,7 @@ pub const Connection = struct {
         var fds: [max_fds]Fd = undefined;
         var fd_count: usize = 0;
         errdefer for (fds[0..fd_count]) |fd| {
-            _ = linux.close(fd);
+            std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
         };
         var encode: Encoder(Connection) = .{ .owner = self, .new_interface = new_interface, .version = bind_version orelse target_version };
         const len = try encodeBody(message, &buffer, &fds, &fd_count, args, &encode);
@@ -266,7 +266,7 @@ pub const Connection = struct {
             const control_len = if (self.out_fd_count == 0) 0 else writeFds(&control, self.out_fds[0..self.out_fd_count]);
             var data = [_][]const u8{self.out[0..self.out_len]};
             const sent = (try self.io.operate(.{ .net_write = .{ .socket_handle = self.fd, .data = &data, .control = control[0..control_len] } })).net_write catch return self.broken(error.IoFailed);
-            for (self.out_fds[0..self.out_fd_count]) |fd| _ = linux.close(fd);
+            for (self.out_fds[0..self.out_fd_count]) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
             self.out_fd_count = 0;
             const count: usize = @intCast(sent);
             std.mem.copyForwards(u8, self.out[0 .. self.out_len - count], self.out[count..self.out_len]);
@@ -358,7 +358,7 @@ pub const Connection = struct {
         if (self.debug) self.trace(if (target.live) "" else "discarded ", target.interface.name, id, event, body);
         var incoming: Incoming = .{ .connection = self, .id = id, .opcode = opcode, .body = body, .fds = fds[0..fd_count] };
         if (target.live) if (target.handler) |handler| handler(target.data, &incoming);
-        for (fds[incoming.taken..fd_count]) |fd| _ = linux.close(fd);
+        for (fds[incoming.taken..fd_count]) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
         if (event.destructor) self.retire(id);
     }
 
@@ -621,7 +621,7 @@ test "protocol errors from the server stop the connection" {
     var environ = try std.testing.environ.createMap(std.testing.allocator);
     defer environ.deinit();
     const fds = try pair();
-    defer _ = linux.close(fds[1]);
+    defer std.Io.File.close(.{ .handle = fds[1], .flags = .{ .nonblocking = false } }, std.testing.io);
     const connection = try Connection.fromFd(std.testing.allocator, std.testing.io, &environ, fds[0]);
     defer connection.deinit();
     const message = [_]u32{ 1, 28 << 16 | 0, 1, 3, 8, std.mem.readInt(u32, "bad ", .little), std.mem.readInt(u32, "id!\x00", .little) };
@@ -638,6 +638,6 @@ test "a closed socket is reported" {
     const fds = try pair();
     const connection = try Connection.fromFd(std.testing.allocator, std.testing.io, &environ, fds[0]);
     defer connection.deinit();
-    _ = linux.close(fds[1]);
+    std.Io.File.close(.{ .handle = fds[1], .flags = .{ .nonblocking = false } }, std.testing.io);
     try std.testing.expectError(error.ConnectionClosed, connection.readAndDispatch());
 }

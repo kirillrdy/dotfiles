@@ -34,7 +34,7 @@ pub const Keyboard = struct {
         self.* = .{};
     }
     pub fn load(self: *Keyboard, allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, fd: i32, format: u32, size: u32) void {
-        defer _ = linux.close(fd);
+        defer std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
         self.deinit();
         if (format != 1 or size == 0 or size > 16 * 1024 * 1024) return;
         const memory_rc = linux.mmap(null, size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0);

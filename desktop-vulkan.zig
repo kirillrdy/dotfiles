@@ -51,9 +51,9 @@ pub const Scanout = struct {
         return .{ .fd = self.fd, .width = self.width, .height = self.height, .format = format_xrgb8888, .modifier = self.modifier, .planes = self.planes[0..self.plane_count] };
     }
 
-    fn deinit(self: *Scanout) void {
+    fn deinit(self: *Scanout, io: std.Io) void {
         if (self.framebuffer != 0) if (self.release) |release| release(self.context, self.framebuffer);
-        if (self.fd >= 0) _ = linux.close(self.fd);
+        if (self.fd >= 0) std.Io.File.close(.{ .handle = self.fd, .flags = .{ .nonblocking = false } }, io);
         self.* = .{};
     }
 };
@@ -212,6 +212,7 @@ const DeviceFunctions = struct {
 
 pub const Renderer = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
     card: ?i32,
     card_device: bool,
     xe: bool = false,
@@ -250,7 +251,7 @@ pub const Renderer = struct {
     name_buffer: [vk.VK_MAX_PHYSICAL_DEVICE_NAME_SIZE]u8 = undefined,
     name_len: usize = 0,
 
-    pub fn init(allocator: std.mem.Allocator, card_fd: ?i32) Error!*Renderer {
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, card_fd: ?i32) Error!*Renderer {
         const application: vk.VkApplicationInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "desktop-zig", .apiVersion = vk.VK_API_VERSION_1_3 };
         const instance_info: vk.VkInstanceCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &application };
         var instance: vk.VkInstance = null;
@@ -261,6 +262,7 @@ pub const Renderer = struct {
         errdefer allocator.destroy(self);
         self.* = .{
             .allocator = allocator,
+            .io = io,
             .card = card_fd,
             .card_device = chosen.card_device,
             .instance = instance,
@@ -310,7 +312,7 @@ pub const Renderer = struct {
         self.collect();
         self.garbage.deinit(self.allocator);
         self.destroyBuffer(&self.readback);
-        if (self.last_fence >= 0) _ = linux.close(self.last_fence);
+        if (self.last_fence >= 0) std.Io.File.close(.{ .handle = self.last_fence, .flags = .{ .nonblocking = false } }, self.io);
         if (self.command_pool != null) vk.vkDestroyCommandPool(device, self.command_pool, null);
         for (self.pipelines) |pipeline| if (pipeline != null) vk.vkDestroyPipeline(device, pipeline, null);
         if (self.pipeline_layout != null) vk.vkDestroyPipelineLayout(device, self.pipeline_layout, null);
@@ -744,7 +746,7 @@ pub const Renderer = struct {
             self.destroyBuffer(&smaller);
         }
         if (frame.wait_fd >= 0) {
-            _ = linux.close(frame.wait_fd);
+            std.Io.File.close(.{ .handle = frame.wait_fd, .flags = .{ .nonblocking = false } }, self.io);
             frame.wait_fd = -1;
         }
         for (frame.foreign.items) |texture| self.release(texture);
@@ -777,7 +779,7 @@ pub const Renderer = struct {
                 has_wait = true;
             } else {
                 pollFence(frame.wait_fd);
-                _ = linux.close(frame.wait_fd);
+                std.Io.File.close(.{ .handle = frame.wait_fd, .flags = .{ .nonblocking = false } }, self.io);
             }
             frame.wait_fd = -1;
         }
@@ -814,12 +816,12 @@ pub const Renderer = struct {
             const get: vk.VkSemaphoreGetFdInfoKHR = .{ .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR, .semaphore = frame.done, .handleType = vk.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT };
             var fence: c_int = -1;
             if (self.functions.semaphore_fd.?(self.device, &get, &fence) == vk.VK_SUCCESS and fence >= 0) {
-                if (self.last_fence >= 0) _ = linux.close(self.last_fence);
+                if (self.last_fence >= 0) std.Io.File.close(.{ .handle = self.last_fence, .flags = .{ .nonblocking = false } }, self.io);
                 self.last_fence = fence;
                 exported = true;
                 for (frame.foreign.items) |texture| if (texture.fd >= 0) importReadFence(texture.fd, fence);
             } else {
-                if (self.last_fence >= 0) _ = linux.close(self.last_fence);
+                if (self.last_fence >= 0) std.Io.File.close(.{ .handle = self.last_fence, .flags = .{ .nonblocking = false } }, self.io);
                 self.last_fence = -1;
             }
         }
@@ -901,7 +903,7 @@ pub const Renderer = struct {
         texture.refs -= 1;
         if (texture.refs != 0) return;
         if (texture.image) |image| self.retire(image);
-        if (texture.fd >= 0) _ = linux.close(texture.fd);
+        if (texture.fd >= 0) std.Io.File.close(.{ .handle = texture.fd, .flags = .{ .nonblocking = false } }, self.io);
         self.allocator.destroy(texture);
     }
 
@@ -1060,13 +1062,13 @@ pub const Renderer = struct {
         const fd: i32 = @intCast(rc);
         var fd_properties: vk.VkMemoryFdPropertiesKHR = .{ .sType = vk.VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR };
         if (self.functions.memory_fd_properties.?(self.device, vk.VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, fd, &fd_properties) != vk.VK_SUCCESS) {
-            _ = linux.close(fd);
+            std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
             return self.failImage(image);
         }
         var requirements: vk.VkMemoryRequirements = undefined;
         vk.vkGetImageMemoryRequirements(self.device, image.image, &requirements);
         const kind = self.memoryType(requirements.memoryTypeBits & fd_properties.memoryTypeBits, 0) orelse {
-            _ = linux.close(fd);
+            std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
             return self.failImage(image);
         };
         var dedicated: vk.VkMemoryDedicatedAllocateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .image = image.image };
@@ -1078,7 +1080,7 @@ pub const Renderer = struct {
         };
         const allocate: vk.VkMemoryAllocateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &import, .allocationSize = requirements.size, .memoryTypeIndex = kind };
         if (vk.vkAllocateMemory(self.device, &allocate, null, &image.memory) != vk.VK_SUCCESS) {
-            _ = linux.close(fd);
+            std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
             return self.failImage(image);
         }
         if (vk.vkBindImageMemory(self.device, image.image, image.memory, 0) != vk.VK_SUCCESS) return self.failImage(image);
@@ -1148,12 +1150,12 @@ pub const Renderer = struct {
 
     pub fn waitFence(self: *Renderer, fd: i32) bool {
         const frame = self.open() orelse {
-            _ = linux.close(fd);
+            std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
             return false;
         };
         if (!self.sync_files or frame.wait == null) {
             pollFence(fd);
-            _ = linux.close(fd);
+            std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
             return true;
         }
         if (frame.wait_fd < 0) {
@@ -1162,13 +1164,13 @@ pub const Renderer = struct {
         }
         const merged = mergeFences(frame.wait_fd, fd);
         if (merged >= 0) {
-            _ = linux.close(frame.wait_fd);
-            _ = linux.close(fd);
+            std.Io.File.close(.{ .handle = frame.wait_fd, .flags = .{ .nonblocking = false } }, self.io);
+            std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
             frame.wait_fd = merged;
             return true;
         }
         pollFence(fd);
-        _ = linux.close(fd);
+        std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
         return true;
     }
 
@@ -1505,7 +1507,7 @@ pub const Renderer = struct {
         scanout.planes[0] = .{ .offset = 0, .stride = stride };
         const planes = [_]Plane{.{ .fd = fd, .offset = 0, .stride = stride, .modifier = modifier }};
         slot.image = self.importImage(width, height, target_format, &planes, vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT) orelse {
-            scanout.deinit();
+            scanout.deinit(self.io);
             return error.NoSurface;
         };
         slot.scanout = scanout;
@@ -1577,7 +1579,7 @@ pub const Target = struct {
         const renderer = self.renderer;
         for (&self.slots, 0..) |*slot, index| {
             if (index < self.count) renderer.retire(slot.image);
-            if (slot.scanout) |*scanout| scanout.deinit();
+            if (slot.scanout) |*scanout| scanout.deinit(renderer.io);
             slot.* = .{};
         }
         self.count = 0;
@@ -1598,7 +1600,7 @@ pub const Target = struct {
 test "offscreen targets draw and read back without a GPU" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    const renderer = try Renderer.init(allocator, null);
+    const renderer = try Renderer.init(allocator, std.testing.io, null);
     defer renderer.deinit();
     const target = try renderer.createOffscreen(64, 32);
     defer target.destroy();
@@ -1635,7 +1637,7 @@ test "integration: Vulkan draws into scanout buffers on every GPU" {
         const device = std.Io.Dir.cwd().openFile(std.testing.io, path, .{ .mode = .read_write }) catch continue;
         defer device.close(std.testing.io);
         const fd = device.handle;
-        const renderer = Renderer.init(allocator, fd) catch |err| {
+        const renderer = Renderer.init(allocator, std.testing.io, fd) catch |err| {
             std.debug.print("{s}: no renderer ({s})\n", .{ path, @errorName(err) });
             continue;
         };
@@ -1685,7 +1687,7 @@ test "integration: displays take the scanout buffers Vulkan allocates" {
         const device = std.Io.Dir.cwd().openFile(std.testing.io, path, .{ .mode = .read_write }) catch continue;
         defer device.close(std.testing.io);
         const fd = device.handle;
-        const renderer = Renderer.init(allocator, fd) catch |err| {
+        const renderer = Renderer.init(allocator, std.testing.io, fd) catch |err| {
             std.debug.print("{s}: no renderer ({s})\n", .{ path, @errorName(err) });
             continue;
         };

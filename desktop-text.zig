@@ -82,9 +82,9 @@ const Face = struct {
         return shaper.shape(allocator, &self.shaping, self.coords[0..self.font.axis_count], self.size, text, start, end);
     }
 
-    fn destroy(self: *Face) void {
+    fn destroy(self: *Face, io: std.Io) void {
         self.shaping.deinit();
-        self.file.close();
+        self.file.close(io);
     }
 };
 
@@ -103,7 +103,7 @@ pub const Renderer = struct {
     pub fn deinit(self: *Renderer) void {
         const allocator = self.resources.allocator;
         for (self.faces) |entry| if (entry) |loaded| {
-            loaded.destroy();
+            loaded.destroy(self.resources.io);
             allocator.destroy(loaded);
         };
         var glyphs = self.glyphs.valueIterator();
@@ -136,11 +136,11 @@ pub const Renderer = struct {
         const file_path = if (which == .emoji) fonts.emoji_file else std.fmt.bufPrint(&path, "{s}/{s}", .{ fonts.directory, @tagName(which) }) catch return null;
         const file = opentype.Mapped.open(self.resources.io, file_path) orelse return null;
         const font = opentype.Font.init(file.bytes) catch {
-            file.close();
+            file.close(self.resources.io);
             return null;
         };
         const value = self.resources.allocator.create(Face) catch {
-            file.close();
+            file.close(self.resources.io);
             return null;
         };
         value.* = .{ .file = file, .font = font, .shaping = undefined };

@@ -873,7 +873,7 @@ pub const Connection = struct {
         while (entries.next()) |entry| {
             const fd = connectEntry(io, entry) catch continue;
             const self = allocator.create(Connection) catch {
-                _ = linux.close(fd);
+                std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
                 return error.OutOfMemory;
             };
             self.* = .{ .allocator = allocator, .io = io, .fd = fd };
@@ -899,8 +899,8 @@ pub const Connection = struct {
             self.allocator.free(item.interface);
         }
         self.exports.deinit(self.allocator);
-        for (self.in_fds.items) |fd| _ = linux.close(fd);
-        for (self.out_fds.items) |fd| _ = linux.close(fd);
+        for (self.in_fds.items) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
+        for (self.out_fds.items) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
         std.crypto.secureZero(u8, self.in.allocatedSlice());
         std.crypto.secureZero(u8, self.out.allocatedSlice());
         self.pending.deinit(self.allocator);
@@ -909,7 +909,7 @@ pub const Connection = struct {
         self.out.deinit(self.allocator);
         self.out_fds.deinit(self.allocator);
         self.allocator.free(self.unique_name);
-        _ = linux.close(self.fd);
+        std.Io.File.close(.{ .handle = self.fd, .flags = .{ .nonblocking = false } }, self.io);
         self.allocator.destroy(self);
     }
 
@@ -1168,7 +1168,7 @@ pub const Connection = struct {
                 self.closed = true;
                 return error.IoFailed;
             };
-            for (self.out_fds.items[0..fd_count]) |fd| _ = linux.close(fd);
+            for (self.out_fds.items[0..fd_count]) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
             std.mem.copyForwards(i32, self.out_fds.items[0 .. self.out_fds.items.len - fd_count], self.out_fds.items[fd_count..]);
             self.out_fds.items.len -= fd_count;
             const count: usize = @intCast(sent);
@@ -1206,12 +1206,13 @@ pub const Connection = struct {
 
     pub const Owned = struct {
         arena: *std.heap.ArenaAllocator,
+        io: std.Io,
         value: Message,
         pub fn message(self: *const Owned) *const Message {
             return &self.value;
         }
         pub fn deinit(self: *const Owned) void {
-            for (self.value.fds) |fd| _ = linux.close(fd);
+            for (self.value.fds) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
             const child = self.arena.child_allocator;
             self.arena.deinit();
             child.destroy(self.arena);
@@ -1236,7 +1237,7 @@ pub const Connection = struct {
         const used = value.fds.len;
         std.mem.copyForwards(i32, self.in_fds.items[0 .. self.in_fds.items.len - used], self.in_fds.items[used..]);
         self.in_fds.items.len -= used;
-        return .{ .arena = arena, .value = value };
+        return .{ .arena = arena, .io = self.io, .value = value };
     }
 
     pub fn callBlocking(self: *Connection, target: Call, args: anytype, timeout_ms: u32) (Error || error{CallFailed})!Owned {

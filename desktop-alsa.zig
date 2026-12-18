@@ -212,9 +212,9 @@ pub const Control = struct {
         return .{ .fd = @intCast(rc) };
     }
 
-    pub fn close(self: *Control) void {
+    pub fn close(self: *Control, io: std.Io) void {
         if (self.fd >= 0) {
-            _ = linux.close(self.fd);
+            std.Io.File.close(.{ .handle = self.fd, .flags = .{ .nonblocking = false } }, io);
             self.fd = -1;
         }
     }

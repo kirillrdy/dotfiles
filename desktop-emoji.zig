@@ -25,9 +25,9 @@ const Catalog = struct {
 
     fn load(allocator: std.mem.Allocator, io: std.Io) !Catalog {
         const list = Mapped.open(io, directory ++ "/list") orelse return error.EmojiListUnavailable;
-        errdefer list.close();
+        errdefer list.close(io);
         const images = Mapped.open(io, directory ++ "/images") orelse return error.EmojiImagesUnavailable;
-        errdefer images.close();
+        errdefer images.close(io);
         var emoji: std.ArrayList(Emoji) = .empty;
         errdefer emoji.deinit(allocator);
         var lines = std.mem.tokenizeScalar(u8, list.bytes, '\n');
@@ -43,10 +43,10 @@ const Catalog = struct {
         return .{ .list = list, .images = images, .emoji = try emoji.toOwnedSlice(allocator) };
     }
 
-    fn deinit(self: Catalog, allocator: std.mem.Allocator) void {
+    fn deinit(self: Catalog, allocator: std.mem.Allocator, io: std.Io) void {
         allocator.free(self.emoji);
-        self.images.close();
-        self.list.close();
+        self.images.close(io);
+        self.list.close(io);
     }
 
     /// Fills `out` with the emoji matching every word of `query`, those
@@ -106,7 +106,7 @@ pub const Picker = struct {
         const self = try allocator.create(Picker);
         errdefer allocator.destroy(self);
         const catalog = try Catalog.load(allocator, io);
-        errdefer catalog.deinit(allocator);
+        errdefer catalog.deinit(allocator, io);
         const entry = try Entry.create(allocator, io, loop, resources, mainloop.erase(redraw), self);
         self.* = .{
             .allocator = allocator,
@@ -139,7 +139,7 @@ pub const Picker = struct {
         self.clearPictures();
         self.pictures.deinit(self.allocator);
         self.visible.deinit(self.allocator);
-        self.catalog.deinit(self.allocator);
+        self.catalog.deinit(self.allocator, self.io);
         self.renderer.deinit();
         self.allocator.destroy(self);
     }
@@ -339,7 +339,7 @@ test "emoji are found by the starts of words, names before keywords" {
     if (@import("options").EMOJI_DIR == null) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const catalog = try Catalog.load(allocator, std.testing.io);
-    defer catalog.deinit(allocator);
+    defer catalog.deinit(allocator, std.testing.io);
     var found: std.ArrayList(u32) = .empty;
     defer found.deinit(allocator);
     try catalog.search(allocator, "", &found);

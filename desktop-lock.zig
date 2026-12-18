@@ -194,7 +194,7 @@ pub const Locker = struct {
 
     pub fn verify(self: *Locker) bool {
         const password = self.prompt.password;
-        const success = @import("desktop-lock-auth.zig").authenticate(self.user.ptr, password.valueZ().ptr);
+        const success = @import("desktop-lock-auth.zig").authenticate(self.allocator, self.io, self.user, password.value());
         if (success) unlockSecrets(self.allocator, self.io, self.environ, password.value());
         return success;
     }

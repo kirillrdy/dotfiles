@@ -940,8 +940,7 @@ pub const Card = struct {
         for (ids[0..@min(request.count_props, ids.len)], values[0..@min(request.count_props, ids.len)]) |id, value| {
             var property: Property = .{ .prop_id = id };
             if (!call(self.fd, ioctl.get_property, &property)) continue;
-            const length = std.mem.indexOfScalar(u8, &property.name, 0) orelse property.name.len;
-            if (std.mem.eql(u8, property.name[0..length], name)) return .{ .id = id, .value = value };
+            if (std.mem.eql(u8, std.mem.sliceTo(&property.name, 0), name)) return .{ .id = id, .value = value };
         }
         return null;
     }
@@ -1188,13 +1187,13 @@ pub const syncobj = struct {
             var shared: Handle = .{ .handle = client.handle };
             try std.testing.expect(call(device, ioctl.syncobj_handle_to_fd, &shared));
             const imported = Timeline.import(device, shared.fd) orelse return error.Import;
-            _ = linux.close(shared.fd);
+            std.Io.File.close(.{ .handle = shared.fd, .flags = .{ .nonblocking = false } }, std.testing.io);
             defer imported.destroy();
             try std.testing.expect(!imported.waitSubmitted(std.testing.io, 1, 10 * std.time.ns_per_ms));
             try std.testing.expect(client.signal(1));
             try std.testing.expect(imported.waitSubmitted(std.testing.io, 1, std.time.ns_per_s));
             const fence = imported.exportPoint(1) orelse return error.Export;
-            defer _ = linux.close(fence);
+            defer std.Io.File.close(.{ .handle = fence, .flags = .{ .nonblocking = false } }, std.testing.io);
             try std.testing.expect(imported.importPoint(2, fence));
             try std.testing.expect(client.waitSignalled(std.testing.io, 2, std.time.ns_per_s));
             std.debug.print("{s}: timeline points work\n", .{path});

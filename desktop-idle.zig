@@ -275,7 +275,7 @@ pub const Service = struct {
         if (self.sleeping and self.lock_ready) self.release();
     }
     fn release(self: *Service) void {
-        if (self.inhibitor >= 0) _ = linux.close(self.inhibitor);
+        if (self.inhibitor >= 0) std.Io.File.close(.{ .handle = self.inhibitor, .flags = .{ .nonblocking = false } }, self.io);
         self.inhibitor = -1;
     }
     fn preparingRead(call: *Call, reply: dbus.Reply) void {

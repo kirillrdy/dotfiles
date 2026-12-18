@@ -359,13 +359,13 @@ pub const Service = struct {
         const io = self.io;
         var socket: ?linux.fd_t = null;
         defer if (socket) |fd| {
-            _ = linux.close(fd);
+            std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
         };
         var connect = true;
         self.refresh();
         var next_poll: std.Io.Clock.Timestamp = .fromNow(io, .{ .raw = .fromMilliseconds(poll_ms), .clock = .awake });
         while (true) {
-            if (connect and socket == null) socket = openEvents();
+            if (connect and socket == null) socket = openEvents(io);
             connect = false;
             const ready = if (socket) |fd| ready: {
                 var message = [_]std.Io.net.IncomingMessage{.init};
@@ -379,7 +379,7 @@ pub const Service = struct {
                     error.Canceled => return,
                     error.Timeout => break :ready false,
                     error.ConcurrencyUnavailable => {
-                        _ = linux.close(fd);
+                        std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
                         socket = null;
                         break :ready false;
                     },
@@ -395,11 +395,11 @@ pub const Service = struct {
                     .lost => self.refresh(),
                     .power => {
                         io.sleep(.fromMilliseconds(100), .awake) catch return;
-                        if (drain(socket.?) == .closed) closeEvents(&socket);
+                        if (drain(socket.?) == .closed) closeEvents(io, &socket);
                         self.refresh();
                     },
                     .closed => {
-                        closeEvents(&socket);
+                        closeEvents(io, &socket);
                         self.refresh();
                     },
                 }
@@ -412,18 +412,18 @@ pub const Service = struct {
         }
     }
 
-    fn closeEvents(socket: *?linux.fd_t) void {
-        if (socket.*) |fd| _ = linux.close(fd);
+    fn closeEvents(io: std.Io, socket: *?linux.fd_t) void {
+        if (socket.*) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
         socket.* = null;
     }
 
-    fn openEvents() ?linux.fd_t {
+    fn openEvents(io: std.Io) ?linux.fd_t {
         const fd_rc = linux.socket(linux.AF.NETLINK, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC, linux.NETLINK.KOBJECT_UEVENT);
         if (linux.errno(fd_rc) != .SUCCESS) return null;
         const fd: linux.fd_t = @intCast(fd_rc);
         var address = linux.sockaddr.nl{ .pid = 0, .groups = 1 };
         if (linux.bind(fd, @ptrCast(&address), @sizeOf(@TypeOf(address))) != 0) {
-            _ = linux.close(fd);
+            std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
             return null;
         }
         return fd;

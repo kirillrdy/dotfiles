@@ -286,7 +286,7 @@ const Request = struct {
             self.inhibit_idle = false;
             self.server.updateIdleInhibition();
             if (self.inhibitor_fd >= 0) {
-                _ = linux.close(self.inhibitor_fd);
+                std.Io.File.close(.{ .handle = self.inhibitor_fd, .flags = .{ .nonblocking = false } }, self.server.io);
                 self.destroy();
             }
             return;
@@ -478,7 +478,7 @@ fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []co
         const fd_rc = linux.fcntl(passed, linux.F.DUPFD_CLOEXEC, 0);
         if (linux.errno(fd_rc) != .SUCCESS) return error.InvalidFileDescriptor;
         const fd: linux.fd_t = @intCast(fd_rc);
-        defer _ = linux.close(fd);
+        defer std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, server.io);
         const proc_path = try std.fmt.allocPrint(request.arena.allocator(), "/proc/self/fd/{d}", .{fd});
         const files = @import("desktop-paths.zig");
         const arena = request.arena.allocator();

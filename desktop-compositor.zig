@@ -63,7 +63,7 @@ const Pool = struct {
         self.refs -= 1;
         if (self.refs != 0) return;
         if (self.map.len > 0) _ = linux.munmap(self.map.ptr, self.map.len);
-        _ = linux.close(self.fd);
+        std.Io.File.close(.{ .handle = self.fd, .flags = .{ .nonblocking = false } }, self.comp.io);
         self.comp.allocator.destroy(self);
     }
 
@@ -297,7 +297,7 @@ const Surface = struct {
 
     fn useAcquirePoint(self: *Surface, point: SyncPoint) void {
         defer point.timeline.unref();
-        if (self.acquire_fence >= 0) _ = linux.close(self.acquire_fence);
+        if (self.acquire_fence >= 0) std.Io.File.close(.{ .handle = self.acquire_fence, .flags = .{ .nonblocking = false } }, self.comp.io);
         self.acquire_fence = -1;
         const timeline = point.timeline.timeline;
         const timeout_ns = 50 * std.time.ns_per_ms;
@@ -588,7 +588,7 @@ const Surface = struct {
         if (self.pending_buffer) |buffer| buffer.unref();
         self.clearCached();
         self.releaseHeld();
-        if (self.acquire_fence >= 0) _ = linux.close(self.acquire_fence);
+        if (self.acquire_fence >= 0) std.Io.File.close(.{ .handle = self.acquire_fence, .flags = .{ .nonblocking = false } }, self.comp.io);
         if (self.sync) |sync| sync.surface = null;
         comp.allocator.free(self.pixels);
         comp.dragSurfaceGone(self);
@@ -1924,11 +1924,11 @@ fn keymapFile(allocator: std.mem.Allocator, io: std.Io, text: []const u8) ?Keyma
     const size = text.len + 1;
     const file = std.Io.File{ .handle = fd, .flags = .{ .nonblocking = false } };
     file.setLength(io, size) catch {
-        _ = linux.close(fd);
+        std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
         return null;
     };
     file.writeStreamingAll(io, text) catch {
-        _ = linux.close(fd);
+        std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
         return null;
     };
     _ = linux.fcntl(fd, linux.F.ADD_SEALS, linux.F.SEAL_SEAL | linux.F.SEAL_SHRINK | linux.F.SEAL_GROW | linux.F.SEAL_WRITE);
@@ -1972,7 +1972,7 @@ fn clientKeymap(allocator: std.mem.Allocator, io: std.Io, fd: wire.Fd, size: u32
     };
     defer allocator.free(completed);
     const file = keymapFile(allocator, io, completed) orelse return original;
-    _ = linux.close(fd);
+    std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
     return file;
 }
 
@@ -2069,9 +2069,9 @@ const Keymap = struct {
     size: u32 = 0,
     map: ?*xkb.Keymap = null,
 
-    fn deinit(self: Keymap) void {
+    fn deinit(self: Keymap, io: std.Io) void {
         if (self.map) |map| map.deinit();
-        if (self.fd >= 0) _ = linux.close(self.fd);
+        if (self.fd >= 0) std.Io.File.close(.{ .handle = self.fd, .flags = .{ .nonblocking = false } }, io);
     }
 };
 
@@ -2113,7 +2113,7 @@ const Seat = struct {
             return null;
         };
         if (keymap.map == null) {
-            keymap.deinit();
+            keymap.deinit(self.comp.io);
             std.log.warn("compositor: cannot read the keymap in {s}; using the built-in us layout", .{path});
             return null;
         }
@@ -2121,7 +2121,7 @@ const Seat = struct {
     }
 
     fn deinit(self: *Seat) void {
-        self.default_keymap.deinit();
+        self.default_keymap.deinit(self.comp.io);
         self.seats.deinit(self.comp.allocator);
         self.keyboards.deinit(self.comp.allocator);
         self.pointers.deinit(self.comp.allocator);
@@ -2267,7 +2267,7 @@ const Seat = struct {
     fn typeText(self: *Seat, text: []const u8) !void {
         const surface = self.keyboard_focus orelse return error.NoFocus;
         const keymap = try textKeymap(self.comp.allocator, self.comp.io, text);
-        defer keymap.deinit();
+        defer keymap.deinit(self.comp.io);
         const previous = self.active_keymap;
         const modifiers = self.modifiers;
         self.modifiers = @splat(0);
@@ -2489,7 +2489,7 @@ const VirtualKeyboard = struct {
         const keymap = self.keymap orelse return;
         const seat = &self.comp.seat;
         if (seat.active_keymap.fd == keymap.fd) seat.useKeymap(seat.default_keymap);
-        keymap.deinit();
+        keymap.deinit(self.comp.io);
         self.keymap = null;
     }
 
@@ -2712,8 +2712,7 @@ const OutputConfig = struct {
 
     fn configures(self: *OutputConfig, output: *Output) bool {
         for (self.heads.items) |head| if (head.output == output) return true;
-        for (self.disabled.items) |disabled| if (disabled == output) return true;
-        return false;
+        return std.mem.indexOfScalar(*Output, self.disabled.items, output) != null;
     }
 
     fn finish(self: *OutputConfig, resource: ws.zwlr_output_configuration_v1, apply: bool) void {
@@ -3306,7 +3305,7 @@ const Offer = struct {
     resource: ?ws.wl_data_offer = null,
 
     fn receive(self: *Offer, mime_type: []const u8, fd: wire.Fd) void {
-        defer _ = linux.close(fd);
+        defer std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.comp.io);
         const source = self.source orelse return;
         source.send(mime_type, fd);
     }
@@ -3516,7 +3515,7 @@ const Compositor = struct {
         switch (mode) {
             .session, .greeter => self.drm = try Drm.create(self.environ, self),
             .headless => {
-                self.renderer = Gpu.Renderer.init(self.allocator, null) catch |err| {
+                self.renderer = Gpu.Renderer.init(self.allocator, self.io, null) catch |err| {
                     std.log.err("compositor: no offscreen Vulkan renderer ({s})", .{@errorName(err)});
                     return err;
                 };
@@ -3582,7 +3581,7 @@ const Compositor = struct {
         self.drm = null;
         self.sync_device = -1;
         self.allocator.free(self.dmabuf_formats);
-        if (self.dmabuf_table >= 0) _ = linux.close(self.dmabuf_table);
+        if (self.dmabuf_table >= 0) std.Io.File.close(.{ .handle = self.dmabuf_table, .flags = .{ .nonblocking = false } }, self.io);
         for (self.cursor_cache.items) |entry| if (entry.cursor) |cursor| self.allocator.free(cursor.image.pixels);
         self.cursor_cache.deinit(self.allocator);
         self.seat.deinit();
@@ -3669,8 +3668,7 @@ const Compositor = struct {
     fn findOutput(self: *Compositor, resource: ?ws.wl_output) ?*Output {
         const value = resource orelse return null;
         const output = value.data(Output) orelse return null;
-        for (self.outputs.items) |candidate| if (candidate == output) return output;
-        return null;
+        return if (std.mem.indexOfScalar(*Output, self.outputs.items, output) != null) output else null;
     }
 
     fn sendSelection(self: *Compositor) void {
@@ -4222,11 +4220,11 @@ const Compositor = struct {
         switch (request) {
             .create_pool => |args| {
                 if (args.size <= 0) {
-                    _ = linux.close(args.fd);
+                    std.Io.File.close(.{ .handle = args.fd, .flags = .{ .nonblocking = false } }, self.io);
                     return resource.postError(ws.wl_shm.Error.invalid_stride, "pool size must be positive", .{});
                 }
                 const pool = create(Pool, self, .{ .comp = self, .fd = args.fd, .map = &.{} }) orelse {
-                    _ = linux.close(args.fd);
+                    std.Io.File.close(.{ .handle = args.fd, .flags = .{ .nonblocking = false } }, self.io);
                     return;
                 };
                 if (!pool.remap(@intCast(args.size))) {
@@ -4689,7 +4687,7 @@ const Compositor = struct {
                 args.id.setHandler(SyncSurface, sync, SyncSurface.handle, SyncSurface.destroyed);
             },
             .import_timeline => |args| {
-                defer _ = linux.close(args.fd);
+                defer std.Io.File.close(.{ .handle = args.fd, .flags = .{ .nonblocking = false } }, self.io);
                 const timeline = Syncobj.Timeline.import(self.sync_device, args.fd) orelse return resource.postError(Error.invalid_timeline, "not a DRM syncobj", .{});
                 const object = create(SyncTimeline, self, .{ .comp = self, .timeline = timeline }) orelse return timeline.destroy();
                 args.id.setHandler(SyncTimeline, object, SyncTimeline.handle, SyncTimeline.destroyed);
@@ -4704,7 +4702,7 @@ const Compositor = struct {
         const fd_rc = linux.memfd_create("dmabuf-formats", linux.MFD.CLOEXEC | linux.MFD.ALLOW_SEALING);
         if (linux.errno(fd_rc) != .SUCCESS) return error.NoMemory;
         const fd: linux.fd_t = @intCast(fd_rc);
-        errdefer _ = linux.close(fd);
+        errdefer std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
         const bytes = std.mem.sliceAsBytes(formats);
         const file = std.Io.File{ .handle = fd, .flags = .{ .nonblocking = false } };
         file.writeStreamingAll(self.io, bytes) catch return error.NoMemory;
@@ -5089,15 +5087,15 @@ const DmabufParams = struct {
             .destroy, .set_sampling_device => {},
             .add => |args| {
                 if (self.used) {
-                    _ = linux.close(args.fd);
+                    std.Io.File.close(.{ .handle = args.fd, .flags = .{ .nonblocking = false } }, self.comp.io);
                     return resource.postError(Error.already_used, "params already used", .{});
                 }
                 if (args.plane_idx >= self.planes.len) {
-                    _ = linux.close(args.fd);
+                    std.Io.File.close(.{ .handle = args.fd, .flags = .{ .nonblocking = false } }, self.comp.io);
                     return resource.postError(Error.plane_idx, "plane index out of range", .{});
                 }
                 if (self.planes[args.plane_idx] != null) {
-                    _ = linux.close(args.fd);
+                    std.Io.File.close(.{ .handle = args.fd, .flags = .{ .nonblocking = false } }, self.comp.io);
                     return resource.postError(Error.plane_set, "plane already set", .{});
                 }
                 self.planes[args.plane_idx] = .{ .fd = args.fd, .offset = args.offset, .stride = args.stride, .modifier = (@as(u64, args.modifier_hi) << 32) | args.modifier_lo };
@@ -5159,7 +5157,7 @@ const DmabufParams = struct {
 
     fn closePlanes(self: *DmabufParams) void {
         for (&self.planes) |*plane| if (plane.*) |value| {
-            _ = linux.close(value.fd);
+            std.Io.File.close(.{ .handle = value.fd, .flags = .{ .nonblocking = false } }, self.comp.io);
             plane.* = null;
         };
     }
@@ -5211,7 +5209,7 @@ pub const Drm = struct {
             self.cursor_force_software = true;
             self.card.cursor_hardware = false;
         };
-        const renderer = Gpu.Renderer.init(comp.allocator, self.card.fd) catch |err| {
+        const renderer = Gpu.Renderer.init(comp.allocator, comp.io, self.card.fd) catch |err| {
             std.log.err("compositor: no GPU renderer on the display's card ({s})", .{@errorName(err)});
             return err;
         };
@@ -5231,11 +5229,11 @@ pub const Drm = struct {
             for (self.sources.items) |source| _ = comp.server.loop.remove(source);
             self.sources.deinit(allocator);
             if (self.input) |input| input.destroy();
-            if (self.drm_monitor) |*mon| mon.close();
+            if (self.drm_monitor) |*mon| mon.close(comp.io);
         }
         try self.watch(self.session.getFd(), sessionReadable);
         try self.sources.append(allocator, comp.server.loop.read(self.card.fd, 1024, self, cardReadable));
-        if (evdev.UeventMonitor.open()) |monitor| {
+        if (evdev.UeventMonitor.open(comp.io)) |monitor| {
             self.drm_monitor = monitor;
             try self.watch(monitor.fd, hotplug);
         } else |_| {}
@@ -5606,7 +5604,7 @@ pub const Drm = struct {
             self.session.releaseDevice(device);
             return;
         };
-        _ = linux.close(fd);
+        std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.comp.io);
     }
 
     pub fn inputFrame(self: *Drm) void {
@@ -5680,7 +5678,7 @@ pub const Drm = struct {
         if (self.input) |input| input.destroy();
         for (self.devices.items) |device| self.session.releaseDevice(device);
         self.devices.deinit(allocator);
-        if (self.drm_monitor) |*mon| mon.close();
+        if (self.drm_monitor) |*mon| mon.close(self.comp.io);
         for (self.comp.outputs.items) |output| {
             detachTarget(output);
             output.display = null;
@@ -5767,7 +5765,7 @@ pub const Handle = struct {
         if (std.os.linux.errno(opened) != .SUCCESS) return error.CompositorPipe;
         const fd: wire.Fd = @intCast(opened);
         self.stop_fd = fd;
-        errdefer _ = linux.close(fd);
+        errdefer std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
         self.task = try io.concurrent(worker, .{self});
         self.ready.waitUncancelable(io);
         if (self.failed) {
@@ -5801,7 +5799,7 @@ pub const Handle = struct {
         self.task.await(self.io);
         self.loop.removeShared(Desk.key);
         self.desk.destroy();
-        _ = linux.close(self.stop_fd);
+        std.Io.File.close(.{ .handle = self.stop_fd, .flags = .{ .nonblocking = false } }, self.io);
         self.allocator.free(self.snapshot);
         self.allocator.destroy(self);
     }
@@ -5956,7 +5954,7 @@ const TestClient = struct {
         const opened = linux.memfd_create("buffer", linux.MFD.CLOEXEC);
         if (linux.errno(opened) != .SUCCESS) return error.NoMemory;
         const fd: linux.fd_t = @intCast(opened);
-        defer _ = linux.close(fd);
+        defer std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.conn.io);
         if (linux.ftruncate(fd, @intCast(size)) != 0) return error.NoMemory;
         if (color) |fill| {
             const memory_rc = linux.mmap(null, size, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, 0);
@@ -6219,7 +6217,7 @@ test "native compositor carries a drag from press to drop with negotiated action
                 .dnd_drop_performed => self.drop_performed = true,
                 .dnd_finished => self.finished = true,
                 .cancelled => self.cancelled = true,
-                .send => |args| _ = linux.close(args.fd),
+                .send => |args| std.Io.File.close(.{ .handle = args.fd, .flags = .{ .nonblocking = false } }, std.testing.io),
             }
         }
     };
@@ -6302,7 +6300,7 @@ test "outputs redraw the damage of the frames a reused buffer missed" {
 test "keyboards switch layouts on the keymap's group keys" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const keymap = keymapFile(std.testing.allocator, std.testing.io, @import("xkb-reference").us_ru) orelse return error.Keymap;
-    defer keymap.deinit();
+    defer keymap.deinit(std.testing.io);
     const map = keymap.map orelse return error.Keymap;
     try std.testing.expectEqual(@as(u32, 2), map.groupCount());
     var state: xkb.State = .{ .keymap = map };

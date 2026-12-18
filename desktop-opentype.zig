@@ -3,13 +3,12 @@
 //! and gvar), and color bitmaps (CBLC and CBDT). CFF-flavored fonts have no outlines here. Outlines come out in
 //! font units with y pointing up.
 const std = @import("std");
-const linux = std.os.linux;
-const darwin = @import("builtin").os.tag.isDarwin();
 const path = @import("desktop-path.zig");
 
 pub const Error = error{ InvalidFont, Unsupported, OutOfMemory };
 
 pub const Mapped = struct {
+    map: std.Io.File.MemoryMap,
     bytes: []const u8,
 
     pub fn open(io: std.Io, file: []const u8) ?Mapped {
@@ -18,16 +17,13 @@ pub const Mapped = struct {
         const length = opened.length(io) catch return null;
         if (length < 12 or length > 1 << 30) return null;
         const end: usize = @intCast(length);
-        if (darwin) return .{ .bytes = @import("desktop-darwin.zig").mapReadOnly(opened.handle, end) orelse return null };
-        const memory_rc = linux.mmap(null, end, .{ .READ = true }, .{ .TYPE = .SHARED }, opened.handle, 0);
-        if (linux.errno(memory_rc) != .SUCCESS) return null;
-        const start: [*]const u8 = @ptrFromInt(memory_rc);
-        return .{ .bytes = start[0..end] };
+        const map = opened.createMemoryMap(io, .{ .len = end, .protection = .{ .read = true }, .populate = false }) catch return null;
+        return .{ .map = map, .bytes = map.memory[0..end] };
     }
 
-    pub fn close(self: Mapped) void {
-        if (darwin) return @import("desktop-darwin.zig").unmap(self.bytes);
-        _ = linux.munmap(self.bytes.ptr, self.bytes.len);
+    pub fn close(self: Mapped, io: std.Io) void {
+        var map = self.map;
+        map.destroy(io);
     }
 };
 

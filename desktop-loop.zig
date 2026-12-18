@@ -81,7 +81,7 @@ const FdWatcher = struct {
 
     fn stopAndDestroy(w: *FdWatcher, loop: *MainLoop) void {
         if (w.future) |*f| f.cancel(loop.io);
-        if (w.accepted >= 0) _ = linux.close(w.accepted);
+        if (w.accepted >= 0) std.Io.File.close(.{ .handle = w.accepted, .flags = .{ .nonblocking = false } }, loop.io);
         loop.allocator.free(w.buffer);
         loop.allocator.destroy(w);
     }
@@ -627,8 +627,8 @@ const SignalCleanup = struct {
     fn finish(self: *SignalCleanup, io: std.Io) void {
         if (self.restore) |signum| restoreSignal(signum);
         if (self.future) |*f| f.cancel(io);
-        if (self.pipe[0] >= 0) _ = linux.close(self.pipe[0]);
-        if (self.pipe[1] >= 0) _ = linux.close(self.pipe[1]);
+        if (self.pipe[0] >= 0) std.Io.File.close(.{ .handle = self.pipe[0], .flags = .{ .nonblocking = false } }, io);
+        if (self.pipe[1] >= 0) std.Io.File.close(.{ .handle = self.pipe[1], .flags = .{ .nonblocking = false } }, io);
     }
 };
 
@@ -688,8 +688,8 @@ fn exerciseLoop(loop: *MainLoop) !void {
     try std.testing.expect(!loop.remove(doomed));
     var pair: [2]linux.fd_t = undefined;
     try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &pair)));
-    defer _ = linux.close(pair[0]);
-    defer _ = linux.close(pair[1]);
+    defer std.Io.File.close(.{ .handle = pair[0], .flags = .{ .nonblocking = false } }, loop.io);
+    defer std.Io.File.close(.{ .handle = pair[1], .flags = .{ .nonblocking = false } }, loop.io);
     const reader = loop.watch(pair[0], &state, State.readable);
     _ = linux.write(pair[1], "x", 1);
     while (state.ticks < 3 or state.reads == 0 or state.idles == 0) _ = loop.iteration(true);
@@ -752,13 +752,13 @@ test "nested iteration dispatches another ready socket from the same batch" {
     var pair_b: [2]linux.fd_t = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &pair_a));
     defer {
-        _ = linux.close(pair_a[0]);
-        _ = linux.close(pair_a[1]);
+        std.Io.File.close(.{ .handle = pair_a[0], .flags = .{ .nonblocking = false } }, std.testing.io);
+        std.Io.File.close(.{ .handle = pair_a[1], .flags = .{ .nonblocking = false } }, std.testing.io);
     }
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &pair_b));
     defer {
-        _ = linux.close(pair_b[0]);
-        _ = linux.close(pair_b[1]);
+        std.Io.File.close(.{ .handle = pair_b[0], .flags = .{ .nonblocking = false } }, std.testing.io);
+        std.Io.File.close(.{ .handle = pair_b[1], .flags = .{ .nonblocking = false } }, std.testing.io);
     }
 
     const State = struct {
@@ -847,10 +847,10 @@ test "readers get each read and listeners hand over connections" {
     var state: State = .{};
     var pipe: [2]linux.fd_t = undefined;
     try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.pipe2(&pipe, .{ .CLOEXEC = true })));
-    defer _ = linux.close(pipe[0]);
+    defer std.Io.File.close(.{ .handle = pipe[0], .flags = .{ .nonblocking = false } }, std.testing.io);
     _ = loop.read(pipe[0], 8, &state, State.readable);
     _ = linux.write(pipe[1], "hey", 3);
-    _ = linux.close(pipe[1]);
+    std.Io.File.close(.{ .handle = pipe[1], .flags = .{ .nonblocking = false } }, std.testing.io);
     while (!state.ended) _ = loop.iteration(true);
     try std.testing.expectEqualStrings("hey", state.got[0..state.len]);
 
@@ -864,5 +864,5 @@ test "readers get each read and listeners hand over connections" {
     const client = try address.connect(std.testing.io);
     defer client.close(std.testing.io);
     while (state.connection < 0) _ = loop.iteration(true);
-    _ = linux.close(state.connection);
+    std.Io.File.close(.{ .handle = state.connection, .flags = .{ .nonblocking = false } }, std.testing.io);
 }

@@ -76,7 +76,7 @@ fn tokenize(allocator: std.mem.Allocator, source: []const u8) ![]Token {
         if (std.ascii.isWhitespace(c) or c == 0) {
             i += 1;
         } else if (c == '#' or (c == '/' and i + 1 < source.len and source[i + 1] == '/')) {
-            while (i < source.len and source[i] != '\n') i += 1;
+            i = std.mem.indexOfScalarPos(u8, source, i, '\n') orelse source.len;
         } else if (c == '/' and i + 1 < source.len and source[i + 1] == '*') {
             i = (std.mem.indexOfPos(u8, source, i + 2, "*/") orelse return error.InvalidKeymap) + 2;
         } else if (c == '"') {

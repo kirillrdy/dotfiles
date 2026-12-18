@@ -271,10 +271,10 @@ fn announceSession(allocator: std.mem.Allocator, environ: *const std.process.Env
     } else unset.appendAssumeCapacity(name);
     const reply = connection.callBlocking(.{ .destination = "org.freedesktop.systemd1", .path = "/org/freedesktop/systemd1", .interface = "org.freedesktop.systemd1.Manager", .member = "UnsetAndSetEnvironment" }, .{ @as([]const []const u8, unset.items), @as([]const []const u8, assignments.items) }, 10000) catch return error.SessionEnvironmentFailed;
     reply.deinit();
-    try notifyReady(socket_path);
+    try notifyReady(connection.io, socket_path);
 }
 
-fn notifyReady(socket_path: []const u8) !void {
+fn notifyReady(io: std.Io, socket_path: []const u8) !void {
     var address: linux.sockaddr.un = .{ .path = @splat(0) };
     if (socket_path.len == 0 or socket_path.len >= address.path.len) return error.InvalidNotifySocket;
     @memcpy(address.path[0..socket_path.len], socket_path);
@@ -282,7 +282,7 @@ fn notifyReady(socket_path: []const u8) !void {
     const opened = linux.socket(linux.AF.UNIX, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC, 0);
     if (linux.errno(opened) != .SUCCESS) return error.NotifyFailed;
     const fd: i32 = @intCast(opened);
-    defer _ = linux.close(fd);
+    defer std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
     const message = "READY=1";
     const length: linux.socklen_t = @intCast(@offsetOf(linux.sockaddr.un, "path") + socket_path.len);
     if (linux.errno(linux.sendto(fd, message, message.len, 0, @ptrCast(&address), length)) != .SUCCESS) return error.NotifyFailed;
