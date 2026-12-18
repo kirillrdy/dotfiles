@@ -5,6 +5,8 @@ if vim.fn.has("mac") == 1 then
 else
   vim.opt.guifont = "Adwaita Mono:h14"
 end
+-- Neovide sets 'background' from the macOS appearance unless it is set here.
+vim.o.background = 'dark'
 vim.cmd('colorscheme kanagawa')
 
 vim.g.mapleader = " "
