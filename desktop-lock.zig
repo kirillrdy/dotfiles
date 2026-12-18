@@ -131,7 +131,7 @@ pub const Locker = struct {
         self.listener = .{ .callbacks = .{ .added = mainloop.erase(outputAdded), .removed = mainloop.erase(outputRemoved) }, .data = self };
         try client.subscribe(&self.listener);
         client.flush();
-        self.clock = loop.timeoutSeconds(1, self, tick);
+        self.clock = loop.timeout(1 * 1000, self, tick);
         std.log.info("lock: locked", .{});
         self.screenLocked(true);
         self.idle.screenLocked();

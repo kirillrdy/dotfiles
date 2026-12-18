@@ -98,7 +98,7 @@ pub const Controls = struct {
             .mute => self.audioAction(.toggle),
             .sound => self.open(.{ .settings = .sound }),
             .settings, .network_settings => self.open(.{ .settings = .network }),
-            .lock => self.lock(),
+            .lock => self.open(.lock),
             .screenshot => {
                 self.hide();
                 self.refs += 1;
@@ -241,7 +241,7 @@ pub const Controls = struct {
                 };
                 self.view.submenu = .none;
             } else {
-                self.requestHide();
+                self.popup.requestHide();
                 return true;
             }
         } else if (symbol == 0xff09 or symbol == 0xfe20 or symbol == 0xff52 or symbol == 0xff54) {
@@ -281,15 +281,12 @@ pub const Controls = struct {
         if (self.dnd_until != 0 and unixNow(self.io) >= self.dnd_until) self.setDnd(false, null);
         self.subscription = .{ .context = self, .changed = mainloop.erase(deviceChanged) };
         self.devices.subscribe(&self.subscription);
-        self.timer = loop.timeoutSeconds(5, self, refreshTimer);
+        self.timer = loop.timeout(5 * 1000, self, refreshTimer);
         self.redraw();
         return self;
     }
-    fn notices(self: *Controls) ?*notifications.Service {
-        return self.loop.getShared(notifications.Service, notifications.Service.shared_key);
-    }
     fn syncPreferences(self: *Controls) void {
-        if (self.notices()) |service| self.view.model.dnd = !service.bannersEnabled();
+        if (self.loop.getShared(notifications.Service, notifications.Service.shared_key)) |service| self.view.model.dnd = !service.bannersEnabled();
         var buffer: [64]u8 = undefined;
         self.view.model.dnd_subtitle.set(if (self.dnd_until != 0) dndSubtitle(&buffer, self.view.resources.localZone(), self.dnd_until, unixNow(self.io)) else "");
         self.redraw();
@@ -297,7 +294,7 @@ pub const Controls = struct {
     fn setDnd(self: *Controls, enabled: bool, duration: ?i64) void {
         self.dnd_until = if (enabled) if (duration) |seconds| unixNow(self.io) + seconds else 0 else 0;
         self.view.model.dnd = enabled;
-        if (self.notices()) |service| service.setBannersEnabled(!enabled);
+        if (self.loop.getShared(notifications.Service, notifications.Service.shared_key)) |service| service.setBannersEnabled(!enabled);
         self.syncPreferences();
     }
     fn dialogError(self: *Controls, err: anyerror) void {
@@ -349,9 +346,6 @@ pub const Controls = struct {
         self.hide();
         @import("desktop-command.zig").run(self.allocator, self.io, self.environ, self.loop, action);
     }
-    fn lock(self: *Controls) void {
-        self.open(.lock);
-    }
     pub fn show(self: *Controls, global_x: i32, global_y: i32) !void {
         if (self.dead) return;
         try self.popup.prepare(global_x, global_y);
@@ -370,9 +364,6 @@ pub const Controls = struct {
         self.view.focus = .none;
         self.popup.hide();
         self.redraw();
-    }
-    fn requestHide(self: *Controls) void {
-        self.popup.requestHide();
     }
     fn refreshTimer(self: *Controls) bool {
         if (!self.dead) if (self.dnd_until != 0 and unixNow(self.io) >= self.dnd_until) self.setDnd(false, null);

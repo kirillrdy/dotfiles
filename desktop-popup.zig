@@ -33,7 +33,7 @@ pub const Host = struct {
 
     pub fn deinit(self: *Host) void {
         self.visible = false;
-        self.cancelHide();
+        self.loop.cancel(&self.close_idle);
         if (self.surface) |surface| surface.destroy();
         self.surface = null;
         if (self.client) |client| {
@@ -79,7 +79,7 @@ pub const Host = struct {
             self.surface.?.input = self.input;
             self.surface.?.next_frame = &paced;
         }
-        self.cancelHide();
+        self.loop.cancel(&self.close_idle);
         self.anchor_x = global_x;
         self.anchor_y = global_y;
     }
@@ -89,7 +89,7 @@ pub const Host = struct {
         try self.surface.?.show();
     }
     pub fn hide(self: *Host) void {
-        self.cancelHide();
+        self.loop.cancel(&self.close_idle);
         self.visible = false;
         self.committed = null;
         if (self.surface) |surface| surface.hide();
@@ -152,9 +152,6 @@ pub const Host = struct {
             self.committed = self.rect;
             self.committed_scale = factor;
         }
-    }
-    fn cancelHide(self: *Host) void {
-        self.loop.cancel(&self.close_idle);
     }
     pub fn requestHide(self: *Host) void {
         self.loop.later(&self.close_idle, self, hideIdle);

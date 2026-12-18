@@ -4364,7 +4364,7 @@ const Compositor = struct {
         if (locked) {
             if (self.locked) return false;
             self.locked = true;
-            self.armBlank();
+            self.server.loop.arm(self.blank_timer, lock_blank_ms);
             self.updateInhibition();
             self.endCycle();
             self.super_alone = false;
@@ -4406,10 +4406,6 @@ const Compositor = struct {
     }
 
     const lock_blank_ms = 10_000;
-
-    fn armBlank(self: *Compositor) void {
-        self.server.loop.arm(self.blank_timer, lock_blank_ms);
-    }
 
     fn blankTimeout(self: *Compositor) void {
         if (!self.locked) return;
@@ -5231,7 +5227,7 @@ pub const Drm = struct {
             if (self.input) |input| input.destroy();
             if (self.drm_monitor) |*mon| mon.close(comp.io);
         }
-        try self.watch(self.session.getFd(), sessionReadable);
+        try self.watch(self.session.connection.getFd(), sessionReadable);
         try self.sources.append(allocator, comp.server.loop.read(self.card.fd, 1024, self, cardReadable));
         if (evdev.UeventMonitor.open(comp.io)) |monitor| {
             self.drm_monitor = monitor;
@@ -5426,7 +5422,7 @@ pub const Drm = struct {
 
     fn framebuffer(self: *Drm, scanout: *Gpu.Scanout) ?u32 {
         if (scanout.framebuffer != 0) return scanout.framebuffer;
-        scanout.framebuffer = self.card.addFramebuffer(scanout.shared()) orelse {
+        scanout.framebuffer = kms.dmabufFramebuffer(self.card.fd, self.card.modifiers, scanout.shared()) orelse {
             if (self.fb_warned) return null;
             self.fb_warned = true;
             std.log.warn("compositor: the display rejected a {d}x{d} buffer with layout {x}", .{ scanout.width, scanout.height, scanout.modifier });

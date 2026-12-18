@@ -15,9 +15,6 @@ pub const Color = struct {
     fn channel(self: Color, shift: u5) f64 {
         return @as(f64, @floatFromInt((self.rgb >> shift) & 255)) / 255;
     }
-    fn premultiplied(self: Color, opacity: f64) u32 {
-        return vec.premultiply(self.channel(16), self.channel(8), self.channel(0), self.alpha * opacity);
-    }
 };
 
 pub const Symbolic = struct {
@@ -1009,7 +1006,7 @@ const Renderer = struct {
             }
         } else if (eql(u8, name, "switch")) {
             for (node.children) |child| {
-                if (isRenderable(child.name)) {
+                if (renderable.has(child.name)) {
                     try self.element(dest, child, local, style, depth + 1);
                     break;
                 }
@@ -1074,7 +1071,7 @@ const Renderer = struct {
             .current => style.color,
             .color => |value| value,
         };
-        return .{ .paint = .{ .solid = color.premultiplied(1) }, .opacity = 1 };
+        return .{ .paint = .{ .solid = vec.premultiply(color.channel(16), color.channel(8), color.channel(0), color.alpha) }, .opacity = 1 };
     }
 
     fn paint(self: *Renderer, spec: Paint, style: Style, box: ?[4]f64, t: vec.Transform, state: *PaintState) !?Resolved {
@@ -1349,11 +1346,7 @@ fn extend(box: ?[4]f64, p: vec.Point) [4]f64 {
     return .{ @min(b[0], p.x), @min(b[1], p.y), @max(b[2], p.x), @max(b[3], p.y) };
 }
 
-const renderable = std.StaticStringMap(void).initComptime(.{ .{ "g" }, .{ "svg" }, .{ "path" }, .{ "rect" }, .{ "circle" }, .{ "ellipse" }, .{ "line" }, .{ "polyline" }, .{ "polygon" }, .{ "use" }, .{ "image" }, .{ "switch" }, .{ "a" } });
-
-fn isRenderable(name: []const u8) bool {
-    return renderable.has(name);
-}
+const renderable = std.StaticStringMap(void).initComptime(.{ .{"g"}, .{"svg"}, .{"path"}, .{"rect"}, .{"circle"}, .{"ellipse"}, .{"line"}, .{"polyline"}, .{"polygon"}, .{"use"}, .{"image"}, .{"switch"}, .{"a"} });
 
 const ImageShader = struct {
     pixels: []const u32,

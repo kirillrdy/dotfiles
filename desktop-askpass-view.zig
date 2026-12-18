@@ -189,11 +189,11 @@ pub const View = struct {
         canvas.draw(&.{(Rect{ .x = 0, .y = 0, .width = width, .height = height }).shape(radius)}, color(dialog_color));
         canvas.draw(&.{ (Rect{ .x = 0, .y = bar, .width = width, .height = height - bar }).shape(radius), (Rect{ .x = 0, .y = bar, .width = width, .height = radius }).shape(0) }, color(bar_color));
         canvas.draw(&.{(Rect{ .x = 0.5, .y = 0.5, .width = width - 1, .height = height - 1 }).stroke(radius - 0.5, 1)}, raster.Color.rgb(0xffffff, 0.08));
-        paintMask(canvas, self.masks[0].?, margin, margin_top);
-        for (self.parts.items) |part| paintMask(canvas, part.mask, margin, self.promptY() + @as(f64, @floatFromInt(part.y)));
+        self.masks[0].?.paint(canvas, margin, margin_top, color(0xffffff));
+        for (self.parts.items) |part| part.mask.paint(canvas, margin, self.promptY() + @as(f64, @floatFromInt(part.y)), color(0xffffff));
         if (self.confirmation) {
-            paintMask(canvas, self.masks[4].?, margin, self.entryRect().y - 24);
-            paintMask(canvas, self.masks[5].?, margin, self.confirmationRect().y - 24);
+            self.masks[4].?.paint(canvas, margin, self.entryRect().y - 24, color(0xffffff));
+            self.masks[5].?.paint(canvas, margin, self.confirmationRect().y - 24, color(0xffffff));
         }
         if (self.masks[3]) |mask| {
             mask.paint(canvas, margin, (if (self.confirmation) self.confirmationRect() else self.entryRect()).y + 54, color(0xff7b83));
@@ -203,7 +203,7 @@ pub const View = struct {
             const button = choice_targets[i];
             const active = self.choiceEnabled(button);
             canvas.draw(&.{rect.shape(10)}, color(if (!active) @as(u32, 0x404044) else if (choice.selected) @as(u32, 0x2265b5) else if (self.hover == button) @as(u32, 0x525256) else @as(u32, 0x48484b)));
-            paintMaskTint(canvas, self.masks[6 + i].?, rect.x + 16, rect.y + 12, if (active) 0xffffff else 0x929296);
+            self.masks[6 + i].?.paint(canvas, rect.x + 16, rect.y + 12, color(if (active) 0xffffff else 0x929296));
             if (choice.selected) canvas.draw(&.{.{ .circle = .{ .center = .{ .x = rect.x + rect.width - 20, .y = rect.y + 21 }, .radius = 4 } }}, color(0xffffff));
             if (self.focus == button and self.keyboard_focus) paintFocus(canvas, rect, 10);
         }
@@ -214,7 +214,7 @@ pub const View = struct {
             const disabled = button == .accept and !self.enabled;
             canvas.draw(&.{rect.shape(button_radius)}, color(if (disabled) @as(u32, 0x404044) else if (pressed) @as(u32, 0x5f5f63) else if (self.hover == button) @as(u32, 0x525256) else @as(u32, 0x48484b)));
             const mask = self.masks[1 + i].?;
-            paintMaskTint(canvas, mask, rect.x + (rect.width - @as(f64, @floatFromInt(mask.logical_width)) / canvas.scale) / 2, rect.y + (rect.height - @as(f64, @floatFromInt(mask.logical_height)) / canvas.scale) / 2, if (disabled) 0x929296 else 0xffffff);
+            mask.paint(canvas, rect.x + (rect.width - @as(f64, @floatFromInt(mask.logical_width)) / canvas.scale) / 2, rect.y + (rect.height - @as(f64, @floatFromInt(mask.logical_height)) / canvas.scale) / 2, color(if (disabled) 0x929296 else 0xffffff));
             if (self.focus == button and self.keyboard_focus) paintFocus(canvas, rect, button_radius);
         }
     }
@@ -232,12 +232,6 @@ fn paintFocus(canvas: raster.Canvas, rect: Rect, r: f64) void {
     canvas.draw(&.{(Rect{ .x = rect.x + 1, .y = rect.y + 1, .width = rect.width - 2, .height = rect.height - 2 }).stroke(r - 1, 2)}, raster.Color.rgb(0x3584e4, 0.5));
 }
 const color = raster.hex;
-fn paintMask(canvas: raster.Canvas, mask: text.Mask, x: f64, y: f64) void {
-    mask.paint(canvas, x, y, color(0xffffff));
-}
-fn paintMaskTint(canvas: raster.Canvas, mask: text.Mask, x: f64, y: f64, tint: u32) void {
-    mask.paint(canvas, x, y, color(tint));
-}
 
 fn expectPaintInBounds(allocator: std.mem.Allocator, view: *const View, scale: u32) !void {
     const count = view.width * view.height * scale * scale;

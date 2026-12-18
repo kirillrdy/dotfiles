@@ -351,11 +351,11 @@ fn initCommon(m: *Module, options: Options, devices: ?*@import("desktop-devices.
         controls.profile_context = m;
         controls.profile_selected = mainloop.erase(native_profile_selected);
         update_power(m);
-        m.power_timer = m.loop.timeoutSeconds(2, m, refresh_power);
+        m.power_timer = m.loop.timeout(2 * 1000, m, refresh_power);
     } else if (std.mem.eql(u8, options.kind, "clock")) {
         make_calendar(m);
         _ = update_clock(m);
-        m.clock_timer = m.loop.timeoutSeconds(1, m, update_clock);
+        m.clock_timer = m.loop.timeout(1 * 1000, m, update_clock);
     }
     resize(m);
     m.source = options.source;

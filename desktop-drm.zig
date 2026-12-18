@@ -945,10 +945,6 @@ pub const Card = struct {
         return null;
     }
 
-    pub fn addFramebuffer(self: *Card, buffer: SharedBuffer) ?u32 {
-        return dmabufFramebuffer(self.fd, self.modifiers, buffer);
-    }
-
     pub fn scanoutModifiers(self: *Card, display: *const Display, format: u32, out: []u64) []u64 {
         const blob_id = display.primary_plane.in_formats;
         if (!self.modifiers or blob_id == 0) return out[0..0];

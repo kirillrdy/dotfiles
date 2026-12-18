@@ -239,9 +239,6 @@ fn highlight(canvas: raster.Canvas, x: f64, width: f64, height: f64, active: boo
     const color: raster.Color = if (windows) .{ .red = 65.0 / 255.0, .green = 65.0 / 255.0, .blue = 73.0 / 255.0 } else .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.2 };
     canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = x, .y = 13, .width = width, .height = height }, .radius = 16 } }}, color);
 }
-fn paintLabel(canvas: raster.Canvas, value: ?fonts.Mask, x: f64, y: f64) void {
-    fonts.paintMask(canvas, value, x, y, .{ .red = 1, .green = 1, .blue = 1 });
-}
 fn arrow(canvas: raster.Canvas, x: f64, y: f64, item: Item, window_selection: bool) void {
     if (item.count < 2 and !(item.selected and window_selection)) return;
     const shade: f64 = if (item.selected) 1 else 0.8;
@@ -257,7 +254,7 @@ fn draw(self: *Switcher, buffer: native.Pixels) void {
         const item_width = size + 31;
         highlight(canvas, x, item_width, item_width, item.selected, self.latest.window_selection);
         if (self.icons[i]) |icon| raster.blit(buffer, icon, .{ .x = (x + (item_width - size) / 2) * canvas.scale, .y = 19 * canvas.scale, .width = size * canvas.scale, .height = size * canvas.scale }, null) catch |err| std.log.warn("switcher icon: {s}", .{@errorName(err)});
-        paintLabel(canvas, self.label_masks[i], x + 6, 19 + size);
+        fonts.paintMask(canvas, self.label_masks[i], x + 6, 19 + size, .{ .red = 1, .green = 1, .blue = 1 });
         arrow(canvas, x + (item_width - 8) / 2, 17 + item_width, item, self.latest.window_selection);
     }
 }
@@ -311,7 +308,7 @@ fn drawPreviews(self: *Switcher, buffer: native.Pixels) void {
     for (self.previews.items[0..self.previews.len], 0..) |item, i| {
         const x: f64 = @floatFromInt(13 + i * @as(usize, @intCast(self.preview_width + 28)));
         highlight(canvas, x, @floatFromInt(self.preview_width + 16), @floatFromInt(self.preview_height + 41), self.latest.window_selection and item.selected, false);
-        paintLabel(canvas, self.preview_masks[i], x + 6, @floatFromInt(23 + self.preview_height));
+        fonts.paintMask(canvas, self.preview_masks[i], x + 6, @floatFromInt(23 + self.preview_height), .{ .red = 1, .green = 1, .blue = 1 });
         const fit = previewRect(item, x, self.preview_width, self.preview_height) orelse continue;
         const s = canvas.scale;
         const x0: i32 = @intFromFloat(@round(fit.x * s));

@@ -173,7 +173,7 @@ pub const Server = struct {
         self.last_state = state;
         for (self.overlays.items) |overlay| overlay.show(kind, state);
         self.feedback_player.loop.after(&self.hide_timer, 1500, self, hide);
-        if (kind == .volume and self.active.?.delta != 0 and !state.muted and state.percent > 0) self.feedback();
+        if (kind == .volume and self.active.?.delta != 0 and !state.muted and state.percent > 0) self.feedback_player.play(@import("options").SOUND_FILE);
     }
 
     fn finish(self: *Server) void {
@@ -183,10 +183,6 @@ pub const Server = struct {
 
     fn hide(self: *Server) void {
         for (self.overlays.items) |overlay| overlay.surface.hide();
-    }
-
-    fn feedback(self: *Server) void {
-        self.feedback_player.play(@import("options").SOUND_FILE);
     }
 
     pub fn deinit(self: *Server) void {

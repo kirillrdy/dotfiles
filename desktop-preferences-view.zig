@@ -37,11 +37,8 @@ pub fn place(ui: *form.Form, id: usize, rect: Rect) void {
     item.bounds = rect;
     if (item.entry) |entry| entry.rect = .{ .x = rect.x + 12, .y = rect.y + 24, .width = rect.width - 24, .height = @max(30, rect.height - 28) };
 }
-pub fn fill(canvas: Canvas, rect: Rect, rgb: u32, radius: f64) void {
-    raster.rounded(canvas, rect, radius, rgb);
-}
 pub fn line(canvas: Canvas, x: f64, y: f64, width: f64) void {
-    fill(canvas, .{ .x = x, .y = y, .width = width, .height = 1 }, background, 0);
+    raster.rounded(canvas, .{ .x = x, .y = y, .width = width, .height = 1 }, 0, background);
 }
 pub fn focus(canvas: Canvas, rect: Rect) void {
     canvas.draw(&.{.{ .rounded_stroke = .{ .rect = .{ .x = rect.x + 1, .y = rect.y + 1, .width = rect.width - 2, .height = rect.height - 2 }, .radius = 7, .width = 2 } }}, raster.Color.rgb(0x868688, 1));
@@ -68,7 +65,7 @@ pub fn button(ui: *form.Form, canvas: Canvas, id: usize, suggested: bool, destru
     const item = ui.get(id);
     if (!item.visible) return;
     const enabled = ui.active(id);
-    fill(canvas, item.bounds, if (suggested) (if (enabled) @as(u32, 0x3584e4) else 0x295082) else if (ui.hover == id) @as(u32, 0x47474b) else 0x3d3d41, 7);
+    raster.rounded(canvas, item.bounds, 7, if (suggested) (if (enabled) @as(u32, 0x3584e4) else 0x295082) else if (ui.hover == id) @as(u32, 0x47474b) else 0x3d3d41);
     try text(ui, canvas, item.title, item.bounds, 14.666, suggested, true, if (!enabled) secondary else if (destructive) @as(u32, 0xff7b86) else 0xffffff);
     if (ui.focus == id) focus(canvas, item.bounds);
 }
@@ -78,7 +75,7 @@ pub fn toggle(ui: *form.Form, canvas: Canvas, id: usize) !void {
     const enabled = ui.active(id);
     try title(ui, canvas, id, .{ .x = r.x + 14, .y = r.y, .width = r.width - 90, .height = r.height }, false, if (enabled) @as(u32, 0xffffff) else secondary);
     const track = Rect{ .x = r.x + r.width - 60, .y = r.y + (r.height - 26) / 2, .width = 46, .height = 26 };
-    fill(canvas, track, if (item.checked) 0x3584e4 else 0x68686c, 13);
+    raster.rounded(canvas, track, 13, if (item.checked) 0x3584e4 else 0x68686c);
     canvas.draw(&.{.{ .circle = .{ .center = .{ .x = track.x + (if (item.checked) @as(f64, 33) else 13), .y = track.y + 13 }, .radius = 10 } }}, raster.Color.rgb(if (enabled) @as(u32, 0xffffff) else 0xc0c0c4, 1));
     if (ui.focus == id) focus(canvas, item.bounds);
 }
@@ -108,10 +105,10 @@ pub fn expanded(ui: *form.Form, canvas: Canvas) !void {
     const id = ui.expanded orelse return;
     const item = ui.get(id);
     const top = ui.optionTop(item);
-    fill(canvas, .{ .x = item.bounds.x, .y = top - 6, .width = item.bounds.width, .height = @as(f64, @floatFromInt(item.options.items.len * 36)) + 12 }, 0x38383c, 10);
+    raster.rounded(canvas, .{ .x = item.bounds.x, .y = top - 6, .width = item.bounds.width, .height = @as(f64, @floatFromInt(item.options.items.len * 36)) + 12 }, 10, 0x38383c);
     for (item.options.items, 0..) |option, i| {
         const r = Rect{ .x = item.bounds.x + 6, .y = top + @as(f64, @floatFromInt(i * 36)), .width = item.bounds.width - 12, .height = 36 };
-        if (ui.option_cursor == i) fill(canvas, r, 0x4b4b50, 6);
+        if (ui.option_cursor == i) raster.rounded(canvas, r, 6, 0x4b4b50);
         try text(ui, canvas, option.label, .{ .x = r.x + 8, .y = r.y, .width = r.width - 16, .height = 36 }, 14.666, false, false, 0xffffff);
     }
 }
@@ -119,7 +116,7 @@ pub fn toast(ui: *form.Form, canvas: Canvas, id: usize, frame: Frame) !void {
     const message = ui.get(id).title;
     if (message.len == 0) return;
     const r = Rect{ .x = frame.x, .y = frame.height - 62, .width = frame.content_width, .height = 40 };
-    fill(canvas, r, 0x414145, 12);
+    raster.rounded(canvas, r, 12, 0x414145);
     try text(ui, canvas, message, .{ .x = r.x + 12, .y = r.y, .width = r.width - 24, .height = 40 }, 14.666, false, true, 0xffffff);
 }
 
@@ -164,7 +161,7 @@ pub const Icons = struct {
 pub fn iconButton(icons: *Icons, ui: *form.Form, canvas: Canvas, id: usize, icon: []const u8) !void {
     const item = ui.get(id);
     if (!item.visible) return;
-    if (ui.hover == id) fill(canvas, item.bounds, 0x414145, 6);
+    if (ui.hover == id) raster.rounded(canvas, item.bounds, 6, 0x414145);
     try icons.paint(ui.window.resources, ui.allocator, canvas, icon, item.bounds.x + (item.bounds.width - 16) / 2, item.bounds.y + (item.bounds.height - 16) / 2, 16);
     if (ui.focus == id) focus(canvas, item.bounds);
 }

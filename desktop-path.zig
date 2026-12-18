@@ -213,9 +213,6 @@ pub const Flat = struct {
     pub fn contour(self: Flat, c: Contour) []const Point {
         return self.points.items[c.start..][0..c.len];
     }
-    fn begin(self: *Flat, allocator: std.mem.Allocator) !void {
-        try self.contours.append(allocator, .{ .start = self.points.items.len, .len = 0, .closed = false });
-    }
     fn add(self: *Flat, allocator: std.mem.Allocator, p: Point) !void {
         const last = &self.contours.items[self.contours.items.len - 1];
         if (last.len > 0) {
@@ -273,7 +270,7 @@ pub fn flatten(allocator: std.mem.Allocator, path: Path, t: Transform, tolerance
             last = t.apply(path.points.items[index]);
             first = last;
             index += 1;
-            try out.begin(allocator);
+            try out.contours.append(allocator, .{ .start = out.points.items.len, .len = 0, .closed = false });
             try out.add(allocator, last);
             open = true;
         },
@@ -317,7 +314,7 @@ pub fn flatten(allocator: std.mem.Allocator, path: Path, t: Transform, tolerance
         },
         .close => if (open) {
             out.contours.items[out.contours.items.len - 1].closed = true;
-            try out.begin(allocator);
+            try out.contours.append(allocator, .{ .start = out.points.items.len, .len = 0, .closed = false });
             try out.add(allocator, first);
             last = first;
         },

@@ -680,10 +680,6 @@ pub const ComposeTable = struct {
         gpa.destroy(self);
     }
 
-    fn child(self: *const ComposeTable, node: u32, sym: u32) ?u32 {
-        return self.edges.get(@as(u64, node) << 32 | sym);
-    }
-
     fn add(self: *ComposeTable, sequence: []const u32, text: []const u8, keysym: u32) !void {
         const allocator = self.arena.allocator();
         var node: u32 = 0;
@@ -870,7 +866,7 @@ pub const Compose = struct {
         if (isModifier(sym)) return self.status();
         const from: u32 = if (self.table.nodes.items[self.node].leaf) 0 else self.node;
         self.previous = from;
-        self.node = self.table.child(from, sym) orelse 0;
+        self.node = self.table.edges.get(@as(u64, from) << 32 | sym) orelse 0;
         return self.status();
     }
     fn status(self: *const Compose) Status {

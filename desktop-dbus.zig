@@ -813,10 +813,6 @@ fn isWellKnown(name: []const u8) bool {
 
 pub const Error = error{ ConnectionFailed, AuthenticationFailed, ConnectionClosed, InvalidMessage, IoFailed, OutOfMemory, Timeout, Canceled };
 
-fn monotonicMs(io: std.Io) i64 {
-    return std.Io.Clock.awake.now(io).toMilliseconds();
-}
-
 const bus_name = "org.freedesktop.DBus";
 const bus_path = "/org/freedesktop/DBus";
 
@@ -971,7 +967,7 @@ pub const Connection = struct {
     pub fn call(self: *Connection, target: Call, args: anytype, timeout_ms: u32, handler: ReplyHandler, context: ?*anyopaque) Error!u32 {
         const serial = self.nextSerial();
         try self.queue(callHeader(serial, 0, target), args);
-        try self.pending.append(self.allocator, .{ .serial = serial, .deadline = monotonicMs(self.io) + timeout_ms, .handler = handler, .context = context });
+        try self.pending.append(self.allocator, .{ .serial = serial, .deadline = std.Io.Clock.awake.now(self.io).toMilliseconds() + timeout_ms, .handler = handler, .context = context });
         self.flush() catch {};
         if (self.on_schedule) |notify| notify(self.schedule_context);
         return serial;
@@ -1429,7 +1425,7 @@ pub const Connection = struct {
     }
 
     pub fn expire(self: *Connection) ?i64 {
-        const now = monotonicMs(self.io);
+        const now = std.Io.Clock.awake.now(self.io).toMilliseconds();
         var index: usize = 0;
         while (index < self.pending.items.len) {
             const item = self.pending.items[index];
@@ -1445,7 +1441,7 @@ pub const Connection = struct {
     }
 
     pub fn nextTimeout(self: *const Connection) ?i64 {
-        return self.timeoutFrom(monotonicMs(self.io));
+        return self.timeoutFrom(std.Io.Clock.awake.now(self.io).toMilliseconds());
     }
 
     fn timeoutFrom(self: *const Connection, now: i64) ?i64 {

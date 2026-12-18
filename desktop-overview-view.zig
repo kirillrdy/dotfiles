@@ -57,15 +57,7 @@ fn drawImage(canvas: Canvas, pixels: raster.Image, r: Rect, clip: Rect, clip_rad
     }) catch {};
 }
 
-pub fn roundedMask(canvas: Canvas, rect: Rect, radius: f64, opacity: f64) void {
-    roundedMaskOptions(canvas, rect, radius, false, opacity);
-}
-
-pub fn roundedMaskShadow(canvas: Canvas, rect: Rect, radius: f64) void {
-    roundedMaskOptions(canvas, rect, radius, true, 1);
-}
-
-fn roundedMaskOptions(canvas: Canvas, rect: Rect, radius: f64, shadow: bool, opacity: f64) void {
+pub fn roundedMask(canvas: Canvas, rect: Rect, radius: f64, shadow: bool, opacity: f64) void {
     const rad = @max(0, @min(radius, @min(rect.width, rect.height) / 2));
     if (opacity <= 0 or rad <= 0 or rect.width <= 0 or rect.height <= 0) return;
 

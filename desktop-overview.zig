@@ -920,7 +920,7 @@ const Overview = struct {
                 continue;
             }
             self.emitWorkspacePreviews(client.windows.items, i, rect, self.strip.x, self.strip.y);
-            view.roundedMask(canvas, pixelRect(rect), 4, animation.controlsOpacity(self.progress));
+            view.roundedMask(canvas, pixelRect(rect), 4, false, animation.controlsOpacity(self.progress));
         }
         if (client.count > 0 and !self.painting_background) {
             const ind_x = geom.left + self.workspacePosition() * geom.step;
@@ -986,7 +986,7 @@ const Overview = struct {
                 if (self.painting_background) view.workspaceCard(canvas, pixelRect(bg), self.wallpaper, radius, true, animated);
                 if (self.painting_background) continue;
                 self.emitWorkspacePreviews(client.windows.items, i, bg, 0, self.stage.y);
-                view.roundedMaskShadow(canvas, pixelRect(bg), radius);
+                view.roundedMask(canvas, pixelRect(bg), radius, true, 1);
             }
             return;
         }

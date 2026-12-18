@@ -43,9 +43,6 @@ pub const Buffer = struct {
     pub fn valueZ(self: *const Buffer) [:0]const u8 {
         return self.bytes[0..self.len :0];
     }
-    pub fn charCount(self: *const Buffer) usize {
-        return self.characters(self.len);
-    }
     pub fn append(self: *Buffer, value_to_append: []const u8) void {
         self.end(true, false);
         self.insert(value_to_append) catch {};
@@ -389,7 +386,7 @@ test "password buffer edits Unicode selections, rejects invalid input atomically
     try buffer.insert("x");
     for (buffer.bytes[1..]) |byte| try std.testing.expectEqual(@as(u8, 0), byte);
     buffer.append("日本");
-    try std.testing.expectEqual(@as(usize, 3), buffer.charCount());
+    try std.testing.expectEqual(@as(usize, 3), buffer.characters(buffer.len));
     buffer.backspace();
     try std.testing.expectEqualStrings("x日", buffer.slice());
     buffer.clear();

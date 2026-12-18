@@ -92,7 +92,7 @@ pub const Service = struct {
         self.connectDesk(desk);
         self.connectBus();
         self.connectSessionBus();
-        self.timer = loop.timeoutSeconds(5, self, maintain);
+        self.timer = loop.timeout(5 * 1000, self, maintain);
         return self;
     }
     pub fn destroy(self: *Service) void {

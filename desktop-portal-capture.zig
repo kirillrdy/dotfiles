@@ -232,7 +232,7 @@ pub const Operation = struct {
                 .cancel_on_other_button = true,
             }) catch return self.finish(2, null);
             self.timer = self.loop.timeout(16, self, selectionFinished);
-        } else self.schedule();
+        } else self.loop.after(&self.timer, 150, self, startCapture);
     }
     fn selectionFinished(self: *Operation) bool {
         const selection = self.selection.?;
@@ -243,12 +243,9 @@ pub const Operation = struct {
             self.width = result.width;
             self.height = result.height;
             self.region = result.rect;
-            self.schedule();
+            self.loop.after(&self.timer, 150, self, startCapture);
         } else self.finish(1, null);
         return false;
-    }
-    fn schedule(self: *Operation) void {
-        self.loop.after(&self.timer, 150, self, startCapture);
     }
     fn startCapture(self: *Operation) void {
         self.capture = Capture.create(self.allocator, self.io, self.environ, self.loop, self.name.?, false, mainloop.erase(captured), self) catch return self.finish(2, null);

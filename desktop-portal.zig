@@ -391,14 +391,8 @@ const Request = struct {
         defer self.destroy();
         self.respond(if (ok) 0 else 2, portal_options.empty);
     }
-    fn launchUri(self: *Request, uri: []const u8) void {
-        appinfo.launchDefaultForUri(self.server.environ, self.server.allocator, self.server.resources, self.server.loop, uri, .{ .request = &self.dbus_request }, mainloop.erase(uriFinished), self) catch uriFinished(self, false);
-    }
 };
 
-fn cstring(message: *const dbus.Message, value: dbus.Value) ![]const u8 {
-    return message.arena.dupe(u8, value.string);
-}
 fn screencast(server: *Server, client_info: *Client, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
     const options = try dictionary(message.arena, args[args.len - 1]);
     const session_info = if (std.mem.eql(u8, method, "CreateSession")) try server.createSession(client_info, options) else server.session(args[0].object_path, client_info.sender) orelse return error.InvalidSession;
@@ -421,7 +415,7 @@ fn screencast(server: *Server, client_info: *Client, method: []const u8, args: [
     request.session_handle = try request.arena.allocator().dupe(u8, session_info.handle);
     session_info.pending = request;
     if (std.mem.eql(u8, method, "Start")) {
-        request.picker = try Capture.Picker.create(server.allocator, server.io, server.environ, server.loop, server.resources, client_info.app, try cstring(message, args[1]), "Share your screen", false, mainloop.erase(Request.picked), request);
+        request.picker = try Capture.Picker.create(server.allocator, server.io, server.environ, server.loop, server.resources, client_info.app, try message.arena.dupe(u8, args[1].string), "Share your screen", false, mainloop.erase(Request.picked), request);
         session_info.state = .starting;
     } else {
         session_info.state = if (std.mem.eql(u8, method, "CreateSession")) .creating else .selecting;
@@ -433,14 +427,14 @@ fn screenshot(server: *Server, client_info: *Client, method: []const u8, args: [
     const options = try dictionary(message.arena, args[1]);
     const request = try Request.create(server, client_info, "Screenshot", method, options, .dialog);
     errdefer request.destroy();
-    request.screenshot = try Capture.Operation.create(server.allocator, server.io, server.environ, server.loop, server.resources, client_info.app, try cstring(message, args[0]), method, options, mainloop.erase(Request.dialogFinished), request);
+    request.screenshot = try Capture.Operation.create(server.allocator, server.io, server.environ, server.loop, server.resources, client_info.app, try message.arena.dupe(u8, args[0].string), method, options, mainloop.erase(Request.dialogFinished), request);
     replyHandle(server, message, request.handle);
 }
 fn chooseFile(server: *Server, client_info: *Client, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
     const options = try dictionary(message.arena, args[2]);
     const request = try Request.create(server, client_info, "FileChooser", method, options, .dialog);
     errdefer request.destroy();
-    request.dialog = try FileChooser.create(server.allocator, server.io, server.environ, server.loop, server.resources, method, try cstring(message, args[0]), try cstring(message, args[1]), options, mainloop.erase(Request.dialogFinished), request);
+    request.dialog = try FileChooser.create(server.allocator, server.io, server.environ, server.loop, server.resources, method, try message.arena.dupe(u8, args[0].string), try message.arena.dupe(u8, args[1].string), options, mainloop.erase(Request.dialogFinished), request);
     replyHandle(server, message, request.handle);
 }
 fn openRemote(environ: *const std.process.Environ.Map, server: *Server, client_info: *Client, args: []const dbus.Value, message: *const dbus.Message) !void {
@@ -491,7 +485,7 @@ fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []co
         uri = try files.fileUri(arena, filename);
     }
     replyHandle(server, message, request.handle);
-    request.launchUri(uri);
+    appinfo.launchDefaultForUri(server.environ, server.allocator, server.resources, server.loop, uri, .{ .request = &request.dbus_request }, mainloop.erase(Request.uriFinished), request) catch Request.uriFinished(request, false);
 }
 fn inhibit(server: *Server, client_info: *Client, args: []const dbus.Value, message: *const dbus.Message) !void {
     const flags = args[1].uint32;

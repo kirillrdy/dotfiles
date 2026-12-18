@@ -7,7 +7,6 @@ const DateTime = @import("desktop-datetime.zig").DateTime;
 pub const Rect = form.Rect;
 pub const Row = struct { item: usize, entry: usize, ordinal: usize, icon: []const u8, size: u64, modified: u64, directory: bool };
 pub const Place = struct { item: usize, path: []const u8, icon: []const u8 };
-const fill = prefs.fill;
 
 pub const View = struct {
     path: usize = 0,
@@ -134,7 +133,7 @@ pub const View = struct {
     fn button(self: *View, ui: *form.Form, canvas: raster.Canvas, id: usize, name: []const u8) !void {
         const item = ui.get(id);
         if (!item.visible) return;
-        if (ui.hover == id or ui.pressed == id) fill(canvas, item.bounds, if (ui.pressed == id) 0x47474b else 0x333336, 6);
+        if (ui.hover == id or ui.pressed == id) raster.rounded(canvas, item.bounds, 6, if (ui.pressed == id) 0x47474b else 0x333336);
         const x = item.bounds.x + (item.bounds.width - 16) / 2;
         const y = item.bounds.y + (item.bounds.height - 16) / 2;
         try self.icon(ui, canvas, name, x, y, 16);
@@ -143,7 +142,7 @@ pub const View = struct {
     fn dropdown(self: *View, ui: *form.Form, canvas: raster.Canvas, id: usize) !void {
         const field = ui.get(id);
         if (!field.visible) return;
-        if (ui.hover == id or ui.expanded == id) fill(canvas, field.bounds, 0x333336, 6);
+        if (ui.hover == id or ui.expanded == id) raster.rounded(canvas, field.bounds, 6, 0x333336);
         const value = if (field.selected) |index| field.options.items[index].label else "All Files";
         try label(ui, canvas, value, .{ .x = field.bounds.x + 10, .y = field.bounds.y, .width = field.bounds.width - 36, .height = field.bounds.height }, false, false, 0xffffff);
         try self.icon(ui, canvas, "pan-down-symbolic", field.bounds.x + field.bounds.width - 26, field.bounds.y + 10, 16);
@@ -161,7 +160,7 @@ pub const View = struct {
             const r = field.bounds;
             if (r.y + r.height < header_height or r.y > self.height - footer_height) continue;
             const inset: f64 = if (self.grid) 12 else 8;
-            if (field.checked or ui.hover == row.item) fill(canvas, .{ .x = r.x + inset, .y = r.y + (if (self.grid) @as(f64, 2) else 4), .width = r.width - inset * 2, .height = r.height - (if (self.grid) @as(f64, 6) else 8) }, if (field.checked) 0x3d3d3f else 0x303034, if (self.grid) @as(f64, 12) else 8);
+            if (field.checked or ui.hover == row.item) raster.rounded(canvas, .{ .x = r.x + inset, .y = r.y + (if (self.grid) @as(f64, 2) else 4), .width = r.width - inset * 2, .height = r.height - (if (self.grid) @as(f64, 6) else 8) }, if (self.grid) @as(f64, 12) else 8, if (field.checked) 0x3d3d3f else 0x303034);
             const icon_size: u32 = if (self.grid) 96 else 32;
             try self.icon(ui, canvas, row.icon, r.x + (if (self.grid) (r.width - 96) / 2 else 14), r.y + (if (self.grid) @as(f64, 8) else 10), icon_size);
             const text_rect = Rect{ .x = r.x + (if (self.grid) @as(f64, 12) else 52), .y = r.y + (if (self.grid) @as(f64, 104) else 0), .width = if (self.grid) r.width - 24 else @max(1, r.width - 270), .height = if (self.grid) 30 else 52 };
@@ -185,11 +184,11 @@ pub const View = struct {
             }
             if (ui.focus == row.item) canvas.draw(&.{.{ .rounded_stroke = .{ .rect = .{ .x = r.x + inset + 1, .y = r.y + (if (self.grid) @as(f64, 3) else 5), .width = r.width - inset * 2 - 2, .height = r.height - (if (self.grid) @as(f64, 8) else 10) }, .radius = if (self.grid) 11 else 7, .width = 2 } }}, raster.Color.rgb(0x868688, 1));
         }
-        fill(canvas, .{ .x = 0, .y = 0, .width = self.sidebar - 1, .height = self.height }, 0x2e2e32, 0);
-        fill(canvas, .{ .x = self.sidebar, .y = 0, .width = self.width - self.sidebar, .height = header_height }, 0x1d1d20, 0);
-        fill(canvas, .{ .x = self.sidebar, .y = self.height - footer_height, .width = self.width - self.sidebar, .height = footer_height }, 0x1d1d20, 0);
+        raster.rounded(canvas, .{ .x = 0, .y = 0, .width = self.sidebar - 1, .height = self.height }, 0, 0x2e2e32);
+        raster.rounded(canvas, .{ .x = self.sidebar, .y = 0, .width = self.width - self.sidebar, .height = header_height }, 0, 0x1d1d20);
+        raster.rounded(canvas, .{ .x = self.sidebar, .y = self.height - footer_height, .width = self.width - self.sidebar, .height = footer_height }, 0, 0x1d1d20);
         if (!self.grid) {
-            fill(canvas, .{ .x = self.sidebar, .y = header_height, .width = self.width - self.sidebar, .height = 42 }, 0x1d1d20, 0);
+            raster.rounded(canvas, .{ .x = self.sidebar, .y = header_height, .width = self.width - self.sidebar, .height = 42 }, 0, 0x1d1d20);
             try label(ui, canvas, "Name", .{ .x = self.sidebar + 30, .y = header_height, .width = 80, .height = 28 }, true, false, 0x9a9a9e);
             try label(ui, canvas, "Size", .{ .x = self.width - 198, .y = header_height, .width = 70, .height = 28 }, true, false, 0x9a9a9e);
             try label(ui, canvas, "Modified", .{ .x = self.width - 123, .y = header_height, .width = 108, .height = 28 }, true, false, 0x9a9a9e);
@@ -197,7 +196,7 @@ pub const View = struct {
         try label(ui, canvas, ui.title, .{ .x = 39, .y = 6, .width = self.sidebar - 80, .height = 34 }, true, true, 0xffffff);
         for (self.places) |p| {
             const field = ui.get(p.item);
-            if (std.mem.eql(u8, self.folder, p.path) or ui.hover == p.item) fill(canvas, field.bounds, if (std.mem.eql(u8, self.folder, p.path)) 0x47474b else 0x3b3b3f, 6);
+            if (std.mem.eql(u8, self.folder, p.path) or ui.hover == p.item) raster.rounded(canvas, field.bounds, 6, if (std.mem.eql(u8, self.folder, p.path)) 0x47474b else 0x3b3b3f);
             try self.icon(ui, canvas, p.icon, 20, field.bounds.y + 10, 16);
             try label(ui, canvas, field.title, .{ .x = 44, .y = field.bounds.y, .width = self.sidebar - 56, .height = field.bounds.height }, false, false, 0xffffff);
         }
@@ -207,7 +206,7 @@ pub const View = struct {
         try self.button(ui, canvas, self.folder_search, "file-chooser-folder-search-symbolic");
         try self.button(ui, canvas, self.toggle_view, if (self.grid) "view-list-symbolic" else "view-grid-symbolic");
         try self.button(ui, canvas, self.menu, "pan-down-symbolic");
-        fill(canvas, ui.get(self.cancel).bounds, 0x333336, 12);
+        raster.rounded(canvas, ui.get(self.cancel).bounds, 12, 0x333336);
         try self.button(ui, canvas, self.cancel, "window-close-symbolic");
         if (self.searching) {
             try ui.get(self.query).entry.?.paint(target, scale);
@@ -215,7 +214,7 @@ pub const View = struct {
             try ui.get(self.path).entry.?.paint(target, scale);
         } else {
             const r = ui.get(self.location).bounds;
-            fill(canvas, r, 0x333336, 9);
+            raster.rounded(canvas, r, 9, 0x333336);
             try self.icon(ui, canvas, "drive-harddisk-symbolic", r.x + 12, r.y + 9, 16);
             const home = ui.window.resources.dirs().home;
             var path = std.mem.tokenizeScalar(u8, self.folder, '/');
@@ -238,7 +237,7 @@ pub const View = struct {
             try self.icon(ui, canvas, "view-more-symbolic", r.x + r.width - 24, r.y + 9, 16);
         }
         const accept = ui.get(self.accept);
-        fill(canvas, accept.bounds, if (accept.enabled) (if (ui.hover == self.accept) @as(u32, 0x4b91e6) else 0x3584e4) else 0x295082, 22);
+        raster.rounded(canvas, accept.bounds, 22, if (accept.enabled) (if (ui.hover == self.accept) @as(u32, 0x4b91e6) else 0x3584e4) else 0x295082);
         try label(ui, canvas, accept.title, accept.bounds, true, true, if (accept.enabled) @as(u32, 0xffffff) else 0x909093);
         try self.button(ui, canvas, self.options, "file-chooser-options-symbolic");
         if (self.filter) |id| try self.dropdown(ui, canvas, id);
@@ -251,7 +250,7 @@ pub const View = struct {
         if (self.maxOffset() > 0) {
             const track = self.height - header_height - footer_height;
             const thumb = @max(32, track * track / (track + self.maxOffset()));
-            fill(canvas, .{ .x = self.width - 7, .y = header_height + (track - thumb) * self.offset / self.maxOffset(), .width = 4, .height = thumb }, 0x626266, 2);
+            raster.rounded(canvas, .{ .x = self.width - 7, .y = header_height + (track - thumb) * self.offset / self.maxOffset(), .width = 4, .height = thumb }, 2, 0x626266);
         }
         if (self.selected_count > 0) {
             const value = if (self.selected_count == 1)
@@ -263,30 +262,30 @@ pub const View = struct {
             defer mask.deinit(ui.allocator);
             const width = @min(self.width - self.sidebar - 24, @as(f64, @floatFromInt(mask.logical_width)) / canvas.scale + 20);
             const rect = Rect{ .x = self.width - width - 4, .y = self.height - footer_height - 36, .width = width, .height = 28 };
-            fill(canvas, rect, 0x333336, 14);
+            raster.rounded(canvas, rect, 14, 0x333336);
             mask.paint(canvas, rect.x + 10, rect.y + (28 - @as(f64, @floatFromInt(mask.logical_height)) / canvas.scale) / 2, raster.Color.rgb(0xffffff, 1));
         }
         const message = ui.get(self.message).title;
         if (message.len > 0 and !self.loading) {
             const r = Rect{ .x = self.sidebar + 24, .y = self.height - footer_height - 54, .width = self.width - self.sidebar - 48, .height = 40 };
-            fill(canvas, r, 0x3b3b40, 9);
+            raster.rounded(canvas, r, 9, 0x3b3b40);
             try label(ui, canvas, message, .{ .x = r.x + 12, .y = r.y, .width = r.width - 24, .height = 40 }, false, false, 0xffffff);
         }
         if (self.menu_open) {
             const r = ui.get(self.hidden).bounds;
-            fill(canvas, .{ .x = r.x - 8, .y = r.y - 8, .width = r.width + 16, .height = 56 }, 0x38383c, 12);
+            raster.rounded(canvas, .{ .x = r.x - 8, .y = r.y - 8, .width = r.width + 16, .height = 56 }, 12, 0x38383c);
             try self.paintOption(ui, canvas, self.hidden);
         }
         if (self.options_open and self.extras.len > 0) {
             const r = ui.get(self.extras[0]).bounds;
-            fill(canvas, .{ .x = r.x - 8, .y = r.y - 8, .width = r.width + 16, .height = @as(f64, @floatFromInt(self.extras.len * 44)) + 12 }, 0x38383c, 12);
+            raster.rounded(canvas, .{ .x = r.x - 8, .y = r.y - 8, .width = r.width + 16, .height = @as(f64, @floatFromInt(self.extras.len * 44)) + 12 }, 12, 0x38383c);
             for (self.extras) |id| try self.paintOption(ui, canvas, id);
         }
         try prefs.expanded(ui, canvas);
     }
     fn paintOption(self: *View, ui: *form.Form, canvas: raster.Canvas, id: usize) !void {
         const field = ui.get(id);
-        if (ui.hover == id) fill(canvas, field.bounds, 0x4b4b50, 6);
+        if (ui.hover == id) raster.rounded(canvas, field.bounds, 6, 0x4b4b50);
         if (field.kind == .choice) return self.dropdown(ui, canvas, id);
         try label(ui, canvas, field.title, .{ .x = field.bounds.x + 12, .y = field.bounds.y, .width = field.bounds.width - 44, .height = field.bounds.height }, false, false, 0xffffff);
         if (field.checked) try self.icon(ui, canvas, "object-select-symbolic", field.bounds.x + field.bounds.width - 28, field.bounds.y + 12, 16);

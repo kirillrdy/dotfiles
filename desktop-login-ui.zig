@@ -146,7 +146,7 @@ pub fn Prompt(comptime App: type) type {
             return !self.busy and !self.done;
         }
         fn recount(self: *Self) bool {
-            const count = self.password.charCount();
+            const count = self.password.characters(self.password.len);
             if (count == self.typed) return false;
             self.typed = count;
             if (count > 0) self.failed = false;

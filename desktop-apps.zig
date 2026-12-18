@@ -11,9 +11,6 @@ const view = @import("desktop-apps-view.zig");
 pub const appinfo = @import("desktop-appinfo.zig");
 pub const App = appinfo.App;
 const Resources = @import("desktop-resources.zig").Resources;
-fn fold(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
-    return std.ascii.allocLowerString(allocator, text);
-}
 pub fn rank(n: []const u8, q: []const u8) u8 {
     return if (std.mem.startsWith(u8, n, q)) 0 else if (std.mem.indexOf(u8, n, q) != null) 1 else 2;
 }
@@ -113,7 +110,7 @@ pub const Launcher = struct {
         if (info.no_display) return;
         const item = try self.allocator.create(Entry);
         errdefer self.allocator.destroy(item);
-        const folded = try fold(self.allocator, info.name);
+        const folded = try std.ascii.allocLowerString(self.allocator, info.name);
         errdefer self.allocator.free(folded);
         item.* = .{ .info = info.ref(), .name = info.name, .folded = folded };
         errdefer item.info.unref();
@@ -145,7 +142,7 @@ pub const Launcher = struct {
         self.redraw();
     }
     pub fn refresh(self: *Launcher) void {
-        const folded = fold(self.allocator, self.searchText()) catch @panic("out of memory");
+        const folded = std.ascii.allocLowerString(self.allocator, self.searchText()) catch @panic("out of memory");
         self.allocator.free(self.query);
         self.query = folded;
         self.visible.clearRetainingCapacity();

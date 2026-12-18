@@ -88,7 +88,7 @@ pub const Tooltip = struct {
         const h = self.label.height() + 12;
         const x = std.math.clamp(self.x + 12, 0, @max(0, @as(f64, @floatFromInt(logical_width)) - w));
         const y = std.math.clamp(self.y + 24, 0, @max(0, @as(f64, @floatFromInt(logical_height)) - h));
-        @import("desktop-preferences-view.zig").fill(.{ .target = target, .scale = @floatFromInt(scale) }, .{ .x = x, .y = y, .width = w, .height = h }, 0x161619, 6);
+        raster.rounded(.{ .target = target, .scale = @floatFromInt(scale) }, .{ .x = x, .y = y, .width = w, .height = h }, 6, 0x161619);
         self.label.paint(target, x + 8, y + 6, white);
     }
 };

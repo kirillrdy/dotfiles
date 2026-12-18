@@ -73,7 +73,7 @@ const Session = struct {
         self.device_subscribed = true;
         devicesChanged(self, self.devices.?, .audio);
         self.serving = true;
-        self.timer = self.loop.timeoutSeconds(5, self, maintain);
+        self.timer = self.loop.timeout(5 * 1000, self, maintain);
     }
 
     fn devicesChanged(self: *Session, source: *device_service.Service, event: device_service.Event) void {

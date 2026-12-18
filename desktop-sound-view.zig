@@ -291,12 +291,12 @@ pub const View = struct {
         const value = std.math.clamp(row.pending orelse row.state.?.percent, 0, 100);
         const knob = r.x + 8 + (r.width - 16) * value / 100;
         const muted = row.state.?.muted;
-        p.fill(canvas, .{ .x = r.x + 8, .y = r.y + 16, .width = r.width - 16, .height = 4 }, 0x626266, 2);
-        p.fill(canvas, .{ .x = r.x + 8, .y = r.y + 16, .width = @max(0.01, knob - r.x - 8), .height = 4 }, if (muted) 0x929296 else 0x3584e4, 2);
+        raster.rounded(canvas, .{ .x = r.x + 8, .y = r.y + 16, .width = r.width - 16, .height = 4 }, 2, 0x626266);
+        raster.rounded(canvas, .{ .x = r.x + 8, .y = r.y + 16, .width = @max(0.01, knob - r.x - 8), .height = 4 }, 2, if (muted) 0x929296 else 0x3584e4);
         canvas.draw(&.{.{ .circle = .{ .center = .{ .x = knob, .y = r.y + 18 }, .radius = 10 } }}, color(0xd5d5d7));
         const mute: Target = .{ .row = i, .control = .mute };
         const mr = self.rect(mute);
-        if (self.hover) |h| if (h.eql(mute)) p.fill(canvas, mr, 0x47474b, 6);
+        if (self.hover) |h| if (h.eql(mute)) raster.rounded(canvas, mr, 6, 0x47474b);
         const input = i == 1 or row.class == .recording;
         self.icon(allocator, canvas, if (input) (if (muted) "microphone-sensitivity-muted-symbolic" else "audio-input-microphone-symbolic") else if (muted) "audio-volume-muted-symbolic" else if (value < 34) "audio-volume-low-symbolic" else if (value < 67) "audio-volume-medium-symbolic" else "audio-volume-high-symbolic", mr, 16);
         self.controlFocus(canvas, t);
@@ -311,7 +311,7 @@ pub const View = struct {
             for ([_]bool{ false, true }, 0..) |input, i| {
                 const r = self.groupRect(input);
                 self.caption(canvas, if (input) .input else .output, .{ .x = x, .y = r.y - 40, .width = w, .height = 34 }, false, 0xffffff);
-                p.fill(canvas, r, p.card, 12);
+                raster.rounded(canvas, r, 12, p.card);
                 self.caption(canvas, if (input) .input_device else .output_device, .{ .x = x + 14, .y = r.y, .width = 140, .height = 55 }, false, 0xffffff);
                 var selected: ?usize = null;
                 for (self.rows.items, 0..) |row, n| if (row.device and row.class == deviceClass(i) and row.is_default) {
@@ -336,12 +336,12 @@ pub const View = struct {
             }
             const test_target: Target = .{ .control = .test_sound };
             const tr = self.rect(test_target);
-            p.fill(canvas, tr, if (self.hover != null and self.hover.?.eql(test_target)) 0x47474b else 0x3d3d41, 8);
+            raster.rounded(canvas, tr, 8, if (self.hover != null and self.hover.?.eql(test_target)) 0x47474b else 0x3d3d41);
             self.caption(canvas, .test_sound, tr, true, if (self.active(test_target)) 0xffffff else p.secondary);
             self.controlFocus(canvas, test_target);
             self.caption(canvas, .sounds, .{ .x = x, .y = 434 - self.offset, .width = w, .height = 34 }, false, 0xffffff);
             const lr = self.rect(.{ .control = .levels });
-            p.fill(canvas, lr, p.card, 12);
+            raster.rounded(canvas, lr, 12, p.card);
             self.caption(canvas, .levels, .{ .x = x + 14, .y = lr.y, .width = w - 56, .height = 55 }, false, 0xffffff);
             self.icon(allocator, canvas, "go-next-symbolic", .{ .x = x + w - 36, .y = lr.y, .width = 28, .height = 55 }, 16);
             self.controlFocus(canvas, .{ .control = .levels });
@@ -357,7 +357,7 @@ pub const View = struct {
                 if (first) |n| {
                     const y = self.rowY(n);
                     self.caption(canvas, if (class == .playback) .outputs else .inputs, .{ .x = x, .y = y - 40, .width = w, .height = 34 }, false, 0xffffff);
-                    p.fill(canvas, .{ .x = x, .y = y, .width = w, .height = @as(f64, @floatFromInt(total * 63)) }, p.card, 12);
+                    raster.rounded(canvas, .{ .x = x, .y = y, .width = w, .height = @as(f64, @floatFromInt(total * 63)) }, 12, p.card);
                 }
                 var ordinal: usize = 0;
                 for (self.rows.items, 0..) |row, i| if (row.class == class and self.stream(i)) {
@@ -376,21 +376,21 @@ pub const View = struct {
                 self.caption(canvas, .no_streams, .{ .x = x, .y = y + 88, .width = w, .height = 36 }, true, 0xffffff);
             }
         }
-        p.fill(canvas, .{ .x = 0, .y = 0, .width = self.sidebar(), .height = @floatFromInt(self.viewport_height) }, 0x2e2e32, 0);
-        p.fill(canvas, .{ .x = self.sidebar(), .y = 0, .width = @as(f64, @floatFromInt(self.width)) - self.sidebar(), .height = 46 }, p.background, 0);
+        raster.rounded(canvas, .{ .x = 0, .y = 0, .width = self.sidebar(), .height = @floatFromInt(self.viewport_height) }, 0, 0x2e2e32);
+        raster.rounded(canvas, .{ .x = self.sidebar(), .y = 0, .width = @as(f64, @floatFromInt(self.width)) - self.sidebar(), .height = 46 }, 0, p.background);
         self.caption(canvas, .settings, .{ .x = 0, .y = 0, .width = self.sidebar(), .height = 46 }, true, 0xffffff);
         self.caption(canvas, if (self.page == .sound) .sound else .levels_title, .{ .x = self.sidebar(), .y = 0, .width = @as(f64, @floatFromInt(self.width)) - self.sidebar(), .height = 46 }, true, 0xffffff);
         for ([_]Control{ .wifi_nav, .network_nav, .sound_nav, .power_nav }, [_]Label{ .wifi_nav, .network_nav, .sound_nav, .power_nav }, [_][]const u8{ "network-wireless-symbolic", "network-workgroup-symbolic", "audio-volume-high-symbolic", "battery-symbolic" }) |control, label, icon_name| {
             const t: Target = .{ .control = control };
             const r = self.rect(t);
             const selected = control == .sound_nav;
-            if (selected or (self.hover != null and self.hover.?.eql(t))) p.fill(canvas, r, if (selected) 0x414145 else 0x38383c, 9);
+            if (selected or (self.hover != null and self.hover.?.eql(t))) raster.rounded(canvas, r, 9, if (selected) 0x414145 else 0x38383c);
             self.icon(allocator, canvas, icon_name, .{ .x = r.x + 14, .y = r.y, .width = 16, .height = r.height }, 16);
             self.caption(canvas, label, .{ .x = r.x + 42, .y = r.y, .width = r.width - 56, .height = r.height }, false, 0xffffff);
             self.controlFocus(canvas, t);
         }
         const close_target: Target = .{ .control = .close };
-        p.fill(canvas, self.rect(close_target), 0x38383c, 12);
+        raster.rounded(canvas, self.rect(close_target), 12, 0x38383c);
         self.icon(allocator, canvas, "window-close-symbolic", self.rect(close_target), 12);
         self.controlFocus(canvas, close_target);
         if (self.page == .levels) {
@@ -399,14 +399,14 @@ pub const View = struct {
         }
         if (self.expanded != null) {
             const mr = self.menuRect();
-            p.fill(canvas, .{ .x = mr.x - 1, .y = mr.y - 1, .width = mr.width + 2, .height = mr.height + 2 }, 0x5c5c60, 12);
-            p.fill(canvas, mr, 0x38383c, 11);
+            raster.rounded(canvas, .{ .x = mr.x - 1, .y = mr.y - 1, .width = mr.width + 2, .height = mr.height + 2 }, 12, 0x5c5c60);
+            raster.rounded(canvas, mr, 11, 0x38383c);
             var n = self.optionStart();
             while (n < self.optionStart() + self.menuCapacity()) : (n += 1) {
                 const i = self.optionAt(n) orelse break;
                 const t: Target = .{ .row = i, .control = .default };
                 const r = self.rect(t);
-                if (n == self.option_cursor or (self.hover != null and self.hover.?.eql(t))) p.fill(canvas, r, 0x4b4b50, 6);
+                if (n == self.option_cursor or (self.hover != null and self.hover.?.eql(t))) raster.rounded(canvas, r, 6, 0x4b4b50);
                 self.drawMask(canvas, self.rows.items[i].title_mask.?, .{ .x = r.x + 12, .y = r.y, .width = r.width - 56, .height = r.height }, false, 0xffffff);
                 if (self.rows.items[i].is_default) self.icon(allocator, canvas, "object-select-symbolic", .{ .x = r.x + r.width - 36, .y = r.y, .width = 24, .height = 44 }, 16);
             }
@@ -414,7 +414,7 @@ pub const View = struct {
         if (self.message_mask) |mask| {
             const h = @as(f64, @floatFromInt(mask.logical_height)) / canvas.scale + 20;
             const r = Rect{ .x = x + 8, .y = @as(f64, @floatFromInt(self.viewport_height)) - h - 16, .width = w - 16, .height = h };
-            p.fill(canvas, r, 0x45454b, 10);
+            raster.rounded(canvas, r, 10, 0x45454b);
             self.drawMask(canvas, mask, r, true, 0xffffff);
         }
     }

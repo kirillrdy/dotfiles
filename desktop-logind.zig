@@ -50,10 +50,6 @@ pub const Session = struct {
         return self.path_buffer[0..self.path_len];
     }
 
-    pub fn getFd(self: *const Session) i32 {
-        return self.connection.getFd();
-    }
-
     pub fn dispatch(self: *Session) void {
         self.backlog = false;
         self.connection.readAndDispatch() catch {};

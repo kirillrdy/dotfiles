@@ -281,10 +281,6 @@ pub const MainLoop = struct {
         if (id.* == 0) id.* = self.add(.{ .id = 0, .kind = .idle, .callback = once(@TypeOf(context), callback), .data = toData(context), .slot = id });
     }
 
-    pub fn timeoutSeconds(self: *MainLoop, seconds: u32, context: anytype, comptime callback: anytype) u32 {
-        return self.timeout(seconds *| 1000, context, callback);
-    }
-
     pub fn timer(self: *MainLoop, context: anytype, comptime callback: anytype) u32 {
         const thunk = &struct {
             fn call(data: ?*anyopaque, _: *Source, _: u32) bool {

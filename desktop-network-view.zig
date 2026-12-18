@@ -144,7 +144,7 @@ pub const View = struct {
             return;
         }
         const height = @as(f64, @floatFromInt(details.len)) * 55;
-        p.fill(canvas, .{ .x = f.x, .y = y, .width = f.content_width, .height = height }, p.card, 12);
+        raster.rounded(canvas, .{ .x = f.x, .y = y, .width = f.content_width, .height = height }, 12, p.card);
         for (0..details.len) |i| {
             const row_y = y + @as(f64, @floatFromInt(i)) * 55;
             if (i > 0) p.line(canvas, f.x, row_y, f.content_width);
@@ -160,11 +160,11 @@ pub const View = struct {
         @memset(target.pixels, 0xff222226);
         const y = 70 - self.offset;
         if (self.page == .wifi) {
-            p.fill(canvas, .{ .x = f.x, .y = y, .width = f.content_width, .height = 165 }, p.card, 12);
+            raster.rounded(canvas, .{ .x = f.x, .y = y, .width = f.content_width, .height = 165 }, 12, p.card);
             try p.toggle(ui, canvas, self.wifi);
             for ([_]usize{ self.saved, self.hidden }) |id| {
                 const field = ui.get(id);
-                if (ui.hover == id and ui.active(id)) p.fill(canvas, field.bounds, 0x3b3b3f, 0);
+                if (ui.hover == id and ui.active(id)) raster.rounded(canvas, field.bounds, 0, 0x3b3b3f);
                 try p.title(ui, canvas, id, .{ .x = field.bounds.x + 14, .y = field.bounds.y, .width = field.bounds.width - 60, .height = 55 }, false, if (ui.active(id)) @as(u32, 0xffffff) else p.secondary);
                 try self.icons.paint(ui.window.resources, ui.allocator, canvas, "go-next-symbolic", field.bounds.x + field.bounds.width - 30, field.bounds.y + 20, 16);
                 p.line(canvas, f.x, field.bounds.y, f.content_width);
@@ -173,7 +173,7 @@ pub const View = struct {
         } else if (self.page == .network) {
             try p.text(ui, canvas, "Interfaces", .{ .x = f.x, .y = y + 32, .width = f.content_width, .height = 24 }, 14.666, true, false, 0xffffff);
         } else if (self.page == .hidden) {
-            p.fill(canvas, .{ .x = f.x, .y = y, .width = f.content_width, .height = 137 }, p.card, 12);
+            raster.rounded(canvas, .{ .x = f.x, .y = y, .width = f.content_width, .height = 137 }, 12, p.card);
             try p.field(ui, canvas, self.manual);
             p.line(canvas, f.x, y + 68, f.content_width);
             try p.field(ui, canvas, self.password);
@@ -183,12 +183,12 @@ pub const View = struct {
         }
         if (self.page == .hidden or self.page == .power) {} else if (self.rows.len > 0) {
             const first = ui.get(self.rows[0].item).bounds;
-            p.fill(canvas, .{ .x = f.x, .y = first.y, .width = f.content_width, .height = @as(f64, @floatFromInt(self.rows.len * 55)) }, p.card, 12);
+            raster.rounded(canvas, .{ .x = f.x, .y = first.y, .width = f.content_width, .height = @as(f64, @floatFromInt(self.rows.len * 55)) }, 12, p.card);
             for (self.rows, 0..) |row, i| {
                 const field = ui.get(row.item);
                 const r = field.bounds;
                 if (r.y + r.height < 46 or r.y > f.height) continue;
-                if (ui.hover == row.item and ui.active(row.item)) p.fill(canvas, r, 0x3b3b3f, 6);
+                if (ui.hover == row.item and ui.active(row.item)) raster.rounded(canvas, r, 6, 0x3b3b3f);
                 if (ui.focus == row.item) p.focus(canvas, r);
                 try self.icons.paint(ui.window.resources, ui.allocator, canvas, row.icon, r.x + 14, r.y + 20, 16);
                 if (row.secure) try self.icons.paint(ui.window.resources, ui.allocator, canvas, "network-wireless-encrypted-symbolic", r.x + 28, r.y + 28, 8);
@@ -207,8 +207,8 @@ pub const View = struct {
             try p.text(ui, canvas, status, .{ .x = f.x, .y = top + 80, .width = f.content_width, .height = 36 }, 22, true, true, 0xffffff);
             try p.text(ui, canvas, if (unavailable) "Network service is not running" else if (disabled) "Turn on to use Wi-Fi" else if (missing) "Make sure you have a Wi-Fi adapter connected" else "", .{ .x = f.x, .y = top + 120, .width = f.content_width, .height = 28 }, 14.666, false, true, p.secondary);
         }
-        p.fill(canvas, .{ .x = 0, .y = 0, .width = f.sidebar - 1, .height = f.height }, 0x2e2e32, 0);
-        p.fill(canvas, .{ .x = f.sidebar, .y = 0, .width = f.width - f.sidebar, .height = 46 }, p.background, 0);
+        raster.rounded(canvas, .{ .x = 0, .y = 0, .width = f.sidebar - 1, .height = f.height }, 0, 0x2e2e32);
+        raster.rounded(canvas, .{ .x = f.sidebar, .y = 0, .width = f.width - f.sidebar, .height = 46 }, 0, p.background);
         try p.text(ui, canvas, "Settings", .{ .x = 40, .y = 6, .width = f.sidebar - 80, .height = 34 }, 14.666, true, true, 0xffffff);
         try self.iconButton(ui, canvas, self.search, "edit-find-symbolic");
         try self.iconButton(ui, canvas, self.refresh, "view-refresh-symbolic");
@@ -219,7 +219,7 @@ pub const View = struct {
                 .power => 3,
                 else => 0,
             });
-            if (selected or ui.hover == id) p.fill(canvas, r, if (selected) 0x414145 else 0x38383c, 9);
+            if (selected or ui.hover == id) raster.rounded(canvas, r, 9, if (selected) 0x414145 else 0x38383c);
             try self.icons.paint(ui.window.resources, ui.allocator, canvas, icon, r.x + 14, r.y + 14, 16);
             try p.title(ui, canvas, id, .{ .x = r.x + 42, .y = r.y, .width = r.width - 56, .height = r.height }, false, 0xffffff);
         }
@@ -234,9 +234,9 @@ pub const View = struct {
             try p.text(ui, canvas, heading, .{ .x = f.sidebar + 50, .y = 6, .width = f.width - f.sidebar - 100, .height = 34 }, 14.666, true, true, 0xffffff);
         }
         try self.iconButton(ui, canvas, self.back, "go-previous-symbolic");
-        p.fill(canvas, ui.get(self.close).bounds, 0x38383c, 12);
+        raster.rounded(canvas, ui.get(self.close).bounds, 12, 0x38383c);
         try self.iconButton(ui, canvas, self.close, "window-close-symbolic");
-        if (self.maxOffset() > 0) p.fill(canvas, .{ .x = f.width - 7, .y = 50 + (f.height - 100) * self.offset / self.maxOffset(), .width = 4, .height = 40 }, 0x68686c, 2);
+        if (self.maxOffset() > 0) raster.rounded(canvas, .{ .x = f.width - 7, .y = 50 + (f.height - 100) * self.offset / self.maxOffset(), .width = 4, .height = 40 }, 2, 0x68686c);
         try p.toast(ui, canvas, self.message, f);
     }
 };

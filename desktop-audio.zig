@@ -57,7 +57,7 @@ pub const Service = struct {
         const self = try allocator.create(Service);
         self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .callback = callback, .data = data };
         self.connect();
-        self.timer = loop.timeoutSeconds(5, self, maintain);
+        self.timer = loop.timeout(5 * 1000, self, maintain);
         return self;
     }
     pub fn destroy(self: *Service) void {
@@ -224,9 +224,6 @@ const Call = struct {
         self.service.loop.cancel(&self.source);
         self.service.loop.later(&self.source, self, poll);
     }
-    fn again(self: *Call) void {
-        self.service.loop.after(&self.source, 5, self, poll);
-    }
     fn poll(self: *Call) void {
         if (self.cancelled) return self.finish(.{ .failure = error.Cancelled });
         if (self.service.stopped or self.epoch != self.service.epoch or self.service.registry == null or self.service.registry.?.failed) {
@@ -236,13 +233,13 @@ const Call = struct {
         if (std.Io.Clock.awake.now(self.service.io).toMicroseconds() >= self.deadline) return self.finish(.{ .failure = error.AudioTimedOut });
         const registry = self.service.registry.?;
         if (registry.find(self.target.id) == null) return self.finish(.{ .failure = error.AudioUnavailable });
-        if (registry.completed < self.ticket) return self.again();
-        const actual = self.service.state(self.target) orelse return self.again();
+        if (registry.completed < self.ticket) return self.service.loop.after(&self.source, 5, self, poll);
+        const actual = self.service.state(self.target) orelse return self.service.loop.after(&self.source, 5, self, poll);
         const confirmed = if (self.expected) |expected|
             @abs(actual.percent - expected.percent) < 0.01 and actual.muted == expected.muted
         else
             self.service.defaultId(if (self.default_class.? == .output) "Audio/Sink" else "Audio/Source") == self.target.id;
-        if (confirmed) self.finish(.{ .value = actual }) else self.again();
+        if (confirmed) self.finish(.{ .value = actual }) else self.service.loop.after(&self.source, 5, self, poll);
     }
     fn finish(self: *Call, answer: Result) void {
         const service = self.service;

@@ -376,10 +376,6 @@ const Shaper = struct {
         return @intCast((@as(i64, value) * self.mult + 32768) >> 16);
     }
 
-    fn nominal(self: *const Shaper, cp: u21) u32 {
-        return self.face.font.glyphIndex(cp);
-    }
-
     /// The next glyph after `from` that lookups see: ignorable characters
     /// are skipped.
     fn next(self: *Shaper, from: usize) ?usize {
@@ -736,12 +732,12 @@ pub fn shape(allocator: std.mem.Allocator, face: *Face, coords: []const f32, siz
     var offset: usize = start;
     while (view.nextCodepointSlice()) |slice| {
         const cp = std.unicode.utf8Decode(slice) catch 0xFFFD;
-        try s.buffer.append(allocator, .{ .glyph = s.nominal(cp), .cluster = @intCast(offset), .ignorable = isDefaultIgnorable(cp) });
+        try s.buffer.append(allocator, .{ .glyph = s.face.font.glyphIndex(cp), .cluster = @intCast(offset), .ignorable = isDefaultIgnorable(cp) });
         offset += slice.len;
     }
     const plan = try face.planned();
 
-    const space_glyph = s.nominal(' ');
+    const space_glyph = s.face.font.glyphIndex(' ');
     if (face.gsub) |layout| s.applyLookups(layout, plan.gsub, false);
 
     var i: usize = 0;

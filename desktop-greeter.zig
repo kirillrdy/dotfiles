@@ -463,7 +463,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *std.process.Envir
     const interrupt = loop.signal(mainloop.SIGINT, &state, onSignal);
     defer _ = loop.remove(term);
     defer _ = loop.remove(interrupt);
-    const clock = loop.timeoutSeconds(1, &state, State.tick);
+    const clock = loop.timeout(1 * 1000, &state, State.tick);
     defer _ = loop.remove(clock);
 
     while (!state.prompt.done and !state.stopped and !client.failed) _ = loop.iteration(true);
