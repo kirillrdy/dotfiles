@@ -298,8 +298,8 @@ pub const SelectionOverlay = struct {
             self.owner.cancel();
         }
     };
-    allocator: std.mem.Allocator = undefined,
-    resources: *Resources = undefined,
+    allocator: std.mem.Allocator,
+    resources: *Resources,
     client: ?*native.Client = null,
     layers: std.ArrayList(*Layer) = .empty,
     options: Config = .{},
@@ -543,7 +543,7 @@ pub const Service = struct {
 };
 
 test "selection rectangles normalize reverse drags and clamp to one output" {
-    var selection: SelectionOverlay = .{ .start_x = 400, .start_y = 270, .current_x = 100, .current_y = 90 };
+    var selection: SelectionOverlay = .{ .allocator = std.testing.allocator, .resources = undefined, .start_x = 400, .start_y = 270, .current_x = 100, .current_y = 90 };
     try std.testing.expectEqual(Rect{ .x = 100, .y = 90, .w = 300, .h = 180 }, selection.rectangle(1280, 720));
     selection.start_x = -30;
     selection.start_y = -50;
@@ -556,7 +556,7 @@ test "Escape during a drag ignores queued pointer events" {
     var env: testing.Env = undefined;
     try env.init();
     defer env.deinit();
-    var selection: SelectionOverlay = .{ .dragging = true };
+    var selection: SelectionOverlay = .{ .allocator = std.testing.allocator, .resources = &env.resources, .dragging = true };
     var surface: native.Surface = undefined;
     var layer: SelectionOverlay.Layer = .{ .owner = &selection, .renderer = .{ .resources = &env.resources }, .surface = &surface };
     selection.active = &layer;
