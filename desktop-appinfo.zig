@@ -60,17 +60,15 @@ pub const App = struct {
         const group = "Desktop Entry";
         {
             const kind = file.string(group, "Type") orelse return error.NotApplication;
-            defer gpa.free(kind);
             if (!std.mem.eql(u8, kind, "Application")) return error.NotApplication;
         }
         if (file.string(group, "TryExec")) |try_exec| {
-            defer gpa.free(try_exec);
             if (try_exec.len > 0) gpa.free(paths.findProgram(gpa, io, environ, try_exec) orelse return error.NotApplication);
         }
         const self = try gpa.create(App);
         self.* = .{ .allocator = gpa, .name = "" };
         errdefer self.destroy();
-        self.exec = file.string(group, "Exec");
+        self.exec = if (file.string(group, "Exec")) |value| try gpa.dupe(u8, value) else null;
         if (self.exec) |command| if (command.len > 0) {
             const words = shellParse(gpa, command) catch return error.NotApplication;
             defer freeArgv(gpa, words);
@@ -80,17 +78,14 @@ pub const App = struct {
         defer freeStrings(gpa, languages);
         self.id = try gpa.dupe(u8, id);
         self.filename = if (filename) |value| try gpa.dupe(u8, value) else null;
-        self.name = file.localeString(group, "Name", languages) orelse try gpa.dupe(u8, "Unnamed");
-        if (file.string(group, "Icon")) |value| {
-            defer gpa.free(value);
-            self.icon = try gpa.dupe(u8, iconName(value));
-        }
-        self.path = file.string(group, "Path");
+        self.name = try gpa.dupe(u8, file.localeString(group, "Name", languages) orelse "Unnamed");
+        if (file.string(group, "Icon")) |value| self.icon = try gpa.dupe(u8, iconName(value));
+        self.path = if (file.string(group, "Path")) |value| try gpa.dupe(u8, value) else null;
         self.terminal = file.boolean(group, "Terminal");
         self.no_display = file.boolean(group, "NoDisplay");
         self.hidden = file.boolean(group, "Hidden");
         self.dbus_activatable = file.boolean(group, "DBusActivatable");
-        self.mime_types = file.list(group, "MimeType") orelse &.{};
+        self.mime_types = try dupeList(gpa, file.list(group, "MimeType"));
         return self;
     }
 
@@ -319,8 +314,7 @@ fn appendVariants(allocator: std.mem.Allocator, names: *std.ArrayList([]const u8
     }
 }
 
-/// Groups and keys point into the parsed bytes. `string` and `list` return
-/// copies the caller frees with `allocator.free` and `freeList`.
+/// Groups, keys and values point into the parsed bytes; escapes are not decoded.
 const KeyFile = struct {
     allocator: std.mem.Allocator,
     first_group: ?[]const u8 = null,
@@ -331,11 +325,6 @@ const KeyFile = struct {
     pub fn deinit(self: *KeyFile) void {
         self.entries.deinit(self.allocator);
         self.allocator.free(self.data);
-    }
-
-    pub fn freeList(self: *const KeyFile, items: []const []const u8) void {
-        for (items) |item| self.allocator.free(item);
-        self.allocator.free(items);
     }
 
     const Entry = struct { group: []const u8, key: []const u8, value: []const u8 };
@@ -371,13 +360,9 @@ const KeyFile = struct {
         return self;
     }
 
-    fn raw(self: *const KeyFile, group: []const u8, key: []const u8) ?[]const u8 {
+    pub fn string(self: *const KeyFile, group: []const u8, key: []const u8) ?[]const u8 {
         for (self.entries.items) |entry| if (std.mem.eql(u8, entry.group, group) and std.mem.eql(u8, entry.key, key)) return entry.value;
         return null;
-    }
-
-    pub fn string(self: *const KeyFile, group: []const u8, key: []const u8) ?[]const u8 {
-        return self.unescape(self.raw(group, key) orelse return null) catch null;
     }
 
     fn localeString(self: *const KeyFile, group: []const u8, key: []const u8, languages: []const []const u8) ?[]const u8 {
@@ -390,60 +375,13 @@ const KeyFile = struct {
     }
 
     pub fn boolean(self: *const KeyFile, group: []const u8, key: []const u8) bool {
-        const value = std.mem.trimEnd(u8, self.raw(group, key) orelse return false, " \t");
+        const value = std.mem.trimEnd(u8, self.string(group, key) orelse return false, " \t");
         return std.mem.eql(u8, value, "true") or std.mem.eql(u8, value, "1");
     }
 
-    pub fn list(self: *const KeyFile, group: []const u8, key: []const u8) ?[]const []const u8 {
-        const value = self.raw(group, key) orelse return null;
-        var items: std.ArrayList([]const u8) = .empty;
-        defer {
-            for (items.items) |item| self.allocator.free(item);
-            items.deinit(self.allocator);
-        }
-        var start: usize = 0;
-        var i: usize = 0;
-        while (i < value.len) : (i += 1) {
-            if (value[i] == '\\' and i + 1 < value.len) {
-                i += 1;
-                continue;
-            }
-            if (value[i] != ';') continue;
-            self.appendUnescaped(&items, value[start..i]) catch return null;
-            start = i + 1;
-        }
-        if (start < value.len) self.appendUnescaped(&items, value[start..]) catch return null;
-        return items.toOwnedSlice(self.allocator) catch null;
-    }
-
-    fn appendUnescaped(self: *const KeyFile, items: *std.ArrayList([]const u8), value: []const u8) !void {
-        try items.ensureUnusedCapacity(self.allocator, 1);
-        items.appendAssumeCapacity(try self.unescape(value));
-    }
-
-    fn unescape(self: *const KeyFile, value: []const u8) ![]const u8 {
-        var out = try self.allocator.alloc(u8, value.len);
-        errdefer self.allocator.free(out);
-        var len: usize = 0;
-        var i: usize = 0;
-        while (i < value.len) : (i += 1) {
-            var byte = value[i];
-            if (byte == '\\' and i + 1 < value.len) {
-                i += 1;
-                byte = switch (value[i]) {
-                    's' => ' ',
-                    'n' => '\n',
-                    't' => '\t',
-                    'r' => '\r',
-                    '\\' => '\\',
-                    ';' => ';',
-                    else => return error.InvalidEscape,
-                };
-            }
-            out[len] = byte;
-            len += 1;
-        }
-        return self.allocator.realloc(out, len);
+    /// Splits a `;`-separated value, skipping empty items.
+    pub fn list(self: *const KeyFile, group: []const u8, key: []const u8) std.mem.TokenIterator(u8, .scalar) {
+        return std.mem.tokenizeScalar(u8, self.string(group, key) orelse "", ';');
     }
 };
 
@@ -604,6 +542,21 @@ fn applicationDirectories(environ: *const std.process.Environ.Map, allocator: st
     directories.appendAssumeCapacity(try std.fmt.allocPrint(allocator, "/nix/var/nix/profiles/per-user/{s}/profile/share/applications", .{dirs.user_name}));
     directories.appendAssumeCapacity(try std.fmt.allocPrint(allocator, "/etc/profiles/per-user/{s}/share/applications", .{dirs.user_name}));
     return directories.toOwnedSlice(allocator);
+}
+
+/// Free the result with `freeStrings`.
+fn dupeList(allocator: std.mem.Allocator, items: std.mem.TokenIterator(u8, .scalar)) ![]const []const u8 {
+    var list: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (list.items) |item| allocator.free(item);
+        list.deinit(allocator);
+    }
+    var rest = items;
+    while (rest.next()) |item| {
+        try list.ensureUnusedCapacity(allocator, 1);
+        list.appendAssumeCapacity(try allocator.dupe(u8, item));
+    }
+    return list.toOwnedSlice(allocator);
 }
 
 fn freeStrings(allocator: std.mem.Allocator, strings: []const []const u8) void {
@@ -793,14 +746,13 @@ fn readKeyFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ?KeyF
     return file;
 }
 
-/// Free the result with `KeyFile.freeList`.
-fn associated(file: *const KeyFile, group: []const u8, mime: []const u8, db: ?*const @import("desktop-mime.zig").Database) []const []const u8 {
+fn associated(file: *const KeyFile, group: []const u8, mime: []const u8, db: ?*const @import("desktop-mime.zig").Database) std.mem.TokenIterator(u8, .scalar) {
     for (file.entries.items) |entry| {
         if (!std.mem.eql(u8, entry.group, group)) continue;
         const key = if (db) |value| value.unalias(entry.key) else entry.key;
-        if (std.mem.eql(u8, key, mime)) return file.list(group, entry.key) orelse &.{};
+        if (std.mem.eql(u8, key, mime)) return file.list(group, entry.key);
     }
-    return &.{};
+    return std.mem.tokenizeScalar(u8, "", ';');
 }
 
 fn contains(list: []const []const u8, value: []const u8) bool {
@@ -877,27 +829,23 @@ fn allFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u
     defer results.deinit(gpa);
     for (types) |mime| {
         for (dirs) |dir| for (dir.lists) |*file| {
-            const defaults = associated(file, "Default Applications", mime, db);
-            defer file.freeList(defaults);
-            for (defaults) |id| if (!results.has(id)) try results.add(gpa, id);
+            var defaults = associated(file, "Default Applications", mime, db);
+            while (defaults.next()) |id| if (!results.has(id)) try results.add(gpa, id);
         };
         for (dirs, 0..) |dir, index| {
             for (dir.lists) |*file| {
-                const added = associated(file, "Added Associations", mime, db);
-                defer file.freeList(added);
-                for (added) |id| {
+                var added = associated(file, "Added Associations", mime, db);
+                while (added.next()) |id| {
                     if (!masked(dirs, index, apps, id) and !blocklist.has(id) and !results.has(id)) try results.add(gpa, id);
                 }
-                const removed = associated(file, "Removed Associations", mime, db);
-                defer file.freeList(removed);
-                for (removed) |id| {
+                var removed = associated(file, "Removed Associations", mime, db);
+                while (removed.next()) |id| {
                     if (!masked(dirs, index, apps, id) and !blocklist.has(id) and !results.has(id)) try blocklist.add(gpa, id);
                 }
             }
             if (dir.cache) |*cache| {
-                const cached = associated(cache, "MIME Cache", mime, db);
-                defer cache.freeList(cached);
-                for (cached) |id| {
+                var cached = associated(cache, "MIME Cache", mime, db);
+                while (cached.next()) |id| {
                     if (!masked(dirs, index, apps, id) and !blocklist.has(id) and !results.has(id)) try results.add(gpa, id);
                 }
             } else if (dir.applications) |directory| {
@@ -962,25 +910,19 @@ test "key files and locales" {
         \\Name = Files
         \\Name[de]=Dateien
         \\Name[de_DE@euro]=Dateien (Euro)
-        \\Comment=a\sb\\c\nd
-        \\OnlyShowIn=GNOME;KDE\;x;
+        \\OnlyShowIn=GNOME;;KDE;
         \\Terminal=true
         \\Name=Files Again
         \\[Other]
         \\Name=Ignored
     );
     defer file.deinit();
-    const name = file.string("Desktop Entry", "Name").?;
-    defer allocator.free(name);
-    try std.testing.expectEqualStrings("Files Again", name);
-    const comment = file.string("Desktop Entry", "Comment").?;
-    defer allocator.free(comment);
-    try std.testing.expectEqualStrings("a b\\c\nd", comment);
+    try std.testing.expectEqualStrings("Files Again", file.string("Desktop Entry", "Name").?);
     try std.testing.expect(file.boolean("Desktop Entry", "Terminal"));
-    const show = file.list("Desktop Entry", "OnlyShowIn").?;
-    defer file.freeList(show);
-    try std.testing.expectEqual(@as(usize, 2), show.len);
-    try std.testing.expectEqualStrings("KDE;x", show[1]);
+    var show = file.list("Desktop Entry", "OnlyShowIn");
+    try std.testing.expectEqualStrings("GNOME", show.next().?);
+    try std.testing.expectEqualStrings("KDE", show.next().?);
+    try std.testing.expectEqual(null, show.next());
     var languages: std.ArrayList([]const u8) = .empty;
     defer {
         for (languages.items) |language| allocator.free(language);
@@ -990,9 +932,7 @@ test "key files and locales" {
     try std.testing.expectEqualStrings("de_DE.UTF-8@euro", languages.items[0]);
     try std.testing.expectEqualStrings("de_DE@euro", languages.items[1]);
     try std.testing.expectEqualStrings("de", languages.items[languages.items.len - 1]);
-    const localized = file.localeString("Desktop Entry", "Name", languages.items).?;
-    defer allocator.free(localized);
-    try std.testing.expectEqualStrings("Dateien (Euro)", localized);
+    try std.testing.expectEqualStrings("Dateien (Euro)", file.localeString("Desktop Entry", "Name", languages.items).?);
     try std.testing.expectError(error.InvalidKeyFile, KeyFile.parse(allocator, "[Desktop Entry]\nno equals\n"));
 }
 
