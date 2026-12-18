@@ -827,34 +827,16 @@ pub const ComposeTable = struct {
     }
 
     fn unescape(allocator: std.mem.Allocator, line: []const u8) !?struct { text: []const u8, rest: []const u8 } {
-        var out: std.ArrayList(u8) = .empty;
         var i: usize = 1;
-        while (i < line.len) : (i += 1) {
-            const c = line[i];
-            if (c == '"') return .{ .text = out.items, .rest = line[i + 1 ..] };
-            if (c != '\\' or i + 1 >= line.len) {
-                try out.append(allocator, c);
-                continue;
-            }
-            i += 1;
-            switch (line[i]) {
-                'x', 'X' => {
-                    var end = i + 1;
-                    while (end < line.len and end < i + 3 and std.ascii.isHex(line[end])) end += 1;
-                    try out.append(allocator, std.fmt.parseInt(u8, line[i + 1 .. end], 16) catch return null);
-                    i = end - 1;
-                },
-                '0'...'7' => {
-                    var end = i;
-                    while (end < line.len and end < i + 3 and line[end] >= '0' and line[end] <= '7') end += 1;
-                    try out.append(allocator, std.fmt.parseInt(u8, line[i..end], 8) catch return null);
-                    i = end - 1;
-                },
-                'n' => try out.append(allocator, '\n'),
-                else => try out.append(allocator, line[i]),
-            }
+        while (i < line.len and line[i] != '"') : (i += 1) {
+            if (line[i] == '\\') i += 1;
         }
-        return null;
+        if (i >= line.len) return null;
+        const text = std.zig.string_literal.parseAlloc(allocator, line[0 .. i + 1]) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidLiteral => return null,
+        };
+        return .{ .text = text, .rest = line[i + 1 ..] };
     }
 
     fn expand(environ: *const std.process.Environ.Map, allocator: std.mem.Allocator, path: []const u8, context: Context) ?[]const u8 {

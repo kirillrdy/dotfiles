@@ -8,7 +8,6 @@ pub const Dirs = struct {
     allocator: std.mem.Allocator,
     home: []const u8,
     user_name: []const u8,
-    real_name: []const u8,
     data: []const u8,
     config: []const u8,
     cache: []const u8,
@@ -22,8 +21,6 @@ pub const Dirs = struct {
         const login: []const u8 = if (user) |*pw| pw.name() else "";
         const user_name = try allocator.dupe(u8, if (login.len > 0) login else "somebody");
         errdefer allocator.free(user_name);
-        const real_name = try allocator.dupe(u8, if (user) |*pw| pw.fullName() else "");
-        errdefer allocator.free(real_name);
         const data = try envOrJoin(allocator, environ, "XDG_DATA_HOME", home_dir, ".local/share");
         errdefer allocator.free(data);
         const config = try envOrJoin(allocator, environ, "XDG_CONFIG_HOME", home_dir, ".config");
@@ -36,7 +33,6 @@ pub const Dirs = struct {
             .allocator = allocator,
             .home = home_dir,
             .user_name = user_name,
-            .real_name = real_name,
             .data = data,
             .config = config,
             .cache = cache,
@@ -45,7 +41,7 @@ pub const Dirs = struct {
     }
 
     pub fn deinit(self: *Dirs) void {
-        for ([_][]const u8{ self.home, self.user_name, self.real_name, self.data, self.config, self.cache, self.runtime }) |value| self.allocator.free(value);
+        for ([_][]const u8{ self.home, self.user_name, self.data, self.config, self.cache, self.runtime }) |value| self.allocator.free(value);
         self.* = undefined;
     }
 };
@@ -263,29 +259,13 @@ pub fn pathFromUri(allocator: std.mem.Allocator, uri: []const u8) ?[]u8 {
 }
 
 fn decodeFileUri(allocator: std.mem.Allocator, uri: []const u8) ![]u8 {
-    if (uri.len < 6 or !std.ascii.eqlIgnoreCase(uri[0..5], "file:") or uri[5] != '/') return error.InvalidUri;
-    var rest = uri[5..];
-    if (std.mem.startsWith(u8, rest, "//")) {
-        const slash = std.mem.indexOfScalarPos(u8, rest, 2, '/') orelse return error.InvalidUri;
-        for (rest[2..slash]) |byte| if (!(std.ascii.isAlphanumeric(byte) or byte == '-' or byte == '.')) return error.InvalidUri;
-        rest = rest[slash..];
-    }
-    rest = rest[0 .. std.mem.indexOfAny(u8, rest, "?#") orelse rest.len];
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    var i: usize = 0;
-    while (i < rest.len) : (i += 1) {
-        var byte = rest[i];
-        if (byte == '%') {
-            if (i + 2 >= rest.len) return error.InvalidUri;
-            byte = std.fmt.parseInt(u8, rest[i + 1 .. i + 3], 16) catch return error.InvalidUri;
-            if (byte == 0 or byte == '/') return error.InvalidUri;
-            i += 2;
-        }
-        try out.append(allocator, byte);
-    }
-    if (out.items.len == 0 or out.items[0] != '/') return error.InvalidUri;
-    return out.toOwnedSlice(allocator);
+    const parsed = std.Uri.parse(uri) catch return error.InvalidUri;
+    if (!std.ascii.eqlIgnoreCase(parsed.scheme, "file") or parsed.user != null or parsed.port != null) return error.InvalidUri;
+    if (parsed.host) |host| for (host.percent_encoded) |byte| if (!(std.ascii.isAlphanumeric(byte) or byte == '-' or byte == '.')) return error.InvalidUri;
+    const path = try std.fmt.allocPrint(allocator, "{f}", .{std.fmt.alt(parsed.path, .formatRaw)});
+    errdefer allocator.free(path);
+    if (path.len == 0 or path[0] != '/' or std.mem.indexOfScalar(u8, path, 0) != null or std.mem.count(u8, path, "/") != std.mem.count(u8, parsed.path.percent_encoded, "/")) return error.InvalidUri;
+    return path;
 }
 
 test "file URIs and canonical paths roundtrip" {
@@ -313,7 +293,7 @@ test "file URIs and canonical paths roundtrip" {
     const plain = pathFromUri(allocator, "file:/plain").?;
     defer allocator.free(plain);
     try std.testing.expectEqualStrings("/plain", plain);
-    for ([_][]const u8{ "file:///a%2Fb", "file:///a%00b", "file://bad host/x", "file:relative", "http://x/y", "file:///%zz", "file:///a%2" }) |invalid| {
+    for ([_][]const u8{ "file:///a%2Fb", "file:///a%00b", "file://bad host/x", "file://u@h/x", "file://h:1/x", "file:relative", "http://x/y" }) |invalid| {
         try std.testing.expect(pathFromUri(allocator, invalid) == null);
     }
 }

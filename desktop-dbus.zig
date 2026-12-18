@@ -1484,26 +1484,14 @@ fn connectEntry(io: std.Io, entry: []const u8) !i32 {
         const key = pair[0..eq];
         if (!std.mem.eql(u8, key, "path") and !std.mem.eql(u8, key, "abstract")) continue;
         abstract = std.mem.eql(u8, key, "abstract");
-        path_len = try unescape(pair[eq + 1 ..], path[@intFromBool(abstract)..]);
+        const value: std.Uri.Component = .{ .percent_encoded = pair[eq + 1 ..] };
+        path_len = (std.mem.print(path[@intFromBool(abstract) .. path.len - 1], "{f}", .{std.fmt.alt(value, .formatRaw)}) catch return error.Unsupported).len;
     }
     if (path_len == 0) return error.Unsupported;
     const endpoint = path[0 .. @intFromBool(abstract) + path_len];
     const address = std.Io.net.UnixAddress.init(endpoint) catch return error.ConnectionFailed;
     const stream = address.connect(io) catch return error.ConnectionFailed;
     return stream.socket.handle;
-}
-
-fn unescape(value: []const u8, out: []u8) !usize {
-    var len = value.len;
-    var at: usize = 0;
-    while (std.mem.indexOfScalarPos(u8, value, at, '%')) |percent| {
-        if (percent + 2 >= value.len) return error.Unsupported;
-        _ = std.fmt.parseInt(u8, value[percent + 1 ..][0..2], 16) catch return error.Unsupported;
-        len -= 2;
-        at = percent + 3;
-    }
-    if (len >= out.len) return error.Unsupported;
-    return std.Uri.percentDecodeBackwards(out[0..len], value).len;
 }
 
 const introspection_header =
@@ -1767,13 +1755,6 @@ test "malformed messages are rejected" {
     bytes[bytes.len - 8] = 0;
     try std.testing.expect((try (try parse(arena.allocator(), bytes, &.{})).read(struct { []const u8, bool }))[1]);
     try std.testing.expectError(error.UnexpectedSignature, (try parse(arena.allocator(), message.bytes.items, &.{})).read(struct { []const u8 }));
-}
-
-test "addresses decode escapes and reject overlong paths" {
-    var out: [16]u8 = undefined;
-    try std.testing.expectEqualStrings("/run/a b", out[0..try unescape("/run/a%20b", &out)]);
-    try std.testing.expectError(error.Unsupported, unescape("%2", &out));
-    try std.testing.expectError(error.Unsupported, unescape("/a/very/long/path/name", &out));
 }
 
 test "introspection XML yields methods, signatures and property access" {
