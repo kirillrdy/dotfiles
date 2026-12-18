@@ -230,18 +230,20 @@ fn read(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ?[]u8 {
 }
 
 pub fn userTheme(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, dirs: *const files.Dirs) !Resolver {
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
-    const alloc = arena.allocator();
     var roots: std.ArrayList([]const u8) = .empty;
-    try roots.append(alloc, try std.fmt.allocPrint(alloc, "{s}/.icons", .{dirs.home}));
-    try roots.append(alloc, try std.fmt.allocPrint(alloc, "{s}/icons", .{dirs.data}));
+    defer {
+        for (roots.items) |root| allocator.free(root);
+        roots.deinit(allocator);
+    }
     const system = environ.get("XDG_DATA_DIRS") orelse "/usr/local/share:/usr/share";
+    try roots.ensureTotalCapacity(allocator, 3 + std.mem.countScalar(u8, system, ':') + 1);
+    roots.appendAssumeCapacity(try std.fmt.allocPrint(allocator, "{s}/.icons", .{dirs.home}));
+    roots.appendAssumeCapacity(try std.fmt.allocPrint(allocator, "{s}/icons", .{dirs.data}));
     var paths = std.mem.splitScalar(u8, system, ':');
     while (paths.next()) |path| if (std.fs.path.isAbsolute(path)) {
-        try roots.append(alloc, try std.fmt.allocPrint(alloc, "{s}/icons", .{path}));
+        roots.appendAssumeCapacity(try std.fmt.allocPrint(allocator, "{s}/icons", .{path}));
     };
-    try roots.append(alloc, "/usr/share/pixmaps");
+    roots.appendAssumeCapacity(try allocator.dupe(u8, "/usr/share/pixmaps"));
     return Resolver.init(allocator, io, roots.items, "Adwaita");
 }
 

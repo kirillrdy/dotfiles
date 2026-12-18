@@ -151,38 +151,49 @@ pub const App = struct {
         if (code == 'u' or code == 'U') return shellQuote(allocator, out, uri);
         if (std.fs.path.isAbsolute(uri)) return shellQuote(allocator, out, uri);
         const path = paths.pathFromUri(allocator, uri) orelse return;
+        defer allocator.free(path);
         try shellQuote(allocator, out, path);
     }
 
     pub fn launch(self: *const App, gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, options: LaunchOptions, done: ?Done, context: ?*anyopaque) !void {
-        var arena = std.heap.ArenaAllocator.init(gpa);
-        defer arena.deinit();
-        const allocator = arena.allocator();
         if (self.dbus_activatable) if (busName(self.id)) |name| return activate(gpa, io, environ, loop, name, options, done, context);
         const directory = if (self.path) |value| (if (value.len > 0) value else null) else null;
-        var environment: std.ArrayList([]const u8) = .empty;
-        if (self.filename) |filename| try environment.append(allocator, try std.fmt.allocPrint(allocator, "GIO_LAUNCHED_DESKTOP_FILE={s}", .{filename}));
+        const launched_file = if (self.filename) |filename| try std.fmt.allocPrint(gpa, "GIO_LAUNCHED_DESKTOP_FILE={s}", .{filename}) else null;
+        defer if (launched_file) |value| gpa.free(value);
+        const environment: []const []const u8 = if (launched_file) |*value| value[0..1] else &.{};
         var remaining = options.uris;
         while (true) {
-            try spawnDetached(io, environ, allocator, loop, try self.launchArgsFor(allocator, &remaining), .{
+            const args = try self.launchArgsFor(gpa, &remaining);
+            defer freeArgv(gpa, args);
+            try spawnDetached(io, environ, gpa, loop, args, .{
                 .directory = directory,
-                .environment = environment.items,
+                .environment = environment,
             });
             if (remaining.len == 0) break;
         }
         if (done) |callback| Completion.later(gpa, loop, callback, context, true);
     }
 
+    /// Free the result with `freeArgv`.
     pub fn launchArgsFor(self: *const App, allocator: std.mem.Allocator, uris: *[]const []const u8) ![][]u8 {
         const args = try self.argvFor(allocator, uris);
         if (!self.terminal) return args;
+        errdefer freeArgv(allocator, args);
         const wrapped = try allocator.alloc([]u8, args.len + 2);
+        errdefer allocator.free(wrapped);
         wrapped[0] = try allocator.dupe(u8, "ghostty");
+        errdefer allocator.free(wrapped[0]);
         wrapped[1] = try allocator.dupe(u8, "-e");
         @memcpy(wrapped[2..], args);
+        allocator.free(args);
         return wrapped;
     }
 };
+
+pub fn freeArgv(allocator: std.mem.Allocator, argv: []const []u8) void {
+    for (argv) |word| allocator.free(word);
+    allocator.free(argv);
+}
 
 const LaunchOptions = struct {
     uris: []const []const u8 = &.{},
@@ -238,10 +249,8 @@ fn busName(id: []const u8) ?[]const u8 {
 
 fn activate(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, name: []const u8, options: LaunchOptions, done: ?Done, context: ?*anyopaque) !void {
     const dbus = @import("dbus");
-    var arena = std.heap.ArenaAllocator.init(gpa);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-    const object = try allocator.alloc(u8, name.len + 1);
+    const object = try gpa.alloc(u8, name.len + 1);
+    defer gpa.free(object);
     object[0] = '/';
     for (name, object[1..]) |byte, *out| out.* = switch (byte) {
         '.' => '/',
@@ -312,16 +321,31 @@ fn appendVariants(allocator: std.mem.Allocator, names: *std.ArrayList([]const u8
     }
 }
 
+/// Groups and keys point into the parsed bytes. `string` and `list` return
+/// copies the caller frees with `allocator.free` and `freeList`.
 const KeyFile = struct {
     allocator: std.mem.Allocator,
     first_group: ?[]const u8 = null,
     entries: std.ArrayList(Entry) = .empty,
+    /// The bytes the entries point into, when this key file owns them.
+    data: []const u8 = &.{},
+
+    pub fn deinit(self: *KeyFile) void {
+        self.entries.deinit(self.allocator);
+        self.allocator.free(self.data);
+    }
+
+    pub fn freeList(self: *const KeyFile, items: []const []const u8) void {
+        for (items) |item| self.allocator.free(item);
+        self.allocator.free(items);
+    }
 
     const Entry = struct { group: []const u8, key: []const u8, value: []const u8 };
 
     pub fn parse(allocator: std.mem.Allocator, data: []const u8) !KeyFile {
         if (!std.unicode.utf8ValidateSlice(data)) return error.InvalidKeyFile;
         var self: KeyFile = .{ .allocator = allocator };
+        errdefer self.entries.deinit(allocator);
         var group: ?[]const u8 = null;
         var lines = std.mem.splitScalar(u8, data, '\n');
         while (lines.next()) |raw_line| {
@@ -375,6 +399,10 @@ const KeyFile = struct {
     pub fn list(self: *const KeyFile, group: []const u8, key: []const u8) ?[]const []const u8 {
         const value = self.raw(group, key) orelse return null;
         var items: std.ArrayList([]const u8) = .empty;
+        defer {
+            for (items.items) |item| self.allocator.free(item);
+            items.deinit(self.allocator);
+        }
         var start: usize = 0;
         var i: usize = 0;
         while (i < value.len) : (i += 1) {
@@ -383,15 +411,21 @@ const KeyFile = struct {
                 continue;
             }
             if (value[i] != ';') continue;
-            items.append(self.allocator, self.unescape(value[start..i]) catch return null) catch return null;
+            self.appendUnescaped(&items, value[start..i]) catch return null;
             start = i + 1;
         }
-        if (start < value.len) items.append(self.allocator, self.unescape(value[start..]) catch return null) catch return null;
+        if (start < value.len) self.appendUnescaped(&items, value[start..]) catch return null;
         return items.toOwnedSlice(self.allocator) catch null;
+    }
+
+    fn appendUnescaped(self: *const KeyFile, items: *std.ArrayList([]const u8), value: []const u8) !void {
+        try items.ensureUnusedCapacity(self.allocator, 1);
+        items.appendAssumeCapacity(try self.unescape(value));
     }
 
     fn unescape(self: *const KeyFile, value: []const u8) ![]const u8 {
         var out = try self.allocator.alloc(u8, value.len);
+        errdefer self.allocator.free(out);
         var len: usize = 0;
         var i: usize = 0;
         while (i < value.len) : (i += 1) {
@@ -411,13 +445,19 @@ const KeyFile = struct {
             out[len] = byte;
             len += 1;
         }
-        return out[0..len];
+        return self.allocator.realloc(out, len);
     }
 };
 
+/// Free the result with `freeArgv`.
 fn shellParse(allocator: std.mem.Allocator, command: []const u8) ![][]u8 {
     var words: std.ArrayList([]u8) = .empty;
+    defer {
+        for (words.items) |parsed| allocator.free(parsed);
+        words.deinit(allocator);
+    }
     var word: std.ArrayList(u8) = .empty;
+    defer word.deinit(allocator);
     var in_word = false;
     var i: usize = 0;
     while (i < command.len) : (i += 1) {
@@ -425,7 +465,7 @@ fn shellParse(allocator: std.mem.Allocator, command: []const u8) ![][]u8 {
         switch (byte) {
             ' ', '\t', '\n' => {
                 if (in_word) {
-                    try words.append(allocator, try word.toOwnedSlice(allocator));
+                    try finishWord(allocator, &words, &word);
                     in_word = false;
                 }
             },
@@ -465,9 +505,14 @@ fn shellParse(allocator: std.mem.Allocator, command: []const u8) ![][]u8 {
             },
         }
     }
-    if (in_word) try words.append(allocator, try word.toOwnedSlice(allocator));
+    if (in_word) try finishWord(allocator, &words, &word);
     if (words.items.len == 0) return error.EmptyCommand;
     return words.toOwnedSlice(allocator);
+}
+
+fn finishWord(allocator: std.mem.Allocator, words: *std.ArrayList([]u8), word: *std.ArrayList(u8)) !void {
+    try words.ensureUnusedCapacity(allocator, 1);
+    words.appendAssumeCapacity(try word.toOwnedSlice(allocator));
 }
 
 pub fn shellQuote(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: []const u8) !void {
@@ -518,16 +563,16 @@ fn spawnDetached(io: std.Io, environ: *const std.process.Environ.Map, gpa: std.m
 }
 
 test "command lines split and quote like GLib" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
+    const allocator = std.testing.allocator;
     const words = try shellParse(allocator, "env 'a b' \"c \\\"d\\\" \\x\" e\\ f #comment\n g");
+    defer freeArgv(allocator, words);
     const expected = [_][]const u8{ "env", "a b", "c \"d\" \\x", "e f", "g" };
     try std.testing.expectEqual(expected.len, words.len);
     for (expected, words) |want, got| try std.testing.expectEqualStrings(want, got);
     try std.testing.expectError(error.InvalidCommand, shellParse(allocator, "'unterminated"));
     try std.testing.expectError(error.EmptyCommand, shellParse(allocator, "  # only a comment"));
     var quoted: std.ArrayList(u8) = .empty;
+    defer quoted.deinit(allocator);
     try shellQuote(allocator, &quoted, "it's");
     try std.testing.expectEqualStrings("'it'\\''s'", quoted.items);
 }
@@ -543,48 +588,74 @@ test "detached programs report exec failures" {
     try std.testing.expectError(error.FileNotFound, spawnDetached(std.testing.io, &environ, allocator, null, &.{"true"}, .{ .directory = "/nonexistent/directory" }));
 }
 
+/// Free the result with `freeStrings`.
 fn applicationDirectories(environ: *const std.process.Environ.Map, allocator: std.mem.Allocator, dirs: *const paths.Dirs) ![]const []const u8 {
     var directories: std.ArrayList([]const u8) = .empty;
+    errdefer {
+        for (directories.items) |directory| allocator.free(directory);
+        directories.deinit(allocator);
+    }
     try paths.appendDataDirs(allocator, &directories, environ, dirs, "applications");
-    try directories.append(allocator, "/nix/var/nix/profiles/system/sw/share/applications");
+    try directories.ensureUnusedCapacity(allocator, 4);
+    directories.appendAssumeCapacity(try allocator.dupe(u8, "/nix/var/nix/profiles/system/sw/share/applications"));
     const state = environ.get("XDG_STATE_HOME") orelse "";
-    if (state.len > 0)
-        try directories.append(allocator, try std.fmt.allocPrint(allocator, "{s}/nix/profiles/profile/share/applications", .{state}))
+    directories.appendAssumeCapacity(if (state.len > 0)
+        try std.fmt.allocPrint(allocator, "{s}/nix/profiles/profile/share/applications", .{state})
     else
-        try directories.append(allocator, try std.fmt.allocPrint(allocator, "{s}/.local/state/nix/profiles/profile/share/applications", .{dirs.home}));
-    try directories.append(allocator, try std.fmt.allocPrint(allocator, "/nix/var/nix/profiles/per-user/{s}/profile/share/applications", .{dirs.user_name}));
-    try directories.append(allocator, try std.fmt.allocPrint(allocator, "/etc/profiles/per-user/{s}/share/applications", .{dirs.user_name}));
+        try std.fmt.allocPrint(allocator, "{s}/.local/state/nix/profiles/profile/share/applications", .{dirs.home}));
+    directories.appendAssumeCapacity(try std.fmt.allocPrint(allocator, "/nix/var/nix/profiles/per-user/{s}/profile/share/applications", .{dirs.user_name}));
+    directories.appendAssumeCapacity(try std.fmt.allocPrint(allocator, "/etc/profiles/per-user/{s}/share/applications", .{dirs.user_name}));
     return directories.toOwnedSlice(allocator);
 }
 
+fn freeStrings(allocator: std.mem.Allocator, strings: []const []const u8) void {
+    for (strings) |string| allocator.free(string);
+    allocator.free(strings);
+}
+
 pub fn all(gpa: std.mem.Allocator, resources: *Resources) ![]*App {
-    var arena = std.heap.ArenaAllocator.init(gpa);
-    defer arena.deinit();
-    const allocator = arena.allocator();
+    const directories = try applicationDirectories(resources.environ, gpa, resources.dirs());
+    defer freeStrings(gpa, directories);
     var seen: std.StringHashMapUnmanaged(void) = .empty;
+    defer {
+        var ids = seen.keyIterator();
+        while (ids.next()) |id| gpa.free(id.*);
+        seen.deinit(gpa);
+    }
     var apps: std.ArrayList(*App) = .empty;
     errdefer {
         for (apps.items) |app| app.unref();
         apps.deinit(gpa);
     }
-    for (try applicationDirectories(resources.environ, allocator, resources.dirs())) |directory| try collect(gpa, allocator, resources.io, resources.environ, directory, "", &seen, &apps);
+    for (directories) |directory| try collect(gpa, resources.io, resources.environ, directory, "", &seen, &apps);
     return apps.toOwnedSlice(gpa);
 }
 
-fn collect(gpa: std.mem.Allocator, allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, directory: []const u8, prefix: []const u8, seen: *std.StringHashMapUnmanaged(void), apps: *std.ArrayList(*App)) !void {
-    const entries = paths.list(allocator, io, directory) catch return;
+fn collect(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, directory: []const u8, prefix: []const u8, seen: *std.StringHashMapUnmanaged(void), apps: *std.ArrayList(*App)) !void {
+    const entries = paths.list(gpa, io, directory) catch return;
+    defer paths.freeList(gpa, entries);
     for (entries) |entry| {
-        const full = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ directory, entry.name });
+        const full = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ directory, entry.name });
+        defer gpa.free(full);
         const kind = if (entry.resolved) entry.kind else paths.kind(io, full);
         if (kind == .directory) {
-            try collect(gpa, allocator, io, environ, full, try std.fmt.allocPrint(allocator, "{s}{s}-", .{ prefix, entry.name }), seen, apps);
+            const nested = try std.fmt.allocPrint(gpa, "{s}{s}-", .{ prefix, entry.name });
+            defer gpa.free(nested);
+            try collect(gpa, io, environ, full, nested, seen, apps);
             continue;
         }
         if (kind != .file or !std.mem.endsWith(u8, entry.name, ".desktop")) continue;
-        const id = try std.fmt.allocPrint(allocator, "{s}{s}", .{ prefix, entry.name });
-        if (seen.contains(id)) continue;
-        try seen.put(allocator, id, {});
-        const data = paths.readFile(allocator, io, full, 1 << 20) catch continue;
+        const id = try std.fmt.allocPrint(gpa, "{s}{s}", .{ prefix, entry.name });
+        const slot = seen.getOrPut(gpa, id) catch |err| {
+            gpa.free(id);
+            return err;
+        };
+        if (slot.found_existing) {
+            gpa.free(id);
+            continue;
+        }
+        const data = paths.readFile(gpa, io, full, 1 << 20) catch continue;
+        defer gpa.free(data);
         const app = try App.parse(gpa, io, environ, data, id, full) orelse continue;
         if (app.hidden) {
             app.unref();
@@ -598,26 +669,29 @@ fn collect(gpa: std.mem.Allocator, allocator: std.mem.Allocator, io: std.Io, env
 }
 
 pub fn lookup(environ: *const std.process.Environ.Map, gpa: std.mem.Allocator, resources: *Resources, id: []const u8) ?*App {
-    var arena = std.heap.ArenaAllocator.init(gpa);
-    defer arena.deinit();
-    const allocator = arena.allocator();
     if (!std.mem.endsWith(u8, id, ".desktop") or std.mem.indexOfScalar(u8, id, '/') != null) return null;
     const io = resources.io;
-    const directories = applicationDirectories(environ, allocator, resources.dirs()) catch return null;
+    const directories = applicationDirectories(environ, gpa, resources.dirs()) catch return null;
+    defer freeStrings(gpa, directories);
+    const relative = gpa.dupe(u8, id) catch return null;
+    defer gpa.free(relative);
     for (directories) |directory| {
         const dashes = std.mem.count(u8, id, "-");
         if (dashes > 12) continue;
         var choice: u32 = 0;
         while (choice < @as(u32, 1) << @intCast(dashes)) : (choice += 1) {
-            const relative = allocator.dupe(u8, id) catch return null;
             var bit: u5 = 0;
-            for (relative) |*byte| if (byte.* == '-') {
+            for (relative, id) |*byte, original| {
+                byte.* = original;
+                if (original != '-') continue;
                 if (choice & (@as(u32, 1) << bit) != 0) byte.* = '/';
                 bit += 1;
-            };
-            const full = std.fmt.allocPrint(allocator, "{s}/{s}", .{ directory, relative }) catch return null;
+            }
+            const full = std.fmt.allocPrint(gpa, "{s}/{s}", .{ directory, relative }) catch return null;
+            defer gpa.free(full);
             if (paths.kind(io, full) != .file) continue;
-            const data = paths.readFile(allocator, io, full, 1 << 20) catch continue;
+            const data = paths.readFile(gpa, io, full, 1 << 20) catch continue;
+            defer gpa.free(data);
             const app = (App.parse(gpa, io, environ, data, id, full) catch return null) orelse return null;
             if (app.hidden) {
                 app.unref();
@@ -630,40 +704,98 @@ pub fn lookup(environ: *const std.process.Environ.Map, gpa: std.mem.Allocator, r
 }
 
 const AssociationDir = struct {
-    lists: []const KeyFile,
+    lists: []KeyFile,
     applications: ?[]const u8,
     cache: ?KeyFile = null,
+
+    fn deinit(self: *AssociationDir, allocator: std.mem.Allocator) void {
+        for (self.lists) |*file| file.deinit();
+        allocator.free(self.lists);
+        if (self.cache) |*file| file.deinit();
+    }
 };
 
-fn associationDirs(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, dirs: *const paths.Dirs) ![]const AssociationDir {
+const Associations = struct {
+    dirs: []AssociationDir,
+    application_dirs: []const []const u8,
+
+    fn deinit(self: *Associations, allocator: std.mem.Allocator) void {
+        for (self.dirs) |*dir| dir.deinit(allocator);
+        allocator.free(self.dirs);
+        freeStrings(allocator, self.application_dirs);
+    }
+};
+
+/// Free the result with `Associations.deinit`.
+fn associationDirs(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, dirs: *const paths.Dirs) !Associations {
     var desktops: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (desktops.items) |desktop| allocator.free(desktop);
+        desktops.deinit(allocator);
+    }
     var current = std.mem.splitScalar(u8, environ.get("XDG_CURRENT_DESKTOP") orelse "", ':');
-    while (current.next()) |desktop| if (desktop.len > 0) try desktops.append(allocator, try std.ascii.allocLowerString(allocator, desktop));
+    while (current.next()) |desktop| if (desktop.len > 0) {
+        try desktops.ensureUnusedCapacity(allocator, 1);
+        desktops.appendAssumeCapacity(try std.ascii.allocLowerString(allocator, desktop));
+    };
+    const application_dirs = try applicationDirectories(environ, allocator, dirs);
+    errdefer freeStrings(allocator, application_dirs);
     var bases: std.ArrayList(struct { path: []const u8, applications: bool }) = .empty;
+    defer bases.deinit(allocator);
     try bases.append(allocator, .{ .path = dirs.config, .applications = false });
     const config = environ.get("XDG_CONFIG_DIRS") orelse "";
     var config_dirs = std.mem.splitScalar(u8, if (config.len > 0) config else "/etc/xdg", ':');
     while (config_dirs.next()) |dir| if (dir.len > 0) try bases.append(allocator, .{ .path = std.mem.trimEnd(u8, dir, "/"), .applications = false });
-    for (try applicationDirectories(environ, allocator, dirs)) |dir| try bases.append(allocator, .{ .path = dir, .applications = true });
+    for (application_dirs) |dir| try bases.append(allocator, .{ .path = dir, .applications = true });
     var result: std.ArrayList(AssociationDir) = .empty;
+    errdefer {
+        for (result.items) |*dir| dir.deinit(allocator);
+        result.deinit(allocator);
+    }
+    try result.ensureTotalCapacity(allocator, bases.items.len);
     for (bases.items) |base| {
         var lists: std.ArrayList(KeyFile) = .empty;
-        for (desktops.items) |desktop| if (readKeyFile(allocator, io, try std.fmt.allocPrint(allocator, "{s}/{s}-mimeapps.list", .{ base.path, desktop }))) |file| try lists.append(allocator, file);
-        if (readKeyFile(allocator, io, try std.fmt.allocPrint(allocator, "{s}/mimeapps.list", .{base.path}))) |file| try lists.append(allocator, file);
-        try result.append(allocator, .{
-            .lists = lists.items,
+        errdefer {
+            for (lists.items) |*file| file.deinit();
+            lists.deinit(allocator);
+        }
+        for (desktops.items) |desktop| try appendKeyFile(allocator, io, &lists, "{s}/{s}-mimeapps.list", .{ base.path, desktop });
+        try appendKeyFile(allocator, io, &lists, "{s}/mimeapps.list", .{base.path});
+        var cache: ?KeyFile = null;
+        if (base.applications) {
+            const path = try std.fmt.allocPrint(allocator, "{s}/mimeinfo.cache", .{base.path});
+            defer allocator.free(path);
+            cache = readKeyFile(allocator, io, path);
+        }
+        result.appendAssumeCapacity(.{
+            .lists = try lists.toOwnedSlice(allocator),
             .applications = if (base.applications) base.path else null,
-            .cache = if (base.applications) readKeyFile(allocator, io, try std.fmt.allocPrint(allocator, "{s}/mimeinfo.cache", .{base.path})) else null,
+            .cache = cache,
         });
     }
-    return result.toOwnedSlice(allocator);
+    return .{ .dirs = try result.toOwnedSlice(allocator), .application_dirs = application_dirs };
 }
 
+fn appendKeyFile(allocator: std.mem.Allocator, io: std.Io, lists: *std.ArrayList(KeyFile), comptime format: []const u8, args: anytype) !void {
+    const path = try std.fmt.allocPrint(allocator, format, args);
+    defer allocator.free(path);
+    var file = readKeyFile(allocator, io, path) orelse return;
+    errdefer file.deinit();
+    try lists.append(allocator, file);
+}
+
+/// The key file owns the bytes it was read from; release it with `KeyFile.deinit`.
 fn readKeyFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ?KeyFile {
     const data = paths.readFile(allocator, io, path, 4 << 20) catch return null;
-    return KeyFile.parse(allocator, data) catch null;
+    var file = KeyFile.parse(allocator, data) catch {
+        allocator.free(data);
+        return null;
+    };
+    file.data = data;
+    return file;
 }
 
+/// Free the result with `KeyFile.freeList`.
 fn associated(file: *const KeyFile, group: []const u8, mime: []const u8, db: ?*const @import("desktop-mime.zig").Database) []const []const u8 {
     for (file.entries.items) |entry| {
         if (!std.mem.eql(u8, entry.group, group)) continue;
@@ -711,41 +843,69 @@ fn defaultFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []con
     return if (apps.len > 0) apps[0].ref() else null;
 }
 
+/// Desktop file IDs with owned copies, in insertion order.
+const Ids = struct {
+    items: std.ArrayList([]const u8) = .empty,
+
+    fn deinit(self: *Ids, allocator: std.mem.Allocator) void {
+        for (self.items.items) |id| allocator.free(id);
+        self.items.deinit(allocator);
+    }
+    fn has(self: *const Ids, id: []const u8) bool {
+        return contains(self.items.items, id);
+    }
+    fn add(self: *Ids, allocator: std.mem.Allocator, id: []const u8) !void {
+        try self.items.ensureUnusedCapacity(allocator, 1);
+        self.items.appendAssumeCapacity(try allocator.dupe(u8, id));
+    }
+};
+
 fn allFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u8) ![]*App {
-    var arena = std.heap.ArenaAllocator.init(gpa);
-    defer arena.deinit();
-    const allocator = arena.allocator();
     const db = resources.mimeDatabase();
-    const types: []const []const u8 = if (db) |value| try value.ancestry(allocator, content_type) else &.{content_type};
-    const dirs = try associationDirs(allocator, resources.io, resources.environ, resources.dirs());
+    const ancestry: ?[]const []const u8 = if (db) |value| try value.ancestry(gpa, content_type) else null;
+    defer if (ancestry) |owned| gpa.free(owned);
+    const types = ancestry orelse &.{content_type};
+    var associations = try associationDirs(gpa, resources.io, resources.environ, resources.dirs());
+    defer associations.deinit(gpa);
+    const dirs = associations.dirs;
     const apps = try all(gpa, resources);
     defer {
         for (apps) |app| app.unref();
         gpa.free(apps);
     }
-    var blocklist: std.ArrayList([]const u8) = .empty;
-    var results: std.ArrayList([]const u8) = .empty;
+    var blocklist: Ids = .{};
+    defer blocklist.deinit(gpa);
+    var results: Ids = .{};
+    defer results.deinit(gpa);
     for (types) |mime| {
         for (dirs) |dir| for (dir.lists) |*file| {
-            for (associated(file, "Default Applications", mime, db)) |id| if (!contains(results.items, id)) try results.append(allocator, id);
+            const defaults = associated(file, "Default Applications", mime, db);
+            defer file.freeList(defaults);
+            for (defaults) |id| if (!results.has(id)) try results.add(gpa, id);
         };
         for (dirs, 0..) |dir, index| {
             for (dir.lists) |*file| {
-                for (associated(file, "Added Associations", mime, db)) |id| {
-                    if (!masked(dirs, index, apps, id) and !contains(blocklist.items, id) and !contains(results.items, id)) try results.append(allocator, id);
+                const added = associated(file, "Added Associations", mime, db);
+                defer file.freeList(added);
+                for (added) |id| {
+                    if (!masked(dirs, index, apps, id) and !blocklist.has(id) and !results.has(id)) try results.add(gpa, id);
                 }
-                for (associated(file, "Removed Associations", mime, db)) |id| {
-                    if (!masked(dirs, index, apps, id) and !contains(blocklist.items, id) and !contains(results.items, id)) try blocklist.append(allocator, id);
+                const removed = associated(file, "Removed Associations", mime, db);
+                defer file.freeList(removed);
+                for (removed) |id| {
+                    if (!masked(dirs, index, apps, id) and !blocklist.has(id) and !results.has(id)) try blocklist.add(gpa, id);
                 }
             }
             if (dir.cache) |*cache| {
-                for (associated(cache, "MIME Cache", mime, db)) |id| {
-                    if (!masked(dirs, index, apps, id) and !contains(blocklist.items, id) and !contains(results.items, id)) try results.append(allocator, id);
+                const cached = associated(cache, "MIME Cache", mime, db);
+                defer cache.freeList(cached);
+                for (cached) |id| {
+                    if (!masked(dirs, index, apps, id) and !blocklist.has(id) and !results.has(id)) try results.add(gpa, id);
                 }
             } else if (dir.applications) |directory| {
                 for (apps) |app| {
                     if (!inDirectory(app, directory) or !declares(app, mime, db)) continue;
-                    if (!contains(blocklist.items, app.id) and !contains(results.items, app.id)) try results.append(allocator, app.id);
+                    if (!blocklist.has(app.id) and !results.has(app.id)) try results.add(gpa, app.id);
                 }
             }
         }
@@ -755,7 +915,7 @@ fn allFor(gpa: std.mem.Allocator, resources: *Resources, content_type: []const u
         for (found.items) |app| app.unref();
         found.deinit(gpa);
     }
-    for (results.items) |id| for (apps) |app| if (std.mem.eql(u8, app.id, id)) {
+    for (results.items.items) |id| for (apps) |app| if (std.mem.eql(u8, app.id, id)) {
         try found.append(gpa, app.ref());
         break;
     };
@@ -797,10 +957,8 @@ pub fn launchDefaultForUri(environ: *const std.process.Environ.Map, gpa: std.mem
 }
 
 test "key files and locales" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-    const file = try KeyFile.parse(allocator,
+    const allocator = std.testing.allocator;
+    var file = try KeyFile.parse(allocator,
         \\# comment
         \\[Desktop Entry]
         \\Name = Files
@@ -813,18 +971,30 @@ test "key files and locales" {
         \\[Other]
         \\Name=Ignored
     );
-    try std.testing.expectEqualStrings("Files Again", file.string("Desktop Entry", "Name").?);
-    try std.testing.expectEqualStrings("a b\\c\nd", file.string("Desktop Entry", "Comment").?);
+    defer file.deinit();
+    const name = file.string("Desktop Entry", "Name").?;
+    defer allocator.free(name);
+    try std.testing.expectEqualStrings("Files Again", name);
+    const comment = file.string("Desktop Entry", "Comment").?;
+    defer allocator.free(comment);
+    try std.testing.expectEqualStrings("a b\\c\nd", comment);
     try std.testing.expect(file.boolean("Desktop Entry", "Terminal"));
     const show = file.list("Desktop Entry", "OnlyShowIn").?;
+    defer file.freeList(show);
     try std.testing.expectEqual(@as(usize, 2), show.len);
     try std.testing.expectEqualStrings("KDE;x", show[1]);
     var languages: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (languages.items) |language| allocator.free(language);
+        languages.deinit(allocator);
+    }
     try appendVariants(allocator, &languages, "de_DE.UTF-8@euro");
     try std.testing.expectEqualStrings("de_DE.UTF-8@euro", languages.items[0]);
     try std.testing.expectEqualStrings("de_DE@euro", languages.items[1]);
     try std.testing.expectEqualStrings("de", languages.items[languages.items.len - 1]);
-    try std.testing.expectEqualStrings("Dateien (Euro)", file.localeString("Desktop Entry", "Name", languages.items).?);
+    const localized = file.localeString("Desktop Entry", "Name", languages.items).?;
+    defer allocator.free(localized);
+    try std.testing.expectEqualStrings("Dateien (Euro)", localized);
     try std.testing.expectError(error.InvalidKeyFile, KeyFile.parse(allocator, "[Desktop Entry]\nno equals\n"));
 }
 
@@ -841,19 +1011,16 @@ test "Exec field codes expand like GIO" {
     defer app.unref();
     try std.testing.expectEqualStrings("mine", app.icon.?);
     try std.testing.expectEqualStrings("mine.png", app.icon_value.?);
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
     var none: []const []const u8 = &.{};
-    const args = try app.argvFor(arena.allocator(), &none);
+    const args = try app.argvFor(std.testing.allocator, &none);
+    defer freeArgv(std.testing.allocator, args);
     const expected = [_][]const u8{ "sh", "-c", "echo %", "--icon", "mine", "It's Mine", "/tmp/mine dir/mine.desktop", "--flag=" };
     try std.testing.expectEqual(expected.len, args.len);
     for (expected, args) |want, got| try std.testing.expectEqualStrings(want, got);
 }
 
 test "URIs expand into field codes like GIO" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
+    const allocator = std.testing.allocator;
     const cases = [_]struct { exec: []const u8, uris: []const []const u8, expected: []const []const []const u8 }{
         .{ .exec = "viewer %f", .uris = &.{ "file:///tmp/a%20b", "file:///tmp/c" }, .expected = &.{ &.{ "viewer", "/tmp/a b" }, &.{ "viewer", "/tmp/c" } } },
         .{ .exec = "viewer %F", .uris = &.{ "file:///tmp/a", "https://x/y", "file:///tmp/c" }, .expected = &.{&.{ "viewer", "/tmp/a", "/tmp/c" }} },
@@ -866,6 +1033,7 @@ test "URIs expand into field codes like GIO" {
         var remaining = case.uris;
         for (case.expected) |expected| {
             const args = try app.argvFor(allocator, &remaining);
+            defer freeArgv(allocator, args);
             try std.testing.expectEqual(expected.len, args.len);
             for (expected, args) |want, got| try std.testing.expectEqualStrings(want, got);
         }

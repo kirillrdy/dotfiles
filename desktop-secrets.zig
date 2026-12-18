@@ -67,6 +67,7 @@ fn attributeValue(allocator: std.mem.Allocator, value: dbus.Value) ![]const Attr
     if (!std.mem.eql(u8, array.element, "{ss}")) return error.InvalidArgs;
     if (array.items.len > 256) return error.LimitsExceeded;
     const entries = try allocator.alloc(Attribute, array.items.len);
+    errdefer allocator.free(entries);
     for (entries, array.items) |*entry, item| entry.* = .{ .key = item.dict_entry[0].string, .value = item.dict_entry[1].string };
     try validateAttributes(entries);
     return entries;
@@ -237,21 +238,29 @@ const Server = struct {
             if (!std.ascii.isAlphanumeric(ch) and ch != '_') return error.InvalidArgs;
         }
         var out: std.ArrayList(Alias) = .empty;
+        errdefer out.deinit(allocator);
         for (index.aliases) |v| {
             if (!std.mem.eql(u8, v.name, alias)) try out.append(allocator, v);
         }
         if (id != 0) try out.append(allocator, .{ .name = alias, .collection = id });
         index.aliases = try out.toOwnedSlice(allocator);
     }
-    fn createCollection(self: *Server, allocator: std.mem.Allocator, label: []const u8, alias: []const u8) !u64 {
+    fn createCollection(self: *Server, label: []const u8, alias: []const u8) !u64 {
         if (self.vault.key == null) return error.IsLocked;
         const existing = self.aliasId(alias);
         if (existing != 0) return existing;
+        const allocator = self.allocator;
         var index = self.vault.index();
         if (index.collections.len >= 64) return error.LimitsExceeded;
         const id = index.takeId();
         index.collections = try append(Collection, allocator, index.collections, .{ .id = id, .label = label, .created = now(self.io), .modified = now(self.io) });
-        if (alias.len != 0) try setAlias(allocator, &index, alias, id);
+        defer allocator.free(index.collections);
+        var aliases: ?[]const Alias = null;
+        defer if (aliases) |owned| allocator.free(owned);
+        if (alias.len != 0) {
+            try setAlias(allocator, &index, alias, id);
+            aliases = index.aliases;
+        }
         try self.vault.set(index, &.{});
         try self.reconcile();
         self.signal(root, .service, "CollectionCreated", self.objectPath(.collection, id));
@@ -376,7 +385,7 @@ const Server = struct {
             if (self.screen_locked or self.sleeping) return error.IsLocked;
             const password = (try read(message, struct { dbus.Bytes }))[0].value;
             try self.vault.unlock(password);
-            if (self.vault.index().collections.len == 0) _ = try self.createCollection(allocator, "Login", "default");
+            if (self.vault.index().collections.len == 0) _ = try self.createCollection("Login", "default");
             self.changed();
             return bus.reply(message, .{});
         }
@@ -457,7 +466,7 @@ const Server = struct {
                 const prompt = try self.newPrompt(owner, true, label, alias, &.{});
                 return bus.reply(message, .{ dbus.ObjectPath{ .value = "/" }, dbus.ObjectPath{ .value = prompt.path } });
             }
-            const id = try self.createCollection(allocator, label, alias);
+            const id = try self.createCollection(label, alias);
             return bus.reply(message, .{ dbus.ObjectPath{ .value = self.objectPath(.collection, id) }, dbus.ObjectPath{ .value = "/" } });
         }
         if (std.mem.eql(u8, verb, "SearchItems")) {
@@ -621,10 +630,14 @@ fn setProperty(o: *Object, _: []const u8, _: []const u8, prop: []const u8, value
 fn setPropertyValue(o: *Object, prop: []const u8, value: dbus.Value) !void {
     const self = o.server;
     if (self.vault.key == null) return error.IsLocked;
-    var arena = std.heap.ArenaAllocator.init(self.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
+    const allocator = self.allocator;
     var index = self.vault.index();
+    var collections: ?[]const Collection = null;
+    defer if (collections) |owned| allocator.free(owned);
+    var items: ?[]const Item = null;
+    defer if (items) |owned| allocator.free(owned);
+    var attributes: ?[]const Attribute = null;
+    defer if (attributes) |owned| allocator.free(owned);
     if (std.mem.eql(u8, prop, "Label")) {
         const text_value = switch (value) {
             .string => |v| v,
@@ -633,16 +646,20 @@ fn setPropertyValue(o: *Object, prop: []const u8, value: dbus.Value) !void {
         if (text_value.len > 4096) return error.LimitsExceeded;
         if (o.kind == .collection) {
             const col = try editEntry(Collection, allocator, &index.collections, o.id);
+            collections = index.collections;
             col.label = text_value;
             col.modified = now(self.io);
         } else {
             const item = try editEntry(Item, allocator, &index.items, o.id);
+            items = index.items;
             item.label = text_value;
             item.modified = now(self.io);
         }
     } else if (o.kind == .item and std.mem.eql(u8, prop, "Attributes")) {
         const item = try editEntry(Item, allocator, &index.items, o.id);
+        items = index.items;
         item.attributes = try attributeValue(allocator, value);
+        attributes = item.attributes;
         item.modified = now(self.io);
     } else return error.InvalidArgs;
     try self.vault.set(index, &.{});
@@ -662,17 +679,15 @@ fn promptResponse(o: *Object, accepted: bool) void {
         return;
     };
     dialog.clear();
-    var arena = std.heap.ArenaAllocator.init(self.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
     if (o.create) {
-        const id = self.createCollection(allocator, o.label, o.alias) catch return self.complete(o, true, .{ .string = "" });
+        const id = self.createCollection(o.label, o.alias) catch return self.complete(o, true, .{ .string = "" });
         self.complete(o, false, .{ .object_path = self.objectPath(.collection, id) });
     } else {
         var unlocked: std.ArrayList(dbus.Value) = .empty;
+        defer unlocked.deinit(self.allocator);
         for (o.targets) |target| {
             const exists = if (target.kind == .collection) self.collection(target.id) != null else self.findItem(target.id) != null;
-            if (exists) unlocked.append(allocator, .{ .object_path = self.objectPath(target.kind, target.id) }) catch {};
+            if (exists) unlocked.append(self.allocator, .{ .object_path = self.objectPath(target.kind, target.id) }) catch {};
         }
         self.changed();
         self.complete(o, false, .{ .array = .{ .element = "o", .items = unlocked.items } });

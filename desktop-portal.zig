@@ -637,23 +637,34 @@ const portal_settings = struct {
     const Values = dbus.Dict([]const u8, dbus.Value);
     const Namespaces = dbus.Dict([]const u8, Values);
 
-    fn readAll(arena: std.mem.Allocator, patterns: []const []const u8) !Namespaces {
+    /// Free the result with `freeAll`.
+    fn readAll(allocator: std.mem.Allocator, patterns: []const []const u8) !Namespaces {
         var out: std.ArrayList(Namespaces.Entry) = .empty;
+        errdefer {
+            for (out.items) |entry| allocator.free(entry.value.entries);
+            out.deinit(allocator);
+        }
         for (namespaces) |entry| {
             if (!matches(entry.name, patterns)) continue;
-            const values = try arena.alloc(Values.Entry, entry.settings.len);
+            const values = try allocator.alloc(Values.Entry, entry.settings.len);
+            errdefer allocator.free(values);
             for (values, entry.settings) |*value, setting| value.* = .{ .key = setting.key, .value = setting.value };
-            try out.append(arena, .{ .key = entry.name, .value = .{ .entries = values } });
+            try out.append(allocator, .{ .key = entry.name, .value = .{ .entries = values } });
         }
-        return .{ .entries = out.items };
+        return .{ .entries = try out.toOwnedSlice(allocator) };
+    }
+
+    fn freeAll(allocator: std.mem.Allocator, all: Namespaces) void {
+        for (all.entries) |entry| allocator.free(entry.value.entries);
+        allocator.free(all.entries);
     }
 
     fn call(allocator: std.mem.Allocator, connection: *dbus.Connection, method: []const u8, message: *const dbus.Message) !void {
-        var arena: std.heap.ArenaAllocator = .init(allocator);
-        defer arena.deinit();
         if (std.mem.eql(u8, method, "ReadAll")) {
             const patterns = (try message.read(struct { []const []const u8 }))[0];
-            return connection.reply(message, .{try readAll(arena.allocator(), patterns)});
+            const all = try readAll(allocator, patterns);
+            defer freeAll(allocator, all);
+            return connection.reply(message, .{all});
         }
         const args = try message.read(struct { []const u8, []const u8 });
         const value = read(args[0], args[1]) orelse return connection.replyError(message, "org.freedesktop.portal.Error.NotFound", "Requested setting not found");

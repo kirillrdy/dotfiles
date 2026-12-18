@@ -257,13 +257,18 @@ pub fn main(init: std.process.Init) !void {
 const session_variables = [_][]const u8{ "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", "PATH", "DISPLAY", "XCURSOR_THEME", "XCURSOR_SIZE", "EDITOR", "NEOVIDE_FORK" };
 
 fn announceSession(allocator: std.mem.Allocator, environ: *const std.process.Environ.Map, connection: *dbus.Connection, socket_path: []const u8) !void {
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
     var unset: std.ArrayList([]const u8) = .empty;
+    defer unset.deinit(allocator);
     var assignments: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (assignments.items) |assignment| allocator.free(assignment);
+        assignments.deinit(allocator);
+    }
+    try unset.ensureTotalCapacity(allocator, session_variables.len);
+    try assignments.ensureTotalCapacity(allocator, session_variables.len);
     for (session_variables) |name| if (environ.get(name)) |value| {
-        try assignments.append(arena.allocator(), try std.fmt.allocPrint(arena.allocator(), "{s}={s}", .{ name, value }));
-    } else try unset.append(arena.allocator(), name);
+        assignments.appendAssumeCapacity(try std.fmt.allocPrint(allocator, "{s}={s}", .{ name, value }));
+    } else unset.appendAssumeCapacity(name);
     const reply = connection.callBlocking(.{ .destination = "org.freedesktop.systemd1", .path = "/org/freedesktop/systemd1", .interface = "org.freedesktop.systemd1.Manager", .member = "UnsetAndSetEnvironment" }, .{ @as([]const []const u8, unset.items), @as([]const []const u8, assignments.items) }, 10000) catch return error.SessionEnvironmentFailed;
     reply.deinit();
     try notifyReady(socket_path);
@@ -284,14 +289,16 @@ fn notifyReady(socket_path: []const u8) !void {
 }
 fn runOpen(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, args: []const [:0]const u8) !u8 {
     if (args.len != 1 or args[0].len == 0) return 1;
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
     const target: []const u8 = args[0];
     const is_uri = std.mem.indexOfScalar(u8, target, ':') != null and target[0] != '/' and target[0] != '.';
+    var real_path: ?[:0]u8 = null;
+    defer if (real_path) |path| allocator.free(path);
+    var file_uri: ?[]u8 = null;
+    defer if (file_uri) |owned| allocator.free(owned);
     const uri = if (is_uri) target else blk: {
-        const abs = std.Io.Dir.cwd().realPathFileAlloc(io, target, arena) catch if (target[0] == '/') target else return 1;
-        break :blk @import("desktop-paths.zig").fileUri(arena, abs) catch return 1;
+        real_path = std.Io.Dir.cwd().realPathFileAlloc(io, target, allocator) catch if (target[0] == '/') null else return 1;
+        file_uri = @import("desktop-paths.zig").fileUri(allocator, real_path orelse target) catch return 1;
+        break :blk file_uri.?;
     };
     const State = struct {
         done: bool = false,
