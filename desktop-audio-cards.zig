@@ -199,9 +199,10 @@ fn nodeProperties(props: *Props, device: *const Props, factory: []const u8, devi
     if (device.get("device.form-factor")) |value| try props.set("device.form-factor", value);
 }
 fn replaceColons(buffer: []u8, text: []const u8) []const u8 {
-    const length = @min(buffer.len, text.len);
-    for (text[0..length], buffer[0..length]) |char, *slot| slot.* = if (char == ':') ' ' else char;
-    return buffer[0..length];
+    const out = buffer[0..@min(buffer.len, text.len)];
+    @memcpy(out, text[0..out.len]);
+    std.mem.replaceScalar(u8, out, ':', ' ');
+    return out;
 }
 
 const default_output_volume: f32 = 0.064;

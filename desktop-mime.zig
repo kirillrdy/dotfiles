@@ -363,16 +363,8 @@ pub const Database = struct {
 fn readHead(io: std.Io, path: []const u8, buffer: []u8) ?[]const u8 {
     var file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return null;
     defer file.close(io);
-    var len: usize = 0;
-    while (len < buffer.len) {
-        var bufs = [_][]u8{buffer[len..]};
-        const got = file.readStreaming(io, &bufs) catch |err| switch (err) {
-            error.EndOfStream => break,
-            else => return null,
-        };
-        len += got;
-    }
-    return buffer[0..len];
+    var reader = file.readerStreaming(io, &.{});
+    return buffer[0 .. reader.interface.readSliceShort(buffer) catch return null];
 }
 
 fn looksLikeText(data: []const u8) bool {

@@ -643,20 +643,13 @@ fn parseColor(text: []const u8) ?Color {
     if (value.len == 0) return null;
     if (value[0] == '#') {
         const hex = value[1..];
-        var digits: [8]u32 = undefined;
-        for (hex, 0..) |c, i| {
-            if (i >= 8) return null;
-            digits[i] = std.fmt.charToDigit(c, 16) catch return null;
-        }
+        for (hex) |c| if (!std.ascii.isHex(c)) return null;
+        const n = std.fmt.parseInt(u32, hex, 16) catch return null;
         return switch (hex.len) {
-            3, 4 => .{
-                .rgb = (digits[0] * 17) << 16 | (digits[1] * 17) << 8 | digits[2] * 17,
-                .alpha = if (hex.len == 4) @as(f64, @floatFromInt(digits[3] * 17)) / 255 else 1,
-            },
-            6, 8 => .{
-                .rgb = (digits[0] << 20) | (digits[1] << 16) | (digits[2] << 12) | (digits[3] << 8) | (digits[4] << 4) | digits[5],
-                .alpha = if (hex.len == 8) @as(f64, @floatFromInt(digits[6] * 16 + digits[7])) / 255 else 1,
-            },
+            3 => .{ .rgb = ((n >> 8) & 0xf) * 0x110000 | ((n >> 4) & 0xf) * 0x1100 | (n & 0xf) * 0x11 },
+            4 => .{ .rgb = ((n >> 12) & 0xf) * 0x110000 | ((n >> 8) & 0xf) * 0x1100 | ((n >> 4) & 0xf) * 0x11, .alpha = @as(f64, @floatFromInt((n & 0xf) * 0x11)) / 255 },
+            6 => .{ .rgb = n },
+            8 => .{ .rgb = n >> 8, .alpha = @as(f64, @floatFromInt(n & 0xff)) / 255 },
             else => null,
         };
     }

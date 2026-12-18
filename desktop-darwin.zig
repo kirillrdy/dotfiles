@@ -16,12 +16,6 @@ pub fn getuid() std.posix.uid_t {
     return std.c.getuid();
 }
 
-pub fn identity(path: [*:0]const u8) ?u128 {
-    var info: std.c.Stat = undefined;
-    if (std.c.stat(path, &info) != 0) return null;
-    return (@as(u128, @as(u32, @bitCast(info.dev))) << 64) | info.ino;
-}
-
 extern "c" fn host_statistics(host: std.c.mach_port_t, flavor: c_int, info: [*]c_int, count: *c_uint) c_int;
 extern "c" fn host_statistics64(host: std.c.mach_port_t, flavor: c_int, info: [*]c_int, count: *c_uint) c_int;
 

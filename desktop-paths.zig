@@ -53,11 +53,7 @@ fn nonEmpty(environ: *const std.process.Environ.Map, name: []const u8) ?[]const 
 
 fn envOrJoin(allocator: std.mem.Allocator, environ: *const std.process.Environ.Map, name: []const u8, base: []const u8, child: []const u8) ![]const u8 {
     if (nonEmpty(environ, name)) |value| return allocator.dupe(u8, value);
-    return join(allocator, base, child);
-}
-
-fn join(allocator: std.mem.Allocator, base: []const u8, child: []const u8) ![]const u8 {
-    return std.fmt.allocPrint(allocator, "{s}/{s}", .{ std.mem.trimEnd(u8, base, "/"), child });
+    return std.fs.path.join(allocator, &.{ base, child });
 }
 
 pub const Kind = enum { missing, file, directory, other };
@@ -72,25 +68,8 @@ pub fn kind(io: std.Io, path: []const u8) Kind {
     };
 }
 
-pub fn identity(path: []const u8) ?u128 {
-    var name: [std.fs.max_path_bytes:0]u8 = undefined;
-    const z = terminate(path, &name) orelse return null;
-    if (darwin) return @import("desktop-darwin.zig").identity(z);
-    var info: linux.Statx = undefined;
-    if (linux.errno(linux.statx(linux.AT.FDCWD, z, 0, .{ .INO = true }, &info)) != .SUCCESS or !info.mask.INO) return null;
-    const device = (@as(u64, info.dev_major) << 32) | info.dev_minor;
-    return (@as(u128, device) << 64) | info.ino;
-}
-
 pub fn isDirectory(io: std.Io, path: []const u8) bool {
     return kind(io, path) == .directory;
-}
-
-fn terminate(path: []const u8, buffer: *[std.fs.max_path_bytes:0]u8) ?[*:0]const u8 {
-    if (path.len >= buffer.len or std.mem.indexOfScalar(u8, path, 0) != null) return null;
-    @memcpy(buffer[0..path.len], path);
-    buffer[path.len] = 0;
-    return buffer;
 }
 
 pub fn list(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ![]Listed {
@@ -172,24 +151,16 @@ pub fn makeDirectories(io: std.Io, path: []const u8, mode: u32) !void {
     if (!isDirectory(io, path)) return error.CreateDirectoryFailed;
 }
 
+/// Reads until end of stream, so it also works for /proc and sysfs files that report size 0.
 pub fn readFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8, limit: usize) ![]u8 {
     var file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return error.FileNotFound;
     defer file.close(io);
-    var data: std.ArrayList(u8) = .empty;
-    errdefer data.deinit(allocator);
-    while (true) {
-        if (data.items.len > limit) return error.FileTooBig;
-        try data.ensureUnusedCapacity(allocator, 4096);
-        const spare = data.unusedCapacitySlice();
-        var bufs = [_][]u8{spare};
-        const got = file.readStreaming(io, &bufs) catch |err| switch (err) {
-            error.EndOfStream => break,
-            else => return error.ReadFailed,
-        };
-        data.items.len += got;
-    }
-    if (data.items.len > limit) return error.FileTooBig;
-    return data.toOwnedSlice(allocator);
+    var reader = file.readerStreaming(io, &.{});
+    return reader.interface.allocRemaining(allocator, .limited(limit + 1)) catch |err| switch (err) {
+        error.StreamTooLong => error.FileTooBig,
+        error.OutOfMemory => error.OutOfMemory,
+        error.ReadFailed => error.ReadFailed,
+    };
 }
 
 fn fillRandomSuffix(io: std.Io, tail: []u8) void {
@@ -217,41 +188,12 @@ pub fn createTemporary(allocator: std.mem.Allocator, io: std.Io, prefix: []const
     return error.CreateFileFailed;
 }
 
-fn canonicalize(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
-    if (path.len == 0 or path[0] != '/') return error.RelativePath;
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    const leading = std.mem.indexOfNone(u8, path, "/") orelse path.len;
-    try out.appendNTimes(allocator, '/', if (leading == 2) 2 else 1);
-    const root = out.items.len;
-    var parts = std.mem.tokenizeScalar(u8, path, '/');
-    while (parts.next()) |part| {
-        if (std.mem.eql(u8, part, ".")) continue;
-        if (std.mem.eql(u8, part, "..")) {
-            if (out.items.len > root) {
-                const slash = std.mem.lastIndexOfScalar(u8, out.items[root..], '/');
-                out.items.len = if (slash) |s| root + s else root;
-            }
-            continue;
-        }
-        if (out.items.len > root) try out.append(allocator, '/');
-        try out.appendSlice(allocator, part);
-    }
-    return out.toOwnedSlice(allocator);
-}
-
 pub fn fileUri(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
-    const canonical = try canonicalize(allocator, path);
+    if (path.len == 0 or path[0] != '/') return error.RelativePath;
+    const canonical = try std.fs.path.resolveAllocPosix(allocator, &.{path});
     defer allocator.free(canonical);
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    try out.appendSlice(allocator, "file://");
-    for (canonical) |byte| {
-        if (std.ascii.isAlphanumeric(byte) or std.mem.indexOfScalar(u8, "!$&'()*+,-./:=@_~", byte) != null) {
-            try out.append(allocator, byte);
-        } else try out.print(allocator, "%{X:0>2}", .{byte});
-    }
-    return out.toOwnedSlice(allocator);
+    const component: std.Uri.Component = .{ .raw = canonical };
+    return std.fmt.allocPrint(allocator, "file://{f}", .{std.fmt.alt(component, .formatPath)});
 }
 
 pub fn pathFromUri(allocator: std.mem.Allocator, uri: []const u8) ?[]u8 {
@@ -270,15 +212,10 @@ fn decodeFileUri(allocator: std.mem.Allocator, uri: []const u8) ![]u8 {
 
 test "file URIs and canonical paths roundtrip" {
     const allocator = std.testing.allocator;
-    const canonical_cases = [_][2][]const u8{
-        .{ "/", "/" },
-        .{ "/a//b/./c/../d/", "/a/b/d" },
-        .{ "/..", "/" },
-    };
-    for (canonical_cases) |case| {
-        const actual = try canonicalize(allocator, case[0]);
-        defer allocator.free(actual);
-        try std.testing.expectEqualStrings(case[1], actual);
+    for ([_][2][]const u8{ .{ "/", "file:///" }, .{ "/a//b/./c/../d/", "file:///a/b/d" }, .{ "/..", "file:///" } }) |case| {
+        const uri = try fileUri(allocator, case[0]);
+        defer allocator.free(uri);
+        try std.testing.expectEqualStrings(case[1], uri);
     }
     for ([_][]const u8{ "/", "/home/user/Pictures/東京 #1?.png", "/tmp/50% off;x=[1]{2}<3>|\"4\"" }) |path| {
         const uri = try fileUri(allocator, path);

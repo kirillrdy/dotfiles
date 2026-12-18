@@ -106,19 +106,14 @@ const led_scroll_lock: u32 = 1 << 2;
 const axis_vertical: u32 = 0;
 const axis_horizontal: u32 = 1;
 
-fn ioc(dir: u32, kind: u8, nr: u8, size: u32) u32 {
-    return (dir << 30) | (size << 16) | (@as(u32, kind) << 8) | nr;
-}
-fn eviocgbit(ev: u8, len: u32) u32 {
-    return ioc(2, 'E', 0x20 + ev, len);
+fn eviocgbit(ev: u8, comptime Bits: type) u32 {
+    return linux.IOCTL.IOR('E', 0x20 + ev, Bits);
 }
 fn eviocgabs(abs: u8) u32 {
-    return ioc(2, 'E', 0x40 + abs, @sizeOf(AbsInfo));
+    return linux.IOCTL.IOR('E', 0x40 + abs, AbsInfo);
 }
-fn eviocgprop(len: u32) u32 {
-    return ioc(2, 'E', 0x09, len);
-}
-const eviocsclockid: u32 = ioc(1, 'E', 0xa0, @sizeOf(i32));
+const eviocgprop = linux.IOCTL.IOR('E', 0x09, [(INPUT_PROP_MAX / 8) + 1]u8);
+const eviocsclockid = linux.IOCTL.IOW('E', 0xa0, i32);
 
 fn bitSet(bits: []const u8, bit: usize) bool {
     const byte = bit >> 3;
@@ -630,11 +625,11 @@ pub const Device = struct {
         var abs_bits: [(ABS_MAX / 8) + 1]u8 = @splat(0);
         var prop_bits: [(INPUT_PROP_MAX / 8) + 1]u8 = @splat(0);
 
-        _ = linux.ioctl(fd, eviocgbit(0, ev_bits.len), @intFromPtr(&ev_bits));
-        if (bitSet(&ev_bits, EV_KEY)) _ = linux.ioctl(fd, eviocgbit(EV_KEY, key_bits.len), @intFromPtr(&key_bits));
-        if (bitSet(&ev_bits, EV_REL)) _ = linux.ioctl(fd, eviocgbit(EV_REL, rel_bits.len), @intFromPtr(&rel_bits));
-        if (bitSet(&ev_bits, EV_ABS)) _ = linux.ioctl(fd, eviocgbit(EV_ABS, abs_bits.len), @intFromPtr(&abs_bits));
-        _ = linux.ioctl(fd, eviocgprop(prop_bits.len), @intFromPtr(&prop_bits));
+        _ = linux.ioctl(fd, eviocgbit(0, @TypeOf(ev_bits)), @intFromPtr(&ev_bits));
+        if (bitSet(&ev_bits, EV_KEY)) _ = linux.ioctl(fd, eviocgbit(EV_KEY, @TypeOf(key_bits)), @intFromPtr(&key_bits));
+        if (bitSet(&ev_bits, EV_REL)) _ = linux.ioctl(fd, eviocgbit(EV_REL, @TypeOf(rel_bits)), @intFromPtr(&rel_bits));
+        if (bitSet(&ev_bits, EV_ABS)) _ = linux.ioctl(fd, eviocgbit(EV_ABS, @TypeOf(abs_bits)), @intFromPtr(&abs_bits));
+        _ = linux.ioctl(fd, eviocgprop, @intFromPtr(&prop_bits));
 
         dev.has_leds = bitSet(&ev_bits, EV_LED);
         dev.is_buttonpad = bitSet(&prop_bits, INPUT_PROP_BUTTONPAD);

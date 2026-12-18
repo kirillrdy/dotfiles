@@ -130,8 +130,7 @@ fn hvarDelta(hvar: Bytes, glyph: u32, coords: []const f32) Error!f32 {
         const size: usize = ((entry >> 4) & 3) + 1;
         const inner_bits: u5 = @intCast((entry & 0x0f) + 1);
         const at = data + size * @min(glyph, count - 1);
-        var value: u32 = 0;
-        for (0..size) |k| value = (value << 8) | try map.u8At(at + k);
+        const value = std.mem.readVarInt(u32, try map.slice(at, size), .big);
         outer = value >> inner_bits;
         inner = value & ((@as(u32, 1) << inner_bits) - 1);
     }
