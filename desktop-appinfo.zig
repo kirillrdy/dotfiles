@@ -13,9 +13,10 @@ const linux = std.os.linux;
 const paths = @import("desktop-paths.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 
+/// One desktop entry. Every string and list is owned and freed by the last `unref`.
 pub const App = struct {
+    allocator: std.mem.Allocator,
     refs: u32 = 1,
-    arena: std.heap.ArenaAllocator,
     id: []const u8 = "",
     filename: ?[]const u8 = null,
     name: []const u8 = "Unnamed",
@@ -39,47 +40,58 @@ pub const App = struct {
 
     pub fn unref(self: *App) void {
         self.refs -= 1;
-        if (self.refs == 0) {
-            var arena = self.arena;
-            arena.deinit();
-        }
+        if (self.refs == 0) self.destroy();
+    }
+
+    fn destroy(self: *App) void {
+        const gpa = self.allocator;
+        gpa.free(self.id);
+        if (self.filename) |value| gpa.free(value);
+        gpa.free(self.name);
+        gpa.free(self.display_name);
+        for ([_]?[]const u8{ self.icon_value, self.icon, self.exec, self.path }) |field| if (field) |value| gpa.free(value);
+        for ([_]?[]const []const u8{ self.only_show_in, self.not_show_in, self.mime_types }) |field| if (field) |values| freeStrings(gpa, values);
+        gpa.destroy(self);
     }
 
     pub fn parse(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, data: []const u8, id: []const u8, filename: ?[]const u8) !?*App {
-        var arena = std.heap.ArenaAllocator.init(gpa);
-        const self = build(&arena, io, environ, data, id, filename) catch |err| {
-            arena.deinit();
-            return if (err == error.NotApplication) null else err;
-        };
-        self.arena = arena;
-        return self;
+        return build(gpa, io, environ, data, id, filename) catch |err| if (err == error.NotApplication) null else err;
     }
 
-    fn build(arena: *std.heap.ArenaAllocator, io: std.Io, environ: *const std.process.Environ.Map, data: []const u8, id: []const u8, filename: ?[]const u8) !*App {
-        const allocator = arena.allocator();
-        const file = KeyFile.parse(allocator, data) catch return error.NotApplication;
+    fn build(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, data: []const u8, id: []const u8, filename: ?[]const u8) !*App {
+        var file = KeyFile.parse(gpa, data) catch return error.NotApplication;
+        defer file.deinit();
         if (file.first_group == null or !std.mem.eql(u8, file.first_group.?, "Desktop Entry")) return error.NotApplication;
         const group = "Desktop Entry";
-        const kind = file.string(group, "Type") orelse return error.NotApplication;
-        if (!std.mem.eql(u8, kind, "Application")) return error.NotApplication;
-        if (file.string(group, "TryExec")) |try_exec| if (try_exec.len > 0) {
-            if (paths.findProgram(allocator, io, environ, try_exec) == null) return error.NotApplication;
+        {
+            const kind = file.string(group, "Type") orelse return error.NotApplication;
+            defer gpa.free(kind);
+            if (!std.mem.eql(u8, kind, "Application")) return error.NotApplication;
+        }
+        if (file.string(group, "TryExec")) |try_exec| {
+            defer gpa.free(try_exec);
+            if (try_exec.len > 0) gpa.free(paths.findProgram(gpa, io, environ, try_exec) orelse return error.NotApplication);
+        }
+        const self = try gpa.create(App);
+        self.* = .{ .allocator = gpa, .name = "", .display_name = "" };
+        errdefer self.destroy();
+        self.exec = file.string(group, "Exec");
+        if (self.exec) |command| if (command.len > 0) {
+            const words = shellParse(gpa, command) catch return error.NotApplication;
+            defer freeArgv(gpa, words);
+            gpa.free(paths.findProgram(gpa, io, environ, words[0]) orelse return error.NotApplication);
         };
-        const exec = file.string(group, "Exec");
-        if (exec) |command| if (command.len > 0) {
-            const words = shellParse(allocator, command) catch return error.NotApplication;
-            if (paths.findProgram(allocator, io, environ, words[0]) == null) return error.NotApplication;
-        };
-        const languages = languageNames(environ, allocator) catch &.{};
-        const self = try allocator.create(App);
-        self.* = .{ .arena = undefined };
-        self.id = try allocator.dupe(u8, id);
-        self.filename = if (filename) |value| try allocator.dupe(u8, value) else null;
-        if (file.localeString(group, "Name", languages)) |value| self.name = value;
-        self.display_name = file.localeString(group, "X-GNOME-FullName", languages) orelse self.name;
+        const languages = languageNames(environ, gpa) catch &.{};
+        defer freeStrings(gpa, languages);
+        self.id = try gpa.dupe(u8, id);
+        self.filename = if (filename) |value| try gpa.dupe(u8, value) else null;
+        self.name = file.localeString(group, "Name", languages) orelse try gpa.dupe(u8, "Unnamed");
+        self.display_name = file.localeString(group, "X-GNOME-FullName", languages) orelse try gpa.dupe(u8, self.name);
         self.icon_value = file.string(group, "Icon");
-        if (file.localeString(group, "Icon", languages)) |value| self.icon = iconName(value);
-        self.exec = exec;
+        if (file.localeString(group, "Icon", languages)) |value| {
+            defer gpa.free(value);
+            self.icon = try gpa.dupe(u8, iconName(value));
+        }
         self.path = file.string(group, "Path");
         self.terminal = file.boolean(group, "Terminal");
         self.no_display = file.boolean(group, "NoDisplay");
@@ -290,9 +302,14 @@ fn languageNames(environ: *const std.process.Environ.Map, allocator: std.mem.All
         break;
     };
     var names: std.ArrayList([]const u8) = .empty;
+    errdefer {
+        for (names.items) |name| allocator.free(name);
+        names.deinit(allocator);
+    }
     var locales = std.mem.splitScalar(u8, value, ':');
     while (locales.next()) |locale| if (locale.len > 0) try appendVariants(allocator, &names, locale);
-    try names.append(allocator, "C");
+    try names.ensureUnusedCapacity(allocator, 1);
+    names.appendAssumeCapacity(try allocator.dupe(u8, "C"));
     return names.toOwnedSlice(allocator);
 }
 
@@ -312,7 +329,8 @@ fn appendVariants(allocator: std.mem.Allocator, names: *std.ArrayList([]const u8
         mask -= 1;
         const parts: u3 = @intCast(mask);
         if (parts & ~present != 0) continue;
-        try names.append(allocator, try std.mem.concat(allocator, u8, &.{
+        try names.ensureUnusedCapacity(allocator, 1);
+        names.appendAssumeCapacity(try std.mem.concat(allocator, u8, &.{
             language,
             if (parts & 2 != 0) territory else "",
             if (parts & 1 != 0) codeset else "",
@@ -1029,7 +1047,7 @@ test "URIs expand into field codes like GIO" {
         .{ .exec = "plain", .uris = &.{"file:///tmp/x"}, .expected = &.{&.{ "plain", "/tmp/x" }} },
     };
     for (cases) |case| {
-        const app: App = .{ .arena = undefined, .exec = case.exec, .name = "Case" };
+        const app: App = .{ .allocator = std.testing.allocator, .exec = case.exec, .name = "Case" };
         var remaining = case.uris;
         for (case.expected) |expected| {
             const args = try app.argvFor(allocator, &remaining);
