@@ -159,11 +159,7 @@ const weekday_names = [_][]const u8{ "Sunday", "Monday", "Tuesday", "Wednesday",
 const month_names = [_][]const u8{ "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
 
 fn number(writer: *std.Io.Writer, value: anytype, fill: ?u8, width: usize) !void {
-    const v: i64 = @intCast(value);
-    var digits: [24]u8 = undefined;
-    const text = std.fmt.bufPrint(&digits, "{d}", .{v}) catch unreachable;
-    if (fill) |byte| if (text.len < width) try writer.splatByteAll(byte, width - text.len);
-    try writer.writeAll(text);
+    try writer.printInt(@as(u64, @intCast(value)), 10, .lower, .{ .width = if (fill != null) width else null, .fill = fill orelse ' ' });
 }
 
 fn isLeapYear(year: i32) bool {

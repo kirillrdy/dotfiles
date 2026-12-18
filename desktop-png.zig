@@ -3,6 +3,7 @@
 const std = @import("std");
 
 const Image = @import("desktop-raster.zig").Image;
+const premultiplyRgba = @import("desktop-raster.zig").premultiplyRgba;
 
 fn chunk(output: *std.Io.Writer, kind: *const [4]u8, data: []const u8) !void {
     if (data.len > std.math.maxInt(u31)) return error.ImageTooLarge;
@@ -307,9 +308,7 @@ fn decodePixel(h: Header, line: []const u8, column: usize, palette: *const [256]
     }
     const alpha = rgba[3];
     if (alpha == 0) return 0;
-    var result = alpha << 24;
-    for (rgba[0..3], [_]u5{ 16, 8, 0 }) |value, shift| result |= ((value * alpha + 127) / 255) << shift;
-    return result;
+    return premultiplyRgba(rgba[0], rgba[1], rgba[2], alpha);
 }
 
 test "PNG decoding round-trips encoded premultiplied pixels" {
@@ -372,7 +371,7 @@ fn rgbaRow(out: []u32, line: []const u8) void {
         } else if (alpha == 0) {
             pixel.* = 0;
         } else {
-            pixel.* = (alpha << 24) | (((@as(u32, p[0]) * alpha + 127) / 255) << 16) | (((@as(u32, p[1]) * alpha + 127) / 255) << 8) | ((@as(u32, p[2]) * alpha + 127) / 255);
+            pixel.* = premultiplyRgba(p[0], p[1], p[2], alpha);
         }
     }
 }

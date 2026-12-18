@@ -30,8 +30,7 @@ pub fn normalize(allocator: std.mem.Allocator, source: Image) !Image {
                     const bytes: usize = if (source.format == .rgb) 3 else 4;
                     const rgb = input[x * bytes ..][0..bytes];
                     const alpha: u32 = if (source.format == .rgba) rgb[3] else 255;
-                    break :blk (alpha << 24) | (((@as(u32, rgb[0]) * alpha + 127) / 255) << 16) |
-                        (((@as(u32, rgb[1]) * alpha + 127) / 255) << 8) | ((@as(u32, rgb[2]) * alpha + 127) / 255);
+                    break :blk raster.premultiplyRgba(rgb[0], rgb[1], rgb[2], alpha);
                 },
             };
         }

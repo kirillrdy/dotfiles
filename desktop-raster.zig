@@ -24,6 +24,11 @@ pub const Color = struct {
         };
     }
 };
+/// Packs straight-alpha channels into premultiplied ARGB.
+pub fn premultiplyRgba(red: u32, green: u32, blue: u32, alpha: u32) u32 {
+    return (alpha << 24) | ((red * alpha + 127) / 255) << 16 | ((green * alpha + 127) / 255) << 8 | (blue * alpha + 127) / 255;
+}
+
 pub fn hex(value: u32) Color {
     return Color.rgb(value, 1);
 }
