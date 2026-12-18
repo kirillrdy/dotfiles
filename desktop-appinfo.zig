@@ -11,6 +11,7 @@ const std = @import("std");
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
 const paths = @import("desktop-paths.zig");
+const KeyFile = @import("desktop-keyfile.zig").KeyFile;
 const Resources = @import("desktop-resources.zig").Resources;
 
 /// One desktop entry. Every string and list is owned and freed by the last `unref`.
@@ -70,7 +71,7 @@ pub const App = struct {
         errdefer self.destroy();
         self.exec = if (file.string(group, "Exec")) |value| try gpa.dupe(u8, value) else null;
         if (self.exec) |command| if (command.len > 0) {
-            const words = shellParse(gpa, command) catch return error.NotApplication;
+            const words = splitCommand(gpa, command) catch return error.NotApplication;
             defer freeArgv(gpa, words);
             gpa.free(paths.findProgram(gpa, io, environ, words[0]) orelse return error.NotApplication);
         };
@@ -90,56 +91,66 @@ pub const App = struct {
     }
 
     fn argvFor(self: *const App, allocator: std.mem.Allocator, uris: *[]const []const u8) ![][]u8 {
-        const command = self.exec orelse return error.MissingCommand;
-        var expanded: std.ArrayList(u8) = .empty;
-        defer expanded.deinit(allocator);
+        const words = try splitCommand(allocator, self.exec orelse return error.MissingCommand);
+        defer freeArgv(allocator, words);
+        var args: std.ArrayList([]u8) = .empty;
+        defer {
+            for (args.items) |arg| allocator.free(arg);
+            args.deinit(allocator);
+        }
         const offered = uris.len;
+        for (words) |word| try self.expandWord(allocator, &args, word, uris);
+        if (offered > 0 and uris.len == offered) try self.expandWord(allocator, &args, "%f", uris);
+        if (args.items.len == 0) return error.EmptyCommand;
+        return args.toOwnedSlice(allocator);
+    }
+
+    /// Field codes standing alone may expand to several arguments or none;
+    /// inside a word only %%, %c and %k expand.
+    fn expandWord(self: *const App, allocator: std.mem.Allocator, args: *std.ArrayList([]u8), word: []const u8, uris: *[]const []const u8) !void {
+        if (word.len == 2 and word[0] == '%') switch (word[1]) {
+            'i' => if (self.icon) |icon| {
+                try appendArg(allocator, args, "--icon");
+                return appendArg(allocator, args, icon);
+            } else return,
+            'f', 'u' => if (uris.len > 0) {
+                try appendUri(allocator, args, word[1], uris.*[0]);
+                uris.* = uris.*[1..];
+                return;
+            } else return,
+            'F', 'U' => {
+                for (uris.*) |uri| try appendUri(allocator, args, word[1], uri);
+                uris.* = uris.*[uris.len..];
+                return;
+            },
+            'k' => if (self.filename == null) return,
+            '%', 'c' => {},
+            else => return,
+        };
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(allocator);
         var i: usize = 0;
-        while (i < command.len) : (i += 1) {
-            if (command[i] != '%' or i + 1 == command.len) {
-                try expanded.append(allocator, command[i]);
+        while (i < word.len) : (i += 1) {
+            if (word[i] != '%' or i + 1 == word.len) {
+                try text.append(allocator, word[i]);
                 continue;
             }
             i += 1;
-            try self.expandCode(allocator, &expanded, command[i], uris);
+            switch (word[i]) {
+                '%' => try text.append(allocator, '%'),
+                'c' => try text.appendSlice(allocator, self.name),
+                'k' => if (self.filename) |filename| try text.appendSlice(allocator, filename),
+                else => {},
+            }
         }
-        if (offered > 0 and uris.len == offered) {
-            try expanded.append(allocator, ' ');
-            try self.expandCode(allocator, &expanded, 'f', uris);
-        }
-        return shellParse(allocator, expanded.items);
+        try appendArg(allocator, args, text.items);
     }
 
-    fn expandCode(self: *const App, allocator: std.mem.Allocator, out: *std.ArrayList(u8), code: u8, uris: *[]const []const u8) !void {
-        switch (code) {
-            '%' => try out.append(allocator, '%'),
-            'i' => if (self.icon) |icon| {
-                try out.appendSlice(allocator, "--icon ");
-                try shellQuote(allocator, out, icon);
-            },
-            'c' => try shellQuote(allocator, out, self.name),
-            'k' => if (self.filename) |filename| try shellQuote(allocator, out, filename),
-            'u', 'f' => if (uris.len > 0) {
-                try expandUri(allocator, out, code, uris.*[0]);
-                uris.* = uris.*[1..];
-            },
-            'U', 'F' => {
-                for (uris.*, 0..) |uri, n| {
-                    if (n > 0) try out.append(allocator, ' ');
-                    try expandUri(allocator, out, code, uri);
-                }
-                uris.* = uris.*[uris.len..];
-            },
-            else => {},
-        }
-    }
-
-    fn expandUri(allocator: std.mem.Allocator, out: *std.ArrayList(u8), code: u8, uri: []const u8) !void {
-        if (code == 'u' or code == 'U') return shellQuote(allocator, out, uri);
-        if (std.fs.path.isAbsolute(uri)) return shellQuote(allocator, out, uri);
+    fn appendUri(allocator: std.mem.Allocator, args: *std.ArrayList([]u8), code: u8, uri: []const u8) !void {
+        if (code == 'u' or code == 'U' or std.fs.path.isAbsolute(uri)) return appendArg(allocator, args, uri);
         const path = paths.pathFromUri(allocator, uri) orelse return;
         defer allocator.free(path);
-        try shellQuote(allocator, out, path);
+        try appendArg(allocator, args, path);
     }
 
     pub fn launch(self: *const App, gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, options: LaunchOptions, done: ?Done, context: ?*anyopaque) !void {
@@ -314,147 +325,28 @@ fn appendVariants(allocator: std.mem.Allocator, names: *std.ArrayList([]const u8
     }
 }
 
-/// Groups, keys and values point into the parsed bytes; escapes are not decoded.
-const KeyFile = struct {
-    allocator: std.mem.Allocator,
-    first_group: ?[]const u8 = null,
-    entries: std.ArrayList(Entry) = .empty,
-    /// The bytes the entries point into, when this key file owns them.
-    data: []const u8 = &.{},
 
-    pub fn deinit(self: *KeyFile) void {
-        self.entries.deinit(self.allocator);
-        self.allocator.free(self.data);
-    }
-
-    const Entry = struct { group: []const u8, key: []const u8, value: []const u8 };
-
-    pub fn parse(allocator: std.mem.Allocator, data: []const u8) !KeyFile {
-        if (!std.unicode.utf8ValidateSlice(data)) return error.InvalidKeyFile;
-        var self: KeyFile = .{ .allocator = allocator };
-        errdefer self.entries.deinit(allocator);
-        var group: ?[]const u8 = null;
-        var lines = std.mem.splitScalar(u8, data, '\n');
-        while (lines.next()) |raw_line| {
-            const line = std.mem.trimStart(u8, std.mem.trimEnd(u8, raw_line, "\r"), " \t");
-            if (line.len == 0 or line[0] == '#') continue;
-            if (line[0] == '[') {
-                const close = std.mem.indexOfScalar(u8, line, ']') orelse return error.InvalidKeyFile;
-                if (std.mem.trimEnd(u8, line[close + 1 ..], " \t").len != 0) return error.InvalidKeyFile;
-                group = line[1..close];
-                if (self.first_group == null) self.first_group = group;
-                continue;
-            }
-            const equals = std.mem.indexOfScalar(u8, line, '=') orelse return error.InvalidKeyFile;
-            const current = group orelse return error.InvalidKeyFile;
-            const key = std.mem.trimEnd(u8, line[0..equals], " \t");
-            if (key.len == 0) return error.InvalidKeyFile;
-            const value = std.mem.trimStart(u8, line[equals + 1 ..], " \t");
-            for (self.entries.items) |*entry| {
-                if (std.mem.eql(u8, entry.group, current) and std.mem.eql(u8, entry.key, key)) {
-                    entry.value = value;
-                    break;
-                }
-            } else try self.entries.append(allocator, .{ .group = current, .key = key, .value = value });
-        }
-        return self;
-    }
-
-    pub fn string(self: *const KeyFile, group: []const u8, key: []const u8) ?[]const u8 {
-        for (self.entries.items) |entry| if (std.mem.eql(u8, entry.group, group) and std.mem.eql(u8, entry.key, key)) return entry.value;
-        return null;
-    }
-
-    fn localeString(self: *const KeyFile, group: []const u8, key: []const u8, languages: []const []const u8) ?[]const u8 {
-        var name: [256]u8 = undefined;
-        for (languages) |language| {
-            const localized = std.fmt.bufPrint(&name, "{s}[{s}]", .{ key, language }) catch continue;
-            if (self.string(group, localized)) |value| return value;
-        }
-        return self.string(group, key);
-    }
-
-    pub fn boolean(self: *const KeyFile, group: []const u8, key: []const u8) bool {
-        const value = std.mem.trimEnd(u8, self.string(group, key) orelse return false, " \t");
-        return std.mem.eql(u8, value, "true") or std.mem.eql(u8, value, "1");
-    }
-
-    /// Splits a `;`-separated value, skipping empty items.
-    pub fn list(self: *const KeyFile, group: []const u8, key: []const u8) std.mem.TokenIterator(u8, .scalar) {
-        return std.mem.tokenizeScalar(u8, self.string(group, key) orelse "", ';');
-    }
-};
-
-/// Free the result with `freeArgv`.
-fn shellParse(allocator: std.mem.Allocator, command: []const u8) ![][]u8 {
+/// Splits an Exec line on whitespace; double quotes group words and `\"` is a
+/// literal quote. Free the result with `freeArgv`.
+fn splitCommand(allocator: std.mem.Allocator, command: []const u8) ![][]u8 {
     var words: std.ArrayList([]u8) = .empty;
     defer {
-        for (words.items) |parsed| allocator.free(parsed);
+        for (words.items) |word| allocator.free(word);
         words.deinit(allocator);
     }
-    var word: std.ArrayList(u8) = .empty;
-    defer word.deinit(allocator);
-    var in_word = false;
-    var i: usize = 0;
-    while (i < command.len) : (i += 1) {
-        const byte = command[i];
-        switch (byte) {
-            ' ', '\t', '\n' => {
-                if (in_word) {
-                    try finishWord(allocator, &words, &word);
-                    in_word = false;
-                }
-            },
-            '#' => if (in_word) try word.append(allocator, byte) else {
-                while (i < command.len and command[i] != '\n') i += 1;
-            },
-            '\\' => {
-                in_word = true;
-                if (i + 1 >= command.len) return error.InvalidCommand;
-                i += 1;
-                if (command[i] != '\n') try word.append(allocator, command[i]);
-            },
-            '\'' => {
-                in_word = true;
-                const close = std.mem.indexOfScalarPos(u8, command, i + 1, '\'') orelse return error.InvalidCommand;
-                try word.appendSlice(allocator, command[i + 1 .. close]);
-                i = close;
-            },
-            '"' => {
-                in_word = true;
-                i += 1;
-                while (true) : (i += 1) {
-                    if (i >= command.len) return error.InvalidCommand;
-                    switch (command[i]) {
-                        '"' => break,
-                        '\\' => if (i + 1 < command.len and std.mem.indexOfScalar(u8, "$`\"\\\n", command[i + 1]) != null) {
-                            i += 1;
-                            if (command[i] != '\n') try word.append(allocator, command[i]);
-                        } else try word.append(allocator, '\\'),
-                        else => |value| try word.append(allocator, value),
-                    }
-                }
-            },
-            else => {
-                in_word = true;
-                try word.append(allocator, byte);
-            },
-        }
+    var it: std.process.Args.IteratorGeneral(.{}) = try .init(allocator, command);
+    defer it.deinit();
+    while (it.next()) |word| {
+        try words.ensureUnusedCapacity(allocator, 1);
+        words.appendAssumeCapacity(try allocator.dupe(u8, word));
     }
-    if (in_word) try finishWord(allocator, &words, &word);
     if (words.items.len == 0) return error.EmptyCommand;
     return words.toOwnedSlice(allocator);
 }
 
-fn finishWord(allocator: std.mem.Allocator, words: *std.ArrayList([]u8), word: *std.ArrayList(u8)) !void {
-    try words.ensureUnusedCapacity(allocator, 1);
-    words.appendAssumeCapacity(try word.toOwnedSlice(allocator));
-}
-
-pub fn shellQuote(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: []const u8) !void {
-    try out.append(allocator, '\'');
-    for (value) |byte| if (byte == '\'') try out.appendSlice(allocator, "'\\''") else try out.append(allocator, byte);
-    try out.append(allocator, '\'');
+fn appendArg(allocator: std.mem.Allocator, args: *std.ArrayList([]u8), value: []const u8) !void {
+    try args.ensureUnusedCapacity(allocator, 1);
+    args.appendAssumeCapacity(try allocator.dupe(u8, value));
 }
 
 const DetachedOptions = struct {
@@ -498,19 +390,14 @@ fn spawnDetached(io: std.Io, environ: *const std.process.Environ.Map, gpa: std.m
     };
 }
 
-test "command lines split and quote like GLib" {
+test "Exec lines split on whitespace and double quotes" {
     const allocator = std.testing.allocator;
-    const words = try shellParse(allocator, "env 'a b' \"c \\\"d\\\" \\x\" e\\ f #comment\n g");
+    const words = try splitCommand(allocator, "env \"a b\" \"c \\\"d\\\" \\x\"  it's");
     defer freeArgv(allocator, words);
-    const expected = [_][]const u8{ "env", "a b", "c \"d\" \\x", "e f", "g" };
+    const expected = [_][]const u8{ "env", "a b", "c \"d\" \\x", "it's" };
     try std.testing.expectEqual(expected.len, words.len);
     for (expected, words) |want, got| try std.testing.expectEqualStrings(want, got);
-    try std.testing.expectError(error.InvalidCommand, shellParse(allocator, "'unterminated"));
-    try std.testing.expectError(error.EmptyCommand, shellParse(allocator, "  # only a comment"));
-    var quoted: std.ArrayList(u8) = .empty;
-    defer quoted.deinit(allocator);
-    try shellQuote(allocator, &quoted, "it's");
-    try std.testing.expectEqualStrings("'it'\\''s'", quoted.items);
+    try std.testing.expectError(error.EmptyCommand, splitCommand(allocator, "   "));
 }
 
 test "detached programs report exec failures" {
@@ -716,7 +603,7 @@ fn associationDirs(allocator: std.mem.Allocator, io: std.Io, environ: *const std
         if (base.applications) {
             const path = try std.fmt.allocPrint(allocator, "{s}/mimeinfo.cache", .{base.path});
             defer allocator.free(path);
-            cache = readKeyFile(allocator, io, path);
+            cache = KeyFile.load(allocator, io, path, 4 << 20);
         }
         result.appendAssumeCapacity(.{
             .lists = try lists.toOwnedSlice(allocator),
@@ -730,24 +617,16 @@ fn associationDirs(allocator: std.mem.Allocator, io: std.Io, environ: *const std
 fn appendKeyFile(allocator: std.mem.Allocator, io: std.Io, lists: *std.ArrayList(KeyFile), comptime format: []const u8, args: anytype) !void {
     const path = try std.fmt.allocPrint(allocator, format, args);
     defer allocator.free(path);
-    var file = readKeyFile(allocator, io, path) orelse return;
+    var file = KeyFile.load(allocator, io, path, 4 << 20) orelse return;
     errdefer file.deinit();
     try lists.append(allocator, file);
 }
 
-/// The key file owns the bytes it was read from; release it with `KeyFile.deinit`.
-fn readKeyFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ?KeyFile {
-    const data = paths.readFile(allocator, io, path, 4 << 20) catch return null;
-    var file = KeyFile.parse(allocator, data) catch {
-        allocator.free(data);
-        return null;
-    };
-    file.data = data;
-    return file;
-}
-
 fn associated(file: *const KeyFile, group: []const u8, mime: []const u8, db: ?*const @import("desktop-mime.zig").Database) std.mem.TokenIterator(u8, .scalar) {
-    for (file.entries.items) |entry| {
+    var i = file.entries.items.len;
+    while (i > 0) {
+        i -= 1;
+        const entry = file.entries.items[i];
         if (!std.mem.eql(u8, entry.group, group)) continue;
         const key = if (db) |value| value.unalias(entry.key) else entry.key;
         if (std.mem.eql(u8, key, mime)) return file.list(group, entry.key);

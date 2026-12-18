@@ -215,7 +215,7 @@ pub const Launcher = struct {
             const reason: []const u8 = switch (err) {
                 error.FileNotFound => "No such file or directory",
                 error.AccessDenied => "Permission denied",
-                error.InvalidCommand, error.EmptyCommand, error.MissingCommand => "Invalid command line",
+                error.EmptyCommand, error.MissingCommand => "Invalid command line",
                 else => @errorName(err),
             };
             self.setMessage(std.fmt.bufPrint(&buffer, "Could not launch “{s}”: {s}", .{ info.name, reason }) catch "Could not launch application");

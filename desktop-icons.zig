@@ -3,6 +3,7 @@ const std = @import("std");
 const Image = @import("desktop-raster.zig").Image;
 const decode = @import("desktop-decode.zig");
 const files = @import("desktop-paths.zig");
+const KeyFile = @import("desktop-keyfile.zig").KeyFile;
 const Resources = @import("desktop-resources.zig").Resources;
 const Color = @import("desktop-raster.zig").Color;
 
@@ -83,20 +84,12 @@ pub const Resolver = struct {
         var theme: Theme = .{ .name = try alloc.dupe(u8, name) };
         for (self.roots) |root| {
             const path = try std.fmt.allocPrint(alloc, "{s}/{s}/index.theme", .{ root, name });
-            const data = read(self.arena.child_allocator, self.io, path) orelse continue;
-            defer self.arena.child_allocator.free(data);
-            var section: []const u8 = "";
-            var lines = std.mem.splitScalar(u8, data, '\n');
-            while (lines.next()) |raw| {
-                const line = std.mem.trim(u8, raw, " \r\t");
-                if (line.len == 0 or line[0] == '#' or line[0] == ';') continue;
-                if (line[0] == '[' and line[line.len - 1] == ']') {
-                    section = line[1 .. line.len - 1];
-                    continue;
-                }
-                const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
-                const key = std.mem.trim(u8, line[0..eq], " \t");
-                const value = std.mem.trim(u8, line[eq + 1 ..], " \t");
+            var index = KeyFile.load(self.arena.child_allocator, self.io, path, 1 << 20) orelse continue;
+            defer index.deinit();
+            for (index.entries.items) |entry| {
+                const section = entry.group;
+                const key = entry.key;
+                const value = std.mem.trimEnd(u8, entry.value, " \t");
                 if (std.mem.eql(u8, section, "Icon Theme")) {
                     if (std.mem.eql(u8, key, "Inherits")) try list(alloc, &theme.inherits, value);
                     if (std.mem.eql(u8, key, "Directories") or std.mem.eql(u8, key, "ScaledDirectories")) {
@@ -224,9 +217,6 @@ fn list(allocator: std.mem.Allocator, out: *std.ArrayList([]const u8), value: []
         const part = std.mem.trim(u8, raw, " \t");
         if (part.len != 0) try out.append(allocator, try allocator.dupe(u8, part));
     }
-}
-fn read(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ?[]u8 {
-    return files.readFile(allocator, io, path, 1 << 20) catch null;
 }
 
 pub fn userTheme(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, dirs: *const files.Dirs) !Resolver {
