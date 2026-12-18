@@ -228,7 +228,7 @@ const Overview = struct {
             app = candidate.info;
             break;
         };
-        const title: []const u8 = if (app) |application| application.display_name else window.title;
+        const title: []const u8 = if (app) |application| application.name else window.title;
         self.dash_view.add(title, app, window.id, window.icon) catch @panic("out of memory");
     }
     fn hideTooltip(self: *Overview) void {

@@ -186,7 +186,7 @@ fn loadAssets(self: *Switcher, allocator: std.mem.Allocator, snapshot: *const Sn
         defer allocator.free(id);
         const info = @import("desktop-appinfo.zig").lookup(self.environ, allocator, self.resources, id);
         defer if (info) |value| value.unref();
-        const name: []const u8 = if (info) |value| value.display_name else std.mem.sliceTo(&item.title, 0);
+        const name: []const u8 = if (info) |value| value.name else std.mem.sliceTo(&item.title, 0);
         self.labels[i] = allocator.dupe(u8, name) catch @panic("switcher label");
         self.label_masks[i] = makeLabel(self, allocator, self.labels[i].?, self.icon_size + 19, scale) catch null;
         const icon = if (info) |value| value.icon else null;

@@ -110,12 +110,12 @@ pub const Launcher = struct {
         try self.load();
     }
     pub fn add(self: *Launcher, info: *App) !void {
-        if (!info.shouldShow(self.environ)) return;
+        if (info.no_display) return;
         const item = try self.allocator.create(Entry);
         errdefer self.allocator.destroy(item);
-        const folded = try fold(self.allocator, info.display_name);
+        const folded = try fold(self.allocator, info.name);
         errdefer self.allocator.free(folded);
-        item.* = .{ .info = info.ref(), .name = info.display_name, .folded = folded };
+        item.* = .{ .info = info.ref(), .name = info.name, .folded = folded };
         errdefer item.info.unref();
         try self.entries.append(item);
     }
@@ -218,7 +218,7 @@ pub const Launcher = struct {
                 error.InvalidCommand, error.EmptyCommand, error.MissingCommand => "Invalid command line",
                 else => @errorName(err),
             };
-            self.setMessage(std.fmt.bufPrint(&buffer, "Could not launch “{s}”: {s}", .{ info.display_name, reason }) catch "Could not launch application");
+            self.setMessage(std.fmt.bufPrint(&buffer, "Could not launch “{s}”: {s}", .{ info.name, reason }) catch "Could not launch application");
             return false;
         };
         self.hide();

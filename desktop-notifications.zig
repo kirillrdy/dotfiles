@@ -294,8 +294,8 @@ const Server = struct {
             const id = try std.fmt.allocPrint(allocator, "{s}.desktop", .{entry});
             if (@import("desktop-appinfo.zig").lookup(self.environ, self.allocator, self.resources, id)) |info| {
                 defer info.unref();
-                notice.app = try allocator.dupe(u8, info.display_name);
-                if (info.icon_value) |icon| notice.icon = try allocator.dupe(u8, icon);
+                notice.app = try allocator.dupe(u8, info.name);
+                if (info.icon) |icon| notice.icon = try allocator.dupe(u8, icon);
             }
         }
         notice.image = imageHint(self.allocator, self.io, hints);

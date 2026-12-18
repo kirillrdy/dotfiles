@@ -20,8 +20,6 @@ pub const App = struct {
     id: []const u8 = "",
     filename: ?[]const u8 = null,
     name: []const u8 = "Unnamed",
-    display_name: []const u8 = "Unnamed",
-    icon_value: ?[]const u8 = null,
     icon: ?[]const u8 = null,
     exec: ?[]const u8 = null,
     path: ?[]const u8 = null,
@@ -29,8 +27,6 @@ pub const App = struct {
     no_display: bool = false,
     hidden: bool = false,
     dbus_activatable: bool = false,
-    only_show_in: ?[]const []const u8 = null,
-    not_show_in: ?[]const []const u8 = null,
     mime_types: []const []const u8 = &.{},
 
     pub fn ref(self: *App) *App {
@@ -48,9 +44,8 @@ pub const App = struct {
         gpa.free(self.id);
         if (self.filename) |value| gpa.free(value);
         gpa.free(self.name);
-        gpa.free(self.display_name);
-        for ([_]?[]const u8{ self.icon_value, self.icon, self.exec, self.path }) |field| if (field) |value| gpa.free(value);
-        for ([_]?[]const []const u8{ self.only_show_in, self.not_show_in, self.mime_types }) |field| if (field) |values| freeStrings(gpa, values);
+        for ([_]?[]const u8{ self.icon, self.exec, self.path }) |field| if (field) |value| gpa.free(value);
+        freeStrings(gpa, self.mime_types);
         gpa.destroy(self);
     }
 
@@ -73,7 +68,7 @@ pub const App = struct {
             if (try_exec.len > 0) gpa.free(paths.findProgram(gpa, io, environ, try_exec) orelse return error.NotApplication);
         }
         const self = try gpa.create(App);
-        self.* = .{ .allocator = gpa, .name = "", .display_name = "" };
+        self.* = .{ .allocator = gpa, .name = "" };
         errdefer self.destroy();
         self.exec = file.string(group, "Exec");
         if (self.exec) |command| if (command.len > 0) {
@@ -86,9 +81,7 @@ pub const App = struct {
         self.id = try gpa.dupe(u8, id);
         self.filename = if (filename) |value| try gpa.dupe(u8, value) else null;
         self.name = file.localeString(group, "Name", languages) orelse try gpa.dupe(u8, "Unnamed");
-        self.display_name = file.localeString(group, "X-GNOME-FullName", languages) orelse try gpa.dupe(u8, self.name);
-        self.icon_value = file.string(group, "Icon");
-        if (file.localeString(group, "Icon", languages)) |value| {
+        if (file.string(group, "Icon")) |value| {
             defer gpa.free(value);
             self.icon = try gpa.dupe(u8, iconName(value));
         }
@@ -97,21 +90,8 @@ pub const App = struct {
         self.no_display = file.boolean(group, "NoDisplay");
         self.hidden = file.boolean(group, "Hidden");
         self.dbus_activatable = file.boolean(group, "DBusActivatable");
-        self.only_show_in = file.list(group, "OnlyShowIn");
-        self.not_show_in = file.list(group, "NotShowIn");
         self.mime_types = file.list(group, "MimeType") orelse &.{};
         return self;
-    }
-
-    pub fn shouldShow(self: *const App, environ: *const std.process.Environ.Map) bool {
-        if (self.no_display) return false;
-        var desktops = std.mem.splitScalar(u8, environ.get("XDG_CURRENT_DESKTOP") orelse "", ':');
-        while (desktops.next()) |desktop| {
-            if (desktop.len == 0) continue;
-            if (self.only_show_in) |names| for (names) |value| if (std.mem.eql(u8, value, desktop)) return true;
-            if (self.not_show_in) |names| for (names) |value| if (std.mem.eql(u8, value, desktop)) return false;
-        }
-        return self.only_show_in == null;
     }
 
     fn argvFor(self: *const App, allocator: std.mem.Allocator, uris: *[]const []const u8) ![][]u8 {
@@ -1028,7 +1008,6 @@ test "Exec field codes expand like GIO" {
     , "mine.desktop", "/tmp/mine dir/mine.desktop")).?;
     defer app.unref();
     try std.testing.expectEqualStrings("mine", app.icon.?);
-    try std.testing.expectEqualStrings("mine.png", app.icon_value.?);
     var none: []const []const u8 = &.{};
     const args = try app.argvFor(std.testing.allocator, &none);
     defer freeArgv(std.testing.allocator, args);
