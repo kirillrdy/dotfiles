@@ -68,6 +68,10 @@ pub const Resource = struct {
         value.destructor = destructor;
     }
 
+    pub fn userData(self: Resource) ?*anyopaque {
+        return if (self.object()) |value| value.data else null;
+    }
+
     pub fn destroy(self: Resource) void {
         self.client.destroyObject(self.id, true);
     }
@@ -129,6 +133,14 @@ pub fn Dispatcher(comptime T: type, comptime Data: type, comptime handler: fn (*
                     return;
                 }
             }
+        }
+    };
+}
+
+pub fn Finalizer(comptime T: type, comptime Data: type, comptime destructor: fn (*Data, T) void) type {
+    return struct {
+        pub fn destroy(data: ?*anyopaque, resource: Resource) void {
+            destructor(@ptrCast(@alignCast(data)), .{ .resource = resource });
         }
     };
 }
