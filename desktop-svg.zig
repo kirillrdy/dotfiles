@@ -356,22 +356,34 @@ fn parseXml(allocator: std.mem.Allocator, data: []const u8) !*Node {
     return root orelse error.InvalidSvg;
 }
 
+const Declarations = struct {
+    parts: std.mem.SplitIterator(u8, .scalar),
+
+    fn init(text: []const u8) Declarations {
+        return .{ .parts = std.mem.splitScalar(u8, text, ';') };
+    }
+    fn next(self: *Declarations) ?Declaration {
+        while (self.parts.next()) |part| {
+            const colon = std.mem.indexOfScalar(u8, part, ':') orelse continue;
+            const name = std.mem.trim(u8, part[0..colon], " \t\r\n");
+            var value = std.mem.trim(u8, part[colon + 1 ..], " \t\r\n");
+            var important = false;
+            if (std.mem.lastIndexOfScalar(u8, value, '!')) |bang| {
+                if (std.mem.eql(u8, std.mem.trim(u8, value[bang + 1 ..], " \t\r\n"), "important")) {
+                    important = true;
+                    value = std.mem.trim(u8, value[0..bang], " \t\r\n");
+                }
+            }
+            if (name.len > 0) return .{ .name = name, .value = value, .important = important };
+        }
+        return null;
+    }
+};
+
 fn parseDeclarations(allocator: std.mem.Allocator, text: []const u8) ![]Declaration {
     var out: std.ArrayList(Declaration) = .empty;
-    var parts = std.mem.splitScalar(u8, text, ';');
-    while (parts.next()) |part| {
-        const colon = std.mem.indexOfScalar(u8, part, ':') orelse continue;
-        const name = std.mem.trim(u8, part[0..colon], " \t\r\n");
-        var value = std.mem.trim(u8, part[colon + 1 ..], " \t\r\n");
-        var important = false;
-        if (std.mem.lastIndexOfScalar(u8, value, '!')) |bang| {
-            if (std.mem.eql(u8, std.mem.trim(u8, value[bang + 1 ..], " \t\r\n"), "important")) {
-                important = true;
-                value = std.mem.trim(u8, value[0..bang], " \t\r\n");
-            }
-        }
-        if (name.len > 0) try out.append(allocator, .{ .name = name, .value = value, .important = important });
-    }
+    var declarations: Declarations = .init(text);
+    while (declarations.next()) |declaration| try out.append(allocator, declaration);
     return out.items;
 }
 
@@ -732,7 +744,7 @@ const Style = struct {
     cap: vec.Cap = .butt,
     join: vec.Join = .miter,
     miter_limit: f64 = 4,
-    dashes: []const f64 = &.{},
+    dasharray: []const u8 = "none",
     dash_offset: f64 = 0,
     color: Color = .black,
     visible: bool = true,
@@ -756,14 +768,14 @@ const Style = struct {
         return style;
     }
 
-    fn apply(self: *Style, allocator: std.mem.Allocator, parent: Style, name: []const u8, raw: []const u8) void {
+    fn apply(self: *Style, parent: Style, name: []const u8, raw: []const u8) void {
         const value = std.mem.trim(u8, raw, " \t\r\n");
         const eql = std.mem.eql;
         if (eql(u8, value, "inherit")) {
-            inline for (.{ "fill", "fill_opacity", "fill_rule", "clip_rule", "stroke", "stroke_width", "stroke_opacity", "cap", "join", "miter_limit", "dashes", "dash_offset", "color", "visible", "display", "opacity", "clip_path", "mask", "filter", "stop_color", "stop_opacity" }) |field| {
+            inline for (.{ "fill", "fill_opacity", "fill_rule", "clip_rule", "stroke", "stroke_width", "stroke_opacity", "cap", "join", "miter_limit", "dasharray", "dash_offset", "color", "visible", "display", "opacity", "clip_path", "mask", "filter", "stop_color", "stop_opacity" }) |field| {
                 var css_name: [field.len]u8 = field.*;
                 std.mem.replaceScalar(u8, &css_name, '_', '-');
-                const alias = if (eql(u8, field, "cap")) "stroke-linecap" else if (eql(u8, field, "join")) "stroke-linejoin" else if (eql(u8, field, "miter_limit")) "stroke-miterlimit" else if (eql(u8, field, "dashes")) "stroke-dasharray" else if (eql(u8, field, "dash_offset")) "stroke-dashoffset" else if (eql(u8, field, "visible")) "visibility" else &css_name;
+                const alias = if (eql(u8, field, "cap")) "stroke-linecap" else if (eql(u8, field, "join")) "stroke-linejoin" else if (eql(u8, field, "miter_limit")) "stroke-miterlimit" else if (eql(u8, field, "dasharray")) "stroke-dasharray" else if (eql(u8, field, "dash_offset")) "stroke-dashoffset" else if (eql(u8, field, "visible")) "visibility" else &css_name;
                 if (eql(u8, name, alias)) @field(self, field) = @field(parent, field);
             }
             return;
@@ -801,7 +813,7 @@ const Style = struct {
                 self.miter_limit = number;
             };
         } else if (eql(u8, name, "stroke-dasharray")) {
-            self.dashes = parseDashes(allocator, value);
+            self.dasharray = value;
         } else if (eql(u8, name, "stroke-dashoffset")) {
             if (parseLength(value)) |length| if (!length.percent) {
                 self.dash_offset = length.value;
@@ -820,17 +832,22 @@ const Style = struct {
     }
 };
 
-fn parseDashes(allocator: std.mem.Allocator, text: []const u8) []const f64 {
+/// Caller owns the returned slice; invalid or "none" gives an empty one.
+fn parseDashes(allocator: std.mem.Allocator, text: []const u8) ![]const f64 {
     if (std.mem.eql(u8, text, "none")) return &.{};
     var values: std.ArrayList(f64) = .empty;
+    defer values.deinit(allocator);
     var parts = std.mem.tokenizeAny(u8, text, " \t\r\n,");
     while (parts.next()) |part| {
         const length = parseLength(part) orelse return &.{};
         if (length.percent or length.value < 0) return &.{};
-        values.append(allocator, length.value) catch return &.{};
+        try values.append(allocator, length.value);
     }
-    if (values.items.len % 2 == 1) values.appendSlice(allocator, values.items) catch return &.{};
-    return values.items;
+    if (values.items.len % 2 == 1) {
+        try values.ensureUnusedCapacity(allocator, values.items.len);
+        values.appendSliceAssumeCapacity(values.items);
+    }
+    return values.toOwnedSlice(allocator);
 }
 
 const max_depth = 64;
@@ -845,18 +862,18 @@ const Renderer = struct {
     pattern_depth: u32 = 0,
     boxes: std.AutoHashMapUnmanaged(*const Node, ?[4]f64) = .empty,
 
-    fn compute(self: *Renderer, allocator: std.mem.Allocator, node: *const Node, parent: Style) Style {
+    fn compute(self: *Renderer, node: *const Node, parent: Style) Style {
         var style = Style.inherit(parent);
-        for (node.attributes) |attribute| style.apply(allocator, parent, attribute.name, attribute.value);
+        for (node.attributes) |attribute| style.apply(parent, attribute.name, attribute.value);
         for (self.doc.rules) |rule| if (rule.matches(node)) {
-            for (rule.declarations) |declaration| if (!declaration.important) style.apply(allocator, parent, declaration.name, declaration.value);
+            for (rule.declarations) |declaration| if (!declaration.important) style.apply(parent, declaration.name, declaration.value);
         };
         if (node.get("style")) |inline_style| {
-            const declarations = parseDeclarations(allocator, inline_style) catch &.{};
-            for (declarations) |declaration| style.apply(allocator, parent, declaration.name, declaration.value);
+            var declarations: Declarations = .init(inline_style);
+            while (declarations.next()) |declaration| style.apply(parent, declaration.name, declaration.value);
         }
         for (self.doc.rules) |rule| if (rule.matches(node)) {
-            for (rule.declarations) |declaration| if (declaration.important) style.apply(allocator, parent, declaration.name, declaration.value);
+            for (rule.declarations) |declaration| if (declaration.important) style.apply(parent, declaration.name, declaration.value);
         };
         if (self.symbolic) |palette| {
             const recolored = std.mem.eql(u8, node.name, "rect") or std.mem.eql(u8, node.name, "circle") or std.mem.eql(u8, node.name, "path");
@@ -935,10 +952,7 @@ const Renderer = struct {
 
     fn element(self: *Renderer, target: vec.Target, node: *const Node, ctm: vec.Transform, parent: Style, depth: u32) anyerror!void {
         if (depth > max_depth) return;
-        var arena: std.heap.ArenaAllocator = .init(self.gpa);
-        defer arena.deinit();
-        const allocator = arena.allocator();
-        const style = self.compute(allocator, node, parent);
+        const style = self.compute(node, parent);
         if (!style.display or style.opacity <= 0) return;
         const eql = std.mem.eql;
         const name = node.name;
@@ -1045,12 +1059,14 @@ const Renderer = struct {
             var state: PaintState = .{};
             defer state.deinit(self.gpa);
             if (try self.paint(style.stroke, style, box, t, &state)) |resolved| {
+                const dashes = try parseDashes(self.gpa, style.dasharray);
+                defer self.gpa.free(dashes);
                 try vec.strokePath(self.gpa, dest, path.*, t, .{
                     .width = style.stroke_width,
                     .cap = style.cap,
                     .join = style.join,
                     .miter_limit = style.miter_limit,
-                    .dashes = style.dashes,
+                    .dashes = dashes,
                     .dash_offset = style.dash_offset,
                 }, resolved.paint, @floatCast(resolved.opacity * style.stroke_opacity * opacity));
             }
@@ -1178,8 +1194,6 @@ const Renderer = struct {
         }
         const coverage = try self.zeros();
         errdefer self.gpa.free(coverage);
-        var arena: std.heap.ArenaAllocator = .init(self.gpa);
-        defer arena.deinit();
         for (node.children) |child| {
             var shape_node = child;
             var child_t = t.mul(parseTransform(child.get("transform")));
@@ -1189,7 +1203,7 @@ const Renderer = struct {
                 shape_node = self.doc.ids.get(reference[1..]) orelse continue;
                 child_t = child_t.mul(.translate(self.length(child, "x", .x, 0), self.length(child, "y", .y, 0))).mul(parseTransform(shape_node.get("transform")));
             }
-            const style = self.compute(arena.allocator(), shape_node, .{});
+            const style = self.compute(shape_node, .{});
             if (!style.display or !style.visible) continue;
             var path: vec.Path = .{};
             defer path.deinit(self.gpa);
@@ -1463,9 +1477,7 @@ const Pattern = struct {
         sub.width = tw;
         sub.height = th;
         sub.pattern_depth += 1;
-        var arena: std.heap.ArenaAllocator = .init(renderer.gpa);
-        defer arena.deinit();
-        const pattern_style = renderer.compute(arena.allocator(), owner, style);
+        const pattern_style = renderer.compute(owner, style);
         for (owner.children) |child| try sub.element(tile, child, vec.Transform.scale(sx, sy).mul(content), pattern_style, 1);
         self.inverse = placement.mul(.scale(1 / sx, 1 / sy)).invert() orelse return false;
         return true;
@@ -1515,15 +1527,13 @@ const Gradient = struct {
             if (stops_node != null) break;
         }
         const owner = stops_node orelse return false;
-        var arena: std.heap.ArenaAllocator = .init(renderer.gpa);
-        defer arena.deinit();
         const Stop = struct { offset: f64, rgba: [4]f64 };
         var stops: [64]Stop = undefined;
         var stop_count: usize = 0;
         var last_offset: f64 = 0;
         for (owner.children) |child| {
             if (!std.mem.eql(u8, child.name, "stop") or stop_count >= stops.len) continue;
-            const stop_style = renderer.compute(arena.allocator(), child, style);
+            const stop_style = renderer.compute(child, style);
             const color = switch (stop_style.stop_color) {
                 .none => Color{ .rgb = 0, .alpha = 0 },
                 .current => stop_style.color,
@@ -1781,6 +1791,24 @@ test "SVG shapes, transforms, CSS classes and entities render with expected colo
     try std.testing.expectEqual(@as(u32, 0xff0000ff), pixels[1 * 8 + 6]);
     try std.testing.expectEqual(@as(u32, 0xff00ff00), pixels[6 * 8 + 1]);
     try std.testing.expectEqual(@as(u32, 0x80808080), pixels[6 * 8 + 6]);
+}
+
+test "SVG stroke dash arrays inherit from inline group styles and repeat odd lists" {
+    const allocator = std.testing.allocator;
+    const svg =
+        \\<svg xmlns="http://www.w3.org/2000/svg" width="16" height="4">
+        \\  <g style="stroke-dasharray: 4">
+        \\    <line x1="0" y1="2" x2="16" y2="2" stroke="red" stroke-width="2"/>
+        \\  </g>
+        \\  <line x1="0" y1="0" x2="16" y2="0" stroke="blue" stroke-width="2" stroke-dasharray="bogus"/>
+        \\</svg>
+    ;
+    const pixels = try renderTest(svg, 16, 4, .{});
+    defer allocator.free(pixels);
+    try std.testing.expectEqual(@as(u32, 0xffff0000), pixels[2 * 16 + 2]);
+    try std.testing.expectEqual(@as(u32, 0), pixels[2 * 16 + 6]);
+    try std.testing.expectEqual(@as(u32, 0xffff0000), pixels[2 * 16 + 10]);
+    try std.testing.expectEqual(@as(u32, 0xff0000ff), pixels[0 * 16 + 6]);
 }
 
 test "SVG path data handles relative, smooth, arc and compact number syntax" {
