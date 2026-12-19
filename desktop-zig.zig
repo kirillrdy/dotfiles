@@ -180,6 +180,7 @@ fn quit(running: *bool) bool {
 fn command(self: *Session, message: *const dbus.Message) void {
     const connection = self.bus.connection;
     const args = message.read(struct { []const []const u8 }) catch return connection.replyError(message, "org.freedesktop.DBus.Error.InvalidArgs", "Expected (as)") catch {};
+    defer dbus.free(message.allocator, args);
     dispatch(self, args[0]) catch |err| return connection.replyError(message, shell_name ++ ".Error.Failed", @errorName(err)) catch {};
     connection.reply(message, .{}) catch {};
 }
