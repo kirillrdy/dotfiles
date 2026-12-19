@@ -843,10 +843,6 @@ pub const Connection = struct {
     pub fn open(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, bus: Bus) Error!*Connection {
         const variable: []const u8 = if (bus == .session) "DBUS_SESSION_BUS_ADDRESS" else "DBUS_SYSTEM_BUS_ADDRESS";
         const address = environ.get(variable) orelse if (bus == .system) "unix:path=/run/dbus/system_bus_socket" else return error.ConnectionFailed;
-        return openBus(allocator, io, address);
-    }
-
-    pub fn openBus(allocator: std.mem.Allocator, io: std.Io, address: []const u8) Error!*Connection {
         const self = try openAddress(allocator, io, address);
         errdefer self.close();
         const hello = self.callBlocking(.{ .destination = bus_name, .path = bus_path, .interface = bus_name, .member = "Hello" }, .{}, 25000) catch |err| return switch (err) {
@@ -1077,10 +1073,6 @@ pub const Connection = struct {
         const owner = message.read(struct { []const u8 }) catch return;
         watch.setOwner(owner[0]);
     }
-    pub fn ownerOf(self: *const Connection, name: []const u8) ?[]const u8 {
-        for (self.names.items) |watch| if (std.mem.eql(u8, watch.name, name)) return watch.owner;
-        return null;
-    }
 
     pub fn register(self: *Connection, path: []const u8, interface: []const u8, handler: MessageHandler, context: ?*anyopaque) Error!u32 {
         self.next_id += 1;
@@ -1295,7 +1287,9 @@ pub const Connection = struct {
                     var sender_ok = item.sender == null;
                     if (item.sender) |expected| if (message.sender) |actual| {
                         // A well-known name matches whichever unique name owns it.
-                        const owner = if (isWellKnown(expected)) self.ownerOf(expected) else expected;
+                        const owner: ?[]const u8 = if (isWellKnown(expected)) for (self.names.items) |watch| {
+                            if (std.mem.eql(u8, watch.name, expected)) break watch.owner;
+                        } else null else expected;
                         sender_ok = owner != null and std.mem.eql(u8, owner.?, actual);
                     };
                     if (!sender_ok or !matches(item.interface, message.interface) or !matches(item.member, message.member) or !matches(item.path, message.path) or !matches(item.arg0, arg0)) continue;

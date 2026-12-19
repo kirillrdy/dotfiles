@@ -32,27 +32,6 @@ const cpu_colors = [_]u32{ 0x0072b3, 0x0092e6, 0x00a3ff, 0x002f3d, 0x001d26 };
 const memory_colors = [_]u32{ 0x00b35b, 0x00ff82, 0xaaf5d0 };
 const network_colors = [_]u32{ 0xfce94f, 0xff6e00, 0xfb74fb, 0xe0006e, 0xff0000 };
 
-pub fn cpuCounters(contents: []const u8) [8]u64 {
-    var words = std.mem.tokenizeAny(u8, contents[0 .. std.mem.indexOfScalar(u8, contents, '\n') orelse contents.len], " \t");
-    _ = words.next();
-    var result = @as([8]u64, @splat(0));
-    for (&result) |*value| value.* = std.fmt.parseInt(u64, words.next() orelse "0", 10) catch 0;
-    return result;
-}
-pub fn cpuUsage(previous: [8]u64, current: [8]u64) [5]f64 {
-    var delta: [8]u64 = undefined;
-    var total: f64 = 0;
-    for (previous, current, &delta) |old, new, *d| {
-        d.* = new -| old;
-        total += @floatFromInt(d.*);
-    }
-    if (total == 0) return @as([5]f64, @splat(0));
-    const values = [_]u64{ delta[0], delta[2], delta[1], delta[4], delta[5] + delta[6] + delta[7] };
-    var result: [5]f64 = undefined;
-    for (values, &result) |value, *out| out.* = @as(f64, @floatFromInt(value)) * 100 / total;
-    return result;
-}
-
 fn field(contents: []const u8, key: []const u8) []const u8 {
     var lines = std.mem.splitScalar(u8, contents, '\n');
     while (lines.next()) |line| {
@@ -64,13 +43,6 @@ fn field(contents: []const u8, key: []const u8) []const u8 {
 fn integerField(contents: []const u8, key: []const u8) u64 {
     var words = std.mem.tokenizeAny(u8, field(contents, key), " \t");
     return std.fmt.parseInt(u64, words.next() orelse "0", 10) catch 0;
-}
-pub fn memoryUsage(contents: []const u8) [3]f64 {
-    const total = @max(1, integerField(contents, "MemTotal"));
-    const cache = (integerField(contents, "Cached") + integerField(contents, "SReclaimable")) -| integerField(contents, "Shmem");
-    const buffers = integerField(contents, "Buffers");
-    const used = total -| (integerField(contents, "MemFree") + buffers + cache);
-    return memoryShares(total, .{ used, buffers, cache });
 }
 fn memoryShares(total: u64, parts: [3]u64) [3]f64 {
     const whole: f64 = @floatFromInt(@max(1, total));
@@ -86,7 +58,12 @@ fn readCpu(allocator: std.mem.Allocator, io: std.Io) ![8]u64 {
         const ticks = macos.cpuTicks() orelse return error.CpuUnavailable;
         return .{ ticks.user, ticks.nice, ticks.system, ticks.idle, 0, 0, 0, 0 };
     }
-    return cpuCounters(try read(allocator, io, "/proc/stat"));
+    const contents = try read(allocator, io, "/proc/stat");
+    var words = std.mem.tokenizeAny(u8, contents[0 .. std.mem.indexOfScalar(u8, contents, '\n') orelse contents.len], " \t");
+    _ = words.next();
+    var result = @as([8]u64, @splat(0));
+    for (&result) |*value| value.* = std.fmt.parseInt(u64, words.next() orelse "0", 10) catch 0;
+    return result;
 }
 pub fn read(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ![]const u8 {
     return @import("desktop-paths.zig").readFile(allocator, io, path, 4 * 1024 * 1024);
@@ -125,7 +102,18 @@ pub const Monitor = struct {
         const now = @as(f64, @floatFromInt(self.started.untilNow(io, .awake).toNanoseconds())) / std.time.ns_per_s;
         if (now - self.last[0] >= 1.5) {
             const current = try readCpu(allocator, io);
-            self.cpu = cpuUsage(self.previous_cpu, current);
+            var delta: [8]u64 = undefined;
+            var total: f64 = 0;
+            for (self.previous_cpu, current, &delta) |old, new, *d| {
+                d.* = new -| old;
+                total += @floatFromInt(d.*);
+            }
+            if (total == 0) {
+                self.cpu = @splat(0);
+            } else {
+                const values = [_]u64{ delta[0], delta[2], delta[1], delta[4], delta[5] + delta[6] + delta[7] };
+                for (values, &self.cpu) |value, *out| out.* = @as(f64, @floatFromInt(value)) * 100 / total;
+            }
             self.previous_cpu = current;
             self.last[0] = now;
             self.sequences[0] += 1;
@@ -134,7 +122,14 @@ pub const Monitor = struct {
             if (darwin) {
                 const bytes = macos.memory() orelse return error.MemoryUnavailable;
                 self.memory = memoryShares(bytes.total, .{ bytes.used, 0, bytes.cache });
-            } else self.memory = memoryUsage(try read(allocator, io, "/proc/meminfo"));
+            } else {
+                const contents = try read(allocator, io, "/proc/meminfo");
+                const total = @max(1, integerField(contents, "MemTotal"));
+                const cache = (integerField(contents, "Cached") + integerField(contents, "SReclaimable")) -| integerField(contents, "Shmem");
+                const buffers = integerField(contents, "Buffers");
+                const used = total -| (integerField(contents, "MemFree") + buffers + cache);
+                self.memory = memoryShares(total, .{ used, buffers, cache });
+            }
             self.last[1] = now;
             self.sequences[1] += 1;
         }
@@ -205,13 +200,6 @@ pub const Statfs = extern struct {
     f_spare: [4]c_long = @splat(0),
 };
 
-pub fn diskUsageText(allocator: std.mem.Allocator, stats: Statfs) ![]const u8 {
-    const block_size: u128 = @intCast(stats.f_frsize);
-    const total = @as(u128, stats.f_blocks) * block_size;
-    const used = @as(u128, stats.f_blocks -| stats.f_bfree) * block_size;
-    return std.fmt.allocPrint(allocator, "{s}/{s}", .{ try diskSize(allocator, used), try diskSize(allocator, total) });
-}
-
 pub fn isUsage(kind: []const u8) bool {
     return std.mem.eql(u8, kind, "codex") or std.mem.eql(u8, kind, "claude") or std.mem.eql(u8, kind, "antigravity");
 }
@@ -234,7 +222,15 @@ pub fn sample(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proc
             stats = .{ .f_blocks = volume.blocks, .f_bfree = volume.free, .f_frsize = @intCast(volume.block_size) };
             break :blk true;
         } else linux.errno(linux.syscall2(.statfs, @intFromPtr("/"), @intFromPtr(&stats))) == .SUCCESS;
-        items[0] = .{ .text = if (queried) try diskUsageText(allocator, stats) else "—/—", .tooltip = if (darwin) "Data volume usage" else "Root filesystem usage" };
+        // Fragment-sized blocks; reserved free blocks count as unused.
+        var text: []const u8 = "—/—";
+        if (queried) {
+            const block_size: u128 = @intCast(stats.f_frsize);
+            const total = @as(u128, stats.f_blocks) * block_size;
+            const used = @as(u128, stats.f_blocks -| stats.f_bfree) * block_size;
+            text = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ try diskSize(allocator, used), try diskSize(allocator, total) });
+        }
+        items[0] = .{ .text = text, .tooltip = if (darwin) "Data volume usage" else "Root filesystem usage" };
         return .{ .items = items };
     }
     const now = std.Io.Clock.real.now(io).toSeconds();

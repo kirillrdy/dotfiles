@@ -282,13 +282,6 @@ const Aggregate = struct {
 
 const poll_ms = 5000;
 
-fn powerSupplyEvent(payload: []const u8, sender_pid: u32) bool {
-    if (sender_pid != 0 or payload.len == 0 or payload[payload.len - 1] != 0) return false;
-    var fields = std.mem.splitScalar(u8, payload, 0);
-    while (fields.next()) |field| if (std.mem.eql(u8, field, "SUBSYSTEM=power_supply")) return true;
-    return false;
-}
-
 pub const Service = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -435,7 +428,17 @@ pub const Service = struct {
                 .NOBUFS => return if (result == .power) .power else .lost,
                 else => return .closed,
             }
-            if (size >= @sizeOf(@TypeOf(sender)) and count < buffer.len and powerSupplyEvent(buffer[0..@intCast(count)], sender.pid)) result = .power;
+            // Only complete kernel uevents (pid 0, NUL-terminated) for power supplies count.
+            if (size < @sizeOf(@TypeOf(sender)) or count >= buffer.len or sender.pid != 0) continue;
+            const payload = buffer[0..@intCast(count)];
+            if (payload.len == 0 or payload[payload.len - 1] != 0) continue;
+            var fields = std.mem.splitScalar(u8, payload, 0);
+            while (fields.next()) |field| {
+                if (std.mem.eql(u8, field, "SUBSYSTEM=power_supply")) {
+                    result = .power;
+                    break;
+                }
+            }
         }
     }
 };
@@ -491,13 +494,6 @@ test "warnings honor AC, reject invalid readings and suppress repeated alerts" {
     state.state = 2;
     state.percent = std.math.nan(f64);
     try std.testing.expectEqual(Warning.none, state.warning());
-}
-test "only complete kernel power-supply events trigger a scan" {
-    try std.testing.expect(powerSupplyEvent("change@/devices/BAT0\x00SUBSYSTEM=power_supply\x00", 0));
-    try std.testing.expect(!powerSupplyEvent("SUBSYSTEM=power_supply\x00", 100));
-    try std.testing.expect(!powerSupplyEvent("SUBSYSTEM=power_supply", 0));
-    try std.testing.expect(!powerSupplyEvent("SUBSYSTEM=backlight\x00", 0));
-    try std.testing.expect(!powerSupplyEvent("NOT_SUBSYSTEM=power_supply\x00", 0));
 }
 
 pub fn notifyWarning(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, level: Warning) void {

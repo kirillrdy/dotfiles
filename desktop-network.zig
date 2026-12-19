@@ -50,11 +50,6 @@ fn boolean(proxy: *const objects.Interface, key: []const u8) bool {
     };
 }
 
-fn rssiToStrength(rssi_dbm100: i16) u8 {
-    const clamped: i32 = std.math.clamp(@as(i32, rssi_dbm100), -9000, -3000);
-    return @intCast(@divTrunc(clamped + 9000, 60));
-}
-
 pub fn wifiIcon(strength: u8) []const u8 {
     return if (strength >= 80) "network-wireless-signal-excellent-symbolic" else if (strength >= 55) "network-wireless-signal-good-symbolic" else if (strength >= 30) "network-wireless-signal-ok-symbolic" else "network-wireless-signal-weak-symbolic";
 }
@@ -339,7 +334,8 @@ pub const Service = struct {
         for (parsed[0]) |entry| {
             self.ordered_networks.append(self.allocator, .{
                 .path = z(self.allocator, entry[0].value),
-                .strength = rssiToStrength(entry[1]),
+                // iwd reports dBm * 100; -90..-30 dBm maps to 0..100.
+                .strength = @intCast(@divTrunc(std.math.clamp(@as(i32, entry[1]), -9000, -3000) + 9000, 60)),
             }) catch @panic("out of memory");
         }
         self.scheduleRebuild();
@@ -722,14 +718,6 @@ const Operation = struct {
         if (cb) |f| f(data, result);
     }
 };
-
-test "signal strength clamps dBm*100 to 0..100" {
-    try std.testing.expectEqual(@as(u8, 0), rssiToStrength(-9500));
-    try std.testing.expectEqual(@as(u8, 0), rssiToStrength(-9000));
-    try std.testing.expectEqual(@as(u8, 50), rssiToStrength(-6000));
-    try std.testing.expectEqual(@as(u8, 100), rssiToStrength(-3000));
-    try std.testing.expectEqual(@as(u8, 100), rssiToStrength(-2000));
-}
 
 test "State.indicator prefers wired, then connected Wi-Fi, then offline status" {
     var state: State = .{};

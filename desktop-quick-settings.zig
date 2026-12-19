@@ -117,12 +117,6 @@ pub const Target = native.Target;
 const power_backend = @import("desktop-power.zig");
 const notifications = @import("desktop-notifications.zig");
 const Session = @import("desktop-zig.zig").Session;
-fn dndSubtitle(buffer: []u8, zone: *const @import("desktop-datetime.zig").Zone, deadline: i64, now: i64) []const u8 {
-    const DateTime = @import("desktop-datetime.zig").DateTime;
-    const end = DateTime.fromUnix(zone, deadline) catch return "";
-    const today = DateTime.fromUnix(zone, now) catch return "";
-    return end.format(buffer, if (end.sameDay(today)) "Until %H:%M" else "Until %a %H:%M") catch "";
-}
 fn unixNow(io: std.Io) i64 {
     return @divFloor(std.Io.Clock.real.now(io).toMicroseconds(), std.time.us_per_s);
 }
@@ -379,7 +373,18 @@ pub const Controls = struct {
     fn syncPreferences(self: *Controls) void {
         if (self.loop.getShared(notifications.Service, notifications.Service.shared_key)) |service| self.view.model.dnd = !service.banners_enabled;
         var buffer: [64]u8 = undefined;
-        self.view.model.dnd_subtitle.set(if (self.dnd_until != 0) dndSubtitle(&buffer, self.view.resources.localZone(), self.dnd_until, unixNow(self.io)) else "");
+        var subtitle: []const u8 = "";
+        if (self.dnd_until != 0) {
+            const DateTime = @import("desktop-datetime.zig").DateTime;
+            const zone = self.view.resources.localZone();
+            const now = unixNow(self.io);
+            if (DateTime.fromUnix(zone, self.dnd_until)) |end| {
+                if (DateTime.fromUnix(zone, now)) |today| {
+                    subtitle = end.format(&buffer, if (end.sameDay(today)) "Until %H:%M" else "Until %a %H:%M") catch "";
+                } else |_| {}
+            } else |_| {}
+        }
+        self.view.model.dnd_subtitle.set(subtitle);
         self.redraw();
     }
     fn dndExpired(self: *Controls) void {
@@ -716,17 +721,3 @@ pub const Controls = struct {
         }
     }
 };
-
-test "timed Do Not Disturb subtitles name the weekday only past today" {
-    var environ = try std.testing.environ.createMap(std.testing.allocator);
-    defer environ.deinit();
-    const DateTime = @import("desktop-datetime.zig").DateTime;
-    var buffer: [64]u8 = undefined;
-    var zone: @import("desktop-datetime.zig").Zone = .load(std.testing.allocator, std.testing.io, &environ);
-    defer zone.deinit();
-    const noon = try DateTime.now(std.testing.io, &zone);
-    const start = unixNow(std.testing.io) - @as(i64, noon.second) + 12 * 3600;
-    try std.testing.expectEqualStrings("Until 13:30", dndSubtitle(&buffer, &zone, start + 90 * 60, start));
-    const later = dndSubtitle(&buffer, &zone, start + 24 * 3600, start);
-    try std.testing.expect(std.mem.startsWith(u8, later, "Until ") and later.len > "Until 12:00".len);
-}

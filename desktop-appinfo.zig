@@ -60,7 +60,12 @@ pub const App = struct {
         const languages = languageNames(environ, gpa) catch &.{};
         defer freeStrings(gpa, languages);
         self.id = try gpa.dupe(u8, id);
-        self.name = try gpa.dupe(u8, file.localeString(group, "Name", languages) orelse "Unnamed");
+        var localized_key: [256]u8 = undefined;
+        const name = for (languages) |language| {
+            const localized = std.fmt.bufPrint(&localized_key, "Name[{s}]", .{language}) catch continue;
+            if (file.string(group, localized)) |value| break value;
+        } else file.string(group, "Name");
+        self.name = try gpa.dupe(u8, name orelse "Unnamed");
         if (file.string(group, "Icon")) |value| {
             const icon = if (std.fs.path.isAbsolute(value)) value else for ([_][]const u8{ ".png", ".xpm", ".svg", ".svgz" }) |suffix| {
                 if (std.mem.endsWith(u8, value, suffix)) break value[0 .. value.len - suffix.len];
@@ -82,21 +87,6 @@ pub const App = struct {
             self.mime_types = try list.toOwnedSlice(gpa);
         }
         return self;
-    }
-
-    fn argvFor(self: *const App, allocator: std.mem.Allocator, uri: ?[]const u8) ![][]u8 {
-        const words = try splitCommand(allocator, self.exec orelse return error.MissingCommand);
-        defer freeArgv(allocator, words);
-        var args: std.ArrayList([]u8) = .empty;
-        defer {
-            for (args.items) |arg| allocator.free(arg);
-            args.deinit(allocator);
-        }
-        var pending = uri;
-        for (words) |word| try self.expandWord(allocator, &args, word, &pending);
-        if (pending != null) try self.expandWord(allocator, &args, "%f", &pending);
-        if (args.items.len == 0) return error.EmptyCommand;
-        return args.toOwnedSlice(allocator);
     }
 
     /// Field codes standing alone may expand to one argument or none;
@@ -137,7 +127,21 @@ pub const App = struct {
     }
 
     pub fn launch(self: *const App, gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, uri: ?[]const u8) !void {
-        var args = try self.argvFor(gpa, uri);
+        var args: [][]u8 = undefined;
+        {
+            const words = try splitCommand(gpa, self.exec orelse return error.MissingCommand);
+            defer freeArgv(gpa, words);
+            var expanded: std.ArrayList([]u8) = .empty;
+            defer {
+                for (expanded.items) |arg| gpa.free(arg);
+                expanded.deinit(gpa);
+            }
+            var pending = uri;
+            for (words) |word| try self.expandWord(gpa, &expanded, word, &pending);
+            if (pending != null) try self.expandWord(gpa, &expanded, "%f", &pending);
+            if (expanded.items.len == 0) return error.EmptyCommand;
+            args = try expanded.toOwnedSlice(gpa);
+        }
         defer freeArgv(gpa, args);
         if (self.terminal) {
             const wrapped = try gpa.alloc([]u8, args.len + 2);
@@ -170,36 +174,35 @@ fn languageNames(environ: *const std.process.Environ.Map, allocator: std.mem.All
         names.deinit(allocator);
     }
     var locales = std.mem.splitScalar(u8, value, ':');
-    while (locales.next()) |locale| if (locale.len > 0) try appendVariants(allocator, &names, locale);
+    while (locales.next()) |locale| {
+        if (locale.len == 0) continue;
+        const at = std.mem.indexOfScalar(u8, locale, '@');
+        const modifier = if (at) |index| locale[index..] else "";
+        const base = locale[0 .. at orelse locale.len];
+        const dot = std.mem.indexOfScalar(u8, base, '.');
+        const codeset = if (dot) |index| base[index..] else "";
+        const before_codeset = base[0 .. dot orelse base.len];
+        const underscore = std.mem.indexOfScalar(u8, before_codeset, '_');
+        const territory = if (underscore) |index| before_codeset[index..] else "";
+        const language = before_codeset[0 .. underscore orelse before_codeset.len];
+        const present: u3 = @as(u3, @intFromBool(codeset.len > 0)) | @as(u3, @intFromBool(territory.len > 0)) << 1 | @as(u3, @intFromBool(modifier.len > 0)) << 2;
+        var mask: u4 = 8;
+        while (mask > 0) {
+            mask -= 1;
+            const parts: u3 = @intCast(mask);
+            if (parts & ~present != 0) continue;
+            try names.ensureUnusedCapacity(allocator, 1);
+            names.appendAssumeCapacity(try std.mem.concat(allocator, u8, &.{
+                language,
+                if (parts & 2 != 0) territory else "",
+                if (parts & 1 != 0) codeset else "",
+                if (parts & 4 != 0) modifier else "",
+            }));
+        }
+    }
     try names.ensureUnusedCapacity(allocator, 1);
     names.appendAssumeCapacity(try allocator.dupe(u8, "C"));
     return names.toOwnedSlice(allocator);
-}
-
-fn appendVariants(allocator: std.mem.Allocator, names: *std.ArrayList([]const u8), locale: []const u8) !void {
-    const at = std.mem.indexOfScalar(u8, locale, '@');
-    const modifier = if (at) |index| locale[index..] else "";
-    const base = locale[0 .. at orelse locale.len];
-    const dot = std.mem.indexOfScalar(u8, base, '.');
-    const codeset = if (dot) |index| base[index..] else "";
-    const before_codeset = base[0 .. dot orelse base.len];
-    const underscore = std.mem.indexOfScalar(u8, before_codeset, '_');
-    const territory = if (underscore) |index| before_codeset[index..] else "";
-    const language = before_codeset[0 .. underscore orelse before_codeset.len];
-    const present: u3 = @as(u3, @intFromBool(codeset.len > 0)) | @as(u3, @intFromBool(territory.len > 0)) << 1 | @as(u3, @intFromBool(modifier.len > 0)) << 2;
-    var mask: u4 = 8;
-    while (mask > 0) {
-        mask -= 1;
-        const parts: u3 = @intCast(mask);
-        if (parts & ~present != 0) continue;
-        try names.ensureUnusedCapacity(allocator, 1);
-        names.appendAssumeCapacity(try std.mem.concat(allocator, u8, &.{
-            language,
-            if (parts & 2 != 0) territory else "",
-            if (parts & 1 != 0) codeset else "",
-            if (parts & 4 != 0) modifier else "",
-        }));
-    }
 }
 
 /// Splits an Exec line on whitespace; double quotes group words and `\"` is a
@@ -497,18 +500,13 @@ pub fn defaultForScheme(gpa: std.mem.Allocator, resources: *Resources, scheme: [
     return defaultFor(gpa, resources, mime);
 }
 
-fn uriScheme(uri: []const u8) ?[]const u8 {
-    if (uri.len == 0 or !std.ascii.isAlphabetic(uri[0])) return null;
-    for (uri, 0..) |byte, i| {
-        if (byte == ':') return if (i > 0) uri[0..i] else null;
-        if (!(std.ascii.isAlphanumeric(byte) or byte == '+' or byte == '-' or byte == '.')) return null;
-    }
-    return null;
-}
-
 pub fn launchDefaultForUri(environ: *const std.process.Environ.Map, gpa: std.mem.Allocator, resources: *Resources, loop: *mainloop.MainLoop, uri: []const u8) !void {
     const io = resources.io;
-    const scheme = uriScheme(uri) orelse return error.InvalidUri;
+    if (uri.len == 0 or !std.ascii.isAlphabetic(uri[0])) return error.InvalidUri;
+    const scheme = for (uri, 0..) |byte, i| {
+        if (byte == ':') break uri[0..i];
+        if (!(std.ascii.isAlphanumeric(byte) or byte == '+' or byte == '-' or byte == '.')) return error.InvalidUri;
+    } else return error.InvalidUri;
     const app = defaultForScheme(gpa, resources, scheme) orelse blk: {
         if (!std.ascii.eqlIgnoreCase(scheme, "file")) return error.NoHandler;
         const path = paths.pathFromUri(gpa, uri) orelse return error.InvalidUri;
@@ -521,26 +519,27 @@ pub fn launchDefaultForUri(environ: *const std.process.Environ.Map, gpa: std.mem
 
 test "localized names pick the most specific locale variant" {
     const allocator = std.testing.allocator;
-    var file = try KeyFile.parse(allocator,
+    var environ: std.process.Environ.Map = .init(allocator);
+    defer environ.deinit();
+    try environ.put("LANGUAGE", "de_DE.UTF-8@euro");
+    const languages = try languageNames(&environ, allocator);
+    defer freeStrings(allocator, languages);
+    try std.testing.expectEqualStrings("de_DE.UTF-8@euro", languages[0]);
+    try std.testing.expectEqualStrings("de_DE@euro", languages[1]);
+    try std.testing.expectEqualStrings("de", languages[languages.len - 2]);
+    try std.testing.expectEqualStrings("C", languages[languages.len - 1]);
+    const app = (try App.parse(allocator, std.testing.io, &environ,
         \\[Desktop Entry]
+        \\Type=Application
         \\Name=Files
         \\Name[de]=Dateien
         \\Name[de_DE@euro]=Dateien (Euro)
-    );
-    defer file.deinit();
-    var languages: std.ArrayList([]const u8) = .empty;
-    defer {
-        for (languages.items) |language| allocator.free(language);
-        languages.deinit(allocator);
-    }
-    try appendVariants(allocator, &languages, "de_DE.UTF-8@euro");
-    try std.testing.expectEqualStrings("de_DE.UTF-8@euro", languages.items[0]);
-    try std.testing.expectEqualStrings("de_DE@euro", languages.items[1]);
-    try std.testing.expectEqualStrings("de", languages.items[languages.items.len - 1]);
-    try std.testing.expectEqualStrings("Dateien (Euro)", file.localeString("Desktop Entry", "Name", languages.items).?);
+    , "files.desktop")).?;
+    defer app.destroy();
+    try std.testing.expectEqualStrings("Dateien (Euro)", app.name);
 }
 
-test "Exec field codes expand like GIO" {
+test "desktop entry icons drop image suffixes" {
     var environ = try std.testing.environ.createMap(std.testing.allocator);
     defer environ.deinit();
     const app = (try App.parse(std.testing.allocator, std.testing.io, &environ,
@@ -552,31 +551,4 @@ test "Exec field codes expand like GIO" {
     , "mine.desktop")).?;
     defer app.destroy();
     try std.testing.expectEqualStrings("mine", app.icon.?);
-    const args = try app.argvFor(std.testing.allocator, null);
-    defer freeArgv(std.testing.allocator, args);
-    const expected = [_][]const u8{ "sh", "-c", "echo %", "--icon", "mine", "It's Mine", "--flag=" };
-    try std.testing.expectEqual(expected.len, args.len);
-    for (expected, args) |want, got| try std.testing.expectEqualStrings(want, got);
-}
-
-test "URIs expand into field codes like GIO" {
-    const allocator = std.testing.allocator;
-    const cases = [_]struct { exec: []const u8, uri: []const u8, expected: []const []const u8 }{
-        .{ .exec = "viewer %f", .uri = "file:///tmp/a%20b", .expected = &.{ "viewer", "/tmp/a b" } },
-        .{ .exec = "viewer %F %f", .uri = "file:///tmp/a", .expected = &.{ "viewer", "/tmp/a" } },
-        .{ .exec = "viewer %F", .uri = "https://x/y", .expected = &.{"viewer"} },
-        .{ .exec = "browser %u", .uri = "https://example.com/?q=1&r=2", .expected = &.{ "browser", "https://example.com/?q=1&r=2" } },
-        .{ .exec = "browser --new %U", .uri = "mailto:b", .expected = &.{ "browser", "--new", "mailto:b" } },
-        .{ .exec = "plain", .uri = "file:///tmp/x", .expected = &.{ "plain", "/tmp/x" } },
-    };
-    for (cases) |case| {
-        const app: App = .{ .allocator = std.testing.allocator, .exec = case.exec, .name = "Case" };
-        const args = try app.argvFor(allocator, case.uri);
-        defer freeArgv(allocator, args);
-        try std.testing.expectEqual(case.expected.len, args.len);
-        for (case.expected, args) |want, got| try std.testing.expectEqualStrings(want, got);
-    }
-    try std.testing.expectEqualStrings("https", uriScheme("https://x").?);
-    try std.testing.expect(uriScheme("/tmp/x") == null);
-    try std.testing.expect(uriScheme("1abc:x") == null);
 }

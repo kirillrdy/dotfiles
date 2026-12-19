@@ -272,7 +272,63 @@ pub const Font = struct {
             defer simple.deinit(allocator);
             var simple_ends: std.ArrayList(u16) = .empty;
             defer simple_ends.deinit(allocator);
-            try parseSimple(allocator, data, @intCast(contours), &simple, &simple_ends);
+            {
+                // Simple glyph: contour end points, run-length flags, then x and y deltas.
+                const contour_count: usize = @intCast(contours);
+                var count: usize = 0;
+                for (0..contour_count) |i| {
+                    const end = try data.u16At(10 + 2 * i);
+                    if (i > 0 and end <= simple_ends.items[i - 1]) return error.InvalidFont;
+                    try simple_ends.append(allocator, end);
+                    count = @as(usize, end) + 1;
+                }
+                if (count > 65535) return error.InvalidFont;
+                var offset = 10 + 2 * contour_count;
+                offset += 2 + @as(usize, try data.u16At(offset));
+                const flags = try allocator.alloc(u8, count);
+                defer allocator.free(flags);
+                var i: usize = 0;
+                while (i < count) {
+                    const flag = try data.u8At(offset);
+                    offset += 1;
+                    flags[i] = flag;
+                    i += 1;
+                    if (flag & 0x08 != 0) {
+                        const repeat = try data.u8At(offset);
+                        offset += 1;
+                        for (0..repeat) |_| {
+                            if (i >= count) return error.InvalidFont;
+                            flags[i] = flag;
+                            i += 1;
+                        }
+                    }
+                }
+                try simple.ensureUnusedCapacity(allocator, count);
+                var x: i32 = 0;
+                for (flags) |flag| {
+                    if (flag & 0x02 != 0) {
+                        const value: i32 = try data.u8At(offset);
+                        offset += 1;
+                        x += if (flag & 0x10 != 0) value else -value;
+                    } else if (flag & 0x10 == 0) {
+                        x += try data.i16At(offset);
+                        offset += 2;
+                    }
+                    simple.appendAssumeCapacity(.{ .x = @floatFromInt(x), .y = 0, .on = flag & 0x01 != 0 });
+                }
+                var y: i32 = 0;
+                for (flags, simple.items) |flag, *point| {
+                    if (flag & 0x04 != 0) {
+                        const value: i32 = try data.u8At(offset);
+                        offset += 1;
+                        y += if (flag & 0x20 != 0) value else -value;
+                    } else if (flag & 0x20 == 0) {
+                        y += try data.i16At(offset);
+                        offset += 2;
+                    }
+                    point.y = @floatFromInt(y);
+                }
+            }
             try self.vary(allocator, glyph, coords, simple.items, simple_ends.items);
             try points.appendSlice(allocator, simple.items);
             for (simple_ends.items) |end| try ends.append(allocator, std.math.cast(u16, base + end) orelse return error.InvalidFont);
@@ -362,62 +418,6 @@ pub const Font = struct {
         scaled_offset: bool = false,
         matrix: [4]f32 = .{ 1, 0, 0, 1 },
     };
-
-    fn parseSimple(allocator: std.mem.Allocator, data: Bytes, contours: usize, points: *std.ArrayList(Point), ends: *std.ArrayList(u16)) Error!void {
-        var count: usize = 0;
-        for (0..contours) |i| {
-            const end = try data.u16At(10 + 2 * i);
-            if (i > 0 and end <= ends.items[i - 1]) return error.InvalidFont;
-            try ends.append(allocator, end);
-            count = @as(usize, end) + 1;
-        }
-        if (count > 65535) return error.InvalidFont;
-        var offset = 10 + 2 * contours;
-        offset += 2 + @as(usize, try data.u16At(offset));
-        const flags = try allocator.alloc(u8, count);
-        defer allocator.free(flags);
-        var i: usize = 0;
-        while (i < count) {
-            const flag = try data.u8At(offset);
-            offset += 1;
-            flags[i] = flag;
-            i += 1;
-            if (flag & 0x08 != 0) {
-                const repeat = try data.u8At(offset);
-                offset += 1;
-                for (0..repeat) |_| {
-                    if (i >= count) return error.InvalidFont;
-                    flags[i] = flag;
-                    i += 1;
-                }
-            }
-        }
-        try points.ensureUnusedCapacity(allocator, count);
-        var x: i32 = 0;
-        for (flags) |flag| {
-            if (flag & 0x02 != 0) {
-                const value: i32 = try data.u8At(offset);
-                offset += 1;
-                x += if (flag & 0x10 != 0) value else -value;
-            } else if (flag & 0x10 == 0) {
-                x += try data.i16At(offset);
-                offset += 2;
-            }
-            points.appendAssumeCapacity(.{ .x = @floatFromInt(x), .y = 0, .on = flag & 0x01 != 0 });
-        }
-        var y: i32 = 0;
-        for (flags, points.items) |flag, *point| {
-            if (flag & 0x04 != 0) {
-                const value: i32 = try data.u8At(offset);
-                offset += 1;
-                y += if (flag & 0x20 != 0) value else -value;
-            } else if (flag & 0x20 == 0) {
-                y += try data.i16At(offset);
-                offset += 2;
-            }
-            point.y = @floatFromInt(y);
-        }
-    }
 
     fn vary(self: *const Font, allocator: std.mem.Allocator, glyph: u32, coords: []const f32, points: []Point, ends: []const u16) Error!void {
         const gvar = self.gvar orelse return;
@@ -763,11 +763,14 @@ test "malformed fvar axis ranges are widened instead of breaking clamping" {
 
 test "simple glyphs reject repeated contour ends" {
     var glyph: [16]u8 = @splat(0);
+    std.mem.writeInt(i16, glyph[0..2], 2, .big);
     std.mem.writeInt(u16, glyph[10..12], 1, .big);
     std.mem.writeInt(u16, glyph[12..14], 1, .big);
+    const loca: [4]u8 = .{ 0, 0, 0, glyph.len / 2 };
+    const font: Font = .{ .data = .{ .data = &.{} }, .num_glyphs = 1, .glyf = .{ .data = &glyph }, .loca = .{ .data = &loca } };
     var points: std.ArrayList(Font.Point) = .empty;
     defer points.deinit(std.testing.allocator);
     var ends: std.ArrayList(u16) = .empty;
     defer ends.deinit(std.testing.allocator);
-    try std.testing.expectError(error.InvalidFont, Font.parseSimple(std.testing.allocator, .{ .data = &glyph }, 2, &points, &ends));
+    try std.testing.expectError(error.InvalidFont, font.glyphPoints(std.testing.allocator, 0, &.{}, &points, &ends, 0));
 }

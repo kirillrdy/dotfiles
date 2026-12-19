@@ -578,16 +578,6 @@ pub const Keymap = struct {
     pub fn repeats(self: *const Keymap, code: u32) bool {
         return code < self.keys.len and self.keys[code].defined and self.keys[code].repeats;
     }
-
-    pub fn groupCount(self: *const Keymap) u32 {
-        var count: usize = 1;
-        for (self.keys) |key| count = @max(count, key.groups.items.len);
-        return @intCast(count);
-    }
-
-    pub fn modifierMask(self: *const Keymap, code: u32) u32 {
-        return if (code < self.keys.len and self.keys[code].defined) self.keys[code].modmap else 0;
-    }
 };
 
 pub const State = struct {
@@ -849,14 +839,6 @@ pub const Compose = struct {
     node: u32 = 0,
     previous: u32 = 0,
 
-    pub fn feed(self: *Compose, sym: u32) Status {
-        // Modifier keysyms (Shift..Hyper, ISO level/group, Mode_switch, Num_Lock) leave the sequence alone.
-        if ((sym >= 0xffe1 and sym <= 0xffee) or (sym >= 0xfe01 and sym <= 0xfe13) or sym == 0xff7e or sym == 0xff7f) return self.status();
-        const from: u32 = if (self.table.nodes.items[self.node].leaf) 0 else self.node;
-        self.previous = from;
-        self.node = self.table.edges.get(@as(u64, from) << 32 | sym) orelse 0;
-        return self.status();
-    }
     fn status(self: *const Compose) Status {
         if (self.node == 0) return if (self.previous != 0) .cancelled else .nothing;
         return if (self.table.nodes.items[self.node].leaf) .composed else .composing;
@@ -973,36 +955,33 @@ test "compose sequences complete, cancel, ignore modifiers and override prefixes
     try table.parse(
         \\# comment
         \\<dead_acute> <e> : "é" eacute
-        \\<Multi_key> <a> <e> : "æ"
-        \\<Multi_key> <o> : "\x41\102" # escapes
-        \\<Multi_key> <o> <o> : "°"
-        \\<Multi_key> <U0063> <slash> : cent
+        \\<dead_grave> <a> <e> : "æ"
+        \\<dead_grave> <o> : "\x41\102" # escapes
+        \\<dead_grave> <o> <o> : "°"
+        \\<dead_grave> <U0063> <slash> : cent
         \\<dead_acute> <dead_acute> : "´"
         \\<dead_acute> <dead_acute> : "''"
     , .{ .io = std.testing.io, .environ = &environ, .locale_dir = "/nonexistent", .locale = "C" }, 0);
-    var compose: Compose = .{ .table = table };
-    var buffer: [16]u8 = undefined;
-    try std.testing.expectEqual(Status.nothing, compose.feed('x'));
-    try std.testing.expectEqual(Status.composing, compose.feed(0xfe51));
-    try std.testing.expectEqual(Status.composing, compose.feed(0xffe1));
-    try std.testing.expectEqual(Status.composed, compose.feed('e'));
-    try std.testing.expectEqualStrings("é", compose.utf8(&buffer));
-    try std.testing.expectEqual(Status.composing, compose.feed(0xff20));
-    try std.testing.expectEqual(Status.cancelled, compose.feed('z'));
-    try std.testing.expectEqual(Status.nothing, compose.feed('z'));
-    _ = compose.feed(0xff20);
-    _ = compose.feed('o');
-    try std.testing.expectEqual(Status.composed, compose.feed('o'));
-    try std.testing.expectEqualStrings("°", compose.utf8(&buffer));
-    compose.reset();
-    _ = compose.feed(0xff20);
-    _ = compose.feed('c');
-    try std.testing.expectEqual(Status.composed, compose.feed('/'));
-    try std.testing.expectEqualStrings("¢", compose.utf8(&buffer));
-    compose.reset();
-    _ = compose.feed(0xfe51);
-    try std.testing.expectEqual(Status.composed, compose.feed(0xfe51));
-    try std.testing.expectEqualStrings("''", compose.utf8(&buffer));
+    // us(intl) evdev codes: 40 dead_acute, 41 dead_grave, 42 Shift_L, 18 e, 24 o, 44 z, 45 x, 46 c, 53 slash.
+    const map = try Keymap.parse(std.testing.allocator, @import("xkb-reference").us_intl);
+    var keyboard: Keyboard = .{ .map = map, .state = .{ .keymap = map }, .compose = .{ .table = table } };
+    defer keyboard.deinit();
+    var buffer: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("x", keyboard.text(45, &buffer));
+    try std.testing.expectEqualStrings("", keyboard.text(40, &buffer));
+    try std.testing.expectEqualStrings("", keyboard.text(42, &buffer));
+    try std.testing.expectEqualStrings("é", keyboard.text(18, &buffer));
+    try std.testing.expectEqualStrings("", keyboard.text(41, &buffer));
+    try std.testing.expectEqualStrings("", keyboard.text(44, &buffer));
+    try std.testing.expectEqualStrings("z", keyboard.text(44, &buffer));
+    try std.testing.expectEqualStrings("", keyboard.text(41, &buffer));
+    try std.testing.expectEqualStrings("", keyboard.text(24, &buffer));
+    try std.testing.expectEqualStrings("°", keyboard.text(24, &buffer));
+    try std.testing.expectEqualStrings("", keyboard.text(41, &buffer));
+    try std.testing.expectEqualStrings("", keyboard.text(46, &buffer));
+    try std.testing.expectEqualStrings("¢", keyboard.text(53, &buffer));
+    try std.testing.expectEqualStrings("", keyboard.text(40, &buffer));
+    try std.testing.expectEqualStrings("''", keyboard.text(40, &buffer));
 }
 
 test "malformed keymaps fail instead of panicking" {
@@ -1132,7 +1111,14 @@ pub const Keyboard = struct {
         if (self.modifiers() & (control | alt | super) != 0) return "";
         var value: []const u8 = undefined;
         if (self.compose) |*compose| {
-            switch (compose.feed(self.symbol(code))) {
+            const sym = self.symbol(code);
+            // Modifier keysyms (Shift..Hyper, ISO level/group, Mode_switch, Num_Lock) leave the sequence alone.
+            if (!((sym >= 0xffe1 and sym <= 0xffee) or (sym >= 0xfe01 and sym <= 0xfe13) or sym == 0xff7e or sym == 0xff7f)) {
+                const from: u32 = if (compose.table.nodes.items[compose.node].leaf) 0 else compose.node;
+                compose.previous = from;
+                compose.node = compose.table.edges.get(@as(u64, from) << 32 | sym) orelse 0;
+            }
+            switch (compose.status()) {
                 .composing => return "",
                 .composed => {
                     value = compose.utf8(buffer);

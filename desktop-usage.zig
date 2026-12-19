@@ -96,14 +96,6 @@ fn localTime(allocator: std.mem.Allocator, zone: *const Zone, unix_time: i64, co
     return allocator.dupe(u8, try value.format(&buffer, format));
 }
 
-pub fn resetText(allocator: std.mem.Allocator, reset_at: ?i64, now: i64) ![]const u8 {
-    const reset = reset_at orelse return "Resets: —";
-    const m: u64 = @intCast(@max(0, @divFloor(reset - now, 60)));
-    if (m >= 1440) return std.fmt.allocPrint(allocator, "Resets in {d}d {d}h", .{ m / 1440, m / 60 % 24 });
-    if (m >= 60) return std.fmt.allocPrint(allocator, "Resets in {d}h {d}m", .{ m / 60, m % 60 });
-    return if (m > 0) std.fmt.allocPrint(allocator, "Resets in {d}m", .{m}) else "Resets in now";
-}
-
 const periods = [2]i64{ 5 * 3600, 7 * 86400 };
 
 pub fn pace(reset_at: ?i64, now: i64, period: i64) ?f64 {
@@ -129,7 +121,19 @@ pub fn update(allocator: std.mem.Allocator, zone: *const Zone, report: Report, i
         };
         const left = 100 - std.math.clamp(w.used, 0, 100);
         const expected = pace(w.reset_at, now, periods[i]);
-        window.* = .{ .percent = left, .reset = try resetText(allocator, w.reset_at, now), .pace = expected };
+        var reset_text: []const u8 = "Resets: —";
+        if (w.reset_at) |reset| {
+            const m: u64 = @intCast(@max(0, @divFloor(reset - now, 60)));
+            reset_text = if (m >= 1440)
+                try std.fmt.allocPrint(allocator, "Resets in {d}d {d}h", .{ m / 1440, m / 60 % 24 })
+            else if (m >= 60)
+                try std.fmt.allocPrint(allocator, "Resets in {d}h {d}m", .{ m / 60, m % 60 })
+            else if (m > 0)
+                try std.fmt.allocPrint(allocator, "Resets in {d}m", .{m})
+            else
+                "Resets in now";
+        }
+        window.* = .{ .percent = left, .reset = reset_text, .pace = expected };
         if (i == 0) items[0].text = try std.fmt.allocPrint(allocator, "{d:.0}%", .{left});
         try tooltip.appendSlice(try std.fmt.allocPrint(allocator, "\n{s}: {d:.0}% remaining", .{ label, left }));
         if (w.reset_at) |reset| try tooltip.appendSlice(localTime(allocator, zone, reset, ", resets %a %H:%M") catch "");
@@ -327,27 +331,6 @@ pub const antigravity = struct {
         return windows;
     }
 
-    const Token = union(enum) { token: []const u8, expired };
-
-    pub fn parseToken(allocator: std.mem.Allocator, raw: []const u8, now: i64) !Token {
-        var text = raw;
-        const prefix = "go-keyring-base64:";
-        if (std.mem.startsWith(u8, text, prefix)) {
-            const encoded = text[prefix.len..];
-            const decoded = try allocator.alloc(u8, try std.base64.standard.Decoder.calcSizeForSlice(encoded));
-            try std.base64.standard.Decoder.decode(decoded, encoded);
-            text = decoded;
-        }
-        const parsed = parseJson(allocator, text) catch return .{ .token = std.mem.trim(u8, text, " \n\r\t") };
-        const nested = jsonGet(parsed, "token");
-        const token = if (nested == .object) nested else parsed;
-        const access = jsonString(jsonGet(token, "access_token"));
-        const value = if (access.len > 0) access else jsonString(jsonGet(token, "accessToken"));
-        if (value.len == 0) return error.NoToken;
-        if (datetime.parseTimestamp(jsonString(jsonGet(token, "expiry")))) |expiry| if (expiry <= now) return .expired;
-        return .{ .token = value };
-    }
-
     const service = "org.freedesktop.secrets";
     const root = "/org/freedesktop/secrets";
     const Secret = struct { dbus.ObjectPath, dbus.Bytes, dbus.Bytes, []const u8 };
@@ -398,11 +381,23 @@ pub const antigravity = struct {
         const home_path = environ.get("HOME") orelse return error.NoHome;
         const home = try std.Io.Dir.cwd().openDir(io, home_path, .{});
         defer home.close(io);
-        const credentials = try parseToken(allocator, try secret(allocator, io, environ), now);
-        const token = switch (credentials) {
-            .token => |value| value,
-            .expired => return unavailable(name, "Antigravity login expired; run agy to refresh it"),
-        };
+        var text = try secret(allocator, io, environ);
+        const prefix = "go-keyring-base64:";
+        if (std.mem.startsWith(u8, text, prefix)) {
+            const encoded = text[prefix.len..];
+            const decoded = try allocator.alloc(u8, try std.base64.standard.Decoder.calcSizeForSlice(encoded));
+            try std.base64.standard.Decoder.decode(decoded, encoded);
+            text = decoded;
+        }
+        var token: []const u8 = undefined;
+        if (parseJson(allocator, text)) |parsed| {
+            const nested = jsonGet(parsed, "token");
+            const credentials = if (nested == .object) nested else parsed;
+            const access = jsonString(jsonGet(credentials, "access_token"));
+            token = if (access.len > 0) access else jsonString(jsonGet(credentials, "accessToken"));
+            if (token.len == 0) return error.NoToken;
+            if (datetime.parseTimestamp(jsonString(jsonGet(credentials, "expiry")))) |expiry| if (expiry <= now) return unavailable(name, "Antigravity login expired; run agy to refresh it");
+        } else |_| token = std.mem.trim(u8, text, " \n\r\t");
         const project = std.mem.trim(u8, home.readFileAlloc(io, agy_dir ++ "/cache/default_project_id.txt", allocator, .limited(4 * 1024 * 1024)) catch "", " \n\r\t");
         const body = if (project.len > 0 and std.mem.indexOfAny(u8, project, "\"\\") == null) try std.fmt.allocPrint(allocator, "{{\"project\":\"{s}\"}}", .{project}) else "{}";
         const headers = [_]std.http.Header{

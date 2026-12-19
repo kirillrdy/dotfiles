@@ -7,15 +7,11 @@ const linux = std.os.linux;
 const default_helper = "/run/wrappers/bin/unix_chkpwd";
 
 pub fn authenticate(allocator: std.mem.Allocator, io: std.Io, user: []const u8, password: []const u8) bool {
-    const ok = authenticateWith(allocator, io, default_helper, user, password);
+    const ok = password.len != 0 and password.len <= 4096 and
+        runHelper(allocator, io, default_helper, user, "nonull", password) and
+        runHelper(allocator, io, default_helper, user, "chkexpiry", null);
     if (!ok) std.log.warn("auth: authentication failure for {s}", .{user});
     return ok;
-}
-
-fn authenticateWith(allocator: std.mem.Allocator, io: std.Io, helper: []const u8, user: []const u8, password: []const u8) bool {
-    if (password.len == 0 or password.len > 4096) return false;
-    if (!runHelper(allocator, io, helper, user, "nonull", password)) return false;
-    return runHelper(allocator, io, helper, user, "chkexpiry", null);
 }
 
 /// Runs the helper with an empty environment; `password`, when given, is
@@ -77,8 +73,9 @@ test "unix_chkpwd authentication checks password on stdin and account expiry" {
     const helper = path_buf[0..try tmp.dir.realPathFile(io, "chkpwd", &path_buf)];
     const allocator = std.testing.allocator;
 
-    try std.testing.expect(authenticateWith(allocator, io, helper, "fixture-user", "fixture-password"));
-    try std.testing.expect(!authenticateWith(allocator, io, helper, "fixture-user", "wrong-password"));
-    try std.testing.expect(!authenticateWith(allocator, io, helper, "other-user", "fixture-password"));
-    try std.testing.expect(!authenticateWith(allocator, io, helper, "fixture-user", ""));
+    try std.testing.expect(runHelper(allocator, io, helper, "fixture-user", "nonull", "fixture-password"));
+    try std.testing.expect(!runHelper(allocator, io, helper, "fixture-user", "nonull", "wrong-password"));
+    try std.testing.expect(!runHelper(allocator, io, helper, "other-user", "nonull", "fixture-password"));
+    try std.testing.expect(runHelper(allocator, io, helper, "fixture-user", "chkexpiry", null));
+    try std.testing.expect(!runHelper(allocator, io, helper, "other-user", "chkexpiry", null));
 }

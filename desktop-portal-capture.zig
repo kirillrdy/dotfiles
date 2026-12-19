@@ -328,13 +328,25 @@ pub const Operation = struct {
             const encoded = encodeCropPng(allocator, surface, @intCast(x), @intCast(y), @intCast(w), @intCast(h)) catch return self.finish(2, null);
             defer allocator.free(encoded);
             const files = @import("desktop-paths.zig");
-            const prefix = std.fmt.allocPrint(allocator, "{s}/desktop-screenshot-", .{self.resources.dirs().runtime}) catch return self.finish(2, null);
-            defer allocator.free(prefix);
-            const created = files.createTemporary(allocator, self.io, prefix) catch return self.finish(2, null);
-            const filename = created.path;
+            const filename = std.fmt.allocPrint(allocator, "{s}/desktop-screenshot-XXXXXX", .{self.resources.dirs().runtime}) catch return self.finish(2, null);
             defer allocator.free(filename);
             const io = self.io;
-            const file = std.Io.File{ .handle = created.fd, .flags = .{ .nonblocking = false } };
+            const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+            const handle = for (0..100) |_| {
+                var random: [6]u8 = undefined;
+                io.random(&random);
+                for (random, filename[filename.len - random.len ..]) |byte, *slot| slot.* = alphabet[byte % alphabet.len];
+                const created = std.Io.Dir.cwd().createFile(io, filename, .{
+                    .read = true,
+                    .exclusive = true,
+                    .permissions = .fromMode(0o600),
+                }) catch |err| switch (err) {
+                    error.PathAlreadyExists => continue,
+                    else => return self.finish(2, null),
+                };
+                break created.handle;
+            } else return self.finish(2, null);
+            const file = std.Io.File{ .handle = handle, .flags = .{ .nonblocking = false } };
             defer file.close(io);
             file.writeStreamingAll(io, encoded) catch {
                 std.Io.Dir.cwd().deleteFile(io, filename) catch {};

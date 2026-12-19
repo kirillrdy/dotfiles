@@ -89,14 +89,6 @@ pub const DateTime = struct {
         return civilFromDays(self.days).day;
     }
 
-    pub fn dayOfWeek(self: DateTime) i32 {
-        return @intCast(@mod(self.days + 3, 7) + 1);
-    }
-
-    fn dayOfYear(self: DateTime) i32 {
-        return @intCast(self.days - daysFromCivil(self.year(), 1, 1) + 1);
-    }
-
     pub fn hour(self: DateTime) u32 {
         return self.second / 3600;
     }
@@ -141,7 +133,7 @@ pub const DateTime = struct {
                 'f' => try number(writer, self.microsecond, '0', 6),
                 'H' => try number(writer, self.hour(), if (pad) '0' else null, 2),
                 'I' => try number(writer, hour12, if (pad) '0' else null, 2),
-                'j' => try number(writer, self.dayOfYear(), if (pad) '0' else null, 3),
+                'j' => try number(writer, self.days - daysFromCivil(date.year, 1, 1) + 1, if (pad) '0' else null, 3),
                 'm' => try number(writer, date.month, if (pad) '0' else null, 2),
                 'M' => try number(writer, self.minute(), if (pad) '0' else null, 2),
                 'p' => try writer.writeAll(if (self.hour() < 12) "AM" else "PM"),
@@ -413,8 +405,8 @@ test "parse RFC 3339 timestamps as Unix seconds" {
 
 test "calendar arithmetic clamps months and crosses leap days and years" {
     const leap = try DateTime.local(2024, 2, 29, 12, 0, 0);
-    try std.testing.expectEqual(@as(i32, 60), leap.dayOfYear());
-    try std.testing.expectEqual(@as(i32, 4), leap.dayOfWeek());
+    var buffer: [8]u8 = undefined;
+    try std.testing.expectEqualStrings("060", try leap.format(&buffer, "%j"));
     const next = try leap.addDays(1);
     try std.testing.expectEqual(@as(i32, 3), next.month());
     try std.testing.expectEqual(@as(i32, 1), next.day());
@@ -426,8 +418,7 @@ test "calendar arithmetic clamps months and crosses leap days and years" {
     try std.testing.expectEqual(@as(i32, 29), back.day());
     const new_year = try (try DateTime.local(2023, 12, 31, 12, 0, 0)).addDays(1);
     try std.testing.expectEqual(@as(i32, 2024), new_year.year());
-    try std.testing.expectEqual(@as(i32, 1), new_year.dayOfYear());
-    try std.testing.expectEqual(@as(i32, 7), (try DateTime.local(2024, 3, 3, 12, 0, 0)).dayOfWeek());
+    try std.testing.expectEqualStrings("001", try new_year.format(&buffer, "%j"));
     try std.testing.expect(leap.sameDay(try DateTime.local(2024, 2, 29, 23, 59, 0)));
     try std.testing.expectError(error.DateUnavailable, DateTime.local(2023, 2, 29, 0, 0, 0));
     for ([_]i64{ -719468 - 1, -1, 0, 59, 11016, 19782, 2932896 }) |days| {

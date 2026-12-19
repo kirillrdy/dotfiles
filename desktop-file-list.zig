@@ -24,23 +24,21 @@ pub fn matches(entry: Entry, rules: []const Rule, database: ?*const mime.Databas
     if (entry.directory or rules.len == 0) return true;
     for (rules) |rule| {
         if (!rule.mime) {
-            if (simpleMatch(rule.pattern, entry.name)) return true;
+            const view = std.unicode.Utf8View.init(entry.name) catch continue;
+            var characters: std.ArrayList(u21) = .empty;
+            var buffer: [1024]u8 = undefined;
+            var fixed = std.heap.FixedBufferAllocator.init(&buffer);
+            var iterator = view.iterator();
+            const decoded = while (iterator.nextCodepoint()) |point| {
+                characters.append(fixed.allocator(), point) catch break false;
+            } else true;
+            if (decoded and matchFrom(rule.pattern, characters.items)) return true;
         } else if (entry.content_type) |content_type| {
             const db = database orelse continue;
             if (db.isA(content_type, rule.pattern)) return true;
         }
     }
     return false;
-}
-
-fn simpleMatch(pattern: []const u8, name: []const u8) bool {
-    const view = std.unicode.Utf8View.init(name) catch return false;
-    var characters: std.ArrayList(u21) = .empty;
-    var buffer: [1024]u8 = undefined;
-    var fixed = std.heap.FixedBufferAllocator.init(&buffer);
-    var iterator = view.iterator();
-    while (iterator.nextCodepoint()) |point| characters.append(fixed.allocator(), point) catch return false;
-    return matchFrom(pattern, characters.items);
 }
 
 fn matchFrom(pattern: []const u8, name: []const u21) bool {
@@ -125,6 +123,64 @@ pub const Scan = struct {
             const stat = std.Io.Dir.cwd().statFile(self.io, full, .{}) catch
                 (std.Io.Dir.cwd().statFile(self.io, full, .{ .follow_symlinks = false }) catch continue);
             const label = try displayName(allocator, item.name);
+            // GLib's g_utf8_collate_key_for_filename on bytes: dots sort first and
+            // digit runs compare by value, so "file9" comes before "file10".
+            const sentinel = "\x01\x01\x01";
+            var key: std.ArrayList(u8) = .empty;
+            defer key.deinit(allocator);
+            var zero_counts: std.ArrayList(u8) = .empty;
+            defer zero_counts.deinit(allocator);
+            var prev: usize = 0;
+            var p: usize = 0;
+            while (p < label.len) : (p += 1) {
+                switch (label[p]) {
+                    '.' => {
+                        try key.appendSlice(allocator, label[prev..p]);
+                        try key.appendSlice(allocator, sentinel ++ "\x01");
+                        prev = p + 1;
+                    },
+                    '0'...'9' => {
+                        try key.appendSlice(allocator, label[prev..p]);
+                        try key.appendSlice(allocator, sentinel ++ "\x02");
+                        prev = p;
+                        var leading_zeros: usize = undefined;
+                        var digits: usize = undefined;
+                        if (label[p] == '0') {
+                            leading_zeros = 1;
+                            digits = 0;
+                        } else {
+                            leading_zeros = 0;
+                            digits = 1;
+                        }
+                        while (true) {
+                            p += 1;
+                            if (p >= label.len) break;
+                            if (label[p] == '0' and digits == 0) {
+                                leading_zeros += 1;
+                            } else if (std.ascii.isDigit(label[p])) {
+                                digits += 1;
+                            } else {
+                                if (digits == 0) {
+                                    digits += 1;
+                                    leading_zeros -= 1;
+                                }
+                                break;
+                            }
+                        }
+                        while (digits > 1) : (digits -= 1) try key.append(allocator, ':');
+                        if (leading_zeros > 0) {
+                            try zero_counts.append(allocator, @truncate(leading_zeros));
+                            prev += leading_zeros;
+                        }
+                        try key.appendSlice(allocator, label[prev..p]);
+                        prev = p;
+                        p -= 1;
+                    },
+                    else => {},
+                }
+            }
+            try key.appendSlice(allocator, label[prev..p]);
+            try key.appendSlice(allocator, zero_counts.items);
             try self.entries.append(allocator, .{
                 .name = item.name,
                 .label = label,
@@ -133,7 +189,7 @@ pub const Scan = struct {
                 .hidden = item.name[0] == '.' or listed(hidden_list, item.name),
                 .size = stat.size,
                 .modified = @intCast(@max(0, stat.mtime.toSeconds())),
-                .sort_key = try collateKeyForFilename(allocator, label),
+                .sort_key = try key.toOwnedSlice(allocator),
             });
         }
     }
@@ -144,68 +200,6 @@ pub const Scan = struct {
         return std.ascii.lessThanIgnoreCase(left.name, right.name);
     }
 };
-
-/// GLib's g_utf8_collate_key_for_filename on bytes: dots sort first and digit
-/// runs compare by value, so "file9" comes before "file10".
-fn collateKeyForFilename(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
-    const sentinel = "\x01\x01\x01";
-    var result: std.ArrayList(u8) = .empty;
-    defer result.deinit(allocator);
-    var append: std.ArrayList(u8) = .empty;
-    defer append.deinit(allocator);
-    var prev: usize = 0;
-    var p: usize = 0;
-    while (p < text.len) : (p += 1) {
-        switch (text[p]) {
-            '.' => {
-                try result.appendSlice(allocator, text[prev..p]);
-                try result.appendSlice(allocator, sentinel ++ "\x01");
-                prev = p + 1;
-            },
-            '0'...'9' => {
-                try result.appendSlice(allocator, text[prev..p]);
-                try result.appendSlice(allocator, sentinel ++ "\x02");
-                prev = p;
-                var leading_zeros: usize = undefined;
-                var digits: usize = undefined;
-                if (text[p] == '0') {
-                    leading_zeros = 1;
-                    digits = 0;
-                } else {
-                    leading_zeros = 0;
-                    digits = 1;
-                }
-                while (true) {
-                    p += 1;
-                    if (p >= text.len) break;
-                    if (text[p] == '0' and digits == 0) {
-                        leading_zeros += 1;
-                    } else if (std.ascii.isDigit(text[p])) {
-                        digits += 1;
-                    } else {
-                        if (digits == 0) {
-                            digits += 1;
-                            leading_zeros -= 1;
-                        }
-                        break;
-                    }
-                }
-                while (digits > 1) : (digits -= 1) try result.append(allocator, ':');
-                if (leading_zeros > 0) {
-                    try append.append(allocator, @truncate(leading_zeros));
-                    prev += leading_zeros;
-                }
-                try result.appendSlice(allocator, text[prev..p]);
-                prev = p;
-                p -= 1;
-            },
-            else => {},
-        }
-    }
-    try result.appendSlice(allocator, text[prev..p]);
-    try result.appendSlice(allocator, append.items);
-    return result.toOwnedSlice(allocator);
-}
 
 fn listed(list: []const u8, name: []const u8) bool {
     var lines = std.mem.splitScalar(u8, list, '\n');
@@ -230,13 +224,23 @@ fn displayName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
     return out.toOwnedSlice(allocator);
 }
 
-test "filename keys sort digit runs by value" {
-    const allocator = std.testing.allocator;
-    const key9 = try collateKeyForFilename(allocator, "file9.txt");
-    defer allocator.free(key9);
-    const key10 = try collateKeyForFilename(allocator, "file10.txt");
-    defer allocator.free(key10);
-    try std.testing.expect(std.mem.order(u8, key9, key10) == .lt);
+test "directory scans sort digit runs by value" {
+    const io = std.testing.io;
+    var env: testing.Env = undefined;
+    try env.init();
+    defer env.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "file10.txt", .data = "" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "file9.txt", .data = "" });
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    var scan: Scan = .{ .allocator = std.testing.allocator, .io = io, .resources = &env.resources, .arena = .init(std.testing.allocator), .path = buffer[0..try tmp.dir.realPath(io, &buffer)], .dialog = undefined };
+    defer scan.arena.deinit();
+    scan.work();
+    try std.testing.expect(scan.failure == null);
+    try std.testing.expectEqual(2, scan.entries.items.len);
+    try std.testing.expectEqualStrings("file9.txt", scan.entries.items[0].name);
+    try std.testing.expectEqualStrings("file10.txt", scan.entries.items[1].name);
 }
 
 test "file filters preserve directories and combine glob and MIME rules" {
@@ -261,15 +265,20 @@ test "file filters preserve directories and combine glob and MIME rules" {
 }
 
 test "simple glob patterns match UTF-8 and wildcards" {
-    try std.testing.expect(simpleMatch("*", "a.txt"));
-    try std.testing.expect(simpleMatch("*.txt", "a.txt"));
-    try std.testing.expect(!simpleMatch("*.TXT", "a.txt"));
-    try std.testing.expect(simpleMatch("?.txt", "a.txt"));
-    try std.testing.expect(!simpleMatch("?.txt", "ab.txt"));
-    try std.testing.expect(simpleMatch("a*b*c", "aXbYc"));
-    try std.testing.expect(simpleMatch("日*", "日本語.txt"));
-    try std.testing.expect(simpleMatch("*語.txt", "日本語.txt"));
-    try std.testing.expect(simpleMatch("[ab]*", "[ab]x"));
-    try std.testing.expect(simpleMatch("", ""));
-    try std.testing.expect(!simpleMatch("", "x"));
+    const glob = struct {
+        fn match(pattern: []const u8, name: []const u8) bool {
+            return matches(.{ .name = name, .label = name, .content_type = null, .directory = false, .hidden = false }, &.{.{ .mime = false, .pattern = pattern }}, null);
+        }
+    }.match;
+    try std.testing.expect(glob("*", "a.txt"));
+    try std.testing.expect(glob("*.txt", "a.txt"));
+    try std.testing.expect(!glob("*.TXT", "a.txt"));
+    try std.testing.expect(glob("?.txt", "a.txt"));
+    try std.testing.expect(!glob("?.txt", "ab.txt"));
+    try std.testing.expect(glob("a*b*c", "aXbYc"));
+    try std.testing.expect(glob("日*", "日本語.txt"));
+    try std.testing.expect(glob("*語.txt", "日本語.txt"));
+    try std.testing.expect(glob("[ab]*", "[ab]x"));
+    try std.testing.expect(glob("", ""));
+    try std.testing.expect(!glob("", "x"));
 }

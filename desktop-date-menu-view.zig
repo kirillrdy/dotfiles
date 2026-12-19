@@ -195,7 +195,7 @@ pub const View = struct {
             try self.dateLabel(1, now, "%B %-d %Y", 20, 260, scale);
             try self.dateLabel(2, self.selected, if (now.year() == self.selected.year()) "%B" else "%B %Y", 14.666, 192, scale);
             const first = try self.selected.addDays(1 - self.selected.day());
-            const start = try first.addDays(-@mod(first.dayOfWeek(), 7));
+            const start = try first.addDays(-@as(i32, @intCast(@mod(first.days + 4, 7))));
             for (&self.days, 0..) |*slot, i| {
                 const day = try start.addDays(@intCast(i));
                 slot.* = day;
@@ -512,6 +512,9 @@ test "native calendar navigates leap days and years with keyboard focus at both 
         const now = try DateTime.now(std.testing.io, env.resources.localZone());
         try std.testing.expect(sameDate(now, view.selected));
         try std.testing.expectEqual(scale, view.scale);
+        view.setDate(try DateTime.local(2024, 9, 1, 12, 0, 0));
+        try view.prepare(scale);
+        try std.testing.expectEqual(@as(usize, 0), view.selectedIndex());
     }
 }
 test "integration: native history preserves expansion and focus across snapshots and clips scrolling" {

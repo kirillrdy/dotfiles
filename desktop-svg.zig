@@ -898,7 +898,100 @@ const Renderer = struct {
         const name = node.name;
         const eql = std.mem.eql;
         if (eql(u8, name, "path")) {
-            try parsePathData(allocator, node.get("d") orelse return true, path);
+            var s: Scanner = .{ .text = node.get("d") orelse return true };
+            var command: u8 = 0;
+            var current: vec.Point = .{ .x = 0, .y = 0 };
+            var start = current;
+            var control: ?vec.Point = null;
+            var previous: u8 = 0;
+            while (true) {
+                const next = s.peek() orelse break;
+                if (std.ascii.isAlphabetic(next) and next != 'e' and next != 'E') {
+                    command = next;
+                    s.i += 1;
+                } else if (command == 0) {
+                    break;
+                } else if (command == 'M') {
+                    command = 'L';
+                } else if (command == 'm') {
+                    command = 'l';
+                } else if (command == 'Z' or command == 'z') {
+                    break;
+                }
+                const relative = std.ascii.isLower(command);
+                const base = if (relative) current else vec.Point{ .x = 0, .y = 0 };
+                switch (std.ascii.toUpper(command)) {
+                    'M' => {
+                        const p = point(&s, base) orelse break;
+                        try path.moveTo(allocator, p);
+                        current = p;
+                        start = p;
+                    },
+                    'L' => {
+                        const p = point(&s, base) orelse break;
+                        try path.lineTo(allocator, p);
+                        current = p;
+                    },
+                    'H' => {
+                        const x = s.number() orelse break;
+                        current = .{ .x = if (relative) current.x + x else x, .y = current.y };
+                        try path.lineTo(allocator, current);
+                    },
+                    'V' => {
+                        const y = s.number() orelse break;
+                        current = .{ .x = current.x, .y = if (relative) current.y + y else y };
+                        try path.lineTo(allocator, current);
+                    },
+                    'C' => {
+                        const c1 = point(&s, base) orelse break;
+                        const c2 = point(&s, base) orelse break;
+                        const p = point(&s, base) orelse break;
+                        try path.cubicTo(allocator, c1, c2, p);
+                        control = c2;
+                        current = p;
+                    },
+                    'S' => {
+                        const c1 = if (control != null and (previous == 'C' or previous == 'S')) reflect(control.?, current) else current;
+                        const c2 = point(&s, base) orelse break;
+                        const p = point(&s, base) orelse break;
+                        try path.cubicTo(allocator, c1, c2, p);
+                        control = c2;
+                        current = p;
+                    },
+                    'Q' => {
+                        const c = point(&s, base) orelse break;
+                        const p = point(&s, base) orelse break;
+                        try path.quadTo(allocator, c, p);
+                        control = c;
+                        current = p;
+                    },
+                    'T' => {
+                        const c = if (control != null and (previous == 'Q' or previous == 'T')) reflect(control.?, current) else current;
+                        const p = point(&s, base) orelse break;
+                        try path.quadTo(allocator, c, p);
+                        control = c;
+                        current = p;
+                    },
+                    'A' => {
+                        const rx = s.number() orelse break;
+                        const ry = s.number() orelse break;
+                        const rotation = s.number() orelse break;
+                        const large = s.flag() orelse break;
+                        const sweep = s.flag() orelse break;
+                        const p = point(&s, base) orelse break;
+                        if (path.current == null) try path.moveTo(allocator, current);
+                        try path.svgArc(allocator, rx, ry, rotation, large, sweep, p);
+                        current = p;
+                    },
+                    'Z' => {
+                        try path.close(allocator);
+                        current = start;
+                    },
+                    else => break,
+                }
+                previous = std.ascii.toUpper(command);
+                if (s.failed) break;
+            }
         } else if (eql(u8, name, "rect")) {
             const w = self.length(node, "width", .x, 0);
             const h = self.length(node, "height", .y, 0);
@@ -1613,103 +1706,6 @@ const Gradient = struct {
     }
 };
 
-fn parsePathData(allocator: std.mem.Allocator, data: []const u8, path: *vec.Path) !void {
-    var s: Scanner = .{ .text = data };
-    var command: u8 = 0;
-    var current: vec.Point = .{ .x = 0, .y = 0 };
-    var start = current;
-    var control: ?vec.Point = null;
-    var previous: u8 = 0;
-    while (true) {
-        const next = s.peek() orelse break;
-        if (std.ascii.isAlphabetic(next) and next != 'e' and next != 'E') {
-            command = next;
-            s.i += 1;
-        } else if (command == 0) {
-            return;
-        } else if (command == 'M') {
-            command = 'L';
-        } else if (command == 'm') {
-            command = 'l';
-        } else if (command == 'Z' or command == 'z') {
-            return;
-        }
-        const relative = std.ascii.isLower(command);
-        const base = if (relative) current else vec.Point{ .x = 0, .y = 0 };
-        switch (std.ascii.toUpper(command)) {
-            'M' => {
-                const p = point(&s, base) orelse return;
-                try path.moveTo(allocator, p);
-                current = p;
-                start = p;
-            },
-            'L' => {
-                const p = point(&s, base) orelse return;
-                try path.lineTo(allocator, p);
-                current = p;
-            },
-            'H' => {
-                const x = s.number() orelse return;
-                current = .{ .x = if (relative) current.x + x else x, .y = current.y };
-                try path.lineTo(allocator, current);
-            },
-            'V' => {
-                const y = s.number() orelse return;
-                current = .{ .x = current.x, .y = if (relative) current.y + y else y };
-                try path.lineTo(allocator, current);
-            },
-            'C' => {
-                const c1 = point(&s, base) orelse return;
-                const c2 = point(&s, base) orelse return;
-                const p = point(&s, base) orelse return;
-                try path.cubicTo(allocator, c1, c2, p);
-                control = c2;
-                current = p;
-            },
-            'S' => {
-                const c1 = if (control != null and (previous == 'C' or previous == 'S')) reflect(control.?, current) else current;
-                const c2 = point(&s, base) orelse return;
-                const p = point(&s, base) orelse return;
-                try path.cubicTo(allocator, c1, c2, p);
-                control = c2;
-                current = p;
-            },
-            'Q' => {
-                const c = point(&s, base) orelse return;
-                const p = point(&s, base) orelse return;
-                try path.quadTo(allocator, c, p);
-                control = c;
-                current = p;
-            },
-            'T' => {
-                const c = if (control != null and (previous == 'Q' or previous == 'T')) reflect(control.?, current) else current;
-                const p = point(&s, base) orelse return;
-                try path.quadTo(allocator, c, p);
-                control = c;
-                current = p;
-            },
-            'A' => {
-                const rx = s.number() orelse return;
-                const ry = s.number() orelse return;
-                const rotation = s.number() orelse return;
-                const large = s.flag() orelse return;
-                const sweep = s.flag() orelse return;
-                const p = point(&s, base) orelse return;
-                if (path.current == null) try path.moveTo(allocator, current);
-                try path.svgArc(allocator, rx, ry, rotation, large, sweep, p);
-                current = p;
-            },
-            'Z' => {
-                try path.close(allocator);
-                current = start;
-            },
-            else => return,
-        }
-        previous = std.ascii.toUpper(command);
-        if (s.failed) return;
-    }
-}
-
 fn point(s: *Scanner, base: vec.Point) ?vec.Point {
     const x = s.number() orelse return null;
     const y = s.number() orelse return null;
@@ -1790,9 +1786,12 @@ test "SVG stroke dash arrays inherit from inline group styles and repeat odd lis
 
 test "SVG path data handles relative, smooth, arc and compact number syntax" {
     const allocator = std.testing.allocator;
+    const doc = try Document.parse(allocator, "<svg width='1' height='1'><path d='m1.5.5l1-1 1e1,0Q3 3 4 4t1 1s1 1 2 2a1 1 0 011 1zh2V1'/></svg>");
+    defer doc.deinit();
+    const renderer: Renderer = .{ .doc = doc, .gpa = allocator, .width = 1, .height = 1, .symbolic = null, .viewport = .{ 1, 1 } };
     var path: vec.Path = .{};
     defer path.deinit(allocator);
-    try parsePathData(allocator, "m1.5.5l1-1 1e1,0Q3 3 4 4t1 1s1 1 2 2a1 1 0 011 1zh2V1", &path);
+    try std.testing.expect(try renderer.shape(doc.root.children[0], &path));
     const verbs = [_]vec.Path.Verb{ .move, .line, .line, .quad, .quad, .cubic };
     try std.testing.expectEqualSlices(vec.Path.Verb, &verbs, path.verbs.items[0..verbs.len]);
     try std.testing.expectEqual(vec.Point{ .x = 1.5, .y = 0.5 }, path.points.items[0]);

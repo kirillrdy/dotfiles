@@ -640,27 +640,31 @@ pub const Server = struct {
     }
 
     fn acceptReady(self: *Server, fd: Fd) bool {
-        _ = self.addClient(fd) catch {
-            std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.loop.io);
+        const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+        const client = self.allocator.create(Client) catch {
+            file.close(self.loop.io);
+            return true;
         };
-        return true;
-    }
-
-    fn addClient(self: *Server, fd: Fd) Error!*Client {
-        const client = try self.allocator.create(Client);
-        errdefer self.allocator.destroy(client);
         client.* = .{ .server = self, .fd = fd, .debug = self.debug };
-        errdefer client.objects.deinit(self.allocator);
-        try client.objects.appendSlice(self.allocator, &.{ null, .{ .interface = &display_interface, .version = 1, .data = client, .handler = mainloop.erase(displayRequest) } });
+        client.objects.appendSlice(self.allocator, &.{ null, .{ .interface = &display_interface, .version = 1, .data = client, .handler = mainloop.erase(displayRequest) } }) catch {
+            client.objects.deinit(self.allocator);
+            self.allocator.destroy(client);
+            file.close(self.loop.io);
+            return true;
+        };
         var credentials: extern struct { pid: i32, uid: u32, gid: u32 } = undefined;
         var length: u32 = @sizeOf(@TypeOf(credentials));
         if (linux.getsockopt(fd, linux.SOL.SOCKET, linux.SO.PEERCRED, std.mem.asBytes(&credentials), &length) == 0) {
             client.pid = credentials.pid;
         }
         client.source = self.loop.watch(fd, client, clientReady);
-        errdefer client.stop();
-        try self.clients.append(self.allocator, client);
-        return client;
+        self.clients.append(self.allocator, client) catch {
+            client.stop();
+            client.objects.deinit(self.allocator);
+            self.allocator.destroy(client);
+            file.close(self.loop.io);
+        };
+        return true;
     }
 
     fn clientReady(client: *Client, _: Fd, events: u32) bool {
@@ -690,7 +694,10 @@ pub const Server = struct {
         self.allocator.destroy(client);
     }
 
-    fn flushClients(self: *Server) void {
+    pub fn dispatch(self: *Server, timeout_ms: i32) void {
+        const wake = if (timeout_ms >= 0) self.loop.timeout(@intCast(timeout_ms), {}, once) else 0;
+        _ = self.loop.iteration(true);
+        if (wake != 0) _ = self.loop.remove(wake);
         while (true) {
             self.dirty = false;
             var index: usize = 0;
@@ -705,13 +712,6 @@ pub const Server = struct {
             }
             if (!self.dirty) break;
         }
-    }
-
-    pub fn dispatch(self: *Server, timeout_ms: i32) void {
-        const wake = if (timeout_ms >= 0) self.loop.timeout(@intCast(timeout_ms), {}, once) else 0;
-        _ = self.loop.iteration(true);
-        if (wake != 0) _ = self.loop.remove(wake);
-        self.flushClients();
     }
 
     fn once(_: void) bool {
@@ -758,7 +758,8 @@ test "a request to an unknown object disconnects the client" {
     defer server.destroy();
     var fds: [2]Fd = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));
-    _ = try server.addClient(fds[0]);
+    _ = server.acceptReady(fds[0]);
+    try std.testing.expectEqual(@as(usize, 1), server.clients.items.len);
     defer std.Io.File.close(.{ .handle = fds[1], .flags = .{ .nonblocking = false } }, std.testing.io);
     const peer = std.Io.File{ .handle = fds[1], .flags = .{ .nonblocking = false } };
     try peer.writeStreamingAll(std.testing.io, std.mem.asBytes(&[_]u32{ 9, 12 << 16, 1 }));
@@ -775,13 +776,15 @@ test "a blocked client is written by the loop until it drains" {
     var fds: [2]Fd = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0, &fds));
     defer std.Io.File.close(.{ .handle = fds[1], .flags = .{ .nonblocking = false } }, std.testing.io);
-    const client = try server.addClient(fds[0]);
+    _ = server.acceptReady(fds[0]);
+    try std.testing.expectEqual(@as(usize, 1), server.clients.items.len);
+    const client = server.clients.items[0];
     const display: Resource = .{ .client = client, .id = 1 };
 
     var queued: usize = 0;
     while (!client.writable_wait and queued < 8192) : (queued += 1) {
         _ = display.send(1, display_interface.events[1], null, .{@as(u32, 999)});
-        server.flushClients();
+        server.dispatch(0);
     }
     try std.testing.expect(client.writable_wait);
 
@@ -809,11 +812,13 @@ test "a client that drains once and stalls does not block the loop" {
     defer server.destroy();
     var fds: [2]Fd = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));
-    const client = try server.addClient(fds[0]);
+    _ = server.acceptReady(fds[0]);
+    try std.testing.expectEqual(@as(usize, 1), server.clients.items.len);
+    const client = server.clients.items[0];
     const display: Resource = .{ .client = client, .id = 1 };
     for (0..60000) |_| {
         _ = display.send(1, display_interface.events[1], null, .{@as(u32, 999)});
-        server.flushClients();
+        server.dispatch(0);
     }
     try std.testing.expect(client.writable_wait);
 

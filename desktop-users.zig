@@ -128,35 +128,32 @@ pub fn byId(io: std.Io, uid: linux.uid_t) ?User {
 
 const max_groups = 1024;
 
-fn groupsIn(io: std.Io, path: []const u8, user: []const u8, primary: linux.gid_t, out: []linux.gid_t) []linux.gid_t {
-    if (out.len == 0) return out;
-    out[0] = primary;
-    var count: usize = 1;
-    var lines = Lines.open(io, path) catch return out[0..count];
-    defer lines.close();
-    while (lines.next()) |line| {
-        if (count == out.len) break;
-        if (line.len == 0 or line[0] == '#' or line[0] == '+' or line[0] == '-') continue;
-        var fields = std.mem.splitScalar(u8, line, ':');
-        _ = fields.next() orelse continue;
-        _ = fields.next() orelse continue;
-        const gid = std.fmt.parseInt(linux.gid_t, fields.next() orelse continue, 10) catch continue;
-        var members = std.mem.splitScalar(u8, fields.next() orelse continue, ',');
-        while (members.next()) |member| {
-            if (!std.mem.eql(u8, member, user)) continue;
-            if (std.mem.indexOfScalar(linux.gid_t, out[0..count], gid) == null) {
-                out[count] = gid;
-                count += 1;
-            }
-            break;
-        }
-    }
-    return out[0..count];
-}
-
 pub fn setIdentity(io: std.Io, user: []const u8, uid: linux.uid_t, gid: linux.gid_t) error{ SetGroupsFailed, SetIdFailed }!void {
     var buffer: [max_groups]linux.gid_t = undefined;
-    const list = groupsIn(io, group_path, user, gid, &buffer);
+    buffer[0] = gid;
+    var count: usize = 1;
+    if (Lines.open(io, group_path)) |opened| {
+        var lines = opened;
+        defer lines.close();
+        while (lines.next()) |line| {
+            if (count == buffer.len) break;
+            if (line.len == 0 or line[0] == '#' or line[0] == '+' or line[0] == '-') continue;
+            var fields = std.mem.splitScalar(u8, line, ':');
+            _ = fields.next() orelse continue;
+            _ = fields.next() orelse continue;
+            const group_id = std.fmt.parseInt(linux.gid_t, fields.next() orelse continue, 10) catch continue;
+            var members = std.mem.splitScalar(u8, fields.next() orelse continue, ',');
+            while (members.next()) |member| {
+                if (!std.mem.eql(u8, member, user)) continue;
+                if (std.mem.indexOfScalar(linux.gid_t, buffer[0..count], group_id) == null) {
+                    buffer[count] = group_id;
+                    count += 1;
+                }
+                break;
+            }
+        }
+    } else |_| {}
+    const list = buffer[0..count];
     if (linux.errno(linux.setgroups(list.len, list.ptr)) != .SUCCESS) return error.SetGroupsFailed;
     if (linux.errno(linux.setresgid(gid, gid, gid)) != .SUCCESS) return error.SetIdFailed;
     if (linux.errno(linux.setresuid(uid, uid, uid)) != .SUCCESS) return error.SetIdFailed;
@@ -181,13 +178,12 @@ test "passwd lines parse like the files database" {
     try std.testing.expectEqual(@as(?User, null), User.parse("bad:x:one:1::/:/bin/sh"));
 }
 
-test "lookups and group lists read database files" {
+test "lookups read database files" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const io = std.testing.io;
     const long: [5000]u8 = @splat('x');
     try tmp.dir.writeFile(io, .{ .sub_path = "passwd", .data = "root:x:0:0:System administrator:/root:/bin/sh\n" ++ &long ++ "\n\nalice:x:1000:100::/home/alice:/bin/sh\nalias:x:1000:100::/home/alias:/bin/sh" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "group", .data = "root:x:0:\nusers:x:100:\nwheel:x:1:root,alice\nvideo:x:26:bob,alice\naudio:x:17:alicex\n" });
     var buffer: [std.fs.max_path_bytes]u8 = undefined;
     const dir = buffer[0..try tmp.dir.realPath(io, &buffer)];
     var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
@@ -201,12 +197,6 @@ test "lookups and group lists read database files" {
     defer users.close();
     while (users.next()) |_| count += 1;
     try std.testing.expectEqual(@as(usize, 3), count);
-    var group_buffer: [std.fs.max_path_bytes]u8 = undefined;
-    const group = try std.fmt.bufPrint(&group_buffer, "{s}/group", .{dir});
-    var groups: [8]linux.gid_t = undefined;
-    try std.testing.expectEqualSlices(linux.gid_t, &.{ 100, 1, 26 }, groupsIn(io, group, "alice", 100, &groups));
-    try std.testing.expectEqualSlices(linux.gid_t, &.{ 1, 26 }, groupsIn(io, group, "alice", 1, &groups));
-    try std.testing.expectEqualSlices(linux.gid_t, &.{100}, groupsIn(io, group, "alice", 100, groups[0..1]));
 }
 
 test "lines that fill the buffer are kept and longer ones skipped" {

@@ -99,21 +99,6 @@ pub const View = struct {
         const r = self.rect(target);
         return @round(std.math.clamp((x - r.x - 8) / (r.width - 16), 0, 1) * 100);
     }
-    pub fn moveFocus(self: *View, backwards: bool) void {
-        const order = [_]Target{ .{ .row = 0, .control = .mute }, .{ .row = 0, .control = .volume }, .{ .row = 1, .control = .mute }, .{ .row = 1, .control = .volume }, .{ .control = .close }, .{ .control = .wifi_nav }, .{ .control = .network_nav }, .{ .control = .sound_nav }, .{ .control = .power_nav } };
-        const start = if (self.focus) |f| for (order, 0..) |t, i| {
-            if (std.meta.eql(t, f)) break i;
-        } else 0 else if (backwards) @as(usize, 0) else order.len - 1;
-        for (1..order.len + 1) |step| {
-            const t = order[if (backwards) (start + order.len - step) % order.len else (start + step) % order.len];
-            if (self.active(t)) {
-                self.focus = t;
-                self.keyboard_focus = true;
-                return;
-            }
-        }
-        self.focus = null;
-    }
     pub fn prepare(self: *View, allocator: std.mem.Allocator, scale: u32) !void {
         if (self.scale != scale) {
             self.invalidate(allocator);
@@ -210,14 +195,4 @@ test "integration: sound view renders available and unavailable devices at both 
         view.paint(allocator, .{ .pixels = pixels, .width = view.width * scale, .height = view.viewport_height * scale });
         try std.testing.expect(std.mem.count(u32, pixels, &.{0xff222226}) < pixels.len);
     }
-}
-
-test "keyboard focus skips controls of an unavailable device" {
-    var view: View = .{ .resources = undefined, .renderer = undefined };
-    view.rows[0].state = .{ .percent = 50 };
-    view.moveFocus(false);
-    try std.testing.expectEqual(Target{ .row = 0, .control = .mute }, view.focus.?);
-    view.moveFocus(false);
-    view.moveFocus(false);
-    try std.testing.expectEqual(Control.close, view.focus.?.control);
 }

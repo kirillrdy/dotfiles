@@ -927,13 +927,6 @@ pub const Renderer = struct {
         return .{ .buffer = buffer.buffer, .memory = buffer.mapped[0..buffer.size], .offset = 0 };
     }
 
-    pub fn drawPixels(self: *Renderer, pixels: []const u32, width: u32, height: u32, rect: Rect) void {
-        const texture = self.createTexture() orelse return;
-        defer self.release(texture);
-        self.upload(texture, pixels, width, height);
-        self.drawMapped(texture, rect, UvMap.identity, null, 1, false);
-    }
-
     const ModifierInfo = struct { modifier: u64, planes: u32 };
 
     pub fn dmabufFormats(self: *Renderer, allocator: std.mem.Allocator) ![]FormatModifier {
@@ -1574,7 +1567,10 @@ test "offscreen targets draw and read back without a GPU" {
     defer target.destroy();
     try std.testing.expect(renderer.begin(target, 0xff336699, null, 0));
     const red: [4]u32 = @splat(0xffff0000);
-    renderer.drawPixels(&red, 2, 2, .{ .x = 0, .y = 0, .width = 16, .height = 8 });
+    const red_texture = renderer.createTexture() orelse return error.OutOfMemory;
+    renderer.upload(red_texture, &red, 2, 2);
+    renderer.drawMapped(red_texture, .{ .x = 0, .y = 0, .width = 16, .height = 8 }, UvMap.identity, null, 1, false);
+    renderer.release(red_texture);
     var pixels: [64 * 32]u32 = undefined;
     try std.testing.expect(renderer.readFrame(64, 32, &pixels));
     try std.testing.expectEqual(@as(u32, 0xffff0000), pixels[0]);
@@ -1617,7 +1613,10 @@ test "integration: Vulkan draws into scanout buffers on every GPU" {
         try std.testing.expectEqual(@as(u32, 0), renderer.bufferAge(target));
         try std.testing.expect(renderer.begin(target, 0xff336699, null, 0));
         const pixels: [4]u32 = @splat(0xffff0000);
-        renderer.drawPixels(&pixels, 2, 2, .{ .x = 10, .y = 10, .width = 50, .height = 50 });
+        const texture = renderer.createTexture() orelse return error.OutOfMemory;
+        renderer.upload(texture, &pixels, 2, 2);
+        renderer.drawMapped(texture, .{ .x = 10, .y = 10, .width = 50, .height = 50 }, UvMap.identity, null, 1, false);
+        renderer.release(texture);
         var frame: [256 * 128]u32 = undefined;
         try std.testing.expect(renderer.readFrame(256, 128, &frame));
         try std.testing.expectEqual(@as(u32, 0xff336699), frame[0]);

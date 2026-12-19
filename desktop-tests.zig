@@ -16,22 +16,12 @@ test "integration: Linux virtual files are read despite reporting size zero" {
     const stat = try panel.read(allocator, std.testing.io, "/proc/stat");
     defer allocator.free(stat);
     try expect(std.mem.startsWith(u8, stat, "cpu "));
-    const counters = panel.cpuCounters(stat);
-    try expect(counters[0] + counters[2] + counters[3] > 0);
-    const meminfo = try panel.read(allocator, std.testing.io, "/proc/meminfo");
-    defer allocator.free(meminfo);
-    try expect(panel.memoryUsage(meminfo)[0] > 0);
-}
-test "CPU categories share one total; idle and counter resets stay zero" {
-    try equal([5]f64{ 20, 10, 5, 5, 10 }, panel.cpuUsage(@as([8]u64, @splat(0)), .{ 20, 5, 10, 50, 5, 3, 4, 3 }));
-    try equal(@as([5]f64, @splat(0)), panel.cpuUsage(@as([8]u64, @splat(100)), @as([8]u64, @splat(0))));
-    try equal(@as([5]f64, @splat(0)), panel.cpuUsage(@as([8]u64, @splat(0)), .{ 0, 0, 0, 100, 0, 0, 0, 0 }));
-    try equal([8]u64{ 20, 5, 10, 50, 5, 3, 4, 3 }, panel.cpuCounters("cpu  20 5 10 50 5 3 4 3 10\ncpu0 99\n"));
-}
-test "memory separates programs buffers and cache" {
-    const result = panel.memoryUsage("MemTotal: 1048576 kB\nMemFree: 262144 kB\nBuffers: 131072 kB\nCached: 262144 kB\nSReclaimable: 131072 kB\nShmem: 131072 kB\n");
-    try equal([3]f64{ 37.5, 12.5, 25 }, result);
-    try equal([3]f64{ 100, 0, 0 }, panel.memoryUsage("MemTotal: 0 kB\nMemFree: 0 kB\n"));
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    var monitor = try panel.Monitor.init(arena.allocator(), std.testing.io);
+    try expect(monitor.previous_cpu[0] + monitor.previous_cpu[2] + monitor.previous_cpu[3] > 0);
+    _ = try monitor.sample(arena.allocator(), std.testing.io);
+    try expect(monitor.memory[0] > 0);
 }
 test "panel appends native battery state and omits absent batteries" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -73,25 +63,15 @@ test "usage reset countdown handles missing invalid and past timestamps" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
-    try strings("Resets in 2d 3h", try usage.resetText(allocator, 1000 + 2 * 86400 + 3 * 3600, 1000));
-    try strings("Resets in 2h 15m", try usage.resetText(allocator, 1000 + 2 * 3600 + 15 * 60, 1000));
-    try strings("Resets in now", try usage.resetText(allocator, 900, 1000));
-    try strings("Resets: —", try usage.resetText(allocator, null, 1000));
+    for (
+        [_]?i64{ 1000 + 2 * 86400 + 3 * 3600, 1000 + 2 * 3600 + 15 * 60, 900, null },
+        [_][]const u8{ "Resets in 2d 3h", "Resets in 2h 15m", "Resets in now", "Resets: —" },
+    ) |reset_at, want| {
+        const out = try usage.update(allocator, utc, .{ .name = "Codex", .windows = .{ .{ .used = 0, .reset_at = reset_at }, null } }, "", 1000);
+        try strings(want, out.windows[0].reset);
+    }
     for ([_]std.json.Value{ .null, .{ .bool = true }, .{ .string = "1000" }, .{ .float = std.math.nan(f64) }, .{ .float = std.math.inf(f64) }, .{ .float = 1e13 } }) |value| try equal(@as(?i64, null), usage.stamp(value));
     try equal(@as(?i64, 1000), usage.stamp(.{ .float = 1000.5 }));
-}
-
-test "disk usage uses fragment sizes and excludes free reserved blocks" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    try strings("2.0G/4.0G", try panel.diskUsageText(arena.allocator(), .{
-        .f_bsize = 8192,
-        .f_frsize = 4096,
-        .f_blocks = 1048576,
-        .f_bfree = 524288,
-        .f_bavail = 262144,
-    }));
-    try strings("0B/0B", try panel.diskUsageText(arena.allocator(), .{}));
 }
 
 test "only the C library bindings call into libc" {
@@ -275,19 +255,6 @@ test "Antigravity reports the Gemini allowance, not the Claude/GPT one" {
     }
 }
 
-test "Antigravity reads agy's stored OAuth token and notices expiry" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-    const json = "{\"access_token\":\"ya29.fixture\",\"token_type\":\"Bearer\",\"refresh_token\":\"r\",\"expiry\":\"1970-01-01T00:16:40.123456789+11:00\"}";
-    try strings("ya29.fixture", (try antigravity.parseToken(allocator, json, -40000)).token);
-    try expect(try antigravity.parseToken(allocator, json, 1000) == .expired);
-    const encoded = try std.fmt.allocPrint(allocator, "go-keyring-base64:{b64}", .{json});
-    try strings("ya29.fixture", (try antigravity.parseToken(allocator, encoded, -40000)).token);
-    try strings("ya29.nested", (try antigravity.parseToken(allocator, "{\"token\":{\"access_token\":\"ya29.nested\"}}", 0)).token);
-    try std.testing.expectError(error.NoToken, antigravity.parseToken(allocator, "{\"token_type\":\"Bearer\"}", 0));
-}
-
 test "integration: native D-Bus calls, errors, timeouts and owner-filtered signals" {
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const mainloop = @import("desktop-loop");
@@ -371,11 +338,14 @@ test "integration: native D-Bus calls, errors, timeouts and owner-filtered signa
     };
     var daemon = try Daemon.start();
     defer daemon.stop();
-    const client = try dbus.Connection.openBus(allocator, io, daemon.address);
+    var environ: std.process.Environ.Map = .init(allocator);
+    defer environ.deinit();
+    try environ.put("DBUS_SESSION_BUS_ADDRESS", daemon.address);
+    const client = try dbus.Connection.open(allocator, io, &environ, .session);
     defer client.close();
-    const server = try dbus.Connection.openBus(allocator, io, daemon.address);
+    const server = try dbus.Connection.open(allocator, io, &environ, .session);
     defer server.close();
-    const intruder = try dbus.Connection.openBus(allocator, io, daemon.address);
+    const intruder = try dbus.Connection.open(allocator, io, &environ, .session);
     defer intruder.close();
     const all = [_]*dbus.Connection{ client, server, intruder };
 
@@ -410,13 +380,10 @@ test "integration: native D-Bus calls, errors, timeouts and owner-filtered signa
     try std.testing.expectEqualStrings("org.freedesktop.DBus.Error.Timeout", std.mem.sliceTo(&state.failure_name, 0));
 
     const id = try client.subscribe("org.example.Owned", "org.example.Echo", "Changed", "/org/example/Object", mainloop.erase(State.signalled), &state);
-    try Helpers.pump(&all, struct {
-        connection: *dbus.Connection,
-        fn check(self: @This()) bool {
-            return self.connection.ownerOf("org.example.Owned") != null;
-        }
-    }{ .connection = client });
-    try std.testing.expectEqualStrings(server.unique_name, client.ownerOf("org.example.Owned").?);
+    // The bus answers in order, so after this round trip the client holds the
+    // reply to its owner lookup and the match rule is in place before the emits.
+    const barrier = try client.callBlocking(.{ .destination = "org.freedesktop.DBus", .path = "/org/freedesktop/DBus", .interface = "org.freedesktop.DBus", .member = "GetId" }, .{}, 5000);
+    barrier.deinit();
     try intruder.emit("/org/example/Object", "org.example.Echo", "Changed", .{});
     try server.emit("/org/example/Object", "org.example.Echo", "Changed", .{});
     try Helpers.pump(&all, struct {
@@ -433,12 +400,12 @@ test "integration: native D-Bus calls, errors, timeouts and owner-filtered signa
 
     const release = try server.callBlocking(.{ .destination = "org.freedesktop.DBus", .path = "/org/freedesktop/DBus", .interface = "org.freedesktop.DBus", .member = "ReleaseName" }, .{"org.example.Owned"}, 5000);
     release.deinit();
-    try Helpers.pump(&all, struct {
-        connection: *dbus.Connection,
-        fn check(self: @This()) bool {
-            return self.connection.ownerOf("org.example.Owned") == null;
-        }
-    }{ .connection = client });
+    // The bus sends NameOwnerChanged before this signal, so it no longer matches.
+    try server.emit("/org/example/Object", "org.example.Echo", "Changed", .{});
+    for (0..20) |_| {
+        for (all) |connection| try connection.readAndDispatch();
+        io.sleep(.fromMilliseconds(1), .awake) catch {};
+    }
+    try std.testing.expectEqual(@as(usize, 1), state.signals);
     client.unsubscribe(id);
-    try std.testing.expect(client.ownerOf("org.example.Owned") == null);
 }

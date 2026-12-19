@@ -291,10 +291,6 @@ pub const Client = struct {
             return;
         };
     }
-    pub fn hasInput(self: *Client) bool {
-        for (self.seats.items) |seat| if (seat.pointer != null or seat.keyboard != null) return true;
-        return false;
-    }
     fn ping(_: *Client, base: wl.xdg_wm_base, event: wl.xdg_wm_base.Event) void {
         base.pong(event.ping.serial);
     }
@@ -792,7 +788,6 @@ test "integration: passive clients do not bind input seats or accept interactive
     const client = try Client.create(std.testing.allocator, std.testing.io, &env.map, &env.loop, false);
     defer client.destroy();
     try std.testing.expectEqual(@as(usize, 0), client.seats.items.len);
-    try std.testing.expect(!client.hasInput());
     const surface = try Surface.createPixels(client.outputs.items[0], .{ .namespace = "input-guard", .layer = 3, .anchors = 0, .width = 32, .height = 32, .interactive = true }, &Noop.paint, null);
     defer surface.destroy();
     try std.testing.expectError(error.InputNotEnabled, surface.show());

@@ -483,11 +483,6 @@ pub const Target = enum { output, input };
 pub const Change = union(enum) { volume: f64, mute: bool, toggle, step: i16 };
 pub const Result = union(enum) { value: State, failure: anyerror };
 pub const Completion = *const fn (?*anyopaque, Result) void;
-fn isActiveRecording(object: *const pw_registry.Object) bool {
-    if (object.kind != .node or !object.running) return false;
-    if (!std.mem.eql(u8, object.property("media.class") orelse "", "Stream/Input/Audio")) return false;
-    return !std.mem.eql(u8, object.property("stream.capture.sink") orelse "", "true");
-}
 pub const Service = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -575,7 +570,11 @@ pub const Service = struct {
     pub fn activeRecording(self: *const Service) bool {
         if (!self.ready) return false;
         const registry = self.registry orelse return false;
-        for (registry.objects.items) |object| if (isActiveRecording(object)) return true;
+        for (registry.objects.items) |object| {
+            if (object.kind == .node and object.running and
+                std.mem.eql(u8, object.property("media.class") orelse "", "Stream/Input/Audio") and
+                !std.mem.eql(u8, object.property("stream.capture.sink") orelse "", "true")) return true;
+        }
         return false;
     }
     fn volume(self: *Service, id: u32) ?State {
@@ -668,12 +667,17 @@ test "only running, non-loopback capture streams count as recording" {
     var object = pw_registry.Object{ .allocator = allocator, .registry = undefined, .id = 1, .kind = .node, .proxy = 2, .running = true };
     defer object.properties.deinit(allocator);
     try object.properties.entries.append(allocator, .{ .key = try allocator.dupe(u8, "media.class"), .value = try allocator.dupe(u8, "Stream/Input/Audio") });
-    try std.testing.expect(isActiveRecording(&object));
+    var service: Service = .{ .allocator = allocator, .io = std.testing.io, .environ = undefined, .loop = undefined, .owner = undefined, .ready = true };
+    var registry: pw_registry.Registry = .{ .allocator = allocator, .io = std.testing.io, .loop = undefined, .service = &service };
+    defer registry.objects.deinit(allocator);
+    try registry.objects.append(allocator, &object);
+    service.registry = &registry;
+    try std.testing.expect(service.activeRecording());
     object.running = false;
-    try std.testing.expect(!isActiveRecording(&object));
+    try std.testing.expect(!service.activeRecording());
     object.running = true;
     try object.properties.entries.append(allocator, .{ .key = try allocator.dupe(u8, "stream.capture.sink"), .value = try allocator.dupe(u8, "true") });
-    try std.testing.expect(!isActiveRecording(&object));
+    try std.testing.expect(!service.activeRecording());
 }
 
 const Mixer = struct {

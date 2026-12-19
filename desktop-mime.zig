@@ -223,9 +223,64 @@ pub const Database = struct {
         if (count < 2) count = self.suffixMatches(name, true, &found, count);
         if (count < 2) for (self.patterns.items) |glob| {
             if (count == found.len) break;
-            if (fnmatch(glob.pattern, name, !glob.case_sensitive)) {
-                found[count] = .{ .mime = glob.mime, .weight = glob.weight };
-                count += 1;
+            const pattern = glob.pattern;
+            const fold = !glob.case_sensitive;
+            var p: usize = 0;
+            var n: usize = 0;
+            var star_p: ?usize = null;
+            var star_n: usize = 0;
+            const mismatch = while (n < name.len) {
+                if (p < pattern.len) switch (pattern[p]) {
+                    '*' => {
+                        star_p = p;
+                        star_n = n;
+                        p += 1;
+                        continue;
+                    },
+                    '?' => {
+                        p += 1;
+                        n += 1;
+                        continue;
+                    },
+                    '[' => if (std.mem.indexOfScalarPos(u8, pattern, p + 1, ']')) |close| {
+                        var set = pattern[p + 1 .. close];
+                        const negate = set.len > 0 and (set[0] == '!' or set[0] == '^');
+                        if (negate) set = set[1..];
+                        var hit = false;
+                        var i: usize = 0;
+                        while (i < set.len) : (i += 1) {
+                            const low = set[i];
+                            var high = low;
+                            if (i + 2 < set.len and set[i + 1] == '-') {
+                                high = set[i + 2];
+                                i += 2;
+                            }
+                            const byte = name[n];
+                            if ((byte >= low and byte <= high) or (fold and std.ascii.toLower(byte) >= std.ascii.toLower(low) and std.ascii.toLower(byte) <= std.ascii.toLower(high))) hit = true;
+                        }
+                        if (hit != negate) {
+                            p = close + 1;
+                            n += 1;
+                            continue;
+                        }
+                    },
+                    else => |byte| if (byte == name[n] or (fold and std.ascii.toLower(byte) == std.ascii.toLower(name[n]))) {
+                        p += 1;
+                        n += 1;
+                        continue;
+                    },
+                };
+                const star = star_p orelse break true;
+                p = star + 1;
+                star_n += 1;
+                n = star_n;
+            } else false;
+            if (!mismatch) {
+                while (p < pattern.len and pattern[p] == '*') p += 1;
+                if (p == pattern.len) {
+                    found[count] = .{ .mime = glob.mime, .weight = glob.weight };
+                    count += 1;
+                }
             }
         };
         var unique: usize = 0;
@@ -314,7 +369,20 @@ pub const Database = struct {
             const result = self.fromData(bytes);
             sniffed = result.mime;
             priority = result.priority;
-            if (std.mem.eql(u8, sniffed, unknown) and looksLikeText(bytes)) sniffed = "text/plain";
+            if (std.mem.eql(u8, sniffed, unknown)) {
+                // Text is valid UTF-8, allowing a sequence cut off by the sniff
+                // limit, without control bytes other than whitespace and backspace.
+                const valid_utf8 = std.unicode.utf8ValidateSlice(bytes);
+                var valid_end = bytes.len;
+                if (!valid_utf8) {
+                    while (valid_end > 0 and valid_end + 4 > bytes.len and !std.unicode.utf8ValidateSlice(bytes[0..valid_end])) valid_end -= 1;
+                }
+                if (valid_utf8 or (valid_end + 4 > bytes.len and std.unicode.utf8ValidateSlice(bytes[0..valid_end]))) {
+                    for (bytes) |byte| {
+                        if (std.ascii.isControl(byte) and !std.ascii.isWhitespace(byte) and byte != 0x08) break;
+                    } else sniffed = "text/plain";
+                }
+            }
             if (name != null and std.mem.eql(u8, sniffed, "application/x-desktop")) sniffed = "text/plain";
         }
         if (count == 0) {
@@ -359,77 +427,23 @@ pub const Database = struct {
     }
 };
 
-fn looksLikeText(data: []const u8) bool {
-    if (!std.unicode.utf8ValidateSlice(data)) {
-        var end = data.len;
-        while (end > 0 and end + 4 > data.len and !std.unicode.utf8ValidateSlice(data[0..end])) end -= 1;
-        if (end + 4 <= data.len or !std.unicode.utf8ValidateSlice(data[0..end])) return false;
-    }
-    for (data) |byte| if (std.ascii.isControl(byte) and !std.ascii.isWhitespace(byte) and byte != 0x08) return false;
-    return true;
-}
-
-fn fnmatch(pattern: []const u8, name: []const u8, fold: bool) bool {
-    var p: usize = 0;
-    var n: usize = 0;
-    var star_p: ?usize = null;
-    var star_n: usize = 0;
-    while (n < name.len) {
-        if (p < pattern.len) switch (pattern[p]) {
-            '*' => {
-                star_p = p;
-                star_n = n;
-                p += 1;
-                continue;
-            },
-            '?' => {
-                p += 1;
-                n += 1;
-                continue;
-            },
-            '[' => if (std.mem.indexOfScalarPos(u8, pattern, p + 1, ']')) |close| {
-                var set = pattern[p + 1 .. close];
-                const negate = set.len > 0 and (set[0] == '!' or set[0] == '^');
-                if (negate) set = set[1..];
-                var hit = false;
-                var i: usize = 0;
-                while (i < set.len) : (i += 1) {
-                    const low = set[i];
-                    var high = low;
-                    if (i + 2 < set.len and set[i + 1] == '-') {
-                        high = set[i + 2];
-                        i += 2;
-                    }
-                    const byte = name[n];
-                    if ((byte >= low and byte <= high) or (fold and std.ascii.toLower(byte) >= std.ascii.toLower(low) and std.ascii.toLower(byte) <= std.ascii.toLower(high))) hit = true;
-                }
-                if (hit != negate) {
-                    p = close + 1;
-                    n += 1;
-                    continue;
-                }
-            },
-            else => |byte| if (byte == name[n] or (fold and std.ascii.toLower(byte) == std.ascii.toLower(name[n]))) {
-                p += 1;
-                n += 1;
-                continue;
-            },
-        };
-        const star = star_p orelse return false;
-        p = star + 1;
-        star_n += 1;
-        n = star_n;
-    }
-    while (p < pattern.len and pattern[p] == '*') p += 1;
-    return p == pattern.len;
-}
-
 test "globs, magic and subclasses" {
-    try std.testing.expect(fnmatch("*.tar.gz", "a.tar.gz", false));
-    try std.testing.expect(fnmatch("[Mm]akefile", "makefile", false));
-    try std.testing.expect(fnmatch("README*", "readme.md", true));
-    try std.testing.expect(!fnmatch("*.c", "a.cc", false));
-    try std.testing.expect(!fnmatch("x?", "x", false));
-    try std.testing.expect(looksLikeText("plain\ttext\n"));
-    try std.testing.expect(!looksLikeText("bin\x00ary"));
+    var db: Database = .{ .arena = .init(std.testing.allocator) };
+    defer db.arena.deinit();
+    try db.addGlobs(db.arena.allocator(),
+        \\50:application/x-compressed-tar:a*.tar.gz:cs
+        \\50:text/x-makefile:[Mm]akefile:cs
+        \\50:text/x-readme:README*
+        \\50:text/x-csrc:?.c:cs
+        \\50:text/x-x:x?:cs
+        \\
+    );
+    try std.testing.expectEqual(5, db.patterns.items.len);
+    try std.testing.expectEqualStrings("application/x-compressed-tar", db.guess("a.tar.gz", null, null));
+    try std.testing.expectEqualStrings("text/x-makefile", db.guess("makefile", null, null));
+    try std.testing.expectEqualStrings("text/x-readme", db.guess("readme.md", null, null));
+    try std.testing.expectEqualStrings(unknown, db.guess("a.cc", null, null));
+    try std.testing.expectEqualStrings(unknown, db.guess("x", null, null));
+    try std.testing.expectEqualStrings("text/plain", db.guess(null, "plain\ttext\n", null));
+    try std.testing.expectEqualStrings(unknown, db.guess(null, "bin\x00ary", null));
 }

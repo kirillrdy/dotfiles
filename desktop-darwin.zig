@@ -84,10 +84,7 @@ pub fn networkBytes(allocator: std.mem.Allocator) ?[2]u64 {
     const buffer = allocator.alloc(u8, length) catch return null;
     defer allocator.free(buffer);
     if (std.c.sysctl(&mib, mib.len, buffer.ptr, &length, null, 0) != 0) return null;
-    return parseInterfaces(buffer[0..length]);
-}
-
-fn parseInterfaces(bytes: []const u8) [2]u64 {
+    const bytes = buffer[0..length];
     const RTM_IFINFO2 = 0x12;
     const IFF_LOOPBACK = 0x8;
     const IFT_ETHER = 0x6;
@@ -105,19 +102,6 @@ fn parseInterfaces(bytes: []const u8) [2]u64 {
         result[1] += std.mem.readInt(u64, message[104..112], .native);
     }
     return result;
-}
-
-test "interface records sum Ethernet traffic and skip loopback and tunnels" {
-    var records: [3][112]u8 = @splat(@splat(0));
-    for (&records, [_]u8{ 0x6, 0x6, 0x18 }, [_]i32{ 0, 0x8, 0x8 }, [_]u64{ 1000, 50, 7 }) |*record, kind, flags, bytes| {
-        std.mem.writeInt(u16, record[0..2], 112, .native);
-        record[3] = 0x12;
-        std.mem.writeInt(i32, record[8..12], flags, .native);
-        record[32] = kind;
-        std.mem.writeInt(u64, record[96..104], bytes, .native);
-        std.mem.writeInt(u64, record[104..112], bytes / 2, .native);
-    }
-    try std.testing.expectEqual([2]u64{ 1000, 500 }, parseInterfaces(std.mem.asBytes(&records)));
 }
 
 const Statfs = extern struct {

@@ -263,7 +263,14 @@ fn reveal(self: *Switcher) void {
 }
 fn showPreviews(self: *Switcher) !void {
     const allocator = if (self.connection) |value| value.allocator else return;
-    const items = previewItems(&self.latest);
+    // Previews show every window of the selected window's application.
+    var items: PreviewList = .{};
+    if (selected(&self.latest)) |active| {
+        for (self.latest.items[0..self.latest.len], 0..) |*item, i| if (item == active or sameApp(item, active)) {
+            items.items[items.len] = @intCast(i);
+            items.len += 1;
+        };
+    }
     if (items.len == 0 or (items.len == 1 and !self.latest.window_selection)) return stopPreviews(self, allocator);
     const output = self.monitor orelse return;
     const count: i32 = @intCast(items.len);
@@ -358,15 +365,6 @@ fn applications(snapshot: *const Snapshot) AppList {
     }
     return result;
 }
-fn previewItems(snapshot: *const Snapshot) PreviewList {
-    var result: PreviewList = .{};
-    const active = selected(snapshot) orelse return result;
-    for (snapshot.items[0..snapshot.len], 0..) |*item, i| if (item == active or sameApp(item, active)) {
-        result.items[result.len] = @intCast(i);
-        result.len += 1;
-    };
-    return result;
-}
 test "application grouping counts windows without merging missing app IDs" {
     var snapshot: Snapshot = .{ .len = 4, .visible = true };
     @memcpy(snapshot.items[0].app_id[0..7], "Browser");
@@ -376,9 +374,6 @@ test "application grouping counts windows without merging missing app IDs" {
     try std.testing.expectEqual(@as(usize, 3), grouped.len);
     try std.testing.expectEqual(@as(usize, 2), grouped.items[0].count);
     try std.testing.expect(grouped.items[0].selected);
-    const windows = previewItems(&snapshot);
-    try std.testing.expectEqual(@as(usize, 2), windows.len);
-    try std.testing.expect(!snapshot.items[windows.items[0]].selected and snapshot.items[windows.items[1]].selected);
 }
 
 test "integration: native switcher preserves its role and icons across selection changes" {

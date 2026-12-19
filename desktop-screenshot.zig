@@ -311,7 +311,10 @@ pub const SelectionOverlay = struct {
         self.listener = .{ .callbacks = .{ .added = mainloop.erase(added), .removed = mainloop.erase(removed) }, .data = self };
         try client.subscribe(&self.listener);
         try client.start();
-        if (!self.hasLayers() or !client.hasInput()) return error.NoOutputs;
+        const has_input = for (client.seats.items) |seat| {
+            if (seat.pointer != null or seat.keyboard != null) break true;
+        } else false;
+        if (!self.hasLayers() or !has_input) return error.NoOutputs;
         return self;
     }
     pub fn hide(self: *SelectionOverlay) void {

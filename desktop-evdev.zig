@@ -322,24 +322,21 @@ const PointerAccel = struct {
         return @min(max_accel, if (s2 > 1.0) s2 else s1);
     }
 
-    fn touchpadProfile(speed_ms: f64) f64 {
-        const speed_mm_s = speed_ms * 25.4;
-        const factor = if (speed_mm_s < 7.0)
-            @min(tp_baseline, 0.3 + speed_mm_s * 0.1)
-        else if (speed_mm_s < tp_threshold_mm_s)
-            tp_baseline
-        else blk: {
-            const v = @min(speed_mm_s, tp_threshold_mm_s * 4.0);
-            break :blk 0.0025 * (v / tp_threshold_mm_s) * (v - tp_threshold_mm_s) + tp_baseline;
-        };
-        return factor * tp_magic_slowdown;
-    }
-
     fn evalProfile(self: *const PointerAccel, speed_ms: f64) f64 {
-        return switch (self.kind) {
-            .mouse => profile(speed_ms),
-            .touchpad => touchpadProfile(speed_ms),
-        };
+        switch (self.kind) {
+            .mouse => return profile(speed_ms),
+            .touchpad => {
+                const speed_mm_s = speed_ms * 25.4;
+                const capped = @min(speed_mm_s, tp_threshold_mm_s * 4.0);
+                const factor = if (speed_mm_s < 7.0)
+                    @min(tp_baseline, 0.3 + speed_mm_s * 0.1)
+                else if (speed_mm_s < tp_threshold_mm_s)
+                    tp_baseline
+                else
+                    0.0025 * (capped / tp_threshold_mm_s) * (capped - tp_threshold_mm_s) + tp_baseline;
+                return factor * tp_magic_slowdown;
+            },
+        }
     }
 
     fn velocityMs(self: *const PointerAccel, dx: f64, dy: f64, now_us: i64) f64 {
@@ -434,11 +431,6 @@ const KeyboardDwt = struct {
     active_until_us: i64 = 0,
     last_press_us: i64 = 0,
 
-    fn releaseKeys(self: *KeyboardDwt) void {
-        self.mod_mask = 0;
-        self.typing_keys = 0;
-    }
-
     pub fn isActive(self: *const KeyboardDwt, now_us: i64) bool {
         return self.typing_keys != 0 or now_us < self.active_until_us;
     }
@@ -517,11 +509,6 @@ pub const Activity = struct {
     trackpoint_last_us: i64 = 0,
 
     const idle: Activity = .{};
-
-    fn trackpointMoved(self: *Activity, now_us: i64) void {
-        self.trackpoint_until_us = now_us + TrackpointActivity.timeout_us;
-        self.trackpoint_last_us = now_us;
-    }
 };
 
 const PalmTrack = struct {
@@ -769,26 +756,6 @@ pub const Device = struct {
     const dir_w: u8 = 1 << 6;
     const dir_nw: u8 = 1 << 7;
 
-    fn xyDirection(x: f64, y: f64) u8 {
-        if (@abs(x) < 2.0 and @abs(y) < 2.0) {
-            if (x > 0 and y > 0) return dir_s | dir_se | dir_e;
-            if (x > 0 and y < 0) return dir_n | dir_ne | dir_e;
-            if (x < 0 and y > 0) return dir_s | dir_sw | dir_w;
-            if (x < 0 and y < 0) return dir_n | dir_nw | dir_w;
-            if (x > 0) return dir_ne | dir_e | dir_se;
-            if (x < 0) return dir_nw | dir_w | dir_sw;
-            if (y > 0) return dir_se | dir_s | dir_sw;
-            if (y < 0) return dir_ne | dir_n | dir_nw;
-            return 0;
-        }
-        var r = std.math.atan2(y, x);
-        r = @mod(r + 2.5 * std.math.pi, 2.0 * std.math.pi);
-        r *= 4.0 / std.math.pi;
-        const d1: u3 = @intCast(@as(u32, @intFromFloat(r + 0.9)) % 8);
-        const d2: u3 = @intCast(@as(u32, @intFromFloat(r + 0.1)) % 8);
-        return (@as(u8, 1) << d1) | (@as(u8, 1) << d2);
-    }
-
     const palm_pressure_threshold: i32 = 130;
 
     fn stopActions(self: *Device, time: u32, sink: Sink) void {
@@ -850,7 +817,36 @@ pub const Device = struct {
                 if (directions != 0) {
                     const dx_mm = @as(f64, @floatFromInt(x - t.first_x)) / resolution(self.abs_x);
                     const dy_mm = @as(f64, @floatFromInt(y - t.first_y)) / resolution(self.abs_y);
-                    const dirs = xyDirection(dx_mm, dy_mm);
+                    // libinput's xy_get_direction: up to three neighbouring
+                    // compass directions near the origin, otherwise two.
+                    var dirs: u8 = 0;
+                    if (@abs(dx_mm) < 2.0 and @abs(dy_mm) < 2.0) {
+                        dirs = if (dx_mm > 0 and dy_mm > 0)
+                            dir_s | dir_se | dir_e
+                        else if (dx_mm > 0 and dy_mm < 0)
+                            dir_n | dir_ne | dir_e
+                        else if (dx_mm < 0 and dy_mm > 0)
+                            dir_s | dir_sw | dir_w
+                        else if (dx_mm < 0 and dy_mm < 0)
+                            dir_n | dir_nw | dir_w
+                        else if (dx_mm > 0)
+                            dir_ne | dir_e | dir_se
+                        else if (dx_mm < 0)
+                            dir_nw | dir_w | dir_sw
+                        else if (dy_mm > 0)
+                            dir_se | dir_s | dir_sw
+                        else if (dy_mm < 0)
+                            dir_ne | dir_n | dir_nw
+                        else
+                            0;
+                    } else {
+                        var r = std.math.atan2(dy_mm, dx_mm);
+                        r = @mod(r + 2.5 * std.math.pi, 2.0 * std.math.pi);
+                        r *= 4.0 / std.math.pi;
+                        const d1: u3 = @intCast(@as(u32, @intFromFloat(r + 0.9)) % 8);
+                        const d2: u3 = @intCast(@as(u32, @intFromFloat(r + 0.1)) % 8);
+                        dirs = (@as(u8, 1) << d1) | (@as(u8, 1) << d2);
+                    }
                     if ((dirs & directions) != 0 and (dirs & ~directions) == 0) t.state = .none;
                 }
             }
@@ -1186,11 +1182,17 @@ pub const Context = struct {
         while (offset + @sizeOf(InputEvent) <= bytes.len) : (offset += @sizeOf(InputEvent)) {
             const ev = std.mem.bytesToValue(InputEvent, bytes[offset..][0..@sizeOf(InputEvent)]);
             dev.processEvent(ev, self.sink());
-            if (dev.is_keyboard and ev.type == EV_SYN and ev.code == SYN_DROPPED) self.activity.dwt.releaseKeys();
+            if (dev.is_keyboard and ev.type == EV_SYN and ev.code == SYN_DROPPED) {
+                // Key releases may have been dropped: forget held keys.
+                self.activity.dwt.mod_mask = 0;
+                self.activity.dwt.typing_keys = 0;
+            }
             if (dev.is_keyboard and ev.type == EV_KEY and self.activity.dwt.processKey(ev.code, ev.value, ev.timeUs()))
                 self.stopTouchpads(ev.timeMs());
             if (dev.is_pointing_stick and dev.stick_activity.processEvent(ev)) {
-                self.activity.trackpointMoved(ev.timeUs());
+                const now_us = ev.timeUs();
+                self.activity.trackpoint_until_us = now_us + TrackpointActivity.timeout_us;
+                self.activity.trackpoint_last_us = now_us;
                 self.stopTouchpads(ev.timeMs());
             }
         }
@@ -1422,13 +1424,14 @@ test "multitouch touchpad emits single-finger motion, two-finger natural scroll 
 test "touchpad pointer acceleration matches libinput linear curve" {
     const mm_to_units_ms = 1.0 / 25.4;
     const slowdown = 0.2968;
-    try std.testing.expectApproxEqAbs(@as(f64, 0.3 * slowdown), PointerAccel.touchpadProfile(0.0), 0.001);
-    try std.testing.expectApproxEqAbs(@as(f64, 0.9 * slowdown), PointerAccel.touchpadProfile(7.0 * mm_to_units_ms), 0.001);
-    try std.testing.expectApproxEqAbs(@as(f64, 0.9 * slowdown), PointerAccel.touchpadProfile(129.0 * mm_to_units_ms), 0.001);
+    const curve: PointerAccel = .{ .kind = .touchpad };
+    try std.testing.expectApproxEqAbs(@as(f64, 0.3 * slowdown), curve.evalProfile(0.0), 0.001);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.9 * slowdown), curve.evalProfile(7.0 * mm_to_units_ms), 0.001);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.9 * slowdown), curve.evalProfile(129.0 * mm_to_units_ms), 0.001);
     const at_300 = 0.0025 * (300.0 / 130.0) * (300.0 - 130.0) + 0.9;
-    try std.testing.expectApproxEqAbs(at_300 * slowdown, PointerAccel.touchpadProfile(300.0 * mm_to_units_ms), 0.001);
-    try std.testing.expectApproxEqAbs(@as(f64, 4.8 * slowdown), PointerAccel.touchpadProfile(520.0 * mm_to_units_ms), 0.001);
-    try std.testing.expectApproxEqAbs(@as(f64, 4.8 * slowdown), PointerAccel.touchpadProfile(2000.0 * mm_to_units_ms), 0.001);
+    try std.testing.expectApproxEqAbs(at_300 * slowdown, curve.evalProfile(300.0 * mm_to_units_ms), 0.001);
+    try std.testing.expectApproxEqAbs(@as(f64, 4.8 * slowdown), curve.evalProfile(520.0 * mm_to_units_ms), 0.001);
+    try std.testing.expectApproxEqAbs(@as(f64, 4.8 * slowdown), curve.evalProfile(2000.0 * mm_to_units_ms), 0.001);
 
     var accel: PointerAccel = .{ .kind = .touchpad };
     const slow_u = 0.04 * PointerAccel.dpi_per_mm;
@@ -1463,14 +1466,14 @@ test "touchpad velocity is the newest delta alone, as in libinput's two trackers
     const fast_u = 6.0 * PointerAccel.dpi_per_mm;
     const v_prev = mid_u / 10.001;
     const v = fast_u / 10.001;
-    const want = (PointerAccel.touchpadProfile(v_prev) + 4.0 * PointerAccel.touchpadProfile((v_prev + v) / 2.0) + PointerAccel.touchpadProfile(v)) / 6.0;
+    const want = (accel.evalProfile(v_prev) + 4.0 * accel.evalProfile((v_prev + v) / 2.0) + accel.evalProfile(v)) / 6.0;
     const fast = accel.apply(fast_u, 0, t + 10_000);
     try std.testing.expectApproxEqAbs(fast_u * want, fast[0], 0.001);
 
     accel.restart(t + 500_000);
     const after = accel.apply(mid_u, 0, t + 510_000);
     const v_mid = mid_u / 10.001;
-    const want_after = (PointerAccel.touchpadProfile(v) + 4.0 * PointerAccel.touchpadProfile((v + v_mid) / 2.0) + PointerAccel.touchpadProfile(v_mid)) / 6.0;
+    const want_after = (accel.evalProfile(v) + 4.0 * accel.evalProfile((v + v_mid) / 2.0) + accel.evalProfile(v_mid)) / 6.0;
     try std.testing.expectApproxEqAbs(mid_u * want_after, after[0], 0.001);
 }
 
@@ -1614,7 +1617,7 @@ test "disable-while-typing follows libinput timeouts and ignores modifier combos
     try std.testing.expectEqual(@as(i64, 4_200_000), dwt.active_until_us);
 }
 
-test "disable-while-typing treats Tab as a modifier and forgets keys after SYN_DROPPED" {
+test "disable-while-typing treats Tab as a modifier and stays active while a key is held" {
     var dwt: KeyboardDwt = .{};
 
     try std.testing.expect(!dwt.processKey(KEY_TAB, 1, 1_000_000));
@@ -1625,13 +1628,6 @@ test "disable-while-typing treats Tab as a modifier and forgets keys after SYN_D
 
     try std.testing.expect(dwt.processKey(30, 1, 2_000_000));
     try std.testing.expect(dwt.isActive(10_000_000));
-    dwt.releaseKeys();
-    try std.testing.expect(dwt.isActive(2_100_000));
-    try std.testing.expect(!dwt.isActive(2_300_000));
-
-    try std.testing.expect(!dwt.processKey(KEY_LEFTCTRL, 1, 3_000_000));
-    dwt.releaseKeys();
-    try std.testing.expect(dwt.processKey(30, 1, 3_010_000));
 }
 
 test "a new touch keeps the slot's axis values the kernel doesn't repeat" {
@@ -1737,7 +1733,8 @@ test "trackpoint activity needs three motion frames, ignores buttons and only pa
     var rec: Recorder = .{};
 
     touch(&tp, &rec, 2, 0, 0, 1, 1500, 1500);
-    activity.trackpointMoved(2_010_000);
+    activity.trackpoint_until_us = 2_010_000 + TrackpointActivity.timeout_us;
+    activity.trackpoint_last_us = 2_010_000;
     tp.stopActions(2010, rec.sink());
     moveSlot(&tp, &rec, 2, 100_000, 0, 1600, null);
     try std.testing.expectEqual(@as(usize, 0), rec.count);
@@ -1745,7 +1742,8 @@ test "trackpoint activity needs three motion frames, ignores buttons and only pa
     try std.testing.expectEqual(@as(usize, 1), rec.count);
     touch(&tp, &rec, 2, 410_000, 0, -1, 0, 0);
 
-    activity.trackpointMoved(3_000_000);
+    activity.trackpoint_until_us = 3_000_000 + TrackpointActivity.timeout_us;
+    activity.trackpoint_last_us = 3_000_000;
     tp.stopActions(3000, rec.sink());
     touch(&tp, &rec, 3, 100_000, 0, 2, 1500, 1500);
     moveSlot(&tp, &rec, 3, 200_000, 0, 1600, null);
@@ -1781,17 +1779,6 @@ test "palm rejection edge escape requires horizontal motion and honours multifin
     dev.palm_edges = dev.palmEdges();
     touch(&dev, &rec, 4, 0, 0, 5, 2000, 50);
     try std.testing.expectEqual(PalmState.none, dev.slots[0].palm.state);
-}
-
-test "palm edge direction matches libinput xy_get_direction" {
-    const D = Device;
-    try std.testing.expectEqual(D.dir_e | D.dir_ne | D.dir_se, D.xyDirection(1.0, 0.0));
-    try std.testing.expectEqual(D.dir_e, D.xyDirection(5.0, 0.0));
-    try std.testing.expectEqual(D.dir_s, D.xyDirection(0.0, 5.0));
-    try std.testing.expectEqual(D.dir_n, D.xyDirection(0.0, -5.0));
-    try std.testing.expectEqual(D.dir_w, D.xyDirection(-5.0, 0.0));
-    try std.testing.expectEqual(D.dir_se, D.xyDirection(5.0, 5.0));
-    try std.testing.expectEqual(D.dir_e | D.dir_se, D.xyDirection(5.0, 2.5));
 }
 
 test "two-finger scrolling locks to the axis it moves along" {

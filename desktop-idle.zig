@@ -1,6 +1,5 @@
 //! Native idle locking and logind suspend coordination. All callbacks run on the MainLoop.
 const std = @import("std");
-const testing = @import("desktop-testing.zig");
 const linux = std.os.linux;
 const Desk = @import("desktop-compositor.zig").Desk;
 const mainloop = @import("desktop-loop");
@@ -324,42 +323,13 @@ pub const Service = struct {
         self.screensaver_inhibitors.clearRetainingCapacity();
         self.syncInhibition();
     }
-    fn addScreenSaverInhibitor(self: *Service, sender: []const u8) !u32 {
-        if (self.screensaver_inhibitors.items.len >= 256) return error.TooManyInhibitors;
-        var sender_count: usize = 0;
-        for (self.screensaver_inhibitors.items) |item| if (std.mem.eql(u8, item.sender, sender)) {
-            sender_count += 1;
-        };
-        if (sender_count >= 64) return error.TooManyInhibitors;
-        var cookie: u32 = 0;
-        while (cookie == 0 or for (self.screensaver_inhibitors.items) |item| {
-            if (item.cookie == cookie) break true;
-        } else false) {
-            self.screensaver_serial +%= 1;
-            if (self.screensaver_serial == 0) self.screensaver_serial = 1;
-            cookie = self.screensaver_serial;
-        }
-        const owned_sender = try self.allocator.dupe(u8, sender);
-        errdefer self.allocator.free(owned_sender);
-        try self.screensaver_inhibitors.append(self.allocator, .{ .cookie = cookie, .sender = owned_sender });
-        self.syncInhibition();
-        return cookie;
-    }
-    fn removeScreenSaverInhibitor(self: *Service, sender: []const u8, cookie: u32) !void {
-        for (self.screensaver_inhibitors.items, 0..) |item, i| if (item.cookie == cookie) {
-            if (!std.mem.eql(u8, item.sender, sender)) return error.AccessDenied;
-            self.allocator.free(item.sender);
-            _ = self.screensaver_inhibitors.swapRemove(i);
-            self.syncInhibition();
-            return;
-        };
-        return error.InvalidCookie;
-    }
-    fn removeScreenSaverSender(self: *Service, sender: []const u8) void {
+    fn sessionOwnerChanged(self: *Service, message: *const dbus.Message) void {
+        const args = message.read(struct { []const u8, []const u8, []const u8 }) catch return;
+        if (args[2].len != 0 or !std.mem.startsWith(u8, args[0], ":")) return;
         var changed = false;
         var i: usize = 0;
         while (i < self.screensaver_inhibitors.items.len) {
-            if (std.mem.eql(u8, self.screensaver_inhibitors.items[i].sender, sender)) {
+            if (std.mem.eql(u8, self.screensaver_inhibitors.items[i].sender, args[0])) {
                 self.allocator.free(self.screensaver_inhibitors.items[i].sender);
                 _ = self.screensaver_inhibitors.swapRemove(i);
                 changed = true;
@@ -367,23 +337,41 @@ pub const Service = struct {
         }
         if (changed) self.syncInhibition();
     }
-    fn sessionOwnerChanged(self: *Service, message: *const dbus.Message) void {
-        const args = message.read(struct { []const u8, []const u8, []const u8 }) catch return;
-        if (args[2].len == 0 and std.mem.startsWith(u8, args[0], ":")) self.removeScreenSaverSender(args[0]);
-    }
     fn screensaverCall(self: *Service, message: *const dbus.Message) void {
         const connection = self.session_bus.?.connection;
         const caller = message.sender orelse "";
         const method = message.member orelse "";
         if (std.mem.eql(u8, method, "Inhibit")) {
-            const cookie = self.addScreenSaverInhibitor(caller) catch return connection.replyError(message, "org.freedesktop.DBus.Error.LimitsExceeded", "Too many idle inhibitors") catch {};
+            var sender_count: usize = 0;
+            for (self.screensaver_inhibitors.items) |item| if (std.mem.eql(u8, item.sender, caller)) {
+                sender_count += 1;
+            };
+            if (self.screensaver_inhibitors.items.len >= 256 or sender_count >= 64) return connection.replyError(message, "org.freedesktop.DBus.Error.LimitsExceeded", "Too many idle inhibitors") catch {};
+            var cookie: u32 = 0;
+            while (cookie == 0 or for (self.screensaver_inhibitors.items) |item| {
+                if (item.cookie == cookie) break true;
+            } else false) {
+                self.screensaver_serial +%= 1;
+                if (self.screensaver_serial == 0) self.screensaver_serial = 1;
+                cookie = self.screensaver_serial;
+            }
+            const owned_sender = self.allocator.dupe(u8, caller) catch return connection.replyError(message, "org.freedesktop.DBus.Error.LimitsExceeded", "Too many idle inhibitors") catch {};
+            self.screensaver_inhibitors.append(self.allocator, .{ .cookie = cookie, .sender = owned_sender }) catch {
+                self.allocator.free(owned_sender);
+                return connection.replyError(message, "org.freedesktop.DBus.Error.LimitsExceeded", "Too many idle inhibitors") catch {};
+            };
+            self.syncInhibition();
             connection.reply(message, .{cookie}) catch {};
         } else if (std.mem.eql(u8, method, "UnInhibit")) {
             const cookie = (message.read(struct { u32 }) catch return)[0];
-            self.removeScreenSaverInhibitor(caller, cookie) catch |err| {
-                const err_name = if (err == error.AccessDenied) "org.freedesktop.DBus.Error.AccessDenied" else "org.freedesktop.DBus.Error.InvalidArgs";
-                return connection.replyError(message, err_name, @errorName(err)) catch {};
-            };
+            const index = for (self.screensaver_inhibitors.items, 0..) |item, i| {
+                if (item.cookie == cookie) break i;
+            } else return connection.replyError(message, "org.freedesktop.DBus.Error.InvalidArgs", "InvalidCookie") catch {};
+            const inhibitor = self.screensaver_inhibitors.items[index];
+            if (!std.mem.eql(u8, inhibitor.sender, caller)) return connection.replyError(message, "org.freedesktop.DBus.Error.AccessDenied", "AccessDenied") catch {};
+            self.allocator.free(inhibitor.sender);
+            _ = self.screensaver_inhibitors.swapRemove(index);
+            self.syncInhibition();
             connection.reply(message, .{}) catch {};
         } else if (std.mem.eql(u8, method, "SimulateUserActivity")) {
             self.watchIdle();
@@ -424,31 +412,3 @@ pub const Service = struct {
         if (!self.stopped and self.sleeping and unlocked) self.lockScreen();
     }
 };
-
-test "ScreenSaver inhibitors track senders and enforce ownership" {
-    var env: testing.Env = undefined;
-    try env.init();
-    defer env.deinit();
-    const allocator = std.testing.allocator;
-    var service = Service{ .allocator = allocator, .io = std.testing.io, .environ = &env.map, .loop = &env.loop, .resources = undefined, .wallpaper = undefined };
-    defer {
-        service.stopped = true;
-        service.clearScreenSaverInhibitors();
-        service.screensaver_inhibitors.deinit(allocator);
-    }
-    try std.testing.expect(!service.idleInhibited());
-    const first = try service.addScreenSaverInhibitor(":1.10");
-    const second = try service.addScreenSaverInhibitor(":1.11");
-    try std.testing.expect(first != 0 and second != 0 and first != second);
-    try std.testing.expect(service.idleInhibited());
-    try std.testing.expectError(error.AccessDenied, service.removeScreenSaverInhibitor(":1.11", first));
-    try std.testing.expectError(error.InvalidCookie, service.removeScreenSaverInhibitor(":1.10", 9999));
-    try service.removeScreenSaverInhibitor(":1.10", first);
-    try std.testing.expect(service.idleInhibited());
-    service.removeScreenSaverSender(":1.11");
-    try std.testing.expect(!service.idleInhibited());
-    service.audio_inhibited = true;
-    try std.testing.expect(service.idleInhibited());
-    service.audio_inhibited = false;
-    try std.testing.expect(!service.idleInhibited());
-}

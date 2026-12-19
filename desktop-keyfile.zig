@@ -64,15 +64,6 @@ pub const KeyFile = struct {
         return null;
     }
 
-    pub fn localeString(self: *const KeyFile, group: []const u8, key: []const u8, languages: []const []const u8) ?[]const u8 {
-        var name: [256]u8 = undefined;
-        for (languages) |language| {
-            const localized = std.fmt.bufPrint(&name, "{s}[{s}]", .{ key, language }) catch continue;
-            if (self.string(group, localized)) |value| return value;
-        }
-        return self.string(group, key);
-    }
-
     pub fn boolean(self: *const KeyFile, group: []const u8, key: []const u8) bool {
         const value = std.mem.trimEnd(u8, self.string(group, key) orelse return false, " \t");
         return std.mem.eql(u8, value, "true") or std.mem.eql(u8, value, "1");

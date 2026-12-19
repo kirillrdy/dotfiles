@@ -205,7 +205,16 @@ pub const Sound = struct {
         switch (symbol) {
             0xff1b => self.close(),
             0xff09, 0xfe20 => {
-                self.view.moveFocus(modifiers & keyboard.shift != 0 or symbol == 0xfe20);
+                const backwards = modifiers & keyboard.shift != 0 or symbol == 0xfe20;
+                const order = [_]sound_view.Target{ .{ .row = 0, .control = .mute }, .{ .row = 0, .control = .volume }, .{ .row = 1, .control = .mute }, .{ .row = 1, .control = .volume }, .{ .control = .close }, .{ .control = .wifi_nav }, .{ .control = .network_nav }, .{ .control = .sound_nav }, .{ .control = .power_nav } };
+                const start = if (self.view.focus) |f| for (order, 0..) |t, i| {
+                    if (std.meta.eql(t, f)) break i;
+                } else 0 else if (backwards) @as(usize, 0) else order.len - 1;
+                self.view.focus = for (1..order.len + 1) |step| {
+                    const t = order[if (backwards) (start + order.len - step) % order.len else (start + step) % order.len];
+                    if (self.view.active(t)) break t;
+                } else null;
+                if (self.view.focus != null) self.view.keyboard_focus = true;
                 self.window.redraw();
             },
             0x20, 0xff0d, 0xff8d => if (self.view.focus) |target| self.activate(target),
