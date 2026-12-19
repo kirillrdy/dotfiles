@@ -10,7 +10,6 @@ const dbus = @import("dbus");
 const greeter = @import("desktop-greeter.zig");
 const auth_check = @import("desktop-lock-auth.zig");
 
-const TIOCSCTTY: u32 = 0x540e;
 const VT_ACTIVATE: u32 = 0x5606;
 const VT_WAITACTIVE: u32 = 0x5607;
 
@@ -41,7 +40,7 @@ fn attachControllingTty(io: std.Io, tty_path: [*:0]const u8) void {
     const opened = linux.open(tty_path, .{ .ACCMODE = .RDWR }, 0);
     if (linux.errno(opened) == .SUCCESS) {
         const fd: linux.fd_t = @intCast(opened);
-        _ = linux.ioctl(fd, TIOCSCTTY, 0);
+        _ = linux.ioctl(fd, linux.T.IOCSCTTY, 0);
         _ = linux.dup2(fd, 0);
         if (fd > 2) std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
     }

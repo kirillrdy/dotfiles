@@ -740,8 +740,8 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
         dbus_loop.release(held);
     };
     if (system) |held| sleep_subscription = try held.connection.subscribe("org.freedesktop.login1", "org.freedesktop.login1.Manager", "PrepareForSleep", "/org/freedesktop/login1", mainloop.erase(prepareForSleep), &server);
-    const term = loop.signal(mainloop.SIGTERM, &server, quit);
-    const interrupt = loop.signal(mainloop.SIGINT, &server, quit);
+    const term = loop.signal(.TERM, &server, quit);
+    const interrupt = loop.signal(.INT, &server, quit);
     defer {
         _ = loop.remove(term);
         _ = loop.remove(interrupt);

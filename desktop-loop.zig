@@ -14,12 +14,6 @@
 const std = @import("std");
 const linux = std.os.linux;
 
-pub const IN: u32 = 1;
-pub const ERR: u32 = 8;
-pub const HUP: u32 = 16;
-pub const SIGINT: u6 = 2;
-pub const SIGTERM: u6 = 15;
-
 const Thunk = *const fn (data: ?*anyopaque, source: *Source, conditions: u32) bool;
 
 const FdWatcher = struct {
@@ -56,25 +50,25 @@ const FdWatcher = struct {
                     .flags = .{ .peek = true },
                 } }) catch return null;
                 const failure, const count = result.net_receive;
-                return if (failure != null) ERR | HUP else if (count == 0 or message[0].data.len == 0) HUP else IN;
+                return if (failure != null) std.posix.POLL.ERR | std.posix.POLL.HUP else if (count == 0 or message[0].data.len == 0) std.posix.POLL.HUP else std.posix.POLL.IN;
             },
             .reader => {
                 var data = [_][]u8{w.buffer};
                 const result = io.operate(.{ .file_read_streaming = .{ .file = std.Io.File{ .handle = w.fd, .flags = .{ .nonblocking = false } }, .data = &data } }) catch return null;
                 w.len = result.file_read_streaming catch |err| return switch (err) {
-                    error.EndOfStream => HUP,
-                    else => ERR,
+                    error.EndOfStream => std.posix.POLL.HUP,
+                    else => std.posix.POLL.ERR,
                 };
-                return IN;
+                return std.posix.POLL.IN;
             },
             .listener => {
                 var server: std.Io.net.Server = .{ .socket = .{ .handle = w.fd, .address = undefined }, .options = {} };
                 const stream = server.accept(io) catch |err| return switch (err) {
                     error.Canceled => null,
-                    else => ERR,
+                    else => std.posix.POLL.ERR,
                 };
                 w.accepted = stream.socket.handle;
-                return IN;
+                return std.posix.POLL.IN;
             },
         }
     }
@@ -328,7 +322,7 @@ pub const MainLoop = struct {
         const thunk = &struct {
             fn call(data: ?*anyopaque, source: *Source, conditions: u32) bool {
                 const w = source.kind.fd.watcher;
-                return callback(fromData(@TypeOf(context), data), w.buffer[0..if (conditions & IN != 0) w.len else 0], conditions);
+                return callback(fromData(@TypeOf(context), data), w.buffer[0..if (conditions & std.posix.POLL.IN != 0) w.len else 0], conditions);
             }
         }.call;
         return self.addWatcher(.{ .id = 0, .loop = self, .fd = fd, .mode = .reader }, capacity, thunk, toData(context));
@@ -337,7 +331,7 @@ pub const MainLoop = struct {
     pub fn accept(self: *MainLoop, fd: linux.fd_t, context: anytype, comptime callback: anytype) u32 {
         const thunk = &struct {
             fn call(data: ?*anyopaque, source: *Source, conditions: u32) bool {
-                if (conditions & IN == 0) return true;
+                if (conditions & std.posix.POLL.IN == 0) return true;
                 const w = source.kind.fd.watcher;
                 defer w.accepted = -1;
                 return callback(fromData(@TypeOf(context), data), w.accepted);
@@ -384,7 +378,8 @@ pub const MainLoop = struct {
         }
     }
 
-    pub fn signal(self: *MainLoop, signum: u6, context: anytype, comptime callback: anytype) u32 {
+    pub fn signal(self: *MainLoop, sig: std.posix.SIG, context: anytype, comptime callback: anytype) u32 {
+        const signum: u6 = @intCast(@backingInt(sig));
         self.mutex.lockUncancelable(self.io);
         self.signal_refs[signum] += 1;
         self.signal_total += 1;
@@ -668,7 +663,7 @@ fn exerciseLoop(loop: *MainLoop) !void {
         fn readable(self: *@This(), fd: linux.fd_t, conditions: u32) bool {
             var byte: [8]u8 = undefined;
             _ = linux.recvfrom(fd, &byte, byte.len, linux.MSG.DONTWAIT, null, null);
-            std.debug.assert(conditions & IN != 0);
+            std.debug.assert(conditions & std.posix.POLL.IN != 0);
             self.reads += 1;
             return true;
         }
@@ -724,7 +719,7 @@ fn exerciseLoop(loop: *MainLoop) !void {
         }
     };
     var flags: Flags = .{};
-    const id = loop.signal(@intCast(@backingInt(linux.SIG.USR1)), &flags, Flags.onSignal);
+    const id = loop.signal(.USR1, &flags, Flags.onSignal);
     _ = linux.kill(linux.getpid(), .USR1);
     while (!flags.signalled) _ = loop.iteration(true);
     try std.testing.expect(loop.remove(id));
@@ -827,7 +822,7 @@ test "readers get each read and listeners hand over connections" {
         ended: bool = false,
         connection: linux.fd_t = -1,
         fn readable(self: *@This(), bytes: []const u8, conditions: u32) bool {
-            if (conditions & IN == 0) {
+            if (conditions & std.posix.POLL.IN == 0) {
                 self.ended = true;
                 return false;
             }

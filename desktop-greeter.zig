@@ -459,8 +459,8 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *std.process.Envir
     try client.subscribe(&state.listener);
     client.roundtrip();
 
-    const term = loop.signal(mainloop.SIGTERM, &state, onSignal);
-    const interrupt = loop.signal(mainloop.SIGINT, &state, onSignal);
+    const term = loop.signal(.TERM, &state, onSignal);
+    const interrupt = loop.signal(.INT, &state, onSignal);
     defer _ = loop.remove(term);
     defer _ = loop.remove(interrupt);
     const clock = loop.timeout(1 * 1000, &state, State.tick);

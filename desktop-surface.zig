@@ -215,7 +215,7 @@ pub const Client = struct {
         return self.output_capture != null and self.copy_capture != null;
     }
     fn dispatch(self: *Client, _: i32, condition: u32) bool {
-        if (condition & (mainloop.ERR | mainloop.HUP) != 0) {
+        if (condition & (std.posix.POLL.ERR | std.posix.POLL.HUP) != 0) {
             self.source = 0;
             self.fail();
             return false;

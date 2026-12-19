@@ -1184,7 +1184,7 @@ pub const Context = struct {
 
     fn deviceReady(dev: *Device, bytes: []const u8, events: u32) bool {
         const self = dev.context.?;
-        if (events & mainloop.IN == 0) {
+        if (events & std.posix.POLL.IN == 0) {
             if (std.mem.indexOfScalar(*Device, self.devices.items, dev)) |index| self.removeDeviceAt(index);
             return false;
         }

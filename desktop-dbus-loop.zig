@@ -46,7 +46,7 @@ pub const Source = struct {
 
     fn readable(self: *Source, _: i32, condition: u32) bool {
         self.busy += 1;
-        var keep = condition & (mainloop.ERR | mainloop.HUP) == 0;
+        var keep = condition & (std.posix.POLL.ERR | std.posix.POLL.HUP) == 0;
         self.connection.readAndDispatch() catch {
             keep = false;
         };

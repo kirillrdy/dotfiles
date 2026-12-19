@@ -347,9 +347,9 @@ pub const Dialog = struct {
             self.accepted = false;
             return;
         }
-        const term = self.window.loop.signal(mainloop.SIGTERM, self, cancel);
+        const term = self.window.loop.signal(.TERM, self, cancel);
         defer _ = self.window.loop.remove(term);
-        const interrupt = self.window.loop.signal(mainloop.SIGINT, self, cancel);
+        const interrupt = self.window.loop.signal(.INT, self, cancel);
         defer _ = self.window.loop.remove(interrupt);
         self.accepted = false;
         self.window.show() catch {

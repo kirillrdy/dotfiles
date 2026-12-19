@@ -337,7 +337,7 @@ pub const Card = struct {
     }
 
     fn onControlEvent(self: *Card, bytes: []const u8, events: u32) bool {
-        if (events & mainloop.IN == 0) {
+        if (events & std.posix.POLL.IN == 0) {
             self.control_source = 0;
             return false;
         }

@@ -243,8 +243,8 @@ pub fn main(init: std.process.Init) !void {
     try loop.setShared(commands.Shell.key, &shell_commands);
     defer loop.removeShared(commands.Shell.key);
     var running = true;
-    const term = loop.signal(mainloop.SIGTERM, &running, quit);
-    const interrupt = loop.signal(mainloop.SIGINT, &running, quit);
+    const term = loop.signal(.TERM, &running, quit);
+    const interrupt = loop.signal(.INT, &running, quit);
     defer _ = loop.remove(term);
     defer _ = loop.remove(interrupt);
     try session.start(args[2..]);

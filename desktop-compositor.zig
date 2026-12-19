@@ -5566,7 +5566,7 @@ pub const Drm = struct {
     }
 
     fn cardReadable(self: *Drm, bytes: []const u8, events: u32) bool {
-        if (events & mainloop.IN == 0) return false;
+        if (events & std.posix.POLL.IN == 0) return false;
         self.card.handleEvents(bytes);
         return true;
     }

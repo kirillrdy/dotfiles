@@ -356,7 +356,7 @@ pub const Session = struct {
         _ = self.loop.read(self.inotify, 4096, self, cardsChanged);
     }
     fn cardsChanged(self: *Session, _: []const u8, events: u32) bool {
-        if (events & mainloop.IN == 0) return false;
+        if (events & std.posix.POLL.IN == 0) return false;
         _ = linux.inotify_add_watch(self.inotify, "/dev/snd", linux.IN.CREATE | linux.IN.DELETE | linux.IN.ATTRIB);
         self.loop.arm(self.card_timer, 500);
         return true;
@@ -367,7 +367,7 @@ pub const Session = struct {
             std.log.err("PipeWire connection: {s}", .{@errorName(err)});
             self.failed = true;
         };
-        if (events & (mainloop.ERR | mainloop.HUP) != 0) self.failed = true;
+        if (events & (std.posix.POLL.ERR | std.posix.POLL.HUP) != 0) self.failed = true;
         return !self.failed;
     }
     fn dispatch(self: *Session) !void {

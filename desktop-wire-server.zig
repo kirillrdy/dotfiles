@@ -690,7 +690,7 @@ pub const Server = struct {
     }
 
     fn clientReady(client: *Client, _: Fd, events: u32) bool {
-        if (events & mainloop.IN != 0) {
+        if (events & std.posix.POLL.IN != 0) {
             while (!client.closing) {
                 const more = client.read() catch |err| {
                     client.fail(err);
@@ -699,7 +699,7 @@ pub const Server = struct {
                 if (!more) break;
                 client.dispatchPending();
             }
-        } else if (events & (mainloop.HUP | mainloop.ERR) != 0) {
+        } else if (events & (std.posix.POLL.HUP | std.posix.POLL.ERR) != 0) {
             client.fail(error.Disconnected);
         }
         client.server.dirty = true;

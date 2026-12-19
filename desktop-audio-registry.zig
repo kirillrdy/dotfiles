@@ -302,7 +302,7 @@ pub const Registry = struct {
             }
             if (self.failed) return;
         }
-        if (condition & (mainloop.ERR | mainloop.HUP) != 0) return error.ConnectionClosed;
+        if (condition & (std.posix.POLL.ERR | std.posix.POLL.HUP) != 0) return error.ConnectionClosed;
     }
     fn core(self: *Registry, opcode: u8, body: *wire.Reader) wire.Error!void {
         switch (opcode) {
