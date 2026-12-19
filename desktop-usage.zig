@@ -53,15 +53,11 @@ const Report = struct {
     @"error": []const u8 = "",
 };
 
-pub fn unavailable(name: []const u8, message: []const u8) Report {
-    return .{ .name = name, .@"error" = message };
-}
-
 fn statusError(allocator: std.mem.Allocator, name: []const u8, status: std.http.Status, relogin: []const u8) !?Report {
     const code = @backingInt(status);
     if (code == 200) return null;
-    if (code == 401 or code == 403) return unavailable(name, relogin);
-    return unavailable(name, try std.fmt.allocPrint(allocator, "{s} usage service returned HTTP {d}", .{ name, code }));
+    if (code == 401 or code == 403) return .{ .name = name, .@"error" = relogin };
+    return .{ .name = name, .@"error" = try std.fmt.allocPrint(allocator, "{s} usage service returned HTTP {d}", .{ name, code }) };
 }
 
 fn bearerHeader(allocator: std.mem.Allocator, token: []const u8) !std.http.Header {
@@ -69,26 +65,16 @@ fn bearerHeader(allocator: std.mem.Allocator, token: []const u8) !std.http.Heade
     return .{ .name = "Authorization", .value = try std.fmt.allocPrint(allocator, "Bearer {s}", .{token}) };
 }
 
-pub fn stamp(value: std.json.Value) ?i64 {
-    const n = jsonNumber(value) orelse return null;
-    return if (@abs(n) < 1e12) @intFromFloat(n) else null;
-}
-fn jsonNumber(v: std.json.Value) ?f64 {
-    const n: f64 = switch (v) {
-        .integer => |n| @floatFromInt(n),
-        .float => |n| n,
-        else => return null,
-    };
-    return if (std.math.isFinite(n)) n else null;
-}
-fn jsonGet(o: std.json.Value, key: []const u8) std.json.Value {
-    return if (o == .object) o.object.get(key) orelse .null else .null;
-}
-fn jsonString(v: std.json.Value) []const u8 {
-    return if (v == .string) v.string else "";
-}
-pub fn parseJson(allocator: std.mem.Allocator, s: []const u8) !std.json.Value {
-    return (try std.json.parseFromSlice(std.json.Value, allocator, s, .{ .allocate = .alloc_always })).value;
+/// An RFC 3339 JSON string as Unix seconds; null or unparsable text gives null.
+const Timestamp = struct {
+    unix: ?i64 = null,
+    pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !Timestamp {
+        const text = try std.json.innerParse(?[]const u8, allocator, source, options) orelse return .{};
+        return .{ .unix = datetime.parseTimestamp(text) };
+    }
+};
+fn parse(comptime T: type, allocator: std.mem.Allocator, text: []const u8) !T {
+    return std.json.parseFromSliceLeaky(T, allocator, text, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
 }
 fn localTime(allocator: std.mem.Allocator, zone: *const Zone, unix_time: i64, comptime format: [:0]const u8) ![]const u8 {
     const value = try @import("desktop-datetime.zig").DateTime.fromUnix(zone, unix_time);
@@ -147,29 +133,28 @@ pub fn update(allocator: std.mem.Allocator, zone: *const Zone, report: Report, i
 }
 
 pub const codex = struct {
-    pub fn parseUsage(data: std.json.Value) [2]?Window {
-        const limits = jsonGet(data, "rate_limit");
+    pub fn parseUsage(allocator: std.mem.Allocator, body: []const u8) [2]?Window {
+        const Limit = ?struct { used_percent: f64, reset_at: ?i64 = null };
+        const data = parse(struct { rate_limit: struct { primary_window: Limit = null, secondary_window: Limit = null } = .{} }, allocator, body) catch return .{ null, null };
         var windows: [2]?Window = .{ null, null };
-        for (&windows, [_][]const u8{ "primary_window", "secondary_window" }) |*window, key| {
-            const source = jsonGet(limits, key);
-            const used = jsonNumber(jsonGet(source, "used_percent")) orelse continue;
-            window.* = .{ .used = used, .reset_at = stamp(jsonGet(source, "reset_at")) };
+        for (&windows, [_]Limit{ data.rate_limit.primary_window, data.rate_limit.secondary_window }) |*window, limit| {
+            if (limit) |l| window.* = .{ .used = l.used_percent, .reset_at = l.reset_at };
         }
         return windows;
     }
 
     pub fn read(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Report {
-        return fetchCodex(allocator, io, environ) catch unavailable("Codex", "Codex usage is unavailable; check login and network");
+        return fetchCodex(allocator, io, environ) catch .{ .name = "Codex", .@"error" = "Codex usage is unavailable; check login and network" };
     }
 
     fn fetchCodex(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !Report {
         const dir = environ.get("CODEX_HOME") orelse try std.fmt.allocPrint(allocator, "{s}/.codex", .{environ.get("HOME") orelse return error.NoHome});
-        const auth = try parseJson(allocator, try std.Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(allocator, "{s}/auth.json", .{dir}), allocator, .limited(4 * 1024 * 1024)));
-        const nested = jsonGet(auth, "tokens");
-        const tokens = if (nested == .object) nested else auth;
-        const token = jsonString(jsonGet(tokens, "access_token"));
-        if (token.len == 0) return unavailable("Codex", "Sign in with codex login to see account usage");
-        const account = jsonString(jsonGet(tokens, "account_id"));
+        const auth = try std.Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(allocator, "{s}/auth.json", .{dir}), allocator, .limited(4 * 1024 * 1024));
+        const Tokens = struct { access_token: []const u8 = "", account_id: []const u8 = "" };
+        const tokens = (try parse(struct { tokens: ?Tokens = null }, allocator, auth)).tokens orelse try parse(Tokens, allocator, auth);
+        const token = tokens.access_token;
+        if (token.len == 0) return .{ .name = "Codex", .@"error" = "Sign in with codex login to see account usage" };
+        const account = tokens.account_id;
         if (std.mem.indexOfAny(u8, account, "\r\n") != null) return error.InvalidAccount;
         const headers = [_]std.http.Header{
             try bearerHeader(allocator, token),
@@ -181,26 +166,26 @@ pub const codex = struct {
         });
         defer allocator.free(response.body);
         if (try statusError(allocator, "Codex", response.status, "Codex login needs refreshing; run codex login")) |report| return report;
-        return .{ .name = "Codex", .windows = parseUsage(try parseJson(allocator, response.body)) };
+        return .{ .name = "Codex", .windows = parseUsage(allocator, response.body) };
     }
 };
 
 pub const claude = struct {
-    pub fn parseUsage(data: std.json.Value) [2]?Window {
-        const keys = [_][]const u8{ "five_hour", "seven_day" };
-        var windows: [2]?Window = .{ null, null };
-        if (jsonGet(data, keys[0]) != .object and jsonGet(data, keys[1]) != .object) return windows;
-        for (&windows, keys) |*window, key| {
-            const source = jsonGet(data, key);
-            const utilization = jsonGet(source, "utilization");
-            const used = if (source == .null or (source == .object and utilization == .null)) 0 else jsonNumber(utilization) orelse continue;
-            window.* = .{ .used = used, .reset_at = datetime.parseTimestamp(jsonString(jsonGet(source, "resets_at"))) };
+    pub fn parseUsage(allocator: std.mem.Allocator, body: []const u8) [2]?Window {
+        const Usage = struct { utilization: ?f64 = null, resets_at: Timestamp = .{} };
+        const Limit = ?Usage;
+        const data = parse(struct { five_hour: Limit = null, seven_day: Limit = null }, allocator, body) catch return .{ null, null };
+        if (data.five_hour == null and data.seven_day == null) return .{ null, null };
+        var windows: [2]?Window = undefined;
+        for (&windows, [_]Limit{ data.five_hour, data.seven_day }) |*window, limit| {
+            const l = limit orelse Usage{};
+            window.* = .{ .used = l.utilization orelse 0, .reset_at = l.resets_at.unix };
         }
         return windows;
     }
 
     pub fn read(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Report {
-        return fetchClaude(allocator, io, environ) catch unavailable("Claude", "Claude usage is unavailable; check login and network");
+        return fetchClaude(allocator, io, environ) catch .{ .name = "Claude", .@"error" = "Claude usage is unavailable; check login and network" };
     }
 
     fn fetchClaude(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !Report {
@@ -215,19 +200,19 @@ pub const claude = struct {
                 .argv = &.{ "/usr/bin/security", "find-generic-password", "-s", "Claude Code-credentials", "-w" },
                 .stdout_limit = .limited(4 * 1024 * 1024),
                 .stderr_limit = .limited(64 * 1024),
-            }) catch return unavailable("Claude", "Sign in with claude to see account usage");
+            }) catch return .{ .name = "Claude", .@"error" = "Sign in with claude to see account usage" };
             allocator.free(result.stderr);
             if (!result.term.success()) {
                 allocator.free(result.stdout);
-                return unavailable("Claude", "Sign in with claude to see account usage");
+                return .{ .name = "Claude", .@"error" = "Sign in with claude to see account usage" };
             }
             raw = result.stdout;
-        } else return unavailable("Claude", "Sign in with claude to see account usage");
-        const oauth = jsonGet(try parseJson(allocator, raw), "claudeAiOauth");
-        const token = jsonString(jsonGet(oauth, "accessToken"));
-        if (token.len == 0) return unavailable("Claude", "Sign in with claude to see account usage");
-        if (jsonNumber(jsonGet(oauth, "expiresAt"))) |expires| {
-            if (expires / 1000 < @as(f64, @floatFromInt(now))) return unavailable("Claude", "Claude login expired; run claude to refresh it");
+        } else return .{ .name = "Claude", .@"error" = "Sign in with claude to see account usage" };
+        const oauth = (try parse(struct { claudeAiOauth: struct { accessToken: []const u8 = "", expiresAt: ?f64 = null } = .{} }, allocator, raw)).claudeAiOauth;
+        const token = oauth.accessToken;
+        if (token.len == 0) return .{ .name = "Claude", .@"error" = "Sign in with claude to see account usage" };
+        if (oauth.expiresAt) |expires| {
+            if (expires / 1000 < @as(f64, @floatFromInt(now))) return .{ .name = "Claude", .@"error" = "Claude login expired; run claude to refresh it" };
         }
         const headers = [_]std.http.Header{
             try bearerHeader(allocator, token),
@@ -240,7 +225,7 @@ pub const claude = struct {
         });
         defer allocator.free(response.body);
         if (try statusError(allocator, "Claude", response.status, "Claude login needs refreshing; run claude")) |report| return report;
-        return .{ .name = "Claude", .windows = parseUsage(try parseJson(allocator, response.body)) };
+        return .{ .name = "Claude", .windows = parseUsage(allocator, response.body) };
     }
 };
 
@@ -248,22 +233,41 @@ pub const antigravity = struct {
     const name = "Antigravity";
     const agy_dir = ".gemini/antigravity-cli";
 
-    fn slot(bucket: std.json.Value) ?usize {
-        const window = jsonGet(bucket, "window");
-        const seconds: ?f64 = switch (window) {
+    const Bucket = struct {
+        window: std.json.Value = .null,
+        bucketId: []const u8 = "",
+        displayName: []const u8 = "",
+        modelId: []const u8 = "",
+        disabled: bool = false,
+        remainingFraction: ?f64 = null,
+        resetTime: Timestamp = .{},
+    };
+    const Group = struct { displayName: []const u8 = "", buckets: []const Bucket = &.{} };
+
+    fn number(value: std.json.Value) ?f64 {
+        return switch (value) {
+            .integer => |n| @floatFromInt(n),
+            .float => |n| n,
+            .string, .number_string => |s| std.fmt.parseFloat(f64, s) catch null,
+            else => null,
+        };
+    }
+
+    fn slot(bucket: Bucket) ?usize {
+        const window_text = if (bucket.window == .string) bucket.window.string else "";
+        const seconds: ?f64 = switch (bucket.window) {
             .string => |s| if (s.len > 1 and s[s.len - 1] == 's') std.fmt.parseFloat(f64, s[0 .. s.len - 1]) catch null else null,
-            .object => jsonNumber(jsonGet(window, "seconds")) orelse if (jsonString(jsonGet(window, "seconds")).len > 0) std.fmt.parseFloat(f64, jsonString(jsonGet(window, "seconds"))) catch null else null,
-            else => jsonNumber(window),
+            .object => |o| number(o.get("seconds") orelse .null),
+            else => number(bucket.window),
         };
         if (seconds) |s| return if (s <= 86400) 0 else 1;
-        for ([_][]const u8{ "window", "bucketId", "displayName" }) |key| {
+        for ([_][]const u8{ window_text, bucket.bucketId, bucket.displayName }) |text| {
             var buffer: [128]u8 = undefined;
-            const text = jsonString(jsonGet(bucket, key));
             const lower = std.ascii.lowerString(buffer[0..@min(text.len, buffer.len)], text[0..@min(text.len, buffer.len)]);
             for ([_][]const u8{ "week", "7d", "7 d", "seven", "day" }) |word| if (std.mem.indexOf(u8, lower, word) != null) return 1;
             for ([_][]const u8{ "hour", "5h", "5 h", "five", "session" }) |word| if (std.mem.indexOf(u8, lower, word) != null) return 0;
         }
-        if (jsonString(jsonGet(bucket, "modelId")).len > 0) return 0;
+        if (bucket.modelId.len > 0) return 0;
         return null;
     }
 
@@ -273,36 +277,23 @@ pub const antigravity = struct {
         return std.mem.indexOf(u8, lower, word) != null;
     }
 
-    pub fn parseUsage(data: std.json.Value) [2]?Window {
+    pub fn parseUsage(allocator: std.mem.Allocator, body: []const u8) [2]?Window {
         var windows: [2]?Window = .{ null, null };
         var unknown: [2]?Window = .{ null, null };
-        var lists: [65]std.json.Value = undefined;
-        var owners: [65]std.json.Value = undefined;
-        var count: usize = 0;
-        lists[count] = jsonGet(data, "buckets");
-        owners[count] = .null;
-        count += 1;
-        const groups = jsonGet(data, "groups");
-        if (groups == .array) for (groups.array.items) |group| {
-            if (count == lists.len) break;
-            lists[count] = jsonGet(group, "buckets");
-            owners[count] = group;
-            count += 1;
-        };
-        for (lists[0..count], owners[0..count]) |list, group| {
-            if (list != .array) continue;
-            for (list.array.items) |bucket| {
+        const data = parse(struct { buckets: []const Bucket = &.{}, groups: []const Group = &.{} }, allocator, body) catch return windows;
+        // Top-level buckets belong to no group; then each group's own.
+        for (0..data.groups.len + 1) |g| {
+            const group: Group = if (g == 0) .{ .buckets = data.buckets } else data.groups[g - 1];
+            for (group.buckets) |bucket| {
                 // Skip third-party models, unless the group is Gemini's.
-                const group_name = jsonString(jsonGet(group, "displayName"));
-                if (!mentions(group_name, "gemini")) {
-                    if (mentions(group_name, "claude") or mentions(group_name, "gpt")) continue;
-                    if (std.mem.startsWith(u8, jsonString(jsonGet(bucket, "bucketId")), "3p")) continue;
-                    const model = jsonString(jsonGet(bucket, "modelId"));
-                    if (mentions(model, "claude") or mentions(model, "gpt")) continue;
+                if (!mentions(group.displayName, "gemini")) {
+                    if (mentions(group.displayName, "claude") or mentions(group.displayName, "gpt")) continue;
+                    if (std.mem.startsWith(u8, bucket.bucketId, "3p")) continue;
+                    if (mentions(bucket.modelId, "claude") or mentions(bucket.modelId, "gpt")) continue;
                 }
-                if (jsonGet(bucket, "disabled") == .bool and jsonGet(bucket, "disabled").bool) continue;
-                const fraction = jsonNumber(jsonGet(bucket, "remainingFraction")) orelse continue;
-                const window: Window = .{ .used = (1 - std.math.clamp(fraction, 0, 1)) * 100, .reset_at = datetime.parseTimestamp(jsonString(jsonGet(bucket, "resetTime"))) };
+                if (bucket.disabled) continue;
+                const fraction = bucket.remainingFraction orelse continue;
+                const window: Window = .{ .used = (1 - std.math.clamp(fraction, 0, 1)) * 100, .reset_at = bucket.resetTime.unix };
                 if (slot(bucket)) |i| {
                     // Keep the tighter window: higher usage, then the sooner reset.
                     const prev = windows[i] orelse {
@@ -366,10 +357,10 @@ pub const antigravity = struct {
     pub fn read(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) Report {
         var arena = std.heap.ArenaAllocator.init(allocator);
         defer arena.deinit();
-        const report = fetchAntigravity(arena.allocator(), io, environ) catch |err| switch (err) {
-            error.NoToken => unavailable(name, "Sign in with agy to see account usage"),
-            error.Locked => unavailable(name, "Unlock the keyring to see Antigravity usage"),
-            else => unavailable(name, "Antigravity usage is unavailable; check login and network"),
+        const report: Report = fetchAntigravity(arena.allocator(), io, environ) catch |err| switch (err) {
+            error.NoToken => .{ .name = name, .@"error" = "Sign in with agy to see account usage" },
+            error.Locked => .{ .name = name, .@"error" = "Unlock the keyring to see Antigravity usage" },
+            else => .{ .name = name, .@"error" = "Antigravity usage is unavailable; check login and network" },
         };
         var copy = report;
         copy.@"error" = allocator.dupe(u8, report.@"error") catch "Antigravity usage is unavailable";
@@ -390,13 +381,12 @@ pub const antigravity = struct {
             text = decoded;
         }
         var token: []const u8 = undefined;
-        if (parseJson(allocator, text)) |parsed| {
-            const nested = jsonGet(parsed, "token");
-            const credentials = if (nested == .object) nested else parsed;
-            const access = jsonString(jsonGet(credentials, "access_token"));
-            token = if (access.len > 0) access else jsonString(jsonGet(credentials, "accessToken"));
+        const Credentials = struct { access_token: []const u8 = "", accessToken: []const u8 = "", expiry: Timestamp = .{} };
+        if (parse(struct { token: ?Credentials = null }, allocator, text)) |parsed| {
+            const credentials = parsed.token orelse try parse(Credentials, allocator, text);
+            token = if (credentials.access_token.len > 0) credentials.access_token else credentials.accessToken;
             if (token.len == 0) return error.NoToken;
-            if (datetime.parseTimestamp(jsonString(jsonGet(credentials, "expiry")))) |expiry| if (expiry <= now) return unavailable(name, "Antigravity login expired; run agy to refresh it");
+            if (credentials.expiry.unix) |expiry| if (expiry <= now) return .{ .name = name, .@"error" = "Antigravity login expired; run agy to refresh it" };
         } else |_| token = std.mem.trim(u8, text, " \n\r\t");
         const project = std.mem.trim(u8, home.readFileAlloc(io, agy_dir ++ "/cache/default_project_id.txt", allocator, .limited(4 * 1024 * 1024)) catch "", " \n\r\t");
         const body = if (project.len > 0 and std.mem.indexOfAny(u8, project, "\"\\") == null) try std.fmt.allocPrint(allocator, "{{\"project\":\"{s}\"}}", .{project}) else "{}";
@@ -412,8 +402,8 @@ pub const antigravity = struct {
         });
         defer allocator.free(response.body);
         if (try statusError(allocator, name, response.status, "Antigravity login needs refreshing; run agy")) |report| return report;
-        const windows = parseUsage(try parseJson(allocator, response.body));
-        if (windows[0] == null and windows[1] == null) return unavailable(name, "Antigravity did not report a Gemini quota");
+        const windows = parseUsage(allocator, response.body);
+        if (windows[0] == null and windows[1] == null) return .{ .name = name, .@"error" = "Antigravity did not report a Gemini quota" };
         return .{ .name = name, .windows = windows };
     }
 };

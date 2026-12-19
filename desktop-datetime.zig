@@ -93,10 +93,6 @@ pub const DateTime = struct {
         return self.second / 3600;
     }
 
-    pub fn minute(self: DateTime) u32 {
-        return self.second / 60 % 60;
-    }
-
     pub fn sameDay(self: DateTime, other: DateTime) bool {
         return self.days == other.days;
     }
@@ -135,7 +131,7 @@ pub const DateTime = struct {
                 'I' => try number(writer, hour12, if (pad) '0' else null, 2),
                 'j' => try number(writer, self.days - daysFromCivil(date.year, 1, 1) + 1, if (pad) '0' else null, 3),
                 'm' => try number(writer, date.month, if (pad) '0' else null, 2),
-                'M' => try number(writer, self.minute(), if (pad) '0' else null, 2),
+                'M' => try number(writer, self.second / 60 % 60, if (pad) '0' else null, 2),
                 'p' => try writer.writeAll(if (self.hour() < 12) "AM" else "PM"),
                 'S' => try number(writer, self.second % 60, if (pad) '0' else null, 2),
                 'y' => try number(writer, @mod(date.year, 100), if (pad) '0' else null, 2),

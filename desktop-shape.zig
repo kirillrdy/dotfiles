@@ -77,7 +77,7 @@ pub const Face = struct {
                     for (0..count) |j| {
                         const at = 12 + @as(usize, record_size) * j;
                         if ((mvar.u32At(at) catch break) != metric) continue;
-                        v += varDelta(store, mvar.u16At(at + 4) catch break, mvar.u16At(at + 6) catch break, coords);
+                        v += varDelta(store, mvar.u16At(at + 4) catch break, mvar.u16At(at + 6) catch break, coords) catch 0;
                         break;
                     }
                 } else |_| {};
@@ -127,11 +127,7 @@ fn hvarDelta(hvar: Bytes, glyph: u32, coords: []const f32) !f32 {
     return varDelta(store, std.math.cast(u16, outer) orelse return 0, std.math.cast(u16, inner) orelse return 0, coords);
 }
 
-fn varDelta(store: Bytes, outer: u16, inner: u16, coords: []const f32) f32 {
-    return varDeltaChecked(store, outer, inner, coords) catch 0;
-}
-
-fn varDeltaChecked(store: Bytes, outer: u16, inner: u16, coords: []const f32) !f32 {
+fn varDelta(store: Bytes, outer: u16, inner: u16, coords: []const f32) !f32 {
     if (outer == 0xffff and inner == 0xffff) return 0;
     const regions = try store.from(try store.u32At(2));
     if (outer >= try store.u16At(6)) return 0;
@@ -576,7 +572,7 @@ const Shaper = struct {
         if ((device.u16At(4) catch return 0) != 0x8000) return 0;
         const store = self.face.variations orelse return 0;
         if (!nonzero(self.coords)) return 0;
-        const delta = varDelta(store, device.u16At(0) catch return 0, device.u16At(2) catch return 0, self.coords);
+        const delta = varDelta(store, device.u16At(0) catch return 0, device.u16At(2) catch return 0, self.coords) catch 0;
         return @intFromFloat(std.math.clamp(@round(delta * self.multf), -1e9, 1e9));
     }
 

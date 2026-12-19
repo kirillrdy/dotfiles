@@ -221,7 +221,7 @@ fn sessionEnvironment(allocator: std.mem.Allocator, session: *const LogindSessio
 }
 
 fn runGreeterRound(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, tty_path: [*:0]const u8, vt_num: u32, vt_str: []const u8) ?AuthResult {
-    const greeter_pw = users.byName(io, "greeter") orelse {
+    const greeter_pw = users.lookup(io, users.passwd_path, .{ .name = "greeter" }) orelse {
         std.log.err("dm: user 'greeter' does not exist", .{});
         return null;
     };
@@ -320,7 +320,7 @@ fn runGreeterRound(allocator: std.mem.Allocator, io: std.Io, environ: *const std
 fn runUserSession(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, auth: *AuthResult, tty_path: [*:0]const u8, vt_num: u32, vt_str: []const u8) void {
     defer auth.clearPassword();
     const username: [*:0]const u8 = &auth.username;
-    const pw = users.byName(io, std.mem.span(username)) orelse return;
+    const pw = users.lookup(io, users.passwd_path, .{ .name = std.mem.span(username) }) orelse return;
     const uid = pw.uid;
     const gid = pw.gid;
     const home: [*:0]const u8 = if (pw.home().len > 0) pw.home().ptr else "/";

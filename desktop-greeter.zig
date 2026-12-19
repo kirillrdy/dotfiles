@@ -30,7 +30,7 @@ fn discoverUsers(allocator: std.mem.Allocator, io: std.Io) ![]DiscoveredUser {
         }
         list.deinit(allocator);
     }
-    var accounts = user_db.iterate(io) catch return list.toOwnedSlice(allocator);
+    var accounts = user_db.iterate(io, user_db.passwd_path) catch return list.toOwnedSlice(allocator);
     defer accounts.close();
     while (accounts.next()) |pw| {
         const uid = pw.uid;

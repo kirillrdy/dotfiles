@@ -468,10 +468,10 @@ const Surface = struct {
                         self.acquire_fence = -1;
                         const timeline = point.timeline.timeline;
                         const timeout_ns = 50 * std.time.ns_per_ms;
-                        const exported = if (timeline.waitSubmitted(self.comp.io, point.value, timeout_ns)) timeline.exportPoint(point.value) else null;
+                        const exported = if (timeline.wait(self.comp.io, point.value, timeout_ns, .submitted)) timeline.exportPoint(point.value) else null;
                         if (exported) |fence| {
                             self.acquire_fence = fence;
-                        } else _ = timeline.waitSignalled(self.comp.io, point.value, timeout_ns);
+                        } else _ = timeline.wait(self.comp.io, point.value, timeout_ns, .signalled);
                     }
                     self.held_releases.appendSlice(self.comp.allocator, self.pending_releases.items) catch {
                         for (self.pending_releases.items) |callback| callback.sendDone(0);
@@ -2962,7 +2962,7 @@ pub const Desk = struct {
     panel: ?*@import("desktop-panel.zig").Service = null,
 
     const Slot = struct { previews: std.ArrayList(Preview) = .empty, serial: u64 = 0 };
-    const Op = union(enum) {
+    pub const Op = union(enum) {
         snapshot: struct { allocator: std.mem.Allocator, out: *Snapshot },
         activate: []const u8,
         close: []const u8,
@@ -2972,6 +2972,7 @@ pub const Desk = struct {
         idle_timeout: ?u32,
         set_locked: bool,
         set_wallpaper: []const u8,
+        /// The middle of the output with the pointer.
         focused_center: *[2]i32,
         type_text: []const u8,
     };
@@ -3065,7 +3066,7 @@ pub const Desk = struct {
         self.calls.clearRetainingCapacity();
     }
 
-    fn call(self: *Desk, op: Op) bool {
+    pub fn call(self: *Desk, op: Op) bool {
         var pending: Call = .{ .desk = self, .op = op };
         {
             self.mutex.lockUncancelable(self.io);
@@ -3077,45 +3078,6 @@ pub const Desk = struct {
         }
         pending.done.waitUncancelable(self.io);
         return pending.ok;
-    }
-
-    pub fn snapshot(self: *Desk, allocator: std.mem.Allocator, out: *Snapshot) bool {
-        return self.call(.{ .snapshot = .{ .allocator = allocator, .out = out } });
-    }
-    pub fn activate(self: *Desk, id: []const u8) void {
-        _ = self.call(.{ .activate = id });
-    }
-    pub fn close(self: *Desk, id: []const u8) void {
-        _ = self.call(.{ .close = id });
-    }
-    pub fn switchWorkspace(self: *Desk, index: u32) void {
-        _ = self.call(.{ .switch_workspace = index });
-    }
-    pub fn move(self: *Desk, id: []const u8, workspace: u32) void {
-        _ = self.call(.{ .move = .{ .id = id, .workspace = workspace } });
-    }
-
-    pub fn setIdleTimeout(self: *Desk, timeout_ms: ?u32) void {
-        _ = self.call(.{ .idle_timeout = timeout_ms });
-    }
-
-    pub fn setLocked(self: *Desk, locked: bool) bool {
-        return self.call(.{ .set_locked = locked });
-    }
-
-    pub fn setWallpaper(self: *Desk, path: []const u8) bool {
-        return self.call(.{ .set_wallpaper = path });
-    }
-
-    /// The middle of the output with the pointer.
-    pub fn focusedCenter(self: *Desk) ?[2]i32 {
-        var center: [2]i32 = undefined;
-        return if (self.call(.{ .focused_center = &center })) center else null;
-    }
-
-    /// Types into the window with the keyboard; false when there is none.
-    pub fn typeText(self: *Desk, text: []const u8) bool {
-        return self.call(.{ .type_text = text });
     }
 
     pub fn setPreviews(self: *Desk, target: Target, previews: []const Preview) void {
@@ -5443,7 +5405,7 @@ pub const Drm = struct {
         allocator.free(self.software_cursor);
         self.software_cursor = &.{};
         if (!self.card.cursor_visible) return;
-        const cursor = self.card.cursorBuffer();
+        const cursor = &self.card.cursors[self.card.cursor_front];
         const memory = cursor.memory orelse return;
         const width = self.card.cursor_size[0];
         const height = self.card.cursor_size[1];
@@ -6498,7 +6460,7 @@ test "the desk places windows, switches workspaces and draws previews under the 
     try second.map(&client, 0xff00ff00);
     var snapshot: Desk.Snapshot = .{};
     defer snapshot.deinit(allocator);
-    try std.testing.expect(desk.snapshot(allocator, &snapshot));
+    try std.testing.expect(desk.call(.{ .snapshot = .{ .allocator = allocator, .out = &snapshot } }));
     try std.testing.expectEqual(@as(usize, 2), snapshot.windows.items.len);
     try std.testing.expectEqual(@as(u32, 0), snapshot.current);
     try std.testing.expectEqualStrings("First", snapshot.windows.items[0].name());
@@ -6506,21 +6468,21 @@ test "the desk places windows, switches workspaces and draws previews under the 
     const id = first_id[0..snapshot.windows.items[0].id_len];
     @memcpy(id, snapshot.windows.items[0].identifier());
 
-    desk.move(id, 1);
-    try std.testing.expect(desk.snapshot(allocator, &snapshot));
+    _ = desk.call(.{ .move = .{ .id = id, .workspace = 1 } });
+    try std.testing.expect(desk.call(.{ .snapshot = .{ .allocator = allocator, .out = &snapshot } }));
     try std.testing.expectEqual(@as(u32, 1), snapshot.windows.items[0].workspace);
-    desk.switchWorkspace(1);
+    _ = desk.call(.{ .switch_workspace = 1 });
     while (env.loop.iteration(false)) {}
     try std.testing.expectEqual(@as(u32, 1), desk.current().current);
-    desk.switchWorkspace(0);
+    _ = desk.call(.{ .switch_workspace = 0 });
     while (env.loop.iteration(false)) {}
     try std.testing.expectEqual(@as(u32, 0), desk.current().current);
 
-    desk.setIdleTimeout(20);
+    _ = desk.call(.{ .idle_timeout = 20 });
     const idle_deadline = std.Io.Clock.awake.now(std.testing.io).toMicroseconds() + 2_000_000;
     while (!desk.current().idle and std.Io.Clock.awake.now(std.testing.io).toMicroseconds() < idle_deadline) _ = env.loop.iteration(true);
     try std.testing.expect(desk.current().idle);
-    desk.setIdleTimeout(null);
+    _ = desk.call(.{ .idle_timeout = null });
     while (env.loop.iteration(false)) {}
     try std.testing.expect(!desk.current().idle);
 

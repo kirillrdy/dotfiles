@@ -3,6 +3,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const darwin = @import("builtin").os.tag.isDarwin();
+const users = @import("desktop-users.zig");
 
 pub const Dirs = struct {
     allocator: std.mem.Allocator,
@@ -14,7 +15,7 @@ pub const Dirs = struct {
     runtime: []const u8,
 
     pub fn load(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !Dirs {
-        const user = @import("desktop-users.zig").byId(io, if (darwin) @import("desktop-darwin.zig").getuid() else linux.getuid());
+        const user = users.lookup(io, users.passwd_path, .{ .id = if (darwin) @import("desktop-darwin.zig").getuid() else linux.getuid() });
         const user_home: []const u8 = if (user) |*pw| pw.home() else "";
         const home_dir = try allocator.dupe(u8, nonEmpty(environ, "HOME") orelse if (user_home.len > 0) user_home else "/");
         errdefer allocator.free(home_dir);

@@ -190,7 +190,7 @@ const pw_registry = struct {
             }
             var dict = try body.dict();
             if (mask & props_bit != 0) try self.properties.update(self.allocator, &dict);
-            var params = try body.structure();
+            var params = try wire.Reader.init(try body.raw());
             const count = try params.int();
             if (count < 0 or count > 256) return error.Protocol;
             var infos: [256]ParamInfo = undefined;

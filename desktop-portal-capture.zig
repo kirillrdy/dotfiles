@@ -46,9 +46,6 @@ pub const Capture = struct {
         if (self.client.failed) return error.CaptureFailed;
         self.loop.after(&self.timeout, 10 * 1000, self, expired);
     }
-    pub fn busy(self: *const Capture) bool {
-        return self.timeout != 0 or self.complete_idle != 0;
-    }
     fn clearFrame(self: *Capture) void {
         self.loop.cancel(&self.complete_idle);
         if (self.frame) |*frame| frame.deinit();

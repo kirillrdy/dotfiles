@@ -6,7 +6,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 
-const passwd_path = "/etc/passwd";
+pub const passwd_path = "/etc/passwd";
 const group_path = "/etc/group";
 
 pub const User = struct {
@@ -95,18 +95,14 @@ pub const Iterator = struct {
     }
 };
 
-fn iterateFile(io: std.Io, path: []const u8) !Iterator {
+pub fn iterate(io: std.Io, path: []const u8) !Iterator {
     return .{ .lines = try Lines.open(io, path) };
 }
 
-pub fn iterate(io: std.Io) !Iterator {
-    return iterateFile(io, passwd_path);
-}
+pub const Key = union(enum) { name: []const u8, id: linux.uid_t };
 
-const Key = union(enum) { name: []const u8, id: linux.uid_t };
-
-fn lookupIn(io: std.Io, path: []const u8, key: Key) ?User {
-    var users = iterateFile(io, path) catch return null;
+pub fn lookup(io: std.Io, path: []const u8, key: Key) ?User {
+    var users = iterate(io, path) catch return null;
     defer users.close();
     while (users.next()) |user| {
         const matches = switch (key) {
@@ -116,14 +112,6 @@ fn lookupIn(io: std.Io, path: []const u8, key: Key) ?User {
         if (matches) return user;
     }
     return null;
-}
-
-pub fn byName(io: std.Io, name: []const u8) ?User {
-    return lookupIn(io, passwd_path, .{ .name = name });
-}
-
-pub fn byId(io: std.Io, uid: linux.uid_t) ?User {
-    return lookupIn(io, passwd_path, .{ .id = uid });
 }
 
 const max_groups = 1024;
@@ -188,12 +176,12 @@ test "lookups read database files" {
     const dir = buffer[0..try tmp.dir.realPath(io, &buffer)];
     var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
     const passwd = try std.fmt.bufPrint(&path_buffer, "{s}/passwd", .{dir});
-    try std.testing.expectEqualStrings("/home/alice", lookupIn(io, passwd, .{ .name = "alice" }).?.home());
-    try std.testing.expectEqualStrings("alice", lookupIn(io, passwd, .{ .id = 1000 }).?.name());
-    try std.testing.expectEqualStrings("System administrator", lookupIn(io, passwd, .{ .id = 0 }).?.fullName());
-    try std.testing.expectEqual(@as(?User, null), lookupIn(io, passwd, .{ .name = "nobody" }));
+    try std.testing.expectEqualStrings("/home/alice", lookup(io, passwd, .{ .name = "alice" }).?.home());
+    try std.testing.expectEqualStrings("alice", lookup(io, passwd, .{ .id = 1000 }).?.name());
+    try std.testing.expectEqualStrings("System administrator", lookup(io, passwd, .{ .id = 0 }).?.fullName());
+    try std.testing.expectEqual(@as(?User, null), lookup(io, passwd, .{ .name = "nobody" }));
     var count: usize = 0;
-    var users = try iterateFile(io, passwd);
+    var users = try iterate(io, passwd);
     defer users.close();
     while (users.next()) |_| count += 1;
     try std.testing.expectEqual(@as(usize, 3), count);

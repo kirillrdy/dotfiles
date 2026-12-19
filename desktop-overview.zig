@@ -341,7 +341,7 @@ pub const Overview = struct {
         for (client.windows.items) |window| if (matchesApp(window.app_id, app.id)) {
             if (best == null or window.stacking > best.?.stacking) best = window;
         };
-        client.activate(best orelse return false);
+        client.send(.{ .activate = (best orelse return false).id });
         return true;
     }
     fn activateDash(self: *Overview, index: usize) void {
@@ -358,7 +358,7 @@ pub const Overview = struct {
             return;
         }
         if (item.window_id) |id| if (self.client) |client| for (client.windows.items) |window| if (std.mem.eql(u8, window.id, id)) {
-            client.activate(window);
+            client.send(.{ .activate = window.id });
             self.launcher.hide();
             return;
         };
@@ -420,7 +420,7 @@ pub const Overview = struct {
             if (modifiers & keyboard.shift != 0) {
                 if (self.client) |client| {
                     const target = @as(i64, client.current) + direction;
-                    if (self.selected < client.windows.items.len and target >= 0 and target < client.count) client.move(client.windows.items[self.selected], @intCast(target));
+                    if (self.selected < client.windows.items.len and target >= 0 and target < client.count) client.send(.{ .move = .{ .id = client.windows.items[self.selected].id, .workspace = @intCast(target) } });
                 }
             } else self.stepWorkspace(direction);
             return true;
@@ -428,7 +428,7 @@ pub const Overview = struct {
         if (!self.apps_mode and self.launcher.searchText().len == 0) {
             if (sym == keyboard.keys.Return or sym == keyboard.keys.KP_Enter) {
                 if (self.client) |client| if (self.selected < client.windows.items.len and (client.windows.items[self.selected].workspace == client.current)) {
-                    client.activate(client.windows.items[self.selected]);
+                    client.send(.{ .activate = client.windows.items[self.selected].id });
                     self.launcher.hide();
                 };
                 return true;
@@ -467,7 +467,7 @@ pub const Overview = struct {
         const client = self.client orelse return;
         const index = @as(i64, client.current) + direction;
         if (index >= 0 and index < client.count) {
-            client.switchWorkspace(@intCast(index));
+            client.send(.{ .switch_workspace = @intCast(index) });
             self.transition.finish();
             self.hover = null;
             self.close_hover = false;
@@ -555,7 +555,7 @@ pub const Overview = struct {
                     if (event.x >= bg.x and event.x <= bg.x + bg.width and event.y >= bg.y and event.y <= bg.y + bg.height) break @intCast(i);
                 } else null;
                 if (clicked) |index| {
-                    client.switchWorkspace(index);
+                    client.send(.{ .switch_workspace = index });
                     self.transition.finish();
                     self.apps_mode = false;
                     self.hover = null;
@@ -572,16 +572,16 @@ pub const Overview = struct {
                 if (closeHit(r, event.x, event.y)) {
                     self.hover = null;
                     self.close_hover = false;
-                    client.close(window);
+                    client.send(.{ .close = window.id });
                 }
             } else if (self.dragging) {
-                if (event.y < 0 and self.strip.height > 0) if (self.workspaceAt(self.stage.x + event.x)) |index| client.move(window, index);
+                if (event.y < 0 and self.strip.height > 0) if (self.workspaceAt(self.stage.x + event.x)) |index| client.send(.{ .move = .{ .id = window.id, .workspace = index } });
             } else if (event.button == 2 or closeHit(r, event.x, event.y)) {
                 self.hover = null;
                 self.close_hover = false;
-                client.close(window);
+                client.send(.{ .close = window.id });
             } else if (event.button == 1) {
-                client.activate(window);
+                client.send(.{ .activate = window.id });
                 self.launcher.hide();
             }
         } else if (event.button == 1) {
@@ -765,7 +765,7 @@ pub const Overview = struct {
                 }
                 self.redrawSelf();
             },
-            .strip => if (down) if (self.workspaceAt(event.x)) |index| if (self.client) |client| client.switchWorkspace(index),
+            .strip => if (down) if (self.workspaceAt(event.x)) |index| if (self.client) |client| client.send(.{ .switch_workspace = index }),
             .search, .grid => if (event.button == 1) {
                 self.focusPart(current);
                 const part: apps.Part = if (current == .search) .search else .grid;
@@ -1124,27 +1124,11 @@ const Windows = struct {
         self.allocator.destroy(self);
     }
     pub fn refresh(self: *Windows) void {
-        const desk = self.desk;
-        if (!desk.snapshot(self.allocator, &self.snapshot)) return;
+        if (!self.desk.call(.{ .snapshot = .{ .allocator = self.allocator, .out = &self.snapshot } })) return;
         if (self.apply(self.snapshot)) if (self.overview) |overview| overview.changed();
     }
-    pub fn activate(self: *Windows, window: *Window) void {
-        const desk = self.desk;
-        desk.activate(window.id);
-        self.refresh();
-    }
-    pub fn close(self: *Windows, window: *Window) void {
-        const desk = self.desk;
-        desk.close(window.id);
-    }
-    pub fn switchWorkspace(self: *Windows, index: u32) void {
-        const desk = self.desk;
-        desk.switchWorkspace(index);
-        self.refresh();
-    }
-    pub fn move(self: *Windows, window: *Window, index: u32) void {
-        const desk = self.desk;
-        desk.move(window.id, index);
+    pub fn send(self: *Windows, op: Desk.Op) void {
+        _ = self.desk.call(op);
         self.refresh();
     }
     fn find(self: *Windows, id: []const u8) ?*Window {
@@ -1173,7 +1157,7 @@ const Windows = struct {
             const window = known orelse created: {
                 const window = self.allocator.create(Window) catch return false;
                 window.* = .{ .windows = self };
-                window.id = dupeString(self.allocator, placed.identifier()) catch {
+                window.id = self.allocator.dupe(u8, placed.identifier()) catch {
                     self.allocator.destroy(window);
                     return false;
                 };
@@ -1212,12 +1196,9 @@ const Windows = struct {
     }
 };
 
-fn dupeString(allocator: std.mem.Allocator, value: []const u8) ![]const u8 {
-    return if (value.len == 0) "" else try allocator.dupe(u8, value);
-}
 fn setString(allocator: std.mem.Allocator, slot: *[]const u8, value: []const u8) void {
     if (slot.*.len > 0) allocator.free(slot.*);
-    slot.* = dupeString(allocator, value) catch "";
+    slot.* = allocator.dupe(u8, value) catch "";
 }
 
 test "overview snapshots add, rename and remove windows and track stacking without changing picker order" {

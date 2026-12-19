@@ -614,9 +614,6 @@ const Spans = struct {
         const i = y - self.y;
         return self.runs[self.rows[i]..self.rows[i + 1]];
     }
-    pub fn empty(self: Spans) bool {
-        return self.runs.len == 0;
-    }
 };
 
 pub const Builder = struct {
@@ -865,7 +862,7 @@ fn rasterizeSpans(allocator: std.mem.Allocator, flat: Flat, rule: FillRule, widt
 }
 
 pub fn expand(allocator: std.mem.Allocator, spans: Spans) !Mask {
-    if (spans.empty()) return .{};
+    if (spans.runs.len == 0) return .{};
     const mw = spans.x1 - spans.x0;
     const alpha = try allocator.alloc(f32, @as(usize, mw) * spans.height);
     @memset(alpha, 0);

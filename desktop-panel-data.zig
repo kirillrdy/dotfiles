@@ -203,9 +203,6 @@ pub const Statfs = extern struct {
 pub fn isUsage(kind: []const u8) bool {
     return std.mem.eql(u8, kind, "codex") or std.mem.eql(u8, kind, "claude") or std.mem.eql(u8, kind, "antigravity");
 }
-pub fn usageName(kind: []const u8) []const u8 {
-    return if (std.mem.eql(u8, kind, "claude")) "Claude" else if (std.mem.eql(u8, kind, "antigravity")) "Antigravity" else "Codex";
-}
 
 pub fn usageIcon(kind: []const u8) []const u8 {
     if (std.mem.eql(u8, kind, "claude")) return "claude-usage-symbolic";

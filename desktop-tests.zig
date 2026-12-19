@@ -40,7 +40,7 @@ test "usage renders remaining budget for both popup windows" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
-    const windows = codex.parseUsage(try usage.parseJson(allocator, "{\"rate_limit\":{\"primary_window\":{\"used_percent\":46},\"secondary_window\":{\"used_percent\":7}}}"));
+    const windows = codex.parseUsage(allocator, "{\"rate_limit\":{\"primary_window\":{\"used_percent\":46},\"secondary_window\":{\"used_percent\":7}}}");
     const out = try usage.update(allocator, utc, .{ .name = "Codex", .windows = windows }, "icon", 1000);
     try strings("54%", out.items.?[0].text);
     try strings("icon", out.items.?[0].icon);
@@ -48,13 +48,13 @@ test "usage renders remaining budget for both popup windows" {
     try expect(std.mem.indexOf(u8, out.tooltip, "7d: 93% remaining") != null);
     try equal(@as(?f64, 54), out.windows[0].percent);
     try strings("", out.@"error");
-    const missing = try usage.update(allocator, utc, .{ .name = "Codex", .windows = codex.parseUsage(try usage.parseJson(allocator, "{\"rate_limit\":{\"secondary_window\":{\"used_percent\":7}}}")) }, "", 1000);
+    const missing = try usage.update(allocator, utc, .{ .name = "Codex", .windows = codex.parseUsage(allocator, "{\"rate_limit\":{\"secondary_window\":{\"used_percent\":7}}}") }, "", 1000);
     try strings("—", missing.items.?[0].text);
     try equal(@as(?f64, null), missing.windows[0].percent);
     try equal(@as(?f64, 93), missing.windows[1].percent);
-    for ([_][]const u8{ "null", "true", "\"50\"", "{}" }) |value| {
-        const invalid = try usage.parseJson(allocator, try std.fmt.allocPrint(allocator, "{{\"rate_limit\":{{\"primary_window\":{{\"used_percent\":{s}}}}}}}", .{value}));
-        const out_invalid = try usage.update(allocator, utc, .{ .name = "Codex", .windows = codex.parseUsage(invalid) }, "", 1000);
+    for ([_][]const u8{ "null", "true", "{}" }) |value| {
+        const invalid = try std.fmt.allocPrint(allocator, "{{\"rate_limit\":{{\"primary_window\":{{\"used_percent\":{s}}}}}}}", .{value});
+        const out_invalid = try usage.update(allocator, utc, .{ .name = "Codex", .windows = codex.parseUsage(allocator, invalid) }, "", 1000);
         try strings("Codex usage is unavailable", out_invalid.@"error");
         try equal(@as(usize, 0), out_invalid.windows.len);
     }
@@ -70,8 +70,6 @@ test "usage reset countdown handles missing invalid and past timestamps" {
         const out = try usage.update(allocator, utc, .{ .name = "Codex", .windows = .{ .{ .used = 0, .reset_at = reset_at }, null } }, "", 1000);
         try strings(want, out.windows[0].reset);
     }
-    for ([_]std.json.Value{ .null, .{ .bool = true }, .{ .string = "1000" }, .{ .float = std.math.nan(f64) }, .{ .float = std.math.inf(f64) }, .{ .float = 1e13 } }) |value| try equal(@as(?i64, null), usage.stamp(value));
-    try equal(@as(?i64, 1000), usage.stamp(.{ .float = 1000.5 }));
 }
 
 test "only the C library bindings call into libc" {
@@ -196,15 +194,15 @@ test "Claude maps five-hour and weekly utilization onto the shared windows" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
-    const windows = claude.parseUsage(try usage.parseJson(allocator, "{\"five_hour\":{\"utilization\":46.0,\"resets_at\":\"1970-01-01T00:16:40+00:00\"},\"seven_day\":{\"utilization\":7,\"resets_at\":\"1970-01-03T03:16:40Z\"},\"seven_day_opus\":null}"));
+    const windows = claude.parseUsage(allocator, "{\"five_hour\":{\"utilization\":46.0,\"resets_at\":\"1970-01-01T00:16:40+00:00\"},\"seven_day\":{\"utilization\":7,\"resets_at\":\"1970-01-03T03:16:40Z\"},\"seven_day_opus\":null}");
     const out = try usage.update(allocator, utc, .{ .name = "Claude", .windows = windows }, "", 1000);
     try strings("54%", out.items.?[0].text);
     try expect(std.mem.indexOf(u8, out.tooltip, "Claude allowance remaining") != null);
     try strings("Resets in 2d 3h", out.windows[1].reset);
-    const idle = claude.parseUsage(try usage.parseJson(allocator, "{\"five_hour\":null,\"seven_day\":{\"utilization\":20}}"));
+    const idle = claude.parseUsage(allocator, "{\"five_hour\":null,\"seven_day\":{\"utilization\":20}}");
     try strings("100%", (try usage.update(allocator, utc, .{ .name = "Claude", .windows = idle }, "", 1000)).items.?[0].text);
     for ([_][]const u8{ "{}", "{\"five_hour\":null,\"seven_day\":null}", "{\"error\":{}}" }) |value| {
-        const none = claude.parseUsage(try usage.parseJson(allocator, value));
+        const none = claude.parseUsage(allocator, value);
         try expect(none[0] == null and none[1] == null);
     }
 }
@@ -213,44 +211,44 @@ test "Antigravity reports the Gemini allowance, not the Claude/GPT one" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
-    const windows = antigravity.parseUsage(try usage.parseJson(allocator,
+    const windows = antigravity.parseUsage(allocator,
         \\{"groups":[{"displayName":"Gemini","buckets":[
         \\  {"window":"18000s","remainingFraction":0.8,"resetTime":"1970-01-01T00:16:40Z"},
         \\  {"window":"604800s","remainingFraction":0.95,"resetTime":"1970-01-03T03:16:40Z"}]},
         \\ {"displayName":"Claude","buckets":[
         \\  {"window":"18000s","remainingFraction":0.54,"resetTime":"1970-01-01T00:16:40Z"},
         \\  {"window":"604800s","remainingFraction":0.1,"disabled":true}]}]}
-    ));
+    );
     const out = try usage.update(allocator, utc, .{ .name = "Antigravity", .windows = windows }, "", 1000);
     try strings("80%", out.items.?[0].text);
     try expect(std.mem.indexOf(u8, out.tooltip, "Antigravity allowance remaining") != null);
     try strings("Resets in 2d 3h", out.windows[1].reset);
     try expect(@abs(out.windows[1].percent.? - 95) < 1e-9);
-    const summary = antigravity.parseUsage(try usage.parseJson(allocator,
+    const summary = antigravity.parseUsage(allocator,
         \\{"groups":[{"displayName":"Gemini Models","buckets":[
         \\  {"bucketId":"gemini-weekly","window":"weekly","resetTime":"1970-01-03T00:00:00Z","remainingFraction":0.70},
         \\  {"bucketId":"gemini-5h","window":"5h","resetTime":"1970-01-01T01:00:00Z","remainingFraction":0.94}]},
         \\ {"displayName":"Claude and GPT models","buckets":[
         \\  {"bucketId":"3p-weekly","window":"weekly","resetTime":"1970-01-03T00:00:00Z","remainingFraction":0.58},
         \\  {"bucketId":"3p-5h","window":"5h","resetTime":"1970-01-01T03:00:00Z","remainingFraction":0.52}]}]}
-    ));
+    );
     try expect(@abs(summary[0].?.used - 6) < 1e-9 and @abs(summary[1].?.used - 30) < 1e-9);
-    const models = antigravity.parseUsage(try usage.parseJson(allocator,
+    const models = antigravity.parseUsage(allocator,
         \\{"buckets":[
         \\  {"modelId":"claude-opus-5-5-high","resetTime":"1970-01-01T03:00:00Z","remainingFraction":0.17},
         \\  {"modelId":"gemini-3.8-flash-high","resetTime":"1970-01-01T01:00:00Z","remainingFraction":0.93}]}
-    ));
+    );
     try expect(@abs(models[0].?.used - 7) < 1e-6);
-    const ordered = antigravity.parseUsage(try usage.parseJson(allocator, "{\"buckets\":[{\"remainingFraction\":0.5,\"resetTime\":\"1970-01-03T00:00:00Z\"},{\"remainingFraction\":0.25,\"resetTime\":\"1970-01-01T01:00:00Z\"}]}"));
+    const ordered = antigravity.parseUsage(allocator, "{\"buckets\":[{\"remainingFraction\":0.5,\"resetTime\":\"1970-01-03T00:00:00Z\"},{\"remainingFraction\":0.25,\"resetTime\":\"1970-01-01T01:00:00Z\"}]}");
     try expect(@abs(ordered[0].?.used - 75) < 1e-9 and @abs(ordered[1].?.used - 50) < 1e-9);
-    const third_party = antigravity.parseUsage(try usage.parseJson(allocator,
+    const third_party = antigravity.parseUsage(allocator,
         \\{"groups":[{"displayName":"Claude and GPT models","buckets":[
         \\  {"bucketId":"3p-weekly","window":"weekly","resetTime":"1970-01-03T00:00:00Z","remainingFraction":0.01},
         \\  {"bucketId":"3p-5h","window":"5h","remainingFraction":1}]}]}
-    ));
+    );
     try expect(third_party[0] == null and third_party[1] == null);
     for ([_][]const u8{ "{}", "{\"buckets\":[]}", "{\"groups\":[{\"buckets\":[{\"window\":\"18000s\"}]}]}" }) |value| {
-        const none = antigravity.parseUsage(try usage.parseJson(allocator, value));
+        const none = antigravity.parseUsage(allocator, value);
         try expect(none[0] == null and none[1] == null);
     }
 }

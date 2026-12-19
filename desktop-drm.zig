@@ -725,10 +725,6 @@ pub const Card = struct {
     cursor_hardware: bool = true,
     drm: ?*compositor.Drm = null,
 
-    pub fn cursorBuffer(self: *const Card) *const Dumb {
-        return &self.cursors[self.cursor_front];
-    }
-
     pub fn init(allocator: std.mem.Allocator, fd: i32) !*Card {
         var cap: GetCap = .{ .capability = cap_dumb_buffer };
         if (!call(fd, ioctl.get_cap, &cap) or cap.value == 0) return error.DrmFailed;
@@ -1109,20 +1105,13 @@ pub const syncobj = struct {
             _ = call(self.device, ioctl.syncobj_destroy, &request);
         }
 
-        pub fn waitSubmitted(self: Timeline, io: std.Io, point: u64, timeout_ns: i64) bool {
-            return self.wait(io, point, timeout_ns, wait_for_submit | wait_available);
-        }
-
-        pub fn waitSignalled(self: Timeline, io: std.Io, point: u64, timeout_ns: i64) bool {
-            return self.wait(io, point, timeout_ns, wait_for_submit);
-        }
-
-        fn wait(self: Timeline, io: std.Io, point: u64, timeout_ns: i64, flags: u32) bool {
+        /// Waits until `point` is submitted (has a fence) or signalled.
+        pub fn wait(self: Timeline, io: std.Io, point: u64, timeout_ns: i64, until: enum { submitted, signalled }) bool {
             var handle = self.handle;
             var value = point;
             const now: i64 = @intCast(std.Io.Clock.awake.now(io).nanoseconds);
             const deadline = now + timeout_ns;
-            var request: TimelineWait = .{ .handles = @intFromPtr(&handle), .points = @intFromPtr(&value), .timeout_nsec = deadline, .count_handles = 1, .flags = flags };
+            var request: TimelineWait = .{ .handles = @intFromPtr(&handle), .points = @intFromPtr(&value), .timeout_nsec = deadline, .count_handles = 1, .flags = if (until == .submitted) wait_for_submit | wait_available else wait_for_submit };
             return call(self.device, ioctl.syncobj_timeline_wait, &request);
         }
 
@@ -1173,13 +1162,13 @@ pub const syncobj = struct {
             const imported = Timeline.import(device, shared.fd) orelse return error.Import;
             std.Io.File.close(.{ .handle = shared.fd, .flags = .{ .nonblocking = false } }, std.testing.io);
             defer imported.destroy();
-            try std.testing.expect(!imported.waitSubmitted(std.testing.io, 1, 10 * std.time.ns_per_ms));
+            try std.testing.expect(!imported.wait(std.testing.io, 1, 10 * std.time.ns_per_ms, .submitted));
             try std.testing.expect(client.signal(1));
-            try std.testing.expect(imported.waitSubmitted(std.testing.io, 1, std.time.ns_per_s));
+            try std.testing.expect(imported.wait(std.testing.io, 1, std.time.ns_per_s, .submitted));
             const fence = imported.exportPoint(1) orelse return error.Export;
             defer std.Io.File.close(.{ .handle = fence, .flags = .{ .nonblocking = false } }, std.testing.io);
             try std.testing.expect(imported.importPoint(2, fence));
-            try std.testing.expect(client.waitSignalled(std.testing.io, 2, std.time.ns_per_s));
+            try std.testing.expect(client.wait(std.testing.io, 2, std.time.ns_per_s, .signalled));
             std.debug.print("{s}: timeline points work\n", .{path});
             tested += 1;
         }

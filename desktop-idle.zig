@@ -146,13 +146,13 @@ pub const Service = struct {
         if (self.stopped or self.idleInhibited()) return;
         self.watching = true;
         self.idle = false;
-        desk.setIdleTimeout(timeout_ms);
+        _ = desk.call(.{ .idle_timeout = timeout_ms });
     }
     fn unwatchIdle(self: *Service) void {
         const desk = self.desk orelse return;
         self.watching = false;
         self.idle = false;
-        desk.setIdleTimeout(null);
+        _ = desk.call(.{ .idle_timeout = null });
     }
     fn syncInhibition(self: *Service) void {
         if (self.stopped) return;

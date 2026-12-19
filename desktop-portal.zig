@@ -832,7 +832,7 @@ const Video = struct {
             const state = node.state.load(.acquire);
             if (state == .failed or state == .finished or self.broken.load(.acquire)) return self.fail();
             if (self.capture) |capture| {
-                if (!capture.busy()) capture.next(self.name, self.cursor) catch return self.fail();
+                if (capture.timeout == 0 and capture.complete_idle == 0) capture.next(self.name, self.cursor) catch return self.fail();
             }
             if (state == .streaming) node.trigger();
             self.scheduleCapture();

@@ -146,7 +146,8 @@ pub const Picker = struct {
     pub fn toggle(self: *Picker) !void {
         if (self.host.visible) return self.host.requestHide();
         const desk = self.loop.getShared(Desk, Desk.key) orelse return error.NoCompositorInProcess;
-        const center = desk.focusedCenter() orelse return error.NoOutputs;
+        var center: [2]i32 = undefined;
+        if (!desk.call(.{ .focused_center = &center })) return error.NoOutputs;
         self.entry.clear();
         try self.filter();
         self.pointer = .{ .x = -1, .y = -1 };
@@ -170,7 +171,7 @@ pub const Picker = struct {
         // The window has the keyboard again once the compositor sees the picker gone.
         if (self.host.client) |client| client.roundtrip();
         const desk = self.loop.getShared(Desk, Desk.key) orelse return;
-        if (!desk.typeText(value)) std.log.warn("emoji: no window to type into", .{});
+        if (!desk.call(.{ .type_text = value })) std.log.warn("emoji: no window to type into", .{});
     }
 
     fn clearPictures(self: *Picker) void {

@@ -10,6 +10,7 @@ const Desk = @import("desktop-compositor.zig").Desk;
 const view = @import("desktop-lock-view.zig");
 const login = @import("desktop-login-ui.zig");
 const Idle = @import("desktop-idle.zig").Service;
+const users = @import("desktop-users.zig");
 
 const prompt_timeout_us = 120 * std.time.us_per_s;
 
@@ -103,7 +104,7 @@ pub const Locker = struct {
         const io = idle.io;
         const environ = idle.environ;
         const loop = idle.loop;
-        const account = @import("desktop-users.zig").byId(io, linux.getuid()) orelse return error.UnknownUser;
+        const account = users.lookup(io, users.passwd_path, .{ .id = linux.getuid() }) orelse return error.UnknownUser;
         const username = try allocator.dupe(u8, account.name());
         errdefer allocator.free(username);
         const password = try login.SecretBuffer.create();
@@ -124,7 +125,7 @@ pub const Locker = struct {
         const self = try allocator.create(Locker);
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .client = client, .desk = desk, .view = lock_view, .prompt = .{ .loop = loop, .password = password }, .user = username, .idle = idle };
-        if (!desk.setLocked(true)) return error.AlreadyLocked;
+        if (!desk.call(.{ .set_locked = true })) return error.AlreadyLocked;
         self.locked = true;
         self.bus = dbus.acquire(allocator, io, environ, loop, .session) catch null;
         self.listener = .{ .callbacks = .{ .added = mainloop.erase(outputAdded), .removed = mainloop.erase(outputRemoved) }, .data = self };
@@ -203,7 +204,7 @@ pub const Locker = struct {
     }
 
     pub fn authenticated(self: *Locker) void {
-        _ = self.desk.setLocked(false);
+        _ = self.desk.call(.{ .set_locked = false });
         self.unlocked = true;
         std.log.info("lock: unlocked", .{});
         self.screenLocked(false);

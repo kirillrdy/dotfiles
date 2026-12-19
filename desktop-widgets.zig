@@ -302,7 +302,7 @@ fn initCommon(m: *Module, options: Options, devices: *@import("desktop-devices.z
     } else if (m.view.usage) {
         const icon = panel_data.usageIcon(options.source);
         _ = setItems(m.allocator, &m.view, &.{.{ .icon = icon, .text = if (icon.len == 0) "Codex…" else "…" }});
-        m.tooltip = std.fmt.allocPrint(m.allocator, "Loading {s} usage…", .{panel_data.usageName(options.source)}) catch null;
+        m.tooltip = std.fmt.allocPrint(m.allocator, "Loading {s} usage…", .{if (std.mem.eql(u8, options.source, "claude")) "Claude" else if (std.mem.eql(u8, options.source, "antigravity")) "Antigravity" else "Codex"}) catch null;
         m.usage.checked.set(m.allocator, "Loading…");
         m.usage_menu = UsagePopup.create(m) catch @panic("cannot create usage popup");
     } else if (m.status) {

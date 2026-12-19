@@ -341,12 +341,12 @@ pub const Reader = struct {
     rest: []const u8,
 
     pub fn init(bytes: []const u8) !Reader {
-        const whole = try podBytes(bytes);
+        const whole = (try Pod.View.init(bytes)).bytes;
         if (get(whole[4..8]) != spa.SPA_TYPE_Struct) return error.Protocol;
         return .{ .rest = whole[8..] };
     }
     pub fn raw(self: *Reader) ![]const u8 {
-        const whole = try podBytes(self.rest);
+        const whole = (try Pod.View.init(self.rest)).bytes;
         const padded = std.mem.alignForward(usize, whole.len, 8);
         self.rest = self.rest[@min(padded, self.rest.len)..];
         return whole;
@@ -392,11 +392,8 @@ pub const Reader = struct {
         if (std.mem.indexOfScalar(u8, text, 0) != null) return error.Protocol;
         return body[0 .. body.len - 1 :0];
     }
-    pub fn structure(self: *Reader) !Reader {
-        return Reader.init(try self.raw());
-    }
     pub fn dict(self: *Reader) !Dict {
-        var inner = try self.structure();
+        var inner = try Reader.init(try self.raw());
         const count = try inner.int();
         if (count < 0 or count > 4096) return error.Protocol;
         return .{ .reader = inner, .count = @intCast(count) };
@@ -413,10 +410,6 @@ pub const Dict = struct {
         return .{ .key = key, .value = try self.reader.string() };
     }
 };
-
-fn podBytes(bytes: []const u8) ![]const u8 {
-    return (try Pod.View.init(bytes)).bytes;
-}
 
 test "readers reject truncated and mistyped PODs" {
     var bytes: [24]u8 align(8) = @splat(0);

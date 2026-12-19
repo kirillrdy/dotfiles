@@ -51,7 +51,7 @@ pub const Session = struct {
         self.image = try self.allocator.dupe(u8, args[0]);
         self.activities.wallpaper = self.image.?;
         const desk = self.loop.getShared(compositor.Desk, compositor.Desk.key) orelse return error.NoCompositorInProcess;
-        if (!desk.setWallpaper(self.image.?)) return error.InvalidImage;
+        if (!desk.call(.{ .set_wallpaper = self.image.? })) return error.InvalidImage;
         self.devices = try device_service.Service.create(self.allocator, self.io, self.environ, self.loop);
         self.dialogs.devices = self.devices;
         self.notices = try notifications.Service.create(self.allocator, self.io, self.environ, self.loop, self.resources);
