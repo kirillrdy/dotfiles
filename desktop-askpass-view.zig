@@ -181,7 +181,7 @@ pub const View = struct {
             canvas.draw(&.{rect.shape(button_radius)}, color(if (disabled) @as(u32, 0x404044) else if (pressed) @as(u32, 0x5f5f63) else if (self.hover == button) @as(u32, 0x525256) else @as(u32, 0x48484b)));
             const mask = self.masks[1 + i].?;
             mask.paint(canvas, rect.x + (rect.width - @as(f64, @floatFromInt(mask.logical_width)) / canvas.scale) / 2, rect.y + (rect.height - @as(f64, @floatFromInt(mask.logical_height)) / canvas.scale) / 2, color(if (disabled) 0x929296 else 0xffffff));
-            if (self.focus == button and self.keyboard_focus) paintFocus(canvas, rect, button_radius);
+            if (self.focus == button and self.keyboard_focus) canvas.draw(&.{(Rect{ .x = rect.x + 1, .y = rect.y + 1, .width = rect.width - 2, .height = rect.height - 2 }).stroke(button_radius - 1, 2)}, raster.Color.rgb(0x3584e4, 0.5));
         }
     }
 };
@@ -194,9 +194,6 @@ const button_radius = 12;
 const bar_height = 2 * bar_padding + button_height;
 const dialog_color = 0x36363a;
 const bar_color = 0x2e2e32;
-fn paintFocus(canvas: raster.Canvas, rect: Rect, r: f64) void {
-    canvas.draw(&.{(Rect{ .x = rect.x + 1, .y = rect.y + 1, .width = rect.width - 2, .height = rect.height - 2 }).stroke(r - 1, 2)}, raster.Color.rgb(0x3584e4, 0.5));
-}
 const color = raster.hex;
 
 fn expectPaintInBounds(allocator: std.mem.Allocator, view: *const View, scale: u32) !void {

@@ -377,13 +377,6 @@ const Declarations = struct {
     }
 };
 
-fn parseDeclarations(allocator: std.mem.Allocator, text: []const u8) ![]Declaration {
-    var out: std.ArrayList(Declaration) = .empty;
-    var declarations: Declarations = .init(text);
-    while (declarations.next()) |declaration| try out.append(allocator, declaration);
-    return out.items;
-}
-
 fn stripComments(allocator: std.mem.Allocator, text: []const u8) ![]const u8 {
     if (std.mem.indexOf(u8, text, "/*") == null) return text;
     var out: std.ArrayList(u8) = .empty;
@@ -412,7 +405,10 @@ fn parseCss(allocator: std.mem.Allocator, source: []const u8, rules: *std.ArrayL
         const body = text[open + 1 .. if (depth == 0) j - 1 else text.len];
         i = j;
         if (prelude.len == 0 or prelude[0] == '@') continue;
-        const declarations = try parseDeclarations(allocator, body);
+        var parsed: std.ArrayList(Declaration) = .empty;
+        var parser: Declarations = .init(body);
+        while (parser.next()) |declaration| try parsed.append(allocator, declaration);
+        const declarations = parsed.items;
         var selectors = std.mem.splitScalar(u8, prelude, ',');
         while (selectors.next()) |raw| {
             const selector = std.mem.trim(u8, raw, " \t\r\n");

@@ -304,16 +304,6 @@ const pw_registry = struct {
             for (self.objects.items) |object| if (object.id == id) return object;
             return null;
         }
-        fn byProxy(self: *Registry, proxy: u32) ?*Object {
-            for (self.objects.items) |object| if (object.proxy == proxy) return object;
-            return null;
-        }
-        pub fn defaultName(self: *Registry, output: bool) ?[]const u8 {
-            for (self.objects.items) |object| if (object.kind == .metadata) {
-                if (object.names.name(output)) |name| return name;
-            };
-            return null;
-        }
         pub fn sync(self: *Registry) ?u64 {
             const connection = self.connection orelse return null;
             const sequence: i32 = @bitCast(0x40000000 | (connection.sequence & 0x3fffffff));
@@ -348,7 +338,9 @@ const pw_registry = struct {
                     try self.core(message.opcode, &body);
                 } else if (message.id == self.proxy) {
                     try self.registryEvent(message.opcode, &body);
-                } else if (self.byProxy(message.id)) |object| {
+                } else if (for (self.objects.items) |item| {
+                    if (item.proxy == message.id) break item;
+                } else null) |object| {
                     try object.event(message.opcode, &body);
                 }
                 if (self.failed) return;
@@ -570,7 +562,9 @@ pub const Service = struct {
     fn defaultId(self: *Service, target: Target) ?u32 {
         if (!self.ready) return null;
         const registry = self.registry orelse return null;
-        const name = registry.defaultName(target == .output) orelse return null;
+        const name = for (registry.objects.items) |object| {
+            if (object.kind == .metadata) if (object.names.name(target == .output)) |found| break found;
+        } else return null;
         const class = if (target == .output) "Audio/Sink" else "Audio/Source";
         for (registry.objects.items) |object| {
             if (object.kind != .node) continue;

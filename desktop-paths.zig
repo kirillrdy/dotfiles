@@ -163,18 +163,14 @@ pub fn readFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8, limi
     };
 }
 
-fn fillRandomSuffix(io: std.Io, tail: []u8) void {
-    const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    var random: [6]u8 = undefined;
-    io.random(&random);
-    for (random, tail) |byte, *slot| slot.* = alphabet[byte % alphabet.len];
-}
-
 pub fn createTemporary(allocator: std.mem.Allocator, io: std.Io, prefix: []const u8) !struct { fd: std.Io.File.Handle, path: []u8 } {
     const path = try std.fmt.allocPrint(allocator, "{s}XXXXXX", .{prefix});
     errdefer allocator.free(path);
+    const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     for (0..100) |_| {
-        fillRandomSuffix(io, path[prefix.len..]);
+        var random: [6]u8 = undefined;
+        io.random(&random);
+        for (random, path[prefix.len..]) |byte, *slot| slot.* = alphabet[byte % alphabet.len];
         const file = std.Io.Dir.cwd().createFile(io, path, .{
             .read = true,
             .exclusive = true,

@@ -320,18 +320,15 @@ pub fn flatten(allocator: std.mem.Allocator, path: Path, t: Transform, tolerance
         },
     };
     var write: usize = 0;
-    for (out.contours.items) |c| {
-        if (c.len == 0 or (c.len == 1 and c.closed == false and isRestart(out, c))) continue;
+    contours: for (out.contours.items) |c| {
+        if (c.len == 0) continue;
+        if (c.len == 1 and c.closed == false and c.start != 0) {
+            for (out.contours.items) |other| if (other.closed and other.start + other.len == c.start) continue :contours;
+        }
         out.contours.items[write] = c;
         write += 1;
     }
     out.contours.items.len = write;
-}
-
-fn isRestart(out: *const Flat, c: Flat.Contour) bool {
-    if (c.start == 0) return false;
-    for (out.contours.items) |other| if (other.closed and other.start + other.len == c.start) return true;
-    return false;
 }
 
 pub const Cap = enum { butt, round, square };

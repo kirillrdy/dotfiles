@@ -71,35 +71,13 @@ const client_formats = [_]struct { fourcc: u32, format: vk.VkFormat }{
     .{ .fourcc = 0x36314752, .format = vk.VK_FORMAT_R5G6B5_UNORM_PACK16 },
 };
 
-fn clientFormat(fourcc: u32) ?vk.VkFormat {
-    for (client_formats) |entry| if (entry.fourcc == fourcc) return entry.format;
-    return null;
-}
-
 const DmaBufSyncFile = extern struct { flags: u32, fd: i32 };
 const dma_buf_sync_read: u32 = 1 << 0;
 const dma_buf_export_sync_file = linux.IOCTL.IOWR('b', 2, DmaBufSyncFile);
 const dma_buf_import_sync_file = linux.IOCTL.IOW('b', 3, DmaBufSyncFile);
 
-fn exportReadFence(fd: i32) i32 {
-    var request: DmaBufSyncFile = .{ .flags = dma_buf_sync_read, .fd = -1 };
-    if (linux.errno(linux.ioctl(fd, dma_buf_export_sync_file, @intFromPtr(&request))) != .SUCCESS) return -1;
-    return request.fd;
-}
-
-fn importReadFence(fd: i32, fence: i32) void {
-    var request: DmaBufSyncFile = .{ .flags = dma_buf_sync_read, .fd = fence };
-    _ = linux.ioctl(fd, dma_buf_import_sync_file, @intFromPtr(&request));
-}
-
 const SyncMergeData = extern struct { name: [32]u8 = @splat(0), fd2: i32, fence: i32 = -1, flags: u32 = 0, pad: u32 = 0 };
 const sync_ioc_merge = linux.IOCTL.IOWR('>', 3, SyncMergeData);
-
-fn mergeFences(a: i32, b: i32) i32 {
-    var request: SyncMergeData = .{ .fd2 = b };
-    if (linux.errno(linux.ioctl(a, sync_ioc_merge, @intFromPtr(&request))) != .SUCCESS) return -1;
-    return request.fence;
-}
 
 fn pollFence(fd: i32) void {
     var poll = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
@@ -818,7 +796,11 @@ pub const Renderer = struct {
                 if (self.last_fence >= 0) std.Io.File.close(.{ .handle = self.last_fence, .flags = .{ .nonblocking = false } }, self.io);
                 self.last_fence = fence;
                 exported = true;
-                for (frame.foreign.items) |texture| if (texture.fd >= 0) importReadFence(texture.fd, fence);
+                for (frame.foreign.items) |texture| {
+                    if (texture.fd < 0) continue;
+                    var request: DmaBufSyncFile = .{ .flags = dma_buf_sync_read, .fd = fence };
+                    _ = linux.ioctl(texture.fd, dma_buf_import_sync_file, @intFromPtr(&request));
+                }
             } else {
                 if (self.last_fence >= 0) std.Io.File.close(.{ .handle = self.last_fence, .flags = .{ .nonblocking = false } }, self.io);
                 self.last_fence = -1;
@@ -872,8 +854,8 @@ pub const Renderer = struct {
         frame.foreign.append(self.allocator, self.retain(texture)) catch return null;
         texture.acquired = frame.serial;
         if (texture.fd >= 0) {
-            const fence = exportReadFence(texture.fd);
-            if (fence >= 0) _ = self.waitFence(fence);
+            var request: DmaBufSyncFile = .{ .flags = dma_buf_sync_read, .fd = -1 };
+            if (linux.errno(linux.ioctl(texture.fd, dma_buf_export_sync_file, @intFromPtr(&request))) == .SUCCESS and request.fd >= 0) _ = self.waitFence(request.fd);
         }
         const old = if (image.layout == vk.VK_IMAGE_LAYOUT_PREINITIALIZED) image.layout else vk.VK_IMAGE_LAYOUT_GENERAL;
         self.barrier(frame.prepare, image, old, vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, .{
@@ -1021,7 +1003,9 @@ pub const Renderer = struct {
     }
 
     pub fn importDmabuf(self: *Renderer, width: u32, height: u32, format: u32, planes: []const Plane) ?*Texture {
-        const vk_format = clientFormat(format) orelse return null;
+        const vk_format = for (client_formats) |entry| {
+            if (entry.fourcc == format) break entry.format;
+        } else return null;
         const image = self.importImage(width, height, vk_format, planes, vk.VK_IMAGE_USAGE_SAMPLED_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT) orelse return null;
         image.layout = vk.VK_IMAGE_LAYOUT_PREINITIALIZED;
         const texture = self.createTexture() orelse {
@@ -1161,11 +1145,11 @@ pub const Renderer = struct {
             frame.wait_fd = fd;
             return true;
         }
-        const merged = mergeFences(frame.wait_fd, fd);
-        if (merged >= 0) {
+        var merge: SyncMergeData = .{ .fd2 = fd };
+        if (linux.errno(linux.ioctl(frame.wait_fd, sync_ioc_merge, @intFromPtr(&merge))) == .SUCCESS and merge.fence >= 0) {
             std.Io.File.close(.{ .handle = frame.wait_fd, .flags = .{ .nonblocking = false } }, self.io);
             std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
-            frame.wait_fd = merged;
+            frame.wait_fd = merge.fence;
             return true;
         }
         pollFence(fd);
@@ -1344,13 +1328,15 @@ pub const Renderer = struct {
             self.image = null;
         }
         if (self.target != target) return null;
-        const slot = target.slotOf(self.image orelse return null) orelse return null;
+        const image = self.image orelse return null;
+        const slot = for (target.slots[0..target.count]) |*candidate| {
+            if (candidate.image == image) break candidate;
+        } else return null;
         const frame = self.open() orelse return null;
         if (self.rendering) {
             vk.vkCmdEndRendering(frame.draw);
             self.rendering = false;
         }
-        const image = slot.image;
         image.last_use = frame.serial;
         if (!target.offscreen()) {
             self.barrier(frame.draw, image, image.layout, vk.VK_IMAGE_LAYOUT_GENERAL, .{
@@ -1378,7 +1364,8 @@ pub const Renderer = struct {
             target.* = .{ .renderer = self, .width = width, .height = height };
             errdefer target.destroySlots();
             for (&target.slots) |*slot| {
-                try self.cardScanout(card, width, height, slot);
+                const buffer = kms.sharedDumbBuffer(card, width, height) orelse return error.NoSurface;
+                try self.adoptScanout(buffer.fd, width, height, buffer.stride, modifier_linear, slot);
                 target.count += 1;
             }
             return target;
@@ -1467,11 +1454,6 @@ pub const Renderer = struct {
         slot.scanout = scanout;
     }
 
-    fn cardScanout(self: *Renderer, card: i32, width: u32, height: u32, slot: *Slot) Error!void {
-        const buffer = kms.sharedDumbBuffer(card, width, height) orelse return error.NoSurface;
-        try self.adoptScanout(buffer.fd, width, height, buffer.stride, modifier_linear, slot);
-    }
-
     fn xeTarget(self: *Renderer, card: i32, width: u32, height: u32, modifiers: []const u64, drawable: []const ModifierInfo, explicit: bool) ?*Target {
         layouts: for (intel_layouts) |layout| {
             if (std.mem.indexOfScalar(u64, modifiers, layout.modifier) == null) continue;
@@ -1484,7 +1466,10 @@ pub const Renderer = struct {
             const target = self.allocator.create(Target) catch return null;
             target.* = .{ .renderer = self, .width = width, .height = height, .explicit = explicit };
             for (&target.slots) |*slot| {
-                self.xeScanout(card, width, height, layout, slot) catch break;
+                const stride = std.mem.alignForward(u32, width * 4, layout.stride);
+                const rows = std.mem.alignForward(u32, height, layout.rows);
+                const fd = kms.xeScanoutBuffer(card, @as(u64, stride) * rows) orelse break;
+                self.adoptScanout(fd, width, height, stride, layout.modifier, slot) catch break;
                 target.count += 1;
             }
             if (target.count == target.slots.len) return target;
@@ -1492,13 +1477,6 @@ pub const Renderer = struct {
             self.allocator.destroy(target);
         }
         return null;
-    }
-
-    fn xeScanout(self: *Renderer, card: i32, width: u32, height: u32, layout: IntelLayout, slot: *Slot) Error!void {
-        const stride = std.mem.alignForward(u32, width * 4, layout.stride);
-        const rows = std.mem.alignForward(u32, height, layout.rows);
-        const fd = kms.xeScanoutBuffer(card, @as(u64, stride) * rows) orelse return error.NoSurface;
-        try self.adoptScanout(fd, width, height, stride, layout.modifier, slot);
     }
 
     fn adoptScanout(self: *Renderer, fd: i32, width: u32, height: u32, stride: u32, modifier: u64, slot: *Slot) Error!void {
@@ -1554,11 +1532,6 @@ pub const Target = struct {
             if (best == null or slot.drawn > best.?.drawn) best = slot;
         }
         return best;
-    }
-
-    fn slotOf(self: *Target, image: *Image) ?*Slot {
-        for (self.slots[0..self.count]) |*slot| if (slot.image == image) return slot;
-        return null;
     }
 
     pub fn flipped(self: *Target) void {

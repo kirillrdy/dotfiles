@@ -355,17 +355,13 @@ pub const Database = struct {
         if (!uncertain) return by_name;
         var buffer: [4096]u8 = undefined;
         const limit = if (self.sniff_len == 0 or self.sniff_len > buffer.len) buffer.len else self.sniff_len;
-        const data = readHead(io, path, buffer[0..limit]) orelse return by_name;
+        var file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return by_name;
+        defer file.close(io);
+        var reader = file.readerStreaming(io, &.{});
+        const data = buffer[0 .. reader.interface.readSliceShort(buffer[0..limit]) catch return by_name];
         return self.guess(path, data, null);
     }
 };
-
-fn readHead(io: std.Io, path: []const u8, buffer: []u8) ?[]const u8 {
-    var file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return null;
-    defer file.close(io);
-    var reader = file.readerStreaming(io, &.{});
-    return buffer[0 .. reader.interface.readSliceShort(buffer) catch return null];
-}
 
 fn looksLikeText(data: []const u8) bool {
     if (!std.unicode.utf8ValidateSlice(data)) {

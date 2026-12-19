@@ -208,10 +208,6 @@ pub const Picker = struct {
         self.redraw();
     }
 
-    fn lastFirstRow(self: *const Picker) usize {
-        return (self.visible.items.len + columns - 1) / columns -| rows;
-    }
-
     fn hit(self: *const Picker, point: raster.Point) ?usize {
         const grid: raster.Rect = .{ .x = padding, .y = grid_top, .width = columns * cell, .height = grid_height };
         if (!grid.contains(point.x, point.y)) return null;
@@ -244,7 +240,7 @@ pub const Picker = struct {
         const step: i64 = @intFromFloat(@trunc(self.scrolled / 15));
         if (step == 0) return;
         self.scrolled -= @as(f64, @floatFromInt(step)) * 15;
-        self.first_row = @intCast(std.math.clamp(@as(i64, @intCast(self.first_row)) + step, 0, @as(i64, @intCast(self.lastFirstRow()))));
+        self.first_row = @intCast(std.math.clamp(@as(i64, @intCast(self.first_row)) + step, 0, @as(i64, @intCast((self.visible.items.len + columns - 1) / columns -| rows))));
         // The selection stays on screen: under the pointer, or in the nearest row.
         const row = std.math.clamp(self.selected / columns, self.first_row, self.first_row + rows - 1);
         self.select(self.hit(self.pointer) orelse row * columns + self.selected % columns);

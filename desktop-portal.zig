@@ -181,14 +181,13 @@ const Server = struct {
         item.destroy();
         self.updateIdleInhibition();
     }
-    fn hasIdleInhibitor(self: *const Server) bool {
-        for (self.requests.items) |item| if (!item.closed and item.kind == .inhibit and item.inhibit_idle) return true;
-        for (self.sessions.items) |item| if (item.state == .started) return true;
-        return false;
-    }
     fn updateIdleInhibition(self: *Server) void {
         if (self.quitting) return;
-        const next = self.hasIdleInhibitor();
+        const next = for (self.requests.items) |item| {
+            if (!item.closed and item.kind == .inhibit and item.inhibit_idle) break true;
+        } else for (self.sessions.items) |item| {
+            if (item.state == .started) break true;
+        } else false;
         if (next == self.idle_inhibited) return;
         self.idle_inhibited = next;
         std.log.info("portal: idle {s}", .{if (next) "inhibited" else "released"});

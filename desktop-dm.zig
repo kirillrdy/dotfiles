@@ -28,13 +28,6 @@ fn forkProcess() ?linux.pid_t {
     return @intCast(rc);
 }
 
-fn activateVt(io: std.Io, vt: i32) void {
-    const tty = std.Io.Dir.cwd().openFile(io, "/dev/tty0", .{ .mode = .read_write }) catch return;
-    defer tty.close(io);
-    _ = linux.ioctl(tty.handle, VT_ACTIVATE, @intCast(vt));
-    _ = linux.ioctl(tty.handle, VT_WAITACTIVE, @intCast(vt));
-}
-
 fn attachControllingTty(io: std.Io, tty_path: [*:0]const u8) void {
     _ = linux.setsid();
     const opened = linux.open(tty_path, .{ .ACCMODE = .RDWR }, 0);
@@ -153,12 +146,6 @@ fn placeFds(sources: []const linux.fd_t) void {
 fn waitPid(pid: linux.pid_t) void {
     var status: i32 = 0;
     while (linux.errno(linux.waitpid(pid, &status, 0)) == .INTR) {}
-}
-
-fn waitChild(pid: linux.pid_t) void {
-    active_child.store(pid, .release);
-    defer active_child.store(0, .release);
-    waitPid(pid);
 }
 
 fn copyZ(comptime N: usize, value: ?[*:0]const u8) [N:0]u8 {
@@ -385,7 +372,9 @@ fn runUserSession(allocator: std.mem.Allocator, io: std.Io, environ: *const std.
     }
 
     auth.clearPassword();
-    waitChild(session_pid);
+    active_child.store(session_pid, .release);
+    defer active_child.store(0, .release);
+    waitPid(session_pid);
 }
 
 pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !void {
@@ -398,7 +387,11 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
     const tty_path: [:0]const u8 = "/dev/tty1";
 
     while (dm_running.load(.acquire)) {
-        activateVt(io, @intCast(vt_num));
+        if (std.Io.Dir.cwd().openFile(io, "/dev/tty0", .{ .mode = .read_write })) |tty| {
+            defer tty.close(io);
+            _ = linux.ioctl(tty.handle, VT_ACTIVATE, vt_num);
+            _ = linux.ioctl(tty.handle, VT_WAITACTIVE, vt_num);
+        } else |_| {}
         if (runGreeterRound(allocator, io, environ, tty_path.ptr, vt_num, vt_str)) |auth_val| {
             var auth = auth_val;
             defer auth.clearPassword();

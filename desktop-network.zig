@@ -470,11 +470,6 @@ pub const Service = struct {
         if (!self.closing) self.rebuild();
     }
 
-    fn strengthFor(self: *const Service, path: []const u8) u8 {
-        for (self.ordered_networks.items) |entry| if (std.mem.eql(u8, entry.path, path)) return entry.strength;
-        return 0;
-    }
-
     fn isIwdInterface(self: *const Service, iface_name: []const u8) bool {
         const mgr = self.iwd orelse return false;
         if (mgr.owner == null) return false;
@@ -519,7 +514,9 @@ pub const Service = struct {
                 self.state.access_points.append(allocator, .{
                     .path = z(allocator, obj.path),
                     .ssid = z(allocator, ssid_str),
-                    .strength = self.strengthFor(obj.path),
+                    .strength = for (self.ordered_networks.items) |entry| {
+                        if (std.mem.eql(u8, entry.path, obj.path)) break entry.strength;
+                    } else 0,
                     .security = Security.parse(textSlice(net, "Type")),
                     .connected = connected,
                     .known = if (known_str.len > 0) z(allocator, known_str) else null,

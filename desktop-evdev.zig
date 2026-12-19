@@ -449,13 +449,6 @@ const KeyboardDwt = struct {
         };
     }
 
-    fn shouldIgnoreKey(code: u16) bool {
-        return switch (code) {
-            0, KEY_ESC, KEY_KPASTERISK, KEY_LEFTSHIFT, KEY_RIGHTSHIFT, KEY_CAPSLOCK => true,
-            else => code >= KEY_F1,
-        };
-    }
-
     fn releaseKeys(self: *KeyboardDwt) void {
         self.mod_mask = 0;
         self.typing_keys = 0;
@@ -473,7 +466,10 @@ const KeyboardDwt = struct {
             if (pressed) self.mod_mask |= bit else self.mod_mask &= ~bit;
             return false;
         }
-        if (shouldIgnoreKey(code)) return false;
+        switch (code) {
+            0, KEY_ESC, KEY_KPASTERISK, KEY_LEFTSHIFT, KEY_RIGHTSHIFT, KEY_CAPSLOCK => return false,
+            else => if (code >= KEY_F1) return false,
+        }
 
         const bit_mask = @as(u64, 1) << @intCast(code);
 
@@ -824,19 +820,10 @@ pub const Device = struct {
 
     const palm_pressure_threshold: i32 = 130;
 
-    fn isPalmPressure(self: *const Device, pressure: i32) bool {
-        return self.has_mt_pressure and pressure > palm_pressure_threshold;
-    }
-
     fn stopActions(self: *Device, time: u32, sink: Sink) void {
         if (self.clickpad_button != null) return;
         self.touch_accel.reset();
         self.endScroll(time, sink);
-    }
-
-    fn motionSuppressed(self: *const Device, now_us: i64) bool {
-        if (self.clickpad_button != null) return false;
-        return self.activity.dwt.isActive(now_us) or now_us < self.activity.trackpoint_until_us;
     }
 
     fn classifyPalm(self: *const Device, t: *PalmTrack, x: i32, y: i32, tool_type: i32, pressure: i32, other_finger: bool, now_us: i64) bool {
@@ -849,7 +836,7 @@ pub const Device = struct {
             t.first_y = y;
         }
 
-        if ((t.state == .none or t.state == .pressure) and self.isPalmPressure(pressure)) t.state = .pressure;
+        if ((t.state == .none or t.state == .pressure) and self.has_mt_pressure and pressure > palm_pressure_threshold) t.state = .pressure;
         if (t.state == .pressure) return false;
 
         if (begin and self.activity.dwt.isActive(now_us)) {
@@ -1095,7 +1082,7 @@ pub const Device = struct {
         const transition = active != self.prev_active_fingers;
         defer self.prev_active_fingers = active;
 
-        const suppressed = self.motionSuppressed(now_us);
+        const suppressed = self.clickpad_button == null and (self.activity.dwt.isActive(now_us) or now_us < self.activity.trackpoint_until_us);
 
         if (active != 1 or transition or suppressed) self.touch_accel.restart(now_us);
         if (active != 2 or suppressed) self.endScroll(time, sink);

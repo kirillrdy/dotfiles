@@ -314,12 +314,10 @@ pub const Overview = struct {
     }
     fn tick(self: *Overview) bool {
         if (!self.launcher.visible_window) return true;
-        if (self.previewsPaused(std.Io.Clock.awake.now(self.native.io).toMicroseconds())) return true;
+        const now = std.Io.Clock.awake.now(self.native.io).toMicroseconds();
+        if (self.transition.active(now) or !self.transition.shown or now - self.workspace_started < 250000) return true;
         if (self.client) |client| client.refresh();
         return true;
-    }
-    fn previewsPaused(self: *Overview, now: i64) bool {
-        return self.transition.active(now) or !self.transition.shown or now - self.workspace_started < 250000;
     }
     pub fn hideRequested(self: *Overview) bool {
         if (self.apps_mode or self.launcher.searchText().len != 0 or self.surface == null or self.surface.?.role == null) return false;
@@ -525,9 +523,6 @@ pub const Overview = struct {
             if (x >= bg.x and x <= bg.x + bg.width and y >= bg.y and y <= bg.y + bg.height) return @intCast(i);
         }
         return null;
-    }
-    fn workspaceClick(self: *Overview, event: Pointer) void {
-        if (self.workspaceAt(event.x)) |index| if (self.client) |client| client.switchWorkspace(index);
     }
     fn closeHit(target: Rect, x: f64, y: f64) bool {
         const preview = view.previewRect(target, true, 1);
@@ -777,7 +772,7 @@ pub const Overview = struct {
                 if (down) self.press(event) else self.release(event);
             },
             .dash => if (down) self.dashPress(event) else self.dashRelease(event),
-            .strip => if (down) self.workspaceClick(event),
+            .strip => if (down) if (self.workspaceAt(event.x)) |index| if (self.client) |client| client.switchWorkspace(index),
             .search, .grid => if (event.button == 1) {
                 self.focusPart(current);
                 const part: apps.Part = if (current == .search) .search else .grid;
@@ -915,7 +910,8 @@ pub const Overview = struct {
         }
         if (client.count > 0 and !self.painting_background) {
             const ind_x = geom.left + self.workspacePosition() * geom.step;
-            view.thumbnailIndicator(canvas, .{ .x = ind_x, .y = 6, .width = geom.thumb_w, .height = geom.thumb_h }, animation.controlsOpacity(self.progress));
+            const indicator: Rect = .{ .x = ind_x - 1.5, .y = 6 - 1.5, .width = geom.thumb_w + 3, .height = geom.thumb_h + 3 };
+            canvas.draw(&.{indicator.stroke(6.5, 3)}, .{ .red = 0.208, .green = 0.518, .blue = 0.894, .alpha = animation.controlsOpacity(self.progress) });
         }
     }
     const FitAllLayout = struct {
@@ -998,8 +994,11 @@ pub const Overview = struct {
                 .height = start.height + (base.height * ratio - start.height) * ease,
             };
             if (background.x > width or background.x + background.width < 0) continue;
-            if (self.painting_background) view.workspaceProgress(canvas, background, self.wallpaper, ease, animated);
-            if (self.painting_background) continue;
+            if (self.painting_background) {
+                const clamped = std.math.clamp(ease, 0, 1);
+                view.workspaceCard(canvas, background, self.wallpaper, 30 * clamped, clamped > 0, animated);
+                continue;
+            }
             self.drawWindows(canvas, client, @intCast(i), background, height, ratio, if (i == client.current) ease else 1, width);
         }
     }
@@ -1901,16 +1900,6 @@ const view = struct {
             .width = close_button_radius * 2,
             .height = close_button_radius * 2,
         };
-    }
-
-    pub fn thumbnailIndicator(canvas: Canvas, thumbnail: Rect, opacity: f64) void {
-        const r: Rect = .{ .x = thumbnail.x - 1.5, .y = thumbnail.y - 1.5, .width = thumbnail.width + 3, .height = thumbnail.height + 3 };
-        canvas.draw(&.{r.stroke(6.5, 3)}, .{ .red = 0.208, .green = 0.518, .blue = 0.894, .alpha = opacity });
-    }
-
-    pub fn workspaceProgress(canvas: Canvas, r: Rect, wallpaper: ?raster.Image, progress: f64, animated: bool) void {
-        const clamped = std.math.clamp(progress, 0, 1);
-        workspaceCard(canvas, r, wallpaper, 30 * clamped, clamped > 0, animated);
     }
 
     pub fn workspaceCard(canvas: Canvas, r: Rect, wallpaper: ?raster.Image, corner_radius: f64, shadow: bool, animated: bool) void {

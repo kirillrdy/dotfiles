@@ -159,7 +159,6 @@ pub const Monitor = struct {
         return .{ .monitors = graphs };
     }
 };
-pub const Status = struct { icon: []const u8, label: []const u8 = "", tooltip: []const u8 };
 fn append(allocator: std.mem.Allocator, out: *Update, value: Item) !void {
     const old = out.items orelse return;
     const items = try allocator.alloc(Item, old.len + 1);
@@ -171,15 +170,11 @@ pub fn addNetwork(allocator: std.mem.Allocator, out: *Update, state: *const netw
     const info = state.indicator();
     try append(allocator, out, .{ .icon = info.icon, .tooltip = info.title });
 }
-pub fn batteryInfo(allocator: std.mem.Allocator, state: battery.State) !Status {
-    var icon_buffer: [100]u8 = undefined;
-    var time_buffer: [80]u8 = undefined;
-    return .{ .icon = try allocator.dupe(u8, try state.icon(&icon_buffer)), .label = try allocator.dupe(u8, try state.duration(&time_buffer)), .tooltip = try std.fmt.allocPrint(allocator, "Battery: {d:.0}% · {s}", .{ state.percent, state.description() }) };
-}
 pub fn addBattery(allocator: std.mem.Allocator, out: *Update, state: battery.State) !void {
     if (!state.visible()) return;
-    const info = try batteryInfo(allocator, state);
-    try append(allocator, out, .{ .icon = info.icon, .text = info.label, .tooltip = try std.fmt.allocPrint(allocator, "{s} · Quick Settings", .{info.tooltip}) });
+    var icon_buffer: [100]u8 = undefined;
+    var time_buffer: [80]u8 = undefined;
+    try append(allocator, out, .{ .icon = try allocator.dupe(u8, try state.icon(&icon_buffer)), .text = try allocator.dupe(u8, try state.duration(&time_buffer)), .tooltip = try std.fmt.allocPrint(allocator, "Battery: {d:.0}% · {s} · Quick Settings", .{ state.percent, state.description() }) });
 }
 pub fn addAudio(allocator: std.mem.Allocator, out: *Update, output: ?audio.State, input: ?audio.State) !void {
     if (output) |state| {

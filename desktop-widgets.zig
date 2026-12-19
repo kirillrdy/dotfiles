@@ -228,12 +228,6 @@ pub fn setWindows(view: *native.View, windows: []const panel_data.Window) bool {
     }
     return !std.meta.eql(percent, view.window_percent) or !std.meta.eql(pace, view.window_pace);
 }
-fn update_usage(m: *Module, content: panel_data.Update) bool {
-    const changed = setWindows(&m.view, content.windows);
-    setUsage(m.allocator, &m.usage, content);
-    if (m.usage_menu) |menu| menu.redraw();
-    return changed;
-}
 pub fn setUsage(allocator: std.mem.Allocator, usage: *native.Usage, content: panel_data.Update) void {
     for (0..2) |i| {
         const window: panel_data.Window = if (i < content.windows.len) content.windows[i] else .{};
@@ -298,7 +292,11 @@ pub fn update(m: *Module, value: panel_data.Update) void {
     } else if (value.items) |items| changed = setItems(m.allocator, &m.view, items);
     if (m.tooltip) |text| m.allocator.free(text);
     m.tooltip = m.allocator.dupe(u8, value.tooltip) catch null;
-    if (m.view.usage and update_usage(m, value)) changed = true;
+    if (m.view.usage) {
+        if (setWindows(&m.view, value.windows)) changed = true;
+        setUsage(m.allocator, &m.usage, value);
+        if (m.usage_menu) |menu| menu.redraw();
+    }
     if (changed) resize(m);
 }
 

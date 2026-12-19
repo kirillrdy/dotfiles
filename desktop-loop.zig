@@ -32,7 +32,10 @@ const FdWatcher = struct {
         while (true) {
             const conditions = w.wait() orelse return;
             w.resume_event.reset();
-            w.loop.enqueueReady(w.id, conditions);
+            w.loop.mutex.lockUncancelable(io);
+            w.loop.ready_queue.append(w.loop.allocator, .{ .id = w.id, .conditions = conditions }) catch {};
+            w.loop.cond.signal(io);
+            w.loop.mutex.unlock(io);
             w.resume_event.wait(io) catch return;
         }
     }
@@ -72,13 +75,6 @@ const FdWatcher = struct {
                 return std.posix.POLL.IN;
             },
         }
-    }
-
-    fn stopAndDestroy(w: *FdWatcher, loop: *MainLoop) void {
-        if (w.future) |*f| f.cancel(loop.io);
-        if (w.accepted >= 0) std.Io.File.close(.{ .handle = w.accepted, .flags = .{ .nonblocking = false } }, loop.io);
-        loop.allocator.free(w.buffer);
-        loop.allocator.destroy(w);
     }
 };
 
@@ -231,13 +227,6 @@ pub const MainLoop = struct {
         self.sources.deinit(self.allocator);
         self.ready_queue.deinit(self.allocator);
         self.* = undefined;
-    }
-
-    fn enqueueReady(self: *MainLoop, id: u32, conditions: u32) void {
-        self.mutex.lockUncancelable(self.io);
-        self.ready_queue.append(self.allocator, .{ .id = id, .conditions = conditions }) catch {};
-        self.cond.signal(self.io);
-        self.mutex.unlock(self.io);
     }
 
     fn nextIdLocked(self: *MainLoop) u32 {
@@ -607,17 +596,15 @@ const SignalCleanup = struct {
     pipe: [2]linux.fd_t = .{ -1, -1 },
 
     fn finish(self: *SignalCleanup, io: std.Io) void {
-        if (self.restore) |signum| restoreSignal(signum);
+        if (self.restore) |signum| {
+            var action: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.DFL }, .mask = linux.sigemptyset(), .flags = 0 };
+            _ = linux.sigaction(@fromBackingInt(@intCast(signum)), &action, null);
+        }
         if (self.future) |*f| f.cancel(io);
         if (self.pipe[0] >= 0) std.Io.File.close(.{ .handle = self.pipe[0], .flags = .{ .nonblocking = false } }, io);
         if (self.pipe[1] >= 0) std.Io.File.close(.{ .handle = self.pipe[1], .flags = .{ .nonblocking = false } }, io);
     }
 };
-
-fn restoreSignal(signum: u6) void {
-    var action: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.DFL }, .mask = linux.sigemptyset(), .flags = 0 };
-    _ = linux.sigaction(@fromBackingInt(@intCast(signum)), &action, null);
-}
 
 const Detached = struct {
     signal: SignalCleanup = .{},
@@ -626,7 +613,12 @@ const Detached = struct {
 
     fn finish(self: *Detached, loop: *MainLoop) void {
         self.signal.finish(loop.io);
-        if (self.watcher) |w| w.stopAndDestroy(loop);
+        if (self.watcher) |w| {
+            if (w.future) |*f| f.cancel(loop.io);
+            if (w.accepted >= 0) std.Io.File.close(.{ .handle = w.accepted, .flags = .{ .nonblocking = false } }, loop.io);
+            loop.allocator.free(w.buffer);
+            loop.allocator.destroy(w);
+        }
         if (self.source) |source| loop.allocator.destroy(source);
     }
 };

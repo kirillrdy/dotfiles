@@ -261,11 +261,6 @@ pub const Client = struct {
         return server_base + @as(u32, @intCast(self.server_objects.items.len - 1));
     }
 
-    fn createResource(self: *Client, interface: *const Interface, version: u32, id: u32) Error!Resource {
-        try self.insertClient(id, .{ .interface = interface, .version = version });
-        return .{ .client = self, .id = id };
-    }
-
     fn destroyObject(self: *Client, id: u32, notify: bool) void {
         const value = self.object(id) orelse return;
         const generation = value.generation;
@@ -750,9 +745,9 @@ pub const Server = struct {
             return client.postError(request.id, 0, "invalid interface for global");
         if (payload.version == 0 or payload.version > global.version)
             return client.postError(request.id, 0, "invalid version for global");
-        const resource = client.createResource(global.interface, payload.version, payload.id) catch
+        client.insertClient(payload.id, .{ .interface = global.interface, .version = payload.version }) catch
             return client.postError(request.id, DisplayError.invalid_object, "invalid new id");
-        global.bind(global.data, resource);
+        global.bind(global.data, .{ .client = client, .id = payload.id });
     }
 };
 

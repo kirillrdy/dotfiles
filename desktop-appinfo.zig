@@ -92,7 +92,11 @@ pub const App = struct {
             } else return,
             'f', 'F', 'u', 'U' => if (uri.*) |value| {
                 uri.* = null;
-                return appendUri(allocator, args, std.ascii.toLower(word[1]), value);
+                // %f and %F take a local path; %u and %U take the URI as is.
+                if (std.ascii.toLower(word[1]) == 'u' or std.fs.path.isAbsolute(value)) return appendArg(allocator, args, value);
+                const path = paths.pathFromUri(allocator, value) orelse return;
+                defer allocator.free(path);
+                return appendArg(allocator, args, path);
             } else return,
             '%', 'c' => {},
             else => return,
@@ -113,13 +117,6 @@ pub const App = struct {
             }
         }
         try appendArg(allocator, args, text.items);
-    }
-
-    fn appendUri(allocator: std.mem.Allocator, args: *std.ArrayList([]u8), code: u8, uri: []const u8) !void {
-        if (code == 'u' or std.fs.path.isAbsolute(uri)) return appendArg(allocator, args, uri);
-        const path = paths.pathFromUri(allocator, uri) orelse return;
-        defer allocator.free(path);
-        try appendArg(allocator, args, path);
     }
 
     pub fn launch(self: *const App, gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, uri: ?[]const u8) !void {

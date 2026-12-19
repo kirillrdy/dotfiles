@@ -40,11 +40,6 @@ fn class(name: [*:0]const u8) Id {
 fn string(value: [*:0]const u8) Id {
     return send(Id, class("NSString"), "stringWithUTF8String:", .{value});
 }
-fn stringOf(allocator: std.mem.Allocator, value: []const u8) Id {
-    const z = allocator.dupeSentinel(u8, value, 0) catch return string("");
-    defer allocator.free(z);
-    return string(z);
-}
 fn subclass(superclass: [*:0]const u8, name: [*:0]const u8, methods: []const struct { [*:0]const u8, *const anyopaque, [*:0]const u8 }) Id {
     const result = objc_allocateClassPair(class(superclass), name, 0);
     for (methods) |method| _ = class_addMethod(result, sel_registerName(method[0]), method[1], method[2]);
@@ -131,10 +126,10 @@ const Widget = struct {
     }
     fn addLines(self: *Widget, allocator: std.mem.Allocator, value: []const u8) void {
         var parts = std.mem.splitScalar(u8, value, '\n');
-        while (parts.next()) |part| self.addLine(allocator, allocator.dupe(u8, part) catch return);
-    }
-    fn addLine(self: *Widget, allocator: std.mem.Allocator, line: []u8) void {
-        self.lines.append(allocator, line) catch allocator.free(line);
+        while (parts.next()) |part| {
+            const line = allocator.dupe(u8, part) catch return;
+            self.lines.append(allocator, line) catch allocator.free(line);
+        }
     }
 
     fn deinit(self: *Widget, allocator: std.mem.Allocator) void {
@@ -253,7 +248,9 @@ const App = struct {
         send(void, w.menu, "removeAllItems", .{});
         for (w.lines.items) |line| {
             if (line.len == 0) continue;
-            const entry = send(Id, send(Id, class("NSMenuItem"), "alloc", .{}), "initWithTitle:action:keyEquivalent:", .{ stringOf(self.allocator, std.mem.trim(u8, line, " ")), @as(Sel, null), string("") });
+            const title = self.allocator.dupeSentinel(u8, std.mem.trim(u8, line, " "), 0) catch null;
+            defer if (title) |z| self.allocator.free(z);
+            const entry = send(Id, send(Id, class("NSMenuItem"), "alloc", .{}), "initWithTitle:action:keyEquivalent:", .{ string(title orelse ""), @as(Sel, null), string("") });
             send(void, w.menu, "addItem:", .{entry});
             send(void, entry, "release", .{});
         }

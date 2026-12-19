@@ -476,13 +476,6 @@ const PasteDevice = struct {
     }
 };
 
-fn isTextMime(mime: []const u8) bool {
-    return std.mem.startsWith(u8, mime, "text/") or
-        std.mem.eql(u8, mime, "UTF8_STRING") or
-        std.mem.eql(u8, mime, "STRING") or
-        std.mem.eql(u8, mime, "TEXT");
-}
-
 pub fn runPaste(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, args: []const [:0]const u8) !u8 {
     var primary = false;
     var no_newline = false;
@@ -547,7 +540,11 @@ pub fn runPaste(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pr
         stdout.writeStreamingAll(io, buf[0..n]) catch return 1;
         last_byte = buf[n - 1];
     }
-    if (!no_newline and isTextMime(chosen) and last_byte != '\n') {
+    const text = std.mem.startsWith(u8, chosen, "text/") or
+        std.mem.eql(u8, chosen, "UTF8_STRING") or
+        std.mem.eql(u8, chosen, "STRING") or
+        std.mem.eql(u8, chosen, "TEXT");
+    if (!no_newline and text and last_byte != '\n') {
         stdout.writeStreamingAll(io, "\n") catch return 1;
     }
     return 0;

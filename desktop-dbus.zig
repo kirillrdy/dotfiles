@@ -226,12 +226,6 @@ fn isString(comptime T: type) bool {
         else => false,
     };
 }
-fn stringSlice(value: anytype) []const u8 {
-    return switch (@typeInfo(@TypeOf(value)).pointer.size) {
-        .slice, .one => value,
-        .many, .c => std.mem.span(value),
-    };
-}
 
 fn signatureOf(comptime T: type) []const u8 {
     return comptime computeSignature(T);
@@ -351,7 +345,10 @@ pub const Writer = struct {
                 try w.bytes.appendSlice(w.allocator, bytes);
             }
         }.body);
-        if (comptime isString(T)) return self.string(stringSlice(value));
+        if (comptime isString(T)) return self.string(switch (@typeInfo(T).pointer.size) {
+            .slice, .one => value,
+            .many, .c => std.mem.span(value),
+        });
         switch (@typeInfo(T)) {
             .pointer => |p| if (p.size == .slice) return self.array(alignment(signatureOf(p.child)[0]), value, struct {
                 fn body(items: T, w: *Writer) anyerror!void {
@@ -1243,7 +1240,7 @@ pub const Connection = struct {
         return result;
     }
     pub fn callBlockingRaw(self: *Connection, target: Call, args: anytype, timeout_ms: u32) Error!Owned {
-        defer if (self.in.items.len > 0) if (self.source) |source| source.backlogged();
+        defer if (self.in.items.len > 0) if (self.source) |source| if (source.backlog == 0 and !source.dying) source.loop.later(&source.backlog, source, Source.drain);
         const serial = self.nextSerial();
         try self.queue(callHeader(serial, 0, target), args);
         try self.flush();
@@ -1294,7 +1291,11 @@ pub const Connection = struct {
                 };
             },
             .signal => {
-                self.trackOwner(message);
+                if (matches(bus_name, message.sender) and matches(bus_name, message.interface) and matches("NameOwnerChanged", message.member)) {
+                    if (message.read(struct { []const u8, []const u8, []const u8 })) |change| {
+                        for (self.names.items) |watch| if (std.mem.eql(u8, watch.name, change[0])) watch.setOwner(change[2]);
+                    } else |_| {}
+                }
                 var ids: [64]u32 = undefined;
                 var count: usize = 0;
                 for (self.subscriptions.items) |item| {
@@ -1308,24 +1309,16 @@ pub const Connection = struct {
                     break;
                 };
             },
-            .method_call => self.handleCall(message),
+            .method_call => self.routeCall(message) catch |err| switch (err) {
+                error.OutOfMemory => self.replyError(message, "org.freedesktop.DBus.Error.NoMemory", "Out of memory") catch {},
+                else => {},
+            },
             _ => {},
         }
-    }
-    fn trackOwner(self: *Connection, message: *const Message) void {
-        if (!matches(bus_name, message.sender) or !matches(bus_name, message.interface) or !matches("NameOwnerChanged", message.member)) return;
-        const change = message.read(struct { []const u8, []const u8, []const u8 }) catch return;
-        for (self.names.items) |watch| if (std.mem.eql(u8, watch.name, change[0])) watch.setOwner(change[2]);
     }
     fn matches(filter: ?[]const u8, value: ?[]const u8) bool {
         const expected = filter orelse return true;
         return value != null and std.mem.eql(u8, expected, value.?);
-    }
-    fn handleCall(self: *Connection, message: *const Message) void {
-        self.routeCall(message) catch |err| switch (err) {
-            error.OutOfMemory => self.replyError(message, "org.freedesktop.DBus.Error.NoMemory", "Out of memory") catch {},
-            else => {},
-        };
     }
     fn routeCall(self: *Connection, message: *const Message) Error!void {
         const path = message.path orelse "";
@@ -1436,10 +1429,6 @@ pub const Connection = struct {
             index = 0;
         }
         return self.timeoutFrom(now);
-    }
-
-    pub fn nextTimeout(self: *const Connection) ?i64 {
-        return self.timeoutFrom(std.Io.Clock.awake.now(self.io).toMilliseconds());
     }
 
     fn timeoutFrom(self: *const Connection, now: i64) ?i64 {
@@ -1869,9 +1858,6 @@ pub const Source = struct {
         }
         return self.leave() and keep;
     }
-    fn backlogged(self: *Source) void {
-        if (self.backlog == 0 and !self.dying) self.loop.later(&self.backlog, self, drain);
-    }
     fn drain(self: *Source) void {
         self.busy += 1;
         self.connection.dispatchPending() catch self.connection.disconnect();
@@ -1888,7 +1874,7 @@ pub const Source = struct {
     }
     fn arm(self: *Source) void {
         self.loop.cancel(&self.timer);
-        const remaining = self.connection.nextTimeout() orelse return;
+        const remaining = self.connection.timeoutFrom(std.Io.Clock.awake.now(self.connection.io).toMilliseconds()) orelse return;
         self.loop.after(&self.timer, @intCast(@min(remaining + 1, std.math.maxInt(u32))), self, expired);
     }
     fn expired(self: *Source) void {

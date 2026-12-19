@@ -61,9 +61,6 @@ fn isKeypad(keysym: u32) bool {
 fn toUpperKeysym(keysym: u32) u32 {
     return if (isLower(keysym)) keysym - 0x20 else keysym;
 }
-fn isModifier(keysym: u32) bool {
-    return (keysym >= 0xffe1 and keysym <= 0xffee) or (keysym >= 0xfe01 and keysym <= 0xfe13) or keysym == 0xff7e or keysym == 0xff7f;
-}
 
 const Kind = enum { ident, number, string, keyname, punct };
 const Token = struct { kind: Kind, text: []const u8 };
@@ -859,7 +856,8 @@ pub const Compose = struct {
     previous: u32 = 0,
 
     pub fn feed(self: *Compose, sym: u32) Status {
-        if (isModifier(sym)) return self.status();
+        // Modifier keysyms (Shift..Hyper, ISO level/group, Mode_switch, Num_Lock) leave the sequence alone.
+        if ((sym >= 0xffe1 and sym <= 0xffee) or (sym >= 0xfe01 and sym <= 0xfe13) or sym == 0xff7e or sym == 0xff7f) return self.status();
         const from: u32 = if (self.table.nodes.items[self.node].leaf) 0 else self.node;
         self.previous = from;
         self.node = self.table.edges.get(@as(u64, from) << 32 | sym) orelse 0;

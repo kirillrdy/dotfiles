@@ -353,7 +353,10 @@ pub const Service = struct {
         notice.sender = try allocator.dupe(u8, sender);
         const old_id = args[1];
         const hints = args[6];
-        notice.critical = hintByte(hints, "urgency") == 2;
+        notice.critical = if (hint(hints, "urgency")) |urgency| switch (urgency) {
+            .byte => |value| value == 2,
+            else => false,
+        } else false;
         notice.transient = hintBool(hints, "transient");
         notice.resident = hintBool(hints, "resident");
         if (hintString(hints, "desktop-entry")) |entry| {
@@ -413,12 +416,6 @@ fn hintBool(hints: Hints, key: []const u8) bool {
     return switch (hint(hints, key) orelse return false) {
         .boolean => |value| value,
         else => false,
-    };
-}
-fn hintByte(hints: Hints, key: []const u8) u8 {
-    return switch (hint(hints, key) orelse return 1) {
-        .byte => |value| value,
-        else => 1,
     };
 }
 fn hintString(hints: Hints, key: []const u8) ?[]const u8 {

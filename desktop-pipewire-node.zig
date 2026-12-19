@@ -125,7 +125,11 @@ pub const Node = struct {
         errdefer self.arena.deinit();
         const arena = self.arena.allocator();
         self.ports = try arena.alloc(Port, options.ports.len);
-        for (options.ports, self.ports) |spec, *port| port.* = .{ .spec = .{ .properties = try copyProperties(arena, spec.properties), .enum_format = try arena.dupe(u8, spec.enum_format) } };
+        for (options.ports, self.ports) |spec, *port| {
+            const copy = try arena.alloc([2][]const u8, spec.properties.len);
+            for (spec.properties, copy) |entry, *dest| dest.* = .{ try arena.dupe(u8, entry[0]), try arena.dupe(u8, entry[1]) };
+            port.* = .{ .spec = .{ .properties = copy, .enum_format = try arena.dupe(u8, spec.enum_format) } };
+        }
         for (properties) |entry| {
             if (std.mem.eql(u8, entry[0], "node.driver")) self.driver = std.mem.eql(u8, entry[1], "true");
         }
@@ -154,12 +158,6 @@ pub const Node = struct {
     pub fn trigger(self: *Node) void {
         if (self.trigger_pending.swap(true, .acq_rel)) return;
         _ = linux.write(self.wake[1], "t", 1);
-    }
-
-    fn copyProperties(arena: std.mem.Allocator, properties: []const [2][]const u8) ![]const [2][]const u8 {
-        const copy = try arena.alloc([2][]const u8, properties.len);
-        for (properties, copy) |entry, *dest| dest.* = .{ try arena.dupe(u8, entry[0]), try arena.dupe(u8, entry[1]) };
-        return copy;
     }
 
     fn announce(self: *Node, properties: []const [2][]const u8, format: ?[]const u8) !void {
@@ -208,7 +206,10 @@ pub const Node = struct {
 
     fn updatePort(self: *Node, port: *Port) !void {
         var io: [64]u8 align(8) = undefined;
-        const io_param = paramIO(&io);
+        var builder = Pod.Builder.init(&io, spa.SPA_TYPE_OBJECT_ParamIO, spa.SPA_PARAM_IO) catch unreachable;
+        builder.identifier(spa.SPA_PARAM_IO_id, spa.SPA_IO_Buffers) catch unreachable;
+        builder.integer(spa.SPA_PARAM_IO_size, @sizeOf(spa.spa_io_buffers)) catch unreachable;
+        const io_param = builder.view().bytes;
         var message = self.connection.begin();
         message.uint(spa.SPA_DIRECTION_OUTPUT);
         message.uint(@intCast(port - self.ports.ptr));
@@ -740,13 +741,6 @@ fn items(message: *wire.Writer, entries: []const [2][]const u8) void {
         message.string(entry[0]);
         message.string(entry[1]);
     }
-}
-
-fn paramIO(bytes: *align(8) [64]u8) []const u8 {
-    var builder = Pod.Builder.init(bytes, spa.SPA_TYPE_OBJECT_ParamIO, spa.SPA_PARAM_IO) catch unreachable;
-    builder.identifier(spa.SPA_PARAM_IO_id, spa.SPA_IO_Buffers) catch unreachable;
-    builder.integer(spa.SPA_PARAM_IO_size, @sizeOf(spa.spa_io_buffers)) catch unreachable;
-    return builder.view().bytes;
 }
 
 comptime {

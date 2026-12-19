@@ -88,7 +88,10 @@ pub const Service = struct {
         errdefer allocator.free(wallpaper);
         const self = try allocator.create(Service);
         self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .wallpaper = wallpaper };
-        self.connectDesk(desk);
+        self.desk = desk;
+        desk.inactivity = self;
+        std.log.info("idle: locking after {d} ms without input", .{timeout_ms});
+        self.watchIdle();
         self.connectBus();
         self.connectSessionBus();
         self.timer = loop.timeout(5 * 1000, self, maintain);
@@ -97,7 +100,11 @@ pub const Service = struct {
     pub fn destroy(self: *Service) void {
         self.stopped = true;
         self.loop.cancel(&self.timer);
-        self.disconnectDesk();
+        if (self.desk) |desk| {
+            self.unwatchIdle();
+            desk.inactivity = null;
+            self.desk = null;
+        }
         self.disconnectBus();
         self.disconnectSessionBus();
         if (self.locker) |locker| locker.destroy();
@@ -154,18 +161,6 @@ pub const Service = struct {
         if (active == self.last_inhibited) return;
         self.last_inhibited = active;
         if (active) self.unwatchIdle() else self.watchIdle();
-    }
-    fn connectDesk(self: *Service, desk: *Desk) void {
-        self.desk = desk;
-        desk.inactivity = self;
-        std.log.info("idle: locking after {d} ms without input", .{timeout_ms});
-        self.watchIdle();
-    }
-    fn disconnectDesk(self: *Service) void {
-        const desk = self.desk orelse return;
-        self.unwatchIdle();
-        desk.inactivity = null;
-        self.desk = null;
     }
     pub fn deskChanged(self: *Service, state: Desk.State) void {
         if (!self.watching or self.idle == state.idle) return;

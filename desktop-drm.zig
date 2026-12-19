@@ -435,12 +435,6 @@ pub fn call(fd: i32, request: u32, argument: anytype) bool {
     }
 }
 
-fn connectorName(buffer: []u8, kind: u32, index: u32) []const u8 {
-    const names = [_][]const u8{ "Unknown", "VGA", "DVI-I", "DVI-D", "DVI-A", "Composite", "SVIDEO", "LVDS", "Component", "DIN", "DP", "HDMI-A", "HDMI-B", "TV", "eDP", "Virtual", "DSI", "DPI", "Writeback", "SPI", "USB" };
-    const base = if (kind < names.len) names[kind] else "Unknown";
-    return std.fmt.bufPrint(buffer, "{s}-{d}", .{ base, index }) catch base;
-}
-
 const Dumb = struct {
     handle: u32 = 0,
     fb: u32 = 0,
@@ -809,7 +803,10 @@ pub const Card = struct {
             const modes = try allocator.dupe(ModeInfo, info.modes);
             errdefer allocator.free(modes);
             display.* = .{ .card = self, .connector = connector_id, .crtc = crtc.id, .primary_plane = planes.primary, .cursor_plane = planes.cursor, .mode = mode, .mm_width = info.header.mm_width, .mm_height = info.header.mm_height, .modes = modes };
-            display.name_len = connectorName(&display.name_buffer, info.header.connector_type, info.header.connector_type_id).len;
+            const names = [_][]const u8{ "Unknown", "VGA", "DVI-I", "DVI-D", "DVI-A", "Composite", "SVIDEO", "LVDS", "Component", "DIN", "DP", "HDMI-A", "HDMI-B", "TV", "eDP", "Virtual", "DSI", "DPI", "Writeback", "SPI", "USB" };
+            const kind = info.header.connector_type;
+            const base = if (kind < names.len) names[kind] else "Unknown";
+            display.name_len = (std.fmt.bufPrint(&display.name_buffer, "{s}-{d}", .{ base, info.header.connector_type_id }) catch base).len;
             if (self.findProperty(connector_id, object_connector, "vrr_capable")) |property| display.vrr_capable = property.value != 0;
             if (self.findProperty(crtc.id, object_crtc, "VRR_ENABLED")) |property| display.vrr_enabled = property.value != 0;
             try self.displays.append(allocator, display);

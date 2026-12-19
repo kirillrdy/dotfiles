@@ -20,12 +20,6 @@ const DiscoveredUser = struct {
     avatar_path: ?[]u8 = null,
 };
 
-fn isLoginShell(shell: []const u8) bool {
-    if (shell.len == 0) return false;
-    if (std.mem.endsWith(u8, shell, "/nologin") or std.mem.endsWith(u8, shell, "/false")) return false;
-    return true;
-}
-
 fn discoverUsers(allocator: std.mem.Allocator, io: std.Io) ![]DiscoveredUser {
     var list: std.ArrayList(DiscoveredUser) = .empty;
     errdefer {
@@ -43,7 +37,7 @@ fn discoverUsers(allocator: std.mem.Allocator, io: std.Io) ![]DiscoveredUser {
         if (uid < 1000 or uid >= 65534) continue;
         const name = pw.name();
         const shell = pw.shell();
-        if (!isLoginShell(shell)) continue;
+        if (shell.len == 0 or std.mem.endsWith(u8, shell, "/nologin") or std.mem.endsWith(u8, shell, "/false")) continue;
         const gecos = pw.fullName();
         const display = if (gecos.len > 0 and std.unicode.utf8ValidateSlice(gecos)) gecos else name;
         const accounts_icon = try std.fmt.allocPrint(allocator, "/var/lib/AccountsService/icons/{s}", .{name});
@@ -81,7 +75,8 @@ const Screen = struct {
         self.state.allocator.destroy(self);
     }
     fn paint(self: *Screen, target: native.Pixels) void {
-        if (self.state.isPrimary(self)) {
+        const primary = if (self.state.primary) |current| current == self else self.state.screens.items.len > 0 and self.state.screens.items[0] == self;
+        if (primary) {
             self.state.view.paint(target, self.surface.buffer_scale, self.state.frame());
         } else view.View.paintSecondary(target);
     }
@@ -153,11 +148,6 @@ const State = struct {
             self.render();
             return;
         };
-    }
-
-    fn isPrimary(self: *const State, screen: *const Screen) bool {
-        if (self.primary) |primary| return primary == screen;
-        return self.screens.items.len > 0 and self.screens.items[0] == screen;
     }
 
     pub fn render(self: *State) void {

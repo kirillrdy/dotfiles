@@ -589,10 +589,6 @@ pub const Settings = struct {
             return;
         }
     }
-    fn connectHidden(self: *Settings) void {
-        self.networkAction(.{ .connect = .{ .ssid = self.manual.value(), .password = self.password.value(), .hidden = true } });
-        self.password.entry.?.clear();
-    }
     fn forget(self: *Settings, key: []const u8) void {
         const owned_key = z(self.allocator, key);
         defer self.allocator.free(owned_key);
@@ -617,7 +613,11 @@ pub const Settings = struct {
         if (id == self.view.saved) return self.showPage(.saved);
         if (id == self.view.hidden) return self.showPage(.hidden);
         if (id == self.view.search) return self.showSearch();
-        if (id == self.view.connect) return self.connectHidden();
+        if (id == self.view.connect) {
+            self.networkAction(.{ .connect = .{ .ssid = self.manual.value(), .password = self.password.value(), .hidden = true } });
+            self.password.entry.?.clear();
+            return;
+        }
         for (self.rows.items) |row| {
             if (row.remove == id) return self.forget(row.key);
             if (id != row.item) continue;

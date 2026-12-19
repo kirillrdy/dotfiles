@@ -154,14 +154,10 @@ fn groupsIn(io: std.Io, path: []const u8, user: []const u8, primary: linux.gid_t
     return out[0..count];
 }
 
-fn initGroups(io: std.Io, user: []const u8, primary: linux.gid_t) error{SetGroupsFailed}!void {
-    var buffer: [max_groups]linux.gid_t = undefined;
-    const list = groupsIn(io, group_path, user, primary, &buffer);
-    if (linux.errno(linux.setgroups(list.len, list.ptr)) != .SUCCESS) return error.SetGroupsFailed;
-}
-
 pub fn setIdentity(io: std.Io, user: []const u8, uid: linux.uid_t, gid: linux.gid_t) error{ SetGroupsFailed, SetIdFailed }!void {
-    try initGroups(io, user, gid);
+    var buffer: [max_groups]linux.gid_t = undefined;
+    const list = groupsIn(io, group_path, user, gid, &buffer);
+    if (linux.errno(linux.setgroups(list.len, list.ptr)) != .SUCCESS) return error.SetGroupsFailed;
     if (linux.errno(linux.setresgid(gid, gid, gid)) != .SUCCESS) return error.SetIdFailed;
     if (linux.errno(linux.setresuid(uid, uid, uid)) != .SUCCESS) return error.SetIdFailed;
 }

@@ -289,8 +289,10 @@ pub const Entry = struct {
     }
     pub fn paint(self: *Entry, target: raster.Buffer, scale: u32) !void {
         const canvas: raster.Canvas = .{ .target = target, .scale = @floatFromInt(scale) };
-        self.paintFrame(canvas);
-        if (self.public_text) return self.paintPublic(target, scale);
+        const rect = self.rect;
+        canvas.draw(&.{rect.shape(9)}, color(0x242427));
+        canvas.draw(&.{.{ .rounded_stroke = .{ .rect = .{ .x = rect.x + 1, .y = rect.y + 1, .width = rect.width - 2, .height = rect.height - 2 }, .radius = 8, .width = if (self.focused) 2 else 1 } }}, color(if (self.focused) 0x78aeed else 0x606066));
+        if (self.public_text) return self.paintStrip(target, scale, .{ .x = rect.x + 12, .y = rect.y, .width = @max(1, rect.width - 24), .height = rect.height }, "", 0xffffff, 7);
         if (self.scale != scale) {
             if (self.bullet) |mask| mask.deinit(self.allocator);
             self.bullet = null;
@@ -299,7 +301,6 @@ pub const Entry = struct {
             self.scale = scale;
             self.advance = @as(f64, @floatFromInt(self.bullet.?.logical_width)) / @as(f64, @floatFromInt(scale)) + 2;
         }
-        const rect = self.rect;
         const cursor = self.buffer.characters(self.buffer.cursor);
         const anchor = self.buffer.characters(self.buffer.anchor);
         const visible: usize = @intFromFloat(@max(1, @floor((rect.width - 28) / self.advance)));
@@ -322,11 +323,6 @@ pub const Entry = struct {
         }
         const caret_x = rect.x + 12 + @as(f64, @floatFromInt(cursor - self.first)) * self.advance;
         if (self.focused and self.caret) canvas.draw(&.{.{ .line = .{ .start = .{ .x = caret_x, .y = rect.y + 11 }, .end = .{ .x = caret_x, .y = rect.y + rect.height - 11 }, .radius = 0.65 } }}, color(0xffffff));
-    }
-    fn paintFrame(self: *const Entry, canvas: raster.Canvas) void {
-        const rect = self.rect;
-        canvas.draw(&.{rect.shape(9)}, color(0x242427));
-        canvas.draw(&.{.{ .rounded_stroke = .{ .rect = .{ .x = rect.x + 1, .y = rect.y + 1, .width = rect.width - 2, .height = rect.height - 2 }, .radius = 8, .width = if (self.focused) 2 else 1 } }}, color(if (self.focused) 0x78aeed else 0x606066));
     }
     fn publicAdvance(self: *Entry, offset: usize, scale: u32) !f64 {
         const factor: f64 = @floatFromInt(scale);
@@ -358,9 +354,6 @@ pub const Entry = struct {
         mask.paint(canvas, -self.text_offset, y, color(if (self.buffer.len == 0) 0xb6b6b9 else fg));
         if (self.focused and self.caret) canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = cursor - self.text_offset, .y = caret_inset, .width = 1, .height = @max(1, area.height - 2 * caret_inset) }, .radius = 0 } }}, color(fg));
         try raster.blit(target, .{ .pixels = std.mem.sliceAsBytes(pixels), .width = width, .height = height, .stride = width * 4, .format = .argb }, .{ .x = area.x * factor, .y = area.y * factor, .width = @floatFromInt(width), .height = @floatFromInt(height) }, null);
-    }
-    fn paintPublic(self: *Entry, target: raster.Buffer, scale: u32) !void {
-        try self.paintStrip(target, scale, .{ .x = self.rect.x + 12, .y = self.rect.y, .width = @max(1, self.rect.width - 24), .height = self.rect.height }, "", 0xffffff, 7);
     }
     pub fn destroy(self: *Entry) void {
         self.dead = true;

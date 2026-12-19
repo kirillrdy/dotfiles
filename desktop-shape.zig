@@ -103,11 +103,6 @@ pub const Face = struct {
         };
         return std.math.clamp(value, 0, 65535);
     }
-
-    fn planned(self: *Face) !*const Plan {
-        if (self.plan == null) self.plan = try Plan.init(self);
-        return &self.plan.?;
-    }
 };
 
 fn nonzero(coords: []const f32) bool {
@@ -281,10 +276,6 @@ const Layout = struct {
         return null;
     }
 
-    fn featureTag(self: Layout, index: u16) u32 {
-        return self.features.u32At(2 + 6 * @as(usize, index)) catch 0;
-    }
-
     fn feature(self: Layout, index: u16) ?Bytes {
         if (index >= (self.features.u16At(0) catch return null)) return null;
         return offset16(self.features, 2 + 6 * @as(usize, index) + 4);
@@ -305,7 +296,7 @@ const Layout = struct {
         const count = lang.u16At(4) catch 0;
         for (0..count) |i| {
             const index = lang.u16At(6 + 2 * i) catch break;
-            for (features) |name| if (self.featureTag(index) == tag(name)) {
+            for (features) |name| if ((self.features.u32At(2 + 6 * @as(usize, index)) catch 0) == tag(name)) {
                 try self.appendFeature(allocator, &indices, index);
                 break;
             };
@@ -705,15 +696,6 @@ const Sequence = struct {
     }
 };
 
-/// Default_Ignorable_Code_Point characters a desktop string can carry: soft
-/// hyphen, zero-width and bidi controls, variation selectors and tags.
-fn isDefaultIgnorable(cp: u21) bool {
-    return switch (cp) {
-        0x00AD, 0x034F, 0x061C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B...0x180F, 0x200B...0x200F, 0x202A...0x202E, 0x2060...0x206F, 0x3164, 0xFE00...0xFE0F, 0xFEFF, 0xFFA0, 0xFFF0...0xFFF8, 0x1BCA0...0x1BCA3, 0x1D173...0x1D17A, 0xE0000...0xE0FFF => true,
-        else => false,
-    };
-}
-
 pub fn shape(allocator: std.mem.Allocator, face: *Face, coords: []const f32, size: f64, text: []const u8, start: usize, end: usize) ![]Glyph {
     if (!std.math.isFinite(size) or size <= 0 or size > 16384 or end > text.len) return error.InvalidText;
     if (start >= end) return allocator.alloc(Glyph, 0);
@@ -732,10 +714,17 @@ pub fn shape(allocator: std.mem.Allocator, face: *Face, coords: []const f32, siz
     var offset: usize = start;
     while (view.nextCodepointSlice()) |slice| {
         const cp = std.unicode.utf8Decode(slice) catch 0xFFFD;
-        try s.buffer.append(allocator, .{ .glyph = s.face.font.glyphIndex(cp), .cluster = @intCast(offset), .ignorable = isDefaultIgnorable(cp) });
+        // Default_Ignorable_Code_Point characters a desktop string can carry: soft
+        // hyphen, zero-width and bidi controls, variation selectors and tags.
+        const ignorable = switch (cp) {
+            0x00AD, 0x034F, 0x061C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B...0x180F, 0x200B...0x200F, 0x202A...0x202E, 0x2060...0x206F, 0x3164, 0xFE00...0xFE0F, 0xFEFF, 0xFFA0, 0xFFF0...0xFFF8, 0x1BCA0...0x1BCA3, 0x1D173...0x1D17A, 0xE0000...0xE0FFF => true,
+            else => false,
+        };
+        try s.buffer.append(allocator, .{ .glyph = s.face.font.glyphIndex(cp), .cluster = @intCast(offset), .ignorable = ignorable });
         offset += slice.len;
     }
-    const plan = try face.planned();
+    if (face.plan == null) face.plan = try Plan.init(face);
+    const plan = &face.plan.?;
 
     const space_glyph = s.face.font.glyphIndex(' ');
     if (face.gsub) |layout| s.applyLookups(layout, plan.gsub, false);

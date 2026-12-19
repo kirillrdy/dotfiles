@@ -25,19 +25,6 @@ const fonts = struct {
         else if (italic) .@"AdwaitaMono-Italic.ttf" else .@"AdwaitaMono-Regular.ttf";
         return if (mono) .{ fixed, sans, .emoji } else .{ sans, fixed, .emoji };
     }
-
-    pub fn isEmoji(c: u21) bool {
-        return switch (c) {
-            0x231A, 0x231B, 0x23E9...0x23EC, 0x23F0, 0x23F3, 0x25FD, 0x25FE, 0x2614, 0x2615, 0x2648...0x2653, 0x267F, 0x2693, 0x26A1, 0x26AA, 0x26AB, 0x26BD, 0x26BE, 0x26C4, 0x26C5, 0x26CE, 0x26D4, 0x26EA, 0x26F2, 0x26F3, 0x26F5, 0x26FA, 0x26FD, 0x2705, 0x270A, 0x270B, 0x2728, 0x274C, 0x274E, 0x2753...0x2755, 0x2757, 0x2795...0x2797, 0x27B0, 0x27BF, 0x2B1B, 0x2B1C, 0x2B50, 0x2B55, 0x1F000...0x1FAFF => true,
-            else => false,
-        };
-    }
-
-    pub fn isMonospace(family: []const u8) bool {
-        var names = std.mem.splitScalar(u8, family, ',');
-        const first = std.mem.trim(u8, names.first(), " ");
-        return std.ascii.eqlIgnoreCase(first, "monospace") or std.ascii.startsWithIgnoreCase(first, "adwaita mono");
-    }
 };
 const opentype = @import("desktop-opentype.zig");
 const shaper = @import("desktop-shape.zig");
@@ -336,7 +323,9 @@ fn spanAttributes(text: []const u8, style: *Style) !void {
         } else if (eql(u8, name, "size") or eql(u8, name, "font_size")) {
             style.scale = if (eql(u8, value, "larger")) 1.2 else if (eql(u8, value, "smaller")) 1.0 / 1.2 else if (eql(u8, value, "large")) 1.2 else if (eql(u8, value, "small")) 1.0 / 1.2 else if (eql(u8, value, "x-large")) 1.44 else if (eql(u8, value, "x-small")) 1.0 / 1.44 else 1;
         } else if (eql(u8, name, "face") or eql(u8, name, "font_family")) {
-            style.mono = fonts.isMonospace(value);
+            var names = std.mem.splitScalar(u8, value, ',');
+            const first = std.mem.trim(u8, names.first(), " ");
+            style.mono = std.ascii.eqlIgnoreCase(first, "monospace") or std.ascii.startsWithIgnoreCase(first, "adwaita mono");
         } else if (eql(u8, name, "foreground") or eql(u8, name, "fgcolor") or eql(u8, name, "color") or eql(u8, name, "background") or eql(u8, name, "bgcolor") or eql(u8, name, "alpha") or eql(u8, name, "fgalpha") or eql(u8, name, "lang") or eql(u8, name, "font") or eql(u8, name, "font_desc") or eql(u8, name, "rise") or eql(u8, name, "letter_spacing") or eql(u8, name, "stretch") or eql(u8, name, "variant")) {} else return error.InvalidMarkup;
     }
 }
@@ -437,7 +426,11 @@ const Layout = struct {
             }
             previous_value = value;
             const next = view.peek(1);
-            if (std.mem.eql(u8, next, "\u{FE0F}") or (fonts.isEmoji(value) and !std.mem.eql(u8, next, "\u{FE0E}"))) {
+            const emoji_presentation = switch (value) {
+                0x231A, 0x231B, 0x23E9...0x23EC, 0x23F0, 0x23F3, 0x25FD, 0x25FE, 0x2614, 0x2615, 0x2648...0x2653, 0x267F, 0x2693, 0x26A1, 0x26AA, 0x26AB, 0x26BD, 0x26BE, 0x26C4, 0x26C5, 0x26CE, 0x26D4, 0x26EA, 0x26F2, 0x26F3, 0x26F5, 0x26FA, 0x26FD, 0x2705, 0x270A, 0x270B, 0x2728, 0x274C, 0x274E, 0x2753...0x2755, 0x2757, 0x2795...0x2797, 0x27B0, 0x27BF, 0x2B1B, 0x2B1C, 0x2B50, 0x2B55, 0x1F000...0x1FAFF => true,
+                else => false,
+            };
+            if (std.mem.eql(u8, next, "\u{FE0F}") or (emoji_presentation and !std.mem.eql(u8, next, "\u{FE0E}"))) {
                 if (self.renderer.face(.emoji)) |emoji| if (emoji.has(value)) {
                     chosen = emoji;
                 };
@@ -489,13 +482,6 @@ const Layout = struct {
         return c == ' ' or c == '\t';
     }
 
-    fn breakAllowed(self: *const Layout, offset: usize) bool {
-        if (offset == 0 or offset >= self.text.len) return false;
-        const prev, const next = self.around(offset) orelse return false;
-        if (next == ' ' or next == '\t') return false;
-        return prev == ' ' or prev == '\t' or prev == '-' or prev == 0x2010 or prev == 0x2013 or prev == 0x2014 or prev == '/';
-    }
-
     fn breakLines(self: *Layout) ![]Line {
         var lines: std.ArrayList(Line) = .empty;
         errdefer lines.deinit(self.allocator);
@@ -517,7 +503,10 @@ const Layout = struct {
                     var offset = start + 1;
                     while (offset < stop) : (offset += 1) {
                         if ((text[offset] & 0xC0) == 0x80) continue;
-                        if (self.breakAllowed(offset)) {
+                        // Break after spaces, hyphens, dashes and slashes, never before a space.
+                        const prev, const next = self.around(offset) orelse continue;
+                        if (next == ' ' or next == '\t') continue;
+                        if (prev == ' ' or prev == '\t' or prev == '-' or prev == 0x2010 or prev == 0x2013 or prev == 0x2014 or prev == '/') {
                             var trimmed = offset;
                             while (trimmed > start and self.isSpace(trimmed - 1)) trimmed -= 1;
                             if (self.width(start, trimmed) <= w) best = offset else break;
@@ -525,7 +514,12 @@ const Layout = struct {
                     }
                     var hyphen = false;
                     if (best == null and multiline) {
-                        const hyphen_width = try self.symbolWidth(start, hyphen_symbol);
+                        var hyphen_width: f64 = 0;
+                        if (self.itemAt(start) orelse (if (self.items.items.len > 0) self.items.items[0] else null)) |near| {
+                            const info = try self.symbolItem(near, hyphen_symbol);
+                            self.allocator.free(info.glyphs);
+                            hyphen_width = info.width;
+                        }
                         offset = start + 1;
                         while (offset < stop) : (offset += 1) {
                             if ((text[offset] & 0xC0) == 0x80) continue;
@@ -593,13 +587,6 @@ const Layout = struct {
             }
         }.f;
         return letter(prev) and letter(next);
-    }
-
-    fn symbolWidth(self: *Layout, offset: usize, symbol: []const u8) !f64 {
-        const near = self.itemAt(offset) orelse (if (self.items.items.len > 0) self.items.items[0] else return 0);
-        const info = try self.symbolItem(near, symbol);
-        self.allocator.free(info.glyphs);
-        return info.width;
     }
 
     const SymbolInfo = struct { glyphs: []shaper.Glyph, item: Item, width: f64 };

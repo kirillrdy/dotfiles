@@ -525,7 +525,11 @@ const Surface = struct {
         }
         self.frames.appendSlice(self.comp.allocator, self.pending_frames.items) catch {};
         self.pending_frames.clearRetainingCapacity();
-        for (self.children.items) |child| child.parentCommitted();
+        for (self.children.items) |child| {
+            child.x = child.pending_x;
+            child.y = child.pending_y;
+            child.applyCache();
+        }
         if (self.xdg) |xdg| xdg.committed();
         if (self.layer) |layer| layer.committed();
         if (self.comp.seat.cursor == self) self.comp.cursorChanged();
@@ -655,12 +659,6 @@ const Subsurface = struct {
             parent = sub.parent;
         }
         return false;
-    }
-
-    fn parentCommitted(self: *Subsurface) void {
-        self.x = self.pending_x;
-        self.y = self.pending_y;
-        self.applyCache();
     }
 
     fn applyCache(self: *Subsurface) void {
@@ -1697,13 +1695,6 @@ pub const Output = struct {
         if (self.scheduled and !was_frame_only) return;
         self.scheduled = true;
         self.comp.server.loop.arm(self.repaint, if (self.display != null) 1 else 16);
-    }
-
-    fn scheduleFrame(self: *Output) void {
-        if (self.scheduled or !self.enabled) return;
-        self.scheduled = true;
-        self.frame_only = true;
-        self.comp.server.loop.arm(self.repaint, self.msToRefresh());
     }
 
     fn msToRefresh(self: *const Output) u32 {
@@ -3603,7 +3594,12 @@ const Compositor = struct {
     fn surfaceDamaged(self: *Compositor, surface: *Surface, damage: ?Rect) void {
         const box = damage orelse {
             if (surface.frames.items.len > 0 and self.surfaceOrigin(surface) != null) {
-                for (self.outputs.items) |output| output.scheduleFrame();
+                for (self.outputs.items) |output| {
+                    if (output.scheduled or !output.enabled) continue;
+                    output.scheduled = true;
+                    output.frame_only = true;
+                    output.comp.server.loop.arm(output.repaint, output.msToRefresh());
+                }
             }
             return;
         };
@@ -5018,11 +5014,6 @@ const SyncTimeline = struct {
     timeline: Syncobj.Timeline,
     refs: u32 = 1,
 
-    fn ref(self: *SyncTimeline) *SyncTimeline {
-        self.refs += 1;
-        return self;
-    }
-
     fn unref(self: *SyncTimeline) void {
         self.refs -= 1;
         if (self.refs > 0) return;
@@ -5058,7 +5049,8 @@ const SyncSurface = struct {
         if (self.surface == null) return resource.postError(ws.wp_linux_drm_syncobj_surface_v1.Error.no_surface, "the surface is gone", .{});
         const target = timeline.data(SyncTimeline) orelse return;
         if (slot.*) |old| old.timeline.unref();
-        slot.* = .{ .timeline = target.ref(), .value = (@as(u64, hi) << 32) | lo };
+        target.refs += 1;
+        slot.* = .{ .timeline = target, .value = (@as(u64, hi) << 32) | lo };
     }
 
     fn destroyed(self: *SyncSurface, _: ws.wp_linux_drm_syncobj_surface_v1) void {

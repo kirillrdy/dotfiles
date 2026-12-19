@@ -94,10 +94,6 @@ pub const View = struct {
         const value = if (months == 0) DateTime.now(self.io, self.resources.localZone()) else self.selected.addMonths(months);
         if (value) |day| self.setDate(day) else |_| {}
     }
-    pub fn selectDay(self: *View, index: usize) void {
-        if (index >= self.days.len) return;
-        if (self.days[index]) |day| self.setDate(day);
-    }
     pub fn selectedIndex(self: *const View) usize {
         for (self.days, 0..) |day, i| if (day != null and sameDate(day, self.selected)) return i;
         return 0;
@@ -296,7 +292,7 @@ pub const View = struct {
             .today, .month => self.navigate(0),
             .previous => self.navigate(-1),
             .next => self.navigate(1),
-            .day => |i| self.selectDay(i),
+            .day => |i| if (i < self.days.len) if (self.days[i]) |day| self.setDate(day),
             .clear => if (self.count() != 0) return .clear,
             .notice => |notice| {
                 const card = self.cardById(notice.id) orelse return .none;

@@ -142,16 +142,12 @@ pub const Panel = struct {
         return null;
     }
 
-    fn clearTooltipText(self: *Panel) void {
-        if (self.tooltip_owned) self.app.allocator.free(self.tooltip_text);
-        self.tooltip_text = "";
-        self.tooltip_owned = false;
-    }
-
     fn hideTooltip(self: *Panel) void {
         self.app.loop.cancel(&self.tooltip_timer);
         if (self.tooltip_surface) |surface| surface.hide();
-        self.clearTooltipText();
+        if (self.tooltip_owned) self.app.allocator.free(self.tooltip_text);
+        self.tooltip_text = "";
+        self.tooltip_owned = false;
     }
 
     fn tooltipFor(self: *const Panel, index: usize, x: f64, y: f64) []const u8 {
