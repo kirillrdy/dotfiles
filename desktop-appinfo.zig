@@ -646,7 +646,7 @@ fn associated(file: *const KeyFile, group: []const u8, mime: []const u8, db: ?*c
         const entry = file.entries.items[i];
         if (!std.mem.eql(u8, entry.group, group)) continue;
         const key = if (db) |value| value.unalias(entry.key) else entry.key;
-        if (std.mem.eql(u8, key, mime)) return file.list(group, entry.key);
+        if (std.mem.eql(u8, key, mime)) return std.mem.tokenizeScalar(u8, entry.value, ';');
     }
     return std.mem.tokenizeScalar(u8, "", ';');
 }

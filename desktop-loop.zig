@@ -5,7 +5,7 @@
 //!
 //! `main` creates one `MainLoop` with its allocator and `std.Io` and passes it
 //! to every component that adds sources or iterates; the compositor thread
-//! and the audio session each run their own.
+//! runs its own.
 //!
 //! All blocking waits, sleeps, concurrency, and synchronization go through
 //! `std.Io` (`Condition`, `Mutex`, `Event`, `Clock`, `Future`, `File`, and

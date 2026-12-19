@@ -23,18 +23,18 @@ fn authenticateWith(allocator: std.mem.Allocator, io: std.Io, helper: []const u8
 /// socket rather than a pipe so a helper that exits early cannot kill us
 /// with SIGPIPE.
 fn runHelper(allocator: std.mem.Allocator, io: std.Io, helper: []const u8, user: []const u8, mode: []const u8, password: ?[]const u8) bool {
-    var fds: [2]i32 = undefined;
+    var fds: [2]i32 = .{ -1, -1 };
     if (password != null and linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds) != 0) return false;
     const input: ?std.Io.net.Stream = if (password != null) .{ .socket = .{ .handle = fds[1], .address = undefined } } else null;
     var environ: std.process.Environ.Map = .init(allocator);
     defer environ.deinit();
     const spawned = spawned: {
-        const stdin_file: std.Io.File = .{ .handle = fds[0], .flags = .{ .nonblocking = false } };
-        defer if (password != null) stdin_file.close(io);
+        const stdin_file: ?std.Io.File = if (password != null) .{ .handle = fds[0], .flags = .{ .nonblocking = false } } else null;
+        defer if (stdin_file) |file| file.close(io);
         break :spawned std.process.spawn(io, .{
             .argv = &.{ helper, user, mode },
             .environ_map = &environ,
-            .stdin = if (password != null) .{ .file = stdin_file } else .ignore,
+            .stdin = if (stdin_file) |file| .{ .file = file } else .ignore,
             .stdout = .ignore,
             .stderr = .ignore,
         });
