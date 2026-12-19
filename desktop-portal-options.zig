@@ -5,12 +5,12 @@ const dbus = @import("dbus");
 pub const Dict = dbus.Properties;
 pub const empty: Dict = .{ .entries = &.{} };
 
-pub fn fromValue(arena: std.mem.Allocator, value: dbus.Value) !Dict {
+pub fn fromValue(allocator: std.mem.Allocator, value: dbus.Value) !Dict {
     const items = switch (value) {
         .array => |array| array.items,
         else => return error.InvalidType,
     };
-    const entries = try arena.alloc(Dict.Entry, items.len);
+    const entries = try allocator.alloc(Dict.Entry, items.len);
     for (entries, items) |*entry, item| entry.* = .{ .key = item.dict_entry[0].string, .value = item.dict_entry[1].variant.* };
     return .{ .entries = entries };
 }

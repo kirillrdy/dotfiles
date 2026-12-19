@@ -280,6 +280,7 @@ pub const Service = struct {
         };
         if (!call.current() or call.sleep_serial != call.service.sleep_serial) return;
         const value = (message.read(struct { dbus.Value }) catch return)[0];
+        defer dbus.free(message.allocator, value);
         switch (value) {
             .boolean => |sleeping| call.service.setPreparing(sleeping),
             else => {},

@@ -300,13 +300,16 @@ pub const antigravity = struct {
             const reply = try call(bus, root, "org.freedesktop.Secret.Service", "SearchItems", .{attributes});
             defer reply.deinit();
             const found = try reply.message().read(struct { []const dbus.ObjectPath, []const dbus.ObjectPath });
+            defer dbus.free(reply.message().allocator, found);
             if (found[0].len == 0) return if (found[1].len > 0) error.Locked else error.NoToken;
             break :blk try allocator.dupe(u8, found[0][0].value);
         };
         const session = blk: {
             const reply = try call(bus, root, "org.freedesktop.Secret.Service", "OpenSession", .{ "plain", dbus.Value{ .string = "" } });
             defer reply.deinit();
-            break :blk try allocator.dupe(u8, (try reply.message().read(struct { dbus.Value, dbus.ObjectPath }))[1].value);
+            const opened = try reply.message().read(struct { dbus.Value, dbus.ObjectPath });
+            defer dbus.free(reply.message().allocator, opened);
+            break :blk try allocator.dupe(u8, opened[1].value);
         };
         defer if (call(bus, session, "org.freedesktop.Secret.Session", "Close", .{})) |reply| reply.deinit() else |_| {};
         const reply = try call(bus, item, "org.freedesktop.Secret.Item", "GetSecret", .{dbus.ObjectPath{ .value = session }});

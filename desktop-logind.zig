@@ -32,6 +32,7 @@ pub const Session = struct {
         if (connection.callBlocking(.{ .destination = login, .path = self.path(), .interface = "org.freedesktop.DBus.Properties", .member = "Get" }, .{ "org.freedesktop.login1.Session", "Seat" }, 2000)) |reply| {
             defer reply.deinit();
             if (reply.message().read(struct { dbus.Value })) |seat| {
+                defer dbus.free(reply.message().allocator, seat);
                 if (seat[0].lookupIndex(1)) |object| {
                     switch (object) {
                         .object_path => |p| _ = setPath(&self.seat_buffer, &self.seat_len, p),
@@ -88,6 +89,7 @@ pub const Session = struct {
         const display = try connection.callBlocking(.{ .destination = login, .path = user_path, .interface = "org.freedesktop.DBus.Properties", .member = "Get" }, .{ "org.freedesktop.login1.User", "Display" }, 2000);
         defer display.deinit();
         const value = (try display.message().read(struct { dbus.Value }))[0];
+        defer dbus.free(display.message().allocator, value);
         const object = value.lookupIndex(1) orelse return error.NoSession;
         const text = switch (object) {
             .object_path => |p| p,
@@ -137,6 +139,7 @@ pub const Session = struct {
 
     fn properties(self: *Session, message: *const dbus.Message) void {
         const args = message.read(struct { []const u8, dbus.Value, dbus.Value }) catch return;
+        defer dbus.free(message.allocator, args);
         if (!std.mem.eql(u8, args[0], "org.freedesktop.login1.Session")) return;
         const changed = args[1].lookup("Active") orelse return;
         if (changed == .boolean) self.drm.setActive(changed.boolean);

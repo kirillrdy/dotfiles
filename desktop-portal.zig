@@ -418,7 +418,8 @@ pub const Request = struct {
 };
 
 fn screencast(server: *Server, client_info: *Client, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
-    const options = try dictionary(message.arena, args[args.len - 1]);
+    const options = try dictionary(server.allocator, args[args.len - 1]);
+    defer server.allocator.free(options.entries);
     const session_info = if (std.mem.eql(u8, method, "CreateSession")) try server.createSession(client_info, options) else server.session(args[0].object_path, client_info.sender) orelse return error.InvalidSession;
     errdefer if (std.mem.eql(u8, method, "CreateSession")) server.closeSession(session_info);
     if (!std.mem.eql(u8, method, "CreateSession")) {
@@ -451,15 +452,16 @@ fn screencast(server: *Server, client_info: *Client, method: []const u8, args: [
         }
         return;
     }
-    request.picker = try Capture.Picker.create(server.allocator, server.io, server.environ, server.loop, server.resources, client_info.app, try message.arena.dupe(u8, args[1].string), "Share your screen", false, mainloop.erase(Request.picked), request);
+    request.picker = try Capture.Picker.create(server.allocator, server.io, server.environ, server.loop, server.resources, client_info.app, args[1].string, "Share your screen", false, mainloop.erase(Request.picked), request);
     session_info.state = .starting;
     replyHandle(server, message, request.handle);
 }
 fn screenshot(server: *Server, client_info: *Client, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
-    const options = try dictionary(message.arena, args[1]);
+    const options = try dictionary(server.allocator, args[1]);
+    defer server.allocator.free(options.entries);
     const request = try Request.create(server, client_info, "Screenshot", method, options, .dialog);
     errdefer request.destroy();
-    request.screenshot = try Capture.Operation.create(server.allocator, server.io, server.environ, server.loop, server.resources, client_info.app, try message.arena.dupe(u8, args[0].string), method, options, request);
+    request.screenshot = try Capture.Operation.create(server.allocator, server.io, server.environ, server.loop, server.resources, client_info.app, args[0].string, method, options, request);
     replyHandle(server, message, request.handle);
 }
 fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
@@ -468,7 +470,8 @@ fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []co
         server.connection.reply(message, .{app != null}) catch {};
         return;
     }
-    const options = try dictionary(message.arena, args[2]);
+    const options = try dictionary(server.allocator, args[2]);
+    defer server.allocator.free(options.entries);
     const request = try Request.create(server, client_info, "OpenURI", method, options, .uri);
     errdefer request.destroy();
     var owned_uri: ?[]u8 = null;
@@ -504,7 +507,8 @@ fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []co
 fn inhibit(server: *Server, client_info: *Client, args: []const dbus.Value, message: *const dbus.Message) !void {
     const flags = args[1].uint32;
     if (flags == 0 or flags & ~@as(u32, 15) != 0 or flags & 2 != 0) return error.NotSupported;
-    const options = try dictionary(message.arena, args[2]);
+    const options = try dictionary(server.allocator, args[2]);
+    defer server.allocator.free(options.entries);
     const request = try Request.create(server, client_info, "Inhibit", "Inhibit", options, .inhibit);
     errdefer request.destroy();
     var buffer: [64]u8 = undefined;
@@ -540,6 +544,7 @@ fn replyHandle(server: *Server, message: *const dbus.Message, handle: []const u8
 }
 fn methodCall(server: *Server, message: *const dbus.Message) void {
     const args = message.values() catch return server.connection.replyError(message, "org.freedesktop.portal.Error.InvalidArgument", "InvalidArguments") catch {};
+    defer dbus.free(message.allocator, args);
     dispatch(server.environ, server, message.sender orelse "", message.interface orelse "", message.member orelse "", args, message) catch |err| {
         server.connection.replyError(message, if (err == error.SandboxedClientUnsupported) "org.freedesktop.portal.Error.NotAllowed" else if (err == error.NotSupported) "org.freedesktop.portal.Error.NotSupported" else "org.freedesktop.portal.Error.InvalidArgument", @errorName(err)) catch {};
     };
@@ -561,10 +566,11 @@ fn dispatch(environ: *const std.process.Environ.Map, server: *Server, sender: []
     if (!std.mem.startsWith(u8, interface, public)) return error.NotSupported;
     const short = interface[public.len..];
     if (std.mem.eql(u8, short, "FileChooser")) {
-        const options = try dictionary(message.arena, args[2]);
+        const options = try dictionary(server.allocator, args[2]);
+        defer server.allocator.free(options.entries);
         const request = try Request.create(server, client_info, "FileChooser", method, options, .dialog);
         errdefer request.destroy();
-        request.dialog = try FileChooser.create(server.allocator, server.io, server.environ, server.loop, server.resources, method, try message.arena.dupe(u8, args[0].string), try message.arena.dupe(u8, args[1].string), options, request);
+        request.dialog = try FileChooser.create(server.allocator, server.io, server.environ, server.loop, server.resources, method, args[0].string, args[1].string, options, request);
         replyHandle(server, message, request.handle);
         return;
     }
@@ -668,6 +674,7 @@ const portal_settings = struct {
     fn call(allocator: std.mem.Allocator, connection: *dbus.Connection, method: []const u8, message: *const dbus.Message) !void {
         if (std.mem.eql(u8, method, "ReadAll")) {
             const patterns = (try message.read(struct { []const []const u8 }))[0];
+            defer dbus.free(message.allocator, patterns);
             var out: std.ArrayList(Namespaces.Entry) = .empty;
             errdefer {
                 for (out.items) |entry| allocator.free(entry.value.entries);

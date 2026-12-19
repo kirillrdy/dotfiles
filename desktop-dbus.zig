@@ -56,6 +56,42 @@ pub fn freeProperties(allocator: std.mem.Allocator, properties: Properties) void
     allocator.free(properties.entries);
 }
 
+/// Frees what `Message.read`, `Message.values` and property getters allocate:
+/// slices, dictionaries and the nodes of `Value` trees. Strings and byte arrays
+/// borrow the message bytes and are left alone.
+pub fn free(allocator: std.mem.Allocator, value: anytype) void {
+    const T = @TypeOf(value);
+    if (T == Value) return switch (value) {
+        .array => |array| free(allocator, array.items),
+        .structure => |fields| free(allocator, fields),
+        .dict_entry => |entry| {
+            free(allocator, entry[0]);
+            free(allocator, entry[1]);
+            allocator.destroy(entry);
+        },
+        .variant => |inner| {
+            free(allocator, inner.*);
+            allocator.destroy(inner);
+        },
+        else => {},
+    };
+    if (T == []const u8 or T == ObjectPath or T == Signature or T == Bytes or T == Fd) return;
+    switch (@typeInfo(T)) {
+        .pointer => {
+            for (value) |item| free(allocator, item);
+            allocator.free(value);
+        },
+        .@"struct" => |info| if (@hasDecl(T, "dbus_dict")) {
+            for (value.entries) |entry| {
+                free(allocator, entry.key);
+                free(allocator, entry.value);
+            }
+            allocator.free(value.entries);
+        } else inline for (info.field_names) |name| free(allocator, @field(value, name)),
+        else => {},
+    }
+}
+
 pub const Value = union(enum) {
     byte: u8,
     boolean: bool,
@@ -415,7 +451,7 @@ pub const Writer = struct {
 pub const Reader = struct {
     bytes: []const u8,
     position: usize = 0,
-    arena: std.mem.Allocator,
+    allocator: std.mem.Allocator,
     fds: []const i32 = &.{},
     depth: u32 = 0,
 
@@ -489,26 +525,49 @@ pub const Reader = struct {
             .pointer => |p| if (p.size == .slice) {
                 const end = try self.arrayStart(alignment(signatureOf(p.child)[0]));
                 var items: std.ArrayList(p.child) = .empty;
-                while (self.position < end) try items.append(self.arena, try self.get(p.child));
+                errdefer {
+                    for (items.items) |item| free(self.allocator, item);
+                    items.deinit(self.allocator);
+                }
+                while (self.position < end) {
+                    try items.ensureUnusedCapacity(self.allocator, 1);
+                    items.appendAssumeCapacity(try self.get(p.child));
+                }
                 if (self.position != end) return error.InvalidMessage;
-                return items.items;
+                return items.toOwnedSlice(self.allocator);
             },
             .@"struct" => |info| {
                 if (@hasDecl(T, "dbus_dict")) {
                     const fields = @typeInfo(T.Entry).@"struct".field_types;
                     const end = try self.arrayStart(8);
                     var entries: std.ArrayList(T.Entry) = .empty;
+                    errdefer {
+                        for (entries.items) |entry| {
+                            free(self.allocator, entry.key);
+                            free(self.allocator, entry.value);
+                        }
+                        entries.deinit(self.allocator);
+                    }
                     while (self.position < end) {
                         try self.skipPadding(8);
+                        try entries.ensureUnusedCapacity(self.allocator, 1);
                         const key = try self.get(fields[0]);
-                        try entries.append(self.arena, .{ .key = key, .value = try self.get(fields[1]) });
+                        errdefer free(self.allocator, key);
+                        entries.appendAssumeCapacity(.{ .key = key, .value = try self.get(fields[1]) });
                     }
                     if (self.position != end) return error.InvalidMessage;
-                    return .{ .entries = entries.items };
+                    return .{ .entries = try entries.toOwnedSlice(self.allocator) };
                 }
                 try self.skipPadding(8);
                 var result: T = undefined;
-                inline for (info.field_names, info.field_types) |name, Field| @field(result, name) = try self.get(Field);
+                var done: usize = 0;
+                errdefer inline for (info.field_names, 0..) |name, index| {
+                    if (index < done) free(self.allocator, @field(result, name));
+                };
+                inline for (info.field_names, info.field_types) |name, Field| {
+                    @field(result, name) = try self.get(Field);
+                    done += 1;
+                }
                 return result;
             },
             else => {},
@@ -536,7 +595,8 @@ pub const Reader = struct {
             'g' => .{ .signature = try self.signature() },
             'h' => .{ .fd = (try self.get(Fd)).value },
             'v' => blk: {
-                const inner = try self.arena.create(Value);
+                const inner = try self.allocator.create(Value);
+                errdefer self.allocator.destroy(inner);
                 inner.* = try self.get(Value);
                 break :blk .{ .variant = inner };
             },
@@ -545,27 +605,41 @@ pub const Reader = struct {
                 const element = code[1..];
                 const end = try self.arrayStart(alignment(element[0]));
                 var items: std.ArrayList(Value) = .empty;
-                while (self.position < end) try items.append(self.arena, try self.value(element));
+                errdefer {
+                    for (items.items) |item| free(self.allocator, item);
+                    items.deinit(self.allocator);
+                }
+                while (self.position < end) {
+                    try items.ensureUnusedCapacity(self.allocator, 1);
+                    items.appendAssumeCapacity(try self.value(element));
+                }
                 if (self.position != end) return error.InvalidMessage;
-                break :blk .{ .array = .{ .element = element, .items = items.items } };
+                break :blk .{ .array = .{ .element = element, .items = try items.toOwnedSlice(self.allocator) } };
             },
             '(' => blk: {
                 try self.skipPadding(8);
                 var fields: std.ArrayList(Value) = .empty;
+                errdefer {
+                    for (fields.items) |field| free(self.allocator, field);
+                    fields.deinit(self.allocator);
+                }
                 var at: usize = 1;
                 while (code[at] != ')') {
                     const next = try completeType(code, at);
-                    try fields.append(self.arena, try self.value(code[at..next]));
+                    try fields.ensureUnusedCapacity(self.allocator, 1);
+                    fields.appendAssumeCapacity(try self.value(code[at..next]));
                     at = next;
                 }
-                break :blk .{ .structure = fields.items };
+                break :blk .{ .structure = try fields.toOwnedSlice(self.allocator) };
             },
             '{' => blk: {
                 try self.skipPadding(8);
                 const key_end = try completeType(code, 1);
                 const value_end = try completeType(code, key_end);
-                const entry = try self.arena.create([2]Value);
+                const entry = try self.allocator.create([2]Value);
+                errdefer self.allocator.destroy(entry);
                 entry[0] = try self.value(code[1..key_end]);
+                errdefer free(self.allocator, entry[0]);
                 entry[1] = try self.value(code[key_end..value_end]);
                 break :blk .{ .dict_entry = entry };
             },
@@ -631,31 +705,38 @@ pub const Message = struct {
     signature: []const u8 = "",
     body: []const u8 = "",
     fds: []const i32 = &.{},
-    arena: std.mem.Allocator,
+    allocator: std.mem.Allocator,
 
+    /// The result borrows the message's strings; release it with `free`.
     pub fn read(self: *const Message, comptime T: type) !T {
         if (!std.mem.eql(u8, self.signature, bodySignature(T))) return error.UnexpectedSignature;
-        var reader: Reader = .{ .bytes = self.body, .arena = self.arena, .fds = self.fds };
-        var result: T = undefined;
-        inline for (@typeInfo(T).@"struct".field_names, @typeInfo(T).@"struct".field_types) |name, Field| @field(result, name) = try reader.get(Field);
+        var reader: Reader = .{ .bytes = self.body, .allocator = self.allocator, .fds = self.fds };
+        const result = try reader.get(T);
+        errdefer free(self.allocator, result);
         if (reader.position != self.body.len) return error.InvalidMessage;
         return result;
     }
+    /// The result borrows the message's strings; release it with `free`.
     pub fn values(self: *const Message) ![]const Value {
-        var reader: Reader = .{ .bytes = self.body, .arena = self.arena, .fds = self.fds };
+        var reader: Reader = .{ .bytes = self.body, .allocator = self.allocator, .fds = self.fds };
         var result: std.ArrayList(Value) = .empty;
+        errdefer {
+            for (result.items) |item| free(self.allocator, item);
+            result.deinit(self.allocator);
+        }
         var at: usize = 0;
         while (at < self.signature.len) {
             const next = try completeType(self.signature, at);
-            try result.append(self.arena, try reader.value(self.signature[at..next]));
+            try result.ensureUnusedCapacity(self.allocator, 1);
+            result.appendAssumeCapacity(try reader.value(self.signature[at..next]));
             at = next;
         }
         if (reader.position != self.body.len) return error.InvalidMessage;
-        return result.items;
+        return result.toOwnedSlice(self.allocator);
     }
     pub fn errorText(self: *const Message) []const u8 {
         if (!std.mem.startsWith(u8, self.signature, "s")) return "";
-        var reader: Reader = .{ .bytes = self.body, .arena = self.arena };
+        var reader: Reader = .{ .bytes = self.body, .allocator = self.allocator };
         return reader.string() catch "";
     }
 };
@@ -703,17 +784,18 @@ fn addField(fields: anytype, count: *usize, code: u8, value: Value) void {
     count.* += 1;
 }
 
-pub fn parse(arena: std.mem.Allocator, bytes: []const u8, fds: ?[]const i32) !Message {
+pub fn parse(allocator: std.mem.Allocator, bytes: []const u8, fds: ?[]const i32) !Message {
     if (bytes.len < 16 or bytes[0] != 'l' or bytes[3] != 1) return error.InvalidMessage;
-    var reader: Reader = .{ .bytes = bytes, .position = 4, .arena = arena };
+    var reader: Reader = .{ .bytes = bytes, .position = 4, .allocator = allocator };
     const body_length = try reader.int(u32);
-    var message: Message = .{ .kind = @fromBackingInt(@intCast(bytes[1])), .flags = bytes[2], .serial = try reader.int(u32), .arena = arena };
+    var message: Message = .{ .kind = @fromBackingInt(@intCast(bytes[1])), .flags = bytes[2], .serial = try reader.int(u32), .allocator = allocator };
     const end = try reader.arrayStart(8);
     var unix_fds: u32 = 0;
     while (reader.position < end) {
         try reader.skipPadding(8);
         const code = try reader.get(u8);
         const field = try reader.get(Value);
+        defer free(allocator, field);
         switch (code) {
             1 => message.path = switch (field) {
                 .object_path => |v| v,
@@ -776,7 +858,8 @@ const MessageHandler = *const fn (context: ?*anyopaque, message: *const Message)
 const Pending = struct { serial: u32, deadline: i64, handler: ReplyHandler, context: ?*anyopaque };
 const Subscription = struct { id: u32, handler: MessageHandler, context: ?*anyopaque, sender: ?[]u8, interface: ?[]u8, member: ?[]u8, path: ?[]u8, arg0: ?[]u8 = null, rule: []u8 };
 
-const PropertyGetter = *const fn (context: ?*anyopaque, path: []const u8, interface: []const u8, property: []const u8, arena: std.mem.Allocator) ?Value;
+/// The connection releases the returned value with `free(allocator, value)`.
+const PropertyGetter = *const fn (context: ?*anyopaque, path: []const u8, interface: []const u8, property: []const u8, allocator: std.mem.Allocator) ?Value;
 const PropertySetter = *const fn (context: ?*anyopaque, path: []const u8, interface: []const u8, property: []const u8, value: Value) ?Failure;
 pub const Failure = struct { name: []const u8, text: []const u8 };
 const Export = struct {
@@ -944,7 +1027,7 @@ pub const Connection = struct {
         }
     }
     fn callHeader(serial: u32, flags: u8, target: Call) Message {
-        return .{ .kind = .method_call, .flags = flags | (if (target.no_auto_start) @as(u8, 0x2) else 0), .serial = serial, .destination = target.destination, .path = target.path, .interface = target.interface, .member = target.member, .arena = undefined };
+        return .{ .kind = .method_call, .flags = flags | (if (target.no_auto_start) @as(u8, 0x2) else 0), .serial = serial, .destination = target.destination, .path = target.path, .interface = target.interface, .member = target.member, .allocator = undefined };
     }
 
     pub fn call(self: *Connection, target: Call, args: anytype, timeout_ms: u32, handler: ReplyHandler, context: ?*anyopaque) !u32 {
@@ -969,17 +1052,17 @@ pub const Connection = struct {
         return self.emitTo(null, path, interface, member, args);
     }
     pub fn emitTo(self: *Connection, destination: ?[]const u8, path: []const u8, interface: []const u8, member: []const u8, args: anytype) !void {
-        try self.queue(.{ .kind = .signal, .serial = self.nextSerial(), .destination = destination, .path = path, .interface = interface, .member = member, .arena = undefined }, args);
+        try self.queue(.{ .kind = .signal, .serial = self.nextSerial(), .destination = destination, .path = path, .interface = interface, .member = member, .allocator = undefined }, args);
         try self.flush();
     }
     pub fn reply(self: *Connection, to: *const Message, args: anytype) !void {
         if (to.flags & no_reply_expected != 0) return;
-        try self.queue(.{ .kind = .method_return, .serial = self.nextSerial(), .reply_serial = to.serial, .destination = to.sender, .arena = undefined }, args);
+        try self.queue(.{ .kind = .method_return, .serial = self.nextSerial(), .reply_serial = to.serial, .destination = to.sender, .allocator = undefined }, args);
         try self.flush();
     }
     pub fn replyError(self: *Connection, to: *const Message, name: []const u8, text: []const u8) !void {
         if (to.flags & no_reply_expected != 0) return;
-        try self.queue(.{ .kind = .@"error", .serial = self.nextSerial(), .reply_serial = to.serial, .destination = to.sender, .error_name = name, .arena = undefined }, .{text});
+        try self.queue(.{ .kind = .@"error", .serial = self.nextSerial(), .reply_serial = to.serial, .destination = to.sender, .error_name = name, .allocator = undefined }, .{text});
         try self.flush();
     }
 
@@ -1158,17 +1241,18 @@ pub const Connection = struct {
     }
 
     pub const Owned = struct {
-        arena: *std.heap.ArenaAllocator,
+        allocator: std.mem.Allocator,
         io: std.Io,
+        bytes: []const u8,
+        fds: []const i32,
         value: Message,
         pub fn message(self: *const Owned) *const Message {
             return &self.value;
         }
         pub fn deinit(self: *const Owned) void {
             for (self.value.fds) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
-            const child = self.arena.child_allocator;
-            self.arena.deinit();
-            child.destroy(self.arena);
+            self.allocator.free(self.bytes);
+            self.allocator.free(self.fds);
         }
     };
 
@@ -1176,21 +1260,17 @@ pub const Connection = struct {
         const rest = self.in.items[offset..];
         const length = (try messageLength(rest)) orelse return null;
         if (rest.len < length) return null;
-        const arena = try self.allocator.create(std.heap.ArenaAllocator);
-        arena.* = .init(self.allocator);
-        errdefer {
-            arena.deinit();
-            self.allocator.destroy(arena);
-        }
-        const bytes = try arena.allocator().dupe(u8, rest[0..length]);
+        const bytes = try self.allocator.dupe(u8, rest[0..length]);
+        errdefer self.allocator.free(bytes);
         std.mem.copyForwards(u8, self.in.items[offset .. self.in.items.len - length], self.in.items[offset + length ..]);
         self.in.items.len -= length;
-        const fds = try arena.allocator().dupe(i32, self.in_fds.items);
-        const value = try parse(arena.allocator(), bytes, fds);
+        const fds = try self.allocator.dupe(i32, self.in_fds.items);
+        errdefer self.allocator.free(fds);
+        const value = try parse(self.allocator, bytes, fds);
         const used = value.fds.len;
         std.mem.copyForwards(i32, self.in_fds.items[0 .. self.in_fds.items.len - used], self.in_fds.items[used..]);
         self.in_fds.items.len -= used;
-        return .{ .arena = arena, .io = self.io, .value = value };
+        return .{ .allocator = self.allocator, .io = self.io, .bytes = bytes, .fds = fds, .value = value };
     }
 
     pub fn callBlocking(self: *Connection, target: Call, args: anytype, timeout_ms: u32) !Owned {
@@ -1216,9 +1296,7 @@ pub const Connection = struct {
                 const bytes = rest[0..length];
                 var is_reply = false;
                 if (bytes[1] == 2 or bytes[1] == 3) {
-                    var arena: std.heap.ArenaAllocator = .init(self.allocator);
-                    defer arena.deinit();
-                    const message = try parse(arena.allocator(), bytes, null);
+                    const message = try parse(self.allocator, bytes, null);
                     is_reply = message.reply_serial == serial;
                 }
                 if (is_reply) {
@@ -1268,7 +1346,7 @@ pub const Connection = struct {
                 }
                 var ids: [64]u32 = undefined;
                 var count: usize = 0;
-                var arg0_reader: Reader = .{ .bytes = message.body, .arena = message.arena };
+                var arg0_reader: Reader = .{ .bytes = message.body, .allocator = message.allocator };
                 const arg0: ?[]const u8 = if (message.signature.len == 0 or (message.signature[0] != 's' and message.signature[0] != 'o')) null else arg0_reader.string() catch null;
                 for (self.subscriptions.items) |item| {
                     if (count == ids.len) break;
@@ -1337,10 +1415,15 @@ pub const Connection = struct {
             const args = message.read(struct { []const u8 }) catch return self.replyError(message, invalid, "Expected (s)");
             const item = self.findExport(path, args[0]) orelse return self.replyErrorFormat(message, invalid, "No such interface “{s}”", .{args[0]});
             var entries: std.ArrayList(Dict([]const u8, Value).Entry) = .empty;
+            defer {
+                for (entries.items) |entry| free(self.allocator, entry.value);
+                entries.deinit(self.allocator);
+            }
             if (item.info) |info| if (item.get) |get| for (info.properties) |property| {
                 if (!property.readable) continue;
-                const value = get(item.context, item.path, item.interface, property.name, message.arena) orelse continue;
-                try entries.append(message.arena, .{ .key = property.name, .value = value });
+                try entries.ensureUnusedCapacity(self.allocator, 1);
+                const value = get(item.context, item.path, item.interface, property.name, self.allocator) orelse continue;
+                entries.appendAssumeCapacity(.{ .key = property.name, .value = value });
             };
             return self.reply(message, .{Properties{ .entries = entries.items }});
         }
@@ -1351,11 +1434,13 @@ pub const Connection = struct {
             const property = info.property(args[1]) orelse return self.replyErrorFormat(message, invalid, "No such property “{s}”", .{args[1]});
             if (!property.readable) return self.replyErrorFormat(message, invalid, "Property “{s}” is not readable", .{args[1]});
             const get = item.get orelse return self.replyError(message, "org.freedesktop.DBus.Error.Failed", "Property unavailable");
-            const value = get(item.context, item.path, item.interface, property.name, message.arena) orelse return self.replyError(message, "org.freedesktop.DBus.Error.Failed", "Property unavailable");
+            const value = get(item.context, item.path, item.interface, property.name, self.allocator) orelse return self.replyError(message, "org.freedesktop.DBus.Error.Failed", "Property unavailable");
+            defer free(self.allocator, value);
             return self.reply(message, .{value});
         }
         if (std.mem.eql(u8, member, "Set")) {
             const args = message.read(struct { []const u8, []const u8, Value }) catch return self.replyError(message, invalid, "Expected (ssv)");
+            defer free(self.allocator, args);
             const item = self.findExport(path, args[0]) orelse return self.replyErrorFormat(message, invalid, "No such interface “{s}”", .{args[0]});
             const info = item.info orelse return self.replyErrorFormat(message, invalid, "No such property “{s}”", .{args[1]});
             const property = info.property(args[1]) orelse return self.replyErrorFormat(message, invalid, "No such property “{s}”", .{args[1]});
@@ -1371,7 +1456,8 @@ pub const Connection = struct {
     }
 
     fn introspect(self: *Connection, message: *const Message, path: []const u8) !void {
-        var xml: std.Io.Writer.Allocating = .init(message.arena);
+        var xml: std.Io.Writer.Allocating = .init(self.allocator);
+        defer xml.deinit();
         const w = &xml.writer;
         try w.writeAll(introspection_header);
         var found = false;
@@ -1385,6 +1471,7 @@ pub const Connection = struct {
         if (found) try w.writeAll(standard_interfaces);
         const prefix_len = if (std.mem.eql(u8, path, "/")) 1 else path.len + 1;
         var children: std.ArrayList([]const u8) = .empty;
+        defer children.deinit(self.allocator);
         for (self.exports.items) |item| {
             if (item.path.len <= prefix_len or !std.mem.startsWith(u8, item.path, path)) continue;
             if (!std.mem.eql(u8, path, "/") and item.path[path.len] != '/') continue;
@@ -1393,7 +1480,7 @@ pub const Connection = struct {
             for (children.items) |seen| {
                 if (std.mem.eql(u8, seen, child)) break;
             } else {
-                try children.append(message.arena, child);
+                try children.append(self.allocator, child);
                 try w.print("  <node name=\"{s}\"/>\n", .{child});
             }
         }
@@ -1679,12 +1766,11 @@ test "dynamic values decode any signature and look up dictionary keys" {
     const inner: Value = .{ .string = "dark" };
     const entry = [2]Value{ .{ .string = "color-scheme" }, .{ .variant = &inner } };
     const dict: Value = .{ .array = .{ .element = "{sv}", .items = &.{.{ .dict_entry = &entry }} } };
-    var message = try encode(allocator, .{ .kind = .method_return, .serial = 1, .reply_serial = 3, .arena = undefined }, .{ dict, @as(u64, 1 << 40), @as(f64, 2.5), ObjectPath{ .value = "/a/b" } });
+    var message = try encode(allocator, .{ .kind = .method_return, .serial = 1, .reply_serial = 3, .allocator = undefined }, .{ dict, @as(u64, 1 << 40), @as(f64, 2.5), ObjectPath{ .value = "/a/b" } });
     defer message.deinit();
-    var arena: std.heap.ArenaAllocator = .init(allocator);
-    defer arena.deinit();
-    const parsed = try parse(arena.allocator(), message.bytes.items, &.{});
+    const parsed = try parse(allocator, message.bytes.items, &.{});
     const values = try parsed.read(struct { Value, u64, f64, ObjectPath });
+    defer free(allocator, values);
     try std.testing.expectEqualStrings("dark", values[0].lookup("color-scheme").?.string);
     try std.testing.expect(values[0].lookup("missing") == null);
     try std.testing.expectEqual(@as(u64, 1 << 40), values[1]);
@@ -1692,24 +1778,30 @@ test "dynamic values decode any signature and look up dictionary keys" {
     try std.testing.expectEqualStrings("/a/b", values[3].value);
     var buffer: [32]u8 = undefined;
     try std.testing.expectEqualStrings("a{sv}", try values[0].signatureInto(&buffer));
+    try std.testing.checkAllAllocationFailures(allocator, struct {
+        fn decode(failing: std.mem.Allocator, bytes: []const u8) !void {
+            const decoded = try parse(failing, bytes, &.{});
+            free(failing, try decoded.read(struct { Value, u64, f64, ObjectPath }));
+            free(failing, try decoded.values());
+        }
+    }.decode, .{message.bytes.items});
 }
 
 test "malformed messages are rejected" {
     const allocator = std.testing.allocator;
-    var message = try encode(allocator, .{ .kind = .signal, .serial = 2, .path = "/p", .interface = "a.b", .member = "C", .arena = undefined }, .{ "text", true });
+    var message = try encode(allocator, .{ .kind = .signal, .serial = 2, .path = "/p", .interface = "a.b", .member = "C", .allocator = undefined }, .{ "text", true });
     defer message.deinit();
-    var arena: std.heap.ArenaAllocator = .init(allocator);
-    defer arena.deinit();
-    try std.testing.expectError(error.InvalidMessage, parse(arena.allocator(), message.bytes.items[0 .. message.bytes.items.len - 1], &.{}));
-    var bytes = try arena.allocator().dupe(u8, message.bytes.items);
+    try std.testing.expectError(error.InvalidMessage, parse(allocator, message.bytes.items[0 .. message.bytes.items.len - 1], &.{}));
+    const bytes = try allocator.dupe(u8, message.bytes.items);
+    defer allocator.free(bytes);
     bytes[bytes.len - 4] = 2;
-    try std.testing.expectError(error.InvalidMessage, (try parse(arena.allocator(), bytes, &.{})).read(struct { []const u8, bool }));
+    try std.testing.expectError(error.InvalidMessage, (try parse(allocator, bytes, &.{})).read(struct { []const u8, bool }));
     bytes[bytes.len - 4] = 1;
     bytes[bytes.len - 8] = 'x';
-    try std.testing.expectError(error.InvalidMessage, (try parse(arena.allocator(), bytes, &.{})).read(struct { []const u8, bool }));
+    try std.testing.expectError(error.InvalidMessage, (try parse(allocator, bytes, &.{})).read(struct { []const u8, bool }));
     bytes[bytes.len - 8] = 0;
-    try std.testing.expect((try (try parse(arena.allocator(), bytes, &.{})).read(struct { []const u8, bool }))[1]);
-    try std.testing.expectError(error.UnexpectedSignature, (try parse(arena.allocator(), message.bytes.items, &.{})).read(struct { []const u8 }));
+    try std.testing.expect((try (try parse(allocator, bytes, &.{})).read(struct { []const u8, bool }))[1]);
+    try std.testing.expectError(error.UnexpectedSignature, (try parse(allocator, message.bytes.items, &.{})).read(struct { []const u8 }));
 }
 
 test "introspection XML yields methods, signatures and property access" {

@@ -481,6 +481,7 @@ fn method(self: *Service, message: *const dbus.Message) void {
     const eq = std.mem.eql;
     if (eq(u8, member, "Notify")) {
         const args = message.read(NotifyArgs) catch return connection.replyError(message, "org.freedesktop.DBus.Error.InvalidArgs", "Invalid notification") catch {};
+        defer dbus.free(message.allocator, args);
         const id = self.notify(sender, args) catch return connection.replyError(message, "org.freedesktop.DBus.Error.NoMemory", "Cannot create notification") catch {};
         connection.reply(message, .{id}) catch {};
     } else if (eq(u8, member, "GetCapabilities")) {

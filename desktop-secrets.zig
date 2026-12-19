@@ -197,11 +197,8 @@ const Server = struct {
         self.bus.emit(path, iface(kind), member, .{dbus.ObjectPath{ .value = target }}) catch {};
     }
     fn changed(self: *Server) void {
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
-        defer arena.deinit();
         for (self.objects.items) |o| {
             if (o.kind != .collection and o.kind != .item and o.kind != .service) continue;
-            _ = arena.reset(.retain_capacity);
             const names: []const []const u8 = switch (o.kind) {
                 .service => &.{"Collections"},
                 .collection => &.{ "Items", "Label", "Locked", "Modified" },
@@ -209,8 +206,9 @@ const Server = struct {
             };
             var entries: [4]Properties.Entry = undefined;
             var count: usize = 0;
+            defer for (entries[0..count]) |entry| dbus.free(self.allocator, entry.value);
             for (names) |prop| {
-                entries[count] = .{ .key = prop, .value = (self.property(o, prop, arena.allocator()) catch null) orelse continue };
+                entries[count] = .{ .key = prop, .value = (self.property(o, prop, self.allocator) catch null) orelse continue };
                 count += 1;
             }
             self.bus.emit(o.path, "org.freedesktop.DBus.Properties", "PropertiesChanged", .{ iface(o.kind), Properties{ .entries = entries[0..count] }, @as([]const []const u8, &.{}) }) catch {};
@@ -282,15 +280,22 @@ const Server = struct {
         };
         return .{ .value = data, .content_type = secret[3] };
     }
+    /// The parameters are always allocated; the value only when the session
+    /// encrypts it, otherwise it borrows the vault. `freeEncoded` matches that.
     fn encode(self: *Server, id: u64, s: *Object, allocator: std.mem.Allocator) !Secret {
         if (self.vault.key == null) return error.IsLocked;
         const v = self.vault.get(id) orelse return error.NoSuchObject;
         const iv = try allocator.alloc(u8, if (s.key != null) 16 else 0);
+        errdefer allocator.free(iv);
         const data = if (s.key) |key| blk: {
             try self.io.randomSecure(iv);
             break :blk try transport.encode(allocator, key, iv[0..16].*, v.bytes);
         } else v.bytes;
         return .{ .{ .value = s.path }, .{ .value = iv }, .{ .value = data }, v.content_type };
+    }
+    fn freeEncoded(s: *const Object, allocator: std.mem.Allocator, secret: Secret) void {
+        allocator.free(secret[1].value);
+        if (s.key != null) allocator.free(secret[2].value);
     }
     fn matches(item: Item, query: []const Attribute) bool {
         for (query) |q| {
@@ -321,19 +326,26 @@ const Server = struct {
         if (std.mem.eql(u8, prop, "Modified")) return .{ .uint64 = if (col) |v| v.modified else item.?.modified };
         if (item != null and std.mem.eql(u8, prop, "Attributes")) {
             const entries = try allocator.alloc(dbus.Value, item.?.attributes.len);
+            var done: usize = 0;
+            errdefer {
+                for (entries[0..done]) |entry| dbus.free(allocator, entry);
+                allocator.free(entries);
+            }
             for (entries, item.?.attributes) |*entry, attr| {
                 const pair = try allocator.create([2]dbus.Value);
                 pair.* = .{ .{ .string = attr.key }, .{ .string = attr.value } };
                 entry.* = .{ .dict_entry = pair };
+                done += 1;
             }
             return .{ .array = .{ .element = "{ss}", .items = entries } };
         }
         if (col != null and std.mem.eql(u8, prop, "Items")) {
             var paths: std.ArrayList(dbus.Value) = .empty;
+            errdefer paths.deinit(allocator);
             for (self.vault.index().items) |v| {
                 if (v.collection == o.id) try paths.append(allocator, .{ .object_path = self.objectPath(.item, v.id) });
             }
-            return .{ .array = .{ .element = "o", .items = paths.items } };
+            return .{ .array = .{ .element = "o", .items = try paths.toOwnedSlice(allocator) } };
         }
         return null;
     }
@@ -358,7 +370,8 @@ const Server = struct {
         self.bus.emitTo(o.owner, o.path, iface(.prompt), "Completed", .{ dismissed, result }) catch {};
         self.remove(o);
     }
-    fn method(self: *Server, o: *Object, owner: []const u8, verb: []const u8, message: *const dbus.Message, allocator: std.mem.Allocator) !void {
+    fn method(self: *Server, o: *Object, owner: []const u8, verb: []const u8, message: *const dbus.Message) !void {
+        const allocator = self.allocator;
         const bus = self.bus;
         if (o.owner.len != 0 and !std.mem.eql(u8, o.owner, owner)) return error.AccessDenied;
         if (o.kind == .login) {
@@ -414,6 +427,7 @@ const Server = struct {
             }
             if (count >= 256 or owned >= 16) return error.LimitsExceeded;
             const args = try read(message, struct { []const u8, dbus.Value });
+            defer dbus.free(message.allocator, args);
             var key: ?[16]u8 = null;
             defer if (key) |*v| std.crypto.secureZero(u8, v);
             var public: [128]u8 = undefined;
@@ -429,6 +443,7 @@ const Server = struct {
                 output = .{ .bytes = &public };
             } else return error.NotSupported;
             const path = try std.fmt.allocPrint(allocator, root ++ "/session/s{d}", .{self.serial});
+            defer allocator.free(path);
             self.serial += 1;
             const s = try self.register(.session, 0, path, owner);
             s.key = key;
@@ -445,6 +460,7 @@ const Server = struct {
             const id = if (std.mem.eql(u8, target, "/")) 0 else (self.object(target, .collection) orelse return error.NoSuchObject).id;
             var index = self.vault.index();
             try setAlias(allocator, &index, args[0], id);
+            defer allocator.free(index.aliases);
             try self.vault.set(index, &.{});
             try self.reconcile();
             self.changed();
@@ -452,6 +468,7 @@ const Server = struct {
         }
         if (std.mem.eql(u8, verb, "CreateCollection")) {
             const args = try read(message, struct { Properties, []const u8 });
+            defer dbus.free(message.allocator, args);
             const label = switch (lookup(args[0], prefix ++ "Collection.Label") orelse return error.InvalidArgs) {
                 .string => |value| value,
                 else => return error.InvalidArgs,
@@ -466,9 +483,12 @@ const Server = struct {
             return bus.reply(message, .{ dbus.ObjectPath{ .value = self.objectPath(.collection, id) }, dbus.ObjectPath{ .value = "/" } });
         }
         if (std.mem.eql(u8, verb, "SearchItems")) {
-            const query = (try read(message, struct { Attributes }))[0].entries;
+            const args = try read(message, struct { Attributes });
+            defer dbus.free(message.allocator, args);
+            const query = args[0].entries;
             try validateAttributes(query);
             var found: std.ArrayList(dbus.ObjectPath) = .empty;
+            defer found.deinit(allocator);
             for (self.vault.index().items) |item| {
                 if ((o.kind == .service or item.collection == o.id) and matches(item, query)) try found.append(allocator, .{ .value = self.objectPath(.item, item.id) });
             }
@@ -479,8 +499,11 @@ const Server = struct {
         if (std.mem.eql(u8, verb, "Lock") or std.mem.eql(u8, verb, "Unlock")) {
             const locking = std.mem.eql(u8, verb, "Lock");
             const requested = (try read(message, struct { []const dbus.ObjectPath }))[0];
+            defer dbus.free(message.allocator, requested);
             var pending: std.ArrayList(Target) = .empty;
+            defer pending.deinit(allocator);
             var found: std.ArrayList(dbus.ObjectPath) = .empty;
+            defer found.deinit(allocator);
             for (requested) |path| {
                 const target = self.object(path.value, .collection) orelse self.object(path.value, .item) orelse continue;
                 if (locking or self.vault.key != null) {
@@ -495,11 +518,17 @@ const Server = struct {
         }
         if (std.mem.eql(u8, verb, "GetSecrets")) {
             const args = try read(message, struct { []const dbus.ObjectPath, dbus.ObjectPath });
+            defer dbus.free(message.allocator, args);
             const s = try self.session(args[1].value, owner);
             var secrets: std.ArrayList(SecretMap.Entry) = .empty;
+            defer {
+                for (secrets.items) |entry| freeEncoded(s, allocator, entry.value);
+                secrets.deinit(allocator);
+            }
             if (self.vault.key != null) for (args[0]) |path| {
                 const item = self.object(path.value, .item) orelse continue;
-                try secrets.append(allocator, .{ .key = .{ .value = item.path }, .value = try self.encode(item.id, s, allocator) });
+                try secrets.ensureUnusedCapacity(allocator, 1);
+                secrets.appendAssumeCapacity(.{ .key = .{ .value = item.path }, .value = try self.encode(item.id, s, allocator) });
             };
             return bus.reply(message, .{SecretMap{ .entries = secrets.items }});
         }
@@ -508,14 +537,16 @@ const Server = struct {
             var index = self.vault.index();
             if (index.items.len >= 4096) return error.LimitsExceeded;
             const args = try read(message, struct { Properties, Secret, bool });
+            defer dbus.free(message.allocator, args);
             const label = switch (lookup(args[0], prefix ++ "Item.Label") orelse return error.InvalidArgs) {
                 .string => |value| value,
                 else => return error.InvalidArgs,
             };
             if (label.len > 4096) return error.LimitsExceeded;
             const attrs = try attributeValue(allocator, lookup(args[0], prefix ++ "Item.Attributes") orelse return error.InvalidArgs);
+            defer allocator.free(attrs);
             const decoded = try self.decode(args[1], owner, allocator);
-            defer std.crypto.secureZero(u8, decoded.value);
+            defer wipeFree(allocator, decoded.value);
             var id: u64 = 0;
             if (args[2]) for (index.items) |item| {
                 if (item.collection == o.id and item.attributes.len == attrs.len and matches(item, attrs)) {
@@ -532,7 +563,9 @@ const Server = struct {
             } else {
                 index.items = try append(Item, allocator, index.items, entry);
             }
+            defer allocator.free(index.items);
             (try editEntry(Collection, allocator, &index.collections, o.id)).modified = now(self.io);
+            defer allocator.free(index.collections);
             try self.vault.set(index, &.{.{ .id = id, .bytes = decoded.value, .content_type = decoded.content_type }});
             try self.reconcile();
             self.signal(self.objectPath(.collection, o.id), .collection, if (replacing) "ItemChanged" else "ItemCreated", self.objectPath(.item, id));
@@ -541,13 +574,16 @@ const Server = struct {
         }
         if (std.mem.eql(u8, verb, "GetSecret")) {
             const s = try self.session((try read(message, struct { dbus.ObjectPath }))[0].value, owner);
-            return bus.reply(message, .{try self.encode(o.id, s, allocator)});
+            const secret = try self.encode(o.id, s, allocator);
+            defer freeEncoded(s, allocator, secret);
+            return bus.reply(message, .{secret});
         }
         if (std.mem.eql(u8, verb, "SetSecret")) {
             const decoded = try self.decode((try read(message, struct { Secret }))[0], owner, allocator);
-            defer std.crypto.secureZero(u8, decoded.value);
+            defer wipeFree(allocator, decoded.value);
             var index = self.vault.index();
             const item = try editEntry(Item, allocator, &index.items, o.id);
+            defer allocator.free(index.items);
             item.modified = now(self.io);
             try self.vault.set(index, &.{.{ .id = o.id, .bytes = decoded.value, .content_type = decoded.content_type }});
             self.changed();
@@ -558,16 +594,24 @@ const Server = struct {
             const id = o.id;
             var index = self.vault.index();
             const collection_path = if (o.kind == .item) self.objectPath(.collection, self.findItem(id).?.collection) else root;
+            var collections: ?[]const Collection = null;
+            defer if (collections) |owned| allocator.free(owned);
+            var aliases: std.ArrayList(Alias) = .empty;
+            defer aliases.deinit(allocator);
             if (o.kind == .item) {
                 index.items = try without(Item, allocator, index.items, id);
             } else {
                 var items: std.ArrayList(Item) = .empty;
+                errdefer items.deinit(allocator);
                 for (index.items) |item| {
                     if (item.collection != id) try items.append(allocator, item);
                 }
-                index.items = items.items;
-                index.collections = try without(Collection, allocator, index.collections, id);
-                var aliases: std.ArrayList(Alias) = .empty;
+                index.items = try items.toOwnedSlice(allocator);
+            }
+            defer allocator.free(index.items);
+            if (o.kind != .item) {
+                collections = try without(Collection, allocator, index.collections, id);
+                index.collections = collections.?;
                 for (index.aliases) |alias| {
                     if (alias.collection != id) try aliases.append(allocator, alias);
                 }
@@ -601,18 +645,15 @@ fn errorName(err: anyerror) []const u8 {
 }
 fn methodCall(o: *Object, message: *const dbus.Message) void {
     const self = o.server;
-    var arena = std.heap.ArenaAllocator.init(self.allocator);
-    defer arena.deinit();
-    const owner = arena.allocator().dupe(u8, message.sender orelse "") catch return;
-    self.method(o, owner, message.member orelse "", message, arena.allocator()) catch |err| {
+    self.method(o, message.sender orelse "", message.member orelse "", message) catch |err| {
         self.reconcile() catch {
             self.stopping = true;
         };
         self.bus.replyError(message, errorName(err), @errorName(err)) catch {};
     };
 }
-fn getProperty(o: *Object, _: []const u8, _: []const u8, prop: []const u8, arena: std.mem.Allocator) ?dbus.Value {
-    return o.server.property(o, prop, arena) catch null;
+fn getProperty(o: *Object, _: []const u8, _: []const u8, prop: []const u8, allocator: std.mem.Allocator) ?dbus.Value {
+    return o.server.property(o, prop, allocator) catch null;
 }
 fn setProperty(o: *Object, _: []const u8, _: []const u8, prop: []const u8, value: dbus.Value) ?dbus.Failure {
     const self = o.server;

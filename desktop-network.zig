@@ -330,6 +330,7 @@ pub const Service = struct {
         };
         const Entry = struct { dbus.ObjectPath, i16 };
         const parsed = message.read(struct { []const Entry }) catch return;
+        defer dbus.free(message.allocator, parsed);
         self.clearOrdered();
         for (parsed[0]) |entry| {
             self.ordered_networks.append(self.allocator, .{
@@ -386,6 +387,7 @@ pub const Service = struct {
         };
         const Entry = struct { i32, []const u8, dbus.ObjectPath };
         const parsed = message.read(struct { []const Entry }) catch return;
+        defer dbus.free(message.allocator, parsed);
         self.link_epoch += 1;
         self.cancelLinkFetches();
         self.clearLinks();
@@ -430,6 +432,7 @@ pub const Service = struct {
         };
         const Props = dbus.Dict([]const u8, dbus.Value);
         const parsed = message.read(struct { Props }) catch return;
+        defer dbus.free(message.allocator, parsed);
         var op_state: []const u8 = "off";
         var admin_state: []const u8 = "";
         for (parsed[0].entries) |entry| {
@@ -833,12 +836,14 @@ const objects = struct {
                 .failed => |failure| return std.log.warn("objects: {s} GetManagedObjects failed: {s}", .{ iwd_name, failure.text }),
             };
             const managed = (message.read(struct { Managed }) catch return)[0];
+            defer dbus.free(message.allocator, managed);
             for (managed.entries) |entry| self.add(entry.key.value, entry.value) catch {};
             self.service.iwdEvent(false);
         }
         fn added(self: *Manager, message: *const dbus.Message) void {
             if (self.owner == null) return;
             const args = message.read(struct { dbus.ObjectPath, Interfaces }) catch return;
+            defer dbus.free(message.allocator, args);
             self.add(args[0].value, args[1]) catch {};
             self.service.iwdEvent(false);
         }
@@ -869,6 +874,7 @@ const objects = struct {
         }
         fn removed(self: *Manager, message: *const dbus.Message) void {
             const args = message.read(struct { dbus.ObjectPath, []const []const u8 }) catch return;
+            defer dbus.free(message.allocator, args);
             const item = self.object(args[0].value) orelse return;
             for (args[1]) |name| {
                 for (item.interfaces.items, 0..) |entry, i| if (std.mem.eql(u8, entry.name, name)) {
@@ -888,6 +894,7 @@ const objects = struct {
         }
         fn changed(self: *Manager, message: *const dbus.Message) void {
             const args = message.read(struct { []const u8, Values, []const []const u8 }) catch return;
+            defer dbus.free(message.allocator, args);
             const entry = self.interface(message.path orelse return, args[0]) orelse return;
             const old = Values{ .entries = entry.properties };
             var merged: std.ArrayList(Values.Entry) = .empty;
