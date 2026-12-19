@@ -139,6 +139,7 @@ const Module = widgets.Module;
 pub const Target = native.Target;
 const power_backend = @import("desktop-power.zig");
 const notifications = @import("desktop-notifications.zig");
+const Session = @import("desktop-zig.zig").Session;
 fn dndSubtitle(buffer: []u8, zone: *const @import("desktop-datetime.zig").Zone, deadline: i64, now: i64) []const u8 {
     const DateTime = @import("desktop-datetime.zig").DateTime;
     const end = DateTime.fromUnix(zone, deadline) catch return "";
@@ -212,15 +213,15 @@ pub const Controls = struct {
                 if (self.view.keyboard_focus) self.view.focus = .dnd_menu;
             },
             .mute => self.audioAction(.toggle),
-            .sound => self.open(.{ .settings = .sound }),
-            .settings, .network_settings => self.open(.{ .settings = .network }),
-            .lock => self.open(.lock),
+            .sound => self.open(.showSettings, .{.sound}),
+            .settings, .network_settings => self.open(.showSettings, .{.network}),
+            .lock => self.open(.lockScreen, .{}),
             .screenshot => {
                 self.hide();
                 self.refs += 1;
                 _ = self.loop.timeout(200, self, screenshot);
             },
-            .power_settings => self.open(.{ .settings = .power }),
+            .power_settings => self.open(.showSettings, .{.power}),
             .network0, .network1, .network2, .network3, .network4, .network5, .network6, .network7 => self.connectNetwork(@backingInt(target) - @backingInt(native.Target.network0)),
             .suspend_action => {
                 self.hide();
@@ -435,9 +436,9 @@ pub const Controls = struct {
         self.release();
     }
 
-    fn open(self: *Controls, action: @import("desktop-command.zig").Action) void {
+    fn open(self: *Controls, comptime method: anytype, args: Session.PostArgs(method)) void {
         self.hide();
-        @import("desktop-command.zig").run(self.allocator, self.io, self.environ, self.loop, action);
+        Session.post(self.loop, method, args);
     }
     pub fn show(self: *Controls, global_x: i32, global_y: i32) !void {
         if (self.dead) return;
@@ -652,7 +653,7 @@ pub const Controls = struct {
     }
 
     fn screenshot(self: *Controls) bool {
-        if (!self.dead) @import("desktop-command.zig").run(self.allocator, self.io, self.environ, self.loop, .screenshot);
+        if (!self.dead) Session.post(self.loop, .startScreenshot, .{});
         self.release();
         return false;
     }

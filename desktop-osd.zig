@@ -15,22 +15,6 @@ pub const State = audio.State;
 const osd_width = 240;
 const osd_height = 50;
 
-pub fn parseCommand(args: []const []const u8) ?Work {
-    if (args.len != 2) return null;
-    const k: Kind = if (std.mem.eql(u8, args[0], "volume"))
-        .volume
-    else if (std.mem.eql(u8, args[0], "microphone"))
-        .microphone
-    else if (std.mem.eql(u8, args[0], "brightness"))
-        .brightness
-    else
-        return null;
-    if (std.mem.eql(u8, args[1], "mute") and k != .brightness) return .{ .kind = k };
-    if (k == .microphone) return null;
-    const delta: i16 = if (std.mem.eql(u8, args[1], "up")) 5 else if (std.mem.eql(u8, args[1], "down")) -5 else return null;
-    return .{ .kind = k, .delta = delta };
-}
-
 const Overlay = struct {
     surface: *native.Surface,
     kind: Kind = .volume,

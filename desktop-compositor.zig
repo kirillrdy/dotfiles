@@ -15,6 +15,7 @@ const decode = @import("desktop-decode.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const Xcursor = @import("desktop-xcursor.zig");
 const Gpu = @import("desktop-vulkan.zig");
+const Session = @import("desktop-zig.zig").Session;
 const keymap_text = @import("default-keymap").text;
 const xkb = @import("desktop-xkb.zig");
 
@@ -3738,7 +3739,7 @@ const Compositor = struct {
         if (self.locked or self.greeter) return false;
         if (sym == keysyms.Super_L) {
             if (pressed) self.super_alone = true else {
-                if (self.super_alone) shellCommand(self, .overview);
+                if (self.super_alone) Session.post(self.loop, .openOverview, .{});
                 self.super_alone = false;
             }
             return true;
@@ -3780,10 +3781,10 @@ const Compositor = struct {
         }
         if (mods.logo) {
             switch (sym) {
-                keysyms.Return => launch(self, "Terminal", &.{"ghostty"}),
-                keysyms.d, keysyms.a => shellCommand(self, .overview),
-                keysyms.l => shellCommand(self, .lock),
-                keysyms.period => shellCommand(self, .emoji),
+                keysyms.Return => @import("desktop-command.zig").launch(self.allocator, self.io, self.environ, self.loop, "Terminal", &.{"ghostty"}),
+                keysyms.d, keysyms.a => Session.post(self.loop, .openOverview, .{}),
+                keysyms.l => Session.post(self.loop, .lockScreen, .{}),
+                keysyms.period => Session.post(self.loop, .toggleEmoji, .{}),
                 keysyms.e, keysyms.E => {
                     if (!mods.shift) return false;
                     if (self.show_ui) _ = linux.kill(linux.getpid(), .TERM) else self.server.quit = true;
@@ -3798,13 +3799,13 @@ const Compositor = struct {
             return true;
         }
         switch (sym) {
-            keysyms.XF86AudioRaiseVolume => shellCommand(self, .volume_up),
-            keysyms.XF86AudioLowerVolume => shellCommand(self, .volume_down),
-            keysyms.XF86AudioMute => shellCommand(self, .volume_mute),
-            keysyms.XF86AudioMicMute => shellCommand(self, .microphone_mute),
-            keysyms.XF86MonBrightnessUp => shellCommand(self, .brightness_up),
-            keysyms.XF86MonBrightnessDown => shellCommand(self, .brightness_down),
-            keysyms.Print => shellCommand(self, .screenshot),
+            keysyms.XF86AudioRaiseVolume => Session.post(self.loop, .enqueueMedia, .{ .volume, 5 }),
+            keysyms.XF86AudioLowerVolume => Session.post(self.loop, .enqueueMedia, .{ .volume, -5 }),
+            keysyms.XF86AudioMute => Session.post(self.loop, .enqueueMedia, .{ .volume, 0 }),
+            keysyms.XF86AudioMicMute => Session.post(self.loop, .enqueueMedia, .{ .microphone, 0 }),
+            keysyms.XF86MonBrightnessUp => Session.post(self.loop, .enqueueMedia, .{ .brightness, 5 }),
+            keysyms.XF86MonBrightnessDown => Session.post(self.loop, .enqueueMedia, .{ .brightness, -5 }),
+            keysyms.Print => Session.post(self.loop, .startScreenshot, .{}),
             else => return false,
         }
         return true;
@@ -4054,7 +4055,7 @@ const Compositor = struct {
             const fullscreen = if (self.frontToplevel(output)) |front| front.fullscreen else false;
             if (triggered and (!fullscreen or in_overview)) toggle = true;
         }
-        if (toggle) shellCommand(self, .overview_corner);
+        if (toggle) Session.post(self.loop, .openOverviewCorner, .{});
         return .{ next_x, next_y };
     }
 
@@ -6035,14 +6036,6 @@ const TestWindow = struct {
 
 fn sameApp(a: *const Toplevel, b: *const Toplevel) bool {
     return a == b or (a.app_id.len > 0 and std.mem.eql(u8, a.app_id, b.app_id));
-}
-
-fn shellCommand(self: *Compositor, action: @import("desktop-command.zig").Action) void {
-    @import("desktop-command.zig").run(self.allocator, self.io, self.environ, self.loop, action);
-}
-
-fn launch(self: *Compositor, name: []const u8, argv: []const []const u8) void {
-    @import("desktop-command.zig").launch(self.allocator, self.io, self.environ, self.loop, name, argv);
 }
 
 const keysyms = struct {

@@ -17,68 +17,6 @@ pub fn launch(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proc
     loop.background(pending, Pending.wait, Pending.finish);
 }
 
-pub const Action = union(enum) {
-    overview,
-    overview_corner,
-    lock,
-    screenshot,
-    emoji,
-    settings: Page,
-    media: Media,
-
-    pub const Page = @import("desktop-settings.zig").Mode;
-    pub const Media = @import("desktop-osd.zig").Work;
-    pub const volume_up = parse(&.{ "volume", "up" }).?;
-    pub const volume_down = parse(&.{ "volume", "down" }).?;
-    pub const volume_mute = parse(&.{ "volume", "mute" }).?;
-    pub const microphone_mute = parse(&.{ "microphone", "mute" }).?;
-    pub const brightness_up = parse(&.{ "brightness", "up" }).?;
-    pub const brightness_down = parse(&.{ "brightness", "down" }).?;
-
-    pub fn parse(args: []const []const u8) ?Action {
-        if (args.len == 1 and std.mem.eql(u8, args[0], "overview")) return .overview;
-        if (args.len == 1 and std.mem.eql(u8, args[0], "overview-corner")) return .overview_corner;
-        if (args.len == 1 and std.mem.eql(u8, args[0], "lock")) return .lock;
-        if (args.len == 1 and std.mem.eql(u8, args[0], "screenshot")) return .screenshot;
-        if (args.len == 1 and std.mem.eql(u8, args[0], "emoji")) return .emoji;
-        if (args.len >= 1 and args.len <= 2 and std.mem.eql(u8, args[0], "settings")) {
-            if (args.len == 1) return .{ .settings = .network };
-            return .{ .settings = std.meta.stringToEnum(Page, args[1]) orelse return null };
-        }
-        if (@import("desktop-osd.zig").parseCommand(args)) |work| return .{ .media = work };
-        return null;
-    }
-};
-
-pub const Shell = struct {
-    context: *anyopaque,
-    run: *const fn (?*anyopaque, Action) anyerror!void,
-    pub const key = "desktop-shell-commands";
-};
-
-pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, action: Action) void {
-    const Posted = struct {
-        allocator: std.mem.Allocator,
-        io: std.Io,
-        environ: *const std.process.Environ.Map,
-        loop: *mainloop.MainLoop,
-        action: Action,
-        fn run(self: *@This()) bool {
-            defer self.allocator.destroy(self);
-            const name = @tagName(self.action);
-            const handler = self.loop.getShared(Shell, Shell.key) orelse {
-                report(self.allocator, self.io, self.environ, self.loop, name, "SessionNotRunning");
-                return false;
-            };
-            handler.run(handler.context, self.action) catch |err| report(self.allocator, self.io, self.environ, self.loop, name, @errorName(err));
-            return false;
-        }
-    };
-    const posted = allocator.create(Posted) catch return;
-    posted.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .action = action };
-    _ = loop.idle(posted, Posted.run);
-}
-
 const Pending = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -107,7 +45,7 @@ const Pending = struct {
     }
 };
 
-fn report(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, name: []const u8, reason: []const u8) void {
+pub fn report(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, name: []const u8, reason: []const u8) void {
     std.log.err("{s}: {s}", .{ name, reason });
     var message: std.ArrayList(u8) = .empty;
     defer message.deinit(allocator);

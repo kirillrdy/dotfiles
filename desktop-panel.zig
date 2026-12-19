@@ -4,7 +4,7 @@ const mainloop = @import("desktop-loop");
 const raster = @import("desktop-raster.zig");
 const wire = @import("desktop-surface.zig");
 const widgets = @import("desktop-widgets.zig");
-const commands = @import("desktop-command.zig");
+const Session = @import("desktop-zig.zig").Session;
 const Resources = @import("desktop-resources.zig").Resources;
 const Desk = @import("desktop-compositor.zig").Desk;
 
@@ -248,7 +248,7 @@ pub const Panel = struct {
         self.hideTooltip();
     }
 
-    fn button(self: *Panel, _: *wire.Surface, button_id: u32, pressed: bool, x: f64, y: f64) void {
+    fn button(self: *Panel, _: *wire.Surface, button_id: u32, pressed: bool, x: f64, _: f64) void {
         if (button_id != 272 or !pressed) return;
         self.hideTooltip();
         const idx = self.slotAt(x) orelse return;
@@ -256,7 +256,7 @@ pub const Panel = struct {
         const m = slot.module;
         const global_x = self.output.x + @as(i32, @intFromFloat(@round(slot.x + slot.width / 2)));
         const global_y = self.output.y + @as(i32, @intCast(panel_height));
-        if (m.view.activities) return commands.run(self.app.allocator, self.app.io, self.app.environ, self.app.loop, .overview);
+        if (m.view.activities) return Session.post(self.app.loop, .openOverview, .{});
         if (m.status) {
             const controls = m.quick orelse return;
             if (controls.popup.visible) {
@@ -278,7 +278,6 @@ pub const Panel = struct {
             return;
         }
         if (m.view.usage) return self.toggleUsage(m, global_x, global_y) catch |err| std.log.err("usage popup: {s}", .{@errorName(err)});
-        if (m.view.hit(x - slot.x, y)) |item_idx| if (m.view.items[item_idx].action) |action| commands.run(self.app.allocator, self.app.io, self.app.environ, self.app.loop, action);
     }
 
     fn usageVisible(self: *const Panel) bool {

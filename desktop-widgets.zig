@@ -249,7 +249,7 @@ pub fn setUsage(allocator: std.mem.Allocator, usage: *native.Usage, content: pan
     usage.error_label.set(allocator, content.@"error");
     usage.enabled = true;
 }
-/// Returns whether anything visible changed, which tooltips and actions are not.
+/// Returns whether anything visible changed, which tooltips are not.
 pub fn setItems(allocator: std.mem.Allocator, view: *native.View, items: []const panel_data.Item) bool {
     var changed = false;
     for (&view.items, 0..) |*item, i| {
@@ -261,7 +261,6 @@ pub fn setItems(allocator: std.mem.Allocator, view: *native.View, items: []const
         item.setIcon(allocator, value.icon);
         item.label.set(allocator, value.text);
         item.tooltip.set(allocator, value.tooltip);
-        item.action = value.action;
     }
     return changed;
 }

@@ -94,7 +94,6 @@ pub const Item = struct {
     label: Label = .{},
     icon: Label = .{},
     tooltip: Label = .{},
-    action: ?@import("desktop-command.zig").Action = null,
     image: ?raster.Image = null,
     icon_scale: u32 = 0,
     visible: bool = false,

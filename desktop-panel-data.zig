@@ -7,12 +7,10 @@ const network = @import("desktop-network.zig");
 const audio = @import("desktop-audio.zig");
 const battery = @import("desktop-battery.zig");
 const usage = @import("desktop-usage.zig");
-const Action = @import("desktop-command.zig").Action;
 pub const Item = struct {
     icon: []const u8 = "",
     text: []const u8 = "",
     tooltip: []const u8 = "",
-    action: ?Action = null,
 };
 pub const Graph = struct {
     values: []const f64,
@@ -171,7 +169,7 @@ fn append(allocator: std.mem.Allocator, out: *Update, value: Item) !void {
 }
 pub fn addNetwork(allocator: std.mem.Allocator, out: *Update, state: *const network.State) !void {
     const info = state.indicator();
-    try append(allocator, out, .{ .icon = info.icon, .tooltip = info.title, .action = .{ .settings = .network } });
+    try append(allocator, out, .{ .icon = info.icon, .tooltip = info.title });
 }
 pub fn batteryInfo(allocator: std.mem.Allocator, state: battery.State) !Status {
     var icon_buffer: [100]u8 = undefined;
@@ -186,7 +184,7 @@ pub fn addBattery(allocator: std.mem.Allocator, out: *Update, state: battery.Sta
 pub fn addAudio(allocator: std.mem.Allocator, out: *Update, output: ?audio.State, input: ?audio.State) !void {
     if (output) |state| {
         const level = if (state.muted or state.percent == 0) "muted" else if (state.percent >= 66) "high" else if (state.percent >= 33) "medium" else "low";
-        try append(allocator, out, .{ .icon = try std.fmt.allocPrint(allocator, "audio-volume-{s}-symbolic", .{level}), .tooltip = try std.fmt.allocPrint(allocator, "Volume: {d:.0}%", .{state.percent}), .action = .{ .settings = .sound } });
+        try append(allocator, out, .{ .icon = try std.fmt.allocPrint(allocator, "audio-volume-{s}-symbolic", .{level}), .tooltip = try std.fmt.allocPrint(allocator, "Volume: {d:.0}%", .{state.percent}) });
     }
     if (input) |state| if (state.muted) {
         try append(allocator, out, .{ .icon = "microphone-sensitivity-muted-symbolic", .tooltip = "Microphone muted" });

@@ -15,7 +15,8 @@ const shell_name = "org.dotfiles.Desktop";
 const shell_path = "/org/dotfiles/Desktop";
 const shell_xml = "<node><interface name='" ++ shell_name ++ "'><method name='Command'><arg type='as' direction='in'/></method></interface></node>";
 
-const Session = struct {
+pub const Session = struct {
+    pub const shared_key = "desktop-session";
     allocator: std.mem.Allocator,
     io: std.Io,
     environ: *const std.process.Environ.Map,
@@ -93,6 +94,58 @@ const Session = struct {
         return true;
     }
 
+    pub fn openOverview(self: *Session) void {
+        overview.activate(self.allocator, self.io, self.environ, self.loop, self.resources, &self.activities);
+    }
+    pub fn openOverviewCorner(self: *Session) void {
+        overview.activateCorner(self.allocator, self.io, self.environ, self.loop, self.resources, &self.activities);
+    }
+    pub fn lockScreen(self: *Session) void {
+        if (self.inactivity) |service| service.lockScreen();
+    }
+    pub fn startScreenshot(self: *Session) void {
+        self.screenshots.start();
+    }
+    pub fn toggleEmoji(self: *Session) !void {
+        if (self.emoji_picker == null) self.emoji_picker = try emoji.Picker.create(self.allocator, self.io, self.environ, self.loop, self.resources);
+        try self.emoji_picker.?.toggle();
+    }
+    pub fn showSettings(self: *Session, page: settings.Mode) !void {
+        try self.dialogs.show(page);
+    }
+    pub fn enqueueMedia(self: *Session, kind: osd.Kind, delta: i16) !void {
+        if (!self.media.enqueue(.{ .kind = kind, .delta = delta })) return error.QueueFull;
+    }
+
+    pub fn PostArgs(comptime method: anytype) type {
+        const P = @typeInfo(@TypeOf(@field(Session, @tagName(method)))).@"fn".param_types[1..];
+        return switch (P.len) {
+            0 => @TypeOf(.{}),
+            1 => struct { P[0].? },
+            2 => struct { P[0].?, P[1].? },
+            else => @compileError("Session.post: too many arguments"),
+        };
+    }
+
+    pub fn post(loop: *mainloop.MainLoop, comptime method: anytype, args: PostArgs(method)) void {
+        const name = @tagName(method);
+        const Posted = struct {
+            loop: *mainloop.MainLoop,
+            args: PostArgs(method),
+            fn run(self: *@This()) bool {
+                defer self.loop.allocator.destroy(self);
+                const session = self.loop.getShared(Session, Session.shared_key) orelse return false;
+                if (session.stopping or !session.serving) return false;
+                const result = @call(.auto, @field(Session, name), .{session} ++ self.args);
+                if (@typeInfo(@TypeOf(result)) == .error_union) result catch |err| commands.report(session.allocator, session.io, session.environ, session.loop, name, @errorName(err));
+                return false;
+            }
+        };
+        const posted = loop.allocator.create(Posted) catch return;
+        posted.* = .{ .loop = loop, .args = args };
+        _ = loop.idle(posted, Posted.run);
+    }
+
     fn deinit(self: *Session) void {
         self.stopping = true;
         self.loop.cancel(&self.timer);
@@ -127,11 +180,6 @@ fn command(self: *Session, message: *const dbus.Message) void {
     dispatch(self, args[0]) catch |err| return connection.replyError(message, shell_name ++ ".Error.Failed", @errorName(err)) catch {};
     connection.reply(message, .{}) catch {};
 }
-fn runCommand(self: *Session, action: commands.Action) anyerror!void {
-    if (self.stopping) return error.SessionStopping;
-    if (!self.serving) return error.SessionNotRunning;
-    return perform(self, action);
-}
 fn forward(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, args: []const []const u8) error{ NoSessionBus, SessionNotRunning }!void {
     const connection = dbus.Connection.open(allocator, io, environ, .session) catch return error.NoSessionBus;
     defer connection.close();
@@ -147,24 +195,14 @@ fn forward(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
 fn dispatch(self: *Session, args: []const []const u8) !void {
     if (self.stopping) return error.SessionStopping;
     if (args.len == 0) return error.ExpectedCommand;
-    const verb = args[0];
     if (!self.serving) return error.SessionNotRunning;
-    if (std.mem.eql(u8, verb, "ping") and args.len == 1) return;
-    return perform(self, commands.Action.parse(args) orelse return error.InvalidCommand);
-}
-fn perform(self: *Session, action: commands.Action) !void {
-    switch (action) {
-        .overview => overview.activate(self.allocator, self.io, self.environ, self.loop, self.resources, &self.activities),
-        .overview_corner => overview.activateCorner(self.allocator, self.io, self.environ, self.loop, self.resources, &self.activities),
-        .lock => (self.inactivity orelse return error.SessionNotRunning).lockScreen(),
-        .screenshot => self.screenshots.start(),
-        .emoji => {
-            if (self.emoji_picker == null) self.emoji_picker = try emoji.Picker.create(self.allocator, self.io, self.environ, self.loop, self.resources);
-            try self.emoji_picker.?.toggle();
-        },
-        .settings => |page| try self.dialogs.show(page),
-        .media => |work| if (!self.media.enqueue(work)) return error.QueueFull,
+    if (args.len == 1 and std.mem.eql(u8, args[0], "ping")) return;
+    if (args.len == 1 and std.mem.eql(u8, args[0], "overview")) return self.openOverview();
+    if (args.len >= 1 and args.len <= 2 and std.mem.eql(u8, args[0], "settings")) {
+        const page: settings.Mode = if (args.len == 1) .network else std.meta.stringToEnum(settings.Mode, args[1]) orelse return error.InvalidCommand;
+        return self.showSettings(page);
     }
+    return error.InvalidCommand;
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -200,7 +238,7 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, name, "wl-copy")) return helperStatus(try @import("desktop-clipboard.zig").runCopy(allocator, io, environ, loop, args[1..]));
     if (std.mem.eql(u8, name, "wl-paste")) return helperStatus(try @import("desktop-clipboard.zig").runPaste(allocator, io, environ, loop, args[1..]));
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help")) {
-        std.debug.print("Usage: desktop-zig compositor WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig overview | overview-corner | settings sound|network|power | volume up|down|mute\n       desktop-zig microphone mute | brightness up|down | ping\n       desktop-zig lock | screenshot | emoji\n       desktop-zig secrets | secrets-login\n       desktop-zig power [ARGS...]\n", .{});
+        std.debug.print("Usage: desktop-zig compositor WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig overview | settings [sound|network|power] | ping\n       desktop-zig secrets | secrets-login\n       desktop-zig power [ARGS...]\n", .{});
         if (args.len < 2) return error.ExpectedCommand;
         return;
     }
@@ -244,9 +282,8 @@ pub fn main(init: std.process.Init) !void {
     defer session.deinit();
     const exported = try bus.connection.exportObject(shell_path, &introspection.interfaces[0], mainloop.erase(command), null, &session);
     defer bus.connection.unregister(exported);
-    var shell_commands: commands.Shell = .{ .context = &session, .run = mainloop.erase(runCommand) };
-    try loop.setShared(commands.Shell.key, &shell_commands);
-    defer loop.removeShared(commands.Shell.key);
+    try loop.setShared(Session.shared_key, &session);
+    defer loop.removeShared(Session.shared_key);
     var running = true;
     const term = loop.signal(.TERM, &running, quit);
     const interrupt = loop.signal(.INT, &running, quit);
