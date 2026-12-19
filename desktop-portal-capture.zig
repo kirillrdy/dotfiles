@@ -84,9 +84,8 @@ pub fn image(allocator: std.mem.Allocator, frame: *const sc.FrameCapture) !Image
     const pixels = try allocator.alignedAlloc(u8, .of(u32), stride * frame.height);
     const endian = @import("builtin").cpu.arch.endian();
     for (0..frame.height) |y| {
-        const source_y = if (frame.y_invert) frame.height - 1 - y else y;
         const row = pixels[y * stride ..][0..stride];
-        @memcpy(row, mapped.memory[source_y * frame.stride ..][0..stride]);
+        @memcpy(row, mapped.memory[y * frame.stride ..][0..stride]);
         for (0..frame.width) |x| {
             const pixel = row[x * 4 ..][0..4];
             std.mem.writeInt(u32, pixel, std.mem.readInt(u32, pixel, endian) | 0xff000000, endian);
@@ -95,11 +94,23 @@ pub fn image(allocator: std.mem.Allocator, frame: *const sc.FrameCapture) !Image
     return .{ .pixels = pixels, .width = frame.width, .height = frame.height, .stride = stride };
 }
 
+pub fn encodeCropPng(allocator: std.mem.Allocator, source: Image, x: u32, y: u32, width: u32, height: u32) ![]u8 {
+    if (width == 0 or height == 0 or x >= source.width or y >= source.height) return error.InvalidFrame;
+    const offset = @as(usize, y) * source.stride + @as(usize, x) * 4;
+    const length = @as(usize, height - 1) * source.stride + @as(usize, width) * 4;
+    return sc.png.encode(allocator, .{
+        .pixels = @alignCast(source.pixels[offset..][0..length]),
+        .width = width,
+        .height = height,
+        .stride = source.stride,
+        .format = .xrgb,
+    });
+}
+
 pub const Picked = struct { name: []const u8, width: i32, height: i32 };
 pub const Picker = struct {
     allocator: std.mem.Allocator,
     ui: *form.Form,
-    parent: []u8,
     app_label: usize,
     output: usize,
     area: ?usize = null,
@@ -109,11 +120,9 @@ pub const Picker = struct {
     callback: *const fn (?*anyopaque, ?Picked, bool) void,
     data: ?*anyopaque,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, app: []const u8, parent: []const u8, title: []const u8, interactive: bool, callback: *const fn (?*anyopaque, ?Picked, bool) void, data: ?*anyopaque) !*Picker {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, app: []const u8, _: []const u8, title: []const u8, interactive: bool, callback: *const fn (?*anyopaque, ?Picked, bool) void, data: ?*anyopaque) !*Picker {
         const self = try allocator.create(Picker);
         errdefer allocator.destroy(self);
-        const owned_parent = try allocator.dupe(u8, parent);
-        errdefer allocator.free(owned_parent);
         const ui = try form.Form.create(allocator, io, environ, loop, resources, title, self, mainloop.erase(action), &changed);
         errdefer ui.deinit();
         const app_label = try ui.add(.label, app, false);
@@ -132,8 +141,7 @@ pub const Picker = struct {
         const area = if (interactive) try ui.add(.toggle, "Select an area", false) else null;
         const cancel = try ui.add(.button, "Cancel", false);
         const share = try ui.add(.button, "Share", false);
-        self.* = .{ .allocator = allocator, .ui = ui, .parent = owned_parent, .app_label = app_label, .output = output, .area = area, .cancel = cancel, .share = share, .callback = callback, .data = data };
-        surface.options.parent = owned_parent;
+        self.* = .{ .allocator = allocator, .ui = ui, .app_label = app_label, .output = output, .area = area, .cancel = cancel, .share = share, .callback = callback, .data = data };
         ui.layout = &layout;
         ui.painter = &paint;
         ui.close_callback = mainloop.erase(closed);
@@ -172,14 +180,13 @@ pub const Picker = struct {
             prefs.line(canvas, 24, 147, inner);
             try prefs.toggle(ui, canvas, id);
         }
-        try prefs.button(ui, canvas, self.cancel, false, false);
-        try prefs.button(ui, canvas, self.share, true, false);
+        try prefs.button(ui, canvas, self.cancel, false);
+        try prefs.button(ui, canvas, self.share, true);
         try prefs.expanded(ui, canvas);
     }
     pub fn destroy(self: *Picker) void {
         self.ui.close_callback = null;
         self.ui.deinit();
-        self.allocator.free(self.parent);
         self.allocator.destroy(self);
     }
     fn changed(_: ?*anyopaque, _: usize) void {}
@@ -266,14 +273,13 @@ pub const Operation = struct {
                 .hint = if (self.point) "Click to pick a color. Esc to cancel." else "Drag to select an area. Esc to cancel.",
                 .min_size = 0,
                 .cancel_on_other_button = true,
+                .done = mainloop.erase(selectionFinished),
+                .done_data = self,
             }) catch return self.finish(2, null);
-            self.timer = self.loop.timeout(16, self, selectionFinished);
         } else self.loop.after(&self.timer, 150, self, startCapture);
     }
-    fn selectionFinished(self: *Operation) bool {
-        const selection = self.selection.?;
-        if (selection.isActive()) return true;
-        self.timer = 0;
+    fn selectionFinished(self: *Operation) void {
+        const selection = self.selection orelse return;
         selection.hide();
         if (selection.selected) |result| {
             self.width = result.width;
@@ -281,7 +287,6 @@ pub const Operation = struct {
             self.region = result.rect;
             self.loop.after(&self.timer, 150, self, startCapture);
         } else self.finish(1, null);
-        return false;
     }
     fn startCapture(self: *Operation) void {
         self.capture = Capture.create(self.allocator, self.io, self.environ, self.loop, self.name.?, false, mainloop.erase(captured), self) catch return self.finish(2, null);
@@ -320,16 +325,7 @@ pub const Operation = struct {
             color = .{ channel(pixel >> 16), channel(pixel >> 8), channel(pixel) };
             entry = .{ .key = "color", .value = .{ .structure = &color } };
         } else {
-            const stride = surface.stride;
-            const pixels = surface.pixels;
-            const offset = @as(usize, @intCast(y)) * stride + @as(usize, @intCast(x)) * 4;
-            const length = @as(usize, @intCast(h - 1)) * stride + @as(usize, @intCast(w)) * 4;
-            const encoded = sc.png.encode(allocator, .{
-                .pixels = @alignCast(pixels[offset..][0..length]),
-                .width = @intCast(w),
-                .height = @intCast(h),
-                .stride = stride,
-            }) catch return self.finish(2, null);
+            const encoded = encodeCropPng(allocator, surface, @intCast(x), @intCast(y), @intCast(w), @intCast(h)) catch return self.finish(2, null);
             defer allocator.free(encoded);
             const files = @import("desktop-paths.zig");
             const prefix = std.fmt.allocPrint(allocator, "{s}/desktop-screenshot-", .{self.resources.dirs().runtime}) catch return self.finish(2, null);
@@ -359,7 +355,7 @@ pub const Operation = struct {
     }
 };
 
-test "capture images normalize inverted rows and preserve padding and RGB channels" {
+test "capture images preserve padding and RGB channels" {
     var pixels = [_]u32{ 0x00ff0000, 0x0000ff00, 0xdeadbeef, 0x000000ff, 0x00ffffff, 0xdeadbeef };
     const frame = sc.FrameCapture{
         .io = std.testing.io,
@@ -370,12 +366,11 @@ test "capture images normalize inverted rows and preserve padding and RGB channe
         .height = 2,
         .stride = 12,
         .mapped = .{ .buffer = undefined, .memory = @ptrCast(&pixels), .size = @sizeOf(@TypeOf(pixels)) },
-        .y_invert = true,
     };
     const surface = try image(std.testing.allocator, &frame);
     defer std.testing.allocator.free(surface.pixels);
     @memset(&pixels, 0);
-    try std.testing.expectEqualSlices(u32, &.{ 0xff0000ff, 0xffffffff, 0xffff0000, 0xff00ff00 }, std.mem.bytesAsSlice(u32, surface.pixels));
+    try std.testing.expectEqualSlices(u32, &.{ 0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffffff }, std.mem.bytesAsSlice(u32, surface.pixels));
     var invalid = frame;
     invalid.mapped.?.size -= 1;
     try std.testing.expectError(error.InvalidFrame, image(std.testing.allocator, &invalid));

@@ -98,13 +98,7 @@ fn readMemory(allocator: std.mem.Allocator, io: std.Io) ![3]f64 {
     return memoryUsage(try read(allocator, io, "/proc/meminfo"));
 }
 pub fn read(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ![]const u8 {
-    const file = try std.Io.Dir.cwd().openFile(io, path, .{});
-    defer file.close(io);
-    var reader = file.readerStreaming(io, &.{});
-    return reader.interface.allocRemaining(allocator, .limited(4 * 1024 * 1024)) catch |err| switch (err) {
-        error.ReadFailed => return reader.err.?,
-        else => |e| return e,
-    };
+    return @import("desktop-paths.zig").readFile(allocator, io, path, 4 * 1024 * 1024);
 }
 fn networkCounters(allocator: std.mem.Allocator, io: std.Io) ![2]u64 {
     if (darwin) return macos.networkBytes(allocator) orelse error.NetworkUnavailable;

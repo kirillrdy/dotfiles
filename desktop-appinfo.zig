@@ -401,7 +401,9 @@ fn spawnDetached(io: std.Io, environ: *const std.process.Environ.Map, gpa: std.m
         else => error.SpawnFailed,
     };
     if (loop) |l| if (child.id) |pid| {
-        _ = l.timeout(500, @as(*anyopaque, @ptrFromInt(@as(usize, @intCast(pid)))), reapDetached);
+        const ptr: *anyopaque = @ptrFromInt(@as(usize, @intCast(pid)));
+        const id = l.signal(.CHLD, ptr, reapDetached);
+        if (!reapDetached(ptr)) _ = l.remove(id);
     };
 }
 

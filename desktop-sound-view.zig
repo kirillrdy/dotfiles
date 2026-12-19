@@ -12,9 +12,6 @@ pub const Page = enum { sound, levels };
 pub const Target = struct {
     row: usize = 0,
     control: Control = .volume,
-    pub fn eql(self: Target, other: Target) bool {
-        return self.row == other.row and self.control == other.control;
-    }
 };
 pub const Row = struct {
     target: audio.Target,
@@ -49,7 +46,6 @@ pub const View = struct {
     hover: ?Target = null,
     pressed: ?Target = null,
     keyboard_focus: bool = false,
-    enabled: bool = true,
     test_enabled: bool = false,
     renderer: text.Renderer,
     labels: [captions.len]?text.Mask = @splat(null),
@@ -188,10 +184,10 @@ pub const View = struct {
             .wifi_nav, .network_nav, .sound_nav, .power_nav, .close => return true,
             .back => return self.page == .levels,
             .levels => return self.page == .sound,
-            .test_sound => return self.enabled and self.page == .sound and self.test_enabled and self.rows.items.len > 0 and self.rows.items[0].state != null,
+            .test_sound => return self.page == .sound and self.test_enabled and self.rows.items.len > 0 and self.rows.items[0].state != null,
             else => {},
         }
-        if (!self.enabled or target.row >= self.rows.items.len) return false;
+        if (target.row >= self.rows.items.len) return false;
         const row = self.rows.items[target.row];
         return switch (target.control) {
             .volume, .mute => row.state != null and (if (self.page == .sound) target.row < 2 else self.stream(target.row)),
@@ -282,7 +278,7 @@ pub const View = struct {
         self.icons.paintCentered(self.resources, allocator, canvas, name, bounds, size);
     }
     fn controlFocus(self: *const View, canvas: raster.Canvas, t: Target) void {
-        if (self.keyboard_focus) if (self.focus) |f| if (f.eql(t) and self.active(t)) p.focus(canvas, self.rect(t));
+        if (self.keyboard_focus) if (self.focus) |f| if (std.meta.eql(f, t) and self.active(t)) p.focus(canvas, self.rect(t));
     }
     fn slider(self: *View, allocator: std.mem.Allocator, canvas: raster.Canvas, i: usize) void {
         const row = self.rows.items[i];
@@ -296,7 +292,7 @@ pub const View = struct {
         canvas.draw(&.{.{ .circle = .{ .center = .{ .x = knob, .y = r.y + 18 }, .radius = 10 } }}, color(0xd5d5d7));
         const mute: Target = .{ .row = i, .control = .mute };
         const mr = self.rect(mute);
-        if (self.hover) |h| if (h.eql(mute)) raster.rounded(canvas, mr, 6, 0x47474b);
+        if (self.hover) |h| if (std.meta.eql(h, mute)) raster.rounded(canvas, mr, 6, 0x47474b);
         const input = i == 1 or row.class == .recording;
         self.icon(allocator, canvas, if (input) (if (muted) "microphone-sensitivity-muted-symbolic" else "audio-input-microphone-symbolic") else if (muted) "audio-volume-muted-symbolic" else if (value < 34) "audio-volume-low-symbolic" else if (value < 67) "audio-volume-medium-symbolic" else "audio-volume-high-symbolic", mr, 16);
         self.controlFocus(canvas, t);
@@ -336,7 +332,7 @@ pub const View = struct {
             }
             const test_target: Target = .{ .control = .test_sound };
             const tr = self.rect(test_target);
-            raster.rounded(canvas, tr, 8, if (self.hover != null and self.hover.?.eql(test_target)) 0x47474b else 0x3d3d41);
+            raster.rounded(canvas, tr, 8, if (self.hover != null and std.meta.eql(self.hover.?, test_target)) 0x47474b else 0x3d3d41);
             self.caption(canvas, .test_sound, tr, true, if (self.active(test_target)) 0xffffff else p.secondary);
             self.controlFocus(canvas, test_target);
             self.caption(canvas, .sounds, .{ .x = x, .y = 434 - self.offset, .width = w, .height = 34 }, false, 0xffffff);
@@ -380,11 +376,11 @@ pub const View = struct {
         raster.rounded(canvas, .{ .x = self.sidebar(), .y = 0, .width = @as(f64, @floatFromInt(self.width)) - self.sidebar(), .height = 46 }, 0, p.background);
         self.caption(canvas, .settings, .{ .x = 0, .y = 0, .width = self.sidebar(), .height = 46 }, true, 0xffffff);
         self.caption(canvas, if (self.page == .sound) .sound else .levels_title, .{ .x = self.sidebar(), .y = 0, .width = @as(f64, @floatFromInt(self.width)) - self.sidebar(), .height = 46 }, true, 0xffffff);
-        for ([_]Control{ .wifi_nav, .network_nav, .sound_nav, .power_nav }, [_]Label{ .wifi_nav, .network_nav, .sound_nav, .power_nav }, [_][]const u8{ "network-wireless-symbolic", "network-workgroup-symbolic", "audio-volume-high-symbolic", "battery-symbolic" }) |control, label, icon_name| {
+        for ([_]Control{ .wifi_nav, .network_nav, .sound_nav, .power_nav }, [_]Label{ .wifi_nav, .network_nav, .sound_nav, .power_nav }, p.nav_icons) |control, label, icon_name| {
             const t: Target = .{ .control = control };
             const r = self.rect(t);
             const selected = control == .sound_nav;
-            if (selected or (self.hover != null and self.hover.?.eql(t))) raster.rounded(canvas, r, 9, if (selected) 0x414145 else 0x38383c);
+            if (selected or (self.hover != null and std.meta.eql(self.hover.?, t))) raster.rounded(canvas, r, 9, if (selected) 0x414145 else 0x38383c);
             self.icon(allocator, canvas, icon_name, .{ .x = r.x + 14, .y = r.y, .width = 16, .height = r.height }, 16);
             self.caption(canvas, label, .{ .x = r.x + 42, .y = r.y, .width = r.width - 56, .height = r.height }, false, 0xffffff);
             self.controlFocus(canvas, t);
@@ -406,7 +402,7 @@ pub const View = struct {
                 const i = self.optionAt(n) orelse break;
                 const t: Target = .{ .row = i, .control = .default };
                 const r = self.rect(t);
-                if (n == self.option_cursor or (self.hover != null and self.hover.?.eql(t))) raster.rounded(canvas, r, 6, 0x4b4b50);
+                if (n == self.option_cursor or (self.hover != null and std.meta.eql(self.hover.?, t))) raster.rounded(canvas, r, 6, 0x4b4b50);
                 self.drawMask(canvas, self.rows.items[i].title_mask.?, .{ .x = r.x + 12, .y = r.y, .width = r.width - 56, .height = r.height }, false, 0xffffff);
                 if (self.rows.items[i].is_default) self.icon(allocator, canvas, "object-select-symbolic", .{ .x = r.x + r.width - 36, .y = r.y, .width = 24, .height = 44 }, 16);
             }

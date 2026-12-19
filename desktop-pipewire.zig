@@ -10,8 +10,10 @@ const endian = @import("builtin").cpu.arch.endian();
 
 pub const Error = error{ ConnectionFailed, ConnectionClosed, IoFailed, Protocol, OutOfMemory };
 
+const cmsg = std.Io.net.cmsg;
+const cmsg_align = std.Io.net.cmsg_align;
 const max_message = 1024 * 1024;
-pub const control_capacity = 16 + 28 * 4;
+pub const control_capacity = cmsg.space(28 * @sizeOf(i32));
 
 pub const Message = struct { id: u32, opcode: u8, body: Reader, fds: []i32 };
 
@@ -156,7 +158,7 @@ pub const Connection = struct {
         while (true) {
             const spare = try self.readBuffer();
             var iov = [_]std.posix.iovec{.{ .base = spare.ptr, .len = spare.len }};
-            var control: [control_capacity]u8 align(8) = undefined;
+            var control: [control_capacity]u8 align(cmsg_align) = undefined;
             var header: linux.msghdr = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &control, .controllen = control.len, .flags = 0 };
             const received = linux.recvmsg(self.fd, &header, linux.MSG.DONTWAIT | linux.MSG.CMSG_CLOEXEC);
             switch (linux.errno(received)) {
@@ -177,7 +179,7 @@ pub const Connection = struct {
         return self.in.unusedCapacitySlice();
     }
 
-    pub fn accept(self: *Connection, len: usize, control: []const u8, truncated: bool) Error!void {
+    pub fn accept(self: *Connection, len: usize, control: []align(cmsg_align) u8, truncated: bool) Error!void {
         try self.queueFds(control);
         if (truncated) return error.Protocol;
         if (len == 0) {
@@ -211,26 +213,20 @@ pub const Connection = struct {
         return .{ .id = get(data[0..4]), .opcode = @intCast(word >> 24), .body = body, .fds = self.message_fds.items };
     }
 
-    fn queueFds(self: *Connection, control: []const u8) Error!void {
+    fn queueFds(self: *Connection, control: []align(cmsg_align) u8) Error!void {
         var failed = false;
-        var offset: usize = 0;
-        while (offset + 16 <= control.len) {
-            const len = std.mem.readInt(usize, control[offset..][0..8], endian);
-            if (len < 16 or offset + len > control.len) break;
-            if (std.mem.readInt(i32, control[offset + 8 ..][0..4], endian) == 1 and std.mem.readInt(i32, control[offset + 12 ..][0..4], endian) == 1) {
-                var at = offset + 16;
-                while (at + 4 <= offset + len) : (at += 4) {
-                    const fd = std.mem.readInt(i32, control[at..][0..4], endian);
-                    if (failed or self.fds.items.len >= 256) {
-                        failed = true;
-                        std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
-                    } else self.fds.append(self.allocator, fd) catch {
-                        failed = true;
-                        std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
-                    };
-                }
+        var messages: cmsg.Iterator = .{ .control = control };
+        while (messages.next()) |message| {
+            if (message.header.level != linux.SOL.SOCKET or message.header.type != linux.SCM.RIGHTS) continue;
+            for (std.mem.bytesAsSlice(i32, message.data)) |fd| {
+                if (failed or self.fds.items.len >= 256) {
+                    failed = true;
+                    std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
+                } else self.fds.append(self.allocator, fd) catch {
+                    failed = true;
+                    std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
+                };
             }
-            offset += std.mem.alignForward(usize, len, 8);
         }
         if (failed) return error.Protocol;
     }
@@ -465,13 +461,14 @@ fn sendWithFds(fd: i32, id: u32, opcode: u8, body: []const u8, passed: []const i
     put(header[4..8], (@as(u32, opcode) << 24) | @as(u32, @intCast(body.len)));
     put(header[8..12], 0);
     put(header[12..16], @intCast(claimed));
-    var control: [16 + 4 * 4]u8 align(8) = @splat(0);
-    std.mem.writeInt(usize, control[0..8], 16 + 4 * passed.len, endian);
-    std.mem.writeInt(i32, control[8..12], 1, endian);
-    std.mem.writeInt(i32, control[12..16], 1, endian);
-    for (passed, 0..) |value, index| std.mem.writeInt(i32, control[16 + 4 * index ..][0..4], value, endian);
+    var control: [cmsg.space(4 * @sizeOf(i32))]u8 align(cmsg_align) = @splat(0);
+    const length = if (passed.len == 0) 0 else cmsg.space(passed.len * @sizeOf(i32));
+    if (passed.len > 0) {
+        const cmsg_header: *align(cmsg_align) std.posix.cmsghdr = @ptrCast(&control);
+        cmsg_header.* = .{ .len = cmsg.len(passed.len * @sizeOf(i32)), .level = linux.SOL.SOCKET, .type = linux.SCM.RIGHTS };
+        @memcpy(std.mem.bytesAsSlice(i32, cmsg.data(cmsg_header)), passed);
+    }
     var iov = [_]std.posix.iovec_const{ .{ .base = &header, .len = header.len }, .{ .base = body.ptr, .len = body.len } };
-    const length = if (passed.len == 0) 0 else std.mem.alignForward(usize, 16 + 4 * passed.len, 8);
     const message: linux.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 2, .control = if (length == 0) null else &control, .controllen = @intCast(length), .flags = 0 };
     if (linux.sendmsg(fd, &message, 0) != header.len + body.len) return error.IoFailed;
 }

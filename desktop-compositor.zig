@@ -1081,11 +1081,6 @@ const Toplevel = struct {
         return std.fmt.bufPrint(&self.id_buffer, "native-{d}", .{self.serial}) catch "native";
     }
 
-    fn scale(self: *const Toplevel) f64 {
-        const output = self.output orelse self.comp.primary() orelse return 1;
-        return output.scale;
-    }
-
     fn mapChanged(self: *Toplevel, mapped: bool) void {
         if (mapped == self.mapped) return;
         const comp = self.comp;
@@ -3873,7 +3868,7 @@ const Compositor = struct {
             item.selected = toplevel == self.cycle_selected;
             snapshot.len += 1;
         }
-        @import("desktop-switcher.zig").publish(self.allocator, self.io, self.environ, self.loop, self.resources, snapshot);
+        @import("desktop-switcher.zig").publish(self.allocator, self.io, self.environ, self.loop, self.resources, &snapshot);
     }
 
     fn finishCycle(self: *Compositor, cancel: bool) void {
@@ -3889,7 +3884,7 @@ const Compositor = struct {
         self.cycling = false;
         self.cycle_origin = null;
         self.cycle_selected = null;
-        if (self.show_ui) @import("desktop-switcher.zig").publish(self.allocator, self.io, self.environ, self.loop, self.resources, .{});
+        if (self.show_ui) @import("desktop-switcher.zig").publish(self.allocator, self.io, self.environ, self.loop, self.resources, &.{});
     }
 
     fn updateKeyboardFocus(self: *Compositor) void {

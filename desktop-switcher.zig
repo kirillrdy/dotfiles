@@ -11,11 +11,13 @@ pub const Item = struct {
     app_id: [256:0]u8 = @splat(0),
     title: [256:0]u8 = @splat(0),
     selected: bool = false,
-    count: usize = 1,
     width: u32 = 0,
     height: u32 = 0,
 };
 pub const Snapshot = struct { items: [64]Item = @splat(.{}), len: usize = 0, visible: bool = false, window_selection: bool = false, output_x: i32 = 0, output_y: i32 = 0 };
+const AppGroup = struct { index: u8 = 0, count: usize = 1, selected: bool = false };
+const AppList = struct { items: [64]AppGroup = @splat(.{}), len: usize = 0 };
+const PreviewList = struct { items: [64]u8 = @splat(0), len: usize = 0 };
 const Switcher = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -26,9 +28,9 @@ const Switcher = struct {
     monitor: ?*native.Output = null,
     window: ?*native.Surface = null,
     preview_window: ?*native.Surface = null,
-    displayed: Snapshot = .{},
+    displayed: AppList = .{},
     latest: Snapshot = .{},
-    previews: Snapshot = .{},
+    previews: PreviewList = .{},
     delay: u32 = 0,
     showing_previews: bool = false,
     icon_size: i32 = 96,
@@ -37,7 +39,7 @@ const Switcher = struct {
     labels: [64]?[]u8 = @splat(null),
     label_masks: [64]?fonts.Mask = @splat(null),
     preview_masks: [64]?fonts.Mask = @splat(null),
-    preview_mask_items: Snapshot = .{},
+    preview_hash: u64 = 0,
     preview_mask_width: i32 = 0,
     preview_mask_scale: u32 = 0,
     renderer: ?fonts.Renderer = null,
@@ -48,9 +50,9 @@ const Switcher = struct {
     const key = "desktop-switcher";
 };
 
-pub fn publish(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, snapshot: Snapshot) void {
+pub fn publish(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, snapshot: *const Snapshot) void {
     const pending = allocator.create(Update) catch return;
-    pending.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .snapshot = snapshot };
+    pending.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .snapshot = snapshot.* };
     _ = loop.idle(pending, update);
 }
 pub fn deinit(loop: *mainloop.MainLoop) void {
@@ -153,14 +155,16 @@ fn present(self: *Switcher, snapshot: *const Snapshot) !void {
         if (@as(i32, @intCast(apps.len)) * (size + 43) + 14 <= target.width()) break;
     }
     var same_items = self.displayed.len == apps.len and self.icon_size == next_size and self.asset_scale == target.scale;
-    if (same_items) for (self.displayed.items[0..self.displayed.len], apps.items[0..apps.len]) |old, new| {
+    if (same_items) for (self.displayed.items[0..self.displayed.len], apps.items[0..apps.len]) |old_group, new_group| {
+        const old = &self.latest.items[old_group.index];
+        const new = &snapshot.items[new_group.index];
         if (!std.mem.eql(u8, &old.app_id, &new.app_id) or !std.mem.eql(u8, &old.title, &new.title)) {
             same_items = false;
             break;
         }
     };
     self.icon_size = next_size;
-    if (!same_items) loadAssets(self, allocator, &apps, target.scale);
+    if (!same_items) loadAssets(self, allocator, snapshot, &apps, target.scale);
     const old_selected = selected(&self.latest);
     const new_selected = selected(snapshot);
     const changed_app = moved or old_selected == null or new_selected == null or !sameApp(old_selected.?, new_selected.?);
@@ -179,9 +183,10 @@ fn present(self: *Switcher, snapshot: *const Snapshot) !void {
     if (snapshot.window_selection) self.showing_previews = true;
     if (self.showing_previews) try showPreviews(self);
 }
-fn loadAssets(self: *Switcher, allocator: std.mem.Allocator, snapshot: *const Snapshot, scale: u32) void {
+fn loadAssets(self: *Switcher, allocator: std.mem.Allocator, snapshot: *const Snapshot, apps: *const AppList, scale: u32) void {
     clearAssets(self, allocator);
-    for (snapshot.items[0..snapshot.len], 0..) |*item, i| {
+    for (apps.items[0..apps.len], 0..) |group, i| {
+        const item = &snapshot.items[group.index];
         const id = std.fmt.allocPrint(allocator, "{s}.desktop", .{std.mem.sliceTo(&item.app_id, 0)}) catch @panic("switcher desktop id");
         defer allocator.free(id);
         const info = @import("desktop-appinfo.zig").lookup(self.environ, allocator, self.resources, id);
@@ -197,7 +202,8 @@ fn loadAssets(self: *Switcher, allocator: std.mem.Allocator, snapshot: *const Sn
 }
 fn makeLabel(self: *Switcher, allocator: std.mem.Allocator, value: []const u8, width: i32, scale: u32) !fonts.Mask {
     return self.renderer.?.renderLayout(allocator, value, .{
-        .size = 11.0 * 96.0 / 72.0 * @as(f64, @floatFromInt(scale)),
+        .size = 11.0 * 96.0 / 72.0,
+        .scale = @floatFromInt(scale),
         .width = @as(u32, @intCast(@max(1, width))) * scale,
         .alignment = .center,
         .ellipsize = true,
@@ -208,22 +214,22 @@ fn clearPreviewLabels(self: *Switcher, allocator: std.mem.Allocator) void {
         if (mask.*) |value| value.deinit(allocator);
         mask.* = null;
     }
-    self.preview_mask_items = .{};
+    self.preview_hash = 0;
     self.preview_mask_width = 0;
     self.preview_mask_scale = 0;
 }
-fn preparePreviewLabels(self: *Switcher, allocator: std.mem.Allocator, items: *const Snapshot, scale: u32) void {
-    var same = self.preview_mask_items.len == items.len and self.preview_mask_width == self.preview_width + 4 and self.preview_mask_scale == scale;
-    if (same) for (items.items[0..items.len], self.preview_mask_items.items[0..items.len]) |current, cached| {
-        if (!std.mem.eql(u8, &current.title, &cached.title)) {
-            same = false;
-            break;
-        }
-    };
-    if (same) return;
+fn preparePreviewLabels(self: *Switcher, allocator: std.mem.Allocator, items: *const PreviewList, scale: u32) void {
+    var hash = std.hash.Wyhash.init(items.len);
+    for (items.items[0..items.len]) |idx| {
+        const title = std.mem.sliceTo(&self.latest.items[idx].title, 0);
+        hash.update(title);
+        hash.update(&.{0});
+    }
+    const digest = hash.final();
+    if (self.preview_hash == digest and self.preview_mask_width == self.preview_width + 4 and self.preview_mask_scale == scale) return;
     clearPreviewLabels(self, allocator);
-    for (items.items[0..items.len], 0..) |*item, i| self.preview_masks[i] = makeLabel(self, allocator, std.mem.sliceTo(&item.title, 0), self.preview_width + 4, scale) catch null;
-    self.preview_mask_items = items.*;
+    for (items.items[0..items.len], 0..) |idx, i| self.preview_masks[i] = makeLabel(self, allocator, std.mem.sliceTo(&self.latest.items[idx].title, 0), self.preview_width + 4, scale) catch null;
+    self.preview_hash = digest;
     self.preview_mask_width = self.preview_width + 4;
     self.preview_mask_scale = scale;
 }
@@ -239,23 +245,23 @@ fn highlight(canvas: raster.Canvas, x: f64, width: f64, height: f64, active: boo
     const color: raster.Color = if (windows) .{ .red = 65.0 / 255.0, .green = 65.0 / 255.0, .blue = 73.0 / 255.0 } else .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.2 };
     canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = x, .y = 13, .width = width, .height = height }, .radius = 16 } }}, color);
 }
-fn arrow(canvas: raster.Canvas, x: f64, y: f64, item: Item, window_selection: bool) void {
-    if (item.count < 2 and !(item.selected and window_selection)) return;
-    const shade: f64 = if (item.selected) 1 else 0.8;
+fn arrow(canvas: raster.Canvas, x: f64, y: f64, group: AppGroup, window_selection: bool) void {
+    if (group.count < 2 and !(group.selected and window_selection)) return;
+    const shade: f64 = if (group.selected) 1 else 0.8;
     canvas.draw(&.{.{ .polygon = &.{ .{ .x = x, .y = y }, .{ .x = x + 8, .y = y }, .{ .x = x + 4, .y = y + 4 } } }}, .{ .red = shade, .green = shade, .blue = shade });
 }
 fn draw(self: *Switcher, buffer: native.Pixels) void {
     const scale = if (self.window) |value| value.output.scale else 1;
     const canvas: raster.Canvas = .{ .target = buffer, .scale = @floatFromInt(scale) };
     panel(canvas);
-    for (self.displayed.items[0..self.displayed.len], 0..) |item, i| {
+    for (self.displayed.items[0..self.displayed.len], 0..) |group, i| {
         const x: f64 = @floatFromInt(13 + i * @as(usize, @intCast(self.icon_size + 43)));
         const size: f64 = @floatFromInt(self.icon_size);
         const item_width = size + 31;
-        highlight(canvas, x, item_width, item_width, item.selected, self.latest.window_selection);
+        highlight(canvas, x, item_width, item_width, group.selected, self.latest.window_selection);
         if (self.icons[i]) |icon| raster.blit(buffer, icon, .{ .x = (x + (item_width - size) / 2) * canvas.scale, .y = 19 * canvas.scale, .width = size * canvas.scale, .height = size * canvas.scale }, null) catch |err| std.log.warn("switcher icon: {s}", .{@errorName(err)});
         fonts.paintMask(canvas, self.label_masks[i], x + 6, 19 + size, .{ .red = 1, .green = 1, .blue = 1 });
-        arrow(canvas, x + (item_width - 8) / 2, 17 + item_width, item, self.latest.window_selection);
+        arrow(canvas, x + (item_width - 8) / 2, 17 + item_width, group, self.latest.window_selection);
     }
 }
 fn stopPreviews(self: *Switcher, allocator: std.mem.Allocator) void {
@@ -305,7 +311,8 @@ fn drawPreviews(self: *Switcher, buffer: native.Pixels) void {
     defer if (self.loop.getShared(compositor.Desk, compositor.Desk.key)) |desk| desk.setPreviews(.switcher, previews[0..count]);
     const canvas: raster.Canvas = .{ .target = buffer, .scale = @floatFromInt(surface.output.scale) };
     panel(canvas);
-    for (self.previews.items[0..self.previews.len], 0..) |item, i| {
+    for (self.previews.items[0..self.previews.len], 0..) |idx, i| {
+        const item = &self.latest.items[idx];
         const x: f64 = @floatFromInt(13 + i * @as(usize, @intCast(self.preview_width + 28)));
         highlight(canvas, x, @floatFromInt(self.preview_width + 16), @floatFromInt(self.preview_height + 41), self.latest.window_selection and item.selected, false);
         fonts.paintMask(canvas, self.preview_masks[i], x + 6, @floatFromInt(23 + self.preview_height), .{ .red = 1, .green = 1, .blue = 1 });
@@ -318,7 +325,7 @@ fn drawPreviews(self: *Switcher, buffer: native.Pixels) void {
         count += 1;
     }
 }
-fn previewRect(item: Item, x: f64, width: i32, height: i32) ?raster.Rect {
+fn previewRect(item: *const Item, x: f64, width: i32, height: i32) ?raster.Rect {
     if (item.width == 0 or item.height == 0 or item.id[0] == 0) return null;
     const iw: f64 = @floatFromInt(item.width);
     const ih: f64 = @floatFromInt(item.height);
@@ -335,29 +342,28 @@ fn selected(snapshot: *const Snapshot) ?*const Item {
     for (snapshot.items[0..snapshot.len]) |*item| if (item.selected) return item;
     return null;
 }
-fn applications(snapshot: *const Snapshot) Snapshot {
-    var result: Snapshot = .{ .visible = snapshot.visible, .window_selection = snapshot.window_selection };
-    for (snapshot.items[0..snapshot.len]) |item| {
+fn applications(snapshot: *const Snapshot) AppList {
+    var result: AppList = .{};
+    for (snapshot.items[0..snapshot.len], 0..) |*item, i| {
         var found = false;
-        for (result.items[0..result.len]) |*app| if (sameApp(app, &item)) {
+        for (result.items[0..result.len]) |*app| if (sameApp(&snapshot.items[app.index], item)) {
             app.count += 1;
             app.selected = app.selected or item.selected;
             found = true;
             break;
         };
         if (!found) {
-            result.items[result.len] = item;
-            result.items[result.len].count = 1;
+            result.items[result.len] = .{ .index = @intCast(i), .count = 1, .selected = item.selected };
             result.len += 1;
         }
     }
     return result;
 }
-fn previewItems(snapshot: *const Snapshot) Snapshot {
-    var result: Snapshot = .{ .visible = snapshot.visible, .window_selection = snapshot.window_selection };
+fn previewItems(snapshot: *const Snapshot) PreviewList {
+    var result: PreviewList = .{};
     const active = selected(snapshot) orelse return result;
-    for (snapshot.items[0..snapshot.len]) |*item| if (item == active or sameApp(item, active)) {
-        result.items[result.len] = item.*;
+    for (snapshot.items[0..snapshot.len], 0..) |*item, i| if (item == active or sameApp(item, active)) {
+        result.items[result.len] = @intCast(i);
         result.len += 1;
     };
     return result;
@@ -373,7 +379,7 @@ test "application grouping counts windows without merging missing app IDs" {
     try std.testing.expect(grouped.items[0].selected);
     const windows = previewItems(&snapshot);
     try std.testing.expectEqual(@as(usize, 2), windows.len);
-    try std.testing.expect(!windows.items[0].selected and windows.items[1].selected);
+    try std.testing.expect(!snapshot.items[windows.items[0]].selected and snapshot.items[windows.items[1]].selected);
 }
 
 test "integration: native switcher preserves its role and icons across selection changes" {
@@ -430,7 +436,7 @@ test "integration: native switcher preserves its role and icons across selection
     try present(&switcher, &snapshot);
     probe.pump(&env.loop);
     try std.testing.expectEqual(preview_role, switcher.preview_window.?.role);
-    try std.testing.expect(!switcher.previews.items[0].selected and switcher.previews.items[1].selected);
+    try std.testing.expect(!switcher.latest.items[switcher.previews.items[0]].selected and switcher.latest.items[switcher.previews.items[1]].selected);
     try std.testing.expectEqual(original_proxy, switcher.window.?.proxy);
     const output_name = std.mem.sliceTo(&switcher.monitor.?.label, 0);
     const scale = struct {

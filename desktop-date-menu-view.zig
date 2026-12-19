@@ -169,7 +169,7 @@ pub const View = struct {
                 .body = try allocator.dupe(u8, notice.body),
                 .icon = try allocator.dupe(u8, notice.icon),
                 .actions = actions,
-            }, .{}, 424);
+            }, 424);
             errdefer view.deinit();
             view.history = true;
             if (self.cardById(notice.id)) |old| view.expanded = old.view.expanded;
@@ -208,8 +208,7 @@ pub const View = struct {
                     var buffer: [64]u8 = undefined;
                     const name = day.format(&buffer, "%a") catch return error.DateUnavailable;
                     const len = @min(std.unicode.utf8ByteSequenceLength(name[0]) catch 1, name.len);
-                    buffer[len] = 0;
-                    try self.label(3 + i, buffer[0..len :0], 12, true, 36, scale);
+                    try self.label(3 + i, buffer[0..len], 12, true, 36, scale);
                 }
             }
             try self.label(52, "Clear", 14.666, true, 80, scale);

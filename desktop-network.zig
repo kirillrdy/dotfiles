@@ -74,7 +74,6 @@ const Security = enum {
 const AccessPoint = struct {
     path: []u8,
     ssid: []u8,
-    title: []u8,
     strength: u8,
     security: Security,
     connected: bool,
@@ -125,7 +124,6 @@ pub const State = struct {
         for (self.access_points.items) |p| {
             allocator.free(p.path);
             allocator.free(p.ssid);
-            allocator.free(p.title);
             if (p.known) |k| allocator.free(k);
         }
         for (self.profiles.items) |p| {
@@ -163,7 +161,7 @@ pub const State = struct {
     pub fn indicator(self: *const State) Indicator {
         if (!self.available) return .{ .icon = "network-offline-symbolic", .title = "Network unavailable" };
         for (self.devices.items) |d| if (!d.is_wifi and d.connected) return .{ .icon = "network-wired-symbolic", .title = "Wired" };
-        for (self.access_points.items) |p| if (p.connected) return .{ .icon = wifiIcon(p.strength), .title = p.title, .strength = p.strength };
+        for (self.access_points.items) |p| if (p.connected) return .{ .icon = wifiIcon(p.strength), .title = p.ssid, .strength = p.strength };
         return .{
             .icon = "network-wireless-offline-symbolic",
             .title = if (self.has_wifi and !self.wifi_enabled) "Wi-Fi disabled" else "Network disconnected",
@@ -520,8 +518,7 @@ pub const Service = struct {
                 if (connected and known_str.len > 0) connected_known = known_str;
                 self.state.access_points.append(allocator, .{
                     .path = z(allocator, obj.path),
-                    .ssid = allocator.dupe(u8, ssid_str) catch @panic("out of memory"),
-                    .title = z(allocator, ssid_str),
+                    .ssid = z(allocator, ssid_str),
                     .strength = self.strengthFor(obj.path),
                     .security = Security.parse(textSlice(net, "Type")),
                     .connected = connected,
@@ -533,7 +530,7 @@ pub const Service = struct {
                 fn less(_: void, lhs: AccessPoint, rhs: AccessPoint) bool {
                     if (lhs.connected != rhs.connected) return lhs.connected;
                     if (lhs.strength != rhs.strength) return lhs.strength > rhs.strength;
-                    return std.ascii.lessThanIgnoreCase(lhs.title, rhs.title);
+                    return std.ascii.lessThanIgnoreCase(lhs.ssid, rhs.ssid);
                 }
             }.less);
 

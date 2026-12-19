@@ -29,7 +29,7 @@ fn validToken(value: []const u8) bool {
 const Client = struct {
     allocator: std.mem.Allocator,
     sender: []const u8,
-    component: [:0]const u8,
+    component: []const u8,
     app: []const u8,
     registered: bool = false,
     fn destroy(self: *Client) void {
@@ -59,6 +59,7 @@ const Session = struct {
         self.server.allocator.destroy(self);
     }
 };
+pub const Service = Server;
 const Server = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -76,6 +77,24 @@ const Server = struct {
     idle_inhibited: bool = false,
     serial: u64 = 0,
     quitting: bool = false,
+
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, connection: *dbus.Connection, inactivity: ?*idle.Service) !*Server {
+        const self = try allocator.create(Server);
+        errdefer allocator.destroy(self);
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .connection = connection, .inactivity = inactivity, .introspection = try dbus.Introspection.parse(allocator, @embedFile("desktop-portal.xml")) };
+        errdefer self.introspection.deinit();
+        errdefer self.deinit();
+        try self.start();
+        if ((connection.requestName("org.freedesktop.portal.Desktop", 4) catch return error.PortalNameUnavailable) != 1) return error.PortalNameUnavailable;
+        return self;
+    }
+
+    pub fn destroy(self: *Server) void {
+        const allocator = self.allocator;
+        self.deinit();
+        self.introspection.deinit();
+        allocator.destroy(self);
+    }
 
     fn info(self: *Server, name: []const u8) *const dbus.InterfaceInfo {
         return self.introspection.find(name).?;
@@ -132,7 +151,7 @@ const Server = struct {
         errdefer self.allocator.destroy(item);
         const owned_sender = try self.allocator.dupe(u8, sender);
         errdefer self.allocator.free(owned_sender);
-        const component = try self.allocator.dupeSentinel(u8, std.mem.trimStart(u8, owned_sender, ":"), 0);
+        const component = try self.allocator.dupe(u8, std.mem.trimStart(u8, owned_sender, ":"));
         errdefer self.allocator.free(component);
         for (component) |*ch| if (ch.* == '.') {
             ch.* = '_';
@@ -608,27 +627,6 @@ fn closeSessionCall(session_info: *Session, message: *const dbus.Message) void {
     server.closeSession(session_info);
     server.connection.reply(message, .{}) catch {};
 }
-pub const Service = struct {
-    server: Server,
-
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, connection: *dbus.Connection, inactivity: ?*idle.Service) !*Service {
-        const self = try allocator.create(Service);
-        errdefer allocator.destroy(self);
-        self.* = .{ .server = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .connection = connection, .inactivity = inactivity, .introspection = try dbus.Introspection.parse(allocator, @embedFile("desktop-portal.xml")) } };
-        errdefer self.server.introspection.deinit();
-        errdefer self.server.deinit();
-        try self.server.start();
-        if ((connection.requestName("org.freedesktop.portal.Desktop", 4) catch return error.PortalNameUnavailable) != 1) return error.PortalNameUnavailable;
-        return self;
-    }
-
-    pub fn destroy(self: *Service) void {
-        const allocator = self.server.allocator;
-        self.server.deinit();
-        self.server.introspection.deinit();
-        allocator.destroy(self);
-    }
-};
 
 const portal_settings = struct {
     const Setting = struct { key: []const u8, value: dbus.Value };
@@ -728,11 +726,13 @@ const Video = struct {
         capture: ?*Capturer = null,
         node: ?*pipewire.Node = null,
         timer: u32 = 0,
+        deadline: u32 = 0,
+        node_idle: u32 = 0,
+        sync_queued: bool = false,
         width: u32 = 0,
         height: u32 = 0,
         failed: bool = false,
         announced: bool = false,
-        ticks: u32 = 0,
         session: *Session,
         mutex: std.Io.Mutex = .init,
         image: ?Image = null,
@@ -742,26 +742,38 @@ const Video = struct {
             const self = try allocator.create(Stream);
             errdefer allocator.destroy(self);
             self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .name = try allocator.dupe(u8, name), .cursor = cursor, .session = session };
-            self.timer = loop.timeout(10, self, tick);
+            loop.after(&self.timer, 150, self, startCapture);
+            loop.after(&self.deadline, 10_000, self, startupTimeout);
             return self;
         }
         pub fn destroy(self: *Stream) void {
             self.loop.cancel(&self.timer);
+            self.loop.cancel(&self.deadline);
             if (self.capture) |capture| capture.destroy();
             if (self.node) |node| node.destroy();
+            self.loop.cancel(&self.node_idle);
             if (self.image) |image| self.allocator.free(image.pixels);
             self.allocator.free(self.name);
             self.allocator.destroy(self);
         }
+        fn fail(self: *Stream) void {
+            if (self.failed) return;
+            self.failed = true;
+            self.loop.cancel(&self.timer);
+            self.loop.cancel(&self.deadline);
+            Request.streamReady(self.session, null);
+        }
+        fn startCapture(self: *Stream) void {
+            self.capture = Capturer.create(self.allocator, self.io, self.environ, self.loop, self.name, self.cursor, mainloop.erase(captured), self) catch return self.fail();
+        }
+        fn startupTimeout(self: *Stream) void {
+            if (!self.announced) self.fail();
+        }
         fn captured(self: *Stream, image: ?Image) void {
-            const value = image orelse {
-                self.failed = true;
-                return;
-            };
+            const value = image orelse return self.fail();
             if (self.node != null and (self.width != value.width or self.height != value.height)) {
                 self.allocator.free(value.pixels);
-                self.failed = true;
-                return;
+                return self.fail();
             }
             self.mutex.lockUncancelable(self.io);
             const old = self.image;
@@ -771,9 +783,9 @@ const Video = struct {
             if (self.node == null) {
                 self.width = value.width;
                 self.height = value.height;
-                self.start() catch {
-                    self.failed = true;
-                };
+                self.start() catch return self.fail();
+            } else if (self.announced) {
+                self.scheduleCapture();
             }
         }
         fn start(self: *Stream) !void {
@@ -793,37 +805,56 @@ const Video = struct {
                 .{ "node.name", "desktop-screen" },
                 .{ "node.description", self.name },
                 .{ "node.driver", "true" },
-            }, .ports = &ports }, .{ .context = self, .format = mainloop.erase(buffers), .process = mainloop.erase(process) });
+            }, .ports = &ports }, .{ .context = self, .format = mainloop.erase(buffers), .process = mainloop.erase(process), .changed = mainloop.erase(nodeChanged) });
         }
-        fn tick(self: *Stream) bool {
-            self.ticks +%= 1;
-            if (self.capture == null and self.ticks >= 15) {
-                self.capture = Capturer.create(self.allocator, self.io, self.environ, self.loop, self.name, self.cursor, mainloop.erase(captured), self) catch null;
-                if (self.capture == null) self.failed = true;
+        fn nodeChanged(self: *Stream) void {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            if (!self.sync_queued) {
+                self.sync_queued = true;
+                self.node_idle = self.loop.idle(self, syncNode);
             }
-            const state: pipewire.State = if (self.node) |node| node.state.load(.acquire) else .connecting;
-            if (state == .failed or state == .finished or self.broken.load(.acquire)) self.failed = true;
-            if (!self.announced and self.ticks > 1000) self.failed = true;
-            if (self.failed) {
-                self.timer = 0;
-                Request.streamReady(self.session, null);
+        }
+        fn syncNode(self: *Stream) bool {
+            self.mutex.lockUncancelable(self.io);
+            self.sync_queued = false;
+            self.node_idle = 0;
+            self.mutex.unlock(self.io);
+            if (self.failed) return false;
+            const node = self.node orelse return false;
+            const state = node.state.load(.acquire);
+            if (state == .failed or state == .finished or self.broken.load(.acquire)) {
+                self.fail();
                 return false;
             }
-            if (!self.announced and self.node != null) {
-                const node = self.node.?.global_id.load(.acquire);
-                if (node != spa.PW_ID_ANY) {
+            if (!self.announced) {
+                const id = node.global_id.load(.acquire);
+                if (id != spa.PW_ID_ANY) {
                     self.announced = true;
-                    Request.streamReady(self.session, node);
+                    self.loop.cancel(&self.deadline);
+                    Request.streamReady(self.session, id);
+                    self.scheduleCapture();
                 }
+            } else {
+                self.scheduleCapture();
             }
-            if (self.announced and self.ticks % (if (state == .streaming) @as(u32, 3) else @as(u32, 100)) == 0) {
-                if (!self.capture.?.busy()) self.capture.?.next(self.name, self.cursor) catch {
-                    self.failed = true;
-                    return true;
-                };
-                if (state == .streaming) self.node.?.trigger();
+            return false;
+        }
+        fn scheduleCapture(self: *Stream) void {
+            if (self.failed or !self.announced) return;
+            const state = if (self.node) |node| node.state.load(.acquire) else .connecting;
+            self.loop.after(&self.timer, if (state == .streaming) 33 else 1000, self, captureNext);
+        }
+        fn captureNext(self: *Stream) void {
+            if (self.failed or !self.announced) return;
+            const node = self.node orelse return;
+            const state = node.state.load(.acquire);
+            if (state == .failed or state == .finished or self.broken.load(.acquire)) return self.fail();
+            if (self.capture) |capture| {
+                if (!capture.busy()) capture.next(self.name, self.cursor) catch return self.fail();
             }
-            return true;
+            if (state == .streaming) node.trigger();
+            self.scheduleCapture();
         }
         fn buffers(self: *Stream, _: u32, _: []const u8, out: []align(8) u8) ?[]const u8 {
             var builder = Pod.Builder.init(out, spa.SPA_TYPE_OBJECT_ParamBuffers, spa.SPA_PARAM_Buffers) catch return null;
@@ -841,7 +872,14 @@ const Video = struct {
             const image = self.image orelse return;
             const row = self.width * 4;
             const size = row * self.height;
-            if (buffer.data.len < size or image.width != self.width or image.height != self.height) return self.broken.store(true, .release);
+            if (buffer.data.len < size or image.width != self.width or image.height != self.height) {
+                self.broken.store(true, .release);
+                if (!self.sync_queued) {
+                    self.sync_queued = true;
+                    self.node_idle = self.loop.idle(self, syncNode);
+                }
+                return;
+            }
             for (0..self.height) |y| @memcpy(buffer.data[y * row ..][0..row], image.pixels[y * image.stride ..][0..row]);
             buffer.chunk.* = .{ .offset = 0, .size = size, .stride = @intCast(row), .flags = 0 };
         }

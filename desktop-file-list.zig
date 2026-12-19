@@ -1,6 +1,5 @@
-//! Local file enumeration and portal filters. No GTK widget or filter objects.
-//! Directories are read in a std.Io task with the file information GIO's
-//! local file enumerator reported, and results are delivered on the main loop.
+//! Local file enumeration and portal filters.
+//! Directories are read in a std.Io task and results are delivered on the main loop.
 const std = @import("std");
 const testing = @import("desktop-testing.zig");
 const mainloop = @import("desktop-loop");

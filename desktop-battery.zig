@@ -295,11 +295,8 @@ pub const Service = struct {
     loop: *mainloop.MainLoop,
     devices: *Devices,
     watcher: ?std.Io.Future(void) = null,
-    reads: std.Io.Group = .init,
-    started: std.atomic.Value(u64) = .init(0),
     mailbox: std.Io.Mutex = .init,
     latest: ?State = null,
-    latest_number: u64 = 0,
     delivery: u32 = 0,
     value: State = .{},
     sent: bool = false,
@@ -321,22 +318,18 @@ pub const Service = struct {
         self.stopped = true;
         if (self.watcher) |*watcher| watcher.cancel(self.io);
         self.watcher = null;
-        self.reads.cancel(self.io);
         self.mailbox.lockUncancelable(self.io);
         defer self.mailbox.unlock(self.io);
         self.loop.cancel(&self.delivery);
     }
 
     fn refresh(self: *Service) void {
-        const serial = self.started.fetchAdd(1, .acq_rel) + 1;
         const protection = self.io.swapCancelProtection(.blocked);
         const state = read(self.io);
         _ = self.io.swapCancelProtection(protection);
         self.mailbox.lockUncancelable(self.io);
         defer self.mailbox.unlock(self.io);
-        if (serial <= self.latest_number) return;
         self.latest = state;
-        self.latest_number = serial;
         if (self.delivery == 0) self.delivery = self.loop.timeout(0, self, deliver);
     }
 
@@ -584,22 +577,32 @@ pub const critical = struct {
         pub fn update(self: *Guard, value: State) void {
             if (self.stopping) return;
             self.state = value;
-            _ = self.policy.update(value, std.Io.Clock.awake.now(self.io).toMicroseconds(), action_delay_us);
-            if (value.warning() == .action and self.timer == 0) self.timer = self.loop.timeout(250, self, tick);
+            const now = std.Io.Clock.awake.now(self.io).toMicroseconds();
+            _ = self.policy.update(value, now, action_delay_us);
+            self.schedule(now);
         }
-        fn tick(self: *Guard) bool {
-            if (self.state.warning() != .action) {
-                self.timer = 0;
-                return false;
+        fn schedule(self: *Guard, now: i64) void {
+            if (self.stopping or self.state.warning() != .action or self.policy.done) {
+                self.loop.cancel(&self.timer);
+                return;
             }
-            if (self.policy.update(self.state, std.Io.Clock.awake.now(self.io).toMicroseconds(), action_delay_us)) {
+            const target = @max((self.policy.since orelse now) + action_delay_us, self.policy.retry_at);
+            const remaining: u32 = @intCast(@max(@as(i64, 0), @divTrunc(target - now + 999, 1000)));
+            self.loop.after(&self.timer, remaining, self, onTimer);
+        }
+        fn onTimer(self: *Guard) void {
+            if (self.stopping or self.state.warning() != .action) return;
+            const now = std.Io.Clock.awake.now(self.io).toMicroseconds();
+            if (self.policy.update(self.state, now, action_delay_us)) {
                 self.policy.done = true;
                 Job.start(self) catch {
                     self.policy.done = false;
-                    self.policy.retry_at = std.Io.Clock.awake.now(self.io).toMicroseconds() + 60 * 1000000;
+                    self.policy.retry_at = now + 60 * 1000000;
+                    self.schedule(now);
                 };
+            } else {
+                self.schedule(now);
             }
-            return true;
         }
     };
     const Job = struct {
@@ -624,8 +627,10 @@ pub const critical = struct {
         fn finish(self: *Job, success: bool) void {
             const guard = self.guard;
             if (!success and self.current()) {
+                const now = std.Io.Clock.awake.now(guard.io).toMicroseconds();
                 guard.policy.done = false;
-                guard.policy.retry_at = std.Io.Clock.awake.now(guard.io).toMicroseconds() + 60 * 1000000;
+                guard.policy.retry_at = now + 60 * 1000000;
+                guard.schedule(now);
                 std.log.warn("battery: critical power action unavailable; retrying in one minute", .{});
             }
             for (guard.jobs.items, 0..) |job, i| if (job == self) {

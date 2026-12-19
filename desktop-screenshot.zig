@@ -46,7 +46,6 @@ pub const FrameCapture = struct {
     mapped: ?native.ShmBuffer = null,
     done: bool = false,
     failed: bool = false,
-    y_invert: bool = false,
     owner: ?*@import("desktop-portal-capture.zig").Capture = null,
     reported: bool = false,
 
@@ -148,7 +147,7 @@ pub const FrameCapture = struct {
         }
     }
 
-    pub fn onReady(self: *FrameCapture) void {
+    fn onReady(self: *FrameCapture) void {
         const formats = wl.wl_shm.Format;
         if (self.mapped) |mapped| {
             const memory = mapped.memory;
@@ -189,6 +188,8 @@ pub const SelectionOverlay = struct {
         hint: ?[]const u8 = null,
         min_size: i32 = 4,
         cancel_on_other_button: bool = false,
+        done: ?*const fn (?*anyopaque) void = null,
+        done_data: ?*anyopaque = null,
     };
     pub const Result = struct {
         rect: Rect,
@@ -290,7 +291,7 @@ pub const SelectionOverlay = struct {
                     .height = @intCast(self.surface.height),
                 };
                 owner.dragging = false;
-                owner.done = true;
+                owner.finish();
             }
         }
         fn key(self: *Layer, _: *native.Surface, code: u32, pressed: bool) void {
@@ -299,6 +300,7 @@ pub const SelectionOverlay = struct {
         }
     };
     allocator: std.mem.Allocator,
+    loop: *mainloop.MainLoop,
     resources: *Resources,
     client: ?*native.Client = null,
     listener: native.Listener = undefined,
@@ -312,18 +314,19 @@ pub const SelectionOverlay = struct {
     dragging: bool = false,
     selected: ?Result = null,
     done: bool = false,
+    notify_idle: u32 = 0,
 
     pub fn start(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, options: Config) !*SelectionOverlay {
         const self = try allocator.create(SelectionOverlay);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .resources = resources, .options = options };
+        self.* = .{ .allocator = allocator, .loop = loop, .resources = resources, .options = options };
         const client = try native.Client.create(allocator, io, environ, loop, true);
         self.client = client;
         errdefer self.destroy();
         self.listener = .{ .callbacks = .{ .added = mainloop.erase(added), .removed = mainloop.erase(removed) }, .data = self };
         try client.subscribe(&self.listener);
         try client.start();
-        if (!self.hasLayers()) return error.NoOutputs;
+        if (!self.hasLayers() or !client.hasInput()) return error.NoOutputs;
         return self;
     }
     pub fn hide(self: *SelectionOverlay) void {
@@ -332,6 +335,7 @@ pub const SelectionOverlay = struct {
     pub fn destroy(self: *SelectionOverlay) void {
         const allocator = self.allocator;
         self.done = true;
+        self.loop.cancel(&self.notify_idle);
         while (self.layers.pop()) |layer| layer.destroy();
         self.layers.deinit(allocator);
         self.layers = .empty;
@@ -341,19 +345,19 @@ pub const SelectionOverlay = struct {
         }
         allocator.destroy(self);
     }
-    pub fn isActive(self: *SelectionOverlay) bool {
-        const client = self.client orelse return false;
-        if (client.failed or !client.hasInput() or !self.hasLayers()) {
-            self.cancel();
-            return false;
-        }
-        return !self.done;
+    fn finish(self: *SelectionOverlay) void {
+        if (self.done) return;
+        self.done = true;
+        if (self.options.done != null) self.loop.later(&self.notify_idle, self, notifyDone);
+    }
+    fn notifyDone(self: *SelectionOverlay) void {
+        if (self.options.done) |cb| cb(self.options.done_data);
     }
     fn cancel(self: *SelectionOverlay) void {
         if (self.done) return;
         self.dragging = false;
         self.selected = null;
-        self.done = true;
+        self.finish();
     }
     fn hasLayers(self: *SelectionOverlay) bool {
         for (self.layers.items) |layer| if (layer.surface.role != null) return true;
@@ -364,20 +368,21 @@ pub const SelectionOverlay = struct {
         if (self.options.requested) |name| if (!std.mem.eql(u8, name, std.mem.sliceTo(&output.label, 0))) return;
         const layer = Layer.create(self, output) catch |err| {
             std.log.err("screenshot selection: {s}", .{@errorName(err)});
-            self.done = true;
+            self.finish();
             return;
         };
         self.layers.append(self.allocator, layer) catch @panic("out of memory");
     }
     fn removed(self: *SelectionOverlay, output: *native.Output) void {
         for (self.layers.items, 0..) |layer, i| if (layer.surface.output == output) {
-            if (self.active == layer) {
+            const was_active = self.active == layer;
+            if (was_active) {
                 self.active = null;
                 self.selected = null;
-                self.done = true;
             }
             _ = self.layers.orderedRemove(i);
             layer.destroy();
+            if (was_active or !self.hasLayers()) self.cancel();
             return;
         };
     }
@@ -446,19 +451,16 @@ pub const Service = struct {
     selection: ?*SelectionOverlay = null,
     capture: ?*Capture = null,
     selected: ?SelectionOverlay.Result = null,
-    timer: u32 = 0,
 
     pub fn start(self: *Service) void {
         if (self.selection != null or self.capture != null) return;
-        self.selection = SelectionOverlay.start(self.allocator, self.io, self.environ, self.loop, self.resources, .{}) catch |err| {
+        self.selection = SelectionOverlay.start(self.allocator, self.io, self.environ, self.loop, self.resources, .{ .done = mainloop.erase(selectionDone), .done_data = self }) catch |err| {
             std.log.err("screenshot selection: {s}", .{@errorName(err)});
             return;
         };
-        self.timer = self.loop.timeout(16, self, pollSelection);
     }
 
     pub fn deinit(self: *Service) void {
-        self.loop.cancel(&self.timer);
         if (self.selection) |overlay| overlay.destroy();
         self.selection = null;
         if (self.capture) |cap| cap.destroy();
@@ -466,24 +468,18 @@ pub const Service = struct {
         self.selected = null;
     }
 
-    fn pollSelection(self: *Service) bool {
-        const overlay = self.selection orelse {
-            self.timer = 0;
-            return false;
-        };
-        if (overlay.isActive()) return true;
-        self.timer = 0;
+    fn selectionDone(self: *Service) void {
+        const overlay = self.selection orelse return;
         const result = overlay.selected;
         overlay.destroy();
         self.selection = null;
-        const chosen = result orelse return false;
+        const chosen = result orelse return;
         self.selected = chosen;
         self.capture = Capture.create(self.allocator, self.io, self.environ, self.loop, std.mem.sliceTo(&chosen.output_name, 0), true, mainloop.erase(captured), self) catch |err| {
             std.log.err("screenshot capture: {s}", .{@errorName(err)});
             self.selected = null;
-            return false;
+            return;
         };
-        return false;
     }
 
     fn captured(self: *Service, source: ?Image) void {
@@ -516,14 +512,7 @@ pub const Service = struct {
         const x1: u32 = @intCast(std.math.clamp(rx +| rw, 0, @as(i32, @intCast(image.width))));
         const y1: u32 = @intCast(std.math.clamp(ry +| rh, 0, @as(i32, @intCast(image.height))));
         if (x1 <= x0 or y1 <= y0) return error.CaptureFailed;
-        const offset = @as(usize, y0) * image.stride + @as(usize, x0) * 4;
-        const encoded = try png.encode(self.allocator, .{
-            .pixels = @alignCast(image.pixels[offset..]),
-            .width = x1 - x0,
-            .height = y1 - y0,
-            .stride = image.stride,
-            .format = .xrgb,
-        });
+        const encoded = try @import("desktop-portal-capture.zig").encodeCropPng(self.allocator, image, x0, y0, x1 - x0, y1 - y0);
         defer self.allocator.free(encoded);
 
         const files = @import("desktop-paths.zig");
@@ -546,7 +535,7 @@ pub const Service = struct {
 };
 
 test "selection rectangles normalize reverse drags and clamp to one output" {
-    var selection: SelectionOverlay = .{ .allocator = std.testing.allocator, .resources = undefined, .start_x = 400, .start_y = 270, .current_x = 100, .current_y = 90 };
+    var selection: SelectionOverlay = .{ .allocator = std.testing.allocator, .loop = undefined, .resources = undefined, .start_x = 400, .start_y = 270, .current_x = 100, .current_y = 90 };
     try std.testing.expectEqual(Rect{ .x = 100, .y = 90, .w = 300, .h = 180 }, selection.rectangle(1280, 720));
     selection.start_x = -30;
     selection.start_y = -50;
@@ -559,7 +548,7 @@ test "Escape during a drag ignores queued pointer events" {
     var env: testing.Env = undefined;
     try env.init();
     defer env.deinit();
-    var selection: SelectionOverlay = .{ .allocator = std.testing.allocator, .resources = &env.resources, .dragging = true };
+    var selection: SelectionOverlay = .{ .allocator = std.testing.allocator, .loop = &env.loop, .resources = &env.resources, .dragging = true };
     var surface: native.Surface = undefined;
     var layer: SelectionOverlay.Layer = .{ .owner = &selection, .renderer = .{ .resources = &env.resources }, .surface = &surface };
     selection.active = &layer;

@@ -20,10 +20,7 @@ const invalid = spa.PW_ID_ANY;
 
 pub const State = enum(u8) { connecting, paused, streaming, failed, finished };
 
-pub const Direction = enum(u32) { input = spa.SPA_DIRECTION_INPUT, output = spa.SPA_DIRECTION_OUTPUT };
-
 pub const PortSpec = struct {
-    direction: Direction = .output,
     properties: []const [2][]const u8,
     enum_format: []const u8,
 };
@@ -41,6 +38,7 @@ pub const Handler = struct {
     context: *anyopaque,
     format: *const fn (context: *anyopaque, port: u32, format: []const u8, out: []align(8) u8) ?[]const u8,
     process: *const fn (context: *anyopaque, cycle: *Cycle) void,
+    changed: ?*const fn (context: *anyopaque) void = null,
 };
 
 const Activation = spa.pw_node_activation;
@@ -127,7 +125,7 @@ pub const Node = struct {
         errdefer self.arena.deinit();
         const arena = self.arena.allocator();
         self.ports = try arena.alloc(Port, options.ports.len);
-        for (options.ports, self.ports) |spec, *port| port.* = .{ .spec = .{ .direction = spec.direction, .properties = try copyProperties(arena, spec.properties), .enum_format = try arena.dupe(u8, spec.enum_format) } };
+        for (options.ports, self.ports) |spec, *port| port.* = .{ .spec = .{ .properties = try copyProperties(arena, spec.properties), .enum_format = try arena.dupe(u8, spec.enum_format) } };
         for (properties) |entry| {
             if (std.mem.eql(u8, entry[0], "node.driver")) self.driver = std.mem.eql(u8, entry[1], "true");
         }
@@ -192,8 +190,8 @@ pub const Node = struct {
             update.pod(props_param);
         } else update.int(0);
         update.beginStruct();
-        update.uint(self.portCount(.input));
-        update.uint(self.portCount(.output));
+        update.uint(0);
+        update.uint(@intCast(self.ports.len));
         update.long(if (initial) spa.SPA_NODE_CHANGE_MASK_FLAGS | spa.SPA_NODE_CHANGE_MASK_PROPS | spa.SPA_NODE_CHANGE_MASK_PARAMS else spa.SPA_NODE_CHANGE_MASK_PARAMS);
         update.long(spa.SPA_NODE_FLAG_RT);
         items(update, if (initial) properties else &.{});
@@ -208,24 +206,12 @@ pub const Node = struct {
         _ = try self.connection.end(self.proxy, spa.PW_CLIENT_NODE_METHOD_UPDATE);
     }
 
-    fn portCount(self: *Node, direction: Direction) u32 {
-        var count: u32 = 0;
-        for (self.ports) |port| count += @intFromBool(port.spec.direction == direction);
-        return count;
-    }
-
-    fn portIndex(self: *Node, port: *const Port) u32 {
-        var index: u32 = 0;
-        for (self.ports[0 .. port - self.ports.ptr]) |other| index += @intFromBool(other.spec.direction == port.spec.direction);
-        return index;
-    }
-
     fn updatePort(self: *Node, port: *Port) !void {
         var io: [64]u8 align(8) = undefined;
         const io_param = paramIO(&io);
         var message = self.connection.begin();
-        message.uint(@backingInt(port.spec.direction));
-        message.uint(self.portIndex(port));
+        message.uint(spa.SPA_DIRECTION_OUTPUT);
+        message.uint(@intCast(port - self.ports.ptr));
         message.int(spa.PW_CLIENT_NODE_PORT_UPDATE_PARAMS | spa.PW_CLIENT_NODE_PORT_UPDATE_INFO);
         const count: i32 = 2 + @as(i32, @intFromBool(port.format != null)) + @as(i32, @intFromBool(port.buffers_param != null));
         message.int(count);
@@ -252,12 +238,17 @@ pub const Node = struct {
         _ = try self.connection.end(self.proxy, spa.PW_CLIENT_NODE_METHOD_PORT_UPDATE);
     }
 
+    fn notifyChanged(self: *Node) void {
+        if (self.handler.changed) |cb| cb(self.handler.context);
+    }
+
     fn run(self: *Node) void {
         if (self.loop()) |_| unreachable else |err| switch (err) {
             error.Canceled => return,
             error.Finished => self.state.store(.finished, .release),
             else => self.state.store(.failed, .release),
         }
+        self.notifyChanged();
         self.leave();
     }
 
@@ -270,7 +261,7 @@ pub const Node = struct {
             var cycle_count: u64 = 0;
             var cycle_data = [_][]u8{std.mem.asBytes(&cycle_count)};
             var socket_data = [_][]u8{try self.connection.readBuffer()};
-            var control: [wire.control_capacity]u8 align(8) = undefined;
+            var control: [wire.control_capacity]u8 align(std.Io.net.cmsg_align) = undefined;
             var storage: [3]std.Io.Operation.Storage = undefined;
             var batch: std.Io.Batch = .init(&storage);
             batch.addAt(@backingInt(Wait.wake), .{ .file_read_streaming = .{ .file = std.Io.File{ .handle = self.wake[0], .flags = .{ .nonblocking = false } }, .data = &wake_data } });
@@ -330,6 +321,7 @@ pub const Node = struct {
                 if (id == self.proxy) {
                     self.global_id.store(global, .release);
                     if (self.state.load(.acquire) == .connecting) self.state.store(.paused, .release);
+                    self.notifyChanged();
                 }
             },
             spa.PW_CORE_EVENT_ADD_MEM => {
@@ -456,12 +448,8 @@ pub const Node = struct {
     }
 
     fn findPort(self: *Node, direction: u32, index: u32) !*Port {
-        var remaining = index;
-        for (self.ports) |*port| if (@backingInt(port.spec.direction) == direction) {
-            if (remaining == 0) return port;
-            remaining -= 1;
-        };
-        return error.Protocol;
+        if (direction != spa.SPA_DIRECTION_OUTPUT or index >= self.ports.len) return error.Protocol;
+        return &self.ports[index];
     }
 
     fn mixEntry(self: *Node, port: *Port, id: u32) !*Mix {
@@ -619,6 +607,7 @@ pub const Node = struct {
         @atomicStore(u32, &self.own().status, finished_status, .seq_cst);
         self.running = true;
         self.state.store(.streaming, .release);
+        self.notifyChanged();
     }
 
     fn stop(self: *Node) void {
@@ -627,6 +616,7 @@ pub const Node = struct {
         const old = @atomicRmw(u32, &self.own().status, .Xchg, inactive, .seq_cst);
         if (old <= awake) self.triggerTargets(nanoseconds(self.io));
         if (self.state.load(.acquire) == .streaming) self.state.store(.paused, .release);
+        self.notifyChanged();
     }
 
     fn processNode(self: *Node, now: u64) !void {
@@ -700,19 +690,8 @@ pub const Node = struct {
         var buffers: [8]?Buffer = @splat(null);
         const count = @min(self.ports.len, buffers.len);
         var chosen: [8]usize = undefined;
-        var delivered: [8]?*spa.spa_io_buffers = @splat(null);
         for (self.ports[0..count], 0..) |*value, index| {
             if (value.buffers.items.len == 0 or value.mixes.items.len == 0) continue;
-            if (value.spec.direction == .input) {
-                const io = inputIo(value, parity) orelse continue;
-                if (@atomicLoad(i32, &io.status, .seq_cst) != spa.SPA_STATUS_HAVE_DATA) continue;
-                const id = @atomicLoad(u32, &io.buffer_id, .seq_cst);
-                if (id >= value.buffers.items.len) continue;
-                const buffer = value.buffers.items[id];
-                buffers[index] = .{ .data = buffer.data, .chunk = buffer.chunk };
-                delivered[index] = io;
-                continue;
-            }
             chosen[index] = value.next % value.buffers.items.len;
             value.next = chosen[index] + 1;
             const buffer = value.buffers.items[chosen[index]];
@@ -722,10 +701,8 @@ pub const Node = struct {
         var cycle: Cycle = .{ .duration = position.clock.duration, .rate = position.clock.rate.denom, .buffers = buffers[0..count] };
         self.handler.process(self.handler.context, &cycle);
         done.* = cycle.finished;
-        for (delivered[0..count]) |io| if (io) |value| @atomicStore(i32, &value.status, spa.SPA_STATUS_NEED_DATA, .seq_cst);
         var status: i32 = spa.SPA_STATUS_NEED_DATA;
         for (self.ports[0..count], buffers[0..count], 0..) |*value, buffer, index| {
-            if (value.spec.direction == .input) continue;
             const filled = buffer orelse continue;
             if (filled.chunk.size == 0) continue;
             status = spa.SPA_STATUS_HAVE_DATA;
@@ -740,12 +717,6 @@ pub const Node = struct {
         return status;
     }
 };
-
-fn inputIo(port: *Port, parity: u64) ?*spa.spa_io_buffers {
-    const map = port.mixes.items[0].map orelse return null;
-    const slot: usize = if (map.bytes.len >= 2 * @sizeOf(spa.spa_io_buffers)) @intCast(parity) else 0;
-    return @ptrCast(@alignCast(map.bytes[slot * @sizeOf(spa.spa_io_buffers) ..].ptr));
-}
 
 const get = Pod.word;
 

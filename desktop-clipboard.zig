@@ -54,7 +54,7 @@ pub const Device = struct {
         if (self.stopped) return callback(context, null);
         if (self.source) |source| if (source.is_text) return callback(context, source.bytes);
         const offer = self.selection orelse return callback(context, null);
-        const mime = offer.mime orelse return callback(context, null);
+        const mime = offer.choose(&.{ utf8, "text/plain", "UTF8_STRING" }) orelse return callback(context, null);
         var fds: [2]i32 = undefined;
         if (linux.pipe2(&fds, .{ .CLOEXEC = true }) != 0) return callback(context, null);
         const request = self.seat.client.allocator.create(Request) catch {
@@ -116,12 +116,20 @@ pub const Device = struct {
 const Offer = struct {
     allocator: std.mem.Allocator,
     proxy: wl.zwlr_data_control_offer_v1,
-    mime: ?[]const u8 = null,
+    mimes: std.ArrayList([]u8) = .empty,
     fn offerEvent(self: *Offer, _: wl.zwlr_data_control_offer_v1, event: wl.zwlr_data_control_offer_v1.Event) void {
-        const value = event.offer.mime_type;
-        if (std.mem.eql(u8, value, utf8)) self.mime = utf8 else if (self.mime == null and (std.mem.eql(u8, value, "text/plain") or std.mem.eql(u8, value, "UTF8_STRING"))) self.mime = if (std.mem.eql(u8, value, "UTF8_STRING")) "UTF8_STRING" else "text/plain";
+        const dup = self.allocator.dupe(u8, event.offer.mime_type) catch return;
+        self.mimes.append(self.allocator, dup) catch self.allocator.free(dup);
+    }
+    fn choose(self: *const Offer, preferred: []const []const u8) ?[]const u8 {
+        for (preferred) |pref| {
+            for (self.mimes.items) |m| if (std.mem.eql(u8, m, pref)) return m;
+        }
+        return null;
     }
     fn destroy(self: *Offer) void {
+        for (self.mimes.items) |m| self.allocator.free(m);
+        self.mimes.deinit(self.allocator);
         self.proxy.destroy();
         self.allocator.destroy(self);
     }
@@ -244,6 +252,24 @@ const Request = struct {
 
 const native = @import("desktop-surface.zig");
 
+const CliClient = struct {
+    client: *native.Client,
+    manager: wl.zwlr_data_control_manager_v1,
+    device: wl.zwlr_data_control_device_v1,
+
+    fn open(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !CliClient {
+        const client = try native.Client.create(allocator, io, environ, loop, true);
+        errdefer client.destroy();
+        const manager = client.clipboard_manager orelse return error.ClipboardFailed;
+        if (client.seats.items.len == 0) return error.ClipboardFailed;
+        return .{ .client = client, .manager = manager, .device = manager.get_data_device(client.seats.items[0].proxy) };
+    }
+    fn deinit(self: *CliClient) void {
+        self.device.destroy();
+        self.client.destroy();
+    }
+};
+
 fn copyBytes(io: std.Io, environ: *const std.process.Environ.Map, data: []const u8, mime: ?[]const u8, primary: bool, paste_once: bool) !void {
     const created = linux.memfd_create("desktop-clipboard", linux.MFD.CLOEXEC);
     if (linux.errno(created) != .SUCCESS) return error.ClipboardFailed;
@@ -361,14 +387,10 @@ pub fn runCopy(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pro
     }
 
     if (clear) {
-        const client = native.Client.create(allocator, io, environ, loop, true) catch return 1;
-        defer client.destroy();
-        const mgr = client.clipboard_manager orelse return 1;
-        if (client.seats.items.len == 0) return 1;
-        const device = mgr.get_data_device(client.seats.items[0].proxy);
-        defer device.destroy();
-        if (primary) device.set_primary_selection(null) else device.set_selection(null);
-        client.connection.roundtrip() catch return 1;
+        var cli = CliClient.open(allocator, io, environ, loop) catch return 1;
+        defer cli.deinit();
+        if (primary) cli.device.set_primary_selection(null) else cli.device.set_selection(null);
+        cli.client.connection.roundtrip() catch return 1;
         return 0;
     }
 
@@ -396,89 +418,56 @@ pub fn runCopy(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pro
         return 0;
     }
 
-    const client = native.Client.create(allocator, io, environ, loop, true) catch return 1;
-    defer client.destroy();
-    const mgr = client.clipboard_manager orelse return 1;
-    if (client.seats.items.len == 0) return 1;
+    var cli = CliClient.open(allocator, io, environ, loop) catch return 1;
+    defer cli.deinit();
 
-    const source = mgr.create_data_source();
+    const source = cli.manager.create_data_source();
     defer source.destroy();
     if (mime) |m| {
         source.offer(m);
         if (std.mem.eql(u8, m, "image/png")) source.offer("image/x-png");
     } else {
-        source.offer(utf8);
-        source.offer("text/plain");
-        source.offer("UTF8_STRING");
-        source.offer("STRING");
-        source.offer("TEXT");
+        for ([_][]const u8{ utf8, "text/plain", "UTF8_STRING", "STRING", "TEXT" }) |m| source.offer(m);
     }
 
     var offer = CliSource{ .io = io, .data = data, .paste_once = paste_once };
     source.listen(CliSource, &offer, CliSource.sourceEvent);
 
-    const device = mgr.get_data_device(client.seats.items[0].proxy);
-    defer device.destroy();
-    if (primary) device.set_primary_selection(source) else device.set_selection(source);
-    client.connection.roundtrip() catch return 1;
+    if (primary) cli.device.set_primary_selection(source) else cli.device.set_selection(source);
+    cli.client.connection.roundtrip() catch return 1;
     if (ready_fd) |fd| {
         std.Io.File.writeStreamingAll(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io, "1") catch {};
         std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
     }
 
-    while (!offer.done) client.connection.dispatch() catch break;
-    client.flush();
+    while (!offer.done) cli.client.connection.dispatch() catch break;
+    cli.client.flush();
     return 0;
 }
 
-const PasteOffer = struct {
-    allocator: std.mem.Allocator,
-    proxy: wl.zwlr_data_control_offer_v1,
-    mimes: std.ArrayList([]u8) = .empty,
-
-    fn offerEvent(self: *PasteOffer, _: wl.zwlr_data_control_offer_v1, event: wl.zwlr_data_control_offer_v1.Event) void {
-        const dup = self.allocator.dupe(u8, event.offer.mime_type) catch return;
-        self.mimes.append(self.allocator, dup) catch self.allocator.free(dup);
-    }
-
-    fn destroy(self: *PasteOffer) void {
-        for (self.mimes.items) |m| self.allocator.free(m);
-        self.mimes.deinit(self.allocator);
-        self.proxy.destroy();
-        self.allocator.destroy(self);
-    }
-};
-
 const PasteDevice = struct {
     allocator: std.mem.Allocator,
-    offers: std.ArrayList(*PasteOffer) = .empty,
-    selection: ?*PasteOffer = null,
-    primary_selection: ?*PasteOffer = null,
+    offers: std.ArrayList(*Offer) = .empty,
+    selection: ?*Offer = null,
+    primary_selection: ?*Offer = null,
 
     fn deviceEvent(self: *PasteDevice, _: wl.zwlr_data_control_device_v1, event: wl.zwlr_data_control_device_v1.Event) void {
         switch (event) {
             .data_offer => |value| {
-                const offer = self.allocator.create(PasteOffer) catch return;
+                const offer = self.allocator.create(Offer) catch return;
                 offer.* = .{ .allocator = self.allocator, .proxy = value.id };
                 self.offers.append(self.allocator, offer) catch return self.allocator.destroy(offer);
-                value.id.listen(PasteOffer, offer, PasteOffer.offerEvent);
+                value.id.listen(Offer, offer, Offer.offerEvent);
             },
-            .selection => |value| {
-                self.selection = null;
-                if (value.id) |id| for (self.offers.items) |o| if (o.proxy.proxy.id == id.proxy.id) {
-                    self.selection = o;
-                    break;
-                };
-            },
-            .primary_selection => |value| {
-                self.primary_selection = null;
-                if (value.id) |id| for (self.offers.items) |o| if (o.proxy.proxy.id == id.proxy.id) {
-                    self.primary_selection = o;
-                    break;
-                };
-            },
+            .selection => |value| self.selection = self.findOffer(value.id),
+            .primary_selection => |value| self.primary_selection = self.findOffer(value.id),
             .finished => {},
         }
+    }
+    fn findOffer(self: *const PasteDevice, id: ?wl.zwlr_data_control_offer_v1) ?*Offer {
+        const target = id orelse return null;
+        for (self.offers.items) |o| if (o.proxy.proxy.id == target.proxy.id) return o;
+        return null;
     }
 
     fn deinit(self: *PasteDevice) void {
@@ -515,17 +504,13 @@ pub fn runPaste(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pr
         }
     }
 
-    const client = native.Client.create(allocator, io, environ, loop, true) catch return 1;
-    defer client.destroy();
-    const mgr = client.clipboard_manager orelse return 1;
-    if (client.seats.items.len == 0) return 1;
+    var cli = CliClient.open(allocator, io, environ, loop) catch return 1;
+    defer cli.deinit();
 
     var state = PasteDevice{ .allocator = allocator };
     defer state.deinit();
-    const device = mgr.get_data_device(client.seats.items[0].proxy);
-    defer device.destroy();
-    device.listen(PasteDevice, &state, PasteDevice.deviceEvent);
-    client.connection.roundtrip() catch return 1;
+    cli.device.listen(PasteDevice, &state, PasteDevice.deviceEvent);
+    cli.client.connection.roundtrip() catch return 1;
 
     const offer = (if (primary) state.primary_selection else state.selection) orelse return 1;
     const stdout = std.Io.File.stdout();
@@ -537,24 +522,16 @@ pub fn runPaste(allocator: std.mem.Allocator, io: std.Io, environ: *const std.pr
         return 0;
     }
 
-    const chosen: []const u8 = blk: {
-        if (requested) |req| {
-            for (offer.mimes.items) |m| if (std.mem.eql(u8, m, req)) break :blk m;
-            return 1;
-        }
-        const preferred = [_][]const u8{ utf8, "UTF8_STRING", "text/plain", "TEXT", "STRING" };
-        for (preferred) |pref| {
-            for (offer.mimes.items) |m| if (std.mem.eql(u8, m, pref)) break :blk m;
-        }
-        if (offer.mimes.items.len == 0) return 1;
-        break :blk offer.mimes.items[0];
-    };
+    const chosen: []const u8 = if (requested) |req|
+        offer.choose(&.{req}) orelse return 1
+    else
+        offer.choose(&.{ utf8, "UTF8_STRING", "text/plain", "TEXT", "STRING" }) orelse if (offer.mimes.items.len > 0) offer.mimes.items[0] else return 1;
 
     var fds: [2]i32 = undefined;
     if (linux.pipe2(&fds, .{ .CLOEXEC = true }) != 0) return 1;
     offer.proxy.receive(chosen, fds[1]);
     std.Io.File.close(.{ .handle = fds[1], .flags = .{ .nonblocking = false } }, io);
-    client.flush();
+    cli.client.flush();
 
     const read_file = std.Io.File{ .handle = fds[0], .flags = .{ .nonblocking = false } };
     defer read_file.close(io);

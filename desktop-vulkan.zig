@@ -20,7 +20,7 @@ const kms = @import("desktop-drm.zig");
 pub const Error = error{ NoVulkan, NoDevice, NoShaders, NoSurface, OutOfMemory };
 
 pub const FormatModifier = extern struct { format: u32, pad: u32 = 0, modifier: u64 };
-pub const modifier_invalid: u64 = 0x00ffffffffffffff;
+pub const modifier_invalid = kms.modifier_invalid;
 const modifier_linear: u64 = 0;
 
 const IntelLayout = struct { modifier: u64, stride: u32, rows: u32 };

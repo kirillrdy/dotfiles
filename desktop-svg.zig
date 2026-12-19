@@ -1448,10 +1448,7 @@ const Pattern = struct {
         const sy = @as(f64, @floatFromInt(th)) / rect[3];
         var content: vec.Transform = .identity;
         if (chainAttribute(chain, "viewBox")) |value| {
-            var view: [4]f64 = undefined;
-            var scanner: Scanner = .{ .text = value };
-            for (&view) |*number| number.* = scanner.number() orelse 0;
-            if (view[2] > 0 and view[3] > 0) content = viewportTransform(view, .{ 0, 0, rect[2], rect[3] }, parseAspect(chainAttribute(chain, "preserveAspectRatio")));
+            if (parseViewBox(value)) |view| content = viewportTransform(view, .{ 0, 0, rect[2], rect[3] }, parseAspect(chainAttribute(chain, "preserveAspectRatio")));
         } else if (content_bbox) {
             content = .{ .a = bw, .d = bh };
         }

@@ -19,7 +19,6 @@ pub const Label = struct {
     size: f64 = 0,
     limit: ?u32 = null,
     bold: bool = false,
-    markup: bool = false,
     pub fn set(self: *Label, allocator: std.mem.Allocator, value: []const u8) void {
         if (std.mem.eql(u8, self.value, value)) return;
         const copy = allocator.dupe(u8, value) catch @panic("out of memory");
@@ -31,17 +30,16 @@ pub const Label = struct {
         if (self.owned) allocator.free(self.value);
         self.* = .{};
     }
-    pub fn prepare(self: *Label, allocator: std.mem.Allocator, renderer: *text.Renderer, scale: u32, size: f64, bold: bool, limit: ?u32, markup: bool) !void {
-        if (self.scale == scale and self.size == size and self.limit == limit and self.bold == bold and self.markup == markup) return;
+    pub fn prepare(self: *Label, allocator: std.mem.Allocator, renderer: *text.Renderer, scale: u32, size: f64, bold: bool, limit: ?u32) !void {
+        if (self.scale == scale and self.size == size and self.limit == limit and self.bold == bold) return;
         if (self.mask) |mask| mask.deinit(allocator);
         self.mask = null;
         self.scale = 0;
-        self.mask = try renderer.renderLayout(allocator, self.value, .{ .weight = if (bold) 700 else 400, .size = size, .scale = @floatFromInt(scale), .width = if (limit) |w| w * scale else null, .lines = if (limit != null or std.mem.indexOfScalar(u8, self.value, '\n') != null) 8 else null, .markup = markup });
+        self.mask = try renderer.renderLayout(allocator, self.value, .{ .weight = if (bold) 700 else 400, .size = size, .scale = @floatFromInt(scale), .width = if (limit) |w| w * scale else null, .lines = if (limit != null or std.mem.indexOfScalar(u8, self.value, '\n') != null) 8 else null });
         self.scale = scale;
         self.size = size;
         self.limit = limit;
         self.bold = bold;
-        self.markup = markup;
     }
     pub fn width(self: *const Label) f64 {
         return if (self.mask) |m| @as(f64, @floatFromInt(m.logical_width)) / @as(f64, @floatFromInt(self.scale)) else 0;
@@ -83,7 +81,7 @@ pub const Tooltip = struct {
         if (!self.visible or self.label.value.len == 0) return;
         const logical_width = target.width / scale;
         const logical_height = target.height / scale;
-        try self.label.prepare(allocator, renderer, scale, 12, false, logical_width -| 32, false);
+        try self.label.prepare(allocator, renderer, scale, 12, false, logical_width -| 32);
         const w = @min(@as(f64, @floatFromInt(logical_width)), self.label.width() + 16);
         const h = self.label.height() + 12;
         const x = std.math.clamp(self.x + 12, 0, @max(0, @as(f64, @floatFromInt(logical_width)) - w));
@@ -116,7 +114,7 @@ pub const Item = struct {
         self.icon_scale = 0;
     }
     fn prepare(self: *Item, resources: *Resources, allocator: std.mem.Allocator, renderer: *text.Renderer, scale: u32, small: bool, tint: raster.Color) !void {
-        try self.label.prepare(allocator, renderer, scale, if (small) 12 else 14.666, true, null, false);
+        try self.label.prepare(allocator, renderer, scale, if (small) 12 else 14.666, true, null);
         if (self.icon_scale == scale) return;
         if (self.image) |image| allocator.free(image.pixels);
         self.image = null;
@@ -142,7 +140,6 @@ pub const Graph = struct {
     series: u32 = 0,
     sequence: i64 = -1,
     maximum: f64 = 100,
-    autoscale: i32 = 0,
     tooltip: Label = .{},
     name: Label = .{},
     pub fn deinit(self: *Graph, allocator: std.mem.Allocator) void {
@@ -151,10 +148,10 @@ pub const Graph = struct {
     }
     pub fn paint(self: *const Graph, canvas: raster.Canvas, x: f64, width: f64, height: f64, foreground: raster.Color) void {
         if (width <= 0 or height <= 0) return;
-        canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = x, .y = 0, .width = width, .height = height }, .radius = 0 } }}, withAlpha(foreground, @as(f64, 0x16) / 255.0));
+        canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = x, .y = 0, .width = width, .height = height }, .radius = 0 } }}, foreground.withAlpha(@as(f64, 0x16) / 255.0));
         if (self.series == 0 or self.count < 2) return;
         var maximum = self.maximum;
-        if (self.autoscale != 0) {
+        if (maximum <= 0) {
             maximum = 1;
             for (self.history[self.series - 1][0..self.count]) |v| maximum = @max(maximum, v);
             maximum = std.math.pow(f64, 2, @ceil(std.math.log2(maximum)));
@@ -215,7 +212,6 @@ pub const View = struct {
     window_pace: [2]?f64 = .{ null, null },
     disk: bool = false,
     hovered: bool = false,
-    focus: bool = false,
     overview: bool = false,
     workspace_count: u8 = 2,
     workspace_active: u8 = 0,
@@ -240,11 +236,11 @@ pub const View = struct {
         } else if (self.monitors) {
             if (!self.compact) for (&self.graphs, [_][]const u8{ "cpu", "mem", "net" }) |*graph, name| {
                 graph.name.set(allocator, name);
-                try graph.name.prepare(allocator, &self.renderer, scale, 9.166, true, null, false);
+                try graph.name.prepare(allocator, &self.renderer, scale, 9.166, true, null);
             };
             x += 3 * self.graphSlot();
         } else if (self.clock.value.len != 0) {
-            try self.clock.prepare(allocator, &self.renderer, scale, 14.666, true, null, false);
+            try self.clock.prepare(allocator, &self.renderer, scale, 14.666, true, null);
             x += self.clock.width();
         } else for (&self.items) |*item| {
             if (!item.visible) continue;
@@ -286,8 +282,8 @@ pub const View = struct {
         const canvas: raster.Canvas = .{ .target = buffer, .scale = scale };
         const fg = if (self.overview) overview_foreground else self.foreground;
         const pill_color: ?raster.Color = if (self.activities and self.overview)
-            .{ .red = fg.red, .green = fg.green, .blue = fg.blue, .alpha = if (self.hovered or self.focus) 0.32 else 0.28 }
-        else if ((self.hovered or self.focus) and !self.disk)
+            .{ .red = fg.red, .green = fg.green, .blue = fg.blue, .alpha = if (self.hovered) 0.32 else 0.28 }
+        else if (self.hovered and !self.disk)
             .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.17 }
         else
             null;
@@ -316,7 +312,7 @@ pub const View = struct {
                         const alpha = m.pixels[y * m.width + column];
                         const px: i32 = @intFromFloat(x * scale + @as(f64, @floatFromInt(y)));
                         const py: i32 = @intFromFloat((height * scale + @as(f64, @floatFromInt(m.width))) / 2 - @as(f64, @floatFromInt(column)));
-                        raster.mask(buffer, .{ .x = px, .y = py, .width = 1, .height = 1 }, &.{alpha}, withAlpha(fg, 0.75));
+                        raster.mask(buffer, .{ .x = px, .y = py, .width = 1, .height = 1 }, &.{alpha}, fg.withAlpha(0.75));
                     };
                 }
                 graph.paint(canvas, x + self.graphLabel(), self.graph_width, height, fg);
@@ -344,14 +340,10 @@ const usage_bar_gap: f64 = 3;
 const usage_bar_width: f64 = 44;
 const usage_bar_spacing: f64 = 8;
 
-fn withAlpha(color: raster.Color, alpha: f64) raster.Color {
-    return .{ .red = color.red, .green = color.green, .blue = color.blue, .alpha = alpha };
-}
-
 fn paintUsageBar(canvas: raster.Canvas, bar: raster.Rect, percent: f64, pace: ?f64, track: raster.Color) void {
     if (bar.width <= 0 or bar.height <= 0) return;
     const value = std.math.clamp(percent, 0, 100);
-    canvas.draw(&.{.{ .rounded = bar }}, withAlpha(track, 0.16));
+    canvas.draw(&.{.{ .rounded = bar }}, track.withAlpha(0.16));
     if (pace) |raw_pace| {
         const expected = std.math.clamp(raw_pace, 0, 100);
         const neutral = raster.hex(0x9ca3af);
@@ -418,13 +410,13 @@ pub const Usage = struct {
     }
     pub fn prepare(self: *Usage, allocator: std.mem.Allocator, scale: u32) !void {
         self.scale = scale;
-        for (&self.titles) |*label| try label.prepare(allocator, &self.renderer, scale, 13, true, null, false);
-        for (&self.percent) |*label| try label.prepare(allocator, &self.renderer, scale, 13, true, null, false);
-        for (&self.reset) |*label| try label.prepare(allocator, &self.renderer, scale, 11, false, 300, false);
-        try self.refresh.prepare(allocator, &self.renderer, scale, 12, true, null, false);
+        for (&self.titles) |*label| try label.prepare(allocator, &self.renderer, scale, 13, true, null);
+        for (&self.percent) |*label| try label.prepare(allocator, &self.renderer, scale, 13, true, null);
+        for (&self.reset) |*label| try label.prepare(allocator, &self.renderer, scale, 11, false, 300);
+        try self.refresh.prepare(allocator, &self.renderer, scale, 12, true, null);
         try self.prepareRefreshIcon(allocator, scale);
-        try self.checked.prepare(allocator, &self.renderer, scale, 10, false, 174, false);
-        try self.error_label.prepare(allocator, &self.renderer, scale, 11, false, 300, false);
+        try self.checked.prepare(allocator, &self.renderer, scale, 10, false, 174);
+        try self.error_label.prepare(allocator, &self.renderer, scale, 11, false, 300);
         self.height = @intFromFloat(280 + (if (self.error_label.value.len == 0) @as(f64, 0) else self.error_label.height() + 12));
     }
     fn prepareRefreshIcon(self: *Usage, allocator: std.mem.Allocator, scale: u32) !void {

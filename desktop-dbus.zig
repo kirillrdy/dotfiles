@@ -1507,7 +1507,6 @@ const standard_interfaces =
     \\  </interface>
     \\  <interface name="org.freedesktop.DBus.Peer">
     \\    <method name="Ping"/>
-    \\    <method name="GetMachineId"><arg type="s" name="machine_uuid" direction="out"/></method>
     \\  </interface>
     \\
 ;

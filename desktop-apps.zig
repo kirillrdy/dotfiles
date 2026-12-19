@@ -43,7 +43,6 @@ pub const Launcher = struct {
     search_focus: bool = true,
     search_hover: bool = false,
     search_hash: u64 = 0,
-    search_offset: f64 = 0,
     overview_search: bool = false,
     arrow_hover: ?view.PageArrow = null,
     arrow_pressed: ?view.PageArrow = null,
@@ -56,8 +55,7 @@ pub const Launcher = struct {
     }
     pub fn bind(self: *Launcher) void {
         if (self.search_input == null) {
-            self.search_input = input.Entry.create(self.allocator, self.io, self.loop, self.resources, mainloop.erase(inputChanged), self) catch @panic("out of memory");
-            self.search_input.?.makePublic();
+            self.search_input = input.Entry.create(self.allocator, self.loop, self.resources, false, mainloop.erase(inputChanged), self) catch @panic("out of memory");
         }
     }
     pub fn redraw(self: *Launcher) void {
@@ -118,7 +116,7 @@ pub const Launcher = struct {
         self.refresh();
     }
     pub fn searchText(self: *const Launcher) []const u8 {
-        return if (self.search_input) |entry_input| entry_input.buffer.valueZ() else "";
+        return if (self.search_input) |entry_input| entry_input.buffer.value() else "";
     }
     pub fn setSearch(self: *Launcher, value: []const u8) !void {
         const entry_input = self.search_input orelse return error.NotBound;
@@ -317,11 +315,8 @@ pub fn press(self: *Launcher, part: Part, x: f64, y: f64, modifiers: u32) void {
     if (part == .search) {
         self.focusSearch();
         if (x > 338 and self.searchText().len > 0) self.setSearch("") catch {} else {
-            self.search_input.?.buffer.cursor = searchPoint(self, x);
-            if (modifiers & 1 == 0) self.search_input.?.buffer.anchor = self.search_input.?.buffer.cursor;
-            self.search_input.?.revision += 1;
+            self.search_input.?.pointAt(x, 41, modifiers & 1 != 0);
             self.search_input.?.dragging = true;
-            inputChanged(self);
         }
     } else if (part == .grid) {
         self.focusGrid();
@@ -375,9 +370,7 @@ pub fn motion(self: *Launcher, part: Part, x: f64, y: f64) void {
     self.search_hover = part == .search;
     self.arrow_hover = if (part == .grid and !self.searchMode()) view.hitPageArrow(self.geometry, self.page, self.pageCount(), x, y) else null;
     if (self.search_input.?.dragging) {
-        self.search_input.?.buffer.cursor = searchPoint(self, x);
-        self.search_input.?.revision += 1;
-        inputChanged(self);
+        self.search_input.?.pointAt(x, 41, true);
     } else if (part == .grid) {
         if (self.searchMode()) {
             self.hover = self.searchGrid().hit(x, y);
@@ -401,24 +394,10 @@ pub fn scroll(self: *Launcher, amount: f64) void {
     }
 }
 
-fn searchPoint(self: *Launcher, x: f64) usize {
-    const value = self.searchText();
-    var previous: f64 = 0;
-    var offset: usize = 0;
-    while (offset < value.len) {
-        const next = offset + (std.unicode.utf8ByteSequenceLength(value[offset]) catch 1);
-        const advance = view.measure(self.allocator, &self.renderer, value[0..next], 1) catch previous;
-        if (x - 41 + self.search_offset < (previous + advance) / 2) return offset;
-        previous = advance;
-        offset = next;
-    }
-    return value.len;
-}
 pub fn paint(l: *Launcher, part: Part, target: raster.Buffer, scale: u32) void {
     @memset(target.pixels, 0xff222226);
     if (part == .search) {
-        const state = .{ .buffer = l.search_input.?.buffer, .focused = l.search_input.?.focused, .caret = l.search_input.?.caret };
-        view.paintSearch(l.resources, l.allocator, target, scale, &l.renderer, &l.search_view, &state, l.search_hover, &l.search_offset) catch {};
+        view.paintSearch(l.resources, l.allocator, target, scale, &l.search_view, l.search_input.?, l.search_hover) catch {};
     } else if (part == .message) {
         view.centerText(l.allocator, target, scale, &l.renderer, l.status, 0xb6b6b9) catch {};
     } else {

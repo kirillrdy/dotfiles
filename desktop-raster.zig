@@ -23,6 +23,9 @@ pub const Color = struct {
             .alpha = alpha,
         };
     }
+    pub fn withAlpha(self: Color, opacity: f64) Color {
+        return .{ .red = self.red, .green = self.green, .blue = self.blue, .alpha = self.alpha * opacity };
+    }
 };
 /// Packs straight-alpha channels into premultiplied ARGB.
 pub fn premultiplyRgba(red: u32, green: u32, blue: u32, alpha: u32) u32 {
@@ -430,22 +433,6 @@ pub fn crosshair(pixels: []u32, scale: u32) void {
         };
     }
 }
-
-const Sample = struct {
-    first: usize,
-    second: usize,
-    fraction: u32,
-
-    fn at(coordinate: f64, extent: u32) Sample {
-        const position = std.math.clamp(coordinate, 0, @as(f64, @floatFromInt(extent - 1)));
-        const first: usize = @intFromFloat(position);
-        return .{
-            .first = first,
-            .second = @min(first + 1, extent - 1),
-            .fraction = @intFromFloat((position - @as(f64, @floatFromInt(first))) * 256),
-        };
-    }
-};
 
 fn pixel(image: Image, x: usize, y: usize) [4]u32 {
     const offset = y * image.stride + x * image.bytesPerPixel();
@@ -947,51 +934,20 @@ fn blitArgbArea(target: Buffer, image: Image, destination: Rect, x0: usize, y0: 
     }
 }
 
-pub fn cover(target: Buffer, image: Image) !void {
-    try image.validate();
-    if (target.width == 0 or target.height == 0) return error.InvalidImage;
-    const size = try std.math.mul(usize, target.width, target.height);
-    if (target.pixels.len < size) return error.InvalidImage;
-    const iw: f64 = @floatFromInt(image.width);
-    const ih: f64 = @floatFromInt(image.height);
-    const width: f64 = @floatFromInt(target.width);
-    const height: f64 = @floatFromInt(target.height);
-    const step = @min(iw / width, ih / height);
-    const start_x = (iw - width * step) / 2 + step / 2 - 0.5;
-    const start_y = (ih - height * step) / 2 + step / 2 - 0.5;
-    for (0..target.height) |y| {
-        const sy = Sample.at(start_y + @as(f64, @floatFromInt(y)) * step, image.height);
-        for (0..target.width) |x| {
-            const sx = Sample.at(start_x + @as(f64, @floatFromInt(x)) * step, image.width);
-            const top_left = pixel(image, sx.first, sy.first);
-            const top_right = pixel(image, sx.second, sy.first);
-            const bottom_left = pixel(image, sx.first, sy.second);
-            const bottom_right = pixel(image, sx.second, sy.second);
-            var rgb: [3]u32 = undefined;
-            for (&rgb, 0..) |*channel, i| {
-                const top = top_left[i] * (256 - sx.fraction) + top_right[i] * sx.fraction;
-                const bottom = bottom_left[i] * (256 - sx.fraction) + bottom_right[i] * sx.fraction;
-                channel.* = (top * (256 - sy.fraction) + bottom * sy.fraction + 32768) >> 16;
-            }
-            target.pixels[y * target.width + x] = 0xff000000 | (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
-        }
-    }
-}
-
-test "bilinear fill rejects invalid source and destination bounds" {
+test "blit rejects invalid source and destination bounds" {
     var pixels: [1]u32 = undefined;
     const target: Buffer = .{ .pixels = &pixels, .width = 1, .height = 1 };
     const rgb align(4) = [_]u8{ 1, 2, 3 };
     var image: Image = .{ .pixels = &rgb, .width = 1, .height = 1, .stride = 3, .format = .rgb };
-    try cover(target, image);
+    try blitWithOptions(target, image, .{ .x = 0, .y = 0, .width = 1, .height = 1 }, .{ .extend = .pad });
     try std.testing.expectEqual(@as(u32, 0xff010203), pixels[0]);
     image.stride = 2;
-    try std.testing.expectError(error.InvalidImage, cover(target, image));
+    try std.testing.expectError(error.InvalidImage, blit(target, image, .{ .x = 0, .y = 0, .width = 1, .height = 1 }, null));
     image.stride = 3;
     image.pixels = rgb[0..2];
-    try std.testing.expectError(error.InvalidImage, cover(target, image));
+    try std.testing.expectError(error.InvalidImage, blit(target, image, .{ .x = 0, .y = 0, .width = 1, .height = 1 }, null));
     image.pixels = &rgb;
-    try std.testing.expectError(error.InvalidImage, cover(.{ .pixels = &pixels, .width = 2, .height = 1 }, image));
+    try std.testing.expectError(error.InvalidImage, blit(.{ .pixels = &pixels, .width = 2, .height = 1 }, image, .{ .x = 0, .y = 0, .width = 2, .height = 1 }, null));
     image.width = 0;
-    try std.testing.expectError(error.InvalidImage, cover(target, image));
+    try std.testing.expectError(error.InvalidImage, blit(target, image, .{ .x = 0, .y = 0, .width = 1, .height = 1 }, null));
 }

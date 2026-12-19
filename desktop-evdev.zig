@@ -194,7 +194,7 @@ pub const Event = union(enum) {
 
 const EventHandler = *const fn (user_data: ?*anyopaque, event: Event) void;
 
-pub const Sink = struct {
+const Sink = struct {
     handler: EventHandler,
     user_data: ?*anyopaque,
 

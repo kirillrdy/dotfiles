@@ -67,7 +67,6 @@ pub const Service = struct {
     client: ?*native.Client = null,
     output_listener: native.Listener = undefined,
     surface: ?*native.Surface = null,
-    theme: banner.Theme = .{},
     timer: u32 = 0,
     hovered: bool = false,
     calendar_open: bool = false,
@@ -167,7 +166,7 @@ pub const Service = struct {
     }
     fn map(self: *Service, output: *native.Output) !void {
         const notice = self.active orelse return;
-        if (self.card == null) self.card = banner.View.init(self.allocator, self.io, self.resources, notice.data(), self.theme, 529);
+        if (self.card == null) self.card = banner.View.init(self.allocator, self.io, self.resources, notice.data(), 529);
         const surface = try native.Surface.createPixels(output, .{
             .namespace = "desktop-notifications",
             .layer = 3,

@@ -1000,29 +1000,6 @@ pub const Paint = union(enum) {
     shader: Shader,
 };
 
-pub fn fill(target: Target, mask: Mask, paint: Paint, opacity: f32) void {
-    if (mask.width == 0) return;
-    const scale = std.math.clamp(opacity, 0, 1) * 255;
-    for (0..mask.height) |row| {
-        const y = mask.y + row;
-        if (y >= target.height) break;
-        const line = target.pixels[y * target.stride ..];
-        const coverage = mask.alpha[row * mask.width ..][0..mask.width];
-        for (coverage, 0..) |value, column| {
-            if (value <= 0) continue;
-            const x = mask.x + column;
-            if (x >= target.width) break;
-            const source = switch (paint) {
-                .solid => |pixel| pixel,
-                .shader => |shader| shader.sample(shader.context, @as(f64, @floatFromInt(x)) + 0.5, @as(f64, @floatFromInt(y)) + 0.5),
-            };
-            const factor: u32 = @intFromFloat(@round(value * scale));
-            if (factor == 0) continue;
-            line[x] = over(line[x], if (factor >= 255) source else fade(source, factor));
-        }
-    }
-}
-
 pub fn fillPath(allocator: std.mem.Allocator, target: Target, path: Path, t: Transform, rule: FillRule, paint: Paint, opacity: f32) !void {
     const spans = try fillSpans(allocator, path, t, rule, target.width, target.height, default_tolerance);
     defer spans.deinit(allocator);

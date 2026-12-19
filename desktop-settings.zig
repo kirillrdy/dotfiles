@@ -27,7 +27,7 @@ pub const Sound = struct {
     feedback: audio.Feedback,
     pub fn create(allocator: std.mem.Allocator, window: *host.Window, settings: *Settings, shared: ?*audio.Service) !*Sound {
         const self = try allocator.create(Sound);
-        self.* = .{ .allocator = allocator, .feedback = .{ .allocator = allocator, .io = window.io, .environ = window.environ, .loop = window.loop }, .view = .{ .resources = window.resources, .renderer = .{ .resources = window.resources } }, .window = window, .settings = settings, .service = shared };
+        self.* = .{ .allocator = allocator, .feedback = .{ .allocator = allocator, .io = window.io, .environ = window.environ }, .view = .{ .resources = window.resources, .renderer = .{ .resources = window.resources } }, .window = window, .settings = settings, .service = shared };
         self.view.test_enabled = @import("options").SOUND_FILE.len > 0;
         self.refresh() catch self.renderFailure();
         return self;
@@ -246,7 +246,7 @@ pub const Sound = struct {
                 if (target.control == .volume) {
                     self.setVolume(target.row, self.view.percent(target, x));
                     self.flushVolumes();
-                } else if (self.view.hit(x, y)) |hit| if (hit.eql(target)) self.activate(target);
+                } else if (self.view.hit(x, y)) |hit| if (std.meta.eql(hit, target)) self.activate(target);
             }
             self.window.redraw();
             return;
@@ -692,8 +692,8 @@ pub const Settings = struct {
             for (state.access_points.items) |ap| {
                 if (ap.ssid.len == 0 or seen.contains(ap.ssid)) continue;
                 seen.put(ap.ssid, {}) catch @panic("out of memory");
-                if (std.ascii.findIgnoreCase(ap.title, query) == null) continue;
-                self.addNetworkRow(ap.title, .{ .item = 0, .key = ap.path, .kind = .access_point, .icon = network.wifiIcon(ap.strength), .subtitle = if (ap.connected) "Connected" else "", .connected = ap.connected, .secure = ap.passwordRequired(), .strength = ap.strength });
+                if (std.ascii.findIgnoreCase(ap.ssid, query) == null) continue;
+                self.addNetworkRow(ap.ssid, .{ .item = 0, .key = ap.path, .kind = .access_point, .icon = network.wifiIcon(ap.strength), .subtitle = if (ap.connected) "Connected" else "", .connected = ap.connected, .secure = ap.passwordRequired(), .strength = ap.strength });
             }
         } else if (self.view.page == .saved) {
             for (state.profiles.items) |profile| {
@@ -769,7 +769,7 @@ pub const Settings = struct {
         if (!ap.passwordRequired()) return self.networkAction(.{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid } });
         const owned_path = z(self.allocator, path);
         defer self.allocator.free(owned_path);
-        const dialog = auth.Dialog.create(self.allocator, self.io, self.environ, self.loop, self.window.resources, .password, ap.title, .{ .title = "Authentication Required", .role = "desktop-network-auth", .accept = "Connect", .cancel = "Cancel" }) catch return;
+        const dialog = auth.Dialog.create(self.allocator, self.io, self.environ, self.loop, self.window.resources, .password, ap.ssid, .{ .title = "Authentication Required", .role = "desktop-network-auth", .accept = "Connect", .cancel = "Cancel" }) catch return;
         defer dialog.destroy();
         dialog.window.parent = self.window;
         self.network_operations += 1;

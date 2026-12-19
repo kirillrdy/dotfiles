@@ -9,10 +9,11 @@ const text = @import("desktop-text.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 pub const Buffer = struct {
     pub const capacity = 4096;
-    bytes: [capacity:0]u8 = @splat(0),
+    bytes: [capacity]u8 = @splat(0),
     len: usize = 0,
     cursor: usize = 0,
     anchor: usize = 0,
+    locked: bool = false,
 
     pub fn create() !*Buffer {
         const size = std.mem.alignForward(usize, @sizeOf(Buffer), std.heap.pageSize());
@@ -21,7 +22,7 @@ pub const Buffer = struct {
         const self: *Buffer = @ptrFromInt(addr);
         errdefer _ = linux.munmap(@ptrCast(self), size);
         if (linux.mlock(@ptrCast(self), size) != 0) return error.SecretMemoryLockFailed;
-        self.* = .{};
+        self.* = .{ .locked = true };
         return self;
     }
     pub fn destroy(self: *Buffer) void {
@@ -31,17 +32,13 @@ pub const Buffer = struct {
         _ = linux.munmap(@ptrCast(self), size);
     }
     pub fn clear(self: *Buffer) void {
-        std.crypto.secureZero(u8, &self.bytes);
+        if (self.locked) std.crypto.secureZero(u8, &self.bytes) else @memset(self.bytes[0..self.len], 0);
         self.len = 0;
         self.cursor = 0;
         self.anchor = 0;
     }
     pub fn value(self: *const Buffer) []const u8 {
         return self.bytes[0..self.len];
-    }
-    pub const slice = value;
-    pub fn valueZ(self: *const Buffer) [:0]const u8 {
-        return self.bytes[0..self.len :0];
     }
     pub fn append(self: *Buffer, value_to_append: []const u8) void {
         self.end(true, false);
@@ -94,7 +91,9 @@ pub const Buffer = struct {
         const tail = self.bytes[finish..self.len];
         if (value_to_insert.len > finish - start) std.mem.copyBackwards(u8, destination, tail) else std.mem.copyForwards(u8, destination, tail);
         @memcpy(self.bytes[start..][0..value_to_insert.len], value_to_insert);
-        if (new_len < self.len) std.crypto.secureZero(u8, self.bytes[new_len..self.len]);
+        if (new_len < self.len) {
+            if (self.locked) std.crypto.secureZero(u8, self.bytes[new_len..self.len]) else @memset(self.bytes[new_len..self.len], 0);
+        }
         self.len = new_len;
         self.cursor = start + value_to_insert.len;
         self.anchor = self.cursor;
@@ -120,7 +119,6 @@ pub const Buffer = struct {
 pub const Rect = raster.Rect;
 pub const Entry = struct {
     allocator: std.mem.Allocator,
-    io: std.Io,
     loop: *mainloop.MainLoop,
     buffer: *Buffer,
     client: ?*@import("desktop-surface.zig").Client = null,
@@ -144,15 +142,16 @@ pub const Entry = struct {
     revision: u64 = 0,
     dead: bool = false,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, changed: *const fn (?*anyopaque) void, data: ?*anyopaque) !*Entry {
+    pub fn create(allocator: std.mem.Allocator, loop: *mainloop.MainLoop, resources: *Resources, secret: bool, changed: *const fn (?*anyopaque) void, data: ?*anyopaque) !*Entry {
         const self = try allocator.create(Entry);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .io = io, .loop = loop, .renderer = .{ .resources = resources }, .buffer = try Buffer.create(), .changed = changed, .data = data };
+        const buffer = if (secret) try Buffer.create() else plain: {
+            const plain = try allocator.create(Buffer);
+            plain.* = .{};
+            break :plain plain;
+        };
+        self.* = .{ .allocator = allocator, .loop = loop, .renderer = .{ .resources = resources }, .buffer = buffer, .echo = !secret, .public_text = !secret, .changed = changed, .data = data };
         return self;
-    }
-    pub fn makePublic(self: *Entry) void {
-        self.echo = true;
-        self.public_text = true;
     }
     pub fn focus(self: *Entry, focused: bool) void {
         if (self.focused == focused or self.dead) return;
@@ -255,9 +254,21 @@ pub const Entry = struct {
         defer self.allocator.destroy(request);
         if (!self.dead and self.focused and self.revision == request.revision and value_to_insert != null) self.insert(value_to_insert.?) catch {};
     }
+    pub fn insertSymbol(self: *Entry, symbol: u32, modifiers: u32) bool {
+        const codepoint = keyboard.toUnicode(symbol);
+        if (modifiers & (keyboard.control | keyboard.alt) != 0 or codepoint < 32 or codepoint == 127) return false;
+        var bytes: [4]u8 = @splat(0);
+        defer if (self.buffer.locked) std.crypto.secureZero(u8, &bytes);
+        const len = std.unicode.utf8Encode(@intCast(codepoint), &bytes) catch return false;
+        self.insert(bytes[0..len]) catch return true;
+        return true;
+    }
     pub fn point(self: *Entry, x: f64, extend: bool) void {
+        self.pointAt(x, self.rect.x + 12, extend);
+    }
+    pub fn pointAt(self: *Entry, x: f64, left: f64, extend: bool) void {
         if (self.public_text) {
-            const position = x - self.rect.x - 12 + self.text_offset;
+            const position = x - left + self.text_offset;
             var offset: usize = 0;
             var previous: f64 = 0;
             while (offset < self.buffer.len) {
@@ -269,7 +280,7 @@ pub const Entry = struct {
             }
             self.buffer.cursor = offset;
         } else {
-            const character: usize = @intFromFloat(@max(0, @round((x - self.rect.x - 12) / self.advance) + @as(f64, @floatFromInt(self.first))));
+            const character: usize = @intFromFloat(@max(0, @round((x - left) / self.advance) + @as(f64, @floatFromInt(self.first))));
             self.buffer.cursor = self.buffer.byteOffset(@min(character, self.buffer.characters(self.buffer.len)));
         }
         if (!extend) self.buffer.anchor = self.buffer.cursor;
@@ -323,30 +334,33 @@ pub const Entry = struct {
         defer mask.deinit(self.allocator);
         return @as(f64, @floatFromInt(mask.logical_width)) / factor;
     }
-    fn paintPublic(self: *Entry, target: raster.Buffer, scale: u32) !void {
+    pub fn paintStrip(self: *Entry, target: raster.Buffer, scale: u32, area: Rect, placeholder: []const u8, fg: u32, caret_inset: f64) !void {
         const factor: f64 = @floatFromInt(scale);
         self.text_scale = scale;
-        const rect = self.rect;
         const cursor = try self.publicAdvance(self.buffer.cursor, scale);
         const anchor = if (self.buffer.anchor == self.buffer.cursor) cursor else try self.publicAdvance(self.buffer.anchor, scale);
-        const available = @max(1, rect.width - 24);
+        const available = @max(1, area.width);
         if (cursor - self.text_offset > available - 1) self.text_offset = @max(0, cursor - available + 1);
         if (cursor < self.text_offset) self.text_offset = cursor;
         if (self.buffer.len == 0) self.text_offset = 0;
-        const mask = try self.renderer.renderLayout(self.allocator, self.buffer.valueZ(), .{ .size = 14.6666666667, .scale = factor });
+        const shown = if (self.buffer.len == 0) placeholder else self.buffer.value();
+        const mask = try self.renderer.renderLayout(self.allocator, shown, .{ .size = 14.6666666667, .scale = factor });
         defer mask.deinit(self.allocator);
         const width: u32 = @intFromFloat(available * factor);
-        const height: u32 = @intFromFloat(@max(1, rect.height) * factor);
+        const height: u32 = @intFromFloat(@max(1, area.height) * factor);
         const pixels = try self.allocator.alloc(u32, @as(usize, width) * height);
         defer self.allocator.free(pixels);
         @memset(pixels, 0);
         const strip: raster.Buffer = .{ .pixels = pixels, .width = width, .height = height };
         const canvas: raster.Canvas = .{ .target = strip, .scale = factor };
-        const y = (rect.height - @as(f64, @floatFromInt(mask.logical_height)) / factor) / 2;
+        const y = (area.height - @as(f64, @floatFromInt(mask.logical_height)) / factor) / 2;
         if (self.focused and self.buffer.selected()) canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = @min(cursor, anchor) - self.text_offset, .y = y, .width = @abs(cursor - anchor), .height = @as(f64, @floatFromInt(mask.logical_height)) / factor }, .radius = 0 } }}, color(0x36577d));
-        mask.paint(canvas, -self.text_offset, y, color(0xffffff));
-        if (self.focused and self.caret) canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = cursor - self.text_offset, .y = 7, .width = 1, .height = @max(1, rect.height - 14) }, .radius = 0 } }}, color(0xffffff));
-        try raster.blit(target, .{ .pixels = std.mem.sliceAsBytes(pixels), .width = width, .height = height, .stride = width * 4, .format = .argb }, .{ .x = (rect.x + 12) * factor, .y = rect.y * factor, .width = @floatFromInt(width), .height = @floatFromInt(height) }, null);
+        mask.paint(canvas, -self.text_offset, y, color(if (self.buffer.len == 0) 0xb6b6b9 else fg));
+        if (self.focused and self.caret) canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = cursor - self.text_offset, .y = caret_inset, .width = 1, .height = @max(1, area.height - 2 * caret_inset) }, .radius = 0 } }}, color(fg));
+        try raster.blit(target, .{ .pixels = std.mem.sliceAsBytes(pixels), .width = width, .height = height, .stride = width * 4, .format = .argb }, .{ .x = area.x * factor, .y = area.y * factor, .width = @floatFromInt(width), .height = @floatFromInt(height) }, null);
+    }
+    fn paintPublic(self: *Entry, target: raster.Buffer, scale: u32) !void {
+        try self.paintStrip(target, scale, .{ .x = self.rect.x + 12, .y = self.rect.y, .width = @max(1, self.rect.width - 24), .height = self.rect.height }, "", 0xffffff, 7);
     }
     pub fn destroy(self: *Entry) void {
         self.dead = true;
@@ -357,7 +371,7 @@ pub const Entry = struct {
     fn release(self: *Entry) void {
         self.refs -= 1;
         if (self.refs != 0) return;
-        self.buffer.destroy();
+        if (self.buffer.locked) self.buffer.destroy() else self.allocator.destroy(self.buffer);
         if (self.bullet) |mask| mask.deinit(self.allocator);
         self.renderer.deinit();
         self.allocator.destroy(self);
@@ -388,7 +402,7 @@ test "password buffer edits Unicode selections, rejects invalid input atomically
     buffer.append("日本");
     try std.testing.expectEqual(@as(usize, 3), buffer.characters(buffer.len));
     buffer.backspace();
-    try std.testing.expectEqualStrings("x日", buffer.slice());
+    try std.testing.expectEqualStrings("x日", buffer.value());
     buffer.clear();
     try std.testing.expectEqual(@as(usize, 0), buffer.len);
     for (buffer.bytes) |byte| try std.testing.expectEqual(@as(u8, 0), byte);
@@ -402,7 +416,7 @@ test "native password pixels depend on character count rather than plaintext" {
     const Callback = struct {
         fn changed(_: ?*anyopaque) void {}
     };
-    const entry = try Entry.create(std.testing.allocator, std.testing.io, &env.loop, &env.resources, &Callback.changed, null);
+    const entry = try Entry.create(std.testing.allocator, &env.loop, &env.resources, true, &Callback.changed, null);
     defer entry.destroy();
     entry.focus(true);
     for ([_]u32{ 1, 2 }) |scale| {

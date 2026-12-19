@@ -31,11 +31,6 @@ pub fn parseCommand(args: []const []const u8) ?Work {
     return .{ .kind = k, .delta = delta };
 }
 
-pub fn target(state: State, work: Work) f64 {
-    const minimum: f64 = if (work.kind == .brightness) 5 else 0;
-    return std.math.clamp(state.percent + @as(f64, @floatFromInt(work.delta)), minimum, 100);
-}
-
 const Overlay = struct {
     surface: *native.Surface,
     kind: Kind = .volume,
@@ -84,14 +79,15 @@ pub const Server = struct {
     audio_service: ?*audio.Service = null,
     audio_busy: bool = false,
     hide_timer: u32 = 0,
+    loop: *mainloop.MainLoop,
     feedback_player: audio.Feedback,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) Server {
-        return .{ .allocator = allocator, .feedback_player = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop } };
+        return .{ .allocator = allocator, .loop = loop, .feedback_player = .{ .allocator = allocator, .io = io, .environ = environ } };
     }
 
     pub fn start(self: *Server, audio_service: ?*audio.Service) !void {
-        const client = try native.Client.acquire(self.allocator, self.feedback_player.io, self.feedback_player.environ, self.feedback_player.loop);
+        const client = try native.Client.acquire(self.allocator, self.feedback_player.io, self.feedback_player.environ, self.loop);
         self.client = client;
         self.listener = .{ .callbacks = .{ .added = mainloop.erase(added), .removed = mainloop.erase(removed), .changed = mainloop.erase(changed) }, .data = self };
         errdefer {
@@ -172,7 +168,7 @@ pub const Server = struct {
         self.last_kind = kind;
         self.last_state = state;
         for (self.overlays.items) |overlay| overlay.show(kind, state);
-        self.feedback_player.loop.after(&self.hide_timer, 1500, self, hide);
+        self.loop.after(&self.hide_timer, 1500, self, hide);
         if (kind == .volume and self.active.?.delta != 0 and !state.muted and state.percent > 0) self.feedback_player.play(@import("options").SOUND_FILE);
     }
 
@@ -187,10 +183,10 @@ pub const Server = struct {
 
     pub fn deinit(self: *Server) void {
         self.dead = true;
-        self.feedback_player.loop.cancel(&self.hide_timer);
+        self.loop.cancel(&self.hide_timer);
         if (self.audio_service) |service| service.cancel(self);
         self.feedback_player.deinit();
-        while (self.audio_busy) _ = self.feedback_player.loop.iteration(true);
+        while (self.audio_busy) _ = self.loop.iteration(true);
         self.audio_service = null;
         if (self.client) |client| client.unsubscribe(&self.listener);
         for (self.overlays.items) |overlay| overlay.destroy();
@@ -201,12 +197,9 @@ pub const Server = struct {
     }
 };
 
-fn rgba(value: raster.Color, opacity: f64) raster.Color {
-    return .{ .red = value.red, .green = value.green, .blue = value.blue, .alpha = value.alpha * opacity };
-}
 fn capsule(canvas: raster.Canvas, value: raster.Color, opacity: f64, x: f64, y: f64, width: f64, height: f64) void {
     if (width <= 0 or height <= 0) return;
-    canvas.draw(&.{.{ .rounded = .{ .x = x, .y = y, .width = width, .height = height } }}, rgba(value, opacity));
+    canvas.draw(&.{.{ .rounded = .{ .x = x, .y = y, .width = width, .height = height } }}, value.withAlpha(opacity));
 }
 fn paint(target_buffer: raster.Buffer, scale: u32, kind: Kind, percent: f64, muted: bool) void {
     const width = @as(f64, @floatFromInt(target_buffer.width)) / @as(f64, @floatFromInt(scale));
@@ -219,7 +212,7 @@ fn paint(target_buffer: raster.Buffer, scale: u32, kind: Kind, percent: f64, mut
     const opacity: f64 = if (muted) 0.5 else 1;
     capsule(canvas, .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.1 }, opacity, 55, (height - 6) / 2, 160, 6);
     capsule(canvas, white, opacity, 55, (height - 6) / 2, 160 * level / 100, 6);
-    icon(.{ .target = target_buffer, .scale = canvas.scale, .origin = .{ .x = 19, .y = (height - 24) / 2 } }, rgba(white, opacity), kind, level, muted);
+    icon(.{ .target = target_buffer, .scale = canvas.scale, .origin = .{ .x = 19, .y = (height - 24) / 2 } }, white.withAlpha(opacity), kind, level, muted);
 }
 fn line(x0: f64, y0: f64, x1: f64, y1: f64) raster.Shape {
     return .{ .line = .{ .start = .{ .x = x0, .y = y0 }, .end = .{ .x = x1, .y = y1 } } };

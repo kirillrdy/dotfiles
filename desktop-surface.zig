@@ -438,7 +438,6 @@ pub const Options = struct {
     anchors: u32 = 0,
     role: enum { layer, toplevel } = .layer,
     title: []const u8 = "Desktop",
-    parent: []const u8 = "",
     width: u32 = 0,
     height: u32 = 0,
     bottom_margin: i32 = 0,
@@ -448,7 +447,6 @@ pub const Options = struct {
     keyboard: enum(u32) { none, exclusive, on_demand } = .none,
     cursor: enum { crosshair, arrow } = .crosshair,
     exclusive_zone: i32 = -1,
-    maximized: bool = false,
     min_width: i32 = 240,
     min_height: i32 = 120,
     clear_buffer: bool = true,
@@ -545,7 +543,6 @@ pub const Surface = struct {
             toplevel.listen(Surface, self, toplevelEvent);
             toplevel.set_title(self.options.title);
             toplevel.set_app_id(self.options.namespace);
-            if (self.options.maximized) toplevel.set_maximized();
             toplevel.set_min_size(self.options.min_width, self.options.min_height);
             self.pending_width = @max(1, self.options.width);
             self.pending_height = @max(1, self.options.height);

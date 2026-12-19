@@ -162,6 +162,7 @@ pub const Controls = struct {
     subscription: devices.Subscriber = undefined,
     dnd_until: i64 = 0,
     timer: u32 = 0,
+    dnd_timer: u32 = 0,
     volume_timer: u32 = 0,
     brightness_timer: u32 = 0,
     dead: bool = false,
@@ -396,7 +397,6 @@ pub const Controls = struct {
         if (self.dnd_until != 0 and unixNow(self.io) >= self.dnd_until) self.setDnd(false, null);
         self.subscription = .{ .context = self, .changed = mainloop.erase(deviceChanged) };
         self.devices.subscribe(&self.subscription);
-        self.timer = loop.timeout(5 * 1000, self, refreshTimer);
         self.redraw();
         return self;
     }
@@ -406,8 +406,16 @@ pub const Controls = struct {
         self.view.model.dnd_subtitle.set(if (self.dnd_until != 0) dndSubtitle(&buffer, self.view.resources.localZone(), self.dnd_until, unixNow(self.io)) else "");
         self.redraw();
     }
+    fn dndExpired(self: *Controls) void {
+        if (!self.dead and self.dnd_until != 0 and unixNow(self.io) >= self.dnd_until) self.setDnd(false, null);
+    }
     fn setDnd(self: *Controls, enabled: bool, duration: ?i64) void {
-        self.dnd_until = if (enabled) if (duration) |seconds| unixNow(self.io) + seconds else 0 else 0;
+        const now = unixNow(self.io);
+        self.dnd_until = if (enabled) if (duration) |seconds| now + seconds else 0 else 0;
+        if (self.dnd_until > now) {
+            const delay_ms: u32 = @intCast(@min(@as(i64, std.math.maxInt(u32)), (self.dnd_until - now) * 1000));
+            self.loop.after(&self.dnd_timer, delay_ms, self, dndExpired);
+        } else self.loop.cancel(&self.dnd_timer);
         self.view.model.dnd = enabled;
         if (self.loop.getShared(notifications.Service, notifications.Service.shared_key)) |service| service.banners_enabled = !enabled;
         self.syncPreferences();
@@ -435,6 +443,8 @@ pub const Controls = struct {
         if (self.dead) return;
         try self.popup.prepare(global_x, global_y);
         self.refresh();
+        if (self.module) |m| @import("desktop-widgets.zig").update_power(m);
+        if (self.timer == 0) self.timer = self.loop.timeout(2 * 1000, self, refreshTimer);
         self.view.layout();
         self.view.focus = .none;
         self.view.stepFocus(false);
@@ -442,6 +452,7 @@ pub const Controls = struct {
         try self.popup.show();
     }
     pub fn hide(self: *Controls) void {
+        self.loop.cancel(&self.timer);
         self.tooltip.hide(self.loop);
         self.view.submenu = .none;
         self.view.pressed = .none;
@@ -451,8 +462,12 @@ pub const Controls = struct {
         self.redraw();
     }
     fn refreshTimer(self: *Controls) bool {
-        if (!self.dead) if (self.dnd_until != 0 and unixNow(self.io) >= self.dnd_until) self.setDnd(false, null);
-        if (self.popup.visible) self.refresh();
+        if (self.dead or !self.popup.visible) {
+            self.timer = 0;
+            return false;
+        }
+        self.refresh();
+        if (self.module) |m| @import("desktop-widgets.zig").update_power(m);
         return true;
     }
     pub fn refresh(self: *Controls) void {
@@ -545,7 +560,7 @@ pub const Controls = struct {
         if (@backingInt(self.view.pressed) >= @backingInt(native.Target.network0) and @backingInt(self.view.pressed) <= @backingInt(native.Target.network7)) self.view.pressed = .none;
         self.clearNetworks();
         for (state.access_points.items, 0..) |ap, index| {
-            if (ap.connected) model.network_title.set(ap.title);
+            if (ap.connected) model.network_title.set(ap.ssid);
             if (model.network_count == 8 or ap.ssid.len == 0) continue;
             var duplicate = false;
             for (state.access_points.items[0..index]) |previous| if (std.mem.eql(u8, previous.ssid, ap.ssid)) {
@@ -558,7 +573,7 @@ pub const Controls = struct {
                 self.view.focus = @fromBackingInt(@intCast(@backingInt(Target.network0) + i));
             };
             model.networks[i] = .{ .connected = ap.connected, .secure = ap.passwordRequired(), .icon = network_backend.wifiIcon(ap.strength) };
-            model.networks[i].title.set(ap.title);
+            model.networks[i].title.set(ap.ssid);
             model.network_count += 1;
         }
         self.redraw();
@@ -611,7 +626,7 @@ pub const Controls = struct {
             return;
         }
         self.hide();
-        const dialog = auth.Dialog.create(self.allocator, self.io, self.environ, self.loop, self.view.resources, .password, ap.title, .{
+        const dialog = auth.Dialog.create(self.allocator, self.io, self.environ, self.loop, self.view.resources, .password, ap.ssid, .{
             .title = "Authentication Required",
             .role = "desktop-network-auth",
             .accept = "Connect",
@@ -713,7 +728,8 @@ pub const Controls = struct {
         }
         self.devices.unsubscribe(&self.subscription);
         if (self.dialog) |dialog| dialog.respond(false);
-        _ = self.loop.remove(self.timer);
+        self.loop.cancel(&self.timer);
+        self.loop.cancel(&self.dnd_timer);
         self.loop.cancel(&self.volume_timer);
         self.loop.cancel(&self.brightness_timer);
         self.release();

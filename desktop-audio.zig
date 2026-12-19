@@ -91,9 +91,9 @@ const pw_registry = struct {
     const ParamInfo = struct { id: u32, flags: u32 };
 
     const Properties = struct {
-        entries: std.ArrayList(struct { key: [:0]u8, value: [:0]u8 }) = .empty,
+        entries: std.ArrayList(struct { key: []u8, value: []u8 }) = .empty,
 
-        fn get(self: *const Properties, key: []const u8) ?[:0]const u8 {
+        fn get(self: *const Properties, key: []const u8) ?[]const u8 {
             for (self.entries.items) |entry| if (std.mem.eql(u8, entry.key, key)) return entry.value;
             return null;
         }
@@ -103,14 +103,14 @@ const pw_registry = struct {
                     if (std.mem.eql(u8, entry.key, item.key)) break i;
                 } else null;
                 if (item.value) |value| {
-                    const duped = try allocator.dupeSentinel(u8, value, 0);
+                    const duped = try allocator.dupe(u8, value);
                     if (existing) |i| {
                         allocator.free(self.entries.items[i].value);
                         self.entries.items[i].value = duped;
                     } else {
                         errdefer allocator.free(duped);
                         if (self.entries.items.len >= 1024) return error.Protocol;
-                        const key = try allocator.dupeSentinel(u8, item.key, 0);
+                        const key = try allocator.dupe(u8, item.key);
                         errdefer allocator.free(key);
                         try self.entries.append(allocator, .{ .key = key, .value = duped });
                     }
@@ -142,7 +142,7 @@ const pw_registry = struct {
         names: defaults.Defaults = .{},
         running: bool = false,
 
-        pub fn property(self: *const Object, key: []const u8) ?[:0]const u8 {
+        pub fn property(self: *const Object, key: []const u8) ?[]const u8 {
             return self.properties.get(key);
         }
         fn paramId(self: *const Object) u32 {
@@ -384,15 +384,7 @@ const pw_registry = struct {
                     const id = try body.uint();
                     self.done(id, try body.int());
                 },
-                spa.PW_CORE_EVENT_PING => {
-                    const id = try body.int();
-                    const sequence = try body.int();
-                    const connection = self.connection.?;
-                    const message = connection.begin();
-                    message.int(id);
-                    message.int(sequence);
-                    _ = try connection.end(spa.PW_ID_CORE, spa.PW_CORE_METHOD_PONG);
-                },
+                spa.PW_CORE_EVENT_PING => try self.connection.?.pong(body),
                 spa.PW_CORE_EVENT_ERROR => {
                     const id = try body.uint();
                     _ = try body.int();
@@ -422,10 +414,8 @@ const pw_registry = struct {
             while (i < self.barriers.items.len) {
                 if (self.barriers.items[i].ticket <= self.completed) _ = self.barriers.orderedRemove(i) else i += 1;
             }
-            if (!self.ready and self.completed >= self.initial) {
-                self.ready = true;
-                self.service.schedule();
-            }
+            if (!self.ready and self.completed >= self.initial) self.ready = true;
+            self.service.schedule();
         }
         fn registryEvent(self: *Registry, opcode: u8, body: *wire.Reader) wire.Error!void {
             switch (opcode) {
@@ -616,6 +606,7 @@ pub const Service = struct {
             self.ready = registry.ready;
         }
         self.rebuild();
+        for (self.calls.items) |call| call.wake();
         self.notify();
     }
     fn notify(self: *Service) void {
@@ -741,16 +732,18 @@ const Call = struct {
             self.finish(.{ .failure = error.AudioDisconnected });
             return;
         }
-        if (std.Io.Clock.awake.now(self.service.io).toMicroseconds() >= self.deadline) return self.finish(.{ .failure = error.AudioTimedOut });
+        const now = std.Io.Clock.awake.now(self.service.io).toMicroseconds();
+        if (now >= self.deadline) return self.finish(.{ .failure = error.AudioTimedOut });
         const registry = self.service.registry.?;
         if (registry.find(self.target.id) == null) return self.finish(.{ .failure = error.AudioUnavailable });
-        if (registry.completed < self.ticket) return self.service.loop.after(&self.source, 5, self, poll);
-        const actual = self.service.state(self.target) orelse return self.service.loop.after(&self.source, 5, self, poll);
+        const remaining: u32 = @intCast(@max(@as(i64, 1), @divTrunc(self.deadline - now + 999, 1000)));
+        if (registry.completed < self.ticket) return self.service.loop.after(&self.source, remaining, self, poll);
+        const actual = self.service.state(self.target) orelse return self.service.loop.after(&self.source, remaining, self, poll);
         const confirmed = if (self.expected) |expected|
             @abs(actual.percent - expected.percent) < 0.01 and actual.muted == expected.muted
         else
             self.service.defaultId(if (self.default_class.? == .output) "Audio/Sink" else "Audio/Source") == self.target.id;
-        if (confirmed) self.finish(.{ .value = actual }) else self.service.loop.after(&self.source, 5, self, poll);
+        if (confirmed) self.finish(.{ .value = actual }) else self.service.loop.after(&self.source, remaining, self, poll);
     }
     fn finish(self: *Call, answer: Result) void {
         const service = self.service;
@@ -1023,8 +1016,8 @@ pub const Feedback = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     environ: *const std.process.Environ.Map,
-    loop: *mainloop.MainLoop,
     node: ?*pipewire.Node = null,
+    path: ?[]u8 = null,
     bytes: ?[]u8 = null,
     wave: Wave = undefined,
     position: f64 = 0,
@@ -1038,12 +1031,27 @@ pub const Feedback = struct {
         };
     }
 
+    fn stop(self: *Feedback) void {
+        if (self.node) |node| node.destroy();
+        self.node = null;
+        self.position = 0;
+        self.deadline = 0;
+    }
+
     pub fn play(self: *Feedback, path: []const u8) void {
         if (self.playing()) return;
-        self.deinit();
-        const bytes = std.Io.Dir.cwd().readFileAlloc(self.io, path, self.allocator, .limited(4 * 1024 * 1024)) catch return;
-        self.wave = Wave.parse(bytes) catch return self.allocator.free(bytes);
-        self.bytes = bytes;
+        self.stop();
+        if (self.bytes == null or self.path == null or !std.mem.eql(u8, self.path.?, path)) {
+            if (self.bytes) |old| self.allocator.free(old);
+            if (self.path) |old| self.allocator.free(old);
+            self.bytes = null;
+            self.path = null;
+            const bytes = std.Io.Dir.cwd().readFileAlloc(self.io, path, self.allocator, .limited(4 * 1024 * 1024)) catch return;
+            const wave = Wave.parse(bytes) catch return self.allocator.free(bytes);
+            self.path = self.allocator.dupe(u8, path) catch return self.allocator.free(bytes);
+            self.bytes = bytes;
+            self.wave = wave;
+        }
         self.position = 0;
         var format: [256]u8 align(8) = undefined;
         var builder = Pod.Builder.init(&format, spa.SPA_TYPE_OBJECT_Format, spa.SPA_PARAM_EnumFormat) catch unreachable;
@@ -1076,13 +1084,14 @@ pub const Feedback = struct {
             .ports = &ports,
             .format = stream_builder.view().bytes,
         }, .{ .context = self, .format = &format_buffers, .process = mainloop.erase(process) }) catch null;
-        if (self.node == null) self.deinit();
+        if (self.node == null) self.stop();
     }
 
     pub fn deinit(self: *Feedback) void {
-        if (self.node) |node| node.destroy();
+        self.stop();
         if (self.bytes) |bytes| self.allocator.free(bytes);
-        self.* = .{ .allocator = self.allocator, .io = self.io, .environ = self.environ, .loop = self.loop };
+        if (self.path) |path| self.allocator.free(path);
+        self.* = .{ .allocator = self.allocator, .io = self.io, .environ = self.environ };
     }
 
     fn format_buffers(_: *anyopaque, _: u32, _: []const u8, out: []align(8) u8) ?[]const u8 {
@@ -1158,7 +1167,7 @@ test "feedback resamples to the graph rate and finishes after a silent quantum" 
     defer env.deinit();
     var samples: [8]u8 = undefined;
     for (0..4) |index| std.mem.writeInt(i16, samples[index * 2 ..][0..2], @intCast(index * 8192), .little);
-    var player = Feedback{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = &env.map, .loop = &env.loop, .wave = .{ .samples = &samples, .rate = 24000, .channels = 1 } };
+    var player = Feedback{ .allocator = std.testing.allocator, .io = std.testing.io, .environ = &env.map, .wave = .{ .samples = &samples, .rate = 24000, .channels = 1 } };
     var left: [8]f32 = undefined;
     var right: [8]f32 = undefined;
     var chunks: [2]spa.spa_chunk = undefined;

@@ -18,7 +18,6 @@ pub const Dialog = struct {
     response_context: ?*anyopaque = null,
     responded: ?*const fn (?*anyopaque, bool) void = null,
     prompt: []u8,
-    parent: ?[]u8 = null,
     entry: ?*password.Entry = null,
     confirmation: ?*password.Entry = null,
     status: ?[]u8 = null,
@@ -31,7 +30,6 @@ pub const Dialog = struct {
     pub const Options = struct {
         title: []const u8 = "SSH Authentication",
         role: []const u8 = "desktop-askpass",
-        parent: []const u8 = "",
         accept: ?[]const u8 = null,
         confirmation: bool = false,
         cancel: ?[]const u8 = null,
@@ -42,8 +40,6 @@ pub const Dialog = struct {
         errdefer alloc.destroy(self);
         const prompt = try alloc.dupe(u8, prompt_text);
         errdefer alloc.free(prompt);
-        const parent = if (options.parent.len > 0) try alloc.dupe(u8, options.parent) else null;
-        errdefer if (parent) |value| alloc.free(value);
         var view = native.View.init(mode, resources);
         errdefer view.deinit(alloc);
         view.confirmation = options.confirmation;
@@ -53,16 +49,13 @@ pub const Dialog = struct {
         try view.prepare(alloc, prompt, 1);
         const window = try host.Window.create(alloc, io, environ, loop, resources, options.title, options.role, view.width, view.height, mainloop.erase(draw), self);
         errdefer window.destroy();
-        if (parent) |value| if (window.surface) |surface| {
-            surface.options.parent = value;
-        };
-        self.* = .{ .allocator = alloc, .window = window, .prompt = prompt, .parent = parent, .mode = mode, .view = view };
+        self.* = .{ .allocator = alloc, .window = window, .prompt = prompt, .mode = mode, .view = view };
         window.closed = mainloop.erase(closed);
         window.surface.?.close = mainloop.erase(closed);
         window.surface.?.input = .{ .button = mainloop.erase(button), .motion = mainloop.erase(motion), .leave = mainloop.erase(leave), .scroll = mainloop.erase(scroll), .symbol = mainloop.erase(key), .text = mainloop.erase(commit), .focus = mainloop.erase(focusChanged) };
-        if (mode == .password) self.entry = try password.Entry.create(alloc, io, loop, resources, mainloop.erase(changed), self);
+        if (mode == .password) self.entry = try password.Entry.create(alloc, loop, resources, true, mainloop.erase(changed), self);
         errdefer if (self.entry) |entry| entry.destroy();
-        if (options.confirmation) self.confirmation = try password.Entry.create(alloc, io, loop, resources, mainloop.erase(changed), self);
+        if (options.confirmation) self.confirmation = try password.Entry.create(alloc, loop, resources, true, mainloop.erase(changed), self);
         errdefer if (self.confirmation) |entry| entry.destroy();
         for (self.entries()) |slot| if (slot) |entry| {
             entry.client = window.surface.?.client;
@@ -135,7 +128,6 @@ pub const Dialog = struct {
         self.allocator.free(self.image);
         self.view.deinit(self.allocator);
         self.allocator.free(self.prompt);
-        if (self.parent) |parent| self.allocator.free(parent);
         if (self.status) |status| self.allocator.free(status);
         self.allocator.destroy(self);
     }
@@ -279,12 +271,7 @@ pub const Dialog = struct {
                 if (self.focusedEntry()) |entry| {
                     if (!self.enabled) return true;
                     if (!entry.key(symbol, modifiers)) {
-                        const codepoint = @import("desktop-xkb.zig").toUnicode(symbol);
-                        if (modifiers & (keyboard.control | keyboard.alt) != 0 or codepoint < 32 or codepoint == 127) return false;
-                        var bytes: [4]u8 = @splat(0);
-                        defer std.crypto.secureZero(u8, &bytes);
-                        const len = std.unicode.utf8Encode(@intCast(codepoint), &bytes) catch return false;
-                        entry.insert(bytes[0..len]) catch {};
+                        if (!entry.insertSymbol(symbol, modifiers)) return false;
                     }
                 } else if (symbol == 0x20) {
                     self.activate(self.view.focus);

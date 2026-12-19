@@ -86,9 +86,7 @@ pub const View = struct {
             while (true) {
                 var size = @min(remaining.len, 512);
                 while (size < remaining.len and remaining[size] & 0xc0 == 0x80) size -= 1;
-                const value = try allocator.dupe(u8, remaining[0..size]);
-                defer allocator.free(value);
-                const mask = try self.renderer.renderLayout(allocator, value, .{ .size = 14.666, .scale = @floatFromInt(scale), .width = (self.width - 2 * margin) * scale, .line_height = 20 * scale, .lines = 64, .alignment = .center });
+                const mask = try self.renderer.renderLayout(allocator, remaining[0..size], .{ .size = 14.666, .scale = @floatFromInt(scale), .width = (self.width - 2 * margin) * scale, .line_height = 20 * scale, .lines = 64, .alignment = .center });
                 self.parts.append(allocator, .{ .mask = mask, .y = self.prompt_height }) catch |err| {
                     mask.deinit(allocator);
                     return err;

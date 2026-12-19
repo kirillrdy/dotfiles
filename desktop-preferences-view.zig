@@ -10,6 +10,7 @@ pub const Canvas = raster.Canvas;
 pub const background = 0x222226;
 pub const card = 0x323236;
 pub const secondary = 0x9a9a9e;
+pub const nav_icons = [_][]const u8{ "network-wireless-symbolic", "network-workgroup-symbolic", "audio-volume-high-symbolic", "battery-symbolic" };
 pub const Frame = struct {
     width: f64,
     height: f64,
@@ -60,12 +61,12 @@ pub fn title(ui: *form.Form, canvas: Canvas, id: usize, rect: Rect, bold: bool, 
     if (item.title_mask == null) item.title_mask = try ui.renderer.renderLayout(ui.allocator, item.title, .{ .weight = if (bold) 700 else 400, .size = 14.666, .scale = canvas.scale, .width = @intFromFloat(@max(1, rect.width) * canvas.scale), .ellipsize = true, .lines = 1 });
     item.title_mask.?.paintCentered(canvas, rect, false, raster.Color.rgb(tint, 1));
 }
-pub fn button(ui: *form.Form, canvas: Canvas, id: usize, suggested: bool, destructive: bool) !void {
+pub fn button(ui: *form.Form, canvas: Canvas, id: usize, suggested: bool) !void {
     const item = ui.get(id);
     if (!item.visible) return;
     const enabled = ui.active(id);
     raster.rounded(canvas, item.bounds, 7, if (suggested) (if (enabled) @as(u32, 0x3584e4) else 0x295082) else if (ui.hover == id) @as(u32, 0x47474b) else 0x3d3d41);
-    try text(ui, canvas, item.title, item.bounds, 14.666, suggested, true, if (!enabled) secondary else if (destructive) @as(u32, 0xff7b86) else 0xffffff);
+    try text(ui, canvas, item.title, item.bounds, 14.666, suggested, true, if (!enabled) secondary else 0xffffff);
     if (ui.focus == id) focus(canvas, item.bounds);
 }
 pub fn toggle(ui: *form.Form, canvas: Canvas, id: usize) !void {
@@ -81,7 +82,6 @@ pub fn toggle(ui: *form.Form, canvas: Canvas, id: usize) !void {
 pub fn field(ui: *form.Form, canvas: Canvas, id: usize) !void {
     const item = ui.get(id);
     if (!item.visible) return;
-    if (item.kind == .toggle) return toggle(ui, canvas, id);
     const r = item.bounds;
     if (item.kind == .choice) {
         try title(ui, canvas, id, .{ .x = r.x + 14, .y = r.y, .width = r.width * 0.48, .height = r.height }, false, 0xffffff);
@@ -96,7 +96,7 @@ pub fn field(ui: *form.Form, canvas: Canvas, id: usize) !void {
         if (ui.focus == id) {
             try entry.paint(canvas.target, @intFromFloat(canvas.scale));
         } else {
-            try text(ui, canvas, if (!entry.echo and entry.buffer.len > 0) "••••••••" else entry.buffer.valueZ(), .{ .x = r.x + 14, .y = r.y + 25, .width = r.width - 28, .height = r.height - 30 }, 14.666, false, false, if (item.enabled) @as(u32, 0xffffff) else secondary);
+            try text(ui, canvas, if (!entry.echo and entry.buffer.len > 0) "••••••••" else entry.buffer.value(), .{ .x = r.x + 14, .y = r.y + 25, .width = r.width - 28, .height = r.height - 30 }, 14.666, false, false, if (item.enabled) @as(u32, 0xffffff) else secondary);
         }
     }
 }

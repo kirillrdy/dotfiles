@@ -99,7 +99,7 @@ pkgs.stdenv.mkDerivation {
     pkgs.glslang
   ];
   passthru = {
-    inherit emojiData zigGlobalCache;
+    inherit zigGlobalCache;
   };
   WAYLAND_PROTOCOLS_DIR = "${pkgs.wayland-protocols}/share/wayland-protocols";
   # Only protocol XML; nixpkgs lists it for Linux alone.

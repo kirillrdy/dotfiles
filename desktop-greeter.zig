@@ -231,7 +231,7 @@ const State = struct {
     }
 
     pub fn verify(self: *State) bool {
-        return sendAuth(self.io, self.dm_fd, self.activeUsername(), self.prompt.password.slice());
+        return sendAuth(self.io, self.dm_fd, self.activeUsername(), self.prompt.password.value());
     }
 
     pub fn acceptAuth(_: *State) bool {
@@ -253,7 +253,7 @@ const State = struct {
             .status = self.prompt.status(),
             .selected = self.selected,
             .active_user = self.active_user,
-            .username_text = self.custom_username.slice(),
+            .username_text = self.custom_username.value(),
             .typed = self.prompt.typed,
             .caps_lock = self.prompt.caps_lock,
             .spin = login.spinPhase(self.io),
@@ -309,7 +309,7 @@ const State = struct {
         if (self.custom_username.len == 0) return;
         self.active_user = null;
         for (self.users, 0..) |user, i| {
-            if (std.mem.eql(u8, user.username, self.custom_username.slice())) {
+            if (std.mem.eql(u8, user.username, self.custom_username.value())) {
                 self.active_user = i;
                 break;
             }
@@ -370,7 +370,7 @@ const State = struct {
         if (self.active_user) |idx| {
             if (idx < self.users.len) return self.users[idx].username;
         }
-        return self.custom_username.slice();
+        return self.custom_username.value();
     }
 };
 

@@ -78,7 +78,6 @@ pub const View = struct {
         }
         if (options.avatar) |path| self.avatar = decode.file(allocator, resources.io, path, avatar_size * 4);
         _ = self.tick();
-        try self.prepare(1);
         return self;
     }
 
@@ -154,7 +153,14 @@ pub const View = struct {
     pub fn background(self: *const View, target: raster.Buffer) void {
         const full: raster.Region = .{ .x = 0, .y = 0, .width = target.width, .height = target.height };
         if (self.backdrop) |image| {
-            raster.cover(target, image) catch raster.fill(target, full, fallback_background, .source);
+            const w: f64 = @floatFromInt(target.width);
+            const h: f64 = @floatFromInt(target.height);
+            const iw: f64 = @floatFromInt(image.width);
+            const ih: f64 = @floatFromInt(image.height);
+            const factor = @max(w / iw, h / ih);
+            const dw = iw * factor;
+            const dh = ih * factor;
+            raster.blitWithOptions(target, image, .{ .x = (w - dw) / 2, .y = (h - dh) / 2, .width = dw, .height = dh }, .{ .extend = .pad }) catch raster.fill(target, full, fallback_background, .source);
         } else raster.fill(target, full, fallback_background, .source);
     }
 

@@ -1,4 +1,4 @@
-//! Portal file chooser with native Zig form controls and asynchronous GIO enumeration.
+//! Portal file chooser with native Zig form controls and asynchronous file enumeration.
 const std = @import("std");
 const keyboard = @import("desktop-xkb.zig");
 const mainloop = @import("desktop-loop");
@@ -237,9 +237,7 @@ const browser = struct {
                     if (x + 50 > r.x + r.width - 24) break;
                     try label(ui, canvas, "/", .{ .x = x, .y = r.y, .width = 16, .height = r.height }, false, false, 0x9a9a9e);
                     x += 20;
-                    const segment = try ui.allocator.dupe(u8, part);
-                    defer ui.allocator.free(segment);
-                    const mask = try ui.renderer.renderLayout(ui.allocator, segment, .{ .weight = 700, .size = 14.666, .scale = canvas.scale, .width = @intFromFloat(@max(1, r.x + r.width - 24 - x) * canvas.scale), .ellipsize = true });
+                    const mask = try ui.renderer.renderLayout(ui.allocator, part, .{ .weight = 700, .size = 14.666, .scale = canvas.scale, .width = @intFromFloat(@max(1, r.x + r.width - 24 - x) * canvas.scale), .ellipsize = true });
                     defer mask.deinit(ui.allocator);
                     mask.paint(canvas, x, r.y + (r.height - @as(f64, @floatFromInt(mask.logical_height)) / canvas.scale) / 2, raster.Color.rgb(if (path.index >= self.folder.len) @as(u32, 0xffffff) else 0xb4b4b7, 1));
                     x += @as(f64, @floatFromInt(mask.logical_width)) / canvas.scale + 20;
@@ -329,15 +327,6 @@ pub const Dialog = struct {
     selection_anchor: ?usize = null,
     view: browser.View = .{},
     read_only: ?usize = null,
-    filter_item: ?usize = null,
-    name_item: ?usize = null,
-    path_item: usize = 0,
-    up_item: usize = 0,
-    go_item: usize = 0,
-    hidden_item: usize = 0,
-    message_item: usize = 0,
-    cancel_item: usize = 0,
-    accept_item: usize = 0,
     dynamic_start: usize = 0,
     folder: []const u8 = "",
     listing: ?*files.Scan = null,
@@ -353,7 +342,7 @@ pub const Dialog = struct {
     dead: bool = false,
     const window_items = 512;
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, method: []const u8, parent: []const u8, title: []const u8, options: portal_options.Dict, request: *Request) !*Dialog {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, method: []const u8, _: []const u8, title: []const u8, options: portal_options.Dict, request: *Request) !*Dialog {
         const kind: @FieldType(Dialog, "method") = if (std.mem.eql(u8, method, "OpenFile")) .open else if (std.mem.eql(u8, method, "SaveFile")) .save else if (std.mem.eql(u8, method, "SaveFiles")) .save_files else return error.InvalidFileChooserMethod;
         const self = try allocator.create(Dialog);
         errdefer allocator.destroy(self);
@@ -367,39 +356,27 @@ pub const Dialog = struct {
         self.directory = kind == .save_files or (kind == .open and try boolean(options, "directory", false));
         self.multiple = kind == .open and try boolean(options, "multiple", false);
         _ = try boolean(options, "modal", true);
-        ui.window.surface.?.options.parent = try self.arena.allocator().dupe(u8, parent);
-        self.path_item = try ui.add(.entry, "Location", false);
-        self.up_item = try ui.add(.button, "Parent folder", false);
-        self.go_item = try ui.add(.button, "Go", false);
-        self.hidden_item = try ui.add(.toggle, "Show hidden files", false);
+        self.view.path = try ui.add(.entry, "Location", false);
+        self.view.location = try ui.add(.button, "Go", false);
+        self.view.hidden = try ui.add(.toggle, "Show hidden files", false);
         if (kind == .save) {
-            self.name_item = try ui.add(.entry, "File name", false);
-            if (try Options.string(options, "current_name")) |name| try ui.setText(self.name_item.?, try self.arena.allocator().dupe(u8, name));
+            self.view.name = try ui.add(.entry, "File name", false);
+            if (try Options.string(options, "current_name")) |name| try ui.setText(self.view.name.?, try self.arena.allocator().dupe(u8, name));
         }
         try self.configureFilters();
         try self.configureChoices(kind == .open and !self.directory);
-        self.message_item = try ui.add(.label, "Loading folder…", false);
-        self.cancel_item = try ui.add(.button, "Cancel", false);
+        self.view.message = try ui.add(.label, "Loading folder…", false);
+        self.view.cancel = try ui.add(.button, "Cancel", false);
         const accept_label = if (try Options.string(options, "accept_label")) |label| try self.arena.allocator().dupe(u8, label) else null;
-        self.accept_item = try ui.add(.button, if (accept_label) |label| label else if (kind == .open) "Open" else "Save", false);
-        self.view = .{
-            .path = self.path_item,
-            .location = self.go_item,
-            .hidden = self.hidden_item,
-            .name = self.name_item,
-            .filter = self.filter_item,
-            .message = self.message_item,
-            .cancel = self.cancel_item,
-            .accept = self.accept_item,
-            .back = try ui.add(.button, "Back", false),
-            .forward = try ui.add(.button, "Forward", false),
-            .search = try ui.add(.button, "Search", false),
-            .query = try ui.add(.entry, "Search in this folder", false),
-            .folder_search = try ui.add(.button, "Search in this folder", false),
-            .toggle_view = try ui.add(.button, "View", false),
-            .menu = try ui.add(.button, "View options", false),
-            .options = try ui.add(.button, "File options", false),
-        };
+        self.view.accept = try ui.add(.button, if (accept_label) |label| label else if (kind == .open) "Open" else "Save", false);
+        self.view.back = try ui.add(.button, "Back", false);
+        self.view.forward = try ui.add(.button, "Forward", false);
+        self.view.search = try ui.add(.button, "Search", false);
+        self.view.query = try ui.add(.entry, "Search in this folder", false);
+        self.view.folder_search = try ui.add(.button, "Search in this folder", false);
+        self.view.toggle_view = try ui.add(.button, "View", false);
+        self.view.menu = try ui.add(.button, "View options", false);
+        self.view.options = try ui.add(.button, "File options", false);
         var extras: std.ArrayList(usize) = .empty;
         for (self.choices.items) |choice| try extras.append(self.arena.allocator(), choice.item);
         if (self.read_only) |id| try extras.append(self.arena.allocator(), id);
@@ -434,7 +411,7 @@ pub const Dialog = struct {
             if (file) |value| {
                 const path = try self.bytes(value, false);
                 initial = try self.arena.allocator().dupe(u8, std.fs.path.dirname(path) orelse "/");
-                try ui.setText(self.name_item.?, try self.arena.allocator().dupe(u8, std.fs.path.basename(path)));
+                try ui.setText(self.view.name.?, try self.arena.allocator().dupe(u8, std.fs.path.basename(path)));
             }
         }
         if (kind == .save_files) {
@@ -566,7 +543,7 @@ pub const Dialog = struct {
         }
         if (self.filters.items.len > 0) {
             const id = try self.ui.add(.choice, "File type", false);
-            self.filter_item = id;
+            self.view.filter = id;
             var options: std.ArrayList(form.Option) = .empty;
             for (self.filters.items) |filter| try options.append(self.arena.allocator(), .{ .id = filter.id, .label = filter.name });
             try self.ui.setOptions(id, options.items);
@@ -574,7 +551,7 @@ pub const Dialog = struct {
         }
     }
     pub fn currentFilter(self: *const Dialog) ?Filter {
-        const item = self.filter_item orelse return null;
+        const item = self.view.filter orelse return null;
         return self.filters.items[self.ui.get(item).selected.?];
     }
     fn configureChoices(self: *Dialog, readonly: bool) !void {
@@ -611,12 +588,12 @@ pub const Dialog = struct {
         if (readonly) self.read_only = try self.ui.add(.toggle, "Open files read-only", false);
     }
     fn message(self: *Dialog, value: []const u8) void {
-        self.ui.setText(self.message_item, value) catch {};
+        self.ui.setText(self.view.message, value) catch {};
     }
     pub fn navigate(self: *Dialog, path: []const u8) !void {
         if (!std.fs.path.isAbsolute(path) or std.mem.indexOfScalar(u8, path, 0) != null) return error.InvalidFileName;
         const copy = try self.arena.allocator().dupe(u8, path);
-        try self.ui.setText(self.path_item, if (std.unicode.utf8ValidateSlice(copy)) copy else "");
+        try self.ui.setText(self.view.path, if (std.unicode.utf8ValidateSlice(copy)) copy else "");
         try self.ui.setText(self.view.query, "");
         if (!self.history_navigation) try self.history.ensureUnusedCapacity(self.arena.allocator(), 1);
         const scan = try files.Scan.start(self.allocator, self.window.io, self.window.loop, self.window.resources, copy, self);
@@ -652,7 +629,7 @@ pub const Dialog = struct {
         self.ui.truncate(self.dynamic_start);
         if (self.listing) |listing| listing.destroy();
         self.listing = null;
-        self.ui.get(self.accept_item).enabled = false;
+        self.ui.get(self.view.accept).enabled = false;
         self.message("Loading folder…");
     }
     pub fn scanned(self: *Dialog, scan: *files.Scan, failure: ?anyerror) void {
@@ -687,7 +664,7 @@ pub const Dialog = struct {
         }
     }
     fn visible(self: *Dialog, entry: files.Entry) bool {
-        if (entry.hidden and !self.ui.get(self.hidden_item).checked) return false;
+        if (entry.hidden and !self.ui.get(self.view.hidden).checked) return false;
         if (self.directory and !entry.directory) return false;
         const query = self.ui.get(self.view.query).value();
         if (std.ascii.findIgnoreCase(entry.label, query) == null) return false;
@@ -749,26 +726,19 @@ pub const Dialog = struct {
                 self.view.selected_directory = entry.directory;
             }
         };
-        self.ui.get(self.accept_item).enabled = self.directory or (if (self.name_item) |id| self.ui.get(id).value().len > 0 else selected);
+        self.ui.get(self.view.accept).enabled = self.directory or (if (self.view.name) |id| self.ui.get(id).value().len > 0 else selected);
     }
     fn action(self: *Dialog, id: usize) void {
         if (self.finished) return;
-        if (id == self.cancel_item) return self.finish(1, null);
-        if (id == self.accept_item) return self.accept();
+        if (id == self.view.cancel) return self.finish(1, null);
+        if (id == self.view.accept) return self.accept();
         self.overwrite = null;
-        if (id == self.go_item) {
+        if (id == self.view.location) {
             self.view.editing_location = true;
             self.view.searching = false;
             self.ui.relayout();
-            self.ui.focusItem(self.path_item);
-            self.ui.get(self.path_item).entry.?.buffer.selectAll();
-        } else if (id == self.up_item) {
-            const path = std.fs.path.dirname(self.folder) orelse "/";
-            const owned = self.allocator.dupe(u8, path) catch return;
-            defer self.allocator.free(owned);
-            self.navigate(owned) catch {
-                self.message("Enter an absolute folder path.");
-            };
+            self.ui.focusItem(self.view.path);
+            self.ui.get(self.view.path).entry.?.buffer.selectAll();
         } else if (id == self.view.back or id == self.view.forward) {
             if (id == self.view.back and self.history_index > 0) self.history_index -= 1 else if (id == self.view.forward and self.history_index + 1 < self.history.items.len) self.history_index += 1 else return;
             self.history_navigation = true;
@@ -800,11 +770,11 @@ pub const Dialog = struct {
     fn changed(self: *Dialog, id: usize) void {
         if (self.finished) return;
         self.overwrite = null;
-        if (id == self.path_item) {
+        if (id == self.view.path) {
             self.initial_file = null;
             self.accept_after_scan = false;
         }
-        if (id == self.hidden_item or self.filter_item == id or id == self.view.query) {
+        if (id == self.view.hidden or self.view.filter == id or id == self.view.query) {
             self.view.offset = 0;
             self.selection_anchor = null;
             if (self.listing) |listing| for (listing.entries.items) |*entry| {
@@ -830,7 +800,7 @@ pub const Dialog = struct {
                 for (self.rows.items) |other| self.ui.setChecked(other.item, self.listing.?.entries.items[other.entry].selected);
             } else self.selection_anchor = row.ordinal;
             self.ui.setChecked(id, entry.selected);
-            if (self.name_item) |name| if (selected) self.ui.setText(name, entry.label) catch {};
+            if (self.view.name) |name| if (selected) self.ui.setText(name, entry.label) catch {};
             self.ui.relayout();
             break;
         };
@@ -842,7 +812,7 @@ pub const Dialog = struct {
             for (selected.items) |path| self.allocator.free(path);
             selected.deinit(self.allocator);
         }
-        if (self.name_item) |id| {
+        if (self.view.name) |id| {
             const name = self.ui.get(id).value();
             if (name.len == 0 or std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..") or std.mem.indexOfScalar(u8, name, '/') != null) return error.InvalidFileName;
             try selected.ensureUnusedCapacity(self.allocator, 1);
@@ -919,8 +889,8 @@ pub const Dialog = struct {
             self.view.editing_location = true;
             self.view.searching = false;
             self.ui.relayout();
-            self.ui.focusItem(self.path_item);
-            self.ui.get(self.path_item).entry.?.buffer.selectAll();
+            self.ui.focusItem(self.view.path);
+            self.ui.get(self.view.path).entry.?.buffer.selectAll();
             self.ui.redraw();
             return true;
         }
@@ -933,8 +903,8 @@ pub const Dialog = struct {
             return true;
         }
         if ((symbol == 'h' or symbol == 'H') and modifiers & keyboard.control != 0) {
-            self.ui.setChecked(self.hidden_item, !self.ui.get(self.hidden_item).checked);
-            changed(self, self.hidden_item);
+            self.ui.setChecked(self.view.hidden, !self.ui.get(self.view.hidden).checked);
+            changed(self, self.view.hidden);
             return true;
         }
         if (modifiers & keyboard.alt != 0) switch (symbol) {
@@ -947,7 +917,10 @@ pub const Dialog = struct {
                 return true;
             },
             0xff52 => {
-                action(self, self.up_item);
+                const path = std.fs.path.dirname(self.folder) orelse "/";
+                const owned = self.allocator.dupe(u8, path) catch return true;
+                defer self.allocator.free(owned);
+                self.navigate(owned) catch self.message("Enter an absolute folder path.");
                 return true;
             },
             else => {},
@@ -956,7 +929,7 @@ pub const Dialog = struct {
             self.accept();
             return true;
         }
-        if (!self.view.editing_location and (!self.view.searching or self.ui.focus != self.view.query or symbol == 0xff54) and (self.name_item == null or self.ui.focus != self.name_item) and self.ui.expanded == null) {
+        if (!self.view.editing_location and (!self.view.searching or self.ui.focus != self.view.query or symbol == 0xff54) and (self.view.name == null or self.ui.focus != self.view.name) and self.ui.expanded == null) {
             var ordinal: usize = 0;
             var focused = false;
             if (self.ui.focus) |id| for (self.rows.items) |row| if (row.item == id) {
@@ -996,11 +969,11 @@ pub const Dialog = struct {
             self.openEntry(row.entry);
             return true;
         };
-        if (self.ui.focus != self.path_item) {
+        if (self.ui.focus != self.view.path) {
             self.accept();
             return true;
         }
-        const path = self.ui.get(self.path_item).value();
+        const path = self.ui.get(self.view.path).value();
         if (!std.fs.path.isAbsolute(path)) {
             self.message("Enter an absolute folder or file path.");
             return true;
@@ -1010,7 +983,7 @@ pub const Dialog = struct {
         } else if (!self.directory) {
             const name = self.arena.allocator().dupe(u8, std.fs.path.basename(path)) catch return true;
             const folder = self.arena.allocator().dupe(u8, std.fs.path.dirname(path) orelse "/") catch return true;
-            if (self.name_item) |id| self.ui.setText(id, name) catch {};
+            if (self.view.name) |id| self.ui.setText(id, name) catch {};
             self.navigate(folder) catch {
                 return true;
             };

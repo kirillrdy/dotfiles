@@ -57,7 +57,6 @@ pub const Text = struct {
         self.len = @min(value.len, 256);
         while (!std.unicode.utf8ValidateSlice(value[0..self.len])) self.len -= 1;
         @memcpy(self.bytes[0..self.len], value[0..self.len]);
-        self.bytes[self.len] = 0;
     }
     pub fn slice(self: *const Text) []const u8 {
         return self.bytes[0..self.len];

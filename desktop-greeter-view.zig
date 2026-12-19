@@ -224,7 +224,6 @@ pub const View = struct {
             if (entry.avatar_path) |path| slot.avatar = decode.file(allocator, resources.io, path, @intFromFloat(prompt_avatar_size * 4));
         }
         _ = self.tick();
-        try self.prepare(1);
         return self;
     }
 

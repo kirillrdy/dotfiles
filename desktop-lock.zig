@@ -88,7 +88,7 @@ pub const Locker = struct {
     prompt: login.Prompt(Locker),
     stage: view.Stage = .clock,
     last_activity: i64 = 0,
-    user: [:0]u8,
+    user: []u8,
     idle: *Idle,
     clock: u32 = 0,
     report: u32 = 0,
@@ -104,7 +104,7 @@ pub const Locker = struct {
         const environ = idle.environ;
         const loop = idle.loop;
         const account = @import("desktop-users.zig").byId(io, linux.getuid()) orelse return error.UnknownUser;
-        const username = try allocator.dupeSentinel(u8, account.name(), 0);
+        const username = try allocator.dupe(u8, account.name());
         errdefer allocator.free(username);
         const password = try login.SecretBuffer.create();
         errdefer password.destroy();

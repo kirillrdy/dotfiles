@@ -57,10 +57,6 @@ pub const Resource = struct {
         return if (self.object()) |value| value.version else 0;
     }
 
-    pub fn interface(self: Resource) ?*const Interface {
-        return if (self.object()) |value| value.interface else null;
-    }
-
     pub fn setHandler(self: Resource, data: ?*anyopaque, handler: ?Handler, destructor: ?Destructor) void {
         const value = self.object() orelse return;
         value.data = data;
@@ -175,18 +171,12 @@ pub const Global = struct {
     version: u32,
     data: ?*anyopaque,
     bind: *const fn (data: ?*anyopaque, resource: Resource) void,
-    visible: ?*const fn (data: ?*anyopaque, client: *Client) bool = null,
     removed: bool = false,
-
-    fn visibleTo(self: *const Global, client: *Client) bool {
-        return if (self.visible) |check| check(self.data, client) else true;
-    }
 
     pub fn remove(self: *Global) void {
         if (self.removed) return;
         self.removed = true;
         for (self.server.clients.items) |client| {
-            if (!self.visibleTo(client)) continue;
             for (client.registries.items) |registry| {
                 _ = registry.send(1, registry_interface.events[1], null, .{self.name});
             }
@@ -228,9 +218,6 @@ pub const Client = struct {
     written_source: u32 = 0,
     source: u32 = 0,
     pid: i32 = 0,
-    uid: u32 = 0,
-    data: ?*anyopaque = null,
-    on_destroy: ?*const fn (data: ?*anyopaque, client: *Client) void = null,
     debug: bool = false,
 
     fn object(self: *Client, id: u32) ?*Object {
@@ -539,7 +526,6 @@ pub const Client = struct {
             index -= 1;
             self.destroyObject(server_base + @as(u32, @intCast(index)), false);
         }
-        if (self.on_destroy) |callback| callback(self.data, self);
         for (self.in_fds.items) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.server.loop.io);
         for (self.out_fds.items) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.server.loop.io);
         self.in_fds.deinit(allocator);
@@ -550,11 +536,6 @@ pub const Client = struct {
         self.free_server_ids.deinit(allocator);
         self.registries.deinit(allocator);
         std.Io.File.close(.{ .handle = self.fd, .flags = .{ .nonblocking = false } }, self.server.loop.io);
-    }
-
-    pub fn close(self: *Client) void {
-        self.closing = true;
-        self.server.dirty = true;
     }
 };
 
@@ -627,7 +608,6 @@ pub const Server = struct {
         self.next_global += 1;
         try self.globals.append(self.allocator, global);
         for (self.clients.items) |client| {
-            if (!global.visibleTo(client)) continue;
             for (client.registries.items) |registry| announce(registry, global);
         }
         return global;
@@ -681,7 +661,6 @@ pub const Server = struct {
         var length: u32 = @sizeOf(@TypeOf(credentials));
         if (linux.getsockopt(fd, linux.SOL.SOCKET, linux.SO.PEERCRED, std.mem.asBytes(&credentials), &length) == 0) {
             client.pid = credentials.pid;
-            client.uid = credentials.uid;
         }
         client.source = self.loop.watch(fd, client, clientReady);
         errdefer client.stop();
@@ -754,7 +733,7 @@ pub const Server = struct {
                 registry.setHandler(client, mainloop.erase(registryRequest), null);
                 client.registries.append(client.server.allocator, registry) catch return client.fail(error.OutOfMemory);
                 for (client.server.globals.items) |global| {
-                    if (!global.removed and global.visibleTo(client)) announce(registry, global);
+                    if (!global.removed) announce(registry, global);
                 }
             },
             else => {},
@@ -765,7 +744,7 @@ pub const Server = struct {
         const payload = request.decode(struct { name: u32, interface: []const u8, version: u32, id: u32 }, "usuu") catch
             return client.postError(request.id, DisplayError.invalid_method, "invalid bind");
         const global = for (client.server.globals.items) |candidate| {
-            if (candidate.name == payload.name and candidate.visibleTo(client)) break candidate;
+            if (candidate.name == payload.name) break candidate;
         } else return client.postError(request.id, 0, "invalid global");
         if (!std.mem.eql(u8, payload.interface, global.interface.name))
             return client.postError(request.id, 0, "invalid interface for global");

@@ -34,7 +34,6 @@ const SPA_PARAM_PORT_CONFIG_monitor = 3;
 const SPA_PARAM_PORT_CONFIG_control = 4;
 const SPA_PARAM_PORT_CONFIG_format = 5;
 const SPA_PARAM_PORT_CONFIG_MODE_dsp = 3;
-const SPA_DIRECTION_INPUT = 0;
 
 const suspend_ms = 5000;
 const rescan_ms = 10;
@@ -597,8 +596,8 @@ pub const Session = struct {
     }
     fn setNamedMetadata(self: *Session, key: []const u8, name: ?[]const u8) void {
         const value = name orelse return self.setMetadata(key, null);
-        var buffer: [512]u8 = undefined;
-        const json = std.fmt.bufPrint(&buffer, "{{ \"name\": \"{s}\" }}", .{value}) catch return;
+        const json = std.json.Stringify.valueAlloc(self.allocator, .{ .name = value }, .{}) catch return;
+        defer self.allocator.free(json);
         self.setMetadata(key, json);
     }
     fn publishDefaults(self: *Session) void {
@@ -782,7 +781,7 @@ pub const Session = struct {
         if (!sink and !source) return;
         node.configured_for = node.id;
         if (self.hasPorts(node.id, !sink)) return;
-        self.portConfig(node, if (sink) SPA_DIRECTION_INPUT else spa.SPA_DIRECTION_OUTPUT, sink, layout(node));
+        self.portConfig(node, if (sink) spa.SPA_DIRECTION_INPUT else spa.SPA_DIRECTION_OUTPUT, sink, layout(node));
     }
     fn hasPorts(self: *Session, node: u32, output: bool) bool {
         for (self.globals.values()) |global| if (global.kind == .port and global.node() == node and global.output() == output) return true;
@@ -805,7 +804,7 @@ pub const Session = struct {
         stream.configured_for = target.id;
         stream.configured_layout = hash;
         if (self.portsMatch(stream.id, playback, position)) return;
-        self.portConfig(stream, if (playback) spa.SPA_DIRECTION_OUTPUT else SPA_DIRECTION_INPUT, false, position);
+        self.portConfig(stream, if (playback) spa.SPA_DIRECTION_OUTPUT else spa.SPA_DIRECTION_INPUT, false, position);
     }
 };
 

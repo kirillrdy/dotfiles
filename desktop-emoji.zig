@@ -107,7 +107,7 @@ pub const Picker = struct {
         errdefer allocator.destroy(self);
         const catalog = try Catalog.load(allocator, io);
         errdefer catalog.deinit(allocator, io);
-        const entry = try Entry.create(allocator, io, loop, resources, mainloop.erase(redraw), self);
+        const entry = try Entry.create(allocator, loop, resources, false, mainloop.erase(redraw), self);
         self.* = .{
             .allocator = allocator,
             .io = io,
@@ -128,7 +128,6 @@ pub const Picker = struct {
                 .partial = true,
             },
         };
-        entry.makePublic();
         entry.rect = .{ .x = padding, .y = padding, .width = width - 2 * padding, .height = 42 };
         return self;
     }
@@ -254,7 +253,7 @@ pub const Picker = struct {
     fn key(self: *Picker, _: *wire.Surface, symbol: u32, modifiers: u32, pressed: bool) bool {
         if (!pressed or !self.host.active()) return true;
         if (modifiers == 0) {
-            switch (@as(i32, @bitCast(symbol))) {
+            switch (symbol) {
                 keys.Escape => self.host.requestHide(),
                 keys.Return, keys.KP_Enter => self.choose(self.selected),
                 keys.Left => self.select(self.selected -| 1),

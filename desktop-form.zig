@@ -52,8 +52,6 @@ pub const Form = struct {
     allocator: std.mem.Allocator,
     window: *host.Window,
     viewport_height: u32 = 700,
-    previous: []u32 = &.{},
-    previous_width: u32 = 0,
     close_callback: ?*const fn (?*anyopaque) void = null,
     actions: std.ArrayList(usize) = .empty,
     dispatching: bool = false,
@@ -73,7 +71,6 @@ pub const Form = struct {
     painter: ?*const fn (*Form, raster.Buffer, u32) anyerror!void = null,
     scrolled: ?*const fn (?*anyopaque, f64) void = null,
     double_clicked: ?*const fn (?*anyopaque, usize) void = null,
-    pressed_hook: ?*const fn (?*anyopaque, u32, ?usize, f64, f64) bool = null,
     reveal: ?*const fn (?*anyopaque, usize) void = null,
     focus: ?usize = null,
     hover: ?usize = null,
@@ -118,7 +115,6 @@ pub const Form = struct {
         self.items.deinit(self.allocator);
         self.renderer.deinit();
         self.window.destroy();
-        self.allocator.free(self.previous);
         self.allocator.free(self.title);
         self.allocator.destroy(self);
     }
@@ -130,9 +126,8 @@ pub const Form = struct {
         errdefer self.allocator.free(owned_title);
         item.* = .{ .owner = self, .id = self.items.items.len, .kind = kind, .title = owned_title };
         if (kind == .entry) {
-            item.entry = try input.Entry.create(self.allocator, self.window.io, self.window.loop, self.window.resources, mainloop.erase(entryChanged), item);
+            item.entry = try input.Entry.create(self.allocator, self.window.loop, self.window.resources, secret, mainloop.erase(entryChanged), item);
             item.entry.?.client = self.window.surface.?.client;
-            if (!secret) item.entry.?.makePublic();
         }
         self.items.appendAssumeCapacity(item);
         self.relayout();
@@ -348,13 +343,7 @@ pub const Form = struct {
         }
         if (field.entry) |entry| {
             if (entry.key(symbol, modifiers)) return true;
-            const codepoint = @import("desktop-xkb.zig").toUnicode(symbol);
-            if (modifiers & (keyboard.control | keyboard.alt) != 0 or codepoint < 32 or codepoint == 127) return false;
-            var bytes: [4]u8 = @splat(0);
-            defer std.crypto.secureZero(u8, &bytes);
-            const len = std.unicode.utf8Encode(@intCast(codepoint), &bytes) catch return false;
-            entry.insert(bytes[0..len]) catch return true;
-            return true;
+            return entry.insertSymbol(symbol, modifiers);
         }
         if (symbol == 0xff0d or symbol == 0x20) {
             self.activate(id);
@@ -450,17 +439,14 @@ pub const Form = struct {
         }
     }
     fn button(self: *Form, surface: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
-        if (code != 0x110 and self.pressed_hook == null) return;
+        if (code != 0x110) return;
         self.dispatching = true;
         defer self.dispatching = false;
         for (surface.client.seats.items) |seat| if (seat.pointer_focus == surface) {
             self.input_modifiers = seat.xkb.modifiers();
             break;
         };
-        if (pressed and !self.closed and !self.window.closing and !self.window.blocked()) if (self.pressed_hook) |hook| {
-            if (hook(self.context, code, self.hitItem(x, y), x, y)) return;
-        };
-        if (code == 0x110) self.pointerButton(pressed, x, y);
+        self.pointerButton(pressed, x, y);
     }
     fn motion(self: *Form, _: *wire.Surface, x: f64, y: f64) void {
         self.hover = self.hitItem(x, y);
@@ -477,32 +463,6 @@ pub const Form = struct {
     }
     fn draw(self: *Form, target: wire.Pixels) void {
         self.paintWindow(target) catch return self.close();
-        const surface = self.window.surface orelse return;
-        surface.damage_hint = self.trackDamage(target, surface.output.scale);
-    }
-    fn trackDamage(self: *Form, target: raster.Buffer, scale: u32) ?raster.IntRect {
-        const pixels = target.pixels[0 .. @as(usize, target.width) * target.height];
-        const damage = if (self.previous.len == pixels.len and self.previous_width == target.width)
-            changedRegion(self.previous, pixels, target.width, target.height, scale)
-        else
-            null;
-        if (damage) |rect| {
-            const s: usize = @max(scale, 1);
-            const width: usize = target.width;
-            const top = @as(usize, @intCast(rect.y)) * s;
-            const bottom = @min((@as(usize, @intCast(rect.y)) + @as(usize, @intCast(rect.height))) * s, target.height);
-            @memcpy(self.previous[top * width .. bottom * width], pixels[top * width .. bottom * width]);
-            return damage;
-        }
-        if (self.previous.len != pixels.len) {
-            self.allocator.free(self.previous);
-            self.previous = self.allocator.alloc(u32, pixels.len) catch &.{};
-        }
-        if (self.previous.len == pixels.len) {
-            @memcpy(self.previous, pixels);
-            self.previous_width = target.width;
-        }
-        return damage;
     }
     fn paintWindow(self: *Form, target: wire.Pixels) !void {
         const surface = self.window.surface orelse return;
@@ -519,28 +479,6 @@ pub const Form = struct {
         if (self.painter) |painter| try painter(self, target, scale) else @memset(target.pixels, 0xff222226);
     }
 };
-fn changedRegion(old: []const u32, new: []const u32, width: usize, height: usize, scale: u32) raster.IntRect {
-    var top: usize = 0;
-    while (top < height and std.mem.eql(u32, old[top * width ..][0..width], new[top * width ..][0..width])) top += 1;
-    if (top == height) return .{};
-    var bottom = height;
-    while (std.mem.eql(u32, old[(bottom - 1) * width ..][0..width], new[(bottom - 1) * width ..][0..width])) bottom -= 1;
-    var left = width;
-    var right: usize = 0;
-    for (top..bottom) |row| {
-        const a = old[row * width ..][0..width];
-        const b = new[row * width ..][0..width];
-        const first = std.mem.indexOfDiff(u32, a, b) orelse continue;
-        left = @min(left, first);
-        var last = width;
-        while (a[last - 1] == b[last - 1]) last -= 1;
-        right = @max(right, last);
-    }
-    const s: usize = @max(scale, 1);
-    const x = left / s;
-    const y = top / s;
-    return .{ .x = @intCast(x), .y = @intCast(y), .width = @intCast((right + s - 1) / s - x), .height = @intCast((bottom + s - 1) / s - y) };
-}
 
 test "integration: native forms preserve selections, isolate passwords and navigate controls" {
     var env: testing.Env = undefined;

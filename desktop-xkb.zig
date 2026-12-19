@@ -1055,18 +1055,23 @@ test "locale aliases allow spaces around the colon" {
 }
 
 pub const keys = struct {
-    pub const BackSpace: i32 = 0xff08;
-    pub const Return: i32 = 0xff0d;
-    pub const Escape: i32 = 0xff1b;
-    pub const Left: i32 = 0xff51;
-    pub const Up: i32 = 0xff52;
-    pub const Right: i32 = 0xff53;
-    pub const Down: i32 = 0xff54;
-    pub const Page_Up: i32 = 0xff55;
-    pub const Page_Down: i32 = 0xff56;
-    pub const KP_Enter: i32 = 0xff8d;
-    pub const Super_L: i32 = 0xffeb;
-    pub const Super_R: i32 = 0xffec;
+    pub const BackSpace: u32 = 0xff08;
+    pub const Tab: u32 = 0xff09;
+    pub const Return: u32 = 0xff0d;
+    pub const Escape: u32 = 0xff1b;
+    pub const Home: u32 = 0xff50;
+    pub const Left: u32 = 0xff51;
+    pub const Up: u32 = 0xff52;
+    pub const Right: u32 = 0xff53;
+    pub const Down: u32 = 0xff54;
+    pub const Page_Up: u32 = 0xff55;
+    pub const Page_Down: u32 = 0xff56;
+    pub const End: u32 = 0xff57;
+    pub const KP_Enter: u32 = 0xff8d;
+    pub const Super_L: u32 = 0xffeb;
+    pub const Super_R: u32 = 0xffec;
+    pub const Delete: u32 = 0xffff;
+    pub const ISO_Left_Tab: u32 = 0xfe20;
 };
 pub const Modifiers = u32;
 pub const shift = 1;

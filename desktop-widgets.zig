@@ -31,7 +31,6 @@ pub const Module = struct {
     history_idle: u32 = 0,
     source: []const u8 = "",
     clock_timer: u32 = 0,
-    power_timer: u32 = 0,
     quick: ?*quick.Controls = null,
     usage_menu: ?*UsagePopup = null,
     view: native.View,
@@ -157,11 +156,6 @@ pub fn apply_power_state(m: *Module, state: power_backend.State) void {
 pub fn update_power(m: *Module) void {
     apply_power_state(m, power_backend.inspect(m.allocator, m.io));
 }
-fn refresh_power(m: *Module) bool {
-    if (m.dead) return false;
-    if (m.quick) |controls| if (controls.popup.visible) update_power(m);
-    return true;
-}
 pub fn native_profile_selected(self: *Module, index: usize) void {
     const profiles = comptime std.meta.tags(power_backend.Profile);
     if (index < profiles.len) select_power(self, profiles[index]);
@@ -279,7 +273,6 @@ pub fn update_graph(allocator: std.mem.Allocator, g: *native.Graph, graph: panel
     g.series = @intCast(@min(graph.values.len, 5));
     if (g.series == 0) return true;
     g.maximum = graph.maximum;
-    g.autoscale = @intFromBool(g.maximum <= 0);
     if (g.count == 100) {
         for (0..5) |row| {
             for (0..99) |col| g.history[row][col] = g.history[row][col + 1];
@@ -324,7 +317,6 @@ fn initCommon(m: *Module, options: Options, devices: *@import("desktop-devices.z
         const controls = m.quick.?;
         controls.module = m;
         update_power(m);
-        m.power_timer = m.loop.timeout(2 * 1000, m, refresh_power);
     } else if (std.mem.eql(u8, options.kind, "clock")) {
         m.date_controls = date_menu.Controls.create(m) catch @panic("cannot create date menu");
         _ = update_clock(m);
@@ -365,7 +357,6 @@ pub fn deinit(m: *Module) void {
     if (m.usage_menu) |menu| menu.destroy();
     m.usage_menu = null;
     if (m.quick) |controls| controls.deinit();
-    m.loop.cancel(&m.power_timer);
     destroy(m);
 }
 
@@ -408,7 +399,6 @@ const date_menu = struct {
             errdefer module.allocator.destroy(self);
             var view = try calendar_view.View.init(module.allocator, module.io, module.resources);
             errdefer view.deinit();
-            try view.prepare(1);
             self.* = .{ .module = module, .allocator = module.allocator, .io = module.io, .view = view };
             self.popup = .{
                 .allocator = module.allocator,

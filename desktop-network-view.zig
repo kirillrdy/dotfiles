@@ -24,7 +24,7 @@ const PowerRows = struct {
     len: usize = 0,
     fn add(self: *PowerRows, label: []const u8, comptime format: []const u8, args: anytype) void {
         self.labels[self.len] = label;
-        self.values[self.len] = std.fmt.bufPrintSentinel(&self.buffers[self.len], format, args, 0) catch "…";
+        self.values[self.len] = std.fmt.bufPrint(&self.buffers[self.len], format, args) catch "…";
         self.len += 1;
     }
     pub fn build(self: *PowerRows, state: battery.State) void {
@@ -74,6 +74,7 @@ pub const View = struct {
     searching: bool = false,
     rows: []const Row = &.{},
     battery: battery.State = .{},
+    power_rows: PowerRows = .{},
     offset: f64 = 0,
     extent: f64 = 0,
     frame: p.Frame = .{ .width = 900, .height = 700, .sidebar = 280, .x = 320, .content_width = 540 },
@@ -115,9 +116,8 @@ pub const View = struct {
             p.place(ui, self.connect, .{ .x = f.x + f.content_width - 120, .y = y + 155, .width = 120, .height = 36 });
             y += 200;
         } else if (self.page == .power) {
-            var details: PowerRows = .{};
-            details.build(self.battery);
-            if (details.len > 0) y += @as(f64, @floatFromInt(details.len)) * 55 + 60;
+            self.power_rows.build(self.battery);
+            if (self.power_rows.len > 0) y += @as(f64, @floatFromInt(self.power_rows.len)) * 55 + 60;
         }
         if (self.page != .hidden and self.page != .power) for (self.rows) |row| {
             p.place(ui, row.item, .{ .x = f.x, .y = y, .width = f.content_width - (if (self.page == .saved) @as(f64, 54) else 0), .height = 55 });
@@ -130,13 +130,9 @@ pub const View = struct {
             item.clip = clip;
         };
     }
-    fn iconButton(self: *View, ui: *form.Form, canvas: p.Canvas, id: usize, icon: []const u8) !void {
-        try p.iconButton(&self.icons, ui, canvas, id, icon);
-    }
     fn paintPower(self: *View, ui: *form.Form, canvas: p.Canvas, y: f64) !void {
         const f = self.frame;
-        var details: PowerRows = .{};
-        details.build(self.battery);
+        const details = &self.power_rows;
         if (details.len == 0) {
             const top = f.height / 2 - 80;
             try self.icons.paint(ui.window.resources, ui.allocator, canvas, "battery-missing-symbolic", f.sidebar + (f.width - f.sidebar) / 2 - 32, top, 64);
@@ -177,7 +173,7 @@ pub const View = struct {
             try p.field(ui, canvas, self.manual);
             p.line(canvas, f.x, y + 68, f.content_width);
             try p.field(ui, canvas, self.password);
-            try p.button(ui, canvas, self.connect, true, false);
+            try p.button(ui, canvas, self.connect, true);
         } else if (self.page == .power) {
             try self.paintPower(ui, canvas, y);
         }
@@ -194,7 +190,7 @@ pub const View = struct {
                 if (row.secure) try self.icons.paint(ui.window.resources, ui.allocator, canvas, "network-wireless-encrypted-symbolic", r.x + 28, r.y + 28, 8);
                 try p.title(ui, canvas, row.item, .{ .x = r.x + 50, .y = r.y + (if (row.subtitle.len > 0) @as(f64, 5) else 0), .width = f.content_width - 110, .height = if (row.subtitle.len > 0) 26 else 55 }, false, 0xffffff);
                 if (row.subtitle.len > 0) try p.text(ui, canvas, row.subtitle, .{ .x = r.x + 50, .y = r.y + 28, .width = f.content_width - 110, .height = 20 }, 12.666, false, false, p.secondary);
-                if (self.page == .saved) if (row.remove) |id| try self.iconButton(ui, canvas, id, "user-trash-symbolic");
+                if (self.page == .saved) if (row.remove) |id| try p.iconButton(&self.icons, ui, canvas, id, "user-trash-symbolic");
                 if (i > 0) p.line(canvas, f.x, r.y, f.content_width);
             }
         } else {
@@ -210,9 +206,9 @@ pub const View = struct {
         raster.rounded(canvas, .{ .x = 0, .y = 0, .width = f.sidebar - 1, .height = f.height }, 0, 0x2e2e32);
         raster.rounded(canvas, .{ .x = f.sidebar, .y = 0, .width = f.width - f.sidebar, .height = 46 }, 0, p.background);
         try p.text(ui, canvas, "Settings", .{ .x = 40, .y = 6, .width = f.sidebar - 80, .height = 34 }, 14.666, true, true, 0xffffff);
-        try self.iconButton(ui, canvas, self.search, "edit-find-symbolic");
-        try self.iconButton(ui, canvas, self.refresh, "view-refresh-symbolic");
-        for ([_]usize{ self.wifi_nav, self.network_nav, self.sound_nav, self.power_nav }, [_][]const u8{ "network-wireless-symbolic", "network-workgroup-symbolic", "audio-volume-high-symbolic", "battery-symbolic" }, 0..) |id, icon, i| {
+        try p.iconButton(&self.icons, ui, canvas, self.search, "edit-find-symbolic");
+        try p.iconButton(&self.icons, ui, canvas, self.refresh, "view-refresh-symbolic");
+        for ([_]usize{ self.wifi_nav, self.network_nav, self.sound_nav, self.power_nav }, p.nav_icons, 0..) |id, icon, i| {
             const r = ui.get(id).bounds;
             const selected = i == @as(usize, switch (self.page) {
                 .network => 1,
@@ -233,9 +229,9 @@ pub const View = struct {
             };
             try p.text(ui, canvas, heading, .{ .x = f.sidebar + 50, .y = 6, .width = f.width - f.sidebar - 100, .height = 34 }, 14.666, true, true, 0xffffff);
         }
-        try self.iconButton(ui, canvas, self.back, "go-previous-symbolic");
+        try p.iconButton(&self.icons, ui, canvas, self.back, "go-previous-symbolic");
         raster.rounded(canvas, ui.get(self.close).bounds, 12, 0x38383c);
-        try self.iconButton(ui, canvas, self.close, "window-close-symbolic");
+        try p.iconButton(&self.icons, ui, canvas, self.close, "window-close-symbolic");
         if (self.maxOffset() > 0) raster.rounded(canvas, .{ .x = f.width - 7, .y = 50 + (f.height - 100) * self.offset / self.maxOffset(), .width = 4, .height = 40 }, 2, 0x68686c);
         try p.toast(ui, canvas, self.message, f);
     }

@@ -8,12 +8,6 @@ const compositor = @import("desktop-compositor.zig");
 
 pub const Error = error{ DrmFailed, NoDisplays, OutOfMemory };
 
-fn ioctlNumber(comptime dir: u32, comptime nr: u8, comptime T: type) u32 {
-    return dir << 30 | @as(u32, @sizeOf(T)) << 16 | @as(u32, 'd') << 8 | nr;
-}
-const read_write: u32 = 3;
-const write_only: u32 = 1;
-
 pub const ModeInfo = extern struct {
     clock: u32 = 0,
     hdisplay: u16 = 0,
@@ -382,37 +376,37 @@ const VblankEvent = extern struct {
 };
 
 pub const ioctl = struct {
-    pub const version = ioctlNumber(read_write, 0x00, Version);
-    const xe_device_query = ioctlNumber(read_write, 0x40, XeDeviceQuery);
-    const xe_gem_create = ioctlNumber(read_write, 0x41, XeGemCreate);
-    const gem_close = ioctlNumber(write_only, 0x09, GemClose);
-    const get_cap = ioctlNumber(read_write, 0x0c, GetCap);
-    const prime_handle_to_fd = ioctlNumber(read_write, 0x2d, PrimeHandle);
-    const prime_fd_to_handle = ioctlNumber(read_write, 0x2e, PrimeHandle);
-    const set_client_cap = ioctlNumber(write_only, 0x0d, SetClientCap);
-    const get_resources = ioctlNumber(read_write, 0xa0, CardResources);
-    const set_crtc = ioctlNumber(read_write, 0xa2, Crtc);
-    const get_encoder = ioctlNumber(read_write, 0xa6, Encoder);
-    const get_connector = ioctlNumber(read_write, 0xa7, Connector);
-    pub const remove_fb = ioctlNumber(read_write, 0xaf, u32);
-    const get_property = ioctlNumber(read_write, 0xaa, Property);
-    const get_blob = ioctlNumber(read_write, 0xac, GetBlob);
-    const get_plane_resources = ioctlNumber(read_write, 0xb5, PlaneResources);
-    const get_plane = ioctlNumber(read_write, 0xb6, Plane);
-    const object_properties = ioctlNumber(read_write, 0xb9, ObjectProperties);
-    const set_object_property = ioctlNumber(read_write, 0xba, SetProperty);
-    const add_fb2 = ioctlNumber(read_write, 0xb8, FbCommand2);
-    const create_dumb = ioctlNumber(read_write, 0xb2, CreateDumb);
-    const map_dumb = ioctlNumber(read_write, 0xb3, MapDumb);
-    const destroy_dumb = ioctlNumber(read_write, 0xb4, DestroyDumb);
-    pub const atomic = ioctlNumber(read_write, 0xbc, Atomic);
-    const syncobj_create = ioctlNumber(read_write, 0xbf, syncobj.Create);
-    const syncobj_destroy = ioctlNumber(read_write, 0xc0, syncobj.Destroy);
-    const syncobj_handle_to_fd = ioctlNumber(read_write, 0xc1, syncobj.Handle);
-    const syncobj_fd_to_handle = ioctlNumber(read_write, 0xc2, syncobj.Handle);
-    const syncobj_timeline_wait = ioctlNumber(read_write, 0xca, syncobj.TimelineWait);
-    const syncobj_transfer = ioctlNumber(read_write, 0xcc, syncobj.Transfer);
-    const syncobj_timeline_signal = ioctlNumber(read_write, 0xcd, syncobj.TimelineArray);
+    pub const version = linux.IOCTL.IOWR('d', 0x00, Version);
+    const xe_device_query = linux.IOCTL.IOWR('d', 0x40, XeDeviceQuery);
+    const xe_gem_create = linux.IOCTL.IOWR('d', 0x41, XeGemCreate);
+    const gem_close = linux.IOCTL.IOW('d', 0x09, GemClose);
+    const get_cap = linux.IOCTL.IOWR('d', 0x0c, GetCap);
+    const prime_handle_to_fd = linux.IOCTL.IOWR('d', 0x2d, PrimeHandle);
+    const prime_fd_to_handle = linux.IOCTL.IOWR('d', 0x2e, PrimeHandle);
+    const set_client_cap = linux.IOCTL.IOW('d', 0x0d, SetClientCap);
+    const get_resources = linux.IOCTL.IOWR('d', 0xa0, CardResources);
+    const set_crtc = linux.IOCTL.IOWR('d', 0xa2, Crtc);
+    const get_encoder = linux.IOCTL.IOWR('d', 0xa6, Encoder);
+    const get_connector = linux.IOCTL.IOWR('d', 0xa7, Connector);
+    pub const remove_fb = linux.IOCTL.IOWR('d', 0xaf, u32);
+    const get_property = linux.IOCTL.IOWR('d', 0xaa, Property);
+    const get_blob = linux.IOCTL.IOWR('d', 0xac, GetBlob);
+    const get_plane_resources = linux.IOCTL.IOWR('d', 0xb5, PlaneResources);
+    const get_plane = linux.IOCTL.IOWR('d', 0xb6, Plane);
+    const object_properties = linux.IOCTL.IOWR('d', 0xb9, ObjectProperties);
+    const set_object_property = linux.IOCTL.IOWR('d', 0xba, SetProperty);
+    const add_fb2 = linux.IOCTL.IOWR('d', 0xb8, FbCommand2);
+    const create_dumb = linux.IOCTL.IOWR('d', 0xb2, CreateDumb);
+    const map_dumb = linux.IOCTL.IOWR('d', 0xb3, MapDumb);
+    const destroy_dumb = linux.IOCTL.IOWR('d', 0xb4, DestroyDumb);
+    pub const atomic = linux.IOCTL.IOWR('d', 0xbc, Atomic);
+    const syncobj_create = linux.IOCTL.IOWR('d', 0xbf, syncobj.Create);
+    const syncobj_destroy = linux.IOCTL.IOWR('d', 0xc0, syncobj.Destroy);
+    const syncobj_handle_to_fd = linux.IOCTL.IOWR('d', 0xc1, syncobj.Handle);
+    const syncobj_fd_to_handle = linux.IOCTL.IOWR('d', 0xc2, syncobj.Handle);
+    const syncobj_timeline_wait = linux.IOCTL.IOWR('d', 0xca, syncobj.TimelineWait);
+    const syncobj_transfer = linux.IOCTL.IOWR('d', 0xcc, syncobj.Transfer);
+    const syncobj_timeline_signal = linux.IOCTL.IOWR('d', 0xcd, syncobj.TimelineArray);
 };
 
 const page_flip_event: u32 = 0x01;

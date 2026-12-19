@@ -18,14 +18,12 @@ pub const Data = struct {
 };
 const data = @This();
 
-pub const Theme = struct {
-    background: raster.Color = .{ .red = 84.0 / 255.0, .green = 84.0 / 255.0, .blue = 90.0 / 255.0 },
-    foreground: raster.Color = .{ .red = 1, .green = 1, .blue = 1 },
-    secondary: raster.Color = .{ .red = 178.0 / 255.0, .green = 178.0 / 255.0, .blue = 180.0 / 255.0 },
-    button: raster.Color = .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.15 },
-    hover: raster.Color = .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.25 },
-    pressed: raster.Color = .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.3 },
-};
+const theme_background: raster.Color = .{ .red = 84.0 / 255.0, .green = 84.0 / 255.0, .blue = 90.0 / 255.0 };
+const theme_foreground: raster.Color = .{ .red = 1, .green = 1, .blue = 1 };
+const theme_secondary: raster.Color = .{ .red = 178.0 / 255.0, .green = 178.0 / 255.0, .blue = 180.0 / 255.0 };
+const theme_button: raster.Color = .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.15 };
+const theme_hover: raster.Color = .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.25 };
+const theme_pressed: raster.Color = .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.3 };
 
 pub const Target = enum { none, card, close, expand, action0, action1, action2 };
 pub const Rect = raster.Rect;
@@ -35,7 +33,6 @@ pub const View = struct {
     io: std.Io,
     resources: *Resources,
     notice: data.Data,
-    theme: Theme,
     width: u32 = 529,
     height: u32 = 118,
     expanded: bool = false,
@@ -56,8 +53,8 @@ pub const View = struct {
     age_x: f64 = 0,
     generation: u64 = 0,
 
-    pub fn init(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, notice: data.Data, theme: Theme, width: u32) View {
-        var self: View = .{ .allocator = allocator, .io = io, .resources = resources, .renderer = .{ .resources = resources }, .notice = notice, .theme = theme, .width = @max(160, width) };
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, resources: *Resources, notice: data.Data, width: u32) View {
+        var self: View = .{ .allocator = allocator, .io = io, .resources = resources, .renderer = .{ .resources = resources }, .notice = notice, .width = @max(160, width) };
         for (notice.actions) |action| {
             if (std.mem.eql(u8, action.key, "default") or self.action_count == 3) continue;
             self.action_keys[self.action_count] = action.key;
@@ -177,7 +174,7 @@ pub const View = struct {
                 self.masks[3 + index] = try self.label(self.action_labels[index].?, limit, true, false, scale);
             }
         }
-        const foreground: raster.Color = self.theme.secondary;
+        const foreground: raster.Color = theme_secondary;
         self.icon = @import("desktop-icons.zig").load(self.resources, self.allocator, self.notice.icon, 16, scale, foreground);
         self.scale = scale;
         if (!self.history) self.shadow = try shadowMask(self.allocator, self.width, self.height, scale);
@@ -186,13 +183,13 @@ pub const View = struct {
         const canvas: raster.Canvas = .{ .target = buffer, .scale = @floatFromInt(self.scale) };
         const card: Rect = .{ .x = 8, .y = 8, .width = @floatFromInt(self.width - 16), .height = @floatFromInt(self.height - 16) };
         if (self.shadow) |pixels| raster.mask(buffer, .{ .x = 0, .y = 0, .width = self.width * self.scale, .height = self.height * self.scale }, pixels, .{ .red = 0, .green = 0, .blue = 0, .alpha = 0.2 });
-        canvas.draw(&.{card.shape(16)}, self.theme.background);
+        canvas.draw(&.{card.shape(16)}, theme_background);
         self.button(canvas, self.closeRect(), .close, 14);
         const close = self.closeRect();
         canvas.draw(&.{
             .{ .line = .{ .start = .{ .x = close.x + 10, .y = 28 }, .end = .{ .x = close.x + 18, .y = 36 }, .radius = 1 } },
             .{ .line = .{ .start = .{ .x = close.x + 18, .y = 28 }, .end = .{ .x = close.x + 10, .y = 36 }, .radius = 1 } },
-        }, self.theme.foreground);
+        }, theme_foreground);
         if (self.expandable) {
             const rect = self.expandRect();
             self.button(canvas, rect, .expand, 14);
@@ -201,25 +198,25 @@ pub const View = struct {
             canvas.draw(&.{
                 .{ .line = .{ .start = .{ .x = rect.x + 10, .y = y }, .end = .{ .x = rect.x + 14, .y = tip }, .radius = 1 } },
                 .{ .line = .{ .start = .{ .x = rect.x + 14, .y = tip }, .end = .{ .x = rect.x + 18, .y = y }, .radius = 1 } },
-            }, self.theme.foreground);
+            }, theme_foreground);
         }
         if (self.icon) |icon| imaging.blit(canvas, icon, .{ .x = 21, .y = 24, .width = 16, .height = 16 });
-        text.paintMask(canvas, self.masks[0], 43, 22, self.theme.secondary);
-        text.paintMask(canvas, self.masks[6], self.age_x, 25, self.theme.secondary);
+        text.paintMask(canvas, self.masks[0], 43, 22, theme_secondary);
+        text.paintMask(canvas, self.masks[6], self.age_x, 25, theme_secondary);
         const x: f64 = if (self.notice.image != null) 81 else 21;
-        text.paintMask(canvas, self.masks[1], x, 55, self.theme.foreground);
-        text.paintMask(canvas, self.masks[2], x, 78, self.theme.foreground);
+        text.paintMask(canvas, self.masks[1], x, 55, theme_foreground);
+        text.paintMask(canvas, self.masks[2], x, 78, theme_foreground);
         if (self.notice.image) |image| imaging.blit(canvas, image, .{ .x = 21, .y = 55, .width = 48, .height = 48 });
         if (self.expanded) for (0..self.action_count) |i| {
             const rect = self.actionRect(i);
             self.button(canvas, rect, @fromBackingInt(@intCast(@backingInt(Target.action0) + i)), 8);
             const mask = self.masks[3 + i];
             const width: f64 = if (mask) |m| @as(f64, @floatFromInt(m.width)) / canvas.scale else 0;
-            text.paintMask(canvas, mask, rect.x + (rect.width - width) / 2, rect.y + 6, self.theme.foreground);
+            text.paintMask(canvas, mask, rect.x + (rect.width - width) / 2, rect.y + 6, theme_foreground);
         };
     }
     fn button(self: *const View, canvas: raster.Canvas, rect: Rect, target: Target, radius: f64) void {
-        canvas.draw(&.{rect.shape(radius)}, if (self.pressed == target and self.hover == target) self.theme.pressed else if (self.hover == target) self.theme.hover else self.theme.button);
+        canvas.draw(&.{rect.shape(radius)}, if (self.pressed == target and self.hover == target) theme_pressed else if (self.hover == target) theme_hover else theme_button);
     }
 };
 
@@ -273,7 +270,7 @@ test "integration: native notification expansion wraps markup and keeps action h
     for ([_]u32{ 1, 2 }) |scale| {
         var resources: Resources = .init(std.testing.allocator, std.testing.io, &environ);
         defer resources.deinit();
-        var card = View.init(std.testing.allocator, std.testing.io, &resources, .{ .id = 1, .app = "Messages", .title = "東京 — مرحبا", .body = "<b>A long notification</b> with wrapping text. This message includes enough words to occupy several lines when expanded. It should wrap naturally and preserve bold markup, while the collapsed card displays just one line. More text ensures the action row moves down with the expanded body.", .created = 0, .actions = &actions }, .{}, 529);
+        var card = View.init(std.testing.allocator, std.testing.io, &resources, .{ .id = 1, .app = "Messages", .title = "東京 — مرحبا", .body = "<b>A long notification</b> with wrapping text. This message includes enough words to occupy several lines when expanded. It should wrap naturally and preserve bold markup, while the collapsed card displays just one line. More text ensures the action row moves down with the expanded body.", .created = 0, .actions = &actions }, 529);
         defer card.deinit();
         try card.prepare(scale);
         const collapsed_height = card.height;
@@ -315,7 +312,7 @@ test "integration: GNOME header keeps the age beside the source and reserves but
     for ([_]u32{ 1, 2 }) |scale| {
         var resources: Resources = .init(std.testing.allocator, std.testing.io, &environ);
         defer resources.deinit();
-        var card = View.init(std.testing.allocator, std.testing.io, &resources, .{ .id = 1, .app = "Terminal", .title = "Build complete", .body = "All checks passed. Your desktop is ready.", .created = @divTrunc(std.Io.Clock.real.now(std.testing.io).toMicroseconds(), 1000000) }, .{}, 529);
+        var card = View.init(std.testing.allocator, std.testing.io, &resources, .{ .id = 1, .app = "Terminal", .title = "Build complete", .body = "All checks passed. Your desktop is ready.", .created = @divTrunc(std.Io.Clock.real.now(std.testing.io).toMicroseconds(), 1000000) }, 529);
         defer card.deinit();
         try card.prepare(scale);
         try std.testing.expectEqual(@as(u32, 118), card.height);

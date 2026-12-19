@@ -178,8 +178,8 @@ pub const Panel = struct {
         if (self.tooltip_text.len == 0 or self.usageVisible()) return;
         const scale = self.output.scale;
         self.tooltip_label.set(self.app.allocator, self.tooltip_text);
-        try self.tooltip_label.prepare(self.app.allocator, &self.slots.items[0].module.view.renderer, scale, 13.333, false, null, false);
-        if (self.tooltip_label.width() > 480) try self.tooltip_label.prepare(self.app.allocator, &self.slots.items[0].module.view.renderer, scale, 13.333, false, 480, false);
+        try self.tooltip_label.prepare(self.app.allocator, &self.slots.items[0].module.view.renderer, scale, 13.333, false, null);
+        if (self.tooltip_label.width() > 480) try self.tooltip_label.prepare(self.app.allocator, &self.slots.items[0].module.view.renderer, scale, 13.333, false, 480);
         const w: u32 = @max(1, @as(u32, @intFromFloat(@ceil(self.tooltip_label.width() + 16))));
         const h: u32 = @max(1, @as(u32, @intFromFloat(@ceil(self.tooltip_label.height() + 16))));
         const x = std.math.clamp(self.tooltip_x - @as(i32, @intCast(w / 2)), 4, @max(4, self.output.width() - @as(i32, @intCast(w)) - 4));
@@ -203,7 +203,7 @@ pub const Panel = struct {
 
     fn drawTooltip(self: *Panel, target: wire.Pixels) void {
         const factor = self.tooltip_surface.?.buffer_scale;
-        self.tooltip_label.prepare(self.app.allocator, &self.slots.items[0].module.view.renderer, factor, 13.333, false, self.tooltip_label.limit, false) catch return;
+        self.tooltip_label.prepare(self.app.allocator, &self.slots.items[0].module.view.renderer, factor, 13.333, false, self.tooltip_label.limit) catch return;
         const canvas: raster.Canvas = .{ .target = target, .scale = @floatFromInt(factor) };
         const w: f64 = @as(f64, @floatFromInt(target.width)) / canvas.scale;
         const h: f64 = @as(f64, @floatFromInt(target.height)) / canvas.scale;
