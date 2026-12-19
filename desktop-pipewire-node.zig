@@ -83,11 +83,21 @@ const Port = struct {
     buffers: std.ArrayList(PortBuffer) = .empty,
     mixes: std.ArrayList(Mix) = .empty,
     next: usize = 0,
+
+    fn deinit(self: *Port, allocator: std.mem.Allocator) void {
+        for (self.spec.properties) |entry| {
+            allocator.free(entry[0]);
+            allocator.free(entry[1]);
+        }
+        allocator.free(self.spec.properties);
+        allocator.free(self.spec.enum_format);
+        if (self.format) |value| allocator.free(value);
+        if (self.buffers_param) |value| allocator.free(value);
+    }
 };
 
 pub const Node = struct {
     allocator: std.mem.Allocator,
-    arena: std.heap.ArenaAllocator,
     connection: *wire.Connection,
     proxy: u32,
     handler: Handler,
@@ -121,15 +131,33 @@ pub const Node = struct {
         const properties = options.properties;
         const self = try allocator.create(Node);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .io = io, .arena = .init(allocator), .connection = undefined, .proxy = 0, .handler = handler, .driver = false, .ports = &.{} };
-        errdefer self.arena.deinit();
-        const arena = self.arena.allocator();
-        self.ports = try arena.alloc(Port, options.ports.len);
-        for (options.ports, self.ports) |spec, *port| {
-            const copy = try arena.alloc([2][]const u8, spec.properties.len);
-            for (spec.properties, copy) |entry, *dest| dest.* = .{ try arena.dupe(u8, entry[0]), try arena.dupe(u8, entry[1]) };
-            port.* = .{ .spec = .{ .properties = copy, .enum_format = try arena.dupe(u8, spec.enum_format) } };
+        self.* = .{ .allocator = allocator, .io = io, .connection = undefined, .proxy = 0, .handler = handler, .driver = false, .ports = &.{} };
+        const ports = try allocator.alloc(Port, options.ports.len);
+        var initialized: usize = 0;
+        errdefer {
+            for (ports[0..initialized]) |*port| port.deinit(allocator);
+            allocator.free(ports);
         }
+        for (options.ports, ports) |spec, *port| {
+            const copy = try allocator.alloc([2][]const u8, spec.properties.len);
+            var copied: usize = 0;
+            errdefer {
+                for (copy[0..copied]) |entry| {
+                    allocator.free(entry[0]);
+                    allocator.free(entry[1]);
+                }
+                allocator.free(copy);
+            }
+            for (spec.properties, copy) |entry, *dest| {
+                const key = try allocator.dupe(u8, entry[0]);
+                errdefer allocator.free(key);
+                dest.* = .{ key, try allocator.dupe(u8, entry[1]) };
+                copied += 1;
+            }
+            port.* = .{ .spec = .{ .properties = copy, .enum_format = try allocator.dupe(u8, spec.enum_format) } };
+            initialized += 1;
+        }
+        self.ports = ports;
         for (properties) |entry| {
             if (std.mem.eql(u8, entry[0], "node.driver")) self.driver = std.mem.eql(u8, entry[1], "true");
         }
@@ -140,6 +168,7 @@ pub const Node = struct {
         _ = linux.fcntl(self.wake[1], linux.F.SETFL, @as(u32, @bitCast(linux.O{ .NONBLOCK = true })));
         self.connection = try wire.Connection.connect(allocator, io, environ, &.{ .{ "application.name", "desktop-zig" }, .{ "client.api", "native" } });
         errdefer self.connection.destroy();
+        errdefer if (self.format) |value| allocator.free(value);
         self.proxy = self.connection.newId();
         try self.announce(properties, options.format);
         self.task = try io.concurrent(run, .{self});
@@ -151,7 +180,9 @@ pub const Node = struct {
         self.release();
         self.connection.destroy();
         for (self.wake) |fd| std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
-        self.arena.deinit();
+        for (self.ports) |*port| port.deinit(self.allocator);
+        self.allocator.free(self.ports);
+        if (self.format) |value| self.allocator.free(value);
         self.allocator.destroy(self);
     }
 
@@ -169,7 +200,7 @@ pub const Node = struct {
         dictionary(create_object, properties);
         create_object.uint(self.proxy);
         _ = try connection.end(spa.PW_ID_CORE, spa.PW_CORE_METHOD_CREATE_OBJECT);
-        if (format) |value| self.format = try self.arena.allocator().dupe(u8, value);
+        if (format) |value| self.format = try self.allocator.dupe(u8, value);
         try self.updateNode(properties, true);
         for (self.ports) |*port| try self.updatePort(port);
         var active = connection.begin();
@@ -393,14 +424,15 @@ pub const Node = struct {
                 if (id == spa.SPA_PARAM_Format) {
                     const format = try body.object();
                     clearBuffers(port);
-                    const arena = self.arena.allocator();
+                    if (port.format) |old| self.allocator.free(old);
                     port.format = null;
+                    if (port.buffers_param) |old| self.allocator.free(old);
                     port.buffers_param = null;
                     if (format) |value| {
                         const index: u32 = @intCast(port - self.ports.ptr);
                         const buffers = self.handler.format(self.handler.context, index, value, &self.scratch) orelse return error.FormatRejected;
-                        port.format = try arena.dupe(u8, value);
-                        port.buffers_param = try arena.dupe(u8, buffers);
+                        port.format = try self.allocator.dupe(u8, value);
+                        port.buffers_param = try self.allocator.dupe(u8, buffers);
                     }
                     try self.updatePort(port);
                 }

@@ -307,7 +307,6 @@ pub const Choice = struct { id: []const u8, item: usize, boolean: bool };
 pub const Filter = struct { value: dbus.Value, id: []const u8, name: []const u8, rules: []const files.Rule };
 pub const Dialog = struct {
     allocator: std.mem.Allocator,
-    arena: std.heap.ArenaAllocator,
     window: *form.host.Window,
     ui: *form.Form,
     options: portal_options.Dict,
@@ -328,17 +327,23 @@ pub const Dialog = struct {
     view: browser.View = .{},
     read_only: ?usize = null,
     dynamic_start: usize = 0,
+    /// Borrowed from `history`, which owns every visited folder.
     folder: []const u8 = "",
     listing: ?*files.Scan = null,
     pending: ?*files.Scan = null,
     pending_count: usize = 0,
-    initial_file: ?[]const u8 = null,
+    /// Empty when no file should be selected after the next scan.
+    initial_file: std.ArrayList(u8) = .empty,
     accept_after_scan: bool = false,
-    overwrite: ?[]const u8 = null,
+    /// Empty until Save is pressed once on an existing file.
+    overwrite: std.ArrayList(u8) = .empty,
     finished: bool = false,
     finish_idle: u32 = 0,
     finish_code: u32 = 1,
     finish_result: portal_options.Dict = portal_options.empty,
+    result_entries: std.ArrayList(portal_options.Dict.Entry) = .empty,
+    result_uris: std.ArrayList(dbus.Value) = .empty,
+    result_choices: std.ArrayList(dbus.Value) = .empty,
     dead: bool = false,
     const window_items = 512;
 
@@ -347,7 +352,7 @@ pub const Dialog = struct {
         const self = try allocator.create(Dialog);
         errdefer allocator.destroy(self);
         const ui = try form.Form.create(allocator, io, environ, loop, resources, title, self, mainloop.erase(action), mainloop.erase(changed));
-        self.* = .{ .allocator = allocator, .arena = .init(allocator), .window = ui.window, .ui = ui, .options = portal_options.empty, .method = kind, .directory = kind == .save_files, .multiple = false, .request = request };
+        self.* = .{ .allocator = allocator, .window = ui.window, .ui = ui, .options = portal_options.empty, .method = kind, .directory = kind == .save_files, .multiple = false, .request = request };
         errdefer {
             ui.deinit();
             self.freeResources();
@@ -361,14 +366,14 @@ pub const Dialog = struct {
         self.view.hidden = try ui.add(.toggle, "Show hidden files", false);
         if (kind == .save) {
             self.view.name = try ui.add(.entry, "File name", false);
-            if (try Options.string(options, "current_name")) |name| try ui.setText(self.view.name.?, try self.arena.allocator().dupe(u8, name));
+            if (try Options.string(options, "current_name")) |name| try ui.setText(self.view.name.?, name);
         }
         try self.configureFilters();
         try self.configureChoices(kind == .open and !self.directory);
         self.view.message = try ui.add(.label, "Loading folder…", false);
         self.view.cancel = try ui.add(.button, "Cancel", false);
-        const accept_label = if (try Options.string(options, "accept_label")) |label| try self.arena.allocator().dupe(u8, label) else null;
-        self.view.accept = try ui.add(.button, if (accept_label) |label| label else if (kind == .open) "Open" else "Save", false);
+        const accept_label = try Options.string(options, "accept_label");
+        self.view.accept = try ui.add(.button, accept_label orelse if (kind == .open) "Open" else "Save", false);
         self.view.back = try ui.add(.button, "Back", false);
         self.view.forward = try ui.add(.button, "Forward", false);
         self.view.search = try ui.add(.button, "Search", false);
@@ -378,9 +383,10 @@ pub const Dialog = struct {
         self.view.menu = try ui.add(.button, "View options", false);
         self.view.options = try ui.add(.button, "File options", false);
         var extras: std.ArrayList(usize) = .empty;
-        for (self.choices.items) |choice| try extras.append(self.arena.allocator(), choice.item);
-        if (self.read_only) |id| try extras.append(self.arena.allocator(), id);
-        self.view.extras = extras.items;
+        errdefer extras.deinit(allocator);
+        for (self.choices.items) |choice| try extras.append(allocator, choice.item);
+        if (self.read_only) |id| try extras.append(allocator, id);
+        self.view.extras = try extras.toOwnedSlice(allocator);
         const dirs = resources.dirs();
         try self.addPlace("Home", dirs.home, "user-home-symbolic");
         for ([_][2][]const u8{
@@ -390,7 +396,8 @@ pub const Dialog = struct {
             .{ "Pictures", "folder-pictures-symbolic" },
             .{ "Videos", "folder-videos-symbolic" },
         }) |entry| {
-            const path = try std.fmt.allocPrint(self.arena.allocator(), "{s}/{s}", .{ std.mem.trimEnd(u8, dirs.home, "/"), entry[0] });
+            const path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ std.mem.trimEnd(u8, dirs.home, "/"), entry[0] });
+            defer allocator.free(path);
             if (disk.isDirectory(io, path)) try self.addPlace(entry[0], path, entry[1]);
         }
         try self.addBookmarks();
@@ -404,22 +411,23 @@ pub const Dialog = struct {
         ui.painter = &paint;
         ui.scrolled = mainloop.erase(scrollBy);
         ui.double_clicked = mainloop.erase(activated);
-        const folder = try option(options, "current_folder", "ay");
-        var initial: []const u8 = if (folder) |value| try self.bytes(value, false) else dirs.home;
+        // Paths and names borrow from self.options, which lives as long as the dialog.
+        const folder = try option(self.options, "current_folder", "ay");
+        var initial: []const u8 = if (folder) |value| try bytes(value, false) else dirs.home;
         if (kind == .save) {
-            const file = try option(options, "current_file", "ay");
+            const file = try option(self.options, "current_file", "ay");
             if (file) |value| {
-                const path = try self.bytes(value, false);
-                initial = try self.arena.allocator().dupe(u8, std.fs.path.dirname(path) orelse "/");
-                try ui.setText(self.view.name.?, try self.arena.allocator().dupe(u8, std.fs.path.basename(path)));
+                const path = try bytes(value, false);
+                initial = std.fs.path.dirname(path) orelse "/";
+                try ui.setText(self.view.name.?, std.fs.path.basename(path));
             }
         }
         if (kind == .save_files) {
-            const names = try option(options, "files", "aay");
+            const names = try option(self.options, "files", "aay");
             if (names) |list| {
                 if (list.array.items.len > 256) return error.TooManyFiles;
                 for (list.array.items) |name| {
-                    try self.names.append(self.arena.allocator(), try self.bytes(name, true));
+                    try self.names.append(allocator, try bytes(name, true));
                 }
             }
         }
@@ -435,26 +443,47 @@ pub const Dialog = struct {
         self.visible_entries.deinit(self.allocator);
         if (self.listing) |listing| listing.destroy();
         dbus.freeProperties(self.allocator, self.options);
-        self.arena.deinit();
+        self.allocator.free(self.view.extras);
+        for (self.filters.items) |filter| {
+            self.allocator.free(filter.id);
+            self.allocator.free(filter.rules);
+        }
+        self.filters.deinit(self.allocator);
+        self.choices.deinit(self.allocator);
+        self.names.deinit(self.allocator);
+        self.rows.deinit(self.allocator);
+        for (self.places.items) |place| self.allocator.free(place.path);
+        self.places.deinit(self.allocator);
+        for (self.history.items) |path| self.allocator.free(path);
+        self.history.deinit(self.allocator);
+        self.initial_file.deinit(self.allocator);
+        self.overwrite.deinit(self.allocator);
+        self.clearResults();
     }
     fn addPlace(self: *Dialog, label: []const u8, path: []const u8, icon: []const u8) !void {
         for (self.places.items) |place| if (std.mem.eql(u8, place.path, path)) return;
-        try self.places.append(self.arena.allocator(), .{ .item = try self.ui.add(.button, label, false), .path = try self.arena.allocator().dupe(u8, path), .icon = icon });
+        try self.places.ensureUnusedCapacity(self.allocator, 1);
+        const owned = try self.allocator.dupe(u8, path);
+        errdefer self.allocator.free(owned);
+        self.places.appendAssumeCapacity(.{ .item = try self.ui.add(.button, label, false), .path = owned, .icon = icon });
     }
     fn addBookmarks(self: *Dialog) !void {
-        const allocator = self.arena.allocator();
+        const allocator = self.allocator;
         const filename = try std.fmt.allocPrint(allocator, "{s}/gtk-3.0/bookmarks", .{self.window.resources.dirs().config});
+        defer allocator.free(filename);
         const contents = disk.readFile(allocator, self.window.io, filename, 1 << 20) catch return;
+        defer allocator.free(contents);
         var lines = std.mem.splitScalar(u8, contents, '\n');
         while (lines.next()) |line| {
             const trimmed = std.mem.trim(u8, line, "\r");
             const split = std.mem.indexOfScalar(u8, trimmed, ' ') orelse trimmed.len;
             if (!std.mem.startsWith(u8, trimmed, "file://")) continue;
             const path = disk.pathFromUri(allocator, trimmed[0..split]) orelse continue;
+            defer allocator.free(path);
             if (!disk.isDirectory(self.window.io, path)) continue;
             const label = if (split < trimmed.len) trimmed[split + 1 ..] else std.fs.path.basename(path);
             if (!std.unicode.utf8ValidateSlice(label)) continue;
-            try self.addPlace(try allocator.dupe(u8, label), path, "folder-symbolic");
+            try self.addPlace(label, path, "folder-symbolic");
         }
     }
     fn layout(ui: *form.Form) void {
@@ -493,7 +522,7 @@ pub const Dialog = struct {
         self.freeResources();
         self.allocator.destroy(self);
     }
-    fn bytes(self: *Dialog, value: dbus.Value, basename: bool) ![]const u8 {
+    fn bytes(value: dbus.Value, basename: bool) ![]const u8 {
         const ptr = value.bytes;
         const count = ptr.len;
         if (count == 0 or count > 4096 or ptr[count - 1] != 0 or std.mem.indexOfScalar(u8, ptr[0 .. count - 1], 0) != null) return error.InvalidFileName;
@@ -502,7 +531,7 @@ pub const Dialog = struct {
         if (basename) {
             if (std.mem.eql(u8, path, ".") or std.mem.eql(u8, path, "..") or std.mem.indexOfScalar(u8, path, '/') != null) return error.InvalidFileName;
         } else if (!std.fs.path.isAbsolute(path)) return error.InvalidFileName;
-        return try self.arena.allocator().dupe(u8, path);
+        return path;
     }
     fn validateFilter(value: dbus.Value) !void {
         const fields = value.structure;
@@ -515,13 +544,15 @@ pub const Dialog = struct {
     }
     fn addFilter(self: *Dialog, value: dbus.Value) !void {
         try validateFilter(value);
-        const allocator = self.arena.allocator();
-        var parsed: std.ArrayList(files.Rule) = .empty;
-        for (value.structure[1].array.items) |rule| {
-            try parsed.append(allocator, .{ .mime = rule.structure[0].uint32 == 1, .pattern = try allocator.dupe(u8, rule.structure[1].string) });
-        }
-        const filter: Filter = .{ .value = value, .id = try std.fmt.allocPrint(allocator, "{d}", .{self.filters.items.len}), .name = try allocator.dupe(u8, value.structure[0].string), .rules = parsed.items };
-        try self.filters.append(allocator, filter);
+        // Names and patterns borrow from value, which lives in self.options.
+        const allocator = self.allocator;
+        try self.filters.ensureUnusedCapacity(allocator, 1);
+        const items = value.structure[1].array.items;
+        const rules = try allocator.alloc(files.Rule, items.len);
+        errdefer allocator.free(rules);
+        for (rules, items) |*rule, item| rule.* = .{ .mime = item.structure[0].uint32 == 1, .pattern = item.structure[1].string };
+        const id = try std.fmt.allocPrint(allocator, "{d}", .{self.filters.items.len});
+        self.filters.appendAssumeCapacity(.{ .value = value, .id = id, .name = value.structure[0].string, .rules = rules });
     }
     fn configureFilters(self: *Dialog) !void {
         if (try option(self.options, "filters", "a(sa(us))")) |filters| {
@@ -544,9 +575,10 @@ pub const Dialog = struct {
         if (self.filters.items.len > 0) {
             const id = try self.ui.add(.choice, "File type", false);
             self.view.filter = id;
-            var options: std.ArrayList(form.Option) = .empty;
-            for (self.filters.items) |filter| try options.append(self.arena.allocator(), .{ .id = filter.id, .label = filter.name });
-            try self.ui.setOptions(id, options.items);
+            const options = try self.allocator.alloc(form.Option, self.filters.items.len);
+            defer self.allocator.free(options);
+            for (options, self.filters.items) |*entry, filter| entry.* = .{ .id = filter.id, .label = filter.name };
+            try self.ui.setOptions(id, options);
             _ = self.ui.select(id, self.filters.items[selected].id);
         }
     }
@@ -565,24 +597,24 @@ pub const Dialog = struct {
                 if (id.len == 0 or id.len > 128 or label.len > 4096 or items.len > 64) return error.InvalidFileChoice;
                 for (self.choices.items) |choice| if (std.mem.eql(u8, choice.id, id)) return error.InvalidFileChoice;
                 const is_boolean = items.len == 0;
-                const item = try self.ui.add(if (is_boolean) .toggle else .choice, try self.arena.allocator().dupe(u8, label), false);
+                const item = try self.ui.add(if (is_boolean) .toggle else .choice, label, false);
                 if (is_boolean) {
                     if (selected.len != 0 and !std.mem.eql(u8, selected, "true") and !std.mem.eql(u8, selected, "false")) return error.InvalidFileChoice;
                     self.ui.setChecked(item, std.mem.eql(u8, selected, "true"));
                 } else {
                     var options: std.ArrayList(form.Option) = .empty;
+                    defer options.deinit(self.allocator);
                     for (items) |entry| {
                         const option_id = entry.structure[0].string;
                         const option_label = entry.structure[1].string;
                         if (option_id.len == 0 or option_id.len > 128 or option_label.len > 4096) return error.InvalidFileChoice;
-                        const owned_id = try self.arena.allocator().dupe(u8, option_id);
-                        for (options.items) |previous| if (std.mem.eql(u8, previous.id, owned_id)) return error.InvalidFileChoice;
-                        try options.append(self.arena.allocator(), .{ .id = owned_id, .label = try self.arena.allocator().dupe(u8, option_label) });
+                        for (options.items) |previous| if (std.mem.eql(u8, previous.id, option_id)) return error.InvalidFileChoice;
+                        try options.append(self.allocator, .{ .id = option_id, .label = option_label });
                     }
                     try self.ui.setOptions(item, options.items);
                     if (selected.len != 0 and !self.ui.select(item, selected)) return error.InvalidFileChoice;
                 }
-                try self.choices.append(self.arena.allocator(), .{ .id = try self.arena.allocator().dupe(u8, id), .item = item, .boolean = is_boolean });
+                try self.choices.append(self.allocator, .{ .id = id, .item = item, .boolean = is_boolean });
             }
         }
         if (readonly) self.read_only = try self.ui.add(.toggle, "Open files read-only", false);
@@ -592,10 +624,12 @@ pub const Dialog = struct {
     }
     pub fn navigate(self: *Dialog, path: []const u8) !void {
         if (!std.fs.path.isAbsolute(path) or std.mem.indexOfScalar(u8, path, 0) != null) return error.InvalidFileName;
-        const copy = try self.arena.allocator().dupe(u8, path);
+        // History owns every folder; navigating through history reuses its entry.
+        const copy = if (self.history_navigation) path else try self.allocator.dupe(u8, path);
+        errdefer if (!self.history_navigation) self.allocator.free(copy);
         try self.ui.setText(self.view.path, if (std.unicode.utf8ValidateSlice(copy)) copy else "");
         try self.ui.setText(self.view.query, "");
-        if (!self.history_navigation) try self.history.ensureUnusedCapacity(self.arena.allocator(), 1);
+        if (!self.history_navigation) try self.history.ensureUnusedCapacity(self.allocator, 1);
         const scan = try files.Scan.start(self.allocator, self.window.io, self.window.loop, self.window.resources, copy, self);
         if (self.pending) |previous| previous.cancel();
         self.pending = scan;
@@ -615,14 +649,17 @@ pub const Dialog = struct {
         self.view.options_open = false;
         self.selection_anchor = null;
         if (!self.history_navigation) {
-            if (self.history.items.len != 0) self.history.shrinkRetainingCapacity(self.history_index + 1);
+            if (self.history.items.len != 0) {
+                for (self.history.items[self.history_index + 1 ..]) |forward| self.allocator.free(forward);
+                self.history.shrinkRetainingCapacity(self.history_index + 1);
+            }
             self.history.appendAssumeCapacity(copy);
             self.history_index = self.history.items.len - 1;
         }
         self.ui.get(self.view.back).enabled = self.history_index > 0;
         self.ui.get(self.view.forward).enabled = self.history_index + 1 < self.history.items.len;
-        self.overwrite = null;
-        self.initial_file = null;
+        self.overwrite.clearRetainingCapacity();
+        self.initial_file.clearRetainingCapacity();
         self.accept_after_scan = false;
         self.rows.clearRetainingCapacity();
         self.visible_entries.clearRetainingCapacity();
@@ -648,12 +685,12 @@ pub const Dialog = struct {
         }
         self.listing = scan;
         self.view.loading = false;
-        if (self.initial_file) |name| {
-            for (scan.entries.items) |*entry| if (std.mem.eql(u8, entry.name, name)) {
+        if (self.initial_file.items.len != 0) {
+            for (scan.entries.items) |*entry| if (std.mem.eql(u8, entry.name, self.initial_file.items)) {
                 entry.selected = true;
                 break;
             };
-            self.initial_file = null;
+            self.initial_file.clearRetainingCapacity();
         }
         self.rebuildRows() catch {
             self.message("Unable to display files.");
@@ -715,7 +752,7 @@ pub const Dialog = struct {
                     "text-x-generic"
             else
                 "text-x-generic";
-            try self.rows.append(self.arena.allocator(), .{ .item = id, .entry = index, .ordinal = ordinal, .icon = icon, .size = entry.size, .modified = entry.modified, .directory = entry.directory });
+            try self.rows.append(self.allocator, .{ .item = id, .entry = index, .ordinal = ordinal, .icon = icon, .size = entry.size, .modified = entry.modified, .directory = entry.directory });
         }
         self.syncAccept();
         self.message("");
@@ -740,7 +777,7 @@ pub const Dialog = struct {
         if (self.finished) return;
         if (id == self.view.cancel) return self.finish(1, null);
         if (id == self.view.accept) return self.accept();
-        self.overwrite = null;
+        self.overwrite.clearRetainingCapacity();
         if (id == self.view.location) {
             self.view.editing_location = true;
             self.view.searching = false;
@@ -777,9 +814,9 @@ pub const Dialog = struct {
     }
     fn changed(self: *Dialog, id: usize) void {
         if (self.finished) return;
-        self.overwrite = null;
+        self.overwrite.clearRetainingCapacity();
         if (id == self.view.path) {
-            self.initial_file = null;
+            self.initial_file.clearRetainingCapacity();
             self.accept_after_scan = false;
         }
         if (id == self.view.hidden or self.view.filter == id or id == self.view.query) {
@@ -867,8 +904,9 @@ pub const Dialog = struct {
                 self.navigate(path) catch {};
                 return;
             }
-            if (found != .missing and (self.overwrite == null or !std.mem.eql(u8, self.overwrite.?, path))) {
-                self.overwrite = self.arena.allocator().dupe(u8, path) catch return;
+            if (found != .missing and !std.mem.eql(u8, self.overwrite.items, path)) {
+                self.overwrite.clearRetainingCapacity();
+                self.overwrite.appendSlice(self.allocator, path) catch return;
                 self.message("This file exists. Select Save again to replace it, or edit the name.");
                 return;
             }
@@ -989,13 +1027,17 @@ pub const Dialog = struct {
         if (disk.isDirectory(self.window.io, path)) {
             self.navigate(path) catch {};
         } else if (!self.directory) {
-            const name = self.arena.allocator().dupe(u8, std.fs.path.basename(path)) catch return true;
-            const folder = self.arena.allocator().dupe(u8, std.fs.path.dirname(path) orelse "/") catch return true;
+            // path is the location entry's text, which navigate replaces, so copy its parts first.
+            const name = self.allocator.dupe(u8, std.fs.path.basename(path)) catch return true;
+            defer self.allocator.free(name);
+            const folder = self.allocator.dupe(u8, std.fs.path.dirname(path) orelse "/") catch return true;
+            defer self.allocator.free(folder);
+            self.initial_file.ensureTotalCapacity(self.allocator, name.len) catch return true;
             if (self.view.name) |id| self.ui.setText(id, name) catch {};
             self.navigate(folder) catch {
                 return true;
             };
-            self.initial_file = name;
+            self.initial_file.appendSliceAssumeCapacity(name);
             self.accept_after_scan = true;
         }
         return true;
@@ -1013,58 +1055,75 @@ pub const Dialog = struct {
     fn deliverFinish(self: *Dialog) void {
         self.request.dialogFinished(self.finish_code, self.finish_result);
     }
+    /// Builds the response in result_* storage, which the dialog frees in freeResources.
     fn results(self: *Dialog) !portal_options.Dict {
-        const allocator = self.arena.allocator();
-        var out: portal_options.Results = .{ .arena = allocator };
-        var uris: std.ArrayList(dbus.Value) = .empty;
+        const allocator = self.allocator;
+        errdefer self.clearResults();
         const selected = try self.selectedPaths();
         defer {
-            for (selected.items) |path| self.allocator.free(path);
+            for (selected.items) |path| allocator.free(path);
             var owned = selected;
-            owned.deinit(self.allocator);
+            owned.deinit(allocator);
         }
         if (selected.items.len == 0) return error.NoSelection;
         if (self.method == .save_files) {
             const directory = selected.items[0];
-            var generated: std.ArrayList([]const u8) = .empty;
             for (self.names.items) |name| {
-                var candidate = name;
+                var renamed: ?[]u8 = null;
+                defer if (renamed) |value| allocator.free(value);
                 var suffix: usize = 0;
                 while (true) {
-                    const child = try std.fmt.allocPrint(self.allocator, "{s}/{s}", .{ directory, candidate });
-                    defer self.allocator.free(child);
-                    const uri = try disk.fileUri(self.arena.allocator(), child);
+                    const child = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ directory, renamed orelse name });
+                    defer allocator.free(child);
+                    try self.result_uris.ensureUnusedCapacity(allocator, 1);
+                    const uri = try disk.fileUri(allocator, child);
                     var duplicate = false;
-                    for (generated.items) |previous| if (std.mem.eql(u8, previous, uri)) {
+                    for (self.result_uris.items) |previous| if (std.mem.eql(u8, previous.string, uri)) {
                         duplicate = true;
                         break;
                     };
                     if (disk.kind(self.window.io, child) == .missing and !duplicate) {
-                        try generated.append(self.arena.allocator(), uri);
-                        try uris.append(allocator, .{ .string = uri });
+                        self.result_uris.appendAssumeCapacity(.{ .string = uri });
                         break;
                     }
+                    allocator.free(uri);
                     suffix += 1;
                     if (suffix > 10000) return error.TooManyExistingFiles;
                     const dot = std.mem.lastIndexOfScalar(u8, name, '.') orelse name.len;
                     const split = if (dot == 0) name.len else dot;
-                    candidate = try std.fmt.allocPrint(self.arena.allocator(), "{s}({d}){s}", .{ name[0..split], suffix, name[split..] });
+                    const next = try std.fmt.allocPrint(allocator, "{s}({d}){s}", .{ name[0..split], suffix, name[split..] });
+                    if (renamed) |value| allocator.free(value);
+                    renamed = next;
                 }
             }
         } else {
-            for (selected.items) |path| try uris.append(allocator, .{ .string = try disk.fileUri(allocator, path) });
+            try self.result_uris.ensureUnusedCapacity(allocator, selected.items.len);
+            for (selected.items) |path| self.result_uris.appendAssumeCapacity(.{ .string = try disk.fileUri(allocator, path) });
         }
-        try out.put("uris", .{ .array = .{ .element = "s", .items = uris.items } });
-        if (self.currentFilter()) |filter| try out.put("current_filter", filter.value);
-        var choices: std.ArrayList(dbus.Value) = .empty;
+        try self.result_choices.ensureUnusedCapacity(allocator, self.choices.items.len);
         for (self.choices.items) |choice| {
             const value: []const u8 = if (choice.boolean) (if (self.ui.get(choice.item).checked) "true" else "false") else self.ui.get(choice.item).selectedId().?;
-            const pair = try allocator.dupe(dbus.Value, &.{ .{ .string = choice.id }, .{ .string = try allocator.dupe(u8, value) } });
-            try choices.append(allocator, .{ .structure = pair });
+            const copy = try allocator.dupe(u8, value);
+            errdefer allocator.free(copy);
+            const pair = try allocator.dupe(dbus.Value, &.{ .{ .string = choice.id }, .{ .string = copy } });
+            self.result_choices.appendAssumeCapacity(.{ .structure = pair });
         }
-        try out.put("choices", .{ .array = .{ .element = "(ss)", .items = choices.items } });
+        try self.result_entries.ensureUnusedCapacity(allocator, 4);
+        self.result_entries.appendAssumeCapacity(.{ .key = "uris", .value = .{ .array = .{ .element = "s", .items = self.result_uris.items } } });
+        if (self.currentFilter()) |filter| self.result_entries.appendAssumeCapacity(.{ .key = "current_filter", .value = filter.value });
+        self.result_entries.appendAssumeCapacity(.{ .key = "choices", .value = .{ .array = .{ .element = "(ss)", .items = self.result_choices.items } } });
         const writable = if (self.read_only) |id| !self.ui.get(id).checked else true;
-        try out.put("writable", .{ .boolean = writable });
-        return out.dict();
+        self.result_entries.appendAssumeCapacity(.{ .key = "writable", .value = .{ .boolean = writable } });
+        return .{ .entries = self.result_entries.items };
+    }
+    fn clearResults(self: *Dialog) void {
+        for (self.result_uris.items) |uri| self.allocator.free(uri.string);
+        self.result_uris.clearAndFree(self.allocator);
+        for (self.result_choices.items) |choice| {
+            self.allocator.free(choice.structure[1].string);
+            self.allocator.free(choice.structure);
+        }
+        self.result_choices.clearAndFree(self.allocator);
+        self.result_entries.clearAndFree(self.allocator);
     }
 };

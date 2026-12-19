@@ -269,13 +269,12 @@ pub const Settings = struct {
     password: *native.Item,
     view: network_view.View = .{},
     rows: std.ArrayList(network_view.Row) = .empty,
-    row_arena: std.heap.ArenaAllocator,
     dynamic_start: usize = 0,
     initial_page: bool = true,
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, shared: *devices.Service) *Settings {
         const self = allocator.create(Settings) catch @panic("out of memory");
         const ui = native.Form.create(allocator, io, environ, loop, resources, "Settings", self, mainloop.erase(action), mainloop.erase(fieldChanged)) catch @panic("out of memory");
-        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .row_arena = .init(allocator), .window = ui.window, .ui = ui, .devices = shared, .message = undefined, .manual = undefined, .password = undefined };
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .window = ui.window, .ui = ui, .devices = shared, .message = undefined, .manual = undefined, .password = undefined };
         self.manual = self.add(.entry, "Wi-Fi network name", false);
         self.password = self.add(.entry, "Password", true);
         self.message = self.add(.label, "", false);
@@ -470,8 +469,8 @@ pub const Settings = struct {
         if (self.sound) |sound| sound.destroy();
         self.ui.deinit();
         self.view.deinit(self.allocator);
+        for (self.rows.items) |row| self.allocator.free(row.key);
         self.rows.deinit(self.allocator);
-        self.row_arena.deinit();
         self.allocator.destroy(self);
     }
     fn destroyed(self: *Settings) void {
@@ -517,8 +516,8 @@ pub const Settings = struct {
         };
         defer if (focused_path) |path| self.allocator.free(path);
         self.view.rows = &.{};
+        for (self.rows.items) |row| self.allocator.free(row.key);
         self.rows.clearRetainingCapacity();
-        _ = self.row_arena.reset(.retain_capacity);
         self.ui.updating = true;
         defer {
             self.ui.updating = false;
@@ -548,8 +547,7 @@ pub const Settings = struct {
     }
     fn addNetworkRow(self: *Settings, title: []const u8, row: network_view.Row) void {
         var next = row;
-        const allocator = self.row_arena.allocator();
-        next.key = allocator.dupe(u8, row.key) catch @panic("out of memory");
+        next.key = self.allocator.dupe(u8, row.key) catch @panic("out of memory");
         next.item = self.ui.add(.button, title, false) catch @panic("out of memory");
         if (self.view.page == .saved) next.remove = self.ui.add(.button, "Forget", false) catch @panic("out of memory");
         self.rows.append(self.allocator, next) catch @panic("out of memory");
@@ -557,7 +555,8 @@ pub const Settings = struct {
     fn rebuildRows(self: *Settings, state: *const network.State) void {
         const query = self.ui.get(self.view.query).value();
         if (self.view.page == .wifi and state.iwd_available and state.wifi_enabled and state.hardware_enabled) {
-            var seen: std.StringHashMap(void) = .init(self.row_arena.allocator());
+            var seen: std.StringHashMap(void) = .init(self.allocator);
+            defer seen.deinit();
             for (state.access_points.items) |ap| {
                 if (ap.ssid.len == 0 or seen.contains(ap.ssid)) continue;
                 seen.put(ap.ssid, {}) catch @panic("out of memory");

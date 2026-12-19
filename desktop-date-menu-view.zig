@@ -31,16 +31,21 @@ fn chromeTarget(target: Target) Target {
     };
 }
 const Snapshot = struct {
-    arena: std.heap.ArenaAllocator,
     revision: ?u64 = null,
     cards: std.ArrayList(Card) = .empty,
     fn deinit(self: *Snapshot, allocator: std.mem.Allocator) void {
         for (self.cards.items) |*card| {
             card.release(allocator);
             card.view.deinit();
+            const notice = card.view.notice;
+            for (notice.actions) |action| {
+                allocator.free(action.key);
+                allocator.free(action.label);
+            }
+            allocator.free(notice.actions);
+            for ([_][]const u8{ notice.app, notice.title, notice.body, notice.icon }) |value| allocator.free(value);
         }
         self.cards.deinit(allocator);
-        self.arena.deinit();
     }
 };
 pub const View = struct {
@@ -68,7 +73,7 @@ pub const View = struct {
     generation: u64 = 0,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, resources: *Resources) !View {
-        return .{ .allocator = allocator, .io = io, .resources = resources, .renderer = .{ .resources = resources }, .selected = try DateTime.now(io, resources.localZone()), .snapshot = .{ .arena = std.heap.ArenaAllocator.init(allocator) } };
+        return .{ .allocator = allocator, .io = io, .resources = resources, .renderer = .{ .resources = resources }, .selected = try DateTime.now(io, resources.localZone()), .snapshot = .{} };
     }
     pub fn deinit(self: *View) void {
         self.invalidate();
@@ -148,33 +153,48 @@ pub const View = struct {
             self.ensureFocusVisible();
             return;
         }
-        var next: Snapshot = .{ .arena = std.heap.ArenaAllocator.init(self.allocator), .revision = revision };
-        errdefer next.deinit(self.allocator);
-        const allocator = next.arena.allocator();
+        const allocator = self.allocator;
+        var next: Snapshot = .{ .revision = revision };
+        errdefer next.deinit(allocator);
+        try next.cards.ensureTotalCapacity(allocator, notices.len);
         var i = notices.len;
         while (i > 0) {
             i -= 1;
             const notice = notices[i];
-            const actions = try allocator.alloc(data.Action, notice.actions.len);
-            for (actions, notice.actions) |*copy, action| copy.* = .{ .key = try allocator.dupe(u8, action.key), .label = try allocator.dupe(u8, action.label) };
-            var view = banner.View.init(self.allocator, self.io, self.resources, .{
-                .id = notice.id,
-                .created = notice.created,
-                .app = try allocator.dupe(u8, notice.app),
-                .title = try allocator.dupe(u8, notice.title),
-                .body = try allocator.dupe(u8, notice.body),
-                .icon = try allocator.dupe(u8, notice.icon),
-                .actions = actions,
-            }, 424);
-            errdefer view.deinit();
-            view.history = true;
-            if (self.cardById(notice.id)) |old| view.expanded = old.view.expanded;
-            try view.prepare(@max(1, self.scale));
-            try next.cards.append(self.allocator, .{ .view = view });
+            const copy: data.Data = copy: {
+                const actions = try allocator.alloc(data.Action, notice.actions.len);
+                var copied: usize = 0;
+                errdefer {
+                    for (actions[0..copied]) |action| {
+                        allocator.free(action.key);
+                        allocator.free(action.label);
+                    }
+                    allocator.free(actions);
+                }
+                for (actions, notice.actions) |*target, action| {
+                    const action_key = try allocator.dupe(u8, action.key);
+                    errdefer allocator.free(action_key);
+                    target.* = .{ .key = action_key, .label = try allocator.dupe(u8, action.label) };
+                    copied += 1;
+                }
+                const app = try allocator.dupe(u8, notice.app);
+                errdefer allocator.free(app);
+                const title = try allocator.dupe(u8, notice.title);
+                errdefer allocator.free(title);
+                const body = try allocator.dupe(u8, notice.body);
+                errdefer allocator.free(body);
+                break :copy .{ .id = notice.id, .created = notice.created, .app = app, .title = title, .body = body, .icon = try allocator.dupe(u8, notice.icon), .actions = actions };
+            };
+            // From here the snapshot owns the copy, so next.deinit frees it on error.
+            next.cards.appendAssumeCapacity(.{ .view = banner.View.init(allocator, self.io, self.resources, copy, 424) });
+            const card = &next.cards.items[next.cards.items.len - 1];
+            card.view.history = true;
+            if (self.cardById(notice.id)) |old| card.view.expanded = old.view.expanded;
+            try card.view.prepare(@max(1, self.scale));
         }
-        self.snapshot.deinit(self.allocator);
+        self.snapshot.deinit(allocator);
         self.snapshot = next;
-        next = .{ .arena = std.heap.ArenaAllocator.init(self.allocator) };
+        next = .{};
         self.pressed = .none;
         self.hover = .none;
         try self.layout();

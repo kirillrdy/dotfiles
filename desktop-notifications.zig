@@ -22,7 +22,6 @@ const xml =
 ;
 const Notice = struct {
     allocator: std.mem.Allocator,
-    arena: std.heap.ArenaAllocator,
     id: u32,
     app: []const u8,
     title: []const u8,
@@ -39,7 +38,12 @@ const Notice = struct {
 
     fn destroy(self: *Notice) void {
         if (self.image) |image| self.allocator.free(image.pixels);
-        self.arena.deinit();
+        for (self.actions) |action| {
+            self.allocator.free(action.key);
+            self.allocator.free(action.label);
+        }
+        self.allocator.free(self.actions);
+        for ([_][]const u8{ self.app, self.title, self.body, self.icon, self.sender }) |value| self.allocator.free(value);
         self.allocator.destroy(self);
     }
     fn data(self: *Notice) view.Data {
@@ -341,35 +345,62 @@ pub const Service = struct {
         if (self.source) |source| dbus.release(source);
     }
     fn notify(self: *Service, sender: []const u8, args: NotifyArgs) !u32 {
-        const notice = try self.allocator.create(Notice);
-        notice.* = .{ .allocator = self.allocator, .arena = std.heap.ArenaAllocator.init(self.allocator), .id = 0, .app = "", .title = "", .body = "", .icon = "", .sender = "", .actions = &.{}, .created = @divTrunc(std.Io.Clock.real.now(self.io).toMicroseconds(), 1000000) };
-        errdefer notice.destroy();
-        const allocator = notice.arena.allocator();
-        notice.app = try clip(allocator, args[0], 150);
-        notice.icon = try clip(allocator, args[2], 4096);
-        if (notice.icon.len == 0) notice.icon = "application-x-executable-symbolic";
-        notice.title = try clip(allocator, args[3], 150);
-        notice.body = try clip(allocator, args[4], 850);
-        notice.sender = try allocator.dupe(u8, sender);
+        const allocator = self.allocator;
+        const notice = try allocator.create(Notice);
+        errdefer allocator.destroy(notice);
         const old_id = args[1];
         const hints = args[6];
-        notice.critical = if (hint(hints, "urgency")) |urgency| switch (urgency) {
-            .byte => |value| value == 2,
-            else => false,
-        } else false;
-        notice.transient = hintBool(hints, "transient");
-        notice.resident = hintBool(hints, "resident");
-        if (hintString(hints, "desktop-entry")) |entry| {
+        const info = if (hintString(hints, "desktop-entry")) |entry| found: {
             const id = try std.fmt.allocPrint(allocator, "{s}.desktop", .{entry});
-            if (@import("desktop-appinfo.zig").lookup(self.resources, id)) |info| {
-                notice.app = try allocator.dupe(u8, info.name);
-                if (info.icon) |icon| notice.icon = try allocator.dupe(u8, icon);
+            defer allocator.free(id);
+            break :found @import("desktop-appinfo.zig").lookup(self.resources, id);
+        } else null;
+        const app = if (info) |found| try allocator.dupe(u8, found.name) else try clip(allocator, args[0], 150);
+        errdefer allocator.free(app);
+        const icon = if (info != null and info.?.icon != null) try allocator.dupe(u8, info.?.icon.?) else try clip(allocator, if (args[2].len == 0) "application-x-executable-symbolic" else args[2], 4096);
+        errdefer allocator.free(icon);
+        const title = try clip(allocator, args[3], 150);
+        errdefer allocator.free(title);
+        const body = try clip(allocator, args[4], 850);
+        errdefer allocator.free(body);
+        const owned_sender = try allocator.dupe(u8, sender);
+        errdefer allocator.free(owned_sender);
+        const requested = args[5][0..@min(args[5].len, 64)];
+        const actions = try allocator.alloc(view.Action, requested.len / 2);
+        var copied: usize = 0;
+        errdefer {
+            for (actions[0..copied]) |action| {
+                allocator.free(action.key);
+                allocator.free(action.label);
             }
+            allocator.free(actions);
         }
-        notice.image = imageHint(self.allocator, self.io, hints);
-        const actions = args[5][0..@min(args[5].len, 64)];
-        notice.actions = try allocator.alloc(view.Action, actions.len / 2);
-        for (notice.actions, 0..) |*action, i| action.* = .{ .key = try clip(allocator, actions[i * 2], 128), .label = try clip(allocator, actions[i * 2 + 1], 150) };
+        for (actions, 0..) |*action, i| {
+            const key = try clip(allocator, requested[i * 2], 128);
+            errdefer allocator.free(key);
+            action.* = .{ .key = key, .label = try clip(allocator, requested[i * 2 + 1], 150) };
+            copied += 1;
+        }
+        const image = imageHint(allocator, self.io, hints);
+        errdefer if (image) |value| allocator.free(value.pixels);
+        notice.* = .{
+            .allocator = allocator,
+            .id = 0,
+            .app = app,
+            .title = title,
+            .body = body,
+            .icon = icon,
+            .sender = owned_sender,
+            .actions = actions,
+            .created = @divTrunc(std.Io.Clock.real.now(self.io).toMicroseconds(), 1000000),
+            .image = image,
+            .critical = if (hint(hints, "urgency")) |urgency| switch (urgency) {
+                .byte => |value| value == 2,
+                else => false,
+            } else false,
+            .transient = hintBool(hints, "transient"),
+            .resident = hintBool(hints, "resident"),
+        };
         if (self.find(old_id)) |old| if (std.mem.eql(u8, old.sender, sender)) {
             notice.id = old.id;
             const was_active = self.active == old;
@@ -402,7 +433,7 @@ fn clip(allocator: std.mem.Allocator, text: []const u8, limit: usize) ![]const u
     var end: usize = 0;
     var count: usize = 0;
     while (end < text.len and count < limit) : (count += 1) end += std.unicode.utf8ByteSequenceLength(text[end]) catch 1;
-    const result = try allocator.dupeSentinel(u8, text[0..@min(end, text.len)], 0);
+    const result = try allocator.dupe(u8, text[0..@min(end, text.len)]);
     for (result) |*ch| if (ch.* == '\n' or ch.* == '\r') {
         ch.* = ' ';
     };

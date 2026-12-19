@@ -75,7 +75,6 @@ pub const Scan = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     resources: *Resources,
-    arena: std.heap.ArenaAllocator,
     entries: std.ArrayList(Entry) = .empty,
     path: []const u8,
     cancelled: std.atomic.Value(bool) = .init(false),
@@ -85,9 +84,7 @@ pub const Scan = struct {
     pub fn start(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, path: []const u8, dialog: *Dialog) !*Scan {
         const self = try allocator.create(Scan);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .io = io, .resources = resources, .arena = .init(allocator), .path = undefined, .dialog = dialog };
-        errdefer self.arena.deinit();
-        self.path = try self.arena.allocator().dupe(u8, path);
+        self.* = .{ .allocator = allocator, .io = io, .resources = resources, .path = try allocator.dupe(u8, path), .dialog = dialog };
         loop.background(self, work, deliver);
         return self;
     }
@@ -97,7 +94,14 @@ pub const Scan = struct {
     }
 
     pub fn destroy(self: *Scan) void {
-        self.arena.deinit();
+        for (self.entries.items) |entry| {
+            self.allocator.free(entry.name);
+            self.allocator.free(entry.label);
+            if (entry.content_type) |value| self.allocator.free(value);
+            self.allocator.free(entry.sort_key);
+        }
+        self.entries.deinit(self.allocator);
+        self.allocator.free(self.path);
         self.allocator.destroy(self);
     }
 
@@ -112,17 +116,30 @@ pub const Scan = struct {
     }
 
     fn read(self: *Scan) !void {
-        const allocator = self.arena.allocator();
+        const allocator = self.allocator;
         const listing = try paths.list(allocator, self.io, self.path);
-        const hidden_list = paths.readFile(allocator, self.io, try std.fmt.allocPrint(allocator, "{s}/.hidden", .{std.mem.trimEnd(u8, self.path, "/")}), 1 << 20) catch "";
+        defer allocator.free(listing);
+        // Each name moves into its entry; names not yet moved are freed on error.
+        var index: usize = 0;
+        errdefer for (listing[index..]) |item| allocator.free(item.name);
+        const hidden_path = try std.fmt.allocPrint(allocator, "{s}/.hidden", .{std.mem.trimEnd(u8, self.path, "/")});
+        defer allocator.free(hidden_path);
+        const hidden_list = paths.readFile(allocator, self.io, hidden_path, 1 << 20) catch null;
+        defer if (hidden_list) |list| allocator.free(list);
         const db = self.resources.mimeDatabase();
-        for (listing) |item| {
+        while (index < listing.len) : (index += 1) {
+            const item = listing[index];
             if (self.cancelled.load(.acquire)) return error.Cancelled;
             if (self.entries.items.len >= 65536) return error.DirectoryTooLarge;
             const full = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ std.mem.trimEnd(u8, self.path, "/"), item.name });
+            defer allocator.free(full);
             const stat = std.Io.Dir.cwd().statFile(self.io, full, .{}) catch
-                (std.Io.Dir.cwd().statFile(self.io, full, .{ .follow_symlinks = false }) catch continue);
+                (std.Io.Dir.cwd().statFile(self.io, full, .{ .follow_symlinks = false }) catch {
+                    allocator.free(item.name);
+                    continue;
+                });
             const label = try displayName(allocator, item.name);
+            errdefer allocator.free(label);
             // GLib's g_utf8_collate_key_for_filename on bytes: dots sort first and
             // digit runs compare by value, so "file9" comes before "file10".
             const sentinel = "\x01\x01\x01";
@@ -181,15 +198,19 @@ pub const Scan = struct {
             }
             try key.appendSlice(allocator, label[prev..p]);
             try key.appendSlice(allocator, zero_counts.items);
+            const content_type = if (db) |database| try allocator.dupe(u8, database.forFile(self.io, full)) else null;
+            errdefer if (content_type) |value| allocator.free(value);
+            const sort_key = try key.toOwnedSlice(allocator);
+            errdefer allocator.free(sort_key);
             try self.entries.append(allocator, .{
                 .name = item.name,
                 .label = label,
-                .content_type = if (db) |database| try allocator.dupe(u8, database.forFile(self.io, full)) else null,
+                .content_type = content_type,
                 .directory = stat.kind == .directory,
-                .hidden = item.name[0] == '.' or listed(hidden_list, item.name),
+                .hidden = item.name[0] == '.' or listed(hidden_list orelse "", item.name),
                 .size = stat.size,
                 .modified = @intCast(@max(0, stat.mtime.toSeconds())),
-                .sort_key = try key.toOwnedSlice(allocator),
+                .sort_key = sort_key,
             });
         }
     }
@@ -234,8 +255,13 @@ test "directory scans sort digit runs by value" {
     try tmp.dir.writeFile(io, .{ .sub_path = "file10.txt", .data = "" });
     try tmp.dir.writeFile(io, .{ .sub_path = "file9.txt", .data = "" });
     var buffer: [std.fs.max_path_bytes]u8 = undefined;
-    var scan: Scan = .{ .allocator = std.testing.allocator, .io = io, .resources = &env.resources, .arena = .init(std.testing.allocator), .path = buffer[0..try tmp.dir.realPath(io, &buffer)], .dialog = undefined };
-    defer scan.arena.deinit();
+    const scan = try std.testing.allocator.create(Scan);
+    scan.* = .{ .allocator = std.testing.allocator, .io = io, .resources = &env.resources, .path = undefined, .dialog = undefined };
+    scan.path = std.testing.allocator.dupe(u8, buffer[0..try tmp.dir.realPath(io, &buffer)]) catch |err| {
+        std.testing.allocator.destroy(scan);
+        return err;
+    };
+    defer scan.destroy();
     scan.work();
     try std.testing.expect(scan.failure == null);
     try std.testing.expectEqual(2, scan.entries.items.len);
@@ -259,9 +285,9 @@ test "file filters preserve directories and combine glob and MIME rules" {
     var folder = entry;
     folder.directory = true;
     try expect(matches(folder, &.{.{ .mime = false, .pattern = "*.png" }}, db));
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    try std.testing.expectEqualStrings("a\u{FFFD}b", try displayName(arena.allocator(), "a\xffb"));
+    const replaced = try displayName(std.testing.allocator, "a\xffb");
+    defer std.testing.allocator.free(replaced);
+    try std.testing.expectEqualStrings("a\u{FFFD}b", replaced);
 }
 
 test "simple glob patterns match UTF-8 and wildcards" {

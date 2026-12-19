@@ -41,18 +41,6 @@ pub fn Options(comptime invalid: anyerror) type {
     };
 }
 
-pub const Results = struct {
-    arena: std.mem.Allocator,
-    entries: std.ArrayList(Dict.Entry) = .empty,
-
-    pub fn put(self: *Results, key: []const u8, value: dbus.Value) !void {
-        try self.entries.append(self.arena, .{ .key = key, .value = value });
-    }
-    pub fn dict(self: *const Results) Dict {
-        return .{ .entries = self.entries.items };
-    }
-};
-
 test "portal options distinguish missing values from invalid types" {
     const Check = Options(error.InvalidTestOption);
     const entries = [_]Dict.Entry{
