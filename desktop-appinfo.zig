@@ -67,7 +67,7 @@ pub const App = struct {
         return self;
     }
 
-    fn argvFor(self: *const App, allocator: std.mem.Allocator, uris: *[]const []const u8) ![][]u8 {
+    fn argvFor(self: *const App, allocator: std.mem.Allocator, uri: ?[]const u8) ![][]u8 {
         const words = try splitCommand(allocator, self.exec orelse return error.MissingCommand);
         defer freeArgv(allocator, words);
         var args: std.ArrayList([]u8) = .empty;
@@ -75,31 +75,25 @@ pub const App = struct {
             for (args.items) |arg| allocator.free(arg);
             args.deinit(allocator);
         }
-        const offered = uris.len;
-        for (words) |word| try self.expandWord(allocator, &args, word, uris);
-        if (offered > 0 and uris.len == offered) try self.expandWord(allocator, &args, "%f", uris);
+        var pending = uri;
+        for (words) |word| try self.expandWord(allocator, &args, word, &pending);
+        if (pending != null) try self.expandWord(allocator, &args, "%f", &pending);
         if (args.items.len == 0) return error.EmptyCommand;
         return args.toOwnedSlice(allocator);
     }
 
-    /// Field codes standing alone may expand to several arguments or none;
-    /// inside a word only %%, %c and %k expand.
-    fn expandWord(self: *const App, allocator: std.mem.Allocator, args: *std.ArrayList([]u8), word: []const u8, uris: *[]const []const u8) !void {
+    /// Field codes standing alone may expand to one argument or none;
+    /// inside a word only %% and %c expand. The URI goes to the first URI code.
+    fn expandWord(self: *const App, allocator: std.mem.Allocator, args: *std.ArrayList([]u8), word: []const u8, uri: *?[]const u8) !void {
         if (word.len == 2 and word[0] == '%') switch (word[1]) {
             'i' => if (self.icon) |icon| {
                 try appendArg(allocator, args, "--icon");
                 return appendArg(allocator, args, icon);
             } else return,
-            'f', 'u' => if (uris.len > 0) {
-                try appendUri(allocator, args, word[1], uris.*[0]);
-                uris.* = uris.*[1..];
-                return;
+            'f', 'F', 'u', 'U' => if (uri.*) |value| {
+                uri.* = null;
+                return appendUri(allocator, args, std.ascii.toLower(word[1]), value);
             } else return,
-            'F', 'U' => {
-                for (uris.*) |uri| try appendUri(allocator, args, word[1], uri);
-                uris.* = uris.*[uris.len..];
-                return;
-            },
             '%', 'c' => {},
             else => return,
         };
@@ -122,25 +116,21 @@ pub const App = struct {
     }
 
     fn appendUri(allocator: std.mem.Allocator, args: *std.ArrayList([]u8), code: u8, uri: []const u8) !void {
-        if (code == 'u' or code == 'U' or std.fs.path.isAbsolute(uri)) return appendArg(allocator, args, uri);
+        if (code == 'u' or std.fs.path.isAbsolute(uri)) return appendArg(allocator, args, uri);
         const path = paths.pathFromUri(allocator, uri) orelse return;
         defer allocator.free(path);
         try appendArg(allocator, args, path);
     }
 
-    pub fn launch(self: *const App, gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, uris: []const []const u8) !void {
-        var remaining = uris;
-        while (true) {
-            const args = try self.launchArgsFor(gpa, &remaining);
-            defer freeArgv(gpa, args);
-            try spawnDetached(io, environ, loop, args);
-            if (remaining.len == 0) break;
-        }
+    pub fn launch(self: *const App, gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, uri: ?[]const u8) !void {
+        const args = try self.launchArgsFor(gpa, uri);
+        defer freeArgv(gpa, args);
+        try spawnDetached(io, environ, loop, args);
     }
 
     /// Free the result with `freeArgv`.
-    fn launchArgsFor(self: *const App, allocator: std.mem.Allocator, uris: *[]const []const u8) ![][]u8 {
-        const args = try self.argvFor(allocator, uris);
+    fn launchArgsFor(self: *const App, allocator: std.mem.Allocator, uri: ?[]const u8) ![][]u8 {
+        const args = try self.argvFor(allocator, uri);
         if (!self.terminal) return args;
         errdefer freeArgv(allocator, args);
         const wrapped = try allocator.alloc([]u8, args.len + 2);
@@ -544,7 +534,7 @@ pub fn launchDefaultForUri(environ: *const std.process.Environ.Map, gpa: std.mem
         const db = resources.mimeDatabase() orelse return error.NoHandler;
         break :blk defaultFor(gpa, resources, db.forFile(io, path)) orelse return error.NoHandler;
     };
-    try app.launch(gpa, io, environ, loop, &.{uri});
+    try app.launch(gpa, io, environ, loop, uri);
 }
 
 test "localized names pick the most specific locale variant" {
@@ -580,8 +570,7 @@ test "Exec field codes expand like GIO" {
     , "mine.desktop")).?;
     defer app.destroy();
     try std.testing.expectEqualStrings("mine", app.icon.?);
-    var none: []const []const u8 = &.{};
-    const args = try app.argvFor(std.testing.allocator, &none);
+    const args = try app.argvFor(std.testing.allocator, null);
     defer freeArgv(std.testing.allocator, args);
     const expected = [_][]const u8{ "sh", "-c", "echo %", "--icon", "mine", "It's Mine", "--flag=" };
     try std.testing.expectEqual(expected.len, args.len);
@@ -590,23 +579,20 @@ test "Exec field codes expand like GIO" {
 
 test "URIs expand into field codes like GIO" {
     const allocator = std.testing.allocator;
-    const cases = [_]struct { exec: []const u8, uris: []const []const u8, expected: []const []const []const u8 }{
-        .{ .exec = "viewer %f", .uris = &.{ "file:///tmp/a%20b", "file:///tmp/c" }, .expected = &.{ &.{ "viewer", "/tmp/a b" }, &.{ "viewer", "/tmp/c" } } },
-        .{ .exec = "viewer %F", .uris = &.{ "file:///tmp/a", "https://x/y", "file:///tmp/c" }, .expected = &.{&.{ "viewer", "/tmp/a", "/tmp/c" }} },
-        .{ .exec = "browser %u", .uris = &.{"https://example.com/?q=1&r=2"}, .expected = &.{&.{ "browser", "https://example.com/?q=1&r=2" }} },
-        .{ .exec = "browser --new %U", .uris = &.{ "https://a", "mailto:b" }, .expected = &.{&.{ "browser", "--new", "https://a", "mailto:b" }} },
-        .{ .exec = "plain", .uris = &.{"file:///tmp/x"}, .expected = &.{&.{ "plain", "/tmp/x" }} },
+    const cases = [_]struct { exec: []const u8, uri: []const u8, expected: []const []const u8 }{
+        .{ .exec = "viewer %f", .uri = "file:///tmp/a%20b", .expected = &.{ "viewer", "/tmp/a b" } },
+        .{ .exec = "viewer %F %f", .uri = "file:///tmp/a", .expected = &.{ "viewer", "/tmp/a" } },
+        .{ .exec = "viewer %F", .uri = "https://x/y", .expected = &.{"viewer"} },
+        .{ .exec = "browser %u", .uri = "https://example.com/?q=1&r=2", .expected = &.{ "browser", "https://example.com/?q=1&r=2" } },
+        .{ .exec = "browser --new %U", .uri = "mailto:b", .expected = &.{ "browser", "--new", "mailto:b" } },
+        .{ .exec = "plain", .uri = "file:///tmp/x", .expected = &.{ "plain", "/tmp/x" } },
     };
     for (cases) |case| {
         const app: App = .{ .allocator = std.testing.allocator, .exec = case.exec, .name = "Case" };
-        var remaining = case.uris;
-        for (case.expected) |expected| {
-            const args = try app.argvFor(allocator, &remaining);
-            defer freeArgv(allocator, args);
-            try std.testing.expectEqual(expected.len, args.len);
-            for (expected, args) |want, got| try std.testing.expectEqualStrings(want, got);
-        }
-        try std.testing.expectEqual(@as(usize, 0), remaining.len);
+        const args = try app.argvFor(allocator, case.uri);
+        defer freeArgv(allocator, args);
+        try std.testing.expectEqual(case.expected.len, args.len);
+        for (case.expected, args) |want, got| try std.testing.expectEqualStrings(want, got);
     }
     try std.testing.expectEqualStrings("https", uriScheme("https://x").?);
     try std.testing.expect(uriScheme("/tmp/x") == null);
