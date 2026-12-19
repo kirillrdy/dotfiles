@@ -3,7 +3,6 @@ const std = @import("std");
 const dbus = @import("dbus");
 
 pub const Dict = dbus.Properties;
-pub const Completion = *const fn (?*anyopaque, u32, Dict) void;
 pub const empty: Dict = .{ .entries = &.{} };
 
 pub fn fromValue(arena: std.mem.Allocator, value: dbus.Value) !Dict {

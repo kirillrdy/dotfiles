@@ -11,6 +11,7 @@ const view = @import("desktop-apps-view.zig");
 pub const appinfo = @import("desktop-appinfo.zig");
 pub const App = appinfo.App;
 const Resources = @import("desktop-resources.zig").Resources;
+const Overview = @import("desktop-overview.zig").Overview;
 pub fn rank(n: []const u8, q: []const u8) u8 {
     return if (std.mem.startsWith(u8, n, q)) 0 else if (std.mem.indexOf(u8, n, q) != null) 1 else 2;
 }
@@ -28,10 +29,7 @@ pub const Launcher = struct {
     loop: *mainloop.MainLoop,
     resources: *Resources,
     visible_window: bool = false,
-    owner: ?*anyopaque = null,
-    redraw_fn: ?*const fn (?*anyopaque) void = null,
-    hidden_fn: ?*const fn (?*anyopaque) void = null,
-    hide_requested_fn: ?*const fn (?*anyopaque) bool = null,
+    overview: ?*Overview = null,
     search_input: ?*input.Entry = null,
     entries: std.array_list.Managed(*Entry),
     visible: std.array_list.Managed(*Entry),
@@ -51,9 +49,6 @@ pub const Launcher = struct {
     arrow_hover: ?view.PageArrow = null,
     arrow_pressed: ?view.PageArrow = null,
     status: []u8,
-    on_search: ?*const fn (?*anyopaque) void = null,
-    activate_running_fn: ?*const fn (?*anyopaque, *App) bool = null,
-    search_context: ?*anyopaque = null,
     wheel: f64 = 0,
     wheel_time: u32 = 0,
 
@@ -67,22 +62,20 @@ pub const Launcher = struct {
         }
     }
     pub fn redraw(self: *Launcher) void {
-        if (self.redraw_fn) |callback| callback(self.owner);
+        if (self.overview) |overview| overview.redrawSelf();
     }
     pub fn hide(self: *Launcher) void {
-        if (self.visible_window) if (self.hide_requested_fn) |requested| if (requested(self.owner)) return;
+        if (self.visible_window) if (self.overview) |overview| if (overview.hideRequested()) return;
         self.visible_window = false;
         self.search_input.?.focus(false);
         self.pressed = null;
         self.hover = null;
         self.arrow_hover = null;
         self.arrow_pressed = null;
-        if (self.hidden_fn) |callback| callback(self.owner);
+        if (self.overview) |overview| overview.hidden();
     }
     pub fn deinit(self: *Launcher) void {
-        self.redraw_fn = null;
-        self.hidden_fn = null;
-        self.hide_requested_fn = null;
+        self.overview = null;
         if (self.search_input) |entry_input| entry_input.destroy();
         self.freeEntries();
         self.entries.deinit();
@@ -203,7 +196,7 @@ pub const Launcher = struct {
         self.redraw();
     }
     pub fn launch(self: *Launcher, info: *App) bool {
-        if (self.activate_running_fn) |callback| if (callback(self.owner, info)) {
+        if (self.overview) |overview| if (overview.activateRunning(info)) {
             self.hide();
             return true;
         };
@@ -227,7 +220,7 @@ fn inputChanged(self: *Launcher) void {
     if (self.search_hash != hash) {
         self.search_hash = hash;
         self.refresh();
-        if (self.on_search) |callback| callback(self.search_context);
+        if (self.overview) |overview| overview.updateMode();
     }
     self.redraw();
 }
@@ -526,36 +519,6 @@ pub fn paintRegionOpacity(allocator: std.mem.Allocator, target: raster.Buffer, s
 
 pub fn paintPart(context: struct { *Launcher, Part }, target: raster.Buffer, scale: u32) void {
     paint(context[0], context[1], target, scale);
-}
-
-test "launcher owners can defer hiding until an exit animation completes" {
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    var env: testing.Env = undefined;
-    try env.init();
-    defer env.deinit();
-    const State = struct {
-        defer_hide: bool = true,
-        hidden: bool = false,
-        fn requested(self: *@This()) bool {
-            return self.defer_hide;
-        }
-        fn complete(self: *@This()) void {
-            self.hidden = true;
-        }
-    };
-    var state: State = .{};
-    var launcher = Launcher.init(std.testing.allocator, std.testing.io, &env.map, &env.loop, &env.resources);
-    defer launcher.deinit();
-    launcher.bind();
-    launcher.owner = &state;
-    launcher.hide_requested_fn = mainloop.erase(State.requested);
-    launcher.hidden_fn = mainloop.erase(State.complete);
-    launcher.visible_window = true;
-    launcher.hide();
-    try std.testing.expect(launcher.visible_window and !state.hidden);
-    state.defer_hide = false;
-    launcher.hide();
-    try std.testing.expect(!launcher.visible_window and state.hidden);
 }
 
 test "overview search navigates results from the end of the query" {

@@ -397,7 +397,7 @@ const collectors = struct {
             self.loop.cancel(&self.timer);
             for (&self.sources) |*source| {
                 while (source.busy) _ = self.loop.iteration(true);
-                if (source.cached) |output| output.destroy();
+                if (source.cached) |*cached| cached.arena.deinit();
             }
         }
     };
@@ -407,12 +407,12 @@ const collectors = struct {
         remaining: u32 = 0,
         busy: bool = false,
         usage_error: []const u8 = "",
-        cached: ?*Output = null,
+        cached: ?Output = null,
         monitor: ?data.Monitor = null,
 
         fn publish(self: *Source, kind: []const u8) void {
             const placeholder = [_]data.Item{.{ .icon = data.usageIcon(kind), .text = "—" }};
-            var update = if (self.cached) |output| output.value else if (self.usage_error.len != 0) data.Update{ .items = &placeholder } else return;
+            var update = if (self.cached) |cached| cached.value else if (self.usage_error.len != 0) data.Update{ .items = &placeholder } else return;
             if (self.usage_error.len != 0) {
                 update.tooltip = self.usage_error;
                 update.@"error" = self.usage_error;
@@ -433,10 +433,9 @@ const collectors = struct {
             self.owner.loop.background(self, work, done);
         }
 
-        fn work(self: *Source) ?*Output {
-            const output = self.owner.allocator.create(Output) catch return null;
-            output.* = .{ .allocator = self.owner.allocator, .arena = std.heap.ArenaAllocator.init(self.owner.allocator), .value = undefined };
-            const alloc = output.arena.allocator();
+        fn work(self: *Source) ?Output {
+            var arena = std.heap.ArenaAllocator.init(self.owner.allocator);
+            const alloc = arena.allocator();
             const result = blk: {
                 if (self.index == 0) {
                     if (self.monitor == null) self.monitor = data.Monitor.init(alloc, self.owner.io) catch break :blk null;
@@ -444,19 +443,16 @@ const collectors = struct {
                 }
                 break :blk data.sample(alloc, self.owner.io, self.owner.environ, self.owner.resources.localZone(), kinds[self.index]) catch null;
             };
-            if (result) |value| {
-                output.value = value;
-                return output;
-            }
-            output.destroy();
+            if (result) |value| return .{ .arena = arena, .value = value };
+            arena.deinit();
             return null;
         }
 
-        fn done(self: *Source, output: ?*Output) void {
+        fn done(self: *Source, output: ?Output) void {
             self.busy = false;
             const kind = kinds[self.index];
             if (output) |out| {
-                if (self.cached) |old| old.destroy();
+                if (self.cached) |*old| old.arena.deinit();
                 self.cached = out;
                 self.usage_error = "";
             } else if (data.isUsage(kind)) {
@@ -465,13 +461,5 @@ const collectors = struct {
             if (!self.owner.dead and (output != null or self.usage_error.len != 0)) self.publish(kind);
         }
     };
-    const Output = struct {
-        allocator: std.mem.Allocator,
-        arena: std.heap.ArenaAllocator,
-        value: data.Update,
-        fn destroy(self: *Output) void {
-            self.arena.deinit();
-            self.allocator.destroy(self);
-        }
-    };
+    const Output = struct { arena: std.heap.ArenaAllocator, value: data.Update };
 };

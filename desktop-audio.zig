@@ -88,9 +88,9 @@ pub const Service = struct {
         return true;
     }
     fn connect(self: *Service) void {
-        self.registry = Registry.create(self.allocator, self.io, self.environ, self.loop, mainloop.erase(schedule), self) catch null;
+        self.registry = Registry.create(self.allocator, self.io, self.environ, self.loop, self) catch null;
     }
-    fn schedule(self: *Service) void {
+    pub fn schedule(self: *Service) void {
         if (!self.stopped and self.idle == 0) self.loop.after(&self.idle, 0, self, updated);
     }
     fn updated(self: *Service) void {

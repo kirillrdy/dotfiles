@@ -9,19 +9,19 @@ const manager = name ++ ".Manager";
 
 pub const Action = enum { @"suspend", reboot, poweroff, logout };
 pub const Result = union(enum) { success, cancelled, failure: []const u8 };
-pub const Callback = *const fn (?*anyopaque, Result) void;
+const Controls = @import("desktop-quick-settings.zig").Controls;
 
-pub fn perform(environ: *const std.process.Environ.Map, allocator: std.mem.Allocator, loop: *mainloop.MainLoop, action: Action, callback: Callback, data: ?*anyopaque) ?*Job {
+pub fn perform(environ: *const std.process.Environ.Map, allocator: std.mem.Allocator, loop: *mainloop.MainLoop, action: Action, controls: *Controls) ?*Job {
     const job = allocator.create(Job) catch {
-        callback(data, .{ .failure = "Could not allocate session action" });
+        controls.sessionDone(.{ .failure = "Could not allocate session action" });
         return null;
     };
-    job.* = .{ .allocator = allocator, .environ = environ, .loop = loop, .action = action, .callback = callback, .data = data };
+    job.* = .{ .allocator = allocator, .environ = environ, .loop = loop, .action = action, .controls = controls };
     if (action == .logout) {
         if (environ.get("XDG_SESSION_ID")) |id| {
             if (id.len != 0) job.session_id = allocator.dupe(u8, id) catch {
                 allocator.destroy(job);
-                callback(data, .{ .failure = "Could not allocate session ID" });
+                controls.sessionDone(.{ .failure = "Could not allocate session ID" });
                 return null;
             };
         }
@@ -37,8 +37,7 @@ pub const Job = struct {
     action: Action,
     idle: u32 = 0,
     cancelled: bool = false,
-    callback: Callback,
-    data: ?*anyopaque,
+    controls: *Controls,
     source: ?*dbus_loop.Source = null,
     serial: u32 = 0,
     session_id: ?[]u8 = null,
@@ -57,7 +56,7 @@ pub const Job = struct {
             source.connection.cancel(self.serial);
             dbus_loop.release(source);
         }
-        self.callback(self.data, result);
+        self.controls.sessionDone(result);
         if (self.session_id) |id| self.allocator.free(id);
         self.allocator.destroy(self);
     }

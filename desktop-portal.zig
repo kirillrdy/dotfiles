@@ -217,7 +217,7 @@ const Server = struct {
     }
 };
 const Kind = enum { uri, inhibit, dialog };
-const Request = struct {
+pub const Request = struct {
     server: *Server,
     arena: std.heap.ArenaAllocator,
     owner: []const u8,
@@ -367,7 +367,7 @@ const Request = struct {
             server.closeSession(session_info);
         }
     }
-    fn dialogFinished(self: *Request, code: u32, results: Dict) void {
+    pub fn dialogFinished(self: *Request, code: u32, results: Dict) void {
         self.respond(code, results);
         self.destroy();
     }
@@ -427,14 +427,14 @@ fn screenshot(server: *Server, client_info: *Client, method: []const u8, args: [
     const options = try dictionary(message.arena, args[1]);
     const request = try Request.create(server, client_info, "Screenshot", method, options, .dialog);
     errdefer request.destroy();
-    request.screenshot = try Capture.Operation.create(server.allocator, server.io, server.environ, server.loop, server.resources, client_info.app, try message.arena.dupe(u8, args[0].string), method, options, mainloop.erase(Request.dialogFinished), request);
+    request.screenshot = try Capture.Operation.create(server.allocator, server.io, server.environ, server.loop, server.resources, client_info.app, try message.arena.dupe(u8, args[0].string), method, options, request);
     replyHandle(server, message, request.handle);
 }
 fn chooseFile(server: *Server, client_info: *Client, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {
     const options = try dictionary(message.arena, args[2]);
     const request = try Request.create(server, client_info, "FileChooser", method, options, .dialog);
     errdefer request.destroy();
-    request.dialog = try FileChooser.create(server.allocator, server.io, server.environ, server.loop, server.resources, method, try message.arena.dupe(u8, args[0].string), try message.arena.dupe(u8, args[1].string), options, mainloop.erase(Request.dialogFinished), request);
+    request.dialog = try FileChooser.create(server.allocator, server.io, server.environ, server.loop, server.resources, method, try message.arena.dupe(u8, args[0].string), try message.arena.dupe(u8, args[1].string), options, request);
     replyHandle(server, message, request.handle);
 }
 fn openRemote(environ: *const std.process.Environ.Map, server: *Server, client_info: *Client, args: []const dbus.Value, message: *const dbus.Message) !void {

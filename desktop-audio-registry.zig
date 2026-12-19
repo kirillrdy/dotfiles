@@ -5,6 +5,7 @@ const mainloop = @import("desktop-loop");
 const spa = @import("desktop-spa.zig");
 const wire = @import("desktop-pipewire.zig");
 const Pod = @import("desktop-audio-pod.zig");
+const Service = @import("desktop-audio.zig").Service;
 const defaults = @import("desktop-audio-defaults.zig");
 
 pub const Kind = enum { node, device, metadata };
@@ -189,8 +190,7 @@ pub const Registry = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     loop: *mainloop.MainLoop,
-    callback: *const fn (?*anyopaque) void,
-    data: ?*anyopaque,
+    service: *Service,
     connection: ?*wire.Connection = null,
     proxy: u32 = 0,
     objects: std.ArrayList(*Object) = .empty,
@@ -202,9 +202,9 @@ pub const Registry = struct {
     ready: bool = false,
     failed: bool = false,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callback: *const fn (?*anyopaque) void, data: ?*anyopaque) !*Registry {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, service: *Service) !*Registry {
         const self = try allocator.create(Registry);
-        self.* = .{ .allocator = allocator, .io = io, .loop = loop, .callback = callback, .data = data };
+        self.* = .{ .allocator = allocator, .io = io, .loop = loop, .service = service };
         errdefer self.destroy();
         const connection = wire.Connection.connect(allocator, io, environ, &.{ .{ "application.name", "desktop-zig" }, .{ "media.category", "Manager" } }) catch return error.AudioDisconnected;
         self.connection = connection;
@@ -226,7 +226,7 @@ pub const Registry = struct {
         self.allocator.destroy(self);
     }
     fn changed(self: *Registry) void {
-        self.callback(self.data);
+        self.service.schedule();
     }
     fn fail(self: *Registry) void {
         self.failed = true;
@@ -430,7 +430,7 @@ test "core barriers complete only matching round trips and release earlier ticke
     defer test_loop.deinit();
     const loop = &test_loop;
     const allocator = std.testing.allocator;
-    var registry = Registry{ .allocator = allocator, .io = std.testing.io, .loop = loop, .callback = undefined, .data = null, .ready = true };
+    var registry = Registry{ .allocator = allocator, .io = std.testing.io, .loop = loop, .service = undefined, .ready = true };
     defer registry.barriers.deinit(allocator);
     try registry.barriers.append(allocator, .{ .sequence = 100, .ticket = 1 });
     try registry.barriers.append(allocator, .{ .sequence = 101, .ticket = 2 });

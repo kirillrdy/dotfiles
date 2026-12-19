@@ -19,7 +19,7 @@ const Slot = struct {
     width: f64 = 0,
 };
 
-const Panel = struct {
+pub const Panel = struct {
     app: *App,
     output: *wire.Output,
     surface: *wire.Surface,
@@ -40,7 +40,7 @@ const Panel = struct {
         for (options) |option| {
             if (!self.app.codex and std.mem.eql(u8, option.source, "codex")) continue;
             count += 1;
-            const module = widgets.init(self.app.allocator, self.app.io, self.app.environ, self.app.loop, self.app.resources, option, self.app.devices, mainloop.erase(onModuleRedraw), self);
+            const module = widgets.init(self.app.allocator, self.app.io, self.app.environ, self.app.loop, self.app.resources, option, self.app.devices, self);
             module.refresh = self.app.refresh;
             if (self.app.notices) |notices| widgets.attachNotifications(module, notices);
             self.slots.append(self.app.allocator, .{ .module = module }) catch @panic("out of memory");
@@ -75,7 +75,7 @@ const Panel = struct {
         return self;
     }
 
-    fn onModuleRedraw(self: *Panel) void {
+    pub fn onModuleRedraw(self: *Panel) void {
         self.surface.redraw();
     }
 

@@ -7,6 +7,7 @@ const mainloop = @import("desktop-loop");
 const paths = @import("desktop-paths.zig");
 const mime = @import("desktop-mime.zig");
 const Resources = @import("desktop-resources.zig").Resources;
+const Dialog = @import("desktop-portal-file-chooser.zig").Dialog;
 
 pub const Entry = struct {
     name: []const u8,
@@ -82,13 +83,12 @@ pub const Scan = struct {
     path: []const u8,
     cancelled: std.atomic.Value(bool) = .init(false),
     failure: ?anyerror = null,
-    context: ?*anyopaque,
-    completed: *const fn (?*anyopaque, *Scan, ?anyerror) void,
+    dialog: *Dialog,
 
-    pub fn start(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, path: []const u8, context: ?*anyopaque, completed: *const fn (?*anyopaque, *Scan, ?anyerror) void) !*Scan {
+    pub fn start(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, resources: *Resources, path: []const u8, dialog: *Dialog) !*Scan {
         const self = try allocator.create(Scan);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .io = io, .resources = resources, .arena = .init(allocator), .path = undefined, .context = context, .completed = completed };
+        self.* = .{ .allocator = allocator, .io = io, .resources = resources, .arena = .init(allocator), .path = undefined, .dialog = dialog };
         errdefer self.arena.deinit();
         self.path = try self.arena.allocator().dupe(u8, path);
         loop.background(self, work, deliver);
@@ -111,7 +111,7 @@ pub const Scan = struct {
     }
 
     fn deliver(self: *Scan) void {
-        self.completed(self.context, self, self.failure);
+        self.dialog.scanned(self, self.failure);
     }
 
     fn read(self: *Scan) !void {

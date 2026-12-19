@@ -5,13 +5,13 @@ const mainloop = @import("desktop-loop");
 const audio = @import("desktop-audio.zig");
 pub const native = @import("desktop-sound-view.zig");
 const host = @import("desktop-window.zig");
+const Settings = @import("desktop-settings.zig").Settings;
 const wire = host.wire;
 const Tooltip = @import("desktop-panel-view.zig").Tooltip;
 pub const Sound = struct {
     allocator: std.mem.Allocator,
     window: *host.Window,
-    navigation_context: ?*anyopaque,
-    navigate: *const fn (?*anyopaque, native.Control) void,
+    settings: *Settings,
     tooltip: Tooltip = .{},
     view: native.View,
     service: ?*audio.Service = null,
@@ -25,9 +25,9 @@ pub const Sound = struct {
     refreshing: bool = false,
     flushing: bool = false,
     feedback: audio.Feedback,
-    pub fn create(allocator: std.mem.Allocator, window: *host.Window, context: ?*anyopaque, navigate: *const fn (?*anyopaque, native.Control) void, shared: ?*audio.Service) !*Sound {
+    pub fn create(allocator: std.mem.Allocator, window: *host.Window, settings: *Settings, shared: ?*audio.Service) !*Sound {
         const self = try allocator.create(Sound);
-        self.* = .{ .allocator = allocator, .feedback = .{ .allocator = allocator, .io = window.io, .environ = window.environ, .loop = window.loop }, .view = .{ .resources = window.resources, .renderer = .{ .resources = window.resources } }, .window = window, .navigation_context = context, .navigate = navigate, .owns_service = shared == null };
+        self.* = .{ .allocator = allocator, .feedback = .{ .allocator = allocator, .io = window.io, .environ = window.environ, .loop = window.loop }, .view = .{ .resources = window.resources, .renderer = .{ .resources = window.resources } }, .window = window, .settings = settings, .owns_service = shared == null };
         self.view.test_enabled = @import("options").SOUND_FILE.len > 0;
         self.service = shared orelse audio.Service.create(allocator, window.io, window.environ, window.loop, mainloop.erase(changed), self) catch null;
         self.refresh() catch self.renderFailure();
@@ -158,7 +158,7 @@ pub const Sound = struct {
     pub fn activate(self: *Sound, target: native.Target) void {
         if (self.closed or !self.view.active(target)) return;
         switch (target.control) {
-            .wifi_nav, .network_nav, .sound_nav, .power_nav => return self.navigate(self.navigation_context, target.control),
+            .wifi_nav, .network_nav, .sound_nav, .power_nav => return self.settings.navigateSound(target.control),
             .close => return self.close(),
             .levels => return self.showPage(.levels),
             .back => return self.showPage(.sound),

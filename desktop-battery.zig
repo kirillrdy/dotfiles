@@ -2,6 +2,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
+const Devices = @import("desktop-devices.zig").Service;
 
 pub const State = struct {
     present: bool = false,
@@ -292,8 +293,7 @@ pub const Service = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     loop: *mainloop.MainLoop,
-    callback: *const fn (?*anyopaque, State) void,
-    data: ?*anyopaque,
+    devices: *Devices,
     watcher: ?std.Io.Future(void) = null,
     reads: std.Io.Group = .init,
     started: std.atomic.Value(u64) = .init(0),
@@ -305,10 +305,10 @@ pub const Service = struct {
     sent: bool = false,
     stopped: bool = false,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, callback: *const fn (?*anyopaque, State) void, data: ?*anyopaque) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, loop: *mainloop.MainLoop, devices: *Devices) !*Service {
         const self = try allocator.create(Service);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .io = io, .loop = loop, .callback = callback, .data = data };
+        self.* = .{ .allocator = allocator, .io = io, .loop = loop, .devices = devices };
         self.watcher = try io.concurrent(watch, .{self});
         return self;
     }
@@ -350,7 +350,7 @@ pub const Service = struct {
         if (!self.sent or !std.meta.eql(self.value, state)) {
             self.value = state;
             self.sent = true;
-            self.callback(self.data, state);
+            self.devices.batteryChanged(state);
         }
         return false;
     }

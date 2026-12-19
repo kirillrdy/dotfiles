@@ -130,7 +130,7 @@ pub const Settings = struct {
         self.ui.expanded = null;
         self.mode = mode;
         if (mode == .sound) {
-            if (self.sound == null) self.sound = Sound.create(self.allocator, self.window, self, mainloop.erase(navigateSound), if (self.devices) |service| service.audio_service else null) catch @panic("out of memory");
+            if (self.sound == null) self.sound = Sound.create(self.allocator, self.window, self, if (self.devices) |service| service.audio_service else null) catch @panic("out of memory");
             self.ui.layout = &@import("desktop-preferences-view.zig").reset;
             self.ui.painter = &paintSound;
         } else {
@@ -139,7 +139,7 @@ pub const Settings = struct {
         }
         self.ui.relayout();
     }
-    fn navigateSound(self: *Settings, control: SoundControl) void {
+    pub fn navigateSound(self: *Settings, control: SoundControl) void {
         switch (control) {
             .wifi_nav => self.showPage(.wifi),
             .network_nav => self.showPage(.network),

@@ -12,7 +12,7 @@ const files = @import("desktop-file-list.zig");
 const browser = @import("desktop-file-chooser-view.zig");
 const disk = @import("desktop-paths.zig");
 const Resources = @import("desktop-resources.zig").Resources;
-pub const Completion = portal_options.Completion;
+const Request = @import("desktop-portal.zig").Request;
 pub const Choice = struct { id: []const u8, item: usize, boolean: bool };
 pub const Filter = struct { value: dbus.Value, id: []const u8, name: []const u8, rules: []const files.Rule };
 const Row = browser.Row;
@@ -25,8 +25,7 @@ pub const Dialog = struct {
     method: enum { open, save, save_files },
     directory: bool,
     multiple: bool,
-    callback: Completion,
-    data: ?*anyopaque,
+    request: *Request,
     filters: std.ArrayList(Filter) = .empty,
     choices: std.ArrayList(Choice) = .empty,
     names: std.ArrayList([]const u8) = .empty,
@@ -63,12 +62,12 @@ pub const Dialog = struct {
     dead: bool = false,
     const window_items = 512;
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, method: []const u8, parent: []const u8, title: []const u8, options: portal_options.Dict, callback: Completion, data: ?*anyopaque) !*Dialog {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, method: []const u8, parent: []const u8, title: []const u8, options: portal_options.Dict, request: *Request) !*Dialog {
         const kind: @FieldType(Dialog, "method") = if (std.mem.eql(u8, method, "OpenFile")) .open else if (std.mem.eql(u8, method, "SaveFile")) .save else if (std.mem.eql(u8, method, "SaveFiles")) .save_files else return error.InvalidFileChooserMethod;
         const self = try allocator.create(Dialog);
         errdefer allocator.destroy(self);
         const ui = try form.Form.create(allocator, io, environ, loop, resources, title, self, mainloop.erase(action), mainloop.erase(changed));
-        self.* = .{ .allocator = allocator, .arena = .init(allocator), .window = ui.window, .ui = ui, .options = portal_options.empty, .method = kind, .directory = kind == .save_files, .multiple = false, .callback = callback, .data = data };
+        self.* = .{ .allocator = allocator, .arena = .init(allocator), .window = ui.window, .ui = ui, .options = portal_options.empty, .method = kind, .directory = kind == .save_files, .multiple = false, .request = request };
         errdefer {
             ui.deinit();
             self.freeResources();
@@ -329,7 +328,7 @@ pub const Dialog = struct {
         try self.ui.setText(self.path_item, if (std.unicode.utf8ValidateSlice(copy)) copy else "");
         try self.ui.setText(self.view.query, "");
         if (!self.history_navigation) try self.history.ensureUnusedCapacity(self.arena.allocator(), 1);
-        const scan = try files.Scan.start(self.allocator, self.window.io, self.window.loop, self.window.resources, copy, self, mainloop.erase(scanned));
+        const scan = try files.Scan.start(self.allocator, self.window.io, self.window.loop, self.window.resources, copy, self);
         if (self.pending) |previous| previous.cancel();
         self.pending = scan;
         self.pending_count += 1;
@@ -365,7 +364,7 @@ pub const Dialog = struct {
         self.ui.get(self.accept_item).enabled = false;
         self.message("Loading folder…");
     }
-    fn scanned(self: *Dialog, scan: *files.Scan, failure: ?anyerror) void {
+    pub fn scanned(self: *Dialog, scan: *files.Scan, failure: ?anyerror) void {
         self.pending_count -= 1;
         if (self.dead or self.pending != scan) {
             scan.destroy();
@@ -737,10 +736,10 @@ pub const Dialog = struct {
             self.finish_code = code;
             self.finish_result = result orelse portal_options.empty;
             self.window.loop.later(&self.finish_idle, self, deliverFinish);
-        } else self.callback(self.data, code, result orelse portal_options.empty);
+        } else self.request.dialogFinished(code, result orelse portal_options.empty);
     }
     fn deliverFinish(self: *Dialog) void {
-        self.callback(self.data, self.finish_code, self.finish_result);
+        self.request.dialogFinished(self.finish_code, self.finish_result);
     }
     fn results(self: *Dialog) !portal_options.Dict {
         const allocator = self.arena.allocator();

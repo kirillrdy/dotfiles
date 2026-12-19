@@ -8,6 +8,7 @@ const view = banner;
 const mainloop = @import("desktop-loop");
 const dbus = @import("dbus");
 const dbus_loop = @import("desktop-dbus-loop.zig");
+const widgets = @import("desktop-widgets.zig");
 const path = "/org/freedesktop/Notifications";
 const name = "org.freedesktop.Notifications";
 const xml =
@@ -68,7 +69,7 @@ const Server = struct {
     calendar_open: bool = false,
     banners_enabled: bool = true,
     revision: u64 = 0,
-    listeners: std.ArrayList(*Listener) = .empty,
+    listeners: std.ArrayList(*widgets.Module) = .empty,
 
     fn start(self: *Server) !void {
         const client = try native.Client.acquire(self.allocator, self.io, self.environ, self.loop);
@@ -179,7 +180,7 @@ const Server = struct {
         var i: usize = 0;
         while (i < self.listeners.items.len) {
             const listener = self.listeners.items[i];
-            listener.changed(listener.context);
+            widgets.history_changed(listener);
             if (i < self.listeners.items.len and self.listeners.items[i] == listener) i += 1;
         }
     }
@@ -432,10 +433,6 @@ fn method(self: *Server, message: *const dbus.Message) void {
         connection.reply(message, .{}) catch {};
     }
 }
-pub const Listener = struct {
-    context: ?*anyopaque,
-    changed: *const fn (?*anyopaque) void,
-};
 pub const Service = struct {
     pub const shared_key = "desktop-notifications";
     server: Server,
@@ -468,10 +465,10 @@ pub const Service = struct {
         return self;
     }
 
-    pub fn subscribe(self: *Service, listener: *Listener) void {
+    pub fn subscribe(self: *Service, listener: *widgets.Module) void {
         self.server.listeners.append(self.server.allocator, listener) catch @panic("out of memory");
     }
-    pub fn unsubscribe(self: *Service, listener: *Listener) void {
+    pub fn unsubscribe(self: *Service, listener: *widgets.Module) void {
         for (self.server.listeners.items, 0..) |entry, i| if (entry == listener) {
             _ = self.server.listeners.orderedRemove(i);
             return;

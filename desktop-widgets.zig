@@ -10,6 +10,7 @@ const mainloop = @import("desktop-loop");
 const DateTime = @import("desktop-datetime.zig").DateTime;
 pub const native = @import("desktop-panel-view.zig");
 const Resources = @import("desktop-resources.zig").Resources;
+const Panel = @import("desktop-panel.zig").Panel;
 const notifications = @import("desktop-notifications.zig");
 pub const Options = struct {
     kind: []const u8 = "indicator",
@@ -27,7 +28,6 @@ pub const Module = struct {
     status: i32 = 0,
     date_controls: ?*date_menu.Controls = null,
     notices: ?*notifications.Service = null,
-    history_listener: notifications.Listener = undefined,
     history_idle: u32 = 0,
     source: []const u8 = "",
     clock_timer: u32 = 0,
@@ -37,8 +37,7 @@ pub const Module = struct {
     view: native.View,
     usage: native.Usage,
     tooltip: ?[]u8 = null,
-    on_redraw: ?*const fn (?*anyopaque) void = null,
-    redraw_context: ?*anyopaque = null,
+    panel: ?*Panel = null,
 };
 
 const UsagePopup = struct {
@@ -163,7 +162,7 @@ fn refresh_power(m: *Module) bool {
     if (m.quick) |controls| if (controls.popup.visible or controls.dialog_power) update_power(m);
     return true;
 }
-fn native_profile_selected(self: *Module, index: usize) void {
+pub fn native_profile_selected(self: *Module, index: usize) void {
     const profiles = comptime std.meta.tags(power_backend.Profile);
     if (index < profiles.len) select_power(self, profiles[index]);
 }
@@ -215,7 +214,7 @@ fn history_dismiss(m: *Module, id: u32) void {
 fn history_activate(m: *Module, id: u32, key: []const u8) void {
     if (m.notices) |notices| notices.activate(id, key);
 }
-fn history_changed(m: *Module) void {
+pub fn history_changed(m: *Module) void {
     if (m.dead == 0) m.loop.later(&m.history_idle, m, history_pending);
 }
 fn history_pending(m: *Module) void {
@@ -232,8 +231,7 @@ fn history_reload(m: *Module) void {
 pub fn attachNotifications(m: *Module, notices: *notifications.Service) void {
     if (m.date_controls == null) return;
     m.notices = notices;
-    m.history_listener = .{ .context = m, .changed = mainloop.erase(history_changed) };
-    notices.subscribe(&m.history_listener);
+    notices.subscribe(m);
 }
 pub fn usage_refresh(m: *Module) void {
     const source = m.source;
@@ -242,7 +240,7 @@ pub fn usage_refresh(m: *Module) void {
     m.usage.enabled = false;
     m.usage.checked.set(m.allocator, "Refreshing…");
     if (m.usage_menu) |menu| menu.redraw();
-    if (m.on_redraw) |cb| cb(m.redraw_context);
+    if (m.panel) |panel| panel.onModuleRedraw();
     refresh.call(refresh.context, source);
 }
 fn windowPercent(window: panel_data.Window) ?f64 {
@@ -348,8 +346,7 @@ fn initCommon(m: *Module, options: Options, devices: ?*@import("desktop-devices.
     } else if (m.status != 0) {
         m.quick = quick.Controls.createWithDevices(m.allocator, m.io, m.environ, m.loop, m.resources, devices);
         const controls = m.quick.?;
-        controls.profile_context = m;
-        controls.profile_selected = mainloop.erase(native_profile_selected);
+        controls.module = m;
         update_power(m);
         m.power_timer = m.loop.timeout(2 * 1000, m, refresh_power);
     } else if (std.mem.eql(u8, options.kind, "clock")) {
@@ -360,7 +357,7 @@ fn initCommon(m: *Module, options: Options, devices: ?*@import("desktop-devices.
     resize(m);
     m.source = options.source;
 }
-pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, options: Options, devices: ?*@import("desktop-devices.zig").Service, on_redraw: ?*const fn (?*anyopaque) void, redraw_context: ?*anyopaque) *Module {
+pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, options: Options, devices: ?*@import("desktop-devices.zig").Service, panel: ?*Panel) *Module {
     const m = allocator.create(Module) catch @panic("out of memory");
     m.* = .{
         .allocator = allocator,
@@ -372,8 +369,7 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proces
         .status = @intFromBool(std.mem.eql(u8, options.source, "status")),
         .usage = .{ .resources = resources, .renderer = .{ .resources = resources } },
         .view = .{ .resources = resources, .renderer = .{ .resources = resources }, .monitors = std.mem.eql(u8, options.kind, "monitors"), .status = std.mem.eql(u8, options.source, "status"), .activities = std.mem.eql(u8, options.kind, "activities"), .usage = panel_data.isUsage(options.source), .disk = std.mem.eql(u8, options.source, "disk") },
-        .on_redraw = on_redraw,
-        .redraw_context = redraw_context,
+        .panel = panel,
     };
     initCommon(m, options, devices);
     return m;
@@ -382,7 +378,7 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proces
 pub fn deinit(m: *Module) void {
     if (m.notices) |notices| {
         if (m.date_controls.?.popup.visible) notices.setCalendarOpen(false);
-        notices.unsubscribe(&m.history_listener);
+        notices.unsubscribe(m);
         m.notices = null;
     }
     m.dead = 1;
@@ -407,14 +403,14 @@ fn resize(m: *Module) void {
         std.log.err("panel layout: {s}", .{@errorName(err)});
         return;
     };
-    if (m.on_redraw) |cb| cb(m.redraw_context);
+    if (m.panel) |panel| panel.onModuleRedraw();
 }
 pub fn setOverviewState(m: *Module, active: bool, workspace_count: u8, workspace_active: u8) void {
     const changed = m.view.overview != active or m.view.workspace_count != workspace_count or m.view.workspace_active != workspace_active;
     m.view.overview = active;
     m.view.workspace_count = workspace_count;
     m.view.workspace_active = workspace_active;
-    if (changed) if (m.on_redraw) |cb| cb(m.redraw_context);
+    if (changed) if (m.panel) |panel| panel.onModuleRedraw();
 }
 
 const date_menu = struct {

@@ -10,7 +10,7 @@ const sc = @import("desktop-screenshot.zig");
 const portal_options = @import("desktop-portal-options.zig");
 const dbus = @import("dbus");
 const Options = portal_options.Options(error.InvalidScreenshotOptions);
-pub const Completion = portal_options.Completion;
+const Request = @import("desktop-portal.zig").Request;
 
 pub const Capture = struct {
     allocator: std.mem.Allocator,
@@ -197,15 +197,14 @@ pub const Operation = struct {
     region: ?sc.Rect = null,
     width: i32 = 0,
     height: i32 = 0,
-    callback: Completion,
-    data: ?*anyopaque,
+    request: *Request,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, app: []const u8, parent: []const u8, method: []const u8, options: portal_options.Dict, callback: Completion, data: ?*anyopaque) !*Operation {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, app: []const u8, parent: []const u8, method: []const u8, options: portal_options.Dict, request: *Request) !*Operation {
         const interactive = try Options.boolean(options, "interactive", false);
         _ = try Options.boolean(options, "modal", true);
         const self = try allocator.create(Operation);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .point = std.mem.eql(u8, method, "PickColor"), .callback = callback, .data = data };
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .resources = resources, .point = std.mem.eql(u8, method, "PickColor"), .request = request };
         self.picker = try Picker.create(allocator, io, environ, loop, resources, app, parent, if (self.point) "Pick a color" else "Share a screenshot", interactive and !self.point, mainloop.erase(picked), self);
         return self;
     }
@@ -319,7 +318,7 @@ pub const Operation = struct {
         self.finish(0, .{ .entries = (&entry)[0..1] });
     }
     fn finish(self: *Operation, code: u32, results: ?portal_options.Dict) void {
-        self.callback(self.data, code, results orelse portal_options.empty);
+        self.request.dialogFinished(code, results orelse portal_options.empty);
     }
 };
 

@@ -28,7 +28,7 @@ const WindowPaint = struct {
         return left.window.stacking < right.window.stacking;
     }
 };
-const Overview = struct {
+pub const Overview = struct {
     allocator: std.mem.Allocator,
     resources: *Resources,
     launcher: apps.Launcher,
@@ -93,15 +93,9 @@ const Overview = struct {
         self.background = self.createBackground(native.outputs.items[0]) catch @panic("overview background");
         self.launcher.bind();
         self.launcher.search_input.?.client = native;
-        self.launcher.owner = self;
-        self.launcher.redraw_fn = mainloop.erase(redrawSelf);
-        self.launcher.hidden_fn = mainloop.erase(hidden);
-        self.launcher.hide_requested_fn = mainloop.erase(hideRequested);
-        self.launcher.on_search = mainloop.erase(updateMode);
-        self.launcher.activate_running_fn = mainloop.erase(activateRunning);
-        self.launcher.search_context = self;
+        self.launcher.overview = self;
         self.launcher.overview_search = true;
-        self.client = Windows.create(allocator, environ, self.desk, resources, self, mainloop.erase(changed)) catch @panic("out of memory");
+        self.client = Windows.create(allocator, environ, self.desk, resources, self) catch @panic("out of memory");
         self.listener = .{ .callbacks = .{ .added = mainloop.erase(outputAdded), .removed = mainloop.erase(outputRemoved) }, .data = self };
         native.subscribe(&self.listener) catch @panic("overview outputs");
         return self;
@@ -203,7 +197,7 @@ const Overview = struct {
         }
         self.surface.?.show() catch |err| std.log.err("overview: {s}", .{@errorName(err)});
     }
-    fn updateMode(self: *Overview) void {
+    pub fn updateMode(self: *Overview) void {
         self.dash_view.apps_mode = self.apps_mode;
         if (self.surface) |surface| self.layoutRegions(surface.width, surface.height);
         self.redrawSelf();
@@ -329,7 +323,7 @@ const Overview = struct {
     fn previewsPaused(self: *Overview, now: i64) bool {
         return self.transition.active(now) or !self.transition.shown or now - self.workspace_started < 250000;
     }
-    fn hideRequested(self: *Overview) bool {
+    pub fn hideRequested(self: *Overview) bool {
         if (self.apps_mode or self.launcher.searchText().len != 0 or self.surface == null or self.surface.?.role == null) return false;
         const now = std.Io.Clock.awake.now(self.native.io).toMicroseconds();
         if (!self.transition.shown) return self.transition.active(now);
@@ -345,7 +339,7 @@ const Overview = struct {
         self.redrawSelf();
         return true;
     }
-    fn hidden(self: *Overview) void {
+    pub fn hidden(self: *Overview) void {
         self.transition.setShown(false, std.Io.Clock.awake.now(self.native.io).toMicroseconds());
         self.transition.finish();
         self.hideTooltip();
@@ -373,7 +367,7 @@ const Overview = struct {
             self.focusPart(.grid);
         } else self.focusPart(.stage);
     }
-    fn activateRunning(self: *Overview, app: *appinfo.App) bool {
+    pub fn activateRunning(self: *Overview, app: *appinfo.App) bool {
         const client = self.client orelse return false;
         if (app.id.len == 0) return false;
         var best: ?*Window = null;
@@ -683,7 +677,7 @@ const Overview = struct {
     fn closed(self: *Overview) void {
         self.launcher.hide();
     }
-    fn redrawSelf(self: *Overview) void {
+    pub fn redrawSelf(self: *Overview) void {
         if (!self.painting and self.launcher.visible_window) self.native.loop.later(&self.repaint_source, self, repaint);
     }
     fn repaint(self: *Overview) void {
@@ -1126,12 +1120,11 @@ const Windows = struct {
     snapshot: Desk.Snapshot = .{},
     count: u32 = Desk.workspaces,
     current: u32 = 0,
-    context: ?*anyopaque,
-    changed: *const fn (?*anyopaque) void,
+    overview: ?*Overview,
 
-    pub fn create(allocator: std.mem.Allocator, environ: *const std.process.Environ.Map, desk: *Desk, resources: *Resources, context: ?*anyopaque, changed: *const fn (?*anyopaque) void) !*Windows {
+    pub fn create(allocator: std.mem.Allocator, environ: *const std.process.Environ.Map, desk: *Desk, resources: *Resources, overview: *Overview) !*Windows {
         const self = try allocator.create(Windows);
-        self.* = .{ .allocator = allocator, .environ = environ, .resources = resources, .desk = desk, .context = context, .changed = changed };
+        self.* = .{ .allocator = allocator, .environ = environ, .resources = resources, .desk = desk, .overview = overview };
         self.refresh();
         return self;
     }
@@ -1144,7 +1137,7 @@ const Windows = struct {
     pub fn refresh(self: *Windows) void {
         const desk = self.desk;
         if (!desk.snapshot(self.allocator, &self.snapshot)) return;
-        self.apply(self.snapshot);
+        if (self.apply(self.snapshot)) if (self.overview) |overview| overview.changed();
     }
     pub fn activate(self: *Windows, window: *Window) void {
         const desk = self.desk;
@@ -1169,7 +1162,7 @@ const Windows = struct {
         for (self.windows.items) |window| if (std.mem.eql(u8, window.id, id)) return window;
         return null;
     }
-    fn apply(self: *Windows, snapshot: Desk.Snapshot) void {
+    fn apply(self: *Windows, snapshot: Desk.Snapshot) bool {
         var dirty = self.current != snapshot.current;
         self.current = snapshot.current;
         var index: usize = 0;
@@ -1189,10 +1182,16 @@ const Windows = struct {
         for (snapshot.windows.items, 0..) |*placed, stacking| {
             const known = self.find(placed.identifier());
             const window = known orelse created: {
-                const window = self.allocator.create(Window) catch return;
+                const window = self.allocator.create(Window) catch return false;
                 window.* = .{ .windows = self };
-                window.id = dupeString(self.allocator, placed.identifier()) catch return self.allocator.destroy(window);
-                self.windows.append(self.allocator, window) catch return window.destroy();
+                window.id = dupeString(self.allocator, placed.identifier()) catch {
+                    self.allocator.destroy(window);
+                    return false;
+                };
+                self.windows.append(self.allocator, window) catch {
+                    window.destroy();
+                    return false;
+                };
                 dirty = true;
                 break :created window;
             };
@@ -1213,7 +1212,7 @@ const Windows = struct {
                 dirty = true;
             }
         }
-        if (dirty) self.changed(self.context);
+        return dirty;
     }
     fn loadIcon(self: *Windows, window: *Window) void {
         if (window.icon) |icon| self.allocator.free(icon.pixels);
@@ -1240,14 +1239,8 @@ test "overview snapshots add, rename and remove windows and track stacking witho
     var env: testing.Env = undefined;
     try env.init();
     defer env.deinit();
-    const Changes = struct {
-        changes: usize = 0,
-        fn change(self: *@This()) void {
-            self.changes += 1;
-        }
-    };
-    var state: Changes = .{};
-    var client: Windows = .{ .allocator = std.testing.allocator, .environ = &env.map, .desk = undefined, .resources = &env.resources, .context = &state, .changed = mainloop.erase(Changes.change) };
+    var changes: usize = 0;
+    var client: Windows = .{ .allocator = std.testing.allocator, .environ = &env.map, .desk = undefined, .resources = &env.resources, .overview = null };
     defer {
         for (client.windows.items) |window| window.destroy();
         client.windows.deinit(std.testing.allocator);
@@ -1263,32 +1256,32 @@ test "overview snapshots add, rename and remove windows and track stacking witho
     var snapshot: Desk.Snapshot = .{};
     defer snapshot.deinit(std.testing.allocator);
     try snapshot.windows.appendSlice(std.testing.allocator, &.{ placed.window("older", "Older"), placed.window("newer", "Newer") });
-    client.apply(snapshot);
+    if (client.apply(snapshot)) changes += 1;
     try std.testing.expectEqual(@as(usize, 2), client.windows.items.len);
     const older = client.windows.items[0];
     const newer = client.windows.items[1];
     try std.testing.expectEqualStrings("Older", older.title);
     try std.testing.expect(older.stacking < newer.stacking);
-    state.changes = 0;
+    changes = 0;
 
     snapshot.windows.clearRetainingCapacity();
     try snapshot.windows.appendSlice(std.testing.allocator, &.{ placed.window("newer", "Newer"), placed.window("older", "Older") });
-    client.apply(snapshot);
+    if (client.apply(snapshot)) changes += 1;
     try std.testing.expect(older.stacking > newer.stacking);
-    try std.testing.expectEqual(@as(usize, 1), state.changes);
+    try std.testing.expectEqual(@as(usize, 1), changes);
     try std.testing.expectEqual(older, client.windows.items[0]);
     try std.testing.expectEqual(newer, client.windows.items[1]);
-    client.apply(snapshot);
-    try std.testing.expectEqual(@as(usize, 1), state.changes);
+    if (client.apply(snapshot)) changes += 1;
+    try std.testing.expectEqual(@as(usize, 1), changes);
 
     snapshot.windows.items[1] = placed.window("older", "Renamed");
-    client.apply(snapshot);
-    try std.testing.expectEqual(@as(usize, 2), state.changes);
+    if (client.apply(snapshot)) changes += 1;
+    try std.testing.expectEqual(@as(usize, 2), changes);
     try std.testing.expectEqualStrings("Renamed", older.title);
     try std.testing.expectEqual(older, client.windows.items[0]);
     _ = snapshot.windows.orderedRemove(0);
-    client.apply(snapshot);
-    try std.testing.expectEqual(@as(usize, 3), state.changes);
+    if (client.apply(snapshot)) changes += 1;
+    try std.testing.expectEqual(@as(usize, 3), changes);
     try std.testing.expectEqual(@as(usize, 1), client.windows.items.len);
     try std.testing.expectEqual(older, client.windows.items[0]);
 }

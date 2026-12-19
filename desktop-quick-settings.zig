@@ -14,6 +14,8 @@ const session = @import("desktop-session.zig");
 const auth = @import("desktop-auth-dialog.zig");
 const native = @import("desktop-quick-settings-view.zig");
 const Resources = @import("desktop-resources.zig").Resources;
+const widgets = @import("desktop-widgets.zig");
+const Module = widgets.Module;
 pub const Target = native.Target;
 const power_backend = @import("desktop-power.zig");
 const notifications = @import("desktop-notifications.zig");
@@ -35,8 +37,7 @@ pub const Controls = struct {
     tooltip: Tooltip = .{},
     view: native.View,
     network_paths: [8]?[]u8 = @splat(null),
-    profile_context: ?*anyopaque = null,
-    profile_selected: ?*const fn (?*anyopaque, usize) void = null,
+    module: ?*Module = null,
     devices: *devices.Service,
     owns_devices: bool = false,
     subscription: devices.Subscriber = undefined,
@@ -74,7 +75,7 @@ pub const Controls = struct {
     }
     fn selectProfile(self: *Controls, index: usize) void {
         if (self.dead or !self.view.model.power_state.available[index]) return;
-        if (self.profile_selected) |callback| callback(self.profile_context, index);
+        if (self.module) |module| widgets.native_profile_selected(module, index);
     }
     pub fn activate(self: *Controls, target: native.Target) void {
         if (self.dead or !self.view.enabled(target)) return;
@@ -411,9 +412,9 @@ pub const Controls = struct {
         self.view.model.session_busy = true;
         self.redraw();
         self.refs += 1;
-        self.session_job = session.perform(self.environ, self.allocator, self.loop, action, mainloop.erase(sessionDone), self);
+        self.session_job = session.perform(self.environ, self.allocator, self.loop, action, self);
     }
-    fn sessionDone(self: *Controls, result: session.Result) void {
+    pub fn sessionDone(self: *Controls, result: session.Result) void {
         defer self.release();
         self.session_job = null;
         self.session_busy = false;
