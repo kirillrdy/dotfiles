@@ -304,13 +304,6 @@ pub const Service = struct {
         return null;
     }
 
-    fn adapterPath(self: *const Service) ?[]const u8 {
-        const mgr = self.iwd orelse return null;
-        if (mgr.owner == null) return null;
-        for (mgr.objects.items) |obj| if (obj.interface(iwd_adapter_iface) != null) return obj.path;
-        return null;
-    }
-
     fn iwdEvent(self: *Service, owner_changed: bool) void {
         if (self.closing) return;
         if (owner_changed) self.clearOrdered();
@@ -614,7 +607,11 @@ const Operation = struct {
                 op.serial = conn.call(.{ .destination = iwd_name, .path = station, .interface = iwd_station_iface, .member = "Scan" }, .{}, 30_000, mainloop.erase(simpleReply), op) catch return op.finish(.{ .failure = "Scan failed" });
             },
             .wifi => |enabled| {
-                const adapter = service.adapterPath() orelse return op.finish(.{ .failure = "No Wi-Fi adapter" });
+                const mgr = service.iwd orelse return op.finish(.{ .failure = "No Wi-Fi adapter" });
+                if (mgr.owner == null) return op.finish(.{ .failure = "No Wi-Fi adapter" });
+                const adapter = for (mgr.objects.items) |obj| {
+                    if (obj.interface(iwd_adapter_iface) != null) break obj.path;
+                } else return op.finish(.{ .failure = "No Wi-Fi adapter" });
                 op.serial = conn.call(.{ .destination = iwd_name, .path = adapter, .interface = "org.freedesktop.DBus.Properties", .member = "Set" }, .{ iwd_adapter_iface, "Powered", dbus.Value{ .boolean = enabled } }, 15_000, mainloop.erase(simpleReply), op) catch return op.finish(.{ .failure = "Toggle Wi-Fi failed" });
             },
             .disconnect => {

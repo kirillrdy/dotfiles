@@ -141,7 +141,11 @@ pub const Resolver = struct {
         var distance: i64 = std.math.maxInt(i64);
         for ([_]bool{ true, false }) |exact| {
             for (theme.dirs.items) |dir| {
-                if (dir.size <= 0 or !validRelative(dir.path)) continue;
+                var parts = std.mem.splitScalar(u8, dir.path, '/');
+                const parent = while (parts.next()) |part| {
+                    if (std.mem.eql(u8, part, "..")) break true;
+                } else false;
+                if (dir.size <= 0 or dir.path.len == 0 or dir.path[0] == '/' or std.mem.indexOfScalar(u8, dir.path, 0) != null or parent) continue;
                 const d = dir.distance(size, scale);
                 if (exact and (d != 0 or dir.scale != scale)) continue;
                 if (!exact and !dir.betterThan(d, best_dir, distance, size, scale)) continue;
@@ -204,12 +208,6 @@ pub const Resolver = struct {
 
 fn validName(name: []const u8) bool {
     return name.len > 0 and name.len < 256 and std.mem.indexOfAny(u8, name, "/\\\x00") == null and !std.mem.eql(u8, name, ".") and !std.mem.eql(u8, name, "..");
-}
-fn validRelative(path: []const u8) bool {
-    if (path.len == 0 or path[0] == '/' or std.mem.indexOfScalar(u8, path, 0) != null) return false;
-    var parts = std.mem.splitScalar(u8, path, '/');
-    while (parts.next()) |part| if (std.mem.eql(u8, part, "..")) return false;
-    return true;
 }
 fn list(allocator: std.mem.Allocator, out: *std.ArrayList([]const u8), value: []const u8) !void {
     var parts = std.mem.splitScalar(u8, value, ',');

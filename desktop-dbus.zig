@@ -1298,9 +1298,11 @@ pub const Connection = struct {
                 }
                 var ids: [64]u32 = undefined;
                 var count: usize = 0;
+                var arg0_reader: Reader = .{ .bytes = message.body, .arena = message.arena };
+                const arg0: ?[]const u8 = if (message.signature.len == 0 or (message.signature[0] != 's' and message.signature[0] != 'o')) null else arg0_reader.string() catch null;
                 for (self.subscriptions.items) |item| {
                     if (count == ids.len) break;
-                    if (!self.senderMatches(item.sender, message.sender) or !matches(item.interface, message.interface) or !matches(item.member, message.member) or !matches(item.path, message.path) or !matches(item.arg0, firstString(message))) continue;
+                    if (!self.senderMatches(item.sender, message.sender) or !matches(item.interface, message.interface) or !matches(item.member, message.member) or !matches(item.path, message.path) or !matches(item.arg0, arg0)) continue;
                     ids[count] = item.id;
                     count += 1;
                 }
@@ -1442,12 +1444,6 @@ pub const Connection = struct {
         while (self.pending.pop()) |item| item.handler(item.context, .{ .failed = .{ .name = "org.freedesktop.DBus.Error.Disconnected", .text = "Connection closed" } });
     }
 };
-
-fn firstString(message: *const Message) ?[]const u8 {
-    if (message.signature.len == 0 or (message.signature[0] != 's' and message.signature[0] != 'o')) return null;
-    var reader: Reader = .{ .bytes = message.body, .arena = message.arena };
-    return reader.string() catch null;
-}
 
 fn isReplyTo(allocator: std.mem.Allocator, bytes: []const u8, serial: u32) !bool {
     if (bytes[1] != 2 and bytes[1] != 3) return false;

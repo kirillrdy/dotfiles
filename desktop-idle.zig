@@ -324,10 +324,6 @@ pub const Service = struct {
         self.screensaver_inhibitors.clearRetainingCapacity();
         self.syncInhibition();
     }
-    fn hasScreenSaverCookie(self: *const Service, cookie: u32) bool {
-        for (self.screensaver_inhibitors.items) |item| if (item.cookie == cookie) return true;
-        return false;
-    }
     fn senderScreenSaverCount(self: *const Service, sender: []const u8) usize {
         var count: usize = 0;
         for (self.screensaver_inhibitors.items) |item| if (std.mem.eql(u8, item.sender, sender)) {
@@ -338,7 +334,9 @@ pub const Service = struct {
     fn addScreenSaverInhibitor(self: *Service, sender: []const u8) !u32 {
         if (self.screensaver_inhibitors.items.len >= 256 or self.senderScreenSaverCount(sender) >= 64) return error.TooManyInhibitors;
         var cookie: u32 = 0;
-        while (cookie == 0 or self.hasScreenSaverCookie(cookie)) {
+        while (cookie == 0 or for (self.screensaver_inhibitors.items) |item| {
+            if (item.cookie == cookie) break true;
+        } else false) {
             self.screensaver_serial +%= 1;
             if (self.screensaver_serial == 0) self.screensaver_serial = 1;
             cookie = self.screensaver_serial;
