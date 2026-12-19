@@ -106,9 +106,6 @@ pub const SearchGrid = struct {
 fn drawMaskColor(canvas: raster.Canvas, mask: text.Mask, x: f64, y: f64, tint: raster.Color) void {
     mask.paintAt(canvas.target, @as(i32, @intFromFloat(@round(x * canvas.scale))) + mask.left, @as(i32, @intFromFloat(@round(y * canvas.scale))) + mask.top, tint);
 }
-fn drawMask(canvas: raster.Canvas, mask: text.Mask, x: f64, y: f64, rgb: u32) void {
-    drawMaskColor(canvas, mask, x, y, color(rgb));
-}
 pub const Tile = struct {
     mask: ?text.Mask = null,
     image: ?raster.Image = null,
@@ -137,7 +134,7 @@ pub const Tile = struct {
             const ih = if (aspect > 1) icon_size / aspect else icon_size;
             try raster.blit(canvas.target, source, .{ .x = (rect.x + (rect.width - iw) / 2) * canvas.scale, .y = (rect.y + 12 + (icon_size - ih) / 2) * canvas.scale, .width = iw * canvas.scale, .height = ih * canvas.scale }, null);
         }
-        drawMask(canvas, self.mask.?, rect.x + 12, rect.y + 12 + icon_size + 6, 0xfafafb);
+        drawMaskColor(canvas, self.mask.?, rect.x + 12, rect.y + 12 + icon_size + 6, color(0xfafafb));
     }
 };
 pub const Search = struct {
@@ -243,7 +240,7 @@ pub fn paintSearch(resources: *Resources, allocator: std.mem.Allocator, target: 
     defer mask.deinit(allocator);
     const y = (h - @as(f64, @floatFromInt(mask.logical_height)) / factor) / 2;
     if (entry.buffer.selected() and entry.focused) rounded(sc, .{ .x = @min(cursor, anchor) - offset.*, .y = y, .width = @abs(cursor - anchor), .height = @as(f64, @floatFromInt(mask.logical_height)) / factor }, 0, 0x36577d);
-    drawMask(sc, mask, -offset.*, y, if (value.len == 0) 0xb6b6b9 else 0xfafafb);
+    drawMaskColor(sc, mask, -offset.*, y, color(if (value.len == 0) 0xb6b6b9 else 0xfafafb));
     if (entry.focused and entry.caret) rounded(sc, .{ .x = cursor - offset.*, .y = 9, .width = 1, .height = h - 18 }, 0, 0xfafafb);
     const x0: usize = @intFromFloat(41 * factor);
     for (0..target.height) |row| for (0..strip_width) |col| {

@@ -1,6 +1,6 @@
 //! Native Wayland authentication dialogs with locked password buffers.
 const std = @import("std");
-const keyboard = @import("desktop-keyboard.zig");
+const keyboard = @import("desktop-xkb.zig");
 const mainloop = @import("desktop-loop");
 pub const native = @import("desktop-askpass-view.zig");
 pub const password = @import("desktop-password-entry.zig");
@@ -27,8 +27,6 @@ pub const Dialog = struct {
     accepted: bool = false,
     failed: bool = false,
     enabled: bool = true,
-    choice_context: ?*anyopaque = null,
-    choice_selected: ?*const fn (?*anyopaque, usize) void = null,
 
     pub const Options = struct {
         title: []const u8 = "SSH Authentication",
@@ -37,10 +35,8 @@ pub const Dialog = struct {
         accept: ?[]const u8 = null,
         confirmation: bool = false,
         cancel: ?[]const u8 = null,
-        choices: []const native.Choice = &.{},
     };
     pub fn create(alloc: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, prompt_text: []const u8, options: Options) !*Dialog {
-        if (options.choices.len > 3 or (options.choices.len != 0 and mode != .information)) return error.InvalidChoices;
         if (options.confirmation and mode != .password) return error.InvalidConfirmationMode;
         const self = try alloc.create(Dialog);
         errdefer alloc.destroy(self);
@@ -52,7 +48,6 @@ pub const Dialog = struct {
         errdefer view.deinit(alloc);
         view.confirmation = options.confirmation;
         view.cancel_label = options.cancel;
-        view.choices = options.choices;
         view.title = options.title;
         view.accept_label = options.accept;
         try view.prepare(alloc, prompt, 1);
@@ -294,8 +289,8 @@ pub const Dialog = struct {
                 } else if (symbol == 0x20) {
                     self.activate(self.view.focus);
                     return true;
-                } else if (symbol == 0xff51 or symbol == 0xff53 or (self.view.choices.len != 0 and (symbol == 0xff52 or symbol == 0xff54))) {
-                    self.view.stepFocus(symbol == 0xff51 or symbol == 0xff52);
+                } else if (symbol == 0xff51 or symbol == 0xff53) {
+                    self.view.stepFocus(symbol == 0xff51);
                     self.focus(self.view.focus);
                 } else return false;
             },
@@ -304,10 +299,6 @@ pub const Dialog = struct {
         return true;
     }
     pub fn activate(self: *Dialog, target: native.Target) void {
-        for (native.choice_targets, 0..) |choice, i| if (target == choice) {
-            if (self.view.choiceEnabled(target)) if (self.choice_selected) |callback| callback(self.choice_context, i);
-            return;
-        };
         if (target == .accept or target == .cancel) self.respond(target == .accept);
     }
     pub fn respond(self: *Dialog, accepted: bool) void {

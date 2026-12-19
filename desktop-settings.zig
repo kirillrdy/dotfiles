@@ -1,6 +1,6 @@
 //! One settings window with Wi-Fi, Network, Sound, and Power pages.
 const std = @import("std");
-const keyboard = @import("desktop-keyboard.zig");
+const keyboard = @import("desktop-xkb.zig");
 const mainloop = @import("desktop-loop");
 pub const SoundControl = @import("desktop-sound-view.zig").Control;
 pub const Sound = struct {
@@ -16,7 +16,6 @@ pub const Sound = struct {
     tooltip: Tooltip = .{},
     view: sound_view.View,
     service: ?*audio.Service = null,
-    owns_service: bool = true,
     closed: bool = false,
     operations: usize = 0,
     timer: u32 = 0,
@@ -28,9 +27,8 @@ pub const Sound = struct {
     feedback: audio.Feedback,
     pub fn create(allocator: std.mem.Allocator, window: *host.Window, settings: *Settings, shared: ?*audio.Service) !*Sound {
         const self = try allocator.create(Sound);
-        self.* = .{ .allocator = allocator, .feedback = .{ .allocator = allocator, .io = window.io, .environ = window.environ, .loop = window.loop }, .view = .{ .resources = window.resources, .renderer = .{ .resources = window.resources } }, .window = window, .settings = settings, .owns_service = shared == null };
+        self.* = .{ .allocator = allocator, .feedback = .{ .allocator = allocator, .io = window.io, .environ = window.environ, .loop = window.loop }, .view = .{ .resources = window.resources, .renderer = .{ .resources = window.resources } }, .window = window, .settings = settings, .service = shared };
         self.view.test_enabled = @import("options").SOUND_FILE.len > 0;
-        self.service = shared orelse audio.Service.create(allocator, window.io, window.environ, window.loop, mainloop.erase(changed), self) catch null;
         self.refresh() catch self.renderFailure();
         return self;
     }
@@ -59,7 +57,6 @@ pub const Sound = struct {
         if (self.service) |service| service.cancel(self);
         self.window.loop.cancel(&self.timer);
         self.feedback.deinit();
-        if (self.owns_service) if (self.service) |service| service.destroy();
         self.service = null;
     }
     fn setMessage(self: *Sound, message: []const u8) !void {
@@ -70,9 +67,6 @@ pub const Sound = struct {
         self.view.message = copy;
         if (self.view.message_mask) |mask| mask.deinit(self.allocator);
         self.view.message_mask = null;
-    }
-    fn changed(self: *Sound, _: *audio.Service) void {
-        self.audioChanged();
     }
     pub fn audioChanged(self: *Sound) void {
         if (!self.closed) self.refresh() catch self.renderFailure();
@@ -374,7 +368,6 @@ pub const Sound = struct {
 };
 const network = @import("desktop-network.zig");
 const devices = @import("desktop-devices.zig");
-const battery = @import("desktop-battery.zig");
 const native = @import("desktop-form.zig");
 const auth = @import("desktop-auth-dialog.zig");
 const network_view = @import("desktop-network-view.zig");
@@ -397,8 +390,7 @@ pub const Settings = struct {
     window: *native.host.Window,
     ui: *native.Form,
     message: *native.Item,
-    network_client: ?*network.Client = null,
-    devices: ?*devices.Service = null,
+    devices: *devices.Service,
     subscription: devices.Subscriber = undefined,
     network_operations: usize = 0,
     closed: bool = false,
@@ -409,29 +401,29 @@ pub const Settings = struct {
     row_arena: std.heap.ArenaAllocator,
     dynamic_start: usize = 0,
     initial_page: bool = true,
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, shared: ?*devices.Service) *Settings {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, mode: Mode, shared: *devices.Service) *Settings {
         const self = allocator.create(Settings) catch @panic("out of memory");
         const ui = native.Form.create(allocator, io, environ, loop, resources, "Settings", self, mainloop.erase(action), mainloop.erase(fieldChanged)) catch @panic("out of memory");
         self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .row_arena = .init(allocator), .window = ui.window, .ui = ui, .devices = shared, .message = undefined, .manual = undefined, .password = undefined };
-        self.manual = self.add(.entry, "Wi-Fi network name", "Enter the hidden network’s name", false);
-        self.password = self.add(.entry, "Password", "Leave empty for a saved or open network", true);
-        self.message = ui.get(ui.addPinned(.label, "") catch @panic("out of memory"));
+        self.manual = self.add(.entry, "Wi-Fi network name", false);
+        self.password = self.add(.entry, "Password", true);
+        self.message = self.add(.label, "", false);
         self.view = .{
-            .wifi_nav = ui.add(.button, "Wi-Fi", "", false) catch @panic("out of memory"),
-            .network_nav = ui.add(.button, "Network", "", false) catch @panic("out of memory"),
-            .sound_nav = ui.add(.button, "Sound", "", false) catch @panic("out of memory"),
-            .power_nav = ui.add(.button, "Power", "", false) catch @panic("out of memory"),
-            .wifi = ui.add(.toggle, "Wi-Fi", "", false) catch @panic("out of memory"),
-            .saved = ui.add(.button, "Saved Networks", "", false) catch @panic("out of memory"),
-            .hidden = ui.add(.button, "Connect to Hidden Network…", "", false) catch @panic("out of memory"),
-            .back = ui.add(.button, "Back", "", false) catch @panic("out of memory"),
-            .close = ui.add(.button, "Close", "", false) catch @panic("out of memory"),
-            .search = ui.add(.button, "Search Networks", "", false) catch @panic("out of memory"),
-            .query = ui.add(.entry, "Search Networks", "", false) catch @panic("out of memory"),
+            .wifi_nav = ui.add(.button, "Wi-Fi", false) catch @panic("out of memory"),
+            .network_nav = ui.add(.button, "Network", false) catch @panic("out of memory"),
+            .sound_nav = ui.add(.button, "Sound", false) catch @panic("out of memory"),
+            .power_nav = ui.add(.button, "Power", false) catch @panic("out of memory"),
+            .wifi = ui.add(.toggle, "Wi-Fi", false) catch @panic("out of memory"),
+            .saved = ui.add(.button, "Saved Networks", false) catch @panic("out of memory"),
+            .hidden = ui.add(.button, "Connect to Hidden Network…", false) catch @panic("out of memory"),
+            .back = ui.add(.button, "Back", false) catch @panic("out of memory"),
+            .close = ui.add(.button, "Close", false) catch @panic("out of memory"),
+            .search = ui.add(.button, "Search Networks", false) catch @panic("out of memory"),
+            .query = ui.add(.entry, "Search Networks", false) catch @panic("out of memory"),
             .manual = self.manual.id,
             .password = self.password.id,
-            .connect = ui.add(.button, "Connect", "", false) catch @panic("out of memory"),
-            .refresh = ui.add(.button, "Refresh", "", false) catch @panic("out of memory"),
+            .connect = ui.add(.button, "Connect", false) catch @panic("out of memory"),
+            .refresh = ui.add(.button, "Refresh", false) catch @panic("out of memory"),
             .message = self.message.id,
         };
         for ([_]usize{ self.view.wifi_nav, self.view.network_nav, self.view.sound_nav, self.view.power_nav, self.view.back, self.view.close, self.view.search }) |id| ui.get(id).always_enabled = true;
@@ -444,7 +436,6 @@ pub const Settings = struct {
         ui.scrolled = mainloop.erase(scroll);
         ui.shortcut = mainloop.erase(shortcut);
         ui.reveal = mainloop.erase(reveal);
-        self.network_client = if (shared) |service| service.network_client else network.Client.create(allocator, io, environ, loop, mainloop.erase(networkChanged), self) catch null;
         ui.close_callback = mainloop.erase(destroyed);
         self.form_input = ui.window.surface.?.input;
         const events = &ui.window.surface.?.input;
@@ -457,22 +448,20 @@ pub const Settings = struct {
         self.selectMode(mode);
         ui.show();
         self.refresh();
-        if (shared) |service| {
-            self.subscription = .{ .context = self, .changed = mainloop.erase(deviceChanged) };
-            service.subscribe(&self.subscription);
-        }
+        self.subscription = .{ .context = self, .changed = mainloop.erase(deviceChanged) };
+        shared.subscribe(&self.subscription);
         return self;
     }
-    fn deviceChanged(self: *Settings, _: *devices.Service, event: devices.Event) void {
+    fn deviceChanged(self: *Settings, service: *devices.Service, event: devices.Event) void {
         if (self.closed) return;
         switch (event) {
-            .network => if (self.network_client) |client| self.renderNetwork(client.state()),
+            .network => if (service.network_service) |net| self.renderNetwork(&net.state),
             .audio => if (self.sound) |sound| sound.audioChanged(),
             .battery => if (self.mode == .network and self.view.page == .power) self.updateBattery(),
         }
     }
-    fn add(self: *Settings, kind: native.Kind, title: []const u8, hint: []const u8, secret: bool) *native.Item {
-        return self.ui.get(self.ui.add(kind, title, hint, secret) catch @panic("out of memory"));
+    fn add(self: *Settings, kind: native.Kind, title: []const u8, secret: bool) *native.Item {
+        return self.ui.get(self.ui.add(kind, title, secret) catch @panic("out of memory"));
     }
     pub fn setMessage(self: *Settings, message: []const u8) void {
         self.ui.setText(self.message.id, message) catch {};
@@ -498,7 +487,7 @@ pub const Settings = struct {
         self.ui.expanded = null;
         self.mode = mode;
         if (mode == .sound) {
-            if (self.sound == null) self.sound = Sound.create(self.allocator, self.window, self, if (self.devices) |service| service.audio_service else null) catch @panic("out of memory");
+            if (self.sound == null) self.sound = Sound.create(self.allocator, self.window, self, self.devices.audio_service) catch @panic("out of memory");
             self.ui.layout = &@import("desktop-preferences-view.zig").reset;
             self.ui.painter = &paintSound;
         } else {
@@ -570,7 +559,7 @@ pub const Settings = struct {
                 self.view.searching = false;
                 self.ui.setText(self.view.query, "") catch {};
                 self.ui.focus = null;
-                if (self.network_client) |client| self.renderNetwork(client.state()) else self.ui.relayout();
+                if (self.devices.network_service) |net| self.renderNetwork(&net.state) else self.ui.relayout();
                 return true;
             }
             if (self.view.page == .hidden or self.view.page == .saved) {
@@ -595,17 +584,17 @@ pub const Settings = struct {
         self.view.offset = 0;
         self.password.entry.?.clear();
         self.ui.focus = null;
-        if (page == .power) self.view.battery = if (self.devices) |service| service.battery_state else battery.read(self.io);
-        if (self.network_client) |client| self.renderNetwork(client.state()) else self.ui.relayout();
+        if (page == .power) self.view.battery = self.devices.battery_state;
+        if (self.devices.network_service) |net| self.renderNetwork(&net.state) else self.ui.relayout();
     }
     fn updateBattery(self: *Settings) void {
-        self.view.battery = if (self.devices) |service| service.battery_state else battery.read(self.io);
+        self.view.battery = self.devices.battery_state;
         self.ui.relayout();
     }
     fn sensitivity(self: *Settings) void {
         const idle = self.network_operations == 0;
         self.ui.get(self.view.refresh).enabled = idle;
-        self.ui.setEnabled(idle and self.network_client != null and self.network_client.?.state().available);
+        self.ui.setEnabled(idle and self.devices.network_service != null and self.devices.network_service.?.state.available);
     }
     pub fn destroy(self: *Settings) void {
         std.debug.assert(self.closed and self.network_operations == 0 and (self.sound == null or self.sound.?.operations == 0));
@@ -619,37 +608,33 @@ pub const Settings = struct {
     fn destroyed(self: *Settings) void {
         self.closed = true;
         if (self.sound) |sound| sound.shutdown();
-        if (self.network_client) |client| client.cancel(self);
-        if (self.devices) |service| service.unsubscribe(&self.subscription) else if (self.network_client) |client| client.destroy();
-        self.network_client = null;
+        if (self.devices.network_service) |net| net.cancel(self);
+        self.devices.unsubscribe(&self.subscription);
     }
     pub fn refresh(self: *Settings) void {
         if (self.closed or self.network_operations != 0) return;
         if (self.view.page == .power) self.updateBattery();
-        if (self.network_client) |client| {
-            client.refresh();
-            if (client.state().iwd_available and client.state().has_wifi) self.networkAction(.scan) else self.renderNetwork(client.state());
+        if (self.devices.network_service) |net| {
+            net.refresh();
+            if (net.state.iwd_available and net.state.has_wifi) self.networkAction(.scan) else self.renderNetwork(&net.state);
         } else {
             self.setMessage("Network unavailable");
             self.sensitivity();
         }
     }
-    fn networkChanged(self: *Settings, client: *network.Client) void {
-        if (!self.closed) self.renderNetwork(client.state());
-    }
     fn networkAction(self: *Settings, command: network.Action) void {
         if (self.closed or self.network_operations != 0) return;
-        const client = self.network_client orelse return self.setMessage("Network unavailable");
+        const net = self.devices.network_service orelse return self.setMessage("Network unavailable");
         self.network_operations += 1;
         self.setMessage("Working…");
         self.sensitivity();
-        client.perform(command, mainloop.erase(networkDone), self);
+        net.perform(command, mainloop.erase(networkDone), self);
     }
     fn networkDone(self: *Settings, result: network.Result) void {
         self.network_operations -= 1;
         if (self.closed) return;
         self.setMessage(if (result == .success) "" else result.failure);
-        if (self.network_client) |client| self.renderNetwork(client.state());
+        if (self.devices.network_service) |net| self.renderNetwork(&net.state);
         self.sensitivity();
     }
     pub fn renderNetwork(self: *Settings, state: *const network.State) void {
@@ -696,8 +681,8 @@ pub const Settings = struct {
         var next = row;
         const allocator = self.row_arena.allocator();
         next.key = allocator.dupe(u8, row.key) catch @panic("out of memory");
-        next.item = self.ui.add(.button, title, "", false) catch @panic("out of memory");
-        if (self.view.page == .saved) next.remove = self.ui.add(.button, "Forget", "", false) catch @panic("out of memory");
+        next.item = self.ui.add(.button, title, false) catch @panic("out of memory");
+        if (self.view.page == .saved) next.remove = self.ui.add(.button, "Forget", false) catch @panic("out of memory");
         self.rows.append(self.allocator, next) catch @panic("out of memory");
     }
     fn rebuildRows(self: *Settings, state: *const network.State) void {
@@ -733,7 +718,7 @@ pub const Settings = struct {
         if (id == self.view.wifi) return self.networkAction(.{ .wifi = self.ui.get(id).checked });
         if (id == self.view.query) {
             self.view.offset = 0;
-            if (self.network_client) |client| self.renderNetwork(client.state()) else self.ui.relayout();
+            if (self.devices.network_service) |net| self.renderNetwork(&net.state) else self.ui.relayout();
             return;
         }
     }
@@ -779,8 +764,8 @@ pub const Settings = struct {
         if (id == self.view.refresh) self.refresh();
     }
     fn connectAccessPoint(self: *Settings, path: []const u8) void {
-        const client = self.network_client orelse return;
-        const ap = client.state().ap(path) orelse return;
+        const net = self.devices.network_service orelse return;
+        const ap = net.state.ap(path) orelse return;
         if (!ap.passwordRequired()) return self.networkAction(.{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid } });
         const owned_path = z(self.allocator, path);
         defer self.allocator.free(owned_path);
@@ -796,7 +781,7 @@ pub const Settings = struct {
         self.network_operations -= 1;
         if (self.closed) return;
         self.sensitivity();
-        if (dialog.accepted) if (self.network_client) |current| if (current.state().ap(owned_path)) |point| {
+        if (dialog.accepted) if (self.devices.network_service) |current| if (current.state.ap(owned_path)) |point| {
             self.networkAction(.{ .connect = .{ .network_path = point.path, .ssid = point.ssid, .password = dialog.entry.?.buffer.value() } });
         };
     }
@@ -819,8 +804,9 @@ pub const Service = struct {
                 return;
             }
         }
+        const shared = self.devices orelse return error.SessionNotRunning;
         try self.windows.ensureUnusedCapacity(self.allocator, 1);
-        const settings = Settings.create(self.allocator, self.io, self.environ, self.loop, self.resources, mode, self.devices);
+        const settings = Settings.create(self.allocator, self.io, self.environ, self.loop, self.resources, mode, shared);
         self.windows.appendAssumeCapacity(settings);
     }
 

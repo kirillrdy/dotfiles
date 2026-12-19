@@ -1,6 +1,6 @@
 //! Portal file chooser with native Zig form controls and asynchronous GIO enumeration.
 const std = @import("std");
-const keyboard = @import("desktop-keyboard.zig");
+const keyboard = @import("desktop-xkb.zig");
 const mainloop = @import("desktop-loop");
 const dbus = @import("dbus");
 const portal_options = @import("desktop-portal-options.zig");
@@ -368,20 +368,20 @@ pub const Dialog = struct {
         self.multiple = kind == .open and try boolean(options, "multiple", false);
         _ = try boolean(options, "modal", true);
         ui.window.surface.?.options.parent = try self.arena.allocator().dupe(u8, parent);
-        self.path_item = try ui.add(.entry, "Location", "", false);
-        self.up_item = try ui.add(.button, "Parent folder", "", false);
-        self.go_item = try ui.add(.button, "Go", "", false);
-        self.hidden_item = try ui.add(.toggle, "Show hidden files", "", false);
+        self.path_item = try ui.add(.entry, "Location", false);
+        self.up_item = try ui.add(.button, "Parent folder", false);
+        self.go_item = try ui.add(.button, "Go", false);
+        self.hidden_item = try ui.add(.toggle, "Show hidden files", false);
         if (kind == .save) {
-            self.name_item = try ui.add(.entry, "File name", "", false);
+            self.name_item = try ui.add(.entry, "File name", false);
             if (try Options.string(options, "current_name")) |name| try ui.setText(self.name_item.?, try self.arena.allocator().dupe(u8, name));
         }
         try self.configureFilters();
         try self.configureChoices(kind == .open and !self.directory);
-        self.message_item = try ui.addPinned(.label, "Loading folder…");
-        self.cancel_item = try ui.addPinned(.button, "Cancel");
+        self.message_item = try ui.add(.label, "Loading folder…", false);
+        self.cancel_item = try ui.add(.button, "Cancel", false);
         const accept_label = if (try Options.string(options, "accept_label")) |label| try self.arena.allocator().dupe(u8, label) else null;
-        self.accept_item = try ui.addPinned(.button, if (accept_label) |label| label else if (kind == .open) "Open" else "Save");
+        self.accept_item = try ui.add(.button, if (accept_label) |label| label else if (kind == .open) "Open" else "Save", false);
         self.view = .{
             .path = self.path_item,
             .location = self.go_item,
@@ -391,14 +391,14 @@ pub const Dialog = struct {
             .message = self.message_item,
             .cancel = self.cancel_item,
             .accept = self.accept_item,
-            .back = try ui.add(.button, "Back", "", false),
-            .forward = try ui.add(.button, "Forward", "", false),
-            .search = try ui.add(.button, "Search", "", false),
-            .query = try ui.add(.entry, "Search in this folder", "", false),
-            .folder_search = try ui.add(.button, "Search in this folder", "", false),
-            .toggle_view = try ui.add(.button, "View", "", false),
-            .menu = try ui.add(.button, "View options", "", false),
-            .options = try ui.add(.button, "File options", "", false),
+            .back = try ui.add(.button, "Back", false),
+            .forward = try ui.add(.button, "Forward", false),
+            .search = try ui.add(.button, "Search", false),
+            .query = try ui.add(.entry, "Search in this folder", false),
+            .folder_search = try ui.add(.button, "Search in this folder", false),
+            .toggle_view = try ui.add(.button, "View", false),
+            .menu = try ui.add(.button, "View options", false),
+            .options = try ui.add(.button, "File options", false),
         };
         var extras: std.ArrayList(usize) = .empty;
         for (self.choices.items) |choice| try extras.append(self.arena.allocator(), choice.item);
@@ -462,7 +462,7 @@ pub const Dialog = struct {
     }
     fn addPlace(self: *Dialog, label: []const u8, path: []const u8, icon: []const u8) !void {
         for (self.places.items) |place| if (std.mem.eql(u8, place.path, path)) return;
-        try self.places.append(self.arena.allocator(), .{ .item = try self.ui.add(.button, label, "", false), .path = try self.arena.allocator().dupe(u8, path), .icon = icon });
+        try self.places.append(self.arena.allocator(), .{ .item = try self.ui.add(.button, label, false), .path = try self.arena.allocator().dupe(u8, path), .icon = icon });
     }
     fn addBookmarks(self: *Dialog) !void {
         const allocator = self.arena.allocator();
@@ -565,7 +565,7 @@ pub const Dialog = struct {
             }
         }
         if (self.filters.items.len > 0) {
-            const id = try self.ui.add(.choice, "File type", "", false);
+            const id = try self.ui.add(.choice, "File type", false);
             self.filter_item = id;
             var options: std.ArrayList(form.Option) = .empty;
             for (self.filters.items) |filter| try options.append(self.arena.allocator(), .{ .id = filter.id, .label = filter.name });
@@ -588,7 +588,7 @@ pub const Dialog = struct {
                 if (id.len == 0 or id.len > 128 or label.len > 4096 or items.len > 64) return error.InvalidFileChoice;
                 for (self.choices.items) |choice| if (std.mem.eql(u8, choice.id, id)) return error.InvalidFileChoice;
                 const is_boolean = items.len == 0;
-                const item = try self.ui.add(if (is_boolean) .toggle else .choice, try self.arena.allocator().dupe(u8, label), "", false);
+                const item = try self.ui.add(if (is_boolean) .toggle else .choice, try self.arena.allocator().dupe(u8, label), false);
                 if (is_boolean) {
                     if (selected.len != 0 and !std.mem.eql(u8, selected, "true") and !std.mem.eql(u8, selected, "false")) return error.InvalidFileChoice;
                     self.ui.setChecked(item, std.mem.eql(u8, selected, "true"));
@@ -608,7 +608,7 @@ pub const Dialog = struct {
                 try self.choices.append(self.arena.allocator(), .{ .id = try self.arena.allocator().dupe(u8, id), .item = item, .boolean = is_boolean });
             }
         }
-        if (readonly) self.read_only = try self.ui.add(.toggle, "Open files read-only", "", false);
+        if (readonly) self.read_only = try self.ui.add(.toggle, "Open files read-only", false);
     }
     fn message(self: *Dialog, value: []const u8) void {
         self.ui.setText(self.message_item, value) catch {};
@@ -728,7 +728,7 @@ pub const Dialog = struct {
         const last = @min(first + window_items, self.visible_entries.items.len);
         for (self.visible_entries.items[first..last], first..) |index, ordinal| {
             const entry = listing.entries.items[index];
-            const id = try self.ui.add(.toggle, entry.label, "", false);
+            const id = try self.ui.add(.toggle, entry.label, false);
             self.ui.setChecked(id, entry.selected);
             try self.rows.append(self.arena.allocator(), .{ .item = id, .entry = index, .ordinal = ordinal, .icon = fileIcon(entry), .size = entry.size, .modified = entry.modified, .directory = entry.directory });
         }

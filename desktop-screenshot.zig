@@ -301,6 +301,7 @@ pub const SelectionOverlay = struct {
     allocator: std.mem.Allocator,
     resources: *Resources,
     client: ?*native.Client = null,
+    listener: native.Listener = undefined,
     layers: std.ArrayList(*Layer) = .empty,
     options: Config = .{},
     active: ?*Layer = null,
@@ -316,9 +317,11 @@ pub const SelectionOverlay = struct {
         const self = try allocator.create(SelectionOverlay);
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .resources = resources, .options = options };
-        const client = try native.Client.create(allocator, io, environ, loop, .{ .added = mainloop.erase(added), .removed = mainloop.erase(removed) }, self, true);
+        const client = try native.Client.create(allocator, io, environ, loop, true);
         self.client = client;
         errdefer self.destroy();
+        self.listener = .{ .callbacks = .{ .added = mainloop.erase(added), .removed = mainloop.erase(removed) }, .data = self };
+        try client.subscribe(&self.listener);
         try client.start();
         if (!self.hasLayers()) return error.NoOutputs;
         return self;

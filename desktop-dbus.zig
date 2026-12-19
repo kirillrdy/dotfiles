@@ -833,9 +833,7 @@ pub const Connection = struct {
     next_id: u32 = 0,
     closed: bool = false,
     dispatching: bool = false,
-    on_schedule: ?*const fn (?*anyopaque) void = null,
-    on_backlog: ?*const fn (?*anyopaque) void = null,
-    schedule_context: ?*anyopaque = null,
+    source: ?*Source = null,
 
     pub const Call = struct {
         destination: ?[]const u8 = null,
@@ -969,7 +967,7 @@ pub const Connection = struct {
         try self.queue(callHeader(serial, 0, target), args);
         try self.pending.append(self.allocator, .{ .serial = serial, .deadline = std.Io.Clock.awake.now(self.io).toMilliseconds() + timeout_ms, .handler = handler, .context = context });
         self.flush() catch {};
-        if (self.on_schedule) |notify| notify(self.schedule_context);
+        if (self.source) |source| if (!source.dying) source.arm();
         return serial;
     }
     pub fn send(self: *Connection, target: Call, args: anytype) Error!void {
@@ -1245,7 +1243,7 @@ pub const Connection = struct {
         return result;
     }
     pub fn callBlockingRaw(self: *Connection, target: Call, args: anytype, timeout_ms: u32) Error!Owned {
-        defer if (self.in.items.len > 0) if (self.on_backlog) |notify| notify(self.schedule_context);
+        defer if (self.in.items.len > 0) if (self.source) |source| source.backlogged();
         const serial = self.nextSerial();
         try self.queue(callHeader(serial, 0, target), args);
         try self.flush();
@@ -1291,7 +1289,7 @@ pub const Connection = struct {
                     if (message.kind == .method_return) {
                         item.handler(item.context, .{ .ok = message });
                     } else item.handler(item.context, .{ .failed = .{ .name = message.error_name orelse "org.freedesktop.DBus.Error.Failed", .text = message.errorText() } });
-                    if (self.on_schedule) |notify| notify(self.schedule_context);
+                    if (self.source) |source| if (!source.dying) source.arm();
                     return;
                 };
             },
@@ -1823,4 +1821,110 @@ test "cloned properties own every value and free everything when an allocation f
             freeProperties(allocator, try cloneProperties(allocator, properties));
         }
     }.run, .{source});
+}
+
+pub const Source = struct {
+    allocator: std.mem.Allocator,
+    loop: *mainloop.MainLoop,
+    connection: *Connection,
+    watch: u32 = 0,
+    timer: u32 = 0,
+    backlog: u32 = 0,
+    busy: u32 = 0,
+    refs: u32 = 1,
+    dying: bool = false,
+
+    pub fn open(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, bus: Bus) !*Source {
+        const connection = try Connection.open(allocator, io, environ, bus);
+        errdefer connection.close();
+        const self = try allocator.create(Source);
+        self.* = .{ .allocator = allocator, .loop = loop, .connection = connection };
+        connection.source = self;
+        self.watch = loop.watch(connection.getFd(), self, readable);
+        return self;
+    }
+    pub fn destroy(self: *Source) void {
+        if (self.busy > 0) {
+            self.dying = true;
+            return;
+        }
+        self.finalize();
+    }
+    fn finalize(self: *Source) void {
+        self.loop.cancel(&self.watch);
+        self.loop.cancel(&self.timer);
+        self.loop.cancel(&self.backlog);
+        self.connection.source = null;
+        self.connection.close();
+        self.allocator.destroy(self);
+    }
+    fn readable(self: *Source, _: i32, condition: u32) bool {
+        self.busy += 1;
+        var keep = condition & (std.posix.POLL.ERR | std.posix.POLL.HUP) == 0;
+        self.connection.readAndDispatch() catch {
+            keep = false;
+        };
+        if (!keep) {
+            self.watch = 0;
+            self.connection.disconnect();
+        }
+        return self.leave() and keep;
+    }
+    fn backlogged(self: *Source) void {
+        if (self.backlog == 0 and !self.dying) self.loop.later(&self.backlog, self, drain);
+    }
+    fn drain(self: *Source) void {
+        self.busy += 1;
+        self.connection.dispatchPending() catch self.connection.disconnect();
+        _ = self.leave();
+    }
+    fn leave(self: *Source) bool {
+        self.busy -= 1;
+        if (self.dying) {
+            self.finalize();
+            return false;
+        }
+        self.arm();
+        return true;
+    }
+    fn arm(self: *Source) void {
+        self.loop.cancel(&self.timer);
+        const remaining = self.connection.nextTimeout() orelse return;
+        self.loop.after(&self.timer, @intCast(@min(remaining + 1, std.math.maxInt(u32))), self, expired);
+    }
+    fn expired(self: *Source) void {
+        self.busy += 1;
+        _ = self.connection.expire();
+        _ = self.leave();
+    }
+};
+
+fn sharedBusKey(comptime bus: Bus) []const u8 {
+    return "desktop-dbus." ++ @tagName(bus);
+}
+
+pub fn acquire(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, bus: Bus) !*Source {
+    switch (bus) {
+        inline else => |known| {
+            const key = comptime sharedBusKey(known);
+            if (loop.getShared(Source, key)) |source| if (!source.connection.closed) {
+                source.refs += 1;
+                return source;
+            };
+            const source = try Source.open(allocator, io, environ, loop, bus);
+            errdefer source.destroy();
+            try loop.setShared(key, source);
+            return source;
+        },
+    }
+}
+
+pub fn release(source: *Source) void {
+    source.refs -= 1;
+    if (source.refs > 0) return;
+    inline for (comptime std.enums.values(Bus)) |bus| {
+        const key = comptime sharedBusKey(bus);
+        if (source.loop.getShared(Source, key) == source) source.loop.removeShared(key);
+    }
+    source.destroy();
 }

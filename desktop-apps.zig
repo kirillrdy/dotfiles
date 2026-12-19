@@ -2,8 +2,7 @@
 const std = @import("std");
 const testing = @import("desktop-testing.zig");
 const mainloop = @import("desktop-loop");
-const keyboard = @import("desktop-keyboard.zig");
-pub const KeyEvent = struct { state: u32 = 0, keyval: u32 };
+const keyboard = @import("desktop-xkb.zig");
 const raster = @import("desktop-raster.zig");
 const shaping = @import("desktop-text.zig");
 const input = @import("desktop-password-entry.zig");
@@ -224,8 +223,7 @@ fn inputChanged(self: *Launcher) void {
     }
     self.redraw();
 }
-pub fn keyPress(self: *Launcher, event: *KeyEvent) bool {
-    const symbol = event.keyval;
+pub fn keyPress(self: *Launcher, symbol: u32, modifiers: u32) bool {
     const search_mode = self.searchMode();
     if (symbol == keyboard.keys.Escape) {
         self.hide();
@@ -247,7 +245,7 @@ pub fn keyPress(self: *Launcher, event: *KeyEvent) bool {
         return true;
     }
     if (symbol == 0xff09 or symbol == 0xfe20) {
-        if (self.search_focus and symbol == 0xff09 and event.state & keyboard.shift == 0) self.focusGrid() else {
+        if (self.search_focus and symbol == 0xff09 and modifiers & keyboard.shift == 0) self.focusGrid() else {
             self.focusSearch();
         }
         return true;
@@ -262,7 +260,7 @@ pub fn keyPress(self: *Launcher, event: *KeyEvent) bool {
         return true;
     }
     if (self.search_focus and symbol == keyboard.keys.Right and
-        event.state & (keyboard.shift | keyboard.control | keyboard.alt) == 0 and
+        modifiers & (keyboard.shift | keyboard.control | keyboard.alt) == 0 and
         search_mode and self.searchGrid().shown > 1)
     {
         const entry = self.search_input.?;
@@ -310,7 +308,7 @@ pub fn keyPress(self: *Launcher, event: *KeyEvent) bool {
     }
     if (self.search_focus or symbol == keyboard.keys.BackSpace) {
         self.focusSearch();
-        return self.search_input.?.key(symbol, event.state);
+        return self.search_input.?.key(symbol, modifiers);
     }
     return false;
 }
@@ -540,24 +538,19 @@ test "overview search navigates results from the end of the query" {
     try launcher.setSearch("Editor");
     try std.testing.expectEqual(@as(usize, 3), launcher.visible.items.len);
 
-    var event: KeyEvent = .{ .keyval = keyboard.keys.Left, .state = keyboard.shift };
-    try std.testing.expect(keyPress(&launcher, &event));
+    try std.testing.expect(keyPress(&launcher, keyboard.keys.Left, keyboard.shift));
     try std.testing.expect(launcher.search_input.?.buffer.selected());
-    event = .{ .keyval = keyboard.keys.Right };
-    try std.testing.expect(keyPress(&launcher, &event));
+    try std.testing.expect(keyPress(&launcher, keyboard.keys.Right, 0));
     try std.testing.expect(launcher.search_focus and !launcher.search_input.?.buffer.selected());
-    try std.testing.expect(keyPress(&launcher, &event));
+    try std.testing.expect(keyPress(&launcher, keyboard.keys.Right, 0));
     try std.testing.expect(!launcher.search_focus and launcher.selected == 1);
-    try std.testing.expect(keyPress(&launcher, &event));
+    try std.testing.expect(keyPress(&launcher, keyboard.keys.Right, 0));
     try std.testing.expectEqual(@as(usize, 2), launcher.selected);
 
-    event.keyval = keyboard.keys.Left;
-    try std.testing.expect(keyPress(&launcher, &event));
+    try std.testing.expect(keyPress(&launcher, keyboard.keys.Left, 0));
     try std.testing.expectEqual(@as(usize, 1), launcher.selected);
-    event.keyval = keyboard.keys.Up;
-    try std.testing.expect(keyPress(&launcher, &event));
+    try std.testing.expect(keyPress(&launcher, keyboard.keys.Up, 0));
     try std.testing.expect(launcher.search_focus);
-    event.keyval = keyboard.keys.Down;
-    try std.testing.expect(keyPress(&launcher, &event));
+    try std.testing.expect(keyPress(&launcher, keyboard.keys.Down, 0));
     try std.testing.expect(!launcher.search_focus and launcher.selected == 0);
 }

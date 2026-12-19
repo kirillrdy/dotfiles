@@ -3,7 +3,6 @@ const std = @import("std");
 const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
 const dbus = @import("dbus");
-const dbus_loop = @import("desktop-dbus-loop.zig");
 const Dialog = @import("desktop-auth-dialog.zig").Dialog;
 const Resources = @import("desktop-resources.zig").Resources;
 const root = "/org/freedesktop/secrets";
@@ -716,8 +715,8 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
     const directory = try std.fmt.allocPrint(allocator, "{s}/desktop-secrets", .{base});
     defer allocator.free(directory);
     if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
-    const source = dbus_loop.acquire(allocator, io, environ, loop, .session) catch return error.NoSessionBus;
-    defer dbus_loop.release(source);
+    const source = dbus.acquire(allocator, io, environ, loop, .session) catch return error.NoSessionBus;
+    defer dbus.release(source);
     const bus = source.connection;
     var introspection = try dbus.Introspection.parse(allocator, @embedFile("desktop-secrets.xml"));
     defer introspection.deinit();
@@ -733,11 +732,11 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process
     if ((bus.requestName(name, 4) catch return error.NameUnavailable) != 1) return error.NameUnavailable;
     const owners = try bus.subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", "/org/freedesktop/DBus", mainloop.erase(ownerChanged), &server);
     defer bus.unsubscribe(owners);
-    const system: ?*dbus_loop.Source = dbus_loop.acquire(allocator, io, environ, loop, .system) catch null;
+    const system: ?*dbus.Source = dbus.acquire(allocator, io, environ, loop, .system) catch null;
     var sleep_subscription: u32 = 0;
     defer if (system) |held| {
         if (sleep_subscription != 0) held.connection.unsubscribe(sleep_subscription);
-        dbus_loop.release(held);
+        dbus.release(held);
     };
     if (system) |held| sleep_subscription = try held.connection.subscribe("org.freedesktop.login1", "org.freedesktop.login1.Manager", "PrepareForSleep", "/org/freedesktop/login1", mainloop.erase(prepareForSleep), &server);
     const term = loop.signal(.TERM, &server, quit);

@@ -16,10 +16,8 @@ pub const Mode = enum {
         return .password;
     }
 };
-pub const Target = enum { none, entry, confirmation, cancel, accept, choice0, choice1, choice2 };
+pub const Target = enum { none, entry, confirmation, cancel, accept };
 pub const Rect = raster.Rect;
-pub const Choice = struct { label: []const u8, enabled: bool = true, selected: bool = false };
-pub const choice_targets = [_]Target{ .choice0, .choice1, .choice2 };
 const Part = struct { mask: text.Mask, y: u32 };
 pub const View = struct {
     mode: Mode,
@@ -28,7 +26,6 @@ pub const View = struct {
     enabled: bool = true,
     confirmation: bool = false,
     cancel_label: ?[]const u8 = null,
-    choices: []const Choice = &.{},
     status: ?[]const u8 = null,
     status_height: u32 = 0,
     width: u32 = 460,
@@ -41,7 +38,7 @@ pub const View = struct {
     hover: Target = .none,
     pressed: Target = .none,
     renderer: text.Renderer,
-    masks: [9]?text.Mask = @splat(null),
+    masks: [6]?text.Mask = @splat(null),
     parts: std.ArrayList(Part) = .empty,
 
     pub fn init(mode: Mode, resources: *Resources) View {
@@ -68,7 +65,6 @@ pub const View = struct {
         self.renderer.deinit();
     }
     pub fn prepare(self: *View, allocator: std.mem.Allocator, prompt: []const u8, scale: u32) !void {
-        if (self.choices.len > 3 or (self.choices.len != 0 and self.mode != .information)) return error.InvalidChoices;
         if (self.scale == scale) return;
         if (!std.unicode.utf8ValidateSlice(prompt)) return error.InvalidText;
         self.invalidate(allocator);
@@ -108,9 +104,6 @@ pub const View = struct {
                 self.masks[i] = try self.renderer.renderLayout(allocator, value, .{ .size = 14.666, .scale = @floatFromInt(scale) });
             }
         }
-        for (self.choices, 6..) |choice, i| {
-            self.masks[i] = try self.renderer.renderLayout(allocator, choice.label, .{ .size = 14.666, .scale = @floatFromInt(scale) });
-        }
         if (self.status) |value| {
             self.masks[3] = try self.renderer.renderLayout(allocator, value, .{ .size = 14.666, .scale = @floatFromInt(scale), .width = (self.width - 2 * margin) * scale, .line_height = 20 * scale, .lines = 64, .alignment = .center });
             self.status_height = 12 + (std.math.divCeil(u32, self.masks[3].?.logical_height, scale) catch unreachable);
@@ -129,19 +122,11 @@ pub const View = struct {
         rect.y += 86;
         return rect;
     }
-    fn choiceRect(self: *const View, index: usize) Rect {
-        return .{ .x = margin, .y = self.entryRect().y + @as(f64, @floatFromInt(index * 50)), .width = @floatFromInt(self.width - 2 * margin), .height = 42 };
-    }
     pub fn targetRect(self: *const View, target: Target) Rect {
-        for (choice_targets, 0..) |choice, i| if (target == choice) return self.choiceRect(i);
         return if (target == .entry) self.entryRect() else if (target == .confirmation) self.confirmationRect() else self.buttonRect(target);
     }
-    pub fn choiceEnabled(self: *const View, target: Target) bool {
-        for (choice_targets, 0..) |choice, i| if (target == choice) return i < self.choices.len and self.enabled and self.choices[i].enabled;
-        return false;
-    }
     fn barY(self: *const View) f64 {
-        const content = (if (self.confirmation) self.confirmationRect() else self.entryRect()).y - 24 + @as(f64, @floatFromInt(self.choices.len * 50)) + @as(f64, @floatFromInt(self.status_height)) + (if (self.mode == .password) @as(f64, 66) else @as(f64, 0));
+        const content = (if (self.confirmation) self.confirmationRect() else self.entryRect()).y - 24 + @as(f64, @floatFromInt(self.status_height)) + (if (self.mode == .password) @as(f64, 66) else @as(f64, 0));
         return content + margin_top;
     }
     pub fn buttonRect(self: *const View, target: Target) Rect {
@@ -152,7 +137,6 @@ pub const View = struct {
         return .{ .x = if (target == .cancel) bar_padding else 2 * bar_padding + half, .y = y, .width = half, .height = button_height };
     }
     pub fn hit(self: *const View, x: f64, y: f64) Target {
-        for (self.choices, 0..) |_, i| if (self.choiceEnabled(choice_targets[i]) and self.choiceRect(i).contains(x, y)) return choice_targets[i];
         if (self.confirmation and self.confirmationRect().contains(x, y)) return .confirmation;
         if (self.mode == .password and self.entryRect().contains(x, y)) return .entry;
         if (self.mode != .information and self.buttonRect(.cancel).contains(x, y)) return .cancel;
@@ -160,14 +144,7 @@ pub const View = struct {
         return .none;
     }
     pub fn stepFocus(self: *View, backward: bool) void {
-        var choice_focus: [4]Target = undefined;
-        var choice_count: usize = 0;
-        for (self.choices, 0..) |_, i| if (self.choiceEnabled(choice_targets[i])) {
-            choice_focus[choice_count] = choice_targets[i];
-            choice_count += 1;
-        };
-        choice_focus[choice_count] = .accept;
-        const targets: []const Target = if (self.choices.len != 0) choice_focus[0 .. choice_count + 1] else switch (self.mode) {
+        const targets: []const Target = switch (self.mode) {
             .password => if (self.confirmation) &.{ .entry, .confirmation, .cancel, .accept } else &.{ .entry, .cancel, .accept },
             .confirm => &.{ .cancel, .accept },
             .information => &.{.accept},
@@ -197,15 +174,6 @@ pub const View = struct {
         }
         if (self.masks[3]) |mask| {
             mask.paint(canvas, margin, (if (self.confirmation) self.confirmationRect() else self.entryRect()).y + 54, color(0xff7b83));
-        }
-        for (self.choices, 0..) |choice, i| {
-            const rect = self.choiceRect(i);
-            const button = choice_targets[i];
-            const active = self.choiceEnabled(button);
-            canvas.draw(&.{rect.shape(10)}, color(if (!active) @as(u32, 0x404044) else if (choice.selected) @as(u32, 0x2265b5) else if (self.hover == button) @as(u32, 0x525256) else @as(u32, 0x48484b)));
-            self.masks[6 + i].?.paint(canvas, rect.x + 16, rect.y + 12, color(if (active) 0xffffff else 0x929296));
-            if (choice.selected) canvas.draw(&.{.{ .circle = .{ .center = .{ .x = rect.x + rect.width - 20, .y = rect.y + 21 }, .radius = 4 } }}, color(0xffffff));
-            if (self.focus == button and self.keyboard_focus) paintFocus(canvas, rect, 10);
         }
         for ([_]Target{ .cancel, .accept }, 0..) |button, i| {
             if (button == .cancel and self.mode == .information) continue;

@@ -5,7 +5,6 @@ const linux = std.os.linux;
 const Desk = @import("desktop-compositor.zig").Desk;
 const mainloop = @import("desktop-loop");
 const dbus = @import("dbus");
-const dbus_loop = @import("desktop-dbus-loop.zig");
 const login_name = "org.freedesktop.login1";
 const login_path = "/org/freedesktop/login1";
 const login_interface = "org.freedesktop.login1.Manager";
@@ -30,7 +29,7 @@ const Call = struct {
     service: *Service,
     epoch: u64,
     sleep_serial: u64,
-    source: ?*dbus_loop.Source = null,
+    source: ?*dbus.Source = null,
     serial: u32 = 0,
     fn create(self: *Service) *Call {
         const call = self.allocator.create(Call) catch @panic("out of memory");
@@ -58,7 +57,7 @@ pub const Service = struct {
     desk: ?*Desk = null,
     watching: bool = false,
     idle: bool = false,
-    bus: ?*dbus_loop.Source = null,
+    bus: ?*dbus.Source = null,
     login_watch: ?*dbus.NameWatcher = null,
     sleep_signal: u32 = 0,
     owner: ?[]u8 = null,
@@ -67,7 +66,7 @@ pub const Service = struct {
     sleeping: bool = false,
     inhibitor: i32 = -1,
     inhibit_pending: bool = false,
-    session_bus: ?*dbus_loop.Source = null,
+    session_bus: ?*dbus.Source = null,
     calls: std.ArrayList(*Call) = .empty,
     screensaver_introspection: ?dbus.Introspection = null,
     screensaver_regs: [screensaver_paths.len]u32 = @splat(0),
@@ -173,7 +172,7 @@ pub const Service = struct {
         self.idle = state.idle;
         if (!self.idleInhibited() and self.watching and self.idle) self.lockScreen();
     }
-    fn send(self: *Service, source: *dbus_loop.Source, target: dbus.Connection.Call, args: anytype, handler: dbus.ReplyHandler) bool {
+    fn send(self: *Service, source: *dbus.Source, target: dbus.Connection.Call, args: anytype, handler: dbus.ReplyHandler) bool {
         const call = Call.create(self);
         call.source = source;
         self.calls.ensureUnusedCapacity(self.allocator, 1) catch {
@@ -194,7 +193,7 @@ pub const Service = struct {
             break;
         };
     }
-    fn cancelCalls(self: *Service, source: *dbus_loop.Source) void {
+    fn cancelCalls(self: *Service, source: *dbus.Source) void {
         var i: usize = 0;
         while (i < self.calls.items.len) {
             const call = self.calls.items[i];
@@ -209,7 +208,7 @@ pub const Service = struct {
     }
     fn connectBus(self: *Service) void {
         if (self.stopped) return;
-        const source = dbus_loop.acquire(self.allocator, self.io, self.environ, self.loop, .system) catch {
+        const source = dbus.acquire(self.allocator, self.io, self.environ, self.loop, .system) catch {
             std.log.warn("idle: system bus unavailable; will retry", .{});
             return;
         };
@@ -232,7 +231,7 @@ pub const Service = struct {
         self.resetOwner();
         if (self.bus) |bus| {
             self.cancelCalls(bus);
-            dbus_loop.release(bus);
+            dbus.release(bus);
         }
         self.bus = null;
     }
@@ -294,7 +293,7 @@ pub const Service = struct {
     }
     fn connectSessionBus(self: *Service) void {
         if (self.stopped) return;
-        const source = dbus_loop.acquire(self.allocator, self.io, self.environ, self.loop, .session) catch {
+        const source = dbus.acquire(self.allocator, self.io, self.environ, self.loop, .session) catch {
             std.log.warn("idle: session bus unavailable; will retry", .{});
             return;
         };
@@ -322,7 +321,7 @@ pub const Service = struct {
         self.screensaver_introspection = null;
         self.clearScreenSaverInhibitors();
         self.cancelCalls(source);
-        dbus_loop.release(source);
+        dbus.release(source);
         self.session_bus = null;
     }
     fn clearScreenSaverInhibitors(self: *Service) void {

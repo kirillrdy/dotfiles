@@ -256,7 +256,7 @@ test "integration: native OSD paints on the output, coalesces buffers, and resto
     defer env.deinit();
     if (!@import("options").integration_tests) return error.SkipZigTest;
     const capture = @import("tests/desktop-surface-capture.zig");
-    const client = try native.Client.create(std.testing.allocator, std.testing.io, &env.map, &env.loop, .{}, null, false);
+    const client = try native.Client.create(std.testing.allocator, std.testing.io, &env.map, &env.loop, false);
     defer client.destroy();
     try client.start();
     const overlay = try Overlay.create(client.outputs.items[0]);

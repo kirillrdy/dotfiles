@@ -27,7 +27,6 @@ pub const Frame = struct {
 pub fn reset(ui: *form.Form) void {
     for (ui.items.items) |item| {
         item.visible = false;
-        item.pinned = false;
         item.clip = null;
     }
 }

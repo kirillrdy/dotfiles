@@ -134,7 +134,6 @@ test "integration: disk panel queries the root filesystem without commands" {
 
 test {
     _ = @import("desktop-zig.zig");
-    _ = @import("desktop-fonts.zig");
     _ = @import("desktop-pipewire.zig");
     _ = @import("desktop-pipewire-node.zig");
     _ = @import("desktop-xkb.zig");
@@ -171,11 +170,9 @@ test {
     _ = @import("desktop-decode.zig");
     _ = @import("desktop-form.zig");
     _ = @import("desktop-file-list.zig");
-    _ = @import("desktop-keyboard.zig");
     _ = @import("desktop-input.zig");
     _ = @import("desktop-apps-view.zig");
     _ = @import("desktop-apps.zig");
-    _ = @import("desktop-dash-view.zig");
     _ = @import("desktop-password-entry.zig");
     _ = @import("desktop-secrets.zig");
     _ = @import("desktop-portal-options.zig");

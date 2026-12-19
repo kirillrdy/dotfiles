@@ -20,7 +20,7 @@ const Slot = struct {
 };
 
 pub const Panel = struct {
-    app: *App,
+    app: *Service,
     output: *wire.Output,
     surface: *wire.Surface,
     slots: std.ArrayList(Slot) = .empty,
@@ -48,7 +48,7 @@ pub const Panel = struct {
         return count;
     }
 
-    fn create(app: *App, output: *wire.Output) !*Panel {
+    fn create(app: *Service, output: *wire.Output) !*Panel {
         const self = try app.allocator.create(Panel);
         errdefer app.allocator.destroy(self);
         self.* = .{ .app = app, .output = output, .surface = undefined };
@@ -159,7 +159,7 @@ pub const Panel = struct {
         const slot = self.slots.items[index];
         const m = slot.module;
         const local_x = x - slot.x;
-        if (m.monitors != 0) {
+        if (m.monitors) {
             const gi: usize = @intFromFloat(@max(0, local_x - 18) / 118);
             if (gi < 3) return m.view.graphs[gi].tooltip.value;
         } else if (!m.view.usage) {
@@ -257,7 +257,7 @@ pub const Panel = struct {
         const global_x = self.output.x + @as(i32, @intFromFloat(@round(slot.x + slot.width / 2)));
         const global_y = self.output.y + @as(i32, @intCast(panel_height));
         if (m.view.activities) return commands.run(self.app.allocator, self.app.io, self.app.environ, self.app.loop, .overview);
-        if (m.status != 0) {
+        if (m.status) {
             const controls = m.quick orelse return;
             if (controls.popup.visible) {
                 controls.hide();
@@ -314,7 +314,7 @@ pub const Panel = struct {
     }
 };
 
-pub const App = struct {
+pub const Service = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     environ: *const std.process.Environ.Map,
@@ -333,26 +333,39 @@ pub const App = struct {
     workspace_active: u8 = 0,
     desk: ?*Desk = null,
 
-    fn connectOverview(self: *App) !void {
-        const desk = self.loop.getShared(Desk, Desk.key) orelse return error.NoCompositorInProcess;
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, devices: *@import("desktop-devices.zig").Service, notices: ?*@import("desktop-notifications.zig").Service, refresh: ?widgets.Refresh) !*Service {
+        const self = try allocator.create(Service);
+        errdefer allocator.destroy(self);
+        const codex = if (@import("desktop-paths.zig").findProgram(allocator, io, environ, "codex")) |found| blk: {
+            allocator.free(found);
+            break :blk true;
+        } else false;
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .refresh = refresh, .resources = resources, .codex = codex, .devices = devices, .notices = notices };
+        const client = try wire.Client.acquire(allocator, io, environ, loop);
+        errdefer client.release();
+        if (client.shell == null) return error.LayerShellUnavailable;
+        self.client = client;
+        const desk = loop.getShared(Desk, Desk.key) orelse return error.NoCompositorInProcess;
         self.desk = desk;
         desk.panel = self;
+        errdefer {
+            desk.panel = null;
+            self.desk = null;
+        }
         self.applyDesk(desk.current());
+        self.listener = .{ .callbacks = .{ .added = mainloop.erase(onOutputAdded), .removed = mainloop.erase(onOutputRemoved) }, .data = self };
+        try client.subscribe(&self.listener);
+        return self;
     }
 
-    fn deinitOverview(self: *App) void {
-        if (self.desk) |desk| desk.panel = null;
-        self.desk = null;
-    }
-
-    pub fn applyDesk(self: *App, state: Desk.State) void {
+    pub fn applyDesk(self: *Service, state: Desk.State) void {
         self.overview_active = state.overview;
         self.workspace_count = Desk.workspaces;
         self.workspace_active = @intCast(@min(state.current, Desk.workspaces - 1));
         for (self.panels.items) |panel| panel.applyOverview(self.overview_active, self.workspace_count, self.workspace_active);
     }
 
-    fn onOutputAdded(self: *App, output: *wire.Output) void {
+    fn onOutputAdded(self: *Service, output: *wire.Output) void {
         const panel = Panel.create(self, output) catch |err| {
             std.log.err("panel create: {s}", .{@errorName(err)});
             return;
@@ -361,7 +374,7 @@ pub const App = struct {
         self.revision +%= 1;
     }
 
-    fn onOutputRemoved(self: *App, output: *wire.Output) void {
+    fn onOutputRemoved(self: *Service, output: *wire.Output) void {
         for (self.panels.items, 0..) |panel, i| {
             if (panel.output == output) {
                 _ = self.panels.orderedRemove(i);
@@ -371,49 +384,22 @@ pub const App = struct {
             }
         }
     }
-};
-
-pub const Service = struct {
-    app: App,
-
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, devices: *@import("desktop-devices.zig").Service, notices: ?*@import("desktop-notifications.zig").Service, refresh: ?widgets.Refresh) !*Service {
-        const self = try allocator.create(Service);
-        errdefer allocator.destroy(self);
-        const codex = if (@import("desktop-paths.zig").findProgram(allocator, io, environ, "codex")) |found| blk: {
-            allocator.free(found);
-            break :blk true;
-        } else false;
-        self.* = .{ .app = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .refresh = refresh, .resources = resources, .codex = codex, .devices = devices, .notices = notices } };
-        const client = try wire.Client.acquire(allocator, io, environ, loop);
-        errdefer client.release();
-        if (client.shell == null) return error.LayerShellUnavailable;
-        self.app.client = client;
-        try self.app.connectOverview();
-        errdefer self.app.deinitOverview();
-        self.app.listener = .{ .callbacks = .{ .added = mainloop.erase(App.onOutputAdded), .removed = mainloop.erase(App.onOutputRemoved) }, .data = &self.app };
-        try client.subscribe(&self.app.listener);
-        return self;
-    }
-
-    pub fn revision(self: *Service) u64 {
-        return self.app.revision;
-    }
 
     pub fn update(self: *Service, source: []const u8, value: @import("desktop-panel-data.zig").Update) void {
-        for (self.app.panels.items) |panel| for (panel.slots.items) |slot| {
+        for (self.panels.items) |panel| for (panel.slots.items) |slot| {
             if (std.mem.eql(u8, slot.module.source, source)) widgets.update(slot.module, value);
         };
     }
 
     pub fn destroy(self: *Service) void {
-        self.app.client.unsubscribe(&self.app.listener);
-        self.app.deinitOverview();
-        while (self.app.panels.items.len > 0) {
-            const panel = self.app.panels.pop().?;
+        self.client.unsubscribe(&self.listener);
+        if (self.desk) |desk| desk.panel = null;
+        while (self.panels.items.len > 0) {
+            const panel = self.panels.pop().?;
             panel.destroy();
         }
-        self.app.panels.deinit(self.app.allocator);
-        self.app.client.release();
-        self.app.allocator.destroy(self);
+        self.panels.deinit(self.allocator);
+        self.client.release();
+        self.allocator.destroy(self);
     }
 };

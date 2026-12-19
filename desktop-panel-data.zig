@@ -243,7 +243,6 @@ pub fn usageIcon(kind: []const u8) []const u8 {
 }
 
 pub fn sample(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, zone: *const @import("desktop-datetime.zig").Zone, kind: []const u8) !Update {
-    if (std.mem.eql(u8, kind, "status")) return .{ .items = &.{} };
     if (std.mem.eql(u8, kind, "disk")) {
         const items = try allocator.alloc(Item, 1);
         var stats: Statfs = undefined;

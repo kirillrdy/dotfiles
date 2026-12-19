@@ -21,7 +21,6 @@ pub const Session = struct {
     path_len: usize = 0,
     seat_buffer: [256]u8 = undefined,
     seat_len: usize = 0,
-    backlog: bool = false,
 
     pub fn open(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, drm: *Drm) !*Session {
         const connection = try dbus.Connection.open(allocator, io, environ, .system);
@@ -29,8 +28,6 @@ pub const Session = struct {
         const self = try allocator.create(Session);
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .environ = environ, .connection = connection, .drm = drm };
-        connection.on_backlog = mainloop.erase(backlogged);
-        connection.schedule_context = self;
         try self.findSession();
         self.findSeat();
         const control = try connection.callBlocking(.{ .destination = login, .path = self.path(), .interface = "org.freedesktop.login1.Session", .member = "TakeControl" }, .{false}, 5000);
@@ -51,12 +48,7 @@ pub const Session = struct {
     }
 
     pub fn dispatch(self: *Session) void {
-        self.backlog = false;
         self.connection.readAndDispatch() catch {};
-    }
-
-    fn backlogged(self: *Session) void {
-        self.backlog = true;
     }
 
     fn setPath(buffer: []u8, len: *usize, value: []const u8) bool {

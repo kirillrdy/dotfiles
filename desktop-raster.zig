@@ -8,7 +8,7 @@ pub const Buffer = struct {
     height: u32,
 };
 
-pub const Point = struct { x: f64, y: f64 };
+pub const Point = vec.Point;
 pub const Color = struct {
     red: f64,
     green: f64,
@@ -35,15 +35,7 @@ pub fn hex(value: u32) Color {
 pub const Region = struct { x: i32, y: i32, width: u32, height: u32 };
 pub const IntRect = struct { x: i32 = 0, y: i32 = 0, width: i32 = 0, height: i32 = 0 };
 
-pub fn over(destination: u32, source: u32) u32 {
-    const remaining = 255 - (source >> 24);
-    var result: u32 = 0;
-    inline for (.{ 0, 8, 16, 24 }) |shift| {
-        const channel = ((source >> shift) & 255) + (((destination >> shift) & 255) * remaining + 127) / 255;
-        result |= @as(u32, @min(channel, 255)) << shift;
-    }
-    return result;
-}
+pub const over = vec.over;
 pub fn colorPixel(color: Color, coverage: f64) u32 {
     const alpha: u32 = @intFromFloat(@round(std.math.clamp(color.alpha, 0, 1) * coverage * 255));
     var result = alpha << 24;

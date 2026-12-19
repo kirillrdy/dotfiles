@@ -1,6 +1,6 @@
 //! Native Wayland quick-settings popup with asynchronous desktop service controls.
 const std = @import("std");
-const keyboard = @import("desktop-keyboard.zig");
+const keyboard = @import("desktop-xkb.zig");
 const mainloop = @import("desktop-loop");
 const wire = @import("desktop-surface.zig");
 const popup = @import("desktop-popup.zig");
@@ -13,7 +13,6 @@ const network_backend = @import("desktop-network.zig");
 const session = struct {
     //! Asynchronous logind actions. Result messages are valid for the callback only.
     const dbus = @import("dbus");
-    const dbus_loop = @import("desktop-dbus-loop.zig");
     const name = "org.freedesktop.login1";
     const path = "/org/freedesktop/login1";
     const manager = name ++ ".Manager";
@@ -48,7 +47,7 @@ const session = struct {
         idle: u32 = 0,
         cancelled: bool = false,
         controls: *Controls,
-        source: ?*dbus_loop.Source = null,
+        source: ?*dbus.Source = null,
         serial: u32 = 0,
         session_id: ?[]u8 = null,
         stage: enum { capability, session, action } = .capability,
@@ -64,7 +63,7 @@ const session = struct {
             self.loop.cancel(&self.idle);
             if (self.source) |source| {
                 source.connection.cancel(self.serial);
-                dbus_loop.release(source);
+                dbus.release(source);
             }
             self.controls.sessionDone(result);
             if (self.session_id) |id| self.allocator.free(id);
@@ -78,7 +77,7 @@ const session = struct {
             self.finish(.cancelled);
         }
         fn start(self: *Job) void {
-            self.source = dbus_loop.acquire(self.allocator, self.loop.io, self.environ, self.loop, .system) catch |err| return self.fail("Could not connect to the system bus: {s}", .{@errorName(err)});
+            self.source = dbus.acquire(self.allocator, self.loop.io, self.environ, self.loop, .system) catch |err| return self.fail("Could not connect to the system bus: {s}", .{@errorName(err)});
             if (self.action == .logout) {
                 if (self.session_id) |id| {
                     self.stage = .action;
@@ -160,7 +159,6 @@ pub const Controls = struct {
     network_paths: [8]?[]u8 = @splat(null),
     module: ?*Module = null,
     devices: *devices.Service,
-    owns_devices: bool = false,
     subscription: devices.Subscriber = undefined,
     dnd_until: i64 = 0,
     timer: u32 = 0,
@@ -171,14 +169,10 @@ pub const Controls = struct {
     session_busy: bool = false,
     session_job: ?*session.Job = null,
     dialog: ?*auth.Dialog = null,
-    dialog_power: bool = false,
     dialog_value: ?[]u8 = null,
     end_session: ?session.Action = null,
     end_session_seconds: u32 = 0,
     end_session_timer: u32 = 0,
-    power_choices: [3]auth.native.Choice = .{
-        .{ .label = "Performance" }, .{ .label = "Balanced" }, .{ .label = "Power Saver" },
-    },
 
     pub fn redraw(self: *Controls) void {
         if (self.dead) return;
@@ -191,7 +185,6 @@ pub const Controls = struct {
     }
     pub fn setPowerState(self: *Controls, state: power_backend.State) void {
         self.view.model.power_state = state;
-        self.syncPowerDialog();
         self.redraw();
     }
     fn selectProfile(self: *Controls, index: usize) void {
@@ -226,7 +219,7 @@ pub const Controls = struct {
                 self.refs += 1;
                 _ = self.loop.timeout(200, self, screenshot);
             },
-            .power_settings => self.powerSettings(),
+            .power_settings => self.open(.{ .settings = .power }),
             .network0, .network1, .network2, .network3, .network4, .network5, .network6, .network7 => self.connectNetwork(@backingInt(target) - @backingInt(native.Target.network0)),
             .suspend_action => {
                 self.hide();
@@ -385,9 +378,9 @@ pub const Controls = struct {
         self.setSlider(target, value - (amount / 12) * 5);
     }
 
-    pub fn createWithDevices(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, shared: ?*devices.Service) *Controls {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, shared: *devices.Service) *Controls {
         const self = allocator.create(Controls) catch @panic("out of memory");
-        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .view = .{ .resources = resources, .renderer = .{ .resources = resources } }, .devices = shared orelse (devices.Service.create(allocator, io, environ, loop) catch @panic("out of memory")), .owns_devices = shared == null };
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .view = .{ .resources = resources, .renderer = .{ .resources = resources } }, .devices = shared };
         self.popup = .{
             .allocator = allocator,
             .io = io,
@@ -408,7 +401,7 @@ pub const Controls = struct {
         return self;
     }
     fn syncPreferences(self: *Controls) void {
-        if (self.loop.getShared(notifications.Service, notifications.Service.shared_key)) |service| self.view.model.dnd = !service.bannersEnabled();
+        if (self.loop.getShared(notifications.Service, notifications.Service.shared_key)) |service| self.view.model.dnd = !service.banners_enabled;
         var buffer: [64]u8 = undefined;
         self.view.model.dnd_subtitle.set(if (self.dnd_until != 0) dndSubtitle(&buffer, self.view.resources.localZone(), self.dnd_until, unixNow(self.io)) else "");
         self.redraw();
@@ -416,46 +409,16 @@ pub const Controls = struct {
     fn setDnd(self: *Controls, enabled: bool, duration: ?i64) void {
         self.dnd_until = if (enabled) if (duration) |seconds| unixNow(self.io) + seconds else 0 else 0;
         self.view.model.dnd = enabled;
-        if (self.loop.getShared(notifications.Service, notifications.Service.shared_key)) |service| service.setBannersEnabled(!enabled);
+        if (self.loop.getShared(notifications.Service, notifications.Service.shared_key)) |service| service.banners_enabled = !enabled;
         self.syncPreferences();
     }
     fn dialogError(self: *Controls, err: anyerror) void {
         std.log.err("quick-settings dialog: {s}", .{@errorName(err)});
         self.setMessage("Could not open dialog. Please try again.");
     }
-    fn syncPowerDialog(self: *Controls) void {
-        for (&self.power_choices, 0..) |*choice, i| {
-            choice.enabled = self.view.model.power_state.available[i];
-            choice.selected = if (self.view.model.power_state.active) |active| @backingInt(active) == i else false;
-        }
-        if (self.dialog_power) if (self.dialog) |dialog| {
-            if (dialog.view.focus != .accept and !dialog.view.choiceEnabled(dialog.view.focus)) dialog.focus(.accept);
-            dialog.window.redraw();
-        };
-    }
-    fn powerSettings(self: *Controls) void {
-        if (self.dialog) |dialog| {
-            dialog.window.show() catch {};
-            return;
-        }
-        self.syncPowerDialog();
-        self.hide();
-        const dialog = auth.Dialog.create(self.allocator, self.io, self.environ, self.loop, self.view.resources, .information, "Choose a power mode.", .{
-            .title = "Power Mode",
-            .role = "desktop-power-settings",
-            .choices = &self.power_choices,
-        }) catch |err| return self.dialogError(err);
-        self.dialog = dialog;
-        self.dialog_power = true;
-        dialog.choice_context = self;
-        dialog.choice_selected = mainloop.erase(selectProfile);
-        self.refs += 1;
-        dialog.onResponse(self, closeDialog);
-    }
     fn closeDialog(self: *Controls) void {
         const dialog = self.dialog orelse return;
         self.dialog = null;
-        self.dialog_power = false;
         self.end_session = null;
         self.loop.cancel(&self.end_session_timer);
         dialog.destroy();
@@ -496,7 +459,7 @@ pub const Controls = struct {
         if (self.dead) return;
         self.syncPreferences();
         self.refreshBrightness();
-        if (self.devices.network_client) |client| self.renderNetwork(client.state());
+        if (self.devices.network_service) |service| self.renderNetwork(&service.state);
     }
 
     fn writeVolume(self: *Controls) void {
@@ -552,13 +515,13 @@ pub const Controls = struct {
         if (self.dead) return;
         switch (event) {
             .audio => if (service.audio_service) |backend| audioChanged(self, backend),
-            .network => if (service.network_client) |client| self.renderNetwork(client.state()),
+            .network => if (service.network_service) |net| self.renderNetwork(&net.state),
             .battery => batteryChanged(self, service.battery_state),
         }
     }
     fn networkAction(self: *Controls, action: network_backend.Action) void {
         if (self.dead) return;
-        const client = self.devices.network_client orelse return;
+        const client = self.devices.network_service orelse return;
         self.refs += 1;
         client.perform(action, mainloop.erase(networkDone), self);
     }
@@ -640,8 +603,8 @@ pub const Controls = struct {
     }
     fn connectNetwork(self: *Controls, index: usize) void {
         const path = self.network_paths[index] orelse return;
-        const client = self.devices.network_client orelse return;
-        const ap = client.state().ap(path) orelse return;
+        const client = self.devices.network_service orelse return;
+        const ap = client.state.ap(path) orelse return;
         if (!ap.passwordRequired()) return self.networkAction(.{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid } });
         if (self.dialog) |dialog| {
             dialog.window.show() catch {};
@@ -666,7 +629,7 @@ pub const Controls = struct {
                 self.closeDialog();
                 return;
             })) return;
-            if (self.devices.network_client) |client| if (client.state().ap(ssid)) |ap| {
+            if (self.devices.network_service) |client| if (client.state.ap(ssid)) |ap| {
                 self.networkAction(.{ .connect = .{ .network_path = ap.path, .ssid = ap.ssid, .password = dialog.entry.?.buffer.value() } });
             };
         }
@@ -742,14 +705,13 @@ pub const Controls = struct {
         self.dead = true;
         self.popup.deinit();
         self.tooltip.hide(self.loop);
-        if (self.devices.network_client) |client| client.cancel(self);
+        if (self.devices.network_service) |service| service.cancel(self);
         if (self.devices.audio_service) |service| service.cancel(self);
         if (self.session_job) |job| {
             self.session_job = null;
             job.cancel();
         }
         self.devices.unsubscribe(&self.subscription);
-        if (self.owns_devices) self.devices.destroy();
         if (self.dialog) |dialog| dialog.respond(false);
         _ = self.loop.remove(self.timer);
         self.loop.cancel(&self.volume_timer);

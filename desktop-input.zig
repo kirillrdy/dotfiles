@@ -2,7 +2,7 @@
 const std = @import("std");
 const wl = @import("wayland-client");
 const native = @import("desktop-surface.zig");
-const keyboard = @import("desktop-keyboard.zig");
+const keyboard = @import("desktop-xkb.zig");
 
 pub const Events = struct {
     leave: ?*const fn (?*anyopaque, *native.Surface) void = null,

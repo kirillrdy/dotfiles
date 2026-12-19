@@ -195,10 +195,34 @@ pub fn freeArgv(allocator: std.mem.Allocator, argv: []const []u8) void {
 
 const LaunchOptions = struct {
     uris: []const []const u8 = &.{},
-    request: ?*?*@import("desktop-dbus-loop.zig").Request = null,
+    activation: ?*?*Activation = null,
 };
 
 pub const Done = *const fn (?*anyopaque, bool) void;
+
+pub const Activation = struct {
+    allocator: std.mem.Allocator,
+    source: *@import("dbus").Source,
+    serial: u32 = 0,
+    done: ?Done,
+    context: ?*anyopaque,
+
+    pub fn cancel(self: *Activation) void {
+        if (self.serial != 0) self.source.connection.cancel(self.serial);
+        @import("dbus").release(self.source);
+        self.allocator.destroy(self);
+    }
+
+    fn replied(self: *Activation, reply: @import("dbus").Reply) void {
+        const done = self.done;
+        const context = self.context;
+        @import("dbus").release(self.source);
+        self.allocator.destroy(self);
+        if (done) |callback| {
+            callback(context, reply == .ok);
+        } else if (reply != .ok) std.log.warn("D-Bus activation failed: {s}", .{reply.failed.text});
+    }
+};
 
 const Completion = struct {
     allocator: std.mem.Allocator,
@@ -219,17 +243,6 @@ const Completion = struct {
         self.allocator.destroy(self);
         done(context, ok);
         return false;
-    }
-
-    fn replied(self: *Completion, reply: @import("dbus").Reply) void {
-        const done = self.done;
-        const context = self.context;
-        self.allocator.destroy(self);
-        done(context, reply == .ok);
-    }
-
-    fn ignored(_: ?*anyopaque, reply: @import("dbus").Reply) void {
-        if (reply != .ok) std.log.warn("D-Bus activation failed: {s}", .{reply.failed.text});
     }
 };
 
@@ -257,20 +270,22 @@ fn activate(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Envi
     };
     const platform_data: dbus.Properties = .{ .entries = &.{} };
     const target: dbus.Connection.Call = .{ .destination = name, .path = object, .interface = "org.freedesktop.Application", .member = if (options.uris.len > 0) "Open" else "Activate" };
-    var handler: dbus.ReplyHandler = &Completion.ignored;
-    var state: ?*anyopaque = null;
-    if (done) |callback| {
-        const completion = try gpa.create(Completion);
-        completion.* = .{ .allocator = gpa, .done = callback, .context = context, .ok = false };
-        handler = mainloop.erase(Completion.replied);
-        state = completion;
-    }
-    const dbus_loop = @import("desktop-dbus-loop.zig");
-    const req = if (options.uris.len > 0)
-        dbus_loop.request(gpa, io, environ, loop, .session, target, .{ options.uris, platform_data }, 25000, handler, state)
+    const source = dbus.acquire(gpa, io, environ, loop, .session) catch {
+        if (done) |callback| Completion.later(gpa, loop, callback, context, false);
+        return;
+    };
+    const pending = try gpa.create(Activation);
+    pending.* = .{ .allocator = gpa, .source = source, .done = done, .context = context };
+    pending.serial = (if (options.uris.len > 0)
+        source.connection.call(target, .{ options.uris, platform_data }, 25000, mainloop.erase(Activation.replied), pending)
     else
-        dbus_loop.request(gpa, io, environ, loop, .session, target, .{platform_data}, 25000, handler, state);
-    if (options.request) |slot| slot.* = req;
+        source.connection.call(target, .{platform_data}, 25000, mainloop.erase(Activation.replied), pending)) catch {
+        dbus.release(source);
+        gpa.destroy(pending);
+        if (done) |callback| Completion.later(gpa, loop, callback, context, false);
+        return;
+    };
+    if (options.activation) |slot| slot.* = pending;
 }
 
 fn iconName(value: []const u8) []const u8 {

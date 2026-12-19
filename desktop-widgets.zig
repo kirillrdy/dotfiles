@@ -23,9 +23,9 @@ pub const Module = struct {
     loop: *mainloop.MainLoop,
     refresh: ?Refresh = null,
     resources: *Resources,
-    dead: i32 = 0,
-    monitors: i32 = 0,
-    status: i32 = 0,
+    dead: bool = false,
+    monitors: bool = false,
+    status: bool = false,
     date_controls: ?*date_menu.Controls = null,
     notices: ?*notifications.Service = null,
     history_idle: u32 = 0,
@@ -158,8 +158,8 @@ pub fn update_power(m: *Module) void {
     apply_power_state(m, power_backend.inspect(m.allocator, m.io));
 }
 fn refresh_power(m: *Module) bool {
-    if (m.dead != 0) return false;
-    if (m.quick) |controls| if (controls.popup.visible or controls.dialog_power) update_power(m);
+    if (m.dead) return false;
+    if (m.quick) |controls| if (controls.popup.visible) update_power(m);
     return true;
 }
 pub fn native_profile_selected(self: *Module, index: usize) void {
@@ -167,7 +167,7 @@ pub fn native_profile_selected(self: *Module, index: usize) void {
     if (index < profiles.len) select_power(self, profiles[index]);
 }
 fn select_power(m: *Module, profile: power_backend.Profile) void {
-    if (m.dead != 0) return;
+    if (m.dead) return;
     const controls = m.quick orelse return;
     if (power_backend.set(m.allocator, m.io, profile)) {
         controls.setMessage("");
@@ -189,44 +189,20 @@ fn update_clock(m: *Module) bool {
     if (m.date_controls) |controls| controls.tick();
     return true;
 }
-fn make_calendar(m: *Module) callconv(.c) void {
-    m.date_controls = date_menu.Controls.create(m.allocator, m.io, m.environ, m.loop, m.resources, .{
-        .context = m,
-        .clear = mainloop.erase(history_clear),
-        .dismiss = mainloop.erase(history_dismiss),
-        .activate = mainloop.erase(history_activate),
-        .closed = mainloop.erase(calendar_closed),
-    }) catch @panic("cannot create date menu");
-}
 pub fn historyOpen(m: *Module) void {
     history_reload(m);
-    if (m.dead == 0) if (m.notices) |notices| notices.setCalendarOpen(true);
-}
-fn calendar_closed(m: *Module) void {
-    if (m.dead == 0) if (m.notices) |notices| notices.setCalendarOpen(false);
-}
-fn history_clear(m: *Module) void {
-    if (m.notices) |notices| notices.clear();
-}
-fn history_dismiss(m: *Module, id: u32) void {
-    if (m.notices) |notices| notices.dismiss(id);
-}
-fn history_activate(m: *Module, id: u32, key: []const u8) void {
-    if (m.notices) |notices| notices.activate(id, key);
+    if (!m.dead) if (m.notices) |notices| notices.setCalendarOpen(true);
 }
 pub fn history_changed(m: *Module) void {
-    if (m.dead == 0) m.loop.later(&m.history_idle, m, history_pending);
-}
-fn history_pending(m: *Module) void {
-    history_reload(m);
+    if (!m.dead) m.loop.later(&m.history_idle, m, history_reload);
 }
 fn history_reload(m: *Module) void {
-    if (m.dead != 0) return;
+    if (m.dead) return;
     const notices = m.notices orelse return;
     const controls = m.date_controls orelse return;
     const items = notices.history(m.allocator) catch return;
     defer m.allocator.free(items);
-    controls.load(items, notices.revision());
+    controls.load(items, notices.revision);
 }
 pub fn attachNotifications(m: *Module, notices: *notifications.Service) void {
     if (m.date_controls == null) return;
@@ -235,7 +211,7 @@ pub fn attachNotifications(m: *Module, notices: *notifications.Service) void {
 }
 pub fn usage_refresh(m: *Module) void {
     const source = m.source;
-    if (m.dead != 0 or !m.usage.enabled or !panel_data.isUsage(source)) return;
+    if (m.dead or !m.usage.enabled or !panel_data.isUsage(source)) return;
     const refresh = m.refresh orelse return;
     m.usage.enabled = false;
     m.usage.checked.set(m.allocator, "Refreshing…");
@@ -323,7 +299,7 @@ pub fn update_graph(allocator: std.mem.Allocator, g: *native.Graph, graph: panel
 
 pub fn update(m: *Module, value: panel_data.Update) void {
     var changed = false;
-    if (m.monitors != 0) {
+    if (m.monitors) {
         if (value.monitors) |graphs| for (graphs[0..@min(3, graphs.len)], 0..) |graph, i| {
             if (update_graph(m.allocator, &m.view.graphs[i], graph)) changed = true;
         };
@@ -334,8 +310,8 @@ pub fn update(m: *Module, value: panel_data.Update) void {
     if (changed) resize(m);
 }
 
-fn initCommon(m: *Module, options: Options, devices: ?*@import("desktop-devices.zig").Service) void {
-    if (m.monitors != 0) {
+fn initCommon(m: *Module, options: Options, devices: *@import("desktop-devices.zig").Service) void {
+    if (m.monitors) {
         resize(m);
     } else if (m.view.usage) {
         const icon = panel_data.usageIcon(options.source);
@@ -343,21 +319,21 @@ fn initCommon(m: *Module, options: Options, devices: ?*@import("desktop-devices.
         m.tooltip = std.fmt.allocPrint(m.allocator, "Loading {s} usage…", .{panel_data.usageName(options.source)}) catch null;
         m.usage.checked.set(m.allocator, "Loading…");
         m.usage_menu = UsagePopup.create(m) catch @panic("cannot create usage popup");
-    } else if (m.status != 0) {
-        m.quick = quick.Controls.createWithDevices(m.allocator, m.io, m.environ, m.loop, m.resources, devices);
+    } else if (m.status) {
+        m.quick = quick.Controls.create(m.allocator, m.io, m.environ, m.loop, m.resources, devices);
         const controls = m.quick.?;
         controls.module = m;
         update_power(m);
         m.power_timer = m.loop.timeout(2 * 1000, m, refresh_power);
     } else if (std.mem.eql(u8, options.kind, "clock")) {
-        make_calendar(m);
+        m.date_controls = date_menu.Controls.create(m) catch @panic("cannot create date menu");
         _ = update_clock(m);
         m.clock_timer = m.loop.timeout(1 * 1000, m, update_clock);
     }
     resize(m);
     m.source = options.source;
 }
-pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, options: Options, devices: ?*@import("desktop-devices.zig").Service, panel: ?*Panel) *Module {
+pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, options: Options, devices: *@import("desktop-devices.zig").Service, panel: ?*Panel) *Module {
     const m = allocator.create(Module) catch @panic("out of memory");
     m.* = .{
         .allocator = allocator,
@@ -365,8 +341,8 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proces
         .environ = environ,
         .loop = loop,
         .resources = resources,
-        .monitors = @intFromBool(std.mem.eql(u8, options.kind, "monitors")),
-        .status = @intFromBool(std.mem.eql(u8, options.source, "status")),
+        .monitors = std.mem.eql(u8, options.kind, "monitors"),
+        .status = std.mem.eql(u8, options.source, "status"),
         .usage = .{ .resources = resources, .renderer = .{ .resources = resources } },
         .view = .{ .resources = resources, .renderer = .{ .resources = resources }, .monitors = std.mem.eql(u8, options.kind, "monitors"), .status = std.mem.eql(u8, options.source, "status"), .activities = std.mem.eql(u8, options.kind, "activities"), .usage = panel_data.isUsage(options.source), .disk = std.mem.eql(u8, options.source, "disk") },
         .panel = panel,
@@ -381,7 +357,7 @@ pub fn deinit(m: *Module) void {
         notices.unsubscribe(m);
         m.notices = null;
     }
-    m.dead = 1;
+    m.dead = true;
     m.loop.cancel(&m.history_idle);
     m.loop.cancel(&m.clock_timer);
     if (m.date_controls) |controls| controls.destroy();
@@ -414,38 +390,31 @@ pub fn setOverviewState(m: *Module, active: bool, workspace_count: u8, workspace
 }
 
 const date_menu = struct {
-    const keyboard = @import("desktop-keyboard.zig");
+    const keyboard = @import("desktop-xkb.zig");
     const calendar_view = @import("desktop-date-menu-view.zig");
-    pub const Callbacks = struct {
-        context: ?*anyopaque,
-        clear: *const fn (?*anyopaque) void,
-        dismiss: *const fn (?*anyopaque, u32) void,
-        activate: *const fn (?*anyopaque, u32, []const u8) void,
-        closed: ?*const fn (?*anyopaque) void = null,
-    };
 
     pub const Controls = struct {
+        module: *Module,
         allocator: std.mem.Allocator,
         io: std.Io,
         popup: popup.Host = undefined,
         view: calendar_view.View,
-        callbacks: Callbacks,
         pointer_x: f64 = 0,
         pointer_y: f64 = 0,
         scroll_grab: ?f64 = null,
 
-        pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, callbacks: Callbacks) !*Controls {
-            const self = try allocator.create(Controls);
-            errdefer allocator.destroy(self);
-            var view = try calendar_view.View.init(allocator, io, resources);
+        pub fn create(module: *Module) !*Controls {
+            const self = try module.allocator.create(Controls);
+            errdefer module.allocator.destroy(self);
+            var view = try calendar_view.View.init(module.allocator, module.io, module.resources);
             errdefer view.deinit();
             try view.prepare(1);
-            self.* = .{ .allocator = allocator, .io = io, .view = view, .callbacks = callbacks };
+            self.* = .{ .module = module, .allocator = module.allocator, .io = module.io, .view = view };
             self.popup = .{
-                .allocator = allocator,
-                .io = io,
-                .environ = environ,
-                .loop = loop,
+                .allocator = module.allocator,
+                .io = module.io,
+                .environ = module.environ,
+                .loop = module.loop,
                 .context = self,
                 .namespace = "desktop-date-menu",
                 .partial = true,
@@ -471,7 +440,7 @@ const date_menu = struct {
             self.view.pressed = .none;
             self.view.hover = .none;
             self.popup.hide();
-            if (was_visible) if (self.callbacks.closed) |callback| callback(self.callbacks.context);
+            if (was_visible and !self.module.dead) if (self.module.notices) |notices| notices.setCalendarOpen(false);
         }
         fn requestHide(self: *Controls) void {
             self.popup.requestHide();
@@ -503,11 +472,12 @@ const date_menu = struct {
             if (self.popup.visible) self.requestHide();
         }
         fn deliver(self: *Controls, value: calendar_view.Effect) void {
+            const notices = self.module.notices orelse return;
             switch (value) {
                 .none => {},
-                .clear => self.callbacks.clear(self.callbacks.context),
-                .dismiss => |id| self.callbacks.dismiss(self.callbacks.context, id),
-                .activate => |action| self.callbacks.activate(self.callbacks.context, action.id, action.key),
+                .clear => notices.clear(),
+                .dismiss => |id| notices.dismiss(id),
+                .activate => |action| notices.activate(action.id, action.key),
             }
         }
         pub fn activate(self: *Controls, target: calendar_view.Target) void {

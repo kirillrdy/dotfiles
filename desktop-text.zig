@@ -1,10 +1,44 @@
-//! Text layout into grayscale glyph masks, with emoji in color. desktop-fonts.zig selects fonts and
-//! fallbacks, desktop-shape.zig shapes, desktop-opentype.zig reads outlines and
+//! Text layout into grayscale glyph masks, with emoji in color. Font selection and fallbacks are
+//! inline below; desktop-shape.zig shapes, desktop-opentype.zig reads outlines and
 //! desktop-path.zig rasterizes them; markup, line breaking,
 //! ellipsis and alignment are handled here, without Pango.
 const std = @import("std");
 const testing = @import("desktop-testing.zig");
-const fonts = @import("desktop-fonts.zig");
+const fonts = struct {
+    pub const directory: []const u8 = @import("options").FONT_DIR orelse "/usr/share/fonts/Adwaita";
+    pub const emoji_file: []const u8 = @import("options").EMOJI_FONT orelse "/usr/share/fonts/noto/NotoColorEmoji.ttf";
+
+    pub const File = enum {
+        @"AdwaitaSans-Regular.ttf",
+        @"AdwaitaSans-Italic.ttf",
+        @"AdwaitaMono-Regular.ttf",
+        @"AdwaitaMono-Italic.ttf",
+        @"AdwaitaMono-Bold.ttf",
+        @"AdwaitaMono-BoldItalic.ttf",
+        emoji,
+    };
+
+    pub fn select(mono: bool, bold: bool, italic: bool) [3]File {
+        const sans: File = if (italic) .@"AdwaitaSans-Italic.ttf" else .@"AdwaitaSans-Regular.ttf";
+        const fixed: File = if (bold)
+            (if (italic) .@"AdwaitaMono-BoldItalic.ttf" else .@"AdwaitaMono-Bold.ttf")
+        else if (italic) .@"AdwaitaMono-Italic.ttf" else .@"AdwaitaMono-Regular.ttf";
+        return if (mono) .{ fixed, sans, .emoji } else .{ sans, fixed, .emoji };
+    }
+
+    pub fn isEmoji(c: u21) bool {
+        return switch (c) {
+            0x231A, 0x231B, 0x23E9...0x23EC, 0x23F0, 0x23F3, 0x25FD, 0x25FE, 0x2614, 0x2615, 0x2648...0x2653, 0x267F, 0x2693, 0x26A1, 0x26AA, 0x26AB, 0x26BD, 0x26BE, 0x26C4, 0x26C5, 0x26CE, 0x26D4, 0x26EA, 0x26F2, 0x26F3, 0x26F5, 0x26FA, 0x26FD, 0x2705, 0x270A, 0x270B, 0x2728, 0x274C, 0x274E, 0x2753...0x2755, 0x2757, 0x2795...0x2797, 0x27B0, 0x27BF, 0x2B1B, 0x2B1C, 0x2B50, 0x2B55, 0x1F000...0x1FAFF => true,
+            else => false,
+        };
+    }
+
+    pub fn isMonospace(family: []const u8) bool {
+        var names = std.mem.splitScalar(u8, family, ',');
+        const first = std.mem.trim(u8, names.first(), " ");
+        return std.ascii.eqlIgnoreCase(first, "monospace") or std.ascii.startsWithIgnoreCase(first, "adwaita mono");
+    }
+};
 const opentype = @import("desktop-opentype.zig");
 const shaper = @import("desktop-shape.zig");
 const Resources = @import("desktop-resources.zig").Resources;

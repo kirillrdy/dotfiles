@@ -522,7 +522,6 @@ pub fn notifyWarning(allocator: std.mem.Allocator, io: std.Io, environ: *const s
 
 pub const critical = struct {
     const dbus = @import("dbus");
-    const dbus_loop = @import("desktop-dbus-loop.zig");
     const login = "org.freedesktop.login1";
     const login_path = "/org/freedesktop/login1";
     const login_iface = login ++ ".Manager";
@@ -548,7 +547,7 @@ pub const critical = struct {
         allocator: std.mem.Allocator,
         io: std.Io,
         loop: *mainloop.MainLoop,
-        bus: *dbus_loop.Source,
+        bus: *dbus.Source,
         state: State = .{},
         policy: Policy = .{},
         jobs: std.ArrayList(*Job) = .empty,
@@ -556,8 +555,8 @@ pub const critical = struct {
         stopping: bool = false,
 
         pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !*Guard {
-            const bus = try dbus_loop.acquire(allocator, io, environ, loop, .system);
-            errdefer dbus_loop.release(bus);
+            const bus = try dbus.acquire(allocator, io, environ, loop, .system);
+            errdefer dbus.release(bus);
             const self = try allocator.create(Guard);
             self.* = .{ .allocator = allocator, .io = io, .loop = loop, .bus = bus };
             return self;
@@ -572,14 +571,14 @@ pub const critical = struct {
                     index += 1;
                     continue;
                 }
-                self.connection().cancel(job.serial);
+                self.bus.connection.cancel(job.serial);
                 job.serial = 0;
                 job.finish(false);
                 index = 0;
             }
             while (self.jobs.items.len > 0) _ = self.loop.iteration(true);
             self.jobs.deinit(self.allocator);
-            dbus_loop.release(self.bus);
+            dbus.release(self.bus);
             self.allocator.destroy(self);
         }
         pub fn update(self: *Guard, value: State) void {
@@ -587,9 +586,6 @@ pub const critical = struct {
             self.state = value;
             _ = self.policy.update(value, std.Io.Clock.awake.now(self.io).toMicroseconds(), action_delay_us);
             if (value.warning() == .action and self.timer == 0) self.timer = self.loop.timeout(250, self, tick);
-        }
-        fn connection(self: *Guard) *dbus.Connection {
-            return self.bus.connection;
         }
         fn tick(self: *Guard) bool {
             if (self.state.warning() != .action) {
@@ -639,7 +635,7 @@ pub const critical = struct {
             guard.allocator.destroy(self);
         }
         fn call(self: *Job, member: []const u8, args: anytype, timeout: u32) void {
-            self.serial = self.guard.connection().call(.{ .destination = login, .path = login_path, .interface = login_iface, .member = member }, args, timeout, mainloop.erase(completed), self) catch return self.finish(false);
+            self.serial = self.guard.bus.connection.call(.{ .destination = login, .path = login_path, .interface = login_iface, .member = member }, args, timeout, mainloop.erase(completed), self) catch return self.finish(false);
         }
         fn next(self: *Job) void {
             if (!self.current() or self.index >= capabilities.len) return self.finish(false);

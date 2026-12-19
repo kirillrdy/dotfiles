@@ -2,11 +2,89 @@
 const std = @import("std");
 const testing = @import("desktop-testing.zig");
 const mainloop = @import("desktop-loop");
+const devices = @import("desktop-devices.zig");
 const pw_registry = struct {
     //! PipeWire registry, parameter cache and round trips on the main thread,
     //! over the native protocol client in desktop-pipewire.zig.
     const wire = @import("desktop-pipewire.zig");
-    const defaults = @import("desktop-audio-defaults.zig");
+    const defaults = struct {
+        const Device = struct { name: []const u8 };
+        fn decode(allocator: std.mem.Allocator, bytes: []const u8) !std.json.Parsed(Device) {
+            if (bytes.len > 64 * 1024) return error.InvalidDefaultDevice;
+            return std.json.parseFromSlice(Device, allocator, bytes, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
+        }
+        pub fn encode(allocator: std.mem.Allocator, name: []const u8) ![]u8 {
+            return std.json.Stringify.valueAlloc(allocator, Device{ .name = name }, .{});
+        }
+
+        pub const Defaults = struct {
+            output: ?[]u8 = null,
+            input: ?[]u8 = null,
+            pub fn deinit(self: *Defaults, allocator: std.mem.Allocator) void {
+                if (self.output) |value| allocator.free(value);
+                if (self.input) |value| allocator.free(value);
+                self.* = .{};
+            }
+            pub fn name(self: *const Defaults, output: bool) ?[]const u8 {
+                return if (output) self.output else self.input;
+            }
+            pub fn update(self: *Defaults, allocator: std.mem.Allocator, subject: u32, key: ?[]const u8, kind: ?[]const u8, json: ?[]const u8) bool {
+                if (subject != 0) return false;
+                if (key == null) {
+                    const changed = self.output != null or self.input != null;
+                    self.deinit(allocator);
+                    return changed;
+                }
+                const target = if (std.mem.eql(u8, key.?, "default.audio.sink")) &self.output else if (std.mem.eql(u8, key.?, "default.audio.source")) &self.input else return false;
+                var replacement: ?[]u8 = null;
+                if (json != null and kind != null and std.mem.eql(u8, kind.?, "Spa:String:JSON")) {
+                    if (decode(allocator, json.?)) |device| {
+                        defer device.deinit();
+                        replacement = allocator.dupe(u8, device.value.name) catch return false;
+                    } else |_| {}
+                }
+                if (target.* != null and replacement != null and std.mem.eql(u8, target.*.?, replacement.?)) {
+                    allocator.free(replacement.?);
+                    return false;
+                }
+                const changed = target.* != null or replacement != null;
+                if (target.*) |old| allocator.free(old);
+                target.* = replacement;
+                return changed;
+            }
+        };
+
+        test "default device metadata handles escaping, unknown fields and invalid names" {
+            const allocator = std.testing.allocator;
+            const name = "speakers \"USB\" \\ output\n日本語";
+            const json = try encode(allocator, name);
+            defer allocator.free(json);
+            const device = try decode(allocator, json);
+            defer device.deinit();
+            try std.testing.expectEqualStrings(name, device.value.name);
+            const extra = try decode(allocator, "{\"other\":42,\"name\":\"sink\"}");
+            defer extra.deinit();
+            try std.testing.expectEqualStrings("sink", extra.value.name);
+            try std.testing.expectError(error.MissingField, decode(allocator, "{}"));
+            try std.testing.expectError(error.UnexpectedToken, decode(allocator, "{\"name\":42}"));
+            try std.testing.expectError(error.InvalidDefaultDevice, decode(allocator, &@as([65537]u8, @splat(' '))));
+        }
+
+        test "metadata updates replace and clear only the selected default" {
+            const allocator = std.testing.allocator;
+            var values: Defaults = .{};
+            defer values.deinit(allocator);
+            try std.testing.expect(values.update(allocator, 0, "default.audio.sink", "Spa:String:JSON", "{\"name\":\"speakers\"}"));
+            try std.testing.expect(values.update(allocator, 0, "default.audio.source", "Spa:String:JSON", "{\"name\":\"mic\"}"));
+            try std.testing.expect(!values.update(allocator, 1, null, null, null));
+            try std.testing.expect(!values.update(allocator, 0, "default.audio.sink", "Spa:String:JSON", "{\"name\":\"speakers\"}"));
+            try std.testing.expect(values.update(allocator, 0, "default.audio.sink", "wrong", "{}"));
+            try std.testing.expect(values.name(true) == null);
+            try std.testing.expectEqualStrings("mic", values.name(false).?);
+            try std.testing.expect(values.update(allocator, 0, null, null, null));
+            try std.testing.expect(values.name(false) == null);
+        }
+    };
 
     const Kind = enum { node, device, metadata };
     const Param = struct { index: u32, bytes: []u8 };
@@ -64,8 +142,8 @@ const pw_registry = struct {
         names: defaults.Defaults = .{},
         running: bool = false,
 
-        pub fn property(self: *const Object, key: [*:0]const u8) [*c]const u8 {
-            return if (self.properties.get(std.mem.span(key))) |value| value.ptr else null;
+        pub fn property(self: *const Object, key: []const u8) ?[:0]const u8 {
+            return self.properties.get(key);
         }
         fn paramId(self: *const Object) u32 {
             return if (self.kind == .device) spa.SPA_PARAM_Route else spa.SPA_PARAM_Props;
@@ -88,7 +166,7 @@ const pw_registry = struct {
             message.int(0);
             message.pod(value.bytes);
             _ = connection.end(self.proxy, if (self.kind == .device) spa.PW_DEVICE_METHOD_SET_PARAM else spa.PW_NODE_METHOD_SET_PARAM) catch {
-                self.registry.fail();
+                self.registry.failed = true;
                 return false;
             };
             return true;
@@ -101,7 +179,9 @@ const pw_registry = struct {
             message.int(0);
             message.int(std.math.maxInt(i32));
             message.none();
-            _ = connection.end(self.proxy, spa.PW_NODE_METHOD_ENUM_PARAMS) catch self.registry.fail();
+            _ = connection.end(self.proxy, spa.PW_NODE_METHOD_ENUM_PARAMS) catch {
+                self.registry.failed = true;
+            };
         }
         fn info(self: *Object, body: *wire.Reader) wire.Error!void {
             var mask: u64 = undefined;
@@ -133,7 +213,7 @@ const pw_registry = struct {
             var infos: [256]ParamInfo = undefined;
             for (infos[0..@intCast(count)]) |*entry| entry.* = .{ .id = try params.id(), .flags = try params.uint() };
             if (mask & params_bit != 0 and self.changedParams(infos[0..@intCast(count)])) self.enumParams();
-            self.registry.changed();
+            self.registry.service.schedule();
         }
         fn changedParams(self: *Object, params: []const ParamInfo) bool {
             var flags: ?u32 = null;
@@ -157,7 +237,7 @@ const pw_registry = struct {
             for (self.params.items) |*param| if (param.index == index) {
                 self.allocator.free(param.bytes);
                 param.bytes = duped;
-                self.registry.changed();
+                self.registry.service.schedule();
                 return;
             };
             if (self.params.items.len >= 256) return self.allocator.free(duped);
@@ -165,14 +245,14 @@ const pw_registry = struct {
                 self.allocator.free(duped);
                 return error.OutOfMemory;
             };
-            self.registry.changed();
+            self.registry.service.schedule();
         }
         fn metadata(self: *Object, body: *wire.Reader) wire.Error!void {
             const subject = try body.uint();
             const key = try body.string();
             const kind = try body.string();
             const value = try body.string();
-            if (self.names.update(self.allocator, subject, key, kind, value)) self.registry.changed();
+            if (self.names.update(self.allocator, subject, key, kind, value)) self.registry.service.schedule();
         }
         fn event(self: *Object, opcode: u8, body: *wire.Reader) wire.Error!void {
             switch (self.kind) {
@@ -225,12 +305,6 @@ const pw_registry = struct {
             if (self.connection) |connection| connection.destroy();
             self.allocator.destroy(self);
         }
-        fn changed(self: *Registry) void {
-            self.service.schedule();
-        }
-        fn fail(self: *Registry) void {
-            self.failed = true;
-        }
         pub fn find(self: *Registry, id: u32) ?*Object {
             for (self.objects.items) |object| if (object.id == id) return object;
             return null;
@@ -256,7 +330,7 @@ const pw_registry = struct {
                 message.string("Spa:String:JSON");
                 message.string(json);
                 _ = connection.end(object.proxy, spa.PW_METADATA_METHOD_SET_PROPERTY) catch {
-                    self.fail();
+                    self.failed = true;
                     return false;
                 };
                 return true;
@@ -270,7 +344,7 @@ const pw_registry = struct {
             message.int(spa.PW_ID_CORE);
             message.int(sequence);
             _ = connection.end(spa.PW_ID_CORE, spa.PW_CORE_METHOD_SYNC) catch {
-                self.fail();
+                self.failed = true;
                 return null;
             };
             self.next_ticket += 1;
@@ -283,7 +357,7 @@ const pw_registry = struct {
             };
             if (self.failed) {
                 self.source = 0;
-                self.changed();
+                self.service.schedule();
                 return false;
             }
             return true;
@@ -330,7 +404,7 @@ const pw_registry = struct {
                     for (self.objects.items, 0..) |object, index| if (object.proxy == id) {
                         _ = self.objects.orderedRemove(index);
                         object.destroy();
-                        self.changed();
+                        self.service.schedule();
                         break;
                     };
                     self.connection.?.releaseId(id);
@@ -350,7 +424,7 @@ const pw_registry = struct {
             }
             if (!self.ready and self.completed >= self.initial) {
                 self.ready = true;
-                self.changed();
+                self.service.schedule();
             }
         }
         fn registryEvent(self: *Registry, opcode: u8, body: *wire.Reader) wire.Error!void {
@@ -368,7 +442,7 @@ const pw_registry = struct {
                     for (self.objects.items, 0..) |object, index| if (object.id == id) {
                         _ = self.objects.orderedRemove(index);
                         object.destroy();
-                        self.changed();
+                        self.service.schedule();
                         return;
                     };
                 },
@@ -405,7 +479,7 @@ const pw_registry = struct {
             if (self.sync()) |ticket| {
                 if (!self.ready) self.initial = ticket;
             }
-            self.changed();
+            self.service.schedule();
         }
     };
 
@@ -460,9 +534,8 @@ pub const Target = union(enum) { output, input, id: u32 };
 pub const Change = union(enum) { volume: f64, mute: bool, toggle, step: i16, default };
 pub const Result = union(enum) { value: State, failure: anyerror };
 pub const Completion = *const fn (?*anyopaque, Result) void;
-fn copy(buffer: []u8, text: [*c]const u8) void {
-    if (text == null) return;
-    const source = std.mem.span(text);
+fn copy(buffer: []u8, text: ?[]const u8) void {
+    const source = text orelse return;
     @memcpy(buffer[0..@min(buffer.len - 1, source.len)], source[0..@min(buffer.len - 1, source.len)]);
 }
 fn classOf(text: []const u8) ?Class {
@@ -471,8 +544,8 @@ fn classOf(text: []const u8) ?Class {
     }
     return null;
 }
-fn isTrue(value: [*c]const u8) bool {
-    return value != null and std.mem.eql(u8, std.mem.span(value), "true");
+fn isTrue(value: ?[]const u8) bool {
+    return if (value) |slice| std.mem.eql(u8, slice, "true") else false;
 }
 fn isActiveRecording(item: Node) bool {
     return item.class == .recording and item.running and !item.capture_sink;
@@ -482,8 +555,7 @@ pub const Service = struct {
     io: std.Io,
     environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
-    callback: *const fn (?*anyopaque, *Service) void,
-    data: ?*anyopaque,
+    owner: *devices.Service,
     registry: ?*pw_registry.Registry = null,
     calls: std.ArrayList(*Call) = .empty,
     nodes: std.ArrayList(Node) = .empty,
@@ -494,9 +566,9 @@ pub const Service = struct {
     ready: bool = false,
     stopped: bool = false,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callback: *const fn (?*anyopaque, *Service) void, data: ?*anyopaque) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, owner: *devices.Service) !*Service {
         const self = try allocator.create(Service);
-        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .callback = callback, .data = data };
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .owner = owner };
         self.connect();
         self.timer = loop.timeout(5 * 1000, self, maintain);
         return self;
@@ -547,16 +619,16 @@ pub const Service = struct {
         self.notify();
     }
     fn notify(self: *Service) void {
-        if (!self.stopped) self.callback(self.data, self);
+        if (!self.stopped) self.owner.audioChanged();
     }
-    fn defaultId(self: *Service, class: [*:0]const u8) u32 {
+    fn defaultId(self: *Service, class: []const u8) u32 {
         const registry = self.registry orelse return std.math.maxInt(u32);
-        const name = registry.defaultName(std.mem.eql(u8, std.mem.span(class), "Audio/Sink")) orelse return std.math.maxInt(u32);
+        const name = registry.defaultName(std.mem.eql(u8, class, "Audio/Sink")) orelse return std.math.maxInt(u32);
         for (registry.objects.items) |object| {
             if (object.kind != .node) continue;
-            const node_name = object.property("node.name");
-            const media = object.property("media.class");
-            if (node_name != null and media != null and std.mem.eql(u8, std.mem.span(node_name), name) and std.mem.eql(u8, std.mem.span(media), std.mem.span(class))) return object.id;
+            const node_name = object.property("node.name") orelse continue;
+            const media = object.property("media.class") orelse continue;
+            if (std.mem.eql(u8, node_name, name) and std.mem.eql(u8, media, class)) return object.id;
         }
         return std.math.maxInt(u32);
     }
@@ -568,15 +640,13 @@ pub const Service = struct {
         const input = self.defaultId("Audio/Source");
         for (registry.objects.items) |object| {
             if (object.kind != .node) continue;
-            const media = object.property("media.class");
-            if (media == null) continue;
-            const class = classOf(std.mem.span(media)) orelse continue;
+            const media = object.property("media.class") orelse continue;
+            const class = classOf(media) orelse continue;
             var entry = Node{ .id = object.id, .class = class, .state = self.volume(object.id), .is_default = object.id == output or object.id == input, .running = object.running, .capture_sink = isTrue(object.property("stream.capture.sink")) };
             copy(&entry.name, object.property("node.name"));
-            const title_keys: [4][*:0]const u8 = if (class == .playback or class == .recording) .{ "application.name", "node.description", "node.nick", "node.name" } else .{ "node.description", "application.name", "node.nick", "node.name" };
+            const title_keys: [4][]const u8 = if (class == .playback or class == .recording) .{ "application.name", "node.description", "node.nick", "node.name" } else .{ "node.description", "application.name", "node.nick", "node.name" };
             for (title_keys) |key| {
-                const title = object.property(key);
-                if (title != null) {
+                if (object.property(key)) |title| {
                     copy(&entry.title, title);
                     break;
                 }
@@ -695,7 +765,7 @@ const Call = struct {
 };
 
 comptime {
-    _ = @import("desktop-audio-defaults.zig");
+    _ = pw_registry.defaults;
     _ = Mixer;
     _ = pw_registry;
 }
@@ -796,11 +866,9 @@ const Mixer = struct {
     pub fn read(registry: *pw_registry.Registry, id: u32) ?Control {
         const node = registry.find(id) orelse return null;
         if (node.kind != .node) return null;
-        const device_id = node.property("device.id");
-        const profile = node.property("card.profile.device");
-        if (device_id != null and profile != null) route: {
-            const device_number = std.fmt.parseInt(u32, std.mem.span(device_id), 10) catch break :route;
-            const profile_number = std.fmt.parseInt(i32, std.mem.span(profile), 10) catch break :route;
+        if (node.property("device.id")) |device_id| if (node.property("card.profile.device")) |profile| route: {
+            const device_number = std.fmt.parseInt(u32, device_id, 10) catch break :route;
+            const profile_number = std.fmt.parseInt(i32, profile, 10) catch break :route;
             const device = registry.find(device_number) orelse break :route;
             if (device.kind != .device) break :route;
             for (device.params.items) |param| {
@@ -813,7 +881,7 @@ const Mixer = struct {
                 var control = Control{ .object = device, .route = .{ .index = index, .device = route_device } };
                 if (control.fill(props)) return control;
             }
-        }
+        };
         for (node.params.items) |param| {
             var control = Control{ .object = node };
             if (control.fill(Pod.View.init(param.bytes) catch continue)) return control;

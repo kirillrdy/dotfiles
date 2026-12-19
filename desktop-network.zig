@@ -2,7 +2,6 @@
 const std = @import("std");
 const mainloop = @import("desktop-loop");
 const dbus = @import("dbus");
-const dbus_loop = @import("desktop-dbus-loop.zig");
 
 const iwd_name = "net.connman.iwd";
 const iwd_root = "/";
@@ -192,8 +191,8 @@ pub const Result = union(enum) {
     failure: []const u8,
 };
 
-pub const Changed = *const fn (?*anyopaque, *Client) void;
 pub const Done = *const fn (?*anyopaque, Result) void;
+const devices = @import("desktop-devices.zig");
 
 const OrderedEntry = struct { path: []u8, strength: u8 };
 const LinkInfo = struct {
@@ -210,15 +209,13 @@ const LinkFetch = struct {
     serial: u32 = 0,
 };
 
-const shared_key = "desktop-network.service";
-pub var live_services: usize = 0;
-
 pub const Service = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
-    bus: ?*dbus_loop.Source = null,
+    owner: *devices.Service,
+    bus: ?*dbus.Source = null,
     iwd: ?*objects.Manager = null,
     networkd_watcher: ?*dbus.NameWatcher = null,
     networkd_sub: u32 = 0,
@@ -230,17 +227,15 @@ pub const Service = struct {
     link_fetches: std.ArrayList(*LinkFetch) = .empty,
     link_epoch: u64 = 0,
     state: State = .{},
-    clients: std.ArrayList(*Client) = .empty,
     rebuild_idle: u32 = 0,
     operations: std.ArrayList(*Operation) = .empty,
     closing: bool = false,
 
-    fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !*Service {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, owner: *devices.Service) !*Service {
         const self = try allocator.create(Service);
-        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop };
-        live_services += 1;
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .owner = owner };
         errdefer self.destroy();
-        if (dbus_loop.acquire(allocator, io, environ, loop, .system)) |bus| {
+        if (dbus.acquire(allocator, io, environ, loop, .system)) |bus| {
             self.bus = bus;
             self.iwd = objects.Manager.create(allocator, bus.connection, self) catch null;
             self.networkd_sub = bus.connection.subscribe(networkd_name, "org.freedesktop.DBus.Properties", "PropertiesChanged", null, mainloop.erase(networkdPropsChanged), self) catch 0;
@@ -249,8 +244,9 @@ pub const Service = struct {
         return self;
     }
 
-    fn destroy(self: *Service) void {
+    pub fn destroy(self: *Service) void {
         self.closing = true;
+        while (self.operations.items.len > 0) self.operations.items[self.operations.items.len - 1].finish(.{ .failure = "Cancelled" });
         self.loop.cancel(&self.rebuild_idle);
         self.cancelLinkFetches();
         if (self.bus) |bus| {
@@ -259,7 +255,7 @@ pub const Service = struct {
             if (self.networkd_watcher) |w| w.destroy();
             if (self.networkd_sub != 0) bus.connection.unsubscribe(self.networkd_sub);
             if (self.iwd) |mgr| mgr.destroy();
-            dbus_loop.release(bus);
+            dbus.release(bus);
         }
         self.clearOrdered();
         self.ordered_networks.deinit(self.allocator);
@@ -268,16 +264,7 @@ pub const Service = struct {
         self.link_fetches.deinit(self.allocator);
         self.state.deinit(self.allocator);
         self.operations.deinit(self.allocator);
-        self.clients.deinit(self.allocator);
-        live_services -= 1;
         self.allocator.destroy(self);
-    }
-
-    fn release(self: *Service) void {
-        if (self.clients.items.len == 0 and self.operations.items.len == 0) {
-            self.loop.removeShared(shared_key);
-            self.destroy();
-        }
     }
 
     fn clearOrdered(self: *Service) void {
@@ -571,24 +558,32 @@ pub const Service = struct {
             }) catch @panic("out of memory");
         }
 
-        var i: usize = 0;
-        while (i < self.clients.items.len) {
-            const client = self.clients.items[i];
-            if (client.changed) |cb| cb(client.data, client);
-            if (i < self.clients.items.len and self.clients.items[i] == client) i += 1;
-        }
+        if (!self.closing) self.owner.networkChanged();
     }
 
     pub fn refresh(self: *Service) void {
         self.fetchOrderedNetworks();
         self.fetchLinks();
     }
+
+    pub fn perform(self: *Service, action: Action, callback: ?Done, data: ?*anyopaque) void {
+        Operation.start(self, action, callback, data);
+    }
+
+    pub fn cancel(self: *Service, data: ?*anyopaque) void {
+        var i = self.operations.items.len;
+        while (i > 0) {
+            i -= 1;
+            const op = self.operations.items[i];
+            if (op.data == data) op.finish(.{ .failure = "Cancelled" });
+        }
+    }
 };
 
 const Operation = struct {
     service: *Service,
     allocator: std.mem.Allocator,
-    connection: ?*dbus_loop.Source = null,
+    connection: ?*dbus.Source = null,
     introspection: ?dbus.Introspection = null,
     agent_reg: u32 = 0,
     agent_registered: bool = false,
@@ -617,7 +612,7 @@ const Operation = struct {
             if (callback) |cb| cb(data, .{ .failure = "Out of memory" });
             return;
         };
-        op.connection = dbus_loop.acquire(allocator, service.io, service.environ, service.loop, .system) catch return op.finish(.{ .failure = "System bus unavailable" });
+        op.connection = dbus.acquire(allocator, service.io, service.environ, service.loop, .system) catch return op.finish(.{ .failure = "System bus unavailable" });
         const conn = op.connection.?.connection;
         switch (action) {
             .scan => {
@@ -723,7 +718,7 @@ const Operation = struct {
                 bus.connection.send(.{ .destination = iwd_name, .path = iwd_agent_manager_path, .interface = iwd_agent_manager_iface, .member = "UnregisterAgent" }, .{dbus.ObjectPath{ .value = iwd_agent_path }}) catch {};
             }
             if (self.agent_reg != 0) bus.connection.unregister(self.agent_reg);
-            dbus_loop.release(bus);
+            dbus.release(bus);
         }
         if (self.introspection) |*i| i.deinit();
         if (self.passphrase) |pw| {
@@ -741,58 +736,6 @@ const Operation = struct {
         };
         self.allocator.destroy(self);
         if (cb) |f| f(data, result);
-        service.release();
-    }
-};
-
-pub const Client = struct {
-    allocator: std.mem.Allocator,
-    service: *Service,
-    changed: ?Changed,
-    data: ?*anyopaque,
-
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, changed: ?Changed, data: ?*anyopaque) !*Client {
-        const service: *Service = loop.getShared(Service, shared_key) orelse blk: {
-            const created = try Service.create(allocator, io, environ, loop);
-            errdefer created.destroy();
-            try loop.setShared(shared_key, created);
-            break :blk created;
-        };
-        const self = try allocator.create(Client);
-        self.* = .{ .allocator = allocator, .service = service, .changed = changed, .data = data };
-        try service.clients.append(service.allocator, self);
-        return self;
-    }
-
-    pub fn destroy(self: *Client) void {
-        const service = self.service;
-        for (service.clients.items, 0..) |entry, i| if (entry == self) {
-            _ = service.clients.orderedRemove(i);
-            break;
-        };
-        self.allocator.destroy(self);
-        service.release();
-    }
-
-    pub fn state(self: *const Client) *const State {
-        return &self.service.state;
-    }
-
-    pub fn refresh(self: *Client) void {
-        self.service.refresh();
-    }
-
-    pub fn perform(self: *Client, action: Action, callback: ?Done, data: ?*anyopaque) void {
-        Operation.start(self.service, action, callback, data);
-    }
-
-    pub fn cancel(self: *Client, data: ?*anyopaque) void {
-        var i = self.service.operations.items.len;
-        while (i > 0) {
-            i -= 1;
-            const op = self.service.operations.items[i];
-            if (op.data == data) op.finish(.{ .failure = "Cancelled" });
-        }
     }
 };
 

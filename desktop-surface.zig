@@ -95,8 +95,6 @@ pub const Client = struct {
     buffers: std.ArrayList(*Buffer) = .empty,
     seats: std.ArrayList(*input.Seat) = .empty,
     input_enabled: bool = false,
-    callbacks: Callbacks,
-    data: ?*anyopaque,
     listeners: std.ArrayList(*Listener) = .empty,
     refs: usize = 0,
     source: u32 = 0,
@@ -104,12 +102,12 @@ pub const Client = struct {
     failed: bool = false,
     dispatching: bool = false,
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, callbacks: Callbacks, data: ?*anyopaque, enabled: bool) !*Client {
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, enabled: bool) !*Client {
         const self = try allocator.create(Client);
         errdefer allocator.destroy(self);
         const connection = wire.Connection.connect(allocator, io, environ) catch return error.WaylandConnection;
         const display: wl.wl_display = .{ .proxy = connection.display() };
-        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .connection = connection, .registry = display.get_registry(), .callbacks = callbacks, .data = data, .input_enabled = enabled };
+        self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .connection = connection, .registry = display.get_registry(), .input_enabled = enabled };
         errdefer self.clear();
         self.registry.listen(Client, self, registryEvent);
         connection.roundtrip() catch return error.WaylandDispatch;
@@ -124,7 +122,7 @@ pub const Client = struct {
             client.refs += 1;
             return client;
         };
-        const client = try create(allocator, io, environ, loop, .{}, null, true);
+        const client = try create(allocator, io, environ, loop, true);
         errdefer client.destroy();
         try client.start();
         try loop.setShared(shared_key, client);
@@ -149,7 +147,6 @@ pub const Client = struct {
         erase(*Listener, &self.listeners, listener);
     }
     fn notify(self: *Client, comptime event: enum { added, removed, changed }, output: *Output) void {
-        if (@field(self.callbacks, @tagName(event))) |callback| callback(self.data, output);
         var snapshot: [32]*Listener = undefined;
         const count = @min(self.listeners.items.len, snapshot.len);
         @memcpy(snapshot[0..count], self.listeners.items[0..count]);
@@ -795,7 +792,7 @@ test "integration: passive clients do not bind input seats or accept interactive
     const Noop = struct {
         fn paint(_: ?*anyopaque, _: Pixels) void {}
     };
-    const client = try Client.create(std.testing.allocator, std.testing.io, &env.map, &env.loop, .{}, null, false);
+    const client = try Client.create(std.testing.allocator, std.testing.io, &env.map, &env.loop, false);
     defer client.destroy();
     try std.testing.expectEqual(@as(usize, 0), client.seats.items.len);
     try std.testing.expect(!client.hasInput());
@@ -828,7 +825,7 @@ test "integration: frame callbacks coalesce redraws, finish animation and cancel
         }
     };
     var state: State = .{};
-    const client = try Client.create(std.testing.allocator, std.testing.io, &env.map, &env.loop, .{}, &state, false);
+    const client = try Client.create(std.testing.allocator, std.testing.io, &env.map, &env.loop, false);
     defer client.destroy();
     const surface = try Surface.createPixels(client.outputs.items[0], .{ .namespace = "frame-pacing-test", .layer = 3, .width = 32, .height = 32 }, mainloop.erase(State.paint), &state);
     surface.next_frame = mainloop.erase(State.next);

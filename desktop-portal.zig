@@ -4,7 +4,6 @@ const linux = std.os.linux;
 const mainloop = @import("desktop-loop");
 const appinfo = @import("desktop-appinfo.zig");
 const dbus = @import("dbus");
-const dbus_loop = @import("desktop-dbus-loop.zig");
 const path = "/org/freedesktop/portal/desktop";
 const public = "org.freedesktop.portal.";
 const FileChooser = @import("desktop-portal-file-chooser.zig").Dialog;
@@ -225,7 +224,9 @@ pub const Request = struct {
     interface: []const u8,
     method: []const u8,
     session_handle: ?[]const u8 = null,
-    dbus_request: ?*dbus_loop.Request = null,
+    activation: ?*appinfo.Activation = null,
+    inhibit_bus: ?*dbus.Source = null,
+    inhibit_serial: u32 = 0,
     registration: u32 = 0,
     kind: Kind,
     closed: bool = false,
@@ -277,9 +278,17 @@ pub const Request = struct {
             self.server.connection.unregister(self.registration);
             self.registration = 0;
         }
-        if (self.dbus_request) |pending| {
-            self.dbus_request = null;
+        if (self.activation) |pending| {
+            self.activation = null;
             pending.cancel();
+            return self.destroy();
+        }
+        if (self.inhibit_bus) |source| {
+            if (self.inhibit_serial != 0) source.connection.cancel(self.inhibit_serial);
+            self.inhibit_serial = 0;
+            self.inhibit_bus = null;
+            dbus.release(source);
+            return self.destroy();
         }
         if (self.session_handle) |handle| if (self.server.session(handle, self.owner)) |session_info| {
             session_info.pending = null;
@@ -301,6 +310,11 @@ pub const Request = struct {
         const had_idle = self.inhibit_idle;
         self.inhibit_idle = false;
         self.server.loop.cancel(&self.idle);
+        if (self.activation) |pending| pending.cancel();
+        if (self.inhibit_bus) |source| {
+            if (self.inhibit_serial != 0) source.connection.cancel(self.inhibit_serial);
+            dbus.release(source);
+        }
         if (self.picker) |picker| picker.destroy();
         if (self.session_handle) |handle| if (self.server.session(handle, self.owner)) |session_info| {
             if (session_info.pending == self) session_info.pending = null;
@@ -381,7 +395,11 @@ pub const Request = struct {
         self.destroy();
     }
     fn inhibitorFinished(self: *Request, reply: dbus.Reply) void {
-        self.dbus_request = null;
+        self.inhibit_serial = 0;
+        if (self.inhibit_bus) |source| {
+            self.inhibit_bus = null;
+            dbus.release(source);
+        }
         if (!self.closed and !self.server.quitting) switch (reply) {
             .ok => |message| if (message.read(struct { dbus.Fd })) |args| {
                 const fd = linux.fcntl(args[0].value, linux.F.DUPFD_CLOEXEC, 0);
@@ -396,7 +414,7 @@ pub const Request = struct {
         self.destroy();
     }
     fn uriFinished(self: *Request, ok: bool) void {
-        self.dbus_request = null;
+        self.activation = null;
         defer self.destroy();
         self.respond(if (ok) 0 else 2, portal_options.empty);
     }
@@ -498,7 +516,7 @@ fn openUri(server: *Server, client_info: *Client, method: []const u8, args: []co
         uri = built;
     }
     replyHandle(server, message, request.handle);
-    appinfo.launchDefaultForUri(server.environ, server.allocator, server.resources, server.loop, uri, .{ .request = &request.dbus_request }, mainloop.erase(Request.uriFinished), request) catch Request.uriFinished(request, false);
+    appinfo.launchDefaultForUri(server.environ, server.allocator, server.resources, server.loop, uri, .{ .activation = &request.activation }, mainloop.erase(Request.uriFinished), request) catch Request.uriFinished(request, false);
 }
 fn inhibit(server: *Server, client_info: *Client, args: []const dbus.Value, message: *const dbus.Message) !void {
     const flags = args[1].uint32;
@@ -520,7 +538,19 @@ fn inhibit(server: *Server, client_info: *Client, args: []const dbus.Value, mess
     request.inhibit_idle = flags & 8 != 0;
     replyHandle(server, message, request.handle);
     server.updateIdleInhibition();
-    request.dbus_request = dbus_loop.request(server.allocator, server.io, server.environ, server.loop, .system, .{ .destination = "org.freedesktop.login1", .path = "/org/freedesktop/login1", .interface = "org.freedesktop.login1.Manager", .member = "Inhibit" }, .{ buffer[0..used], @as([]const u8, request.app), why, "block" }, 10000, mainloop.erase(Request.inhibitorFinished), request);
+    const source = dbus.acquire(server.allocator, server.io, server.environ, server.loop, .system) catch {
+        request.respond(2, portal_options.empty);
+        request.destroy();
+        return;
+    };
+    request.inhibit_bus = source;
+    request.inhibit_serial = source.connection.call(.{ .destination = "org.freedesktop.login1", .path = "/org/freedesktop/login1", .interface = "org.freedesktop.login1.Manager", .member = "Inhibit" }, .{ buffer[0..used], @as([]const u8, request.app), why, "block" }, 10000, mainloop.erase(Request.inhibitorFinished), request) catch {
+        request.inhibit_bus = null;
+        dbus.release(source);
+        request.respond(2, portal_options.empty);
+        request.destroy();
+        return;
+    };
 }
 fn replyHandle(server: *Server, message: *const dbus.Message, handle: []const u8) void {
     server.connection.reply(message, .{dbus.ObjectPath{ .value = handle }}) catch {};

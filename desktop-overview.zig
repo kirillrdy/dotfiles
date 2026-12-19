@@ -7,15 +7,13 @@ const Image = raster.Image;
 const apps = @import("desktop-apps.zig");
 const appinfo = @import("desktop-appinfo.zig");
 const icons = @import("desktop-icons.zig");
-const native_dash = @import("desktop-dash-view.zig");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
-const view = @import("desktop-overview-view.zig");
-const keyboard = @import("desktop-keyboard.zig");
+const keyboard = @import("desktop-xkb.zig");
 const mainloop = @import("desktop-loop");
 const Resources = @import("desktop-resources.zig").Resources;
 const Desk = @import("desktop-compositor.zig").Desk;
-const Rect = struct { x: f64 = 0, y: f64 = 0, w: f64 = 1, h: f64 = 1 };
+const Rect = raster.Rect;
 const Part = enum { search, grid, stage, strip, dash, tooltip };
 const Pointer = struct { x: f64, y: f64, button: u32 = 1 };
 const WindowPaint = struct {
@@ -389,15 +387,15 @@ pub const Overview = struct {
         };
         if (item.app) |app| _ = self.launcher.launch(app);
     }
-    fn key(self: *Overview, event: *apps.KeyEvent) bool {
-        if (event.keyval == keyboard.keys.Escape) {
+    fn key(self: *Overview, sym: u32, modifiers: u32) bool {
+        if (sym == keyboard.keys.Escape) {
             self.escape();
             return true;
         }
         const dash_focused = self.focus_part == .dash;
         const window_mode = !self.apps_mode and self.launcher.searchText().len == 0;
-        if (event.keyval == 0xff09 or event.keyval == 0xfe20) {
-            const backwards = event.keyval == 0xfe20 or event.state & keyboard.shift != 0;
+        if (sym == 0xff09 or sym == 0xfe20) {
+            const backwards = sym == 0xfe20 or modifiers & keyboard.shift != 0;
             const search_focused = self.focus_part == .search;
             if ((search_focused and backwards) or (!search_focused and !dash_focused and !backwards)) {
                 self.hideTooltip();
@@ -414,8 +412,8 @@ pub const Overview = struct {
             return true;
         }
         if (dash_focused) {
-            switch (event.keyval) {
-                keyboard.keys.Left, keyboard.keys.Right => self.dash_view.navigate(if (event.keyval == keyboard.keys.Left) -1 else 1),
+            switch (sym) {
+                keyboard.keys.Left, keyboard.keys.Right => self.dash_view.navigate(if (sym == keyboard.keys.Left) -1 else 1),
                 0xff50 => {
                     self.dash_view.focus = 0;
                     self.dash_view.keyboard_focus = true;
@@ -428,7 +426,7 @@ pub const Overview = struct {
                 keyboard.keys.Up => {
                     if (window_mode) self.focusPart(.stage) else self.focusPart(.grid);
                 },
-                else => return apps.keyPress(&self.launcher, event),
+                else => return apps.keyPress(&self.launcher, sym, modifiers),
             }
             self.hideTooltip();
             if (self.dash_view.keyboard_focus and self.focus_part == .dash)
@@ -436,9 +434,9 @@ pub const Overview = struct {
             self.redrawSelf();
             return true;
         }
-        if ((window_mode and (event.keyval == keyboard.keys.Page_Up or event.keyval == keyboard.keys.Page_Down)) or (event.state & keyboard.control != 0 and (event.keyval == keyboard.keys.Left or event.keyval == keyboard.keys.Right))) {
-            const direction: i32 = if (event.keyval == keyboard.keys.Page_Up or event.keyval == keyboard.keys.Left) -1 else 1;
-            if (event.state & keyboard.shift != 0) {
+        if ((window_mode and (sym == keyboard.keys.Page_Up or sym == keyboard.keys.Page_Down)) or (modifiers & keyboard.control != 0 and (sym == keyboard.keys.Left or sym == keyboard.keys.Right))) {
+            const direction: i32 = if (sym == keyboard.keys.Page_Up or sym == keyboard.keys.Left) -1 else 1;
+            if (modifiers & keyboard.shift != 0) {
                 if (self.client) |client| {
                     const target = @as(i64, client.current) + direction;
                     if (self.selected < client.windows.items.len and target >= 0 and target < client.count) client.move(client.windows.items[self.selected], @intCast(target));
@@ -447,23 +445,23 @@ pub const Overview = struct {
             return true;
         }
         if (!self.apps_mode and self.launcher.searchText().len == 0) {
-            if (event.keyval == keyboard.keys.Return or event.keyval == keyboard.keys.KP_Enter) {
+            if (sym == keyboard.keys.Return or sym == keyboard.keys.KP_Enter) {
                 if (self.client) |client| if (self.selected < client.windows.items.len and (client.windows.items[self.selected].workspace == client.current)) {
                     client.activate(client.windows.items[self.selected]);
                     self.launcher.hide();
                 };
                 return true;
             }
-            const direction: i32 = if (event.keyval == keyboard.keys.Left or event.keyval == keyboard.keys.Up) -1 else if (event.keyval == keyboard.keys.Right or event.keyval == keyboard.keys.Down) 1 else 0;
+            const direction: i32 = if (sym == keyboard.keys.Left or sym == keyboard.keys.Up) -1 else if (sym == keyboard.keys.Right or sym == keyboard.keys.Down) 1 else 0;
             if (direction != 0) {
                 self.selectNext(direction);
                 return true;
             }
         }
-        return self.launcherKey(event);
+        return self.launcherKey(sym, modifiers);
     }
-    fn keyRelease(self: *Overview, event: *apps.KeyEvent) bool {
-        if (event.keyval == keyboard.keys.Super_L or event.keyval == keyboard.keys.Super_R) {
+    fn keyRelease(self: *Overview, sym: u32) bool {
+        if (sym == keyboard.keys.Super_L or sym == keyboard.keys.Super_R) {
             if (self.transition.shown) self.launcher.hide() else self.present();
             return true;
         }
@@ -524,7 +522,7 @@ pub const Overview = struct {
         const layout = self.fitAllLayout(client.count, @floatFromInt(self.stage.width), @floatFromInt(self.stage.height));
         for (0..client.count) |i| {
             const bg = layout.cardRect(i, self.workspacePosition());
-            if (x >= bg.x and x <= bg.x + bg.w and y >= bg.y and y <= bg.y + bg.h) return @intCast(i);
+            if (x >= bg.x and x <= bg.x + bg.width and y >= bg.y and y <= bg.y + bg.height) return @intCast(i);
         }
         return null;
     }
@@ -532,7 +530,7 @@ pub const Overview = struct {
         if (self.workspaceAt(event.x)) |index| if (self.client) |client| client.switchWorkspace(index);
     }
     fn closeHit(target: Rect, x: f64, y: f64) bool {
-        const preview = view.previewRect(.{ .x = target.x, .y = target.y, .width = target.w, .height = target.h }, true, 1);
+        const preview = view.previewRect(target, true, 1);
         const close_r = view.closeButtonRect(preview);
         const cx = close_r.x + view.close_button_radius;
         const cy = close_r.y + view.close_button_radius;
@@ -546,7 +544,7 @@ pub const Overview = struct {
         if (self.hover) |current| if (current < client.windows.items.len) {
             const w = client.windows.items[current];
             if (w.workspace == client.current) {
-                const preview = view.previewRect(.{ .x = w.target.x, .y = w.target.y, .width = w.target.w, .height = w.target.h }, true, 1);
+                const preview = view.previewRect(w.target, true, 1);
                 if (closeHit(w.target, x, y) or preview.contains(x, y)) return current;
             }
         };
@@ -554,7 +552,7 @@ pub const Overview = struct {
         for (client.windows.items, 0..) |w, i| {
             if (w.workspace != client.current) continue;
             const r = w.target;
-            if (x >= r.x and x <= r.x + r.w and y >= r.y and y <= r.y + r.h) {
+            if (x >= r.x and x <= r.x + r.width and y >= r.y and y <= r.y + r.height) {
                 if (best == null or w.stacking >= client.windows.items[best.?].stacking) best = i;
             }
         }
@@ -617,7 +615,7 @@ pub const Overview = struct {
                 self.launcher.hide();
             }
         } else if (event.button == 1) {
-            if (event.x > self.workspace_rect.x + self.workspace_rect.w + 12) self.stepWorkspace(1) else if (event.x < self.workspace_rect.x - 12) self.stepWorkspace(-1) else self.launcher.hide();
+            if (event.x > self.workspace_rect.x + self.workspace_rect.width + 12) self.stepWorkspace(1) else if (event.x < self.workspace_rect.x - 12) self.stepWorkspace(-1) else self.launcher.hide();
         }
     }
     fn createSurface(self: *Overview, output: *wire.Output) !*wire.Surface {
@@ -690,8 +688,8 @@ pub const Overview = struct {
         self.launcher.search_input.?.focus(part == .search);
         self.redrawSelf();
     }
-    fn launcherKey(self: *Overview, event: *apps.KeyEvent) bool {
-        const handled = apps.keyPress(&self.launcher, event);
+    fn launcherKey(self: *Overview, sym: u32, modifiers: u32) bool {
+        const handled = apps.keyPress(&self.launcher, sym, modifiers);
         if (handled) {
             if (self.launcher.search_focus) self.focusPart(.search) else if (self.apps_mode or self.launcher.searchText().len != 0) self.focusPart(.grid);
         }
@@ -703,8 +701,7 @@ pub const Overview = struct {
             return true;
         }
         self.modifiers = modifiers;
-        var event: apps.KeyEvent = .{ .keyval = value, .state = modifiers };
-        return if (pressed) self.key(&event) else self.keyRelease(&event);
+        return if (pressed) self.key(value, modifiers) else self.keyRelease(value);
     }
     fn inputText(self: *Overview, _: *wire.Surface, value: []const u8) void {
         if (!self.transition.shown) return;
@@ -873,7 +870,7 @@ pub const Overview = struct {
         apps.paintRegionOpacity(self.allocator, target, scale, self.strip, .{ self, Part.strip }, paintPart, animation.controlsOpacity(self.progress));
     }
     fn emitPreview(self: *Overview, window: *Window, rect: Rect, clip: Rect, origin_x: f64, origin_y: f64, opacity: f64) void {
-        const values = [_]f64{ rect.x + origin_x, rect.y + origin_y, rect.w, rect.h, clip.x + origin_x, clip.y + origin_y, clip.w, clip.h, opacity };
+        const values = [_]f64{ rect.x + origin_x, rect.y + origin_y, rect.width, rect.height, clip.x + origin_x, clip.y + origin_y, clip.width, clip.height, opacity };
         const preview = @import("desktop-compositor.zig").Preview.init(window.id, values) orelse return;
         self.previews.append(self.allocator, preview) catch {};
     }
@@ -884,11 +881,11 @@ pub const Overview = struct {
             self.window_paints.append(self.allocator, .{ .window = window, .rect = .{}, .hovered = false }) catch @panic("out of memory");
         }
         std.mem.sort(WindowPaint, self.window_paints.items, {}, WindowPaint.below);
-        const sx = card.w / @as(f64, @floatFromInt(self.monitor.width));
-        const sy = card.h / @as(f64, @floatFromInt(@max(1, self.monitor.height - 32)));
+        const sx = card.width / @as(f64, @floatFromInt(self.monitor.width));
+        const sy = card.height / @as(f64, @floatFromInt(@max(1, self.monitor.height - 32)));
         for (self.window_paints.items) |item| {
             const g = item.window.geometry;
-            const r = Rect{ .x = card.x + (g.x - @as(f64, @floatFromInt(self.monitor.x))) * sx, .y = card.y + (g.y - @as(f64, @floatFromInt(self.monitor.y + 32))) * sy, .w = g.w * sx, .h = g.h * sy };
+            const r = Rect{ .x = card.x + (g.x - @as(f64, @floatFromInt(self.monitor.x))) * sx, .y = card.y + (g.y - @as(f64, @floatFromInt(self.monitor.y + 32))) * sy, .width = g.width * sx, .height = g.height * sy };
             self.emitPreview(item.window, r, card, origin_x, origin_y, animation.controlsOpacity(self.progress));
         }
     }
@@ -908,17 +905,17 @@ pub const Overview = struct {
         const geom = self.stripGeometry(width, client.count);
         for (0..client.count) |i| {
             const x = geom.left + @as(f64, @floatFromInt(i)) * geom.step;
-            const rect = Rect{ .x = x, .y = 6, .w = geom.thumb_w, .h = geom.thumb_h };
+            const rect = Rect{ .x = x, .y = 6, .width = geom.thumb_w, .height = geom.thumb_h };
             if (self.painting_background) {
-                canvas.draw(&.{pixelRect(rect).shape(4)}, raster.Color.rgb(0x46464e, 1));
+                canvas.draw(&.{rect.shape(4)}, raster.Color.rgb(0x46464e, 1));
                 continue;
             }
             self.emitWorkspacePreviews(client.windows.items, i, rect, self.strip.x, self.strip.y);
-            view.roundedMask(canvas, pixelRect(rect), 4, false, animation.controlsOpacity(self.progress));
+            view.roundedMask(canvas, rect, 4, false, animation.controlsOpacity(self.progress));
         }
         if (client.count > 0 and !self.painting_background) {
             const ind_x = geom.left + self.workspacePosition() * geom.step;
-            view.thumbnailIndicator(canvas, pixelRect(.{ .x = ind_x, .y = 6, .w = geom.thumb_w, .h = geom.thumb_h }), animation.controlsOpacity(self.progress));
+            view.thumbnailIndicator(canvas, .{ .x = ind_x, .y = 6, .width = geom.thumb_w, .height = geom.thumb_h }, animation.controlsOpacity(self.progress));
         }
     }
     const FitAllLayout = struct {
@@ -934,7 +931,7 @@ pub const Overview = struct {
             const h = self.card_h * ratio;
             const cx = self.start_x + @as(f64, @floatFromInt(index)) * (self.card_w + self.spacing) + self.card_w / 2;
             const cy = self.base_y + self.card_h / 2;
-            return .{ .x = cx - w / 2, .y = cy - h / 2, .w = w, .h = h };
+            return .{ .x = cx - w / 2, .y = cy - h / 2, .width = w, .height = h };
         }
     };
     fn fitAllLayout(self: *const Overview, count: usize, width: f64, height: f64) FitAllLayout {
@@ -975,39 +972,39 @@ pub const Overview = struct {
             const layout = self.fitAllLayout(client.count, width, height);
             for (0..client.count) |i| {
                 const bg = layout.cardRect(i, position);
-                if (bg.x > width or bg.x + bg.w < 0) continue;
-                const radius = @max(10.0, 30.0 * (bg.h / @max(1.0, work_h * 0.74)));
-                if (self.painting_background) view.workspaceCard(canvas, pixelRect(bg), self.wallpaper, radius, true, animated);
+                if (bg.x > width or bg.x + bg.width < 0) continue;
+                const radius = @max(10.0, 30.0 * (bg.height / @max(1.0, work_h * 0.74)));
+                if (self.painting_background) view.workspaceCard(canvas, bg, self.wallpaper, radius, true, animated);
                 if (self.painting_background) continue;
                 self.emitWorkspacePreviews(client.windows.items, i, bg, 0, self.stage.y);
-                view.roundedMask(canvas, pixelRect(bg), radius, true, 1);
+                view.roundedMask(canvas, bg, radius, true, 1);
             }
             return;
         }
         const workspace_width = @ceil(height * work_w / work_h);
         const background_width = workspace_width * (height - 24) / height;
-        const base = Rect{ .x = (width - background_width) / 2, .y = 12, .w = background_width, .h = height - 24 };
+        const base = Rect{ .x = (width - background_width) / 2, .y = 12, .width = background_width, .height = height - 24 };
         self.workspace_rect = base;
         const ws_spacing: f64 = 24;
         const start_y = @as(f64, 32) - self.stage.y;
         for (0..client.count) |i| {
             const offset = @as(f64, @floatFromInt(i)) - position;
             const ratio = 1 - 0.06 * @min(1, @abs(offset));
-            const start = Rect{ .x = width / 2 + offset * (width + ws_spacing) - width * ratio / 2, .y = start_y + (work_h - work_h * ratio) / 2, .w = width * ratio, .h = work_h * ratio };
+            const start = Rect{ .x = width / 2 + offset * (width + ws_spacing) - width * ratio / 2, .y = start_y + (work_h - work_h * ratio) / 2, .width = width * ratio, .height = work_h * ratio };
             const background = Rect{
-                .x = start.x + (width / 2 + offset * (workspace_width + ws_spacing) - base.w * ratio / 2 - start.x) * ease,
-                .y = start.y + (base.y + (base.h - base.h * ratio) / 2 - start.y) * ease,
-                .w = start.w + (base.w * ratio - start.w) * ease,
-                .h = start.h + (base.h * ratio - start.h) * ease,
+                .x = start.x + (width / 2 + offset * (workspace_width + ws_spacing) - base.width * ratio / 2 - start.x) * ease,
+                .y = start.y + (base.y + (base.height - base.height * ratio) / 2 - start.y) * ease,
+                .width = start.width + (base.width * ratio - start.width) * ease,
+                .height = start.height + (base.height * ratio - start.height) * ease,
             };
-            if (background.x > width or background.x + background.w < 0) continue;
-            if (self.painting_background) view.workspaceProgress(canvas, pixelRect(background), self.wallpaper, ease, animated);
+            if (background.x > width or background.x + background.width < 0) continue;
+            if (self.painting_background) view.workspaceProgress(canvas, background, self.wallpaper, ease, animated);
             if (self.painting_background) continue;
             self.drawWindows(canvas, client, @intCast(i), background, height, ratio, if (i == client.current) ease else 1, width);
         }
     }
     fn drawWindows(self: *Overview, canvas: raster.Canvas, client: *Windows, workspace_index: u32, background: Rect, height: f64, ratio: f64, ease: f64, stage_width: f64) void {
-        if (background.w <= 168 * ratio or height <= 0) return;
+        if (background.width <= 168 * ratio or height <= 0) return;
         var count: usize = 0;
         for (client.windows.items) |window| if (window.workspace == workspace_index) {
             count += 1;
@@ -1015,45 +1012,45 @@ pub const Overview = struct {
         if (count == 0) return;
         const aspect = @as(f64, @floatFromInt(self.monitor.width)) / @as(f64, @floatFromInt(self.monitor.height - 32));
         const container_width = @ceil(height * aspect);
-        const container_x = background.x + background.w / 2 - container_width * ratio / 2;
+        const container_x = background.x + background.width / 2 - container_width * ratio / 2;
         self.picker_layout.items.clearRetainingCapacity();
         for (client.windows.items, 0..) |window, index| {
             if (window.workspace != workspace_index) continue;
             self.picker_layout.items.append(self.allocator, .{ .geometry = window.geometry, .index = index }) catch @panic("out of memory");
         }
-        self.picker_layout.compute(self.allocator, @floatFromInt(self.monitor.height), .{ .w = @floatFromInt(self.monitor.width), .h = @floatFromInt(self.monitor.height - 32) }, .{ .w = container_width, .h = height }) catch @panic("out of memory");
+        self.picker_layout.compute(self.allocator, @floatFromInt(self.monitor.height), .{ .width = @floatFromInt(self.monitor.width), .height = @floatFromInt(self.monitor.height - 32) }, .{ .width = container_width, .height = height }) catch @panic("out of memory");
         self.window_paints.clearRetainingCapacity();
         for (self.picker_layout.items.items) |item| {
             const index = item.index;
             const window = client.windows.items[index];
-            const w = item.slot.w * ratio;
-            const h = item.slot.h * ratio;
+            const w = item.slot.width * ratio;
+            const h = item.slot.height * ratio;
             const x = container_x + item.slot.x * ratio;
             const y = (height - height * ratio) / 2 + item.slot.y * ratio;
-            if (workspace_index == client.current) window.target = .{ .x = x, .y = y, .w = w, .h = h };
-            const sx = background.w / @as(f64, @floatFromInt(self.monitor.width));
-            const sy = background.h / @as(f64, @floatFromInt(self.monitor.height - 32));
+            if (workspace_index == client.current) window.target = .{ .x = x, .y = y, .width = w, .height = h };
+            const sx = background.width / @as(f64, @floatFromInt(self.monitor.width));
+            const sy = background.height / @as(f64, @floatFromInt(self.monitor.height - 32));
             const start = Rect{
                 .x = background.x + (window.geometry.x - @as(f64, @floatFromInt(self.monitor.x))) * sx,
                 .y = background.y + (window.geometry.y - @as(f64, @floatFromInt(self.monitor.y + 32))) * sy,
-                .w = window.geometry.w * sx,
-                .h = window.geometry.h * sy,
+                .width = window.geometry.width * sx,
+                .height = window.geometry.height * sy,
             };
-            const r = Rect{ .x = start.x + (x - start.x) * ease, .y = start.y + (y - start.y) * ease, .w = start.w + (w - start.w) * ease, .h = start.h + (h - start.h) * ease };
+            const r = Rect{ .x = start.x + (x - start.x) * ease, .y = start.y + (y - start.y) * ease, .width = start.width + (w - start.width) * ease, .height = start.height + (h - start.height) * ease };
             self.window_paints.append(self.allocator, .{ .window = window, .rect = r, .hovered = workspace_index == client.current and self.hover == index }) catch @panic("out of memory");
         }
         std.mem.sort(WindowPaint, self.window_paints.items, {}, WindowPaint.below);
         for (self.window_paints.items) |item| {
             const window = item.window;
-            const r = view.previewRect(pixelRect(item.rect), item.hovered, ease);
-            self.emitPreview(window, .{ .x = r.x, .y = r.y, .w = r.width, .h = r.height }, .{ .x = 0, .y = @as(f64, 32) - self.stage.y, .w = @floatFromInt(self.monitor.width), .h = @floatFromInt(self.monitor.height -| 32) }, 0, self.stage.y, 1);
+            const r = view.previewRect(item.rect, item.hovered, ease);
+            self.emitPreview(window, r, .{ .x = 0, .y = @as(f64, 32) - self.stage.y, .width = @floatFromInt(self.monitor.width), .height = @floatFromInt(self.monitor.height -| 32) }, 0, self.stage.y, 1);
             var caption: ?view.Caption = null;
             if (item.hovered and ease > 0.01) {
                 const title_str: []const u8 = if (window.title.len > 0) window.title else window.app_id;
-                const max_w: u32 = @intFromFloat(@round(@max(140, item.rect.w + 40)));
+                const max_w: u32 = @intFromFloat(@round(@max(140, item.rect.width + 40)));
                 caption = self.prepareCaption(title_str, max_w, @intFromFloat(@round(canvas.scale)));
             }
-            view.window(canvas, pixelRect(item.rect), window.icon, .{
+            view.window(canvas, item.rect, window.icon, .{
                 .hovered = item.hovered,
                 .close_hovered = item.hovered and self.close_hover,
                 .close_pressed = item.hovered and self.close_pressed,
@@ -1067,9 +1064,6 @@ pub const Overview = struct {
 fn matchesApp(app: []const u8, id: []const u8) bool {
     if (app.len == 0) return false;
     return std.mem.eql(u8, app, id) or (std.mem.endsWith(u8, id, ".desktop") and std.mem.eql(u8, app, id[0 .. id.len - 8]));
-}
-fn pixelRect(rect: Rect) raster.Rect {
-    return .{ .x = rect.x, .y = rect.y, .width = rect.w, .height = rect.h };
 }
 
 pub const State = struct { overview: ?*Overview = null, wallpaper: []const u8 };
@@ -1204,7 +1198,7 @@ const Windows = struct {
                 self.loadIcon(window);
                 dirty = true;
             }
-            const geom = Rect{ .x = @floatFromInt(placed.x), .y = @floatFromInt(placed.y), .w = @floatFromInt(@max(1, placed.width)), .h = @floatFromInt(@max(1, placed.height)) };
+            const geom = Rect{ .x = @floatFromInt(placed.x), .y = @floatFromInt(placed.y), .width = @floatFromInt(@max(1, placed.width)), .height = @floatFromInt(@max(1, placed.height)) };
             if (window.stacking != stacking or window.workspace != placed.workspace or !std.meta.eql(window.geometry, geom)) {
                 window.stacking = stacking;
                 window.workspace = placed.workspace;
@@ -1344,10 +1338,10 @@ const picker = struct {
         slot: Rect = .{},
         scale: f64 = 1,
         fn vertical(_: void, l: Item, r: Item) bool {
-            return l.geometry.y + l.geometry.h / 2 < r.geometry.y + r.geometry.h / 2;
+            return l.geometry.y + l.geometry.height / 2 < r.geometry.y + r.geometry.height / 2;
         }
         fn horizontal(_: void, l: Item, r: Item) bool {
-            return l.geometry.x + l.geometry.w / 2 < r.geometry.x + r.geometry.w / 2;
+            return l.geometry.x + l.geometry.width / 2 < r.geometry.x + r.geometry.width / 2;
         }
     };
     const Row = struct { start: usize, end: usize, width: f64 = 0, height: f64 = 0 };
@@ -1363,7 +1357,7 @@ const picker = struct {
             self.rows.clearRetainingCapacity();
             std.mem.sort(Item, self.items.items, {}, Item.vertical);
             var total: f64 = 0;
-            for (self.items.items) |item| total += item.geometry.w * item.scale;
+            for (self.items.items) |item| total += item.geometry.width * item.scale;
             const ideal = total / @as(f64, @floatFromInt(n));
             var cursor: usize = 0;
             var grid_width: f64 = 0;
@@ -1373,8 +1367,8 @@ const picker = struct {
                 var row: Row = .{ .start = cursor, .end = cursor };
                 while (cursor < self.items.items.len) : (cursor += 1) {
                     const item = self.items.items[cursor];
-                    const w = item.geometry.w * item.scale;
-                    row.height = @max(row.height, item.geometry.h * item.scale);
+                    const w = item.geometry.width * item.scale;
+                    row.height = @max(row.height, item.geometry.height * item.scale);
                     if (row.width + w <= ideal or @abs(1 - (row.width + w) / ideal) < @abs(1 - row.width / ideal) or i == n - 1) {
                         row.width += w;
                         row.end = cursor + 1;
@@ -1390,12 +1384,12 @@ const picker = struct {
             }
             const hs = @as(f64, @floatFromInt(max_columns -| 1)) * 32;
             const vs = @as(f64, @floatFromInt(n - 1)) * 32;
-            const scale = @max(0, @min(0.95, @min((area.w - hs) / @max(1, grid_width), (area.h - vs) / @max(1, grid_height))));
-            return .{ .scale = scale, .space = (grid_width * scale + hs) * (grid_height * scale + vs) / (area.w * area.h), .height = grid_height * scale };
+            const scale = @max(0, @min(0.95, @min((area.width - hs) / @max(1, grid_width), (area.height - vs) / @max(1, grid_height))));
+            return .{ .scale = scale, .space = (grid_width * scale + hs) * (grid_height * scale + vs) / (area.width * area.height), .height = grid_height * scale };
         }
         fn compute(self: *Layout, allocator: std.mem.Allocator, monitor_height: f64, workarea: Rect, area: Rect) !void {
             if (self.items.items.len == 0) return;
-            for (self.items.items) |*item| item.scale = 1.5 - 0.5 * item.geometry.h / monitor_height;
+            for (self.items.items) |*item| item.scale = 1.5 - 0.5 * item.geometry.height / monitor_height;
             var best: Candidate = undefined;
             var best_rows: usize = 1;
             var last_columns: usize = 0;
@@ -1414,27 +1408,27 @@ const picker = struct {
             }
             best = try self.candidate(allocator, best_rows, workarea);
             const vs = @as(f64, @floatFromInt(best_rows - 1)) * 32;
-            const vertical_scale = @min(1, @max(0, area.h - vs) / @max(1, best.height));
+            const vertical_scale = @min(1, @max(0, area.height - vs) / @max(1, best.height));
             var compensation: f64 = 0;
             for (self.rows.items) |row| {
                 const hs = @as(f64, @floatFromInt((row.end - row.start) -| 1)) * 32;
-                const horizontal_scale = @min(1, @max(0, area.w - hs) / @max(1, row.width * best.scale));
+                const horizontal_scale = @min(1, @max(0, area.width - hs) / @max(1, row.width * best.scale));
                 compensation += @max(0, vertical_scale - horizontal_scale) * row.height * best.scale;
             }
             var y: f64 = 0;
             for (self.rows.items) |row| {
                 const hs = @as(f64, @floatFromInt((row.end - row.start) -| 1)) * 32;
-                const extra = @min(vertical_scale, @min(1, @max(0, area.w - hs) / @max(1, row.width * best.scale)));
-                var x = area.x + @max(0, area.w - (row.width * best.scale * extra + hs)) / 2;
-                const row_y = area.y + @max(0, area.h - (best.height + vs)) / 2 + y + compensation / 2;
+                const extra = @min(vertical_scale, @min(1, @max(0, area.width - hs) / @max(1, row.width * best.scale)));
+                var x = area.x + @max(0, area.width - (row.width * best.scale * extra + hs)) / 2;
+                const row_y = area.y + @max(0, area.height - (best.height + vs)) / 2 + y + compensation / 2;
                 const row_height = row.height * best.scale * extra;
                 for (self.items.items[row.start..row.end]) |*item| {
                     const s = best.scale * item.scale * extra;
-                    const cw = item.geometry.w * s;
-                    const ch = item.geometry.h * s;
-                    const w = item.geometry.w * @min(s, 0.95);
-                    const h = item.geometry.h * @min(s, 0.95);
-                    item.slot = .{ .x = @floor(x + (cw - w) / 2), .y = @floor(row_y + (if (best_rows == 1) (row_height - h) / 2 else row_height - ch)), .w = w, .h = h };
+                    const cw = item.geometry.width * s;
+                    const ch = item.geometry.height * s;
+                    const w = item.geometry.width * @min(s, 0.95);
+                    const h = item.geometry.height * @min(s, 0.95);
+                    item.slot = .{ .x = @floor(x + (cw - w) / 2), .y = @floor(row_y + (if (best_rows == 1) (row_height - h) / 2 else row_height - ch)), .width = w, .height = h };
                     x += cw + 32;
                 }
                 y += row_height + 32;
@@ -1447,7 +1441,535 @@ test "overview geometry remains finite for an unconfigured or tiny output" {
     for ([_][2]f64{ .{ 0, 0 }, .{ 1, 1 }, .{ 12, 20 } }) |size| {
         const geometry = picker.Geometry.init(size[0], size[1], 112, 4);
         for ([_]f64{ geometry.strip_height, geometry.thumbnail_width, geometry.thumbnail_height, geometry.stage_y, geometry.stage_height }) |value| try std.testing.expect(std.math.isFinite(value));
-        try std.testing.expect(geometry.strip_height >= 0);
-        try std.testing.expect(geometry.stage_height >= 1);
+    try std.testing.expect(geometry.strip_height >= 0);
+    try std.testing.expect(geometry.stage_height >= 1);
     }
 }
+
+const native_dash = struct {
+    const App = appinfo.App;
+    const color = raster.hex;
+    const rounded = raster.rounded;
+
+    pub const Layout = struct {
+        icon_size: u32,
+        width: u32,
+        height: u32,
+        count: usize,
+        pub fn init(max_width: u32, monitor_height: u32, count: usize) Layout {
+            const n: u32 = @intCast(@max(1, count));
+            const available_width = max_width -| 32;
+            const available_height = @as(u32, @intFromFloat(@round(@as(f64, @floatFromInt(monitor_height -| 32)) * 0.16))) -| 48;
+            var size: u32 = 16;
+            for ([_]u32{ 16, 22, 24, 32, 48, 64 }) |candidate| {
+                if (n * (candidate + 16) <= available_width and candidate <= available_height) size = candidate;
+            }
+            return .{ .icon_size = size, .width = 20 + n * (size + 16), .height = size + 48, .count = count };
+        }
+        pub fn item(self: Layout, index: usize) Rect {
+            return .{ .x = @floatFromInt(12 + index * (self.icon_size + 16)), .y = 12, .width = @floatFromInt(self.icon_size + 12), .height = @floatFromInt(self.icon_size + 12) };
+        }
+        pub fn hit(self: Layout, x: f64, y: f64) ?usize {
+            if (y < 0 or y >= self.height) return null;
+            for (0..self.count) |i| {
+                const rect = self.item(i);
+                if (x >= rect.x and x < rect.x + rect.width) return i;
+            }
+            return null;
+        }
+    };
+
+    pub const Item = struct {
+        title: []u8,
+        app: ?*App = null,
+        window_id: ?[]u8 = null,
+        icon: ?[]const u8 = null,
+        fallback: ?raster.Image = null,
+        pixels: ?raster.Image = null,
+        scale: u32 = 0,
+        size: u32 = 0,
+        show_apps: bool = false,
+        pub fn deinit(self: *Item, allocator: std.mem.Allocator) void {
+            allocator.free(self.title);
+            if (self.window_id) |id| allocator.free(id);
+            if (self.app) |app| app.unref();
+            if (self.fallback) |image| allocator.free(image.pixels);
+            if (self.pixels) |image| allocator.free(image.pixels);
+        }
+        fn prepare(self: *Item, resources: *Resources, allocator: std.mem.Allocator, scale: u32, size: u32) void {
+            if (self.scale == scale and self.size == size) return;
+            if (self.pixels) |image| allocator.free(image.pixels);
+            self.pixels = null;
+            if (self.show_apps) {
+                self.pixels = icons.load(resources, allocator, "view-app-grid-symbolic", size, scale, icons.foreground);
+            } else {
+                self.pixels = icons.loadApp(resources, allocator, self.icon, size * scale, self.fallback, "application-x-executable");
+            }
+            self.scale = scale;
+            self.size = size;
+        }
+    };
+
+    pub const View = struct {
+        allocator: std.mem.Allocator,
+        resources: *Resources,
+        items: std.ArrayList(Item) = .empty,
+        layout: Layout = Layout.init(1728, 1080, 1),
+        hover: ?usize = null,
+        pressed: ?usize = null,
+        focus: usize = 0,
+        keyboard_focus: bool = false,
+        apps_mode: bool = false,
+        renderer: text.Renderer,
+        tooltip_mask: ?text.Mask = null,
+        tooltip_index: ?usize = null,
+        tooltip_scale: u32 = 0,
+        pub fn deinit(self: *View) void {
+            self.clear();
+            self.items.deinit(self.allocator);
+            self.renderer.deinit();
+        }
+        pub fn clear(self: *View) void {
+            for (self.items.items) |*item| item.deinit(self.allocator);
+            self.items.clearRetainingCapacity();
+            self.hover = null;
+            self.pressed = null;
+            self.invalidateTooltip();
+        }
+        pub fn add(self: *View, title: []const u8, app: ?*App, window_id: ?[]const u8, fallback: ?raster.Image) !void {
+            const owned = try self.allocator.dupe(u8, title);
+            errdefer self.allocator.free(owned);
+            const id = if (window_id) |value| try self.allocator.dupe(u8, value) else null;
+            errdefer if (id) |value| self.allocator.free(value);
+            try self.items.ensureUnusedCapacity(self.allocator, 1);
+            self.items.appendAssumeCapacity(.{ .title = owned, .window_id = id, .app = if (app) |info| info.ref() else null, .fallback = if (fallback) |image| decode.clone(self.allocator, image) else null, .icon = if (app) |info| info.icon else null });
+        }
+        pub fn relayout(self: *View, width: u32, height: u32) void {
+            self.layout = Layout.init(width, height, self.items.items.len);
+            self.focus = @min(self.focus, self.items.items.len -| 1);
+        }
+        pub fn navigate(self: *View, direction: i32) void {
+            if (self.items.items.len == 0) return;
+            const n = self.items.items.len;
+            self.focus = if (direction < 0) (self.focus + n - 1) % n else (self.focus + 1) % n;
+            self.keyboard_focus = true;
+            self.hover = null;
+            self.pressed = null;
+        }
+        fn invalidateTooltip(self: *View) void {
+            if (self.tooltip_mask) |mask| mask.deinit(self.allocator);
+            self.tooltip_mask = null;
+            self.tooltip_index = null;
+            self.tooltip_scale = 0;
+        }
+        pub fn prepareTooltip(self: *View, index: usize, scale: u32) !void {
+            if (self.tooltip_index == index and self.tooltip_scale == scale) return;
+            self.invalidateTooltip();
+            const factor: f64 = @floatFromInt(scale);
+            self.tooltip_mask = try self.renderer.renderLayout(self.allocator, self.items.items[index].title, .{ .size = 14.6666666667, .scale = factor, .line_height = 19 * scale });
+            if (self.tooltip_mask.?.logical_width > 360 * scale) {
+                self.tooltip_mask.?.deinit(self.allocator);
+                self.tooltip_mask = null;
+                self.tooltip_mask = try self.renderer.renderLayout(self.allocator, self.items.items[index].title, .{ .size = 14.6666666667, .scale = factor, .line_height = 19 * scale, .width = 360 * scale, .lines = 1, .ellipsize = true });
+            }
+            self.tooltip_index = index;
+            self.tooltip_scale = scale;
+        }
+        pub fn paintTooltip(self: *View, target: raster.Buffer, scale: u32) void {
+            @memset(target.pixels, 0);
+            const mask = self.tooltip_mask orelse return;
+            const factor: f64 = @floatFromInt(scale);
+            const canvas: raster.Canvas = .{ .target = target, .scale = factor };
+            const width = @as(f64, @floatFromInt(target.width)) / factor;
+            const height = @as(f64, @floatFromInt(target.height)) / factor;
+            view.paintPillMask(canvas, .{ .x = 0, .y = 0, .width = width, .height = height }, mask, color(0xffffff));
+        }
+        pub fn paint(self: *View, target: raster.Buffer, scale: u32) !void {
+            @memset(target.pixels, 0);
+            const factor: f64 = @floatFromInt(scale);
+            const canvas: raster.Canvas = .{ .target = target, .scale = factor };
+            rounded(canvas, .{ .x = 0, .y = 0, .width = @floatFromInt(self.layout.width), .height = @floatFromInt(self.layout.height - 12) }, 28, 0x38383b);
+            for (self.items.items, 0..) |*item, i| {
+                item.prepare(self.resources, self.allocator, scale, self.layout.icon_size);
+                const rect = self.layout.item(i);
+                const hover = self.hover == i;
+                const pressed = self.pressed == i;
+                const focused = self.keyboard_focus and self.focus == i;
+                const checked = item.show_apps and self.apps_mode;
+                if (hover or pressed or focused or checked) rounded(canvas, rect, 16, if (pressed) (if (focused) @as(u32, 0x505359) else @as(u32, 0x4e4e52)) else if (hover) (if (checked) @as(u32, 0x5c5c61) else if (focused) @as(u32, 0x4c4f55) else @as(u32, 0x49494d)) else if (checked) 0x4b4b4f else 0x3b3e43);
+                if (focused) canvas.draw(&.{.{ .rounded_stroke = .{ .rect = .{ .x = rect.x + 1, .y = rect.y + 1, .width = rect.width - 2, .height = rect.height - 2 }, .radius = 15, .width = 2 } }}, color(0x769dcc));
+                if (item.pixels) |source| {
+                    const size: f64 = @floatFromInt(self.layout.icon_size);
+                    const ratio = @as(f64, @floatFromInt(source.width)) / @as(f64, @floatFromInt(source.height));
+                    const w = if (ratio > 1) size else size * ratio;
+                    const h = if (ratio > 1) size / ratio else size;
+                    try raster.blit(target, source, .{ .x = (rect.x + (rect.width - w) / 2) * factor, .y = (rect.y + (rect.height - h) / 2) * factor, .width = w * factor, .height = h * factor }, null);
+                }
+                if (item.window_id != null) canvas.draw(&.{.{ .circle = .{ .center = .{ .x = rect.x + rect.width / 2, .y = rect.y + rect.height - 2.5 }, .radius = 2.5 } }}, color(0xfafafb));
+            }
+        }
+    };
+};
+
+const view = struct {
+    const Canvas = raster.Canvas;
+
+    pub const Caption = struct {
+        mask: text.Mask,
+        scale: u32,
+    };
+
+    pub const WindowState = struct {
+        hovered: bool = false,
+        close_hovered: bool = false,
+        close_pressed: bool = false,
+        ease: f64 = 1,
+        caption: ?Caption = null,
+        bounds_width: f64 = 0,
+    };
+
+    pub const close_button_radius: f64 = 16;
+    pub const icon_size: f64 = 64;
+    const icon_overlap: f64 = 0.7;
+    const window_active_size_inc: f64 = 5;
+
+    fn physRect(canvas: Canvas, r: Rect) Rect {
+        return .{
+            .x = (r.x + canvas.origin.x) * canvas.scale,
+            .y = (r.y + canvas.origin.y) * canvas.scale,
+            .width = r.width * canvas.scale,
+            .height = r.height * canvas.scale,
+        };
+    }
+
+    fn physRegion(r: Rect) raster.Region {
+        const x0: i32 = @intFromFloat(@floor(r.x));
+        const y0: i32 = @intFromFloat(@floor(r.y));
+        const x1: i32 = @intFromFloat(@ceil(r.x + r.width));
+        const y1: i32 = @intFromFloat(@ceil(r.y + r.height));
+        return .{ .x = x0, .y = y0, .width = @intCast(@max(0, x1 - x0)), .height = @intCast(@max(0, y1 - y0)) };
+    }
+
+    fn drawImage(canvas: Canvas, pixels: raster.Image, r: Rect, clip: Rect, clip_radius: f64, opacity: f64, animated: bool) void {
+        if (opacity <= 0 or r.width <= 0 or r.height <= 0) return;
+        const pr = physRect(canvas, r);
+        const pc = physRect(canvas, clip);
+        std.debug.assert(pixels.format == .argb);
+        raster.blitWithOptions(canvas.target, pixels, pr, .{
+            .clip = physRegion(pc),
+            .shape = if (clip_radius > 0) pc.shape(clip_radius * canvas.scale) else null,
+            .opacity = opacity,
+            .filter = if (animated) .bilinear else .good,
+            .extend = .pad,
+        }) catch {};
+    }
+
+    pub fn roundedMask(canvas: Canvas, rect: Rect, radius: f64, shadow: bool, opacity: f64) void {
+        const rad = @max(0, @min(radius, @min(rect.width, rect.height) / 2));
+        if (opacity <= 0 or rad <= 0 or rect.width <= 0 or rect.height <= 0) return;
+
+        const bg: raster.Color = .{ .red = 34.0 / 255.0, .green = 34.0 / 255.0, .blue = 38.0 / 255.0, .alpha = opacity };
+        const bg_solid = raster.colorPixel(bg, 1);
+        const rect_shape = rect.shape(0);
+        const round_shape = rect.shape(rad);
+
+        const ShadowShape = struct { shape: raster.Shape, alpha: f64, solid: u32 };
+        var shadow_steps: [shadow_step_count]ShadowShape = undefined;
+        var shadow_count: usize = 0;
+        if (shadow) {
+            const steps = shadowSteps(rect, rad, 4, 4, 16, 0.2);
+            for (steps.items[0..steps.len]) |step| {
+                shadow_steps[shadow_count] = .{
+                    .shape = step.rect.shape(step.radius),
+                    .alpha = step.alpha,
+                    .solid = raster.colorPixel(.{ .red = 0, .green = 0, .blue = 0, .alpha = step.alpha }, 1),
+                };
+                shadow_count += 1;
+            }
+        }
+
+        const w_f: f64 = @floatFromInt(canvas.target.width);
+        const h_f: f64 = @floatFromInt(canvas.target.height);
+        const left_x0: usize = @intFromFloat(std.math.clamp(@floor((rect.x + canvas.origin.x) * canvas.scale - 1), 0, w_f));
+        const left_x1: usize = @intFromFloat(std.math.clamp(@ceil((rect.x + rad + canvas.origin.x) * canvas.scale + 1), 0, w_f));
+        const right_x0: usize = @max(left_x1, @as(usize, @intFromFloat(std.math.clamp(@floor((rect.x + rect.width - rad + canvas.origin.x) * canvas.scale - 1), 0, w_f))));
+        const right_x1: usize = @intFromFloat(std.math.clamp(@ceil((rect.x + rect.width + canvas.origin.x) * canvas.scale + 1), 0, w_f));
+
+        const top_y0: usize = @intFromFloat(std.math.clamp(@floor((rect.y + canvas.origin.y) * canvas.scale - 1), 0, h_f));
+        const top_y1: usize = @intFromFloat(std.math.clamp(@ceil((rect.y + rad + canvas.origin.y) * canvas.scale + 1), 0, h_f));
+        const bot_y0: usize = @max(top_y1, @as(usize, @intFromFloat(std.math.clamp(@floor((rect.y + rect.height - rad + canvas.origin.y) * canvas.scale - 1), 0, h_f))));
+        const bot_y1: usize = @intFromFloat(std.math.clamp(@ceil((rect.y + rect.height + canvas.origin.y) * canvas.scale + 1), 0, h_f));
+
+        const y_bands = [2][2]usize{ .{ top_y0, top_y1 }, .{ bot_y0, bot_y1 } };
+        const x_bands = [2][2]usize{ .{ left_x0, left_x1 }, .{ right_x0, right_x1 } };
+
+        for (y_bands) |yb| for (yb[0]..yb[1]) |y| {
+            const py = (@as(f64, @floatFromInt(y)) + 0.5) / canvas.scale - canvas.origin.y;
+            const row = canvas.target.pixels[y * canvas.target.width ..];
+            for (x_bands) |xb| for (xb[0]..xb[1]) |x| {
+                const px = (@as(f64, @floatFromInt(x)) + 0.5) / canvas.scale - canvas.origin.x;
+                const p: raster.Point = .{ .x = px, .y = py };
+                const rect_cov = std.math.clamp(0.5 - rect_shape.distance(p) * canvas.scale, 0, 1);
+                if (rect_cov == 0) continue;
+                const round_cov = std.math.clamp(0.5 - round_shape.distance(p) * canvas.scale, 0, 1);
+                const mask_cov = @max(0, rect_cov - round_cov);
+                if (mask_cov == 0) continue;
+                row[x] = if (mask_cov >= 1)
+                    (if (bg_solid >> 24 == 255) bg_solid else raster.over(row[x], bg_solid))
+                else
+                    raster.over(row[x], raster.colorPixel(bg, mask_cov));
+                for (shadow_steps[0..shadow_count]) |step| {
+                    const s_cov = std.math.clamp(0.5 - step.shape.distance(p) * canvas.scale, 0, 1) * mask_cov;
+                    if (s_cov == 0) continue;
+                    row[x] = if (s_cov >= 1)
+                        raster.over(row[x], step.solid)
+                    else
+                        raster.over(row[x], raster.colorPixel(.{ .red = 0, .green = 0, .blue = 0, .alpha = step.alpha }, s_cov));
+                }
+            };
+        };
+    }
+
+    const shadow_step_count = 8;
+    const ShadowStep = struct { rect: Rect, radius: f64, alpha: f64 };
+
+    fn shadowSteps(r: Rect, corner_radius: f64, offset_y: f64, spread: f64, blur: f64, alpha: f64) struct { items: [shadow_step_count]ShadowStep, len: usize } {
+        var result: [shadow_step_count]ShadowStep = undefined;
+        var len: usize = 0;
+        const outer = spread + blur;
+        const inner = spread - blur * 0.4;
+        var cum: f64 = 0;
+        for (0..shadow_step_count) |step| {
+            const t = @as(f64, @floatFromInt(step + 1)) / @as(f64, @floatFromInt(shadow_step_count));
+            const expand = outer + (inner - outer) * t;
+            const target = alpha * (t * t * (3 - 2 * t));
+            if (target <= cum or cum >= 0.999) continue;
+            const step_alpha = std.math.clamp((target - cum) / (1 - cum), 0, 1);
+            cum = target;
+            const sr: Rect = .{
+                .x = r.x - expand,
+                .y = r.y + offset_y - expand,
+                .width = r.width + 2 * expand,
+                .height = r.height + 2 * expand,
+            };
+            if (sr.width <= 0 or sr.height <= 0) continue;
+            result[len] = .{ .rect = sr, .radius = @max(0, corner_radius + expand), .alpha = step_alpha };
+            len += 1;
+        }
+        return .{ .items = result, .len = len };
+    }
+
+    fn drawShadowRect(canvas: Canvas, r: Rect, corner_radius: f64, offset_y: f64, spread: f64, blur: f64, alpha: f64, occlude_inner: bool) void {
+        if (alpha <= 0 or r.width <= 0 or r.height <= 0) return;
+        const steps = shadowSteps(r, corner_radius, offset_y, spread, blur, alpha);
+        for (steps.items[0..steps.len]) |step| {
+            const shadow_color: raster.Color = .{ .red = 0, .green = 0, .blue = 0, .alpha = step.alpha };
+            if (occlude_inner) {
+                canvas.drawRoundedExcluded(step.rect, step.radius, shadow_color, .{ .rect = r, .radius = corner_radius });
+            } else {
+                canvas.draw(&.{step.rect.shape(step.radius)}, shadow_color);
+            }
+        }
+    }
+
+    fn drawIconShadow(canvas: Canvas, icon: Image, x: f64, y: f64, size: f64, alpha: f64) void {
+        if (alpha <= 0) return;
+        const iw = icon.width;
+        const ih = icon.height;
+        if (iw == 0 or ih == 0) return;
+        const grid: usize = 64;
+        const pad: usize = 6;
+        const dim: usize = grid + 2 * pad;
+        const radius: usize = 4;
+        const sigma: f64 = 2.0;
+
+        var buf_a: [dim * dim]f64 = @splat(0);
+        var buf_b: [dim * dim]f64 = @splat(0);
+
+        const pixels = std.mem.bytesAsSlice(u32, icon.pixels);
+        const stride = icon.stride / 4;
+        const fw: f64 = @floatFromInt(iw);
+        const fh: f64 = @floatFromInt(ih);
+
+        for (0..grid) |gy| {
+            const sy_f = (@as(f64, @floatFromInt(gy)) + 0.5) * fh / @as(f64, @floatFromInt(grid)) - 0.5;
+            const y0: usize = @intFromFloat(std.math.clamp(@floor(sy_f), 0, fh - 1));
+            const y1: usize = @min(y0 + 1, ih - 1);
+            const fy = std.math.clamp(sy_f - @as(f64, @floatFromInt(y0)), 0, 1);
+            for (0..grid) |gx| {
+                const sx_f = (@as(f64, @floatFromInt(gx)) + 0.5) * fw / @as(f64, @floatFromInt(grid)) - 0.5;
+                const x0: usize = @intFromFloat(std.math.clamp(@floor(sx_f), 0, fw - 1));
+                const x1: usize = @min(x0 + 1, iw - 1);
+                const fx = std.math.clamp(sx_f - @as(f64, @floatFromInt(x0)), 0, 1);
+                const sample = blk: {
+                    const p00: f64 = @floatFromInt(pixels[y0 * stride + x0] >> 24);
+                    const p10: f64 = @floatFromInt(pixels[y0 * stride + x1] >> 24);
+                    const p01: f64 = @floatFromInt(pixels[y1 * stride + x0] >> 24);
+                    const p11: f64 = @floatFromInt(pixels[y1 * stride + x1] >> 24);
+                    const top = p00 + (p10 - p00) * fx;
+                    const bot = p01 + (p11 - p01) * fx;
+                    break :blk (top + (bot - top) * fy) / 255.0;
+                };
+                buf_a[(gy + pad) * dim + (gx + pad)] = sample;
+            }
+        }
+
+        var kernel: [2 * radius + 1]f64 = undefined;
+        var ksum: f64 = 0;
+        for (&kernel, 0..) |*k, i| {
+            const d: f64 = @floatFromInt(@as(isize, @intCast(i)) - @as(isize, @intCast(radius)));
+            k.* = @exp(-(d * d) / (2 * sigma * sigma));
+            ksum += k.*;
+        }
+        for (&kernel) |*k| k.* /= ksum;
+
+        for (0..dim) |row| {
+            for (0..dim) |col| {
+                var acc: f64 = 0;
+                for (kernel, 0..) |weight, ki| {
+                    const src_x: isize = @as(isize, @intCast(col)) + @as(isize, @intCast(ki)) - @as(isize, @intCast(radius));
+                    if (src_x >= 0 and src_x < dim) acc += weight * buf_a[row * dim + @as(usize, @intCast(src_x))];
+                }
+                buf_b[row * dim + col] = acc;
+            }
+        }
+        for (0..dim) |row| {
+            for (0..dim) |col| {
+                var acc: f64 = 0;
+                for (kernel, 0..) |weight, ki| {
+                    const src_y: isize = @as(isize, @intCast(row)) + @as(isize, @intCast(ki)) - @as(isize, @intCast(radius));
+                    if (src_y >= 0 and src_y < dim) acc += weight * buf_b[@as(usize, @intCast(src_y)) * dim + col];
+                }
+                buf_a[row * dim + col] = acc;
+            }
+        }
+
+        var shadow: [dim * dim]u32 = undefined;
+        for (0..dim) |row| {
+            for (0..dim) |col| {
+                const byte: u32 = @intFromFloat(@round(std.math.clamp(buf_a[row * dim + col] * alpha, 0, 1) * 255.0));
+                shadow[row * dim + col] = byte << 24;
+            }
+        }
+
+        const icon_scale = size / @as(f64, @floatFromInt(grid));
+        const dest = physRect(canvas, .{
+            .x = x - @as(f64, @floatFromInt(pad)) * icon_scale,
+            .y = y + 2 - @as(f64, @floatFromInt(pad)) * icon_scale,
+            .width = @as(f64, @floatFromInt(dim)) * icon_scale,
+            .height = @as(f64, @floatFromInt(dim)) * icon_scale,
+        });
+        raster.blitWithOptions(canvas.target, .{
+            .pixels = std.mem.sliceAsBytes(&shadow),
+            .width = dim,
+            .height = dim,
+            .stride = dim * 4,
+            .format = .argb,
+        }, dest, .{ .filter = .bilinear, .extend = .none }) catch {};
+    }
+
+    pub fn pill(canvas: Canvas, rect: Rect) void {
+        const radius = @min(rect.width, rect.height) / 2;
+        canvas.draw(&.{.{ .rounded_rect = .{ .rect = rect, .radius = radius } }}, .{ .red = 0, .green = 0, .blue = 0, .alpha = 0.9 });
+        if (rect.width > 1 and rect.height > 1) {
+            canvas.draw(&.{.{ .rounded_stroke = .{
+                .rect = .{ .x = rect.x + 0.5, .y = rect.y + 0.5, .width = rect.width - 1, .height = rect.height - 1 },
+                .radius = @max(0, radius - 0.5),
+                .width = 1,
+            } }}, .{ .red = 1, .green = 1, .blue = 1, .alpha = 0.1 });
+        }
+    }
+
+    pub fn paintPillMask(canvas: Canvas, rect: Rect, mask: text.Mask, color: raster.Color) void {
+        pill(canvas, rect);
+        const px = @as(i32, @intFromFloat(@round((canvas.origin.x + rect.x + 13) * canvas.scale))) + mask.left;
+        const py = @as(i32, @intFromFloat(@round((canvas.origin.y + rect.y + 7) * canvas.scale))) + mask.top;
+        mask.paintAt(canvas.target, px, py, color);
+    }
+
+    pub fn previewRect(r: Rect, hovered: bool, ease: f64) Rect {
+        if (!hovered or r.width <= 0 or r.height <= 0) return r;
+        const inc = window_active_size_inc * std.math.clamp(ease, 0, 1);
+        const scale = @min((r.width + 2 * inc) / r.width, (r.height + 2 * inc) / r.height);
+        const w = r.width * scale;
+        const h = r.height * scale;
+        return .{ .x = r.x - (w - r.width) / 2, .y = r.y - (h - r.height) / 2, .width = w, .height = h };
+    }
+
+    pub fn closeButtonRect(preview: Rect) Rect {
+        return .{
+            .x = preview.x + preview.width - close_button_radius,
+            .y = preview.y - close_button_radius,
+            .width = close_button_radius * 2,
+            .height = close_button_radius * 2,
+        };
+    }
+
+    pub fn thumbnailIndicator(canvas: Canvas, thumbnail: Rect, opacity: f64) void {
+        const r: Rect = .{ .x = thumbnail.x - 1.5, .y = thumbnail.y - 1.5, .width = thumbnail.width + 3, .height = thumbnail.height + 3 };
+        canvas.draw(&.{r.stroke(6.5, 3)}, .{ .red = 0.208, .green = 0.518, .blue = 0.894, .alpha = opacity });
+    }
+
+    pub fn workspaceProgress(canvas: Canvas, r: Rect, wallpaper: ?raster.Image, progress: f64, animated: bool) void {
+        const clamped = std.math.clamp(progress, 0, 1);
+        workspaceCard(canvas, r, wallpaper, 30 * clamped, clamped > 0, animated);
+    }
+
+    pub fn workspaceCard(canvas: Canvas, r: Rect, wallpaper: ?raster.Image, corner_radius: f64, shadow: bool, animated: bool) void {
+        if (shadow) drawShadowRect(canvas, r, corner_radius, 4, 4, 16, 0.2, true);
+        canvas.draw(&.{r.shape(corner_radius)}, .{ .red = 0.015, .green = 0.235, .blue = 0.53 });
+        if (wallpaper) |image| {
+            const iw: f64 = @floatFromInt(image.width);
+            const ih: f64 = @floatFromInt(image.height);
+            const scale = @max(r.width / iw, r.height / ih);
+            const wp_rect: Rect = .{
+                .x = r.x + (r.width - iw * scale) / 2,
+                .y = r.y + (r.height - ih * scale) / 2,
+                .width = iw * scale,
+                .height = ih * scale,
+            };
+            drawImage(canvas, image, wp_rect, r, corner_radius, 1, animated);
+        }
+    }
+
+    pub fn window(canvas: Canvas, r: Rect, icon_image: ?Image, state: WindowState) void {
+        const preview = previewRect(r, state.hovered, state.ease);
+        if (icon_image) |icon| {
+            const icon_x = preview.x + preview.width / 2 - icon_size / 2;
+            const icon_y = preview.y + preview.height - icon_size * icon_overlap;
+            drawIconShadow(canvas, icon, icon_x, icon_y, icon_size, 0.4 * state.ease);
+            const icon_rect: Rect = .{ .x = icon_x, .y = icon_y, .width = icon_size, .height = icon_size };
+            drawImage(canvas, icon, icon_rect, icon_rect, 0, state.ease, false);
+        }
+        if (state.hovered) {
+            const close_r = closeButtonRect(preview);
+            const close_cx = close_r.x + close_button_radius;
+            const close_cy = close_r.y + close_button_radius;
+            drawShadowRect(canvas, close_r, close_button_radius, 2, 0, 4, 0.2 * state.ease, false);
+            const fill_color: raster.Color = if (state.close_pressed)
+                .{ .red = 94.0 / 255.0, .green = 94.0 / 255.0, .blue = 105.0 / 255.0, .alpha = 0.98 * state.ease }
+            else if (state.close_hovered)
+                .{ .red = 80.0 / 255.0, .green = 80.0 / 255.0, .blue = 89.0 / 255.0, .alpha = 0.98 * state.ease }
+            else
+                .{ .red = 63.0 / 255.0, .green = 63.0 / 255.0, .blue = 70.0 / 255.0, .alpha = 0.98 * state.ease };
+            canvas.draw(&.{.{ .circle = .{ .center = .{ .x = close_cx, .y = close_cy }, .radius = close_button_radius } }}, fill_color);
+            canvas.draw(&.{
+                .{ .line = .{ .start = .{ .x = close_cx - 5, .y = close_cy - 5 }, .end = .{ .x = close_cx + 5, .y = close_cy + 5 }, .radius = 1 } },
+                .{ .line = .{ .start = .{ .x = close_cx + 5, .y = close_cy - 5 }, .end = .{ .x = close_cx - 5, .y = close_cy + 5 }, .radius = 1 } },
+            }, .{ .red = 1, .green = 1, .blue = 1, .alpha = state.ease });
+        }
+        if (state.hovered and state.ease > 0.01) if (state.caption) |caption| {
+            const factor: f64 = @floatFromInt(@max(1, caption.scale));
+            const pill_w = @as(f64, @floatFromInt(caption.mask.logical_width)) / factor + 26;
+            const pill_h = @as(f64, @floatFromInt(caption.mask.logical_height)) / factor + 14;
+            const icon_bottom = if (icon_image != null)
+                preview.y + preview.height - icon_size * icon_overlap + icon_size
+            else
+                preview.y + preview.height;
+            var cap_x = preview.x + preview.width / 2 - pill_w / 2;
+            if (state.bounds_width > pill_w + 16) cap_x = std.math.clamp(cap_x, 8, state.bounds_width - pill_w - 8);
+            const cap_rect: Rect = .{ .x = cap_x, .y = icon_bottom + 6, .width = pill_w, .height = pill_h };
+            paintPillMask(canvas, cap_rect, caption.mask, .{ .red = 1, .green = 1, .blue = 1, .alpha = state.ease });
+        };
+    }
+};

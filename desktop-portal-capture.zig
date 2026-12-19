@@ -2,8 +2,10 @@
 const native = @import("desktop-surface.zig");
 const form = @import("desktop-form.zig");
 const std = @import("std");
-const Image = @import("desktop-raster.zig").Image;
-const keyboard = @import("desktop-keyboard.zig");
+const raster = @import("desktop-raster.zig");
+const prefs = @import("desktop-preferences-view.zig");
+const Image = raster.Image;
+const keyboard = @import("desktop-xkb.zig");
 const mainloop = @import("desktop-loop");
 const Resources = @import("desktop-resources.zig").Resources;
 const sc = @import("desktop-screenshot.zig");
@@ -98,6 +100,7 @@ pub const Picker = struct {
     allocator: std.mem.Allocator,
     ui: *form.Form,
     parent: []u8,
+    app_label: usize,
     output: usize,
     area: ?usize = null,
     cancel: usize,
@@ -113,8 +116,8 @@ pub const Picker = struct {
         errdefer allocator.free(owned_parent);
         const ui = try form.Form.create(allocator, io, environ, loop, resources, title, self, mainloop.erase(action), &changed);
         errdefer ui.deinit();
-        _ = try ui.add(.label, app, "", false);
-        const output = try ui.add(.choice, "Screen", "", false);
+        const app_label = try ui.add(.label, app, false);
+        const output = try ui.add(.choice, "Screen", false);
         var choices: std.ArrayList(form.Option) = .empty;
         defer choices.deinit(allocator);
         const surface = ui.window.surface orelse return error.DisplayUnavailable;
@@ -126,18 +129,52 @@ pub const Picker = struct {
         }
         if (choices.items.len == 0) return error.CaptureUnavailable;
         try ui.setOptions(output, choices.items);
-        const area = if (interactive) try ui.add(.toggle, "Select an area", "", false) else null;
-        const cancel = try ui.add(.button, "Cancel", "", false);
-        const share = try ui.add(.button, "Share", "", false);
-        ui.pair(cancel, share);
-        self.* = .{ .allocator = allocator, .ui = ui, .parent = owned_parent, .output = output, .area = area, .cancel = cancel, .share = share, .callback = callback, .data = data };
+        const area = if (interactive) try ui.add(.toggle, "Select an area", false) else null;
+        const cancel = try ui.add(.button, "Cancel", false);
+        const share = try ui.add(.button, "Share", false);
+        self.* = .{ .allocator = allocator, .ui = ui, .parent = owned_parent, .app_label = app_label, .output = output, .area = area, .cancel = cancel, .share = share, .callback = callback, .data = data };
         surface.options.parent = owned_parent;
+        ui.layout = &layout;
+        ui.painter = &paint;
         ui.close_callback = mainloop.erase(closed);
         ui.shortcut = mainloop.erase(shortcut);
         ui.focus = cancel;
-        ui.window.setSize(560, ui.height);
-        try ui.window.show();
+        ui.window.setSize(520, if (area != null) 280 else 225);
+        ui.show();
         return self;
+    }
+    fn layout(ui: *form.Form) void {
+        const self: *Picker = @ptrCast(@alignCast(ui.context));
+        const w: f64 = @floatFromInt(ui.width);
+        const inner = w - 48;
+        prefs.reset(ui);
+        prefs.place(ui, self.output, .{ .x = 24, .y = 92, .width = inner, .height = 55 });
+        var y: f64 = 147;
+        if (self.area) |id| {
+            prefs.place(ui, id, .{ .x = 24, .y = y, .width = inner, .height = 55 });
+            y += 55;
+        }
+        const half = (inner - 12) / 2;
+        prefs.place(ui, self.cancel, .{ .x = 24, .y = y + 18, .width = half, .height = 38 });
+        prefs.place(ui, self.share, .{ .x = 24 + half + 12, .y = y + 18, .width = half, .height = 38 });
+    }
+    fn paint(ui: *form.Form, target: raster.Buffer, scale: u32) !void {
+        const self: *Picker = @ptrCast(@alignCast(ui.context));
+        const w: f64 = @floatFromInt(ui.width);
+        const inner = w - 48;
+        const canvas: prefs.Canvas = .{ .target = target, .scale = @floatFromInt(scale) };
+        @memset(target.pixels, 0xff222226);
+        try prefs.text(ui, canvas, ui.title, .{ .x = 24, .y = 20, .width = inner, .height = 32 }, 20, true, false, 0xffffff);
+        try prefs.text(ui, canvas, ui.get(self.app_label).title, .{ .x = 24, .y = 54, .width = inner, .height = 24 }, 14, false, false, prefs.secondary);
+        raster.rounded(canvas, .{ .x = 24, .y = 92, .width = inner, .height = if (self.area != null) @as(f64, 110) else 55 }, 12, prefs.card);
+        try prefs.field(ui, canvas, self.output);
+        if (self.area) |id| {
+            prefs.line(canvas, 24, 147, inner);
+            try prefs.toggle(ui, canvas, id);
+        }
+        try prefs.button(ui, canvas, self.cancel, false, false);
+        try prefs.button(ui, canvas, self.share, true, false);
+        try prefs.expanded(ui, canvas);
     }
     pub fn destroy(self: *Picker) void {
         self.ui.close_callback = null;

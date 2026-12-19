@@ -13,7 +13,7 @@ const device_service = @import("desktop-devices.zig");
 const dbus = @import("dbus");
 const shell_name = "org.dotfiles.Desktop";
 const shell_path = "/org/dotfiles/Desktop";
-const shell_xml = dbus_loop.commandXml(shell_name);
+const shell_xml = "<node><interface name='" ++ shell_name ++ "'><method name='Command'><arg type='as' direction='in'/></method></interface></node>";
 
 const Session = struct {
     allocator: std.mem.Allocator,
@@ -21,7 +21,7 @@ const Session = struct {
     environ: *const std.process.Environ.Map,
     loop: *mainloop.MainLoop,
     resources: *Resources,
-    bus: *dbus_loop.Source,
+    bus: *dbus.Source,
     devices: ?*device_service.Service = null,
     device_subscription: device_service.Subscriber = undefined,
     device_subscribed: bool = false,
@@ -132,8 +132,17 @@ fn runCommand(self: *Session, action: commands.Action) anyerror!void {
     if (!self.serving) return error.SessionNotRunning;
     return perform(self, action);
 }
-fn forward(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, args: []const []const u8) !void {
-    return dbus_loop.forwardCommand(allocator, io, environ, shell_name, shell_path, args);
+fn forward(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, args: []const []const u8) error{ NoSessionBus, SessionNotRunning }!void {
+    const connection = dbus.Connection.open(allocator, io, environ, .session) catch return error.NoSessionBus;
+    defer connection.close();
+    const result = connection.callBlockingRaw(.{ .destination = shell_name, .path = shell_path, .interface = shell_name, .member = "Command", .no_auto_start = true }, .{args}, 120000) catch return error.NoSessionBus;
+    defer result.deinit();
+    const reply = result.message();
+    if (reply.kind != .@"error") return;
+    const error_name = reply.error_name orelse "";
+    if (std.mem.eql(u8, error_name, "org.freedesktop.DBus.Error.ServiceUnknown") or std.mem.eql(u8, error_name, "org.freedesktop.DBus.Error.NameHasNoOwner")) return error.SessionNotRunning;
+    std.debug.print("desktop-zig: {s}\n", .{reply.errorText()});
+    std.process.exit(1);
 }
 fn dispatch(self: *Session, args: []const []const u8) !void {
     if (self.stopping) return error.SessionStopping;
@@ -230,8 +239,8 @@ pub fn main(init: std.process.Init) !void {
     }
     if (std.mem.eql(u8, args[1], "power")) return @import("desktop-power.zig").runArgs(init, args[1..]);
     if (handle == null) return forward(allocator, io, environ, args[1..]);
-    const bus = dbus_loop.acquire(allocator, io, environ, loop, .session) catch return error.NoSessionBus;
-    defer dbus_loop.release(bus);
+    const bus = dbus.acquire(allocator, io, environ, loop, .session) catch return error.NoSessionBus;
+    defer dbus.release(bus);
     if ((bus.connection.requestName(shell_name, 4) catch return error.NoSessionBus) != 1) return error.AlreadyRunning;
     var introspection = try dbus.Introspection.parse(allocator, shell_xml);
     defer introspection.deinit();
@@ -336,13 +345,12 @@ const emoji = @import("desktop-emoji.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const auth_dialog = @import("desktop-auth-dialog.zig");
 const commands = @import("desktop-command.zig");
-const dbus_loop = @import("desktop-dbus-loop.zig");
 
 const collectors = struct {
     const data = @import("desktop-panel-data.zig");
     const devices = @import("desktop-devices.zig");
-    const kinds = [_][]const u8{ "monitors", "status", "disk", "codex", "claude", "antigravity" };
-    const intervals = [_]u32{ 1, 10, 10, 240, 240, 240 };
+    const kinds = [_][]const u8{ "monitors", "disk", "codex", "claude", "antigravity" };
+    const intervals = [_]u32{ 1, 10, 240, 240, 240 };
 
     pub const Service = struct {
         allocator: std.mem.Allocator,
@@ -375,8 +383,20 @@ const collectors = struct {
             };
         }
 
+        fn publishStatus(self: *Service) void {
+            var arena = std.heap.ArenaAllocator.init(self.allocator);
+            defer arena.deinit();
+            const alloc = arena.allocator();
+            var update: data.Update = .{ .items = &.{} };
+            if (self.devices.network_service) |service| data.addNetwork(alloc, &update, &service.state) catch return;
+            data.addAudio(alloc, &update, if (self.devices.audio_service) |service| service.state(.output) else null, if (self.devices.audio_service) |service| service.state(.input) else null) catch return;
+            data.addBattery(alloc, &update, self.devices.battery_state) catch return;
+            self.panel.update("status", update);
+        }
+
         fn tick(self: *Service) bool {
-            const revision = self.panel.revision();
+            const revision = self.panel.revision;
+            if (revision != self.revision) self.publishStatus();
             for (&self.sources, kinds) |*source, kind| {
                 if (revision != self.revision) source.publish(kind);
                 if (source.remaining > 0) source.remaining -= 1;
@@ -389,7 +409,7 @@ const collectors = struct {
         fn deviceChanged(self: *Service, service: *devices.Service, event: devices.Event) void {
             if (self.dead) return;
             if (event == .battery) if (self.battery_alerts.update(service.battery_state)) |level| battery.notifyWarning(self.allocator, self.io, self.environ, self.loop, level);
-            self.sources[1].publish("status");
+            self.publishStatus();
         }
         pub fn deinit(self: *Service) void {
             self.dead = true;
@@ -416,14 +436,6 @@ const collectors = struct {
             if (self.usage_error.len != 0) {
                 update.tooltip = self.usage_error;
                 update.@"error" = self.usage_error;
-            }
-            var arena = std.heap.ArenaAllocator.init(self.owner.allocator);
-            defer arena.deinit();
-            const alloc = arena.allocator();
-            if (self.index == 1) {
-                if (self.owner.devices.network_client) |client| data.addNetwork(alloc, &update, client.state()) catch return;
-                data.addAudio(alloc, &update, if (self.owner.devices.audio_service) |service| service.state(.output) else null, if (self.owner.devices.audio_service) |service| service.state(.input) else null) catch return;
-                data.addBattery(alloc, &update, self.owner.devices.battery_state) catch return;
             }
             self.owner.panel.update(kind, update);
         }

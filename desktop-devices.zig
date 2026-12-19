@@ -13,23 +13,23 @@ pub const Service = struct {
     allocator: std.mem.Allocator,
     audio_service: ?*audio.Service = null,
     battery_service: ?*battery.Service = null,
-    network_client: ?*network.Client = null,
+    network_service: ?*network.Service = null,
     battery_state: battery.State = .{},
     subscribers: std.ArrayList(*Subscriber) = .empty,
 
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !*Service {
         const self = try allocator.create(Service);
         self.* = .{ .allocator = allocator };
-        self.audio_service = audio.Service.create(allocator, io, environ, loop, mainloop.erase(audioChanged), self) catch null;
+        self.audio_service = audio.Service.create(allocator, io, environ, loop, self) catch null;
         self.battery_service = battery.Service.create(allocator, io, loop, self) catch null;
-        self.network_client = network.Client.create(allocator, io, environ, loop, mainloop.erase(networkChanged), self) catch null;
+        self.network_service = network.Service.create(allocator, io, environ, loop, self) catch null;
         return self;
     }
     pub fn destroy(self: *Service) void {
         std.debug.assert(self.subscribers.items.len == 0);
         if (self.audio_service) |service| service.destroy();
         if (self.battery_service) |service| service.destroy();
-        if (self.network_client) |client| client.destroy();
+        if (self.network_service) |service| service.destroy();
         self.subscribers.deinit(self.allocator);
         self.allocator.destroy(self);
     }
@@ -51,14 +51,14 @@ pub const Service = struct {
             if (i < self.subscribers.items.len and self.subscribers.items[i] == subscriber) i += 1;
         }
     }
-    fn audioChanged(self: *Service, _: *audio.Service) void {
+    pub fn audioChanged(self: *Service) void {
         self.notify(.audio);
     }
     pub fn batteryChanged(self: *Service, state: battery.State) void {
         self.battery_state = state;
         self.notify(.battery);
     }
-    fn networkChanged(self: *Service, _: *network.Client) void {
+    pub fn networkChanged(self: *Service) void {
         self.notify(.network);
     }
 };

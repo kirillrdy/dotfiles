@@ -17,7 +17,7 @@ pub const Frame = struct {
     }
 };
 pub fn capture(environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop) !Frame {
-    const client = try @import("../desktop-surface.zig").Client.create(std.testing.allocator, std.testing.io, environ, loop, .{}, null, false);
+    const client = try @import("../desktop-surface.zig").Client.create(std.testing.allocator, std.testing.io, environ, loop, false);
     defer client.destroy();
     var frame: sc.FrameCapture = .{ .io = std.testing.io, .shm = client.shm.? };
     defer frame.deinit();

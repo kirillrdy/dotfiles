@@ -5,7 +5,6 @@ const std = @import("std");
 const mainloop = @import("desktop-loop");
 const linux = std.os.linux;
 const dbus = @import("dbus");
-const dbus_loop = @import("desktop-dbus-loop.zig");
 const native = @import("desktop-surface.zig");
 const Desk = @import("desktop-compositor.zig").Desk;
 const view = @import("desktop-lock-view.zig");
@@ -83,7 +82,7 @@ pub const Locker = struct {
     client: *native.Client,
     desk: *Desk,
     listener: native.Listener = undefined,
-    bus: ?*dbus_loop.Source = null,
+    bus: ?*dbus.Source = null,
     screens: std.ArrayList(*Screen) = .empty,
     view: view.View,
     prompt: login.Prompt(Locker),
@@ -127,7 +126,7 @@ pub const Locker = struct {
         self.* = .{ .allocator = allocator, .io = io, .environ = environ, .loop = loop, .client = client, .desk = desk, .view = lock_view, .prompt = .{ .loop = loop, .password = password }, .user = username, .idle = idle };
         if (!desk.setLocked(true)) return error.AlreadyLocked;
         self.locked = true;
-        self.bus = dbus_loop.acquire(allocator, io, environ, loop, .session) catch null;
+        self.bus = dbus.acquire(allocator, io, environ, loop, .session) catch null;
         self.listener = .{ .callbacks = .{ .added = mainloop.erase(outputAdded), .removed = mainloop.erase(outputRemoved) }, .data = self };
         try client.subscribe(&self.listener);
         client.flush();
@@ -148,7 +147,7 @@ pub const Locker = struct {
         self.screens.deinit(allocator);
         self.client.flush();
         self.client.release();
-        if (self.bus) |bus| dbus_loop.release(bus);
+        if (self.bus) |bus| dbus.release(bus);
         self.view.deinit();
         self.prompt.password.destroy();
         allocator.free(self.user);

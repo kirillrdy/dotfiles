@@ -2996,7 +2996,7 @@ pub const Desk = struct {
     notify: u32 = 0,
     slots: [2]Slot = .{ .{}, .{} },
     inactivity: ?*@import("desktop-idle.zig").Service = null,
-    panel: ?*@import("desktop-panel.zig").App = null,
+    panel: ?*@import("desktop-panel.zig").Service = null,
 
     const Slot = struct { previews: std.ArrayList(Preview) = .empty, serial: u64 = 0 };
     const Op = union(enum) {
@@ -5521,7 +5521,7 @@ pub const Drm = struct {
     }
 
     fn idle(self: *Drm) void {
-        if (self.session.backlog) self.session.dispatch();
+        if (self.session.connection.in.items.len > 0) self.session.dispatch();
     }
 
     pub fn paused(self: *Drm, major: u32, minor: u32) void {

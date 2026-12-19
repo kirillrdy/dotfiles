@@ -1,7 +1,7 @@
 //! Raster form controls hosted directly in native Wayland windows.
 const std = @import("std");
 const testing = @import("desktop-testing.zig");
-const keyboard = @import("desktop-keyboard.zig");
+const keyboard = @import("desktop-xkb.zig");
 const mainloop = @import("desktop-loop");
 const raster = @import("desktop-raster.zig");
 const text = @import("desktop-text.zig");
@@ -10,14 +10,13 @@ pub const host = @import("desktop-window.zig");
 const Resources = @import("desktop-resources.zig").Resources;
 const wire = host.wire;
 pub const Rect = raster.Rect;
-pub const Kind = enum { heading, label, entry, toggle, button, choice };
+pub const Kind = enum { label, entry, toggle, button, choice };
 pub const Option = struct { id: []const u8, label: []const u8 };
 pub const Item = struct {
     owner: *Form,
     id: usize,
     kind: Kind,
     title: []u8,
-    hint: []u8,
     entry: ?*input.Entry = null,
     checked: bool = false,
     entry_hash: u64 = std.hash.Wyhash.hash(0, ""),
@@ -25,22 +24,13 @@ pub const Item = struct {
     visible: bool = true,
     clip: ?Rect = null,
     always_enabled: bool = false,
-    pinned: bool = false,
-    inline_previous: bool = false,
     options: std.ArrayList(Option) = .empty,
     selected: ?usize = null,
     title_mask: ?text.Mask = null,
-    hint_mask: ?text.Mask = null,
-    choice_mask: ?text.Mask = null,
-    option_masks: std.ArrayList(text.Mask) = .empty,
     bounds: Rect = .{ .x = 24, .y = 0, .width = 512, .height = 40 },
     fn invalidate(self: *Item) void {
-        for ([_]?text.Mask{ self.title_mask, self.hint_mask, self.choice_mask }) |mask| if (mask) |m| m.deinit(self.owner.allocator);
+        if (self.title_mask) |m| m.deinit(self.owner.allocator);
         self.title_mask = null;
-        self.hint_mask = null;
-        self.choice_mask = null;
-        for (self.option_masks.items) |mask| mask.deinit(self.owner.allocator);
-        self.option_masks.clearRetainingCapacity();
     }
     fn clearOptions(self: *Item) void {
         self.invalidate();
@@ -62,9 +52,6 @@ pub const Form = struct {
     allocator: std.mem.Allocator,
     window: *host.Window,
     viewport_height: u32 = 700,
-    offset: f64 = 0,
-    image: []u32 = &.{},
-    footer_image: []u32 = &.{},
     previous: []u32 = &.{},
     previous_width: u32 = 0,
     close_callback: ?*const fn (?*anyopaque) void = null,
@@ -96,13 +83,11 @@ pub const Form = struct {
     option_cursor: usize = 0,
     width: u32 = 560,
     height: u32 = 200,
-    footer_height: u32 = 56,
     scale: u32 = 0,
     enabled: bool = true,
     updating: bool = false,
     closed: bool = false,
     renderer: text.Renderer,
-    title_mask: ?text.Mask = null,
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, title: []const u8, context: ?*anyopaque, action: *const fn (?*anyopaque, usize) void, changed: *const fn (?*anyopaque, usize) void) !*Form {
         const self = try allocator.create(Form);
         errdefer allocator.destroy(self);
@@ -122,9 +107,7 @@ pub const Form = struct {
         if (item.entry) |entry| entry.destroy();
         item.clearOptions();
         item.options.deinit(self.allocator);
-        item.option_masks.deinit(self.allocator);
         self.allocator.free(item.title);
-        self.allocator.free(item.hint);
         self.allocator.destroy(item);
     }
     pub fn deinit(self: *Form) void {
@@ -133,24 +116,19 @@ pub const Form = struct {
         self.actions.deinit(self.allocator);
         for (self.items.items) |item| self.destroyItem(item);
         self.items.deinit(self.allocator);
-        if (self.title_mask) |mask| mask.deinit(self.allocator);
         self.renderer.deinit();
         self.window.destroy();
-        self.allocator.free(self.image);
-        self.allocator.free(self.footer_image);
         self.allocator.free(self.previous);
         self.allocator.free(self.title);
         self.allocator.destroy(self);
     }
-    pub fn add(self: *Form, kind: Kind, title: []const u8, hint: []const u8, secret: bool) !usize {
+    pub fn add(self: *Form, kind: Kind, title: []const u8, secret: bool) !usize {
         try self.items.ensureUnusedCapacity(self.allocator, 1);
         const item = try self.allocator.create(Item);
         errdefer self.allocator.destroy(item);
         const owned_title = try self.allocator.dupe(u8, title);
         errdefer self.allocator.free(owned_title);
-        const owned_hint = try self.allocator.dupe(u8, hint);
-        errdefer self.allocator.free(owned_hint);
-        item.* = .{ .owner = self, .id = self.items.items.len, .kind = kind, .title = owned_title, .hint = owned_hint };
+        item.* = .{ .owner = self, .id = self.items.items.len, .kind = kind, .title = owned_title };
         if (kind == .entry) {
             item.entry = try input.Entry.create(self.allocator, self.window.io, self.window.loop, self.window.resources, mainloop.erase(entryChanged), item);
             item.entry.?.client = self.window.surface.?.client;
@@ -159,18 +137,6 @@ pub const Form = struct {
         self.items.appendAssumeCapacity(item);
         self.relayout();
         return item.id;
-    }
-    pub fn addPinned(self: *Form, kind: Kind, title: []const u8) !usize {
-        std.debug.assert(kind == .button or kind == .label);
-        const id = try self.add(kind, title, "", false);
-        self.get(id).pinned = true;
-        self.relayout();
-        return id;
-    }
-    pub fn pair(self: *Form, first: usize, second: usize) void {
-        std.debug.assert(second == first + 1 and self.get(first).kind == .button and self.get(second).kind == .button);
-        self.get(second).inline_previous = true;
-        self.relayout();
     }
     pub fn get(self: *Form, id: usize) *Item {
         return self.items.items[id];
@@ -253,8 +219,6 @@ pub const Form = struct {
                 break;
             }
         };
-        if (field.choice_mask) |mask| mask.deinit(self.allocator);
-        field.choice_mask = null;
         self.redraw();
         return field.selected != null;
     }
@@ -269,44 +233,12 @@ pub const Form = struct {
     }
     pub fn active(self: *const Form, id: usize) bool {
         const field = self.items.items[id];
-        return field.visible and (self.enabled or field.always_enabled) and field.enabled and field.kind != .heading and field.kind != .label and (field.kind != .choice or field.options.items.len != 0);
+        return field.visible and (self.enabled or field.always_enabled) and field.enabled and field.kind != .label and (field.kind != .choice or field.options.items.len != 0);
     }
     pub fn relayout(self: *Form) void {
         if (self.updating) return;
-        if (self.layout) |layout| {
-            layout(self);
-            self.updateFocus();
-            self.redraw();
-            return;
-        }
-        var y: f64 = 76;
-        var pinned_buttons: usize = 0;
-        for (self.items.items) |field| {
-            if (field.pinned) {
-                field.bounds = if (field.kind == .label) .{ .x = 24, .y = 8, .width = @floatFromInt(self.width - 48), .height = 40 } else .{ .x = 24 + @as(f64, @floatFromInt(pinned_buttons)) * @as(f64, @floatFromInt(self.width - 36)) / 2, .y = 56, .width = @as(f64, @floatFromInt(self.width - 60)) / 2, .height = 40 };
-                if (field.kind == .button) pinned_buttons += 1;
-                continue;
-            }
-            if (field.inline_previous) {
-                const previous = self.get(field.id - 1).bounds;
-                field.bounds = .{ .x = @as(f64, @floatFromInt(self.width)) / 2 + 6, .y = previous.y, .width = previous.width, .height = previous.height };
-                continue;
-            }
-            const paired = field.id + 1 < self.items.items.len and self.get(field.id + 1).inline_previous;
-            const height: f64 = switch (field.kind) {
-                .heading => 40,
-                .label => 52,
-                .entry => 100,
-                .choice => 84,
-                else => 48,
-            };
-            field.bounds = .{ .x = 24, .y = y, .width = if (paired) @as(f64, @floatFromInt(self.width - 60)) / 2 else @as(f64, @floatFromInt(self.width - 48)), .height = height - 8 };
-            if (field.entry) |entry| entry.rect = .{ .x = 24, .y = y + 26, .width = @floatFromInt(self.width - 48), .height = 40 };
-            y += height;
-            if (self.expanded == field.id) y += @as(f64, @floatFromInt(field.options.items.len * 36));
-        }
-        self.height = @intFromFloat(y + 24);
-        self.footer_height = if (pinned_buttons == 0) 56 else 112;
+        if (self.layout) |layout| layout(self);
+        self.updateFocus();
         self.redraw();
     }
     pub fn redraw(self: *Form) void {
@@ -319,25 +251,9 @@ pub const Form = struct {
     pub fn close(self: *Form) void {
         self.window.close();
     }
-    fn bodyHeight(self: *const Form) u32 {
-        var pinned = false;
-        for (self.items.items) |item| if (item.pinned and item.visible) {
-            pinned = true;
-            break;
-        };
-        return self.viewport_height -| (if (pinned) @min(self.footer_height, self.viewport_height) else @as(u32, 0));
-    }
-    fn revealBounds(self: *Form, top: f64, bottom: f64) void {
-        if (self.layout != null) return;
-        if (top < self.offset) self.offset = top;
-        if (bottom > self.offset + @as(f64, @floatFromInt(self.bodyHeight()))) self.offset = bottom - @as(f64, @floatFromInt(self.bodyHeight()));
-        self.offset = if (self.layout != null) 0 else std.math.clamp(self.offset, 0, @as(f64, @floatFromInt(self.height -| self.bodyHeight())));
-    }
     pub fn focusItem(self: *Form, id: usize) void {
         self.focus = id;
         self.updateFocus();
-        const bounds = self.get(id).bounds;
-        if (!self.get(id).pinned) self.revealBounds(bounds.y, bounds.y + bounds.height);
         if (self.reveal) |reveal| reveal(self.context, id);
         self.redraw();
     }
@@ -348,14 +264,12 @@ pub const Form = struct {
         const id = self.expanded orelse return null;
         const field = self.items.items[id];
         const top = self.optionTop(field);
-        const left = if (self.layout != null) field.bounds.x else 24;
-        const right = if (self.layout != null) field.bounds.x + field.bounds.width else @as(f64, @floatFromInt(self.width - 24));
-        if (x < left or x >= right or y < top) return null;
+        if (x < field.bounds.x or x >= field.bounds.x + field.bounds.width or y < top) return null;
         const index: usize = @intFromFloat((y - top) / 36);
         return if (index < field.options.items.len) index else null;
     }
-    fn hitSurface(self: *const Form, x: f64, y: f64, footer: bool) ?usize {
-        for (self.items.items) |field| if (field.pinned == footer and self.active(field.id) and field.bounds.contains(x, y)) {
+    fn hitItem(self: *const Form, x: f64, y: f64) ?usize {
+        for (self.items.items) |field| if (self.active(field.id) and field.bounds.contains(x, y)) {
             if (field.clip) |clip| if (!clip.contains(x, y)) continue;
             return field.id;
         };
@@ -363,7 +277,7 @@ pub const Form = struct {
     }
     pub fn optionTop(self: *const Form, field: *const Item) f64 {
         const space: f64 = @floatFromInt(field.options.items.len * 36);
-        if (self.layout != null and field.bounds.y + field.bounds.height + 8 + space > @as(f64, @floatFromInt(self.height))) return @max(46, field.bounds.y - space - 8);
+        if (field.bounds.y + field.bounds.height + 8 + space > @as(f64, @floatFromInt(self.height))) return @max(46, field.bounds.y - space - 8);
         return field.bounds.y + field.bounds.height + 8;
     }
     pub fn activate(self: *Form, id: usize) void {
@@ -389,15 +303,6 @@ pub const Form = struct {
             else => {},
         }
     }
-    fn orderedId(self: *const Form, ordinal: usize) usize {
-        var index: usize = 0;
-        for ([_]bool{ false, true }) |pinned| for (self.items.items) |field| {
-            if (field.pinned != pinned) continue;
-            if (index == ordinal) return field.id;
-            index += 1;
-        };
-        unreachable;
-    }
     pub fn handleKey(self: *Form, symbol: u32, modifiers: keyboard.Modifiers) bool {
         self.input_modifiers = modifiers;
         if (self.closed or self.window.closing) return false;
@@ -414,16 +319,9 @@ pub const Form = struct {
             const n = self.items.items.len;
             if (n == 0) return true;
             const backwards = symbol == 0xfe20 or modifiers & keyboard.shift != 0;
-            var start = if (backwards) @as(usize, 0) else n - 1;
-            if (self.focus) |focused| for (0..n) |index| {
-                if (self.orderedId(index) == focused) {
-                    start = index;
-                    break;
-                }
-            };
+            const start = self.focus orelse if (backwards) @as(usize, 0) else n - 1;
             for (1..n + 1) |step| {
-                const index = if (backwards) (start + n - step) % n else (start + step) % n;
-                const id = self.orderedId(index);
+                const id = if (backwards) (start + n - step) % n else (start + step) % n;
                 if (self.active(id)) {
                     self.focusItem(id);
                     break;
@@ -444,8 +342,6 @@ pub const Form = struct {
             } else if (self.expanded == id) {
                 const n = field.options.items.len;
                 self.option_cursor = if (symbol == 0xff52) (self.option_cursor + n - 1) % n else (self.option_cursor + 1) % n;
-                const top = self.optionTop(field) + @as(f64, @floatFromInt(self.option_cursor * 36));
-                self.revealBounds(top, top + 36);
                 self.redraw();
             } else self.activate(id);
             return true;
@@ -499,31 +395,25 @@ pub const Form = struct {
         self.pressed = null;
         self.updateFocus();
     }
-    fn coordinates(self: *Form, y: f64) struct { y: f64, footer: bool } {
-        const body: f64 = @floatFromInt(self.bodyHeight());
-        return if (y >= body) .{ .y = y - body, .footer = true } else .{ .y = y + self.offset, .footer = false };
-    }
-    pub fn pointerButton(self: *Form, pressed: bool, x: f64, screen_y: f64) void {
+    pub fn pointerButton(self: *Form, pressed: bool, x: f64, y: f64) void {
         if (self.closed or self.window.closing or self.window.blocked()) return;
-        const pos = self.coordinates(screen_y);
-        const y = pos.y;
         if (pressed) {
-            if (!pos.footer) if (self.optionHit(x, y)) |index| {
+            if (self.optionHit(x, y)) |index| {
                 self.option_cursor = index;
                 self.pressed = self.expanded;
                 return;
-            };
-            const id = self.hitSurface(x, y, pos.footer) orelse {
+            }
+            const id = self.hitItem(x, y) orelse {
                 self.expanded = null;
                 self.relayout();
                 return;
             };
             const now = std.Io.Clock.awake.now(self.window.io).toMicroseconds();
-            const double = self.last_item == id and now - self.last_click < 400_000 and @abs(x - self.last_x) < 5 and @abs(screen_y - self.last_y) < 5;
+            const double = self.last_item == id and now - self.last_click < 400_000 and @abs(x - self.last_x) < 5 and @abs(y - self.last_y) < 5;
             self.last_item = id;
             self.last_click = now;
             self.last_x = x;
-            self.last_y = screen_y;
+            self.last_y = y;
             if (double) if (self.double_clicked) |callback| {
                 self.last_item = null;
                 self.pressed = null;
@@ -556,7 +446,7 @@ pub const Form = struct {
                 }
                 return;
             };
-            if (self.hitSurface(x, y, pos.footer) == id) self.activate(id);
+            if (self.hitItem(x, y) == id) self.activate(id);
         }
     }
     fn button(self: *Form, surface: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
@@ -568,14 +458,12 @@ pub const Form = struct {
             break;
         };
         if (pressed and !self.closed and !self.window.closing and !self.window.blocked()) if (self.pressed_hook) |hook| {
-            const pos = self.coordinates(y);
-            if (hook(self.context, code, self.hitSurface(x, pos.y, pos.footer), x, pos.y)) return;
+            if (hook(self.context, code, self.hitItem(x, y), x, y)) return;
         };
         if (code == 0x110) self.pointerButton(pressed, x, y);
     }
     fn motion(self: *Form, _: *wire.Surface, x: f64, y: f64) void {
-        const pos = self.coordinates(y);
-        self.hover = self.hitSurface(x, pos.y, pos.footer);
+        self.hover = self.hitItem(x, y);
         if (self.focusedEntry()) |entry| if (entry.dragging) entry.point(x, true);
         self.redraw();
     }
@@ -585,12 +473,7 @@ pub const Form = struct {
         self.redraw();
     }
     fn scrollEvent(self: *Form, _: *wire.Surface, axis: u32, delta: f64) void {
-        if (axis != 0) return;
-        if (self.scrolled) |callback| callback(self.context, delta * 3) else {
-            self.offset += delta * 3;
-            self.offset = if (self.layout != null) 0 else std.math.clamp(self.offset, 0, @as(f64, @floatFromInt(self.height -| self.bodyHeight())));
-            self.redraw();
-        }
+        if (axis == 0) if (self.scrolled) |callback| callback(self.context, delta * 3);
     }
     fn draw(self: *Form, target: wire.Pixels) void {
         self.paintWindow(target) catch return self.close();
@@ -621,116 +504,21 @@ pub const Form = struct {
         }
         return damage;
     }
-    fn resizeImage(allocator: std.mem.Allocator, storage: *[]u32, width: u32, height: u32) !raster.Buffer {
-        const bytes = try wire.bufferSize(width, height);
-        if (storage.len != bytes / 4) {
-            const pixels = try allocator.alloc(u32, bytes / 4);
-            allocator.free(storage.*);
-            storage.* = pixels;
-        }
-        return .{ .pixels = storage.*, .width = width, .height = height };
-    }
     fn paintWindow(self: *Form, target: wire.Pixels) !void {
         const surface = self.window.surface orelse return;
         const scale = surface.output.scale;
+        const width = target.width / scale;
         self.viewport_height = target.height / scale;
-        if (self.layout != null) self.height = self.viewport_height;
-        self.prepareLayout(target.width / scale, scale);
-        if (self.layout != null) {
-            self.relayout();
-            try self.paintPixels(target, scale, false);
-            return;
-        }
-        self.offset = if (self.layout != null) 0 else std.math.clamp(self.offset, 0, @as(f64, @floatFromInt(self.height -| self.bodyHeight())));
-        const body = self.bodyHeight() * scale;
-        const image = try resizeImage(self.allocator, &self.image, target.width, @max(self.height * scale, body));
-        try self.paintPixels(image, scale, false);
-        const start: usize = @intFromFloat(self.offset * @as(f64, @floatFromInt(scale)));
-        for (0..body) |row| @memcpy(target.pixels[row * target.width ..][0..target.width], image.pixels[(start + row) * target.width ..][0..target.width]);
-        if (body < target.height) {
-            const footer = try resizeImage(self.allocator, &self.footer_image, target.width, self.footer_height * scale);
-            try self.paintPixels(footer, scale, true);
-            @memcpy(target.pixels[@as(usize, body) * target.width ..], footer.pixels[0 .. @as(usize, target.height - body) * target.width]);
-        }
-    }
-    fn makeMask(self: *Form, value: []const u8, width: u32, bold: bool) !text.Mask {
-        const scale: f64 = @floatFromInt(self.scale);
-        return self.renderer.renderLayout(self.allocator, value, .{ .weight = if (bold) 700 else 400, .size = if (bold) 15 else 14, .scale = scale, .width = width * self.scale, .lines = 2, .ellipsize = true });
-    }
-    fn prepareLayout(self: *Form, width: u32, scale: u32) void {
+        self.height = self.viewport_height;
         if (self.scale != scale or self.width != width) {
-            if (self.title_mask) |old| old.deinit(self.allocator);
-            self.title_mask = null;
             for (self.items.items) |field| field.invalidate();
             self.scale = scale;
             self.width = width;
-            self.relayout();
         }
-    }
-    fn paintPixels(self: *Form, target: raster.Buffer, scale: u32, footer: bool) !void {
-        const width = target.width / scale;
-        self.prepareLayout(width, scale);
-        if (self.painter) |painter| {
-            try painter(self, target, scale);
-            return;
-        }
-        @memset(target.pixels, 0xff242428);
-        const canvas: raster.Canvas = .{ .target = target, .scale = @floatFromInt(scale) };
-        if (self.title_mask == null) self.title_mask = try self.renderer.renderLayout(self.allocator, self.title, .{ .weight = 700, .size = 22, .scale = @floatFromInt(scale), .width = (width - 48) * scale, .ellipsize = true });
-        if (!footer) drawText(canvas, self.title_mask.?, 24, 24, 0xffffff);
-        for (self.items.items) |field| {
-            if (field.pinned != footer) continue;
-            const bounds = field.bounds;
-            const active_tint: u32 = if ((self.enabled and field.enabled) or field.kind == .label or field.kind == .heading) 0xffffff else 0x99999f;
-            if (field.title_mask == null) field.title_mask = try self.makeMask(field.title, width - 100, field.kind == .heading);
-            switch (field.kind) {
-                .heading, .label => drawText(canvas, field.title_mask.?, bounds.x, bounds.y + 6, active_tint),
-                .entry => {
-                    drawText(canvas, field.title_mask.?, bounds.x, bounds.y + 2, active_tint);
-                    try field.entry.?.paint(target, scale);
-                    if (field.hint.len != 0) {
-                        if (field.hint_mask == null) field.hint_mask = try self.makeMask(field.hint, width - 48, false);
-                        drawText(canvas, field.hint_mask.?, bounds.x, bounds.y + 72, 0xababaf);
-                    }
-                },
-                .button, .toggle, .choice => {
-                    var box = bounds;
-                    if (field.kind == .choice) {
-                        drawText(canvas, field.title_mask.?, bounds.x, bounds.y, active_tint);
-                        box.y += 26;
-                        box.height -= 26;
-                    }
-                    canvas.draw(&.{box.shape(9)}, color(if (field.kind == .toggle and field.checked) @as(u32, 0x245b98) else if (self.hover == field.id) @as(u32, 0x505055) else 0x36363c));
-                    if (field.kind == .choice) {
-                        const label = if (field.selected) |index| field.options.items[index].label else "Select…";
-                        if (field.choice_mask == null) field.choice_mask = try self.makeMask(label, width - 100, false);
-                        drawText(canvas, field.choice_mask.?, box.x + 12, box.y + 10, active_tint);
-                        canvas.draw(&.{ .{ .line = .{ .start = .{ .x = box.x + box.width - 22, .y = box.y + 18 }, .end = .{ .x = box.x + box.width - 16, .y = box.y + 24 } } }, .{ .line = .{ .start = .{ .x = box.x + box.width - 16, .y = box.y + 24 }, .end = .{ .x = box.x + box.width - 10, .y = box.y + 18 } } } }, color(active_tint));
-                    } else {
-                        drawText(canvas, field.title_mask.?, box.x + 12, box.y + 10, active_tint);
-                        if (field.kind == .toggle and field.checked) canvas.draw(&.{.{ .circle = .{ .center = .{ .x = box.x + box.width - 20, .y = box.y + 20 }, .radius = 5 } }}, color(0xffffff));
-                    }
-                    if (self.focus == field.id and self.active(field.id)) canvas.draw(&.{.{ .rounded_stroke = .{ .rect = .{ .x = box.x + 1, .y = box.y + 1, .width = box.width - 2, .height = box.height - 2 }, .radius = 8, .width = 2 } }}, color(0x99c1f1));
-                },
-            }
-            if (self.expanded == field.id) {
-                for (field.options.items, 0..) |option, index| {
-                    if (field.option_masks.items.len <= index) {
-                        const label_mask = try self.makeMask(option.label, width - 80, false);
-                        field.option_masks.append(self.allocator, label_mask) catch |err| {
-                            label_mask.deinit(self.allocator);
-                            return err;
-                        };
-                    }
-                    const top = bounds.y + bounds.height + 8 + @as(f64, @floatFromInt(index * 36));
-                    canvas.draw(&.{.{ .rounded_rect = .{ .rect = .{ .x = 24, .y = top, .width = bounds.width, .height = 36 }, .radius = 4 } }}, color(if (self.option_cursor == index) 0x245b98 else 0x36363c));
-                    drawText(canvas, field.option_masks.items[index], 36, top + 8, 0xffffff);
-                }
-            }
-        }
+        self.relayout();
+        if (self.painter) |painter| try painter(self, target, scale) else @memset(target.pixels, 0xff222226);
     }
 };
-const color = raster.hex;
 fn changedRegion(old: []const u32, new: []const u32, width: usize, height: usize, scale: u32) raster.IntRect {
     var top: usize = 0;
     while (top < height and std.mem.eql(u32, old[top * width ..][0..width], new[top * width ..][0..width])) top += 1;
@@ -754,10 +542,6 @@ fn changedRegion(old: []const u32, new: []const u32, width: usize, height: usize
     return .{ .x = @intCast(x), .y = @intCast(y), .width = @intCast((right + s - 1) / s - x), .height = @intCast((bottom + s - 1) / s - y) };
 }
 
-fn drawText(canvas: raster.Canvas, mask_value: text.Mask, x: f64, y: f64, tint: u32) void {
-    mask_value.paint(canvas, x, y, color(tint));
-}
-
 test "integration: native forms preserve selections, isolate passwords and navigate controls" {
     var env: testing.Env = undefined;
     try env.init();
@@ -777,11 +561,12 @@ test "integration: native forms preserve selections, isolate passwords and navig
     var callbacks: Callbacks = .{};
     const form = try Form.create(std.testing.allocator, std.testing.io, &env.map, &env.loop, &env.resources, "Native form", &callbacks, mainloop.erase(Callbacks.action), mainloop.erase(Callbacks.changed));
     defer form.deinit();
-    const name = try form.add(.entry, "Network name", "", false);
-    const secret = try form.add(.entry, "Password", "", true);
-    const choice = try form.add(.choice, "Saved connections", "", false);
-    const toggle = try form.add(.toggle, "Hidden network", "", false);
-    const button = try form.add(.button, "Connect", "", false);
+    const name = try form.add(.entry, "Network name", false);
+    const secret = try form.add(.entry, "Password", true);
+    const choice = try form.add(.choice, "Saved connections", false);
+    const toggle = try form.add(.toggle, "Hidden network", false);
+    const button = try form.add(.button, "Connect", false);
+    form.get(toggle).bounds = .{ .x = 24, .y = 100, .width = 200, .height = 40 };
     try form.setText(name, "Cafe 東京");
     try form.setText(secret, "private-secret");
     try form.setOptions(choice, &.{ .{ .id = "/one", .label = "First" }, .{ .id = "/two", .label = "Second" } });
@@ -819,8 +604,8 @@ test "integration: native forms preserve selections, isolate passwords and navig
     try std.testing.expectEqual(toggle, form.focus.?);
     try std.testing.expect(form.handleKey(0x20, 0));
     try std.testing.expect(form.get(toggle).checked);
-    form.pointerButton(true, form.get(toggle).bounds.x + 10, form.get(toggle).bounds.y + 10 - form.offset);
-    form.pointerButton(false, form.get(toggle).bounds.x + 10, form.get(toggle).bounds.y + 10 - form.offset);
+    form.pointerButton(true, form.get(toggle).bounds.x + 10, form.get(toggle).bounds.y + 10);
+    form.pointerButton(false, form.get(toggle).bounds.x + 10, form.get(toggle).bounds.y + 10);
     try std.testing.expect(!form.get(toggle).checked);
     form.get(toggle).enabled = false;
     form.focusItem(button);
@@ -828,28 +613,15 @@ test "integration: native forms preserve selections, isolate passwords and navig
     try std.testing.expectEqual(choice, form.focus.?);
     form.activate(button);
     try std.testing.expectEqual(@as(usize, 1), callbacks.actions);
-    const pinned = try form.addPinned(.button, "Cancel");
-    form.get(pinned).always_enabled = true;
-    _ = try form.addPinned(.label, "Validation message");
-    for ([_]u32{ 1, 2 }) |scale| {
-        const pixels = try std.testing.allocator.alloc(u32, 620 * 720 * scale * scale);
-        defer std.testing.allocator.free(pixels);
-        try form.paintPixels(.{ .pixels = pixels, .width = 620 * scale, .height = 720 * scale }, scale, false);
-        try form.paintPixels(.{ .pixels = pixels, .width = 620 * scale, .height = 720 * scale }, scale, true);
-        try std.testing.expect(form.get(pinned).bounds.y < 112);
-    }
+    const always = try form.add(.button, "Cancel", false);
+    form.get(always).always_enabled = true;
+    form.get(always).bounds = .{ .x = 24, .y = 160, .width = 200, .height = 40 };
     form.setEnabled(false);
     form.activate(button);
     try std.testing.expectEqual(@as(usize, 1), callbacks.actions);
-    const footer_y = @as(f64, @floatFromInt(form.bodyHeight())) + form.get(pinned).bounds.y + 10;
-    form.pointerButton(true, form.get(pinned).bounds.x + 10, footer_y);
-    form.pointerButton(false, form.get(pinned).bounds.x + 10, footer_y);
+    form.pointerButton(true, form.get(always).bounds.x + 10, form.get(always).bounds.y + 10);
+    form.pointerButton(false, form.get(always).bounds.x + 10, form.get(always).bounds.y + 10);
     try std.testing.expectEqual(@as(usize, 2), callbacks.actions);
-    const late_field = try form.add(.entry, "Additional property", "", false);
-    form.setEnabled(true);
-    form.focusItem(late_field);
-    try std.testing.expect(form.handleKey(0xff09, 0));
-    try std.testing.expectEqual(pinned, form.focus.?);
     form.close();
     const previous_actions = callbacks.actions;
     form.activate(button);

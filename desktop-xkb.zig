@@ -1053,3 +1053,143 @@ test "locale aliases allow spaces around the colon" {
     try std.testing.expectEqualStrings("en_US.UTF-8", context.lookup(arena.allocator(), "locale.alias", "en_US.utf8", false).?);
     try std.testing.expectEqualStrings("de_DE.UTF-8", context.lookup(arena.allocator(), "locale.alias", "de_DE.utf8", false).?);
 }
+
+pub const keys = struct {
+    pub const BackSpace: i32 = 0xff08;
+    pub const Return: i32 = 0xff0d;
+    pub const Escape: i32 = 0xff1b;
+    pub const Left: i32 = 0xff51;
+    pub const Up: i32 = 0xff52;
+    pub const Right: i32 = 0xff53;
+    pub const Down: i32 = 0xff54;
+    pub const Page_Up: i32 = 0xff55;
+    pub const Page_Down: i32 = 0xff56;
+    pub const KP_Enter: i32 = 0xff8d;
+    pub const Super_L: i32 = 0xffeb;
+    pub const Super_R: i32 = 0xffec;
+};
+pub const Modifiers = u32;
+pub const shift = 1;
+pub const control = 4;
+pub const alt = 8;
+const super = 1 << 26;
+
+pub const Keyboard = struct {
+    map: ?*Keymap = null,
+    state: ?State = null,
+    table: ?*ComposeTable = null,
+    compose: ?Compose = null,
+    pub fn deinit(self: *Keyboard) void {
+        if (self.table) |table| table.deinit();
+        if (self.map) |map| map.deinit();
+        self.* = .{};
+    }
+    pub fn load(self: *Keyboard, allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, fd: i32, format: u32, size: u32) void {
+        defer std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
+        self.deinit();
+        if (format != 1 or size == 0 or size > 16 * 1024 * 1024) return;
+        const linux = std.os.linux;
+        const memory_rc = linux.mmap(null, size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0);
+        if (linux.errno(memory_rc) != .SUCCESS) return;
+        const memory: [*]u8 = @ptrFromInt(memory_rc);
+        defer _ = linux.munmap(memory, size);
+        const bytes: [*]const u8 = @ptrCast(memory);
+        if (bytes[size - 1] != 0) return;
+        const map = Keymap.parse(allocator, bytes[0 .. size - 1]) catch return;
+        self.map = map;
+        self.state = .{ .keymap = map };
+        var locale: []const u8 = "C";
+        for ([_][]const u8{ "LC_ALL", "LC_CTYPE", "LANG" }) |name| {
+            const value = environ.get(name) orelse continue;
+            if (value.len > 0) {
+                locale = value;
+                break;
+            }
+        }
+        const directory: []const u8 = environ.get("XLOCALEDIR") orelse @import("options").XLOCALE_DIR orelse "/usr/share/X11/locale";
+        const table = ComposeTable.load(allocator, io, environ, directory, locale) orelse return;
+        self.table = table;
+        self.compose = .{ .table = table };
+    }
+    pub fn update(self: *Keyboard, depressed: u32, latched: u32, locked: u32, group: u32) void {
+        if (self.state) |*state| state.update(depressed, latched, locked, group);
+    }
+    pub fn modifiers(self: *const Keyboard) u32 {
+        const state = self.state orelse return 0;
+        var result: u32 = 0;
+        for ([_][]const u8{ "Shift", "Control", "Mod1", "Mod4" }, [_]u32{ shift, control, alt, super }) |name, bit| {
+            if (state.active(name)) result |= bit;
+        }
+        return result;
+    }
+    pub fn capsLock(self: *const Keyboard) bool {
+        return if (self.state) |state| state.active("Lock") else false;
+    }
+    pub fn symbol(self: *const Keyboard, code: u32) u32 {
+        return if (self.state) |state| state.keysym(code +| 8) else 0;
+    }
+    pub fn repeats(self: *const Keyboard, code: u32) bool {
+        return if (self.map) |map| map.repeats(code +| 8) else false;
+    }
+    pub fn reset(self: *Keyboard) void {
+        if (self.compose) |*compose| compose.reset();
+    }
+    pub fn text(self: *Keyboard, code: u32, buffer: *[128]u8) []const u8 {
+        const state = self.state orelse return "";
+        if (self.modifiers() & (control | alt | super) != 0) return "";
+        var value: []const u8 = undefined;
+        if (self.compose) |*compose| {
+            switch (compose.feed(self.symbol(code))) {
+                .composing => return "",
+                .composed => {
+                    value = compose.utf8(buffer);
+                    compose.reset();
+                },
+                .cancelled => {
+                    compose.reset();
+                    return "";
+                },
+                .nothing => value = state.utf8(code +| 8, buffer),
+            }
+        } else value = state.utf8(code +| 8, buffer);
+        if (value.len == 0 or value.len >= buffer.len) return "";
+        if (std.mem.indexOfAny(u8, value, "\x00\r\n") != null) return "";
+        for (value) |byte| if (byte < 32 or byte == 127) return "";
+        return value;
+    }
+};
+
+test "native XKB input follows modifiers, composes accents and suppresses control text" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const linux = std.os.linux;
+    var environ = try std.testing.environ.createMap(std.testing.allocator);
+    defer environ.deinit();
+    const keymap = @import("xkb-reference").us_intl;
+    const fd_rc = linux.memfd_create("native-keyboard-test", linux.MFD.CLOEXEC);
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(fd_rc));
+    const fd: linux.fd_t = @intCast(fd_rc);
+    try std.Io.File.writeStreamingAll(.{ .handle = fd, .flags = .{ .nonblocking = false } }, std.testing.io, keymap.ptr[0 .. keymap.len + 1]);
+    var keyboard: Keyboard = .{};
+    defer keyboard.deinit();
+    keyboard.load(std.testing.allocator, std.testing.io, &environ, fd, 1, @intCast(keymap.len + 1));
+    try std.testing.expect(keyboard.state != null);
+    try std.testing.expect(keyboard.compose != null);
+    var buffer: [128]u8 = @splat(0);
+    try std.testing.expectEqualStrings("a", keyboard.text(30, &buffer));
+    keyboard.update(1, 0, 0, 0);
+    try std.testing.expectEqual(@as(u32, shift), keyboard.modifiers());
+    try std.testing.expectEqualStrings("A", keyboard.text(30, &buffer));
+    keyboard.update(4, 0, 0, 0);
+    try std.testing.expectEqual(@as(u32, control), keyboard.modifiers());
+    try std.testing.expectEqualStrings("", keyboard.text(30, &buffer));
+    keyboard.update(0, 0, 0, 0);
+    try std.testing.expectEqualStrings("", keyboard.text(40, &buffer));
+    try std.testing.expectEqualStrings("é", keyboard.text(18, &buffer));
+    try std.testing.expectEqualStrings("a", keyboard.text(30, &buffer));
+    keyboard.update(1 << 7, 0, 0, 0);
+    try std.testing.expectEqualStrings("é", keyboard.text(18, &buffer));
+    keyboard.update(0, 0, 0, 0);
+    try std.testing.expect(keyboard.repeats(30));
+    try std.testing.expect(!keyboard.repeats(42));
+    try std.testing.expectEqual(@as(u32, keys.Return), keyboard.symbol(28));
+}
