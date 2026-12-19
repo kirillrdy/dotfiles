@@ -218,8 +218,9 @@ pub fn main(init: std.process.Init) !void {
     defer main_loop.deinit();
     const loop = &main_loop;
     try paths.setupDataDirs(environ, allocator);
-    const arguments = init.arena.allocator();
-    const args = try init.minimal.args.toSlice(arguments);
+    // One allocation on POSIX: the slice of pointers into argv.
+    const args = try init.minimal.args.toSlice(allocator);
+    defer allocator.free(args);
     var handle: ?*compositor.Handle = null;
     defer {
         if (handle) |started| started.stop();
@@ -230,10 +231,11 @@ pub fn main(init: std.process.Init) !void {
     const verb: []const u8 = if (args.len >= 2) args[1] else "";
     const notify_socket: ?[]const u8 = if (std.mem.eql(u8, verb, "compositor")) blk: {
         const value = environ.get("NOTIFY_SOCKET") orelse break :blk null;
-        const copy = try arguments.dupe(u8, value);
+        const copy = try allocator.dupe(u8, value);
         _ = environ.swapRemove("NOTIFY_SOCKET");
         break :blk copy;
     } else null;
+    defer if (notify_socket) |socket| allocator.free(socket);
     if (std.mem.eql(u8, verb, "compositor")) handle = try compositor.Handle.start(allocator, io, environ, loop, &resources, .session);
     const name = std.fs.path.basename(args[0]);
     if (std.mem.eql(u8, name, "desktop-askpass")) {
