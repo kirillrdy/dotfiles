@@ -194,7 +194,6 @@ test {
     _ = @import("desktop-dm.zig");
     _ = @import("desktop-idle.zig");
     _ = @import("desktop-osd.zig");
-    _ = @import("desktop-command.zig");
     _ = @import("desktop-settings.zig");
     _ = @import("desktop-lock-auth.zig");
 }

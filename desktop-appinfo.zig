@@ -340,7 +340,6 @@ fn appendVariants(allocator: std.mem.Allocator, names: *std.ArrayList([]const u8
     }
 }
 
-
 /// Splits an Exec line on whitespace; double quotes group words and `\"` is a
 /// literal quote. Free the result with `freeArgv`.
 fn splitCommand(allocator: std.mem.Allocator, command: []const u8) ![][]u8 {
@@ -378,7 +377,7 @@ fn reapDetached(ptr: *anyopaque) bool {
     return (linux.errno(rc) == .SUCCESS and rc == 0) or linux.errno(rc) == .INTR;
 }
 
-fn spawnDetached(io: std.Io, environ: *const std.process.Environ.Map, gpa: std.mem.Allocator, loop: ?*mainloop.MainLoop, args: []const []const u8, options: DetachedOptions) SpawnError!void {
+pub fn spawnDetached(io: std.Io, environ: *const std.process.Environ.Map, gpa: std.mem.Allocator, loop: ?*mainloop.MainLoop, args: []const []const u8, options: DetachedOptions) SpawnError!void {
     if (args.len == 0) return error.EmptyCommand;
     var extra_env: ?std.process.Environ.Map = null;
     defer if (extra_env) |*m| m.deinit();
