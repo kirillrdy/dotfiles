@@ -39,7 +39,7 @@ const Client = struct {
         self.allocator.destroy(self);
     }
 };
-const State = enum { creating, created, selecting, selected, starting, started };
+const State = enum { creating, created, selected, starting, started };
 const Session = struct {
     server: *Server,
     owner: []const u8,
@@ -254,7 +254,6 @@ pub const Request = struct {
     dialog: ?*FileChooser = null,
     screenshot: ?*Capture.Operation = null,
     picker: ?*Capture.Picker = null,
-    idle: u32 = 0,
 
     fn create(server: *Server, client_info: *Client, interface: []const u8, method: []const u8, options: Dict, kind: Kind) !*Request {
         if (server.requests.items.len >= 128) return error.TooManyRequests;
@@ -323,7 +322,6 @@ pub const Request = struct {
         const server = self.server;
         const had_idle = self.inhibit_idle;
         self.inhibit_idle = false;
-        self.server.loop.cancel(&self.idle);
         if (self.inhibit_bus) |source| {
             if (self.inhibit_serial != 0) source.connection.cancel(self.inhibit_serial);
             dbus.release(source);
@@ -453,13 +451,12 @@ fn screencast(server: *Server, client_info: *Client, method: []const u8, args: [
     errdefer request.destroy();
     request.session_handle = try server.allocator.dupe(u8, session_info.handle);
     session_info.pending = request;
-    if (std.mem.eql(u8, method, "Start")) {
-        request.picker = try Capture.Picker.create(server.allocator, server.io, server.environ, server.loop, server.resources, client_info.app, try message.arena.dupe(u8, args[1].string), "Share your screen", false, mainloop.erase(Request.picked), request);
-        session_info.state = .starting;
-    } else {
-        session_info.state = if (std.mem.eql(u8, method, "CreateSession")) .creating else .selecting;
-        request.server.loop.later(&request.idle, request, Request.nativeFinished);
+    if (!std.mem.eql(u8, method, "Start")) {
+        replyHandle(server, message, request.handle);
+        return request.nativeFinished();
     }
+    request.picker = try Capture.Picker.create(server.allocator, server.io, server.environ, server.loop, server.resources, client_info.app, try message.arena.dupe(u8, args[1].string), "Share your screen", false, mainloop.erase(Request.picked), request);
+    session_info.state = .starting;
     replyHandle(server, message, request.handle);
 }
 fn screenshot(server: *Server, client_info: *Client, method: []const u8, args: []const dbus.Value, message: *const dbus.Message) !void {

@@ -20,51 +20,49 @@ const session = struct {
     const Action = enum { @"suspend", reboot, poweroff, logout };
     const Result = union(enum) { success, cancelled, failure: []const u8 };
 
-    fn perform(environ: *const std.process.Environ.Map, allocator: std.mem.Allocator, loop: *mainloop.MainLoop, action: Action, controls: *Controls) ?*Job {
-        const job = allocator.create(Job) catch {
-            controls.sessionDone(.{ .failure = "Could not allocate session action" });
-            return null;
-        };
-        job.* = .{ .allocator = allocator, .environ = environ, .loop = loop, .action = action, .controls = controls };
+    /// Starts the first logind call; the result arrives through `Controls.sessionDone`
+    /// unless this fails.
+    fn perform(environ: *const std.process.Environ.Map, allocator: std.mem.Allocator, loop: *mainloop.MainLoop, action: Action, controls: *Controls) !*Job {
+        const job = try allocator.create(Job);
+        errdefer allocator.destroy(job);
+        job.* = .{ .allocator = allocator, .action = action, .controls = controls, .source = undefined };
+        const session_id = if (action == .logout) environ.get("XDG_SESSION_ID") orelse "" else "";
+        job.session_id = if (session_id.len != 0) try allocator.dupe(u8, session_id) else null;
+        errdefer if (job.session_id) |id| allocator.free(id);
+        job.source = try dbus.acquire(allocator, loop.io, environ, loop, .system);
+        errdefer dbus.release(job.source);
         if (action == .logout) {
-            if (environ.get("XDG_SESSION_ID")) |id| {
-                if (id.len != 0) job.session_id = allocator.dupe(u8, id) catch {
-                    allocator.destroy(job);
-                    controls.sessionDone(.{ .failure = "Could not allocate session ID" });
-                    return null;
-                };
+            if (job.session_id) |id| {
+                job.stage = .action;
+                try job.call(path, manager, "TerminateSession", .{@as([]const u8, id)}, 5000);
+            } else {
+                job.stage = .session;
+                try job.call(path, manager, "GetSessionByPID", .{@as(u32, @intCast(std.os.linux.getpid()))}, 5000);
             }
+        } else {
+            try job.call(path, manager, switch (action) {
+                .@"suspend" => "CanSuspend",
+                .reboot => "CanReboot",
+                .poweroff => "CanPowerOff",
+                .logout => unreachable,
+            }, .{}, 5000);
         }
-        loop.later(&job.idle, job, Job.start);
         return job;
     }
 
     const Job = struct {
         allocator: std.mem.Allocator,
-        environ: *const std.process.Environ.Map,
-        loop: *mainloop.MainLoop,
         action: Action,
-        idle: u32 = 0,
-        cancelled: bool = false,
         controls: *Controls,
-        source: ?*dbus.Source = null,
+        source: *dbus.Source,
         serial: u32 = 0,
         session_id: ?[]u8 = null,
         stage: enum { capability, session, action } = .capability,
         message: [512]u8 = @splat(0),
 
-        fn cancel(self: *Job) void {
-            if (self.cancelled) return;
-            self.cancelled = true;
-            self.loop.cancel(&self.idle);
-            self.loop.later(&self.idle, self, finishCancelled);
-        }
         fn finish(self: *Job, result: Result) void {
-            self.loop.cancel(&self.idle);
-            if (self.source) |source| {
-                source.connection.cancel(self.serial);
-                dbus.release(source);
-            }
+            self.source.connection.cancel(self.serial);
+            dbus.release(self.source);
             self.controls.sessionDone(result);
             if (self.session_id) |id| self.allocator.free(id);
             self.allocator.destroy(self);
@@ -73,44 +71,23 @@ const session = struct {
             const text = std.fmt.bufPrint(&self.message, format, args) catch "Session action failed";
             self.finish(.{ .failure = text });
         }
-        fn finishCancelled(self: *Job) void {
-            self.finish(.cancelled);
+        fn call(self: *Job, object: []const u8, interface: []const u8, method: []const u8, args: anytype, timeout: u32) !void {
+            self.serial = try self.source.connection.call(.{ .destination = name, .path = object, .interface = interface, .member = method }, args, timeout, mainloop.erase(replied), self);
         }
-        fn start(self: *Job) void {
-            self.source = dbus.acquire(self.allocator, self.loop.io, self.environ, self.loop, .system) catch |err| return self.fail("Could not connect to the system bus: {s}", .{@errorName(err)});
-            if (self.action == .logout) {
-                if (self.session_id) |id| {
-                    self.stage = .action;
-                    self.call(path, manager, "TerminateSession", .{@as([]const u8, id)}, 5000);
-                } else {
-                    self.stage = .session;
-                    self.call(path, manager, "GetSessionByPID", .{@as(u32, @intCast(std.os.linux.getpid()))}, 5000);
-                }
-            } else {
-                self.call(path, manager, switch (self.action) {
-                    .@"suspend" => "CanSuspend",
-                    .reboot => "CanReboot",
-                    .poweroff => "CanPowerOff",
-                    .logout => unreachable,
-                }, .{}, 5000);
-            }
-        }
-        fn call(self: *Job, object: []const u8, interface: []const u8, method: []const u8, args: anytype, timeout: u32) void {
-            const connection = self.source.?.connection;
-            self.serial = connection.call(.{ .destination = name, .path = object, .interface = interface, .member = method }, args, timeout, mainloop.erase(replied), self) catch |err| return self.fail("Could not call {s}: {s}", .{ method, @errorName(err) });
+        fn next(self: *Job, object: []const u8, interface: []const u8, method: []const u8, args: anytype, timeout: u32) void {
+            self.call(object, interface, method, args, timeout) catch |err| self.fail("Could not call {s}: {s}", .{ method, @errorName(err) });
         }
         fn replied(self: *Job, reply: dbus.Reply) void {
             const message = switch (reply) {
                 .ok => |value| value,
                 .failed => |failure| return self.fail("{s}: {s}", .{ failure.name, failure.text }),
             };
-            if (self.cancelled) return self.finish(.cancelled);
             switch (self.stage) {
                 .action => self.finish(.success),
                 .session => {
                     const found = message.read(struct { dbus.ObjectPath }) catch return self.fail("Unexpected reply to GetSessionByPID", .{});
                     self.stage = .action;
-                    self.call(found[0].value, name ++ ".Session", "Terminate", .{}, 5000);
+                    self.next(found[0].value, name ++ ".Session", "Terminate", .{}, 5000);
                 },
                 .capability => {
                     const value = message.read(struct { []const u8 }) catch return self.fail("Unexpected reply to the capability query", .{});
@@ -120,7 +97,7 @@ const session = struct {
                         return;
                     }
                     self.stage = .action;
-                    self.call(path, manager, switch (self.action) {
+                    self.next(path, manager, switch (self.action) {
                         .@"suspend" => "Suspend",
                         .reboot => "Reboot",
                         .poweroff => "PowerOff",
@@ -512,7 +489,10 @@ pub const Controls = struct {
         self.view.model.session_busy = true;
         self.redraw();
         self.refs += 1;
-        self.session_job = session.perform(self.environ, self.allocator, self.loop, action, self);
+        self.session_job = session.perform(self.environ, self.allocator, self.loop, action, self) catch |err| {
+            var buffer: [128]u8 = undefined;
+            return self.sessionDone(.{ .failure = std.fmt.bufPrint(&buffer, "Could not start session action: {s}", .{@errorName(err)}) catch "Could not start session action" });
+        };
     }
     pub fn sessionDone(self: *Controls, result: session.Result) void {
         defer self.release();
@@ -725,7 +705,7 @@ pub const Controls = struct {
         if (self.devices.audio_service) |service| service.cancel(self);
         if (self.session_job) |job| {
             self.session_job = null;
-            job.cancel();
+            job.finish(.cancelled);
         }
         self.devices.unsubscribe(&self.subscription);
         if (self.dialog) |dialog| dialog.respond(false);
