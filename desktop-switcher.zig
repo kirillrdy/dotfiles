@@ -123,7 +123,8 @@ fn present(self: *Switcher, snapshot: *const Snapshot) !void {
     if (self.renderer == null) self.renderer = .{ .resources = self.resources };
     if (!snapshot.visible or snapshot.len == 0) {
         stopPreviews(self, allocator);
-        self.latest = .{};
+        self.latest.visible = false;
+        self.latest.window_selection = false;
         if (self.window) |value| value.hide();
         return;
     }
@@ -167,7 +168,7 @@ fn present(self: *Switcher, snapshot: *const Snapshot) !void {
     if (!same_items) loadAssets(self, allocator, snapshot, &apps, target.scale);
     const old_selected = selected(&self.latest);
     const new_selected = selected(snapshot);
-    const changed_app = moved or old_selected == null or new_selected == null or !sameApp(old_selected.?, new_selected.?);
+    const changed_app = moved or !self.latest.visible or old_selected == null or new_selected == null or !sameApp(old_selected.?, new_selected.?);
     const leaving_windows = self.latest.window_selection and !snapshot.window_selection;
     self.displayed = apps;
     self.latest = snapshot.*;

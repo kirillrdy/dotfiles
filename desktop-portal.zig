@@ -169,6 +169,7 @@ const Server = struct {
     fn closeSession(self: *Server, item: *Session) void {
         if (item.pending) |request| {
             item.pending = null;
+            if (request.session_handle) |handle| self.allocator.free(handle);
             request.session_handle = null;
             request.close();
         }

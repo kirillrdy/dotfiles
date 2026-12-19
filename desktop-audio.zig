@@ -494,7 +494,9 @@ const pw_registry = struct {
         defer test_loop.deinit();
         const loop = &test_loop;
         const allocator = std.testing.allocator;
-        var registry_value = Registry{ .allocator = allocator, .io = std.testing.io, .loop = loop, .service = undefined, .ready = true };
+        var service_value = Service{ .allocator = allocator, .io = std.testing.io, .environ = undefined, .loop = loop, .owner = undefined };
+        defer loop.cancel(&service_value.idle);
+        var registry_value = Registry{ .allocator = allocator, .io = std.testing.io, .loop = loop, .service = &service_value, .ready = true };
         defer registry_value.barriers.deinit(allocator);
         try registry_value.barriers.append(allocator, .{ .sequence = 100, .ticket = 1 });
         try registry_value.barriers.append(allocator, .{ .sequence = 101, .ticket = 2 });
@@ -503,6 +505,7 @@ const pw_registry = struct {
         try std.testing.expectEqual(@as(u64, 0), registry_value.completed);
         registry_value.done(spa.PW_ID_CORE, 101);
         try std.testing.expectEqual(@as(u64, 2), registry_value.completed);
+        try std.testing.expect(service_value.idle != 0);
         try std.testing.expectEqual(@as(usize, 1), registry_value.barriers.items.len);
         registry_value.done(spa.PW_ID_CORE, 100);
         try std.testing.expectEqual(@as(u64, 2), registry_value.completed);

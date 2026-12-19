@@ -522,7 +522,18 @@ pub fn send(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proces
                 self.allocator.free(self.note.app);
                 self.allocator.destroy(self);
             }
-            if (self.loop.getShared(Service, Service.shared_key)) |service| service.post(self.note);
+            if (self.loop.getShared(Service, Service.shared_key)) |service| {
+                service.post(self.note);
+                return false;
+            }
+            const source = dbus.acquire(self.allocator, self.io, self.environ, self.loop, .session) catch |err| {
+                std.log.warn("notification: no session bus: {s}", .{@errorName(err)});
+                return false;
+            };
+            defer dbus.release(source);
+            const hints: Hints = .{ .entries = &.{.{ .key = "urgency", .value = .{ .byte = self.note.urgency } }} };
+            const target: dbus.Connection.Call = .{ .destination = "org.freedesktop.Notifications", .path = "/org/freedesktop/Notifications", .interface = "org.freedesktop.Notifications", .member = "Notify" };
+            source.connection.send(target, .{ self.note.app, @as(u32, 0), self.note.icon, self.note.summary, self.note.body, @as([]const []const u8, &.{}), hints, @as(i32, -1) }) catch |err| std.log.warn("notification: {s}", .{@errorName(err)});
             return false;
         }
     };
