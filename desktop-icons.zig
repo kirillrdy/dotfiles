@@ -33,13 +33,24 @@ const Directory = struct {
         return @max(0, @max(low - requested, requested - high));
     }
 };
-const Theme = struct { name: []const u8, dirs: std.ArrayList(Directory) = .empty, inherits: std.ArrayList([]const u8) = .empty };
+const Theme = struct {
+    name: []const u8,
+    dirs: std.ArrayList(Directory) = .empty,
+    inherits: std.ArrayList([]const u8) = .empty,
+
+    fn deinit(self: *Theme, allocator: std.mem.Allocator) void {
+        allocator.free(self.name);
+        for (self.dirs.items) |dir| allocator.free(dir.path);
+        self.dirs.deinit(allocator);
+        for (self.inherits.items) |parent| allocator.free(parent);
+        self.inherits.deinit(allocator);
+    }
+};
 const Cached = struct { name: []const u8, size: u32, scale: u32, path: ?[]const u8 };
 
 pub const Resolver = struct {
+    allocator: std.mem.Allocator,
     io: std.Io,
-    arena: std.heap.ArenaAllocator,
-    scratch: std.heap.ArenaAllocator,
     roots: []const []const u8,
     theme: []const u8,
     themes: std.ArrayList(Theme) = .empty,
@@ -47,48 +58,62 @@ pub const Resolver = struct {
     cache_cursor: usize = 0,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, roots: []const []const u8, theme: []const u8) !Resolver {
-        var arena = std.heap.ArenaAllocator.init(allocator);
-        errdefer arena.deinit();
-        const alloc = arena.allocator();
-        const owned = try alloc.alloc([]const u8, roots.len);
-        for (owned, roots) |*out, root| out.* = try alloc.dupe(u8, root);
-        const owned_theme = try alloc.dupe(u8, theme);
-        return .{ .io = io, .arena = arena, .scratch = std.heap.ArenaAllocator.init(allocator), .roots = owned, .theme = owned_theme };
+        const owned = try allocator.alloc([]const u8, roots.len);
+        var copied: usize = 0;
+        errdefer {
+            for (owned[0..copied]) |root| allocator.free(root);
+            allocator.free(owned);
+        }
+        for (owned, roots) |*out, root| {
+            out.* = try allocator.dupe(u8, root);
+            copied += 1;
+        }
+        return .{ .allocator = allocator, .io = io, .roots = owned, .theme = try allocator.dupe(u8, theme) };
     }
     pub fn deinit(self: *Resolver) void {
-        const alloc = self.arena.child_allocator;
+        const alloc = self.allocator;
         for (self.cache.items) |entry| {
             alloc.free(entry.name);
             if (entry.path) |path| alloc.free(path);
         }
         self.cache.deinit(alloc);
-        self.scratch.deinit();
-        self.arena.deinit();
+        for (self.themes.items) |*theme| theme.deinit(alloc);
+        self.themes.deinit(alloc);
+        for (self.roots) |root| alloc.free(root);
+        alloc.free(self.roots);
+        alloc.free(self.theme);
     }
     fn themeInfo(self: *Resolver, name: []const u8) !usize {
         for (self.themes.items, 0..) |theme, i| if (std.mem.eql(u8, theme.name, name)) return i;
-        const alloc = self.arena.allocator();
+        const alloc = self.allocator;
         var theme: Theme = .{ .name = try alloc.dupe(u8, name) };
+        errdefer theme.deinit(alloc);
         for (self.roots) |root| {
-            const path = try std.fmt.allocPrint(alloc, "{s}/{s}/index.theme", .{ root, name });
-            var index = KeyFile.load(self.arena.child_allocator, self.io, path, 1 << 20) orelse continue;
+            var buffer: [4096]u8 = undefined;
+            const path = std.fmt.bufPrint(&buffer, "{s}/{s}/index.theme", .{ root, name }) catch continue;
+            var index = KeyFile.load(alloc, self.io, path, 1 << 20) orelse continue;
             defer index.deinit();
             for (index.entries.items) |entry| {
                 const section = entry.group;
                 const key = entry.key;
                 const value = std.mem.trimEnd(u8, entry.value, " \t");
                 if (std.mem.eql(u8, section, "Icon Theme")) {
-                    if (std.mem.eql(u8, key, "Inherits")) try list(alloc, &theme.inherits, value);
-                    if (std.mem.eql(u8, key, "Directories") or std.mem.eql(u8, key, "ScaledDirectories")) {
-                        var dirs: std.ArrayList([]const u8) = .empty;
-                        try list(alloc, &dirs, value);
-                        for (dirs.items) |dir| {
-                            var found = false;
-                            for (theme.dirs.items) |existing| if (std.mem.eql(u8, existing.path, dir)) {
-                                found = true;
-                                break;
-                            };
-                            if (!found) try theme.dirs.append(alloc, .{ .path = dir });
+                    const inherits = std.mem.eql(u8, key, "Inherits");
+                    if (!inherits and !std.mem.eql(u8, key, "Directories") and !std.mem.eql(u8, key, "ScaledDirectories")) continue;
+                    var parts = std.mem.splitScalar(u8, value, ',');
+                    while (parts.next()) |raw| {
+                        const part = std.mem.trim(u8, raw, " \t");
+                        if (part.len == 0) continue;
+                        if (inherits) {
+                            try theme.inherits.ensureUnusedCapacity(alloc, 1);
+                            theme.inherits.appendAssumeCapacity(try alloc.dupe(u8, part));
+                            continue;
+                        }
+                        for (theme.dirs.items) |existing| {
+                            if (std.mem.eql(u8, existing.path, part)) break;
+                        } else {
+                            try theme.dirs.ensureUnusedCapacity(alloc, 1);
+                            theme.dirs.appendAssumeCapacity(.{ .path = try alloc.dupe(u8, part) });
                         }
                     }
                 } else for (theme.dirs.items) |*dir| {
@@ -110,19 +135,20 @@ pub const Resolver = struct {
         }
         if (theme.dirs.items.len == 0 and std.mem.eql(u8, name, "hicolor")) {
             for ([_][]const u8{ "actions", "apps", "categories", "devices", "emblems", "mimetypes", "places", "status" }) |context| {
-                try theme.dirs.append(alloc, .{ .path = try std.fmt.allocPrint(alloc, "scalable/{s}", .{context}), .size = 16, .kind = .scalable, .min = 1, .max = 512 });
+                try theme.dirs.ensureUnusedCapacity(alloc, 1);
+                theme.dirs.appendAssumeCapacity(.{ .path = try std.fmt.allocPrint(alloc, "scalable/{s}", .{context}), .size = 16, .kind = .scalable, .min = 1, .max = 512 });
             }
         }
         try self.themes.append(alloc, theme);
         return self.themes.items.len - 1;
     }
-    fn inTheme(self: *Resolver, name: []const u8, size: u32, scale: u32, theme_name: []const u8, visited: *std.ArrayList([]const u8)) anyerror!?[]const u8 {
+    /// Found paths are written to `found`; the result is a slice of it.
+    fn inTheme(self: *Resolver, name: []const u8, size: u32, scale: u32, theme_name: []const u8, visited: *std.ArrayList([]const u8), found: *[4096]u8) anyerror!?[]const u8 {
         for (visited.items) |old| if (std.mem.eql(u8, old, theme_name)) return null;
-        if (visited.items.len >= 64 or !validName(theme_name)) return null;
-        const alloc = self.scratch.allocator();
+        if (visited.items.len >= visited.capacity or !validName(theme_name)) return null;
         const index = try self.themeInfo(theme_name);
         const theme = self.themes.items[index];
-        try visited.append(alloc, theme.name);
+        visited.appendAssumeCapacity(theme.name);
         var best: ?[]const u8 = null;
         var best_dir: ?Directory = null;
         var distance: i64 = std.math.maxInt(i64);
@@ -155,7 +181,7 @@ pub const Resolver = struct {
                     }
                 };
                 for (self.roots) |root| {
-                    if (try self.file(root, theme.name, dir.path, name)) |path| {
+                    if (self.file(root, theme.name, dir.path, name, found)) |path| {
                         if (exact) return path;
                         best = path;
                         best_dir = dir;
@@ -166,15 +192,16 @@ pub const Resolver = struct {
             }
             if (best != null) return best;
         }
-        for (theme.inherits.items) |parent| if (try self.inTheme(name, size, scale, parent, visited)) |path| return path;
+        for (theme.inherits.items) |parent| if (try self.inTheme(name, size, scale, parent, visited, found)) |path| return path;
         return null;
     }
-    fn file(self: *Resolver, root: []const u8, theme: []const u8, dir: []const u8, name: []const u8) !?[]const u8 {
+    fn file(self: *Resolver, root: []const u8, theme: []const u8, dir: []const u8, name: []const u8, found: *[4096]u8) ?[]const u8 {
         var buf: [4096]u8 = undefined;
         for ([_][]const u8{ ".png", ".symbolic.png", ".svg", ".xpm" }) |ext| {
             const path = std.fmt.bufPrint(&buf, "{s}/{s}/{s}/{s}{s}", .{ root, theme, dir, name, ext }) catch continue;
             if (std.Io.Dir.cwd().access(self.io, path, .{ .read = true })) |_| {
-                return try self.scratch.allocator().dupe(u8, path);
+                @memcpy(found[0..path.len], path);
+                return found[0..path.len];
             } else |_| {}
         }
         return null;
@@ -182,17 +209,18 @@ pub const Resolver = struct {
     pub fn lookup(self: *Resolver, name: []const u8, size: u32, scale: u32) !?[]const u8 {
         if (!validName(name) or size == 0 or size > 4096 or scale == 0 or scale > 8) return null;
         for (self.cache.items) |entry| if (entry.size == size and entry.scale == scale and std.mem.eql(u8, entry.name, name)) return entry.path;
-        _ = self.scratch.reset(.retain_capacity);
-        var visited: std.ArrayList([]const u8) = .empty;
-        var path = try self.inTheme(name, size, scale, self.theme, &visited);
-        if (path == null) path = try self.inTheme(name, size, scale, "hicolor", &visited);
+        var visited_buffer: [64][]const u8 = undefined;
+        var visited: std.ArrayList([]const u8) = .initBuffer(&visited_buffer);
+        var found: [4096]u8 = undefined;
+        var path = try self.inTheme(name, size, scale, self.theme, &visited, &found);
+        if (path == null) path = try self.inTheme(name, size, scale, "hicolor", &visited, &found);
         if (path == null) for (self.roots) |root| {
-            if (try self.file(root, "", "", name)) |found| {
-                path = found;
+            if (self.file(root, "", "", name, &found)) |value| {
+                path = value;
                 break;
             }
         };
-        const alloc = self.arena.child_allocator;
+        const alloc = self.allocator;
         const key = try alloc.dupe(u8, name);
         errdefer alloc.free(key);
         const owned_path = if (path) |value| try alloc.dupe(u8, value) else null;
@@ -213,13 +241,6 @@ pub const Resolver = struct {
 
 fn validName(name: []const u8) bool {
     return name.len > 0 and name.len < 256 and std.mem.indexOfAny(u8, name, "/\\\x00") == null and !std.mem.eql(u8, name, ".") and !std.mem.eql(u8, name, "..");
-}
-fn list(allocator: std.mem.Allocator, out: *std.ArrayList([]const u8), value: []const u8) !void {
-    var parts = std.mem.splitScalar(u8, value, ',');
-    while (parts.next()) |raw| {
-        const part = std.mem.trim(u8, raw, " \t");
-        if (part.len != 0) try out.append(allocator, try allocator.dupe(u8, part));
-    }
 }
 
 pub fn userTheme(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, dirs: *const files.Dirs) !Resolver {

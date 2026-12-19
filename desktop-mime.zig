@@ -9,7 +9,8 @@ pub const unknown = "application/octet-stream";
 pub const empty = "application/x-zerosize";
 
 pub const Database = struct {
-    arena: std.heap.ArenaAllocator,
+    /// File contents the globs, aliases, subclasses and magic rules point into.
+    files: std.ArrayList([]u8) = .empty,
     literals: std.ArrayList(Glob) = .empty,
     suffixes: std.ArrayList(Glob) = .empty,
     patterns: std.ArrayList(Glob) = .empty,
@@ -22,49 +23,64 @@ pub const Database = struct {
     const Match = struct { priority: u32, mime: []const u8, rules: []const Rule };
     const Rule = struct { indent: u32, start: usize, range: usize, value: []const u8, mask: ?[]const u8 };
 
-    pub fn load(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, dirs: *const paths.Dirs) !*Database {
-        const self = try gpa.create(Database);
-        self.* = .{ .arena = .init(gpa) };
-        errdefer self.deinit();
-        const allocator = self.arena.allocator();
+    pub fn load(gpa: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, dirs: *const paths.Dirs) !Database {
+        var self: Database = .{};
+        errdefer self.deinit(gpa);
         var directories: std.ArrayList([]const u8) = .empty;
-        try paths.appendDataDirs(allocator, &directories, environ, dirs, "mime");
+        defer {
+            for (directories.items) |directory| gpa.free(directory);
+            directories.deinit(gpa);
+        }
+        try paths.appendDataDirs(gpa, &directories, environ, dirs, "mime");
         for (directories.items) |directory| {
-            if (read(allocator, io, directory, "globs2")) |data| try self.addGlobs(allocator, data);
-            if (read(allocator, io, directory, "aliases")) |data| {
+            if (self.read(gpa, io, directory, "globs2")) |data| try self.addGlobs(gpa, data);
+            if (self.read(gpa, io, directory, "aliases")) |data| {
                 var lines = std.mem.splitScalar(u8, data, '\n');
                 while (lines.next()) |line| {
                     const space = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
-                    const result = try self.aliases.getOrPut(allocator, line[0..space]);
+                    const result = try self.aliases.getOrPut(gpa, line[0..space]);
                     if (!result.found_existing) result.value_ptr.* = line[space + 1 ..];
                 }
             }
-            if (read(allocator, io, directory, "subclasses")) |data| {
+            if (self.read(gpa, io, directory, "subclasses")) |data| {
                 var lines = std.mem.splitScalar(u8, data, '\n');
                 while (lines.next()) |line| {
                     const space = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
-                    const result = try self.parents.getOrPut(allocator, line[0..space]);
+                    const result = try self.parents.getOrPut(gpa, line[0..space]);
                     if (!result.found_existing) result.value_ptr.* = .empty;
-                    try result.value_ptr.append(allocator, line[space + 1 ..]);
+                    try result.value_ptr.append(gpa, line[space + 1 ..]);
                 }
             }
-            if (read(allocator, io, directory, "magic")) |data| self.addMagic(allocator, data) catch {};
+            if (self.read(gpa, io, directory, "magic")) |data| self.addMagic(gpa, data) catch {};
         }
         return self;
     }
 
-    pub fn deinit(self: *Database) void {
-        const gpa = self.arena.child_allocator;
-        self.arena.deinit();
-        gpa.destroy(self);
+    pub fn deinit(self: *Database, gpa: std.mem.Allocator) void {
+        self.literals.deinit(gpa);
+        self.suffixes.deinit(gpa);
+        self.patterns.deinit(gpa);
+        self.aliases.deinit(gpa);
+        var parents = self.parents.valueIterator();
+        while (parents.next()) |list| list.deinit(gpa);
+        self.parents.deinit(gpa);
+        for (self.magic.items) |match| gpa.free(match.rules);
+        self.magic.deinit(gpa);
+        for (self.files.items) |data| gpa.free(data);
+        self.files.deinit(gpa);
     }
 
-    fn read(allocator: std.mem.Allocator, io: std.Io, directory: []const u8, name: []const u8) ?[]const u8 {
-        const path = std.fmt.allocPrint(allocator, "{s}/{s}", .{ directory, name }) catch return null;
-        return paths.readFile(allocator, io, path, 64 << 20) catch null;
+    /// Reads a database file and keeps it for the lifetime of the database.
+    fn read(self: *Database, gpa: std.mem.Allocator, io: std.Io, directory: []const u8, name: []const u8) ?[]u8 {
+        var buffer: [std.fs.max_path_bytes]u8 = undefined;
+        const path = std.fmt.bufPrint(&buffer, "{s}/{s}", .{ directory, name }) catch return null;
+        self.files.ensureUnusedCapacity(gpa, 1) catch return null;
+        const data = paths.readFile(gpa, io, path, 64 << 20) catch return null;
+        self.files.appendAssumeCapacity(data);
+        return data;
     }
 
-    fn addGlobs(self: *Database, allocator: std.mem.Allocator, data: []const u8) !void {
+    fn addGlobs(self: *Database, gpa: std.mem.Allocator, data: []const u8) !void {
         var lines = std.mem.splitScalar(u8, data, '\n');
         while (lines.next()) |line| {
             if (line.len == 0 or line[0] == '#') continue;
@@ -94,11 +110,12 @@ pub const Database = struct {
                 &self.patterns;
             for (list.items) |existing| {
                 if (std.mem.eql(u8, existing.pattern, pattern) and std.mem.eql(u8, existing.mime, mime)) break;
-            } else try list.append(allocator, glob);
+            } else try list.append(gpa, glob);
         }
     }
 
-    fn addMagic(self: *Database, allocator: std.mem.Allocator, data: []const u8) !void {
+    /// Byte-swaps word-sized values in place, so `data` must stay owned by the database.
+    fn addMagic(self: *Database, gpa: std.mem.Allocator, data: []u8) !void {
         const header = "MIME-Magic\x00\n";
         if (!std.mem.startsWith(u8, data, header)) return error.InvalidMagic;
         var i: usize = header.len;
@@ -110,6 +127,7 @@ pub const Database = struct {
             const mime = data[colon + 1 .. close];
             i = close + 2;
             var rules: std.ArrayList(Rule) = .empty;
+            errdefer rules.deinit(gpa);
             while (i < data.len and data[i] != '[') {
                 var rule: Rule = .{ .indent = 0, .start = 0, .range = 1, .value = "", .mask = null };
                 if (data[i] != '>') {
@@ -124,11 +142,14 @@ pub const Database = struct {
                 const len = std.mem.readInt(u16, data[i..][0..2], .big);
                 i += 2;
                 if (i + len > data.len) return error.InvalidMagic;
-                rule.value = data[i .. i + len];
+                const value = data[i .. i + len];
+                rule.value = value;
                 i += len;
+                var mask: ?[]u8 = null;
                 if (i < data.len and data[i] == '&') {
                     if (i + 1 + len > data.len) return error.InvalidMagic;
-                    rule.mask = data[i + 1 .. i + 1 + len];
+                    mask = data[i + 1 .. i + 1 + len];
+                    rule.mask = mask;
                     i += 1 + len;
                 }
                 var word: usize = 1;
@@ -144,28 +165,21 @@ pub const Database = struct {
                 }
                 if (i >= data.len or data[i] != '\n') return error.InvalidMagic;
                 i += 1;
-                if (word == 2 or word == 4) {
-                    rule.value = try swapWords(allocator, rule.value, word);
-                    if (rule.mask) |mask| rule.mask = try swapWords(allocator, mask, word);
-                }
+                if (word == 2 or word == 4) for ([_]?[]u8{ value, mask }) |bytes| if (bytes) |swapped| {
+                    var k: usize = 0;
+                    while (k + word <= swapped.len) : (k += word) std.mem.reverse(u8, swapped[k .. k + word]);
+                };
                 self.sniff_len = @max(self.sniff_len, rule.start + rule.range - 1 + rule.value.len);
-                try rules.append(allocator, rule);
+                try rules.append(gpa, rule);
             }
-            const match: Match = .{ .priority = priority, .mime = mime, .rules = try rules.toOwnedSlice(allocator) };
             var at: usize = self.magic.items.len;
             for (self.magic.items, 0..) |existing, index| if (existing.priority < priority) {
                 at = index;
                 break;
             };
-            try self.magic.insert(allocator, at, match);
+            try self.magic.ensureUnusedCapacity(gpa, 1);
+            self.magic.insertAssumeCapacity(at, .{ .priority = priority, .mime = mime, .rules = try rules.toOwnedSlice(gpa) });
         }
-    }
-
-    fn swapWords(allocator: std.mem.Allocator, value: []const u8, word: usize) ![]const u8 {
-        const out = try allocator.dupe(u8, value);
-        var i: usize = 0;
-        while (i + word <= out.len) : (i += word) std.mem.reverse(u8, out[i .. i + word]);
-        return out;
     }
 
     pub fn unalias(self: *const Database, mime: []const u8) []const u8 {
@@ -192,6 +206,7 @@ pub const Database = struct {
 
     pub fn ancestry(self: *const Database, allocator: std.mem.Allocator, mime: []const u8) ![]const []const u8 {
         var list: std.ArrayList([]const u8) = .empty;
+        errdefer list.deinit(allocator);
         try list.append(allocator, self.unalias(mime));
         var i: usize = 0;
         while (i < list.items.len) : (i += 1) {
@@ -428,9 +443,9 @@ pub const Database = struct {
 };
 
 test "globs, magic and subclasses" {
-    var db: Database = .{ .arena = .init(std.testing.allocator) };
-    defer db.arena.deinit();
-    try db.addGlobs(db.arena.allocator(),
+    var db: Database = .{};
+    defer db.deinit(std.testing.allocator);
+    try db.addGlobs(std.testing.allocator,
         \\50:application/x-compressed-tar:a*.tar.gz:cs
         \\50:text/x-makefile:[Mm]akefile:cs
         \\50:text/x-readme:README*
@@ -446,4 +461,8 @@ test "globs, magic and subclasses" {
     try std.testing.expectEqualStrings(unknown, db.guess("x", null, null));
     try std.testing.expectEqualStrings("text/plain", db.guess(null, "plain\ttext\n", null));
     try std.testing.expectEqualStrings(unknown, db.guess(null, "bin\x00ary", null));
+    const magic = try std.testing.allocator.dupe(u8, "MIME-Magic\x00\n[50:image/x-swapped]\n>0=\x00\x02\x01\x00~2\n");
+    try db.files.append(std.testing.allocator, magic);
+    try db.addMagic(std.testing.allocator, magic);
+    try std.testing.expectEqualStrings("image/x-swapped", db.guess(null, "\x00\x01\x00", null));
 }

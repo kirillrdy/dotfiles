@@ -814,11 +814,12 @@ const Layout = struct {
 };
 
 test "markup weights outside the CSS range fall back to normal" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
+    const allocator = std.testing.allocator;
     for ([_][]const u8{ "-5", "nan", "inf", "100000" }) |weight| {
-        const markup = try std.fmt.allocPrint(arena.allocator(), "<span weight='{s}'>x</span>", .{weight});
-        const parsed = try parseMarkup(arena.allocator(), markup);
+        const markup = try std.fmt.allocPrint(allocator, "<span weight='{s}'>x</span>", .{weight});
+        defer allocator.free(markup);
+        const parsed = try parseMarkup(allocator, markup);
+        defer parsed.deinit(allocator);
         try std.testing.expectEqual(@as(?f64, 400), parsed.spans[0].style.weight);
     }
 }

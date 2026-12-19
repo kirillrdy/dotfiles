@@ -23,7 +23,7 @@ const Source = union(enum) {
     fn close(self: Source, allocator: std.mem.Allocator) void {
         switch (self) {
             .png => |image| allocator.free(image.pixels),
-            .svg => |doc| doc.deinit(),
+            .svg => |doc| doc.deinit(allocator),
         }
     }
 

@@ -29,14 +29,26 @@ pub const Options = struct {
     opacity: f64 = 1,
 };
 
-const Attribute = struct { name: []const u8, value: []const u8 };
+/// `owned` marks values that were unescaped into their own allocation; the
+/// others, like all names, point into the parsed data.
+const Attribute = struct { name: []const u8, value: []const u8, owned: bool = false };
 
+/// Nodes, their attribute and child lists and their text belong to the
+/// document; release a tree with `free`.
 const Node = struct {
     name: []const u8,
     attributes: []Attribute = &.{},
     children: []*Node = &.{},
     text: []const u8 = "",
 
+    fn free(self: *Node, gpa: std.mem.Allocator) void {
+        for (self.attributes) |attribute| if (attribute.owned) gpa.free(attribute.value);
+        gpa.free(self.attributes);
+        for (self.children) |child| child.free(gpa);
+        gpa.free(self.children);
+        gpa.free(self.text);
+        gpa.destroy(self);
+    }
     fn get(self: *const Node, name: []const u8) ?[]const u8 {
         for (self.attributes) |attribute| if (std.mem.eql(u8, attribute.name, name)) return attribute.value;
         return null;
@@ -55,15 +67,16 @@ const Declaration = struct { name: []const u8, value: []const u8, important: boo
 const Rule = struct {
     tag: ?[]const u8,
     id: ?[]const u8,
-    classes: []const []const u8,
+    /// Ranges into the document's `classes` and `declarations`.
+    classes: [2]u32,
     specificity: u32,
     order: u32,
-    declarations: []const Declaration,
+    declarations: [2]u32,
 
-    fn matches(self: Rule, node: *const Node) bool {
+    fn matches(self: Rule, doc: *const Document, node: *const Node) bool {
         if (self.tag) |tag| if (!std.mem.eql(u8, tag, node.name)) return false;
         if (self.id) |id| if (!std.mem.eql(u8, id, node.get("id") orelse return false)) return false;
-        for (self.classes) |class| if (!node.hasClass(class)) return false;
+        for (doc.classes.items[self.classes[0]..self.classes[1]]) |class| if (!node.hasClass(class)) return false;
         return true;
     }
 };
@@ -75,31 +88,34 @@ pub const Align = struct {
     slice: bool = false,
 };
 
+/// Borrows the parsed data: names and values without entities point into it,
+/// so it must outlive the document.
 pub const Document = struct {
-    arena: std.heap.ArenaAllocator,
     root: *Node,
     ids: std.StringHashMapUnmanaged(*Node) = .empty,
-    rules: []Rule = &.{},
+    rules: std.ArrayList(Rule) = .empty,
+    classes: std.ArrayList([]const u8) = .empty,
+    declarations: std.ArrayList(Declaration) = .empty,
     width: ?f64 = null,
     height: ?f64 = null,
     view_box: ?[4]f64 = null,
     aspect: Align = .{},
 
     pub fn parse(gpa: std.mem.Allocator, data: []const u8) !*Document {
-        const self = try gpa.create(Document);
-        self.* = .{ .arena = .init(gpa), .root = undefined };
-        errdefer self.deinit();
-        const allocator = self.arena.allocator();
-        self.root = try parseXml(allocator, data);
+        const root = try parseXml(gpa, data);
+        const self = gpa.create(Document) catch |err| {
+            root.free(gpa);
+            return err;
+        };
+        self.* = .{ .root = root };
+        errdefer self.deinit(gpa);
         if (!std.mem.eql(u8, self.root.name, "svg")) return error.InvalidSvg;
-        var rules: std.ArrayList(Rule) = .empty;
-        try self.index(allocator, self.root, &rules, 0);
-        std.mem.sort(Rule, rules.items, {}, struct {
+        try self.index(gpa, self.root, 0);
+        std.mem.sort(Rule, self.rules.items, {}, struct {
             fn less(_: void, l: Rule, r: Rule) bool {
                 return if (l.specificity != r.specificity) l.specificity < r.specificity else l.order < r.order;
             }
         }.less);
-        self.rules = rules.items;
         self.width = absoluteLength(self.root.get("width"));
         self.height = absoluteLength(self.root.get("height"));
         self.view_box = parseViewBox(self.root.get("viewBox"));
@@ -107,20 +123,94 @@ pub const Document = struct {
         return self;
     }
 
-    pub fn deinit(self: *Document) void {
-        const gpa = self.arena.child_allocator;
-        self.arena.deinit();
+    pub fn deinit(self: *Document, gpa: std.mem.Allocator) void {
+        self.root.free(gpa);
+        self.ids.deinit(gpa);
+        self.rules.deinit(gpa);
+        self.classes.deinit(gpa);
+        self.declarations.deinit(gpa);
         gpa.destroy(self);
     }
 
-    fn index(self: *Document, allocator: std.mem.Allocator, node: *Node, rules: *std.ArrayList(Rule), depth: u32) !void {
+    fn index(self: *Document, gpa: std.mem.Allocator, node: *Node, depth: u32) !void {
         if (depth > 256) return error.InvalidSvg;
         if (node.get("id")) |id| {
-            const entry = try self.ids.getOrPut(allocator, id);
+            const entry = try self.ids.getOrPut(gpa, id);
             if (!entry.found_existing) entry.value_ptr.* = node;
         }
-        if (std.mem.eql(u8, node.name, "style")) try parseCss(allocator, node.text, rules);
-        for (node.children) |child| try self.index(allocator, child, rules, depth + 1);
+        if (std.mem.eql(u8, node.name, "style")) try self.parseCss(gpa, node);
+        for (node.children) |child| try self.index(gpa, child, depth + 1);
+    }
+
+    /// Replaces the style element's text with a copy without comments, which
+    /// the rules then point into.
+    fn parseCss(self: *Document, gpa: std.mem.Allocator, node: *Node) !void {
+        if (std.mem.indexOf(u8, node.text, "/*") != null) {
+            const source = node.text;
+            var out: std.ArrayList(u8) = .empty;
+            errdefer out.deinit(gpa);
+            var pos: usize = 0;
+            while (std.mem.indexOfPos(u8, source, pos, "/*")) |start| {
+                try out.appendSlice(gpa, source[pos..start]);
+                pos = if (std.mem.indexOfPos(u8, source, start + 2, "*/")) |end| end + 2 else source.len;
+            }
+            try out.appendSlice(gpa, source[@min(pos, source.len)..]);
+            node.text = try out.toOwnedSlice(gpa);
+            gpa.free(source);
+        }
+        const text = node.text;
+        var i: usize = 0;
+        while (i < text.len) {
+            const open = std.mem.indexOfScalarPos(u8, text, i, '{') orelse break;
+            const prelude = std.mem.trim(u8, text[i..open], " \t\r\n");
+            var depth: u32 = 1;
+            var j = open + 1;
+            while (j < text.len and depth > 0) : (j += 1) switch (text[j]) {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                else => {},
+            };
+            const body = text[open + 1 .. if (depth == 0) j - 1 else text.len];
+            i = j;
+            if (prelude.len == 0 or prelude[0] == '@') continue;
+            const first_declaration: u32 = @intCast(self.declarations.items.len);
+            var parser: Declarations = .init(body);
+            while (parser.next()) |declaration| try self.declarations.append(gpa, declaration);
+            const declarations: [2]u32 = .{ first_declaration, @intCast(self.declarations.items.len) };
+            var selectors = std.mem.splitScalar(u8, prelude, ',');
+            while (selectors.next()) |raw| {
+                const selector = std.mem.trim(u8, raw, " \t\r\n");
+                if (selector.len == 0) continue;
+                if (std.mem.indexOfAny(u8, selector, " \t\r\n>+~:[") != null) continue;
+                const first_class: u32 = @intCast(self.classes.items.len);
+                var rule: Rule = .{ .tag = null, .id = null, .classes = .{ first_class, first_class }, .specificity = 0, .order = @intCast(self.rules.items.len), .declarations = declarations };
+                var k: usize = 0;
+                while (k < selector.len) {
+                    const kind = selector[k];
+                    const start = if (kind == '.' or kind == '#') k + 1 else k;
+                    var end = start;
+                    while (end < selector.len and selector[end] != '.' and selector[end] != '#') end += 1;
+                    const name = selector[start..end];
+                    switch (kind) {
+                        '.' => {
+                            try self.classes.append(gpa, name);
+                            rule.specificity += 1 << 8;
+                        },
+                        '#' => {
+                            rule.id = name;
+                            rule.specificity += 1 << 16;
+                        },
+                        else => if (!std.mem.eql(u8, name, "*")) {
+                            rule.tag = name;
+                            rule.specificity += 1;
+                        },
+                    }
+                    k = if (end == k) end + 1 else end;
+                }
+                rule.classes[1] = @intCast(self.classes.items.len);
+                try self.rules.append(gpa, rule);
+            }
+        }
     }
 
     pub fn size(self: *const Document) ?[2]f64 {
@@ -199,18 +289,17 @@ const entities = std.StaticStringMap([]const u8).initComptime(.{
     .{ "lt", "<" }, .{ "gt", ">" }, .{ "amp", "&" }, .{ "quot", "\"" }, .{ "apos", "'" },
 });
 
-fn unescape(allocator: std.mem.Allocator, text: []const u8, custom: *const std.StringHashMapUnmanaged([]const u8)) ![]const u8 {
-    if (std.mem.indexOfScalar(u8, text, '&') == null) return text;
-    var out: std.ArrayList(u8) = .empty;
+fn unescape(gpa: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8, custom: *const std.StringHashMapUnmanaged([]const u8)) !void {
     var i: usize = 0;
     while (i < text.len) {
-        if (text[i] != '&') {
-            try out.append(allocator, text[i]);
-            i += 1;
-            continue;
-        }
+        const amp = std.mem.indexOfScalarPos(u8, text, i, '&') orelse {
+            try out.appendSlice(gpa, text[i..]);
+            break;
+        };
+        try out.appendSlice(gpa, text[i..amp]);
+        i = amp;
         const end = std.mem.indexOfScalarPos(u8, text, i, ';') orelse {
-            try out.appendSlice(allocator, text[i..]);
+            try out.appendSlice(gpa, text[i..]);
             break;
         };
         const name = text[i + 1 .. end];
@@ -218,19 +307,18 @@ fn unescape(allocator: std.mem.Allocator, text: []const u8, custom: *const std.S
             const code = if (name[1] == 'x' or name[1] == 'X') std.fmt.parseInt(u21, name[2..], 16) catch null else std.fmt.parseInt(u21, name[1..], 10) catch null;
             var buffer: [4]u8 = undefined;
             if (code) |value| if (std.unicode.utf8Encode(value, &buffer)) |n| {
-                try out.appendSlice(allocator, buffer[0..n]);
+                try out.appendSlice(gpa, buffer[0..n]);
                 i = end + 1;
                 continue;
             } else |_| {};
         } else if (entities.get(name) orelse custom.get(name)) |value| {
-            try out.appendSlice(allocator, value);
+            try out.appendSlice(gpa, value);
             i = end + 1;
             continue;
         }
-        try out.appendSlice(allocator, text[i .. end + 1]);
+        try out.appendSlice(gpa, text[i .. end + 1]);
         i = end + 1;
     }
-    return out.items;
 }
 
 fn localName(name: []const u8) []const u8 {
@@ -242,17 +330,27 @@ fn isNameChar(c: u8) bool {
     return !std.ascii.isWhitespace(c) and c != '=' and c != '>' and c != '/' and c != '<' and c != '"' and c != '\'';
 }
 
-fn parseXml(allocator: std.mem.Allocator, data: []const u8) !*Node {
+fn parseXml(gpa: std.mem.Allocator, data: []const u8) !*Node {
     var custom: std.StringHashMapUnmanaged([]const u8) = .empty;
+    defer custom.deinit(gpa);
+    // Open elements; each joins its parent's children when it closes.
     const Building = struct { node: *Node, children: std.ArrayList(*Node) = .empty, text: std.ArrayList(u8) = .empty };
     var stack: std.ArrayList(Building) = .empty;
+    defer stack.deinit(gpa);
+    errdefer for (stack.items) |*building| {
+        for (building.children.items) |child| child.free(gpa);
+        building.children.deinit(gpa);
+        building.text.deinit(gpa);
+        building.node.free(gpa);
+    };
     var root: ?*Node = null;
+    errdefer if (root) |node| node.free(gpa);
     var i: usize = 0;
     if (std.mem.startsWith(u8, data, "\xef\xbb\xbf")) i = 3;
     while (i < data.len) {
         if (data[i] != '<') {
             const end = std.mem.indexOfScalarPos(u8, data, i, '<') orelse data.len;
-            if (stack.items.len > 0) try stack.items[stack.items.len - 1].text.appendSlice(allocator, try unescape(allocator, data[i..end], &custom));
+            if (stack.items.len > 0) try unescape(gpa, &stack.items[stack.items.len - 1].text, data[i..end], &custom);
             i = end;
             continue;
         }
@@ -261,7 +359,7 @@ fn parseXml(allocator: std.mem.Allocator, data: []const u8) !*Node {
             i = (std.mem.indexOfPos(u8, data, i + 4, "-->") orelse return error.InvalidSvg) + 3;
         } else if (std.mem.startsWith(u8, rest, "<![CDATA[")) {
             const end = std.mem.indexOfPos(u8, data, i + 9, "]]>") orelse return error.InvalidSvg;
-            if (stack.items.len > 0) try stack.items[stack.items.len - 1].text.appendSlice(allocator, data[i + 9 .. end]);
+            if (stack.items.len > 0) try stack.items[stack.items.len - 1].text.appendSlice(gpa, data[i + 9 .. end]);
             i = end + 3;
         } else if (std.mem.startsWith(u8, rest, "<?")) {
             i = (std.mem.indexOfPos(u8, data, i + 2, "?>") orelse return error.InvalidSvg) + 2;
@@ -282,7 +380,7 @@ fn parseXml(allocator: std.mem.Allocator, data: []const u8) !*Node {
                     if (k < data.len and (data[k] == '"' or data[k] == '\'')) {
                         const quote = data[k];
                         const end = std.mem.indexOfScalarPos(u8, data, k + 1, quote) orelse return error.InvalidSvg;
-                        try custom.put(allocator, name, data[k + 1 .. end]);
+                        try custom.put(gpa, name, data[k + 1 .. end]);
                         k = end;
                     }
                     j = (std.mem.indexOfScalarPos(u8, data, k, '>') orelse return error.InvalidSvg);
@@ -294,18 +392,31 @@ fn parseXml(allocator: std.mem.Allocator, data: []const u8) !*Node {
             i = j + 1;
         } else if (std.mem.startsWith(u8, rest, "</")) {
             const end = std.mem.indexOfScalarPos(u8, data, i, '>') orelse return error.InvalidSvg;
-            var building = stack.pop() orelse return error.InvalidSvg;
+            if (stack.items.len == 0) return error.InvalidSvg;
+            const building = &stack.items[stack.items.len - 1];
             if (!std.mem.eql(u8, localName(std.mem.trim(u8, data[i + 2 .. end], " \t\r\n")), building.node.name)) return error.InvalidSvg;
-            building.node.children = building.children.items;
-            building.node.text = building.text.items;
-            if (stack.items.len == 0) root = building.node;
+            building.node.children = try building.children.toOwnedSlice(gpa);
+            building.node.text = try building.text.toOwnedSlice(gpa);
+            const node = stack.pop().?.node;
+            if (stack.items.len == 0) {
+                root = node;
+            } else stack.items[stack.items.len - 1].children.append(gpa, node) catch |err| {
+                node.free(gpa);
+                return err;
+            };
             i = end + 1;
         } else {
+            if (stack.items.len == 0 and root != null) return error.InvalidSvg;
             var j = i + 1;
             while (j < data.len and isNameChar(data[j])) j += 1;
-            const node = try allocator.create(Node);
+            const node = try gpa.create(Node);
             node.* = .{ .name = localName(data[i + 1 .. j]) };
+            errdefer node.free(gpa);
             var attributes: std.ArrayList(Attribute) = .empty;
+            errdefer {
+                for (attributes.items) |attribute| if (attribute.owned) gpa.free(attribute.value);
+                attributes.deinit(gpa);
+            }
             var closed = false;
             while (true) {
                 while (j < data.len and std.ascii.isWhitespace(data[j])) j += 1;
@@ -331,20 +442,24 @@ fn parseXml(allocator: std.mem.Allocator, data: []const u8) !*Node {
                 if (j >= data.len or (data[j] != '"' and data[j] != '\'')) return error.InvalidSvg;
                 const quote = data[j];
                 const end = std.mem.indexOfScalarPos(u8, data, j + 1, quote) orelse return error.InvalidSvg;
-                try attributes.append(allocator, .{ .name = name, .value = try unescape(allocator, data[j + 1 .. end], &custom) });
+                const raw = data[j + 1 .. end];
+                try attributes.ensureUnusedCapacity(gpa, 1);
+                if (std.mem.indexOfScalar(u8, raw, '&') == null) {
+                    attributes.appendAssumeCapacity(.{ .name = name, .value = raw });
+                } else {
+                    var value: std.ArrayList(u8) = .empty;
+                    errdefer value.deinit(gpa);
+                    try unescape(gpa, &value, raw, &custom);
+                    attributes.appendAssumeCapacity(.{ .name = name, .value = try value.toOwnedSlice(gpa), .owned = true });
+                }
                 j = end + 1;
             }
-            node.attributes = attributes.items;
-            if (stack.items.len > 0) {
-                try stack.items[stack.items.len - 1].children.append(allocator, node);
-            } else if (root != null) {
-                return error.InvalidSvg;
-            }
+            node.attributes = try attributes.toOwnedSlice(gpa);
             if (closed) {
-                if (stack.items.len == 0) root = node;
+                if (stack.items.len == 0) root = node else try stack.items[stack.items.len - 1].children.append(gpa, node);
             } else {
                 if (stack.items.len > 256) return error.InvalidSvg;
-                try stack.append(allocator, .{ .node = node });
+                try stack.append(gpa, .{ .node = node });
             }
             i = j;
         }
@@ -376,72 +491,6 @@ const Declarations = struct {
         return null;
     }
 };
-
-fn parseCss(allocator: std.mem.Allocator, source: []const u8, rules: *std.ArrayList(Rule)) !void {
-    var text = source;
-    if (std.mem.indexOf(u8, source, "/*") != null) {
-        var out: std.ArrayList(u8) = .empty;
-        var pos: usize = 0;
-        while (std.mem.indexOfPos(u8, source, pos, "/*")) |start| {
-            try out.appendSlice(allocator, source[pos..start]);
-            pos = if (std.mem.indexOfPos(u8, source, start + 2, "*/")) |end| end + 2 else source.len;
-        }
-        try out.appendSlice(allocator, source[@min(pos, source.len)..]);
-        text = out.items;
-    }
-    var i: usize = 0;
-    while (i < text.len) {
-        const open = std.mem.indexOfScalarPos(u8, text, i, '{') orelse break;
-        const prelude = std.mem.trim(u8, text[i..open], " \t\r\n");
-        var depth: u32 = 1;
-        var j = open + 1;
-        while (j < text.len and depth > 0) : (j += 1) switch (text[j]) {
-            '{' => depth += 1,
-            '}' => depth -= 1,
-            else => {},
-        };
-        const body = text[open + 1 .. if (depth == 0) j - 1 else text.len];
-        i = j;
-        if (prelude.len == 0 or prelude[0] == '@') continue;
-        var parsed: std.ArrayList(Declaration) = .empty;
-        var parser: Declarations = .init(body);
-        while (parser.next()) |declaration| try parsed.append(allocator, declaration);
-        const declarations = parsed.items;
-        var selectors = std.mem.splitScalar(u8, prelude, ',');
-        while (selectors.next()) |raw| {
-            const selector = std.mem.trim(u8, raw, " \t\r\n");
-            if (selector.len == 0) continue;
-            if (std.mem.indexOfAny(u8, selector, " \t\r\n>+~:[") != null) continue;
-            var rule: Rule = .{ .tag = null, .id = null, .classes = &.{}, .specificity = 0, .order = @intCast(rules.items.len), .declarations = declarations };
-            var classes: std.ArrayList([]const u8) = .empty;
-            var k: usize = 0;
-            while (k < selector.len) {
-                const kind = selector[k];
-                const start = if (kind == '.' or kind == '#') k + 1 else k;
-                var end = start;
-                while (end < selector.len and selector[end] != '.' and selector[end] != '#') end += 1;
-                const name = selector[start..end];
-                switch (kind) {
-                    '.' => {
-                        try classes.append(allocator, name);
-                        rule.specificity += 1 << 8;
-                    },
-                    '#' => {
-                        rule.id = name;
-                        rule.specificity += 1 << 16;
-                    },
-                    else => if (!std.mem.eql(u8, name, "*")) {
-                        rule.tag = name;
-                        rule.specificity += 1;
-                    },
-                }
-                k = if (end == k) end + 1 else end;
-            }
-            rule.classes = classes.items;
-            try rules.append(allocator, rule);
-        }
-    }
-}
 
 const Scanner = struct {
     text: []const u8,
@@ -849,15 +898,15 @@ const Renderer = struct {
     fn compute(self: *Renderer, node: *const Node, parent: Style) Style {
         var style = Style.inherit(parent);
         for (node.attributes) |attribute| style.apply(parent, attribute.name, attribute.value);
-        for (self.doc.rules) |rule| if (rule.matches(node)) {
-            for (rule.declarations) |declaration| if (!declaration.important) style.apply(parent, declaration.name, declaration.value);
+        for (self.doc.rules.items) |rule| if (rule.matches(self.doc, node)) {
+            for (self.doc.declarations.items[rule.declarations[0]..rule.declarations[1]]) |declaration| if (!declaration.important) style.apply(parent, declaration.name, declaration.value);
         };
         if (node.get("style")) |inline_style| {
             var declarations: Declarations = .init(inline_style);
             while (declarations.next()) |declaration| style.apply(parent, declaration.name, declaration.value);
         }
-        for (self.doc.rules) |rule| if (rule.matches(node)) {
-            for (rule.declarations) |declaration| if (declaration.important) style.apply(parent, declaration.name, declaration.value);
+        for (self.doc.rules.items) |rule| if (rule.matches(self.doc, node)) {
+            for (self.doc.declarations.items[rule.declarations[0]..rule.declarations[1]]) |declaration| if (declaration.important) style.apply(parent, declaration.name, declaration.value);
         };
         if (self.symbolic) |palette| {
             const recolored = std.mem.eql(u8, node.name, "rect") or std.mem.eql(u8, node.name, "circle") or std.mem.eql(u8, node.name, "path");
@@ -1719,7 +1768,7 @@ fn reflect(control: vec.Point, around: vec.Point) vec.Point {
 fn renderTest(svg: []const u8, width: u32, height: u32, options: Options) ![]u32 {
     const allocator = std.testing.allocator;
     const doc = try Document.parse(allocator, svg);
-    defer doc.deinit();
+    defer doc.deinit(allocator);
     const target = try vec.Target.init(allocator, width, height);
     errdefer target.deinit(allocator);
     try doc.render(allocator, target, options);
@@ -1737,11 +1786,14 @@ test "SVG sizes come from absolute dimensions or the viewBox" {
     };
     for (cases) |case| {
         const doc = try Document.parse(allocator, case.svg);
-        defer doc.deinit();
+        defer doc.deinit(allocator);
         try std.testing.expectEqual(case.size, doc.size());
     }
     try std.testing.expectError(error.InvalidSvg, Document.parse(allocator, "<html/>"));
     try std.testing.expectError(error.InvalidSvg, Document.parse(allocator, "<svg><g></svg>"));
+    for ([_][]const u8{ "<svg a='&amp;'>&lt;<g b='&lt;'>", "<svg/><svg/>", "<svg><g a='&amp;' b></g></svg>", "<svg><g/>x&amp;</h></svg>" }) |svg| {
+        try std.testing.expectError(error.InvalidSvg, Document.parse(allocator, svg));
+    }
 }
 
 test "SVG shapes, transforms, CSS classes and entities render with expected colors" {
@@ -1751,7 +1803,7 @@ test "SVG shapes, transforms, CSS classes and entities render with expected colo
         \\<!DOCTYPE svg [ <!ENTITY red "#ff0000"> ]>
         \\<!-- comment -->
         \\<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" viewBox="0 0 4 4">
-        \\  <style><![CDATA[ .blue { fill: blue } rect#g { fill: rgb(0, 100%, 0) } ]]></style>
+        \\  <style><![CDATA[ /* blue */ .blue { fill: blue } rect#g { fill: rgb(0, 100%, 0) } ]]></style>
         \\  <rect width="2" height="2" fill="&red;"/>
         \\  <rect x="2" width="2" height="2" class="blue" fill="red"/>
         \\  <g transform="translate(0 2)"><rect id="g" width="2" height="2"/></g>
@@ -1764,6 +1816,12 @@ test "SVG shapes, transforms, CSS classes and entities render with expected colo
     try std.testing.expectEqual(@as(u32, 0xff0000ff), pixels[1 * 8 + 6]);
     try std.testing.expectEqual(@as(u32, 0xff00ff00), pixels[6 * 8 + 1]);
     try std.testing.expectEqual(@as(u32, 0x80808080), pixels[6 * 8 + 6]);
+    try std.testing.checkAllAllocationFailures(allocator, struct {
+        fn parse(gpa: std.mem.Allocator, data: []const u8) !void {
+            const doc = try Document.parse(gpa, data);
+            doc.deinit(gpa);
+        }
+    }.parse, .{svg});
 }
 
 test "SVG stroke dash arrays inherit from inline group styles and repeat odd lists" {
@@ -1787,7 +1845,7 @@ test "SVG stroke dash arrays inherit from inline group styles and repeat odd lis
 test "SVG path data handles relative, smooth, arc and compact number syntax" {
     const allocator = std.testing.allocator;
     const doc = try Document.parse(allocator, "<svg width='1' height='1'><path d='m1.5.5l1-1 1e1,0Q3 3 4 4t1 1s1 1 2 2a1 1 0 011 1zh2V1'/></svg>");
-    defer doc.deinit();
+    defer doc.deinit(allocator);
     const renderer: Renderer = .{ .doc = doc, .gpa = allocator, .width = 1, .height = 1, .symbolic = null, .viewport = .{ 1, 1 } };
     var path: vec.Path = .{};
     defer path.deinit(allocator);
@@ -1882,7 +1940,7 @@ test "an SVG clip preserves descendant strokes that reach the viewport" {
         \\  </g>
         \\</svg>
     );
-    defer doc.deinit();
+    defer doc.deinit(allocator);
     const target = try vec.Target.init(allocator, 20, 20);
     defer target.deinit(allocator);
     try doc.render(allocator, target, .{});

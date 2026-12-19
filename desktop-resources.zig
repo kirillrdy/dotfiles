@@ -14,7 +14,7 @@ pub const Resources = struct {
     io: std.Io,
     environ: *const std.process.Environ.Map,
     loaded_dirs: Once(paths.Dirs) = .{},
-    loaded_mime: Once(?*mime.Database) = .{},
+    loaded_mime: Once(?mime.Database) = .{},
     loaded_zone: Once(datetime.Zone) = .{},
     loaded_apps: Once([]*appinfo.App) = .{},
     icon_theme: ?icons.Resolver = null,
@@ -27,7 +27,7 @@ pub const Resources = struct {
         if (self.icon_theme) |*theme| theme.deinit();
         if (self.loaded_apps.loaded()) |value| appinfo.freeAll(self.allocator, value.*);
         if (self.loaded_zone.loaded()) |value| value.deinit();
-        if (self.loaded_mime.loaded()) |value| if (value.*) |database| database.deinit();
+        if (self.loaded_mime.loaded()) |value| if (value.*) |*database| database.deinit(self.allocator);
         if (self.loaded_dirs.loaded()) |value| value.deinit();
         self.* = undefined;
     }
@@ -41,10 +41,11 @@ pub const Resources = struct {
     }
 
     pub fn mimeDatabase(self: *Resources) ?*const mime.Database {
-        return self.loaded_mime.get(self, loadMime).*;
+        const database = self.loaded_mime.get(self, loadMime);
+        return if (database.*) |*value| value else null;
     }
 
-    fn loadMime(self: *Resources) ?*mime.Database {
+    fn loadMime(self: *Resources) ?mime.Database {
         return mime.Database.load(self.allocator, self.io, self.environ, self.dirs()) catch null;
     }
 
