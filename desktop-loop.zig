@@ -54,8 +54,9 @@ const FdWatcher = struct {
             },
             .reader => {
                 var data = [_][]u8{w.buffer};
-                const result = io.operate(.{ .file_read_streaming = .{ .file = std.Io.File{ .handle = w.fd, .flags = .{ .nonblocking = false } }, .data = &data } }) catch return null;
-                w.len = result.file_read_streaming catch |err| return switch (err) {
+                const file: std.Io.File = .{ .handle = w.fd, .flags = .{ .nonblocking = false } };
+                w.len = file.readStreaming(io, &data) catch |err| return switch (err) {
+                    error.Canceled => null,
                     error.EndOfStream => std.posix.POLL.HUP,
                     else => std.posix.POLL.ERR,
                 };
@@ -364,10 +365,7 @@ pub const MainLoop = struct {
         var buf: [16]u8 = undefined;
         while (true) {
             var bufs = [_][]u8{&buf};
-            const op = io.operate(.{ .file_read_streaming = .{ .file = file, .data = &bufs } }) catch |err| switch (err) {
-                error.Canceled => return,
-            };
-            const n = op.file_read_streaming catch return;
+            const n = file.readStreaming(io, &bufs) catch return;
             if (n == 0) return;
             self.mutex.lockUncancelable(io);
             for (buf[0..n]) |sig| {
@@ -662,7 +660,9 @@ fn exerciseLoop(loop: *MainLoop) !void {
         }
         fn readable(self: *@This(), fd: linux.fd_t, conditions: u32) bool {
             var byte: [8]u8 = undefined;
-            _ = linux.recvfrom(fd, &byte, byte.len, linux.MSG.DONTWAIT, null, null);
+            var data = [_][]u8{&byte};
+            const stream: std.Io.net.Stream = .{ .socket = .{ .handle = fd, .address = undefined } };
+            _ = stream.read(self.loop.io, &data) catch {};
             std.debug.assert(conditions & std.posix.POLL.IN != 0);
             self.reads += 1;
             return true;
@@ -682,7 +682,7 @@ fn exerciseLoop(loop: *MainLoop) !void {
     defer std.Io.File.close(.{ .handle = pair[0], .flags = .{ .nonblocking = false } }, loop.io);
     defer std.Io.File.close(.{ .handle = pair[1], .flags = .{ .nonblocking = false } }, loop.io);
     const reader = loop.watch(pair[0], &state, State.readable);
-    _ = linux.write(pair[1], "x", 1);
+    try std.Io.File.writeStreamingAll(.{ .handle = pair[1], .flags = .{ .nonblocking = false } }, io, "x");
     while (state.ticks < 3 or state.reads == 0 or state.idles == 0) _ = loop.iteration(true);
     try std.testing.expectEqual(@as(u32, 1), state.idles);
     try std.testing.expect(loop.remove(reader));
@@ -759,7 +759,9 @@ test "nested iteration dispatches another ready socket from the same batch" {
 
         fn onA(self: *@This(), fd: linux.fd_t, _: u32) bool {
             var byte: [1]u8 = undefined;
-            _ = linux.recvfrom(fd, &byte, 1, 0, null, null);
+            var data = [_][]u8{&byte};
+            const stream: std.Io.net.Stream = .{ .socket = .{ .handle = fd, .address = undefined } };
+            _ = stream.read(self.loop.io, &data) catch {};
             self.got_a = true;
             while (!self.got_b) _ = self.loop.iteration(true);
             return false;
@@ -767,7 +769,9 @@ test "nested iteration dispatches another ready socket from the same batch" {
 
         fn onB(self: *@This(), fd: linux.fd_t, _: u32) bool {
             var byte: [1]u8 = undefined;
-            _ = linux.recvfrom(fd, &byte, 1, 0, null, null);
+            var data = [_][]u8{&byte};
+            const stream: std.Io.net.Stream = .{ .socket = .{ .handle = fd, .address = undefined } };
+            _ = stream.read(self.loop.io, &data) catch {};
             self.got_b = true;
             return false;
         }
@@ -776,8 +780,8 @@ test "nested iteration dispatches another ready socket from the same batch" {
     var state: State = .{ .loop = &loop };
     _ = loop.watch(pair_a[0], &state, State.onA);
     _ = loop.watch(pair_b[0], &state, State.onB);
-    _ = linux.write(pair_a[1], "a", 1);
-    _ = linux.write(pair_b[1], "b", 1);
+    try std.Io.File.writeStreamingAll(.{ .handle = pair_a[1], .flags = .{ .nonblocking = false } }, io, "a");
+    try std.Io.File.writeStreamingAll(.{ .handle = pair_b[1], .flags = .{ .nonblocking = false } }, io, "b");
     io.sleep(.fromMilliseconds(20), .awake) catch {};
 
     while (!state.got_a or !state.got_b) _ = loop.iteration(true);
@@ -840,7 +844,7 @@ test "readers get each read and listeners hand over connections" {
     try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.pipe2(&pipe, .{ .CLOEXEC = true })));
     defer std.Io.File.close(.{ .handle = pipe[0], .flags = .{ .nonblocking = false } }, std.testing.io);
     _ = loop.read(pipe[0], 8, &state, State.readable);
-    _ = linux.write(pipe[1], "hey", 3);
+    try std.Io.File.writeStreamingAll(.{ .handle = pipe[1], .flags = .{ .nonblocking = false } }, std.testing.io, "hey");
     std.Io.File.close(.{ .handle = pipe[1], .flags = .{ .nonblocking = false } }, std.testing.io);
     while (!state.ended) _ = loop.iteration(true);
     try std.testing.expectEqualStrings("hey", state.got[0..state.len]);
